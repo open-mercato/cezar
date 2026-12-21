@@ -1,6 +1,7 @@
 import type {
   RoutineScriptCopiesResponse, RoutineScriptFileResponse, RoutineScriptGitAttachInput, RoutineScriptGitResult,
-  RoutineScriptHistoryResponse, RoutineScriptMigrateResponse, RoutineScriptsResponse,
+  RoutineScriptHistoryResponse, RoutineScriptImprovementsResponse, RoutineScriptImproveInput, RoutineScriptMigrateResponse,
+  RoutineScriptRunInput, RoutineScriptRunsResponse, RoutineScriptsResponse,
 } from '@open-mercato/cezar-api-client'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 
@@ -116,4 +117,61 @@ export function useInvalidateRoutineScripts() {
 export function useScriptsMutation<A extends unknown[], R>(work: (...args: A) => Promise<R>) {
   const invalidate = useInvalidateRoutineScripts()
   return useMutation({ mutationFn: (args: A) => work(...args), onSettled: () => invalidate() })
+}
+
+// ---- Run and Edit with agent (design 2026-12-21 scripts-run-improve) ---------------------------
+
+export const scriptRunKeys = {
+  runs: (projectId: string, path: string) => ['routine-scripts', projectId, 'runs', path] as const,
+  improvements: (projectId: string) => ['routine-scripts', projectId, 'improvements'] as const,
+}
+
+export async function runRoutineScript(projectId: string, input: RoutineScriptRunInput): Promise<{ runId: string }> {
+  return unwrap(await scripts().run.$post({ param: { projectId }, json: input }), `${PATH}/run`)
+}
+
+export async function getRoutineScriptRuns(projectId: string, path: string, signal?: AbortSignal): Promise<RoutineScriptRunsResponse> {
+  return unwrap(await scripts().runs.$get({ param: { projectId }, query: { path } }, { init: { signal } }), `${PATH}/runs`)
+}
+
+export async function stopRoutineScriptRun(projectId: string, runId: string) {
+  return unwrap(await scripts().runs[':runId'].stop.$post({ param: { projectId, runId } }), `${PATH}/runs/stop`)
+}
+
+export async function getRoutineScriptImprovements(projectId: string, signal?: AbortSignal): Promise<RoutineScriptImprovementsResponse> {
+  return unwrap(await scripts().improvements.$get({ param: { projectId } }, { init: { signal } }), `${PATH}/improvements`)
+}
+
+export async function improveRoutineScript(projectId: string, input: RoutineScriptImproveInput): Promise<{ taskId: string }> {
+  return unwrap(await scripts().improve.$post({ param: { projectId }, json: input }), `${PATH}/improve`)
+}
+
+export async function keepRoutineScriptChange(projectId: string, taskId: string, message?: string) {
+  return unwrap(await scripts().improve[':taskId'].keep.$post({ param: { projectId, taskId }, json: message ? { message } : {} }), `${PATH}/improve/keep`)
+}
+
+export async function discardRoutineScriptChange(projectId: string, taskId: string) {
+  return unwrap(await scripts().improve[':taskId'].discard.$post({ param: { projectId, taskId } }), `${PATH}/improve/discard`)
+}
+
+/** A script's newest test runs; polled while one is running. */
+export function useRoutineScriptRuns(projectId: string | undefined, path: string | undefined, enabled = true) {
+  return useQuery({
+    queryKey: scriptRunKeys.runs(projectId ?? '', path ?? ''),
+    queryFn: ({ signal }) => getRoutineScriptRuns(projectId!, path!, signal),
+    enabled: enabled && !!projectId && !!path,
+    networkMode: 'always',
+    refetchInterval: (query) => (query.state.data?.runs.some((run) => run.status === 'running') ? 1000 : false),
+  })
+}
+
+/** Open Edit with agent rounds in a project; polled while an agent works. */
+export function useRoutineScriptImprovements(projectId: string | undefined, enabled = true) {
+  return useQuery({
+    queryKey: scriptRunKeys.improvements(projectId ?? ''),
+    queryFn: ({ signal }) => getRoutineScriptImprovements(projectId!, signal),
+    enabled: enabled && !!projectId,
+    networkMode: 'always',
+    refetchInterval: (query) => (query.state.data?.improvements.some((row) => row.status === 'working') ? 4000 : false),
+  })
 }

@@ -1,8 +1,8 @@
 import { useQueries } from '@tanstack/react-query'
-import { AlertTriangleIcon, ChevronDownIcon, ChevronRightIcon, FileCode2Icon, HistoryIcon, PencilIcon } from 'lucide-react'
+import { AlertTriangleIcon, ChevronDownIcon, ChevronRightIcon, FileCode2Icon, HistoryIcon, PencilIcon, PlayIcon, SparkleIcon } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { Link, useSearchParams } from 'react-router'
-import type { ManagerSummary, RoutineScriptCommit, RoutineScriptGit, RoutineScriptsResponse } from '@open-mercato/cezar-api-client'
+import type { ManagerSummary, RoutineScriptCommit, RoutineScriptGit, RoutineScriptImprovement, RoutineScriptsResponse } from '@open-mercato/cezar-api-client'
 
 import {
   getRoutineScripts,
@@ -13,18 +13,24 @@ import {
   useRoutineScriptCopies,
   useRoutineScriptFile,
   useRoutineScriptHistory,
+  useRoutineScriptImprovements,
+  useRoutineScriptRuns,
   useRoutineScripts,
   useScriptsMutation,
 } from '@/api/routine-scripts'
+import { CodeEditor } from '@/components/code-editor'
+import { CodeView } from '@/components/code-view'
+import { SyntaxDiff } from '@/components/syntax-diff'
 import { CenteredState } from '@/components/centered-state'
 import { ScreenLoading } from '@/components/loading-state'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { Textarea } from '@/components/ui/textarea'
 import { toast } from '@/components/ui/toaster'
+import { langForScript } from '@/lib/lang-for-script'
 import { cn } from '@/lib/utils'
 
 import { routinePath, routineScriptsPath } from './paths'
+import { EditWithAgentBox, ImprovementBadge, RunButton, runHeadline, ScriptImprovePanel, ScriptRunCard, useScriptRun, useStartScriptRun } from './routine-script-run'
 import { useWorkspaceRoutines } from './routines-source'
 
 /** Routine scripts in cezar's own store (`~/.cezar/scripts`): the routine panel's card and the Scripts page. */
@@ -53,40 +59,11 @@ export function GitStatusLine({ git, path, className }: { git: RoutineScriptGit 
   )
 }
 
-/** Lines removed and added between two versions (a plain LCS; scripts are small). */
-export function lineDiff(before: string, after: string): Array<{ kind: ' ' | '-' | '+'; text: string }> {
-  const a = before.split('\n')
-  const b = after.split('\n')
-  if (a.length * b.length > 400_000) return [...a.map((text) => ({ kind: '-' as const, text })), ...b.map((text) => ({ kind: '+' as const, text }))]
-  const table = Array.from({ length: a.length + 1 }, () => new Array<number>(b.length + 1).fill(0))
-  for (let i = a.length - 1; i >= 0; i--) for (let j = b.length - 1; j >= 0; j--) {
-    table[i]![j] = a[i] === b[j] ? table[i + 1]![j + 1]! + 1 : Math.max(table[i + 1]![j]!, table[i]![j + 1]!)
-  }
-  const out: Array<{ kind: ' ' | '-' | '+'; text: string }> = []
-  let i = 0, j = 0
-  while (i < a.length && j < b.length) {
-    if (a[i] === b[j]) { out.push({ kind: ' ', text: a[i]! }); i++; j++ }
-    else if (table[i + 1]![j]! >= table[i]![j + 1]!) out.push({ kind: '-', text: a[i++]! })
-    else out.push({ kind: '+', text: b[j++]! })
-  }
-  while (i < a.length) out.push({ kind: '-', text: a[i++]! })
-  while (j < b.length) out.push({ kind: '+', text: b[j++]! })
-  return out
-}
+export { lineDiff } from '@/lib/line-diff'
 
-function Code({ text, slot }: { text: string; slot?: string }) {
-  return <pre data-slot={slot} className="max-h-72 overflow-auto rounded-md bg-muted/60 px-3 py-2 font-mono text-xs leading-5">{text}</pre>
-}
-
-function Diff({ before, after }: { before: string; after: string }) {
-  const lines = lineDiff(before, after)
-  return (
-    <pre data-slot="script-diff" className="max-h-72 overflow-auto rounded-md bg-muted/60 py-2 font-mono text-xs leading-5">
-      {lines.map((line, index) => (
-        <div key={index} className={cn('px-3', line.kind === '+' && 'bg-success/12', line.kind === '-' && 'bg-danger-strong/12')}>{line.kind} {line.text}</div>
-      ))}
-    </pre>
-  )
+/** Highlighted, numbered, wrapped: the script view, a copy preview, the routine card's head. */
+function Code({ text, slot, path }: { text: string; slot?: string; path: string }) {
+  return <CodeView text={text} lang={langForScript(path, text)} slot={slot} />
 }
 
 const authorText = (commit: RoutineScriptCommit) => (commit.author.kind === 'you' ? 'you' : commit.author.label || commit.author.kind)
@@ -96,6 +73,9 @@ export function ScriptHistory({ projectId, path }: { projectId: string; path: st
   const history = useRoutineScriptHistory(projectId, path)
   const [open, setOpen] = useState<string | null>(null)
   const version = useRoutineScriptFile(projectId, path, open ?? undefined, !!open)
+  const runner = useStartScriptRun(projectId, path)
+  const [runId, setRunId] = useState<string | null>(null)
+  const run = useScriptRun(projectId, path, runId)
   if (history.isPending) return <p className="text-meta text-muted-foreground">Reading its history…</p>
   if (history.isError) return <p role="alert" className="text-meta text-danger">{history.error.message}</p>
   if (!history.data.commits.length) return <p className="text-meta text-muted-foreground">No saved versions yet.</p>
@@ -109,7 +89,17 @@ export function ScriptHistory({ projectId, path }: { projectId: string; path: st
             <span className="shrink-0 text-muted-foreground">{authorText(commit)} · {when(commit.at)}</span>
           </button>
           {open === commit.sha ? (
-            version.data ? <Diff before={version.data.previous ?? ''} after={version.data.content} /> : <p className="pb-2 text-meta text-muted-foreground">Reading this version…</p>
+            version.data ? (
+              <div className="flex flex-col gap-2 pb-3">
+                <SyntaxDiff slot="script-diff" before={version.data.previous ?? ''} after={version.data.content} lang={langForScript(path, version.data.content)} />
+                <div className="flex justify-end">
+                  <Button size="sm" variant="ghost" data-slot="script-history-run" disabled={runner.pending} onClick={() => void runner.start({ sha: commit.sha }).then((id) => setRunId(id ?? null))}>
+                    <PlayIcon aria-hidden="true" />Run this version
+                  </Button>
+                </div>
+                {run?.sha === commit.sha ? <ScriptRunCard run={run} projectId={projectId} label={`Version ${commit.sha.slice(0, 7)}`} /> : null}
+              </div>
+            ) : <p className="pb-2 text-meta text-muted-foreground">Reading this version…</p>
           ) : null}
         </li>
       ))}
@@ -123,14 +113,22 @@ export function ScriptEditor({ projectId, path, onDone }: { projectId: string; p
   const [draft, setDraft] = useState<string | null>(null)
   const [message, setMessage] = useState('')
   const save = useScriptsMutation((content: string, note: string) => saveRoutineScript(projectId, { path, content, ...(note.trim() ? { message: note.trim() } : {}) }))
+  const runner = useStartScriptRun(projectId, path)
+  const [runId, setRunId] = useState<string | null>(null)
+  const run = useScriptRun(projectId, path, runId)
   if (file.isPending) return <p className="text-meta text-muted-foreground">Reading the script…</p>
   if (file.isError) return <p role="alert" className="text-meta text-danger">{file.error.message}</p>
   const content = draft ?? file.data.content
   return (
     <div data-slot="script-editor" className="flex flex-col gap-2">
-      <Textarea aria-label={`Edit ${fileName(path)}`} className="min-h-48 font-mono text-xs" value={content} onChange={(event) => setDraft(event.target.value)} spellCheck={false} />
+      <CodeEditor aria-label={`Edit ${fileName(path)}`} className="max-h-[30rem] min-h-48" language={langForScript(path, content) ?? 'plaintext'} value={content} onChange={setDraft} />
       <Input aria-label="What changed" placeholder="What changed (optional)" value={message} onChange={(event) => setMessage(event.target.value)} />
+      {run?.draft ? <ScriptRunCard run={run} projectId={projectId} label="Test run" /> : null}
       <div className="flex justify-end gap-2">
+        <Button size="sm" variant="ghost" data-slot="script-test-run" disabled={runner.pending} onClick={() => void runner.start({ content }).then((id) => setRunId(id ?? null))}>
+          <PlayIcon aria-hidden="true" />Test run
+        </Button>
+        <span className="flex-1" />
         <Button size="sm" variant="ghost" onClick={onDone}>Cancel</Button>
         <Button size="sm" disabled={save.isPending || content === file.data.content} onClick={() => save.mutate([content, message], {
           onSuccess: () => { toast(`Saved ${fileName(path)}.`); onDone() },
@@ -165,7 +163,7 @@ export function RestoreScript({ projectId, automationId, path }: { projectId: st
               onError: (cause) => toast(errorText(cause), { tone: 'danger' }),
             })}>Restore</Button>
           </div>
-          {preview === copy.id ? <Code text={copy.content} slot="script-copy-preview" /> : null}
+          {preview === copy.id ? <Code text={copy.content} slot="script-copy-preview" path={path} /> : null}
         </div>
       ))}
     </div>
@@ -209,7 +207,7 @@ export function RoutineScriptCard({ workspaceId, projectId, automationId, canEdi
       ) : null}
       {stored && ref.exists && mode === 'view' ? (
         <>
-          {file.data ? <Code text={file.data.content.split('\n').slice(0, 8).join('\n')} slot="routine-script-head" /> : null}
+          {file.data ? <Code text={file.data.content.split('\n').slice(0, 8).join('\n')} slot="routine-script-head" path={ref.path} /> : null}
           <LastChange files={scripts.data?.files} path={ref.path} />
           <GitStatusLine git={scripts.data?.git} path={ref.path} />
         </>
@@ -297,6 +295,7 @@ function ProjectScripts({ workspaceId, projectId, projectName, data, openKey, on
   const inProject = projectRefs(data)
   const files = data.files.filter((file) => file.path.startsWith(`${data.project}/`) || file.path.startsWith('tests/'))
   const migrate = useScriptsMutation((ids: string[]) => migrateRoutineScripts(projectId, ids))
+  const improvements = useRoutineScriptImprovements(projectId, files.length > 0).data?.improvements
   if (!files.length && !missing.length && !inProject.length) {
     return multi ? null : <p className="rounded-xl border border-dashed border-border px-5 py-6 text-meta text-muted-foreground">No routine runs a script yet. A script routine you add keeps its script here.</p>
   }
@@ -323,44 +322,88 @@ function ProjectScripts({ workspaceId, projectId, projectName, data, openKey, on
       ) : null}
       {files.map((file) => {
         const key = `${projectId}\u0000${file.path}`
-        return <ScriptRow key={file.path} workspaceId={workspaceId} projectId={projectId} file={file} git={data.git} open={openKey === key} onToggle={() => onToggle(projectId, file.path)} />
+        return (
+          <ScriptRow key={file.path} workspaceId={workspaceId} projectId={projectId} file={file} git={data.git} open={openKey === key}
+            onToggle={() => onToggle(projectId, file.path)} improvement={improvements?.find((row) => row.path === file.path)} />
+        )
       })}
     </section>
   )
 }
 
-function ScriptRow({ workspaceId, projectId, file, git, open, onToggle }: {
+function ScriptRow({ workspaceId, projectId, file, git, open, onToggle, improvement }: {
   workspaceId: string; projectId: string; file: RoutineScriptsResponse['files'][number]; git: RoutineScriptGit | undefined; open: boolean; onToggle: () => void
+  improvement?: RoutineScriptImprovement
 }) {
   const [tab, setTab] = useState<'script' | 'history' | 'edit'>('script')
+  const [box, setBox] = useState<{ initial?: string; fromTaskId?: string } | null>(null)
+  const [hidden, setHidden] = useState<string | null>(null)
   const content = useRoutineScriptFile(projectId, file.path, undefined, open && tab === 'script')
+  const runs = useRoutineScriptRuns(projectId, file.path)
+  const runner = useStartScriptRun(projectId, file.path)
   const unpushed = !!git?.unpushed.includes(file.path)
   const routines = useMemo(() => file.routines, [file.routines])
+  const [routineId, setRoutineId] = useState<string | undefined>(undefined)
+  // The newest run of the saved script (or an older version), not a draft's: that is the row's last result.
+  const last = runs.data?.runs.find((run) => !run.draft && !run.sha)
+  const shown = last && last.id !== hidden ? last : undefined
+  const headline = last ? runHeadline(last) : undefined
+  const run = (automationId?: string) => {
+    if (automationId) setRoutineId(automationId)
+    if (!open) onToggle()
+    setHidden(null)
+    void runner.start(automationId ?? routineId ? { automationId: automationId ?? routineId } : {})
+  }
+  const review = () => {
+    if (!open) onToggle()
+  }
   return (
     <div data-slot="scripts-row" className="border-t border-border">
-      <button type="button" data-slot="scripts-row-toggle" aria-expanded={open} onClick={onToggle} className="flex w-full items-center gap-3 py-2.5 text-left">
-        {open ? <ChevronDownIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" /> : <ChevronRightIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />}
-        <span className="min-w-0 flex-1">
-          <span className="block truncate font-mono text-ui">{file.path.startsWith('tests/') ? file.path : fileName(file.path)}</span>
-          <span className="block truncate text-meta text-muted-foreground">
-            {routines.length ? routines.map((routine) => routine.name).join(', ') : file.path.startsWith('tests/') ? 'Test' : 'No routine runs it'}
-            {file.lastCommit ? ` · ${when(file.lastCommit.at)} by ${authorText(file.lastCommit)}` : ''}
+      <div className="flex items-center gap-3">
+        <button type="button" data-slot="scripts-row-toggle" aria-expanded={open} onClick={onToggle} className="flex min-w-0 flex-1 items-center gap-3 py-2.5 text-left">
+          {open ? <ChevronDownIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" /> : <ChevronRightIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />}
+          <span className="min-w-0 flex-1">
+            <span className="block truncate font-mono text-ui">{file.path.startsWith('tests/') ? file.path : fileName(file.path)}</span>
+            <span className="block truncate text-meta text-muted-foreground">
+              {routines.length ? routines.map((routine) => routine.name).join(', ') : file.path.startsWith('tests/') ? 'Test' : 'No routine runs it'}
+              {file.lastCommit ? ` · ${when(file.lastCommit.at)} by ${authorText(file.lastCommit)}` : ''}
+            </span>
           </span>
-        </span>
-        {git ? <span data-slot="scripts-row-git" className={cn('shrink-0 text-meta', unpushed ? 'text-warning' : 'text-muted-foreground')}>{unpushed ? 'Not pushed' : 'Pushed'}</span> : null}
-      </button>
+        </button>
+        {improvement && improvement.status !== 'unchanged' && improvement.status !== 'failed' ? <ImprovementBadge improvement={improvement} onReview={review} /> : headline ? (
+          <span data-slot="scripts-row-last-run" data-tone={headline.tone} className="inline-flex shrink-0 items-center gap-1.5 text-meta text-muted-foreground max-sm:hidden">
+            <span className={cn('size-2 rounded-full', headline.tone === 'ok' ? 'bg-success' : headline.tone === 'bad' ? 'bg-danger' : headline.tone === 'busy' ? 'animate-pulse bg-primary' : 'bg-muted-foreground')} aria-hidden="true" />
+            {last!.status === 'running' ? 'Running' : headline.tone === 'ok' ? (last!.gate && last!.result?.agentStarts ? 'Found work' : 'Ran') : headline.tone === 'bad' ? 'Failed' : 'Nothing to do'}
+          </span>
+        ) : null}
+        {git ? <span data-slot="scripts-row-git" className={cn('shrink-0 text-meta max-sm:hidden', unpushed ? 'text-warning' : 'text-muted-foreground')}>{unpushed ? 'Not pushed' : 'Pushed'}</span> : null}
+      </div>
       {open ? (
-        <div className="flex flex-col gap-2 pb-3 pl-6">
-          <div className="flex items-center gap-1">
+        <div className="flex flex-col gap-2.5 pb-3 pl-6">
+          <div className="flex flex-wrap items-center gap-1">
             {(['script', 'history', 'edit'] as const).map((name) => (
               <Button key={name} size="sm" variant={tab === name ? 'outline' : 'ghost'} onClick={() => setTab(name)}>{name === 'script' ? 'Script' : name === 'history' ? 'History' : 'Edit'}</Button>
             ))}
             <span className="flex-1" />
             {routines.map((routine) => (
-              <Link key={routine.id} className="text-meta text-muted-foreground underline-offset-2 hover:text-foreground hover:underline" to={routinePath(workspaceId, `automation:${projectId}:${routine.id}`)}>{routine.name}</Link>
+              <Link key={routine.id} className="truncate text-meta text-muted-foreground underline-offset-2 hover:text-foreground hover:underline max-sm:hidden" to={routinePath(workspaceId, `automation:${projectId}:${routine.id}`)}>{routine.name}</Link>
             ))}
+            <Button size="sm" variant={box ? 'outline' : 'ghost'} data-slot="script-edit-agent" aria-label="Edit with agent" aria-expanded={!!box}
+              disabled={improvement?.status === 'working' || improvement?.status === 'waiting'} onClick={() => setBox(box ? null : {})}>
+              <SparkleIcon className="text-primary" aria-hidden="true" /><span className="max-sm:sr-only">Edit with agent</span>
+            </Button>
+            <RunButton routines={routines} pending={runner.pending || last?.status === 'running'} onRun={run} compact />
           </div>
-          {tab === 'script' ? (content.data ? <Code text={content.data.content} slot="scripts-row-content" /> : <p className="text-meta text-muted-foreground">Reading the script…</p>) : null}
+          {box ? (
+            <EditWithAgentBox projectId={projectId} path={file.path} initial={box.initial} fromTaskId={box.fromTaskId}
+              automationId={routineId ?? routines[0]?.id} onClose={() => setBox(null)} />
+          ) : null}
+          {improvement ? <ScriptImprovePanel projectId={projectId} improvement={improvement} onChangeFurther={() => setBox({ fromTaskId: improvement.taskId })} /> : null}
+          {shown ? (
+            <ScriptRunCard run={shown} projectId={projectId} onAgain={() => run(shown.automationId)} onDismiss={() => setHidden(shown.id)}
+              onFix={improvement ? undefined : (request) => setBox({ initial: request })} />
+          ) : null}
+          {tab === 'script' ? (content.data ? <Code text={content.data.content} slot="scripts-row-content" path={file.path} /> : <p className="text-meta text-muted-foreground">Reading the script…</p>) : null}
           {tab === 'history' ? <ScriptHistory projectId={projectId} path={file.path} /> : null}
           {tab === 'edit' ? <ScriptEditor projectId={projectId} path={file.path} onDone={() => setTab('script')} /> : null}
         </div>
