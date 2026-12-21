@@ -144,6 +144,23 @@ describe('a followed task waiting on prose surfaces as a question', () => {
     expect(engine.managerHandlesWait('alpha', current)).toBe(true);
   });
 
+  it('gives a handed-off wait back to For you when its manager is deactivated, and keeps it there on reactivation', async () => {
+    raises = false;
+    const created = await engine.create({ instructions: 'Watch my tasks', projects: 'all', cronMinutes: 0 });
+    if ('error' in created) throw new Error(created.error);
+    const id = created.id;
+    await engine.createTask(id, { projectId: 'alpha', task: 'Synthetic task' });
+    current = { ...waiting, waitingSince: at(1_000) } as RunRecord;
+    engine.taskChanged('alpha', join(home, 'data'), current, () => undefined);
+    expect(engine.managerHandlesWait('alpha', current)).toBe(true);
+    // Deactivating drops the queued follow-up turn, so nobody would act on the wait.
+    await engine.update(id, { active: false });
+    expect(store.state(id).followups).toHaveLength(0);
+    expect(engine.managerHandlesWait('alpha', current)).toBe(false);
+    await engine.update(id, { active: true });
+    expect(engine.managerHandlesWait('alpha', current)).toBe(false);
+  });
+
   // A quiet line is only right when the manager will act: else nobody hears the wait (review of PR 3071).
   type Step = (id: string) => Promise<void> | void;
   const blocks: Array<[string, Step, Step]> = [
