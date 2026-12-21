@@ -64,6 +64,14 @@ const SEVERAL_RUNS: ThreadRun[] = [
   run(DEPS, 's11', at('07:00'), { finishedAt: at('07:04'), ...task(11, 'Update XML dependency') }),
   run(API, 's12', at('09:00'), { state: 'nothing', text: 'Skipped the 09:00 run: the 06:00 run was still running.' }),
 ]
+// An hourly routine whose plain reports folded into its rows (`foldedReports`): the report is in the details.
+const SORT = routine('sort', 'Sort incoming PRs')
+const REPORT_TEXT = (n: number) => `**${SORT.title}**\nSorted **${n} PRs** and labelled each with its area. No PR is left unsorted.\n\n- Raised two \`api\` changes to high risk.\n- Skipped 3 drafts.\n\n[[task:sample/t90${n}]]`
+const REPORTED = [3, 5, 2].map((n, index) => run(SORT, `h${index}`, at(`${String(14 + index).padStart(2, '0')}:00`), {
+  finishedAt: at(`${String(14 + index).padStart(2, '0')}:07`), result: `Sorted ${n} PRs and labelled each with its area.`,
+  ...task(900 + n, 'Sort incoming PRs'), dest: { label: 'Task', to: '/task/sample', openLabel: 'Open its task', task: { projectId: 'sample', runId: `t90${n}` }, messageId: `report-${index}` },
+}))
+const REPORTS = new Map(REPORTED.map((entry, index) => [`report-${index}`, { name: SORT.title, text: REPORT_TEXT([3, 5, 2][index]!) }]))
 const ONE_RUNS: ThreadRun[] = SEVERAL_RUNS.filter((entry) => entry.routine.id === API.id)
 const SEVERAL_THREAD = THREAD.slice(0, 2)
 
@@ -83,7 +91,7 @@ function Card({ routine }: { routine: Routine }) {
   )
 }
 
-function Thread(props: { runs?: ThreadRun[]; open?: string; thread?: typeof THREAD; routines?: Routine[]; cards?: boolean; focus?: string }) {
+function Thread(props: { runs?: ThreadRun[]; open?: string; thread?: typeof THREAD; routines?: Routine[]; cards?: boolean; focus?: string; reports?: RunRowsContext['reports'] }) {
   const routines = props.routines ?? [REVIEW, MERGE]
   return (
     <RoutineMarksProvider routines={routines} goalId="goal">
@@ -95,7 +103,7 @@ function Thread(props: { runs?: ThreadRun[]; open?: string; thread?: typeof THRE
   )
 }
 
-function ThreadRows({ runs = RUNS, open, thread = THREAD, routines, focus }: { runs?: ThreadRun[]; open?: string; thread?: typeof THREAD; routines: Routine[]; focus?: string }) {
+function ThreadRows({ runs = RUNS, open, thread = THREAD, routines, focus, reports }: { runs?: ThreadRun[]; open?: string; thread?: typeof THREAD; routines: Routine[]; focus?: string; reports?: RunRowsContext['reports'] }) {
   const marks = useRoutineMarks()
   const focused = useRef(false)
   useEffect(() => {
@@ -113,7 +121,7 @@ function ThreadRows({ runs = RUNS, open, thread = THREAD, routines, focus }: { r
     box.current?.querySelector<HTMLElement>(`[data-slot="${open}"]`)?.click()
   }, [open])
   const plan = threadPlan(thread.map((message) => message.at), runs)
-  const context: RunRowsContext = { workspaceId: 'ws', routines: new Map(routines.map((item) => [item.id, item])), actions: { runNow: async () => undefined }, activity, ...useOpenRuns() }
+  const context: RunRowsContext = { workspaceId: 'ws', routines: new Map(routines.map((item) => [item.id, item])), actions: { runNow: async () => undefined }, activity, ...(reports ? { reports } : {}), ...useOpenRuns() }
   return (
     <>
       <div ref={box} className="mx-auto flex w-full min-w-0 max-w-[860px] flex-col gap-5 p-4 text-sm">
@@ -140,6 +148,7 @@ export default defineScenarios({
     { id: 'thread', label: 'Runs between messages', group: 'Thread', render: () => <Thread /> },
     { id: 'idle-open', label: 'Nothing-to-do runs, opened', group: 'Thread', render: () => <Thread open="goal-run-idle" /> },
     { id: 'details', label: 'Run details', group: 'Thread', render: () => <Thread runs={RUNS.slice(3, 4)} open="goal-run-row" /> },
+    { id: 'report', label: 'Hourly reports, one opened', group: 'Thread', render: () => <Thread runs={REPORTED} thread={SEVERAL_THREAD} routines={[SORT]} reports={REPORTS} open="goal-run-row" /> },
     { id: 'live', label: 'Working, pulsing', group: 'Live', render: () => <Thread runs={RUNS.slice(-1)} /> },
     { id: 'live-open', label: 'Working, details', group: 'Live', render: () => <Thread runs={RUNS.slice(-1)} open="goal-run-row" /> },
     { id: 'several', label: 'Three routines', group: 'Several routines', render: () => <Thread runs={SEVERAL_RUNS} thread={SEVERAL_THREAD} routines={SEVERAL} cards /> },

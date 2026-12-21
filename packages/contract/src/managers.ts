@@ -892,6 +892,8 @@ export const managerMessageSchema = z.discriminatedUnion('kind', [
       automationId: z.string(),
       runId: z.string(),
       outcome: z.enum(['success', 'failure']),
+      /** A success whose last message asks the user something (`runAsksForAction`): it stays a message in the goal thread. */
+      asks: z.boolean().optional(),
     }).optional(),
     /** The workspace chat's "where is…" reply (#uc=palette), written by cezar with no model turn: the goals
      *  and tasks it names, each linked; `text` is its line. Nothing is proposed. */

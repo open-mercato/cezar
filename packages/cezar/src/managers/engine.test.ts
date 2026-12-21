@@ -8170,8 +8170,8 @@ describe('ManagerEngine', () => {
       expect(posted().filter((message) => message.automationReport)).toHaveLength(8);
     });
 
-    it('wakes the goal for a success only when its last message asks something', async () => {
-      const { engine, report } = await setup();
+    it('wakes the goal for a success only when its last message asks something, and marks that report asks', async () => {
+      const { engine, report, posted } = await setup();
       backend.scripts.push(say('Answered.'));
       engine.reportGoalRoutineRun(report({ runId: 'run-2', text: 'Done. Should I archive last week’s notes?' }));
       await settled(engine);
@@ -8179,6 +8179,9 @@ describe('ManagerEngine', () => {
       engine.reportGoalRoutineRun(report({ runId: 'run-3', text: 'Three notes filed.' }));
       await settled(engine);
       expect(backend.specs).toHaveLength(1);
+      // The thread keeps an asking report a full message; a plain one folds into its run's row.
+      const reports = posted().filter((message) => message.automationReport);
+      expect(reports.map((message) => message.automationReport?.asks)).toEqual([true, undefined]);
     });
 
     it('silent posts nothing; failures only posts a failure and skips a success', async () => {

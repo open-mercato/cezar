@@ -311,6 +311,18 @@ const RESULT_WORDS: Record<RoutineResult['kind'], string> = {
   'alert-handled': 'Alert handled',
 };
 
+/**
+ * A report's text without the routine's own name line. Only a goal report opens with `**<name>**` on a line
+ * of its own followed by the summary (`reportGoalRoutineRun`); a workspace report is the agent's own words,
+ * kept whole unless they happen to open with exactly that line.
+ */
+function reportSummary(message: ManagerMessage & { kind: 'assistant' }): string {
+  const nameLine = message.jobName ? `**${message.jobName}**` : undefined;
+  const [first, ...rest] = message.text.split(/\r?\n/);
+  if (!nameLine || first?.trim() !== nameLine || !rest.some((line) => line.trim())) return message.text;
+  return rest.join('\n');
+}
+
 /** What a finished task run came to, as one line: its chat report, else a verified result, else its error. */
 function taskResultLine(run: RunRecord, outcome: RoutineOutcome, reportMsg: ManagerMessage | undefined): string | undefined {
   if (outcome === 'running' || outcome === 'queued') return undefined;
@@ -318,7 +330,7 @@ function taskResultLine(run: RunRecord, outcome: RoutineOutcome, reportMsg: Mana
   // A failure leads: a run that posted a review and then failed must not read as a success.
   const error = outcome === 'failed' && run.error ? clipLine(run.error) : '';
   if (error) return latest ? `${RESULT_WORDS[latest.kind]}, then failed: ${error}` : error;
-  const reported = reportMsg?.kind === 'assistant' ? clipLine(reportMsg.text) : '';
+  const reported = reportMsg?.kind === 'assistant' ? clipLine(reportSummary(reportMsg)) : '';
   if (reported) return reported;
   return latest ? RESULT_WORDS[latest.kind] : undefined;
 }

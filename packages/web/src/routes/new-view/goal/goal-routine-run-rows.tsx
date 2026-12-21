@@ -2,6 +2,7 @@ import { ChevronRightIcon, CheckCircle2Icon, CircleMinusIcon, CircleXIcon, Exter
 import { useEffect, useState, type MouseEvent, type ReactNode } from 'react'
 import { Link } from 'react-router'
 
+import { ChatMessageBody } from '@/components/chat/chat-message-body'
 import { ReferenceChip } from '@/components/reference-chip'
 import { cn } from '@/lib/utils'
 
@@ -10,7 +11,7 @@ import type { PastRoutine, Routine, RoutineActions, RoutineRun } from '../routin
 import { RunNowButton } from '../run-now-button'
 import { useActivityFeeds, type TaskActivityStore } from './goal-working-line'
 import { RoutineMarker, useHoverLink, useRoutineHover, useRoutineMarks } from './goal-routine-marks'
-import { clockTime, fireCount, isLive, msUntilTomorrow, runDuration, runLine, runReference, runTask, runTaskTo, type RunEntry, type ThreadRun } from './goal-routine-runs'
+import { clockTime, fireCount, isLive, msUntilTomorrow, runDuration, runLine, runReference, runReport, runTask, runTaskTo, type FoldedReport, type RunEntry, type ThreadRun } from './goal-routine-runs'
 
 /** Shared by the thread's run rows. Open details live here, by run id, so a row that joins a fire keeps them open. */
 export interface RunRowsContext {
@@ -23,6 +24,8 @@ export interface RunRowsContext {
   toggle: (runId: string) => void
   /** Live steps of the goal's running tasks: a live run's details say what its task is doing. */
   activity?: TaskActivityStore | undefined
+  /** Routine reports folded into their rows (`foldedReports`), by message id: a row's details show its report. */
+  reports?: ReadonlyMap<string, FoldedReport>
 }
 
 /** The open details of a thread's run rows, by run id. */
@@ -135,11 +138,14 @@ function RunDetails({ item, context }: { item: ThreadRun; context: RunRowsContex
   // A task run's text is its title; any other run's text is already its row's line.
   const title = runTask(run) ? run.text : undefined
   const line = runLine(run)
+  const report = live ? undefined : runReport(run, context.reports)
   return (
     <div data-slot="goal-run-details" className={DETAILS}>
       <p><span className="text-foreground/90">{item.routine.title}</span> · {when}</p>
       {past ? <p data-slot="goal-run-past">Ran in {past.projectName}. This routine no longer runs for this goal.</p> : null}
-      {live ? <ActivityLine run={run} store={context.activity} /> : (
+      {live ? <ActivityLine run={run} store={context.activity} /> : report ? (
+        <div data-slot="goal-run-report" className="min-w-0 break-words text-foreground/90"><ChatMessageBody text={report} /></div>
+      ) : (
         <>
           {title ? <p className="break-words">{title}</p> : null}
           {run.text && run.text !== line && !title ? <p className="break-words">{run.text}</p> : null}

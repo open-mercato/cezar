@@ -86,6 +86,24 @@ describe('automation run history across edits', () => {
     expect(read().runIds).toContain('run:task-1');
   });
 
+  it('reads a goal report\'s summary as its run\'s line, not the routine\'s bold name', () => {
+    const reported = read().routines[0]!.runs.find((run) => run.id === 'run:task-1');
+    expect(reported?.result).toBe('Done.');
+  });
+
+  it('strips only the routine\'s exact name line: asterisks in the name, an agent\'s own heading kept', () => {
+    const add = (runId: string, jobName: string, text: string) => {
+      stores.p1!.appendLog({ automationId, revision: 1, result: 'launched', runId, ts: '2026-12-09T10:00:00.000Z' });
+      projects[0]!.runs.push(taskRun(runId, '2026-12-09T10:00:00.000Z'));
+      goals.persistMessage('m1', goalId, { ...reportMessage('p1', automationId, runId), jobName, text } as ManagerMessage);
+    };
+    add('task-2', 'Check *all* PRs', '**Check *all* PRs**\nAll green.\n\n[[task:p1/task-2]]');
+    add('task-3', 'Sample routine', '**Heading**\nAgent words.\n\n[[task:p1/task-3]]');
+    const runs = read().routines[0]!.runs;
+    expect(runs.find((run) => run.id === 'run:task-2')?.result).toBe('All green.');
+    expect(runs.find((run) => run.id === 'run:task-3')?.result).toBe('**Heading**');
+  });
+
   const edits: Array<[string, Partial<Input>]> = [
     ['name', { name: 'Renamed routine' }],
     ['description', { description: 'Now with a description' }],
