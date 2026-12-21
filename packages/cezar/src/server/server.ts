@@ -164,7 +164,7 @@ import { changedPin, createPrepareExecutor, pinPrepare, prepareBaseRef, prepareF
 import { PrepareLifecycle, samePrepareRun, sweepPreparePreviews } from '../automations/prepare-lifecycle.ts';
 import { combineRoutines } from '../automations/combine.ts';
 import { routineIdOf, type CombineGoalRoutinesInput, type CombineGoalRoutinesResponse } from '@open-mercato/cezar-contract';
-import { AGENT_HEADER, fromAgent, prepareAutomationRoutes, SCRIPT_REMOTE_REFUSAL } from './prepare-automation-routes.ts';
+import { AGENT_HEADER, createPrepareTrier, fromAgent, prepareAutomationRoutes, SCRIPT_REMOTE_REFUSAL } from './prepare-automation-routes.ts';
 import { routineScriptsRoutes, scriptAuthor, type RoutineScriptsRoutes } from './routine-scripts-routes.ts';
 import { STORE_PIN_PREFIX, adoptPrepareScripts, runsProjectScript } from '../automations/script-store.ts';
 import type { ConverterRunContext } from '../automations/conversion-prompt.ts';
@@ -12449,6 +12449,17 @@ export function createAppParts(deps: ServerDeps) {
       projectIds: async () => (await listProjects()).filter((entry) => entry.status !== 'missing').map((entry) => entry.id),
       projectKey: scriptProjectKey,
       onChanged: (project, automationId, revision) => { emitAutomationChange(project, automationId, revision); automationsChanged(); },
+      tryPrepare: createPrepareTrier(scriptBaseRef, prepareLifecycle, () => deps.apiUrl?.() ?? process.env.CEZ_API_URL),
+      startTask: async (project, prompt, title) => {
+        const { workflows } = await loadWorkflows(project.root);
+        const workflow = workflows.find((w) => w.name === 'quick-task') ?? workflows[0];
+        if (!workflow) throw new Error('No workflow available to run the agent.');
+        const run = project.manager.startRun(workflow, { task: prompt, autonomous: true });
+        project.store.updateRun(run.id, { title });
+        return { runId: run.id };
+      },
+      finishTask: (project, runId) => project.manager.finish(runId),
+      cancelTask: (project, runId) => project.manager.cancel(runId),
     }) as RoutineScriptsRoutes,
     conversionV1: automationConversionRoutes({
       // Applying a conversion is an explicit move: a script that must stay is refused, with its reason.

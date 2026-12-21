@@ -4,6 +4,14 @@ import { describe, expect, it } from 'vitest';
 import type { z } from 'zod';
 import type {
   routineScriptCopiesResponseSchema,
+  routineScriptDiscardResponseSchema,
+  routineScriptImproveResponseSchema,
+  routineScriptImprovementsResponseSchema,
+  routineScriptKeepResponseSchema,
+  routineScriptRunSchema,
+  routineScriptRunStartResponseSchema,
+  routineScriptRunStopResponseSchema,
+  routineScriptRunsResponseSchema,
   routineScriptDetachResponseSchema,
   routineScriptFileResponseSchema,
   routineScriptGitResultSchema,
@@ -34,6 +42,14 @@ describe('src/contract routine script schemas match the routes exactly', () => {
   type Push200 = InferResponseType<typeof scripts.git.push.$post, 200>;
   type Pull200 = InferResponseType<typeof scripts.git.pull.$post, 200>;
   type Settings200 = InferResponseType<typeof scripts.git.settings.$put, 200>;
+  type Run200 = InferResponseType<typeof scripts.run.$post, 200>;
+  type Runs200 = InferResponseType<typeof scripts.runs.$get, 200>;
+  type RunOne200 = InferResponseType<(typeof scripts.runs)[':runId']['$get'], 200>;
+  type Stop200 = InferResponseType<(typeof scripts.runs)[':runId']['stop']['$post'], 200>;
+  type Improvements200 = InferResponseType<typeof scripts.improvements.$get, 200>;
+  type Improve200 = InferResponseType<typeof scripts.improve.$post, 200>;
+  type Keep200 = InferResponseType<(typeof scripts.improve)[':taskId']['keep']['$post'], 200>;
+  type Discard200 = InferResponseType<(typeof scripts.improve)[':taskId']['discard']['$post'], 200>;
 
   type _Checks = [
     Assert<Mutual<z.infer<typeof routineScriptsResponseSchema>, List200>>,
@@ -48,6 +64,14 @@ describe('src/contract routine script schemas match the routes exactly', () => {
     Assert<Mutual<z.infer<typeof routineScriptGitResultSchema>, Push200>>,
     Assert<Mutual<z.infer<typeof routineScriptGitResultSchema>, Pull200>>,
     Assert<Mutual<z.infer<typeof routineScriptGitResultSchema>, Settings200>>,
+    Assert<Mutual<z.infer<typeof routineScriptRunStartResponseSchema>, Run200>>,
+    Assert<Mutual<z.infer<typeof routineScriptRunsResponseSchema>, Runs200>>,
+    Assert<Mutual<z.infer<typeof routineScriptRunSchema>, RunOne200>>,
+    Assert<Mutual<z.infer<typeof routineScriptRunStopResponseSchema>, Stop200>>,
+    Assert<Mutual<z.infer<typeof routineScriptImprovementsResponseSchema>, Improvements200>>,
+    Assert<Mutual<z.infer<typeof routineScriptImproveResponseSchema>, Improve200>>,
+    Assert<Mutual<z.infer<typeof routineScriptKeepResponseSchema>, Keep200>>,
+    Assert<Mutual<z.infer<typeof routineScriptDiscardResponseSchema>, Discard200>>,
   ];
 
   it('is enforced by tsc, not at runtime', () => {

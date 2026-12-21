@@ -207,7 +207,7 @@
   --syn-key: #c4b5fd;
   --syn-str: #86efac;
   --syn-fn: #93c5fd;
-  --syn-com: #6b7280;
+  --syn-com: #8b929e;
   --syn-num: #fca5a5;
   --syn-punc: #9ca3af;
   --syn-var: #e5e7eb;
@@ -288,7 +288,7 @@
   --syn-key: #7c3aed;
   --syn-str: #15803d;
   --syn-fn: #1d4ed8;
-  --syn-com: #9ca3af;
+  --syn-com: #5f6673;
   --syn-num: #b91c1c;
   --syn-punc: #6b7280;
   --syn-var: #111827;
@@ -691,6 +691,7 @@
 .thread-markdown [data-streamdown='code-block'] pre {
   font-size: 12px;
   line-height: 1.55;
+  font-variant-ligatures: none;
 }
 /* Streamdown emits one span per line with no newline between them and makes them `block` only
  * when line numbers are on; we turn those off, so without this every fence collapses to one line. */

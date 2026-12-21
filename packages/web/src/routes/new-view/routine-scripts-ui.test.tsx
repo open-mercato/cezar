@@ -91,7 +91,7 @@ describe('routine scripts UI', () => {
     render(wrap(<RoutineScriptCard workspaceId="w1" projectId="demo" automationId="a1" canEdit />))
     expect(await screen.findByText(/is missing, so this routine fails/)).toBeTruthy()
     fireEvent.click(await screen.findByRole('button', { name: 'Preview' }))
-    expect(screen.getByText('echo copy')).toBeTruthy()
+    expect(document.querySelector('[data-slot="script-copy-preview"]')?.textContent).toContain('echo copy')
     fireEvent.click(screen.getByRole('button', { name: 'Restore' }))
     await waitFor(() => expect(restoreRoutineScript).toHaveBeenCalledWith('demo', 'a1', 'worktree:task-1'))
   })
