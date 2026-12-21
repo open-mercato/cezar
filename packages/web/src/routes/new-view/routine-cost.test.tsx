@@ -6,7 +6,7 @@ import { PROPOSAL_SCRIPT_CHANGED, type AutomationProposalResponse } from '@open-
 import { ApiError } from '@/api/client'
 
 import * as routinesSource from './routines-source'
-import { RoutineConversionHint, RoutineCostSection, stepFromActivity } from './routine-cost'
+import { CostComparison, RoutineConversionHint, RoutineCostSection, stepFromActivity } from './routine-cost'
 import { attentionOf, needItems } from './routines-model'
 import type { Routine } from './routines-source'
 
@@ -727,6 +727,17 @@ describe('RoutineCostSection on a routine that replaced a manager job', () => {
     expect(document.querySelector('[data-slot="routine-cost-was"]')).toBeNull()
   })
 
+  it('hides the comparison when the job has no runs to compare, as the per-run line did', () => {
+    wrap(<RoutineCostSection workspaceId="mgr-1" canEditScripts currentPrompt="Review open PRs." routine={makeRoutine()} initialData={data({ comparison: { ...comparison, agent: { ...comparison.agent, tokens: 0, runs: 0, tokensPerRun: 0 } } })} />)
+    expect(document.querySelector('[data-slot="routine-cost-compare"]')).toBeNull()
+    expect(document.querySelector('[data-slot="routine-cost-was"]')).toBeNull()
+  })
+
+  it('says an empty agent row had no runs that week, never “No runs yet”', () => {
+    wrap(<CostComparison comparison={{ ...comparison, agent: { ...comparison.agent, tokens: 0, runs: 0, tokensPerRun: 0 } }} viewing="agent" other="" />)
+    expect(sides()).toEqual([['agent', 'No runs that week'], ['script', '3 k', '42 k', '14']])
+  })
+
   it('says a routine with no runs yet has none, beside the job’s figures', () => {
     wrap(<RoutineCostSection workspaceId="mgr-1" canEditScripts currentPrompt="Review open PRs." routine={makeRoutine()} initialData={data({ comparison: { ...comparison, script: { ...comparison.script, tokens: 0, runs: 0, tokensPerRun: 0 } } })} />)
     expect(sides()).toEqual([['script', 'No runs yet'], ['agent', '1.2 M', '8.4 M', '7']])
@@ -999,6 +1010,30 @@ describe('RoutineCostSection for a manager job', () => {
     expect(document.querySelector('[data-slot="routine-cost-compare"]')?.textContent).toContain('last 7 days')
     expect(screen.getByText(/A scheduled routine under the same goal does this job now/)).toBeTruthy()
     expect(document.querySelector('[data-slot="routine-cost-before"]')).toBeNull()
+  })
+
+  it('keeps the frozen per-run figures on a replaced job whose comparison has no agent runs', () => {
+    wrap(
+      <RoutineCostSection
+        workspaceId="mgr-1"
+        canEditScripts
+        currentPrompt="Review open PRs."
+        routine={jobRoutine({ status: 'applied', hostProjectId: 'proj-1', tokensThisWeek: 0, tokensPerRun: 0, nothingShare: null, signal: null })}
+        initialData={jobData({
+          cost: baseCost({ tokensThisWeek: 0, tokensPerRun: 1_200_000, nothingShare: null }),
+          conversion: { previous: { prompt: 'Review open PRs.' }, appliedAt: '2026-12-01T00:00:00.000Z', appliedRevision: 1, choice: 'gate', proposalRunId: 'conv-1' },
+          job: { managerId: 'mgr-1', jobId: 'job-1', goalId: 'goal-1', replacedBy: { projectId: 'proj-1', automationId: 'auto-9' }, costAsOf: '2026-12-01T00:00:00.000Z' },
+          comparison: {
+            job: { managerId: 'mgr-1', jobId: 'job-1' }, routine: { projectId: 'proj-1', automationId: 'auto-9' }, since: '2026-12-01T00:00:00.000Z',
+            agent: { tokens: 0, runs: 0, tokensPerRun: 0, from: '2026-11-24T00:00:00.000Z', to: '2026-12-01T00:00:00.000Z' },
+            script: { tokens: 70_000, runs: 14, tokensPerRun: 5_000, from: '2026-12-01T00:00:00.000Z', to: '2026-12-08T00:00:00.000Z' },
+          },
+        })}
+      />,
+    )
+    expect(document.querySelector('[data-slot="routine-cost-compare"]')).toBeNull()
+    expect(document.querySelector('[data-slot="routine-cost-before"]')?.textContent).toContain('1.2 M')
+    expect(document.body.textContent).not.toContain('No runs yet')
   })
 
   it('says “about” on the frozen figures when the server’s cost as of the conversion is estimated', () => {

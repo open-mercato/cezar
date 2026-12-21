@@ -303,7 +303,7 @@ export function CostComparison({ comparison, viewing, other }: { comparison: Aut
             <td className="py-0.5 tabular-nums">{side.runs}</td>
           </>
         ) : (
-          <td colSpan={3} className="py-0.5">No runs yet</td>
+          <td colSpan={3} className="py-0.5">{kind === 'agent' ? 'No runs that week' : 'No runs yet'}</td>
         )}
       </tr>
     )
@@ -1223,7 +1223,7 @@ export function RoutineCostSection({
             Open the routine
           </Link>
         </p>
-        {data.comparison ? (
+        {data.comparison?.agent.runs ? (
           <CostComparison comparison={data.comparison} viewing="agent" other="This job’s agent runs beside the routine that does the job now." />
         ) : (
         <div data-slot="routine-cost-before" className="flex flex-col gap-1.5">
@@ -1269,7 +1269,8 @@ export function RoutineCostSection({
 
         <TokenTrendChart trend={cost.trend} appliedChoice={conversion?.choice} appliedAt={conversion?.appliedAt} />
 
-        {data.comparison ? (
+        {/* Without the job's own figures there is nothing to compare against (and no "was" line either). */}
+        {data.comparison?.agent.runs ? (
           <CostComparison
             comparison={data.comparison}
             viewing="script"

@@ -420,14 +420,24 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
     if (!record || record.revertedAt || record.replacedBy?.projectId !== project.id || record.replacedBy.automationId !== automation.id) return undefined;
     const job = await deps.managerJob(ref.managerId, ref.jobId).catch(() => undefined);
     if (!job) return undefined;
-    return { ref: { managerId: ref.managerId, jobId: ref.jobId }, since: record.appliedAt, cost: job.costAt?.(Date.parse(record.appliedAt)) ?? job.cost };
+    return { ref: { managerId: ref.managerId, jobId: ref.jobId }, since: record.appliedAt, job, cost: job.costAt?.(Date.parse(record.appliedAt)) ?? job.cost };
+  };
+  /** The job's last 7 days of agent runs up to the switch. A job paused, or quiet, in the week before it
+   *  reaches back to the week ending at its last run, so a job that ran is never shown as an empty week. */
+  const agentWeekOf = (job: ManagerJobConversionSource, since: string): { cost: AutomationCostSummary & { estimated?: boolean }; end: number } | undefined => {
+    if (!job.costAt) return undefined;
+    const sinceMs = Date.parse(since);
+    const before = job.costAt(sinceMs);
+    if (before.runsThisWeek) return { cost: before, end: sinceMs };
+    const last = Math.max(...job.turns.map((turn) => Date.parse(turn.occurrenceAt)).filter((ms) => Number.isFinite(ms) && ms <= sinceMs));
+    return Number.isFinite(last) ? { cost: job.costAt(last), end: last } : { cost: before, end: sinceMs };
   };
   /** The same 7-day units on both sides: the job's week before the routine took over, the routine's latest week. */
   const comparisonOf = (
     job: { managerId: string; jobId: string },
     routine: { projectId: string; automationId: string },
     since: string,
-    agent: AutomationCostSummary & { estimated?: boolean },
+    agent: { cost: AutomationCostSummary & { estimated?: boolean }; end: number },
     script: AutomationCostSummary,
   ): AutomationCostComparison => {
     const sinceMs = Date.parse(since);
@@ -447,7 +457,7 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
       job,
       routine,
       since,
-      agent: side(agent, sinceMs - WEEK_MS, sinceMs),
+      agent: side(agent.cost, agent.end - WEEK_MS, agent.end),
       script: side(script, Math.max(now - WEEK_MS, sinceMs), now),
     };
   };
@@ -472,8 +482,9 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
         costEstimated = Boolean(costAsOf && (cost as { estimated?: boolean }).estimated);
         const by = costAsOf ? jobRecord?.replacedBy : undefined;
         const replacement = by && by.projectId === project.id ? project.automationStore.get(by.automationId) : undefined;
-        if (costAsOf && by && replacement) {
-          comparison = comparisonOf({ managerId: subject.job.managerId, jobId: subject.job.jobId }, by, costAsOf, cost, await automationCostOf(project, replacement, conversionStore));
+        const agentWeek = costAsOf ? agentWeekOf(subject.job, costAsOf) : undefined;
+        if (costAsOf && by && replacement && agentWeek) {
+          comparison = comparisonOf({ managerId: subject.job.managerId, jobId: subject.job.jobId }, by, costAsOf, agentWeek, await automationCostOf(project, replacement, conversionStore));
         }
       } else {
         cost = await automationCostOf(project, automation, conversionStore);
@@ -481,7 +492,8 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
         if (replaced) {
           const estimated = (replaced.cost as { estimated?: boolean }).estimated;
           if (replaced.cost.tokensPerRun) replacedJob = { ...replaced.ref, tokensPerRun: replaced.cost.tokensPerRun, ...(estimated ? { estimated: true as const } : {}) };
-          comparison = comparisonOf(replaced.ref, { projectId: project.id, automationId: automation.id }, replaced.since, replaced.cost, cost);
+          const agentWeek = agentWeekOf(replaced.job, replaced.since);
+          if (agentWeek) comparison = comparisonOf(replaced.ref, { projectId: project.id, automationId: automation.id }, replaced.since, agentWeek, cost);
         }
       }
 

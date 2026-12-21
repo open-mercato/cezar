@@ -257,6 +257,21 @@ describe('routine read model & goal projections', () => {
     expect(routines.find((routine) => routine.id === 'automation:p1:old')).toMatchObject({ replacedBy: 'automation:p1:wide' });
   });
 
+  it('puts an automation task run’s tokens on its run row, and none on a quiet check', () => {
+    const now = new Date('2026-12-01T12:00:00.000Z');
+    const store = AutomationStore.open(dataDir, { now: () => now });
+    store.create({ name: 'Sample audit', kind: 'schedule', enabled: true, schedule: { type: 'daily', hour: 5 }, task: { prompt: 'Audit' } }, 'audit');
+    store.appendLog({ automationId: 'audit', revision: 1, result: 'launched', runId: 'audit-run', reason: 'Started a task' });
+    store.appendLog({ automationId: 'audit', revision: 1, result: 'nothing-to-do', reason: 'Nothing new' });
+    const routines = buildWorkspaceRoutines({
+      manager: makeManager({ projects: ['p1'] }), goals: [], messages: [],
+      projects: [{ projectId: 'p1', dataDir, runs: [makeRun({ id: 'audit-run', title: 'Sample audit run', tokensUsed: 64_000 })] }], now,
+    });
+    const rows = routines.find((routine) => routine.id === 'automation:p1:audit')?.runs ?? [];
+    expect(rows.find((run) => run.id === 'run:audit-run')?.tokensUsed).toBe(64_000);
+    expect(rows.filter((run) => run.id.startsWith('log:')).map((run) => run.tokensUsed)).toEqual([undefined]);
+  });
+
   it('puts each job turn’s tokens on its run row, the tasks it started included', () => {
     const now = new Date('2026-12-01T12:00:00.000Z');
     const turn = (id: string, seq: number, extra: Partial<ManagerMessage>): ManagerMessage => ({

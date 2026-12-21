@@ -264,7 +264,7 @@ export const automationCostComparisonSchema = z.object({
   routine: z.object({ projectId: z.string(), automationId: z.string() }),
   /** When the routine took over. */
   since: z.string(),
-  /** The job's agent runs in the 7 days before the routine took over. */
+  /** The job's agent runs in the 7 days before the routine took over, or the 7 days to its last run before that. */
   agent: automationCostWindowSchema,
   /** The routine's runs in the last 7 days, or since it took over when that is shorter. */
   script: automationCostWindowSchema,
