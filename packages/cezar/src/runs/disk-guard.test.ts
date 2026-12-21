@@ -137,10 +137,40 @@ describe('runDiskGuard', () => {
       freeBytes: GIB,
     });
     const size = vi.fn(w.deps.size!);
-    const { treeSize: _known, ...deps } = w.deps;
-    const pass = await runDiskGuard({ ...deps, size });
+    const pass = await runDiskGuard({ ...w.deps, size });
     expect(pass.reclaimed.map((r) => r.runId)).toEqual(['a', 'b']);
     expect(size.mock.calls.map(([dir]) => dir)).toEqual([join('/repo', '.ai/cezar/worktrees')]);
+  });
+
+  it('measures a tree its folder scan does not know, once, before removing it', async () => {
+    const w = world({
+      runs: [run('a', 'done', '2026-01-01T00:00:00Z'), run('b', 'done', '2026-02-01T00:00:00Z'), run('c', 'done', '2026-03-01T00:00:00Z')],
+      sizes: { a: 2 * GIB, b: 2 * GIB, c: 18 * GIB },
+      freeBytes: 500 * GIB,
+      totalBytes: 1000 * GIB,
+    });
+    const size = vi.fn(w.deps.size!);
+    const pass = await runDiskGuard({ ...w.deps, size, treeSize: () => undefined });
+    expect(size.mock.calls.map(([dir]) => dir)).toEqual([join('/repo', '.ai/cezar/worktrees'), '/repo/.ai/cezar/worktrees/a']);
+    expect(pass.reclaimed.map((r) => r.runId)).toEqual(['a']);
+    expect(pass.status.worktreesBytes).toBe(20 * GIB);
+    expect(pass.status.lastAction?.freedBytes).toBe(2 * GIB);
+  });
+
+  it('an unmeasurable tree makes the total unknown: no freedBytes, and the total stops driving removals', async () => {
+    const w = world({
+      runs: [run('a', 'done', '2026-01-01T00:00:00Z'), run('b', 'done', '2026-02-01T00:00:00Z'), run('c', 'done', '2026-03-01T00:00:00Z')],
+      sizes: { a: 2 * GIB, b: 2 * GIB, c: 18 * GIB },
+      freeBytes: 500 * GIB, // plenty free: only maxWorktreesGb is over
+      totalBytes: 1000 * GIB,
+    });
+    const folder = join('/repo', '.ai/cezar/worktrees');
+    const size = async (dir: string) => (dir === folder ? w.deps.size!(dir) : undefined);
+    const pass = await runDiskGuard({ ...w.deps, size, treeSize: () => undefined });
+    // Without the stop, the stale 22 GB total would remove every candidate.
+    expect(pass.reclaimed.map((r) => r.runId)).toEqual(['a']);
+    expect(pass.status.lastAction).toEqual({ at: '2026-11-19T12:00:00.000Z', reclaimed: 1 });
+    expect(pass.status.worktreesBytes).toBeUndefined();
   });
 
   it('reclaims for the worktrees total, subtracting cached sizes', async () => {

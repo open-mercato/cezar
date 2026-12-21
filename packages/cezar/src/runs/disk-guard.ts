@@ -117,7 +117,8 @@ export interface DiskGuardDeps {
   /** Cached size of a directory, awaiting one `du` only when nothing is cached. */
   size?: (dir: string) => Promise<number | undefined>;
   /** A candidate tree's size as already known (its folder's scan), never starting a `du`: the tree
-   *  is about to be removed, and a stale entry used to spawn one `du` per candidate, unbounded. */
+   *  is about to be removed, and a stale entry used to spawn one `du` per candidate, unbounded.
+   *  Unknown: `size` measures that one tree, awaited. */
   treeSize?: (path: string) => number | undefined;
   /** Reclaim these runs' trees; returns the ids reclaimed. Defaults to `reclaimSelectedWorktrees`.
    *  `diskShort`: the candidate's volume is below its floor (not merely over `maxWorktreesGb`). */
@@ -221,7 +222,8 @@ export async function runDiskGuard(deps: DiskGuardDeps): Promise<DiskGuardPass> 
       remaining = remaining.filter((candidate) => candidate !== picked);
       const project = opened.get(picked.projectId)!;
       const path = project.store.listRuns().find((run) => run.id === picked.runId)?.worktreePath;
-      const bytes = path ? treeSize(path) : undefined;
+      // A tree newer than the folder's last scan is measured alone (one awaited `du`) before it goes.
+      const bytes = path ? treeSize(path) ?? await size(path).catch(() => undefined) : undefined;
       const diskShort = picked.volume !== undefined && guardTriggers(state(), thresholds).shortVolumes.has(picked.volume);
       const done = await reclaim(project, [picked.runId], { diskShort }).catch(() => [] as string[]);
       if (!done.includes(picked.runId)) continue;
@@ -231,6 +233,10 @@ export async function runDiskGuard(deps: DiskGuardDeps): Promise<DiskGuardPass> 
       if (bytes !== undefined) {
         freedBytes = (freedBytes ?? 0) + bytes;
         if (worktreesBytes !== undefined) worktreesBytes = Math.max(0, worktreesBytes - bytes);
+      } else {
+        // Freed an unknown amount: the total is unknown now, so it stops driving removals this pass
+        // (a stale total would remove every candidate). Free space is re-probed below; the next pass rescans.
+        worktreesBytes = undefined;
       }
       const space = probe(dir);
       const key = volumeOfProject.get(picked.projectId)!;
