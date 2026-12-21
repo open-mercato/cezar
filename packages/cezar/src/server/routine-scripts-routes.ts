@@ -202,7 +202,8 @@ export function routineScriptsRoutes(deps: RoutineScriptsRouteDeps) {
         taskId: started.runId, projectId: project.id, path, request, base, createdAt: new Date().toISOString(),
         ...(baseSha ? { baseSha } : {}), ...(routine ? { automationId: routine.id } : {}),
       });
-      if (earlier) settleTask(project, earlier.taskId, 'discard');
+      // The earlier round is set aside: its draft became this round's base.
+      if (earlier) dropImprovement(project, earlier);
       return c.json({ taskId: started.runId }, 200);
     })
     .post('/routine-scripts/improve/:taskId/keep', paramZodValidator(z.object({ taskId: z.string().min(1).max(100) })), jsonZodValidator(routineScriptKeepInputSchema), async (c) => {
@@ -228,12 +229,7 @@ export function routineScriptsRoutes(deps: RoutineScriptsRouteDeps) {
       if (fromAgent(c.req.header(AGENT_HEADER))) return c.json({ error: 'Discard a change from the cockpit.' }, 409);
       const project = c.get('project');
       const record = listScriptImprovements().find((row) => row.taskId === c.req.valid('param').taskId && row.projectId === project.id);
-      if (record) {
-        removeScriptImprovement(record.taskId);
-        settleTask(project, record.taskId, 'discard');
-        const run = project.store.getRun(record.taskId);
-        if (run?.worktreePath) rmSync(join(run.worktreePath, ROUTINE_SCRIPT_DRAFT_DIR), { recursive: true, force: true });
-      }
+      if (record) dropImprovement(project, record);
       return c.json({ ok: true as const }, 200);
     })
     // Copies of a routine's missing script: its task worktrees and branches, or the store's history.
@@ -391,17 +387,22 @@ export function routineScriptsRoutes(deps: RoutineScriptsRouteDeps) {
       ...(sha ? { sha } : {}), ...(taskId ? { taskId } : {}),
       ...(routine ? { automationId: routine.id, automationName: routine.name } : {}),
     };
-    saveScriptRun(run);
-    const controller = new AbortController();
-    running.set(id, controller);
     // A draft or an older version runs from a copy of the store with that one file replaced.
     let overlay: string | undefined;
     if (text !== undefined) {
-      overlay = mkdtempSync(join(tmpdir(), 'cez-script-run-'));
-      cpSync(scriptsDir(), overlay, { recursive: true, filter: (source) => basename(source) !== '.git' });
-      mkdirSync(dirname(join(overlay, path)), { recursive: true });
-      writeFileSync(join(overlay, path), text);
+      try {
+        overlay = mkdtempSync(join(tmpdir(), 'cez-script-run-'));
+        cpSync(scriptsDir(), overlay, { recursive: true, filter: (source) => basename(source) !== '.git' });
+        mkdirSync(dirname(join(overlay, path)), { recursive: true });
+        writeFileSync(join(overlay, path), text);
+      } catch (error) {
+        if (overlay) rmSync(overlay, { recursive: true, force: true });
+        return { error: `Could not prepare the run: ${error instanceof Error ? error.message : String(error)}`, status: 409 };
+      }
     }
+    saveScriptRun(run);
+    const controller = new AbortController();
+    running.set(id, controller);
     void deps.tryPrepare!({
       project, prepare, ...(routine ? { definition: routine } : {}), requestUrl, signal: controller.signal,
       ...(overlay ? { scriptsDir: overlay } : {}),
@@ -452,6 +453,14 @@ export function routineScriptsRoutes(deps: RoutineScriptsRouteDeps) {
       taskId: record.taskId, path: record.path, request: record.request, createdAt: record.createdAt, status, taskStatus: run.status, base: record.base,
       ...(changed ? { draft } : {}), ...(run.titleSummary && !ACTIVE_TASK.has(run.status) ? { summary: run.titleSummary } : {}),
     };
+  }
+
+  /** Discard a round: forget it, settle its task and remove its draft. */
+  function dropImprovement(project: ProjectContext, record: ScriptImprovementRecord) {
+    removeScriptImprovement(record.taskId);
+    settleTask(project, record.taskId, 'discard');
+    const run = project.store.getRun(record.taskId);
+    if (run?.worktreePath) rmSync(join(run.worktreePath, ROUTINE_SCRIPT_DRAFT_DIR), { recursive: true, force: true });
   }
 
   function settleTask(project: ProjectContext, taskId: string, how: 'keep' | 'discard') {

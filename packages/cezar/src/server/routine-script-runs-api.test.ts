@@ -159,6 +159,28 @@ describe('routine script runs and agent edits API', () => {
     expect((await read(await apiRequest(server, '/api/v1/routine-scripts/improvements'))).improvements).toEqual([]);
   });
 
+  it('changes it further: the earlier round is set aside, so only the new one stays open', async () => {
+    const server = app();
+    const { path } = await setup(server, 'echo one\n');
+    const first = (await read(await apiRequest(server, '/api/v1/routine-scripts/improve', json({ path, request: 'Print two' })))).taskId as string;
+    const worktree = join(root, '.ai/cezar/worktrees/first');
+    mkdirSync(join(worktree, '.cezar-script'), { recursive: true });
+    writeFileSync(join(worktree, '.cezar-script/gate.sh'), 'echo one\necho two\n');
+    store.updateRun(first, { status: 'review', worktreePath: worktree });
+
+    const res = await apiRequest(server, '/api/v1/routine-scripts/improve', json({ path, request: 'And three', fromTaskId: first }));
+    expect(res.status).toBe(200);
+    const second = (await read(res)).taskId as string;
+    expect(started[1]!.task).toContain('echo two');
+    expect(finished).toEqual([first]);
+    expect((await read(await apiRequest(server, '/api/v1/routine-scripts/improvements'))).improvements.map((row: { taskId: string }) => row.taskId)).toEqual([second]);
+
+    // Once the new round is discarded, the script is free for another request.
+    expect((await apiRequest(server, `/api/v1/routine-scripts/improve/${second}/discard`, { method: 'POST' })).status).toBe(200);
+    expect((await read(await apiRequest(server, '/api/v1/routine-scripts/improvements'))).improvements).toEqual([]);
+    expect((await apiRequest(server, '/api/v1/routine-scripts/improve', json({ path, request: 'Fresh start' }))).status).toBe(200);
+  });
+
   it('discards a change: the task is cancelled and the script is untouched', async () => {
     const server = app();
     const { path } = await setup(server, 'echo one\n');
