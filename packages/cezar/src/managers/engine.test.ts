@@ -3078,6 +3078,17 @@ describe('ManagerEngine', () => {
         expect(requests.some((request) => request.path.includes('/runs/r1'))).toBe(false);
       });
 
+      it('reads the drafts for a card that names only its PR, from the review that records it', async () => {
+        const engine = makeEngine({ projects: async () => [{ ...connected, runs: () => [reviewWithTwoDrafts] }] });
+        const id = await create(engine, 0);
+        const prOnly: ManagerAsk = { about: [{ pr: 12 }], questions: [{ header: 'Review', question: 'Post the review drafts for this PR?', options: [{ label: 'Post' }, { label: 'Skip' }] }] };
+        persistCard(id, 'pr-only', prOnly);
+        const stored = byId(id, 'pr-only');
+        if (stored?.kind !== 'assistant') throw new Error('test card missing');
+        const [read] = await engine.withStoredDrafts(id, [stored]);
+        expect(read?.kind === 'assistant' && read.ask?.preview).toMatchObject({ report: 'alpha/r1', body: 'Two findings in the widget.' });
+      });
+
       it('a stored goal card with a PR marker and task ref without an ask ID reads all four drafts', async () => {
         const goalsStore = new GoalsStore(() => {});
         const outside = vi.fn(() => [taskWithCard]);
