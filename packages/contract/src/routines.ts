@@ -143,6 +143,8 @@ export const routineRunSchema = z.object({
   fire: z.string().optional(),
   /** Why a queued run's task has not started yet. */
   queueWaitReason: queueWaitReasonSchema.optional(),
+  /** Tokens the run used, the tasks a job turn started included; absent when none were recorded. */
+  tokensUsed: z.number().int().min(0).optional(),
 });
 export type RoutineRun = z.infer<typeof routineRunSchema>;
 

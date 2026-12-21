@@ -97,6 +97,8 @@ export interface RoutineRun {
   retryReceiptId?: string
   /** Why a queued run's task has not started yet. */
   queueWaitReason?: QueueWaitReason
+  /** Tokens it used, the tasks a job turn started included. */
+  tokens?: number
 }
 
 /** How a run reports: after every run, only on failure, or never (prototype `JREP`). */
@@ -385,6 +387,7 @@ function runOf(run: ReadModelRoutine['runs'][number], workspaceId: string): Rout
     ...(run.result ? { result: inlineReferenceText(run.result) } : {}),
     ...(run.fire ? { fire: run.fire } : {}),
     ...(state === 'queued' && run.queueWaitReason ? { queueWaitReason: run.queueWaitReason } : {}),
+    ...(run.tokensUsed ? { tokens: run.tokensUsed } : {}),
   }
 }
 

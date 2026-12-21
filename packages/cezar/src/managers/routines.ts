@@ -481,6 +481,7 @@ function mapAutomationLogToRoutineRun(
     // One schedule fire, for the goal thread's grouping; a GitHub poll records none.
     ...(run?.automationTrigger ? { fire: `${run.automationTrigger.trigger}:${run.automationTrigger.occurrenceAt}` } : {}),
     ...(outcome === 'queued' && run?.queueWaitReason ? { queueWaitReason: run.queueWaitReason } : {}),
+    ...(run?.tokensUsed ? { tokensUsed: run.tokensUsed } : {}),
   };
 }
 
@@ -644,6 +645,9 @@ export function buildWorkspaceRoutines(params: {
       const summary = clipLine(msg.error ?? msg.text) || (outcome === 'running' ? 'Running' : 'Completed');
       const refs = extractMessageRefs(msg.text);
       const where = goalTitle ? `“${goalTitle}”` : manager.name;
+      // The turn plus the tasks it started, as Cost counts a job run.
+      const tokensUsed = msg.tokensUsed === undefined ? undefined
+        : msg.tokensUsed + (msg.jobStartedTasks ?? []).reduce((sum, ref) => sum + (jobTaskRun(ref.projectId, ref.runId)?.tokensUsed ?? 0), 0);
       return {
         id: msg.id,
         at: msg.at,
@@ -658,6 +662,7 @@ export function buildWorkspaceRoutines(params: {
           ...(refs.length > 0 ? { refs } : {}),
         },
         ...(msg.manual ? { manual: true } : {}),
+        ...(tokensUsed ? { tokensUsed } : {}),
       };
     });
 

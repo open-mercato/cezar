@@ -930,6 +930,36 @@ describe('automation API — conversion to script', () => {
     });
     expect(after[0]?.conversion?.status).toBe('proposal');
   });
+  it('compares against the job’s last week of runs when it had stopped running before the switch', async () => {
+    const managers = new ManagerStore(() => {});
+    const now = new Date().toISOString();
+    const lastRun = new Date(Date.now() - 20 * 24 * 60 * 60_000).toISOString();
+    managers.mutate(() => [{
+      id: 'm1', name: 'Sample workspace', instructions: '', avatar: 0, projects: 'all', cronMinutes: 0, mergeProposals: 'chip',
+      jobs: [{ id: 'j1', name: 'Sample check-in', prompt: 'Summarise sample releases.', everyMinutes: 240, enabled: false }],
+      createdAt: lastRun, updatedAt: now,
+    }] as unknown as Manager[]);
+    for (const [seq, tokensUsed] of [[1, 90_000], [2, 110_000]] as const) {
+      managers.persistMessage('m1', { kind: 'assistant', id: `turn-${seq}`, seq, at: lastRun, text: 'No new releases.', turn: 'job', jobId: 'j1', jobName: 'Sample check-in', tokensUsed, streaming: false } as never);
+    }
+    const fakeManager = { startRun: () => store.createRun({ title: 'temp', workflow: 'quick-task', task: 'prompt', steps: [] }) } as unknown as RunManager;
+    const server = createApp({ repoRoot: root, store, manager: fakeManager, version: 'test', prepareLifecycle: lifecycle });
+    const id = 'job~m1~j1';
+    const base = `/api/v1/automations/${encodeURIComponent(id)}`;
+    const { runId } = (await (await apiRequest(server, `${base}/convert`, json({}))).json()) as { runId: string };
+    const rev = jobRevision({ ...managers.get('m1')!.jobs[0]!, schedules: undefined, timeZone: undefined });
+    expect((await apiRequest(server, `${base}/proposal`, json(sampleProposal(id, rev, {
+      change: { prepare: { run: 'echo "release"', output: 'text', agentWhen: 'always' }, prompt: 'Summarise:\n{{script.output}}', schedules: [{ type: 'cron', expr: '0 9 * * 1-5' }] },
+    }), 'PUT', { 'x-cez-agent': 'task', 'x-cez-run': runId }))).status).toBe(200);
+    const { automation: replacement } = (await (await apiRequest(server, `${base}/proposal/apply`, json({}))).json()) as { automation: { id: string } };
+
+    // No run in the week before the switch: the job's week ending at its last run, never an empty row.
+    const jobCard = (await (await apiRequest(server, `${base}/proposal`)).json()) as AutomationProposalResponse;
+    expect(jobCard.comparison?.agent).toMatchObject({ tokens: 200_000, runs: 2, tokensPerRun: 100_000, to: lastRun });
+    const routineCard = (await (await apiRequest(server, `/api/v1/automations/${replacement.id}/proposal`)).json()) as AutomationProposalResponse;
+    expect(routineCard.comparison?.agent).toMatchObject({ runs: 2, tokensPerRun: 100_000, to: lastRun });
+  });
+
   it('converts a manager job through a real converter task: live steps, a script routine on apply, and revert', async () => {
     const managers = new ManagerStore(() => {});
     const at = new Date(Date.now() - 2 * 60 * 60_000).toISOString();
@@ -1006,6 +1036,13 @@ describe('automation API — conversion to script', () => {
     // The routine that replaced it compares against that per-run figure.
     const routineCard = (await (await apiRequest(server, `/api/v1/automations/${replacement.id}/proposal`)).json()) as AutomationProposalResponse;
     expect(routineCard.replacedJob).toEqual({ managerId: 'm1', jobId: 'j1', tokensPerRun: 100_000 });
+    // Both cards set the job's last agent week beside the routine's, in the same units.
+    const since = after.conversion!.appliedAt;
+    const agentWeek = { tokens: 200_000, runs: 2, tokensPerRun: 100_000, to: since };
+    const noRuns = { tokens: 0, runs: 0, tokensPerRun: 0, from: since };
+    expect(frozen.comparison).toMatchObject({ job: { managerId: 'm1', jobId: 'j1' }, routine: { automationId: replacement.id }, since, agent: agentWeek, script: noRuns });
+    expect(Date.parse(frozen.comparison!.agent.to) - Date.parse(frozen.comparison!.agent.from)).toBe(7 * 24 * 60 * 60_000);
+    expect(routineCard.comparison).toMatchObject({ since, agent: agentWeek, script: noRuns });
     // A later trim of that routine keeps the comparison; reverting the trim keeps it too, and the job stays paused.
     const routineBase = `/api/v1/automations/${replacement.id}`;
     const routineRev = () => apiRequest(server, routineBase).then(async (res) => ((await res.json()) as { automation: { revision: number } }).automation.revision);
@@ -1028,6 +1065,8 @@ describe('automation API — conversion to script', () => {
     // Reverted, the routine no longer stands in for the job: no comparison line.
     const afterRevert = (await (await apiRequest(server, `/api/v1/automations/${replacement.id}/proposal`)).json()) as AutomationProposalResponse;
     expect(afterRevert.replacedJob).toBeUndefined();
+    expect(afterRevert.comparison).toBeUndefined();
+    expect(back.comparison).toBeUndefined();
 
     // A trim rewrites the job's own prompt, and its revert restores it.
     await apiRequest(server, `${base}/proposal`, json(sampleProposal(id, jobRev(), { choice: 'trim', change: { prompt: 'List new releases in one line each.' } }), 'PUT'));

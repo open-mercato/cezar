@@ -18,7 +18,9 @@ import {
   routineIdOf,
   type AutomationConversionProposal,
   type AutomationConversionScriptFileStatus,
+  type AutomationCostComparison,
   type AutomationCostSummary,
+  type AutomationCostWindow,
   type AutomationProposalResponse,
   type AutomationTokenTrendPoint,
   type PrepareTryResponse,
@@ -273,6 +275,54 @@ function TokenTrendChart({
           {appliedAt ? ` since ${shortDate(appliedAt)}` : ''}
         </span>
       </div>
+    </div>
+  )
+}
+
+// ---- Job versus the routine that replaced it ------------------------------------------------------
+
+/** Two rows in the same units (tokens per run, tokens over a 7-day window), the viewed side first. */
+export function CostComparison({ comparison, viewing, other }: { comparison: AutomationCostComparison; viewing: 'agent' | 'script'; other: ReactNode }) {
+  const DAY = 24 * 60 * 60_000
+  const window = (side: AutomationCostWindow, kind: 'agent' | 'script') =>
+    kind === 'agent' ? `7 days to ${shortDate(side.to)}`
+      : Date.parse(side.to) - Date.parse(side.from) < 7 * DAY - 60_000 ? `since ${shortDate(side.from)}` : 'last 7 days'
+  const row = (kind: 'agent' | 'script') => {
+    const side = comparison[kind]
+    const about = side.estimated ? 'about ' : ''
+    return (
+      <tr key={kind} data-side={kind} className={kind === viewing ? 'text-foreground' : 'text-muted-foreground'}>
+        <th scope="row" className="py-0.5 pr-4 text-left font-normal">
+          {kind === 'agent' ? 'Agent job' : 'Script routine'}
+          <span className="block text-micro text-soft-foreground">{window(side, kind)}</span>
+        </th>
+        {side.runs ? (
+          <>
+            <td className="py-0.5 pr-4 tabular-nums">{about}{formatTokensK(side.tokensPerRun)}</td>
+            <td className="py-0.5 pr-4 tabular-nums">{about}{formatTokensK(side.tokens)}</td>
+            <td className="py-0.5 tabular-nums">{side.runs}</td>
+          </>
+        ) : (
+          <td colSpan={3} className="py-0.5">{kind === 'agent' ? 'No runs that week' : 'No runs yet'}</td>
+        )}
+      </tr>
+    )
+  }
+  const order: Array<'agent' | 'script'> = viewing === 'agent' ? ['agent', 'script'] : ['script', 'agent']
+  return (
+    <div data-slot="routine-cost-compare" className="flex flex-col gap-1 text-xs">
+      <table className="w-fit border-collapse">
+        <thead>
+          <tr className="text-micro text-soft-foreground">
+            <th scope="col" className="pr-4 text-left font-normal">Tokens</th>
+            <th scope="col" className="pr-4 text-left font-normal">Per run</th>
+            <th scope="col" className="pr-4 text-left font-normal">7 days</th>
+            <th scope="col" className="text-left font-normal">Runs</th>
+          </tr>
+        </thead>
+        <tbody>{order.map(row)}</tbody>
+      </table>
+      <span className="text-muted-foreground">{other}</span>
     </div>
   )
 }
@@ -1173,6 +1223,9 @@ export function RoutineCostSection({
             Open the routine
           </Link>
         </p>
+        {data.comparison?.agent.runs ? (
+          <CostComparison comparison={data.comparison} viewing="agent" other="This job’s agent runs beside the routine that does the job now." />
+        ) : (
         <div data-slot="routine-cost-before" className="flex flex-col gap-1.5">
           <span className="text-meta text-muted-foreground">
             Before the conversion, as an agent{data.job?.costAsOf ? ` (until ${shortDate(data.job.costAsOf)})` : ''}
@@ -1183,6 +1236,7 @@ export function RoutineCostSection({
             {cost.nothingShare !== null && cost.nothingShare > 0 ? <CostStat label="Found nothing to do" value={`${cost.nothingShare} %`} /> : null}
           </div>
         </div>
+        )}
         <div>
           <button type="button" data-slot="routine-cost-revert" disabled={busy} className="text-xs text-muted-foreground hover:text-foreground hover:underline" onClick={() => revertMutation.mutate()}>
             Revert to agent version
@@ -1215,7 +1269,14 @@ export function RoutineCostSection({
 
         <TokenTrendChart trend={cost.trend} appliedChoice={conversion?.choice} appliedAt={conversion?.appliedAt} />
 
-        {data.replacedJob ? (
+        {/* Without the job's own figures there is nothing to compare against (and no "was" line either). */}
+        {data.comparison?.agent.runs ? (
+          <CostComparison
+            comparison={data.comparison}
+            viewing="script"
+            other={<>Against the manager job it replaced. <Link to={sheetFor(location, routineIdOf({ kind: 'manager-job', jobId: data.comparison.job.jobId }))} className="text-primary hover:underline">Open the job</Link></>}
+          />
+        ) : data.replacedJob ? (
           <p data-slot="routine-cost-was" className="text-xs text-muted-foreground">
             As a manager job it used {data.replacedJob.estimated ? 'about ' : ''}{formatTokensK(data.replacedJob.tokensPerRun)} tokens a run
             {cost.perAgentRun && !cost.agentRunsSampled ? '' : `; now ${formatTokensK(cost.tokensPerRun)}${cost.perAgentRun ? ' per agent run' : ''}`}.{' '}

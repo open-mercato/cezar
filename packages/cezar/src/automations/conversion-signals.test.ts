@@ -308,6 +308,22 @@ describe('computeAutomationCost', () => {
       expect(cost.perWeek).toBe(572);
     });
 
+    it('counts every round of the week in runsThisWeek, quiet checks included at 0 tokens', () => {
+      const def = baseDefinition({ prepare: { run: 'node scripts/sample-gate.mjs', output: 'json', agentWhen: 'output' } } as Partial<AutomationDefinition>);
+      const at = (hours: number) => new Date(now - hours * 3_600_000).toISOString();
+      const logs = [
+        makeLog(1, at(1), 'review-a', 'launched', { script: { verdict: 'work', exitCode: 0 } } as Partial<AutomationLogRecord>),
+        makeLog(2, at(2), undefined, 'nothing-to-do'),
+        makeLog(3, at(3), undefined, 'nothing-to-do'),
+        makeLog(4, at(4), undefined, 'nothing-to-do'),
+        // Older than the week: not counted.
+        makeLog(5, at(8 * 24), undefined, 'nothing-to-do'),
+      ];
+      const cost = computeAutomationCost({ definition: def, logs, runs: [makeRun('review-a', 60_000, 'Fixed one finding.', at(1))], commandsByRunId: new Map(), now, timeZone: 'UTC' });
+      expect(cost.runsThisWeek).toBe(4);
+      expect(cost.tokensThisWeek).toBe(60_000);
+    });
+
     it('keeps per agent run from older runs in a quiet week, and says when there are none', () => {
       const def = baseDefinition({ prepare: { run: 'node scripts/sample-gate.mjs', output: 'json', agentWhen: 'output' } } as Partial<AutomationDefinition>);
       const quietWeek = Array.from({ length: 300 }, (_, i) => makeLog(1_000 + i, new Date(now - (i + 1) * 20 * 60_000).toISOString(), undefined, 'nothing-to-do'));

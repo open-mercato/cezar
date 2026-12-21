@@ -371,6 +371,22 @@ describe('routine sheet: the Runs log', () => {
     await waitFor(() => expect(toast).toHaveBeenCalledWith('Queued: it runs when the manager’s current turn ends.'))
   })
 
+  it('shows what each run of a replaced job cost on its row', () => {
+    const turn = (id: string, minutes: number, tokensUsed?: number) => ({ id, at: at(minutes), outcome: 'done' as const, summary: `Sample check ${id}`,
+      destination: { kind: 'message' as const, label: 'Posted in “Sample goal”', managerId: 'm1', messageId: id }, ...(tokensUsed ? { tokensUsed } : {}) })
+    open(brief({
+      id: 'job:j1', enabled: false,
+      source: { kind: 'manager-job', managerId: 'm1', jobId: 'j1' },
+      trigger: { kind: 'interval', everyMinutes: 240, label: 'every 4 hours' },
+      target: { kind: 'ask-manager', prompt: 'check my PRs' },
+      conversion: { status: 'applied', appliedChoice: 'gate', appliedAt: at(0), tokensThisWeek: 0, tokensPerRun: 0, nothingShare: null, signal: null },
+      runs: [turn('t2', 240, 184_000), turn('t1', 480, 36_000), turn('t0', 720)],
+      week: { ...WEEK, runs: 3, done: 3 },
+    }))
+    const tokens = [...document.querySelectorAll('[data-slot="routine-runs"] [data-slot="routine-run-tokens"]')].map((el) => el.textContent)
+    expect(tokens).toEqual([' · 184 k tokens', ' · 36 k tokens'])
+  })
+
   it('offers no toggle when every run did something', () => {
     open(brief({ runs: [launched], week: { ...WEEK, runs: 1, done: 1 } }))
     expect(screen.queryByRole('button', { name: /quiet checks/ })).toBeNull()
