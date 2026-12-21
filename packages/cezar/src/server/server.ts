@@ -1918,9 +1918,9 @@ export function createAppParts(deps: ServerDeps) {
   /** The project's folder in the routine scripts store: its registry id, the boot project's real one. */
   const scriptProjectKey = async (project: ProjectContext) => (project === bootContext ? await resolveBootProject() : project.id);
   /** A routine never runs a script from a checkout's `.ai/cezar/` or a task worktree: it moves into the store. */
-  const adoptScripts = async <P extends Parameters<typeof pinPrepare>[0]>(project: ProjectContext, prepare: P, agentHeader: string | undefined): Promise<P> => {
+  const adoptScripts = async <P extends Parameters<typeof pinPrepare>[0]>(project: ProjectContext, prepare: P, agentHeader: string | undefined, from?: { runId?: string; branches?: readonly string[] }): Promise<P> => {
     if (!runsProjectScript(prepare.run, project.root)) return prepare;
-    const adopted = await adoptPrepareScripts(prepare, { root: project.root, project: await scriptProjectKey(project), author: scriptAuthor(agentHeader) });
+    const adopted = await adoptPrepareScripts(prepare, { root: project.root, project: await scriptProjectKey(project), author: scriptAuthor(agentHeader), ...(from ? { from } : {}) });
     return { ...prepare, run: adopted.prepare.run };
   };
   // Account management needs the machine; a phone gets only the managed subset below.
@@ -5843,14 +5843,15 @@ export function createAppParts(deps: ServerDeps) {
       const kept = sent.prepare && fanOut && sent.prepare.fanOut === undefined
         ? { ...sent, prepare: { ...sent.prepare, fanOut, output: 'json' as const, ...(current.prepare?.maxItemsPerRound ? { maxItemsPerRound: current.prepare.maxItemsPerRound } : {}) } }
         : sent;
+      // Prepare scripts (spec 2026-12-15-automation-prepare-scripts § Safety): only the local cockpit
+      // writes one; enabling or changing an enabled one approves it as it is now, pinning its files.
+      // Judged on what was SENT: moving a script into the store is never a change or an approval.
+      const prepareChanged = canonicalJson(kept.prepare ?? null) !== canonicalJson(current.prepare ? withoutPins(current.prepare) : null);
       let body = kept;
-      if (kept.prepare && scriptWritesAllowed()) {
+      if (kept.prepare && prepareChanged && scriptWritesAllowed()) {
         try { body = { ...kept, prepare: await adoptScripts(c.get('project'), kept.prepare, c.req.header(AGENT_HEADER)) }; }
         catch (error) { return c.json({ error: error instanceof Error ? error.message : String(error) }, 400); }
       }
-      // Prepare scripts (spec 2026-12-15-automation-prepare-scripts § Safety): only the local cockpit
-      // writes one; enabling or changing an enabled one approves it as it is now, pinning its files.
-      const prepareChanged = canonicalJson(body.prepare ?? null) !== canonicalJson(current.prepare ? withoutPins(current.prepare) : null);
       if (prepareChanged && !scriptWritesAllowed()) return c.json({ error: SCRIPT_REMOTE_REFUSAL }, 409);
       const agent = fromAgent(c.req.header(AGENT_HEADER));
       const enabling = body.enabled === true && !current.enabled;
@@ -12370,12 +12371,13 @@ export function createAppParts(deps: ServerDeps) {
     prepareV1: prepareAutomationRoutes(scriptWritesAllowed, scriptBaseRef, prepareLifecycle, automationContextById, () => deps.apiUrl?.() ?? process.env.CEZ_API_URL),
     // Typed by name: inlining this family pushes createAppParts past TS7056.
     scriptsV1: routineScriptsRoutes({
-      scriptWritesAllowed, scriptBaseRef, lifecycle: prepareLifecycle, otherProject: automationContextById,
+      scriptWritesAllowed, lifecycle: prepareLifecycle, otherProject: automationContextById,
+      projectIds: async () => (await listProjects()).filter((entry) => entry.status !== 'missing').map((entry) => entry.id),
       projectKey: scriptProjectKey,
       onChanged: (project, automationId, revision) => { emitAutomationChange(project, automationId, revision); automationsChanged(); },
     }) as RoutineScriptsRoutes,
     conversionV1: automationConversionRoutes({
-      adoptScripts: (project, prepare, by) => adoptScripts(project, prepare, by),
+      adoptScripts: (project, prepare, by, from) => adoptScripts(project, prepare, by, from),
       scriptWritesAllowed,
       timeZone: localTimeZone,
       otherProject: automationContextById,

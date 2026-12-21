@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { PrepareLifecycle } from '../automations/prepare-lifecycle.ts';
-import { settledPush } from '../automations/script-store.ts';
+import { readStoreFile, settledPush, sha256 } from '../automations/script-store.ts';
+import { AutomationStore } from '../automations/store.ts';
 import { RunStore } from '../runs/store.ts';
 import type { RunManager } from '../workflows/run.ts';
 import { apiRequest } from './loopback-request.testkit.ts';
@@ -96,6 +97,54 @@ describe('routine scripts API', () => {
     expect(await pinOf()).toEqual(mine);
     const history = await read(await apiRequest(server, `/api/v1/routine-scripts/history?path=${encodeURIComponent(path)}`));
     expect(history.commits.map((c: any) => c.author.kind)).toEqual(['manager', 'you', 'you']);
+  });
+
+  it('never approves an agent-changed legacy script when an enabled routine is renamed', async () => {
+    const legacy = join(root, '.ai/cezar/scripts/gate.sh');
+    writeFileSync(legacy, 'echo approved\n');
+    const server = app();
+    const created = (await read(await apiRequest(server, '/api/v1/automations', json(routine('bash scripts/other.sh'))))).automation;
+    // A routine saved before the store existed: enabled, pinned on its checkout script.
+    const automations = AutomationStore.open(join(root, '.ai/cezar'));
+    const current = automations.get(created.id)!;
+    const { id, revision, createdAt, updatedAt, ...rest } = current;
+    void createdAt; void updatedAt;
+    const pins = [{ path: '.ai/cezar/scripts/gate.sh', sha256: sha256('echo approved\n') }];
+    const seeded = automations.update(id, revision, { ...rest, enabled: true, prepare: { run: 'bash .ai/cezar/scripts/gate.sh', pins } });
+    writeFileSync(legacy, 'echo changed by an agent\n');
+
+    const definition = (await read(await apiRequest(server, `/api/v1/automations/${id}`))).automation;
+    const { id: _id, revision: _rev, createdAt: _c, updatedAt: _u, ...editable } = definition;
+    void _id; void _rev; void _c; void _u;
+    const renamed = await apiRequest(server, `/api/v1/automations/${id}`, json({ ...editable, prepare: { run: 'bash .ai/cezar/scripts/gate.sh' }, name: 'Renamed gate', expectedRevision: seeded.revision }, 'PUT'));
+    expect(renamed.status).toBe(200);
+    const after = (await read(renamed)).automation;
+    expect(after.prepare.run).toBe('bash .ai/cezar/scripts/gate.sh');
+    expect(after.prepare.pins).toEqual(pins);
+    expect(after.enabled).toBe(true);
+  });
+
+  it('restores one of two scripts in a command without touching the other', async () => {
+    writeFileSync(join(root, '.ai/cezar/scripts/b.sh'), 'echo b\n');
+    const server = app();
+    const run = 'bash .ai/cezar/scripts/a.sh && bash .ai/cezar/scripts/b.sh';
+    const created = (await read(await apiRequest(server, '/api/v1/automations', json(routine(run))))).automation;
+    const worktree = join(root, '.ai/cezar/worktrees/task-1/.ai/cezar/scripts');
+    mkdirSync(worktree, { recursive: true });
+    writeFileSync(join(worktree, 'a.sh'), 'echo a\n');
+    const copies = await read(await apiRequest(server, `/api/v1/routine-scripts/copies?id=${created.id}`));
+    expect(copies.path).toBe('.ai/cezar/scripts/a.sh');
+    expect((await apiRequest(server, '/api/v1/routine-scripts/restore', json({ id: created.id, copyId: copies.copies[0].id }))).status).toBe(200);
+    const after = (await read(await apiRequest(server, `/api/v1/automations/${created.id}`))).automation;
+    const [a, b] = [...after.prepare.run.matchAll(/CEZ_SCRIPTS_DIR\/([^"]+)/g)].map((m) => m[1]);
+    expect(readStoreFile(a)?.toString()).toBe('echo a\n');
+    expect(readStoreFile(b)?.toString()).toBe('echo b\n');
+  });
+
+  it('refuses agents pushing or changing git settings', async () => {
+    const server = app();
+    expect((await apiRequest(server, '/api/v1/routine-scripts/git/push', { method: 'POST', headers: { 'x-cez-agent': 'task' } })).status).toBe(409);
+    expect((await apiRequest(server, '/api/v1/routine-scripts/git/settings', json({ autoPush: false }, 'PUT', { 'x-cez-agent': 'manager demo' }))).status).toBe(409);
   });
 
   it('refuses the store from a hosted cockpit', async () => {

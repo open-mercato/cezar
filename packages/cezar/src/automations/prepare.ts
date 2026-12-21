@@ -582,6 +582,40 @@ function storePins(run: string): PreparePin[] {
   });
 }
 
+/** Every pin list of a prepare (its own and each project's), rewritten by `edit`; an unpinned prepare stays unpinned. */
+function editPins(prepare: AutomationPrepare, edit: (pins: PreparePin[]) => PreparePin[]): AutomationPrepare {
+  if (!prepare.pins) return prepare;
+  const byProject = prepare.pinsByProject
+    ? { pinsByProject: Object.fromEntries(Object.entries(prepare.pinsByProject).map(([id, pins]) => [id, edit(pins)])) }
+    : {};
+  return { ...prepare, pins: edit(prepare.pins), ...byProject };
+}
+
+/**
+ * Approve stored scripts as given (`~scripts/<path>` → sha256), keeping every other pin as it was:
+ * approving one stored script never approves a pending change to another file.
+ */
+export function approveStoreScripts(prepare: AutomationPrepare, approved: Record<string, string>): AutomationPrepare {
+  const keys = new Map(Object.entries(approved).map(([path, sha256]) => [STORE_PIN_PREFIX + path, sha256]));
+  return editPins(prepare, (pins) => [...pins.filter((pin) => !keys.has(pin.path)), ...[...keys].map(([path, sha256]) => ({ path, sha256 }))]);
+}
+
+/**
+ * A script moved from a project path into the store keeps the approval it had: its pin moves to the
+ * store key with the same hash. A file whose content had changed since approval stays pending.
+ */
+export function carryScriptPins(prepare: AutomationPrepare, moves: ReadonlyArray<{ from: string; to: string }>): AutomationPrepare {
+  return editPins(prepare, (pins) => {
+    let next = pins;
+    for (const move of moves) {
+      const old = next.find((pin) => pin.path === move.from);
+      next = next.filter((pin) => pin.path !== move.from && pin.path !== STORE_PIN_PREFIX + move.to);
+      if (old) next = [...next, { path: STORE_PIN_PREFIX + move.to, sha256: old.sha256 }];
+    }
+    return next;
+  });
+}
+
 function withPins(prepare: AutomationPrepare, pins: PreparePin[]): AutomationPrepare {
   const all = [...pins, ...storePins(prepare.run)];
   if (all.length > 20) throw new Error('A prepare command may name at most 20 repository files.');

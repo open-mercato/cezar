@@ -15,6 +15,7 @@ import { JobConversionHosts } from '../automations/conversion-store.ts';
 import { RunStore } from '../runs/store.ts';
 import type { RunManager } from '../workflows/run.ts';
 import { inspectScriptFile } from '../automations/conversion-script-file.ts';
+import { readStoreFile } from '../automations/script-store.ts';
 import { apiRequest } from './loopback-request.testkit.ts';
 import { createApp } from './server.ts';
 import { jobRevision } from './automation-conversion-routes.ts';
@@ -1193,10 +1194,33 @@ describe('automation API — conversion to script', () => {
       const copy = join(root, '.ai/cezar/worktrees', runId, inner);
       mkdirSync(dirname(copy), { recursive: true });
       writeFileSync(copy, 'echo "release"\n');
+      // A stale checkout file and another task's copy never win over the converter's own.
+      mkdirSync(join(root, '.ai/cezar/scripts'), { recursive: true });
+      writeFileSync(join(root, inner), 'echo "stale"\n');
+      const other = join(root, '.ai/cezar/worktrees/other-task', inner);
+      mkdirSync(dirname(other), { recursive: true });
+      writeFileSync(other, 'echo "other"\n');
       const applied = await apiRequest(app, `${base}/proposal/apply`, json({}));
       expect(applied.status).toBe(200);
       const { automation } = (await applied.json()) as { automation: { prepare: { run: string } } };
       expect(automation.prepare.run).toMatch(/^bash "\$CEZ_SCRIPTS_DIR\/[^/]+\/release-digest\.sh"$/);
+      const stored = readStoreFile(automation.prepare.run.match(/CEZ_SCRIPTS_DIR\/([^"]+)/)![1]!);
+      expect(stored?.toString()).toBe('echo "release"\n');
+    });
+
+    it('waits for a never-landed script when only another task has a copy', async () => {
+      seed();
+      const app = server();
+      const inner = '.ai/cezar/scripts/release-digest.sh';
+      const { put } = await startAndPropose(app, {
+        scriptFiles: [{ path: inner, branch: 'cez/converter' }],
+        change: { prepare: { run: `bash ${inner}`, output: 'text', agentWhen: 'always' }, prompt: 'Summarise:\n{{script.output}}', schedules: [{ type: 'cron', expr: '0 9 * * 1-5' }] },
+      });
+      expect(put.status).toBe(200);
+      const other = join(root, '.ai/cezar/worktrees/other-task', inner);
+      mkdirSync(dirname(other), { recursive: true });
+      writeFileSync(other, 'echo "other"\n');
+      expect((await apiRequest(app, `${base}/proposal/apply`, json({}))).status).toBe(409);
     });
 
     it('reverts both sides from the replacement routine, unlinks it from the goal, and leaves a paused job paused', async () => {

@@ -20,7 +20,7 @@ import {
 } from '@open-mercato/cezar-contract';
 import { isCredentialName } from '../core/secret-redaction.ts';
 import { AutomationConversionStore, JobConversionHosts } from '../automations/conversion-store.ts';
-import { findScriptCopies } from '../automations/script-store.ts';
+import { converterScriptSource } from '../automations/script-store.ts';
 import { inspectScriptFile, isSafeScriptRelPath } from '../automations/conversion-script-file.ts';
 import {
   collectRunCommands,
@@ -51,7 +51,7 @@ const KEEP_DISMISS_DAYS = 90;
 export interface AutomationConversionRouteDeps {
   scriptWritesAllowed: () => boolean;
   /** Move a proposal's script from the converter's worktree or branch into the scripts store. */
-  adoptScripts?: <P extends AutomationPrepare>(project: ProjectContext, prepare: P, by?: string) => Promise<P>;
+  adoptScripts?: <P extends AutomationPrepare>(project: ProjectContext, prepare: P, by?: string, from?: { runId?: string; branches?: readonly string[] }) => Promise<P>;
   timeZone: () => string;
   startConverterRun: (
     project: ProjectContext,
@@ -846,13 +846,19 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
         return c.json({ error: 'Moving a GitHub or tracker poll onto a schedule needs a script that finds the items.' }, 400);
       }
 
+      // The converter's own copies: its task worktree, then the branches its proposal named.
+      const converterFrom = {
+        runId: proposal.converterRunId,
+        branches: [...new Set((proposal.scriptFiles ?? []).flatMap((file) => (file.branch ? [file.branch] : [])))],
+      };
       // If the proposal references repo script files, they must be present in the checkout so approval can pin them.
       if (proposal.scriptFiles?.length) {
         // A script under `.ai/cezar/scripts/` need not land: a copy on the converter's branch or worktree moves into the store below.
         const missing: typeof proposal.scriptFiles = [];
         for (const file of proposal.scriptFiles) {
+          // Only the converter's own worktree or branch counts, never another task's copy.
+          if (deps.adoptScripts && file.path.startsWith('.ai/cezar/scripts/') && await converterScriptSource(project.root, file.path, converterFrom)) continue;
           if (inspectScriptFile(project.root, file.path, file.branch, { includeContent: false }).landed) continue;
-          if (deps.adoptScripts && file.path.startsWith('.ai/cezar/scripts/') && (await findScriptCopies(project.root, file.path)).length) continue;
           missing.push(file);
         }
         if (missing.length) {
@@ -876,7 +882,7 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
         const schedules = toSchedules ?? job.schedules;
         if (!schedules?.length) return c.json({ error: 'A script for a manager job needs a schedule to run on.' }, 400);
         const proposed = proposal.change!.prepare!;
-        const prepare = deps.adoptScripts ? await deps.adoptScripts(project, proposed, `task ${proposal.converterRunId.slice(0, 8)}`) : proposed;
+        const prepare = deps.adoptScripts ? await deps.adoptScripts(project, proposed, `task ${proposal.converterRunId.slice(0, 8)}`, converterFrom) : proposed;
         const zone = proposal.change?.timeZone ?? job.timeZone;
         const routinePrompt = body.useGate && proposal.choice === 'script' ? (proposal.change?.gatePrompt ?? job.prompt) : (proposal.change?.prompt ?? job.prompt);
         // The routine starts paused: its script waits for the existing approval, like any other.
@@ -920,7 +926,7 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
 
 
       const proposedPrepare = isScriptChange && deps.adoptScripts
-        ? await deps.adoptScripts(project, proposal.change!.prepare!, `task ${proposal.converterRunId.slice(0, 8)}`)
+        ? await deps.adoptScripts(project, proposal.change!.prepare!, `task ${proposal.converterRunId.slice(0, 8)}`, converterFrom)
         : proposal.change?.prepare;
       const nextPrepare = isScriptChange
         ? {

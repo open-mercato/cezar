@@ -23,7 +23,10 @@ export function routineScriptCommand(path: string): string {
 export function routineScriptRefs(command: string): string[] {
   const found = new Set<string>();
   for (const match of command.matchAll(/\$\{?CEZ_SCRIPTS_DIR\}?\/([A-Za-z0-9._\/-]+)/g)) {
-    const path = match[1]!.replace(/[.\/]+$/, '');
+    // Trim trailing dots and slashes by hand: a `[.\/]+$` regex is quadratic on a long run of dots.
+    let end = match[1]!.length;
+    while (end > 0 && (match[1]![end - 1] === '.' || match[1]![end - 1] === '/')) end -= 1;
+    const path = match[1]!.slice(0, end);
     if (routineScriptPathSchema.safeParse(path).success) found.add(path);
   }
   return [...found];

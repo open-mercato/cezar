@@ -6,11 +6,13 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   adoptPrepareScripts,
   attachStoreRemote,
+  converterScriptSource,
   findScriptCopies,
   prepareScriptRefs,
   readStoreFile,
   runsProjectScript,
   scriptsDir,
+  scrubUrls,
   settledPush,
   storeFileAt,
   storeFiles,
@@ -97,14 +99,83 @@ describe('routine scripts store', () => {
     ]);
     expect(prepareScriptRefs(`bash ${inner}`, root)).toEqual([{ kind: 'project', path: inner, exists: false }]);
 
-    const fromBranch = await adoptPrepareScripts({ run: `bash ${inner}` }, { root, project: 'demo', author: you, copy: copies[1]! });
+    const fromBranch = await adoptPrepareScripts({ run: `bash ${inner}` }, { root, project: 'demo', author: you, copy: { path: inner, copy: copies[1]! } });
     expect(readStoreFile(fromBranch.moved[0]!)?.toString()).toBe('echo from branch\n');
+  });
+
+  it('never takes another task’s copy on its own: a missing script stays missing until the user restores one', async () => {
+    const root = project();
+    const other = join(root, '.ai/cezar/worktrees/task-9/.ai/cezar/scripts');
+    mkdirSync(other, { recursive: true });
+    writeFileSync(join(other, 'gate.sh'), 'echo other task\n');
+    const adopted = await adoptPrepareScripts({ run: 'bash .ai/cezar/scripts/gate.sh' }, { root, project: 'demo', author: you });
+    expect(adopted.missing).toEqual(['.ai/cezar/scripts/gate.sh']);
+    expect(readStoreFile('demo/gate.sh')).toBeUndefined();
+  });
+
+  it('applies a picked copy only to the script it was found for', async () => {
+    const root = project();
+    const dir = join(root, '.ai/cezar/scripts');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'b.sh'), 'echo b\n');
+    const copy = { id: 'worktree:task-1', source: 'worktree' as const, ref: 'task-1', sha256: 'f'.repeat(64), size: 7, content: 'echo a\n' };
+    const adopted = await adoptPrepareScripts({ run: 'bash .ai/cezar/scripts/a.sh && bash .ai/cezar/scripts/b.sh' }, { root, project: 'demo', author: you, copy: { path: '.ai/cezar/scripts/a.sh', copy } });
+    expect(adopted.prepare.run).toBe('bash "$CEZ_SCRIPTS_DIR/demo/a.sh" && bash "$CEZ_SCRIPTS_DIR/demo/b.sh"');
+    expect(readStoreFile('demo/a.sh')?.toString()).toBe('echo a\n');
+    expect(readStoreFile('demo/b.sh')?.toString()).toBe('echo b\n');
+  });
+
+  it('rewrites only words that are exactly the script path', async () => {
+    const root = project();
+    const dir = join(root, '.ai/cezar/scripts');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'a.sh'), 'echo a\n');
+    const cases: Array<[string, string]> = [
+      ['bash .ai/cezar/scripts/a.sh > .ai/cezar/scripts/a.sh.out', 'bash "$CEZ_SCRIPTS_DIR/demo/a.sh" > .ai/cezar/scripts/a.sh.out'],
+      ['bash ".ai/cezar/scripts/a.sh"', 'bash "$CEZ_SCRIPTS_DIR/demo/a.sh"'],
+      ['bash -c "bash .ai/cezar/scripts/a.sh"', 'bash -c "bash .ai/cezar/scripts/a.sh"'],
+      ['FOO=.ai/cezar/scripts/a.sh cmd', 'FOO=.ai/cezar/scripts/a.sh cmd'],
+      ['cat x > .ai/cezar/scripts/a.sh', 'cat x > .ai/cezar/scripts/a.sh'],
+    ];
+    for (const [run, expected] of cases) {
+      expect((await adoptPrepareScripts({ run }, { root, project: 'demo', author: you })).prepare.run).toBe(expected);
+    }
+  });
+
+  it('moves the sibling files a script loads, and refuses one that reaches outside its folder', async () => {
+    const root = project();
+    const dir = join(root, '.ai/cezar/scripts');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'main.sh'), 'source "$(dirname "$0")/lib.sh"\nhello\n');
+    writeFileSync(join(dir, 'lib.sh'), 'hello() { echo hi; }\n');
+    writeFileSync(join(dir, 'unrelated.sh'), 'echo no\n');
+    const adopted = await adoptPrepareScripts({ run: 'bash .ai/cezar/scripts/main.sh' }, { root, project: 'demo', author: you });
+    expect(adopted.moved).toEqual(['demo/main.sh']);
+    expect(readStoreFile('demo/lib.sh')?.toString()).toBe('hello() { echo hi; }\n');
+    expect(readStoreFile('demo/unrelated.sh')).toBeUndefined();
+
+    writeFileSync(join(dir, 'up.sh'), 'source "$(dirname "$0")/../shared/lib.sh"\n');
+    await expect(adoptPrepareScripts({ run: 'bash .ai/cezar/scripts/up.sh' }, { root, project: 'demo', author: you })).rejects.toThrow(/outside its folder/);
+  });
+
+  it('takes a converter’s own worktree copy over the checkout, and never another task’s', async () => {
+    const root = project();
+    const inner = '.ai/cezar/scripts/gate.sh';
+    mkdirSync(join(root, '.ai/cezar/scripts'), { recursive: true });
+    writeFileSync(join(root, inner), 'echo stale\n');
+    for (const [id, body] of [['conv-1', 'echo converter\n'], ['task-9', 'echo other\n']]) {
+      mkdirSync(join(root, '.ai/cezar/worktrees', id!, '.ai/cezar/scripts'), { recursive: true });
+      writeFileSync(join(root, '.ai/cezar/worktrees', id!, inner), body!);
+    }
+    const adopted = await adoptPrepareScripts({ run: `bash ${inner}` }, { root, project: 'demo', author: you, from: { runId: 'conv-1' } });
+    expect(readStoreFile(adopted.moved[0]!)?.toString()).toBe('echo converter\n');
+    expect(await converterScriptSource(root, inner, { runId: 'conv-2', branches: ['cez/none'] })).toBeUndefined();
   });
 
   it('reports a missing script with no copy and leaves the command alone', async () => {
     const root = project();
     const adopted = await adoptPrepareScripts({ run: 'bash .ai/cezar/scripts/none.sh' }, { root, project: 'demo', author: you });
-    expect(adopted).toEqual({ prepare: { run: 'bash .ai/cezar/scripts/none.sh' }, moved: [], missing: ['.ai/cezar/scripts/none.sh'] });
+    expect(adopted).toEqual({ prepare: { run: 'bash .ai/cezar/scripts/none.sh' }, moved: [], moves: [], missing: ['.ai/cezar/scripts/none.sh'] });
   });
 
   it('pins a stored script and sees a change to it', async () => {
@@ -129,6 +200,19 @@ describe('routine scripts store', () => {
     await settledPush();
     expect(git(target, 'show', 'cezar-scripts:tests/gate.test.sh')).toBe('bash demo/gate.sh\n');
     expect(await storeGitStatus()).toMatchObject({ kind: 'local', branch: 'cezar-scripts', autoPush: true, ahead: 0, behind: 0, unpushed: [] });
+  });
+
+  it('refuses credentials in an address and hides them in what it shows', async () => {
+    expect(await attachStoreRemote({ kind: 'remote', target: 'https://token123@example.com/demo/scripts.git' })).toMatchObject({ ok: false, error: expect.stringContaining('credentials') });
+    expect(await attachStoreRemote({ kind: 'remote', target: 'ssh://user:secret@example.com/demo.git' })).toMatchObject({ ok: false });
+    expect(scrubUrls('fatal: unable to access https://token123@example.com/x.git')).toBe('fatal: unable to access https://***@example.com/x.git');
+  });
+
+  it('refuses to run git when the store config would run a command', async () => {
+    await writeStoreFile('demo/gate.sh', 'exit 0\n', you);
+    const configPath = join(scriptsDir(), '.git', 'config');
+    writeFileSync(configPath, `${readFileSync(configPath, 'utf8')}[core]\n\tfsmonitor = touch /tmp/never\n`);
+    await expect(writeStoreFile('demo/gate.sh', 'exit 1\n', you)).rejects.toThrow(/core\.fsmonitor/);
   });
 
   it('refuses a folder that is not a repository and an option-like address', async () => {
