@@ -1706,6 +1706,11 @@ export class ManagerEngine {
         notes: [...state.notes, ...state.followups.map((entry) => followupHeadline(entry.line))].slice(-20),
         followups: [],
       }));
+      // An inactive manager handles no wait: each goes back to For you, and reactivating does not hide it again.
+      store.updateState(id, (state) => (Object.values(state.follows).every((follow) => !follow.handedOff) ? state : {
+        ...state,
+        follows: Object.fromEntries(Object.entries(state.follows).map(([key, { handedOff: _handedOff, ...follow }]) => [key, follow])),
+      }));
       this.pushedAttention.delete(id);
       this.addActivityNotice(id, 'Deactivated by you', { change: 'deactivated' });
     } else {
