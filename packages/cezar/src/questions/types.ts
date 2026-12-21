@@ -29,6 +29,8 @@ export interface QuestionProvider {
 
 export interface AnswerOptions {
   reactivate?: boolean;
+  /** Typed by the user in the cockpit, not relayed by a manager (resets the low-disk retry cap). */
+  userTurn?: boolean;
 }
 
 export type QuestionResult =

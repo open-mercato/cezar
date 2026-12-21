@@ -145,8 +145,11 @@ describe('retryLowDiskRefused', () => {
     expect(store.readEvents(id).some((event) => String(event.message ?? '').includes('the disk has room again'))).toBe(true);
     expect(record(id).lowDiskRetries).toBe(1);
     await until(() => ['review', 'done'].includes(record(id).status) && !manager!.isActive(id));
-    // The user's own Continue starts a fresh epoch for the cap.
+    // A Continue a manager forwarded or cezar restarted carries `reply` but is no user turn: the cap holds.
     expect(manager!.continueRun(id, { text: 'one more change', reply: {} }).ok).toBe(true);
+    expect(record(id).lowDiskRetries).toBe(1);
+    // The user's own Continue starts a fresh epoch for the cap.
+    expect(manager!.continueRun(id, { text: 'one more change', reply: {}, userTurn: true }).ok).toBe(true);
     expect(record(id).lowDiskRetries).toBeUndefined();
   }, 40_000);
 
@@ -158,6 +161,12 @@ describe('retryLowDiskRefused', () => {
     expect(record(started.id).worktreePath).toBeDefined();
     const notes = store.readEvents(started.id).filter((event) => String(event.message ?? '').startsWith('cezar retries this task'));
     expect(notes).toHaveLength(1);
+    // The announcement is forgotten once the run is no longer awaiting its retry.
+    const noted = (manager as unknown as { lowDiskRetryNoted: Map<string, number> }).lowDiskRetryNoted;
+    expect(noted.has(started.id)).toBe(true);
+    store.setArchived(started.id, true);
+    await manager!.retryLowDiskRefused();
+    expect(noted.has(started.id)).toBe(false);
   }, 40_000);
 
   it('notes a Continue the retry could not start, and does not count it as retried', async () => {

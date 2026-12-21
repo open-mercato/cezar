@@ -341,6 +341,10 @@ export class DiskGuard {
   async reclaimFor(path: string, targetFreeBytes: number): Promise<DiskReclaim | undefined> {
     if (this.deps.autoReclaim && !await this.deps.autoReclaim().catch(() => true)) return undefined;
     while (this.running) await this.running;
+    // The wait may have been long: a switch turned off meanwhile still wins.
+    if (this.deps.autoReclaim && !await this.deps.autoReclaim().catch(() => true)) return undefined;
+    // Another pass may still have started during that read: queue behind it again.
+    while (this.running) await this.running;
     const probe = this.deps.probe ?? probeDiskSpace;
     const before = probe(path)?.freeBytes;
     const pass = await this.track({

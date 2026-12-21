@@ -283,6 +283,18 @@ describe('runDiskGuard', () => {
 });
 
 describe('DiskGuard', () => {
+  it('reclaimFor re-reads the switch after waiting for a pass in flight', async () => {
+    const w = world({ runs: [run('a', 'done', '2026-01-01T00:00:00Z')], sizes: { a: 2 * GIB }, freeBytes: 0.5 * GIB, thresholds: { minFreePercent: 0, minFreeGb: 0, maxWorktreesGb: 0 } });
+    let on = true;
+    const guard = new DiskGuard({ ...w.deps, autoReclaim: async () => on }, 60_000);
+    const tick = guard.runOnce();
+    const onDemand = guard.reclaimFor('/repo', 5 * GIB);
+    on = false; // switched off while the periodic pass runs
+    await tick;
+    expect(await onDemand).toBeUndefined();
+    expect(w.reclaimCalls).toEqual([]);
+  });
+
   it('reclaimFor removes the oldest finished trees until the target is free, skipping a run about to be retried, and reports what it freed', async () => {
     const error = 'worktree: cannot start — only 1 MB free on the disk holding /repo';
     // A recent refusal is about to be retried and keeps its tree; one past the retry window does not.

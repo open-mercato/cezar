@@ -671,6 +671,9 @@ interface SendMessageOptions {
 interface ContinueRunOptions {
   /** The user's own Continue (the route): it answers `askRequestId`, or flags open cards as replied-in-chat. */
   reply?: { askRequestId?: string };
+  /** Typed by the user directly (cockpit Continue, a question answer), not forwarded by a manager
+   *  or restarted by cezar: a fresh epoch for the low-disk retry cap. */
+  userTurn?: boolean;
   text?: string;
   images?: PastedContent[];
   runner?: RunnerId;
@@ -6207,6 +6210,7 @@ export class RunManager {
    */
   async retryLowDiskRefused(now = Date.now()): Promise<number> {
     if (this.disposed) return 0;
+    this.pruneLowDiskRetryNoted(now);
     let retried = 0;
     for (const run of this.store.listRuns()) {
       if (!isLowDiskRetryable(run, now) || this.active.has(run.id) || this.starting.has(run.id)) continue;
@@ -6236,6 +6240,17 @@ export class RunManager {
     return retried;
   }
 
+  /** Forget announced retries of runs that are gone, archived, settled otherwise, or past their
+   *  retry window or cap — only a refused run awaiting its retry needs the entry. */
+  private pruneLowDiskRetryNoted(now = Date.now()): void {
+    for (const runId of this.lowDiskRetryNoted.keys()) {
+      const run = this.store.getRun(runId);
+      // A live run may be between its two checks of one refusal: its entry still dedupes the note.
+      if (this.active.has(runId) || this.starting.has(runId)) continue;
+      if (!run || !isLowDiskRetryable(run, now)) this.lowDiskRetryNoted.delete(runId);
+    }
+  }
+
   /** Below the disk floor, reclaim finished worktrees before this run is refused for it, and say
    *  so in its history (disk-space.ts `ensureDiskRoom`). Never throws. */
   private async makeDiskRoom(runId: string, path: string | undefined): Promise<void> {
@@ -6249,6 +6264,7 @@ export class RunManager {
         const attempt = (run.lowDiskRetries ?? 0) + 1;
         // Worktree creation and the step launch both check before one refusal: note it once.
         if (this.lowDiskRetryNoted.get(runId) === attempt) return;
+        this.pruneLowDiskRetryNoted();
         this.lowDiskRetryNoted.set(runId, attempt);
         this.store.appendEvent(runId, {
           type: 'note',
@@ -7588,9 +7604,8 @@ export class RunManager {
     internal: { freshSessionAllowed?: boolean } = {},
   ): { ok: boolean; error?: string } {
     const result = this.startContinuation(runId, opts, deferForCapacity, internal);
-    // The user's own Continue (the route always passes `reply`) is a fresh epoch for the
-    // low-disk retry cap, like `autoResumeAttempts`.
-    if (result.ok && opts.reply && this.store.getRun(runId)?.lowDiskRetries !== undefined) {
+    // A direct user turn is a fresh epoch for the low-disk retry cap, like `autoResumeAttempts`.
+    if (result.ok && opts.userTurn && this.store.getRun(runId)?.lowDiskRetries !== undefined) {
       this.store.updateRun(runId, { lowDiskRetries: undefined });
       this.lowDiskRetryNoted.delete(runId);
     }
