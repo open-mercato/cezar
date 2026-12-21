@@ -420,9 +420,8 @@ export function createReviewPublishReceipts(deps: ReviewPublishDeps) {
     const target = resolveReviewCardTarget({
       aboutPrs: [...(candidate?.about ?? []), ...(ask.about ?? [])].flatMap((ref) => 'pr' in ref ? [ref.pr] : []),
       prUrls: [review.prUrl, candidate?.preview?.prUrl].filter((url): url is string => url !== undefined),
-      text: subjects,
     });
-    const pr = 'error' in target ? undefined : githubReviewPrRef(target.url);
+    const pr = 'error' in target ? undefined : target.pr;
     const prNumber = 'error' in target ? undefined : target.number;
     const saved = {
       ...latest,
@@ -447,6 +446,7 @@ export function createReviewPublishReceipts(deps: ReviewPublishDeps) {
       if (workspace && !deps.publish) deps.closeWorkspace(scope);
       return receipt.taskQuestionKey ? settleLinkedAsk(scope, receipt) : { message };
     }
+    if ('error' in target) return { error: target.error, status: 409 };
 
     const threadPr = threads ? githubReviewPrRef(threads.prUrl) : undefined;
     if (threads) {
@@ -459,7 +459,6 @@ export function createReviewPublishReceipts(deps: ReviewPublishDeps) {
       }
     }
     const declaredNumber = prNumber ?? threadPr?.number;
-    if ('error' in target) return { error: target.error, status: 409 };
     const candidateRef = candidate?.source.kind === 'task' ? `${candidate.source.projectId}/${candidate.source.runId}` : undefined;
     const refs = new Set([
       review.report, candidateRef,
@@ -474,12 +473,11 @@ export function createReviewPublishReceipts(deps: ReviewPublishDeps) {
     const proposedUrl = pr?.url ?? threadPr?.url;
     // The task may provide evidence of the exact reviewed commit. When it no
     // longer exists, an independent saved draft can still pin its own commit.
-    const number = declaredNumber;
-    const hint = { number, url: proposedUrl, headSha: review.reviewHeadSha };
+    const hint = { number: declaredNumber, url: proposedUrl, headSha: review.reviewHeadSha };
     const taskPin = report ? await deps.pin?.(scope, report, hint) : undefined;
     const fallback = !report || (taskPin && 'error' in taskPin && taskPin.missingTask && !taskQuestionKey && !linked && !threads && !authorize?.queued);
     const pinned = fallback && deps.locate
-      ? await deps.locate(scope, hint, projectId ?? target.projectHint)
+      ? await deps.locate(scope, hint, projectId)
       : taskPin;
     if (deps.publish && !pinned && !report) {
       return { error: 'This review card does not identify a GitHub pull request.', status: 409 };

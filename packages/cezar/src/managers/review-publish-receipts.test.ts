@@ -443,7 +443,8 @@ describe('review publish receipt', () => {
     deps.pin = undefined;
     const locate = vi.fn(async (_scope: unknown, hint: unknown, project?: string) => {
       expect(hint).toEqual({ number: 42, url: prUrl, headSha: undefined });
-      expect(project).toBe('widget');
+      // The prUrl's repository decides the project, never a chip in the text.
+      expect(project).toBeUndefined();
       return { prUrl, headSha: 'a'.repeat(40), liveHead: true as const, projectId: 'widget' };
     });
     const publish = vi.fn<NonNullable<ReviewPublishDeps['publish']>>(async () => ({ reviewUrl, submittedAt: '2026-12-03T10:01:07.000Z' }));
@@ -452,6 +453,60 @@ describe('review publish receipt', () => {
     expect(receiptFrom(await service.mutate(scope, { operation: 'submit', answer, preview }, async () => undefined)))
       .toMatchObject({ status: 'posting', action: 'approve', prNumber: 42, prUrl });
     expect(locate).toHaveBeenCalledOnce();
+  });
+
+  it('lets no text chip pick the project for a same-numbered PR', async () => {
+    const { deps } = fixture();
+    const questions = [{
+      header: 'Publish',
+      question: 'Approve [[pr:gadget/42]]? It mirrors [[pr:widget/42]].',
+      options: [{ label: 'Post' }, { label: 'Discard' }],
+    }];
+    const ambiguous = 'This pull request number matches more than one GitHub repository. The card needs a repository link.';
+    const projects: (string | undefined)[] = [];
+    const locate = vi.fn(async (_scope: unknown, hint: { url?: string }, project?: string) => {
+      projects.push(project);
+      return hint.url ? { prUrl, headSha: 'a'.repeat(40), liveHead: true as const, projectId: 'widget' } : { error: ambiguous };
+    });
+    const publish = vi.fn<NonNullable<ReviewPublishDeps['publish']>>(async () => ({ reviewUrl, submittedAt: '2026-12-03T10:01:07.000Z' }));
+    deps.taskQuestions = async () => [];
+    deps.pin = undefined;
+    const answer = 'Publish: Post selected\nPost items: none · state: approve · body: skip';
+    // A chip from another project with the same number: the prUrl's repository still decides.
+    const linked = { kind: 'review' as const, prUrl, body: 'Exact synthetic summary.' };
+    let card: ManagerMessage = { ...asked, ask: { questions, about: [{ pr: 42 }], preview: linked } };
+    deps.goalMessage = () => card;
+    deps.persist = (_scope, message) => (card = message);
+    const service = createReviewPublishReceipts({ ...deps, locate, publish });
+    expect(receiptFrom(await service.mutate(scope, { operation: 'submit', answer, preview: linked }, async () => undefined)))
+      .toMatchObject({ status: 'posting', prNumber: 42, prUrl, projectId: 'widget' });
+    // No prUrl and no task: every project is searched, and an ambiguous number refuses.
+    const unlinked = { kind: 'review' as const, body: 'Exact synthetic summary.' };
+    card = { ...asked, ask: { questions, about: [{ pr: 42 }], preview: unlinked } };
+    const second = fixture();
+    second.deps.taskQuestions = async () => [];
+    second.deps.pin = undefined;
+    second.deps.goalMessage = () => card;
+    expect(await createReviewPublishReceipts({ ...second.deps, locate, publish })
+      .mutate(scope, { operation: 'submit', answer, preview: unlinked }))
+      .toMatchObject({ status: 409, error: ambiguous });
+    expect(projects).toEqual([undefined, undefined]);
+  });
+
+  it('refuses a card whose about and prUrl conflict without locating or posting', async () => {
+    const { deps } = fixture();
+    const preview = { kind: 'review' as const, prUrl, body: 'Exact synthetic summary.' };
+    deps.goalMessage = () => ({ ...asked, ask: { questions: asked.ask!.questions, about: [{ pr: 41 }], preview } });
+    deps.taskQuestions = async () => [];
+    deps.pin = undefined;
+    const locate = vi.fn();
+    const publish = vi.fn();
+    const service = createReviewPublishReceipts({ ...deps, locate, publish });
+    expect(await service.mutate(scope, {
+      operation: 'submit', answer: 'Publish: Post selected\nPost items: none · state: approve · body: skip', preview,
+    })).toMatchObject({ status: 409, error: expect.stringContaining('#41') });
+    expect(locate).not.toHaveBeenCalled();
+    expect(publish).not.toHaveBeenCalled();
   });
 
   it('refuses empty Comment and Request changes without posting, and discards without GitHub work', async () => {
