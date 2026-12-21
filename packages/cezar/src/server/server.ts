@@ -109,7 +109,7 @@ import { REVIEW_WORKFLOW } from '../managers/pr-review.ts';
 import { routeSay } from '../managers/say-route.ts';
 import { cachedGoalPrContext } from '../managers/goal-prs.ts';
 import { goalRunRefs, managerJobCostOf, managerJobTurns, resolveGoalTasks } from '../managers/routines.ts';
-import { createReviewApproval, FORGE_QUEUED_AT_HEADER, proveDesktopReviewListener, reviewActionTarget, reviewApprovalError, REVIEW_COCKPIT_ERROR } from './review-approval.ts';
+import { createReviewApproval, FORGE_QUEUED_AT_HEADER, proveDesktopReviewListener, reviewActionTarget, reviewApprovalError, REVIEW_COCKPIT_ERROR, type ReviewTarget } from './review-approval.ts';
 import { createReviewPublishReceipts, unconfirmedReviewReceiptIds, type ApprovedReview, type ReviewReceiptScope, type ReviseCard, type RevisionStart } from '../managers/review-publish-receipts.ts';
 import {
   createReviewPublishTask, hasReviewPublishRemote, matchingReviewers, matchesReviewPublishState,
@@ -2134,7 +2134,7 @@ export function createAppParts(deps: ServerDeps) {
     previewSecret: deps.devReviewSecret,
     previewOnly: isLocalReviewTrial,
     hosted: () => !isLocallyDeployed(),
-    hostedForge: (prUrl) => reviewPostingTask.canAct(prUrl),
+    hostedForge: (prUrl) => reviewPostingTask.canRead(prUrl),
   });
 
   const readForgeProjectRegistration = (id: string) => {
@@ -6879,10 +6879,22 @@ export function createAppParts(deps: ServerDeps) {
     .post('/runs/:id/review-receipts/:requestId', paramZodValidator(taskReviewReceiptParamSchema), jsonZodValidator(goalReviewReceiptInputSchema), async (c) => {
       const input = c.req.valid('json');
       const { id: runId, requestId: askId } = c.req.valid('param');
-      // Retry, redo and post-comment act on the card's own stored PR, never a client URL.
-      const storedPrUrl = c.get('project').store.getRun(runId)?.asks?.find((ask) => ask.requestId === askId)
-        ?.reviewPublication?.receipt.prUrl;
-      const authorize = await reviewApproval.authority(c, reviewActionTarget(input, storedPrUrl));
+      // A hosted check reads the card's own stored PR, never a URL from the request body.
+      const storedAsk = () => {
+        const run = c.get('project').store.getRun(runId);
+        const ask = run?.asks?.find((row) => row.requestId === askId);
+        return run && ask ? { run, ask } : undefined;
+      };
+      const authorize = await reviewApproval.authority(c, reviewActionTarget(input, {
+        receiptPrUrl: () => storedAsk()?.ask.reviewPublication?.receipt.prUrl,
+        cardPrUrl: async () => {
+          const stored = storedAsk();
+          if (!stored) return undefined;
+          const project = c.get('project');
+          const projectId = project === bootContext ? await resolveBootProject() : project.id;
+          return (stored.ask.preview ?? await readTaskDrafts(projectId, project.dataDir, stored.run, stored.ask))?.prUrl;
+        },
+      }));
       if (!authorize) return c.json({ error: REVIEW_COCKPIT_ERROR }, 403);
       const refusal = reviewApprovalError(authorize, input);
       if (refusal) return c.json({ error: refusal }, 403);
@@ -8663,7 +8675,13 @@ export function createAppParts(deps: ServerDeps) {
     return resolveForge(await getRepoInfo(root), liveInTrial)
       ?? (process.env.CEZ_DRY_RUN === '1' && !liveInTrial ? createGithubDriver(root, { host: 'github.com', owner: 'mock', repo: 'repo' }) : null);
   };
-  const canWriteForge = (c: Context, prUrl?: string) => reviewApproval.canWrite(c, prUrl);
+  const canWriteForge = (c: Context, prUrl?: ReviewTarget) => reviewApproval.canWrite(c, prUrl);
+  // The merge panel's PR, from the project's own remote: a hosted check never reads a client-chosen URL.
+  const projectPrUrl = async (root: string, number: number) => {
+    const remote = (await getRepoInfo(root))?.remote;
+    const parsed = remote ? parseRemote(remote) : null;
+    return parsed ? `https://${parsed.host}/${parsed.owner}/${parsed.repo}/pull/${number}` : undefined;
+  };
   const prChangesParams = z.object({ number: z.coerce.number().int().positive().safe() });
   const prChangesQuery = z.object({ refresh: queryValue.refine((v) => v === undefined || v === '1') });
   // Serialize validation and persistence per project: a slow Connect cannot resurrect a
@@ -9152,7 +9170,7 @@ export function createAppParts(deps: ServerDeps) {
       paramZodValidator(mergeNumberParams, { message: 'invalid pull request number' }),
       jsonZodValidator(githubMergeInputSchema, { message: 'invalid merge request' }),
       async (c) => {
-        if (!await canWriteForge(c, c.req.valid('json').url)) return c.json({ error: 'Your computer is unavailable to merge this pull request.' }, 403);
+        if (!await canWriteForge(c, () => projectPrUrl(c.get('project').root, c.req.valid('param').number))) return c.json({ error: 'Your computer is unavailable to merge this pull request.' }, 403);
         if (isLocalReviewTrial() && !trialMerge()) return c.json({ error: 'Merging is unavailable in this preview.' }, 409);
         const project = c.get('project');
         const repoRoot = project.root;
@@ -11280,8 +11298,12 @@ export function createAppParts(deps: ServerDeps) {
       const { id, messageId } = c.req.valid('param');
       const input = c.req.valid('json');
       const stored = managerStore.message(id, messageId);
-      const storedPrUrl = stored?.kind === 'assistant' ? stored.reviewPublishReceipt?.prUrl : undefined;
-      const authorize = await reviewApproval.authority(c, reviewActionTarget(input, storedPrUrl));
+      // A hosted check reads the card's own stored PR, never a URL from the request body.
+      const authorize = await reviewApproval.authority(c, reviewActionTarget(input, {
+        receiptPrUrl: () => stored?.kind === 'assistant' ? stored.reviewPublishReceipt?.prUrl : undefined,
+        cardPrUrl: async () => stored?.kind === 'assistant'
+          ? (await managerEngine.withStoredDrafts(id, [stored]))[0]?.ask?.preview?.prUrl : undefined,
+      }));
       if (!authorize) {
         return c.json({ error: REVIEW_COCKPIT_ERROR }, 403);
       }

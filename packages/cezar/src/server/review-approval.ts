@@ -41,16 +41,19 @@ export function createReviewApproval(
     previewSecret?: string | undefined;
     previewOnly?: () => boolean;
     hosted?: () => boolean;
-    /** Whether this process's own GitHub credentials can act on the pull request at this URL. */
+    /** Whether this process's own GitHub credentials can read the pull request at this URL. */
     hostedForge?: (prUrl: string) => Promise<boolean>;
   } = {},
 ) {
   // A hosted process acts with its own GitHub credentials, only when they reach the card's pull request.
-  const hostedAuthority = async (target: string | undefined, lease: AuthorizeReview) =>
-    target && await sessions.hostedForge?.(target).catch(() => false) ? lease : statusOnly;
+  const hostedAuthority = async (target: ReviewTarget, lease: AuthorizeReview) => {
+    const url = typeof target === 'function' ? await target().catch(() => undefined) : target;
+    return url && await sessions.hostedForge?.(url).catch(() => false) ? lease : statusOnly;
+  };
   const approval = {
-    /** `target` is the pull request the action is about; a hosted cockpit acts only on one its credentials reach. */
-    async authority(c: Context, target?: string): Promise<AuthorizeReview | undefined> {
+    /** `target` is the pull request the action is about, resolved by the server and only on a hosted
+     * cockpit; a hosted cockpit acts only on one its credentials reach. */
+    async authority(c: Context, target?: ReviewTarget): Promise<AuthorizeReview | undefined> {
       if (isManager(c)) return undefined;
       const previewOnly = sessions.previewOnly?.() === true;
       const hosted = sessions.hosted?.() === true;
@@ -83,18 +86,25 @@ export function createReviewApproval(
       return approved;
     },
   };
-  return { ...approval, canWrite: async (c: Context, target?: string) => {
+  return { ...approval, canWrite: async (c: Context, target?: ReviewTarget) => {
     const lease = await approval.authority(c, target);
     return lease === approved || lease === queuedApproval;
   } };
 }
 
-/** The pull request a hosted cockpit must reach before it acts on this click; none for reads and discards. */
-export function reviewActionTarget(input: GoalReviewReceiptInput, storedPrUrl?: string): string | undefined {
+/** A pull request URL the server derives itself (never from the request body), resolved only when needed. */
+export type ReviewTarget = string | undefined | (() => Promise<string | undefined>);
+
+/** The pull request a hosted cockpit must reach before it acts on this click, read from the stored
+ * card (its draft for a submit, its receipt for retry/redo/post-comment); none for reads and discards. */
+export function reviewActionTarget(
+  input: GoalReviewReceiptInput,
+  stored: { receiptPrUrl?: () => string | undefined; cardPrUrl?: () => Promise<string | undefined> },
+): ReviewTarget {
   if (input.operation === 'check' || input.operation === 'next') return undefined;
-  if (input.operation !== 'submit') return storedPrUrl;
+  if (input.operation !== 'submit') return async () => stored.receiptPrUrl?.();
   const choice = reviewPublishChoice(input.answer);
-  return choice && choice.action !== 'discard' ? input.preview?.prUrl : undefined;
+  return choice && choice.action !== 'discard' ? async () => stored.cardPrUrl?.() : undefined;
 }
 
 /** Keep an unverified click on the original card, with its exact selection available to retry. */

@@ -46,7 +46,11 @@ function fixture(origin = localOrigin, sessions: NonNullable<Parameters<typeof c
   app.post('/merge', async (c) => c.json({ writable: await approval.canWrite(c, (await c.req.json()).url) }));
   app.post('/confirm', async (c) => {
     const input = goalReviewReceiptInputSchema.parse(await c.req.json());
-    const authorize = await approval.authority(c, reviewActionTarget(input, approved.receipt.prUrl));
+    const authorize = await approval.authority(c, reviewActionTarget(input, {
+      // Stands in for the stored card: its draft names the PR the fixture's preview shows.
+      receiptPrUrl: () => approved.receipt.prUrl,
+      cardPrUrl: async () => input.operation === 'submit' ? input.preview?.prUrl : undefined,
+    }));
     if (!authorize) return c.json({ error: 'Requires user approval' }, 403);
     const reason = reviewApprovalError(authorize, input);
     if (reason) return c.json({ error: reason }, 403);
