@@ -1,4 +1,4 @@
-import { QueryClientProvider } from '@tanstack/react-query'
+import { onlineManager, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter, useLocation, useNavigate } from 'react-router'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
@@ -6,14 +6,15 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { createQueryClient } from '@/api/query-client'
 import { scheduleTimingIssue, type AutomationDetailResponse, type AutomationLogRecord, type ManagerSummary, type Routine as ReadModelRoutine, type WorkflowsResponse } from '@open-mercato/cezar-api-client'
 
-import { getAutomationLog, getAutomationScript, retryAutomationReceipt, tryPrepareScript } from '@/api/client'
+import { ApiError, getAutomationLog, getAutomationScript, retryAutomationReceipt, tryPrepareScript } from '@/api/client'
 import { createGoal } from '@/api/goals'
 import { toast } from '@/components/ui/toaster'
 
 import { RoutineSheet, RoutineWhen } from './routine-detail'
 import type { Attention } from './routines-model'
 import { RoutinesPage } from './routines-page'
-import { readRoutineAutomation, routineFromReadModel, useRoutineActions, useWorkspaceRoutines, type Routine, type RoutineActions, type WorkspaceRoutines } from './routines-source'
+import { GoalRoutineSidecard, goalRoutineHref } from './goal/goal-routines'
+import { projectWorkflows, readRoutineAutomation, routineFromReadModel, useRoutineActions, useWorkspaceRoutines, type Routine, type RoutineActions, type WorkspaceRoutines } from './routines-source'
 
 vi.mock('@open-mercato/cezar-api-client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@open-mercato/cezar-api-client')>()
@@ -122,6 +123,15 @@ function open(routine: Routine, actions = mockActions(), onOpen = vi.fn(), selec
 
 describe('routine sheet: every chip of the sentence is editable', () => {
   afterEach(cleanup)
+
+  it('names the inline steps an automation runs instead of the quick-task fallback', () => {
+    vi.mocked(projectWorkflows).mockClear()
+    const { chip } = open(brief({ target: { kind: 'run-task', projectId: 'notes', workflow: 'quick-task', prompt: 'Summarise the notes.',
+      steps: [{ id: 'sum', name: 'Summarise', skill: 'sample-summary' }, { id: 'test', check: true }] } }))
+    expect(chip('routine-chip-workflow').textContent).toBe('run its 2 steps')
+    expect(document.querySelector('[data-slot="routine-steps"]')?.textContent).toContain('1. Summarise · sample-summary2. test · check')
+    expect(projectWorkflows).not.toHaveBeenCalled()
+  })
 
   it('reads a goal routine with no saved report as a summary', () => {
     const { chip } = open(brief())
@@ -548,6 +558,48 @@ describe('goal routine scripts', () => {
     }))
   })
 
+  it('approves a script automation with a skill step in another project while the browser reports offline', async () => {
+    // The cockpit is on loopback: a browser "offline" must not pause its reads as an endless "Reading…".
+    onlineManager.setOnline(false)
+    try {
+      const definition = scriptDefinition({ run: 'echo "[]"', agentWhen: 'output', output: 'json' }, 'Review {{item.key}}', false)
+      vi.mocked(readRoutineAutomation).mockResolvedValueOnce({ automation: { ...definition.automation, id: 'b7', revision: 11,
+        task: { prompt: 'Review {{item.key}}', steps: [{ id: 'review', name: 'Review the item', prompt: '{{task}}', skill: 'sample-review' }] } } })
+      vi.mocked(getAutomationScript).mockResolvedValueOnce({ files: [] })
+      vi.mocked(projectWorkflows).mockClear()
+      const { actions } = open(brief({
+        id: 'automation:site:b7', enabled: false,
+        source: { kind: 'automation', projectId: 'site', automationId: 'b7', automationKind: 'schedule' },
+        target: { kind: 'run-task', projectId: 'site', workflow: 'quick-task', steps: [{ id: 'review', name: 'Review the item', skill: 'sample-review' }],
+          prompt: 'Review {{item.key}}', prepareMode: 'script-agent', scriptApprovalRequired: true },
+      }))
+      expect(await screen.findByText('echo "[]"')).toBeTruthy()
+      expect(getAutomationScript).toHaveBeenCalledWith('b7', 'site')
+      expect(screen.queryByText('Reading the command and repository files…')).toBeNull()
+      // It runs its own steps: the box lists them and looks up no `quick-task` workflow.
+      expect(document.querySelector('[data-slot="routine-steps"]')?.textContent).toContain('1. Review the item · sample-review')
+      expect(document.querySelector('[data-slot="routine-workflow"]')).toBeNull()
+      expect(projectWorkflows).not.toHaveBeenCalled()
+      const approve = screen.getByRole<HTMLButtonElement>('button', { name: 'Approve script' })
+      await waitFor(() => expect(approve.disabled).toBe(false))
+      fireEvent.click(approve)
+      fireEvent.click(screen.getByRole('button', { name: 'Press again to turn it on' }))
+      await waitFor(() => expect(actions.setOn).toHaveBeenCalledWith(expect.objectContaining({ id: 'automation:site:b7' }), true, { revision: 11, pins: [] }))
+    } finally {
+      onlineManager.setOnline(true)
+    }
+  })
+
+  it('says a script read failed, with a retry, instead of reading forever', async () => {
+    vi.mocked(readRoutineAutomation).mockResolvedValueOnce(scriptDefinition({ run: 'bash scripts/sample.sh', agentWhen: 'never' }, '', false))
+    vi.mocked(getAutomationScript).mockRejectedValueOnce(new ApiError(409, 'Could not read the sample files.'))
+    open(brief({ enabled: false, target: { kind: 'run-task', projectId: 'notes', workflow: 'quick-task', prompt: '', prepareMode: 'script', scriptApprovalRequired: true } }))
+    expect(await screen.findByText(/Could not read the sample files\./)).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Reload files' })).toBeTruthy()
+    expect(screen.queryByText('Reading the command and repository files…')).toBeNull()
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Approve script' }).disabled).toBe(true)
+  })
+
   it.each([true, false])('offers Run it again when script approval is %s', async approved => {
     vi.mocked(readRoutineAutomation).mockResolvedValueOnce(scriptDefinition({
       run: 'bash scripts/sample.sh', agentWhen: 'never', ...(approved ? { pins: [] } : {}),
@@ -813,5 +865,85 @@ describe('routine action editor navigation', () => {
     const attention = document.querySelector<HTMLElement>('[data-slot="routine-attention"]')!
     fireEvent.click(await within(attention).findByRole('button', { name: 'Run it again' }))
     expect(actions.runNow).toHaveBeenCalledWith(routine)
+  })
+})
+
+describe('goal routine side card (opened in the manager, not the Routines page)', () => {
+  afterEach(cleanup)
+
+  const costly = (id: string, name: string) => brief({
+    id,
+    name,
+    source: { kind: 'manager-job', managerId: 'm1', jobId: id.slice(4) },
+    trigger: { kind: 'interval', everyMinutes: 240, label: 'every 4 hours' },
+    target: { kind: 'ask-manager', prompt: 'check my PRs' },
+  })
+
+  function renderGoal(routines: Routine[], search: string, actions = mockActions()) {
+    vi.mocked(useRoutineActions).mockReturnValue(actions)
+    vi.mocked(useWorkspaceRoutines).mockReturnValue({ routines, projects: [], canEditScripts: true, loading: false, automationsOff: false })
+    function Goal() {
+      const location = useLocation()
+      const navigate = useNavigate()
+      return <>
+        <output data-testid="location">{location.pathname + location.search}</output>
+        <button data-testid="deep-link" onClick={() => void navigate(goalRoutineHref(location.pathname, location.search, 'job:j2'))}>Deep link</button>
+        <button data-testid="switch-edit" onClick={() => void navigate(goalRoutineHref(location.pathname, location.search, 'job:j2', 'edit'))}>Switch</button>
+        <GoalRoutineSidecard manager={workspace} />
+      </>
+    }
+    render(<QueryClientProvider client={createQueryClient()}><MemoryRouter initialEntries={[`/ws/m1/goals/daily${search}`]}><Goal /></MemoryRouter></QueryClientProvider>)
+  }
+
+  it('builds an in-place link that keeps the goal page and its other params', () => {
+    expect(goalRoutineHref('/ws/m1/goals/daily', '?tab=all&action=edit', 'job:j1')).toBe('/ws/m1/goals/daily?tab=all&routine=job%3Aj1')
+    expect(goalRoutineHref('/ws/m1/goals/daily', '', 'job:j1', 'edit')).toBe('/ws/m1/goals/daily?routine=job%3Aj1&action=edit')
+  })
+
+  it('opens the routine beside the goal with a link to the full page, and closes back to the chat', async () => {
+    renderGoal([costly('job:j1', 'First synthetic job')], '?routine=job:j1')
+    const sheet = screen.getByRole('dialog')
+    expect(within(sheet).getByText('First synthetic job')).toBeTruthy()
+    expect(within(sheet).getByRole('link', { name: 'Open in Routines' }).getAttribute('href')).toBe('/ws/m1/routines?routine=job%3Aj1')
+    expect(screen.getByTestId('location').textContent).toBe('/ws/m1/goals/daily?routine=job:j1')
+    fireEvent.click(within(sheet).getByRole('button', { name: 'Close' }))
+    await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('/ws/m1/goals/daily'))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  })
+
+  it('switches to another routine on a new deep link while the card is open', async () => {
+    renderGoal([costly('job:j1', 'First synthetic job'), costly('job:j2', 'Second synthetic job')], '?routine=job:j1')
+    expect(within(screen.getByRole('dialog')).getByText('First synthetic job')).toBeTruthy()
+    fireEvent.click(screen.getByTestId('deep-link'))
+    const sheet = screen.getByRole('dialog')
+    expect(await within(sheet).findByText('Second synthetic job')).toBeTruthy()
+    await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('/ws/m1/goals/daily?routine=job%3Aj2'))
+  })
+
+  it('leads "See the overlap" to the Routines page, where the overlap shows', () => {
+    renderGoal([costly('job:j1', 'First synthetic job'), costly('job:j2', 'Second synthetic job')], '?routine=job:j1')
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'See the overlap' }))
+    expect(screen.getByTestId('location').textContent).toBe('/ws/m1/routines')
+  })
+
+  it('keeps the newly opened routine’s edit action when an old routine’s save finishes', async () => {
+    const actions = mockActions()
+    let finishSave!: () => void
+    vi.mocked(actions.edit).mockImplementationOnce(() => new Promise(resolve => { finishSave = resolve }))
+    vi.mocked(readRoutineAutomation).mockResolvedValueOnce(scriptDefinition({ run: 'echo sample', agentWhen: 'never', pins: [] }))
+    const script = brief({ target: { kind: 'run-task', projectId: 'notes', workflow: 'quick-task', prompt: '', prepareMode: 'script' } })
+    renderGoal([script, costly('job:j2', 'Second synthetic job')], `?routine=${script.id}&action=edit`, actions)
+    fireEvent.change(await screen.findByLabelText('Script command'), { target: { value: 'echo revised' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save action' }))
+    expect(actions.edit).toHaveBeenCalledOnce()
+    fireEvent.click(screen.getByTestId('switch-edit'))
+    expect(screen.getByTestId('location').textContent).toBe('/ws/m1/goals/daily?routine=job%3Aj2&action=edit')
+    await act(async () => finishSave())
+    expect(screen.getByTestId('location').textContent).toBe('/ws/m1/goals/daily?routine=job%3Aj2&action=edit')
+  })
+
+  it('leaves a new-routine link to the Routines page', () => {
+    renderGoal([costly('job:j1', 'First synthetic job')], '?routine=new')
+    expect(screen.queryByRole('dialog')).toBeNull()
   })
 })

@@ -85,6 +85,9 @@ export type RoutineSource =
   | { kind: 'job'; managerId: string; job: ManagerJob }
   | { kind: 'automation'; projectId: string; projectName: string; automationId: string; automationKind: AutomationKind }
 
+/** An automation's inline step (no workflow name), as the read model lists it. */
+export type RoutineStep = NonNullable<Extract<ReadModelRoutine['target'], { kind: 'run-task' }>['steps']>[number]
+
 export interface Routine {
   /** The read model's id: `job:<jobId>` or `automation:<projectId>:<automationId>`. */
   id: string
@@ -101,7 +104,7 @@ export interface Routine {
   pending: boolean
   /** The sentence's three parts: when → what → how it reports. */
   when: string
-  what: { kind: 'ask'; prompt: string } | { kind: 'task'; workflow: string; project: string; prompt: string; prepareMode?: 'script' | 'script-agent' }
+  what: { kind: 'ask'; prompt: string } | { kind: 'task'; workflow: string; project: string; prompt: string; prepareMode?: 'script' | 'script-agent'; steps?: RoutineStep[] }
   report: RoutineReport
   /** The "when" as the sheet's picker reads it; `null` when it is not one pickable schedule. */
   whenValue: When | null
@@ -228,7 +231,7 @@ export function routineFromReadModel(routine: ReadModelRoutine, workspace: Manag
     what: target.kind === 'ask-manager'
       ? { kind: 'ask', prompt: target.prompt }
       : { kind: 'task', workflow: target.workflow, project: (target.projectIds?.length ? target.projectIds : [target.projectId]).map((id) => projectNames.get(id) ?? id).join(', '), prompt: target.prompt,
-          ...(target.prepareMode ? { prepareMode: target.prepareMode } : {}) },
+          ...(target.prepareMode ? { prepareMode: target.prepareMode } : {}), ...(target.steps?.length ? { steps: target.steps } : {}) },
     report: REPORT[routine.reportMode],
     whenValue: whenValueOf(routine.trigger),
     raw,

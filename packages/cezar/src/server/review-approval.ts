@@ -41,20 +41,31 @@ export function createReviewApproval(
     previewSecret?: string | undefined;
     previewOnly?: () => boolean;
     hosted?: () => boolean;
+    /** Whether this process's own GitHub credentials can read the pull request at this URL. */
+    hostedForge?: (prUrl: string) => Promise<boolean>;
   } = {},
 ) {
+  // A hosted process acts with its own GitHub credentials, only when they reach the card's pull request.
+  const hostedAuthority = async (target: ReviewTarget, lease: AuthorizeReview) => {
+    const url = typeof target === 'function' ? await target().catch(() => undefined) : target;
+    return url && await sessions.hostedForge?.(url).catch(() => false) ? lease : statusOnly;
+  };
   const approval = {
-    async authority(c: Context): Promise<AuthorizeReview | undefined> {
+    /** `target` is the pull request the action is about, resolved by the server and only on a hosted
+     * cockpit; a hosted cockpit acts only on one its credentials reach. */
+    async authority(c: Context, target?: ReviewTarget): Promise<AuthorizeReview | undefined> {
       if (isManager(c)) return undefined;
       const previewOnly = sessions.previewOnly?.() === true;
       const hosted = sessions.hosted?.() === true;
       const queuedAt = c.req.header(FORGE_QUEUED_AT_HEADER);
       if (relayDeviceId()) {
         if (!relayApprovalCurrent()) return undefined;
-        if (hosted || previewOnly) return statusOnly;
-        if (queuedAt === undefined) return approved;
+        if (previewOnly) return statusOnly;
+        if (queuedAt === undefined) return hosted ? hostedAuthority(target, approved) : approved;
         const age = Date.now() - Number(queuedAt);
-        return /^\d{13}$/.test(queuedAt) && age >= -60_000 && age <= 15 * 60_000 ? queuedApproval : undefined;
+        const lease = /^\d{13}$/.test(queuedAt) && age >= -60_000 && age <= 15 * 60_000 ? queuedApproval : undefined;
+        if (hosted) return lease ? hostedAuthority(target, lease) : statusOnly;
+        return lease;
       }
       if (queuedAt !== undefined) return undefined;
       const origin = c.req.header('origin');
@@ -67,17 +78,33 @@ export function createReviewApproval(
       }
       if (c.req.header('sec-fetch-site') !== 'same-origin'
         || !['cors', 'same-origin'].includes(c.req.header('sec-fetch-mode') ?? '')) return undefined;
-      // The ingress authenticates access to the hosted cockpit. It has no binding
-      // to the user's computer, so the hosted process cannot become the executor.
-      if (hosted || !directLoopback(c)) return statusOnly;
+      // The ingress authenticates access to the hosted cockpit, not the user's computer: a hosted
+      // process acts only with its own GitHub credentials, the same ones its tasks already use.
+      if (hosted) return previewOnly ? statusOnly : hostedAuthority(target, approved);
+      if (!directLoopback(c)) return statusOnly;
       if (previewOnly && (sessions.desktopSecret || !matchesSecret(c.req.header('x-cezar-dev-review'), sessions.previewSecret))) return statusOnly;
       return approved;
     },
   };
-  return { ...approval, canWrite: async (c: Context) => {
-    const lease = await approval.authority(c);
+  return { ...approval, canWrite: async (c: Context, target?: ReviewTarget) => {
+    const lease = await approval.authority(c, target);
     return lease === approved || lease === queuedApproval;
   } };
+}
+
+/** A pull request URL the server derives itself (never from the request body), resolved only when needed. */
+export type ReviewTarget = string | undefined | (() => Promise<string | undefined>);
+
+/** The pull request a hosted cockpit must reach before it acts on this click, read from the stored
+ * card (its draft for a submit, its receipt for retry/redo/post-comment); none for reads and discards. */
+export function reviewActionTarget(
+  input: GoalReviewReceiptInput,
+  stored: { receiptPrUrl?: () => string | undefined; cardPrUrl?: () => Promise<string | undefined> },
+): ReviewTarget {
+  if (input.operation === 'check' || input.operation === 'next') return undefined;
+  if (input.operation !== 'submit') return async () => stored.receiptPrUrl?.();
+  const choice = reviewPublishChoice(input.answer);
+  return choice && choice.action !== 'discard' ? async () => stored.cardPrUrl?.() : undefined;
 }
 
 /** Keep an unverified click on the original card, with its exact selection available to retry. */

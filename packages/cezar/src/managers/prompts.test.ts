@@ -175,6 +175,8 @@ describe('goal checklist items', () => {
     expect(prompt).toContain('stays in this goal');
     expect(prompt).toContain('cez-manager propose-split');
     expect(prompt).toContain('--approved <that card\'s id>');
+    // Asked for its own goal: goal create files it there, never a split card as well.
+    expect(prompt).toContain('that request is the approval, so never also raise a split card for it');
     expect(goalChatPrompt(goal, '[cezar] routine failed')).not.toContain('stays in this goal');
     expect(managerSystemPrompt(manager(''), [])).toContain('ask with cez-manager propose-split first');
   });

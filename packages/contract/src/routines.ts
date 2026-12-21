@@ -3,6 +3,7 @@ import { automationEventSchema, automationKindSchema } from './automations.ts';
 import { automationScheduleSchema } from './automation-schedule.ts';
 import { trackerAutomationEventSchema } from './tracker.ts';
 import { goalChecklistPriorityItemSchema, goalSummarySchema, goalTaskEntrySchema } from './goals.ts';
+import { deriveTaskState, type TaskStateInput } from './task-state.ts';
 
 /**
  * Routine read model over existing manager jobs and project automations (no storage rewrite).
@@ -24,6 +25,24 @@ export const routineOutcomeSchema = z.enum([
   'queued',
 ]);
 export type RoutineOutcome = z.infer<typeof routineOutcomeSchema>;
+
+/** A launched run's outcome, from its task's state: the read model and the cockpit's live refresh share it. */
+export function routineOutcomeOfTask(run: TaskStateInput): RoutineOutcome {
+  switch (deriveTaskState(run)) {
+    case 'queued':
+      return 'queued';
+    case 'in_progress':
+    case 'waiting_on_you':
+      return 'running';
+    case 'done':
+    case 'closed_after_inactivity':
+      return 'done';
+    case 'failed':
+      return 'failed';
+    case 'cancelled':
+      return 'cancelled';
+  }
+}
 
 export const routineReportModeSchema = z.enum(['every', 'failure', 'silent']);
 export type RoutineReportMode = z.infer<typeof routineReportModeSchema>;
@@ -80,6 +99,8 @@ export const routineTargetSchema = z.discriminatedUnion('kind', [
     kind: z.literal('run-task'),
     projectId: z.string(),
     workflow: z.string(),
+    /** Inline steps the automation runs instead of `workflow` (which then reads `quick-task`). */
+    steps: z.array(z.object({ id: z.string(), name: z.string().optional(), skill: z.string().optional(), check: z.literal(true).optional() })).optional(),
     prompt: z.string(),
     prepareMode: z.enum(['script', 'script-agent']).optional(),
     /** A routine across projects: every project it covers, `projectId` first. */

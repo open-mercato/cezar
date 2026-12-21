@@ -1,6 +1,6 @@
 import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
 import { CalendarClockIcon, CombineIcon, PanelRightOpenIcon, PauseIcon, PlayIcon, PlusIcon, RepeatIcon, TerminalIcon, Trash2Icon } from 'lucide-react'
-import { useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router'
 
 import { goalQueryKeys } from '@/api/goals'
@@ -15,11 +15,11 @@ import { cn, isHttpUrl } from '@/lib/utils'
 import type { ManagerSummary } from '@open-mercato/cezar-api-client'
 
 import { useNewViewPhone } from '../new-view-shell'
-import { newRoutinePath, routinePath, workspaceChatPath } from '../paths'
-import type { When } from '../routines-model'
+import { newRoutinePath, routinePath, routinesPath, workspaceChatPath } from '../paths'
+import { attentionOf, findOverlaps, readKeptApart, type When } from '../routines-model'
 import { RowMenu, type RowMenuItem } from '../row-menu'
 import { RunNowButton } from '../run-now-button'
-import { RoutineWhen, whenText } from '../routine-detail'
+import { RoutineSheet, RoutineWhen, whenText } from '../routine-detail'
 import { editableWhen, everyText, useRoutineActions, useWorkspaceRoutines, type Routine, type RoutineActions, type RoutineRun } from '../routines-source'
 import { attachSuggestions, combineCandidates, readDismissed, unlinkedRoutines, writeDismissed } from './goal-routine-attach'
 import { AttachRoutinesDialog, CombineRoutinesDialog, type OutsideProject, type OutsideRoutine } from './goal-routine-dialogs'
@@ -89,6 +89,85 @@ export function GoalAttachExisting({ manager, goalId, goalTitle }: { manager: Ma
   const close = () => setParams((current) => { const next = new URLSearchParams(current); next.delete(ATTACH_ROUTINE_PARAM); return next }, { replace: true, state: location.state })
   if (!open) return null
   return <AttachRoutinesDialog open onOpenChange={(next) => { if (!next) close() }} goalId={goalId} goalTitle={goalTitle} routines={unlinked} suggested={false} actions={actions} outside={outside} outsideEmpty={empty} outsideMore={more} connecting={update.isPending} onConnect={connect} />
+}
+
+/** The search param that opens one routine in the goal's side card instead of the Routines page. */
+export const GOAL_ROUTINE_PARAM = 'routine'
+const GOAL_ROUTINE_ACTION = 'action'
+type GoalRoutineAction = 'edit'
+
+/** A link to one routine that stays on the current manager page and opens it in the side card. */
+export function goalRoutineHref(pathname: string, search: string, id: string, action?: GoalRoutineAction): string {
+  const next = new URLSearchParams(search)
+  next.set(GOAL_ROUTINE_PARAM, id)
+  if (action) next.set(GOAL_ROUTINE_ACTION, action)
+  else next.delete(GOAL_ROUTINE_ACTION)
+  return `${pathname}?${next.toString()}`
+}
+
+function useGoalRoutineHref() {
+  const { pathname, search } = useLocation()
+  return useCallback((id: string, action?: GoalRoutineAction) => goalRoutineHref(pathname, search, id, action), [pathname, search])
+}
+
+/**
+ * One routine in a side card beside the goal's chat, opened by GOAL_ROUTINE_PARAM: the same detail as
+ * the Routines page, closed back to the chat. A new deep link switches it.
+ */
+export function GoalRoutineSidecard({ manager }: { manager: ManagerSummary }) {
+  const data = useWorkspaceRoutines(manager)
+  const actions = useRoutineActions(manager)
+  const location = useLocation()
+  const [params, setParams] = useSearchParams()
+  const liveParams = useRef<URLSearchParams | null>(null)
+  useEffect(() => {
+    liveParams.current = params
+    return () => { liveParams.current = null }
+  }, [params])
+  const href = useGoalRoutineHref()
+  const navigate = useNavigate()
+  const raw = params.get(GOAL_ROUTINE_PARAM)
+  // A new routine is drafted on the Routines page; only an existing one opens here.
+  const selected = raw && raw !== 'new' ? raw : null
+  const action = params.get(GOAL_ROUTINE_ACTION)
+  const attention = useMemo(() => {
+    const routine = selected ? data.routines.find((candidate) => candidate.id === selected) : undefined
+    return routine ? attentionOf(routine, findOverlaps(data.routines, readKeptApart())) : null
+  }, [data.routines, selected])
+  const update = (change: (next: URLSearchParams) => void) => setParams((current) => {
+    const next = new URLSearchParams(current)
+    change(next)
+    return next
+  }, { replace: true, state: location.state })
+  // Saving is async: a save from routine A's editor must not clear the action of the routine opened
+  // since. Read the live params (the functional setter sees the render's), like the Routines page.
+  const closeEdit = (routineId: string) => {
+    const current = liveParams.current
+    if (!current || current.get(GOAL_ROUTINE_PARAM) !== routineId || current.get(GOAL_ROUTINE_ACTION) !== 'edit') return
+    const next = new URLSearchParams(current)
+    next.delete(GOAL_ROUTINE_ACTION)
+    liveParams.current = next
+    setParams(next, { replace: true, state: location.state })
+  }
+  if (!selected) return null
+  return (
+    <RoutineSheet
+      workspace={manager}
+      data={data}
+      actions={actions}
+      selected={selected}
+      goalId={null}
+      attention={attention}
+      editAction={action === 'edit'}
+      onCloseAction={() => closeEdit(selected)}
+      onClose={() => update((next) => { next.delete(GOAL_ROUTINE_PARAM); next.delete(GOAL_ROUTINE_ACTION) })}
+      onOpen={(id) => update((next) => { next.set(GOAL_ROUTINE_PARAM, id); next.delete(GOAL_ROUTINE_ACTION) })}
+      // The overlap view lives on the Routines page, whose goal groups open unfolded.
+      onShowOverlap={() => void navigate(routinesPath(manager.id))}
+      fullPageHref={(id) => routinePath(manager.id, id)}
+      routineHref={(id) => href(id)}
+    />
+  )
 }
 
 const OUTSIDE_PROJECTS_READ = 8
@@ -308,15 +387,20 @@ function History({ routine }: { routine: Routine }) {
 
 function RoutineCard({ manager, routine, actions }: { manager: ManagerSummary; routine: Routine; actions: RoutineActions }) {
   const navigate = useNavigate()
+  const location = useLocation()
   const phone = useNewViewPhone()
   const card = useRef<HTMLDivElement>(null)
+  const href = useGoalRoutineHref()
   const [menuOpen, setMenuOpen] = useState(false)
   const [mode, setMode] = useState<'idle' | 'edit' | 'remove'>('idle')
   const inactive = Boolean(manager.inactive)
   const state = goalRoutineState(routine, inactive)
   const primary = goalRoutinePrimary(routine, inactive)
-  const open = routinePath(manager.id, routine.id)
-  const editAction = `${open}&action=edit`
+  // Opened in the goal's side card; "Open in Routines" (⋯ and the card) leaves for the full page.
+  const open = href(routine.id)
+  const editAction = href(routine.id, 'edit')
+  const fullPage = routinePath(manager.id, routine.id)
+  const go = (to: string) => void navigate(to, { state: location.state })
   const script = routine.what.kind === 'task' ? routine.what.prepareMode : undefined
   const run = (work: () => Promise<unknown>, done: string, failed: string) => {
     work().then(() => toast(done), (error: unknown) => toast(error instanceof Error ? error.message : failed, { tone: 'danger' }))
@@ -340,19 +424,19 @@ function RoutineCard({ manager, routine, actions }: { manager: ManagerSummary; r
   if (!routine.pending && !routine.pausedWithGoal && state !== 'inactive') {
     items.push(routine.on
       ? { key: 'pause', label: 'Pause', icon: PauseIcon, slot: 'goal-routine-menu-pause', disabled: actions.busy, onSelect: () => run(() => actions.setOn(routine, false), `“${routine.title}” is paused.`, 'Could not pause it') }
-      : { key: 'resume', label: script ? 'Review script' : 'Resume', icon: PlayIcon, slot: 'goal-routine-menu-resume', disabled: actions.busy, onSelect: () => script ? void navigate(editAction) : run(() => actions.setOn(routine, true), onText, 'Could not turn it on') })
+      : { key: 'resume', label: script ? 'Review script' : 'Resume', icon: PlayIcon, slot: 'goal-routine-menu-resume', disabled: actions.busy, onSelect: () => script ? go(editAction) : run(() => actions.setOn(routine, true), onText, 'Could not turn it on') })
   }
   if (when) items.push({ key: 'edit', label: 'Edit schedule', icon: CalendarClockIcon, slot: 'goal-routine-menu-edit', disabled: actions.busy, onSelect: () => setMode('edit') })
   if (source.kind === 'automation' && source.automationKind === 'schedule') {
-    items.push({ key: 'action', label: 'Edit what runs', icon: TerminalIcon, slot: 'goal-routine-menu-action', onSelect: () => void navigate(editAction) })
+    items.push({ key: 'action', label: 'Edit what runs', icon: TerminalIcon, slot: 'goal-routine-menu-action', onSelect: () => go(editAction) })
   }
-  items.push({ key: 'open', label: 'Open in Routines', icon: PanelRightOpenIcon, slot: 'goal-routine-menu-open', onSelect: () => void navigate(open) })
+  items.push({ key: 'open', label: 'Open in Routines', icon: PanelRightOpenIcon, slot: 'goal-routine-menu-open', onSelect: () => void navigate(fullPage) })
   items.push({ key: 'remove', label: 'Remove…', icon: Trash2Icon, slot: 'goal-routine-menu-remove', destructive: true, separated: true, onSelect: () => setMode('remove') })
   return (
     <div ref={card} data-slot="goal-panel-routine" data-state={state} className={cn('rounded-xl border px-3 py-2.5', state === 'pending' ? 'border-pending/40 bg-pending/10' : state === 'failed' ? 'border-danger/40' : 'border-border')}>
       <div className="flex min-w-0 items-center gap-2">
         <RepeatIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
-        <Link to={open} className="min-w-0 flex-1 truncate text-ui font-medium hover:underline" title={routine.title}>{routine.title}</Link>
+        <Link to={open} state={location.state} data-slot="goal-routine-open" className="min-w-0 flex-1 truncate text-ui font-medium hover:underline" title={routine.title}>{routine.title}</Link>
         <RowMenu label={`More for “${routine.title}”`} title={routine.title} items={items} open={menuOpen} onOpenChange={setMenuOpen} reveal="opacity-100" triggerSlot="goal-routine-menu" className="-my-1 size-6 text-soft-foreground" />
       </div>
       <div className="mt-1"><StateLabel state={state} /></div>
@@ -386,7 +470,7 @@ function RoutineCard({ manager, routine, actions }: { manager: ManagerSummary; r
       {mode === 'idle' && primary ? (
         <div data-slot="goal-routine-primary" className="mt-2 flex flex-wrap items-center gap-2">
           {script && (primary === 'approve' || primary === 'resume' || primary === 'run-again') ? (
-            <Link to={primary === 'run-again' ? open : editAction} className={BUTTON}>{primary === 'run-again' ? 'View runs' : 'Review script'}</Link>
+            <Link to={primary === 'run-again' ? open : editAction} state={location.state} className={BUTTON}>{primary === 'run-again' ? 'View runs' : 'Review script'}</Link>
           ) : primary === 'approve' ? (
             <Button size="sm" disabled={actions.busy} onClick={() => run(() => actions.setOn(routine, true), `“${routine.title}” is on.`, 'Could not turn it on')}>Approve</Button>
           ) : primary === 'resume' ? (

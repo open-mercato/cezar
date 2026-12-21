@@ -29,7 +29,7 @@ function harness(env: Record<string, string> = {}, manager: Record<string, unkno
       if (String(url).endsWith('/managers/m1')) return Response.json({ id: 'm1', ...manager });
       if (String(url).includes('/messages?pending=1')) return Response.json({ messages: pending, hasMore: false });
       if (String(url).endsWith('/actions')) return Response.json(actionsReply ?? { actionId: 'a1', status: 'pending' }, { status: 201 });
-      if (String(url).endsWith('/tasks')) return Response.json({ projectId: 'alpha', runId: 'new', ...(body?.fromMessage ? { forwarded: { messageId: 'u1', chars: 20_000, attachments: 1, skipped: ['huge.mov'] } } : {}), ...(body?.dispatch ? { notice: 'dispatch ignored: alpha runs tasks in place' } : {}) }, { status: 201 });
+      if (String(url).endsWith('/tasks')) return Response.json({ projectId: 'alpha', runId: 'new', ...(body?.fromMessage ? { forwarded: { messageId: 'u1', chars: 20_000, attachments: 1, skipped: ['huge.mov'] } } : {}), ...(body?.dispatch ? { notice: 'dispatch ignored: alpha runs tasks in place' } : {}), ...(body?.pr ? { runId: 'fix-run', continued: { kind: 'fix', prNumber: body.pr } } : {}) }, { status: 201 });
       if (String(url).endsWith('/task-message')) return Response.json({ ok: true, ...(body?.fromMessage ? { forwarded: { messageId: 'u1', chars: 20_000, attachments: 0 } } : {}) });
       if (String(url).endsWith('/task-cancel')) return Response.json({ runId: body?.runId, cancelled: true, status: 'cancelled', children: ['c1', 'c2'] });
       if (String(url).endsWith('/task-switch') || (String(url).endsWith('/task-retry') && body?.runner)) {
@@ -60,6 +60,21 @@ describe('cez manager', () => {
     const { run, calls } = harness();
     expect(await run('task', 'create', '--project', 'alpha', '--runner', 'claude', '--account', 'claude-second', 'Review it')).toBe(0);
     expect(calls.at(-1)?.body).toMatchObject({ runner: 'claude', agentProfile: 'claude-second', task: 'Review it' });
+  });
+
+  it('task create passes --pr and --new, says when it continued an existing task, and refuses both together', async () => {
+    const { run, calls, logs, errors } = harness();
+    expect(await run('task', 'create', '--project', 'alpha', '--pr', '#12', 'Handle the edge cases')).toBe(0);
+    expect(calls.at(-1)?.body).toMatchObject({ pr: 12 });
+    expect(logs[0]).toBe('continued: no new task — sent to the existing fix task for PR #12; rerun with --new to force a fresh task');
+    expect(await run('task', 'create', '--project', 'alpha', '--new', 'Fix findings on PR #12')).toBe(0);
+    expect(calls.at(-1)?.body).toMatchObject({ new: true });
+    expect(calls.at(-1)?.body).not.toHaveProperty('pr');
+    const before = calls.length;
+    expect(await run('task', 'create', '--project', 'alpha', '--pr', '12', '--new', 'x')).not.toBe(0);
+    expect(await run('task', 'create', '--project', 'alpha', '--pr', 'abc', 'x')).not.toBe(0);
+    expect(calls.slice(before).some((call) => call.url.endsWith('/tasks'))).toBe(false);
+    expect(errors.join('\n')).toContain('--pr takes a pull request number');
   });
 
   it('prints attention and tasks', async () => {
