@@ -9,6 +9,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, fstatSync, mkdirSync, openSync, readFileSync, realpathSync } from 'node:fs';
 import { readdir, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import {
   PREPARE_OUTPUT_DEFAULT_KB,
@@ -302,6 +303,9 @@ export function prepareEnv(options: {
   lastWorkAt?: string;
   projectDir: string;
   stateDir: string;
+  projectId?: string;
+  apiUrl?: string;
+  replay?: boolean;
 }): NodeJS.ProcessEnv {
   return {
     ...buildCheckEnv(process.env),
@@ -313,6 +317,9 @@ export function prepareEnv(options: {
     CEZ_LAST_WORK_AT: options.lastWorkAt ?? '',
     CEZ_PROJECT_DIR: options.projectDir,
     CEZ_STATE_DIR: options.stateDir,
+    ...(options.projectId ? { CEZ_PROJECT_ID: options.projectId } : {}),
+    ...(options.apiUrl ? { CEZ_API_URL: options.apiUrl } : {}),
+    ...(options.replay ? { CEZ_REPLAY: '1' } : {}),
   };
 }
 
@@ -347,6 +354,55 @@ export async function preparePlace(root: string, dataDir: string, cwd: PrepareIn
     throw new Error(`could not create a worktree at ${ref} for the script`);
   }
   return { dir, cleanup };
+}
+
+/** Files a branch changed since it left `base` (deletions included), or undefined without a merge-base. */
+export async function branchChangedFiles(root: string, base: string, branchSha: string): Promise<Set<string> | undefined> {
+  const mergeBase = await gitRun(root, ['merge-base', '--end-of-options', base, branchSha]);
+  const from = mergeBase.stdout.trim();
+  if (!mergeBase.ok || !/^[a-f0-9]{40,64}$/.test(from)) return undefined;
+  const diff = await gitRun(root, ['diff', '--name-only', '--no-renames', '-z', from, branchSha]);
+  return diff.ok ? new Set(diff.stdout.split('\0').filter(Boolean)) : undefined;
+}
+
+/**
+ * A commit of `baseSha` with `paths` as `branchSha` has them: the tree once the branch lands. Built
+ * in a throwaway index with a fixed identity and date, so the same inputs give the same sha.
+ */
+export async function overlayCommit(root: string, baseSha: string, branchSha: string, paths: readonly string[]): Promise<string> {
+  const index = join(tmpdir(), `cez-overlay-${randomUUID()}.index`);
+  const env = {
+    ...process.env, GIT_INDEX_FILE: index,
+    GIT_AUTHOR_NAME: 'cezar', GIT_AUTHOR_EMAIL: 'cezar@localhost', GIT_AUTHOR_DATE: '@1 +0000',
+    GIT_COMMITTER_NAME: 'cezar', GIT_COMMITTER_EMAIL: 'cezar@localhost', GIT_COMMITTER_DATE: '@1 +0000',
+  };
+  const run = (args: string[]) => new Promise<{ ok: boolean; stdout: string }>((done) => {
+    execFile('git', args, { cwd: root, env, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, timeout: 30_000 }, (error, stdout) => done({ ok: !error, stdout: String(stdout ?? '') }));
+  });
+  const fail = () => { throw new Error('could not lay the converter branch over the base for the script'); };
+  try {
+    if (!(await run(['read-tree', baseSha])).ok) fail();
+    const listed = paths.length ? await run(['--literal-pathspecs', 'ls-tree', '-r', '-z', branchSha, '--', ...paths]) : { ok: true, stdout: '' };
+    if (!listed.ok) fail();
+    const kept = new Set<string>();
+    const add: string[] = [];
+    for (const entry of listed.stdout.split('\0')) {
+      const match = /^(\d+) \w+ ([a-f0-9]+)\t(.+)$/s.exec(entry);
+      if (!match) continue;
+      kept.add(match[3]!);
+      add.push('--cacheinfo', `${match[1]},${match[2]},${match[3]}`);
+    }
+    const removed = paths.filter(path => !kept.has(path));
+    for (let i = 0; i < add.length; i += 400) if (!(await run(['update-index', '--add', ...add.slice(i, i + 400)])).ok) fail();
+    for (let i = 0; i < removed.length; i += 300) if (!(await run(['update-index', '--force-remove', '--', ...removed.slice(i, i + 300)])).ok) fail();
+    const tree = (await run(['write-tree'])).stdout.trim();
+    if (!/^[a-f0-9]{40,64}$/.test(tree)) fail();
+    const commit = (await run(['commit-tree', tree, '-p', baseSha, '-m', 'cezar: proposal script try'])).stdout.trim();
+    if (!/^[a-f0-9]{40,64}$/.test(commit)) fail();
+    return commit;
+  } finally {
+    await rm(index, { force: true });
+  }
 }
 
 async function removePrepareTree(root: string, dir: string): Promise<void> {
@@ -413,27 +469,108 @@ async function baseFiles(prepare: AutomationPrepare, root: string, ref: string):
     const bytes = readRepoFile(root, path);
     if (bytes) files.set(path, bytes);
   }
-  if (!paths.size) return files;
-  const tree = await gitRun(root, ['--literal-pathspecs', 'ls-tree', '-r', '-z', ref, '--', ...paths]);
-  if (!tree.ok) throw new Error('Could not read the base branch files for this prepare script.');
-  for (const entry of tree.stdout.split('\0')) {
-    const match = /^100(?:644|755) blob ([a-f0-9]+)\t(.+)$/s.exec(entry);
-    if (!match) continue;
-    const object = match[1]!;
-    const path = match[2]!;
-    if (!paths.has(path)) continue;
-    const bytes = await new Promise<Buffer>((resolve, reject) => {
-      execFile('git', ['cat-file', 'blob', object], { cwd: root, encoding: 'buffer', maxBuffer: 16 * 1024 * 1024, timeout: 30_000 }, (error, stdout) => {
-        if (error) reject(new Error(`Could not read ${path} for script approval.`));
-        else resolve(stdout);
-      });
-    });
+  for (const [path, bytes] of await refFiles(root, ref, [...paths])) {
     const absolute = files.get(path);
     if (absolute && !absolute.equals(bytes)) throw new Error(`The project and base branch have different contents for ${path}. Use a single path for script approval.`);
     files.set(path, bytes);
   }
   return files;
 }
+
+/** Regular files at `ref`, read without a checkout; paths are repository-relative. */
+async function refFiles(root: string, ref: string, paths: readonly string[]): Promise<Map<string, Buffer>> {
+  const files = new Map<string, Buffer>();
+  if (!paths.length) return files;
+  const wanted = new Set(paths);
+  const tree = await gitRun(root, ['--literal-pathspecs', 'ls-tree', '-r', '-z', ref, '--', ...wanted]);
+  if (!tree.ok) throw new Error('Could not read the base branch files for this prepare script.');
+  for (const entry of tree.stdout.split('\0')) {
+    const match = /^100(?:644|755) blob ([a-f0-9]+)\t(.+)$/s.exec(entry);
+    if (!match) continue;
+    const object = match[1]!;
+    const path = match[2]!;
+    if (!wanted.has(path)) continue;
+    files.set(path, await new Promise<Buffer>((resolve, reject) => {
+      execFile('git', ['cat-file', 'blob', object], { cwd: root, encoding: 'buffer', maxBuffer: 16 * 1024 * 1024, timeout: 30_000 }, (error, stdout) => {
+        if (error) reject(new Error(`Could not read ${path} for script approval.`));
+        else resolve(stdout);
+      });
+    }));
+  }
+  return files;
+}
+
+/** The commit a branch names, or undefined; the answer is a sha, safe to hand to `git worktree add`. */
+export async function resolveCommit(root: string, ref: string): Promise<string | undefined> {
+  if (!/^[A-Za-z0-9._/-]+$/.test(ref) || ref.startsWith('-')) return undefined;
+  const out = await gitRun(root, ['rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{commit}`]);
+  const sha = out.stdout.trim();
+  return out.ok && /^[a-f0-9]{40,64}$/.test(sha) ? sha : undefined;
+}
+
+const SHOWN_SCRIPT_FILES = 6;
+const SCRIPT_PATH_CANDIDATES = 64;
+
+/** Literal paths a shell file sources or runs (`. x`, `source x`, `bash x`, `sh x`), `$(dirname "$0")` resolved. */
+function calledPaths(content: string, path: string, root: string): string[] {
+  const dir = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '.';
+  const found: string[] = [];
+  for (const raw of content.split('\n')) {
+    if (/^\s*#/.test(raw)) continue;
+    const line = raw.replace(/\$\(\s*dirname\s+"?\$(?:0|\{?BASH_SOURCE(?:\[0\])?\}?)"?\s*\)|\$\{0%\/\*\}/g, dir);
+    const words = (line.match(/(?:'[^']*'|"[^"]*"|\\[^\n]|[^\s;|&()<>'"\\])+/g) ?? [])
+      .map(word => word.replace(/'([^']*)'|"([^"]*)"|\\(.)/g, (_, single, double, escaped) => single ?? double ?? escaped));
+    for (let i = 0; i < words.length - 1; i++) {
+      if (!['.', 'source', 'bash', 'sh'].includes(words[i]!)) continue;
+      const target = words[i + 1]!;
+      if (/^[-~]/.test(target) || /[$`*?=\[\]{}]/.test(target)) continue;
+      const rel = relative(root, resolve(root, target));
+      if (!rel || isAbsolute(rel) || rel.split(sep).some(part => part === '..' || part === '.git')) continue;
+      found.push(rel.split(sep).join('/'));
+    }
+  }
+  return found;
+}
+
+/**
+ * The repository files a command names, then the files those source or run, one level deep (spec
+ * 2026-12-15-automation-prepare-scripts; the Cost card's script view). Read from `root`, or from
+ * `ref` without a checkout. Paths that are missing are left out.
+ */
+export async function commandScriptFiles(command: string, root: string, ref?: string): Promise<Array<{ path: string; content: string; sha256: string; truncated?: true; calledBy?: string }>> {
+  const read = async (paths: string[]): Promise<Map<string, Buffer>> => {
+    if (ref !== undefined) return refFiles(root, ref, paths);
+    const files = new Map<string, Buffer>();
+    for (const path of paths) {
+      const bytes = readRepoFile(root, path);
+      if (bytes) files.set(path, bytes);
+    }
+    return files;
+  };
+  const rows: Array<{ path: string; content: string; sha256: string; truncated?: true; calledBy?: string }> = [];
+  const show = (path: string, bytes: Buffer, calledBy?: string) => rows.push({
+    path, content: bytes.subarray(0, FILE_SHOW_CAP).toString('utf8'), sha256: hash(bytes),
+    ...(bytes.length > FILE_SHOW_CAP ? { truncated: true as const } : {}),
+    ...(calledBy ? { calledBy } : {}),
+  });
+  // Every candidate word is read first: `bash` or a flag before the script must not crowd it out.
+  const candidates = scriptPaths(command, root).slice(0, SCRIPT_PATH_CANDIDATES);
+  const found = await read(candidates);
+  const named = new Map(candidates.filter(path => found.has(path)).slice(0, SHOWN_SCRIPT_FILES).map(path => [path, found.get(path)!]));
+  for (const [path, bytes] of named) show(path, bytes);
+  for (const [path, bytes] of named) {
+    if (rows.length >= SHOWN_SCRIPT_FILES) break;
+    const called = [...new Set(calledPaths(bytes.subarray(0, FILE_SHOW_CAP).toString('utf8'), path, root))]
+      .filter(p => !rows.some(row => row.path === p)).slice(0, SCRIPT_PATH_CANDIDATES);
+    const more = await read(called);
+    for (const calledPath of called) {
+      const calledBytes = more.get(calledPath);
+      if (calledBytes && rows.length < SHOWN_SCRIPT_FILES) show(calledPath, calledBytes, path);
+    }
+  }
+  return rows;
+}
+
 
 function withPins(prepare: AutomationPrepare, pins: PreparePin[]): AutomationPrepare {
   if (pins.length > 20) throw new Error('A prepare command may name at most 20 repository files.');
@@ -519,6 +656,8 @@ export function createPrepareExecutor(options: {
   baseRef: () => Promise<string>;
   /** The storing project's id: the first leg. */
   projectId?: string;
+  /** Cockpit API URL for read-only CLI queries such as `cez goal tasks`. */
+  apiUrl?: () => string | undefined;
   /** Another covered project's place; undefined when it is gone or not registered. */
   resolveProject?: (projectId: string) => Promise<PrepareProjectPlace | undefined>;
 }): import('./schedule-runner.ts').PrepareExecutor {
@@ -542,19 +681,18 @@ export function createPrepareExecutor(options: {
         cwd: placed.dir,
         timeoutSec: prepare.timeoutSec ?? PREPARE_TIMEOUT_DEFAULT_SEC,
         signal,
-        env: {
-          ...prepareEnv({
-            prepare,
-            automationId: definition.id,
-            automationName: definition.name,
-            occurrenceAt: occurrence.at,
-            ...(state.lastRunAt ? { lastRunAt: state.lastRunAt } : {}),
-            ...(state.lastWorkAt ? { lastWorkAt: state.lastWorkAt } : {}),
-            projectDir: place.root,
-            stateDir: prepareStateDir(place.dataDir, definition.id),
-          }),
-          ...(projectId ? { CEZ_PROJECT_ID: projectId } : {}),
-        },
+        env: prepareEnv({
+          prepare,
+          automationId: definition.id,
+          automationName: definition.name,
+          occurrenceAt: occurrence.at,
+          ...(state.lastRunAt ? { lastRunAt: state.lastRunAt } : {}),
+          ...(state.lastWorkAt ? { lastWorkAt: state.lastWorkAt } : {}),
+          projectDir: place.root,
+          stateDir: prepareStateDir(place.dataDir, definition.id),
+          ...(projectId ?? options.projectId ? { projectId: projectId ?? options.projectId } : {}),
+          ...(options.apiUrl?.() ?? process.env.CEZ_API_URL ? { apiUrl: options.apiUrl?.() ?? process.env.CEZ_API_URL } : {}),
+        }),
       });
       return { kind: 'ran', outcome: judgePrepare(prepare, result) };
     } finally {
@@ -567,7 +705,7 @@ export function createPrepareExecutor(options: {
     if (!prepare.pins) throw new Error('Enable this automation in the local cockpit to approve its script before running it.');
     signal?.throwIfAborted();
     const home: PrepareProjectPlace = { root: options.root, dataDir: options.dataDir, baseRef: options.baseRef };
-    if (!prepare.fanOut) return runLeg(definition, occurrence, state, home, prepare.pins, undefined, signal);
+    if (!prepare.fanOut) return runLeg(definition, occurrence, state, home, prepare.pins, options.projectId, signal);
     const homeId = options.projectId ?? definition.projects?.[0] ?? '';
     const projects = definition.projects?.length ? definition.projects : [homeId];
     const legs: import('./schedule-runner.ts').PrepareLeg[] = [];

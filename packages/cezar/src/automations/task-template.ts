@@ -186,6 +186,26 @@ function startInput(definition: AutomationDefinition, task: string, dispatchEnab
   };
 }
 
+export type AutomationAgentResolution = Pick<StartRunInput, 'runner' | 'agentProfile' | 'model' | 'reasoningEffort' | 'managerAgent'>;
+export type ResolveAutomationAgent = (input: {
+  definition: AutomationDefinition;
+  workflow: WorkflowDef;
+  root: string;
+}) => Promise<AutomationAgentResolution | undefined>;
+
+async function applyResolvedAgent(
+  input: StartRunInput,
+  definition: AutomationDefinition,
+  workflow: WorkflowDef,
+  root: string,
+  resolveAgent?: ResolveAutomationAgent,
+): Promise<StartRunInput> {
+  if (!resolveAgent || definition.deferredStart) return input;
+  if (definition.task.runner !== undefined || definition.task.agentProfile !== undefined) return input;
+  const resolved = await resolveAgent({ definition, workflow, root });
+  return resolved ? { ...input, ...resolved } : input;
+}
+
 export async function launchAutomationRun(options: {
   root: string;
   manager: RunManager;
@@ -197,11 +217,19 @@ export async function launchAutomationRun(options: {
   dispatchEnabled?: boolean;
   /** Test seam for the `gh`/`git` calls a `checkout: 'pr-head'` launch makes. */
   runCommand?: CommandRunner;
+  /** Workspace-level agent/account routing for unpinned workspace-linked automations. */
+  resolveAgent?: ResolveAutomationAgent;
 }): Promise<{ runId: string }> {
   const { definition, candidate } = options;
   const workflow = await resolveWorkflow(options.root, definition);
   const dispatchEnabled = options.dispatchEnabled ?? false;
-  const input = startInput(definition, renderAutomationTask(definition, candidate, { dispatchEnabled }), dispatchEnabled);
+  const input = await applyResolvedAgent(
+    startInput(definition, renderAutomationTask(definition, candidate, { dispatchEnabled }), dispatchEnabled),
+    definition,
+    workflow,
+    options.root,
+    options.resolveAgent,
+  );
   // `checkout: 'pr-head'` (spec 2026-10-06-agentic-e2e-checks Phase 3): resolve the PR's head
   // BEFORE any run exists. A closed PR, an unadmitted fork or an unreachable head ends here, as
   // a receipt — never as a run that tests the wrong tree.
@@ -285,6 +313,7 @@ export async function launchScheduledRun(options: {
   projectName: string;
   timeZone: string;
   dispatchEnabled?: boolean;
+  resolveAgent?: ResolveAutomationAgent;
 }): Promise<{ runId: string }> {
   const { definition, occurrence } = options;
   let workflow: WorkflowDef;
@@ -297,7 +326,13 @@ export async function launchScheduledRun(options: {
     throw error;
   }
   const task = renderScheduleTask(definition, occurrence, { projectName: options.projectName, timeZone: options.timeZone, dispatchEnabled: options.dispatchEnabled });
-  const input = startInput(definition, task, options.dispatchEnabled ?? false);
+  const input = await applyResolvedAgent(
+    startInput(definition, task, options.dispatchEnabled ?? false),
+    definition,
+    workflow,
+    options.root,
+    options.resolveAgent,
+  );
   const provenance = {
     automationId: definition.id,
     automationRevision: definition.revision,
@@ -345,12 +380,19 @@ export async function launchTrackerAutomationRun(options: {
   candidate: TrackerAutomationCandidate;
   receiptId: string;
   dispatchEnabled?: boolean;
+  resolveAgent?: ResolveAutomationAgent;
 }): Promise<{ runId: string }> {
   const { definition, candidate } = options;
   if (!definition.trackerTrigger?.access) throw new Error('Tracker access requires review. Open this automation, review its supported operations and save before launching.');
   const workflow = await resolveWorkflow(options.root, definition);
   const dispatchEnabled = options.dispatchEnabled ?? false;
-  const input = startInput(definition, renderTrackerTask(definition, candidate, { dispatchEnabled }), dispatchEnabled);
+  const input = await applyResolvedAgent(
+    startInput(definition, renderTrackerTask(definition, candidate, { dispatchEnabled }), dispatchEnabled),
+    definition,
+    workflow,
+    options.root,
+    options.resolveAgent,
+  );
   const runs = (definition.task.variants ?? 1) > 1
     ? options.manager.startVariants(workflow, input, definition.task.variants ?? 1)
     : [options.manager.startRun(workflow, input)];

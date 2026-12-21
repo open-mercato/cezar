@@ -19,6 +19,8 @@ export function useRoutineScript(routine: Routine) {
     queryKey: routineKeys.automation(source?.projectId ?? '', source?.automationId ?? ''),
     queryFn: ({ signal }) => readRoutineAutomation(source!.projectId, source!.automationId, signal),
     enabled: !!source && routine.what.kind === 'task' && !!routine.what.prepareMode,
+    // A loopback cockpit is reachable when the browser says "offline": fail or answer, never pause.
+    networkMode: 'always',
   })
 }
 
@@ -29,6 +31,7 @@ export function useRoutineScriptFiles(projectId: string | undefined, automationI
     enabled: enabled && !!projectId && !!automationId && revision !== undefined,
     staleTime: 0,
     refetchOnMount: 'always',
+    networkMode: 'always',
   })
 }
 
@@ -100,6 +103,7 @@ export function useRoutineRunLog(routine: Routine, workspaceId: string) {
     queryKey: key,
     queryFn: ({ signal }) => getAutomationLog(source!.automationId, { signal }, source!.projectId),
     enabled: !!source && routine.runs.length > 0,
+    networkMode: 'always',
   })
   useEffect(() => {
     if (!projectId || !automationId) return

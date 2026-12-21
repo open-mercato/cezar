@@ -36,6 +36,7 @@ export function GoalAttentionBar({ workspaceId, goalId, openingId }: {
   const [first, ...more] = useWorkspaceGoalActions(workspaceId, goals).get(goalId) ?? []
   if (!first) return null
   return (
+    // `min-h-11` + the border is TOOL_BAND (layout-bands.ts): an open branch's tool row ends on this line.
     <section aria-label="Goal attention" data-slot="goal-attention" className="shrink-0 border-b border-border bg-muted/40">
       <div className="mx-auto flex min-h-11 w-full max-w-[860px] items-center gap-2 px-3 text-ui md:px-6">
         <p data-slot="goal-attention-title" className="min-w-0 flex-1 truncate font-medium"><ManagerReferenceText text={first.title} /></p>

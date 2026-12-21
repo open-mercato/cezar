@@ -49,7 +49,7 @@ vi.mock('@/api/managers', async (load) => ({
 
 import { selectGoalDecisions, type Decision } from './goal-reply'
 import { GoalScopeContext } from './goal-panel'
-import { GoalReplyLine } from './goal-reply-line'
+import { cardReplyAccepts, GoalReplyLine, replyPlaceholder } from './goal-reply-line'
 import { isRereviewingAskId } from '@/routes/task-thread/publish-revise'
 
 beforeEach(() => {
@@ -628,7 +628,7 @@ describe('Post selected on a stacked review card (#4009d7)', () => {
     })
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     await waitFor(() => expect(onAnswerAsk).toHaveBeenCalledWith(
-      review, 'Review: Post selected\nPost items: 1 · state: comment · body: skip',
+      review, 'Review: Post selected\nPost items: 1 · state: comment · body: skip', [],
     ))
     expect(api.goalReceipt).not.toHaveBeenCalled()
     expect(api.answer).not.toHaveBeenCalled()
@@ -789,6 +789,24 @@ describe('merge proposal card (#2616 item-168879)', () => {
       headSha: 'a'.repeat(40),
     },
   } as unknown as Decision
+
+  it('gives a phone a short one-line placeholder for the merge reply', () => {
+    expect(replyPlaceholder(merge, true)).toBe('What should change first…')
+    expect(replyPlaceholder(merge)).toBe('Or say what should change before it merges…')
+  })
+
+  it('names the PR title once, in the question, not again beside the chip', () => {
+    renderLine(merge)
+    expect(document.querySelector('[data-slot="goal-reply-sub"]')?.textContent).not.toContain('Fix overflow')
+    expect(document.querySelector('[data-slot="goal-reply-question"]')?.textContent).toBe('Merge “Fix overflow”?')
+  })
+
+  it('gives the phone row of quieter choices one even height, touch size on a touch screen', () => {
+    renderLine(merge)
+    // Skip carries its own pointer-coarse:min-h-11, so the row lifts its siblings to match on touch.
+    const row = document.querySelector('[data-slot="goal-merge-secondary"]')!.className.split(/\s+/)
+    expect(row).toEqual(expect.arrayContaining(['max-md:*:h-10', 'pointer-coarse:max-md:*:h-11', 'max-md:*:flex-1']))
+  })
 
   it('wraps the merge question so a phone does not clip it', () => {
     renderLine(merge)
@@ -1028,5 +1046,20 @@ describe('a publish refused for stale comments (#2818)', () => {
     expect(document.querySelector('[data-slot="goal-review-revision-error"]')?.textContent)
       .toBe('Revising failed: The review task failed: synthetic crash. Revise again to retry. Nothing was posted.')
     expect(screen.getByRole('button', { name: 'Revise comments for the new changes' })).toBeTruthy()
+  })
+})
+
+describe('cardReplyAccepts: what a card’s reply box can take a lent draft into', () => {
+  const ask = { questions: [{ header: 'Pick', question: 'Ship it?', options: [{ label: 'Yes' }, { label: 'No' }] }] }
+  const base = { id: 'd1', seq: 1, at: '2026-12-03T08:00:00.000Z' }
+  it('has no box on a goal’s old-style review receipt, or a goal completion without its controls', () => {
+    const receipt = { ...base, kind: 'assistant', turn: 'chat', streaming: false, commands: [], text: 'Synthetic.', ask, reviewPublishReceipt: { status: 'posted' } } as unknown as Decision
+    expect(cardReplyAccepts(receipt, { inGoal: true, completion: false })).toBe('none')
+    expect(cardReplyAccepts(receipt, { inGoal: false, completion: false })).toBe('full')
+    const completion = { ...base, kind: 'action', status: 'pending', action: { type: 'complete-goal', goalTitle: 'Ship it', evidence: 'Done.' } } as unknown as Decision
+    expect(cardReplyAccepts(completion, { inGoal: true, completion: false })).toBe('none')
+    expect(cardReplyAccepts(completion, { inGoal: true, completion: true })).toBe('text')
+    const merge = { ...base, kind: 'action', status: 'pending', action: { type: 'merge-pr', projectId: 'p1', number: 7 } } as unknown as Decision
+    expect(cardReplyAccepts(merge, { inGoal: true, completion: false })).toBe('full')
   })
 })

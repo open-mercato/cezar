@@ -30,7 +30,7 @@ function seedGoal(
       effectiveMergeProposals: 'card',
       ...(goal.settings ? { settings: goal.settings } : {}),
     },
-    tasks: [], routines: [], checklistPriorities: [],
+    tasks: [], routines: [],
   })
 }
 
@@ -79,20 +79,11 @@ it.each([false, true])('links to the combined memory without loading it (phone=%
   expect(fetchMemory).not.toHaveBeenCalled()
 })
 
-it('hides Mark done and Delete on Quick tasks, by pinned id or by title (item-3ce5f2)', () => {
-  for (const goal of [
-    { id: 'quick-tasks', title: 'Quick tasks', kind: 'ongoing' as const },
-    { id: 'quick-tasks-2', title: 'Quick tasks', kind: 'ongoing' as const },
-  ]) {
-    const showSettings = renderSettings(false, [goal])
-    showSettings(true, goal.id)
-    expect(screen.getByRole('button', { name: 'Pause' })).toBeTruthy()
-    expect(screen.queryByRole('button', { name: 'Mark done' })).toBeNull()
-    expect(screen.queryByRole('button', { name: 'Delete…' })).toBeNull()
-    cleanup()
-  }
-  const showSettings = renderSettings(false)
-  showSettings(true)
+it('offers Pause, Mark done and Delete on every open goal, ongoing ones included', () => {
+  const goal = { id: 'small-fixes', title: 'Small fixes', kind: 'ongoing' as const }
+  const showSettings = renderSettings(false, [goal])
+  showSettings(true, goal.id)
+  expect(screen.getByRole('button', { name: 'Pause' })).toBeTruthy()
   expect(screen.getByRole('button', { name: 'Mark done' })).toBeTruthy()
   expect(screen.getByRole('button', { name: 'Delete…' })).toBeTruthy()
 })

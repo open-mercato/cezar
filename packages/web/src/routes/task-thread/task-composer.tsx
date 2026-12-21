@@ -45,6 +45,7 @@ export function TaskComposer({
   onSendingChange,
   onOpenComment,
   composerRef,
+  newView = false,
 }: {
   run: ApiRun
   draft: Draft
@@ -57,6 +58,8 @@ export function TaskComposer({
   /** Passed to the chips — see `DiffCommentChips.onOpen`. */
   onOpenComment?: (comment: DiffComment) => void
   composerRef?: Ref<ComposerHandle> | undefined
+  /** The new view: no ↵ keycap, the mic beside Send, and Effort beside the model pill instead of behind Options. */
+  newView?: boolean | undefined
 }) {
   // The legacy session-open rule (web/app.js `updateDetail`): the composer can deliver while the
   // engine owns a live session — running queues the message, waiting answers it. A queued run's
@@ -95,12 +98,14 @@ export function TaskComposer({
   // otherwise (a live session cannot switch mid-turn). Effort, the one setting that is not a
   // value pill, lives behind Options — only while a Continue can change it.
   const engineChip = continuable ? continueAction.engine : <RunEnginePills run={run} />
+  const effortInline = newView && continuable && continueAction.effortOffered
   const footerStatus = providerBlocked && !continueAction.providerPending ? (
     <Link to="/settings/agents#providers" className="text-xs font-medium text-foreground underline underline-offset-4">
       Configure providers
     </Link>
   ) : undefined
-  const optionRows: ComposerOptionRow[] = continuable
+  // The new view shows the model as its pill and Effort beside it: nothing left for Options.
+  const optionRows: ComposerOptionRow[] = continuable && !newView
     ? [
         { id: 'engine', label: 'Agent · model', control: continueAction.engine },
         ...(continueAction.effortOffered ? [{ id: 'effort', label: 'Effort', control: continueAction.effort }] : []),
@@ -162,7 +167,7 @@ export function TaskComposer({
         disabledReason={providerBlocked ? providerReason : 'Session closed — no session to resume.'}
         // The engine chip rides the enabled control row, so the picked runner/model and the typed
         // prompt reach `POST /continue` in one request.
-        footerStart={engineChip}
+        footerStart={effortInline ? <>{engineChip}{continueAction.effort}</> : engineChip}
         footerEnd={footerStatus}
         // The same labelled panel /new opens, under the same trigger; nothing here is remembered
         // per project, so the eyebrow is just its name.
@@ -172,6 +177,7 @@ export function TaskComposer({
         allowEmptySubmit={continuable || hasDiffComments}
         sendAriaLabel={continuable ? 'Continue' : 'Send'}
         sendShortcut="↵"
+        {...(newView ? { sendHint: false, roomy: true } : {})}
         stop={stoppable ? { label: 'Stop the run', onStop: stopRun.request, pending: stopRun.pending } : undefined}
         placeholder={
           queued ? 'Add to the prompt — sent when the run starts…'

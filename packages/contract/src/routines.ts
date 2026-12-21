@@ -1,8 +1,10 @@
 import { z } from 'zod';
+import { queueWaitReasonSchema } from './deferred-start-state.ts';
 import { automationEventSchema, automationKindSchema } from './automations.ts';
+import { routineConversionSummarySchema } from './automation-conversion.ts';
 import { automationScheduleSchema } from './automation-schedule.ts';
 import { trackerAutomationEventSchema } from './tracker.ts';
-import { goalChecklistPriorityItemSchema, goalSummarySchema, goalTaskEntrySchema } from './goals.ts';
+import { goalSummarySchema, goalTaskEntrySchema } from './goals.ts';
 
 /**
  * Routine read model over existing manager jobs and project automations (no storage rewrite).
@@ -80,6 +82,8 @@ export const routineTargetSchema = z.discriminatedUnion('kind', [
     kind: z.literal('run-task'),
     projectId: z.string(),
     workflow: z.string(),
+    /** Inline steps the automation runs instead of `workflow` (which then reads `quick-task`). */
+    steps: z.array(z.object({ id: z.string(), name: z.string().optional(), skill: z.string().optional(), check: z.literal(true).optional() })).optional(),
     prompt: z.string(),
     prepareMode: z.enum(['script', 'script-agent']).optional(),
     /** A routine across projects: every project it covers, `projectId` first. */
@@ -131,6 +135,14 @@ export const routineRunSchema = z.object({
   destination: routineRunDestinationSchema,
   /** Started by Run now rather than its schedule. */
   manual: z.boolean().optional(),
+  /** When the run's task finished: the goal thread's run row says how long it took. */
+  finishedAt: z.string().optional(),
+  /** What a finished task run came to, in one line; `summary` is the task's title. */
+  result: z.string().optional(),
+  /** The schedule fire that launched it (`trigger:occurrenceAt`): runs sharing one were one fire. */
+  fire: z.string().optional(),
+  /** Why a queued run's task has not started yet. */
+  queueWaitReason: queueWaitReasonSchema.optional(),
 });
 export type RoutineRun = z.infer<typeof routineRunSchema>;
 
@@ -179,6 +191,8 @@ export const routineSchema = z.object({
   lastRunAt: z.string().optional(),
   runs: z.array(routineRunSchema),
   week: routineWeekStatsSchema,
+  /** Cost metrics, savings signal, and conversion/proposal state. */
+  conversion: routineConversionSummarySchema.optional(),
 });
 export type Routine = z.infer<typeof routineSchema>;
 
@@ -198,7 +212,6 @@ export const goalDetailResponseSchema = z.object({
   goal: goalSummarySchema,
   tasks: z.array(goalTaskEntrySchema),
   routines: z.array(routineSchema),
-  checklistPriorities: z.array(goalChecklistPriorityItemSchema),
 });
 export type GoalDetailResponse = z.infer<typeof goalDetailResponseSchema>;
 

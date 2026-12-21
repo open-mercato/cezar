@@ -17,6 +17,7 @@ import {
   managersNeedAttention,
   mergeNewestPage,
   orderManagers,
+  proposeManagerMerge,
   refreshManagerChats,
   resetManagerStreams,
   trimManagerChat,
@@ -394,6 +395,17 @@ describe('client', () => {
     fetchMock.mockResolvedValue(answer({ messages: [], hasMore: false }))
     await getManagerMessages('global', 7)
     expect(fetchMock.mock.calls[0]?.[0]).toBe('/api/v1/workspace/managers/global/messages?limit=50&before=7')
+  })
+
+  it('proposes a merge with a plain request, never through the desktop review signer', async () => {
+    const reviewReceipt = vi.fn(async () => { throw 'refused' })
+    vi.stubGlobal('__CEZ_DESKTOP__', { reviewReceipt })
+    fetchMock.mockResolvedValue(answer({ actionId: 'card-1', status: 'pending' }, 201))
+    await expect(proposeManagerMerge('g', { projectId: 'alpha', number: 9, goalId: 'g1' })).resolves.toMatchObject({ actionId: 'card-1' })
+    expect(reviewReceipt).not.toHaveBeenCalled()
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit]
+    expect(url).toBe('/api/v1/workspace/managers/g/actions')
+    expect(JSON.parse(init.body as string)).toEqual({ action: { type: 'merge-pr', projectId: 'alpha', number: 9, goalId: 'g1' } })
   })
 
   it('says the server\'s own refusal', async () => {

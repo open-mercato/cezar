@@ -92,13 +92,29 @@ describe('GoalRoutines (variant C)', () => {
       what: { kind: 'task', project: 'Samples', workflow: 'quick-task', prompt: '', prepareMode: 'script' }, pending: false, on: false,
     })]
     renderSection()
-    const edit = '/ws/m1/routines?routine=automation%3Asamples%3Asample&action=edit'
+    const edit = '/?routine=automation%3Asamples%3Asample&action=edit'
     expect(screen.getByRole('link', { name: 'Review script' }).getAttribute('href')).toBe(edit)
     expect(screen.getByText(/Script only/)).toBeTruthy()
     fireEvent.pointerDown(screen.getByRole('button', { name: 'More for “Dependency updates”' }), { button: 0, pointerType: 'mouse' })
     expect((await screen.findByRole('menuitem', { name: 'Edit what runs' })).getAttribute('data-slot')).toBe('goal-routine-menu-action')
     fireEvent.click(screen.getByRole('menuitem', { name: 'Review script' }))
-    expect(state.navigate).toHaveBeenCalledWith(edit)
+    expect(state.navigate).toHaveBeenCalledWith(edit, { state: null })
+  })
+
+  it('opens a routine in the goal side card, Optimize included, and keeps Open in Routines for the full page', async () => {
+    state.routines = [routine()]
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <MemoryRouter initialEntries={['/ws/m1/goals/deps?tab=all']}><GoalRoutines manager={workspace} goalId="deps" /></MemoryRouter>
+      </QueryClientProvider>,
+    )
+    expect(screen.getByRole('link', { name: 'Dependency updates' }).getAttribute('href')).toBe('/ws/m1/goals/deps?tab=all&routine=job%3Aj1')
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'More for “Dependency updates”' }), { button: 0, pointerType: 'mouse' })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Optimize usage' }))
+    expect(state.navigate).toHaveBeenCalledWith('/ws/m1/goals/deps?tab=all&routine=job%3Aj1&action=optimize', { state: null })
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'More for “Dependency updates”' }), { button: 0, pointerType: 'mouse' })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Open in Routines' }))
+    expect(state.navigate).toHaveBeenLastCalledWith('/ws/m1/routines?routine=job%3Aj1')
   })
 
   it('shows schedule, last result linked to its task, state, Run now and the rest under ⋯', () => {
@@ -184,7 +200,7 @@ describe('GoalRoutines (variant C)', () => {
     state.routines = [routine({ runs: [run('done', 'Opened 1 PR')] })]
     renderSection()
     const items = await openMenu()
-    expect(items.map((item) => item.textContent)).toEqual(['Pause', 'Edit schedule', 'Open in Routines', 'Remove…'])
+    expect(items.map((item) => item.textContent)).toEqual(['Pause', 'Edit schedule', 'Optimize usage', 'Open in Routines', 'Remove…'])
     fireEvent.click(screen.getByRole('menuitem', { name: 'Pause' }))
     expect(state.setOn).toHaveBeenCalledWith(expect.objectContaining({ id: 'job:j1' }), false)
   })
@@ -235,7 +251,7 @@ describe('GoalRoutines (variant C)', () => {
     await openMenu()
     expect(screen.queryByRole('menuitem', { name: 'Script and agent settings' })).toBeNull()
     fireEvent.click(screen.getByRole('menuitem', { name: 'Edit what runs' }))
-    expect(state.navigate).toHaveBeenCalledWith(expect.stringMatching(/routine=.*&action=edit$/))
+    expect(state.navigate).toHaveBeenCalledWith(expect.stringMatching(/routine=.*&action=edit$/), { state: null })
   })
 
   it('Remove… asks first: Keep leaves it, Remove removes it', async () => {
@@ -264,6 +280,12 @@ describe('GoalRoutines (variant C)', () => {
     expect(document.querySelector('[data-slot="goal-routine-last"]')?.textContent).toMatch(/^Queued/)
   })
 
+  it('a queued run names what it waits for', () => {
+    state.routines = [routine({ runs: [{ ...run('queued', 'Queued'), queueWaitReason: { kind: 'account-busy' } }] })]
+    renderSection()
+    expect(document.querySelector('[data-slot="goal-routine-live"]')?.textContent).toBe('Queued · every account busy')
+  })
+
   it('"Last runs (N)" folds the run history open and shut', () => {
     state.routines = [routine({ runs: [run('done', 'Opened 2 PRs'), run('nothing', 'Nothing to do'), run('failed', 'Timed out')] })]
     renderSection()
@@ -284,7 +306,7 @@ describe('GoalRoutines (variant C)', () => {
     expect(document.querySelector('[data-slot="goal-routine-inactive"]')).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Resume' })).toBeNull()
     const items = await openMenu()
-    expect(items.map((item) => item.textContent)).toEqual(['Edit schedule', 'Open in Routines', 'Remove…'])
+    expect(items.map((item) => item.textContent)).toEqual(['Edit schedule', 'Optimize usage', 'Open in Routines', 'Remove…'])
   })
 
   it('Resume on a job paused by hand in an inactive workspace says it runs once the workspace is active again', async () => {

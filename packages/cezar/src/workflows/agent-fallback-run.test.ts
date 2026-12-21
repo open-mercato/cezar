@@ -28,6 +28,11 @@ const REPLACEMENT_INCARNATION = '5eb4a489-0fde-4916-9791-ecf20f493511';
  * The trigger is the bundled mock's `mock:limit` reply — Claude Code's own exhaustion envelope.
  * The successor is a second Claude ACCOUNT, because that is a distinct budget the dry run can drive.
  */
+
+/** The account half of a queued run's reason: a full slot cap is the pump's own reason, not an account wait. */
+const accountWait = (run: { queueWaitReason?: { kind: string } | undefined } | undefined) =>
+  run?.queueWaitReason?.kind === 'parallel-slot' ? undefined : run?.queueWaitReason;
+
 describe('automatic agent fallback', () => {
   let repoRoot: string;
   let store: RunStore;
@@ -335,6 +340,20 @@ describe('automatic agent fallback', () => {
       expect(messages(started.id)).toContain('claude · Default reached its usage limit — claude · Second · auto model continues this task');
     }, 40_000);
 
+    it('falls back within the workspace list for an automation run the workspace routed but did not start', async () => {
+      registerAccounts(['second']);
+      manager = new RunManager(store, repoRoot);
+      const started = manager.startRun(workflow, {
+        task: 'nightly check mock:limit', worktree: false,
+        managerAgent: { managerId: 'm1', note: 'Agent chosen by workspace Demo: claude · Default', fallback: [{ provider: 'claude', profileId: 'second' }] },
+      });
+      expect(store.getRun(started.id)).toMatchObject({ fallbackPolicy: { enabled: true, source: 'manager', managerId: 'm1' } });
+      expect(store.getRun(started.id)?.startedByManager).toBeUndefined();
+      await until(() => store.getRun(started.id)?.fallbackEpisode?.current !== undefined, 'workspace fallback to reserve its successor');
+      expect(store.getRun(started.id)?.agentProfile).toBe('second');
+      expect(messages(started.id)).toContain('Agent chosen by workspace Demo: claude · Default');
+    }, 40_000);
+
     it('keeps the reset-time auto-resume when every other allowed account is out of limits', async () => {
       registerAccounts(['second']);
       manager = new RunManager(store, repoRoot);
@@ -468,6 +487,39 @@ describe('automatic agent fallback', () => {
       const started = managerTask([{ provider: 'claude', profileId: 'second' }]);
       await until(() => store.getRun(started.id)?.fallbackEpisode?.current !== undefined, 'successor reserved');
       expect(store.getRun(started.id)?.agentProfile).toBe('second');
+    }, 40_000);
+
+    it('a dispatched child of a workspace-routed automation run keeps the workspace policy', async () => {
+      registerAccounts(['second']);
+      await enable([{ provider: 'claude', profileId: 'second' }]);
+      manager = new RunManager(store, repoRoot);
+      const parent = manager.startRun(workflow, {
+        task: 'mock:monitoring waiting on my tasks',
+        managerAgent: { managerId: 'm1', note: 'chosen', fallback: [{ provider: 'claude', profileId: 'second' }] },
+      });
+      expect(store.getRun(parent.id)?.startedByManager).toBeUndefined();
+      store.updateRun(parent.id, { dispatch: { rootRunId: parent.id } });
+      await until(() => store.getRun(parent.id)?.activity === 'monitoring', 'parent parked');
+      const child = manager.dispatch(parent.id, { objective: 'mock:done child' });
+      if ('refused' in child) throw new Error(child.refused);
+      expect(store.getRun(child.id)?.fallbackPolicy).toEqual(store.getRun(parent.id)?.fallbackPolicy);
+      expect(store.getRun(child.id)?.fallbackPolicy).toMatchObject({ source: 'manager', managerId: 'm1', enabled: true });
+    }, 40_000);
+
+    it.each([
+      { modelExplicit: undefined, expected: 'opus' },
+      { modelExplicit: true, expected: 'opus' },
+      { modelExplicit: false, expected: 'sonnet' },
+    ])('a mid-run handover takes the live row model only when the model was not explicit ($modelExplicit)', async ({ modelExplicit, expected }) => {
+      registerAccounts(['second']);
+      setManagerTaskAccountsLookup(() => [{ runner: 'claude', agentProfile: 'default' }, { runner: 'claude', agentProfile: 'second', model: 'sonnet' }]);
+      manager = new RunManager(store, repoRoot);
+      const started = manager.startRun(workflow, {
+        task: 'fix the bug mock:limit', worktree: false, model: 'opus', startedByManager,
+        managerAgent: { note: 'chosen', fallback: [{ provider: 'claude', profileId: 'second', model: 'opus' }], ...(modelExplicit !== undefined ? { modelExplicit } : {}) },
+      });
+      await until(() => store.getRun(started.id)?.fallbackEpisode?.current !== undefined, 'successor reserved');
+      expect(store.getRun(started.id)).toMatchObject({ agentProfile: 'second', model: expected });
     }, 40_000);
 
     it('a dispatched child keeps the manager policy, never the project one', async () => {
@@ -988,6 +1040,21 @@ describe('automatic agent fallback', () => {
       await until(() => store.getRun(moved.id)?.status !== 'queued', 'the moved task to start');
     }, 40_000);
 
+    it('moves a workspace-routed automation run (no startedByManager) the same way', async () => {
+      registerAccounts(['second']);
+      setManagerTaskAccountsLookup(() => ({ agents: [{ runner: 'claude', agentProfile: 'default', role: 'main' }, { runner: 'claude', agentProfile: 'second', role: 'main', model: 'opus' }], maxRunning: 1 }));
+      manager = new RunManager(store, repoRoot);
+      const busy = manager.startRun(workflow, { task: 'hold the account mock:slow', worktree: false, agentProfile: 'default' });
+      await until(() => store.getRun(busy.id)?.status === 'running', 'the first task to run');
+      const moved = manager.startRun(workflow, {
+        task: 'automation run mock:done', worktree: false, agentProfile: 'default',
+        managerAgent: { managerId: 'm1', note: 'chosen', fallback: both, routed: true },
+      });
+      await until(() => store.getRun(moved.id)?.agentProfile === 'second', 'the automation run to move');
+      expect(store.getRun(moved.id)?.model).toBe('opus');
+      await until(() => store.getRun(moved.id)?.status !== 'queued', 'the moved run to start');
+    }, 40_000);
+
     it('waits, labelled, while every account is busy, and starts once one frees up', async () => {
       setManagerTaskAccountsLookup(() => ({ agents: [{ runner: 'claude', agentProfile: 'default', role: 'main' }], maxRunning: 1 }));
       manager = new RunManager(store, repoRoot);
@@ -1071,7 +1138,7 @@ describe('automatic agent fallback', () => {
       expect(store.getRun(run.id)).toMatchObject({
         status: 'queued', agentProfile: id, agentProfileIncarnation: ACCOUNT_INCARNATION,
       });
-      expect(store.getRun(run.id)?.queueWaitReason).toBeUndefined();
+      expect(accountWait(store.getRun(run.id))).toBeUndefined();
       await credential.hold('key-rejected');
       expect(await manager.startNow(run.id)).toBe('held');
       releaseCapacity();
@@ -1216,12 +1283,12 @@ describe('automatic agent fallback', () => {
         expect(await manager.startNow(queued.id)).toBe('held');
         inFlight.delete('claude:second');
         semaphore.notifyAccountHoldsChanged();
-        if (primary === 'removed') expect(store.getRun(queued.id)?.queueWaitReason).toBeUndefined();
+        if (primary === 'removed') expect(accountWait(store.getRun(queued.id))).toBeUndefined();
         await semaphore.release();
         await until(routingSettled, 'the routing sweep after the hold lifts to complete');
       }
       expect(store.getRun(queued.id)).toMatchObject({ status: 'queued', agentProfile: 'second', agentProfileAddedAt: ACCOUNT_ADDED_AT, model: 'opus' });
-      expect(store.getRun(queued.id)?.queueWaitReason).toBeUndefined();
+      expect(accountWait(store.getRun(queued.id))).toBeUndefined();
     });
 
     it.each([
@@ -1244,7 +1311,7 @@ describe('automatic agent fallback', () => {
       });
       if (finishFirstSweep) {
         try {
-          expect(store.getRun(queued.id)?.queueWaitReason).toBeUndefined();
+          expect(accountWait(store.getRun(queued.id))).toBeUndefined();
           expect(await manager.startNow(queued.id)).toBe('held');
         } finally {
           finishFirstSweep();
@@ -1280,7 +1347,7 @@ describe('automatic agent fallback', () => {
       await credential.reconnect();
       await semaphore.release();
       await until(routingSettled, 'the routing sweep after reconnect');
-      expect(store.getRun(queued.id)?.queueWaitReason).toBeUndefined();
+      expect(accountWait(store.getRun(queued.id))).toBeUndefined();
       expect(store.getRun(queued.id)?.status).toBe('queued');
       expect(await manager.startNow(queued.id)).toBe('started');
       await until(() => store.getRun(queued.id)?.steps[0]?.startedAt !== undefined, 'a fresh Start now to start the step');
@@ -1415,7 +1482,7 @@ describe('automatic agent fallback', () => {
       await semaphore.release();
       await new Promise((resolve) => setTimeout(resolve, 300));
       expect(store.getRun(queued.id)).toMatchObject({ status: 'queued', agentProfile: 'default' });
-      expect(store.getRun(queued.id)?.queueWaitReason).toBeUndefined();
+      expect(accountWait(store.getRun(queued.id))).toBeUndefined();
       expect(messages(queued.id).some((m) => m.startsWith('Routed to'))).toBe(false);
     }, 40_000);
 
@@ -1429,7 +1496,7 @@ describe('automatic agent fallback', () => {
       await until(() => store.getRun(waiting.id)?.queueWaitReason?.kind === 'account-busy', 'the routed task to wait');
       load = 0;
       await semaphore.release();
-      await until(() => store.getRun(waiting.id)?.queueWaitReason === undefined, 'the busy label to clear');
+      await until(() => accountWait(store.getRun(waiting.id)) === undefined, 'the busy label to clear');
       expect(store.getRun(waiting.id)?.status).toBe('queued');
       load = 1;
       await semaphore.release();

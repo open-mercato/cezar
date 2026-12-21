@@ -51,6 +51,8 @@ import type {
 } from './thread-state'
 import { writeClipboard } from '@/lib/clipboard'
 
+import { CHAT_ASSISTANT, CHAT_USER_BUBBLE, useThreadChatStyle } from './chat-style'
+
 // The stick rule lives with the rest of the scroll math now; re-exported because this is
 // where the live tail below consumes it.
 export { isNearBottom }
@@ -115,6 +117,7 @@ export function UserBubble({
 }) {
   const missing = imageCount - images.length
   const [editing, setEditing] = useState(false)
+  const chatStyle = useThreadChatStyle()
   const [draft, setDraft] = useState(text)
   const [busy, setBusy] = useState(false)
   const [actionError, setActionError] = useState<string>()
@@ -203,7 +206,7 @@ export function UserBubble({
       <div
         data-slot="user-bubble"
         data-editing="true"
-        className="max-w-[78%] self-end rounded-2xl rounded-br-md bg-muted px-[15px] py-2.5 text-ui leading-[1.55] md:max-w-[70%]"
+        className={chatStyle ? CHAT_USER_BUBBLE : 'max-w-[78%] self-end rounded-2xl rounded-br-md bg-muted px-[15px] py-2.5 text-ui leading-[1.55] md:max-w-[70%]'}
       >
         <textarea
           autoFocus
@@ -249,7 +252,7 @@ export function UserBubble({
   return (
     <div
       data-slot="user-bubble"
-      className="group max-w-[78%] min-w-0 self-end rounded-2xl rounded-br-md bg-muted px-[15px] py-2.5 text-ui leading-[1.55] wrap-anywhere md:max-w-[70%]"
+      className={chatStyle ? cn('group', CHAT_USER_BUBBLE) : 'group max-w-[78%] min-w-0 self-end rounded-2xl rounded-br-md bg-muted px-[15px] py-2.5 text-ui leading-[1.55] wrap-anywhere md:max-w-[70%]'}
     >
       {text.trim() !== '' || onEdit || onRemove ? (
         <span
@@ -310,8 +313,9 @@ export function UserBubble({
 
 /** An assistant message item, as markdown. */
 export function AssistantMessage({ text }: { text: string }) {
+  const chatStyle = useThreadChatStyle()
   return (
-    <div data-slot="assistant-message" className={cn('group min-w-0 leading-[1.65]', THREAD_PROSE_MEASURE)}>
+    <div data-slot="assistant-message" className={chatStyle ? CHAT_ASSISTANT : cn('group min-w-0 leading-[1.65]', THREAD_PROSE_MEASURE)}>
       {text.trim() !== '' ? (
         <div className="mb-1 flex justify-end"><CopyMessageButton text={text} /></div>
       ) : null}

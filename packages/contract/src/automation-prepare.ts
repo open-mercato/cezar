@@ -245,6 +245,11 @@ export const prepareTryInputSchema = z.object({
   automationId: z.string().min(1).max(100).optional(),
   /** The prompt template, rendered with the output when the agent would start. */
   prompt: z.string().max(100_000).optional(),
+  /** Replay mode: run with an earlier occurrence's dates and `CEZ_REPLAY=1`. */
+  occurrenceAt: z.string().datetime({ offset: true }).optional(),
+  lastRunAt: z.string().datetime({ offset: true }).optional(),
+  lastWorkAt: z.string().datetime({ offset: true }).optional(),
+  replay: z.boolean().optional(),
 });
 export type PrepareTryInput = z.infer<typeof prepareTryInputSchema>;
 

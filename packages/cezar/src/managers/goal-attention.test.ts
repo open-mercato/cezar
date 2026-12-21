@@ -126,7 +126,7 @@ describe('goal attention projection', () => {
       .toEqual({ questions: 0, approvals: 0, messageIds: [] });
   });
 
-  it('counts pending merge proposals matched via action.goalId or checklist fixedIn.goalPr, and excludes ones homed to another goal', () => {
+  it('counts pending merge proposals matched via action.goalId, never through the removed checklist, and excludes ones homed to another goal', () => {
     const goal: Goal = {
       id: 'print', managerId: 'stamps', title: 'Print samples', kind: 'once', status: 'active', projects: ['paper'],
       taskRefs: [], routineRefs: [], createdAt: at, updatedAt: at,
@@ -143,6 +143,6 @@ describe('goal attention projection', () => {
     const projected = projectGoalAttention(goal, [], runs, undefined, [], undefined, {
       decisions: openGoalDecisions(workspaceMessages, 'card'), mergeStyle: 'card', projects: ['paper'],
     });
-    expect(projected.openCards).toEqual({ questions: 0, approvals: 2, messageIds: ['by-goal-id', 'by-checklist'] });
+    expect(projected.openCards).toEqual({ questions: 0, approvals: 1, messageIds: ['by-goal-id'] });
   });
 });

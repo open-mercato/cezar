@@ -265,7 +265,8 @@ function FrameCanvas({ mod, scenario, patch, theme }: { mod: DesignScenarioModul
     return qc
   })
   const mainRef = useRef<HTMLElement>(null)
-  useEffect(() => registerDesignCell('frame', { mod, queryClient }), [mod, queryClient])
+  // Before children's effects: a query that fetches on mount must find its cell (useEffect ran after it).
+  useLayoutEffect(() => registerDesignCell('frame', { mod, queryClient }), [mod, queryClient])
 
   useLayoutEffect(() => {
     applyResolvedTheme(document.documentElement, theme)
@@ -387,7 +388,7 @@ function InlineCanvas({ mod, scenario, patch, storageScope, cellId }: { mod: Des
     resolved.seed(qc)
     return qc
   })
-  useEffect(() => registerDesignCell(cellId, { mod, queryClient }), [cellId, mod, queryClient])
+  useLayoutEffect(() => registerDesignCell(cellId, { mod, queryClient }), [cellId, mod, queryClient])
   const content = resolved.render()
   return (
     <QueryClientProvider client={queryClient}>

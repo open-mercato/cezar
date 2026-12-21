@@ -5,10 +5,10 @@ import { queryKeys } from '@/api/queries'
 import { toast } from '@/components/ui/toaster'
 
 /** The queued placeholder's "Start now" (`POST /runs/:id/start-now`): skip the `maxParallel` cap. */
-export function useStartRunNow(runId: string) {
+export function useStartRunNow(runId: string, projectId?: string) {
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: () => startRunNow(runId),
+    mutationFn: () => startRunNow(runId, projectId),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: queryKeys.runs.all }),
     onError: (error: Error) => toast(error.message, { tone: 'danger' }),
   })

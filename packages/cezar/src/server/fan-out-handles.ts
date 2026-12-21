@@ -3,7 +3,7 @@ import { scheduleZoneOf } from '@open-mercato/cezar-contract';
 import { loadConfig } from '../config.ts';
 import { prepareBaseRef, type PrepareProjectPlace } from '../automations/prepare.ts';
 import type { ScheduleItemLauncher } from '../automations/schedule-runner.ts';
-import { launchScheduledRun } from '../automations/task-template.ts';
+import { launchScheduledRun, type ResolveAutomationAgent } from '../automations/task-template.ts';
 import type { RunStore } from '../runs/store.ts';
 import type { RunManager } from '../workflows/run.ts';
 
@@ -26,6 +26,8 @@ export function fanOutHandles(options: {
   root: (projectId: string) => Promise<string | undefined>;
   timeZone: () => string;
   dispatchEnabled: () => boolean;
+  /** Workspace-level agent/account routing for unpinned workspace-linked automations. */
+  resolveAgent?: ResolveAutomationAgent;
   /** Injectable for tests. */
   launch?: typeof launchScheduledRun;
   baseRef?: (root: string) => Promise<string>;
@@ -39,6 +41,7 @@ export function fanOutHandles(options: {
       return launch({
         root: target.root, manager: target.manager, store: target.store, definition, occurrence, receiptId,
         projectName: basename(target.root), timeZone: scheduleZoneOf(definition, options.timeZone()), dispatchEnabled: options.dispatchEnabled(),
+        resolveAgent: options.resolveAgent,
       });
     },
     resolveProject: async (projectId) => {

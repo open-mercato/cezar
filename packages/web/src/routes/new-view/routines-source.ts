@@ -17,14 +17,23 @@ import { useHealth, useProjects } from '@/api/queries'
 import { inlineReferenceText } from '@/lib/managers'
 import { fromDefinition, pickSource, toBody, type EditorDraft } from '@/routes/automations/editor-draft'
 import type {
+  AutomationConvertStartInput,
+  AutomationConvertStartResponse,
   AutomationEnableInput,
   AutomationKind,
   AutomationDetailResponse,
+  AutomationProposalApplyInput,
+  AutomationProposalResponse,
   CreateAutomationInput,
   ManagerJob,
   ManagerSummary,
   PrepareInput,
+  AutomationProposalScriptResponse,
+  PrepareTryInput,
+  PrepareTryResponse,
+  QueueWaitReason,
   Routine as ReadModelRoutine,
+  RoutineConversionSummary,
   RoutineResult,
   RoutineRunDestination,
   RoutinesResponse,
@@ -50,8 +59,12 @@ export interface RunDestination {
   openLabel?: string
   /** A pull request or issue by number: drawn as cezar's reference chip, not its label. */
   reference?: RunReference
+  /** A chat message it posted: the goal thread already shows that message. */
+  messageId?: string
+  /** The task it started. */
+  task?: { projectId: string; runId: string }
   /** What else the run produced or referenced (a pull request a task opened, its chat report). */
-  extra?: Array<{ label: string; to?: string; href?: string; reference?: RunReference }>
+  extra?: Array<{ label: string; to?: string; href?: string; openLabel?: string; reference?: RunReference; messageId?: string; task?: { projectId: string; runId: string } }>
 }
 
 export interface RunReference {
@@ -75,7 +88,15 @@ export interface RoutineRun {
   handled?: boolean
   /** Started by hand (Run now), not by its schedule or events. */
   manual?: boolean
+  /** When its task finished: the goal thread's run row says how long it took. */
+  finishedAt?: string
+  /** What a finished task run came to; `text` is then the task's title. */
+  result?: string
+  /** The schedule fire that launched it: runs sharing one were one fire. */
+  fire?: string
   retryReceiptId?: string
+  /** Why a queued run's task has not started yet. */
+  queueWaitReason?: QueueWaitReason
 }
 
 /** How a run reports: after every run, only on failure, or never (prototype `JREP`). */
@@ -84,6 +105,9 @@ export type RoutineReport = 'every' | 'fail' | 'silent'
 export type RoutineSource =
   | { kind: 'job'; managerId: string; job: ManagerJob }
   | { kind: 'automation'; projectId: string; projectName: string; automationId: string; automationKind: AutomationKind }
+
+/** An automation's inline step (no workflow name), as the read model lists it. */
+export type RoutineStep = NonNullable<Extract<ReadModelRoutine['target'], { kind: 'run-task' }>['steps']>[number]
 
 export interface Routine {
   /** The read model's id: `job:<jobId>` or `automation:<projectId>:<automationId>`. */
@@ -101,7 +125,7 @@ export interface Routine {
   pending: boolean
   /** The sentence's three parts: when → what → how it reports. */
   when: string
-  what: { kind: 'ask'; prompt: string } | { kind: 'task'; workflow: string; project: string; prompt: string; prepareMode?: 'script' | 'script-agent' }
+  what: { kind: 'ask'; prompt: string } | { kind: 'task'; workflow: string; project: string; prompt: string; prepareMode?: 'script' | 'script-agent'; steps?: RoutineStep[] }
   report: RoutineReport
   /** The "when" as the sheet's picker reads it; `null` when it is not one pickable schedule. */
   whenValue: When | null
@@ -127,6 +151,8 @@ export interface Routine {
   replacedBy?: string
   /** When the automation was created: Combine's "Delete the originals" lasts 30 days. */
   createdAt?: string
+  /** Cost metrics, savings signal, and conversion/proposal state. */
+  conversion?: RoutineConversionSummary
 }
 
 export interface WorkspaceRoutines {
@@ -151,6 +177,80 @@ export async function projectWorkflows(projectId: string, signal?: AbortSignal):
 export const routineKeys = {
   workflows: (projectId: string) => ['new-view', 'routines', projectId, 'workflows'] as const,
   automation: (projectId: string, id: string) => [projectId, 'routine-automation', id] as const,
+  proposal: (projectId: string, id: string) => [projectId, 'routine-proposal', id] as const,
+}
+
+export async function fetchAutomationProposal(projectId: string, automationId: string, signal?: AbortSignal): Promise<AutomationProposalResponse> {
+  return unwrap(
+    await cez.api.v1.p[':projectId'].automations[':id'].proposal.$get({ param: { projectId, id: automationId } }, { init: { signal } }),
+    '/automations/:id/proposal',
+  )
+}
+
+export async function startAutomationConvert(projectId: string, automationId: string, input: AutomationConvertStartInput = {}): Promise<AutomationConvertStartResponse> {
+  return unwrap(
+    await cez.api.v1.p[':projectId'].automations[':id'].convert.$post({ param: { projectId, id: automationId }, json: input }),
+    '/automations/:id/convert',
+  )
+}
+
+/** A queued converter: re-routed onto a listed account with capacity and started now. */
+export async function startConverterNow(projectId: string, automationId: string) {
+  return unwrap(
+    await cez.api.v1.p[':projectId'].automations[':id'].convert['start-now'].$post({ param: { projectId, id: automationId } }),
+    '/automations/:id/convert/start-now',
+  )
+}
+
+export async function applyAutomationProposal(projectId: string, automationId: string, input: AutomationProposalApplyInput = {}) {
+  return unwrap(
+    await cez.api.v1.p[':projectId'].automations[':id'].proposal.apply.$post({ param: { projectId, id: automationId }, json: input }),
+    '/automations/:id/proposal/apply',
+  )
+}
+
+export async function discardAutomationProposal(projectId: string, automationId: string) {
+  return unwrap(
+    await cez.api.v1.p[':projectId'].automations[':id'].proposal.$delete({ param: { projectId, id: automationId } }),
+    '/automations/:id/proposal',
+  )
+}
+
+export async function revertAutomationConversion(projectId: string, automationId: string) {
+  return unwrap(
+    await cez.api.v1.p[':projectId'].automations[':id'].revert.$post({ param: { projectId, id: automationId } }),
+    '/automations/:id/revert',
+  )
+}
+
+export async function dismissConversionSuggestion(projectId: string, automationId: string) {
+  return unwrap(
+    await cez.api.v1.p[':projectId'].automations[':id'].conversion['dismiss-suggestion'].$post({ param: { projectId, id: automationId } }),
+    '/automations/:id/conversion/dismiss-suggestion',
+  )
+}
+
+export async function tryPrepareReplay(projectId: string, input: PrepareTryInput): Promise<PrepareTryResponse> {
+  return unwrap(
+    await cez.api.v1.p[':projectId'].automations.prepare.try.$post({ param: { projectId }, json: input }),
+    '/automations/prepare/try',
+  )
+}
+
+/** The files a proposal's script runs and where a try runs it (local cockpit only). */
+export async function getProposalScript(projectId: string, automationId: string): Promise<AutomationProposalScriptResponse> {
+  return unwrap(
+    await cez.api.v1.p[':projectId'].automations[':id'].proposal.script.$get({ param: { projectId, id: automationId } }),
+    '/automations/:id/proposal/script',
+  )
+}
+
+/** Runs a proposal's script once, pinned to the `version` the user read; no agent starts. */
+export async function tryProposalScript(projectId: string, automationId: string, input: { replay: boolean; version: string }): Promise<PrepareTryResponse> {
+  return unwrap(
+    await cez.api.v1.p[':projectId'].automations[':id'].proposal.try.$post({ param: { projectId, id: automationId }, json: { version: input.version, ...(input.replay ? { replay: true } : {}) } }),
+    '/automations/:id/proposal/try',
+  )
 }
 
 // ---- adapter -----------------------------------------------------------------------------------
@@ -185,12 +285,20 @@ function referenceOf(ref: { kind: string; number?: number; projectId?: string; u
   return { reference: { kind: ref.kind === 'pr' ? 'PR' : 'Issue', number: ref.number, ...(ref.projectId ? { projectId: ref.projectId } : {}), ...(ref.url ? { url: ref.url } : {}) } }
 }
 
+/** The message or task a destination names, by id. */
+function idsOf(ref: { kind: string; messageId?: string; projectId?: string; runId?: string }): Pick<RunDestination, 'messageId' | 'task'> {
+  if (ref.kind === 'message' && ref.messageId) return { messageId: ref.messageId }
+  if (ref.kind === 'task' && ref.projectId && ref.runId) return { task: { projectId: ref.projectId, runId: ref.runId } }
+  return {}
+}
+
 function destOf(destination: RoutineRunDestination, workspaceId: string): RunDestination {
   return {
     label: destination.label,
     ...linkOf(destination, workspaceId),
     ...referenceOf(destination),
-    ...(destination.refs?.length ? { extra: destination.refs.map((ref) => ({ label: ref.label, ...linkOf(ref, workspaceId), ...referenceOf(ref) })) } : {}),
+    ...idsOf(destination),
+    ...(destination.refs?.length ? { extra: destination.refs.map((ref) => ({ label: ref.label, ...linkOf(ref, workspaceId), ...referenceOf(ref), ...idsOf(ref) })) } : {}),
   }
 }
 
@@ -228,7 +336,7 @@ export function routineFromReadModel(routine: ReadModelRoutine, workspace: Manag
     what: target.kind === 'ask-manager'
       ? { kind: 'ask', prompt: target.prompt }
       : { kind: 'task', workflow: target.workflow, project: (target.projectIds?.length ? target.projectIds : [target.projectId]).map((id) => projectNames.get(id) ?? id).join(', '), prompt: target.prompt,
-          ...(target.prepareMode ? { prepareMode: target.prepareMode } : {}) },
+          ...(target.prepareMode ? { prepareMode: target.prepareMode } : {}), ...(target.steps?.length ? { steps: target.steps } : {}) },
     report: REPORT[routine.reportMode],
     whenValue: whenValueOf(routine.trigger),
     raw,
@@ -245,6 +353,7 @@ export function routineFromReadModel(routine: ReadModelRoutine, workspace: Manag
     ...(target.kind === 'run-task' && target.prepareJson ? { prepareJson: true } : {}),
     ...(routine.replacedBy ? { replacedBy: routine.replacedBy } : {}),
     ...(routine.createdAt ? { createdAt: routine.createdAt } : {}),
+    ...(routine.conversion ? { conversion: routine.conversion } : {}),
   }
 }
 
@@ -272,6 +381,10 @@ function runOf(run: ReadModelRoutine['runs'][number], workspaceId: string): Rout
     ...(state === 'failed' || state === 'cancelled' ? { why: run.summary && inlineReferenceText(run.summary) } : {}),
     dest,
     ...manual,
+    ...(run.finishedAt ? { finishedAt: run.finishedAt } : {}),
+    ...(run.result ? { result: inlineReferenceText(run.result) } : {}),
+    ...(run.fire ? { fire: run.fire } : {}),
+    ...(state === 'queued' && run.queueWaitReason ? { queueWaitReason: run.queueWaitReason } : {}),
   }
 }
 

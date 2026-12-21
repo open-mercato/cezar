@@ -20,6 +20,7 @@ import { z } from 'zod';
 import {
   managerActionRequestSchema,
   managerMessageSchema,
+  managerPrWatchSchema,
   managerSchema,
   managerTaskSourceSchema,
   sanitizeAttachmentName,
@@ -66,6 +67,14 @@ const checksHoldSchema = z.object({
   unjudged: z.literal(true).optional(),
 });
 
+/** A PR watch as stored: the public shape plus its fired keys (PR head + condition) and recent wakes. */
+const prWatchStateSchema = managerPrWatchSchema.extend({
+  fired: z.array(z.string()).catch([]),
+  /** When its recent wakes were owed: at most `PR_WATCH_TURNS_PER_HOUR` an hour. */
+  turns: z.array(z.string()).catch([]),
+});
+export type StoredPrWatch = z.infer<typeof prWatchStateSchema>;
+
 const stateSchema = z
   .object({
     sessionId: z.string().optional().catch(undefined),
@@ -101,6 +110,8 @@ const stateSchema = z
       created: z.boolean().optional(),
       /** When its recent follow-up turns were owed: bounds a manager↔task ping-pong. */
       turns: z.array(z.string()).optional(),
+      /** When its recent `cez task notify` turns were owed: a separate bound, so notifies never eat a settle's turn. */
+      notifyTurns: z.array(z.string()).optional(),
     })).catch({}),
     /** Tasks it created, `<projectId>/<runId>` → when: kept past an unfollow (the Tasks table's manager facet). */
     created: z.record(z.string(), z.string()).catch({}),
@@ -111,6 +122,11 @@ const stateSchema = z
     /** Per-entry salvage: one unreadable hold is dropped, the rest survive. */
     checksHolds: z.array(z.unknown()).catch([]).transform((entries) => entries.flatMap((entry) => {
       const parsed = checksHoldSchema.safeParse(entry);
+      return parsed.success ? [parsed.data] : [];
+    })),
+    /** PRs it watches (`cez-manager watch add`); salvaged per entry like `checksHolds`. */
+    prWatches: z.array(z.unknown()).catch([]).transform((entries) => entries.flatMap((entry) => {
+      const parsed = prWatchStateSchema.safeParse(entry);
       return parsed.success ? [parsed.data] : [];
     })),
     /** The MCP servers the last Claude session reported (spec 2026-11-12-manager-connectors). */

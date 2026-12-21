@@ -45,7 +45,7 @@ import { askClosedEvent } from '../core/ui-events.ts';
 import { workflowDefSchema } from '../workflows/types.ts';
 // A contract VALUE, like `workspaceUiStateSchema` in `workspace/migrations.ts`: the persisted
 // `dispatch` object and its wire half are literally the same schema, so they cannot drift.
-import type { DispatchReport, RunArtifact, RunArtifactVersion } from '@open-mercato/cezar-contract';
+import type { DispatchReport, RunArtifact, RunArtifactVersion, TaskNotifyInput } from '@open-mercato/cezar-contract';
 import { ROUTINE_FOLLOW_UPS_MAX, RUN_TAGS_MAX, routineFollowUpSchema, routineResultSchema, runStartedByManagerSchema, runTagSchema } from '@open-mercato/cezar-contract';
 import { dispatchSchema, runParkedSchema, runSubjectSchema, trackerAssociationSchema, trackerAutomationEventSchema, webhookAttentionRequestSchema, webhookCompletionReasonSchema, worktreeLifecycleProjectionSchema } from '@open-mercato/cezar-contract';
 
@@ -115,6 +115,8 @@ const stepStateSchema = z.object({
   tokensUsed: z.number(),
   inputTokens: usageCounterSchema.optional(),
   outputTokens: usageCounterSchema.optional(),
+  cacheReadTokens: usageCounterSchema.optional(),
+  cacheCreationTokens: usageCounterSchema.optional(),
   usageInvocationsStarted: usageCounterSchema.optional(),
   usageInvocationsObserved: usageCounterSchema.optional(),
   usageTurnsStarted: usageCounterSchema.optional(),
@@ -398,6 +400,9 @@ export const runRecordSchema = z.object({
    * it on a `failed` run. Only a `waiting` or `failed` run carries it.
    */
   idleClosedAt: z.string().datetime().optional().catch(undefined),
+  /** When cezar settled an idle park `done` on its own (`runs/quiet-waits.ts`): housekeeping, so no
+   *  manager hears it as news. Only a `done` run carries it. */
+  quietSettledAt: z.string().datetime().optional().catch(undefined),
   /** The last turn the agent finished inside a session. Steps stamp only their start, so a long
    *  Continue step otherwise reads idle since it opened (`lastActivityAt`, live run 78b662fd). */
   lastTurnAt: z.string().datetime().optional().catch(undefined),
@@ -476,6 +481,8 @@ export const runRecordSchema = z.object({
   tokensUsed: z.number(),
   inputTokens: usageCounterSchema.optional(),
   outputTokens: usageCounterSchema.optional(),
+  cacheReadTokens: usageCounterSchema.optional(),
+  cacheCreationTokens: usageCounterSchema.optional(),
   costUsd: z.number().optional(),
   /** Latest context fill and plan usage windows the agent reported (the header's live gauges). */
   liveUsage: z
@@ -1191,6 +1198,7 @@ export function reconcileLoadedRun(run: RunRecord, opts?: { keepLive?: boolean }
   // Likewise an unanswered question only means anything on the `failed` run it stopped.
   if (run.status !== 'failed') run.awaitingAnswerSince = undefined;
   if (run.status !== 'failed' && run.status !== 'waiting') run.idleClosedAt = undefined;
+  if (run.status !== 'done') run.quietSettledAt = undefined;
   if (run.status !== 'waiting') run.parked = undefined;
   if (run.status !== 'waiting' && run.awaitingAnswerSince === undefined) run.waitingSince = undefined;
   // The wake counter is intentionally process-local, so a restarted process
@@ -1697,6 +1705,7 @@ export class RunStore extends EventEmitter {
     const resultingStatus = normalized.status ?? run.status;
     if (resultingStatus !== 'waiting') normalized.attentionRequest = undefined;
     if (resultingStatus !== 'done') normalized.completionReason = undefined;
+    if (normalized.status && normalized.status !== 'done') normalized.quietSettledAt = undefined;
     if (normalized.status && !['running', 'waiting', 'queued'].includes(normalized.status)) {
       normalized.activity = undefined;
       normalized.monitoringWakeAt = undefined;
@@ -1913,6 +1922,13 @@ export class RunStore extends EventEmitter {
       : undefined;
     run.outputTokens = directionalComplete
       ? startedAgentSteps.reduce((sum, candidate) => sum + (candidate.outputTokens ?? 0), 0)
+      : undefined;
+    // Same completeness gate as input/output: a partial cache sum would undercount silently.
+    run.cacheReadTokens = directionalComplete && startedAgentSteps.some((candidate) => candidate.cacheReadTokens !== undefined)
+      ? startedAgentSteps.reduce((sum, candidate) => sum + (candidate.cacheReadTokens ?? 0), 0)
+      : undefined;
+    run.cacheCreationTokens = directionalComplete && startedAgentSteps.some((candidate) => candidate.cacheCreationTokens !== undefined)
+      ? startedAgentSteps.reduce((sum, candidate) => sum + (candidate.cacheCreationTokens ?? 0), 0)
       : undefined;
     const cost = run.steps.reduce((sum, s) => sum + (s.costUsd ?? 0), 0);
     // A reported zero is still a measurement; an unreported run is not free.
@@ -2775,6 +2791,20 @@ export class RunStore extends EventEmitter {
     this.observeLifecycle(run.id, run);
     this.scheduleSave();
     this.emit('run', run);
+  }
+
+  /**
+   * A running task told the manager that follows it something (`cez task notify`, `CEZ:NOTIFY`):
+   * noted on the run's log, and emitted as `('notify', run, input)` for the manager bridge
+   * (`managers/task-reports.ts`). False when the run is unknown.
+   */
+  notifyManager(runId: string, input: TaskNotifyInput): boolean {
+    const run = this.runs.get(runId);
+    if (!run) return false;
+    const what = [input.kind, input.pr !== undefined ? `PR #${input.pr}` : undefined, input.head ? `head ${input.head}` : undefined].filter(Boolean).join(', ');
+    this.appendEvent(runId, { type: 'note', message: `notified its manager: ${what}${input.note ? ` — ${input.note}` : ''}` });
+    this.emit('notify', run, input);
+    return true;
   }
 
   /** Forget a run, and remember that we did. Every removal path funnels through this boundary,

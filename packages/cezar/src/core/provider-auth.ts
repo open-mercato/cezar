@@ -5,6 +5,7 @@ import { homedir, tmpdir } from 'node:os';
 import { extname, isAbsolute, join } from 'node:path';
 import { AGENT_MODELS_LOCKED_ENV } from './agent-model-policy.ts';
 import { profileEnv } from './agent-profiles.ts';
+import { antigravitySessionEnv } from './antigravity-session-env.ts';
 import { RUNNER_IDS, isSignalTerminationExit, type RunnerId } from './agent-runner.ts';
 import { resolveClaudeBin } from './claude-bin.ts';
 import { resolveAntigravityBin } from './antigravity-runner.ts';
@@ -1531,7 +1532,9 @@ export class ProviderAuthService {
     // trailing `undefined`. `runCommand` is an injected seam, and handing every existing
     // implementation an extra argument it never asked for would be a change in the zero-config
     // path for no gain.
-    const env = configDir ? profileEnv(descriptor.id, configDir) : undefined;
+    const sessionEnv = descriptor.id === 'antigravity' ? antigravitySessionEnv(this.env, this.platform) : {};
+    const baseEnv = configDir ? profileEnv(descriptor.id, configDir) : undefined;
+    const env = Object.keys(sessionEnv).length > 0 ? { ...baseEnv, ...sessionEnv } : baseEnv;
     const inconclusive = (
       reason: InconclusiveProbeReason,
       hint: string,

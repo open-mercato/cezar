@@ -453,8 +453,9 @@ export async function runAutomationCommand(
   // An agent's call says so: the cockpit then refuses to enable a prepare script (spec
   // 2026-12-15-automation-prepare-scripts § Safety). A guard rail for agents, not a boundary.
   const agent = env.CEZ_TASK_ID ? 'task' : env.CEZ_MANAGER_ID || options.neverEnable ? 'manager' : undefined;
+  const runId = env.CEZ_TASK_ID?.trim() || undefined;
   const json = async (url: string, init?: RequestInit): Promise<Response> =>
-    io.fetch(url, { ...init, headers: { 'content-type': 'application/json', ...(agent ? { 'x-cez-agent': agent } : {}), ...(init?.headers ?? {}) } });
+    io.fetch(url, { ...init, headers: { 'content-type': 'application/json', ...(agent ? { 'x-cez-agent': agent } : {}), ...(runId ? { 'x-cez-run': runId } : {}), ...(init?.headers ?? {}) } });
   const sleep = io.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
   /** `create` and `add` share one POST and one report; the flags only differ in how the body is built. */
   const createFrom = async (requested: Record<string, unknown>): Promise<number> => {
@@ -477,6 +478,43 @@ export async function runAutomationCommand(
 
   try {
     switch (command) {
+      case 'propose': {
+        const { values, positionals } = parseArgs({
+          args: rest,
+          allowPositionals: true,
+          options: { file: { type: 'string' }, json: { type: 'string' } },
+        });
+        const id = positionals[0];
+        if (!id) {
+          io.error('usage: cez automation propose <id> --file <proposal.json>');
+          return 2;
+        }
+        const payload = await readDefinition(values, io);
+        const body = { automationId: id, ...payload };
+        const response = await json(`${api.scope}/automations/${encodeURIComponent(id)}/proposal`, {
+          method: 'PUT',
+          body: JSON.stringify(body),
+        });
+        if (!response.ok) throw new Error(`propose refused — ${await readError(response)}`);
+        const { proposal } = (await response.json()) as { proposal: { choice: string; summary: string } };
+        io.log(`filed ${proposal.choice} proposal for automation ${id}: ${proposal.summary}`);
+        return 0;
+      }
+      case 'progress': {
+        const [id, rawStep] = rest;
+        const step = Number(rawStep);
+        if (!id || !Number.isInteger(step) || step < 1 || step > 6) {
+          io.error('usage: cez automation progress <id> <step 1-6>');
+          return 2;
+        }
+        const response = await json(`${api.scope}/automations/${encodeURIComponent(id)}/proposal/progress`, {
+          method: 'POST',
+          body: JSON.stringify({ step }),
+        });
+        if (!response.ok) throw new Error(`progress refused — ${await readError(response)}`);
+        io.log(`step ${step} of 6`);
+        return 0;
+      }
       case 'create': {
         const { values } = parseArgs({
           args: rest,

@@ -15,6 +15,7 @@ import { baseDivergence, rewriteLeaseArg } from '../git-changes.ts';
 import { getRepoInfo } from '../git.ts';
 import { fetchIssueMetadata } from './github-issue-metadata.ts';
 import { reportPrClosed, reportPrObservation } from './pr-closed.ts';
+import type { PrWatchView } from '../../pr-watch.ts';
 import {
   applyResolved,
   mockGithubReviewComments,
@@ -1677,6 +1678,26 @@ const prWatchSchema = z.object({
   comments: z.array(z.unknown()).nullish(),
 });
 
+const prEndStateSchema = z.object({
+  state: z.enum(['OPEN', 'MERGED', 'CLOSED']),
+  headRefName: z.string(),
+  // Passed to `git fetch` as an argument, so only a full sha may pass.
+  headRefOid: z.string().regex(/^[0-9a-f]{40}$/i),
+});
+export type PrEndState = z.infer<typeof prEndStateSchema>;
+
+/** A PR's state and head, for the merged-branch refork on Continue. `null` = cannot tell. */
+export async function fetchPrEndState(repoRoot: string, number: number): Promise<PrEndState | null> {
+  if (process.env.CEZ_DRY_RUN === '1') return null;
+  try {
+    const raw = await gh(repoRoot, ['pr', 'view', String(number), '--json', 'state,headRefName,headRefOid']);
+    const parsed = prEndStateSchema.safeParse(JSON.parse(raw));
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * What a parked monitor is waiting on, as one comparable string (#2040): the PR's state, head,
  * conflict flag, review decision, every check's status and the review/comment counts. Timings
@@ -1708,6 +1729,38 @@ export async function fetchPrWatchFingerprint(repoRoot: string, number: number):
   } catch {
     return null;
   }
+}
+
+/**
+ * A parked task's CI wait (`PrWatchHub`): the PR as `pr-watch.ts` compares it, from the same
+ * `gh pr view` fields as the fingerprint. The rollup carries no required flag, so every check gates.
+ */
+export async function fetchPrWatchView(repoRoot: string, number: number): Promise<PrWatchView | null> {
+  if (process.env.CEZ_DRY_RUN === '1') return null;
+  try {
+    const raw = await gh(repoRoot, ['pr', 'view', String(number), '--json', 'state,headRefOid,mergeable,reviewDecision,statusCheckRollup']);
+    const parsed = prWatchSchema.safeParse(JSON.parse(raw));
+    return parsed.success ? prWatchViewOfGh(parsed.data) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function prWatchViewOfGh(pr: z.infer<typeof prWatchSchema>): PrWatchView {
+  const states = (pr.statusCheckRollup ?? []).map((check) => (check.conclusion || check.state || check.status || '').toUpperCase());
+  const glyph = states.length === 0 ? null
+    : states.some((state) => ['FAILURE', 'ERROR', 'TIMED_OUT', 'ACTION_REQUIRED', 'CANCELLED', 'STARTUP_FAILURE'].includes(state)) ? 'failing'
+      : states.some((state) => ['PENDING', 'IN_PROGRESS', 'QUEUED', 'EXPECTED', 'WAITING', 'REQUESTED', ''].includes(state)) ? 'pending'
+        : 'passing';
+  const state = (pr.state ?? '').toUpperCase();
+  const review = (pr.reviewDecision ?? '').toUpperCase();
+  return {
+    state: state === 'MERGED' ? 'merged' : state === 'CLOSED' ? 'closed' : 'open',
+    head: pr.headRefOid.toLowerCase(),
+    checks: glyph === 'failing' ? 'failed' : glyph === 'pending' ? 'pending' : glyph === 'passing' ? 'passed' : 'none',
+    mergeable: pr.mergeable === 'MERGEABLE' ? 'mergeable' : pr.mergeable === 'CONFLICTING' ? 'conflicting' : 'unknown',
+    review: review === 'APPROVED' ? 'approved' : review === 'CHANGES_REQUESTED' ? 'changes-requested' : review === 'REVIEW_REQUIRED' ? 'review-required' : 'unknown',
+  };
 }
 
 /** CEZ_DRY_RUN=1 — glyphs straight from the mock catalog so the offline demo shows checks. */
@@ -1751,6 +1804,8 @@ export type GithubRefStatusData =
        *  never folded into a status. Optional on the wire, and absent means "nothing is known"
        *  rather than "no conflicts"; see `conflicts` in the contract. */
       conflicts?: number[];
+      /** The OPEN pull requests whose mergeability GitHub is still computing (UNKNOWN). */
+      mergeUnknown?: number[];
       mergeReady?: Record<number, string>;
       /** When to ask again, or `null` when nothing here can change. See `recheckAfterMs` in the
        *  contract for why the SERVER answers this. */
@@ -2729,12 +2784,14 @@ export async function fetchGithubRefStatus(
   // The second axis, and a list rather than a map because it is nearly always empty: only the
   // pull requests the forge actively called CONFLICTING are named (see `mergeabilityOf`).
   const conflicts: number[] = [];
+  const mergeUnknown: number[] = [];
   const mergeReady: Record<number, string> = {};
   const file = (number: number, entry: ResolvedReference | null, unknownSince?: number) => {
     rechecks.push(refStatusRecheckAfter(entry, unknownSince));
     if (!entry) return;
     resolved[entry.kind === 'pr' ? 'prs' : 'issues'][number] = entry.status;
     if (entry.mergeable === 'conflicting') conflicts.push(number);
+    if (entry.mergeable === 'unknown') mergeUnknown.push(number);
     if (entry.mergeReady && entry.url) mergeReady[number] = entry.url;
   };
   const key = (n: number) => exactRepo ? exactPrStatusKey(repoRoot, exactRepo, n) : refStatusKey(repoRoot, n);
@@ -2751,6 +2808,7 @@ export async function fetchGithubRefStatus(
       prs: resolved.prs,
       issues: resolved.issues,
       conflicts,
+      ...(mergeUnknown.length > 0 ? { mergeUnknown } : {}),
       mergeReady,
       recheckAfterMs: batchRecheckAfter(rechecks),
     };
@@ -2829,6 +2887,7 @@ export async function fetchGithubRefStatus(
       prs: resolved.prs,
       issues: resolved.issues,
       conflicts,
+      ...(mergeUnknown.length > 0 ? { mergeUnknown } : {}),
       mergeReady,
       recheckAfterMs: batchRecheckAfter(rechecks),
     };
@@ -3208,6 +3267,16 @@ function mockGithubComments(kind: 'issue' | 'pr'): ForgeCommentsData {
 
 const reviewCommentsCache = new Map<string, { at: number; data: GithubReviewCommentsData }>();
 
+function rememberReviewComments(key: string, data: GithubReviewCommentsData): void {
+  reviewCommentsCache.delete(key);
+  reviewCommentsCache.set(key, { at: Date.now(), data });
+  while (reviewCommentsCache.size > COMMENTS_CACHE_MAX) {
+    const oldest = reviewCommentsCache.keys().next().value;
+    if (oldest === undefined) break;
+    reviewCommentsCache.delete(oldest);
+  }
+}
+
 /** Test-only: drop the review-comments cache. */
 export function __clearReviewCommentsCacheForTests(): void {
   reviewCommentsCache.clear();
@@ -3216,17 +3285,45 @@ export function __clearReviewCommentsCacheForTests(): void {
 /**
  * The PR's inline review comments, oldest first, replies threaded by `inReplyTo`. Resolved state
  * is one best-effort GraphQL call; when it fails, `resolved` is simply absent. Never throws.
+ *
+ * `head` is set for a PR a task only declared (`CEZ:PR`): the GraphQL call then runs first and is
+ * required, and the comments are fetched only when the PR's head is that branch — a PR a review
+ * task declared answers `comments: []` with its `headRef` and no recheck.
  */
 export async function fetchGithubReviewComments(
   repoRoot: string,
   number: number,
   refresh = false,
+  head?: string,
 ): Promise<GithubReviewCommentsData> {
   if (process.env.CEZ_DRY_RUN === '1') return mockGithubReviewComments();
-  const key = `${repoRoot}\0pr#${number}#review`;
+  const key = `${repoRoot}\0pr#${number}#review${head === undefined ? '' : `\0${head}`}`;
   const hit = reviewCommentsCache.get(key);
   if (!refresh && hit && Date.now() - hit.at < CACHE_MS) return hit.data;
   try {
+    // One GraphQL call for resolved state, the PR's state (the recheck cadence) and its head.
+    let info: ReviewThreadsInfo | undefined;
+    const readThreads = async () => {
+      const handle = await resolveRepoHandle(repoRoot);
+      if (!handle) return undefined;
+      const out = await gh(repoRoot, [
+        'api', 'graphql',
+        '-f', `query=${reviewThreadsQuery(number)}`,
+        '-f', `owner=${handle.owner}`,
+        '-f', `name=${handle.name}`,
+      ]);
+      return parseReviewThreads(out);
+    };
+    if (head !== undefined) {
+      info = await readThreads();
+      if (info?.headRef !== head) {
+        const data: GithubReviewCommentsData = info?.headRef
+          ? { available: true, comments: [], recheckAfterMs: null, headRef: info.headRef }
+          : { available: false, reason: 'could not confirm the pull request head branch', comments: [], recheckAfterMs: REVIEW_RECHECK_RETRY_MS };
+        rememberReviewComments(key, data);
+        return data;
+      }
+    }
     const pages = await fetchTimelinePages((page, timeoutMs) =>
       gh(
         repoRoot,
@@ -3236,23 +3333,14 @@ export async function fetchGithubReviewComments(
       { maxPages: REVIEW_COMMENT_MAX_PAGES },
     );
     const { comments, truncated } = normalizeReviewComments(pages.rows);
-    // One GraphQL call for resolved state AND the PR's state, which sets the recheck cadence.
-    let info: ReviewThreadsInfo | undefined;
-    try {
-      const handle = await resolveRepoHandle(repoRoot);
-      if (handle) {
-        const out = await gh(repoRoot, [
-          'api', 'graphql',
-          '-f', `query=${reviewThreadsQuery(number)}`,
-          '-f', `owner=${handle.owner}`,
-          '-f', `name=${handle.name}`,
-        ]);
-        info = parseReviewThreads(out);
-        applyResolved(comments, info.resolved);
+    if (head === undefined) {
+      try {
+        info = await readThreads();
+      } catch {
+        // Optional: the comments render without resolved state, and the recheck falls back.
       }
-    } catch {
-      // Optional: the comments render without resolved state, and the recheck falls back.
     }
+    if (info) applyResolved(comments, info.resolved);
     const data: GithubReviewCommentsData = {
       available: true,
       comments,
@@ -3260,13 +3348,7 @@ export async function fetchGithubReviewComments(
     };
     if (truncated || pages.stoppedShort) data.truncated = true;
     if (info?.headRef) data.headRef = info.headRef;
-    reviewCommentsCache.delete(key);
-    reviewCommentsCache.set(key, { at: Date.now(), data });
-    while (reviewCommentsCache.size > COMMENTS_CACHE_MAX) {
-      const oldest = reviewCommentsCache.keys().next().value;
-      if (oldest === undefined) break;
-      reviewCommentsCache.delete(oldest);
-    }
+    rememberReviewComments(key, data);
     return data;
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
@@ -3274,7 +3356,8 @@ export async function fetchGithubReviewComments(
     // carries the PR number, so PR 404 or 1404 would read as "not found" (#969's `ghStderr`).
     const stderr = ghStderr(err);
     const missingGh = (err as { code?: unknown } | null)?.code === 'ENOENT' || /\bENOENT\b/.test(message);
-    const notFound = !missingGh && stderr !== undefined && /HTTP 404|\bNot Found\b/i.test(stderr);
+    // The head-first GraphQL call reports a missing PR as `Could not resolve to a PullRequest`.
+    const notFound = !missingGh && stderr !== undefined && /HTTP 404|\bNot Found\b|Could not resolve to a PullRequest/i.test(stderr);
     const reason = missingGh
       ? 'gh CLI not found — install it and run `gh auth login`'
       : notFound

@@ -174,6 +174,28 @@ const lastFinished = (routine: Routine): RoutineRun | undefined => routine.runs.
 
 export function attentionOf(routine: Routine, overlaps: readonly Overlap[], now = Date.now()): Attention | null {
   if (routine.pending) return { tone: 'ask', short: 'Waiting for your yes', text: 'Off until you turn it on.', fix: { label: 'Turn on', action: 'turn-on' } }
+  const conv = routine.conversion
+  if (conv?.status === 'proposal' && conv.proposalChoice !== 'keep') {
+    return {
+      tone: 'ask',
+      short: conv.pctSaved ? `Optimization ready · ~${conv.pctSaved} % fewer tokens` : 'Optimization ready',
+      text: 'An optimization is ready to review in Cost.',
+    }
+  }
+  if (conv?.status === 'waitfile') {
+    return {
+      tone: 'warn',
+      short: 'Waiting for script file',
+      text: `Waiting for ${conv.scriptFile ?? 'the script file'} to land on main.`,
+    }
+  }
+  if (conv && (conv.consecutiveScriptFailures ?? 0) >= 3) {
+    return {
+      tone: 'bad',
+      short: 'Script failing',
+      text: `The script failed ${conv.consecutiveScriptFailures} rounds in a row.`,
+    }
+  }
   if (!routine.on) return null
   const running = routine.runs.find((run) => run.state === 'running')
   if (running && now - Date.parse(running.at) > STUCK_MS) {

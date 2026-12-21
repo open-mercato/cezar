@@ -430,6 +430,14 @@ describe('RunManager.recordTurnEnd', () => {
     expect(after?.titleOrigin).toBe('marker');
   });
 
+  it('hands each CEZ:NOTIFY line of the turn to RunStore.notifyManager', async () => {
+    const record = store.createRun({ title: 't', workflow: 'w', task: 'task', steps: [] });
+    const notified: unknown[] = [];
+    store.on('notify', (_run, input) => notified.push(input));
+    await manager.recordTurnEnd(record.id, 'Pushed.\nCEZ:NOTIFY {"kind":"conflict-free","pr":12,"head":"abc1234"}\nCEZ:NOTIFY {"kind":"bogus"}\nCEZ:MONITORING');
+    expect(notified).toEqual([{ kind: 'conflict-free', pr: 12, head: 'abc1234' }]);
+  });
+
   it('a marker title never overwrites a user rename — but the numbers still land', async () => {
     const record = store.createRun({ title: 't', workflow: 'w', task: 'task', steps: [] });
     store.updateRun(record.id, { title: 'My name', titleSummary: 'My name', titleOrigin: 'user' });
@@ -1592,6 +1600,13 @@ describe('endsWithMonitoringMarker tolerates trailing task-reference lines (#933
       'CEZ:PR=42\nand then I kept working',
     );
     expect(turnEndMarkerText('done\nCEZ:PR=42')).toBe('done');
+  });
+
+  it('peels a trailing CEZ:NOTIFY line too, so the end marker before it still counts', () => {
+    const notify = 'CEZ:NOTIFY {"kind":"ready-for-merge","pr":12,"head":"abc1234"}';
+    expect(turnEndMarkerText(`pushed\nCEZ:MONITORING\n${notify}`)).toBe('pushed\nCEZ:MONITORING');
+    expect(turnEndMarkerText(`merged\nCEZ:DONE\n${notify}\nCEZ:PR=12`)).toBe('merged\nCEZ:DONE');
+    expect(endsWithMonitoringMarker(`pushed\nCEZ:MONITORING\n${notify}`)).toBe(true);
   });
 });
 
