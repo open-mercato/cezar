@@ -34,6 +34,7 @@ import {
   type RoutineWeekStats,
   stripControlLines,
   scriptNeedsApproval,
+  CONVERTER_STORE_SCRIPT_DIR,
 } from '@open-mercato/cezar-contract';
 import {
   automationDefinitionsFileSchema,
@@ -827,7 +828,8 @@ export function buildWorkspaceRoutines(params: {
       else if (proposal) {
         const projectRoot = project.root ?? dirname(dirname(project.dataDir));
         const hasUnlanded = Boolean(
-          proposal.scriptFiles?.some((f) => !inspectScriptFile(projectRoot, f.path, f.branch, { includeContent: false }).landed),
+          // A script under .ai/cezar/scripts/ moves into the store on apply (#3043): it never waits to land.
+          proposal.scriptFiles?.some((f) => !f.path.startsWith(CONVERTER_STORE_SCRIPT_DIR) && !inspectScriptFile(projectRoot, f.path, f.branch, { includeContent: false }).landed),
         );
         convStatus = hasUnlanded ? 'waitfile' : 'proposal';
       }

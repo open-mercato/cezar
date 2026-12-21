@@ -577,7 +577,8 @@ describe('buildConverterPrompt & prepareEnv', () => {
     expect(prompt).toContain('**The script is a file.**');
     expect(prompt).toContain('`node .ai/cezar/scripts/x.ts`');
     expect(prompt).toContain('`python3 .ai/cezar/scripts/x.py`');
-    expect(prompt).toContain('git add -f');
+    expect(prompt).toContain('git add -f .ai/cezar/scripts/<file>');
+    expect(prompt).toContain('$CEZ_SCRIPTS_DIR');
     expect(prompt).toContain('Never put a script\'s body in the command');
     expect(prompt).not.toContain('Prefer one inline command');
     expect(prompt).not.toContain('POSIX-sh or bash');

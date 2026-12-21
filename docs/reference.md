@@ -720,6 +720,7 @@ Useful environment variables:
 | `CEZ_AUTOMATION_ID`, `CEZ_AUTOMATION_NAME` | The scheduled automation's ID and name, supplied to its prepare script. |
 | `CEZ_OCCURRENCE_AT`, `CEZ_LAST_RUN_AT`, `CEZ_LAST_WORK_AT` | UTC ISO timestamps for the current occurrence, previous recorded run, and latest occurrence that handed work to an agent. The previous timestamps are empty until recorded. |
 | `CEZ_PROJECT_DIR`, `CEZ_STATE_DIR` | The project checkout and the automation's persistent scratch directory, supplied to its prepare script. |
+| `CEZ_SCRIPTS_DIR` | The routine scripts store, `~/.cezar/scripts`: one git repository with a folder per project. A routine runs a stored script as `bash "$CEZ_SCRIPTS_DIR/<project>/<file>"`. |
 | `CEZ_API_URL`, `CEZ_PROJECT_ID` | Cockpit API URL and project id supplied to prepare scripts for read-only CLI queries such as `cez goal tasks`. |
 | `CEZ_REPLAY` | Set to `1` only during a conversion proposal replay run so scripts with side effects print what they would do without changing anything. |
 | `CEZ_TITLE_UPDATES=0` | Turn off the live task-title refresh (the namer renames a task once, at its first turn end, then the title stays put). The Settings → Tasks toggle overrides this default. |

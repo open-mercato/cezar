@@ -359,6 +359,130 @@ describe('cloneWorktreeDeps — the cache is the only source', { timeout: 30_000
   });
 });
 
+describe('the default clone', { timeout: 30_000 }, () => {
+  type Call = { file: string; args: string[]; timeoutMs: number; destExisted: boolean };
+  const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+  /** A fake `osascript`/`cp`: `direct` says what the directory clonefile does. */
+  function fakeExec(direct: 'ok' | 'fail' | 'partial', opts: { delayMs?: number; failCp?: boolean; live?: { now: number; max: number }; barrier?: () => Promise<void> } = {}) {
+    const calls: Call[] = [];
+    const exec: CloneDepsOptions['exec'] = async (file, args, timeoutMs) => {
+      const [src, dest] = args.slice(-2) as [string, string];
+      calls.push({ file, args, timeoutMs, destExisted: existsSync(dest) });
+      const live = opts.live;
+      if (live) live.max = Math.max(live.max, ++live.now);
+      try {
+        if (opts.barrier) await opts.barrier();
+        if (opts.delayMs) await sleep(opts.delayMs);
+        if (file === 'osascript') {
+          if (direct === 'partial') mkdirSync(join(dest, 'half'), { recursive: true });
+          if (direct !== 'ok') throw new Error('clonefile failed');
+        } else if (opts.failCp) {
+          throw new Error('cp failed');
+        }
+        execFileSync('cp', ['-R', src, dest]);
+      } finally {
+        if (live) live.now -= 1;
+      }
+    };
+    return { exec, calls };
+  }
+  async function populated(platform: NodeJS.Platform) {
+    const s = setup();
+    expect(await populateDepsCache(s.worktree('a'), 'HEAD', { ...s.opts, platform })).toMatchObject({ status: 'populated' });
+    const { clone: _clone, ...rest } = s.opts;
+    return { ...s, base: { ...rest, platform } };
+  }
+
+  it('macOS: one directory clonefile per package dir, no cp', async () => {
+    const { worktree, base } = await populated('darwin');
+    const { exec, calls } = fakeExec('ok');
+    const b = worktree('b');
+    expect(await cloneWorktreeDeps(b, { ...base, exec })).toMatchObject({ status: 'cloned', method: 'clonefile', dirs: ['.', 'packages/app'] });
+    expect(calls.map((c) => c.file)).toEqual(['osascript', 'osascript']);
+    expect(calls[0]!.args.slice(0, 2)).toEqual(['-l', 'JavaScript']);
+    expect(readFileSync(join(b, 'packages/app/node_modules/dep/index.js'), 'utf8')).toBe('clean');
+  });
+
+  it('a failed clonefile falls back to cp -c -R, is remembered for the pass, and the outcome says cp-clone', async () => {
+    const { worktree, base } = await populated('darwin');
+    const { exec, calls } = fakeExec('fail');
+    const b = worktree('b');
+    expect(await cloneWorktreeDeps(b, { ...base, exec })).toMatchObject({ status: 'cloned', method: 'cp-clone' });
+    expect(calls.map((c) => c.file)).toEqual(['osascript', 'cp', 'cp']);
+    expect(calls[1]!.args.slice(0, 2)).toEqual(['-c', '-R']);
+    expect(readFileSync(join(b, 'node_modules/left-pad/index.js'), 'utf8')).toBe('clean');
+  });
+
+  it('removes what a failed clonefile left before cp runs', async () => {
+    const { worktree, base } = await populated('darwin');
+    const { exec, calls } = fakeExec('partial');
+    const b = worktree('b');
+    expect(await cloneWorktreeDeps(b, { ...base, exec })).toMatchObject({ status: 'cloned', method: 'cp-clone' });
+    expect(calls[1]).toMatchObject({ file: 'cp', destExisted: false });
+    expect(existsSync(join(b, 'node_modules/half'))).toBe(false);
+  });
+
+  it('the fallback gets only the time left after the clonefile attempt', async () => {
+    const { worktree, base } = await populated('darwin');
+    const { exec, calls } = fakeExec('fail', { delayMs: 80 });
+    await cloneWorktreeDeps(worktree('b'), { ...base, exec, budgetMs: 5_000 });
+    const [direct, cp] = calls;
+    expect(cp!.timeoutMs).toBeLessThanOrEqual(direct!.timeoutMs - 70);
+  });
+
+  it('macOS clones run one at a time, and a failed one releases the queue', async () => {
+    const { worktree, base } = await populated('darwin');
+    const live = { now: 0, max: 0 };
+    const failing = fakeExec('fail', { delayMs: 20, failCp: true, live });
+    const working = fakeExec('ok', { delayMs: 20, live });
+    const [b, c] = await Promise.all([
+      cloneWorktreeDeps(worktree('b'), { ...base, exec: failing.exec }),
+      cloneWorktreeDeps(worktree('c'), { ...base, exec: working.exec }),
+    ]);
+    expect(b).toMatchObject({ status: 'skipped', reason: expect.stringMatching(/clone failed/) });
+    expect(c).toMatchObject({ status: 'cloned', method: 'clonefile' });
+    expect(live.max).toBe(1);
+  });
+
+  it('time spent queued counts against the budget', async () => {
+    const { worktree, base } = await populated('darwin');
+    const slow = fakeExec('ok', { delayMs: 800 });
+    const quick = fakeExec('ok');
+    const started = Date.now();
+    let cTookMs = 0;
+    const [b, c] = await Promise.all([
+      cloneWorktreeDeps(worktree('b'), { ...base, exec: slow.exec }),
+      cloneWorktreeDeps(worktree('c'), { ...base, exec: quick.exec, budgetMs: 150 }).finally(() => { cTookMs = Date.now() - started; }),
+    ]);
+    expect(b).toMatchObject({ status: 'cloned' });
+    // Gave up at its own deadline while still queued, not when the 800 ms clone ahead of it ended.
+    expect(cTookMs).toBeLessThan(600);
+    expect(c).toEqual({ status: 'skipped', reason: 'time budget exhausted' });
+    expect(quick.calls).toEqual([]);
+  });
+
+  it('Linux: cp --reflink=always, no osascript, not queued', async () => {
+    const { worktree, base } = await populated('linux');
+    const live = { now: 0, max: 0 };
+    // Opens once two clones are in flight together; a queued second one never arrives, so after
+    // 2 s it opens anyway and `max` stays 1.
+    let arrived = 0;
+    let open!: () => void;
+    const opened = new Promise<void>((resolve) => { open = resolve; setTimeout(resolve, 2_000).unref(); });
+    const barrier = () => { if (++arrived === 2) open(); return opened; };
+    const one = fakeExec('ok', { live, barrier });
+    const two = fakeExec('ok', { live, barrier });
+    const [b, c] = await Promise.all([
+      cloneWorktreeDeps(worktree('b'), { ...base, exec: one.exec }),
+      cloneWorktreeDeps(worktree('c'), { ...base, exec: two.exec }),
+    ]);
+    expect(b).toMatchObject({ status: 'cloned', method: 'reflink' });
+    expect(c).toMatchObject({ status: 'cloned', method: 'reflink' });
+    expect(one.calls.every((call) => call.file === 'cp' && call.args[1] === '--reflink=always')).toBe(true);
+    expect(live.max).toBe(2);
+  });
+});
+
 describe('staging and the sweep', { timeout: 30_000 }, () => {
   it('a clone stages outside the worktree, so a kill mid-clone leaves the tree clean; the sweep removes it', async () => {
     const { cacheDir, parent, worktree, opts } = setup();

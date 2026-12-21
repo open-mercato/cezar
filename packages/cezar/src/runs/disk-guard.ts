@@ -8,6 +8,7 @@ import {
   dirSizeForBackground,
   forgetDirSize,
   formatBytes,
+  knownDirSize,
   probeDiskSpace,
   volumeOf,
   type DiskSpace,
@@ -83,8 +84,12 @@ export function nextGuardCandidate(
 }
 
 /** The warning the cockpit, the attention dot and the notification share. */
-export function diskGuardWarning(worktreesBytes: number | undefined): string {
-  if (worktreesBytes === undefined) return 'Disk almost full — task worktrees could not be reclaimed';
+export function diskGuardWarning(worktreesBytes: number | undefined, reclaimed = 0): string {
+  if (worktreesBytes === undefined) {
+    return reclaimed > 0
+      ? `Disk almost full — still short after reclaiming ${reclaimed} task worktree${reclaimed === 1 ? '' : 's'}`
+      : 'Disk almost full — task worktrees could not be reclaimed';
+  }
   // Whole GiB: health carries this and is CORS-open, like its other sizes (#431).
   return worktreesBytes < GIB
     ? 'Disk almost full — under 1 GB in task worktrees'
@@ -115,6 +120,10 @@ export interface DiskGuardDeps {
   volume?: (path: string) => string | undefined;
   /** Cached size of a directory, awaiting one `du` only when nothing is cached. */
   size?: (dir: string) => Promise<number | undefined>;
+  /** A candidate tree's size as already known (its folder's scan), never starting a `du`: the tree
+   *  is about to be removed, and a stale entry used to spawn one `du` per candidate, unbounded.
+   *  Unknown: `size` measures that one tree, awaited. */
+  treeSize?: (path: string) => number | undefined;
   /** Reclaim these runs' trees; returns the ids reclaimed. Defaults to `reclaimSelectedWorktrees`.
    *  `diskShort`: the candidate's volume is below its floor (not merely over `maxWorktreesGb`). */
   reclaim?: (project: GuardProject, ids: readonly string[], opts: { diskShort: boolean }) => Promise<string[]>;
@@ -144,7 +153,9 @@ const defaultSize = (dir: string) => dirSizeForBackground(dir, folderSizeBytes);
 
 function defaultReclaimed(worktreesDir: string, worktreePath: string, bytes: number | undefined): void {
   forgetDirSize(worktreePath);
+  // An unknown amount freed leaves the folder's cached total wrong: drop it so the next pass rescans.
   if (bytes !== undefined) adjustCachedDirSize(worktreesDir, -bytes);
+  else forgetDirSize(worktreesDir);
 }
 
 function defaultReclaim(project: GuardProject, ids: readonly string[], opts: { diskShort: boolean }): Promise<string[]> {
@@ -166,6 +177,7 @@ export async function runDiskGuard(deps: DiskGuardDeps): Promise<DiskGuardPass> 
   const probe = deps.probe ?? probeDiskSpace;
   const volumeKey = deps.volume ?? volumeOf;
   const size = deps.size ?? defaultSize;
+  const treeSize = deps.treeSize ?? knownDirSize;
   const reclaim = deps.reclaim ?? defaultReclaim;
   const onReclaimed = deps.reclaimed ?? defaultReclaimed;
   const now = deps.now ?? Date.now;
@@ -216,7 +228,8 @@ export async function runDiskGuard(deps: DiskGuardDeps): Promise<DiskGuardPass> 
       remaining = remaining.filter((candidate) => candidate !== picked);
       const project = opened.get(picked.projectId)!;
       const path = project.store.listRuns().find((run) => run.id === picked.runId)?.worktreePath;
-      const bytes = path ? await size(path).catch(() => undefined) : undefined;
+      // A tree newer than the folder's last scan is measured alone (one awaited `du`) before it goes.
+      const bytes = path ? treeSize(path) ?? await size(path).catch(() => undefined) : undefined;
       const diskShort = picked.volume !== undefined && guardTriggers(state(), thresholds).shortVolumes.has(picked.volume);
       const done = await reclaim(project, [picked.runId], { diskShort }).catch(() => [] as string[]);
       if (!done.includes(picked.runId)) continue;
@@ -226,6 +239,10 @@ export async function runDiskGuard(deps: DiskGuardDeps): Promise<DiskGuardPass> 
       if (bytes !== undefined) {
         freedBytes = (freedBytes ?? 0) + bytes;
         if (worktreesBytes !== undefined) worktreesBytes = Math.max(0, worktreesBytes - bytes);
+      } else {
+        // Freed an unknown amount: the total is unknown now, so it stops driving removals this pass
+        // (a stale total would remove every candidate). Free space is re-probed below; the next pass rescans.
+        worktreesBytes = undefined;
       }
       const space = probe(dir);
       const key = volumeOfProject.get(picked.projectId)!;
@@ -241,7 +258,7 @@ export async function runDiskGuard(deps: DiskGuardDeps): Promise<DiskGuardPass> 
     ...(tightest ? { freeBytes: tightest.freeBytes, totalBytes: tightest.totalBytes } : {}),
     ...(worktreesBytes !== undefined ? { worktreesBytes } : {}),
     ...(reclaimed.length > 0 ? { lastAction: { at, reclaimed: reclaimed.length, ...(freedBytes !== undefined ? { freedBytes } : {}) } } : {}),
-    ...(triggered() ? { warning: diskGuardWarning(worktreesBytes) } : {}),
+    ...(triggered() ? { warning: diskGuardWarning(worktreesBytes, reclaimed.length) } : {}),
   };
   return { reclaimed, status };
 }

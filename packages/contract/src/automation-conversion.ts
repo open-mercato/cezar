@@ -71,12 +71,18 @@ export const automationConversionScriptFileRefSchema = z.object({
 });
 export type AutomationConversionScriptFileRef = z.infer<typeof automationConversionScriptFileRefSchema>;
 
+/** A converter script under this folder moves into the scripts store on apply instead of landing. */
+export const CONVERTER_STORE_SCRIPT_DIR = '.ai/cezar/scripts/';
+
 export const automationConversionScriptFileStatusSchema = z.object({
   path: z.string(),
   branch: z.string(),
   content: z.string().optional(),
   sha256: z.string().optional(),
+  /** Ready for Apply: on main, or (with `movesToStore`) in the converter's worktree or branch. */
   landed: z.boolean(),
+  /** Apply moves it into the scripts store (spec #3043), so it never has to land on main. */
+  movesToStore: z.literal(true).optional(),
   prNumber: z.number().int().positive().optional(),
   prUrl: z.string().optional(),
 });

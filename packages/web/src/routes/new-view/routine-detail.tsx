@@ -33,6 +33,7 @@ import { PickSelect, RunStrip, cut } from './routines-page'
 import { RunNowButton } from './run-now-button'
 import { RowMenu, type RowMenuItem } from './row-menu'
 import { RoutinePrepareEditor, useRoutineRunLog, useRoutineScript, useRoutineScriptFiles } from './routine-script'
+import { RoutineScriptCard } from './routine-scripts-ui'
 import { formatTokensK, RoutineCostSection } from './routine-cost'
 import { editableWhen, everyText, jobSchedule, projectWorkflows, routineKeys, type GoalLinkable, type Routine, type RoutineActions, type RoutineReport, type RoutineRun, type RoutineStep, type RunReference, type WorkspaceRoutines } from './routines-source'
 
@@ -303,6 +304,7 @@ function RoutineDetail({ workspace, data, routine, actions, attention, editActio
           </div>
         ) : null}
         <Sentence editAction={editAction} onCloseAction={onCloseAction} script={script} routine={routine} workspace={workspace} data={data} actions={actions} onMoved={onMoved} />
+        {scriptMode && projectAutomation ? <RoutineScriptCard workspaceId={workspace.id} projectId={projectAutomation.projectId} automationId={projectAutomation.automationId} canEdit={data.canEditScripts === true} /> : null}
         <div className="flex items-center gap-2">
           {routine.pending || scriptMode && !routine.on ? null : (
             <>

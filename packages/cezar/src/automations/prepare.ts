@@ -34,6 +34,7 @@ import { CheckOutputBuffer, stripAnsi } from '../workflows/check-step.ts';
 import { chooseForkBase } from '../git-worktree.ts';
 import { prepareOwnerIsGone, prepareStatePath, writePrepareOwner } from './prepare-lifecycle.ts';
 import { PrepareOutputRedactor } from './prepare-output.ts';
+import { ROUTINE_SCRIPTS_ENV, STORE_PIN_PREFIX, readStoreFile, routineScriptRefs, scriptsDir, storeHelpers } from './script-store.ts';
 
 /** JSON mode parses stdout whole; past this the round fails rather than parse a cut document. */
 export const PREPARE_STDOUT_LIMIT = 1024 * 1024;
@@ -317,6 +318,7 @@ export function prepareEnv(options: {
     CEZ_LAST_WORK_AT: options.lastWorkAt ?? '',
     CEZ_PROJECT_DIR: options.projectDir,
     CEZ_STATE_DIR: options.stateDir,
+    [ROUTINE_SCRIPTS_ENV]: scriptsDir(),
     ...(options.projectId ? { CEZ_PROJECT_ID: options.projectId } : {}),
     ...(options.apiUrl ? { CEZ_API_URL: options.apiUrl } : {}),
     ...(options.replay ? { CEZ_REPLAY: '1' } : {}),
@@ -580,9 +582,59 @@ export async function commandScriptFiles(command: string, root: string, ref?: st
 }
 
 
+/** Every stored file a command runs: the scripts it names and the helpers they load (review of #3043). */
+export function storeScriptFiles(run: string): string[] {
+  return [...new Set(routineScriptRefs(run).flatMap((path) => [path, ...storeHelpers(path)]))];
+}
+
+/** Stored scripts the command names (`$CEZ_SCRIPTS_DIR/…`) and their helpers, pinned like repository files. */
+function storePins(run: string): PreparePin[] {
+  return storeScriptFiles(run).flatMap((path) => {
+    const bytes = readStoreFile(path);
+    return bytes ? [{ path: STORE_PIN_PREFIX + path, sha256: hash(bytes) }] : [];
+  });
+}
+
+/** Every pin list of a prepare (its own and each project's), rewritten by `edit`; an unpinned prepare stays unpinned. */
+function editPins(prepare: AutomationPrepare, edit: (pins: PreparePin[]) => PreparePin[]): AutomationPrepare {
+  if (!prepare.pins) return prepare;
+  const byProject = prepare.pinsByProject
+    ? { pinsByProject: Object.fromEntries(Object.entries(prepare.pinsByProject).map(([id, pins]) => [id, edit(pins)])) }
+    : {};
+  return { ...prepare, pins: edit(prepare.pins), ...byProject };
+}
+
+/**
+ * Approve stored scripts as given (`~scripts/<path>` → sha256), keeping every other pin as it was:
+ * approving one stored script never approves a pending change to another file.
+ */
+export function approveStoreScripts(prepare: AutomationPrepare, approved: Record<string, string>): AutomationPrepare {
+  const keys = new Map(Object.entries(approved).map(([path, sha256]) => [STORE_PIN_PREFIX + path, sha256]));
+  return editPins(prepare, (pins) => [...pins.filter((pin) => !keys.has(pin.path)), ...[...keys].map(([path, sha256]) => ({ path, sha256 }))]);
+}
+
+/**
+ * A script moved from a project path into the store keeps the approval it had: its pin moves to the
+ * store key with the same hash. A file whose content had changed since approval stays pending.
+ */
+export function carryScriptPins(prepare: AutomationPrepare, moves: ReadonlyArray<{ from: string; to: string; sha256: string; of?: string }>): AutomationPrepare {
+  return editPins(prepare, (pins) => {
+    let next = pins;
+    for (const move of moves) {
+      const old = next.find((pin) => pin.path === move.from);
+      next = next.filter((pin) => pin.path !== move.from && pin.path !== STORE_PIN_PREFIX + move.to);
+      // A helper was never pinned in the checkout: it is pinned as moved, so a later change pauses the routine.
+      const sha256 = old?.sha256 ?? (move.of ? move.sha256 : undefined);
+      if (sha256) next = [...next, { path: STORE_PIN_PREFIX + move.to, sha256 }];
+    }
+    return next;
+  });
+}
+
 function withPins(prepare: AutomationPrepare, pins: PreparePin[]): AutomationPrepare {
-  if (pins.length > 20) throw new Error('A prepare command may name at most 20 repository files.');
-  return { ...prepare, pins };
+  const all = [...pins, ...storePins(prepare.run)];
+  if (all.length > 20) throw new Error('A prepare command may pin at most 20 files, counting repository files, stored scripts and the helpers they load.');
+  return { ...prepare, pins: all };
 }
 
 export async function pinPrepare(prepare: AutomationPrepare, root: string, baseRef?: string): Promise<AutomationPrepare> {
@@ -600,7 +652,19 @@ export async function pinPrepare(prepare: AutomationPrepare, root: string, baseR
 
 /** The first named file whose content differs from what was approved. */
 export function changedPin(prepare: AutomationPrepare, cwd: string, projectRoot = cwd): Omit<AutomationScriptChange, 'at'> | undefined {
-  const pins = new Map((prepare.pins ?? []).map(pin => [pin.path, pin.sha256]));
+  const all = new Map((prepare.pins ?? []).map(pin => [pin.path, pin.sha256]));
+  const stored = new Set([...[...all.keys()].filter(path => path.startsWith(STORE_PIN_PREFIX)),
+    ...storeScriptFiles(prepare.run).map(path => STORE_PIN_PREFIX + path)]);
+  for (const key of stored) {
+    const bytes = readStoreFile(key.slice(STORE_PIN_PREFIX.length));
+    const currentSha256 = bytes ? hash(bytes) : undefined;
+    const approvedSha256 = all.get(key);
+    // A missing stored script with no pin is not a change: it fails as "No such file" and shows as missing.
+    if (currentSha256 !== approvedSha256 && (approvedSha256 || currentSha256)) {
+      return { path: key, ...(approvedSha256 ? { approvedSha256 } : {}), ...(currentSha256 ? { currentSha256 } : {}) };
+    }
+  }
+  const pins = new Map([...all].filter(([path]) => !path.startsWith(STORE_PIN_PREFIX)));
   const absolute = new Set(scriptPaths(prepare.run, projectRoot, 'absolute'));
   const relativePaths = new Set(scriptPaths(prepare.run, cwd, 'relative'));
   const inspect = (root: string, path: string) => {
@@ -629,8 +693,11 @@ export async function prepareFilesNow(prepare: AutomationPrepare, root: string, 
   const pinned = new Map((prepare.pins ?? []).map(pin => [pin.path, pin.sha256]));
   const base = baseRef === undefined ? undefined : await baseFiles(prepare, root, baseRef);
   const rows: AutomationScriptFilesResponse['files'] = [];
-  for (const path of new Set([...pinned.keys(), ...scriptPaths(prepare.run, root)])) {
-    const bytes = base ? base.get(path) : readRepoFile(root, path);
+  // Helpers too, so one that pauses the routine shows in the approval list.
+  const storeKeys = storeScriptFiles(prepare.run).map(path => STORE_PIN_PREFIX + path);
+  for (const path of new Set([...pinned.keys(), ...storeKeys, ...scriptPaths(prepare.run, root)])) {
+    const bytes = path.startsWith(STORE_PIN_PREFIX) ? readStoreFile(path.slice(STORE_PIN_PREFIX.length))
+      : base ? base.get(path) : readRepoFile(root, path);
     const approvedSha256 = pinned.get(path);
     if (!bytes && !approvedSha256) continue;
     const sha256 = bytes ? hash(bytes) : undefined;

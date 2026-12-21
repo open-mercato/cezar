@@ -10,16 +10,19 @@ import {
   parseJobConversionId,
   jobConversionId,
   unsafePrepareEnvName,
-  inlineScriptIssue,
+  proposalInlineScriptIssue,
+  CONVERTER_STORE_SCRIPT_DIR,
   type AutomationConversionProposal,
   type AutomationCostComparison,
   type AutomationCostSummary,
   type AutomationConversionScriptFileStatus,
   type AutomationProposalResponse,
   type AutomationConverterStartNowResponse,
+  type AutomationPrepare,
 } from '@open-mercato/cezar-contract';
 import { isCredentialName } from '../core/secret-redaction.ts';
 import { AutomationConversionStore, JobConversionHosts } from '../automations/conversion-store.ts';
+import { converterScriptSource } from '../automations/script-store.ts';
 import { inspectScriptFile, isSafeScriptRelPath } from '../automations/conversion-script-file.ts';
 import {
   collectRunCommands,
@@ -37,6 +40,7 @@ import type { ProjectContext } from './project-context.ts';
 import type { RunRecord } from '../runs/store.ts';
 import { AGENT_HEADER, fromAgent, SCRIPT_REMOTE_REFUSAL } from './prepare-automation-routes.ts';
 import { jsonZodValidator } from './validators.ts';
+import { RUN_TOKEN_HEADER, runTokenMatches } from '../core/run-token.ts';
 import { loadWorkflows } from '../workflows/load.ts';
 
 export const RUN_HEADER = 'x-cez-run';
@@ -50,6 +54,8 @@ const KEEP_DISMISS_DAYS = 90;
 
 export interface AutomationConversionRouteDeps {
   scriptWritesAllowed: () => boolean;
+  /** Move a proposal's script from the converter's worktree or branch into the scripts store. */
+  adoptScripts?: <P extends AutomationPrepare>(project: ProjectContext, prepare: P, by?: string, from?: { runId?: string; branches?: readonly string[] }) => Promise<P>;
   timeZone: () => string;
   startConverterRun: (
     project: ProjectContext,
@@ -226,7 +232,21 @@ function isTerminalRun(project: ProjectContext, runId: string): boolean {
   return status === 'review' || status === 'done' || status === 'failed' || status === 'cancelled';
 }
 
-/** Returns true if the request carries `x-cez-run` for a converter run in this project. */
+/**
+ * The run a request proves is its caller's own: `x-cez-run` with its matching `x-cez-run-token`.
+ * No token reads as no run; a wrong one is `'wrong'`, which callers refuse.
+ */
+export function provenRun(runHeader: string | undefined, tokenHeader: string | undefined): string | undefined | 'wrong' {
+  const runId = runHeader?.trim();
+  if (!runId || !tokenHeader?.trim()) return undefined;
+  return runTokenMatches(runId, tokenHeader) ? runId : 'wrong';
+}
+export const RUN_REFUSAL = 'This request names a task run that is not the caller’s own.';
+
+/**
+ * Returns true if the request carries `x-cez-run` for a converter run in this project. It only
+ * ever refuses (a converter may not edit or apply), so the bare header is enough to say no.
+ */
 export function isConverterRequest(project: ProjectContext, runHeader: string | undefined): boolean {
   const runId = runHeader?.trim();
   if (!runId) return false;
@@ -523,13 +543,18 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
 
       const converterRun = proposal ? project.store.getRun(proposal.converterRunId) : undefined;
       const includeContent = deps.scriptWritesAllowed();
-      const scriptFilesStatus: AutomationConversionScriptFileStatus[] = (proposal?.scriptFiles ?? []).map((file) =>
-        inspectScriptFile(project.root, file.path, file.branch, {
+      const statusFrom = { runId: proposal?.converterRunId, branches: converterRun?.branch ? [converterRun.branch] : [] };
+      const scriptFilesStatus: AutomationConversionScriptFileStatus[] = await Promise.all((proposal?.scriptFiles ?? []).map(async (file) => {
+        const status = inspectScriptFile(project.root, file.path, file.branch, {
           ...(converterRun?.prNumber ? { prNumber: converterRun.prNumber } : {}),
           ...(converterRun?.pullRequestUrl ? { prUrl: converterRun.pullRequestUrl } : {}),
           includeContent,
-        }),
-      );
+        });
+        if (!deps.adoptScripts || !file.path.startsWith(CONVERTER_STORE_SCRIPT_DIR)) return status;
+        // Apply takes it from the converter's worktree or branch into the store: it never lands.
+        const ready = status.landed || Boolean(await converterScriptSource(project.root, file.path, statusFrom).catch(() => undefined));
+        return { ...status, landed: ready, movesToStore: true as const };
+      }));
 
       const stale = Boolean(proposal && proposal.baseRevision !== automation.revision);
       const { replacedBy, ...jobConversion } = jobRecord ?? {};
@@ -738,7 +763,7 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
         return c.json({ error: 'Moving a GitHub or tracker poll onto a schedule needs change.prepare: a script that finds the items.' }, 400);
       }
       // A script is a file the user can open and edit, never a program inlined into the command.
-      const inlineIssue = body.choice !== 'trim' && body.change?.prepare ? inlineScriptIssue(body.change.prepare.run) : undefined;
+      const inlineIssue = proposalInlineScriptIssue(body);
       if (inlineIssue) return c.json({ error: inlineIssue }, 400);
       if (body.scriptFiles?.length) {
         if (!deps.scriptWritesAllowed()) {
@@ -747,11 +772,6 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
         const unsafe = body.scriptFiles.find((f) => !isSafeScriptRelPath(f.path));
         if (unsafe) {
           return c.json({ error: `Invalid script file path "${unsafe.path}".` }, 400);
-        }
-        for (const file of body.scriptFiles) {
-          if (await committedOnRef(project.root, file.branch, file.path) === false) {
-            return c.json({ error: `${file.path} is not committed on ${file.branch}. Commit it (git add -f when the repository ignores it) so it can land and run.` }, 400);
-          }
         }
       }
       if (body.change?.prepare?.env) {
@@ -762,8 +782,25 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
       }
 
       const conversionStore = new AutomationConversionStore(project.automationStore.dataDir);
-      const converterRunId = c.req.header(RUN_HEADER)?.trim() || body.converterRunId || 'manual';
+      const proven = provenRun(c.req.header(RUN_HEADER), c.req.header(RUN_TOKEN_HEADER));
+      if (proven === 'wrong') return c.json({ error: RUN_REFUSAL }, 409);
+      // A body may only name the converter this routine started; its copy is what apply takes.
+      const named = body.converterRunId && body.converterRunId === conversionStore.getActiveConverter(id)?.runId ? body.converterRunId : undefined;
+      const converterRunId = proven || named || 'manual';
       const converterRun = project.store.getRun(converterRunId);
+      // Each listed file must be where apply takes it from: the converter run's own worktree or branch
+      // for a script the store adopts, its branch for one that must land. The proposal's `branch` is a claim.
+      if (body.scriptFiles?.length && converterRun?.branch) {
+        const from = { runId: converterRun.id, branches: [converterRun.branch] };
+        for (const file of body.scriptFiles) {
+          const found = deps.adoptScripts && file.path.startsWith(CONVERTER_STORE_SCRIPT_DIR)
+            ? Boolean(await converterScriptSource(project.root, file.path, from))
+            : await committedOnRef(project.root, converterRun.branch, file.path) !== false;
+          if (!found) {
+            return c.json({ error: `${file.path} is not in your worktree or committed on ${converterRun.branch}. Write it there and commit it (git add -f ${file.path} when the repository ignores it).` }, 400);
+          }
+        }
+      }
       const hadPrior = Boolean(conversionStore.getProposal(id));
 
       const proposal: AutomationConversionProposal = {
@@ -781,7 +818,8 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
     .post('/automations/:id/proposal/progress', jsonZodValidator(automationConversionProgressInputSchema), async (c) => {
       const project = c.get('project');
       const id = c.req.param('id');
-      const runId = c.req.header(RUN_HEADER)?.trim();
+      const proven = provenRun(c.req.header(RUN_HEADER), c.req.header(RUN_TOKEN_HEADER));
+      const runId = proven === 'wrong' ? undefined : proven;
       const { step } = c.req.valid('json');
       const conversionStore = new AutomationConversionStore(project.automationStore.dataDir);
       if (!runId || !conversionStore.setConverterStep(id, runId, step)) {
@@ -841,7 +879,7 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
         return c.json({ error: 'The proposal does not include a prepare script.' }, 400);
       }
       // A proposal stored before the converter was told to write files: ask it for a file instead.
-      const inlineIssue = isScriptChange ? inlineScriptIssue(proposal.change!.prepare!.run) : undefined;
+      const inlineIssue = isScriptChange ? proposalInlineScriptIssue({ ...proposal, choice: effectiveChoice }) : undefined;
       if (inlineIssue) return c.json({ error: `${inlineIssue} Use Ask for changes to get it as a file.` }, 409);
       // Re-checked here: a stored proposal predates any rule change, and the zone can differ now.
       const applyScheduleIssue = proposalScheduleIssue(proposal, automation, deps.timeZone());
@@ -855,9 +893,26 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
         return c.json({ error: 'Moving a GitHub or tracker poll onto a schedule needs a script that finds the items.' }, 400);
       }
 
+      // The converter's own copies: its task worktree, then the branches its proposal named.
+      // Only the converter run's own branch: a ref the proposal names is the converter's claim, not its record.
+      const converterBranch = project.store.getRun(proposal.converterRunId)?.branch;
+      const converterFrom = { runId: proposal.converterRunId, branches: converterBranch ? [converterBranch] : [] };
+      /** Move the proposal's scripts into the store; a refusal or a git failure is the user's message, never a 500. */
+      const adopt = async <P extends AutomationPrepare>(prepare: P): Promise<{ prepare: P } | { error: string }> => {
+        if (!deps.adoptScripts) return { prepare };
+        try { return { prepare: await deps.adoptScripts(project, prepare, `task ${proposal.converterRunId.slice(0, 8)}`, converterFrom) }; }
+        catch (error) { return { error: error instanceof Error ? error.message : String(error) }; }
+      };
       // If the proposal references repo script files, they must be present in the checkout so approval can pin them.
       if (proposal.scriptFiles?.length) {
-        const missing = proposal.scriptFiles.filter((file) => !inspectScriptFile(project.root, file.path, file.branch, { includeContent: false }).landed);
+        // A script under `.ai/cezar/scripts/` need not land: a copy on the converter's branch or worktree moves into the store below.
+        const missing: typeof proposal.scriptFiles = [];
+        for (const file of proposal.scriptFiles) {
+          // Only the converter's own worktree or branch counts, never another task's copy.
+          if (deps.adoptScripts && file.path.startsWith(CONVERTER_STORE_SCRIPT_DIR) && await converterScriptSource(project.root, file.path, converterFrom)) continue;
+          if (inspectScriptFile(project.root, file.path, file.branch, { includeContent: false }).landed) continue;
+          missing.push(file);
+        }
         if (missing.length) {
           return c.json({ error: `Waiting for ${missing[0]!.path} to land in the repository before applying.` }, 409);
         }
@@ -878,7 +933,10 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
         }
         const schedules = toSchedules ?? job.schedules;
         if (!schedules?.length) return c.json({ error: 'A script for a manager job needs a schedule to run on.' }, 400);
-        const prepare = proposal.change!.prepare!;
+        const proposed = proposal.change!.prepare!;
+        const adopted = await adopt(proposed);
+        if ('error' in adopted) return c.json({ error: adopted.error }, 409);
+        const prepare = adopted.prepare;
         const zone = proposal.change?.timeZone ?? job.timeZone;
         const routinePrompt = body.useGate && proposal.choice === 'script' ? (proposal.change?.gatePrompt ?? job.prompt) : (proposal.change?.prompt ?? job.prompt);
         // The routine starts paused: its script waits for the existing approval, like any other.
@@ -921,15 +979,21 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
       }
 
 
+      let proposedPrepare = proposal.change?.prepare;
+      if (isScriptChange) {
+        const adopted = await adopt(proposal.change!.prepare!);
+        if ('error' in adopted) return c.json({ error: adopted.error }, 409);
+        proposedPrepare = adopted.prepare;
+      }
       const nextPrepare = isScriptChange
         ? {
-            ...proposal.change!.prepare!,
+            ...proposedPrepare!,
             agentWhen:
               effectiveChoice === 'script'
                 ? 'failure' as const
-                : (proposal.change!.prepare!.agentWhen === 'failure' || proposal.change!.prepare!.agentWhen === 'never'
+                : (proposedPrepare!.agentWhen === 'failure' || proposedPrepare!.agentWhen === 'never'
                     ? 'always' as const
-                    : proposal.change!.prepare!.agentWhen ?? 'always' as const),
+                    : proposedPrepare!.agentWhen ?? 'always' as const),
           }
         : automation.prepare;
 

@@ -41,6 +41,7 @@ import { reportAgentError } from './agent-error-telemetry.ts';
 import { MAX_REF } from './task-refs.ts';
 import { ASK_ENDING_STATUSES, asksReplacedBy, asksPartlyReasked, capTaskAsks, isOpenAsk, isParkedRereview, mergeTaskAskRecords, REREVIEW_PARK_DETAIL, redactPreview, withoutPreview } from './task-asks.ts';
 import { askClosedEvent } from '../core/ui-events.ts';
+import { forgetRunToken } from '../core/run-token.ts';
 // Type-only module (zod + nothing else), so this cannot cycle back into the store.
 import { workflowDefSchema } from '../workflows/types.ts';
 // A contract VALUE, like `workspaceUiStateSchema` in `workspace/migrations.ts`: the persisted
@@ -1787,7 +1788,10 @@ export class RunStore extends EventEmitter {
     this.touch(run);
     // A run joins its retention pool when it settles (provenance is written by then).
     // Spared this pass: the settle path still writes to it.
-    if (wasLive && !LIVE_STATUSES.has(run.status)) this.pruneOldRuns(id);
+    if (wasLive && !LIVE_STATUSES.has(run.status)) {
+      forgetRunToken(id);
+      this.pruneOldRuns(id);
+    }
     return run;
   }
 
