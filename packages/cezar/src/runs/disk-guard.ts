@@ -6,14 +6,19 @@ import { join } from 'node:path';
 import {
   adjustCachedDirSize,
   dirSizeForBackground,
+  diskFloorBytes,
   forgetDirSize,
   formatBytes,
+  isLowDiskRefusal,
   knownDirSize,
+  lowDiskReclaimTarget,
   probeDiskSpace,
   volumeOf,
+  type DiskReclaim,
   type DiskSpace,
 } from '../disk-space.ts';
 import { folderSizeBytes, WORKTREES_DIR } from '../git-worktree.ts';
+import type { RunRecord } from './store.ts';
 import { isIdleReclaimable, reclaimSelectedWorktrees, storeActivity, type ReclaimOptions, type RetentionStore } from './retention.ts';
 
 const GIB = 1024 ** 3;
@@ -25,15 +30,21 @@ export interface DiskGuardThresholds {
   minFreePercent: number;
   minFreeGb: number;
   maxWorktreesGb: number;
+  /** Automatic low-disk reclaim is on: a free-space trigger that is on also keeps free space at
+   *  `lowDiskReclaimTarget`, so a task never meets the refusal floor (disk-space.ts). Both free
+   *  thresholds at 0 still turn the free-space trigger off. */
+  lowDiskFloor?: boolean;
 }
 
-/** Free space below this triggers the guard: the SMALLER of the two free thresholds, each 0 = off.
- *  `undefined` when both are off. */
+/** Free space below this triggers the guard: the SMALLER of the two free thresholds, each 0 = off,
+ *  raised to the low-disk target when `lowDiskFloor`. `undefined` when both are off. */
 export function freeFloorBytes(totalBytes: number, thresholds: DiskGuardThresholds): number | undefined {
   const floors: number[] = [];
   if (thresholds.minFreePercent > 0) floors.push(totalBytes * (thresholds.minFreePercent / 100));
   if (thresholds.minFreeGb > 0) floors.push(thresholds.minFreeGb * GIB);
-  return floors.length ? Math.min(...floors) : undefined;
+  const configured = floors.length ? Math.min(...floors) : undefined;
+  if (configured === undefined || !thresholds.lowDiskFloor) return configured;
+  return Math.max(configured, lowDiskReclaimTarget(totalBytes));
 }
 
 export interface GuardVolume {
@@ -108,6 +119,8 @@ export interface GuardProject extends GuardRoot {
   /** True while the project's manager owns the run (`RunManager.isActive`). */
   isLive: (runId: string) => boolean;
   lifecycle?: ReclaimOptions['lifecycle'];
+  /** Continue the runs a low-disk refusal stopped (`RunManager.retryLowDiskRefused`); how many. */
+  retryLowDiskRefused?: () => number | Promise<number>;
 }
 
 export interface DiskGuardDeps {
@@ -116,6 +129,9 @@ export interface DiskGuardDeps {
   /** Open one project to reclaim in it (builds its context); undefined when it cannot. */
   open: (id: string) => Promise<GuardProject | undefined>;
   thresholds: () => Promise<DiskGuardThresholds>;
+  /** Settings → Behaviour "Reclaim automatically when the disk runs low" (default on). Off: no
+   *  reclaim before a refusal and no retries; the configured-threshold reclaim still runs. */
+  autoReclaim?: () => Promise<boolean>;
   probe?: (path: string) => DiskSpace | undefined;
   volume?: (path: string) => string | undefined;
   /** Cached size of a directory, awaiting one `du` only when nothing is cached. */
@@ -182,6 +198,8 @@ export async function runDiskGuard(deps: DiskGuardDeps): Promise<DiskGuardPass> 
   const onReclaimed = deps.reclaimed ?? defaultReclaimed;
   const now = deps.now ?? Date.now;
   const thresholds = await deps.thresholds();
+  // Off: nothing is retried, so a refused run's tree is as reclaimable as any other.
+  const keepRefused = await (deps.autoReclaim?.() ?? Promise.resolve(true)).catch(() => true);
   const roots = await deps.roots().catch(() => [] as GuardRoot[]);
 
   const volumes = new Map<string, GuardVolume>();
@@ -207,6 +225,8 @@ export async function runDiskGuard(deps: DiskGuardDeps): Promise<DiskGuardPass> 
     return overTotal || shortVolumes.size > 0;
   };
 
+  // `autoReclaim` gates only what it added (the margin, `reclaimFor`, retries): the configured
+  // thresholds reclaim as before it, and have their own off switch (0).
   if (triggered()) {
     // Only now pay for opening projects: the common pass ends above with a statfs and cached sizes.
     const opened = new Map<string, GuardProject>();
@@ -217,7 +237,8 @@ export async function runDiskGuard(deps: DiskGuardDeps): Promise<DiskGuardPass> 
       opened.set(root.id, project);
       const activity = storeActivity(project.store);
       for (const run of project.store.listRuns()) {
-        if (!isIdleReclaimable(run) || project.isLive(run.id)) continue;
+        // A run a low-disk refusal stopped is about to be retried: keep the tree it resumes in.
+        if (!isIdleReclaimable(run) || project.isLive(run.id) || (keepRefused && isLowDiskRetryable(run, now()))) continue;
         const volume = volumeOfProject.get(root.id);
         candidates.push({ projectId: root.id, runId: run.id, lastActivityMs: Date.parse(activity(run)) || 0, ...(volume ? { volume } : {}) });
       }
@@ -271,6 +292,8 @@ export async function runDiskGuard(deps: DiskGuardDeps): Promise<DiskGuardPass> 
 export class DiskGuard {
   private timer: ReturnType<typeof setInterval> | undefined;
   private running: Promise<DiskGuardPass> | undefined;
+  /** The pass in flight is an on-demand `reclaimFor`, not the periodic tick. */
+  private runningOnDemand = false;
   private last: DiskGuardStatus = {};
   private stopped = false;
 
@@ -298,22 +321,123 @@ export class DiskGuard {
   }
 
   runOnce(): Promise<DiskGuardPass> {
-    if (this.running) return this.running;
-    this.running = (async () => {
+    if (this.running && !this.runningOnDemand) return this.running;
+    // A tick during an on-demand pass still refreshes the status and retries refused tasks after it.
+    if (this.running) return this.running.then(() => this.runOnce());
+    return this.track(this.deps);
+  }
+
+  /** Settings → Behaviour's automatic-reclaim switch as of now (on when the deps cannot say). */
+  autoReclaimEnabled(): Promise<boolean> {
+    return this.deps.autoReclaim ? this.deps.autoReclaim().catch(() => true) : Promise.resolve(true);
+  }
+
+  /**
+   * The reclaim a task runs before it is refused for low disk (disk-space.ts `ensureDiskRoom`):
+   * the same pass, aimed at `targetFreeBytes` only — no size trigger and no `du`, so it costs a
+   * `statfs` per project until it has candidates. Queued behind a pass in flight. `undefined`
+   * when automatic reclaim is off; `freedBytes` is the free-space gain the volume reports.
+   */
+  async reclaimFor(path: string, targetFreeBytes: number): Promise<DiskReclaim | undefined> {
+    if (this.deps.autoReclaim && !await this.deps.autoReclaim().catch(() => true)) return undefined;
+    while (this.running) await this.running;
+    // The wait may have been long: a switch turned off meanwhile still wins.
+    if (this.deps.autoReclaim && !await this.deps.autoReclaim().catch(() => true)) return undefined;
+    // Another pass may still have started during that read: queue behind it again.
+    while (this.running) await this.running;
+    const probe = this.deps.probe ?? probeDiskSpace;
+    const before = probe(path)?.freeBytes;
+    const pass = await this.track({
+      ...this.deps,
+      thresholds: async () => ({ minFreePercent: 0, minFreeGb: targetFreeBytes / GIB, maxWorktreesGb: 0 }),
+      size: async () => undefined,
+    }, true);
+    const after = probe(path)?.freeBytes;
+    const freedBytes = before !== undefined && after !== undefined ? Math.max(0, after - before) : 0;
+    return { removed: pass.reclaimed.length, freedBytes };
+  }
+
+  private track(deps: DiskGuardDeps, onDemand = false): Promise<DiskGuardPass> {
+    // Assigned before the pass's first await, so its `finally` always sees it.
+    let running: Promise<DiskGuardPass> | undefined = undefined;
+    this.runningOnDemand = onDemand;
+    running = (async () => {
       try {
-        const pass = await runDiskGuard(this.deps);
+        const pass = await runDiskGuard(deps);
         const lastAction = pass.status.lastAction ?? this.last.lastAction;
-        this.last = { ...pass.status, ...(lastAction ? { lastAction } : {}) };
+        // An on-demand pass ran with its own target: keep the periodic pass's thresholds and warning.
+        this.last = onDemand
+          ? { ...this.last, ...(lastAction ? { lastAction } : {}) }
+          : { ...pass.status, ...(lastAction ? { lastAction } : {}) };
         if (pass.reclaimed.length > 0) {
           this.log(`disk guard reclaimed ${pass.reclaimed.length} idle worktree(s), branch kept: ${pass.reclaimed.map((r) => r.runId.slice(0, 8)).join(', ')}`);
         }
+        if (!onDemand) await this.retryRefused();
         return pass;
       } catch {
         return { reclaimed: [], status: this.last };
       } finally {
-        this.running = undefined;
+        if (this.running === running) this.running = undefined;
       }
     })();
-    return this.running;
+    this.running = running;
+    return running;
+  }
+
+  /**
+   * Tasks a low-disk refusal stopped are Continued once the disk has room again (whoever freed
+   * it). Only from the periodic pass, and only with headroom above the floor: a retry that would
+   * be refused again is not tried.
+   */
+  private async retryRefused(): Promise<void> {
+    if (this.deps.autoReclaim && !await this.deps.autoReclaim().catch(() => true)) return;
+    const probe = this.deps.probe ?? probeDiskSpace;
+    const roots = await this.deps.roots().catch(() => [] as GuardRoot[]);
+    let retried = 0;
+    for (const root of roots) {
+      const space = probe(join(root.root, WORKTREES_DIR));
+      if (!space || space.freeBytes < diskFloorBytes(space.totalBytes) + RETRY_HEADROOM_BYTES) continue;
+      const project = await this.deps.open(root.id).catch(() => undefined);
+      try {
+        retried += (await project?.retryLowDiskRefused?.()) ?? 0;
+      } catch {
+        // One project's retry never stops the others.
+      }
+    }
+    if (retried > 0) this.log(`disk guard retried ${retried} task(s) stopped for low disk`);
   }
 }
+
+/** A low-disk refusal older than this is history, not a blocked task. */
+const LOW_DISK_RETRY_WINDOW_MS = 7 * 86_400_000;
+
+/** Automatic low-disk retries per run, counted on the record (`lowDiskRetries`). */
+export const LOW_DISK_RETRY_LIMIT = 2;
+
+/** Whether a run stopped by a low-disk refusal would be retried automatically: not a dispatched
+ *  child (its parent already heard it failed), retries left. */
+export function lowDiskRetryAllowed(run: Pick<RunRecord, 'dispatch' | 'lowDiskRetries'>): boolean {
+  return !run.dispatch?.parentRunId && (run.lowDiskRetries ?? 0) < LOW_DISK_RETRY_LIMIT;
+}
+
+/** A run a low-disk refusal stopped, recent, not put away and with retries left: what
+ *  `RunManager.retryLowDiskRefused` retries (and the guard never reclaims). */
+export function isLowDiskRetryable(run: RunRecord, now: number): boolean {
+  if (run.status !== 'failed' || run.archived || !isLowDiskRefusal(run.error) || !lowDiskRetryAllowed(run)) return false;
+  const at = Date.parse(run.finishedAt ?? run.startedAt ?? '');
+  return Number.isFinite(at) && now - at < LOW_DISK_RETRY_WINDOW_MS;
+}
+
+/** A direct user turn is a fresh epoch for the retry cap, like `autoResumeAttempts`. True when it reset. */
+export function resetLowDiskRetriesOnUserTurn(
+  store: { getRun(id: string): RunRecord | undefined; updateRun(id: string, patch: Partial<RunRecord>): unknown },
+  runId: string,
+  userTurn: boolean | undefined,
+): boolean {
+  if (!userTurn || store.getRun(runId)?.lowDiskRetries === undefined) return false;
+  store.updateRun(runId, { lowDiskRetries: undefined });
+  return true;
+}
+
+/** Free space above the refusal floor before a refused task is retried. */
+export const RETRY_HEADROOM_BYTES = GIB;

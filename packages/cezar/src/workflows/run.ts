@@ -57,7 +57,8 @@ import { isApiKeyAccountFailure, managedApiKeyFromEnv } from '../core/api-key-se
 import { inheritedEndpointEnvFilter, parentOnlyEnv } from '../core/agent-env.ts';
 import { apiKeyAccountState } from '../workspace/agent-api-keys.ts';
 import { isUsageExhaustion, parseUsageLimit } from '../core/usage-limit.ts';
-import { diskFullAgentErrorText } from '../disk-space.ts';
+import { diskFullAgentErrorText, diskReclaimNote, ensureDiskRoom } from '../disk-space.ts';
+import { isLowDiskRetryable, LOW_DISK_RETRY_LIMIT, lowDiskRetryAllowed, resetLowDiskRetriesOnUserTurn } from '../runs/disk-guard.ts';
 import { cloneWorktreeDeps, depsCloneNote } from '../worktree-deps.ts';
 import { accountStateHint, classifyAgentFailure, isOauthRefreshRace, transientRetryCap, transientRetryDelayMs } from '../core/agent-failure-class.ts';
 import { reportAgentError } from '../runs/agent-error-telemetry.ts';
@@ -670,6 +671,10 @@ interface SendMessageOptions {
 interface ContinueRunOptions {
   /** The user's own Continue (the route): it answers `askRequestId`, or flags open cards as replied-in-chat. */
   reply?: { askRequestId?: string };
+  /** A direct turn (cockpit Continue, a question answer) without a manager header, not forwarded by
+   *  a manager or restarted by cezar: a fresh epoch for the low-disk retry cap. Not proof a person
+   *  typed it — a local caller hitting the route directly counts too. */
+  userTurn?: boolean;
   text?: string;
   images?: PastedContent[];
   runner?: RunnerId;
@@ -1288,6 +1293,9 @@ const AUTO_RESUME_PROMPT =
   'The provider usage limit that interrupted this task has reset. Read the handoff file (CEZ_HANDOFF_FILE) to recover context, then continue the task from where you left off.';
 type AutoResumeReason = NonNullable<RunRecord['autoResumeReason']>;
 const AUTH_RECONNECTED_PROMPT = 'Your sign-in was renewed. Continue where you stopped.';
+const LOW_DISK_RETRY_NOTE = 'the disk has room again — retrying the task that was stopped for low disk space';
+const LOW_DISK_RETRY_PROMPT =
+  'This task was stopped because the disk was almost full; cezar has freed space since. Read the handoff file (CEZ_HANDOFF_FILE) if there is one, then start or continue the task from where it stopped.';
 const TRANSIENT_RETRY_PROMPT =
   'Your previous turn stopped on a temporary provider error (overloaded, unreachable or a login refresh race), not on anything in the task. Read the handoff file (CEZ_HANDOFF_FILE) to recover context, then continue the task from where you left off.';
 
@@ -1963,6 +1971,8 @@ export class RunManager {
    *  from the record rather than losing the wait. Runs here are `failed` and therefore NOT in
    *  `active`, which is why the timer cannot live on an `ActiveRun` like the monitoring one. */
   private readonly autoResumeTimers = new Map<string, NodeJS.Timeout>();
+  /** The low-disk retry attempt already announced per run (`makeDiskRoom`). */
+  private readonly lowDiskRetryNoted = new Map<string, number>();
   /** Hold-expiry wakeups for accounts a fallback moved away from. */
   private readonly holdTimers = new Set<NodeJS.Timeout>();
   private readonly holdDeadlines = new Set<number>();
@@ -6190,6 +6200,81 @@ export class RunManager {
     return resumed;
   }
 
+  /**
+   * The disk has room again (the disk guard, runs/disk-guard.ts): retry every run a low-disk
+   * refusal stopped — failed, not archived, within a week — on its own branch, under
+   * `maxParallel`. A run with an agent session is Continued; one refused before its first
+   * session (often before its worktree existed) goes back to the queue whole, as startup
+   * recovery does, so it never runs in the repository root. At most `LOW_DISK_RETRY_LIMIT`
+   * times per run (`lowDiskRetries`, persisted), so a task that fills the disk itself does not
+   * loop; a dispatched child is never retried, since its parent already heard it failed.
+   */
+  async retryLowDiskRefused(now = Date.now()): Promise<number> {
+    if (this.disposed) return 0;
+    this.pruneLowDiskRetryNoted(now);
+    let retried = 0;
+    for (const run of this.store.listRuns()) {
+      if (!isLowDiskRetryable(run, now) || this.active.has(run.id) || this.starting.has(run.id)) continue;
+      // Spent only on a retry that starts: a refused Continue keeps its turn for the next pass.
+      const spend = () => this.store.updateRun(run.id, { lowDiskRetries: (run.lowDiskRetries ?? 0) + 1 });
+      if (!run.steps.some((step) => step.sessionId)) {
+        spend();
+        for (const step of run.steps) {
+          if (step.status !== 'pending' && step.status !== 'done') this.store.updateStep(run.id, step.id, { status: 'pending' });
+        }
+        this.store.updateRun(run.id, { status: 'queued', error: undefined, finishedAt: undefined, startedAt: undefined, currentStepId: undefined });
+        const requeued = this.store.getRun(run.id);
+        if (requeued) await this.reviveQueuedRun(requeued, LOW_DISK_RETRY_NOTE);
+        retried++;
+        continue;
+      }
+      const continued = this.continueRun(run.id, { text: LOW_DISK_RETRY_PROMPT }, true);
+      if (!continued.ok) {
+        this.store.appendEvent(run.id, { type: 'note', message: `automatic retry after freeing disk could not start — ${continued.error ?? 'unknown'}` });
+        continue;
+      }
+      spend();
+      this.store.appendEvent(run.id, { type: 'note', message: LOW_DISK_RETRY_NOTE });
+      retried++;
+    }
+    if (retried > 0) void this.pump();
+    return retried;
+  }
+
+  /** Forget announced retries of runs that are gone, archived, settled otherwise, or past their
+   *  retry window or cap — only a refused run awaiting its retry needs the entry. */
+  private pruneLowDiskRetryNoted(now = Date.now()): void {
+    for (const runId of this.lowDiskRetryNoted.keys()) {
+      const run = this.store.getRun(runId);
+      // A live run may be between its two checks of one refusal: its entry still dedupes the note.
+      if (this.active.has(runId) || this.starting.has(runId)) continue;
+      if (!run || !isLowDiskRetryable(run, now)) this.lowDiskRetryNoted.delete(runId);
+    }
+  }
+
+  /** Below the disk floor, reclaim finished worktrees before this run is refused for it, and say
+   *  so in its history (disk-space.ts `ensureDiskRoom`). Never throws. */
+  private async makeDiskRoom(runId: string, path: string | undefined): Promise<void> {
+    if (!path) return;
+    await ensureDiskRoom(path, {
+      onReclaimed: (reclaim) => this.store.appendEvent(runId, { type: 'note', message: diskReclaimNote(reclaim) }),
+      // About to be refused: say whether it comes back on its own, only when it really will.
+      onStillShort: () => {
+        const run = this.store.getRun(runId);
+        if (!run || !lowDiskRetryAllowed(run)) return;
+        const attempt = (run.lowDiskRetries ?? 0) + 1;
+        // Worktree creation and the step launch both check before one refusal: note it once.
+        if (this.lowDiskRetryNoted.get(runId) === attempt) return;
+        this.pruneLowDiskRetryNoted();
+        this.lowDiskRetryNoted.set(runId, attempt);
+        this.store.appendEvent(runId, {
+          type: 'note',
+          message: `cezar retries this task once the disk has room again (automatic retry ${attempt} of ${LOW_DISK_RETRY_LIMIT})`,
+        });
+      },
+    }).catch(() => undefined);
+  }
+
   /** Retire a pending resume — timer, deadline and counter. The counter goes too because every
    *  caller is a fresh epoch: a human Continue, or a resume that re-stamps its own count. */
   private clearAutoResume(runId: string): void {
@@ -7520,6 +7605,7 @@ export class RunManager {
     internal: { freshSessionAllowed?: boolean } = {},
   ): { ok: boolean; error?: string } {
     const result = this.startContinuation(runId, opts, deferForCapacity, internal);
+    if (result.ok && resetLowDiskRetriesOnUserTurn(this.store, runId, opts.userTurn)) this.lowDiskRetryNoted.delete(runId);
     // Recorded only once accepted (a refused Continue answers nothing), and still before the
     // continuation's opening prompt lists the open cards: that prompt is built after its awaits.
     if (result.ok && opts.reply) this.noteAskReply(runId, opts.text ?? '', opts.reply.askRequestId);
@@ -8541,6 +8627,7 @@ export class RunManager {
     // persisted the user's original text, and the transcript must keep showing that.
     const continueSkills = await this.provisionTaskSkills(state, { slash: leadingSlashSkillName(prompt), text: prompt });
     const recordedPrompt = this.dispatchExtraPrompt(runId, await this.refreshedExtraPrompt(runId, record?.systemPrompt));
+    await this.makeDiskRoom(runId, state.cwd);
     // Preparation awaits can outlive consent or this state's ownership. Revalidate after
     // the last await, before consuming inbox messages or opening a provider session.
     if (this.disposed || state.cancelled || this.active.get(runId) !== state) {
@@ -8972,6 +9059,12 @@ export class RunManager {
             emit({ type: 'note', message }),
           ));
         // The wait can last the namer's whole timeout; a Cancel during it must not fork.
+        if (state.cancelled) {
+          this.dropActive(runId, state);
+          return;
+        }
+        await this.makeDiskRoom(runId, this.repoRoot);
+        // The reclaim pass can take a while; a Cancel during it must not fork either.
         if (state.cancelled) {
           this.dropActive(runId, state);
           return;
@@ -11285,6 +11378,7 @@ export class RunManager {
     const runner = createRunner(stepBackend);
     const stepMcp = stepPrivateMcp ? await this.privateMcpForLaunch(stepBackend, onEvent) : [];
     const stepExtraPrompt = this.dispatchExtraPrompt(runId, await this.refreshedExtraPrompt(runId, extraSystemPrompt));
+    await this.makeDiskRoom(runId, state.cwd);
     this.clearTestCommandRecord(runId);
     let session: AgentSession;
     state.currentStepId = step.id;

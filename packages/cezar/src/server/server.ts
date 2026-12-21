@@ -433,7 +433,7 @@ import {
 import { checkoutGitStatus } from '../workflows/landing.ts';
 import { deleteUpload, readUpload, writeUpload } from '../uploads.ts';
 import { diskHealth } from './disk-health.ts';
-import { cachedChildSizes } from '../disk-space.ts';
+import { cachedChildSizes, setLowDiskReclaimer } from '../disk-space.ts';
 import { DiskGuard, type DiskGuardStatus } from '../runs/disk-guard.ts';
 import { workspaceDiskGuardDeps } from '../runs/disk-guard-workspace.ts';
 import { branchDiff, branchesCheckedOutElsewhere, localBranchExists, folderSizeBytes, pruneOrphans, removeWorktree, resolveBaseRef, worktreeDiff, worktreeDiffStat, WORKTREES_DIR } from '../git-worktree.ts';
@@ -4686,6 +4686,7 @@ export function createAppParts(deps: ServerDeps) {
       stallTimeoutMinutes: config.resources.stallTimeoutMinutes,
       monitoringWakeIntervalMinutes: config.resources.monitoringWakeIntervalMinutes,
       autoResumeOnUsageLimit: config.resources.autoResumeOnUsageLimit,
+      autoReclaimOnLowDisk: config.resources.autoReclaimOnLowDisk,
       memoryLimitMb: config.resources.memoryLimitMb,
       worktreeRetentionDefault: config.resources.worktreeRetentionDefault,
       worktreeIdleDaysDefault: config.resources.worktreeIdleDaysDefault,
@@ -4821,6 +4822,9 @@ export function createAppParts(deps: ServerDeps) {
           }
           if (resources?.autoResumeOnUsageLimit !== undefined) {
             config.resources.autoResumeOnUsageLimit = resources.autoResumeOnUsageLimit;
+          }
+          if (resources?.autoReclaimOnLowDisk !== undefined) {
+            config.resources.autoReclaimOnLowDisk = resources.autoReclaimOnLowDisk;
           }
           if (resources?.memoryLimitMb !== undefined) config.resources.memoryLimitMb = resources.memoryLimitMb;
           if (resources?.worktreeRetentionDefault !== undefined) {
@@ -7236,6 +7240,10 @@ export function createAppParts(deps: ServerDeps) {
           ...(parsed.data.freshContext ? { freshContext: true } : {}),
           // The user's own Continue: answers its card, or flags open cards as replied in chat.
           reply: parsed.data.askRequestId ? { askRequestId: parsed.data.askRequestId } : {},
+          // Typed in the cockpit, not forwarded by a manager (resets the low-disk retry cap). "User
+          // turn" means "no manager header": a local caller hitting the route directly counts too,
+          // so it is no proof a person typed it.
+          ...(!isManagerRequest(c) ? { userTurn: true } : {}),
         });
         if (!result.ok) return c.json({ error: result.error }, 409);
         // The user picked the agent by hand: the queue keeps it there through a usage limit.
@@ -11186,7 +11194,8 @@ export function createAppParts(deps: ServerDeps) {
       const card = reviewPublishChoice(text) || forYou ? (await questionInbox.list()).open.find((item) => item.key === key || item.linked?.key === key) : undefined;
       if (reviewPublishChoice(text) && reviewChoiceNeedsChat(text, card?.preview)) return c.json({ error: REVIEW_CHAT_REQUIRED }, 409);
       const at = new Date().toISOString();
-      const result = await questionInbox.answer(c.req.valid('param').key, text, { reactivate: reactivate === true });
+      // `userTurn` = no manager header (see the Continue route): not proof a person typed it.
+      const result = await questionInbox.answer(c.req.valid('param').key, text, { reactivate: reactivate === true, ...(!isManagerRequest(c) ? { userTurn: true } : {}) });
       if (!result.ok) return c.json({ error: result.error }, result.status);
       let actionId: string | undefined;
       if (forYou) {
@@ -12700,6 +12709,7 @@ export function startServer(deps: ServerDeps, port: number): ServerType & { shut
   let managerEngine: ManagerEngine | undefined;
   let startRoutineChecklist: (() => void) | undefined;
   let diskGuard: DiskGuard | undefined;
+  let offLowDiskReclaimer: (() => void) | undefined;
   const relay = deps.relay ?? new RelayService();
   let listeningApiUrl: string | undefined;
   const app = createApp({
@@ -12861,7 +12871,12 @@ export function startServer(deps: ServerDeps, port: number): ServerType & { shut
     void relay.start();
     // Boot already ran the retention sweep (src/index.ts), so the guard's first pass follows it.
     // A trial copy runs no background deletion sweep and never arms the automation scheduler.
-    if (!trialMode()) diskGuard?.start();
+    if (!trialMode() && diskGuard) {
+      const guard = diskGuard;
+      diskGuard.start();
+      // A task about to be refused for low disk reclaims through the guard first (disk-space.ts).
+      offLowDiskReclaimer = setLowDiskReclaimer((path, target) => guard.reclaimFor(path, target), () => guard.autoReclaimEnabled());
+    }
     void listProjects().then((projects) => {
       if (shutdownPromise) return;
       // Spec 2026-10-31-managers: arms for a manager that exists, and only behind the flag.
@@ -12897,7 +12912,7 @@ export function startServer(deps: ServerDeps, port: number): ServerType & { shut
       }))).then(() => { if (!shutdownPromise) automationScheduler.start(); }).catch(() => undefined);
     }).catch(() => undefined);
   });
-  server.once('close', () => { void prepareLifecycle.shutdown(); for (const cleanup of appCleanups) cleanup(); unsubscribe(); coordinator.stop(); automationScheduler.stop(); diskGuard?.stop(); });
+  server.once('close', () => { void prepareLifecycle.shutdown(); for (const cleanup of appCleanups) cleanup(); unsubscribe(); coordinator.stop(); automationScheduler.stop(); diskGuard?.stop(); offLowDiskReclaimer?.(); });
   socketHub.attach(server, (req) => verifyWsUpgrade(req, deps.bindHost));
   return Object.assign(server, {
     shutdownLifecycle(): Promise<void> {
@@ -12907,6 +12922,7 @@ export function startServer(deps: ServerDeps, port: number): ServerType & { shut
       coordinator.stop();
       automationScheduler.stop();
       diskGuard?.stop();
+      offLowDiskReclaimer?.();
       shutdownPromise = (async () => {
         const results = await Promise.allSettled([prepareLifecycle.shutdown(), managerEngine?.shutdown(), deps.manager.lifecycle.shutdown(), sharedContexts.shutdownAll()]);
         deps.manager.dispose();
