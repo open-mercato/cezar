@@ -27,6 +27,8 @@ export interface AutomationCliEnv {
   CEZ_PROJECT_ID?: string;
   /** Set for every agent by the engine; only read to pick who the missing-address message is for. */
   CEZ_TASK_ID?: string;
+  /** Set with CEZ_TASK_ID: proves the run to the cockpit (core/run-token.ts). */
+  CEZ_RUN_TOKEN?: string;
   /** Set on a manager's turn: `--report-to-manager` reports to it unless `--manager` names another. */
   CEZ_MANAGER_ID?: string;
 }
@@ -459,8 +461,9 @@ export async function runAutomationCommand(
   // 2026-12-15-automation-prepare-scripts § Safety). A guard rail for agents, not a boundary.
   const agent = env.CEZ_TASK_ID ? 'task' : env.CEZ_MANAGER_ID || options.neverEnable ? 'manager' : undefined;
   const runId = env.CEZ_TASK_ID?.trim() || undefined;
+  const runToken = runId ? env.CEZ_RUN_TOKEN?.trim() || undefined : undefined;
   const json = async (url: string, init?: RequestInit): Promise<Response> =>
-    io.fetch(url, { ...init, headers: { 'content-type': 'application/json', ...(agent ? { 'x-cez-agent': agent } : {}), ...(runId ? { 'x-cez-run': runId } : {}), ...(init?.headers ?? {}) } });
+    io.fetch(url, { ...init, headers: { 'content-type': 'application/json', ...(agent ? { 'x-cez-agent': agent } : {}), ...(runId ? { 'x-cez-run': runId } : {}), ...(runToken ? { 'x-cez-run-token': runToken } : {}), ...(init?.headers ?? {}) } });
   const sleep = io.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
   /** `create` and `add` share one POST and one report; the flags only differ in how the body is built. */
   const createFrom = async (requested: Record<string, unknown>): Promise<number> => {

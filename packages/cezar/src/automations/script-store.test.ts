@@ -7,6 +7,7 @@ import {
   adoptPrepareScripts,
   attachStoreRemote,
   converterScriptSource,
+  credentialHelpers,
   findScriptCopies,
   prepareScriptRefs,
   readStoreFile,
@@ -17,10 +18,11 @@ import {
   storeFileAt,
   storeFiles,
   storeGitStatus,
+  storeHelpers,
   storeHistory,
   writeStoreFile,
 } from './script-store.ts';
-import { carryScriptPins, changedPin, pinPrepare } from './prepare.ts';
+import { carryScriptPins, changedPin, pinPrepare, prepareFilesNow } from './prepare.ts';
 
 const you = { kind: 'you' as const, label: 'you' };
 const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd, encoding: 'utf8' });
@@ -155,7 +157,7 @@ describe('routine scripts store', () => {
     expect(readStoreFile('demo/unrelated.sh')).toBeUndefined();
 
     writeFileSync(join(dir, 'up.sh'), 'source "$(dirname "$0")/../shared/lib.sh"\n');
-    await expect(adoptPrepareScripts({ run: 'bash .ai/cezar/scripts/up.sh' }, { root, project: 'demo', author: you })).rejects.toThrow(/outside its folder/);
+    await expect(adoptPrepareScripts({ run: 'bash .ai/cezar/scripts/up.sh' }, { root, project: 'demo', author: you })).rejects.toThrow(/up\.sh line 1 reaches above its own folder/);
   });
 
   it('takes a converter’s own worktree copy over the checkout, and never another task’s', async () => {
@@ -235,6 +237,28 @@ describe('routine scripts store', () => {
     expect(await writeStoreFile('demo/gate.sh', 'exit 3\n', you)).toMatch(/^[0-9a-f]{40}$/);
   });
 
+  it('refuses a commondir and pins the store’s git dir, so a filter elsewhere never runs', async () => {
+    await writeStoreFile('demo/gate.sh', 'exit 0\n', you);
+    const other = join(scratch, 'elsewhere');
+    const marker = join(scratch, 'filter-ran');
+    mkdirSync(other, { recursive: true });
+    writeFileSync(join(other, 'config'), `[filter "f"]\n\tclean = touch ${marker}; cat\n`);
+    writeFileSync(join(scriptsDir(), '.gitattributes'), '* filter=f\n');
+    writeFileSync(join(scriptsDir(), '.git', 'commondir'), other);
+    await expect(writeStoreFile('demo/gate.sh', 'exit 1\n', you)).rejects.toThrow(/commondir/);
+    expect(existsSync(marker)).toBe(false);
+    rmSync(join(scriptsDir(), '.git', 'commondir'));
+    expect(await writeStoreFile('demo/gate.sh', 'exit 2\n', you)).toMatch(/^[0-9a-f]{40}$/);
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it('keeps a store created with sha256 objects usable', async () => {
+    const dir = scriptsDir();
+    mkdirSync(dir, { recursive: true });
+    execFileSync('git', ['init', '-q', '-b', 'main', '--object-format=sha256'], { cwd: dir });
+    expect(await writeStoreFile('demo/gate.sh', 'exit 0\n', you)).toMatch(/^[0-9a-f]{64}$/);
+  });
+
   it('masks credentials in URLs but not a plain ssh user', () => {
     expect(scrubUrls('ssh://git@example.com/demo.git')).toBe('ssh://git@example.com/demo.git');
     expect(scrubUrls('ssh://user:secret@example.com/demo.git')).toBe('ssh://user:***@example.com/demo.git');
@@ -275,6 +299,64 @@ describe('routine scripts store', () => {
     writeFileSync(join(dir, 'lib.sh'), 'true\n');
     await expect(adoptPrepareScripts({ run: 'bash .ai/cezar/scripts/main.sh' }, { root, project: 'demo', author: you })).rejects.toThrow(/lib\/gone\.sh/);
     expect(readStoreFile('demo/main.sh')).toBeUndefined();
+  });
+
+  it('refuses the repo-root idiom, naming the line', async () => {
+    const root = project();
+    const dir = join(root, '.ai/cezar/scripts');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'main.sh'), 'set -e\nROOT="$(cd "$(dirname "$0")/../.." && pwd)"\nsource "$ROOT/tools/x.sh"\n');
+    await expect(adoptPrepareScripts({ run: 'bash .ai/cezar/scripts/main.sh' }, { root, project: 'demo', author: you })).rejects.toThrow(/main\.sh line 2 reaches above its own folder/);
+    expect(readStoreFile('demo/main.sh')).toBeUndefined();
+  });
+
+  it('moves and pins helpers a script reaches by a glob or through the scripts folder', async () => {
+    const root = project();
+    const dir = join(root, '.ai/cezar/scripts');
+    mkdirSync(join(dir, 'lib'), { recursive: true });
+    writeFileSync(join(dir, 'main.sh'), 'DIR="$(dirname "$0")"\nfor f in "$DIR"/lib/*.sh; do source "$f"; done\n');
+    writeFileSync(join(dir, 'lib', 'a.sh'), 'a() { :; }\n');
+    writeFileSync(join(dir, 'lib', 'b.sh'), 'b() { :; }\n');
+    const adopted = await adoptPrepareScripts({ run: 'bash .ai/cezar/scripts/main.sh' }, { root, project: 'demo', author: you });
+    expect(adopted.moves.map((m) => m.to).sort()).toEqual(['demo/lib/a.sh', 'demo/lib/b.sh', 'demo/main.sh']);
+    await writeStoreFile('other/shared.sh', 'echo shared\n', you);
+    await writeStoreFile('demo/main.sh', `${readStoreFile('demo/main.sh')}bash "$CEZ_SCRIPTS_DIR/other/shared.sh"\n`, you);
+    expect(storeHelpers('demo/main.sh').sort()).toEqual(['demo/lib/a.sh', 'demo/lib/b.sh', 'other/shared.sh']);
+    const pinned = await pinPrepare(adopted.prepare, root);
+    await writeStoreFile('other/shared.sh', 'echo changed\n', { kind: 'task', label: 'task demo' });
+    expect(changedPin(pinned, root)).toMatchObject({ path: '~scripts/other/shared.sh' });
+    const files = await prepareFilesNow(pinned, root);
+    expect(files.find((file) => file.path === '~scripts/other/shared.sh')).toMatchObject({ changed: true });
+    expect(files.map((file) => file.path)).toContain('~scripts/demo/lib/b.sh');
+  });
+
+  it('re-adds system, URL-scoped and included credential helpers, and sees a config change', async () => {
+    const saved = { global: process.env.GIT_CONFIG_GLOBAL, system: process.env.GIT_CONFIG_SYSTEM };
+    const global = join(scratch, 'global.gitconfig');
+    const system = join(scratch, 'system.gitconfig');
+    const included = join(scratch, 'included.gitconfig');
+    writeFileSync(system, '[credential]\n\thelper = sys-helper\n');
+    writeFileSync(included, '[credential]\n\thelper = included-helper\n');
+    writeFileSync(global, `[credential "https://example.com"]\n\thelper =\n\thelper = !scoped-helper\n[include]\n\tpath = ${included}\n`);
+    process.env.GIT_CONFIG_GLOBAL = global;
+    process.env.GIT_CONFIG_SYSTEM = system;
+    try {
+      const helpers = await credentialHelpers();
+      expect(helpers).toEqual(expect.arrayContaining([
+        ['credential.helper', 'sys-helper'],
+        ['credential.https://example.com.helper', ''],
+        ['credential.https://example.com.helper', '!scoped-helper'],
+        ['credential.helper', 'included-helper'],
+      ]));
+      const order = helpers.map(([, value]) => value);
+      expect(order.indexOf('sys-helper')).toBeLessThan(order.indexOf('!scoped-helper'));
+      writeFileSync(included, '[credential]\n\thelper = newer-helper\n');
+      expect((await credentialHelpers()).map(([, value]) => value)).toContain('newer-helper');
+    } finally {
+      for (const [key, value] of [['GIT_CONFIG_GLOBAL', saved.global], ['GIT_CONFIG_SYSTEM', saved.system]] as const) {
+        if (value === undefined) delete process.env[key]; else process.env[key] = value;
+      }
+    }
   });
 
   it('refuses a folder that is not a repository and an option-like address', async () => {

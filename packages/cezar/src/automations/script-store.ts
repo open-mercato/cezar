@@ -10,7 +10,7 @@
  */
 import { createHash } from 'node:crypto';
 import { closeSync, fstatSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path';
 import {
   ROUTINE_SCRIPTS_ENV,
   routineScriptCommand,
@@ -79,16 +79,20 @@ export function scrubUrls(text: string): string {
  * (a credential helper, fsmonitor, a diff driver, an extension, a second remote) could make the
  * server run a command or push elsewhere, so git refuses to run there (review of #3043).
  */
-const ALLOWED_CONFIG = /^(?:core\.(?:repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode|symlinks)|remote\.origin\.(?:url|fetch)|cezar\.(?:kind|branch|autopush)|branch\.[^.]+\.(?:remote|merge))$/i;
+const ALLOWED_CONFIG = /^(?:core\.(?:repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode|symlinks)|extensions\.(?:objectformat|refstorage)|remote\.origin\.(?:url|fetch)|cezar\.(?:kind|branch|autopush)|branch\.[^.]+\.(?:remote|merge))$/i;
 
-/** Where the server records what the user attached; outside the repository git reads. */
+/**
+ * Where the server records what the user attached, outside the repository git reads. It sits in the
+ * same agent-writable home as .git/config, so the URL check stops a mistaken remote, not an agent:
+ * an unsandboxed agent can already write either file (and the scripts themselves).
+ */
 const attachedPath = () => join(cezarHomeDir(), 'scripts-remote.json');
 function attachedUrl(): string | undefined {
   try { return (JSON.parse(readFileSync(attachedPath(), 'utf8')) as { url?: string }).url; } catch { return undefined; }
 }
 
 /** Git's environment for the store: no prompts, no inherited repository, ssh in batch mode. */
-function gitEnv(): NodeJS.ProcessEnv {
+function gitEnv(store = false): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env };
   for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_CONFIG_PARAMETERS', 'GIT_CONFIG_COUNT', 'GIT_NAMESPACE', 'GIT_COMMON_DIR', 'GIT_CONFIG']) delete env[key];
   return {
@@ -99,6 +103,8 @@ function gitEnv(): NodeJS.ProcessEnv {
     SSH_ASKPASS: 'false',
     SSH_ASKPASS_REQUIRE: 'never',
     GIT_SSH_COMMAND: SSH_COMMAND,
+    // Pinned, so a `.git/commondir` can never point git at a config this check did not read (#3043).
+    ...(store ? { GIT_DIR: join(scriptsDir(), '.git'), GIT_COMMON_DIR: join(scriptsDir(), '.git'), GIT_WORK_TREE: scriptsDir() } : {}),
   };
 }
 
@@ -117,11 +123,12 @@ let configCache: { key: string; issue: string | undefined } | undefined;
 export async function storeConfigIssue(): Promise<string | undefined> {
   const dir = join(scriptsDir(), '.git');
   const stamp = (file: string) => { try { const st = statSync(file); return `${st.mtimeMs}:${st.size}:${st.isDirectory()}`; } catch { return '-'; } };
-  const key = [stamp(dir), stamp(join(dir, 'config')), stamp(join(dir, 'config.worktree')), stamp(attachedPath())].join('|');
+  const key = [stamp(dir), stamp(join(dir, 'config')), stamp(join(dir, 'config.worktree')), stamp(join(dir, 'commondir')), stamp(attachedPath())].join('|');
   if (configCache?.key === key) return configCache.issue;
   const issue = await (async () => {
     if (!statSync(dir, { throwIfNoEntry: false })?.isDirectory()) return '.git is not a folder';
     if (statSync(join(dir, 'config.worktree'), { throwIfNoEntry: false })) return '.git/config.worktree exists';
+    if (statSync(join(dir, 'commondir'), { throwIfNoEntry: false })) return '.git/commondir exists';
     // `--file` reads one file as data: no includes, no repository discovery.
     const listed = await plainGit(['config', '--file', join(dir, 'config'), '--list', '--name-only'], dirname(scriptsDir()));
     if (!listed.ok) return 'its config cannot be read';
@@ -144,11 +151,44 @@ function recordAttached(url: string | undefined): void {
   } catch { /* the config check then refuses the unrecorded remote */ }
 }
 
-let globalHelpers: Promise<string[]> | undefined;
-/** The user's own credential helpers (their global config), re-added after clearing any the store could set. */
-function credentialHelpers(): Promise<string[]> {
-  return globalHelpers ??= plainGit(['config', '--global', '--get-all', 'credential.helper'], dirname(scriptsDir()))
-    .then((out) => (out.ok ? out.stdout.split('\n').map((l) => l.trim()).filter(Boolean) : []));
+const HELPERS_TTL_MS = 60_000;
+let helperCache: { key: string; at: number; files: string[]; helpers: Promise<Array<[string, string]>> } | undefined;
+const fileStamp = (file: string) => { try { const st = statSync(file); return `${file}:${st.mtimeMs}:${st.size}`; } catch { return `${file}:-`; } };
+/** Global config files git may read, whether or not they exist yet. */
+function defaultConfigFiles(): string[] {
+  const home = process.env.HOME || process.env.USERPROFILE || '';
+  const xdg = process.env.XDG_CONFIG_HOME || (home ? join(home, '.config') : '');
+  return [process.env.GIT_CONFIG_GLOBAL, process.env.GIT_CONFIG_SYSTEM, home && join(home, '.gitconfig'), xdg && join(xdg, 'git', 'config')].filter((f): f is string => Boolean(f));
+}
+const helperKey = (files: string[]) => [...files, ...defaultConfigFiles()].map(fileStamp).join('|');
+
+/**
+ * The user's own credential helpers from every scope but the repository's (system, global, git's
+ * built-in, includes), with their URL scope and order, re-added after the store clears them. Read
+ * again when one of their files changes, and at least once a minute.
+ */
+export function credentialHelpers(): Promise<Array<[string, string]>> {
+  const now = Date.now();
+  if (helperCache && now - helperCache.at < HELPERS_TTL_MS && (!helperCache.key || helperCache.key === helperKey(helperCache.files))) return helperCache.helpers;
+  const entry = { key: '', at: now, files: [] as string[], helpers: Promise.resolve([] as Array<[string, string]>) };
+  // From the filesystem root, outside any repository; `local` entries are skipped anyway.
+  entry.helpers = plainGit(['config', '--includes', '--show-scope', '--show-origin', '-z', '--get-regexp', '^credential\\..*helper$'], parse(process.cwd()).root)
+    .then((out) => {
+      const helpers: Array<[string, string]> = [];
+      const fields = out.ok ? out.stdout.split('\0') : [];
+      for (let i = 0; i + 2 < fields.length; i += 3) {
+        const [scope, origin, pair] = [fields[i]!, fields[i + 1]!, fields[i + 2]!];
+        if (origin.startsWith('file:')) entry.files.push(origin.slice(5));
+        const cut = pair.indexOf('\n');
+        const [key, value] = cut < 0 ? [pair, ''] : [pair.slice(0, cut), pair.slice(cut + 1)];
+        if (['local', 'worktree', 'command'].includes(scope) || key.includes('=')) continue;
+        helpers.push([key, value]);
+      }
+      entry.key = helperKey(entry.files);
+      return helpers;
+    });
+  helperCache = entry;
+  return entry.helpers;
 }
 
 async function git(args: string[], options: { cwd?: string; timeoutMs?: number } = {}): Promise<GitResult> {
@@ -158,19 +198,19 @@ async function git(args: string[], options: { cwd?: string; timeoutMs?: number }
     const issue = await storeConfigIssue();
     if (issue) return { ok: false, stdout: '', stderr: `refusing to run git: the scripts repository sets ${issue}` };
   }
-  const helpers = (await credentialHelpers()).flatMap((helper) => ['-c', `credential.helper=${helper}`]);
+  const helpers = (await credentialHelpers()).flatMap(([key, value]) => ['-c', `${key}=${value}`]);
   return new Promise((done) => {
     execFile('git', [
       '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', `core.sshCommand=${SSH_COMMAND}`,
       '-c', 'commit.gpgsign=false', '-c', 'protocol.ext.allow=never', '-c', 'diff.external=',
-      // An empty value clears every helper read so far; only the user's global ones come back.
+      // An empty value clears every helper read so far; only the user's own (not the store's) come back.
       '-c', 'credential.helper=', ...helpers, ...args,
     ], {
       cwd,
       encoding: 'utf8',
       maxBuffer: 16 * 1024 * 1024,
       timeout: options.timeoutMs ?? 30_000,
-      env: gitEnv(),
+      env: gitEnv(!options.cwd),
     }, (error, stdout, stderr) => done({ ok: !error, stdout: String(stdout ?? ''), stderr: String(stderr ?? '') }));
   });
 }
@@ -687,12 +727,31 @@ function mentions(content: string, rel: string): boolean {
  * The relative paths a script loads through its own folder: after `$(dirname …)`, `BASH_SOURCE`,
  * a variable set from either, `__dirname`, `source ./…`, or a relative import.
  */
-function folderRefs(content: string): string[] {
+function dirExpression(content: string): string {
   const vars = [...content.matchAll(/^\s*(?:export\s+|local\s+|readonly\s+|declare\s+\S+\s+)?([A-Za-z_][A-Za-z0-9_]*)=.*(?:dirname|BASH_SOURCE)/gm)].map((m) => m[1]!);
-  const dirExpr = ['\\$\\(\\s*dirname[^)]*\\)', '\\$\\{BASH_SOURCE(?:\\[0\\])?%\\/\\*\\}', ...vars.map((v) => `\\$\\{?${v}\\}?`)].join('|');
+  return ['\\$\\(\\s*dirname[^)]*\\)', '\\$\\{BASH_SOURCE(?:\\[0\\])?%\\/\\*\\}', ...vars.map((v) => `\\$\\{?${v}\\}?`)].join('|');
+}
+
+/**
+ * The first line that climbs above the script's own folder from its location, like the repo-root
+ * idiom `ROOT="$(cd "$(dirname "$0")/../.." && pwd)"`: once moved into the store, that path is gone.
+ */
+function climbingLine(content: string): { line: number; text: string } | undefined {
+  const climbs = new RegExp(`(?:(?:${dirExpression(content)})"?\\/|__dirname\\s*,\\s*["'])\\.\\.(?:[\\/"'\\s)]|$)`);
+  const lines = content.split('\n');
+  const at = lines.findIndex((line) => climbs.test(line));
+  return at < 0 ? undefined : { line: at + 1, text: lines[at]!.trim().slice(0, 120) };
+}
+
+const isGlob = (ref: string) => /[*?]/.test(ref);
+/** A shell glob over relative paths as a regex: `*` and `?` never cross a `/`. */
+const globRe = (glob: string) => new RegExp(`^${glob.split(/([*?])/).map((part) => (part === '*' ? '[^/]*' : part === '?' ? '[^/]' : esc(part))).join('')}$`);
+
+function folderRefs(content: string): string[] {
+  const dirExpr = dirExpression(content);
   const refs = new Set<string>();
   const add = (ref: string | undefined) => { const clean = ref?.replace(/^\.\//, '').replace(/["']+$/, ''); if (clean) refs.add(clean); };
-  for (const m of content.matchAll(new RegExp(`(?:${dirExpr})"?\\/([A-Za-z0-9._\\/-]+)`, 'g'))) add(m[1]);
+  for (const m of content.matchAll(new RegExp(`(?:${dirExpr})"?\\/"?([A-Za-z0-9._\\/*?-]+)`, 'g'))) add(m[1]);
   for (const m of content.matchAll(/__dirname\s*,\s*["']([A-Za-z0-9._\/-]+)["']/g)) add(m[1]);
   for (const m of content.matchAll(/(?:^|\s)(?:source|\.)\s+["']?(\.\.?\/[A-Za-z0-9._\/-]+)/gm)) add(m[1]);
   for (const m of content.matchAll(/(?:from|require\(|import\()\s*["'](\.\.?\/[^"']+)["']/g)) add(m[1]);
@@ -723,9 +782,22 @@ async function withSiblings(name: string, content: string, source: ScriptSource)
       files.set(candidate, body);
       if (loadsSiblings(body)) queue.push([candidate, body]);
     }
+    const climb = climbingLine(text);
+    if (climb) throw new Error(`${file} line ${climb.line} reaches above its own folder (${climb.text}). In the scripts folder that path no longer leads to the repository; a routine runs in the project, so use paths relative to the working directory, or move it by hand.`);
     for (const ref of folderRefs(text)) {
       if (ref.split('/').includes('..')) throw new Error(`${name} loads files outside its folder (${ref}). Move it by hand, with what it loads.`);
       const path = within(ref);
+      if (isGlob(ref)) {
+        // Every file the glob matches goes with the script, so it is moved and pinned (review of #3043).
+        for (const candidate of names.filter((n) => !files.has(n) && globRe(path).test(n))) {
+          const body = await source.read(candidate);
+          if (body === undefined) continue;
+          if (files.size >= 20) throw new Error(`${name} loads more than 20 files. Move it by hand, with what it loads.`);
+          files.set(candidate, body);
+          if (loadsSiblings(body)) queue.push([candidate, body]);
+        }
+        continue;
+      }
       const found = files.has(path) || [...files.keys()].some((known) => known.replace(/\.[^./]+$/, '') === path);
       if (!found) throw new Error(`${name} loads ${ref}, which cezar could not find beside it. Move it by hand, with what it loads.`);
     }
@@ -733,25 +805,39 @@ async function withSiblings(name: string, content: string, source: ScriptSource)
   return files;
 }
 
-/** The helpers a stored script loads from its store folder, as store paths: pinned with it. */
+/**
+ * The stored files a stored script loads, as store paths, pinned with it: helpers in its folder
+ * (named, or matched by a glob) and other stored scripts it names through `$CEZ_SCRIPTS_DIR/…`.
+ */
 export function storeHelpers(path: string): string[] {
-  const main = readStoreFile(path)?.toString('utf8');
-  if (!main || !loadsSiblings(main)) return [];
-  const dir = path.split('/').slice(0, -1).join('/');
-  const candidates = listDisk(join(scriptsDir(), ...dir.split('/'))).map((rel) => `${dir}/${rel}`).filter((p) => p !== path && isStorePath(p));
+  const listings = new Map<string, string[]>();
+  const listed = (top: string) => listings.get(top) ?? listings.set(top, listDisk(join(scriptsDir(), top)).map((rel) => `${top}/${rel}`).filter(isStorePath)).get(top)!;
   const helpers: string[] = [];
-  const queue = [{ path, text: main }];
+  const seen = new Set([path]);
+  const queue = [path];
   while (queue.length && helpers.length < 20) {
-    const { path: from, text } = queue.shift()!;
-    const base = from.split('/').slice(0, -1).join('/');
-    for (const candidate of candidates) {
-      if (helpers.includes(candidate) || !candidate.startsWith(`${base}/`) || !mentions(text, candidate.slice(base.length + 1))) continue;
-      helpers.push(candidate);
-      const body = readStoreFile(candidate)?.toString('utf8');
-      if (body && loadsSiblings(body)) queue.push({ path: candidate, text: body });
+    const from = queue.shift()!;
+    const text = readStoreFile(from)?.toString('utf8');
+    if (!text) continue;
+    const found: string[] = [];
+    for (const m of text.matchAll(new RegExp(`\\$\\{?${ROUTINE_SCRIPTS_ENV}\\}?"?\\/"?([A-Za-z0-9._\\/*?-]+)`, 'g'))) {
+      const ref = m[1]!.replace(/["']+$/, '');
+      found.push(...(isGlob(ref) ? listed(ref.split('/')[0]!).filter((p) => globRe(ref).test(p)) : [ref]));
+    }
+    if (loadsSiblings(text)) {
+      const base = from.split('/').slice(0, -1).join('/');
+      const candidates = listed(from.split('/')[0]!).filter((p) => p.startsWith(`${base}/`));
+      found.push(...candidates.filter((c) => mentions(text, c.slice(base.length + 1))));
+      for (const ref of folderRefs(text)) if (isGlob(ref)) found.push(...candidates.filter((c) => globRe(`${base}/${ref}`).test(c)));
+    }
+    for (const file of found) {
+      if (seen.has(file) || !isStorePath(file) || !readStoreFile(file)) continue;
+      seen.add(file);
+      helpers.push(file);
+      queue.push(file);
     }
   }
-  return helpers;
+  return helpers.slice(0, 20);
 }
 
 /** Store paths for a group: one file takes a free name; a group keeps its names, or is refused. */

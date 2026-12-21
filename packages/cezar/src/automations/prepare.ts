@@ -625,7 +625,7 @@ export function carryScriptPins(prepare: AutomationPrepare, moves: ReadonlyArray
 
 function withPins(prepare: AutomationPrepare, pins: PreparePin[]): AutomationPrepare {
   const all = [...pins, ...storePins(prepare.run)];
-  if (all.length > 20) throw new Error('A prepare command may name at most 20 repository files.');
+  if (all.length > 20) throw new Error('A prepare command may pin at most 20 files, counting repository files, stored scripts and the helpers they load.');
   return { ...prepare, pins: all };
 }
 
@@ -685,7 +685,8 @@ export async function prepareFilesNow(prepare: AutomationPrepare, root: string, 
   const pinned = new Map((prepare.pins ?? []).map(pin => [pin.path, pin.sha256]));
   const base = baseRef === undefined ? undefined : await baseFiles(prepare, root, baseRef);
   const rows: AutomationScriptFilesResponse['files'] = [];
-  const storeKeys = routineScriptRefs(prepare.run).map(path => STORE_PIN_PREFIX + path);
+  // Helpers too, so one that pauses the routine shows in the approval list.
+  const storeKeys = storeScriptFiles(prepare.run).map(path => STORE_PIN_PREFIX + path);
   for (const path of new Set([...pinned.keys(), ...storeKeys, ...scriptPaths(prepare.run, root)])) {
     const bytes = path.startsWith(STORE_PIN_PREFIX) ? readStoreFile(path.slice(STORE_PIN_PREFIX.length))
       : base ? base.get(path) : readRepoFile(root, path);

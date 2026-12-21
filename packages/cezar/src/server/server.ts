@@ -198,6 +198,7 @@ import { jsonZodValidator, multipartZodValidator, paramZodValidator, queryZodVal
 import { getAgentFallbackPolicyQuerySchema, putAgentFallbackPolicySchema } from '@open-mercato/cezar-contract';
 import { providerConnectSchema, loginSessionStartSchema, loginSessionInputSchema, type LoginSession } from '@open-mercato/cezar-contract';
 import { LoginSessionManager, loginConfirmation, phoneSafeSession, type LoginSessionResult } from '../core/login-session.ts';
+import { RUN_TOKEN_HEADER, runTokenMatches } from '../core/run-token.ts';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { z } from 'zod';
 import {
@@ -1924,8 +1925,10 @@ export function createAppParts(deps: ServerDeps) {
     return { ...prepare, run: adopted.prepare.run };
   };
   /** An agent's own copy comes first: the run its request names, when that run is this project's (review of #3043). */
-  const agentScriptFrom = (project: ProjectContext, agentHeader: string | undefined, runHeader: string | undefined) => {
+  /** An agent's own run, proven by its run token; naming another task's run is refused. */
+  const agentScriptFrom = (project: ProjectContext, agentHeader: string | undefined, runHeader: string | undefined, tokenHeader: string | undefined) => {
     if (!fromAgent(agentHeader) || !runHeader) return undefined;
+    if (!runTokenMatches(runHeader, tokenHeader)) throw new Error('This request names a task run that is not the caller’s own.');
     const run = project.store.getRun(runHeader);
     return run ? { runId: run.id, branches: run.branch ? [run.branch] : [] } : undefined;
   };
@@ -5767,7 +5770,7 @@ export function createAppParts(deps: ServerDeps) {
         if (enable && fromAgent(c.req.header(AGENT_HEADER))) return c.json({ error: SCRIPT_AGENT_REFUSAL }, 409);
       }
       try {
-        const adopted = input.prepare ? await adoptScripts(c.get('project'), input.prepare, c.req.header(AGENT_HEADER), agentScriptFrom(c.get('project'), c.req.header(AGENT_HEADER), c.req.header(RUN_HEADER))) : undefined;
+        const adopted = input.prepare ? await adoptScripts(c.get('project'), input.prepare, c.req.header(AGENT_HEADER), agentScriptFrom(c.get('project'), c.req.header(AGENT_HEADER), c.req.header(RUN_HEADER), c.req.header(RUN_TOKEN_HEADER))) : undefined;
         const prepare = adopted && enable ? await approveScript(c.get('project'), adopted) : adopted;
         const automation = automationStore.create(
           { ...input, ...(prepare ? { prepare } : {}), kind, enabled: enable === true },
@@ -5855,7 +5858,7 @@ export function createAppParts(deps: ServerDeps) {
       const prepareChanged = canonicalJson(kept.prepare ?? null) !== canonicalJson(current.prepare ? withoutPins(current.prepare) : null);
       let body = kept;
       if (kept.prepare && prepareChanged && scriptWritesAllowed()) {
-        try { body = { ...kept, prepare: await adoptScripts(c.get('project'), kept.prepare, c.req.header(AGENT_HEADER), agentScriptFrom(c.get('project'), c.req.header(AGENT_HEADER), c.req.header(RUN_HEADER))) }; }
+        try { body = { ...kept, prepare: await adoptScripts(c.get('project'), kept.prepare, c.req.header(AGENT_HEADER), agentScriptFrom(c.get('project'), c.req.header(AGENT_HEADER), c.req.header(RUN_HEADER), c.req.header(RUN_TOKEN_HEADER))) }; }
         catch (error) { return c.json({ error: error instanceof Error ? error.message : String(error) }, 400); }
       }
       if (prepareChanged && !scriptWritesAllowed()) return c.json({ error: SCRIPT_REMOTE_REFUSAL }, 409);

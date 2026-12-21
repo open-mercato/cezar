@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { PrepareLifecycle } from '../automations/prepare-lifecycle.ts';
 import { readStoreFile, settledPush, sha256 } from '../automations/script-store.ts';
 import { AutomationStore } from '../automations/store.ts';
+import { runToken } from '../core/run-token.ts';
 import { RunStore } from '../runs/store.ts';
 import type { RunManager } from '../workflows/run.ts';
 import { apiRequest } from './loopback-request.testkit.ts';
@@ -152,11 +153,24 @@ describe('routine scripts API', () => {
     const own = join(root, '.ai/cezar/worktrees', run.id, '.ai/cezar/scripts');
     mkdirSync(own, { recursive: true });
     writeFileSync(join(own, 'fresh.sh'), 'echo from the agent\n');
-    const res = await apiRequest(app(), '/api/v1/automations', json(routine('bash .ai/cezar/scripts/fresh.sh'), 'POST', { 'x-cez-agent': 'task', 'x-cez-run': run.id }));
+    const res = await apiRequest(app(), '/api/v1/automations', json(routine('bash .ai/cezar/scripts/fresh.sh'), 'POST', { 'x-cez-agent': 'task', 'x-cez-run': run.id, 'x-cez-run-token': runToken(run.id) }));
     expect(res.status).toBe(201);
     const created = (await read(res)).automation;
     const path = created.prepare.run.match(/CEZ_SCRIPTS_DIR\/([^"]+)/)[1];
     expect(readStoreFile(path)?.toString()).toBe('echo from the agent\n');
+  });
+
+  it('refuses an agent that names another task’s run', async () => {
+    const mine = store.createRun({ title: 'mine', workflow: 'quick-task', task: 'mine', steps: [] });
+    const theirs = store.createRun({ title: 'theirs', workflow: 'quick-task', task: 'theirs', steps: [] });
+    const copy = join(root, '.ai/cezar/worktrees', theirs.id, '.ai/cezar/scripts');
+    mkdirSync(copy, { recursive: true });
+    writeFileSync(join(copy, 'fresh.sh'), 'echo theirs\n');
+    for (const token of [runToken(mine.id), undefined]) {
+      const res = await apiRequest(app(), '/api/v1/automations', json(routine('bash .ai/cezar/scripts/fresh.sh'), 'POST', { 'x-cez-agent': 'task', 'x-cez-run': theirs.id, ...(token ? { 'x-cez-run-token': token } : {}) }));
+      expect(res.status).toBe(400);
+      expect((await read(res)).error).toContain('not the caller');
+    }
   });
 
   it('refuses the store from a hosted cockpit', async () => {
