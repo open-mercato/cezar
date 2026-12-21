@@ -2350,6 +2350,9 @@ export class RunManager {
     const routine = options.routine === false ? undefined : this.routineManagerOf(runId);
     // The routine's token stays out of the transcript, like a tracker capability.
     if (routine?.token) this.store.registerRunSecrets(runId, [routine.token]);
+    // So is the run's own token (core/run-token.ts), without making the run look like it holds credentials.
+    const ownToken = runToken(runId);
+    this.store.registerRunInternalSecret(runId, ownToken);
     const apiUrl = needsDispatchTransport || automationsReachable() || routine ? process.env.CEZ_API_URL : undefined;
     // The tree dir is otherwise made on the first child dispatch; `--add-dir` of a missing path
     // kills Claude/Antigravity at spawn (#1485). Best-effort, like the rest of this env.
@@ -2367,7 +2370,7 @@ export class RunManager {
       ...(process.env.CEZ_HANDOFF_SOCKET ? { CEZ_HANDOFF_SOCKET: '' } : {}), // Clear a parent task's writer.
       CEZ_TASK_ID: runId,
       // Proves this run to the cockpit; `x-cez-run` alone is only a name (core/run-token.ts).
-      CEZ_RUN_TOKEN: runToken(runId),
+      CEZ_RUN_TOKEN: ownToken,
       // Who may reap this agent later: this home and this cezar process only (task-processes.ts).
       ...taskProcessTags(process.env, runId),
       CEZ_TODOS_FILE: generateFollowups ? todosPath(this.dataDir) : '',

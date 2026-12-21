@@ -17,10 +17,15 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 import { PREPARE_OUTPUT_MAX_KB, PREPARE_TIMEOUT_MAX_SEC, PREPARE_TIMEOUT_MIN_SEC, type AutomationRunResponse, type PrepareTryResponse } from '@open-mercato/cezar-contract';
-import { trackerAutomationOptionsSchema, MAX_AUTOMATION_SCHEDULES, isValidTimeZone, localTimeZone, parseScheduleDate, scheduleFromCron, scheduleLabel, scheduleOccurrencesBetween, scheduleSentence, schedulesOf, scheduleTimingIssue, type AutomationSchedule, type AutomationResponse, type AutomationsResponse, type AutomationsFile, type AutomationImportPreview, type AutomationImportResolutions, type AutomationImportResult, type AutomationReport, type AutomationReportMode } from '@open-mercato/cezar-contract';
+import { trackerAutomationOptionsSchema, MAX_AUTOMATION_SCHEDULES, isValidTimeZone, localTimeZone, parseScheduleDate, scheduleFromCron, scheduleLabel, scheduleOccurrencesBetween, scheduleSentence, schedulesOf, scheduleTimingIssue, type AutomationSchedule, type AutomationResponse, type AutomationWriteResponse, type AutomationsResponse, type AutomationsFile, type AutomationImportPreview, type AutomationImportResolutions, type AutomationImportResult, type AutomationReport, type AutomationReportMode } from '@open-mercato/cezar-contract';
 import { missingCockpitMessage } from '../cockpit-address.ts';
 import { RUNNER_IDS } from '../core/agent-runner.ts';
 import { AUTOMATION_SCHEMA_REFERENCE } from './prompts.ts';
+
+/** Scripts a create or update left in the project: the command still runs them from there. */
+function notMovedLines(scripts: AutomationWriteResponse['scriptsNotMoved']): string[] {
+  return (scripts ?? []).map((script) => `not moved into cezar's scripts: ${script.path} — ${script.reason}`);
+}
 
 export interface AutomationCliEnv {
   CEZ_API_URL?: string;
@@ -471,10 +476,11 @@ export async function runAutomationCommand(
     const body = options.neverEnable ? paused : requested;
     const response = await json(`${api.scope}/automations`, { method: 'POST', body: JSON.stringify(body) });
     if (!response.ok) throw new Error(`create refused — ${await readError(response)}`);
-    const { automation } = (await response.json()) as AutomationResponse;
+    const { automation, scriptsNotMoved } = (await response.json()) as AutomationWriteResponse;
     const schedule = automation.kind === 'schedule' ? ` — ${schedulesOf(automation).map(scheduleLabel).join('; ')}, ${automation.timeZone ? `in ${automation.timeZone}` : "in the cockpit's time zone"}` : '';
     io.log(`created automation ${automation.id} "${automation.name}" — ${automation.enabled ? (automation.kind === 'schedule' ? 'ENABLED, next occurrence armed' : 'ENABLED from a current-time baseline') : 'paused'}${schedule}`);
     if (automation.report) io.log(reportLine(automation.report));
+    for (const line of notMovedLines(scriptsNotMoved)) io.log(line);
     io.log(`cockpit: ${pageUrl(api, automation.id)}`);
     if (!automation.enabled) {
       io.log(automation.kind === 'schedule'
@@ -703,8 +709,9 @@ export async function runAutomationCommand(
         body.expectedRevision = automation.revision;
         const response = await json(`${api.scope}/automations/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(body) });
         if (!response.ok) throw new Error(`update refused — ${await readError(response)}`);
-        const updated = (await response.json()) as { automation: { id: string; name: string; revision: number; enabled: boolean } };
+        const updated = (await response.json()) as AutomationWriteResponse;
         io.log(`updated automation ${updated.automation.id} "${updated.automation.name}" (revision ${updated.automation.revision}, ${updated.automation.enabled ? 'enabled' : 'paused'})`);
+        for (const line of notMovedLines(updated.scriptsNotMoved)) io.log(line);
         io.log(`cockpit: ${pageUrl(api, updated.automation.id)}`);
         return 0;
       }

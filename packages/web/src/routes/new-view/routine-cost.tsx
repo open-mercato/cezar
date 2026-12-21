@@ -15,6 +15,7 @@ import {
   AUTOMATION_CONVERSION_CHOICE_LABELS,
   AUTOMATION_CONVERTER_STEPS,
   jobConversionId,
+  proposalInlineScriptIssue,
   routineIdOf,
   type AutomationConversionProposal,
   type AutomationConversionScriptFileStatus,
@@ -400,7 +401,15 @@ function ProposalReview({
   const repaidDays = proposal.converterTokensUsed && savedPerDay > 0 ? Math.max(1, Math.ceil(proposal.converterTokensUsed / savedPerDay)) : 0
   const unlandedFiles = scriptFilesStatus.filter((f) => !f.landed)
   const hasScript = Boolean(proposal.change?.prepare && proposal.choice !== 'trim')
-  const canRunReplay = hasScript && unlandedFiles.length === 0 && canApply
+  // Replay runs in a base-branch checkout, which lacks a script the store takes from the converter's copy.
+  const replayWaits = unlandedFiles.length > 0 || scriptFilesStatus.some((f) => f.movesToStore)
+  const canRunReplay = hasScript && !replayWaits && canApply
+  const inlineIssue = proposalInlineScriptIssue(proposal)
+  // A disabled Apply always says why (stale and unlanded have their own banners above).
+  const applyBlocked = hasScript && !canApply
+    ? 'Scripts run commands on the computer cezar runs on, so a script is run and applied from the cezar cockpit on that computer, not from a phone or a hosted page. Open this routine there to run or apply it.'
+    : inlineIssue ? `${inlineIssue} Use Ask for changes to get it as a file.` : undefined
+  const applyDisabled = busy || stale || unlandedFiles.length > 0 || !canApply || Boolean(inlineIssue)
   const matches = proposal.replay.filter((r) => {
     if (proposal.choice === 'trim') return true
     if (r.actual === 'nothing') return r.predicted === 'nothing'
@@ -536,7 +545,9 @@ function ProposalReview({
                     {file.prNumber && file.prUrl ? (
                       <> · pull request <a href={file.prUrl} target="_blank" rel="noreferrer" className="text-primary hover:underline">#{file.prNumber}</a></>
                     ) : null}
-                    {file.landed ? ' · on main' : ' · waiting to land on main'}
+                    {file.movesToStore
+                      ? file.landed ? ' · moves into the scripts store on Apply' : ' · not in the converter’s worktree or branch'
+                      : file.landed ? ' · on main' : ' · waiting to land on main'}
                   </p>
                   {file.content && !canRunScript ? (
                     <pre className="mt-1 max-h-40 overflow-auto rounded-md border border-border bg-muted/50 p-2 font-mono text-xs whitespace-pre-wrap">{file.content}</pre>
@@ -593,8 +604,8 @@ function ProposalReview({
             {matches} of {proposal.replay.length} recent runs match.{' '}
             {Object.keys(replayResults).length > 0
               ? `Script replayed against today’s checkout with each run’s dates${proposal.sideEffects ? ' and CEZ_REPLAY=1 (the script promises to change nothing; cezar cannot check that)' : ''}.`
-              : unlandedFiles.length > 0
-                ? 'Predictions only until the script file lands in the repository.'
+              : replayWaits
+                ? 'Predictions only: replay runs in a checkout of main, which does not have the script file.'
                 : 'Predictions from the converter.'}{' '}
             {canRunReplay && !replaying && Object.keys(replayResults).length === 0 ? (
               proposal.sideEffects ? (
@@ -702,11 +713,19 @@ function ProposalReview({
       {/* Waiting for repo script file */}
       {unlandedFiles.length > 0 ? (
         <div className="rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-xs">
-          Waiting for <code className="font-mono">{unlandedFiles[0]!.path}</code> to land on main before Apply can pin it.{' '}
+          {unlandedFiles[0]!.movesToStore
+            ? <>Apply moves <code className="font-mono">{unlandedFiles[0]!.path}</code> into the scripts store from the converter’s worktree or branch, but neither has it now.{' '}</>
+            : <>Waiting for <code className="font-mono">{unlandedFiles[0]!.path}</code> to land on main before Apply can pin it.{' '}</>}
           <Link to={newViewTaskPath(projectId, proposal.converterRunId)} className="text-primary hover:underline">
             Open converter branch
           </Link>
         </div>
+      ) : null}
+
+      {applyBlocked ? (
+        <p role="note" data-slot="proposal-apply-blocked" className="rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-xs">
+          {applyBlocked}
+        </p>
       ) : null}
 
       {/* Actions */}
@@ -716,7 +735,7 @@ function ProposalReview({
             <Button
               size="sm"
               variant="primary"
-              disabled={busy || stale || unlandedFiles.length > 0 || !canApply}
+              disabled={applyDisabled}
               onClick={() => onApplied({ useGate: true, applyModel })}
             >
               Use as gate instead
@@ -724,7 +743,7 @@ function ProposalReview({
             <Button
               size="sm"
               variant="outline"
-              disabled={busy || stale || unlandedFiles.length > 0 || !canApply}
+              disabled={applyDisabled}
               onClick={() => onApplied({ useGate: false, applyModel })}
             >
               Apply script only
@@ -735,7 +754,7 @@ function ProposalReview({
             size="sm"
             variant="primary"
             data-slot="proposal-apply"
-            disabled={busy || stale || unlandedFiles.length > 0 || !canApply}
+            disabled={applyDisabled}
             onClick={() => onApplied({ applyModel })}
           >
             {hasScript ? 'Apply…' : 'Apply'}
@@ -1179,9 +1198,12 @@ export function RoutineCostSection({
       <div data-slot="routine-cost-waitfile" data-flash={flash === 'waitfile' || undefined} className={cn('flex flex-col gap-2 rounded-lg transition-shadow', flash === 'waitfile' && 'ring-2 ring-primary/60 ring-offset-2 ring-offset-background')}>
         <p className="text-sm font-semibold">Waiting for the script file</p>
         <p className="text-xs text-muted-foreground">
-          The script is longer than an inline command, so it lives in the repository. The converter{' '}
+          The script is a file in the repository. The converter{' '}
           {file.prNumber && file.prUrl ? <>opened pull request <a href={file.prUrl} target="_blank" rel="noreferrer" className="text-primary hover:underline">#{file.prNumber}</a></> : <Link to={newViewTaskPath(target.projectId, proposal.converterRunId)} className="text-primary hover:underline">wrote it on its branch</Link>}
-          {' '}with <code className="font-mono">{file.path}</code>. Apply continues once the file is on main with the same contents, because approval pins it there.
+          {' '}with <code className="font-mono">{file.path}</code>.{' '}
+          {file.movesToStore
+            ? 'Apply moves it into the scripts store from the converter’s worktree or branch, but neither has it now. Cancel and optimize again for a fresh copy.'
+            : 'Apply continues once the file is on main with the same contents, because approval pins it there.'}
         </p>
         <div className="flex flex-wrap items-center gap-2">
           {file.prUrl ? <Button size="sm" variant="outline" asChild><a href={file.prUrl} target="_blank" rel="noreferrer">Open pull request</a></Button> : null}
