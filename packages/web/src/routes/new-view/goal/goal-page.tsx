@@ -173,6 +173,7 @@ function goalStarterPrompts(goal: GoalSummary): string[] {
 /** Quiet ephemeral working footer above the composer (Variant A): vanishes once work settles or a decision opens. */
 function GoalWorkingFooter({
   managerWorking,
+  managerFollowUp = false,
   hasAssistantReply,
   activeTasks,
   queuedTasks,
@@ -180,6 +181,8 @@ function GoalWorkingFooter({
   goalId,
 }: {
   managerWorking: boolean
+  /** The manager's turn only follows up on cards the chat already shows: read quietly. */
+  managerFollowUp?: boolean
   hasAssistantReply: boolean
   activeTasks: readonly GoalTask[]
   queuedTasks: readonly GoalTask[]
@@ -188,8 +191,12 @@ function GoalWorkingFooter({
 }) {
   const firstRunning = activeTasks[0] ?? queuedTasks[0]
   const dotState = managerWorking || activeTasks.length > 0 ? 'in_progress' : 'queued'
+  // A follow-up with no task running is secondary (#3041); before the first reply, planning wins.
+  const quiet = managerWorking && managerFollowUp && hasAssistantReply && activeTasks.length === 0
   let label: string
-  if (managerWorking) {
+  if (quiet) {
+    label = 'Reading the update'
+  } else if (managerWorking) {
     label = hasAssistantReply ? 'Manager is working' : 'Planning the first step'
   } else if (activeTasks.length === 1 && queuedTasks.length === 0) {
     label = `Working · ${activeTasks[0]!.title}`
@@ -204,7 +211,7 @@ function GoalWorkingFooter({
     <div data-slot="goal-working-footer" role="status" className="flex min-w-0 items-center justify-between gap-2.5 px-1 pt-1.5 pb-2 text-xs text-muted-foreground">
       <div className="flex min-w-0 items-center gap-2">
         <TaskStateDot state={dotState} decorative />
-        <span className={cn('min-w-0 truncate', managerWorking && 'shimmer checklist-shimmer')}>{label}</span>
+        <span data-quiet={quiet ? '' : undefined} className={cn('min-w-0 truncate', managerWorking && !quiet && 'shimmer checklist-shimmer')}>{label}</span>
       </div>
       {firstRunning ? (
         <Link
