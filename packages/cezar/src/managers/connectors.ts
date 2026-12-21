@@ -31,7 +31,7 @@ export interface ObservedConnectors {
   claudeAiAbsentAt?: string;
 }
 
-/** How long a confirmed absence holds before a probe or call waits for claude.ai connectors again. */
+/** How long a confirmed absence holds before an approved call waits for claude.ai connectors again. */
 export const CLAUDE_AI_ABSENT_TTL_MS = 6 * 3600_000;
 
 export const claudeAiRecentlyAbsent = (observed: ObservedConnectors | undefined, now: number): boolean =>
