@@ -41,20 +41,28 @@ export function createReviewApproval(
     previewSecret?: string | undefined;
     previewOnly?: () => boolean;
     hosted?: () => boolean;
+    /** Whether this process's own GitHub credentials can act on the pull request at this URL. */
+    hostedForge?: (prUrl: string) => Promise<boolean>;
   } = {},
 ) {
+  // A hosted process acts with its own GitHub credentials, only when they reach the card's pull request.
+  const hostedAuthority = async (target: string | undefined, lease: AuthorizeReview) =>
+    target && await sessions.hostedForge?.(target).catch(() => false) ? lease : statusOnly;
   const approval = {
-    async authority(c: Context): Promise<AuthorizeReview | undefined> {
+    /** `target` is the pull request the action is about; a hosted cockpit acts only on one its credentials reach. */
+    async authority(c: Context, target?: string): Promise<AuthorizeReview | undefined> {
       if (isManager(c)) return undefined;
       const previewOnly = sessions.previewOnly?.() === true;
       const hosted = sessions.hosted?.() === true;
       const queuedAt = c.req.header(FORGE_QUEUED_AT_HEADER);
       if (relayDeviceId()) {
         if (!relayApprovalCurrent()) return undefined;
-        if (hosted || previewOnly) return statusOnly;
-        if (queuedAt === undefined) return approved;
+        if (previewOnly) return statusOnly;
         const age = Date.now() - Number(queuedAt);
-        return /^\d{13}$/.test(queuedAt) && age >= -60_000 && age <= 15 * 60_000 ? queuedApproval : undefined;
+        const lease = queuedAt === undefined ? approved
+          : /^\d{13}$/.test(queuedAt) && age >= -60_000 && age <= 15 * 60_000 ? queuedApproval : undefined;
+        if (hosted) return lease ? hostedAuthority(target, lease) : statusOnly;
+        return lease;
       }
       if (queuedAt !== undefined) return undefined;
       const origin = c.req.header('origin');
@@ -67,17 +75,26 @@ export function createReviewApproval(
       }
       if (c.req.header('sec-fetch-site') !== 'same-origin'
         || !['cors', 'same-origin'].includes(c.req.header('sec-fetch-mode') ?? '')) return undefined;
-      // The ingress authenticates access to the hosted cockpit. It has no binding
-      // to the user's computer, so the hosted process cannot become the executor.
-      if (hosted || !directLoopback(c)) return statusOnly;
+      // The ingress authenticates access to the hosted cockpit, not the user's computer: a hosted
+      // process acts only with its own GitHub credentials, the same ones its tasks already use.
+      if (hosted) return previewOnly ? statusOnly : hostedAuthority(target, approved);
+      if (!directLoopback(c)) return statusOnly;
       if (previewOnly && (sessions.desktopSecret || !matchesSecret(c.req.header('x-cezar-dev-review'), sessions.previewSecret))) return statusOnly;
       return approved;
     },
   };
-  return { ...approval, canWrite: async (c: Context) => {
-    const lease = await approval.authority(c);
+  return { ...approval, canWrite: async (c: Context, target?: string) => {
+    const lease = await approval.authority(c, target);
     return lease === approved || lease === queuedApproval;
   } };
+}
+
+/** The pull request a hosted cockpit must reach before it acts on this click; none for reads and discards. */
+export function reviewActionTarget(input: GoalReviewReceiptInput, storedPrUrl?: string): string | undefined {
+  if (input.operation === 'check' || input.operation === 'next') return undefined;
+  if (input.operation !== 'submit') return storedPrUrl;
+  const choice = reviewPublishChoice(input.answer);
+  return choice && choice.action !== 'discard' ? input.preview?.prUrl : undefined;
 }
 
 /** Keep an unverified click on the original card, with its exact selection available to retry. */

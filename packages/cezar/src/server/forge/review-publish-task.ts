@@ -816,6 +816,17 @@ export function createReviewPublishTask(
 
   return {
     bindLiveHead,
+    /** Whether this process's own GitHub credentials can read the exact pull request (the hosted fallback). */
+    async canAct(url: string | undefined): Promise<boolean> {
+      const target = githubReviewPrRef(url);
+      if (!target || publishingDisabled()) return false;
+      try {
+        await livePullRequest(target);
+        return true;
+      } catch {
+        return false;
+      }
+    },
     async bindTask(task: ReviewTask, hint: ReviewTargetHint): Promise<ReviewBinding | { error: string }> {
       const resolved = await resolveReviewPublishTarget(task, hint.number, hint.url);
       if ('error' in resolved) return resolved;

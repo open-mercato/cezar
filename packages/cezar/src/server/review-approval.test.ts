@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { MANAGER_TURN_TOKEN_HEADER, goalReviewReceiptInputSchema, type GoalReviewReceiptInput } from '@open-mercato/cezar-contract';
 import type { ApprovedReview } from '../managers/review-publish-receipts.ts';
 import { runInRelayScope } from '../relay/scope.ts';
-import { createReviewApproval, FORGE_QUEUED_AT_HEADER, proveDesktopReviewListener, reviewApprovalError } from './review-approval.ts';
+import { createReviewApproval, FORGE_QUEUED_AT_HEADER, proveDesktopReviewListener, reviewActionTarget, reviewApprovalError } from './review-approval.ts';
 
 const approved: ApprovedReview = {
   receipt: {
@@ -43,10 +43,11 @@ function fixture(origin = localOrigin, sessions: NonNullable<Parameters<typeof c
     { hosted: () => origin === hostedOrigin, ...sessions },
   );
   app.get('/read', (c) => c.json({ ok: true }));
+  app.post('/merge', async (c) => c.json({ writable: await approval.canWrite(c, (await c.req.json()).url) }));
   app.post('/confirm', async (c) => {
-    const authorize = await approval.authority(c);
-    if (!authorize) return c.json({ error: 'Requires user approval' }, 403);
     const input = goalReviewReceiptInputSchema.parse(await c.req.json());
+    const authorize = await approval.authority(c, reviewActionTarget(input, approved.receipt.prUrl));
+    if (!authorize) return c.json({ error: 'Requires user approval' }, 403);
     const reason = reviewApprovalError(authorize, input);
     if (reason) return c.json({ error: reason }, 403);
     mutate(input);
@@ -60,7 +61,9 @@ function fixture(origin = localOrigin, sessions: NonNullable<Parameters<typeof c
   const confirm = (headers: RequestInit['headers'] = {}, input: GoalReviewReceiptInput = submit, socket?: {
     localAddress: string; remoteAddress: string; localPort: number;
   }) => app.request('/confirm', { method: 'POST', headers, body: JSON.stringify(input) }, socket && { incoming: { socket } });
-  return { post, mutate, read, confirm };
+  const merge = async (headers: RequestInit['headers'] = {}, url: string | undefined = approved.receipt.prUrl) =>
+    (await app.request('/merge', { method: 'POST', headers, body: JSON.stringify({ url }) })).json();
+  return { post, mutate, read, confirm, merge };
 }
 
 describe('review approval principal', () => {
@@ -208,5 +211,83 @@ describe('review approval principal', () => {
     const { post, confirm } = fixture();
     expect((await confirm(new Headers(Object.entries(headers)))).status).toBe(403);
     expect(post).not.toHaveBeenCalled();
+  });
+});
+
+describe('hosted cockpit acting with its own GitHub credentials', () => {
+  const prUrl = approved.receipt.prUrl!;
+  const shown = { ...submit, preview: { ...approved.preview, prUrl } } satisfies GoalReviewReceiptInput;
+  const reaches = (reachable: boolean) => vi.fn(async (url: string) => reachable && url === prUrl);
+
+  it('posts the approved selection when its credentials reach the card’s pull request', async () => {
+    const hostedForge = reaches(true);
+    const { post, confirm } = fixture(hostedOrigin, { hostedForge });
+    expect((await confirm(browserHeaders(hostedOrigin), shown)).status).toBe(200);
+    expect(hostedForge).toHaveBeenCalledExactlyOnceWith(prUrl);
+    expect(post).toHaveBeenCalledExactlyOnceWith(approved);
+  });
+
+  it.each([
+    ['without credentials', reaches(false)],
+    ['when the credentials fail', vi.fn(async () => { throw new Error('gh missing'); })],
+  ])('keeps today’s refusal and the card’s selection %s', async (_case, hostedForge) => {
+    const { post, mutate, confirm } = fixture(hostedOrigin, { hostedForge });
+    const response = await confirm(browserHeaders(hostedOrigin), shown);
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: unverified });
+    expect(mutate).not.toHaveBeenCalled();
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it('refuses a card that names no pull request without asking GitHub', async () => {
+    const hostedForge = reaches(true);
+    const { post, confirm } = fixture(hostedOrigin, { hostedForge });
+    expect(await (await confirm(browserHeaders(hostedOrigin), submit)).json()).toEqual({ error: unverified });
+    expect(hostedForge).not.toHaveBeenCalled();
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it.each(receiptControls)('asks GitHub nothing for the $operation control', async (input) => {
+    const hostedForge = reaches(true);
+    const { confirm, mutate } = fixture(hostedOrigin, { hostedForge });
+    expect((await confirm(browserHeaders(hostedOrigin), input)).status).toBe(200);
+    expect(mutate).toHaveBeenCalledExactlyOnceWith(input);
+    expect(hostedForge).not.toHaveBeenCalled();
+  });
+
+  it('acts for a phone paired with the hosted instance, and refuses without credentials', async () => {
+    const acting = fixture(hostedOrigin, { hostedForge: reaches(true) });
+    expect((await paired(() => acting.confirm({}, shown))).status).toBe(200);
+    expect(acting.post).toHaveBeenCalledExactlyOnceWith(approved);
+    const refused = fixture(hostedOrigin, { hostedForge: reaches(false) });
+    expect(await (await paired(() => refused.confirm({}, shown))).json()).toEqual({ error: unverified });
+    expect(refused.post).not.toHaveBeenCalled();
+  });
+
+  it('still refuses cross-site, mismatched-origin and manager requests on a hosted cockpit', async () => {
+    const { post, confirm } = fixture(hostedOrigin, { hostedForge: reaches(true) });
+    expect((await confirm({ ...browserHeaders(hostedOrigin), 'sec-fetch-site': 'same-site' }, shown)).status).toBe(403);
+    expect((await confirm(browserHeaders(localOrigin), shown)).status).toBe(403);
+    expect((await confirm({ ...browserHeaders(hostedOrigin), [MANAGER_TURN_TOKEN_HEADER]: 'fixture-agent' }, shown)).status).toBe(403);
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it('leaves local, forwarded and relay-to-computer paths as they were', async () => {
+    const hostedForge = reaches(true);
+    const local = fixture(localOrigin, { hostedForge });
+    const localSocket = { localAddress: '127.0.0.1', remoteAddress: '127.0.0.1', localPort: 5050 };
+    const localHeaders = { ...browserHeaders(localOrigin), host: '127.0.0.1:5050' };
+    expect((await local.confirm(localHeaders, shown, localSocket)).status).toBe(200);
+    expect((await local.confirm({ ...localHeaders, 'x-forwarded-host': localHeaders.host }, shown, localSocket)).status).toBe(403);
+    expect((await paired(() => local.confirm({}, shown))).status).toBe(200);
+    expect(await local.merge(localHeaders)).toEqual({ writable: false });
+    expect(hostedForge).not.toHaveBeenCalled();
+  });
+
+  it('lets an approved merge run only where the credentials reach that pull request', async () => {
+    expect(await fixture(hostedOrigin, { hostedForge: reaches(true) }).merge(browserHeaders(hostedOrigin))).toEqual({ writable: true });
+    expect(await fixture(hostedOrigin, { hostedForge: reaches(false) }).merge(browserHeaders(hostedOrigin))).toEqual({ writable: false });
+    expect(await fixture(hostedOrigin, { hostedForge: reaches(true) }).merge(browserHeaders(hostedOrigin), '')).toEqual({ writable: false });
+    expect(await fixture(hostedOrigin).merge(browserHeaders(hostedOrigin))).toEqual({ writable: false });
   });
 });

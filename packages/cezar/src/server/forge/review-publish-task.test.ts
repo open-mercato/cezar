@@ -834,3 +834,23 @@ describe('an earlier try’s claim on the same commit never dead-ends a card (it
     await expect(posting.reconcile(task, { ...blocked, forgeReviewId: 88 })).resolves.toBeUndefined();
   });
 });
+
+describe('hosted credentials check', () => {
+  const read = (answer: () => string) => createReviewPublishTask(vi.fn(async () => answer()), undefined, async () => undefined);
+  const live = () => JSON.stringify({ html_url: prUrl, state: 'open', head: { sha: head } });
+
+  it('reports whether this process can read the exact pull request', async () => {
+    expect(await read(live).canAct(prUrl)).toBe(true);
+    expect(await read(() => { throw new ReviewForgeHttpError('not found', 404); }).canAct(prUrl)).toBe(false);
+    expect(await read(() => JSON.stringify({ html_url: 'https://github.com/other-owner/other/pull/1', head: { sha: head } })).canAct(prUrl)).toBe(false);
+    expect(await read(live).canAct(undefined)).toBe(false);
+    expect(await read(live).canAct('https://example.invalid/not-a-pr')).toBe(false);
+  });
+
+  it('never reaches GitHub in dry-run mode', async () => {
+    vi.stubEnv('CEZ_DRY_RUN', '1');
+    const request = vi.fn(async () => live());
+    expect(await createReviewPublishTask(request).canAct(prUrl)).toBe(false);
+    expect(request).not.toHaveBeenCalled();
+  });
+});
