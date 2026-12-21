@@ -284,7 +284,8 @@ A write produces an approval card, like a merge. The card shows the connector, t
 > - Only Claude managers can use connectors. Other agents have their own MCP configuration.
 > - Watch checks never get connector tools, because they read text anyone can write.
 > - A manager with no connector granted does not load any, so their tool lists never take up its context. The Connectors dialog looks them up when you open it.
-> - Connectors disconnect and reconnect on their own. When one is down, the manager tells you it is temporarily unavailable, and a write card for it fails with the same message.
+> - Connectors disconnect and reconnect on their own. When one is down, the manager tells you it is temporarily unavailable.
+> - When an approved call cannot reach its connector, the card says why: the connector was still starting, is disconnected, needs you to sign in again, or no longer offers the tool. It links to the fix and offers **Retry**, which runs the same approved call once more without a new approval. When several calls in one turn failed the same way, the last card offers **Retry all**. A tool's own error has no Retry, and neither does a call cut off by a restart: check it before trying again.
 > - Cezar does not pass connector grants to tasks the manager starts.
 
 ## Memory and sessions

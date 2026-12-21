@@ -30,6 +30,7 @@ import { cn } from '@/lib/utils'
 import { useDismissStaleMerges, type DecideAction } from '@/routes/manager/manager-approval'
 import { ManagerAvatar } from '@/routes/manager/manager-avatar'
 import { ManagerMessageRow, OptimisticUserMessageRow } from '@/routes/manager/manager-message'
+import { ConnectorRetryGroupsContext, connectorRetryGroups } from '@/routes/manager/connector-call-guidance'
 import { PrTitlesContext, usePrTitles } from '@/routes/manager/manager-reference'
 import { ReplySelection, useReplyQuoteActions } from '@/routes/task-thread/reply-selection'
 import { supersededAskIds, type AttachmentEntry, type ManagerMessage, type ManagerMessagesResponse, type ManagerSummary } from '@open-mercato/cezar-api-client'
@@ -219,6 +220,7 @@ export function WorkspaceChat({ workspace }: { workspace: ManagerSummary }) {
   const decisionId = decisionIdOf(target)
   const prTitles = usePrTitles(messages)
   const superseded = useMemo(() => supersededAskIds(messages), [messages])
+  const retryGroups = useMemo(() => connectorRetryGroups(messages), [messages])
   const box = useRef<HTMLDivElement>(null)
   const jumped = useRef<string>(null)
   const composer = useRef<ComposerHandle>(null)
@@ -382,6 +384,7 @@ export function WorkspaceChat({ workspace }: { workspace: ManagerSummary }) {
     <ChatOriginContext.Provider value={origin}>
     <ManagerProjectsContext.Provider value={connected}>
     <PrTitlesContext.Provider value={prTitles}>
+    <ConnectorRetryGroupsContext.Provider value={retryGroups}>
     <div data-slot="workspace-chat" className="flex min-h-0 flex-1 flex-col">
       <ReplySelection key={chat.key} scope={{ within: box }} {...replyQuotes} />
       <section ref={box} aria-label={`Conversation with ${workspace.name}`} tabIndex={0} className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain outline-none">
@@ -441,6 +444,7 @@ export function WorkspaceChat({ workspace }: { workspace: ManagerSummary }) {
         )}
       </div>
     </div>
+    </ConnectorRetryGroupsContext.Provider>
     </PrTitlesContext.Provider>
     </ManagerProjectsContext.Provider>
     </ChatOriginContext.Provider>

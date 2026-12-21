@@ -701,6 +701,18 @@ export type ManagerActionRequest = z.infer<typeof managerActionRequestSchema>;
 export const managerActionStatusSchema = z.enum(['pending', 'running', 'done', 'rejected', 'failed', 'dismissed']);
 export type ManagerActionStatus = z.infer<typeof managerActionStatusSchema>;
 
+/** Why an approved connector call could not run, as the server judged it: the card shows the fix for it. */
+export const managerConnectorFailureCauseSchema = z.enum(['loading', 'disconnected', 'auth', 'tool']);
+export type ManagerConnectorFailureCause = z.infer<typeof managerConnectorFailureCauseSchema>;
+
+/** A connector-call card's retry state: its last failure's cause, the phase of a running retry, and retries made. */
+export const managerConnectorCallStateSchema = z.object({
+  cause: managerConnectorFailureCauseSchema.optional(),
+  phase: z.enum(['checking', 'retrying']).optional(),
+  retries: z.number().int().min(0).optional(),
+});
+export type ManagerConnectorCallState = z.infer<typeof managerConnectorCallStateSchema>;
+
 /** The questions of a `CEZ:ASK` line, the same shape a task's ask card shows. */
 export const managerAskSchema = z.object({
   /** The card's stable name; re-asking with it replaces the older card (Questions inbox spec). */
@@ -963,6 +975,8 @@ export const managerMessageSchema = z.discriminatedUnion('kind', [
     autoMergeHeld: z.literal(true).optional(),
     /** The user's Resolve conflicts on a conflicting merge card: the task doing it and how it went. */
     resolveConflicts: managerResolveConflictsSchema.optional(),
+    /** A connector call that failed for a known cause, and its retries (Retry re-runs the approved call). */
+    connectorCall: managerConnectorCallStateSchema.optional(),
   }),
   /** A quiet system line: "Connected to meblohand", "Merged #12". */
   z.object({
@@ -1089,6 +1103,12 @@ export const managerResolveConflictsResponseSchema = z.object({
   notice: z.string().optional(),
 });
 export type ManagerResolveConflictsResponse = z.infer<typeof managerResolveConflictsResponseSchema>;
+
+/** `POST …/connector-retry`: re-run these failed connector-call cards, exactly as approved, one call each. */
+export const managerConnectorRetryInputSchema = z.strictObject({
+  actionIds: z.array(z.string().min(1).max(64)).min(1).max(20),
+});
+export type ManagerConnectorRetryInput = z.infer<typeof managerConnectorRetryInputSchema>;
 
 export const managerActionDecisionInputSchema = z.object({
   decision: z.enum(['approve', 'reject', 'dismiss']),
