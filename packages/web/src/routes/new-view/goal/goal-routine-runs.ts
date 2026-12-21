@@ -67,7 +67,8 @@ export function runEntries(runs: readonly ThreadRun[]): RunEntry[] {
   for (const item of runs) {
     const last = entries.at(-1)
     if (item.run.state === 'nothing') {
-      if (last?.kind === 'idle') last.items.push(item)
+      // Only one routine's: a folded line then belongs to one routine card (routine-log-attribution.html).
+      if (last?.kind === 'idle' && last.items[0]!.routine.id === item.routine.id) last.items.push(item)
       else entries.push({ kind: 'idle', key: `run-${item.run.id}`, items: [item] })
       continue
     }

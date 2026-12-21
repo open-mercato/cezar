@@ -63,6 +63,7 @@ import { GoalWorkingLine, useTasksActivityStore, type TaskActivityStore } from '
 import { useRoutineActions, type Routine } from '../routines-source'
 import { DayDivider, GoalRoutineRunRows, useOpenRuns, useToday, type RunRowsContext } from './goal-routine-run-rows'
 import { threadPlan, threadRuns, trailingRunIds } from './goal-routine-runs'
+import { liveTaskRoutines, RoutineFocusBar, RoutineMarksProvider, useRoutineMarks } from './goal-routine-marks'
 import { GoalSettingsPopover } from '../goal-settings-page'
 import { GoalColorPicker } from '../goal-icon'
 import {
@@ -262,8 +263,11 @@ function GoalChat({ box, manager, goal, messages, loading = false, decisions, me
   const rows = useMemo(() => groupTaskUpdates(stream, open), [stream, open])
   // A run the thread already shows as a message (a job's reply, an automation's report) stays that message.
   const runs = useMemo(() => threadRuns(routines, new Set(stream.map((message) => message.id))), [routines, stream])
+  // A focused routine (its card or marker) shows only its runs; messages stay (routine-log-attribution.html).
+  const { focus: routineFocus } = useRoutineMarks()
+  const shownRuns = useMemo(() => (routineFocus ? runs.filter((entry) => entry.routine.id === routineFocus) : runs), [runs, routineFocus])
   const today = useToday()
-  const plan = useMemo(() => threadPlan(rows.map((row) => ('reports' in row ? row.reports[0]!.at : row.at)), runs, new Date(today)), [rows, runs, today])
+  const plan = useMemo(() => threadPlan(rows.map((row) => ('reports' in row ? row.reports[0]!.at : row.at)), shownRuns, new Date(today)), [rows, shownRuns, today])
   const { open: openRuns, toggle: toggleRun } = useOpenRuns()
   const runContext = useMemo<RunRowsContext>(() => ({
     workspaceId: manager.id, routines: new Map(routines.map((routine) => [routine.id, routine])), actions: routineActions, open: openRuns, toggle: toggleRun, activity,
@@ -365,6 +369,7 @@ function GoalChat({ box, manager, goal, messages, loading = false, decisions, me
       if (visible) scrollPosition.current = { hash, top: event.currentTarget.scrollTop }
     }} aria-label={`Conversation about ${goal.title}`} tabIndex={0} data-slot="goal-transcript" className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain outline-none">
       <div className="mx-auto flex w-full min-w-0 max-w-[860px] flex-col gap-5 px-4 py-6 md:px-6">
+        <RoutineFocusBar runCount={shownRuns.length} />
         <HandedFromLine goal={goal} />
         {goal.purpose && !opensWithSummary ? <p data-slot="goal-purpose" className="rounded-xl bg-muted/50 px-4 py-3 text-ui text-muted-foreground">{goal.purpose}</p> : null}
         {loading && stream.length === 0 ? (
@@ -881,6 +886,8 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
   // One shared `/workspace/activity` SSE connection for both the working line and the branch Sessions tab.
   // A store, not state: a live step re-renders its two readers, never this whole page.
   const activityFeeds = useTasksActivityStore(activeTasks)
+  // Which routine started each running task: the working line names it when the goal has several.
+  const taskRoutines = useMemo(() => liveTaskRoutines(goalRoutines.routines), [goalRoutines.routines])
   // A branch row's ⋯ moves any task; only the open one takes the page along (item-879fef).
   const openBranchTask = useMemo(
     () => (taskProject && taskRun ? tasks.find((task) => task.projectId === taskProject && task.runId === taskRun) : undefined),
@@ -1448,6 +1455,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
       hideHeader={Boolean(phone && openTask) || !phone}
     >
       <ChatOriginContext.Provider value={origin}>
+      <RoutineMarksProvider routines={goalRoutines.routines} goalId={goalId} onFocus={phone ? () => setPanel(false) : undefined}>
       <ManagerProjectsContext.Provider value={connected}>
       <PrTitlesContext.Provider value={prTitles}>
       <BranchChipsContext.Provider value={branchChipValue}>
@@ -1494,6 +1502,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
                   managerWorking={managerWorkingOnGoal}
                   hasAssistantReply={hasAssistantReply}
                   activeTasks={activeTasks}
+                  taskRoutines={taskRoutines}
                   queuedTasks={queuedTasks}
                   workspaceId={manager.id}
                   goalId={goalId}
@@ -1612,6 +1621,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
       </BranchChipsContext.Provider>
       </PrTitlesContext.Provider>
       </ManagerProjectsContext.Provider>
+      </RoutineMarksProvider>
       </ChatOriginContext.Provider>
       {phone ? goalSettings : null}
       <GoalAttachExisting manager={manager} goalId={goalId} goalTitle={goal.title} />

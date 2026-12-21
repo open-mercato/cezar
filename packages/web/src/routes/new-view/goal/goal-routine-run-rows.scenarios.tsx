@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react'
 
 import { defineScenarios } from '../../../../design/types'
 import type { Routine, RoutineRun } from '../routines-source'
+import { RoutineFocusBar, RoutineMarker, RoutineMarksProvider, useHoverLink, useRoutineHover, useRoutineMarks } from './goal-routine-marks'
 import { DayDivider, GoalRoutineRunRows, useOpenRuns, type RunRowsContext } from './goal-routine-run-rows'
 import { threadPlan, type ThreadRun } from './goal-routine-runs'
 import type { TaskActivityStore } from './goal-working-line'
@@ -16,7 +17,6 @@ const routine = (automationId: string, title: string): Routine => ({
 })
 const REVIEW = routine('review', 'Self-review PRs')
 const MERGE = routine('merge', 'Merge when green')
-const ROUTINES = new Map([[REVIEW.id, REVIEW], [MERGE.id, MERGE]])
 const activity: TaskActivityStore = { subscribe: () => () => {}, get: () => ({ 'sample/t4135': { recent: [{ text: 'Run npm test -- packages/sample/review.test.ts', at: Date.now() }] } }) }
 
 /** A task run on a PR, as the read model sends it: its text is the task's title, its line the result. */
@@ -44,7 +44,66 @@ const RUNS: ThreadRun[] = [
   run(REVIEW, 'l1', at('13:20'), { state: 'running', ...pr(4135, 'Paginate audit log') }),
 ]
 
-function Thread({ runs = RUNS, open }: { runs?: ThreadRun[]; open?: string }) {
+// Three routines, two with near-identical names: the case markers are for.
+const API = routine('sec-api', 'Fix security alerts in api service')
+const WEB = routine('sec-web', 'Fix security alerts in web app')
+const DEPS = routine('deps', 'Patch dependency alerts')
+const SEVERAL = [API, WEB, DEPS]
+const task = (n: number, title: string): Pick<RoutineRun, 'dest' | 'text'> => ({ text: title, dest: { label: 'Task', to: '/task/sample', openLabel: 'Open its task', task: { projectId: 'sample', runId: `t${n}` } } })
+const SEVERAL_RUNS: ThreadRun[] = [
+  run(API, 's1', at('00:00', 1), { finishedAt: at('00:12', 1), ...task(1, 'Escape input in report export') }),
+  run(WEB, 's2', at('00:00', 1, 30), { finishedAt: at('00:20', 1), ...task(2, 'Sanitize redirect parameter') }),
+  run(API, 's3', at('03:00', 1), { finishedAt: at('03:09', 1), ...task(3, 'Tighten token comparison') }),
+  run(WEB, 's4', at('06:00', 1), { finishedAt: at('06:30', 1), ...pr(4201, 'Validate upload names') }),
+  run(DEPS, 's5', at('07:00', 1), { finishedAt: at('07:05', 1), result: 'PR merged', ...pr(4202, 'Bump image parser') }),
+  run(API, 's6', at('09:00', 1), { state: 'failed', result: 'stopped by the memory limit (12210 MiB > 12000 MiB) — continue to resume it', ...task(6, 'Patch path traversal') }),
+  run(WEB, 's7', at('12:00', 1), { finishedAt: at('12:10', 1), ...task(7, 'Encode error page output') }),
+  run(API, 's8', at('00:00'), { state: 'cancelled', ...task(8, 'Rotate sample secret') }),
+  run(WEB, 's9', at('00:00', 0, 30), { finishedAt: at('00:15'), ...pr(4203, 'Harden cookie flags') }),
+  run(API, 's10', at('06:00'), { state: 'running', ...task(10, 'Patch path traversal in upload handler') }),
+  run(DEPS, 's11', at('07:00'), { finishedAt: at('07:04'), ...task(11, 'Update XML dependency') }),
+  run(API, 's12', at('09:00'), { state: 'nothing', text: 'Skipped the 09:00 run: the 06:00 run was still running.' }),
+]
+const ONE_RUNS: ThreadRun[] = SEVERAL_RUNS.filter((entry) => entry.routine.id === API.id)
+const SEVERAL_THREAD = THREAD.slice(0, 2)
+
+/** A stand-in for the goal panel's routine cards: the same marker, hover link and click-to-focus. */
+function Card({ routine }: { routine: Routine }) {
+  const { marks, focus, setFocus } = useRoutineMarks()
+  const lit = useRoutineHover(routine.id) === 'lit'
+  return (
+    <div
+      {...useHoverLink(routine.id, 'card')}
+      onClick={marks.size ? () => setFocus(focus === routine.id ? null : routine.id) : undefined}
+      className={`flex min-w-0 cursor-pointer items-center gap-2 rounded-xl border px-3 py-2.5 text-ui ${lit ? 'border-foreground/25' : 'border-border'} ${focus && focus !== routine.id ? 'opacity-50' : ''} ${focus === routine.id ? 'bg-card' : ''}`}
+    >
+      <RoutineMarker routineId={routine.id} interactive />
+      <span className="min-w-0 truncate font-medium">{routine.title}</span>
+    </div>
+  )
+}
+
+function Thread(props: { runs?: ThreadRun[]; open?: string; thread?: typeof THREAD; routines?: Routine[]; cards?: boolean; focus?: string }) {
+  const routines = props.routines ?? [REVIEW, MERGE]
+  return (
+    <RoutineMarksProvider routines={routines} goalId="goal">
+      <div className={props.cards ? 'flex min-w-0 gap-4 max-md:flex-col-reverse' : undefined}>
+        <ThreadRows {...props} routines={routines} />
+        {props.cards ? <div className="flex w-72 shrink-0 flex-col gap-2 p-4 max-md:w-full max-md:pb-0">{routines.map((item) => <Card key={item.id} routine={item} />)}</div> : null}
+      </div>
+    </RoutineMarksProvider>
+  )
+}
+
+function ThreadRows({ runs = RUNS, open, thread = THREAD, routines, focus }: { runs?: ThreadRun[]; open?: string; thread?: typeof THREAD; routines: Routine[]; focus?: string }) {
+  const marks = useRoutineMarks()
+  const focused = useRef(false)
+  useEffect(() => {
+    if (!focus || focused.current) return
+    focused.current = true
+    marks.setFocus(focus)
+  }, [focus, marks])
+  if (marks.focus) runs = runs.filter((entry) => entry.routine.id === marks.focus)
   const box = useRef<HTMLDivElement>(null)
   const opened = useRef(false)
   useEffect(() => {
@@ -53,15 +112,16 @@ function Thread({ runs = RUNS, open }: { runs?: ThreadRun[]; open?: string }) {
     opened.current = true
     box.current?.querySelector<HTMLElement>(`[data-slot="${open}"]`)?.click()
   }, [open])
-  const plan = threadPlan(THREAD.map((message) => message.at), runs)
-  const context: RunRowsContext = { workspaceId: 'ws', routines: ROUTINES, actions: { runNow: async () => undefined }, activity, ...useOpenRuns() }
+  const plan = threadPlan(thread.map((message) => message.at), runs)
+  const context: RunRowsContext = { workspaceId: 'ws', routines: new Map(routines.map((item) => [item.id, item])), actions: { runNow: async () => undefined }, activity, ...useOpenRuns() }
   return (
     <>
-      <div ref={box} className="mx-auto flex w-full max-w-[860px] flex-col gap-5 p-4 text-sm">
+      <div ref={box} className="mx-auto flex w-full min-w-0 max-w-[860px] flex-col gap-5 p-4 text-sm">
+        <RoutineFocusBar runCount={runs.length} />
         {plan.map((step) => {
           if (step.kind === 'divider') return <DayDivider key={step.key} label={step.label} />
           if (step.kind === 'runs') return <GoalRoutineRunRows key={step.key} entries={step.entries} context={context} />
-          const message = THREAD[step.index]!
+          const message = thread[step.index]!
           return message.mine
             ? <p key={step.index} className="ml-auto max-w-[75%] rounded-2xl bg-muted px-3.5 py-2">{message.text}</p>
             : <p key={step.index} className="text-foreground/90">{message.text}</p>
@@ -82,6 +142,9 @@ export default defineScenarios({
     { id: 'details', label: 'Run details', group: 'Thread', render: () => <Thread runs={RUNS.slice(3, 4)} open="goal-run-row" /> },
     { id: 'live', label: 'Working, pulsing', group: 'Live', render: () => <Thread runs={RUNS.slice(-1)} /> },
     { id: 'live-open', label: 'Working, details', group: 'Live', render: () => <Thread runs={RUNS.slice(-1)} open="goal-run-row" /> },
+    { id: 'several', label: 'Three routines', group: 'Several routines', render: () => <Thread runs={SEVERAL_RUNS} thread={SEVERAL_THREAD} routines={SEVERAL} cards /> },
+    { id: 'focused', label: 'One routine focused', group: 'Several routines', render: () => <Thread runs={SEVERAL_RUNS} thread={SEVERAL_THREAD} routines={SEVERAL} cards focus={WEB.id} /> },
+    { id: 'one', label: 'One routine: as before', group: 'Several routines', render: () => <Thread runs={ONE_RUNS} thread={SEVERAL_THREAD} routines={[API]} /> },
     { id: 'failed', label: 'Failed, Run routine again', group: 'Live', render: () => <Thread runs={RUNS.slice(6, 7)} open="goal-run-row" /> },
   ],
 })

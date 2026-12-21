@@ -35,6 +35,8 @@ const mocks = vi.hoisted(() => ({
   goalRoutineWhen: 'Every hour',
   goalRoutineAutomation: false,
   goalRoutineRuns: [] as unknown[],
+  /** Runs of a second automation routine under g1; null leaves the goal with one routine. */
+  secondRoutineRuns: null as unknown[] | null,
   markDone: vi.fn(),
   branchSeen: [] as unknown[],
 }))
@@ -162,7 +164,11 @@ vi.mock('../routines-source', async (importOriginal) => ({
       : { kind: 'job', managerId: 'ws', job: { id: 'j1', name: 'Nightly sweep', prompt: 'p', everyMinutes: 60, enabled: true } },
     goalId: 'g1', on: true, pausedWithGoal: false, pending: false, when: mocks.goalRoutineWhen, what: { kind: 'ask', prompt: 'p' }, report: 'every',
     whenValue: { k: 'every', minutes: 60 }, raw: 'every 60m', triggerKind: 'schedule', runs7d: 0, runs: mocks.goalRoutineRuns, canRunNow: true,
-  }] : [] }),
+  }, ...(mocks.secondRoutineRuns ? [{
+    id: 'automation:p1:a2', title: 'Docs refresh', source: { kind: 'automation', projectId: 'p1', projectName: 'p1', automationId: 'a2', automationKind: 'schedule' },
+    goalId: 'g1', on: true, pausedWithGoal: false, pending: false, when: 'Every day', what: { kind: 'ask', prompt: 'p' }, report: 'every',
+    whenValue: { k: 'every', minutes: 1440 }, raw: 'every 1d', triggerKind: 'schedule', runs7d: 0, runs: mocks.secondRoutineRuns, canRunNow: true,
+  }] : [])] : [] }),
   useRoutineActions: () => ({ busy: false, setOn: vi.fn(), runNow: vi.fn(), remove: vi.fn(), edit: vi.fn() }),
 }))
 vi.mock('@/routes/manager/manager-activity', () => ({ useManagerActivityActions: () => ({ reactivate: vi.fn(), dialog: null }) }))
@@ -186,6 +192,7 @@ afterEach(() => {
   mocks.goalRoutineWhen = 'Every hour'
   mocks.goalRoutineAutomation = false
   mocks.goalRoutineRuns = []
+  mocks.secondRoutineRuns = null
   mocks.refetchMessages.mockClear()
   mocks.refetch.mockReset()
   forgetWorkspaceDrafts('ws')
@@ -313,6 +320,34 @@ describe('GoalPage while its detail still loads', () => {
     view.rerender(tree())
     expect(document.querySelector('[data-slot="goal-run-row"]')).toBeNull()
     expect(document.querySelector('[data-slot="goal-waiting-empty"]')).toBeTruthy()
+  })
+
+  it('letters each routine’s rows and a marker shows only that routine’s runs until Show all (routine-log-attribution.html)', () => {
+    mocks.phone = false
+    mocks.tasks = []
+    mocks.goalRoutine = true
+    mocks.goalRoutineAutomation = true
+    mocks.goalRoutineRuns = [{ id: 'run:t1', at: '2026-05-10T09:00:00.000Z', state: 'done', text: 'Sample sweep', dest: { label: 'Task', task: { projectId: 'p1', runId: 't1' } } }]
+    mocks.secondRoutineRuns = [{ id: 'run:t2', at: '2026-05-10T10:00:00.000Z', state: 'done', text: 'Sample docs', dest: { label: 'Task', task: { projectId: 'p1', runId: 't2' } } }]
+    page()
+    const transcript = document.querySelector('[data-slot="goal-transcript"]') as HTMLElement
+    const rows = () => [...transcript.querySelectorAll<HTMLElement>('[data-slot="goal-run-row"]')]
+    expect(rows().map((row) => row.querySelector('[data-slot="goal-routine-mark"]')?.textContent)).toEqual(['A', 'B'])
+    fireEvent.click(within(rows()[1]!).getByRole('button', { name: 'Show only Docs refresh\'s runs' }))
+    expect(rows().map((row) => row.dataset.routine)).toEqual(['automation:p1:a2'])
+    fireEvent.click(within(transcript).getByRole('button', { name: 'Show all 2' }))
+    expect(rows()).toHaveLength(2)
+  })
+
+  it('keeps a lone routine’s rows unmarked', () => {
+    mocks.phone = false
+    mocks.tasks = []
+    mocks.goalRoutine = true
+    mocks.goalRoutineAutomation = true
+    mocks.goalRoutineRuns = [{ id: 'run:t1', at: '2026-05-10T09:00:00.000Z', state: 'done', text: 'Sample sweep', dest: { label: 'Task', task: { projectId: 'p1', runId: 't1' } } }]
+    page()
+    expect(document.querySelector('[data-slot="goal-run-row"]')).toBeTruthy()
+    expect(document.querySelector('[data-slot="goal-routine-mark"]')).toBeNull()
   })
 
   it('offers no starter prompts and shows placeholders until it knows which tasks run, then offers them', () => {
