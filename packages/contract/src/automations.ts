@@ -383,6 +383,14 @@ export type AutomationsResponse = z.infer<typeof automationsResponseSchema>;
 export const automationResponseSchema = z.object({ automation: automationDefinitionSchema });
 export type AutomationResponse = z.infer<typeof automationResponseSchema>;
 
+/** A script a create or edit left in the project, and why: it would break in the scripts store. */
+export const automationScriptNotMovedSchema = z.object({ path: z.string(), reason: z.string() });
+/** Create, edit, report, enable and pause: the routine, plus any script the write left where it was. */
+export const automationWriteResponseSchema = automationResponseSchema.extend({
+  scriptsNotMoved: z.array(automationScriptNotMovedSchema).optional(),
+});
+export type AutomationWriteResponse = z.infer<typeof automationWriteResponseSchema>;
+
 export const automationProposalApplyResponseSchema = z.object({
   automation: automationDefinitionSchema,
   needsApproval: z.boolean(),

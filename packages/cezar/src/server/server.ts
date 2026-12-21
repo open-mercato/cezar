@@ -953,12 +953,13 @@ function editableAutomation(definition: AutomationDefinition) {
   };
 }
 
-const automationWriteBody = (automation: AutomationDefinition) => ({ automation });
-type AutomationWriteBody = ReturnType<typeof automationWriteBody>;
+type ScriptNotMoved = { path: string; reason: string };
+type AutomationWriteBody = { automation: AutomationDefinition; scriptsNotMoved?: ScriptNotMoved[] };
 
-/** Reuse the inferred body name across write routes to keep AppType's declaration bounded. */
-function automationWriteReply<Status extends 200 | 201>(c: Context, automation: AutomationDefinition, status: Status): Response & TypedResponse<AutomationWriteBody, Status, 'json'> {
-  return c.json(automationWriteBody(automation), status);
+/** Reuse the body name across write routes to keep AppType's declaration bounded. */
+function automationWriteReply<Status extends 200 | 201>(c: Context, automation: AutomationDefinition, status: Status, scriptsNotMoved: readonly ScriptNotMoved[] = []): Response & TypedResponse<AutomationWriteBody, Status, 'json'> {
+  const body: AutomationWriteBody = { automation, ...(scriptsNotMoved.length ? { scriptsNotMoved: [...scriptsNotMoved] } : {}) };
+  return c.json(body, status);
 }
 
 /** One row of the mirrored project-route table. */
@@ -1926,11 +1927,12 @@ export function createAppParts(deps: ServerDeps) {
   /** The project's folder in the routine scripts store: its registry id, the boot project's real one. */
   const scriptProjectKey = async (project: ProjectContext) => (project === bootContext ? await resolveBootProject() : project.id);
   /** A routine never runs a script from a checkout's `.ai/cezar/` or a task worktree: it moves into the store. */
-  const adoptScripts = async <P extends Parameters<typeof pinPrepare>[0]>(project: ProjectContext, prepare: P, agentHeader: string | undefined, from?: () => { runId?: string; branches?: readonly string[] } | undefined, strict = false): Promise<P> => {
+  const adoptScripts = async <P extends Parameters<typeof pinPrepare>[0]>(project: ProjectContext, prepare: P, agentHeader: string | undefined, from?: () => { runId?: string; branches?: readonly string[] } | undefined, strict = false, notMoved?: ScriptNotMoved[]): Promise<P> => {
     if (!runsProjectScript(prepare.run, project.root)) return prepare;
     // Only a command that runs a project script reads the caller's run: an inline command never does.
     const own = from?.();
     const adopted = await adoptPrepareScripts(prepare, { root: project.root, project: await scriptProjectKey(project), author: scriptAuthor(agentHeader), ...(own ? { from: own } : {}), strict });
+    notMoved?.push(...adopted.notMoved);
     return { ...prepare, run: adopted.prepare.run };
   };
   /**
@@ -5783,7 +5785,8 @@ export function createAppParts(deps: ServerDeps) {
         if (enable && fromAgent(c.req.header(AGENT_HEADER))) return c.json({ error: SCRIPT_AGENT_REFUSAL }, 409);
       }
       try {
-        const adopted = input.prepare ? await adoptScripts(c.get('project'), input.prepare, c.req.header(AGENT_HEADER), () => agentScriptFrom(c.get('project'), c.req.header(AGENT_HEADER), c.req.header(RUN_HEADER), c.req.header(RUN_TOKEN_HEADER))) : undefined;
+        const notMoved: ScriptNotMoved[] = [];
+        const adopted = input.prepare ? await adoptScripts(c.get('project'), input.prepare, c.req.header(AGENT_HEADER), () => agentScriptFrom(c.get('project'), c.req.header(AGENT_HEADER), c.req.header(RUN_HEADER), c.req.header(RUN_TOKEN_HEADER)), false, notMoved) : undefined;
         const prepare = adopted && enable ? await approveScript(c.get('project'), adopted) : adopted;
         const automation = automationStore.create(
           { ...input, ...(prepare ? { prepare } : {}), kind, enabled: enable === true },
@@ -5793,7 +5796,7 @@ export function createAppParts(deps: ServerDeps) {
         emitAutomationChange(c.get('project'), automation.id, automation.revision);
         automationsChanged();
         track('automation_created', { label: automationLabel(automation) }, { sid: deviceSid(c.req.header('x-cezar-sid')) });
-        return automationWriteReply(c, automation, 201);
+        return automationWriteReply(c, automation, 201, notMoved);
       } catch (error) {
         return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
       }
@@ -5870,8 +5873,9 @@ export function createAppParts(deps: ServerDeps) {
       // Judged on what was SENT: moving a script into the store is never a change or an approval.
       const prepareChanged = canonicalJson(kept.prepare ?? null) !== canonicalJson(current.prepare ? withoutPins(current.prepare) : null);
       let body = kept;
+      const notMoved: ScriptNotMoved[] = [];
       if (kept.prepare && prepareChanged && scriptWritesAllowed()) {
-        try { body = { ...kept, prepare: await adoptScripts(c.get('project'), kept.prepare, c.req.header(AGENT_HEADER), () => agentScriptFrom(c.get('project'), c.req.header(AGENT_HEADER), c.req.header(RUN_HEADER), c.req.header(RUN_TOKEN_HEADER))) }; }
+        try { body = { ...kept, prepare: await adoptScripts(c.get('project'), kept.prepare, c.req.header(AGENT_HEADER), () => agentScriptFrom(c.get('project'), c.req.header(AGENT_HEADER), c.req.header(RUN_HEADER), c.req.header(RUN_TOKEN_HEADER)), false, notMoved) }; }
         catch (error) { return c.json({ error: error instanceof Error ? error.message : String(error) }, 400); }
       }
       if (prepareChanged && !scriptWritesAllowed()) return c.json({ error: SCRIPT_REMOTE_REFUSAL }, 409);
@@ -5941,7 +5945,7 @@ export function createAppParts(deps: ServerDeps) {
         }
         emitAutomationChange(c.get('project'), automation.id, automation.revision);
         automationsChanged();
-        return automationWriteReply(c, automation, 200);
+        return automationWriteReply(c, automation, 200, notMoved);
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         return c.json({ error: message }, message.includes('conflict') ? 409 : 400);

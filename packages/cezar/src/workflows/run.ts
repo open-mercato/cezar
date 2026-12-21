@@ -2350,9 +2350,9 @@ export class RunManager {
     const routine = options.routine === false ? undefined : this.routineManagerOf(runId);
     // The routine's token stays out of the transcript, like a tracker capability.
     if (routine?.token) this.store.registerRunSecrets(runId, [routine.token]);
-    // So is the run's own token (core/run-token.ts).
+    // So is the run's own token (core/run-token.ts), without making the run look like it holds credentials.
     const ownToken = runToken(runId);
-    this.store.registerRunSecrets(runId, [ownToken]);
+    this.store.registerRunInternalSecret(runId, ownToken);
     const apiUrl = needsDispatchTransport || automationsReachable() || routine ? process.env.CEZ_API_URL : undefined;
     // The tree dir is otherwise made on the first child dispatch; `--add-dir` of a missing path
     // kills Claude/Antigravity at spawn (#1485). Best-effort, like the rest of this env.
