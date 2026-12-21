@@ -226,11 +226,23 @@ export class WorkspaceSemaphore {
   }
 
   private notifyingHolds = false;
+  /** The holds of one notification pass: every participant reads them, so they are summed once,
+   *  not once per participant per read (O(projects² × runs) on every run settling). */
+  private holdsPass: AccountHolds | undefined;
   notifyAccountHoldsChanged(): void {
-    if (this.notifyingHolds) return;
+    if (this.notifyingHolds) {
+      // Something changed a hold mid-pass: the rest of the pass reads it live again.
+      this.holdsPass = undefined;
+      return;
+    }
     this.notifyingHolds = true;
-    try { for (const participant of this.participants) participant.refreshQueueReasons?.(); }
-    finally { this.notifyingHolds = false; }
+    try {
+      this.holdsPass = this.accountHolds();
+      for (const participant of this.participants) participant.refreshQueueReasons?.();
+    } finally {
+      this.notifyingHolds = false;
+      this.holdsPass = undefined;
+    }
   }
 
   /** Running tasks per account across the whole workspace; asked live, like `accountHolds`. */
@@ -334,6 +346,7 @@ export class WorkspaceSemaphore {
    * whose window has reopened or leak a stampede through one that has not.
    */
   accountHolds(): AccountHolds {
+    if (this.holdsPass) return this.holdsPass;
     const deadlines = new Map<string, number>();
     const deadline = new Set<string>();
     const inFlight = new Set<string>();

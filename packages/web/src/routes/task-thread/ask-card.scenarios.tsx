@@ -83,6 +83,18 @@ const publishQuestion: UiAskQuestion = {
   ],
 }
 
+// Design question-card-asset-link, Variant A: the options live in the task's design page.
+const layout: UiAskQuestion = {
+  header: 'Layout',
+  question: 'Which layout should the widget settings page use?',
+  multiSelect: false,
+  options: [
+    { label: 'A: Two columns', description: 'Sections on the left, the form on the right.', view: 'variant-a' },
+    { label: 'B: One column', description: 'Everything stacked, a summary rail on wide screens.', view: 'variant-b' },
+    { label: 'C: Tabs', description: 'One tab per settings area.', view: 'variant-c' },
+  ],
+}
+
 type RunShape = { status?: string; stale?: boolean; session?: boolean }
 
 function runOf(ask: ThreadAsk, { status = 'waiting', stale = false, session = true }: RunShape = {}): ApiRun {
@@ -120,6 +132,10 @@ function seedRefs(queryClient: QueryClient) {
 
 /** Send lands at once; the run's own event would then resolve the card. */
 async function askApi({ method, path }: DesignApiRequest): Promise<unknown> {
+  if (method === 'GET' && path === `/runs/${RUN_ID}`) return { ...runOf(ask('asset', [layout])), branch: 'cez/7a41c2d9' }
+  if (method === 'GET' && path === `/runs/${RUN_ID}/artifacts`) {
+    return { artifacts: [{ name: 'settings-layouts.html', kind: 'html', title: 'Settings layouts', size: 2048, updatedAt: '2026-11-20T08:30:00.000Z' }], truncated: false }
+  }
   if (method === 'POST' && path === `/runs/${RUN_ID}/messages`) return { ok: true }
   if (method === 'POST' && path === `/runs/${RUN_ID}/continue`) return { ok: true }
   return undefined
@@ -139,6 +155,8 @@ export default defineScenarios({
     { id: 'workflow', label: 'The workflow is asking', group: 'Asking', render: () => <Card ask={ask('workflow', [storage], { fromWorkflow: true })} /> },
     { id: 'release-note', label: 'With a release-note preview', group: 'With a preview', render: () => <Card ask={ask('note', [{ ...storage, header: 'Release note', question: 'Publish this release note?', options: [{ label: 'Publish', description: 'Post it to the draft release.' }, { label: 'Hold', description: 'Keep it as a draft.' }] }], { preview: releaseNote })} /> },
     { id: 'review', label: 'With a review preview', group: 'With a preview', render: () => <Card ask={ask('review', [publishQuestion], { preview: reviewPreview })} /> },
+    { id: 'asset', label: 'Options in the task’s design page', group: 'With an asset', render: () => <Card ask={ask('asset', [layout], { assets: [{ file: 'settings-layouts.html', label: 'Design page' }] })} /> },
+    { id: 'asset-guessed', label: 'Asset guessed from the task', group: 'With an asset', render: () => <Card ask={ask('asset-guessed', [storage])} /> },
     { id: 'stale', label: 'You replied in the chat instead', group: 'Needs a look', render: () => <Card ask={ask('stale', [retry])} run={{ stale: true }} /> },
     { id: 'resume', label: 'Session ended: the answer resumes it', group: 'Needs a look', render: () => <Card ask={ask('resume', [retry])} run={{ status: 'review' }} /> },
     { id: 'unavailable', label: 'No session to answer into', group: 'Needs a look', render: () => <Card ask={ask('unavailable', [retry])} run={{ status: 'failed', session: false }} /> },

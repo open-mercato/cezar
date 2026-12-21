@@ -7,13 +7,15 @@ import { readFile, realpath } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { cezarHomeDir } from '../paths.ts';
 import { parseArgs } from 'node:util';
-import type { GoalItemRemovalCompleteResponse, GoalChecklistItemResponse, GoalChecklistPriorityItem, GoalDetailResponse, GoalListResponse, GoalResponse, ManagerCancelTaskResponse, ManagerCreateTaskResponse, ManagerFollowTaskResponse, ManagerForwarded, ManagerGoalTaskResponse, ManagerMemoryCompaction, ManagerMemoryEntry, ManagerMemoryResponse, ManagerMessage, ManagerSnapshot, ManagerSnapshotProject, ManagerTaskFiles, ManagerTaskLog, ManagerTaskMessageResponse } from '@open-mercato/cezar-contract';
-import { GOAL_CHECKLIST_ORDER_MAX, GOAL_COLORS, goalColorSchema, isGoalTryItTarget, type ManagerFailureCallResponse, managerAccessOf, MANAGER_TURN_TOKEN_HEADER, managerMemoryKeySchema, managerMemoryKindSchema, managerTaskEffortSchema, MANAGER_MEMORY_LIMITS, type Manager, type ProposeGoalCompletionResponse } from '@open-mercato/cezar-contract';
+import type { ManagerPrWatchListResponse, ManagerPrWatchResponse, GoalDetailResponse, GoalListResponse, GoalResponse, ManagerCancelTaskResponse, ManagerCreateTaskResponse, ManagerFollowTaskResponse, ManagerForwarded, ManagerGoalTaskResponse, ManagerMemoryCompaction, ManagerMemoryEntry, ManagerMemoryResponse, ManagerMessage, ManagerSnapshot, ManagerSnapshotProject, ManagerTaskFiles, ManagerTaskLog, ManagerTaskMessageResponse, Routine, RoutinesResponse } from '@open-mercato/cezar-contract';
+import { PR_WATCH_CONDITIONS, prWatchConditionSchema, scheduleFromCron, type AutomationSchedule, type PrWatchCondition } from '@open-mercato/cezar-contract';
+import { jobScheduleIssue } from './job-schedule.ts';
+import { GOAL_COLORS, goalColorSchema, isGoalTryItTarget, type ManagerFailureCallResponse, managerAccessOf, MANAGER_TURN_TOKEN_HEADER, managerMemoryKeySchema, managerMemoryKindSchema, managerTaskEffortSchema, MANAGER_MEMORY_LIMITS, type Manager, type ProposeGoalCompletionResponse } from '@open-mercato/cezar-contract';
 import { runAutomationCommand } from '../automations/automation-cli.ts';
 import { missingCockpitMessage } from '../cockpit-address.ts';
 import { parseConnectorTool } from './connectors.ts';
-import { CHECKLIST_ADD_PLACEMENT, CHECKLIST_MOVE_PLACEMENT } from './checklist-placement-prompt.ts';
-import { MANAGER_COMMANDS, MANAGER_GOAL_SUBCOMMANDS, MANAGER_JOB_SUBCOMMANDS, MANAGER_MEMORY_SUBCOMMANDS, MANAGER_TASK_SUBCOMMANDS } from './cli-vocabulary.ts';
+import { describeBranch, goalBranches } from './goal-branches.ts';
+import { MANAGER_COMMANDS, MANAGER_GOAL_SUBCOMMANDS, MANAGER_JOB_SUBCOMMANDS, MANAGER_MEMORY_SUBCOMMANDS, MANAGER_TASK_SUBCOMMANDS, MANAGER_WATCH_SUBCOMMANDS } from './cli-vocabulary.ts';
 import { recentTasks } from './snapshot.ts';
 import { sameModel } from '../runs/reported-model.ts';
 
@@ -49,9 +51,10 @@ const USAGE = `cez manager — the tools of a cezar manager's agent (CEZ_MANAGER
   cez manager task files <run> [--project <id>]  files it changed vs its base, committed or not, to Read
   cez manager task log <run> [--project <id>] [--limit n] [--grep text]
                                                  its recent messages, newest last
-  cez manager task create --project <id> [--title t] [--workflow w] [--runner r] [--account id] [--model m] [--effort e] [--dispatch] [--goal <id> | --no-goal] "<objective>"
+  cez manager task create --project <id> [--title t] [--workflow w] [--runner r] [--account id] [--model m] [--effort e] [--dispatch] [--pr n | --new] [--goal <id> | --no-goal] "<objective>"
                                                  in a goal chat the task joins that goal; work from the user's
-                                                 message stays there (propose-split first, then --approved <card>)
+                                                 message stays there (propose-split first, then --approved <card>),
+                                                 unless --goal names a goal this turn created for it
   cez manager task say --project <id> <run> [--model m] [--effort e] [--fresh] "<text>"
                                                  --model/--effort/--fresh only when it continues a finished task;
                                                  --fresh starts a new session with no prior conversation
@@ -79,9 +82,14 @@ const USAGE = `cez manager — the tools of a cezar manager's agent (CEZ_MANAGER
                                                  what it creates posts each run's result to this chat
                                                  (--report-mode failure-only|none, --no-report; change
                                                  it later with: report <id> --mode m | --unlink)
-  cez manager job add --name <name> --every <minutes> [--goal <goal id>] "<prompt>"
+  cez manager job add --name <name> (--every <minutes> | --cron "<expr>" [--tz <zone>]) [--goal <goal id>] "<prompt>"
                                                  proposes a job; the user approves it in the chat
   cez manager job list | job run <id> | job remove <id>
+  cez manager watch add --project <id> --pr <n> --on <condition>[,…] [--goal <id> | --no-goal]
+                                                 wakes you when GitHub reports a PR condition, once per head:
+                                                 ci-green, ci-failed, mergeable, conflicting, review-submitted,
+                                                 merged-or-closed
+  cez manager watch list | watch remove <id>
   cez manager propose-action --connector <key> --tool <tool> --args '<json>' [--reason "…"]
                                                  proposes one connector call (--tool may also be the full
                                                  mcp__<key>__<tool>); the user approves it in the chat and
@@ -100,12 +108,16 @@ const USAGE = `cez manager — the tools of a cezar manager's agent (CEZ_MANAGER
                                                  the workspace's goals; file an existing task under a
                                                  goal (moving it from another) or take it out of one;
                                                  a task of the user's goal chat stays there unless approved
-  cez manager goal item add|move|link|done|remove|list|complete-removal [--goal <id>] …
-                                                 the goal's checklist: one item per problem the user
-                                                 raises, linked to its task; ticks when the work lands
-  cez manager goal item try [--goal <id>] <item id> --target <path-or-url> [--label "…"] [--note "…"] | try --clear <item id>
+  cez manager goal routine link|unlink [--goal <id>] <routine>
+                                                 file an existing routine (automation or job) under a
+                                                 goal, so the tasks it starts show there
+  cez manager goal tasks [--goal <id>] [--json]   the goal's branches: each task, its branch, PR
+                                                 state and what it needs, needs-you first
+  cez manager goal task try [--goal <id>] <run> --target <path-or-url> [--label "…"] [--note "…"] | try --clear <run>
                                                  ready to try: the user opens the target and answers
-                                                 Looks good or Not yet; it never ticks the item
+                                                 Looks good or Not yet in this chat
+  cez manager goal task preview-ready [--goal <id>] <run> [--label "…"] [--note "…"] | preview-ready --clear <run>
+                                                 a rebuilt preview the user must restart: For you offers Restart preview
   cez manager goal color [<goal id>] <color|default>
                                                  tint the goal's icon: ${GOAL_COLORS.join(', ')}
   cez manager goal propose-completion (--evidence "…" | --file <path>)
@@ -123,6 +135,18 @@ const READ_ONLY_AUTOMATION = new Set(['list', 'show', 'schema', 'check']);
 /** Each of these starts or destroys work no card ever showed the user. */
 const REFUSED_AUTOMATION = new Set(['run', 'delete']);
 
+/** A routine named by id, `<project>/<automation>`, a unique id prefix or its exact name. */
+export function pickRoutine(routines: readonly Routine[], wanted: string): Routine | { error: string } {
+  const sourceId = (routine: Routine) => (routine.source.kind === 'automation' ? routine.source.automationId : routine.source.jobId);
+  const exact = routines.filter((routine) => routine.id === wanted
+    || (routine.source.kind === 'automation' && `${routine.source.projectId}/${routine.source.automationId}` === wanted));
+  const byPrefix = exact.length ? exact : routines.filter((routine) => sourceId(routine).startsWith(wanted));
+  const matches = byPrefix.length ? byPrefix : routines.filter((routine) => routine.name.trim().toLowerCase() === wanted.trim().toLowerCase());
+  if (matches.length === 1) return matches[0]!;
+  if (matches.length === 0) return { error: `no routine ${wanted} in this workspace. List them: cez manager goal routine --list` };
+  return { error: `${wanted} matches ${matches.length} routines: ${matches.map((routine) => routine.id).join(', ')}. Give its full id` };
+}
+
 function fail(message: string): never {
   throw new Error(message);
 }
@@ -130,6 +154,7 @@ function fail(message: string): never {
 const COMMANDS = MANAGER_COMMANDS;
 const TASK_SUBCOMMANDS = MANAGER_TASK_SUBCOMMANDS;
 const JOB_SUBCOMMANDS = MANAGER_JOB_SUBCOMMANDS;
+const WATCH_SUBCOMMANDS = MANAGER_WATCH_SUBCOMMANDS;
 const MEMORY_SUBCOMMANDS = MANAGER_MEMORY_SUBCOMMANDS;
 const GOAL_SUBCOMMANDS = MANAGER_GOAL_SUBCOMMANDS;
 /** `history` prints at most this much: older chat is a lookup, not a reload. */
@@ -203,7 +228,13 @@ Starts a task.
   --model <m>        a model id or alias the runner can use, e.g. opus; refused with the valid ones otherwise
   --effort <e>       ${EFFORTS.join(' | ')}; refused when the runner or model has no such level
   --dispatch         start it as the root of a dispatch tree, only for work worth splitting;
-                     ignored in a trunk-based project, whose tasks work in its checkout${GOAL_HELP}${CONTENT_HELP}`,
+                     ignored in a trunk-based project, whose tasks work in its checkout
+  --pr <n>           the task is about pull request n: continue its open review task (review workflow,
+                     read-only manager, or a title/first line that reviews) or else its fix task instead
+                     of starting a duplicate. Without it only a title or first line
+                     acting on a PR (a PR URL, "fix findings on PR #n") does that; a number in the brief does not.
+                     A merged or closed PR never continues a task. The output says "continued:" when it did.
+  --new              always start a fresh task, never continue an existing one${GOAL_HELP}${CONTENT_HELP}`,
   'task say': `cez manager task say --project <id> <run> [flags] "<text>"
 
 Messages a running task, or continues a finished one with the text.
@@ -233,8 +264,8 @@ With no agent flags, start a new task with the same objective, workflow, runner,
   'task follow': `cez manager task follow [--project <id>] [--goal <id> | --no-goal] <run>
 
 Hear when a task you did not start finishes, fails or needs the user: cezar posts its card here, then wakes you.
-A task already in a goal stays there unless --goal names another; moving one out of the goal chat you
-reply in needs --approved.
+In a goal chat the task joins that goal (unless --no-goal), moving out of any other; elsewhere a task already in a goal
+stays there unless --goal names another. Moving one out of the goal chat you reply in needs --approved.
   --project <id>     the task's project; found from the snapshot when omitted${GOAL_HELP}`,
   'task needs-you': `cez manager task needs-you [--project <id>] --why "…" <run>
 
@@ -277,17 +308,37 @@ change it later with: report <id> --mode m | --unlink). See cez automation schem
   job: `cez manager job add|list|run|remove   (each takes --help)
 
 Saved prompts this manager runs on a cadence.`,
-  'job add': `cez manager job add --name <name> --every <minutes> [--goal <goal id>] "<prompt>"
+  'job add': `cez manager job add --name <name> (--every <minutes> | --cron "<expr>"... [--tz <zone>]) [--goal <goal id>] "<prompt>"
 
 Proposes a saved job; the user approves it in the chat.
   --name <name>        its name
-  --every <minutes>    how often it runs (5 to 10080)
+  --every <minutes>    how often it runs (5 to 10080), counted from its last run
+  --cron "<expr>"      runs at wall-clock times instead: a standard five-field cron expression,
+                       e.g. "0 9 * * 1-5" (weekdays 09:00) or "0 8 L * *" (last day of the month);
+                       repeat it for several (at most 16). Runs at most every 5 minutes.
+  --tz <zone>          the IANA zone --cron runs in (default: this machine's)
   --goal <goal id>     the goal it serves; approving links it there so the goal's page shows it
                        (default: this goal chat's goal). From the workspace chat, always pass the
                        goal you created or picked for it.`,
   'job list': 'cez manager job list\n\nThis manager\'s jobs, as JSON.',
   'job run': 'cez manager job run <id>\n\nRuns a saved job now, as soon as the current turn ends. Its interval restarts from this run.\nOnly from a chat turn, never a job or watch turn, and never a job the user paused.',
   'job remove': 'cez manager job remove <id>\n\nRemoves a job.',
+  watch: `cez manager watch add|list|remove   (each takes --help)
+
+PR watches: cezar reads a pull request on GitHub about every 30 seconds and wakes you, with a card in
+this chat, once per head for each condition that starts to hold. A watch ends when the PR merges or closes.`,
+  'watch add': `cez manager watch add --project <id> --pr <n> --on <condition>[,<condition>…] [--goal <id> | --no-goal]
+
+Wakes you, usually within a minute (up to ~90 s when 30 PRs are watched), when the PR meets a condition, once per (PR, head, condition):
+  ci-green          every required check passed      ci-failed      a required check failed
+  mergeable         GitHub can merge it              conflicting    it conflicts with its base
+  review-submitted  a review approved it or asked for changes
+  merged-or-closed  it merged or closed (every watch ends then, with or without this condition)
+Conditions that already hold are printed: they will not fire for this head, so act on them now.
+Adding to a PR you already watch adds the conditions. In a goal chat the wake comes to that goal's chat.
+  --goal <id>      the goal chat the wake reaches       --no-goal   the main chat`,
+  'watch list': 'cez manager watch list [--json]\n\nThe PRs you watch: id, project, PR, conditions, last head read.',
+  'watch remove': 'cez manager watch remove <id>\n\nStops a PR watch.',
   'propose-action': `cez manager propose-action --connector <key> --tool <tool> --args '<json>' [--reason "…"]
 
 Proposes one connector call; the user approves it in the chat and cezar runs exactly that call.
@@ -321,33 +372,27 @@ in the goal chat). A repeat for the same goal and workspace updates the waiting 
   --task <run>       the task that found it, shown as "See what I found" (--task-project when it is
                      not in --project)
   --reason "…"       why, in one line: shown on the card`,
-  goal: `cez manager goal create | list | link | unlink | item | color | propose-completion | propose-cleanup   (each takes --help)
+  goal: `cez manager goal create | list | link | unlink | tasks | task | color | propose-completion | propose-cleanup   (each takes --help)
 
-The workspace's goals, the tasks filed under them, and each goal's checklist.`,
-  'goal item': `cez manager goal item add [--goal <id>] [--task <projectId>/<runId>] [--from-message <id>|last] ${CHECKLIST_ADD_PLACEMENT} "<short title>"
-cez manager goal item move [--goal <id>] ${CHECKLIST_MOVE_PLACEMENT} <item>
-cez manager goal item link [--goal <id>] --task <projectId>/<runId> <item id>
-cez manager goal item done|remove [--goal <id>] <item id>
-cez manager goal item list [--goal <id>] [--json]
-cez manager goal item complete-removal <request-id>
-cez manager goal item try [--goal <id>] <item id> --target <path-or-url> [--label "…"] [--note "…"]
-cez manager goal item try [--goal <id>] --clear <item id>
+The workspace's goals and the tasks (branches) filed under them.`,
+  'goal tasks': `cez manager goal tasks [--goal <id>] [--json]
 
-A goal's checklist: what must be solved before the goal is complete, as the user sees it under
-"N left". Add an item for each problem the user raises; it ticks itself when its linked task's work
-lands (the task finishes, and its own pull request, if it opened one, merges).
-  --goal <id>           the goal (default: this goal chat's goal)
-  --task <p>/<run>      the task that fixes it, a dispatched child included; a bare run id is found
-                        in the snapshot (--project names its project)
-  --from-message <id>   the user's message in this goal chat that raised it (last: their newest)
-  placement             list shows open rows top to bottom, highest priority first, with final roles
-                        use one flag at most for add, exactly one for move; positions start at 1
-                        use a listed open item id for --before/--after; --bottom is move-only
-  done                  ticks it by hand; remove drops it
-  try                   ready to try: For you shows the item with one button opening --target (an
-                        in-app path starting with /, or an http(s) URL), --label its words, --note one
-                        line on what to look at. The user answers Looks good or Not yet in this chat;
-                        neither ticks the item. A new try asks again; --clear takes it back`,
+The goal's branches, needs-you first, then newest activity: each task's title, branch, pull request
+state and what it needs from the user. The goal defaults to this goal chat's.`,
+  'goal task': `cez manager goal task try [--goal <id>] <run> --target <path-or-url> [--label "…"] [--note "…"]
+cez manager goal task try [--goal <id>] --clear <run>
+
+Ready to try: For you shows the task with one button opening --target (an in-app path starting
+with /, or an http(s) URL), --label its words, --note one line on what to look at. The user answers
+Looks good or Not yet in this chat. A new try asks again; --clear takes it back. <run> is a task of
+the goal, as \`goal tasks\` lists it (a unique prefix is enough).
+
+cez manager goal task preview-ready [--goal <id>] <run> [--label "…"] [--note "…"]
+cez manager goal task preview-ready [--goal <id>] --clear <run>
+
+Preview ready: you rebuilt a preview the user must restart to see. For you shows Restart preview;
+their Restart lands in this chat as a message. Restart it, then mark the task ready to try (a try
+replaces preview-ready).`,
   'goal color': `cez manager goal color [<goal id>] <color|default>
 
 Tints the goal's icon in the cockpit, so the user tells goals apart at a glance. One of
@@ -376,7 +421,7 @@ Include the observed result and its source. Only the user can mark the goal done
 Asks the user on a confirmation card to consolidate duplicate goals and/or delete empty ones.
   --mode <m>         merge (keep duplicates as done), merge-and-delete (merge then delete now-empty goals), or delete (already-empty goals only)
   --goals <ids>      comma-separated goal ids to merge and/or delete
-  --into <goal id>   target goal that receives tasks, routines and checklist items (required for merge and merge-and-delete; defaults to this goal chat when omitted)
+  --into <goal id>   target goal that receives tasks and routines (required for merge and merge-and-delete; defaults to this goal chat when omitted)
   --reason "…"       short explanation shown on the card`,
   'goal link': `cez manager goal link --goal <id> [--project <id>] <run>
 
@@ -393,6 +438,15 @@ Takes a task out of a goal; the task itself is untouched.
   --project <id>     the task's project; found from the snapshot when omitted
   --approved <id>    in a goal chat on the user's message, the approved split card or answered
                      question that takes a task out of this goal; refused without it`,
+  'goal routine': `cez manager goal routine link|unlink [--goal <id>] <routine>
+
+Files an existing routine under a goal, or takes it out; the routine itself is untouched.
+A routine serves one goal: linking it here moves it out of any other goal of this workspace,
+and the tasks it starts from now on show in this goal.
+  --goal <id>        the goal (cez manager goal list); defaults to this goal chat's
+  <routine>          the routine's id (automation:<project>:<id> or job:<id>), <project>/<automation id>,
+                     a unique prefix of the automation or job id, or its exact name
+  --list             print the routines with their ids and the goal each serves`,
   rename: 'cez manager rename "<role>"\n\nA short role the user recognizes this manager by, e.g. "Coding Manager".',
   memory: `cez manager memory list|show|compact|set|remove [--goal <id> | --workspace] …   (each takes --help)
 
@@ -420,7 +474,7 @@ Earlier messages of this chat, oldest first, ${HISTORY_CHARS} characters at most
 /** The help key for `args`: `task create` when the subcommand is known, else the command. */
 function helpKey(command: string, rest: string[]): string {
   const sub = rest[0];
-  const subs: readonly string[] = command === 'task' ? TASK_SUBCOMMANDS : command === 'job' ? JOB_SUBCOMMANDS : command === 'memory' ? MEMORY_SUBCOMMANDS : command === 'goal' ? GOAL_SUBCOMMANDS : [];
+  const subs: readonly string[] = command === 'task' ? TASK_SUBCOMMANDS : command === 'job' ? JOB_SUBCOMMANDS : command === 'watch' ? WATCH_SUBCOMMANDS : command === 'memory' ? MEMORY_SUBCOMMANDS : command === 'goal' ? GOAL_SUBCOMMANDS : [];
   return sub && subs.includes(sub) ? `${command} ${sub}` : command;
 }
 
@@ -447,40 +501,8 @@ function parse<O extends Options>(key: string, args: string[], options: O, allow
   }
 }
 
-const checklistPlacementOptions = {
-  before: { type: 'string', multiple: true },
-  after: { type: 'string', multiple: true },
-  top: { type: 'boolean', multiple: true },
-  position: { type: 'string', multiple: true },
-} as const;
-
-function checklistPlacement(values: {
-  before?: string[] | undefined;
-  after?: string[] | undefined;
-  top?: boolean[] | undefined;
-  position?: string[] | undefined;
-}) {
-  const count = (values.before?.length ?? 0) + (values.after?.length ?? 0) + (values.top?.length ?? 0) + (values.position?.length ?? 0);
-  if (count > 1) fail('choose exactly one placement flag');
-  if (values.before) {
-    const anchor = values.before[0];
-    if (!anchor?.trim()) fail('--before needs a checklist item id');
-    return { before: anchor };
-  }
-  if (values.after) {
-    const anchor = values.after[0];
-    if (!anchor?.trim()) fail('--after needs a checklist item id');
-    return { after: anchor };
-  }
-  if (values.position) {
-    const raw = values.position[0] ?? '';
-    const position = Number(raw);
-    if (!/^\d+$/.test(raw) || position < 1 || position > GOAL_CHECKLIST_ORDER_MAX) fail('--position needs a positive one-based integer');
-    return { position };
-  }
-  if (values.top?.length) return { top: true as const };
-  return undefined;
-}
+/** `goal item …` after the checklist was removed (spec 2026-12-17-goal-checklist-removal). */
+export const GOAL_ITEM_REMOVED = "removed: the goal's branches are the list (goal tasks)";
 
 /** The engine's refusal, word for word (`keepsUserWorkInGoal`). */
 const KEEP_IN_GOAL = 'this work came from the user\'s message in this goal, so it stays here: drop --goal/--no-goal. '
@@ -727,7 +749,11 @@ export async function runManagerCommand(
    */
   const propose = async (body: { action: Record<string, unknown>; reason?: string }, what: string) => {
     const before = await call<{ messages: Array<{ id: string; at: string }> }>('/messages?pending=1&limit=500');
-    const proposed = await call<{ actionId: string; replaced?: string[]; alsoWaitingIn?: string[]; surfaced?: true; autoMerge?: { outcome: string; result: string } }>('/actions', { method: 'POST', body });
+    const proposed = await call<{ actionId: string; replaced?: string[]; alsoWaitingIn?: string[]; surfaced?: true; waitingOnChecks?: true; autoMerge?: { outcome: string; result: string } }>('/actions', { method: 'POST', body });
+    if (proposed.waitingOnChecks) {
+      io.log(`waiting on checks: ${what} has CI still running, and merges wait for checks here, so no card yet. cezar proposes it in this chat (or merges it, when merges are automatic) once the checks finish. Tell the user CI is still running; do not propose it again.`);
+      return;
+    }
     if (proposed.autoMerge && proposed.autoMerge.outcome !== 'fallback') {
       io.log(`${proposed.autoMerge.result}: merges are automatic in this workspace, so no card was needed. cezar already posted the result in the chat.`);
       return;
@@ -825,9 +851,13 @@ export async function runManagerCommand(
           const { values, positionals } = parse('task create', taskArgs, {
             project: { type: 'string' }, title: { type: 'string' }, workflow: { type: 'string' },
             runner: { type: 'string' }, account: { type: 'string' }, model: { type: 'string' }, effort: { type: 'string' }, dispatch: { type: 'boolean' },
+            pr: { type: 'string' }, new: { type: 'boolean' },
             ...GOAL_OPTIONS, ...CONTENT_OPTIONS,
           }, true);
           const effort = effortOf(values.effort);
+          const pr = values.pr === undefined ? undefined : Number(values.pr.replace(/^#/, ''));
+          if (pr !== undefined && !(Number.isSafeInteger(pr) && pr > 0)) fail(`--pr takes a pull request number, got "${values.pr}"`);
+          if (pr !== undefined && values.new) fail('--pr and --new contradict each other: --pr continues that PR\'s task, --new never continues one');
           const filing = goalFiling(values, env);
           const { text: task, ...content } = await contentOf(positionals, values, io, env);
           if (!task && !content.fromMessage) fail('an objective is required: cez manager task create --project <id> "<objective>" (or --attach-last-user-message)');
@@ -845,9 +875,12 @@ export async function runManagerCommand(
               ...(values.model ? { model: values.model } : {}),
               ...(effort ? { effort } : {}),
               ...(values.dispatch ? { dispatch: true } : {}),
+              ...(pr !== undefined ? { pr } : {}),
+              ...(values.new ? { new: true } : {}),
               ...filing,
             },
           });
+          if (created.continued) io.log(`continued: no new task — sent to the existing ${created.continued.kind} task for PR #${created.continued.prNumber}; rerun with --new to force a fresh task`);
           io.log(`[[task:${created.projectId}/${created.runId}]]`);
           if (created.forwarded) io.log(forwardedLine(created.forwarded));
           if (created.notice) io.log(created.notice);
@@ -1109,154 +1142,106 @@ export async function runManagerCommand(
           }
           return 0;
         }
-        if (sub === 'item') {
-          const [action, ...itemArgs] = goalArgs;
-          const ITEM_USAGE = 'usage: cez manager goal item add|move|link|done|remove|list|complete-removal [--goal <id>] … (see: cez manager goal item --help)';
-          // In a goal chat the goal defaults to that chat's, as `task create` files there.
+        if (sub === 'routine') {
+          const usage = 'usage: cez manager goal routine link|unlink [--goal <id>] <routine>   (or: goal routine --list)';
+          // Options may come before the action: `goal routine --goal g link r`.
+          const { values, positionals: words } = parse('goal routine', goalArgs, { goal: { type: 'string' }, list: { type: 'boolean' } }, true);
+          const [action, ...positionals] = words;
+          const { routines } = await call<RoutinesResponse>('/routines');
+          if (values.list) {
+            if (routines.length === 0) io.log('This workspace has no routines.');
+            for (const routine of routines) io.log(`${routine.id}  ${routine.enabled ? 'on    ' : 'paused'}  ${routine.name}  (${routine.goalId ? `goal ${routine.goalId}` : 'no goal'})`);
+            return 0;
+          }
+          if (action !== 'link' && action !== 'unlink') fail(usage);
+          const [wanted, ...extra] = positionals;
+          if (!wanted || extra.length > 0) fail(usage);
+          if (env.CEZ_MANAGER_TURN === 'watch') fail('a watch check is read-only: ask the user instead');
+          const goalId = values.goal ?? env.CEZ_GOAL_ID;
+          if (!goalId) fail(`name the goal with --goal: this turn is not in a goal chat. ${usage}`);
+          const list = await goals();
+          const goal = list.find((candidate) => candidate.id === goalId);
+          if (!goal) fail(`no goal ${goalId} in this workspace. Its goals: ${list.map((other) => `${other.id} (${other.title})`).join(', ') || 'none'}`);
+          const routine = pickRoutine(routines, wanted);
+          if ('error' in routine) fail(routine.error);
+          if (action === 'unlink') {
+            if (routine.goalId !== goal.id) fail(`${routine.name} (${routine.id}) is not in goal “${goal.title}”`);
+            await call<GoalResponse>(`/goals/${encodeURIComponent(goal.id)}/routines/${encodeURIComponent(routine.id)}`, { method: 'DELETE' });
+            io.log(`took routine “${routine.name}” (${routine.id}) out of goal “${goal.title}” (${goal.id}); it still runs`);
+            return 0;
+          }
+          const source = routine.source;
+          const projectIds = routine.target.kind === 'run-task' ? routine.target.projectIds : undefined;
+          const body = source.kind === 'automation'
+            ? { kind: 'automation', projectId: source.projectId, automationId: source.automationId, ...(projectIds?.length ? { projectIds } : {}) }
+            : { kind: 'manager-job', jobId: source.jobId };
+          await call<GoalResponse>(`/goals/${encodeURIComponent(goal.id)}/routines`, { method: 'POST', body });
+          io.log(`filed routine “${routine.name}” (${routine.id}) under goal “${goal.title}” (${goal.id}); the tasks it starts show there${routine.goalId && routine.goalId !== goal.id ? `, and it left goal ${routine.goalId}` : ''}`);
+          return 0;
+        }
+        if (sub === 'item') fail(GOAL_ITEM_REMOVED);
+        if (sub === 'tasks' || sub === 'task') {
+          const USAGE_TASKS = 'usage: cez manager goal tasks [--goal <id>] [--json] | goal task try [--goal <id>] <run> --target <path-or-url> (see: cez manager goal task --help)';
           const goalOf = async (named: string | undefined) => {
             const goalId = named ?? env.CEZ_GOAL_ID;
-            if (!goalId) fail(`name the goal with --goal: this turn is not in a goal chat. ${ITEM_USAGE}`);
+            if (!goalId) fail(`name the goal with --goal: this turn is not in a goal chat. ${USAGE_TASKS}`);
             const list = await goals();
             const goal = list.find((candidate) => candidate.id === goalId);
             if (!goal) fail(`no goal ${goalId} in this workspace. Its goals: ${list.map((other) => `${other.id} (${other.title})`).join(', ') || 'none'}`);
             return goal;
           };
-          /** `<projectId>/<runId>`, or a run id (short ids completed from the snapshot) with --project or found there. */
-          const taskOf = async (spec: string, project: string | undefined): Promise<{ projectId: string; runId: string }> => {
-            const slash = spec.indexOf('/');
-            const run = slash > 0 ? spec.slice(slash + 1) : spec;
-            const projectId = slash > 0 ? spec.slice(0, slash) : await projectForRun(project, spec);
-            const tasks = (await snapshot()).projects.find((entry) => entry.projectId === projectId)?.tasks ?? [];
-            const matches = tasks.filter((task) => task.runId === run || task.runId.startsWith(run));
-            if (matches.length > 1 && !matches.some((task) => task.runId === run)) fail(`${run} matches ${matches.length} tasks in ${projectId}: give more of its id`);
-            return { projectId, runId: matches.find((task) => task.runId === run)?.runId ?? matches[0]?.runId ?? run };
-          };
-          const itemPath = (goalId: string, itemId?: string) =>
-            `/goals/${encodeURIComponent(goalId)}/items${itemId ? `/${encodeURIComponent(itemId)}` : ''}`;
-          const describe = (item: GoalChecklistPriorityItem) =>
-            `${item.id}  ${item.done ? `done${item.doneBy === 'landed' ? ' (its task landed)' : item.doneBy === 'goal-pr' ? ' (in goal PR)' : item.doneBy ? ` (by the ${item.doneBy})` : ''}` : 'open'}  ${item.title}`
-            + (item.task ? `  [[task:${item.task.projectId}/${item.task.runId}]]` : '')
-            + (item.fromMessageId ? `  raised in message ${item.fromMessageId}` : '')
-            + (item.kind ? '  (derived)' : '')
-            + (item.finalRole ? `  (final: ${item.finalRole})` : '')
-            + (item.tryIt ? `  ready to try: ${item.tryIt.target}` : '')
-            + (item.tryVerdict ? `  (user: ${item.tryVerdict.verdict === 'good' ? 'looks good' : `not yet${item.tryVerdict.note ? ` — ${item.tryVerdict.note}` : ''}`})` : '');
-          if (action === 'complete-removal') {
-            const { positionals: [requestId, ...extra] } = parse('goal item', itemArgs, {}, true);
-            if (!requestId || extra.length) fail('usage: cez manager goal item complete-removal <request-id>');
-            if (!env.CEZ_GOAL_ID || !env.CEZ_MANAGER_TURN_TOKEN) fail('The request must be handled during its goal manager turn.');
-            await call<GoalItemRemovalCompleteResponse>(`/goals/${encodeURIComponent(env.CEZ_GOAL_ID)}/complete-item-removal`, {
-              method: 'POST', body: { requestId },
-            });
-            io.log('Removed the requested checklist item. Its worktree and branch are kept.');
-            return 0;
-          }
-          if (action === 'list') {
-            const { values } = parse('goal item', itemArgs, { goal: { type: 'string' }, json: { type: 'boolean' } });
+          if (sub === 'tasks') {
+            const { values } = parse('goal tasks', goalArgs, { goal: { type: 'string' }, json: { type: 'boolean' } });
             const goal = await goalOf(values.goal);
-            const detail = await call<GoalDetailResponse>(`/goals/${encodeURIComponent(goal.id)}`);
-            const items = detail.checklistPriorities ?? goal.checklist?.mine ?? [];
-            if (values.json) printJson(items);
-            else if (items.length === 0) io.log(`goal “${goal.title}” (${goal.id}) has no checklist items. Add one: cez manager goal item add "<short title>"`);
-            else for (const item of items) io.log(describe(item));
+            const { tasks } = await call<GoalDetailResponse>(`/goals/${encodeURIComponent(goal.id)}`);
+            const branches = goalBranches(tasks);
+            if (values.json) printJson(branches);
+            else if (branches.length === 0) io.log(`goal “${goal.title}” (${goal.id}) has no tasks yet`);
+            else for (const task of branches) io.log(describeBranch(task));
             return 0;
           }
-          if (env.CEZ_MANAGER_TURN === 'watch' && action !== undefined && ['add', 'move', 'link', 'done', 'remove', 'try'].includes(action)) fail('a watch check is read-only: ask the user instead');
-          if (action === 'try') {
-            const { values, positionals } = parse('goal item', itemArgs, { goal: { type: 'string' }, target: { type: 'string' }, label: { type: 'string' }, note: { type: 'string' }, clear: { type: 'boolean' } }, true);
-            const [itemId, ...extra] = positionals;
-            const usage = 'usage: cez manager goal item try [--goal <id>] <item id> --target <path-or-url> [--label "…"] [--note "…"] (or: try --clear <item id>)';
-            if (!itemId || extra.length > 0) fail(usage);
-            if (values.clear && (values.target !== undefined || values.label !== undefined || values.note !== undefined)) fail(`--clear takes no --target, --label or --note. ${usage}`);
-            const target = values.target?.trim();
-            if (!values.clear && !target) fail(usage);
-            if (target && !isGoalTryItTarget(target)) fail(`--target must be an in-app path starting with / (e.g. /ws/…) or an http(s) URL, not '${target}'`);
-            const goal = await goalOf(values.goal);
-            if (!(goal.checklist?.mine ?? []).some((item) => item.id === itemId)) {
-              fail(`no checklist item ${itemId} in goal ${goal.id}. Its items: ${(goal.checklist?.mine ?? []).map((item) => `${item.id} (${item.title})`).join(', ') || 'none'}`);
-            }
-            const label = values.label?.trim();
-            const note = values.note?.trim();
-            const tryIt = values.clear ? null : { target: target!, ...(label ? { label } : {}), ...(note ? { note } : {}) };
-            const { item } = await call<GoalChecklistItemResponse>(itemPath(goal.id, itemId), { method: 'PATCH', body: { tryIt } });
-            io.log(tryIt
-              ? `${item.id} is ready to try: For you shows “${item.title}” with a button to ${tryIt.target}. The user's Looks good or Not yet lands in this chat; it does not tick the item`
-              : `${item.id} is no longer ready to try`);
+          const [action, ...taskArgs] = goalArgs;
+          if (action !== 'try' && action !== 'preview-ready') fail(`unknown subcommand '${action ?? ''}' for 'goal task'. Valid: try, preview-ready. See: cez manager goal task --help`);
+          if (env.CEZ_MANAGER_TURN === 'watch') fail('a watch check is read-only: ask the user instead');
+          const { values, positionals } = parse('goal task', taskArgs, { goal: { type: 'string' }, target: { type: 'string' }, label: { type: 'string' }, note: { type: 'string' }, clear: { type: 'boolean' } }, true);
+          const [wanted, ...extra] = positionals;
+          const usage = action === 'preview-ready'
+            ? 'usage: cez manager goal task preview-ready [--goal <id>] <run> [--label "…"] [--note "…"] (or: preview-ready --clear <run>)'
+            : 'usage: cez manager goal task try [--goal <id>] <run> --target <path-or-url> [--label "…"] [--note "…"] (or: try --clear <run>)';
+          if (!wanted || extra.length > 0) fail(usage);
+          // `proj/` (or a bare `/`) with no run would prefix-match every task of that project.
+          if (wanted.endsWith('/')) fail(`'${wanted}' names no task: give <project>/<run>. ${usage}`);
+          if (action === 'preview-ready' && values.target !== undefined) fail(`preview-ready takes no --target. ${usage}`);
+          if (values.clear && (values.target !== undefined || values.label !== undefined || values.note !== undefined)) fail(`--clear takes no --target, --label or --note. ${usage}`);
+          const target = values.target?.trim();
+          if (action === 'try' && !values.clear && !target) fail(usage);
+          if (target && !isGoalTryItTarget(target)) fail(`--target must be an in-app path starting with / (e.g. /ws/…) or an http(s) URL, not '${target}'`);
+          const goal = await goalOf(values.goal);
+          const slash = wanted.indexOf('/');
+          const runPart = slash > 0 ? wanted.slice(slash + 1) : wanted;
+          const matches = goal.taskRefs.filter((ref) => (slash <= 0 || ref.projectId === wanted.slice(0, slash))
+            && (ref.runId === runPart || ref.runId.startsWith(runPart)));
+          const ref = matches.find((candidate) => candidate.runId === runPart) ?? (matches.length === 1 ? matches[0] : undefined);
+          if (!ref) {
+            fail(matches.length > 1 ? `${wanted} matches ${matches.length} tasks of goal ${goal.id}: give more of its id`
+              : `no task ${wanted} in goal ${goal.id}: see cez manager goal tasks`);
+          }
+          const label = values.label?.trim();
+          const note = values.note?.trim();
+          if (action === 'preview-ready') {
+            const previewReady = values.clear ? null : { ...(label ? { label } : {}), ...(note ? { note } : {}) };
+            await call<GoalResponse>(`/goals/${encodeURIComponent(goal.id)}/tasks/${encodeURIComponent(ref.projectId)}/${encodeURIComponent(ref.runId)}/preview-ready`, { method: 'POST', body: { previewReady } });
+            io.log(previewReady
+              ? `[[task:${ref.projectId}/${ref.runId}]]'s preview is ready to restart: For you offers the user Restart preview. Their Restart lands in this chat; restart it, then mark it ready to try`
+              : `[[task:${ref.projectId}/${ref.runId}]] no longer has a preview waiting for a restart`);
             return 0;
           }
-          if (action === 'add') {
-            const { values, positionals } = parse('goal item', itemArgs, { goal: { type: 'string' }, task: { type: 'string' }, project: { type: 'string' }, 'from-message': { type: 'string' }, ...checklistPlacementOptions }, true);
-            const title = positionals.join(' ').trim();
-            if (!title) fail(`usage: cez manager goal item add [--goal <id>] [--task <projectId>/<runId>] [--from-message <id>|last] ${CHECKLIST_ADD_PLACEMENT} "<short title>"`);
-            const placement = checklistPlacement(values);
-            const goal = await goalOf(values.goal);
-            const task = values.task ? await taskOf(values.task, values.project) : undefined;
-            const added = await call<GoalChecklistItemResponse>(itemPath(goal.id), {
-              method: 'POST',
-              body: { title, addedBy: 'manager', ...(task ? { task } : {}), ...(values['from-message'] ? { fromMessageId: values['from-message'] } : {}), ...(placement ? { placement } : {}) },
-            });
-            const { item } = added;
-            io.log(`added ${item.id} to goal “${goal.title}” (${goal.id}): ${item.title}`
-              + (item.task ? `, linked to [[task:${item.task.projectId}/${item.task.runId}]]; it ticks itself when that task's work lands` : '; link the task that fixes it with: cez manager goal item link --task <projectId>/<runId> ' + item.id)
-              + (item.fromMessageId ? `. Raised in message ${item.fromMessageId}` : ''));
-            return 0;
-          }
-          if (action === 'move') {
-            const { values, positionals } = parse('goal item', itemArgs, { goal: { type: 'string' }, ...checklistPlacementOptions, bottom: { type: 'boolean', multiple: true } }, true);
-            const [itemId, ...extra] = positionals;
-            const placement = checklistPlacement(values);
-            if (values.bottom && (values.bottom.length > 1 || placement)) fail('choose exactly one placement flag');
-            if (!itemId || extra.length > 0 || (!placement && !values.bottom)) {
-              fail(`usage: cez manager goal item move [--goal <id>] ${CHECKLIST_MOVE_PLACEMENT} <item>`);
-            }
-            const goal = await goalOf(values.goal);
-            await call<GoalResponse>(`/goals/${encodeURIComponent(goal.id)}/checklist-order`, {
-              method: 'PATCH',
-              body: { itemId, placement: placement ?? { bottom: true } },
-            });
-            io.log(`moved ${itemId} in goal “${goal.title}” (${goal.id})`);
-            return 0;
-          }
-          if (action === 'link' || action === 'done' || action === 'remove') {
-            const { values, positionals } = parse('goal item', itemArgs, { goal: { type: 'string' }, ...(action === 'link' ? { task: { type: 'string' }, project: { type: 'string' } } : {}) }, true);
-            const [itemId, ...extra] = positionals;
-            const taskSpec = (values as { task?: string }).task;
-            if (!itemId || extra.length > 0 || (action === 'link' && !taskSpec)) {
-              fail(`usage: cez manager goal item ${action} [--goal <id>]${action === 'link' ? ' --task <projectId>/<runId>' : ''} <item id>`);
-            }
-            const goal = await goalOf(values.goal);
-            if (!(goal.checklist?.mine ?? []).some((item) => item.id === itemId)) {
-              // Routine, PR, task and gap rows are not stored items: `done` ticks them through the manager tick route.
-              const rows = action === 'done' ? (await call<GoalDetailResponse>(`/goals/${encodeURIComponent(goal.id)}`)).checklistPriorities ?? [] : [];
-              const row = rows.find((candidate) => candidate.id === itemId);
-              if (row) {
-                if (!row.done) await call<GoalResponse>(`${itemPath(goal.id, itemId)}/tick`, { method: 'POST' });
-                io.log(`${row.done ? 'already ticked' : 'ticked'} ${itemId} in goal “${goal.title}”: ${row.title}`);
-                return 0;
-              }
-              // A done gap, PR or task row leaves the list (`goal-priorities.ts`); its tick stays on the goal.
-              if (action === 'done' && goal.checklist?.ticked?.[itemId] === true) {
-                io.log(`already ticked ${itemId} in goal “${goal.title}”`);
-                return 0;
-              }
-              const known = action === 'done' ? rows : goal.checklist?.mine ?? [];
-              fail(`no checklist item ${itemId} in goal ${goal.id}. Its items: ${known.map((item) => `${item.id} (${item.title})`).join(', ') || 'none'}`);
-            }
-            if (action === 'remove') {
-              await call<GoalResponse>(itemPath(goal.id, itemId), { method: 'DELETE' });
-              io.log(`removed ${itemId} from goal “${goal.title}” (${goal.id})`);
-              return 0;
-            }
-            const body = action === 'done'
-              ? { done: true, by: 'manager' as const }
-              : { task: await taskOf(taskSpec!, (values as { project?: string }).project) };
-            const { item } = await call<GoalChecklistItemResponse>(itemPath(goal.id, itemId), { method: 'PATCH', body });
-            io.log(action === 'done'
-              ? `ticked ${item.id} in goal “${goal.title}”: ${item.title}`
-              : `linked ${item.id} to [[task:${item.task!.projectId}/${item.task!.runId}]]; it ticks itself when that task's work lands${item.done ? ' (it already has: ticked)' : ''}`);
-            return 0;
-          }
-          fail(`unknown subcommand '${action ?? ''}' for 'goal item'. Valid: add, move, link, done, remove, list, complete-removal, try. See: cez manager goal item --help`);
+          const tryIt = values.clear ? null : { target: target!, ...(label ? { label } : {}), ...(note ? { note } : {}) };
+          await call<GoalResponse>(`/goals/${encodeURIComponent(goal.id)}/tasks/${encodeURIComponent(ref.projectId)}/${encodeURIComponent(ref.runId)}/try`, { method: 'POST', body: { tryIt } });
+          io.log(tryIt
+            ? `[[task:${ref.projectId}/${ref.runId}]] is ready to try: For you shows it with a button to ${tryIt.target}. The user's Looks good or Not yet lands in this chat`
+            : `[[task:${ref.projectId}/${ref.runId}]] is no longer ready to try`);
+          return 0;
         }
         if (sub === 'color') {
           const { positionals } = parse('goal color', goalArgs, {}, true);
@@ -1368,19 +1353,71 @@ export async function runManagerCommand(
           return 0;
         }
         if (sub === 'add') {
-          const { values, positionals } = parse('job add', jobArgs, { name: { type: 'string' }, every: { type: 'string' }, goal: { type: 'string' } }, true);
+          const { values, positionals } = parse('job add', jobArgs, { name: { type: 'string' }, every: { type: 'string' }, cron: { type: 'string', multiple: true }, tz: { type: 'string' }, goal: { type: 'string' } }, true);
           const prompt = positionals.join(' ').trim();
-          const everyMinutes = Number(values.every);
-          if (!values.name || !prompt || !Number.isInteger(everyMinutes)) fail('usage: cez manager job add --name <name> --every <minutes> [--goal <goal id>] "<prompt>"');
+          const crons = values.cron ?? [];
+          if (crons.length && values.every) fail('give --every <minutes> OR --cron "<expr>", not both');
+          if (values.tz && !crons.length) fail('--tz applies to --cron only');
+          // A scheduled job still stores a daily interval, so an older cezar can read it.
+          const everyMinutes = crons.length ? 1440 : Number(values.every);
+          if (!values.name || !prompt || !Number.isInteger(everyMinutes)) fail('usage: cez manager job add --name <name> (--every <minutes> | --cron "<expr>" [--tz <zone>]) [--goal <goal id>] "<prompt>"');
+          const schedules = crons.map((expr) => {
+            const result = scheduleFromCron(expr);
+            if ('error' in result) fail(`--cron "${expr}": ${result.error}`);
+            return (result as { schedule: AutomationSchedule }).schedule;
+          });
+          const scheduleIssue = crons.length ? jobScheduleIssue({ schedules, ...(values.tz ? { timeZone: values.tz } : {}) }) : null;
+          if (scheduleIssue) fail(`--cron: ${scheduleIssue}`);
           // In a goal chat the job serves that goal; without one it stays a workspace job until linked.
           const goalId = values.goal?.trim() || env.CEZ_GOAL_ID;
-          await propose({ action: { type: 'add-job', name: values.name, prompt, everyMinutes, ...(goalId ? { goalId } : {}) } }, `the job ${values.name}`);
+          await propose({ action: { type: 'add-job', name: values.name, prompt, everyMinutes, ...(schedules.length ? { schedules } : {}), ...(values.tz ? { timeZone: values.tz } : {}), ...(goalId ? { goalId } : {}) } }, `the job ${values.name}`);
           if (!goalId) io.log('no goal named: approval links it only to a recurring goal with no routines that clearly fits it. Pass --goal <goal id> to choose the goal it serves');
           return 0;
         }
         fail(sub === undefined
           ? `usage: cez manager job ${JOB_SUBCOMMANDS.join('|')}`
           : `unknown subcommand '${sub}' for 'job'. Valid: ${JOB_SUBCOMMANDS.join(', ')}. See: cez manager job --help`);
+      }
+      // falls through: `fail` never returns
+
+      case 'watch': {
+        const [sub, ...watchArgs] = rest;
+        if (sub === 'list') {
+          const { values } = parse('watch list', watchArgs, { json: { type: 'boolean' } });
+          const { watches } = await call<ManagerPrWatchListResponse>('/pr-watches');
+          if (values.json) printJson(watches);
+          else if (watches.length === 0) io.log('No PR watches.');
+          else for (const watch of watches) io.log(`${watch.id}  ${watch.projectId} #${watch.pr}  on ${watch.conditions.join(',')}${watch.head ? `  head ${watch.head.slice(0, 12)}` : ''}${watch.goalId ? `  goal ${watch.goalId}` : ''}`);
+          return 0;
+        }
+        if (sub === 'remove') {
+          if (!watchArgs[0]) fail('usage: cez manager watch remove <id>');
+          const { removed } = await call<{ removed: boolean }>(`/pr-watches/${encodeURIComponent(watchArgs[0])}`, { method: 'DELETE' });
+          io.log(removed ? `removed watch ${watchArgs[0]}` : `no watch ${watchArgs[0]}: see cez manager watch list`);
+          return 0;
+        }
+        if (sub === 'add') {
+          const { values } = parse('watch add', watchArgs, { project: { type: 'string' }, pr: { type: 'string' }, on: { type: 'string', multiple: true }, goal: { type: 'string' }, 'no-goal': { type: 'boolean' } });
+          const pr = Number(values.pr);
+          const words = (values.on ?? []).flatMap((value) => value.split(',')).map((word) => word.trim()).filter(Boolean);
+          if (!Number.isInteger(pr) || pr <= 0 || words.length === 0) fail(`usage: cez manager watch add --project <id> --pr <n> --on <${PR_WATCH_CONDITIONS.join('|')}>[,…]`);
+          const unknown = words.filter((word) => !prWatchConditionSchema.safeParse(word).success);
+          if (unknown.length) fail(`unknown condition ${unknown.join(', ')}. Valid: ${PR_WATCH_CONDITIONS.join(', ')}`);
+          const project = await projectOf(values.project);
+          const filing = goalFiling(values, env, false);
+          const added = await call<ManagerPrWatchResponse>('/pr-watches', {
+            method: 'POST',
+            body: { projectId: project.projectId, pr, conditions: [...new Set(words as PrWatchCondition[])], ...(filing.goalId ? { goalId: filing.goalId } : {}), ...(filing.noGoal ? { noGoal: true } : {}) },
+          });
+          const { watch } = added;
+          io.log(`watching ${watch.projectId} #${watch.pr} on ${watch.conditions.join(', ')} (watch ${watch.id}): cezar posts a card ${watch.goalId ? `in goal ${watch.goalId}'s chat` : 'in the main chat'} and wakes you, usually within a minute of each (slower with many watches), once per head. It ends when the PR merges or closes.`);
+          if (added.holdsNow.length) io.log(`already true at head ${watch.head?.slice(0, 12) ?? '?'}: ${added.holdsNow.join(', ')}. These will not fire for this head, so act on them now.`);
+          if (added.unread) io.log('GitHub could not be read just now: the watch keeps trying, and a condition that already holds may wake you once.');
+          return 0;
+        }
+        fail(sub === undefined
+          ? `usage: cez manager watch ${WATCH_SUBCOMMANDS.join('|')}`
+          : `unknown subcommand '${sub}' for 'watch'. Valid: ${WATCH_SUBCOMMANDS.join(', ')}. See: cez manager watch --help`);
       }
       // falls through: `fail` never returns
 

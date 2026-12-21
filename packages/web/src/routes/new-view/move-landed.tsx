@@ -1,4 +1,3 @@
-import { QUICK_TASKS_GOAL } from '@open-mercato/cezar-api-client'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 
 import { createGoal, linkTaskToGoal, useGoals } from '@/api/goals'
@@ -24,10 +23,6 @@ export function useMoveLanded(workspaceId: string) {
         await linkTaskToGoal(workspaceId, target.goalId, task)
         return { goalId: target.goalId, title: target.title }
       }
-      if (target.kind === 'quick-tasks') {
-        const { goal } = await linkTaskToGoal(workspaceId, target.goalId, task)
-        return { goalId: goal.id, title: QUICK_TASKS_GOAL.title }
-      }
       const said = request.trim().split('\n', 1)[0] ?? ''
       const { goal } = await createGoal(workspaceId, { title: tidyTitle(said) || 'New goal', kind: 'once' })
       await linkTaskToGoal(workspaceId, goal.id, task)
@@ -37,11 +32,11 @@ export function useMoveLanded(workspaceId: string) {
   })
 }
 
-const label = (target: MoveTarget) => (target.kind === 'goal' ? target.title : target.kind === 'quick-tasks' ? QUICK_TASKS_GOAL.title : 'New goal')
+const label = (target: MoveTarget) => (target.kind === 'goal' ? target.title : 'New goal')
 
 /**
- * The quiet Move on a "where it went" line (item-a7bf0f): another goal of the same workspace, Quick
- * tasks, or a new goal named after the request. Nothing until the goals have loaded.
+ * The quiet Move on a "where it went" line (item-a7bf0f): another goal of the same workspace, or a
+ * new goal named after the request. Nothing until the goals have loaded.
  */
 export function MoveLanded({ workspaceId, currentGoalId, task, request, onMoved, className }: {
   workspaceId: string
@@ -58,7 +53,7 @@ export function MoveLanded({ workspaceId, currentGoalId, task, request, onMoved,
   const goalTargets = targets.filter((target) => target.kind === 'goal')
   const pick = (target: MoveTarget) => move.mutate({ target, task, request }, {
     onSuccess: (moved) => {
-      toast(moved.title === QUICK_TASKS_GOAL.title ? 'Moved to Quick tasks' : `Moved to “${moved.title}”`)
+      toast(`Moved to “${moved.title}”`)
       onMoved?.(moved)
     },
     onError: (failure) => toast(failure instanceof Error ? failure.message : 'Could not move the task.', { tone: 'danger' }),

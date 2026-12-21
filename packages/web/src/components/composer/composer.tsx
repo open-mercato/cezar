@@ -114,6 +114,8 @@ export interface ComposerProps {
   /** The key that sends on desktop (plain Enter), shown in the send button's tooltip; a phone
    *  shows the hardware-keyboard chord instead. */
   sendShortcut?: string
+  /** Show the send key as a keycap beside Send; the new view keeps it in the tooltip only. */
+  sendHint?: boolean
   /**
    * While the host's work is running, a Stop button sits where send does. With an empty box it is
    * the only button (an empty box over a working agent offers to stop it); once there is something
@@ -144,6 +146,9 @@ export interface ComposerProps {
   attachments?: boolean
   /** Off: hide dictation and its language option, even when the browser supports speech. */
   dictation?: boolean
+  /** The new view's box: taller, the mic beside Send, its language left at the default (no
+   *  Options row), and Send inset as far from the right edge as from the bottom. */
+  roomy?: boolean
   /**
    * One row on desktop: `footerStart`, the text, then the mic and send inside at the right, send
    * only once there is something to send (the manager frame, spec 2026-10-31-managers). On a phone
@@ -151,6 +156,8 @@ export interface ComposerProps {
    * Send pill that is always there (`composer-reference.png`).
    */
   compact?: boolean
+  /** With `compact`: a phone keeps one row too, the text between attach and an icon-only Send (a card's own reply). */
+  oneRow?: boolean
   /** Alt+A → "Yes, approved." / Alt+C → "Continue." — the legacy quick replies, window-global
    *  while the composer is enabled. */
   quickReplies?: boolean
@@ -223,6 +230,7 @@ export function Composer({
   sendAriaLabel = 'Send',
   sendLabel,
   sendShortcut,
+  sendHint: showSendHint = true,
   stop,
   disabled = false,
   submitDisabled = false,
@@ -231,11 +239,13 @@ export function Composer({
   placeholder = 'Reply — / for skills, @ for files…',
   ariaLabel = 'Reply to the agent',
   textareaClassName,
+  roomy = false,
   autocompleteSkills = true,
   slashCommands,
   attachments = true,
   dictation: dictationEnabled = true,
   compact = false,
+  oneRow = false,
   quickReplies = false,
   getMentionCandidates,
   ref,
@@ -764,7 +774,7 @@ export function Composer({
       data-queued={queued || undefined}
       disabled={sendDisabled}
       className={cn(
-        compact ? 'h-10 w-auto gap-1.5 rounded-full px-4 pointer-coarse:max-md:h-11 md:size-8 md:rounded-md md:px-0' : sendLabel ? 'h-8 pointer-coarse:max-md:h-11' : 'size-8 pointer-coarse:max-md:size-11',
+        compact ? cn('h-10 w-auto gap-1.5 rounded-full px-4 pointer-coarse:max-md:h-11 md:size-8 md:rounded-md md:px-0', oneRow && 'max-md:w-10 max-md:px-0 pointer-coarse:max-md:w-11') : sendLabel ? 'h-8 pointer-coarse:max-md:h-11' : 'size-8 pointer-coarse:max-md:size-11',
         // The default half-opacity lime (or inverse) wash nearly vanished on a light card; a
         // neutral fill with full-strength muted ink keeps the disabled control legible.
         'disabled:bg-muted disabled:text-muted-foreground disabled:opacity-100 disabled:shadow-[inset_0_0_0_1px_var(--border)]',
@@ -775,7 +785,7 @@ export function Composer({
       }}
     >
       {busy ? <Spinner className="text-current" /> : <ArrowUpIcon aria-hidden="true" />}{sendLabel}
-      {compact ? <span className="md:hidden">Send</span> : null}
+      {compact && !oneRow ? <span className="md:hidden">Send</span> : null}
     </Button>
   )
   // The chord goes in the tooltip, not on the button — the way GitHub and Linear show it. A
@@ -835,7 +845,7 @@ export function Composer({
   ) : null
   // The composer's own Options row: which language the mic listens in. Per browser, like the
   // mic itself — it is about the speaker, not the project.
-  const languageRow: ComposerOptionRow | null = dictationEnabled && dictation.supported
+  const languageRow: ComposerOptionRow | null = dictationEnabled && dictation.supported && !roomy
     ? {
         id: 'language',
         label: 'Language',
@@ -874,7 +884,7 @@ export function Composer({
     />
   )
   // The chord beside Send (`⌘↵` in the mockup): a hint for a keyboard, so a phone keeps it out.
-  const sendHint = shortcutShown ? (
+  const sendHint = shortcutShown && showSendHint ? (
     <Kbd data-slot="composer-send-hint" className="shrink-0 max-md:hidden">{shortcutShown}</Kbd>
   ) : null
   // Stop stays on screen for as long as the agent works — typing a message adds Send
@@ -923,6 +933,9 @@ export function Composer({
           // A third of what the keyboard leaves visible; autosize still stops at 220px.
           ? 'order-first min-h-11 min-w-0 basis-full px-2 py-1.5 max-md:max-h-[calc((100dvh-var(--kb,0px))*0.35)] md:order-none md:min-h-9 md:flex-1 md:basis-auto md:px-1.5'
           : 'min-h-11 px-3 pt-2.5 pb-1 md:min-h-[54px] md:px-4 md:pt-3',
+        !compact && roomy && 'min-h-16 px-4 pt-3.5 md:min-h-20 md:pt-3.5',
+        // The field stays 16px against iOS zoom; only the hint shrinks to one line.
+        compact && oneRow && 'max-md:order-none max-md:min-h-10 max-md:flex-1 max-md:basis-0 max-md:px-1.5 max-md:py-2 max-md:placeholder:text-ui max-md:placeholder:truncate',
         textareaClassName,
       )}
       onChange={(event) => {
@@ -1045,13 +1058,13 @@ export function Composer({
           />
 
           {compact ? (
-            <div data-slot="composer-compact-row" className="flex flex-wrap items-end gap-1.5 p-2 md:flex-nowrap md:gap-1 md:px-1.5 md:py-1">
+            <div data-slot="composer-compact-row" className={cn('flex flex-wrap items-end gap-1.5 p-2 md:flex-nowrap md:gap-1 md:px-1.5 md:py-1', oneRow && 'flex-nowrap p-1.5')}>
               {attachments ? <AttachButton disabled={disabled} onFiles={addFiles} compact /> : null}
               {footerStart}
               {footerEnd ? <div className="min-w-0 md:hidden">{footerEnd}</div> : null}
               {field}
               {recording ? null : (
-                <div className="ml-auto flex shrink-0 items-center gap-1.5 md:ml-0 md:gap-1 md:pb-0.5">
+                <div className={cn('ml-auto flex shrink-0 items-center gap-1.5 md:ml-0 md:gap-1 md:pb-0.5', oneRow && 'ml-0')}>
                   {micControl}
                   {stopControl}
                   <div data-slot="composer-compact-send" className={hasDraft ? 'contents' : stop ? 'hidden' : 'contents md:hidden'}>
@@ -1076,10 +1089,13 @@ export function Composer({
             // as a block that strands the icons above it (#composer-attach-line); the trailing
             // group grows into whatever is left of the LAST line, which keeps Options at the
             // pills' end and Send pinned right whether the row wrapped or not.
-            <div data-slot="composer-controls" className="flex flex-wrap items-center gap-1 gap-y-1 px-1.5 pt-1 pb-1.5 md:gap-y-1.5 md:px-2 md:pt-1.5 md:pb-2">
+            <div data-slot="composer-controls" className={cn(
+              'flex flex-wrap items-center gap-1 gap-y-1 px-1.5 pt-1 pb-1.5 md:gap-y-1.5 md:px-2 md:pt-1.5 md:pb-2',
+              roomy && 'px-3 pb-3 md:px-3 md:pb-3',
+            )}>
               <div data-slot="composer-footer-start" className="contents">
                 {attachments ? <AttachButton disabled={disabled} onFiles={addFiles} /> : null}
-                {micControl}
+                {roomy ? null : micControl}
                 {footerStart}
               </div>
               <div data-slot="composer-controls-end" className="flex grow items-center gap-1">
@@ -1090,6 +1106,7 @@ export function Composer({
                       {footerEnd}
                     </div>
                   ) : null}
+                  {roomy ? micControl : null}
                   {stopControl}
                   {sendHint}
                   {/* With Stop showing, Send appears only once there is something to send: an empty box

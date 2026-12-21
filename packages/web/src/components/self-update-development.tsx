@@ -58,7 +58,15 @@ export function DevelopmentPanel({
       checkouts.filter((checkout) =>
         !needle
           ? true
-          : [checkout.branch, checkout.task?.title, checkout.task?.id, checkout.commit?.subject, checkout.worktree, checkout.pr ? `#${checkout.pr}` : '']
+          : [
+              checkout.branch,
+              checkout.task?.title,
+              checkout.task?.id,
+              checkout.commit?.subject,
+              checkout.worktree,
+              checkout.pr ? `#${checkout.pr}` : '',
+              ...(checkout.reviews ?? []).flatMap((review) => [review.branch, review.title, review.id]),
+            ]
               .filter(Boolean)
               .some((field) => field!.toLowerCase().includes(needle)),
       ),
@@ -273,6 +281,21 @@ function Row({
   )
 }
 
+function checkoutReviewSummary(reviews: CezarCheckout['reviews']): { label: string; tone: 'active' | 'attention' | 'danger' | 'muted'; tooltip: string } | undefined {
+  if (!reviews || reviews.length === 0) return undefined
+  const tooltip = reviews.map((review) => `${review.title} (${review.branch} · ${review.status})`).join('\n')
+  if (reviews.some((review) => review.status === 'waiting' || review.status === 'review')) {
+    return { label: 'Review ready', tone: 'attention', tooltip }
+  }
+  if (reviews.some((review) => review.status === 'running' || review.status === 'queued')) {
+    return { label: 'Reviewing', tone: 'active', tooltip }
+  }
+  if (reviews[0]!.status === 'failed') {
+    return { label: 'Review failed', tone: 'danger', tooltip }
+  }
+  return { label: reviews.length > 1 ? `${reviews.length} reviews` : 'Reviewed', tone: 'muted', tooltip }
+}
+
 function CheckoutRow({
   checkout,
   active,
@@ -285,11 +308,27 @@ function CheckoutRow({
   onSelect: () => void
 }) {
   const headline = checkout.task?.title ?? checkout.commit?.subject ?? checkout.branch
+  const review = checkoutReviewSummary(checkout.reviews)
   return (
     <Row selected={selected} disabled={!checkout.id} onSelect={onSelect} title={checkout.worktree}>
       <div className="flex min-w-0 items-center gap-2">
         <span className="min-w-0 flex-1 truncate text-ui font-medium">{headline}</span>
         {checkout.pr ? <Badge variant="outline">#{checkout.pr}</Badge> : null}
+        {review ? (
+          <span
+            data-slot="checkout-review-status"
+            title={review.tooltip}
+            className={cn(
+              'shrink-0 text-meta',
+              review.tone === 'attention' ? 'text-warning'
+                : review.tone === 'danger' ? 'text-destructive'
+                : review.tone === 'active' ? 'text-foreground'
+                : 'text-muted-foreground',
+            )}
+          >
+            {review.label}
+          </span>
+        ) : null}
         {active ? <Badge variant="secondary">current</Badge> : null}
         {!checkout.built ? (
           <Badge variant="outline">not built</Badge>

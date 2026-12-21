@@ -610,9 +610,13 @@ describe('moved and closed pull requests', () => {
     expect(resume).not.toHaveBeenCalled();
     liveUrl = prUrl;
     await expect(posting.redo(task, receipt, authorized, resume)).resolves.toEqual({ headSha: newHead });
-    expect(resume).toHaveBeenCalledExactlyOnceWith({ prUrl, headSha: newHead });
-    await expect(posting.redo(task, receipt, authorized, resume)).resolves.toHaveProperty('error');
-    expect(resume).toHaveBeenCalledTimes(1);
+    expect(resume).toHaveBeenCalledExactlyOnceWith({ prUrl, headSha: newHead, fromHeadSha: movedApproval.receipt.headSha });
+    // Revise again after a failed revision: the same attempt continues the task again.
+    await expect(posting.redo(task, receipt, authorized, resume)).resolves.toEqual({ headSha: newHead });
+    expect(resume).toHaveBeenCalledTimes(2);
+    // Another attempt on this commit still meets the redo claim.
+    await expect(posting.redo(task, { ...receipt, attemptId: 'bd6a518a-9eba-4cab-b57e-d6f58a9138c1' }, authorized, resume)).resolves.toHaveProperty('error');
+    expect(resume).toHaveBeenCalledTimes(2);
     expect(posts()).toHaveLength(0);
   });
 

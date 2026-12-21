@@ -161,16 +161,54 @@ export function unresolvedReviewComments(
   }).map(({ path, line }) => `${path}:${line}`);
 }
 
-/** The review task's continue text for stale comments: the cockpit's Re-review, naming what no longer matches. */
-export function reviseStaleCommentsRequest({ prUrl, headSha, staleComments, cardId }: {
-  prUrl: string; headSha: string; staleComments: readonly string[]; cardId?: string | undefined;
+export type ReviseDraft = { id?: string | undefined; file?: string | undefined; line?: number | undefined; body: string };
+
+/** Revise (item-c419f8): a quick re-review of only the diff since the reviewed head, re-asked on the same card. */
+export function reviseStaleCommentsRequest({ prUrl, headSha, fromHeadSha, staleComments, cardId, drafts, workflowAsks }: {
+  prUrl: string; headSha: string; fromHeadSha?: string | undefined; staleComments?: readonly string[] | undefined;
+  cardId?: string | undefined; drafts?: readonly ReviseDraft[] | undefined;
+  /** A new review task's objective: every step reads it, so it never mentions asking; the judge asks on its own. */
+  workflowAsks?: true;
 }) {
+  const range = fromHeadSha && fromHeadSha.toLowerCase() !== headSha.toLowerCase();
   return [
-    `Re-review this PR at the current head (${prUrl} at ${headSha}).`,
-    `These selected comments no longer match the pull request diff, so nothing was posted: ${staleComments.join(', ')}.`,
-    'Use the refreshed pull request checkout. Recheck each finding against the new changes: revise a comment that still applies onto a line in the current diff, and drop one the changes made obsolete.',
-    `Ask again with CEZ:ASK on the SAME card id${cardId ? ` "${cardId}"` : ''} with a new "preview". Keep draft ids only if they still apply to the current head.`,
+    `Revise your review of ${prUrl} for the new changes, now at ${headSha}.`,
+    range
+      ? `This is a quick re-review of only the diff since the reviewed head: \`git diff ${fromHeadSha}..${headSha}\` in the refreshed pull request checkout. Do not redo the whole review.`
+      : 'The drafts were written against an earlier commit. Use the refreshed pull request checkout and recheck them against the current diff only. Do not redo the whole review.',
+    ...(staleComments?.length ? [`These selected comments no longer match the pull request diff, so nothing was posted: ${staleComments.join(', ')}.`] : []),
+    ...(drafts?.length ? ['The card\'s current drafts:', ...drafts.map((draft) => `- ${draft.id ? `[${draft.id}] ` : ''}${draft.file ? `${draft.file}${draft.line ? `:${draft.line}` : ''}: ` : ''}${draft.body.replace(/\s+/g, ' ').slice(0, 240)}`)] : []),
+    'Keep each comment that still applies, with its draft id. Move or edit one whose code changed, drop one the changes made obsolete, and add new comments only for problems in the new changes. Update the review body to match.',
+    ...(workflowAsks ? [
+      'Each reviewer reports findings only. The final verdict step writes the draft comments.',
+      'Keep the review read-only. Do not post anything to GitHub.',
+    ] : []),
+  ].concat(workflowAsks ? [] : [
+    `Then ask again on the SAME card id${cardId ? ` "${cardId}"` : ''}: end your reply with ONE line, outside any code block, of exactly this shape:`,
+    ...reviewAskShape(prUrl, headSha, cardId),
+  ]).join('\n');
+}
+
+function reviewAskShape(prUrl: string, headSha: string, cardId: string | undefined) {
+  return [
+    `CEZ:ASK ${JSON.stringify({
+      ...(cardId ? { id: cardId } : {}),
+      questions: [{ header: 'Review', question: `Post the revised review of ${prUrl}?`, multiSelect: false,
+        options: [{ label: 'Post selected', description: 'Post the checked comments and body.' }, { label: 'Don’t post', description: 'Keep the drafts local.' }] }],
+      preview: { kind: 'review', prUrl, reviewHeadSha: headSha, summary: '<one line>', recommendation: { state: 'comment', reason: '<why>' },
+        body: '<review body>', items: [{ id: '<draft id>', file: '<path>', line: 1, side: 'RIGHT', body: '<comment>' }] },
+    })}`,
+    'Fill in the placeholders, pick the recommendation state (comment, approve or request-changes), and list every comment you keep or add in "items".',
     'Keep the review read-only. Do not post anything to GitHub.',
+  ];
+}
+
+/** A Revise review that finished without asking: one turn to put its verdict's drafts on the card (item-c419f8). */
+export function reviewDraftsAskRequest({ prUrl, headSha, cardId }: { prUrl: string; headSha: string; cardId?: string | undefined }) {
+  return [
+    `Put the draft comments from your verdict on ${prUrl} on the review card now. Do not review again.`,
+    'End your reply with ONE line, outside any code block, of exactly this shape:',
+    ...reviewAskShape(prUrl, headSha, cardId),
   ].join('\n');
 }
 
@@ -375,6 +413,13 @@ export function matchesReviewPublishState(
   return views.length > 0 && views.every((run) => run?.id === task.id && run.createdAt === task.createdAt
     && (legacy ? !run.archived && identity(run) === identity(task) : matchesReviewPublishPin(run, target, headSha))
     && (requestId === undefined || (ask(run) !== undefined && (!expected || isDeepStrictEqual(ask(run), expected)))));
+}
+
+/** Review tasks of this PR at any head and in any state, newest first: Revise continues one (item-c419f8). */
+export function reviewRunsForPr(runs: readonly RunRecord[], target: Target) {
+  return runs.filter((run) => isReviewRun(run) && !run.archived
+    && recordedReviewUrls(run, target.number).some((url) => githubReviewPrRef(url)?.url.toLowerCase() === target.url.toLowerCase()))
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id));
 }
 
 export function matchingReviewers(runs: readonly RunRecord[], target: Target, headSha: string) {
@@ -675,7 +720,7 @@ export function createReviewPublishTask(
     if (live && state === 'open' && live.head.sha.toLowerCase() !== receipt.headSha.toLowerCase()) {
       return {
         ...fail('The pull request has new commits since this review. Nothing was posted. Re-review the new changes, or post this review on the commit it was written for.', 'moved'),
-        ...(project.run ? { redoHeadSha: live.head.sha } : {}),
+        ...(project.run || receipt.report || receipt.reviewer ? { redoHeadSha: live.head.sha } : {}),
       };
     }
     return fail(NOT_POSTED, 'transient');
@@ -781,14 +826,17 @@ export function createReviewPublishTask(
     reconcile,
     async redo(
       task: ReviewTask, receipt: Failed, prepareWrite: PrepareReviewWrite,
-      continueTask: (head: { prUrl: string; headSha: string; staleComments?: string[] }) => { error: string } | undefined,
+      continueTask: (head: { prUrl: string; headSha: string; fromHeadSha?: string; staleComments?: string[] }) => { error: string } | undefined,
     ): Promise<{ headSha: string } | { error: string }> {
       if (process.env.CEZ_DRY_RUN === '1') return { error: 'Review continuation is unavailable in dry-run mode.' };
-      if (!receipt.redoHeadSha || !receipt.retryable) return { error: 'The new review commit could not be verified. Open the pull request.' };
+      // The live read below verifies the new head; a project-path failure never recorded one (item-c419f8).
+      if (!receipt.retryable) return { error: 'This review can no longer be revised. Open the latest card.' };
       const resolved = await resolveReviewPublishTarget(task, receipt.prNumber, receipt.prUrl);
       if ('error' in resolved) return resolved;
-      const { target, headSha } = resolved;
-      if (!headSha || receipt.headSha?.toLowerCase() !== headSha.toLowerCase()) return { error: 'The reviewed commit changed.' };
+      const { target } = resolved;
+      // The reviewed head: the task's own pin, else the commit the card was approved at.
+      const headSha = resolved.headSha ?? receipt.headSha;
+      if (!headSha || !receipt.headSha) return { error: 'The reviewed commit is unknown. Start a new review of the pull request.' };
       const path = journalPath(task, receipt)!;
       const directory = journalDirectory(task, receipt)!;
       const journal: Journal = { attemptId: receipt.attemptId, kind: 'redo' };
@@ -799,19 +847,25 @@ export function createReviewPublishTask(
       try {
         const stillApproved = await prepareWrite();
         if (!stillApproved) return { error: 'This review approval expired. Open the latest card.' };
-        const held = await takeClaim(task, receipt, directory, path, journal, undefined);
+        // Revise again after a failed revision: this attempt's own redo claim is already held.
+        const own = await readJournal(path);
+        const held = own?.kind === 'redo' && own.attemptId === receipt.attemptId ? undefined
+          : await takeClaim(task, receipt, directory, path, journal, undefined);
         if (held) return { error: 'reviewUrl' in held ? 'This review is already on GitHub for this commit. Check status to show it.' : held.error };
         claimed = true;
         const live = await livePullRequest(target);
         // Comments that no longer resolve are revised at the current head, moved or not.
         const revise = (receipt.staleComments?.length ?? 0) > 0;
-        if (prState(live) !== 'open' || (!revise && live.head.sha.toLowerCase() === headSha.toLowerCase())) {
-          return { error: 'GitHub did not verify an open pull request with a new head.' };
-        }
+        if (prState(live) !== 'open') return { error: `The pull request is ${prState(live)}; there is nothing to revise.` };
+        if (!revise && live.head.sha.toLowerCase() === headSha.toLowerCase()) return { error: 'GitHub shows no new commit since the review.' };
         if (!stillApproved()) return { error: 'This review approval expired. Open the latest card.' };
-        sameHead = live.head.sha.toLowerCase() === headSha.toLowerCase();
+        sameHead = live.head.sha.toLowerCase() === receipt.headSha.toLowerCase();
         continuing = true;
-        const result = continueTask({ prUrl: target.url, headSha: live.head.sha, ...(revise ? { staleComments: receipt.staleComments! } : {}) });
+        const result = continueTask({
+          prUrl: target.url, headSha: live.head.sha,
+          ...(headSha.toLowerCase() !== live.head.sha.toLowerCase() ? { fromHeadSha: headSha } : {}),
+          ...(revise ? { staleComments: receipt.staleComments! } : {}),
+        });
         if (result) {
           continuing = false;
           return result;
@@ -856,6 +910,8 @@ export function createReviewPublishTask(
       }
 
       const asComment = receipt.publication === 'pr-comment';
+      // A card the project path posts still names its review task, which a redo continues (item-c419f8).
+      const redoable = Boolean(run || receipt.report || receipt.reviewer);
       const plainBody = bodyWithComments(payload.body, payload.comments);
       if (asComment && !plainBody.trim()) return fail('Select text before posting a pull request comment.');
       const path = journalPath(project, receipt)!;
@@ -996,12 +1052,12 @@ export function createReviewPublishTask(
               staleComments: unresolved,
               ...(headMoved ? { headMoved: true as const } : {}),
               ...(error instanceof StaleCommentsRefusal ? {} : { staleUnsure: true as const }),
-              ...(run && live?.state === 'open' ? { redoHeadSha: live.head.sha } : {}),
+              ...(redoable && live?.state === 'open' ? { redoHeadSha: live.head.sha } : {}),
             };
           }
           return {
             ...fail(failure === 'closed' ? 'The pull request is closed.' : failure === 'merged' ? 'The pull request was merged.' : detail, failure, failure !== 'merged'),
-            ...(run && ['moved', 'unverified', 'transient'].includes(failure) && live?.state === 'open' && moved(live) ? { redoHeadSha: live.head.sha } : {}),
+            ...(redoable && ['moved', 'unverified', 'transient'].includes(failure) && live?.state === 'open' && moved(live) ? { redoHeadSha: live.head.sha } : {}),
             ...(failure === 'closed' && !asComment && plainBody.trim() ? { canPostComment: true } : {}),
           };
         }

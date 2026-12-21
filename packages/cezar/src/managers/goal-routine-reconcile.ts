@@ -10,7 +10,7 @@ import { projectGoalRoutineWork, routinePrItemId, routinePrRef, type RoutinePrOp
 import { goalRoutineReads, type GoalRoutineMatch } from './goal-routine-reads.ts';
 import type { GoalsStore } from './goals-store.ts';
 import { routineSteps, settleDeclaredOnDonePrs } from './goal-routine-settle.ts';
-import { mergeRoutineChecklistHistory, skippedRoutineItems, type ProjectRoutineSource } from './routines.ts';
+import { skippedRoutineItems, type ProjectRoutineSource } from './routines.ts';
 import { managerNotifyTarget, type NotifyTarget } from './system-notify.ts';
 
 const OPEN_RECHECK_MS = 60_000;
@@ -170,7 +170,7 @@ export function createGoalRoutineReconciler(deps: Deps) {
   function announce(manager: Manager, goal: Goal, items: readonly GoalRoutineItem[]): void {
     if (goal.status === 'done' || manager.inactive) return;
     const skipped = deps.skipped?.(manager.id);
-    const rows = settleDeclaredOnDonePrs(skippedRoutineItems(mergeRoutineChecklistHistory(items, goal.routineChecklistHistory?.items),
+    const rows = settleDeclaredOnDonePrs(skippedRoutineItems([...items],
       skipped && deps.store.allMessages(manager.id, goal.id), skipped));
     const steps = routineSteps(rows);
     const fresh = new Set(deps.store.claimRoutineSteps(manager.id, goal.id, steps.map((step) => step.itemId)));
@@ -203,7 +203,6 @@ export function createGoalRoutineReconciler(deps: Deps) {
             wanted.add(target);
             return target;
           });
-          if (reads.ready(goal.id, runs)) deps.store.migrateRoutineChecklist(goal, projection.legacy, new Date().toISOString());
           deps.store.observeRoutinePrs(managerId, goal.id, projection.checks, projection.aliases);
           if (manager && reads.ready(goal.id, runs)) announce(manager, goal, projection.items);
         }

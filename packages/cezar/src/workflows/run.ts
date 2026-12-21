@@ -1,4 +1,4 @@
-import type { ApiKeyAccountState, StepToolPolicy, SwitchRunAgentInput } from '@open-mercato/cezar-contract';
+import type { ApiKeyAccountState, QueueWaitReason, StepToolPolicy, SwitchRunAgentInput } from '@open-mercato/cezar-contract';
 import { readOnlyEnv } from '../core/read-only-env.ts';
 import { untrustedCheckEnv } from './untrusted-check-env.ts';
 import { AgentUsageHolds } from '../workspace/agent-usage-holds.ts';
@@ -105,7 +105,7 @@ import { mentionsSkill, PROVISION_SKILL_DIRS, provisionSkills, skillClosure } fr
 import { seedAgentConfigLocalLayer } from '../agent-config/seed.ts';
 import { readAgentModelProvider, readAgentModelSettings } from '../agent-config/models.ts';
 import { antigravityModelIds, closestAntigravityEffort, resolveAntigravityEffort } from '../core/antigravity-effort.ts';
-import { loadConfig, type CezConfig } from '../config.ts';
+import { loadConfig, resolveTaskFinish, type CezConfig } from '../config.ts';
 import { bypassPermissionsBlocked } from '../bypass-permissions.ts';
 import { isLifecycleConfigTracked } from '../worktree-lifecycle/config.ts';
 import { generateCommitMessage } from './commit-message.ts';
@@ -126,7 +126,10 @@ import {
   worktreeDiffBase,
   worktreeShortstat,
 } from '../git-worktree.ts';
-import { commentOnIssue, commentOnPr, fetchPrHeadChecks, fetchPrWatchFingerprint, findBranchPr, resolvePrTarget, updatePr } from '../server/forge/github.ts';
+import { reforkMergedBranch, reforkPromptNote, type PrEndLookup } from '../merged-branch-refork.ts';
+import { newlyHeld, prWatchKey, PrWatchHub, TASK_WAIT_CONDITIONS, type PrWatchView } from '../pr-watch.ts';
+import { listenPrEvents } from '../pr-watch-events.ts';
+import { commentOnIssue, commentOnPr, fetchPrEndState, fetchPrHeadChecks, fetchPrWatchFingerprint, fetchPrWatchView, findBranchPr, resolvePrTarget, updatePr } from '../server/forge/github.ts';
 import { createDraftPr } from '../server/pr.ts';
 import { baseDivergence, createOrSwitchBranch } from '../server/git-changes.ts';
 import { grantsFileWrites, isReadOnlyWorkflow, readOnlyWorkflowRefusal, workflowSupportsBackend } from './capabilities.ts';
@@ -136,6 +139,7 @@ import type { QueuedMessage, RunRecord, RunStatus, RunStore, StepState } from '.
 import { matchesRunAccountBinding, runAccountBinding, selectedApiKeyBinding, switchedWorkflowAgent, taskAgentSelection, workflowAgentSwitch, type RunAccountBinding } from '../runs/agent-selection.ts';
 import { GLOBAL_INSTRUCTIONS_HEADING, LEGACY_GLOBAL_HEADINGS, readGlobalInstructions } from '../core/global-instructions.ts';
 import { instructionsConcernChecks, npmTestRunner, packageScriptReader, resolveCheckCommand, rewritableCheck, type CheckCommandResolution } from './check-instructions.ts';
+import { QUIET_WAIT_NOTES, quietWaitSettle, readOnlyRun as isReadOnlyRun } from '../runs/quiet-waits.ts';
 import { artifactsDir, authParkForAccount, FRESH_PROMPT_MAX, isIdleParked, prCheckoutDir, testCommandFile } from '../runs/store.ts';
 import { checkoutPr, existingPrCheckout, parsePrUrls, pickPr, prCheckoutPromptNote, remotePrHead, type PrCheckoutResult, type PrRef } from './pr-checkout.ts';
 import { artifactsPromptPart, scanArtifacts, watchArtifacts } from '../runs/artifacts.ts';
@@ -188,7 +192,7 @@ import {
   sweepAgentTmpDirs,
 } from '../runs/agent-tmpdir.ts';
 import { extractTaskRefs, refineTaskRefs, titleRefNumber } from '../runs/task-refs.ts';
-import { parseTaskMarkers, stripTaskMarkers } from '../runs/task-markers.ts';
+import { parseNotifyMarkers, parseTaskMarkers, stripTaskMarkers } from '../runs/task-markers.ts';
 import { mergeRoutineFollowUps, readRoutineFollowUps, routineFollowUpInstructions } from '../managers/routine-follow-up.ts';
 import { autoNamingActive, generateRunName, liveTitleUpdatesEnabled, NAMER_TIMEOUT_MS, postValidateTitle } from '../runs/auto-name.ts';
 import { assessedWithoutChanges, diffHasChanges, reviewGateEnabled } from '../runs/review-gate.ts';
@@ -218,6 +222,8 @@ import { MIN_SECRET_LEN } from '../core/secret-redaction.ts';
 import { track } from '../telemetry.ts';
 import { skillLabel, taskOriginOf, workflowLabel, type TaskOrigin } from '../feature-telemetry.ts';
 import { UiEventSink } from '../runs/ui-event-sink.ts';
+import { finalAssistantText } from '../managers/automation-reports.ts';
+import { isUnmarkedWait, UNMARKED_TURN_NUDGE, unmarkedTurnAsk } from './unmarked-turn.ts';
 import { outsideRelayScope } from '../relay/scope.ts';
 import type { UiEvent } from '../core/ui-events.ts';
 import {
@@ -307,6 +313,9 @@ const RESTART_SENSITIVE: ReadonlySet<RunRecord['status']> = new Set<RunRecord['s
 const GRAPH_TAKEN_CAP = 500;
 /** The dim thread line for an idle close (spec 2026-11-04-idle-closed-attention-state): not a failure. */
 const IDLE_CLOSED_LIFECYCLE = 'run closed after inactivity — nobody replied; Continue to resume it';
+/** The error a run stopped by the memory guard settles with: a stop, never a finish. */
+const memoryStopError = (usedMb: number, limitMb: number): string =>
+  `stopped by the memory limit (${usedMb} MiB > ${limitMb} MiB) — continue to resume it`;
 
 /** Tail of an agent node's last turn kept as `{{nodes.<id>.summary}}`. */
 const NODE_SUMMARY_CAP = 4_000;
@@ -429,7 +438,7 @@ const MONITORING_MARKER_RE = /CEZ:MONITORING\s*$/;
  * on purpose: a mistyped reference line is still the agent talking protocol, and the
  * failure it must not cause is burying the turn-end marker behind it.
  */
-const TRAILING_TASK_MARKER_LINES_RE = /(?:(?:^|\n)[ \t]*CEZ:(?:PR|ISSUE|TITLE)=[^\n]*)+$/;
+const TRAILING_TASK_MARKER_LINES_RE = /(?:(?:^|\n)[ \t]*CEZ:(?:(?:PR|ISSUE|TITLE)=|NOTIFY[ \t])[^\n]*)+$/;
 /**
  * The text a turn-end marker is matched against: the accumulated turn text with
  * trailing whitespace and trailing task-reference lines removed.
@@ -488,6 +497,11 @@ export function appendTurnText(current: string, next: string): string {
   if (!next) return current;
   return `${current}\n${next}`;
 }
+/** What the unmarked-turn card quotes: the turn's text without any `CEZ:` protocol or control line,
+ *  read the same way for a live turn end and for the startup sweep's last message. */
+function unmarkedExcerpt(text: string): string {
+  return stripControlLines(stripTaskMarkers(turnEndMarkerText(text)));
+}
 /** Strip a trailing marker from one text event so transcripts stay free of
  *  protocol noise. Delta backends may split the marker across events — then
  *  it stays visible; detection above is unaffected. */
@@ -524,7 +538,7 @@ function withoutAskCloseMarkers(text: string): string {
  *  it as an ask card, #473). Returns the minted request id. */
 function emitAskRequested(sink: UiEventSink, ask: AskRequest): string {
   const requestId = randomUUID();
-  sink.handle({ type: 'ask.requested', requestId, questions: ask.questions, ...(ask.preview ? { preview: ask.preview } : {}) });
+  sink.handle({ type: 'ask.requested', requestId, questions: ask.questions, ...(ask.assets ? { assets: ask.assets } : {}), ...(ask.preview ? { preview: ask.preview } : {}) });
   return requestId;
 }
 /** A persisted, non-fatal explanation for protocol-shaped text that could not
@@ -795,6 +809,11 @@ interface ActiveRun extends AgentOutputTracker {
    *  budget: any turn that ends for another reason resets it, because that turn is the proof
    *  the session is working again. See `tryCompactionContinue`. */
   compactionContinues?: number;
+  /** A managed run's unmarked turn was nudged (`UNMARKED_TURN_NUDGE`); the next one raises a card.
+   *  Reset by a user message and by any turn that ends on a marker. */
+  unmarkedNudged?: boolean;
+  /** The open native ask (codex/opencode `ask.requested`) that the next delivered message answers. */
+  nativeAskId?: string;
   /**
    * A NON-FINAL agent step emitted `CEZ:ASK` or `CEZ:MONITORING`, so the workflow
    * is parked on that step instead of advancing into its next check (#917, #1076).
@@ -1021,9 +1040,23 @@ interface MonitoringPrWatch {
 }
 /** Reads a PR's watch fingerprint (`fetchPrWatchFingerprint`); `null` when it cannot tell. */
 export type PrWatchProbe = (repoRoot: string, pr: number) => Promise<string | null>;
+/** A parked run's CI wait on its PR: the hub's subscription and the condition keys already seen. */
+interface MonitoringPrEvents {
+  pr: number;
+  off: () => void;
+  /** An event woke the run; the next park re-opens it. */
+  waking: boolean;
+}
+/** The condition keys a run's PR events already woke it for; `fired` is undefined until the first read, the baseline. */
+interface MonitoringPrFired {
+  pr: number;
+  fired?: Set<string>;
+}
 /** Consecutive unchanged checks before a wake-up runs anyway (#2040): a park on a PR run may be
  *  waiting on something the fingerprint cannot see, so it still gets a turn every ~30 min at 5. */
 export const MONITORING_PR_QUIET_CHECKS = 5;
+const heldKeys = (view: PrWatchView): Set<string> =>
+  new Set(TASK_WAIT_CONDITIONS.flatMap((condition) => { const key = prWatchKey(view, condition); return key ? [key] : []; }));
 /** A PR probe that has not answered by then reads as unavailable: with an interval configured
  *  the pending check is the park's only exit, so it must settle. */
 export const MONITORING_PR_PROBE_TIMEOUT_MS = 60_000;
@@ -1082,6 +1115,8 @@ export let ARCHIVE_RECLAIM_DELAY_MS = 1_000;
 export function setArchiveReclaimDelayForTests(ms: number): void { ARCHIVE_RECLAIM_DELAY_MS = ms; }
 /** Shared empty holds for the common "nothing is held" pump — avoids allocating per sweep. */
 const NO_HOLDS: AccountHolds = { deadline: new Set(), inFlight: new Set() };
+/** Queue reasons only `pump()` knows and keeps current (`markPumpWaits`). */
+const PUMP_WAIT_KINDS: ReadonlySet<QueueWaitReason['kind']> = new Set(['worktree-slot', 'parallel-slot', 'restart-pending']);
 
 async function loadApiKeyHolds(accounts: AgentAccountStore): Promise<ReadonlyMap<string, ApiKeyHold>> {
   const states = await Promise.all(accounts.accounts.filter((account) => account.apiKeyAccount).map(async (account) => {
@@ -1169,7 +1204,11 @@ export function runAccountKey(
     : run.agentProfile;
   // A named account keeps its own key (a stale id is still its own budget to the user).
   if (explicit !== undefined) return `${runner}:${explicit}`;
-  return `${runner}:${resolveAccountId(accounts.store, { provider: runner, repoRoot: accounts.repoRoot })}`;
+  const known = accounts.resolved?.get(runner);
+  if (known !== undefined) return `${runner}:${known}`;
+  const id = resolveAccountId(accounts.store, { provider: runner, repoRoot: accounts.repoRoot });
+  accounts.resolved?.set(runner, id);
+  return `${runner}:${id}`;
 }
 
 /** What `runAccountKey` needs to resolve an absent `agentProfile` to the account that really runs (#1722). */
@@ -1178,6 +1217,8 @@ export interface AccountResolution {
   repoRoot: string;
   /** True when keying a run that holds the account (reads its recorded step), false when it asks to start. */
   holding?: boolean;
+  /** One sweep's resolved default account per runner: the same for every run of the repo. */
+  resolved?: Map<RunnerId, string>;
 }
 
 /**
@@ -1322,7 +1363,7 @@ export interface StartRunInput {
   inheritedFallbackPolicy?: RunRecord['fallbackPolicy'];
   /** The manager's agent choice: a timeline note, and its other allowed accounts for a usage limit
    *  (absent: the project's own fallback policy). */
-  managerAgent?: { note: string; routed?: true; modelExplicit?: boolean; fallback?: Array<{ provider: RunnerId; profileId: string; model?: string }> };
+  managerAgent?: { managerId?: string; note: string; routed?: true; modelExplicit?: boolean; fallback?: Array<{ provider: RunnerId; profileId: string; model?: string }> };
   /** Composer opt-out (#worktree-toggle): `false` runs the task in the repo
    *  working tree instead of an isolated worktree. Undefined/`true` keeps the
    *  default per-task worktree. Ignored for variants (they always isolate). */
@@ -1411,7 +1452,17 @@ export { GLOBAL_INSTRUCTIONS_HEADING };
 export const PROJECT_INSTRUCTIONS_HEADING =
   '## Project instructions\n\nThese apply to this project unless they conflict with the global instructions above.';
 
-const MANAGER_TASK_SYSTEM_PROMPT = 'A cezar manager started this task. Do not merge pull requests or enable automations: leave that to the user.';
+/** What records written before the unmarked-turn rule carry, so they still peel (`splitTaskRules`). */
+const LEGACY_MANAGER_TASK_SYSTEM_PROMPT = 'A cezar manager started this task. Do not merge pull requests or enable automations: leave that to the user.';
+const MANAGER_TASK_SYSTEM_PROMPT = `${LEGACY_MANAGER_TASK_SYSTEM_PROMPT} Its manager relays your questions to the user, so never end a turn waiting for a reply in this chat. End with CEZ:DONE when finished, CEZ:ASK when you need a decision or feedback (the user sees a question box and the answer comes back to you), or CEZ:MONITORING while your own downstream work runs.`;
+
+/** The manager line for a run's prompt. The relay sentence only when a manager follows the run right
+ *  now (`followed`, the probe behind the nudge and the card); otherwise, and for a dispatched subtask
+ *  (it answers to its parent task, never with Guard asks), the plain line. */
+function managerTaskRule(run: Pick<RunRecord, 'startedByManager'> | undefined, followed: boolean): string | undefined {
+  if (!run?.startedByManager) return undefined;
+  return followed ? MANAGER_TASK_SYSTEM_PROMPT : LEGACY_MANAGER_TASK_SYSTEM_PROMPT;
+}
 
 const PART_DIVIDER = '\n\n---\n\n';
 
@@ -1425,7 +1476,7 @@ function splitTaskRules(text: string): { extra: string; rules: string[] } {
   const matchers: Array<(part: string) => boolean> = [
     (part) => part === READ_ONLY_PROMPT,
     (part) => part.startsWith(LANDING_PROMPT_LEAD),
-    (part) => part === MANAGER_TASK_SYSTEM_PROMPT,
+    (part) => part === MANAGER_TASK_SYSTEM_PROMPT || part === LEGACY_MANAGER_TASK_SYSTEM_PROMPT,
   ];
   let extra = text;
   const rules: string[] = [];
@@ -1854,6 +1905,8 @@ export class RunManager {
   // registering in `active`, so parallel-slot counting is never racy.
   // Order: "Run First" promotions first (newest first), then arrival — see `enqueue()`.
   private readonly queue: string[] = [];
+  /** Reads a PR's state for the merged-branch refork on Continue; replaced in tests. */
+  prEndLookup: PrEndLookup = fetchPrEndState;
   private readonly starting = new Set<string>();
   // Runs cancelled inside that window: there is no `ActiveRun` to flag yet, so the starter checks
   // here once it has one to build (`abandonCancelledStart`).
@@ -1937,10 +1990,13 @@ export class RunManager {
 
   /** `.ai/cezar` — where the per-task handoff files and todos.json live. */
   private readonly dataDir: string;
+  /** Whether a manager follows a run; set by the server once the manager engine is wired. */
+  private followedProbe: ((runId: string) => boolean) | undefined;
 
-  /** Runs currently being paused by the memory guard — dedupes the ~2 s samples so one breach
-   *  triggers one pause, not a burst. Cleared in dropActive when the run leaves the registry. */
-  private readonly memoryPausing = new Set<string>();
+  /** Runs currently being paused by the memory guard, with the error they settle with — dedupes
+   *  the ~2 s samples so one breach triggers one pause, not a burst. Cleared in dropActive when the
+   *  run leaves the registry. */
+  private readonly memoryPausing = new Map<string, string>();
 
   /** Unsubscribe handle for the constructor's `onUsage` subscription — released
    *  by dispose() so a torn-down manager stops receiving sampler ticks. */
@@ -1994,6 +2050,11 @@ export class RunManager {
 
   /** See the constructor option of the same name. */
   private readonly prWatchProbe: PrWatchProbe;
+  /** Event-driven CI waits: one GitHub poll per PR a parked run waits on (`pr-watch.ts`). */
+  private readonly prWatchHub: PrWatchHub;
+  private readonly prWatchRead: (repoRoot: string, pr: number) => Promise<PrWatchView | null>;
+  private readonly monitoringPrEvents = new Map<string, MonitoringPrEvents>();
+  private readonly monitoringPrFired = new Map<string, MonitoringPrFired>();
   private readonly hosted: () => boolean;
   private readonly parkOnAuth: boolean;
 
@@ -2027,6 +2088,9 @@ export class RunManager {
       branchNameWaitMs?: number;
       /** Reads a monitored PR's fingerprint (#2040); tests inject a fake forge. */
       prWatchProbe?: PrWatchProbe;
+      /** A parked run's PR read and its poller; tests inject a fake forge and fake time. */
+      prWatchRead?: (repoRoot: string, pr: number) => Promise<PrWatchView | null>;
+      prWatchHub?: PrWatchHub;
       /** A hosted cockpit (`capabilities().localHandoff` false): `bypassPermissions` stays off. */
       hosted?: () => boolean;
       /** Park a rejected login for a reconnect (spec 2026-11-18-inline-account-reconnect). Off for a
@@ -2045,6 +2109,8 @@ export class RunManager {
     this.parkOnAuth = options.parkOnAuth ?? true;
     this.branchNameWaitMs = options.branchNameWaitMs ?? BRANCH_NAME_WAIT_MS;
     this.prWatchProbe = options.prWatchProbe ?? fetchPrWatchFingerprint;
+    this.prWatchRead = options.prWatchRead ?? fetchPrWatchView;
+    this.prWatchHub = options.prWatchHub ?? new PrWatchHub();
     this.projectId = options.projectId;
     this.secrets = options.secrets ?? new SecretStore();
     this.semaphore = options.semaphore ?? new WorkspaceSemaphore();
@@ -2124,7 +2190,11 @@ export class RunManager {
     this.stallWatchdog = setInterval(() => this.checkStalls(), STALL_CHECK_INTERVAL_MS);
     this.stallWatchdog.unref?.();
     // Age retention has no terminal transition to ride: an idle `review` run ages on its own.
-    this.retentionTimer = setInterval(() => this.scheduleRetention(true), RETENTION_SWEEP_MS);
+    this.retentionTimer = setInterval(() => {
+      // An idle park has no timer of its own once its session closed: its 7-day rest ends here.
+      this.settleQuietWaits();
+      this.scheduleRetention(true);
+    }, RETENTION_SWEEP_MS);
     this.retentionTimer.unref?.();
     // Preserve holds written by older versions before a source task can be deleted.
     for (const run of this.store.listRuns()) {
@@ -2145,6 +2215,9 @@ export class RunManager {
    */
   dispose(): void {
     this.disposed = true;
+    this.prWatchHub.dispose();
+    this.monitoringPrEvents.clear();
+    this.monitoringPrFired.clear();
     for (const id of this.handoffWriters.keys()) this.closeHandoffWriter(id);
     ++this.queueReasonRevision;
     this.store.off('run', this.onRunHoldInputs);
@@ -2233,8 +2306,8 @@ export class RunManager {
       if (this.memoryPausing.has(runId)) continue;
       const state = this.active.get(runId);
       if (!state?.session?.open || state.cancelled) continue;
-      this.memoryPausing.add(runId);
       const usedMb = Math.round(usage.rssBytes / (1024 * 1024));
+      this.memoryPausing.set(runId, memoryStopError(usedMb, limitMb));
       this.store.appendEvent(runId, {
         type: 'note',
         message: `⚠ memory limit exceeded — this task's process tree is using ${usedMb} MiB (limit ${limitMb} MiB). Pausing it and letting the next queued task run; resume it with Continue.`,
@@ -2243,8 +2316,8 @@ export class RunManager {
         type: 'lifecycle',
         message: `paused — memory limit exceeded (${usedMb} MiB > ${limitMb} MiB)`,
       });
-      // Closing the session frees the tree and lets the normal exit path settle the run and
-      // pump the queue. Suppress autonomous auto-continue so the pause actually holds.
+      // Closing the session frees the tree; the exit path settles the run as failed with the error
+      // above (never `done`) and pumps the queue. Suppress autonomous auto-continue so the pause holds.
       state.autonomous = false;
       this.clearIdleTimer(state);
       state.session.end();
@@ -2575,9 +2648,9 @@ export class RunManager {
       // Snapshotted only when on: an absent snapshot already means "this task never uses fallback".
       // A manager's task falls back within the manager's own allowed accounts (spec 2026-10-31-managers).
       // An allowed-accounts list never falls back outside itself, so `[]` means no fallback at all.
-      fallbackPolicy: input.startedByManager && input.inheritedFallbackPolicy?.source === 'manager' ? input.inheritedFallbackPolicy
-        : input.startedByManager && input.managerAgent?.fallback
-        ? managerFallbackPolicy(input.managerAgent.fallback, input.startedByManager.id, input.managerAgent.routed === true, input.managerAgent.modelExplicit)
+      fallbackPolicy: input.inheritedFallbackPolicy?.source === 'manager' ? input.inheritedFallbackPolicy
+        : input.managerAgent?.fallback && (input.managerAgent.managerId ?? input.startedByManager?.id)
+        ? managerFallbackPolicy(input.managerAgent.fallback, (input.managerAgent.managerId ?? input.startedByManager!.id), input.managerAgent.routed === true, input.managerAgent.modelExplicit)
         : ((policy) => (policy.enabled ? policy : undefined))(getAgentFallbackPolicySync(this.repoRoot)),
       // The global inbox is the ceiling on the per-run flag (#471). Enforced here rather than
       // at the HTTP route because `cezar run`, the inbox's own "▶ Run" and variants all reach
@@ -2614,7 +2687,7 @@ export class RunManager {
       this.store.updateRun(run.id, { readOnly: true, ...(input.enforceReadOnly ? { enforceReadOnly: true as const } : {}) });
     }
     if (input.subject) this.store.updateRun(run.id, { subject: input.subject });
-    if (input.startedByManager && input.managerAgent) {
+    if ((input.startedByManager || input.managerAgent?.managerId) && input.managerAgent) {
       this.store.appendEvent(run.id, { type: 'lifecycle', tone: 'info', message: input.managerAgent.note });
     }
     if (input.startupFallback) {
@@ -2830,6 +2903,78 @@ export class RunManager {
     else this.unitParents.delete(runId);
     const state = this.active.get(runId);
     if (state) this.armMonitoringLivenessTimer(runId, state);
+    this.watchMonitoredPrEvents(runId);
+  }
+
+  /**
+   * A park on a run with a PR waits for GitHub events, not only for the wake timer: the hub reads the
+   * PR with backoff and a check run finishing, a conflict, a review or a merge wakes the run within a
+   * minute (`CEZ_MONITORING_PR_WATCH=0` turns it off with the #2040 watch). Each (head, condition) wakes once.
+   */
+  private watchMonitoredPrEvents(runId: string): void {
+    const existing = this.monitoringPrEvents.get(runId);
+    if (existing) {
+      existing.waking = false;
+      return;
+    }
+    // Park mode (Re-check off) never reads GitHub, as the #2040 watch: only an interval arms one.
+    if (process.env.CEZ_MONITORING_PR_WATCH === '0' || this.disposed || this.semaphore.monitoringWakeIntervalMinutes() === null) return;
+    const record = this.store.getRun(runId);
+    const pr = record?.prNumber;
+    if (pr === undefined) return;
+    const key = `${this.repoRoot}#${pr}`;
+    // What already fired survives the wake that left this park, so a condition that started holding
+    // during the agent's own turn still wakes the next park.
+    let seen = this.monitoringPrFired.get(runId);
+    if (seen?.pr !== pr) {
+      const current = this.prWatchHub.current(key);
+      seen = { pr, ...(current ? { fired: heldKeys(current) } : {}) };
+      this.monitoringPrFired.set(runId, seen);
+    }
+    const watch: MonitoringPrEvents = { pr, off: () => undefined, waking: false };
+    const url = record?.prRefs?.find((ref) => ref.number === pr)?.url ?? record?.pullRequestUrl;
+    watch.off = this.prWatchHub.subscribe(key, () => this.prWatchRead(this.repoRoot, pr), (view) => this.monitoredPrEvent(runId, watch, view),
+      url ? (onEvent) => listenPrEvents(url, onEvent) : undefined);
+    this.monitoringPrEvents.set(runId, watch);
+  }
+
+  /** Stops the reads; the fired keys stay until the run is dropped (`forgetMonitoredPr`). */
+  private stopMonitoredPrEvents(runId: string): void {
+    this.monitoringPrEvents.get(runId)?.off();
+    this.monitoringPrEvents.delete(runId);
+  }
+
+  private forgetMonitoredPr(runId: string): void {
+    this.stopMonitoredPrEvents(runId);
+    this.monitoringPrFired.delete(runId);
+  }
+
+  private monitoredPrEvent(runId: string, watch: MonitoringPrEvents, view: PrWatchView): void {
+    if (this.monitoringPrEvents.get(runId) !== watch) return;
+    const seen = this.monitoringPrFired.get(runId);
+    if (!seen || seen.pr !== watch.pr) return;
+    if (!seen.fired) {
+      seen.fired = heldKeys(view);
+      return;
+    }
+    const news = newlyHeld(view, TASK_WAIT_CONDITIONS, seen.fired);
+    // Keys are consumed only by a wake: one that cannot happen now fires at the next park.
+    if (news.length === 0 || watch.waking) return;
+    const state = this.active.get(runId);
+    if (!this.monitoring.has(runId) || !state?.session?.open || state.cancelled) return;
+    if (this.semaphore.monitoringWakeIntervalMinutes() === null) return;
+    // A commander's children report on their own (A15): a PR event must not pre-empt them.
+    if (this.supervisedChildCount(runId) > 0) return;
+    for (const item of news) seen.fired.add(item.key);
+    watch.waking = true;
+    this.store.appendEvent(runId, {
+      type: 'note',
+      message: `PR #${watch.pr} changed on GitHub: ${news.map((item) => item.condition).join(', ')} at head ${view.head.slice(0, 12)}`,
+    });
+    // The event is this wake: the timer and its fingerprint re-arm from the next park.
+    this.clearMonitoringWakeTimer(state, runId);
+    state.monitoringPrWatch = undefined;
+    this.monitoringWake(runId, state);
   }
 
   /**
@@ -2843,6 +2988,7 @@ export class RunManager {
   private leaveMonitoring(runId: string): void {
     this.monitoring.delete(runId);
     this.unitParents.delete(runId);
+    this.stopMonitoredPrEvents(runId);
     const state = this.active.get(runId);
     if (state) {
       this.clearMonitoringLivenessTimer(state);
@@ -2979,7 +3125,12 @@ export class RunManager {
         const worktreeRoom = (run: RunRecord | undefined) =>
           repo === null || run?.worktree === false
           || this.semaphore.activeWorktrees() < this.semaphore.maxActiveWorktrees();
-        const worktreeBlocked = new Set<string>();
+        // Why each still-queued run could not start this sweep: its card shows it (pump-owned kinds).
+        const pumpWaits = new Map<string, QueueWaitReason>();
+        const slotWait = (): QueueWaitReason => {
+          if (this.semaphore.busy() >= maxParallel) return { kind: 'parallel-slot', running: this.semaphore.busy(), limit: maxParallel, scope: 'workspace' };
+          return { kind: 'parallel-slot', running: this.busySlots(), limit: repo === null ? 1 : projectMax, scope: 'project' };
+        };
         // The usage-limit hold (spec 2026-08-03-auto-resume-after-usage-limit).
         //
         // A limit closes an ACCOUNT, not a run — so starting the next queued task walks it into
@@ -3005,7 +3156,11 @@ export class RunManager {
         if (this.disposed) return;
         const startable = (id: string): boolean => {
           const queued = this.store.getRun(id);
-          if (queued && this.heldForRestart(queued)) return false;
+          pumpWaits.delete(id);
+          if (queued && this.heldForRestart(queued)) {
+            pumpWaits.set(id, { kind: 'restart-pending' });
+            return false;
+          }
           if (this.pendingJobs.get(id)?.admission) return false;
           if (!accountWaits.has(id)) return false;
           const accountWait = accountWaits.get(id);
@@ -3016,13 +3171,19 @@ export class RunManager {
           }
           if (accountWait && !this.startNowRequested.has(id)) return false;
           // "Start now" goes over `maxParallel` on purpose, but a non-git root still runs one at a time.
-          if (this.startNowRequested.has(id)) return repo !== null || this.busySlots() < 1;
-          if (!capacity()) return false;
-          if (!worktreeRoom(queued)) {
-            worktreeBlocked.add(id);
+          if (this.startNowRequested.has(id)) {
+            if (repo !== null || this.busySlots() < 1) return true;
+            pumpWaits.set(id, { kind: 'parallel-slot', running: this.busySlots(), limit: 1, scope: 'project' });
             return false;
           }
-          worktreeBlocked.delete(id);
+          if (!capacity()) {
+            pumpWaits.set(id, slotWait());
+            return false;
+          }
+          if (!worktreeRoom(queued)) {
+            pumpWaits.set(id, { kind: 'worktree-slot', limit: this.semaphore.maxActiveWorktrees() });
+            return false;
+          }
           return true;
         };
         // The catalog as it is NOW (#1078), read once per sweep and only when a fresh run can
@@ -3086,28 +3247,33 @@ export class RunManager {
             if (state && !state.cancelled) this.dropActive(runId, state);
           });
         }
-        this.markWorktreeWaits(worktreeBlocked);
+        this.markPumpWaits(pumpWaits);
       } while (this.pumpAgain);
     } finally {
       this.pumping = false;
     }
   }
 
-  /** The queued-reason half of the worktree gate: the pump alone knows which runs wait on it. */
-  private markWorktreeWaits(blocked: ReadonlySet<string>): void {
+  /** The queued-reason half of the pump's own gates (slots, worktrees, a pending restart): the pump
+   *  alone knows which runs wait on them. An account reason, set elsewhere, always wins. */
+  private markPumpWaits(blocked: ReadonlyMap<string, QueueWaitReason>): void {
     for (const id of this.queue) {
       const run = this.store.getRun(id);
       if (!run) continue;
       const kind = run.queueWaitReason?.kind;
-      if (blocked.has(id)) {
-        if (kind === undefined) this.store.updateRun(id, { queueWaitReason: { kind: 'worktree-slot', limit: this.semaphore.maxActiveWorktrees() } });
-      } else if (kind === 'worktree-slot') {
+      const next = blocked.get(id);
+      if (next) {
+        if ((kind === undefined || PUMP_WAIT_KINDS.has(kind)) && JSON.stringify(next) !== JSON.stringify(run.queueWaitReason)) {
+          this.store.updateRun(id, { queueWaitReason: next });
+        }
+      } else if (kind !== undefined && PUMP_WAIT_KINDS.has(kind)) {
         this.store.updateRun(id, { queueWaitReason: undefined });
       }
     }
     // A run that just left the queue keeps no stale reason.
     for (const id of this.starting) {
-      if (this.store.getRun(id)?.queueWaitReason?.kind === 'worktree-slot') this.store.updateRun(id, { queueWaitReason: undefined });
+      const kind = this.store.getRun(id)?.queueWaitReason?.kind;
+      if (kind !== undefined && PUMP_WAIT_KINDS.has(kind)) this.store.updateRun(id, { queueWaitReason: undefined });
     }
   }
 
@@ -3222,6 +3388,8 @@ export class RunManager {
     // A trial copy shows the real cockpit's live tasks as they were: resuming them would replay the
     // user's work on the mock agent and wake their managers (TRY-ON-MY-DATA.md).
     if (trialMode()) return;
+    // Idle parks outlive a restart with no timer: the ones waiting on nobody settle now.
+    this.settleQuietWaits();
     this.noteDeferredLostInRestart();
     const live = this.store
       .listRuns()
@@ -3497,6 +3665,7 @@ export class RunManager {
     if (state) state.cancellationTimer = undefined;
     this.waiting.delete(runId);
     this.leaveMonitoring(runId);
+    this.monitoringPrFired.delete(runId);
     if (state) this.clearMonitoringWakeTimer(state, runId);
     // The terminal rescan: whatever the last turn wrote after its own turn end still shows up.
     state?.artifactsWatch?.close();
@@ -4127,13 +4296,19 @@ export class RunManager {
       askedAt: attention.askedAt,
       ...(ask.id ? { cardId: ask.id } : {}),
       ...(ask.about ? { about: ask.about } : {}),
+      ...(ask.assets ? { assets: ask.assets } : {}),
       ...(ask.preview ? { preview: ask.preview } : {}),
       questions: ask.questions.map((question) => ({
         ...(question.id ? { id: question.id } : {}),
         header: question.header,
         question: question.question,
         ...(question.multiSelect ? { multiSelect: true } : {}),
-        options: question.options.map((option) => ({ label: option.label, ...(option.description ? { description: option.description } : {}) })),
+        ...(question.asset ? { asset: question.asset } : {}),
+        options: question.options.map((option) => ({
+          label: option.label,
+          ...(option.description ? { description: option.description } : {}),
+          ...(option.view ? { view: option.view } : {}),
+        })),
       })),
     });
     const dispatch = this.dispatchOf(runId);
@@ -4420,7 +4595,7 @@ export class RunManager {
       task: childTaskEnvelope(order, { id: parentId, branch: parent.branch }, ['{{TREE_PATHS}}']),
       ...(parent.startedByManager ? { startedByManager: { id: parent.startedByManager.id, name: parent.startedByManager.name } } : {}),
       // Never the project's policy: that could move the child to an account outside the manager's list.
-      ...(parent.startedByManager && parent.fallbackPolicy?.source === 'manager'
+      ...(parent.fallbackPolicy?.source === 'manager'
         ? { inheritedFallbackPolicy: childFallbackPolicy(parent.fallbackPolicy, childRunner ?? 'claude', childModel) } : {}),
       ...(deferredBindingActive(parent, runs) ? { deferredBinding: parent.deferredBinding } : {}),
       runner: childRunner,
@@ -5076,7 +5251,10 @@ export class RunManager {
         continue;
       }
       // Antigravity has no effort flag: a handover carries the task's effort as the closest variant, or drops it.
-      let model = candidate.model;
+      const liveRouting = snapshot.source === 'manager' && snapshot.modelExplicit === false ? currentManagerRouting(snapshot) : undefined;
+      const liveRowModel = liveRouting?.agents.find((agent) => agent.runner === candidate.provider
+        && (accounts ? selectProfile(accounts, { provider: candidate.provider, repoRoot: this.repoRoot, profileId: agent.agentProfile }).id : (agent.agentProfile ?? DEFAULT_AGENT_ACCOUNT_ID)) === candidate.profileId)?.model;
+      let model = agentModelsLocked(this.repoRoot) ? undefined : (liveRowModel ?? candidate.model);
       let effortNote: string | undefined;
       if (candidate.provider === 'antigravity' && run.reasoningEffort && !agentModelsLocked(this.repoRoot)) {
         const mapped = closestAntigravityEffort({
@@ -5560,7 +5738,14 @@ export class RunManager {
 
   private applyQueueReasons(defaultRunner: RunnerId): void {
     const holds = this.semaphore.accountHolds();
-    for (const run of this.store.listRuns()) this.applyQueueReason(run, holds, defaultRunner);
+    const asking = this.askingAccounts();
+    const accounts = asking && { ...asking, resolved: new Map<RunnerId, string>() };
+    for (const run of this.store.listRuns()) {
+      // Only a queued run gets a reason, and only one that has a reason can lose it: the rest
+      // would each pay an account lookup to change nothing (projects × runs per settle).
+      if (run.status !== 'queued' && run.queueWaitReason === undefined) continue;
+      this.applyQueueReason(run, holds, defaultRunner, accounts);
+    }
     // An account just ran out, or another reopened: a queued task on a closed account may move now.
     if (this.accountStore && holds.deadline.size > 0 && this.queue.some((id) => {
       const run = this.store.getRun(id);
@@ -5570,8 +5755,8 @@ export class RunManager {
     })) void this.pump();
   }
 
-  private applyQueueReason(run: RunRecord, holds: AccountHolds, defaultRunner: RunnerId): void {
-    const key = runAccountKey(run, defaultRunner, this.askingAccounts());
+  private applyQueueReason(run: RunRecord, holds: AccountHolds, defaultRunner: RunnerId, accounts = this.askingAccounts()): void {
+    const key = runAccountKey(run, defaultRunner, accounts);
     let until = holds.deadlines?.get(key);
     // Allowed accounts it may move to: the task resumes on whichever reopens first.
     const plan = until !== undefined && this.accountStore
@@ -5608,7 +5793,7 @@ export class RunManager {
       : (holds.inFlight.has(key) && !resumeInFlight(run)) || waitingForManagerResume(this.queueAccountWaits.get(run.id), holds)
         ? { kind: 'account-resume' }
       // The pump owns endpoint, capacity and worktree-slot waits; it knows which accounts are available.
-      : run.queueWaitReason?.kind === 'account-busy' || run.queueWaitReason?.kind === 'api-key-hold' || run.queueWaitReason?.kind === 'worktree-slot' ? run.queueWaitReason : undefined;
+      : run.queueWaitReason?.kind === 'account-busy' || run.queueWaitReason?.kind === 'api-key-hold' || (run.queueWaitReason && PUMP_WAIT_KINDS.has(run.queueWaitReason.kind)) ? run.queueWaitReason : undefined;
     if (JSON.stringify(reason) !== JSON.stringify(run.queueWaitReason)) this.store.updateRun(run.id, { queueWaitReason: reason });
   }
 
@@ -6223,6 +6408,38 @@ export class RunManager {
   }
 
   /**
+   * Put a queued run that never started on another agent and account list, as if it had been
+   * started there (the Cost converter re-routed through a workspace's accounts). False when it
+   * already started, left the queue or is starting.
+   */
+  rerouteQueued(runId: string, route: Pick<StartRunInput, 'runner' | 'agentProfile' | 'model' | 'reasoningEffort' | 'managerAgent'>): boolean {
+    const run = this.store.getRun(runId);
+    if (!run || run.status !== 'queued' || !this.queue.includes(runId) || this.starting.has(runId) || this.active.has(runId)
+      || run.steps.some((step) => step.startedAt)) return false;
+    const binding = route.runner ? this.bindApiKeySelection(route.runner, route.agentProfile) : undefined;
+    const selection = {
+      runner: route.runner,
+      agentProfile: route.agentProfile,
+      agentProfileAddedAt: undefined,
+      agentProfileIncarnation: undefined,
+      ...binding,
+      model: agentModelsLocked(this.repoRoot) ? undefined : route.model,
+      reasoningEffort: agentModelsLocked(this.repoRoot) ? undefined : route.reasoningEffort,
+    };
+    const managerAgent = route.managerAgent;
+    const fallbackPolicy = managerAgent?.fallback && managerAgent.managerId
+      ? managerFallbackPolicy(managerAgent.fallback, managerAgent.managerId, managerAgent.routed === true, managerAgent.modelExplicit)
+      : ((policy) => (policy.enabled ? policy : undefined))(getAgentFallbackPolicySync(this.repoRoot));
+    this.store.updateRun(runId, { ...selection, fallbackPolicy, requireAgentProfile: undefined, accountPinnedByUser: undefined, queueWaitReason: undefined });
+    const job = this.pendingJobs.get(runId);
+    if (job) this.pendingJobs.set(runId, { ...job, input: { ...job.input, ...selection } });
+    if (managerAgent) this.store.appendEvent(runId, { type: 'lifecycle', tone: 'info', message: managerAgent.note });
+    this.onQueueHoldChange();
+    void this.pump();
+    return true;
+  }
+
+  /**
    * Start a queued run over the workspace, project and Manager capacity limits — the queued
    * placeholder's "Start now". Account holds still apply, including before the first routing sweep.
    */
@@ -6258,9 +6475,9 @@ export class RunManager {
    * would be a cost brake that stops the one run that was only supervising. The answer is still
    * this run's own — a cascade that cancelled nothing must not make `cancel` claim it did.
    */
-  cancel(runId: string, { onlyRun = false } = {}): boolean {
+  cancel(runId: string): boolean {
     if (!this.active.get(runId)?.switchingAgent && this.lifecycle.isBlocked(runId)) return false;
-    if (!onlyRun) this.cancelDescendants(runId, new Set([runId]));
+    this.cancelDescendants(runId, new Set([runId]));
     return this.cancelOne(runId);
   }
 
@@ -6436,7 +6653,7 @@ export class RunManager {
     state.releaseWorktree?.();
     state.releaseRepoRoot?.();
     this.active.delete(runId); this.starting.delete(runId); this.waiting.delete(runId);
-    this.monitoring.delete(runId); this.unitParents.delete(runId);
+    this.monitoring.delete(runId); this.unitParents.delete(runId); this.forgetMonitoredPr(runId);
     this.store.updateRun(runId, {status: 'waiting', error: `Worktree scripts need attention${operationId ? ` (${operationId})` : ''}`});
     this.store.appendEvent(runId, {type: 'note', message: `Worktree preparation paused${operationId ? ` — operation ${operationId}` : ''}; use Worktrees settings to Retry, Start task anyway, or Cancel task.`});
     this.releaseSlot();
@@ -6773,6 +6990,14 @@ export class RunManager {
       if (!options.replyNoted) this.noteAskReply(runId, messageText(content), options.askRequestId);
       const state = this.active.get(runId);
       if (state) {
+        // Whatever reached the session answered the native ask, card or not.
+        if (state.nativeAskId) {
+          const answered = state.nativeAskId;
+          state.nativeAskId = undefined;
+          const answer = messageText(content).trim();
+          this.store.closeTaskAsks(runId, (ask) => ask.requestId === answered && !ask.closed, { reason: 'answered', at: new Date().toISOString(), ...(answer ? { answer } : {}) });
+        }
+        state.unmarkedNudged = false;
         state.monitoringWakeups = 0;
         // A human message is attention: the run gets fresh breaker and supervised allowances,
         // as the empty-turn breaker's park note promises.
@@ -7984,6 +8209,8 @@ export class RunManager {
         // neither leave a stale streak behind nor hide an empty turn from it.
         const turnWasEmpty = turnText.trim() === '' && !turnHadToolCall;
         state.emptyTurnStreak = turnWasEmpty ? (state.emptyTurnStreak ?? 0) + 1 : 0;
+        const endedText = turnText;
+        if (done || ask || monitoring || dispatchTurn.dispatched) state.unmarkedNudged = false;
         turnText = '';
         turnHadToolCall = false;
         for (const note of askNotes) this.store.appendEvent(runId, { type: 'note', ...note, stepId });
@@ -8020,7 +8247,12 @@ export class RunManager {
           !nudged && compacted && Boolean(sessionOpen)
             ? this.tryCompactionContinue(runId, state, stepId, { markerless, dispatchTurn })
             : false;
-        const autoContinued = nudged || compactionContinued;
+        // A managed run never waits on prose: nudge once, then park on a card the manager relays.
+        const unmarked =
+          sessionOpen && !nudged && !compactionContinued && !ask && !monitoring && !dispatchTurn.overBudget
+            ? this.settleUnmarkedTurn(runId, state, stepId, endedText)
+            : { continued: false, ask: null };
+        const autoContinued = nudged || compactionContinued || unmarked.continued;
         if (sessionOpen) {
           if (!autoContinued) {
             // `CEZ:ASK` → park `waiting` (attention) AND surface the structured
@@ -8028,8 +8260,9 @@ export class RunManager {
             // `running`/`activity:'monitoring'` (#490). Both share the waiting
             // lifecycle (free the slot), while only plain waiting keeps the idle timer. Monitoring is
             // checked before the autonomous nudge, so it remains non-attention.
-            const attentionRequest = ask ? this.recordAsk(runId, sink, ask) : undefined;
-            if (ask) {
+            const parkAsk = ask ?? unmarked.ask;
+            const attentionRequest = parkAsk ? this.recordAsk(runId, sink, parkAsk) : undefined;
+            if (parkAsk) {
               state.askPark = 'waiting';
               state.monitorHandoff = false;
             }
@@ -8042,7 +8275,7 @@ export class RunManager {
               this.clearIdleTimer(state);
               this.armMonitoringWakeTimer(runId, state);
             } else {
-              this.store.updateRun(runId, { status: 'waiting', activity: undefined, askParked: ask ? true : undefined, attentionRequest });
+              this.store.updateRun(runId, { status: 'waiting', activity: undefined, askParked: parkAsk ? true : undefined, attentionRequest });
               this.store.updateStep(runId, stepId, { status: 'waiting' });
               this.leaveMonitoring(runId);
               this.clearMonitoringWakeTimer(state, runId);
@@ -8071,7 +8304,9 @@ export class RunManager {
           `turn complete — status=${
             compactionContinued
               ? 'running (context compacted, continuing)'
-              : autoContinued
+              : unmarked.continued
+                ? 'running (asked to finish or raise a question)'
+                : autoContinued
                 ? 'running (autonomous nudge)'
                 : monitoring
                   ? 'monitoring'
@@ -8162,6 +8397,37 @@ export class RunManager {
       return;
     }
     const continuationTools = resolveAgentStepTools(state, toolsStep, savedTools);
+    // The task's PR ended since its last turn: start this one on a fresh branch off the base,
+    // before the session opens, never under a live turn.
+    let reforkNote: string | undefined;
+    // A dispatched child's branch is its parent's to merge, not a PR's, and a read-only task opens
+    // none, so both are left alone. `startRun` never gives a worktree task `readOnly` today: that
+    // check is a defensive guard, not a live path.
+    if (record?.worktreePath && state.cwd === record.worktreePath && state.cwd !== this.repoRoot && !record.readOnly
+      && !record.dispatch?.parentRunId && !workflowChecksOutPr(record.workflowDef)) {
+      const refork = await reforkMergedBranch({
+        worktree: state.cwd, run: this.store.getRun(runId) ?? record, lookupPr: this.prEndLookup,
+      });
+      if (this.disposed || state.cancelled || this.active.get(runId) !== state) {
+        this.dropActive(runId, state);
+        return;
+      }
+      if (refork.kind === 'blocked') {
+        failBeforeSpawn(refork.message);
+        return;
+      }
+      if (refork.kind === 'reforked') {
+        // The old PR stays in `prRefs`; clearing the created URL lets the next open-pr open a new one.
+        this.store.updateRun(runId, { branch: refork.to, baseBranch: refork.base, pullRequestUrl: undefined, diffStat: undefined });
+        this.store.appendEvent(runId, {
+          type: 'note',
+          message: `${refork.why === 'contained' ? `${refork.from} is already in ${refork.base}` : `PR #${refork.prNumber} merged`} — continuing on a fresh branch ${refork.to} off ${refork.base}`
+            + (refork.carried ? `; carried ${refork.carried} later commit(s)` : '')
+            + (refork.skippedMerges ? `; ${refork.skippedMerges} merge commit(s) left on ${refork.from}` : ''),
+        });
+        reforkNote = reforkPromptNote(refork);
+      }
+    }
     // Re-export the PR head BEFORE `workflowLaunchSpec` checks whether `prCheckoutDir` exists:
     // `github.pr-checkout` only runs at workflow start, so a continued, fresh-continued, retried
     // or switched review task would otherwise read a stale head (or no checkout at all).
@@ -8263,6 +8529,7 @@ export class RunManager {
     if (continueSkills.missingShared.length) this.store.appendEvent(runId, missingSharedSkillsEvent(stepId, continueSkills.missingShared));
     const expandedPrompt = [
       continueProfile.trackerContext,
+      reforkNote,
       prCheckoutNote,
       expandRegistrySlashSkillText(prompt, state.skills ?? [], continueBackend, continueSkills.missingShared),
       ...taskSkillNotes(continueSkills),
@@ -8387,6 +8654,9 @@ export class RunManager {
         });
         if (sessionError) throw new Error(sessionError);
       }
+      // The memory guard closed this session: settle it through the failure path, not as a finish.
+      const memoryStop = this.memoryPausing.get(runId);
+      if (memoryStop && !state.cancelled) throw new Error(memoryStop);
       // Before any branch below publishes a terminal status: the finally's autosave comes after it.
       state.turnSettled = true;
       sink.sessionEnded(state.cancelled ? 'cancelled' : 'end_turn');
@@ -8555,7 +8825,7 @@ export class RunManager {
       ? original.systemPrompt
       : composeSystemPrompt(
         resolveExtraSystemPrompt(input.systemPrompt, config.systemPrompt, (await loadWorkspaceConfig().catch(() => null))?.systemPrompt),
-        this.store.getRun(runId)?.startedByManager ? MANAGER_TASK_SYSTEM_PROMPT : undefined,
+        managerTaskRule(this.store.getRun(runId), this.isManagedRunId(runId)),
         state.autoLand ? landingPromptPart(state.autoLand.baseLabel, state.autoLand.checks, state.autonomous === true) : undefined,
         state.readOnly ? READ_ONLY_PROMPT : undefined,
       ) || undefined;
@@ -9293,6 +9563,12 @@ export class RunManager {
           if (state.askPark === 'abandoned') this.finishStep(runId, node.id, 'done', undefined, emit);
           return null;
         }
+        // A memory-guard stop ends the walk: a failure port would start the next agent at once.
+        const memoryStop = this.memoryPausing.get(runId);
+        if (memoryStop) {
+          this.finishStep(runId, node.id, 'failed', memoryStop, emit);
+          return memoryStop;
+        }
         // Inactivity is not evidence that the task completed: the park stays as it was, and
         // `execute` settles it as an idle park. A dispatched child still settles below.
         if (this.idleParks(runId, state)) return null;
@@ -9626,6 +9902,14 @@ export class RunManager {
 
     switch (node.type) {
       case 'gate.human': {
+        // "When a task finishes" (spec 2026-12-11-chat-first-task-view §3): `draft-pr`/`pr` skip
+        // the question before a PR node. A gate re-asked with a note (failed instructions) still asks.
+        const finish = opensPr && !gateNote ? await resolveTaskFinish(this.repoRoot).catch(() => 'stop' as const) : 'stop';
+        if (finish !== 'stop') {
+          outputs.set(node.id, { comment: `auto: ${finish}`, ...(finish === 'pr' ? { pr: 'ready' } : {}) });
+          note(`approved — "When a task finishes" is set to open a ${finish === 'pr' ? 'PR' : 'draft PR'}`);
+          return 'approve';
+        }
         const header = node.name ?? 'Approval';
         const options = [GATE_APPROVE, ...(opensPr ? [GATE_FULL_PR] : []), GATE_REJECT].map((label) => ({ label }));
         const question = gateCardText(render(node.message), gateNote);
@@ -10749,6 +11033,8 @@ export class RunManager {
           if (this.store.getRun(runId)?.askParked) this.store.updateRun(runId, { askParked: undefined });
         }
         if (graphHooks?.lastTurn) graphHooks.lastTurn.text = turnText;
+        const endedText = turnText;
+        if (done || ask || monitoring || dispatchTurn.dispatched) state.unmarkedNudged = false;
         turnText = '';
         turnHadToolCall = false;
         for (const note of askNotes) emit({ type: 'note', stepId: step.id, ...note });
@@ -10794,7 +11080,12 @@ export class RunManager {
           !autoContinued && compacted && Boolean(sessionOpen)
             ? this.tryCompactionContinue(runId, state, step.id, { markerless, dispatchTurn })
             : false;
-        const continued = autoContinued || compactionContinued;
+        // A managed run never waits on prose — the twin of `runContinuation`'s call.
+        const unmarked =
+          waiting && !autoContinued && !compactionContinued && !ask && !monitoring && !dispatchTurn.overBudget
+            ? this.settleUnmarkedTurn(runId, state, step.id, endedText)
+            : { continued: false, ask: null };
+        const continued = autoContinued || compactionContinued || unmarked.continued;
         if (waiting && !continued) {
           // Turn over, session open. Either the ball is in the user's court
           // (`waiting`) — optionally with a structured `CEZ:ASK` question the
@@ -10804,14 +11095,15 @@ export class RunManager {
           // instead of raising "needs you" (#490). Lifecycle is identical: the
           // run frees its slot; only plain waiting keeps the idle timer. The autonomous nudge
           // above still wins over either.
-          const attentionRequest = ask ? this.recordAsk(runId, sink, ask) : undefined;
+          const parkAsk = ask ?? unmarked.ask;
+          const attentionRequest = parkAsk ? this.recordAsk(runId, sink, parkAsk) : undefined;
           // The final interactive step already parks at `waiting` by its own
           // lifecycle; only a non-final step needs the workflow held back, so
           // `execute` does not mark it done and run the next check (#917).
           // Inside the `!autoContinued` branch on purpose: a nudged autonomous
           // turn did not park, so it must not leave a park behind for `execute`
           // to settle.
-          if (ask) {
+          if (parkAsk) {
             state.askPark = 'waiting';
             state.monitorHandoff = false;
           }
@@ -10830,7 +11122,7 @@ export class RunManager {
               // The durable half of the park, and the only thing a restart can
               // read: without it `recover()` cannot tell this `waiting` from a
               // finished interactive session and settles it as a success.
-              askParked: ask ? true : undefined,
+              askParked: parkAsk ? true : undefined,
               attentionRequest,
             });
             this.store.updateStep(runId, step.id, { status: 'waiting' });
@@ -10881,7 +11173,9 @@ export class RunManager {
           `turn complete — status=${
             compactionContinued
               ? 'running (context compacted, continuing)'
-              : autoContinued
+              : unmarked.continued
+                ? 'running (asked to finish or raise a question)'
+                : autoContinued
                 ? 'running (autonomous nudge)'
                 : monitoring
                   ? 'monitoring'
@@ -11032,17 +11326,10 @@ export class RunManager {
           resume,
           // Interactive sessions have no runner timeout — the idle timer rules.
           //
-          // A non-final step keeps the runner's timeout - the step's `timeoutMs`,
-          // else the repo's `agentTimeoutMs`, else `DEFAULT_RUN_TIMEOUT_MS` (#880),
-          // as a window of silence with a hard ceiling behind it (cf2191f1) -
-          // even though it may now park on a `CEZ:ASK` and sit open waiting for
-          // an answer (#917). Dropping it for every intermediate step is the
-          // wrong trade: it would leave a runaway step with nothing to stop it,
-          // to buy a park that is bounded by the 15-minute idle timer first in
-          // all but the longest steps. What matters is that neither expiry can
-          // strand the run — both close the session, and a park whose session
-          // closed unanswered settles as `failed` with a Continue button (see
-          // the `askPark` branch in `execute`), never as a run stuck `waiting`.
+          // A non-final step keeps the runner's timeout - the step's `timeoutMs`, else the
+          // repo's `agentTimeoutMs`, else `DEFAULT_RUN_TIMEOUT_MS` (#880) - as a window of
+          // silence inside a turn (paused between turns and on an answerable native ask), with a
+          // hard ceiling over both. A park whose session closes unanswered settles `failed` (#917).
           timeoutMs,
         },
         (event) => { noteAgentOutput(state, event); planUsage?.event(event); onEvent(event); },
@@ -11112,6 +11399,9 @@ export class RunManager {
         });
         if (sessionError) throw new Error(sessionError);
       }
+      // The memory guard closed this session: a stop, not an end of turn.
+      const memoryStop = this.memoryPausing.get(runId);
+      if (memoryStop && !state.cancelled) throw new Error(memoryStop);
       // v2 counterpart of v1's `done` (spec: the mappers leave session-close
       // events to the RunManager — only it knows how the session settled).
       sink.sessionEnded(state.cancelled ? 'cancelled' : 'end_turn');
@@ -11170,9 +11460,29 @@ export class RunManager {
     this.leaveMonitoring(runId);
     this.clearMonitoringWakeTimer(state, runId);
     this.waiting.add(runId);
-    this.store.updateRun(runId, { status: 'waiting', activity: undefined, attentionRequest: this.recordAttention(event.requestId, event.questions) });
+    const attentionRequest = this.recordAttention(event.requestId, event.questions);
+    // A native ask is a question card like `CEZ:ASK`: recorded, so a manager relays it by id and
+    // the Questions inbox lists it. The next delivered message is its answer (`sendMessage`).
+    // A permission prompt is not: a relayed answer could grant "Always allow" with no human.
+    if (event.source !== 'permission') this.recordNativeAsk(runId, state, event, attentionRequest.askedAt);
+    this.store.updateRun(runId, { status: 'waiting', activity: undefined, attentionRequest });
     if (state.currentStepId) this.store.updateStep(runId, state.currentStepId, { status: 'waiting' });
     this.releaseSlot();
+  }
+
+  private recordNativeAsk(runId: string, state: ActiveRun, event: Extract<UiEvent, { type: 'ask.requested' }>, askedAt: string): void {
+    state.nativeAskId = event.requestId;
+    this.store.recordTaskAsk(runId, {
+      requestId: event.requestId,
+      askedAt,
+      questions: event.questions.map((question) => ({
+        ...(question.id ? { id: question.id } : {}),
+        header: question.header,
+        question: question.question,
+        ...(question.multiSelect ? { multiSelect: true } : {}),
+        options: question.options.map((option) => ({ label: option.label, ...(option.description ? { description: option.description } : {}) })),
+      })),
+    });
   }
 
   /** Persist the invocation checkpoint before launching a runner. A throw or
@@ -11232,9 +11542,15 @@ export class RunManager {
       return;
     }
     invocation.recordedTurns.add(event.turnId);
+    const cacheRead = event.usage?.cacheRead;
+    const cacheWrite = event.usage?.cacheWrite;
+    const hasCacheRead = typeof cacheRead === 'number' && Number.isFinite(cacheRead) && cacheRead >= 0;
+    const hasCacheWrite = typeof cacheWrite === 'number' && Number.isFinite(cacheWrite) && cacheWrite >= 0;
     this.persistUsageCheckpoint(runId, invocation.stepId, {
       inputTokens: (step.inputTokens ?? 0) + input,
       outputTokens: (step.outputTokens ?? 0) + output,
+      ...(hasCacheRead ? { cacheReadTokens: (step.cacheReadTokens ?? 0) + cacheRead } : {}),
+      ...(hasCacheWrite ? { cacheCreationTokens: (step.cacheCreationTokens ?? 0) + cacheWrite } : {}),
       usageTurnsRecorded: (step.usageTurnsRecorded ?? 0) + 1,
     });
   }
@@ -11419,6 +11735,9 @@ export class RunManager {
    */
   private applyTurnMarkers(runId: string, run: RunRecord, turnText: string): void {
     const markers = parseTaskMarkers(turnText);
+    // `CEZ:NOTIFY {…}`: the turn-end twin of `cez task notify`, through the same store event.
+    // Gated like `POST /runs/:id/notify`, so CEZ_DISPATCH=0 turns both off.
+    if (this.dispatchEnabled()) for (const notify of parseNotifyMarkers(turnText)) this.store.notifyManager(runId, notify);
     if (markers.pr !== undefined || markers.issue !== undefined) {
       this.store.applyMarkerRefs(runId, { pr: markers.pr, issue: markers.issue });
     }
@@ -11749,7 +12068,7 @@ export class RunManager {
   /** The waiting park of an interactive auto-land run with changes: the session and the
    *  working-tree lease stay, so the user can review, send corrections, or Finish to land. */
   private parkForReview(runId: string, state: ActiveRun, stepId: string | undefined): void {
-    this.store.updateRun(runId, { status: 'waiting', activity: undefined });
+    this.store.updateRun(runId, { status: 'waiting', activity: undefined, reviewParked: true });
     if (stepId) this.store.updateStep(runId, stepId, { status: 'waiting' });
     this.leaveMonitoring(runId);
     this.clearMonitoringWakeTimer(state, runId);
@@ -11974,9 +12293,44 @@ export class RunManager {
       && (state.stallParked === true || this.store.getRun(runId)?.dispatch?.parentRunId === undefined);
   }
 
-  /** The record keeps its status, steps and question; only the "no process" fact is stamped. */
+  /** The record keeps its status, steps and question; only the "no process" fact is stamped. A
+   *  park that waits on nobody and cannot rest (read-only, PR ended) settles at once. */
   private parkIdleClosed(runId: string, at: string): void {
     this.store.updateRun(runId, { idleClosedAt: at });
+    this.settleQuietWait(runId, true);
+  }
+
+  /**
+   * Settle an idle park `done` when `quietWaitSettle` says it waits on nobody: every exit of a
+   * no-process wait that is not a user action (spec 2026-11-04 § Revision 2026-12-18). The steps,
+   * events and session stay, so a message reopens it as Continue does. `owned`: the caller is the
+   * session's own turn end, still registered as active.
+   */
+  private settleQuietWait(runId: string, owned = false): boolean {
+    const run = this.store.getRun(runId);
+    if (!run || (!owned && (this.active.has(runId) || this.starting.has(runId) || this.lifecycle.isBlocked(runId)))) return false;
+    // A parent still waits on its children's reports, even when nobody else is waiting on it.
+    if (this.hasInFlightChildren(runId)) return false;
+    const reason = quietWaitSettle(run, Date.now());
+    if (!reason) return false;
+    const at = new Date().toISOString();
+    for (const step of run.steps) {
+      if (step.status === 'waiting' || step.status === 'running') this.store.updateStep(runId, step.id, { status: 'done', finishedAt: at });
+    }
+    this.store.updateRun(runId, { status: 'done', completionReason: 'completed', finishedAt: at, currentStepId: undefined, quietSettledAt: at });
+    this.store.appendEvent(runId, { type: 'lifecycle', message: QUIET_WAIT_NOTES[reason] });
+    this.waiting.delete(runId);
+    return true;
+  }
+
+  /** Settle every idle park that waits on nobody; at boot, on the retention cadence and when a PR ends. */
+  settleQuietWaits(): number {
+    if (this.disposed || trialMode()) return 0;
+    let settled = 0;
+    for (const run of this.store.listRuns()) {
+      if (isIdleParked(run) && this.settleQuietWait(run.id)) settled += 1;
+    }
+    return settled;
   }
 
   /**
@@ -12380,6 +12734,96 @@ export class RunManager {
       message: `context was compacted mid-task — continuing on the same thread (${state.compactionContinues}/${MAX_COMPACTION_CONTINUES})`,
     });
     return true;
+  }
+
+  /**
+   * Whether a manager follows this run right now, so its chat has no reader. Followed means the
+   * server's probe says so (managers on, a follow on the run or its root); `startedByManager`
+   * alone is not enough (an unfollowed task, `CEZ_MANAGERS=0`, a headless run). A dispatched
+   * subtask answers to its parent task, never to the manager.
+   */
+  private isManagedRun(run: RunRecord): boolean {
+    if (run.dispatch?.parentRunId !== undefined || isReadOnlyRun(run)) return false;
+    try {
+      return this.followedProbe?.(run.id) === true;
+    } catch {
+      return false;
+    }
+  }
+
+  private isManagedRunId(runId: string): boolean {
+    const run = this.store.getRun(runId);
+    return run !== undefined && this.isManagedRun(run);
+  }
+
+  /** Server wiring: answers whether any manager follows the run (spec 2026-10-31-managers § Followed tasks). */
+  setFollowedProbe(probe: ((runId: string) => boolean) | undefined): void {
+    this.followedProbe = probe;
+  }
+
+  /**
+   * A managed run's turn would park `waiting` on prose alone. Both turn-end handlers call this
+   * after every marker, the autonomous nudge and the compaction continue had their say: the first
+   * time it nudges the agent to finish or ask (`continued`), the second time it hands back a card
+   * the caller parks on exactly like a `CEZ:ASK`, so the manager hears a question it can relay.
+   *
+   * Inert for a session that takes no messages (one-shot print mode, Cursor): its turn end is its
+   * end, so it settles as before instead of parking on a card. The safety brakes (continue budget,
+   * empty-turn breaker, supervised cap) skip the nudge and go straight to the card.
+   */
+  private settleUnmarkedTurn(runId: string, state: ActiveRun, stepId: string, lastText: string): { continued: boolean; ask: AskRequest | null } {
+    const none = { continued: false, ask: null };
+    const run = this.store.getRun(runId);
+    const session = state.session;
+    if (!run || !session?.open || state.cancelled || session.acceptsMessages === false || state.readOnly) return none;
+    if (!this.isManagedRun(run)) return none;
+    if (!state.unmarkedNudged) {
+      state.unmarkedNudged = true;
+      const supervising = this.supervisedChildCount(runId) > 0;
+      const braked = !this.hasContinueBudget(state, supervising) || (state.emptyTurnStreak ?? 0) >= MAX_CONSECUTIVE_EMPTY_TURNS;
+      if (!braked) {
+        // A session that refuses the nudge cannot take the card's answer either.
+        if (!session.sendMessage([{ type: 'text', text: UNMARKED_TURN_NUDGE }])) return none;
+        this.store.appendEvent(runId, {
+          type: 'note',
+          stepId,
+          message: `turn ended without finishing or asking — asked the agent to finish, raise a question card, or keep working (${this.spendContinue(state, supervising)})`,
+        });
+        return { continued: true, ask: null };
+      }
+    }
+    this.store.appendEvent(runId, { type: 'note', stepId, message: 'turn ended without finishing or asking — raised a question for the manager instead of waiting in the chat' });
+    return { continued: false, ask: unmarkedTurnAsk(unmarkedExcerpt(lastText)) };
+  }
+
+  /**
+   * Tasks parked on prose before this rule existed (or before a manager followed them): each managed
+   * one gets the same question card a live unmarked turn would, so its manager hears a question it
+   * can relay and the answer resumes it. Idempotent: a wait with a card is no longer unmarked.
+   */
+  surfaceUnmarkedWaits(only?: string): number {
+    if (this.disposed || trialMode()) return 0;
+    let raised = 0;
+    const runs = only === undefined ? this.store.listRuns() : [this.store.getRun(only)].filter((run): run is RunRecord => run !== undefined);
+    for (const run of runs) {
+      if (!isUnmarkedWait(run) || !this.isManagedRun(run)) continue;
+      const state = this.active.get(run.id);
+      const live = state?.session?.open === true && state.session.acceptsMessages !== false && !state.cancelled;
+      // Only a wait an answer can reach: a live session, or an idle park a message reopens.
+      if (!live && !(isIdleParked(run) && !this.active.has(run.id))) continue;
+      const ask = unmarkedTurnAsk(unmarkedExcerpt(finalAssistantText(this.dataDir, run.id) ?? ''));
+      const stepId = live ? state?.currentStepId : undefined;
+      const sink: UiEventSink = live && stepId ? this.makeUiSink(run.id, stepId) : new UiEventSink({
+        persist: (event) => this.store.appendEvent(run.id, event),
+        emitLive: (event) => this.store.emitEphemeral(run.id, event),
+      });
+      const attentionRequest = this.recordAsk(run.id, sink, ask);
+      if (live) state!.askPark = 'waiting';
+      this.store.updateRun(run.id, { attentionRequest, ...(live ? { askParked: true } : {}) });
+      this.store.appendEvent(run.id, { type: 'note', message: 'waiting without a question — raised one for the manager' });
+      raised += 1;
+    }
+    return raised;
   }
 
   private armIdleTimer(runId: string, state: ActiveRun): void {

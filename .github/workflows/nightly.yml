@@ -32,6 +32,8 @@ jobs:
   nightly:
     name: Publish nightly to npm
     runs-on: ubuntu-latest
+    # 15m bounded poll + 60s grace for an in-flight main CI run, plus headroom for
+    # npm ci, build, packaged E2E and publish so a publish is never killed mid-flight.
     timeout-minutes: 30
     # A scheduled run always uses the default branch; this also pins the manual
     # dispatch to main, so a nightly can never be cut from a feature branch.
@@ -40,6 +42,7 @@ jobs:
     if: github.repository == 'open-mercato/cezar' && github.ref == 'refs/heads/main'
     permissions:
       contents: read
+      actions: read # verify main's tip passed ci.yml before publishing
       id-token: write # npm provenance attestation
 
     steps:
@@ -83,41 +86,42 @@ jobs:
           cache: npm
           registry-url: https://registry.npmjs.org
 
-      - name: Install dependencies
+      # Every push to main already runs the full sharded suite in ci.yml (typecheck,
+      # unit suites, build, packaged CLI, cross-platform). Re-running the full suite
+      # serially here exceeded the job timeout; instead, confirm ci.yml succeeded for
+      # this exact commit (polling briefly if still in flight) so provenance still
+      # attests main's tip, and fail the job whenever CI is not green so an
+      # unpublished nightly never looks green.
+      - name: Verify main CI is green
+        id: ci
         if: steps.decide.outputs.publish == 'true'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/nightly-ci-gate.mjs
+
+      - name: Install dependencies
+        if: steps.decide.outputs.publish == 'true' && steps.ci.outputs.ok == 'true'
         run: npm ci
 
-      # A nightly is an installable build, not a preview of a proposal — it carries
-      # the same gate as a release. main is protected and every commit on it passed
-      # ci.yml already, but the trunk can still go red through the calendar alone (a
-      # dependency's new major, an expired fixture), and a broken `@nightly` is worse
-      # than a missing one.
-      - name: Verify before publishing
-        if: steps.decide.outputs.publish == 'true'
-        run: |
-          npm run typecheck
-          npm run test:unit
-          npm test
-
       - name: Build application
-        if: steps.decide.outputs.publish == 'true'
+        if: steps.decide.outputs.publish == 'true' && steps.ci.outputs.ok == 'true'
         run: npm run build
 
       # Public releases report telemetry under the real service; every other build uses the
       # development id hard-coded in packages/cezar/src/telemetry.ts.
       - name: Stamp telemetry service
-        if: steps.decide.outputs.publish == 'true'
+        if: steps.decide.outputs.publish == 'true' && steps.ci.outputs.ok == 'true'
         env:
           CEZ_TELEMETRY_SERVICE: ${{ secrets.CEZ_TELEMETRY_SERVICE }}
         run: node packages/cezar/scripts/stamp-telemetry-service.mjs
 
       - name: Run packaged CLI E2E tests
-        if: steps.decide.outputs.publish == 'true'
+        if: steps.decide.outputs.publish == 'true' && steps.ci.outputs.ok == 'true'
         run: npm run test:package
 
       - name: Publish nightly
         id: nightly
-        if: steps.decide.outputs.publish == 'true'
+        if: steps.decide.outputs.publish == 'true' && steps.ci.outputs.ok == 'true'
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           # The channel is requested BY NAME, never inferred from the event — that is
@@ -131,27 +135,67 @@ jobs:
         if: always() && steps.decide.outputs.publish != ''
         env:
           PUBLISH: ${{ steps.decide.outputs.publish }}
+          CI_OK: ${{ steps.ci.outputs.ok }}
+          CI_REASON: ${{ steps.ci.outputs.reason }}
+          CI_CONCLUSION: ${{ steps.ci.outputs.conclusion }}
+          CI_RUN_URL: ${{ steps.ci.outputs.run_url }}
+          CI_WAITED_MINUTES: ${{ steps.ci.outputs.waited_minutes }}
           ATTEMPTED: ${{ steps.nightly.outputs.attempted }}
           RESULT: ${{ steps.nightly.outputs.result }}
         run: |
           if [ "$PUBLISH" != "true" ]; then
             {
-              echo "## 🌙 Nightly skipped"
+              echo "## 🌙 Nightly skipped — nothing published"
               echo ""
-              echo "\`main\` has not moved in the last 24 hours — the current \`nightly\` tag is already this build."
+              echo "Nothing was published because \`main\` has not moved in the last 24 hours — the current \`nightly\` tag is already this build."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if [ "$CI_OK" = "false" ]; then
+            SHORT_SHA="${GITHUB_SHA:0:12}"
+            {
+              echo "## ❌ Nightly NOT published"
+              echo ""
+              case "$CI_REASON" in
+                superseded)
+                  echo "CI (\`ci.yml\`) for \`main\` at \`$SHORT_SHA\` was cancelled (superseded by a newer push to \`main\`)."
+                  ;;
+                failed)
+                  echo "CI (\`ci.yml\`) for \`main\` at \`$SHORT_SHA\` finished with \`$CI_CONCLUSION\`."
+                  ;;
+                timed_out)
+                  WAITED="${CI_WAITED_MINUTES:-0}"
+                  echo "CI (\`ci.yml\`) for \`main\` at \`$SHORT_SHA\` was still \`$CI_CONCLUSION\` after waiting $WAITED minute(s)."
+                  ;;
+                no_run)
+                  echo "No \`ci.yml\` push run was found for \`main\` at \`$SHORT_SHA\` (missing or only ran for a different commit)."
+                  ;;
+                *)
+                  echo "CI (\`ci.yml\`) for \`main\` at \`$SHORT_SHA\` is not green (\`$CI_REASON\`)."
+                  ;;
+              esac
+              if [ -n "$CI_RUN_URL" ]; then
+                echo ""
+                echo "- CI run: $CI_RUN_URL"
+              fi
             } >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           if [ "$ATTEMPTED" != "true" ]; then
-            echo "## 🌙 Nightly did not publish (see the job log)" >> "$GITHUB_STEP_SUMMARY"
+            echo "## ❌ Nightly NOT published (see the job log)" >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           node - <<'EOF' >> "$GITHUB_STEP_SUMMARY"
           const r = JSON.parse(process.env.RESULT);
+          const shortSha = (process.env.GITHUB_SHA || '').slice(0, 12);
           console.log(`## 🌙 Nightly ${r.dryRun ? 'dry run (NPM_TOKEN not configured)' : 'published'}`);
           console.log('');
           console.log(`- Version: \`${r.version}\``);
           console.log(`- Dist-tag: \`${r.distTag}\``);
+          if (shortSha) {
+            const ciLink = process.env.CI_RUN_URL ? ` ([CI run](${process.env.CI_RUN_URL}))` : '';
+            console.log(`- Commit: \`${shortSha}\`${ciLink}`);
+          }
           console.log(`- Packages: \`${r.runAliasName}\` / \`${r.aliasName}\` → \`${r.rootName}\` → \`${r.apiClientName}\``);
           console.log('');
           console.log('```bash');

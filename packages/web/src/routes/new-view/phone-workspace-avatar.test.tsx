@@ -22,7 +22,6 @@ vi.mock('./phone-questions', () => ({
   usePhoneQuestions: () => ({ goals: [], cards: [], loading: false }),
   phoneGoals: () => [],
 }))
-vi.mock('./todos-model', () => ({ openTodoGroups: () => [] }))
 vi.mock('./workspace-index', () => ({
   useWorkspaceIndex: () => ({
     loading: false,

@@ -349,7 +349,8 @@ export const queryKeys = {
   githubComments: (kind: 'issue' | 'pr', number: number) =>
     [queryScope(), 'github', 'comments', kind, number] as const,
   githubMergeState: (number: number) => [queryScope(), 'github', 'merge-state', number] as const,
-  githubReviewComments: (number: number) => [queryScope(), 'github', 'review-comments', number] as const,
+  githubReviewComments: (number: number, head?: string) =>
+    [queryScope(), 'github', 'review-comments', number, ...(head === undefined ? [] : [head])] as const,
   get openTargets() {
     return [queryScope(), 'open-targets'] as const
   },
@@ -1368,11 +1369,12 @@ export function useOpenTargets() {
 }
 
 /** The authoritative run list. */
-export function useRuns<TData = ApiRun[]>(select?: (runs: ApiRun[]) => TData) {
+export function useRuns<TData = ApiRun[]>(select?: (runs: ApiRun[]) => TData, enabled = true) {
   return useQuery({
     queryKey: queryKeys.runs.list(),
     queryFn: ({ signal }) => getRuns({ signal }),
     select,
+    enabled,
   })
 }
 
@@ -1611,8 +1613,15 @@ export function useRunChanges(id: string | undefined, live = false) {
     // task's Changes tab re-fetches instead of serving the last, possibly-empty snapshot.
     refetchOnWindowFocus: true,
     staleTime: 0,
+    // A diff fetched moments ago (a branch row's hover prefetch) is not recomputed on mount,
+    // unless something invalidated it since (a `false` here would skip even that refetch).
+    refetchOnMount: (query) =>
+      query.state.isInvalidated || Date.now() - query.state.dataUpdatedAt > CHANGES_REUSE_MS,
   })
 }
+
+/** How long a just-fetched diff serves a mounting Changes view without a second `git diff`. */
+export const CHANGES_REUSE_MS = 5_000
 
 /** What the run's worktree has not published yet — the header's one git button reads it on
  *  every tab, so it is the cheap `git status` answer rather than `/changes` and its patches.
@@ -2623,15 +2632,45 @@ export function useGithubPrMergeState(number: number | undefined, enabled = true
 }
 
 /** A merge card's conflicts and push access; polled while a resolve runs (`everyMs`). Failure is silent. */
-export function useMergeCardState(projectId: string, number: number, everyMs: number | false = false) {
+export function useMergeCardState(projectId: string, number: number, everyMs: number | false = false, enabled = true) {
   return useQuery({
-    queryKey: ['merge-card-state', projectId, number] as const,
+    queryKey: mergeCardStateKey(projectId, number),
     queryFn: ({ signal }) => getMergeCardState(projectId, number, { signal }),
+    enabled,
     staleTime: 30_000,
     refetchOnMount: 'always',
     refetchInterval: everyMs,
     retry: false,
   })
+}
+
+const mergeCardStateKey = (projectId: string, number: number) => ['merge-card-state', projectId, number] as const
+
+/** The newest refresh per client and card, so an older refresh=1 read finishing last never wins.
+ *  Never reset: a restarted count could match an older read still in flight. */
+const mergeCardRefreshes = new WeakMap<QueryClient, Map<string, number>>()
+
+/**
+ * Read a merge card's state past every server cache and put it in the card's query, newer than
+ * whatever prompted it (#2922: the chip saw the PR change). Only the newest refresh may write; a
+ * failed one leaves the cache alone, but restarts a first read the cancel stopped.
+ */
+export async function refreshMergeCardState(client: QueryClient, projectId: string, number: number): Promise<void> {
+  const key = mergeCardStateKey(projectId, number)
+  const id = hashKey(key)
+  const seqs = mergeCardRefreshes.get(client) ?? new Map<string, number>()
+  mergeCardRefreshes.set(client, seqs)
+  const seq = (seqs.get(id) ?? 0) + 1
+  seqs.set(id, seq)
+  // An older, cache-served read in flight must not land after this one.
+  await client.cancelQueries({ queryKey: key, exact: true })
+  try {
+    const answer = await getMergeCardState(projectId, number, { refresh: true })
+    if (seqs.get(id) === seq) client.setQueryData(key, answer)
+  } catch {
+    // Silent, like the query itself; a card left with no answer at all asks again.
+    if (seqs.get(id) === seq && client.getQueryData(key) === undefined) void client.invalidateQueries({ queryKey: key, exact: true })
+  }
 }
 
 /** A merge card's live head (#2769): refetched whenever the card mounts again. Failure is silent. */
@@ -2730,6 +2769,8 @@ export interface ReferenceStatusEntry {
   /** What the forge says this number IS, when it is not what the chip asked for: `#2104` asked as
    *  an issue that is really a pull request. Absent = the asked kind, or nothing known. */
   kind?: 'PR' | 'Issue'
+  /** Only on `ready`: when that answer arrived (epoch ms), so a reader can tell it from an older one. */
+  at?: number
 }
 
 export type ReferenceStatusLookup = (ref: ReferenceStatusRequest) => ReferenceStatusEntry
@@ -2947,6 +2988,7 @@ export function useReferenceStatuses(
               ...((conflicting ?? rememberedConflict) ? { conflicting: true } : {}),
               ...(!result.isError && data.mergeReady?.[ref.number] ? { mergeReadyUrl: data.mergeReady[ref.number] } : {}),
               ...(kind ? { kind } : {}),
+              at: result.dataUpdatedAt,
             })
           } else {
             map.set(key, { state: 'unknown', ...(remembered ? { status: remembered } : {}), ...kindOf })
@@ -3030,12 +3072,13 @@ export function reviewCommentsRefetchAfter(data: GithubReviewCommentsData | unde
 
 /** A PR's inline review comments for the task Changes tab; idle without a PR. */
 export function useGithubReviewComments(number: number | undefined, requireHead?: string) {
-  // A PR whose head is not the task's branch (one it reviewed) is asked once, never polled.
+  // A PR whose head is not the task's branch (one it reviewed) is asked once, never polled; the
+  // server checks the head before it fetches any comment.
   const recheck = (data: GithubReviewCommentsData | undefined) =>
-    requireHead !== undefined && data && data.headRef !== requireHead ? null : reviewCommentsRefetchAfter(data)
+    requireHead !== undefined && data?.headRef !== undefined && data.headRef !== requireHead ? null : reviewCommentsRefetchAfter(data)
   return useQuery({
-    queryKey: queryKeys.githubReviewComments(number ?? 0),
-    queryFn: ({ signal }) => getGithubReviewComments(number as number, { signal }),
+    queryKey: queryKeys.githubReviewComments(number ?? 0, requireHead),
+    queryFn: ({ signal }) => getGithubReviewComments(number as number, { signal }, requireHead),
     enabled: number !== undefined,
     // GitHub pushes the cockpit nothing, so like `useReferenceStatuses` this polls — on the
     // server's `recheckAfterMs`, never a constant here; `null` (merged PR, no gh) stops it.
@@ -3047,13 +3090,13 @@ export function useGithubReviewComments(number: number | undefined, requireHead?
 }
 
 /** Reply in a review thread; the reply joins the cached list at once, ahead of the next recheck. */
-export function useReplyToGithubReviewComment(number: number | undefined) {
+export function useReplyToGithubReviewComment(number: number | undefined, requireHead?: string) {
   const queryClient = useQueryClient()
   return useMutation({
     mutationFn: ({ commentId, body }: { commentId: number; body: string }) =>
       replyToGithubReviewComment(number as number, commentId, body),
     onSuccess: ({ comment }) => {
-      queryClient.setQueryData<GithubReviewCommentsData>(queryKeys.githubReviewComments(number ?? 0), (data) =>
+      queryClient.setQueryData<GithubReviewCommentsData>(queryKeys.githubReviewComments(number ?? 0, requireHead), (data) =>
         data && !data.comments.some((c) => c.id === comment.id) ? { ...data, comments: [...data.comments, comment] } : data,
       )
     },

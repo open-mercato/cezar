@@ -160,6 +160,23 @@ describe('buildChildEnv — least-privilege child env (#427)', () => {
  * resolved — every run on win32 broke. Matching is case-insensitive; the
  * original spelling must survive, because Windows tooling reads `Path`.
  */
+describe('buildChildEnv — antigravity over SSH (#2937)', () => {
+  const env = {
+    SSH_CONNECTION: '10.0.0.2 50000 10.0.0.1 22',
+    SSH_CLIENT: '10.0.0.2 50000 22',
+    SSH_TTY: '/dev/pts/0',
+  };
+
+  // agy chooses its token store from these; without them an SSH sign-in looks signed out.
+  it('forwards the SSH session indicators to antigravity', () => {
+    expect(buildChildEnv({ backend: 'antigravity', source: env })).toEqual(env);
+  });
+
+  it('keeps them from other backends', () => {
+    expect(buildChildEnv({ backend: 'claude', source: env })).toEqual({});
+  });
+});
+
 describe('buildChildEnv — Windows-shaped env (#427 review)', () => {
   const WIN: NodeJS.ProcessEnv = {
     Path: 'C:\\Windows\\system32;C:\\Program Files\\nodejs',
