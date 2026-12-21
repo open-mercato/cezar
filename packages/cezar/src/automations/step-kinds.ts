@@ -8,6 +8,7 @@ import { AUTOMATION_RUN_STEPS_MAX, type AutomationScriptChange, type PreparePin 
 import { loadWorkflows } from '../workflows/load.ts';
 import { stepsIssue, type WorkflowDef, type WorkflowStepDef } from '../workflows/types.ts';
 import { STORE_PIN_PREFIX, readStoreFile, scriptsDir, sha256, storeHelpers } from './script-store.ts';
+import type { AutomationStore } from './store.ts';
 import type { AutomationDefinition } from './types.ts';
 
 export type RoutineStep = NonNullable<AutomationDefinition['task']['steps']>[number];
@@ -25,9 +26,26 @@ function interpreter(path: string): string {
   return 'bash';
 }
 
-/** The check command a script step runs: the stored file, with `$CEZ_SCRIPTS_DIR` set for its helpers. */
-export function scriptStepCommand(path: string, dir = scriptsDir()): string {
-  return `CEZ_SCRIPTS_DIR=${quote(dir)} ${interpreter(path)} ${quote(join(dir, path))}`;
+// A preceding agent step (or a queue wait) may outlive the approvals checked at launch.
+const verifyScriptFiles = `
+const { createHash } = require('node:crypto');
+const { readFileSync } = require('node:fs');
+for (const [file, approved] of JSON.parse(process.argv[1])) {
+  try {
+    if (approved && createHash('sha256').update(readFileSync(file)).digest('hex') === approved) continue;
+  } catch {}
+  console.error(file + ' is missing or changed since approval. Review the script in the routine.');
+  process.exit(1);
+}
+`;
+
+function scriptStepCommand(path: string, pins?: readonly PreparePin[]): string {
+  const dir = scriptsDir();
+  const script = `CEZ_SCRIPTS_DIR=${quote(dir)} ${interpreter(path)} ${quote(join(dir, path))}`;
+  if (!pins) return script;
+  const approved = new Map(pins.map(pin => [pin.path, pin.sha256]));
+  const files = [path, ...storeHelpers(path)].map(file => [join(dir, file), approved.get(STORE_PIN_PREFIX + file) ?? null]);
+  return `${quote(process.execPath)} -e ${quote(verifyScriptFiles)} ${quote(JSON.stringify(files))} && ${script}`;
 }
 
 const label = (step: RoutineStep) => step.name?.trim() || step.id;
@@ -36,7 +54,7 @@ const label = (step: RoutineStep) => step.name?.trim() || step.id;
  * The steps a run executes: script steps become check steps, workflow steps become that workflow's
  * steps as it is now. Throws, with the message the save or the run shows, when it cannot.
  */
-export async function expandRoutineSteps(root: string, steps: readonly RoutineStep[], workflows?: readonly WorkflowDef[]): Promise<WorkflowStepDef[]> {
+export async function expandRoutineSteps(root: string, steps: readonly RoutineStep[], workflows?: readonly WorkflowDef[], pins?: readonly PreparePin[]): Promise<WorkflowStepDef[]> {
   const catalog = steps.some(isWorkflow) ? workflows ?? (await loadWorkflows(root)).workflows : [];
   const firstIdOf = new Map<string, string>();
   const expanded: WorkflowStepDef[] = [];
@@ -46,7 +64,7 @@ export async function expandRoutineSteps(root: string, steps: readonly RoutineSt
     if (isScript(step)) {
       firstIdOf.set(step.id, step.id);
       expanded.push({
-        id: step.id, name: step.name ?? step.script.split('/').pop()!, command: scriptStepCommand(step.script),
+        id: step.id, name: step.name ?? step.script.split('/').pop()!, command: scriptStepCommand(step.script, pins),
         ...(step.timeoutMs !== undefined ? { timeoutMs: step.timeoutMs } : {}),
         ...(step.secrets ? { secrets: step.secrets } : {}),
       });
@@ -56,6 +74,7 @@ export async function expandRoutineSteps(root: string, steps: readonly RoutineSt
       const workflow = catalog.find((item) => item.name === step.workflow);
       if (!workflow) throw new Error(`Step "${label(step)}" runs workflow "${step.workflow}", which this project does not have.`);
       if (workflow.graph) throw new Error(`Step "${label(step)}" runs workflow "${step.workflow}", a graph workflow, which cannot run as a step.`);
+      if (!workflow.steps.length) throw new Error(`Step "${label(step)}" runs workflow "${step.workflow}", which has no steps.`);
       const ids = new Map(workflow.steps.map((inner) => [inner.id, `${step.id}.${inner.id}`]));
       firstIdOf.set(step.id, ids.get(workflow.steps[0]!.id)!);
       for (const one of workflow.steps) {
@@ -146,4 +165,19 @@ export function stepsRunKey(steps: readonly RoutineStep[] | undefined): string {
 
 export function stepsRunCommands(steps: readonly RoutineStep[] | undefined): boolean {
   return stepsRunKey(steps) !== '[]';
+}
+
+/** Publish an approval hold against the same revision the launch inspected. */
+export function pauseChangedSteps(store: AutomationStore, definition: AutomationDefinition, change: Omit<AutomationScriptChange, 'at'>): number {
+  const current = store.get(definition.id);
+  if (!current || current.revision !== definition.revision) return definition.revision;
+  const publish = (next: AutomationDefinition) => store.setState(next.id, state => ({
+    ...state, revision: next.revision, scriptChange: { ...change, at: new Date().toISOString() },
+  }));
+  if (!current.enabled) {
+    publish(current);
+    return current.revision;
+  }
+  const { id, revision, createdAt: _createdAt, updatedAt: _updatedAt, ...editable } = current;
+  return store.update(id, revision, { ...editable, enabled: false }, publish).revision;
 }

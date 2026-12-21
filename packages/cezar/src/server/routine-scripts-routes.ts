@@ -44,8 +44,9 @@ import {
 } from '../automations/script-store.ts';
 import { approveStoreScripts, carryScriptPins, storeScriptFiles } from '../automations/prepare.ts';
 import type { PrepareLifecycle } from '../automations/prepare-lifecycle.ts';
-import { approveStepScripts, stepScriptFiles } from '../automations/step-kinds.ts';
+import { approveStepScripts, stepScriptFiles, type RoutineStep } from '../automations/step-kinds.ts';
 import type { AutomationDefinition } from '../automations/types.ts';
+import type { WorkflowStepDef } from '../workflows/types.ts';
 import { AGENT_HEADER, fromAgent, SCRIPT_REMOTE_REFUSAL } from './prepare-automation-routes.ts';
 import type { ProjectContext } from './project-context.ts';
 import { jsonZodValidator, queryZodValidator } from './validators.ts';
@@ -77,8 +78,8 @@ export function routineScriptsRoutes(deps: RoutineScriptsRouteDeps) {
       if (!scriptWritesAllowed()) return c.json({ error: SCRIPT_REMOTE_REFUSAL }, 409);
       const project = c.get('project');
       const key = storeProjectKey(await scripts.projectKey(project));
-      const routines = project.automationStore.list().filter((a) => a.prepare || stepScriptFiles(a.task.steps).length).map((a) => ({
-        id: a.id, name: a.name, enabled: a.enabled, refs: [...(a.prepare ? prepareScriptRefs(a.prepare.run, project.root) : []), ...stepScriptRefs(a)],
+      const routines = project.automationStore.list().filter((a) => a.prepare || stepScriptFiles(a.task.steps).length || projectScriptSteps(a, project.root).length).map((a) => ({
+        id: a.id, name: a.name, enabled: a.enabled, refs: [...(a.prepare ? prepareScriptRefs(a.prepare.run, project.root) : []), ...stepScriptRefs(a), ...projectScriptSteps(a, project.root).flatMap(step => prepareScriptRefs(step.command, project.root))],
       }));
       const files = (await storeFiles()).filter((f) => f.path.startsWith(`${key}/`) || f.path.startsWith('tests/')).map((f) => ({
         ...f, routines: routines.filter((r) => r.refs.some((ref) => ref.kind === 'store' && ref.path === f.path)).map(({ id, name, enabled }) => ({ id, name, enabled })),
@@ -129,8 +130,8 @@ export function routineScriptsRoutes(deps: RoutineScriptsRouteDeps) {
       if (!scriptWritesAllowed()) return c.json({ error: SCRIPT_REMOTE_REFUSAL }, 409);
       const project = c.get('project');
       const automation = project.automationStore.get(c.req.valid('query').id);
-      if (!automation || !runsAnyScript(automation)) return c.json({ error: 'This routine runs no script.' }, 404);
-      const found = await copiesOf(project, routineCommand(automation));
+      if (!automation || !runsAnyScript(automation, project.root)) return c.json({ error: 'This routine runs no script.' }, 404);
+      const found = await copiesOf(project, routineCommand(automation, project.root));
       return c.json(found ?? { path: '', copies: [] }, 200);
     })
     .post('/routine-scripts/restore', jsonZodValidator(routineScriptRestoreInputSchema.extend({ id: z.string().min(1).max(200) })), async (c) => {
@@ -139,8 +140,8 @@ export function routineScriptsRoutes(deps: RoutineScriptsRouteDeps) {
       const project = c.get('project');
       const { id, copyId } = c.req.valid('json');
       const automation = project.automationStore.get(id);
-      if (!automation || !runsAnyScript(automation)) return c.json({ error: 'This routine runs no script.' }, 404);
-      const found = await copiesOf(project, routineCommand(automation));
+      if (!automation || !runsAnyScript(automation, project.root)) return c.json({ error: 'This routine runs no script.' }, 404);
+      const found = await copiesOf(project, routineCommand(automation, project.root));
       const copy = found?.copies.find((x) => x.id === copyId);
       if (!found || !copy) return c.json({ error: 'That copy is no longer there.' }, 409);
       try {
@@ -152,16 +153,16 @@ export function routineScriptsRoutes(deps: RoutineScriptsRouteDeps) {
           const saved = await saveRoutine(project, automation, next, steps ? approveStepScripts(automation.stepPins, { [found.path]: copy.sha256 }) : automation.stepPins);
           return c.json({ ok: true as const, revision: saved.revision }, 200);
         }
-        if (!next) return c.json({ error: 'That copy could not be restored.' }, 409);
-        {
-          const adopted = await adoptPrepareScripts(next, { root: project.root, project: await scripts.projectKey(project), author: { kind: 'you', label: 'you' }, copy: { path: found.path, copy }, strict: true });
-          const restored = adopted.moves.find((move) => move.from === found.path);
-          if (!restored) return c.json({ error: 'That copy could not be restored.' }, 409);
-          // The picked copy is approved by this click; every other moved script keeps the approval it had.
-          const picked = adopted.moves.filter((move) => move === restored || move.of === restored.to);
-          next = approveStoreScripts(carryScriptPins(adopted.prepare, adopted.moves), Object.fromEntries(picked.map((move) => [move.to, move.sha256])));
+        const options = { root: project.root, project: await scripts.projectKey(project), author: { kind: 'you' as const, label: 'you' }, copy: { path: found.path, copy }, strict: true };
+        const steps = projectScriptSteps(automation, project.root).filter(step =>
+          prepareScriptRefs(step.command, project.root).some(ref => ref.kind === 'project' && ref.path === found.path));
+        if (next && prepareScriptRefs(next.run, project.root).some(ref => ref.kind === 'project' && ref.path === found.path)) {
+          const adopted = await adoptPrepareScripts(next, options);
+          if (!adopted.moves.some(move => move.from === found.path)) return c.json({ error: 'That copy could not be restored.' }, 409);
+          next = approveStoreScripts(carryScriptPins(adopted.prepare, adopted.moves), Object.fromEntries(adopted.moves.map(move => [move.to, move.sha256])));
         }
-        const saved = await saveRoutine(project, automation, next);
+        const migrated = await moveStepScripts(automation, steps, options);
+        const saved = await saveRoutine(project, migrated.automation, next);
         return c.json({ ok: true as const, revision: saved.revision }, 200);
       } catch (error) {
         return c.json({ error: error instanceof Error ? error.message : String(error) }, 409);
@@ -176,13 +177,19 @@ export function routineScriptsRoutes(deps: RoutineScriptsRouteDeps) {
       const result: RoutineScriptMigrateResponse = { moved: [], failed: [] };
       for (const id of c.req.valid('json').ids) {
         const automation = project.automationStore.get(id);
-        if (!automation?.prepare || !runsProjectScript(automation.prepare.run, project.root)) { result.failed.push({ id, error: 'Nothing to move.' }); continue; }
+        if (!automation) { result.failed.push({ id, error: 'Nothing to move.' }); continue; }
+        const steps = projectScriptSteps(automation, project.root);
+        const prepare = automation.prepare && runsProjectScript(automation.prepare.run, project.root) ? automation.prepare : undefined;
+        if (!prepare && !steps.length) { result.failed.push({ id, error: 'Nothing to move.' }); continue; }
         try {
-          const adopted = await adoptPrepareScripts(automation.prepare, { root: project.root, project: key, author: { kind: 'you', label: 'you' }, strict: true });
-          if (!adopted.moved.length) { result.failed.push({ id, error: `Missing: ${adopted.missing.join(', ')}. Restore it from the routine.` }); continue; }
-          // Moving approves nothing: each script keeps the approval it had (review of #3043).
-          await saveRoutine(project, automation, carryScriptPins(adopted.prepare, adopted.moves));
-          result.moved.push({ id, paths: adopted.moved });
+          const options = { root: project.root, project: key, author: { kind: 'you' as const, label: 'you' }, strict: true };
+          const adopted = prepare ? await adoptPrepareScripts(prepare, options) : undefined;
+          const migrated = await moveStepScripts(automation, steps, options);
+          const paths = [...(adopted?.moved ?? []), ...migrated.paths];
+          if (!paths.length) { result.failed.push({ id, error: `Missing: ${[...(adopted?.missing ?? []), ...migrated.missing].join(', ')}. Restore it from the routine.` }); continue; }
+          // Prepare scripts carry their earlier pins. A plain command gets pins for the file the user just moved.
+          await saveRoutine(project, migrated.automation, adopted ? carryScriptPins(adopted.prepare, adopted.moves) : automation.prepare);
+          result.moved.push({ id, paths });
         } catch (error) {
           result.failed.push({ id, error: error instanceof Error ? error.message : String(error) });
         }
@@ -264,14 +271,52 @@ function stepScriptRefs(automation: AutomationDefinition): RoutineScriptRef[] {
   return stepScriptFiles(automation.task.steps).map((path) => ({ kind: 'store' as const, path, exists: Boolean(readStoreFile(path)) }));
 }
 
-function runsAnyScript(automation: AutomationDefinition): boolean {
-  return Boolean(automation.prepare) || stepScriptFiles(automation.task.steps).length > 0;
+function runsAnyScript(automation: AutomationDefinition, root: string): boolean {
+  return Boolean(automation.prepare) || stepScriptFiles(automation.task.steps).length > 0 || projectScriptSteps(automation, root).length > 0;
 }
 
 /** The commands a routine runs, as one string the ref finder reads: its prepare, then its script steps. */
-function routineCommand(automation: AutomationDefinition): string {
+function routineCommand(automation: AutomationDefinition, root: string): string {
   const steps = (automation.task.steps ?? []).flatMap((step) => 'script' in step && typeof step.script === 'string' ? [routineScriptCommand(step.script)] : []);
-  return [automation.prepare?.run ?? '', ...steps].filter(Boolean).join('\n');
+  return [automation.prepare?.run ?? '', ...steps, ...projectScriptSteps(automation, root).map(step => step.command)].filter(Boolean).join('\n');
+}
+
+type CommandStep = WorkflowStepDef & { command: string };
+
+/** A single script invocation can migrate without changing arguments or shell behavior. */
+function projectScriptSteps(automation: AutomationDefinition, root: string): CommandStep[] {
+  return (automation.task.steps ?? []).filter((step): step is CommandStep => {
+    if (!('command' in step) || !step.command || step.onFail) return false;
+    const invocation = /^(bash|node|python3)\s+(?:"([\w./-]+)"|'([\w./-]+)'|([\w./-]+))$/.exec(step.command.trim());
+    if (!invocation) return false;
+    const path = invocation[2] ?? invocation[3] ?? invocation[4] ?? '';
+    const interpreter = /\.(?:m|c)?js$/.test(path) ? 'node' : path.endsWith('.py') ? 'python3' : 'bash';
+    return invocation[1] === interpreter && runsProjectScript(step.command, root);
+  });
+}
+
+async function moveStepScripts(automation: AutomationDefinition, steps: CommandStep[], options: Parameters<typeof adoptPrepareScripts>[1]) {
+  const paths: string[] = [];
+  const missing: string[] = [];
+  const replacements = new Map<string, RoutineStep>();
+  const approved: Record<string, string> = {};
+  for (const step of steps) {
+    const adopted = await adoptPrepareScripts({ run: step.command }, options);
+    missing.push(...adopted.missing);
+    const script = adopted.moved[0];
+    if (!script) continue;
+    paths.push(script);
+    for (const move of adopted.moves) approved[move.to] = move.sha256;
+    const { id, name, timeoutMs, secrets } = step;
+    replacements.set(id, { id, name, timeoutMs, secrets, script });
+  }
+  return {
+    automation: paths.length ? {
+      ...automation, task: { ...automation.task, steps: automation.task.steps?.map(step => replacements.get(step.id) ?? step) },
+      stepPins: approveStepScripts(automation.stepPins, approved),
+    } : automation,
+    paths, missing,
+  };
 }
 
 export type RoutineScriptsRoutes = ReturnType<typeof routineScriptsRoutes>;

@@ -7,7 +7,7 @@ import { getSkillsForProject } from '@/api/client'
 import { useRoutineScripts } from '@/api/routine-scripts'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { Select, SelectContent, SelectItem, SelectSeparator, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
 import { toast } from '@/components/ui/toaster'
 import { scopeTo } from '@/lib/project-router'
@@ -20,6 +20,7 @@ import { projectWorkflows, readRoutineAutomation, routineKeys, type Routine, typ
 /** What the pickers offer. `undefined` = still loading (or not available here). */
 export interface StepChoices {
   skills?: ReadonlyArray<{ name: string; description?: string }>
+  scriptsAvailable?: boolean
   scripts?: ReadonlyArray<{ path: string; note?: string }>
   workflows?: readonly WorkflowCatalogEntry[]
 }
@@ -91,15 +92,15 @@ export function expandedStepsIssue(steps: readonly AutomationStep[], workflows?:
 function withKind(step: AutomationStep, kind: AutomationStepKind, choices: StepChoices): AutomationStep {
   const base = { id: step.id, ...(step.name ? { name: step.name } : {}) }
   if (kind === 'script') return { ...base, script: '' }
-  if (kind === 'workflow') return { ...base, workflow: choices.workflows?.[0]?.name ?? 'quick-task' }
+  if (kind === 'workflow') return { ...base, workflow: choices.workflows?.find((workflow) => !workflow.graph)?.name ?? 'quick-task' }
   if (kind === 'command') return { ...base, command: '' }
   return { ...base, prompt: '{{task}}' }
 }
 
-/** A Prompt step with these skills: the first in `skill`, the rest in `skills`. */
+/** Remove the legacy singular field when editing the skill list. */
 function withSkills(step: AutomationStep, skills: string[]): AutomationStep {
   const { skill: _skill, skills: _skills, ...rest } = step as AutomationStep & { skill?: string; skills?: string[] }
-  return { ...rest, ...(skills[0] ? { skill: skills[0] } : {}), ...(skills.length > 1 ? { skills: skills.slice(1) } : {}) } as AutomationStep
+  return { ...rest, ...(skills.length ? { skills } : {}) }
 }
 
 /** What a save sends: names trimmed, a Prompt step without its own instructions runs the routine's `{{task}}`. */
@@ -109,7 +110,7 @@ function forSave(steps: readonly AutomationStep[]): RoutineTaskSteps {
     const { name: _name, ...rest } = step
     const named = (name ? { ...rest, name } : rest) as AutomationStep
     if (automationStepKind(named) !== 'prompt') return named
-    return { ...named, prompt: ownPrompt(named) || '{{task}}' } as AutomationStep
+    return { ...named, prompt: ownPrompt(named).trim() ? ownPrompt(named) : '{{task}}' }
   }) as RoutineTaskSteps
 }
 
@@ -126,15 +127,17 @@ const EDITOR_LINK = 'shrink-0 self-center text-xs text-muted-foreground underlin
  * first (Prompt, Script, Workflow, Command), then what that kind needs. Moving and editing save
  * with Save; Remove (pressed twice) saves at once. A failed save keeps the edit.
  */
-export function StepsEditor({ steps, choices, links, busy, onSave }: {
+export function StepsEditor({ steps, choices, links, busy, revision, onSave }: {
   steps: readonly AutomationStep[]
   choices: StepChoices
   links: StepLinks
   busy?: boolean
-  onSave: (steps: RoutineTaskSteps, done: string) => Promise<void>
+  revision?: number
+  onSave: (steps: RoutineTaskSteps, done: string, revision?: number) => Promise<void>
 }) {
   const [draft, setDraft] = useState<AutomationStep[] | null>(null)
   const [openId, setOpenId] = useState<string | null>(null)
+  const [baseRevision, setBaseRevision] = useState(revision)
   const [fresh, setFresh] = useState(false)
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
@@ -148,9 +151,10 @@ export function StepsEditor({ steps, choices, links, busy, onSave }: {
   const index = openId ? list.findIndex((step) => step.id === openId) : -1
   const open = index >= 0 ? list[index]! : null
   const close = () => { setDraft(null); setOpenId(null); setFresh(false); setError(''); setArmed(false) }
-  const start = (id: string) => { setDraft(steps.map((step) => ({ ...step }))); setOpenId(id); setFresh(false); setError(''); setArmed(false) }
+  const start = (id: string) => { setBaseRevision(revision); setDraft(steps.map((step) => ({ ...step }))); setOpenId(id); setFresh(false); setError(''); setArmed(false) }
   const add = () => {
     const step: AutomationStep = { id: nextId(steps), prompt: '{{task}}' }
+    setBaseRevision(revision)
     setDraft([...steps, step]); setOpenId(step.id); setFresh(true); setError(''); setArmed(false)
   }
   const change = (next: AutomationStep) => setDraft((current) => (current ?? [...steps]).map((step) => (step.id === next.id ? next : step)))
@@ -163,13 +167,13 @@ export function StepsEditor({ steps, choices, links, busy, onSave }: {
   const commit = async (next: readonly AutomationStep[], done: string) => {
     setSaving(true); setError('')
     try {
-      await onSave(forSave(next), done)
+      await onSave(forSave(next), done, baseRevision)
       close()
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'That did not save.')
     } finally { setSaving(false) }
   }
-  const label = (step: AutomationStep) => step.name?.trim() || stepDetail(step, choices.workflows)
+  const label = (step: AutomationStep) => step.name?.trim() || step.id
   const remove = () => {
     if (!open) return
     if (!armed) return setArmed(true)
@@ -198,11 +202,11 @@ export function StepsEditor({ steps, choices, links, busy, onSave }: {
             <KindPicker value={automationStepKind(step)} onChange={(kind) => kind !== automationStepKind(step) && change(withKind(step, kind, choices))} />
             <div className={FIELD}>
               <label htmlFor={`routine-step-name-${step.id}`} className="pt-1.5 text-soft-foreground">Name</label>
-              <Input id={`routine-step-name-${step.id}`} className="h-8 text-meta" value={step.name ?? ''} placeholder={stepDetail({ ...step, name: undefined } as AutomationStep, choices.workflows)}
+              <Input id={`routine-step-name-${step.id}`} className="h-8 text-meta" value={step.name ?? ''} placeholder={stepDetail(step, choices.workflows)}
                 onChange={(event) => change({ ...step, name: event.target.value } as AutomationStep)} />
             </div>
             <StepBody step={step} choices={choices} links={links} onChange={change} />
-            {tooMany?.stepId === step.id ? <p role="alert" data-slot="routine-step-too-many" className="text-meta text-danger">{tooMany.message}</p> : null}
+            {tooMany ? <p role="alert" data-slot="routine-step-too-many" className="text-meta text-danger">{tooMany.message}</p> : null}
             {error ? <p role="alert" className="text-meta text-danger">{error}</p> : null}
             <div className="flex flex-wrap items-center gap-1">
               {fresh ? null : (
@@ -279,9 +283,9 @@ function StepBody({ step, choices, links, onChange }: { step: AutomationStep; ch
         <div className={FIELD}>
           <span className="pt-1.5 text-soft-foreground">Script</span>
           <div className="flex min-w-0 items-center gap-2">
-            <Select value={step.script || undefined} onValueChange={(script) => onChange({ ...step, script })}>
+            <Select value={step.script || undefined} onValueChange={(script) => onChange({ ...step, script })} disabled={choices.scriptsAvailable === false}>
               <SelectTrigger size="sm" aria-label="Script" data-slot="routine-step-script" className={cn('h-8 min-w-0 flex-1 font-mono text-meta', missing && 'border-warning text-warning')}>
-                <SelectValue placeholder={choices.scripts ? 'Pick a script' : 'Reading scripts…'} />
+                <SelectValue placeholder={choices.scripts ? 'Pick a script' : choices.scriptsAvailable === false ? 'Open the local cockpit to pick a script' : 'Reading scripts…'} />
               </SelectTrigger>
               <SelectContent>
                 {missing ? <SelectItem value={step.script} disabled><span className="font-mono text-warning">{fileOf(step.script)}</span> · not in cezar’s scripts any more</SelectItem> : null}
@@ -300,13 +304,13 @@ function StepBody({ step, choices, links, onChange }: { step: AutomationStep; ch
           <p role="alert" className="flex items-start gap-1.5 text-meta text-warning"><AlertTriangleIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
             <span><b className="font-mono">{fileOf(step.script)}</b> is not in cezar’s scripts any more, so this step fails. Find a copy in Scripts or pick another.</span></p>
         ) : null}
-        <p className="text-meta text-muted-foreground">Scripts live in cezar’s own folder, with their history. It runs in the task’s worktree; a non-zero exit fails the step. A change made by an agent pauses the routine until you approve it.</p>
+
       </>
     )
   }
   if (kind === 'workflow' && 'workflow' in step) {
     const entry = choices.workflows?.find((candidate) => candidate.name === step.workflow)
-    const options = choices.workflows?.some((candidate) => candidate.name === step.workflow) ? choices.workflows : [...(choices.workflows ?? []), { name: step.workflow } as WorkflowCatalogEntry]
+    const options = (choices.workflows ?? []).filter((candidate) => !candidate.graph || candidate.name === step.workflow)
     return (
       <>
         <div className={FIELD}>
@@ -315,6 +319,7 @@ function StepBody({ step, choices, links, onChange }: { step: AutomationStep; ch
             <Select value={step.workflow} onValueChange={(workflow) => onChange({ ...step, workflow })}>
               <SelectTrigger size="sm" aria-label="Workflow" data-slot="routine-step-workflow" className="h-8 min-w-0 flex-1 text-meta"><SelectValue /></SelectTrigger>
               <SelectContent>
+                {!entry ? <SelectItem value={step.workflow} disabled>{step.workflow}</SelectItem> : null}
                 {options.map((option) => <SelectItem key={option.name} value={option.name}>{option.name}{option.description ? ` · ${option.description}` : ''}</SelectItem>)}
               </SelectContent>
             </Select>
@@ -324,9 +329,9 @@ function StepBody({ step, choices, links, onChange }: { step: AutomationStep; ch
         <div className="rounded-lg border border-border bg-background px-3 py-2 text-meta">
           {entry ? (
             <>
-              <p className="text-muted-foreground">Its {entry.steps.length === 1 ? 'step runs' : `${entry.steps.length} steps run`} here, in order, then the next step of this routine. Edits to the workflow apply here too.</p>
+              <p className="text-muted-foreground">Runs its {entry.steps.length === 1 ? 'step' : `${entry.steps.length} steps`} here. Workflow edits apply on the next run.</p>
               <ol className="mt-1.5 flex flex-wrap gap-1.5">
-                {entry.steps.map((inner, position) => <li key={inner.id} className="rounded-full border border-border px-2 text-xs">{position + 1}. {inner.name ?? inner.id}{inner.command ? ' · command' : inner.skill ? ` · ${inner.skill}` : ''}</li>)}
+                {entry.steps.map((inner, position) => <li key={inner.id} className="rounded-full border border-border px-2 text-xs">{position + 1}. {inner.name ?? inner.id}{inner.command ? ' · command' : stepSkills(inner).length ? ` · ${stepSkills(inner).join(', ')}` : ''}</li>)}
               </ol>
             </>
           ) : <p className="text-muted-foreground">{choices.workflows ? 'This project has no workflow by that name.' : 'Reading the workflow…'}</p>}
@@ -342,7 +347,7 @@ function StepBody({ step, choices, links, onChange }: { step: AutomationStep; ch
           <Input id={`routine-step-command-${step.id}`} data-slot="routine-step-command" className="h-8 font-mono text-meta" value={step.command ?? ''} placeholder="npm test" autoFocus
             onChange={(event) => onChange({ ...step, command: event.target.value })} />
         </div>
-        <p className="text-meta text-muted-foreground">Runs in the task’s worktree. A non-zero exit fails the step; for anything longer than one line, use a Script.</p>
+        <p className="text-meta text-muted-foreground">Runs in the task’s worktree. A non-zero exit fails the step.</p>
       </>
     )
   }
@@ -376,7 +381,7 @@ function PromptBody({ step, choices, links, onChange }: { step: AutomationStep; 
                 </li>
               ))}
             </ul>
-          ) : <span className="pt-1.5 text-muted-foreground">None: the agent follows the prompt only.</span>}
+          ) : null}
           <div className="flex min-w-0 items-center gap-2">
             <Select value="" onValueChange={(name) => onChange(withSkills(step, [...skills, name]))} disabled={!offered.length}>
               <SelectTrigger size="sm" aria-label="Add a skill" data-slot="routine-step-add-skill" className="h-8 min-w-0 flex-1 text-meta">
@@ -388,7 +393,6 @@ function PromptBody({ step, choices, links, onChange }: { step: AutomationStep; 
                     <span className="flex min-w-0 flex-col"><span>{skill.name}</span>{skill.description ? <span className="line-clamp-1 text-meta text-muted-foreground">{skill.description}</span> : null}</span>
                   </SelectItem>
                 ))}
-                {offered.length ? <SelectSeparator /> : null}
               </SelectContent>
             </Select>
             <Link className={EDITOR_LINK} data-slot="routine-step-open-skills" to={links.skills()}>Open skills</Link>
@@ -432,6 +436,7 @@ export function RoutineSteps({ routine, workspaceId, projectId, automationId, ac
     )
   }
   const choices: StepChoices = {
+    scriptsAvailable: canEditScripts,
     ...(skills.data ? { skills: skills.data.map((skill) => ({ name: skill.name, ...(skill.description ? { description: skill.description } : {}) })) } : {}),
     ...(scripts.data ? { scripts: scripts.data.files.map((file) => ({ path: file.path, ...(file.routines.length ? { note: `used by ${file.routines.map((user) => user.name).join(', ')}` } : file.lastCommit ? { note: file.lastCommit.message } : {}) })) } : {}),
     ...(workflows.data ? { workflows: workflows.data.workflows } : {}),
@@ -443,9 +448,9 @@ export function RoutineSteps({ routine, workspaceId, projectId, automationId, ac
     workflow: (name) => workflowPath(workspaceId, name, projectId),
   }
   return (
-    <StepsEditor steps={steps} choices={choices} links={links} busy={actions.busy}
-      onSave={async (next, done) => {
-        await actions.edit(routine, { steps: next })
+    <StepsEditor steps={steps} choices={choices} links={links} busy={actions.busy} revision={automation.data?.automation.revision}
+      onSave={async (next, done, stepsRevision) => {
+        await actions.edit(routine, { steps: next, stepsRevision })
         toast(done)
       }} />
   )

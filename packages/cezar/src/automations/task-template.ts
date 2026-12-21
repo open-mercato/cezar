@@ -145,7 +145,7 @@ async function resolveWorkflow(root: string, definition: AutomationDefinition): 
   if (definition.task.steps) {
     const change = changedStepPin(definition);
     if (change) throw new Error(`${change.path} changed since you approved this routine. Review it and save the routine or enable it again.`);
-    return { name: '(planned)', source: 'built-in', steps: await expandRoutineSteps(root, definition.task.steps) };
+    return { name: '(planned)', source: 'built-in', steps: await expandRoutineSteps(root, definition.task.steps, undefined, definition.stepPins ?? []) };
   }
   const loaded = await loadWorkflows(root);
   const workflow = loaded.workflows.find((item) => item.name === (definition.task.workflow ?? 'quick-task'));

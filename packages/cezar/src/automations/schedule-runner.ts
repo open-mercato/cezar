@@ -255,6 +255,11 @@ export class ScheduleRunner {
         preparation?.release();
         return { result: 'skipped', reason: 'The receipt is no longer retryable.' };
       }
+      const stepChange = changedStepPin(definition);
+      if (stepChange) {
+        preparation?.release();
+        return this.pauseForChange(definition, reserved, stepChange);
+      }
       if (preparation) return this.startPrepare(definition, occurrence, reserved, now, { advance: false }, preparation);
       return await this.launchReserved(definition, occurrence, reserved, now, { advance: false }, lease);
     } catch (error) {
@@ -321,6 +326,12 @@ export class ScheduleRunner {
           this.retireOnce(definition);
         }
         return { result: 'duplicate', occurrenceAt: occurrence.at };
+      }
+      const stepChange = changedStepPin(definition);
+      if (stepChange) {
+        preparation?.release();
+        if (options.advance) this.advance(definition, Date.parse(occurrence.at), now);
+        return this.pauseForChange(definition, receipt, stepChange);
       }
       if (!preparation) return await this.launchReserved(definition, occurrence, receipt, now, options, lease);
       // The script runs outside the lease: it may take minutes, and the lease is the project's.
@@ -398,6 +409,8 @@ export class ScheduleRunner {
     if (round.kind === 'items') {
       const changed = round.legs.find((leg) => leg.change);
       if (changed?.change) return this.pauseForChange(definition, receipt, { ...changed.change, path: `${changed.projectId}: ${changed.change.path}` });
+      const stepChange = changedStepPin(definition);
+      if (stepChange) return this.pauseForChange(definition, receipt, stepChange);
       return this.launchItems(definition, occurrence, receipt, now, options, round.legs, signal);
     }
     const { outcome } = round;

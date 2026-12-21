@@ -10831,7 +10831,7 @@ export class RunManager {
         emit({
           type: 'note',
           stepId: step.id,
-          message: `skill "${name}" not found in .ai/cezar/skills, .ai/skills or the team skills repo — running with the plain prompt`,
+          message: `skill "${name}" not found in .ai/cezar/skills, .ai/skills or the team skills repo — running without this skill`,
         });
       }
     }

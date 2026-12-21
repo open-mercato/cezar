@@ -142,6 +142,51 @@ describe('routine scripts API', () => {
     expect(readStoreFile(b)?.toString()).toBe('echo b\n');
   });
 
+  it('migrates a Command to a Script step, tracks its use, and pauses on an agent edit', async () => {
+    writeFileSync(join(root, '.ai/cezar/scripts/gate.sh'), 'echo first\n');
+    const server = app();
+    const base = { name: 'Demo pipeline', kind: 'schedule', schedule: { type: 'daily', hour: 4, minute: 0 } };
+    const agent = { id: 'report', prompt: '{{task}}', skills: ['review-one', 'review-two'] };
+    const task = { prompt: 'Summarize the result.', steps: [{ id: 'gate', command: 'bash .ai/cezar/scripts/gate.sh' }, agent] };
+    const created = (await read(await apiRequest(server, '/api/v1/automations', json({ ...base, task, enable: true })))).automation;
+    const migrated = await read(await apiRequest(server, '/api/v1/routine-scripts/migrate', json({ ids: [created.id] })));
+    expect(migrated.failed).toEqual([]);
+    const path = migrated.moved[0].paths[0];
+    const automation = async () => (await read(await apiRequest(server, `/api/v1/automations/${created.id}`))).automation;
+    const after = await automation();
+    expect(after.task.steps).toEqual([{ id: 'gate', script: path }, agent]);
+    expect(after.stepPins).toEqual([{ path: `~scripts/${path}`, sha256: sha256('echo first\n') }]);
+    const list = await read(await apiRequest(server, '/api/v1/routine-scripts'));
+    expect(list.files[0].routines).toEqual([{ id: created.id, name: base.name, enabled: true }]);
+
+    expect((await apiRequest(server, '/api/v1/routine-scripts/file', json({ path, content: 'echo changed\n' }, 'PUT', { 'x-cez-agent': 'manager demo' }))).status).toBe(200);
+    const launch = await apiRequest(server, `/api/v1/automations/${created.id}/run`, { method: 'POST' });
+    expect(launch.status).toBe(409);
+    expect((await read(launch)).error).toMatch(/changed since/);
+    expect((await automation()).enabled).toBe(false);
+  });
+
+  it('validates the expanded workflow cap on save and again when the workflow grows', async () => {
+    const dir = join(root, '.ai/cezar/workflows');
+    mkdirSync(dir, { recursive: true });
+    const writeWorkflow = (n: number) => writeFileSync(join(dir, 'review.yaml'), 'name: review\nsteps:\n' +
+      Array.from({ length: n }, (_, i) => `  - id: check-${i}\n    command: echo sample\n`).join(''));
+    writeWorkflow(7);
+    const server = app();
+    const base = { name: 'Demo pipeline', kind: 'schedule', schedule: { type: 'daily', hour: 4, minute: 0 } };
+    const task = { prompt: 'Summarize the result.', steps: [{ id: 'review', name: 'Review changes', workflow: 'review' }, { id: 'report', prompt: '{{task}}' }] };
+    const created = (await read(await apiRequest(server, '/api/v1/automations', json({ ...base, task })))).automation;
+    expect(created.task.steps).toEqual(task.steps);
+    writeWorkflow(8);
+    const error = 'Step "Review changes" runs workflow "review" (8 steps): the routine would run 9 steps, and a run allows at most 8.';
+    const saved = await apiRequest(server, `/api/v1/automations/${created.id}`, json({ ...base, task, expectedRevision: created.revision }, 'PUT'));
+    expect(saved.status).toBe(400);
+    expect((await read(saved)).error).toBe(error);
+    const run = await apiRequest(server, `/api/v1/automations/${created.id}/run`, { method: 'POST' });
+    expect(run.status).toBe(409);
+    expect((await read(run)).error).toBe(`the launch failed: ${error}`);
+  });
+
   it('refuses agents pushing or changing git settings', async () => {
     const server = app();
     expect((await apiRequest(server, '/api/v1/routine-scripts/git/push', { method: 'POST', headers: { 'x-cez-agent': 'task' } })).status).toBe(409);

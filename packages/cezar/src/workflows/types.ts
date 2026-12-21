@@ -154,7 +154,7 @@ export function normalizeWorkflowDoc(doc: WorkflowDoc): {
 export function skillStackOf(steps: WorkflowStepDef[]): string[] | null {
   const skills: string[] = [];
   for (const s of steps) {
-    if (stepKind(s) !== 'agent' || !s.skill) return null;
+    if (stepKind(s) !== 'agent' || !s.skill || s.skills?.length) return null;
     if (s.prompt !== undefined && s.prompt !== '{{task}}') return null;
     if (s.name !== undefined && s.name !== s.skill) return null;
     if (s.model || s.reasoningEffort || s.runner || s.allowedTools || s.bashAllowlist || s.onFail) return null;

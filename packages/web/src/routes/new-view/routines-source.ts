@@ -525,6 +525,7 @@ export interface RoutineChange {
   prepare?: PrepareInput | null
   /** The routine's own steps, replacing its workflow. */
   steps?: RoutineTaskSteps
+  stepsRevision?: number
 }
 
 export type RoutineTaskSteps = NonNullable<AutomationDetailResponse['automation']['task']['steps']>
@@ -701,6 +702,9 @@ export function useRoutineActions(workspace: ManagerSummary): RoutineActions {
       } else {
         const { projectId, automationId } = routine.source
         const { automation: definition } = await readRoutineAutomation(projectId, automationId)
+        if (change.stepsRevision !== undefined && change.stepsRevision !== definition.revision) {
+          throw new Error('This routine changed while you were editing. Close the step and reopen it to try again.')
+        }
         // "Its own steps" starts from the workflow it ran, copied into the routine.
         if (change.workflow === OWN_STEPS && !definition.task.steps) {
           const name = definition.task.workflow ?? 'quick-task'

@@ -11,7 +11,7 @@ import { toast } from '@/components/ui/toaster'
 import { retryableAutomationRows } from '@/routes/automations/automation-run-details'
 import { EditorPrepare, prepareModeOf } from '@/routes/automations/editor-prepare'
 
-import { readRoutineAutomation, routineKeys, type Routine, type RoutineActions } from './routines-source'
+import { OWN_STEPS, readRoutineAutomation, routineKeys, type Routine, type RoutineActions } from './routines-source'
 
 export function useRoutineScript(routine: Routine) {
   const source = routine.source.kind === 'automation' ? routine.source : null
@@ -84,10 +84,12 @@ export function RoutinePrepareEditor({ routine, initial, initialWorkflow, canEdi
         </label>
       ) : null}
       {routine.on && prepareChanged && prepare ? <p className="text-meta text-muted-foreground">Saving pauses this routine until you approve the script.</p> : null}
+      {workflowChanged && initialWorkflow === OWN_STEPS ? <p className="text-meta text-muted-foreground">Saving replaces its steps with this workflow.</p> : null}
+      {workflowChanged && workflow === OWN_STEPS ? <p className="text-meta text-muted-foreground">Saving copies the workflow’s steps into this routine.</p> : null}
       {error ? <p role="alert" className="text-meta text-danger">{error}</p> : null}
       <div className="flex justify-end gap-2">
         <Button size="sm" variant="ghost" onClick={onDone}>Cancel</Button>
-        <Button size="sm" onClick={() => void save()} disabled={saving || actions.busy || !valid || (!prepareChanged && !promptChanged && !workflowChanged)}>Save action</Button>
+        <Button size="sm" onClick={() => void save()} disabled={saving || actions.busy || !valid || (!prepareChanged && !promptChanged && !workflowChanged)}>{workflowChanged && initialWorkflow === OWN_STEPS ? 'Replace steps' : 'Save action'}</Button>
       </div>
     </div>
   )

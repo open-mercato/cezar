@@ -32,6 +32,6 @@ export type AutomationStepKind = 'prompt' | 'script' | 'workflow' | 'command';
 export function automationStepKind(step: AutomationStep): AutomationStepKind {
   if ('script' in step && typeof step.script === 'string') return 'script';
   if ('workflow' in step && typeof step.workflow === 'string') return 'workflow';
-  if ('command' in step && step.command) return 'command';
+  if ('command' in step && step.command !== undefined) return 'command';
   return 'prompt';
 }

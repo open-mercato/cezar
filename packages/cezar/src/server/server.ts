@@ -166,7 +166,7 @@ import { combineRoutines } from '../automations/combine.ts';
 import { routineIdOf, type CombineGoalRoutinesInput, type CombineGoalRoutinesResponse } from '@open-mercato/cezar-contract';
 import { AGENT_HEADER, fromAgent, prepareAutomationRoutes, SCRIPT_REMOTE_REFUSAL } from './prepare-automation-routes.ts';
 import { routineScriptsRoutes, scriptAuthor, type RoutineScriptsRoutes } from './routine-scripts-routes.ts';
-import { adoptPrepareScripts, runsProjectScript } from '../automations/script-store.ts';
+import { STORE_PIN_PREFIX, adoptPrepareScripts, runsProjectScript } from '../automations/script-store.ts';
 import type { ConverterRunContext } from '../automations/conversion-prompt.ts';
 import { automationConversionRoutes, type AutomationConversionApp, CONVERTER_WRITE_REFUSAL, isConverterRequest, RUN_HEADER } from './automation-conversion-routes.ts';
 import { AutomationConversionStore, JobConversionHosts } from '../automations/conversion-store.ts';
@@ -932,6 +932,11 @@ const SCRIPT_APPROVAL_REQUIRED = 'Enable this automation in the local cockpit to
 const withoutPins = <T extends { pins?: unknown; pinsByProject?: unknown }>(prepare: T): Omit<T, 'pins' | 'pinsByProject'> => { const { pins: _pins, pinsByProject: _byProject, ...rest } = prepare; return rest; };
 function clearScriptChange(store: ProjectContext['automationStore'], id: string): void {
   if (store.state(id)?.scriptChange) store.setState(id, (state) => ({ ...state, scriptChange: undefined }));
+}
+
+function automationScriptNeedsApproval(definition: AutomationDefinition, store: AutomationStore): boolean {
+  const change = store.state(definition.id)?.scriptChange;
+  return scriptNeedsApproval(definition.prepare, change) || Boolean(change && stepsRunCommands(definition.task.steps));
 }
 
 function editableAutomation(definition: AutomationDefinition) {
@@ -5458,7 +5463,7 @@ export function createAppParts(deps: ServerDeps) {
         { ...editableAutomation(current), enabled: true, ...(prepare ? { prepare } : {}), ...(stepPins ? { stepPins } : {}) },
         definition => {
           armAutomation(store, definition);
-          if (definition.prepare || (!options.agent && !options.resume)) clearScriptChange(store, definition.id);
+          if (!options.agent && !options.resume) clearScriptChange(store, definition.id);
           // "Start from now" (spec 2026-12-16 § 5): turning on never launches the backlog the script already sees.
           if (definition.prepare?.fanOut && !options.resume && options.startFromNow !== false) store.setState(definition.id, state => ({ ...state, itemsBaseline: 'pending' }));
         },
@@ -5795,7 +5800,8 @@ export function createAppParts(deps: ServerDeps) {
       // Script and command steps are approved like a script: by the user's own save, never an agent's.
       const agentCreate = fromAgent(c.req.header(AGENT_HEADER));
       if (stepScriptFiles(input.task.steps).length && !scriptWritesAllowed()) return c.json({ error: SCRIPT_REMOTE_REFUSAL }, 409);
-      if (enable && agentCreate && stepsRunCommands(input.task.steps)) return c.json({ error: SCRIPT_AGENT_REFUSAL }, 409);
+      const needsStepApproval = agentCreate && stepsRunCommands(input.task.steps);
+      if (enable && needsStepApproval) return c.json({ error: SCRIPT_AGENT_REFUSAL }, 409);
       try {
         const adopted = input.prepare ? await adoptScripts(c.get('project'), input.prepare, c.req.header(AGENT_HEADER), () => agentScriptFrom(c.get('project'), c.req.header(AGENT_HEADER), c.req.header(RUN_HEADER), c.req.header(RUN_TOKEN_HEADER))) : undefined;
         const prepare = adopted && enable ? await approveScript(c.get('project'), adopted) : adopted;
@@ -5803,7 +5809,10 @@ export function createAppParts(deps: ServerDeps) {
         const automation = automationStore.create(
           { ...input, ...(prepare ? { prepare } : {}), ...(stepPins ? { stepPins } : {}), kind, enabled: enable === true },
           undefined,
-          enable ? definition => armAutomation(automationStore, definition) : undefined,
+          enable ? definition => armAutomation(automationStore, definition)
+            : needsStepApproval ? definition => automationStore.setState(definition.id, state => ({
+              ...state, scriptChange: { path: 'steps', at: new Date().toISOString() },
+            })) : undefined,
         );
         emitAutomationChange(c.get('project'), automation.id, automation.revision);
         automationsChanged();
@@ -5898,7 +5907,8 @@ export function createAppParts(deps: ServerDeps) {
       if (body.prepare && enabling && !scriptWritesAllowed()) return c.json({ error: SCRIPT_REMOTE_REFUSAL }, 409);
       // Script and command steps follow the same rule: an agent's change waits for the user's approval.
       const stepsChanged = stepsRunKey(body.task.steps) !== stepsRunKey(current.task.steps);
-      if (stepsChanged && stepScriptFiles(body.task.steps).length && !scriptWritesAllowed()) return c.json({ error: SCRIPT_REMOTE_REFUSAL }, 409);
+      const nextStepFiles = new Set(stepScriptFiles(body.task.steps).map(path => STORE_PIN_PREFIX + path));
+      if ((stepsChanged || enabling) && nextStepFiles.size && !scriptWritesAllowed()) return c.json({ error: SCRIPT_REMOTE_REFUSAL }, 409);
       if (agent && enabling && !stepsChanged && stepsRunCommands(body.task.steps) && automationStore.state(current.id)?.scriptChange) return c.json({ error: SCRIPT_AGENT_REFUSAL }, 409);
       const stepsChangedByAgent = agent && stepsChanged && stepsRunCommands(body.task.steps);
       // An agent changing an enabled script pauses it: the new script waits for the user's approval.
@@ -5910,7 +5920,8 @@ export function createAppParts(deps: ServerDeps) {
           : approving ? await approveScriptAcross(c.get('project'), body.prepare, current.projects)
             : !prepareChanged && current.prepare?.pins ? { ...body.prepare, pins: current.prepare.pins, ...(current.prepare.pinsByProject ? { pinsByProject: current.prepare.pinsByProject } : {}) }
               : body.prepare;
-        const stepPins = agent || !stepsChanged ? current.stepPins : pinStepScripts(body.task.steps);
+        const retainedStepPins = current.stepPins?.filter(pin => nextStepFiles.has(pin.path));
+        const stepPins = agent || !(stepsChanged || enabling) ? retainedStepPins : pinStepScripts(body.task.steps);
         const input = { ...body, prepare, stepPins, enabled: enabledAfter };
         // Match the scanner's checkpoint identity: association and effective event selection.
         // Prompt and eligibility-filter edits keep progress so events since the last poll survive.
@@ -6073,6 +6084,7 @@ export function createAppParts(deps: ServerDeps) {
       if (!automation) return c.json({ error: 'not found' }, 404);
       if (!isGithubAutomation(automation) && !isTrackerAutomation(automation)) return c.json({ error: 'Choose an event to preview, or use run for a schedule' }, 409);
       const parsed = { data: c.req.valid('json') };
+      if (parsed.data.mode === 'execute' && automationScriptNeedsApproval(automation, store)) return c.json({ error: SCRIPT_APPROVAL_REQUIRED }, 409);
       // `string`, not `randomUUID`'s template-literal type: the wire carries an opaque id, and
       // leaking `${string}-${string}-…` into the route type would make the contract describe the
       // generator rather than the answer.
@@ -6127,7 +6139,7 @@ export function createAppParts(deps: ServerDeps) {
       if (!automation) return c.json({ error: 'not found' }, 404);
       if (automation.deferredStart && automation.revision !== c.req.valid('query').expectedRevision) return c.json({ error: 'The task changed. Refresh before running it.' }, 409);
       if (!isScheduleAutomation(automation)) return c.json({ error: 'a GitHub automation is run through check with mode execute' }, 409);
-      if (automation.prepare && scriptNeedsApproval(automation.prepare, store.state(automation.id)?.scriptChange)) return c.json({ error: SCRIPT_APPROVAL_REQUIRED }, 409);
+      if (automationScriptNeedsApproval(automation, store)) return c.json({ error: SCRIPT_APPROVAL_REQUIRED }, 409);
       const runner = new ScheduleRunner(scheduleHandle(project));
       const outcome = await runner.runNow(automation);
       if (outcome.result === 'already-running') return c.json({ error: outcome.reason }, 409);
@@ -6186,7 +6198,7 @@ export function createAppParts(deps: ServerDeps) {
       const definition = store.get(receipt.automationId);
       if (!definition) return c.json({ error: 'automation not found' }, 404);
       if (definition.deferredStart) return c.json({ error: 'Use Retry in Tasks with the current revision.' }, 409);
-      if (definition.prepare && scriptNeedsApproval(definition.prepare, store.state(definition.id)?.scriptChange)) return c.json({ error: SCRIPT_APPROVAL_REQUIRED }, 409);
+      if (automationScriptNeedsApproval(definition, store)) return c.json({ error: SCRIPT_APPROVAL_REQUIRED }, 409);
       // A schedule receipt retries as a by-hand launch of the same occurrence, under the same
       // receipt (spec 2026-09-14 § API).
       if (isScheduleAutomation(definition)) {
