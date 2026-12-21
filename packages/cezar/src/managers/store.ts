@@ -101,6 +101,13 @@ const stateSchema = z
       created: z.boolean().optional(),
       /** When its recent follow-up turns were owed: bounds a manager↔task ping-pong. */
       turns: z.array(z.string()).optional(),
+<<<<<<< HEAD
+=======
+      /** When its recent `cez task notify` turns were owed: a separate bound, so notifies never eat a settle's turn. */
+      notifyTurns: z.array(z.string()).optional(),
+      /** Ledgers of waits that asked nothing and got a follow-up turn: the manager handles them, not the user. */
+      handedOff: z.array(z.string()).optional(),
+>>>>>>> c04e149 (fix(managers): send a managed task's wait to its manager and its question to the chat as a card (#3071))
     })).catch({}),
     /** Tasks it created, `<projectId>/<runId>` → when: kept past an unfollow (the Tasks table's manager facet). */
     created: z.record(z.string(), z.string()).catch({}),
