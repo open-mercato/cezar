@@ -1,4 +1,4 @@
-import type { QuestionItem } from '@open-mercato/cezar-api-client'
+import type { ManagerAsk, QuestionItem } from '@open-mercato/cezar-api-client'
 
 import { questionKeys } from '@/api/questions'
 import { DESIGN_PROJECT, referenceStatusApi, seedReferenceStatuses } from '@/components/reference-chip.scenarios'
@@ -54,7 +54,7 @@ const relayed = (): Decision => ({
   },
 }) as unknown as Decision
 // The same question with the PR in `about` only and the review task named in the text.
-const prOnly = (): Decision => ({
+const prOnly = (extra: Pick<ManagerAsk, 'draftsLookup'> = {}): Decision => ({
   id: 'review-card-pr', seq: 3, at, kind: 'assistant', text: '', turn: 'chat', streaming: false, commands: [],
   ask: {
     about: [{ pr: PR }],
@@ -63,6 +63,7 @@ const prOnly = (): Decision => ({
       question: `What should happen with [[pr:${DESIGN_PROJECT}/${PR}]] and its review [[task:${REVIEW_TASK}]]?`,
       options: [{ label: 'Show the drafts' }, { label: 'Leave it', description: 'You handle it from the task directly.' }],
     }],
+    ...extra,
   },
 }) as unknown as Decision
 const storedDrafts: QuestionItem = {
@@ -97,6 +98,7 @@ export default defineScenarios({
     { id: 'review-known-drafts', label: 'Drafts cezar holds', group: 'Review card', seed: withQuestions([storedDrafts]), render: () => <Card decision={relayed()} /> },
     { id: 'review-pr-only-drafts', label: 'PR only, drafts found', group: 'Review card', seed, render: () => <Card decision={{ ...prOnly(), ask: { ...(prOnly() as unknown as { ask: object }).ask, preview: storedDrafts.preview } } as unknown as Decision} /> },
     { id: 'review-pr-only-no-drafts', label: 'PR only, no drafts', group: 'Review card', seed: withQuestions([]), render: () => <Card decision={prOnly()} /> },
+    { id: 'review-pr-only-ambiguous', label: 'PR only, lookup gave up', group: 'Review card', seed: withQuestions([]), render: () => <Card decision={prOnly({ draftsLookup: 'ambiguous' })} /> },
     { id: 'review-no-drafts', label: 'No drafts yet', group: 'Review card', seed: withQuestions([]), render: () => <Card decision={relayed()} /> },
   ],
 })
