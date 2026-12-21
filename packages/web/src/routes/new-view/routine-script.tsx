@@ -1,5 +1,5 @@
 import { hashKey, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type { AutomationLogRecord, PrepareInput } from '@open-mercato/cezar-api-client'
 
 import { getAutomationLog, getAutomationScript, retryAutomationReceipt } from '@/api/client'
@@ -11,7 +11,7 @@ import { toast } from '@/components/ui/toaster'
 import { retryableAutomationRows } from '@/routes/automations/automation-run-details'
 import { EditorPrepare, prepareModeOf } from '@/routes/automations/editor-prepare'
 
-import { OWN_STEPS, readRoutineAutomation, routineKeys, type Routine, type RoutineActions } from './routines-source'
+import { readRoutineAutomation, routineKeys, type Routine, type RoutineActions } from './routines-source'
 
 export function useRoutineScript(routine: Routine) {
   const source = routine.source.kind === 'automation' ? routine.source : null
@@ -35,24 +35,20 @@ export function useRoutineScriptFiles(projectId: string | undefined, automationI
   })
 }
 
-export function RoutinePrepareEditor({ routine, initial, initialWorkflow, canEditScript, actions, renderWorkflow, onDone }: {
+export function RoutinePrepareEditor({ routine, initial, canEditScript, actions, onDone }: {
   routine: Routine & { source: Extract<Routine['source'], { kind: 'automation' }> }
   initial: PrepareInput | null
-  initialWorkflow: string
   canEditScript: boolean
   actions: RoutineActions
-  renderWorkflow: (workflow: string, onChange: (workflow: string) => void, disabled: boolean) => ReactNode
   onDone: () => void
 }) {
   const [prepare, setPrepare] = useState(initial)
   const [prompt, setPrompt] = useState(routine.what.prompt)
-  const [workflow, setWorkflow] = useState(initialWorkflow)
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
   const mode = prepareModeOf(prepare)
   const prepareChanged = hashKey([prepare]) !== hashKey([initial])
   const promptChanged = prompt.trim() !== routine.what.prompt.trim()
-  const workflowChanged = mode !== 'script' && workflow !== initialWorkflow
   const valid = (!prepare || !!prepare.run.trim()) && (mode === 'script' || !!prompt.trim())
   const save = async () => {
     setSaving(true)
@@ -61,7 +57,6 @@ export function RoutinePrepareEditor({ routine, initial, initialWorkflow, canEdi
       await actions.edit(routine, {
         ...(prepareChanged ? { prepare } : {}),
         ...(promptChanged ? { prompt: prompt.trim() } : {}),
-        ...(workflowChanged ? { workflow } : {}),
       })
       toast(routine.on && prepareChanged && prepare ? 'Saved. Turn it on to approve the script.' : 'Saved what this routine runs.')
       onDone()
@@ -73,7 +68,6 @@ export function RoutinePrepareEditor({ routine, initial, initialWorkflow, canEdi
     <div className="flex min-w-0 flex-col gap-3">
       <EditorPrepare compact prepare={prepare} prompt={prompt} onChange={setPrepare} canEdit={canEditScript && !saving && !actions.busy}
         projectId={routine.source.projectId} automationId={routine.source.automationId} />
-      {mode !== 'script' ? renderWorkflow(workflow, setWorkflow, saving || actions.busy) : null}
       {canEditScript && (mode === 'script-agent' || mode === 'agent' && initial) ? (
         <label className="flex flex-col gap-1.5 text-meta font-medium">
           Agent instructions
@@ -84,12 +78,10 @@ export function RoutinePrepareEditor({ routine, initial, initialWorkflow, canEdi
         </label>
       ) : null}
       {routine.on && prepareChanged && prepare ? <p className="text-meta text-muted-foreground">Saving pauses this routine until you approve the script.</p> : null}
-      {workflowChanged && initialWorkflow === OWN_STEPS ? <p className="text-meta text-muted-foreground">Saving replaces its steps with this workflow.</p> : null}
-      {workflowChanged && workflow === OWN_STEPS ? <p className="text-meta text-muted-foreground">Saving copies the workflow’s steps into this routine.</p> : null}
       {error ? <p role="alert" className="text-meta text-danger">{error}</p> : null}
       <div className="flex justify-end gap-2">
         <Button size="sm" variant="ghost" onClick={onDone}>Cancel</Button>
-        <Button size="sm" onClick={() => void save()} disabled={saving || actions.busy || !valid || (!prepareChanged && !promptChanged && !workflowChanged)}>{workflowChanged && initialWorkflow === OWN_STEPS ? 'Replace steps' : 'Save action'}</Button>
+        <Button size="sm" onClick={() => void save()} disabled={saving || actions.busy || !valid || (!prepareChanged && !promptChanged)}>Save action</Button>
       </div>
     </div>
   )

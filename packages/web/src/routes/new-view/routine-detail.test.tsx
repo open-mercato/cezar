@@ -203,14 +203,18 @@ describe('routine sheet: every chip of the sentence is editable', () => {
     expect(screen.getByRole('button', { name: 'Save action' })).toBeTruthy()
   })
 
-  it('picks one of the project’s workflows', async () => {
-    const { actions, chip } = open(brief())
-    fireEvent.click(chip('routine-chip-workflow'))
-    await waitFor(async () => expect(await optionsOf('Workflow')).toEqual(['Its own steps', 'quick-task · One step', 'triage · Sort issues']))
-    await pick('Workflow', 'triage · Sort issues')
+  it('shows an existing named workflow as one editable step', async () => {
+    const { prepare: _prepare, ...definition } = scriptDefinition({ run: 'echo sample' }, 'Summarise the notes.').automation
+    vi.mocked(readRoutineAutomation).mockResolvedValueOnce({ automation: { ...definition, task: { ...definition.task, workflow: 'quick-task' } } })
+    const { actions } = open(brief(), mockActions(), undefined, undefined, { canEditScripts: false })
+    fireEvent.click((await screen.findByText(/^quick-task ·/)).closest('button')!)
+    await pick('Workflow', /triage/)
     expect(actions.edit).not.toHaveBeenCalled()
-    fireEvent.click(screen.getByRole('button', { name: 'Save action' }))
-    await waitFor(() => expect(actions.edit).toHaveBeenCalledWith(expect.objectContaining({ id: 'automation:notes:a1' }), { workflow: 'triage' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(actions.edit).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'automation:notes:a1' }),
+      { steps: [{ id: 'workflow', workflow: 'triage' }], stepsRevision: 1 },
+    ))
   })
 
   it('moves it to another of the workspace’s projects and follows it there', async () => {
@@ -267,7 +271,7 @@ describe('routine sheet: every chip of the sentence is editable', () => {
       trigger: { kind: 'github-event', events: ['issue.opened'], label: 'when an issue is opened' },
     } as Partial<ReadModelRoutine>))
     expect(chip('routine-chip-when').tagName).toBe('SPAN')
-    expect(chip('routine-chip-workflow').tagName).toBe('BUTTON')
+    expect(chip('routine-chip-workflow').tagName).toBe('SPAN')
   })
 
   it('offers the workspace itself for a routine that serves no goal, and moves it back there', async () => {

@@ -18,7 +18,7 @@ import { DEFAULT_BUILDER_SCHEDULE, fallbackEveryMinutes, scheduleForInterval } f
 import { cn } from '@/lib/utils'
 import type { TaskState } from '@/lib/task-state'
 import { ManagerProjectsContext, ManagerReferenceText } from '@/routes/manager/manager-reference'
-import { AUTOMATION_RUN_STEPS_MAX, PREPARE_AGENT_WHEN_LABELS, scheduleSentence, scheduleTimingIssue, scriptNeedsApproval, type CreateAutomationInput, type ManagerSummary, type PrepareInput, type WorkflowCatalogEntry } from '@open-mercato/cezar-api-client'
+import { PREPARE_AGENT_WHEN_LABELS, scheduleSentence, scheduleTimingIssue, scriptNeedsApproval, type CreateAutomationInput, type ManagerSummary, type PrepareInput, type WorkflowCatalogEntry } from '@open-mercato/cezar-api-client'
 
 import { fromDefinition } from '@/routes/automations/editor-draft'
 import { EditorPrepare, prepareModeOf } from '@/routes/automations/editor-prepare'
@@ -28,7 +28,7 @@ import { ScriptReview, scriptReviewBlocked, scriptReviewOf } from '@/routes/auto
 import { useWorkspaceGoals } from './goals-source'
 import { useNewViewPhone } from './new-view-shell'
 import { ASK_EVERY, REPORT_WORDS, askEvery, distinctRuns, isQuiet, runLog, scheduleOf, schedulesOf, taskEvery, weekLine, type Attention, type When } from './routines-model'
-import { automationSettingsPath, newRoutinePath, routinePath, workflowPath, workspaceChatPath } from './paths'
+import { automationSettingsPath, newRoutinePath, routinePath, workspaceChatPath } from './paths'
 import { PickSelect, RunStrip, cut } from './routines-page'
 import { RunNowButton } from './run-now-button'
 import { RowMenu, type RowMenuItem } from './row-menu'
@@ -36,7 +36,7 @@ import { RoutinePrepareEditor, useRoutineRunLog, useRoutineScript, useRoutineScr
 import { RoutineScriptCard } from './routine-scripts-ui'
 import { formatTokensK, RoutineCostSection } from './routine-cost'
 import { RoutineSteps, stepSkills } from './routine-steps'
-import { editableWhen, everyText, jobSchedule, OWN_STEPS, projectWorkflows, routineKeys, type GoalLinkable, type Routine, type RoutineActions, type RoutineReport, type RoutineRun, type RunReference, type WorkspaceRoutines } from './routines-source'
+import { editableWhen, everyText, jobSchedule, projectWorkflows, routineKeys, type GoalLinkable, type Routine, type RoutineActions, type RoutineReport, type RoutineRun, type RunReference, type WorkspaceRoutines } from './routines-source'
 
 const NEW_RECURRING_GOAL = '__new_goal__'
 /** A routine that serves no goal reports to the workspace itself (`goalId: null`). */
@@ -414,10 +414,9 @@ function Sentence({ routine, workspace, data, actions, onMoved, editAction, onCl
   script: ReturnType<typeof useRoutineScript>
 }) {
   const [localPart, setLocalPart] = useState<SheetPart>(null)
-  const part = editAction ? 'workflow' : localPart
+  const part = editAction && routine.source.kind === 'automation' && routine.source.automationKind === 'schedule' ? 'workflow' : localPart
   const [when, setWhen] = useState<When | null>(routine.whenValue)
   const [prompt, setPrompt] = useState(routine.what.prompt)
-  const [workflowChoice, setWorkflowChoice] = useState<string | null>(null)
   // A save (or another tab) refreshes the routine: the pickers follow what is stored.
   const storedWhen = JSON.stringify(routine.whenValue)
   useEffect(() => setWhen(JSON.parse(storedWhen) as When | null), [storedWhen])
@@ -429,7 +428,6 @@ function Sentence({ routine, workspace, data, actions, onMoved, editAction, onCl
   const ask = routine.source.kind === 'job'
   const selectPart = (next: SheetPart) => {
     setLocalPart(next)
-    setWorkflowChoice(null)
     if (editAction && next !== 'workflow') onCloseAction?.()
   }
   const toggle = (next: SheetPart) => selectPart(part === next ? null : next)
@@ -453,11 +451,6 @@ function Sentence({ routine, workspace, data, actions, onMoved, editAction, onCl
         if (saved) setLocalPart((current) => current === 'when' ? null : current)
         else setWhen((current) => current === next ? before : current)
       })
-  }
-  const saveWorkflow = async (workflow: string) => {
-    if (await save(() => actions.edit(routine, { workflow }), workflow === OWN_STEPS
-      ? 'Copied the workflow into its own steps.'
-      : `“${routine.title}” now runs ${workflow}.`)) selectPart(null)
   }
   const saveProject = (projectId: string) => {
     if (!automation || projectId === automation.projectId) return
@@ -484,7 +477,7 @@ function Sentence({ routine, workspace, data, actions, onMoved, editAction, onCl
           <><Chip>ask the manager</Chip> {promptChip}</>
         ) : (
           <>
-            <Chip on={part === 'workflow'} onClick={automation ? () => toggle('workflow') : undefined} slot="routine-chip-workflow">{scriptMode === 'script' ? 'run a script' : scriptMode === 'script-agent' ? 'run a script → agent' : what.steps ? `run ${what.steps.length === 1 ? 'its step' : `its ${what.steps.length} steps`}` : `run workflow ${what.workflow}`}</Chip>{' '}
+            <Chip on={part === 'workflow'} onClick={scheduled ? () => toggle('workflow') : undefined} slot="routine-chip-workflow">{scriptMode === 'script' ? 'run a script' : scriptMode === 'script-agent' ? 'run a script → agent' : what.steps ? `run ${what.steps.length === 1 ? 'its step' : `its ${what.steps.length} steps`}` : `run workflow ${what.workflow}`}</Chip>{' '}
             <W>in</W> <Chip on={part === 'proj'} onClick={automation ? () => toggle('proj') : undefined} slot="routine-chip-project">{what.project}</Chip> {scriptMode === 'script' ? null : promptChip}
           </>
         )}{' '}
@@ -499,23 +492,10 @@ function Sentence({ routine, workspace, data, actions, onMoved, editAction, onCl
           {part === 'when' && when ? (
             <RoutineWhen value={when} ask={ask} disabled={actions.busy} onSave={saveWhen} />
           ) : part === 'workflow' && automation && what.kind === 'task' ? (
-            scheduled ? (
-                scriptMode && !script.data ? <p className="text-meta text-muted-foreground">{script.isError ? 'Script settings are unavailable.' : 'Loading script settings…'}</p> : (
-                  <RoutinePrepareEditor key={scriptMode ?? 'agent'} routine={{ ...routine, source: automation }}
-                    initial={script.data ? fromDefinition(script.data.automation).prepare : null}
-                    initialWorkflow={what.steps ? OWN_STEPS : what.workflow} canEditScript={data.canEditScripts === true} actions={actions} onDone={() => selectPart(null)}
-                    renderWorkflow={(value, onChange, disabled) => <WorkflowPicker allowOwnSteps projectId={automation.projectId} value={value} onChange={onChange} disabled={disabled} />} />
-                )
-            ) : (
-              <>
-                <WorkflowPicker allowOwnSteps projectId={automation.projectId} value={workflowChoice ?? (what.steps ? OWN_STEPS : what.workflow)} disabled={actions.busy} onChange={setWorkflowChoice} />
-                {workflowChoice && workflowChoice !== (what.steps ? OWN_STEPS : what.workflow) ? (
-                  <div className="flex items-center justify-between gap-2 text-meta">
-                    <p className="text-muted-foreground">{workflowChoice === OWN_STEPS ? 'Copy the workflow’s steps into this routine.' : what.steps ? 'Replace its steps with this workflow.' : 'Run this workflow.'}</p>
-                    <Button size="sm" disabled={actions.busy} onClick={() => void saveWorkflow(workflowChoice)}>{what.steps ? 'Replace steps' : 'Save action'}</Button>
-                  </div>
-                ) : null}
-              </>
+            scriptMode && !script.data ? <p className="text-meta text-muted-foreground">{script.isError ? 'Script settings are unavailable.' : 'Loading script settings…'}</p> : (
+              <RoutinePrepareEditor key={scriptMode ?? 'agent'} routine={{ ...routine, source: automation }}
+                initial={script.data ? fromDefinition(script.data.automation).prepare : null}
+                canEditScript={data.canEditScripts === true} actions={actions} onDone={() => selectPart(null)} />
             )
           ) : part === 'proj' && automation && routine.projectIds && routine.projectIds.length > 1 ? (
             <p data-slot="routine-projects-fixed" className="text-meta text-muted-foreground">It runs in {what.kind === 'task' ? what.project : routine.projectIds.join(', ')} and keeps its seen items there. Combine set these projects; it does not move.</p>
@@ -541,41 +521,13 @@ function Sentence({ routine, workspace, data, actions, onMoved, editAction, onCl
         </div>
       ) : null}
       {automation && what.kind === 'task' && scriptMode !== 'script' && part !== 'workflow' ? (
-        what.steps
-          ? <RoutineSteps key={routine.id} routine={routine} workspaceId={workspace.id} projectId={automation.projectId} automationId={automation.automationId} actions={actions} canEditScripts={data.canEditScripts === true} />
-          : <WorkflowBlock workspaceId={workspace.id} projectId={automation.projectId} name={what.workflow} onCopy={() => void saveWorkflow(OWN_STEPS)} busy={actions.busy} />
+        <RoutineSteps key={routine.id} routine={routine} workspaceId={workspace.id} projectId={automation.projectId} automationId={automation.automationId} actions={actions} canEditScripts={data.canEditScripts === true} renderGraphDetails={(workflow) => <WorkflowFacts workflow={workflow} />} />
       ) : null}
     </>
   )
 }
 
-/** The workflow a routine runs and what it may do (IMPLEMENTATION-MAP § 7). */
-function WorkflowBlock({ workspaceId, projectId, name, onCopy, busy }: { workspaceId: string; projectId: string; name: string; onCopy: () => void; busy: boolean }) {
-  const query = useQuery({
-    queryKey: routineKeys.workflows(projectId),
-    queryFn: ({ signal }) => projectWorkflows(projectId, signal),
-    staleTime: 60_000,
-    networkMode: 'always',
-  })
-  const workflow = query.data?.workflows.find((candidate) => candidate.name === name)
-  return (
-    <div data-slot="routine-workflow" className="rounded-xl border border-border px-3 py-2.5 text-meta">
-      <p className="flex items-center gap-2">
-        <span className="text-soft-foreground">Its workflow</span>
-        <b className="font-semibold">{name}</b>
-        <span className="flex-1" />
-        <Link to={workflowPath(workspaceId, name, projectId)} state={{ from: 'routines' }} className="text-xs text-muted-foreground hover:text-foreground hover:underline">Open workflow</Link>
-      </p>
-      {workflow ? <WorkflowFacts workflow={workflow} />
-        : query.isError ? <p role="alert" className="mt-1 text-danger">{query.error.message} <button type="button" className="underline" onClick={() => void query.refetch()}>Reload workflow</button></p>
-        : <p className="mt-1 text-muted-foreground">{query.isPending ? 'Reading the workflow…' : 'This project has no workflow by that name any more.'}</p>}
-      {workflow && !workflow.graph && workflow.steps.length <= AUTOMATION_RUN_STEPS_MAX ? (
-        <Button size="sm" variant="ghost" className="mt-1" disabled={busy} onClick={onCopy}>Edit as its own steps</Button>
-      ) : null}
-    </div>
-  )
-}
-
+/** A workflow's steps, one pill each. */
 function StepList({ steps }: { steps: Array<{ id: string; name?: string | undefined; skill?: string | undefined; check?: boolean | undefined }> }) {
   return (
     <ol className="mt-1.5 flex flex-wrap gap-1.5">
@@ -1030,7 +982,7 @@ export function everyChoices(offered: readonly number[], current: number): numbe
 }
 
 /** The project's workflows, with what the picked one may do. */
-function WorkflowPicker({ projectId, value, disabled, onChange, allowOwnSteps }: { projectId: string; value: string; disabled?: boolean; allowOwnSteps?: boolean; onChange: (workflow: string) => void }) {
+function WorkflowPicker({ projectId, value, disabled, onChange }: { projectId: string; value: string; disabled?: boolean; onChange: (workflow: string) => void }) {
   const workflows = useQuery({
     queryKey: routineKeys.workflows(projectId),
     queryFn: ({ signal }) => projectWorkflows(projectId, signal),
@@ -1040,16 +992,13 @@ function WorkflowPicker({ projectId, value, disabled, onChange, allowOwnSteps }:
   })
   const list = workflows.data?.workflows ?? [{ name: 'quick-task' } as WorkflowCatalogEntry]
   // A workflow the project no longer has still shows, so the select never lies about the saved one.
-  const options = list.some((entry) => entry.name === value) || value === OWN_STEPS ? list : [...list, { name: value } as WorkflowCatalogEntry]
+  const options = list.some((entry) => entry.name === value) ? list : [...list, { name: value } as WorkflowCatalogEntry]
   const entry = workflows.data?.workflows.find((candidate) => candidate.name === value)
   return (
     <>
       <div className="flex items-center gap-2 text-meta"><W>Workflow</W>
         <PickSelect className={cn(PICK, 'min-w-0 flex-1')} value={value} disabled={disabled} onChange={onChange} label="Workflow"
-          options={[
-            ...(allowOwnSteps ? [{ value: OWN_STEPS, label: 'Its own steps' }] : []),
-            ...options.map((option) => ({ value: option.name, label: `${option.name}${option.description ? ` · ${cut(option.description, 50)}` : ''}` })),
-          ]} />
+          options={options.map((option) => ({ value: option.name, label: `${option.name}${option.description ? ` · ${cut(option.description, 50)}` : ''}` }))} />
       </div>
       {entry ? <div className="rounded-lg border border-border bg-background px-3 py-2 text-meta"><WorkflowFacts workflow={entry} /></div> : null}
     </>

@@ -408,13 +408,14 @@ function PromptBody({ step, choices, links, onChange }: { step: AutomationStep; 
 }
 
 /** The routine page's steps block: the stored steps, the pickers' choices and the save. */
-export function RoutineSteps({ routine, workspaceId, projectId, automationId, actions, canEditScripts }: {
+export function RoutineSteps({ routine, workspaceId, projectId, automationId, actions, canEditScripts, renderGraphDetails }: {
   routine: Routine
   workspaceId: string
   projectId: string
   automationId: string
   actions: RoutineActions
   canEditScripts: boolean
+  renderGraphDetails: (workflow: WorkflowCatalogEntry) => ReactNode
 }) {
   const automation = useQuery({
     queryKey: routineKeys.automation(projectId, automationId),
@@ -424,13 +425,30 @@ export function RoutineSteps({ routine, workspaceId, projectId, automationId, ac
   const skills = useQuery({ queryKey: [projectId, 'skills'], queryFn: ({ signal }) => getSkillsForProject(projectId, { signal }), staleTime: 60_000, networkMode: 'always' })
   const scripts = useRoutineScripts(projectId, { enabled: canEditScripts })
   const workflows = useQuery({ queryKey: routineKeys.workflows(projectId), queryFn: ({ signal }) => projectWorkflows(projectId, signal), staleTime: 60_000, networkMode: 'always' })
-  const steps = automation.data?.automation.task.steps
+  const task = automation.data?.automation.task
+  const name = task?.workflow ?? 'quick-task'
+  const legacyWorkflow = task && !task.steps ? workflows.data?.workflows.find(workflow => workflow.name === name) : undefined
+  if (legacyWorkflow?.graph) {
+    return (
+      <div data-slot="routine-workflow" className="rounded-xl border border-border px-3 py-2.5 text-meta">
+        <p className="flex items-center gap-2">
+          <span className="text-soft-foreground">Its workflow</span>
+          <b className="flex-1 font-semibold">{name}</b>
+          <Link className={EDITOR_LINK} to={workflowPath(workspaceId, name, projectId)}>Open workflow</Link>
+        </p>
+        {renderGraphDetails(legacyWorkflow)}
+      </div>
+    )
+  }
+  // Existing named routines read as one Workflow step. The first edit saves the inline list.
+  const steps = task?.steps ?? (task && workflows.data ? [{ id: 'workflow', workflow: name }] : undefined)
   if (!steps) {
+    const error = automation.error ?? workflows.error
     return (
       <div data-slot="routine-steps" className="rounded-xl border border-border px-3 py-2.5 text-meta">
         <p className="text-soft-foreground">Its steps</p>
-        {automation.isError
-          ? <p role="alert" className="mt-1 text-danger">{automation.error.message} <button type="button" className="underline" onClick={() => void automation.refetch()}>Reload steps</button></p>
+        {error
+          ? <p role="alert" className="mt-1 text-danger">{error.message} <button type="button" className="underline" onClick={() => void (automation.isError ? automation.refetch() : workflows.refetch())}>Reload steps</button></p>
           : <p className="mt-1 text-muted-foreground">Reading its steps…</p>}
       </div>
     )
