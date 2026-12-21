@@ -231,12 +231,14 @@ function isTerminalRun(project: ProjectContext, runId: string): boolean {
 
 /**
  * The run a request proves is its caller's own: `x-cez-run` with its matching `x-cez-run-token`.
- * No token reads as no run; a wrong one is `'wrong'`, which callers refuse.
+ * A wrong token is `'wrong'`, which callers refuse. With no token (an older `cez`) the header is
+ * only a claim: `proven` is false, and callers accept it only for this routine's own converter.
  */
-export function provenRun(runHeader: string | undefined, tokenHeader: string | undefined): string | undefined | 'wrong' {
+export function provenRun(runHeader: string | undefined, tokenHeader: string | undefined): { runId: string; proven: boolean } | undefined | 'wrong' {
   const runId = runHeader?.trim();
-  if (!runId || !tokenHeader?.trim()) return undefined;
-  return runTokenMatches(runId, tokenHeader) ? runId : 'wrong';
+  if (!runId) return undefined;
+  if (!tokenHeader?.trim()) return { runId, proven: false };
+  return runTokenMatches(runId, tokenHeader) ? { runId, proven: true } : 'wrong';
 }
 export const RUN_REFUSAL = 'This request names a task run that is not the caller’s own.';
 
@@ -773,9 +775,11 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
       const conversionStore = new AutomationConversionStore(project.automationStore.dataDir);
       const proven = provenRun(c.req.header(RUN_HEADER), c.req.header(RUN_TOKEN_HEADER));
       if (proven === 'wrong') return c.json({ error: RUN_REFUSAL }, 409);
-      // A body may only name the converter this routine started; its copy is what apply takes.
-      const named = body.converterRunId && body.converterRunId === conversionStore.getActiveConverter(id)?.runId ? body.converterRunId : undefined;
-      const converterRunId = proven || named || 'manual';
+      // An unproven header or a body may only name the converter this routine started; its copy is what apply takes.
+      const own = conversionStore.getActiveConverter(id)?.runId;
+      const claimed = proven && (proven.proven || proven.runId === own) ? proven.runId : undefined;
+      const named = body.converterRunId && body.converterRunId === own ? body.converterRunId : undefined;
+      const converterRunId = claimed || named || 'manual';
       const converterRun = project.store.getRun(converterRunId);
       const hadPrior = Boolean(conversionStore.getProposal(id));
 
@@ -795,7 +799,8 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
       const project = c.get('project');
       const id = c.req.param('id');
       const proven = provenRun(c.req.header(RUN_HEADER), c.req.header(RUN_TOKEN_HEADER));
-      const runId = proven === 'wrong' ? undefined : proven;
+      // setConverterStep accepts only this routine's own converter, so an unproven header is enough.
+      const runId = proven === 'wrong' ? undefined : proven?.runId;
       const { step } = c.req.valid('json');
       const conversionStore = new AutomationConversionStore(project.automationStore.dataDir);
       if (!runId || !conversionStore.setConverterStep(id, runId, step)) {

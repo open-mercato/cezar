@@ -171,6 +171,14 @@ describe('routine scripts API', () => {
     expect((await read(res)).error).toContain('not the caller');
   });
 
+  it('refuses a token from before a restart on a project-script command', async () => {
+    const run = store.createRun({ title: 'demo', workflow: 'quick-task', task: 'demo', steps: [] });
+    writeFileSync(join(root, '.ai/cezar/scripts/fresh.sh'), 'echo checkout\n');
+    const res = await apiRequest(app(), '/api/v1/automations', json(routine('bash .ai/cezar/scripts/fresh.sh'), 'POST', { 'x-cez-agent': 'task', 'x-cez-run': run.id, 'x-cez-run-token': 'f'.repeat(64) }));
+    expect(res.status).toBe(400);
+    expect((await read(res)).error).toContain('not the caller');
+  });
+
   it('forgets a run’s token when the run settles', () => {
     const run = store.createRun({ title: 'demo', workflow: 'quick-task', task: 'demo', steps: [] });
     store.updateRun(run.id, { status: 'running' });

@@ -1935,7 +1935,8 @@ export function createAppParts(deps: ServerDeps) {
   };
   /**
    * An agent's own copy comes first: the run its request names, proven by its run token. No token
-   * (an older `cez`, a token from before a restart) reads the disk only; a wrong one is refused.
+   * (an older `cez`) reads the disk only. A wrong one is refused, and so is a token from before a
+   * server restart: the new process never issued it.
    */
   const agentScriptFrom = (project: ProjectContext, agentHeader: string | undefined, runHeader: string | undefined, tokenHeader: string | undefined) => {
     if (!fromAgent(agentHeader) || !runHeader || !tokenHeader?.trim()) return undefined;

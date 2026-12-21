@@ -1130,9 +1130,9 @@ describe('automation API — conversion to script', () => {
       const body = (await (await apiRequest(app, `${base}/proposal`)).json()) as AutomationProposalResponse;
       return body;
     };
-    const startAndPropose = async (app: ReturnType<typeof server>, extra: Record<string, unknown> = {}, prompt = 'Summarise new releases.') => {
+    const startAndPropose = async (app: ReturnType<typeof server>, extra: Record<string, unknown> = {}, prompt = 'Summarise new releases.', withToken = true) => {
       const { runId } = (await (await apiRequest(app, `${base}/convert`, json({}))).json()) as { runId: string };
-      const converter = { 'x-cez-agent': 'task', 'x-cez-run': runId, 'x-cez-run-token': runToken(runId) };
+      const converter: Record<string, string> = { 'x-cez-agent': 'task', 'x-cez-run': runId, ...(withToken ? { 'x-cez-run-token': runToken(runId) } : {}) };
       // The converter's revision is the one in its prompt: read it back from the stand-in definition.
       const revision = jobRevision({ prompt, everyMinutes: 240 });
       const put = await apiRequest(app, `${base}/proposal`, json(gate(revision, extra), 'PUT', converter));
@@ -1160,8 +1160,8 @@ describe('automation API — conversion to script', () => {
       expect((await revisionOf(app)).job?.goalId).toBe(goal.id);
 
       expect((await apiRequest(app, `${base}/proposal/progress`, json({ step: 2 }, 'POST', { 'x-cez-agent': 'task', 'x-cez-run': 'some-other-run' }))).status).toBe(409);
-      // The bare header proves nothing: no token, or another run's token, is refused.
-      expect((await apiRequest(app, `${base}/proposal/progress`, json({ step: 2 }, 'POST', { 'x-cez-agent': 'task', 'x-cez-run': runId }))).status).toBe(409);
+      // No token (an older cez) still reports for this routine's own converter; another run's token is refused.
+      expect((await apiRequest(app, `${base}/proposal/progress`, json({ step: 2 }, 'POST', { 'x-cez-agent': 'task', 'x-cez-run': runId }))).status).toBe(200);
       expect((await apiRequest(app, `${base}/proposal/progress`, json({ step: 2 }, 'POST', { 'x-cez-agent': 'task', 'x-cez-run': runId, 'x-cez-run-token': runToken('some-other-run') }))).status).toBe(409);
       const errors: string[] = [];
       const code = await runAutomationCommand(['progress', jobId, '4'], { CEZ_API_URL: 'http://127.0.0.1:4321', CEZ_TASK_ID: runId, CEZ_RUN_TOKEN: runToken(runId) }, {
@@ -1231,6 +1231,25 @@ describe('automation API — conversion to script', () => {
       const refused = await apiRequest(app, `${base}/proposal/apply`, json({}));
       expect(refused.status).toBe(409);
       expect(((await refused.json()) as { error: string }).error).toContain('lib/gone.sh');
+    });
+
+    it('files a converter’s proposal without a token under its run, so apply takes its worktree copy', async () => {
+      seed();
+      const app = server();
+      const inner = '.ai/cezar/scripts/release-digest.sh';
+      const { put, runId } = await startAndPropose(app, {
+        scriptFiles: [{ path: inner, branch: 'cez/converter' }],
+        change: { prepare: { run: `bash ${inner}`, output: 'text', agentWhen: 'always' }, prompt: 'Summarise:\n{{script.output}}', schedules: [{ type: 'cron', expr: '0 9 * * 1-5' }] },
+      }, undefined, false);
+      expect(put.status).toBe(200);
+      expect(((await put.json()) as { proposal: { converterRunId: string } }).proposal.converterRunId).toBe(runId);
+      const copy = join(root, '.ai/cezar/worktrees', runId, inner);
+      mkdirSync(dirname(copy), { recursive: true });
+      writeFileSync(copy, 'echo "release"\n');
+      const applied = await apiRequest(app, `${base}/proposal/apply`, json({}));
+      expect(applied.status).toBe(200);
+      const { automation } = (await applied.json()) as { automation: { prepare: { run: string } } };
+      expect(readStoreFile(automation.prepare.run.match(/CEZ_SCRIPTS_DIR\/([^"]+)/)![1]!)?.toString()).toBe('echo "release"\n');
     });
 
     it('waits for a never-landed script when only another task has a copy', async () => {
