@@ -6,7 +6,7 @@ import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentEvent, AgentRunResult, AgentRunSpec, ContentBlock, SessionOptions } from '../core/agent-runner.ts';
 import { RunStore, type RunRecord } from '../runs/store.ts';
-import { MAX_AUTO_CONTINUES, RunManager } from './run.ts';
+import { MAX_AUTO_CONTINUES, MAX_CONSECUTIVE_EMPTY_TURNS, MAX_SUPERVISED_CONTINUES, RunManager } from './run.ts';
 import type { WorkflowDef } from './types.ts';
 import { isUnmarkedWait, UNMARKED_CONTINUE_LABEL, UNMARKED_TURN_CARD_ID, UNMARKED_TURN_NUDGE, unmarkedTurnAsk } from './unmarked-turn.ts';
 
@@ -25,6 +25,7 @@ const scripted = vi.hoisted(() => ({
   turn: 0,
   received: [] as string[],
   prompts: [] as string[],
+  systems: [] as string[],
   hold: undefined as Promise<void> | undefined,
 }));
 
@@ -35,6 +36,7 @@ vi.mock('../core/runner-factory.ts', () => ({
     startSession: (spec: AgentRunSpec, onEvent?: (event: AgentEvent) => void, opts?: SessionOptions) => {
       const oneShot = backend === 'cursor';
       scripted.prompts.push(spec.userPrompt ?? '');
+      scripted.systems.push(spec.systemPrompt ?? '');
       let open = true;
       let resolve!: (result: AgentRunResult) => void;
       const result = new Promise<AgentRunResult>((done) => { resolve = done; });
@@ -89,7 +91,7 @@ const PROSE = 'I looked at the parser. The next step would be to split the token
 const LIVE_RUNNERS = ['claude', 'codex', 'antigravity', 'opencode', 'pi'] as const;
 const SETTLED = ['done', 'review'];
 
-type Internals = { active: Map<string, { autoContinues?: number; idleClosed?: boolean; session?: { end(): void } }> };
+type Internals = { active: Map<string, { autoContinues?: number; supervisedContinues?: number; emptyTurnStreak?: number; idleClosed?: boolean; session?: { end(): void } }> };
 
 describe('a followed task never waits on prose (unmarked turns)', { timeout: 20_000 }, () => {
   let repoRoot: string;
@@ -102,6 +104,7 @@ describe('a followed task never waits on prose (unmarked turns)', { timeout: 20_
     scripted.turn = 0;
     scripted.received = [];
     scripted.prompts = [];
+    scripted.systems = [];
     scripted.hold = undefined;
     followed = true;
     repoRoot = mkdtempSync(join(tmpdir(), 'cez-unmarked-'));
@@ -125,6 +128,7 @@ describe('a followed task never waits on prose (unmarked turns)', { timeout: 20_
 
   const start = (runner: string, script: Turn[], extra: { readOnly?: boolean } = {}): string => {
     scripted.script = script;
+    scripted.turn = 0;
     return manager.startRun(DEF, { task: 'synthetic task', worktree: false, runner: runner as 'claude', startedByManager: MANAGER, ...extra }).id;
   };
   const status = (id: string) => store.getRun(id)?.status;
@@ -181,6 +185,19 @@ describe('a followed task never waits on prose (unmarked turns)', { timeout: 20_
     expect(scripted.received).toEqual([]);
   });
 
+  it('tells the agent its manager relays questions only while a manager follows the task', async () => {
+    const relay = 'Its manager relays your questions to the user';
+    const followedRun = start('claude', ['Done.\nCEZ:DONE']);
+    await settled(followedRun);
+    expect(scripted.systems[0]).toContain(relay);
+
+    followed = false;
+    const unfollowed = start('claude', ['Done.\nCEZ:DONE']);
+    await settled(unfollowed);
+    expect(scripted.systems[1]).toContain('A cezar manager started this task.');
+    expect(scripted.systems[1]).not.toContain(relay);
+  });
+
   it('a manager-started task nobody follows still waits in its own chat', async () => {
     followed = false;
     const id = start('codex', [PROSE]);
@@ -206,6 +223,54 @@ describe('a followed task never waits on prose (unmarked turns)', { timeout: 20_
     await parkedOnCard(id);
     expect(scripted.received).toEqual([]);
     expect(openAsk(store.getRun(id))?.cardId).toBe(UNMARKED_TURN_CARD_ID);
+  });
+
+  /** Holds the first turn until `prepare` has touched the live state, then lets it end. */
+  const braked = async (script: Turn[], prepare: (id: string, state: NonNullable<ReturnType<Internals['active']['get']>>) => void) => {
+    let release!: () => void;
+    scripted.hold = new Promise<void>((done) => { release = done; });
+    const id = start('claude', script);
+    await expect.poll(() => (manager as unknown as Internals).active.get(id), { timeout: 15_000 }).toBeDefined();
+    prepare(id, (manager as unknown as Internals).active.get(id)!);
+    release();
+    await parkedOnCard(id);
+    return id;
+  };
+
+  it('the empty-turn breaker skips the nudge and raises the card at once', async () => {
+    // One more empty turn reaches the breaker's bound.
+    const id = await braked([''], (_id, state) => { state.emptyTurnStreak = MAX_CONSECUTIVE_EMPTY_TURNS - 1; });
+    expect(scripted.received).toEqual([]);
+    expect(openAsk(store.getRun(id))?.cardId).toBe(UNMARKED_TURN_CARD_ID);
+  });
+
+  it('past the supervised cap (children still working) the nudge is skipped and the card is raised', async () => {
+    const id = await braked([PROSE], (parentId, state) => {
+      const child = store.createRun({ title: 'child', workflow: 'quick-task', task: 'child work', steps: [] }).id;
+      store.updateRun(child, { status: 'running', dispatch: { rootRunId: parentId, parentRunId: parentId } });
+      state.supervisedContinues = MAX_SUPERVISED_CONTINUES;
+    });
+    expect(scripted.received).toEqual([]);
+    expect(openAsk(store.getRun(id))?.cardId).toBe(UNMARKED_TURN_CARD_ID);
+  });
+
+  it('below the supervised cap the nudge spends from it, not from the unattended budget', async () => {
+    let parent = '';
+    let release!: () => void;
+    scripted.hold = new Promise<void>((done) => { release = done; });
+    const id = start('claude', [PROSE, 'Done.\nCEZ:DONE']);
+    parent = id;
+    await expect.poll(() => (manager as unknown as Internals).active.get(id), { timeout: 15_000 }).toBeDefined();
+    const child = store.createRun({ title: 'child', workflow: 'quick-task', task: 'child work', steps: [] }).id;
+    store.updateRun(child, { status: 'running', dispatch: { rootRunId: parent, parentRunId: parent } });
+    const state = (manager as unknown as Internals).active.get(id)!;
+    release();
+    await expect.poll(() => scripted.received.length, { timeout: 15_000 }).toBe(1);
+    expect(scripted.received).toEqual([UNMARKED_TURN_NUDGE]);
+    expect(state.supervisedContinues).toBe(1);
+    expect(state.autoContinues ?? 0).toBe(0);
+    store.updateRun(child, { status: 'done' });
+    await settled(id);
   });
 
   it('a Continue turn goes through the same rule (runContinuation)', async () => {

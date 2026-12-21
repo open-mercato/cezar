@@ -1455,11 +1455,12 @@ export const PROJECT_INSTRUCTIONS_HEADING =
 const LEGACY_MANAGER_TASK_SYSTEM_PROMPT = 'A cezar manager started this task. Do not merge pull requests or enable automations: leave that to the user.';
 const MANAGER_TASK_SYSTEM_PROMPT = `${LEGACY_MANAGER_TASK_SYSTEM_PROMPT} Its manager relays your questions to the user, so never end a turn waiting for a reply in this chat. End with CEZ:DONE when finished, CEZ:ASK when you need a decision or feedback (the user sees a question box and the answer comes back to you), or CEZ:MONITORING while your own downstream work runs.`;
 
-/** The manager line for a run's prompt. A dispatched subtask answers to its parent task, not the
- *  manager, so it keeps the plain line: its questions go to the parent, never as Guard asks. */
-function managerTaskRule(run: Pick<RunRecord, 'startedByManager' | 'dispatch'> | undefined): string | undefined {
+/** The manager line for a run's prompt. The relay sentence only when a manager follows the run right
+ *  now (`followed`, the probe behind the nudge and the card); otherwise, and for a dispatched subtask
+ *  (it answers to its parent task, never with Guard asks), the plain line. */
+function managerTaskRule(run: Pick<RunRecord, 'startedByManager'> | undefined, followed: boolean): string | undefined {
   if (!run?.startedByManager) return undefined;
-  return run.dispatch?.parentRunId !== undefined ? LEGACY_MANAGER_TASK_SYSTEM_PROMPT : MANAGER_TASK_SYSTEM_PROMPT;
+  return followed ? MANAGER_TASK_SYSTEM_PROMPT : LEGACY_MANAGER_TASK_SYSTEM_PROMPT;
 }
 
 const PART_DIVIDER = '\n\n---\n\n';
@@ -8823,7 +8824,7 @@ export class RunManager {
       ? original.systemPrompt
       : composeSystemPrompt(
         resolveExtraSystemPrompt(input.systemPrompt, config.systemPrompt, (await loadWorkspaceConfig().catch(() => null))?.systemPrompt),
-        managerTaskRule(this.store.getRun(runId)),
+        managerTaskRule(this.store.getRun(runId), this.isManagedRunId(runId)),
         state.autoLand ? landingPromptPart(state.autoLand.baseLabel, state.autoLand.checks, state.autonomous === true) : undefined,
         state.readOnly ? READ_ONLY_PROMPT : undefined,
       ) || undefined;
@@ -12736,6 +12737,11 @@ export class RunManager {
     } catch {
       return false;
     }
+  }
+
+  private isManagedRunId(runId: string): boolean {
+    const run = this.store.getRun(runId);
+    return run !== undefined && this.isManagedRun(run);
   }
 
   /** Server wiring: answers whether any manager follows the run (spec 2026-10-31-managers § Followed tasks). */

@@ -53,13 +53,25 @@ export interface SurfaceLookup<P extends UnmarkedWaitsProject> {
 }
 
 /**
- * The engine's `surfaceUnmarkedWait`: true when the task raised its card. A project nobody has
- * opened yet is loaded instead, and false lets the engine post its ordinary report meanwhile;
- * once loaded, its attach sweep and follow reconcile raise the card and report it again.
+ * The engine's `surfaceUnmarkedWait`: true when the card is raised, or will be. A followed task
+ * waiting on prose in a project nobody has opened this session (an idle park, read from disk)
+ * loads that project: that builds its context the way opening it does (run manager, recovery, quiet
+ * settles), and its attach sweep and follow reconcile raise the card, which reports once with the
+ * ask id. True meanwhile, so the manager does not hear the same wait twice; a load that fails
+ * leaves the wait for the next reconcile.
  */
 export function surfaceUnmarkedWaitIn<P extends UnmarkedWaitsProject>(lookup: SurfaceLookup<P>, projectId: string, runId: string): boolean {
   const project = lookup.built(projectId);
   if (project) return (project.manager.surfaceUnmarkedWaits?.(runId) ?? 0) > 0;
-  void lookup.load(projectId).catch(() => undefined);
-  return false;
+  void lookup.load(projectId).catch((error: unknown) => {
+    console.warn(`[cezar] unmarked waits: could not open project ${projectId}: ${error instanceof Error ? error.message : String(error)}`);
+  });
+  return true;
+}
+
+/** The built context a manager card's project id names: the boot project answers to its registry id
+ *  and to the reserved `default` alias; any other id only when this process already built it. */
+export function builtProjectContext<P>(projectId: string, sources: { bootId: () => string | undefined; boot: P; peek: (projectId: string) => P | undefined }): P | undefined {
+  if (projectId === 'default' || projectId === sources.bootId()) return sources.boot;
+  return sources.peek(projectId);
 }

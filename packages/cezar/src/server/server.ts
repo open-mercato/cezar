@@ -1,6 +1,6 @@
 import { loadGithubAsset } from './forge/github-assets.ts';
 import { createWebhookRoutes } from './webhooks.ts';
-import { surfaceUnmarkedWaitIn, wireUnmarkedWaits } from './unmarked-waits-wiring.ts';
+import { builtProjectContext, surfaceUnmarkedWaitIn, wireUnmarkedWaits } from './unmarked-waits-wiring.ts';
 import { WebhookCoordinator } from '../webhooks/coordinator.ts';
 import { webhooksEnabled } from '../webhooks/service.ts';
 import { listServerInstances } from '../server-install/state.ts';
@@ -10732,8 +10732,9 @@ export function createAppParts(deps: ServerDeps) {
   void attentionSkips.list().catch(() => {});
   /** The built context of a project as manager cards name it, without building one. */
   const builtContext = (projectId: string): ProjectContext | undefined =>
-    projectId === (bootProjectCache ?? bootProjectFallback) ? bootContext : contexts.peek(projectId);
+    builtProjectContext(projectId, { bootId: () => bootProjectCache ?? bootProjectFallback, boot: bootContext, peek: (id) => contexts.peek(id) });
   const managerEngine = new ManagerEngine({
+    // A followed wait in a project not opened yet loads it, and the card reports once it is up.
     surfaceUnmarkedWait: (projectId, runId) => surfaceUnmarkedWaitIn({ built: builtContext, load: (id) => contexts.context(id) }, projectId, runId),
     merge: async (projectId, number, input, stillApproved) => {
       const project = (await workspaceProjectSources()).find((entry) => entry.id === projectId && entry.available);

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { RunRecord } from '../runs/store.ts';
-import { surfaceUnmarkedWaitIn, wireUnmarkedWaits, type UnmarkedWaitsProject, type UnmarkedWaitsWiring } from './unmarked-waits-wiring.ts';
+import { builtProjectContext, surfaceUnmarkedWaitIn, wireUnmarkedWaits, type UnmarkedWaitsProject, type UnmarkedWaitsWiring } from './unmarked-waits-wiring.ts';
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
@@ -68,10 +68,36 @@ describe('surfaceUnmarkedWaitIn', () => {
     expect(surfaceUnmarkedWaitIn({ built: () => ctx, load }, 'alpha', 'run')).toBe(false);
   });
 
-  it('loads a project nobody opened yet and lets the ordinary report through meanwhile', async () => {
-    const load = vi.fn(async () => { throw new Error('gone'); });
-    expect(surfaceUnmarkedWaitIn({ built: () => undefined, load }, 'beta', 'run')).toBe(false);
+  it('loads a project nobody opened yet and holds the ordinary report, so the wait reports once', async () => {
+    const load = vi.fn(async () => undefined);
+    expect(surfaceUnmarkedWaitIn({ built: () => undefined, load }, 'beta', 'run')).toBe(true);
     expect(load).toHaveBeenCalledWith('beta');
+  });
+
+  it('a project that fails to load is warned about, not thrown', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const load = vi.fn(async () => { throw new Error('gone'); });
+    expect(surfaceUnmarkedWaitIn({ built: () => undefined, load }, 'beta', 'run')).toBe(true);
     await tick();
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('could not open project beta'));
+    warn.mockRestore();
+  });
+});
+
+describe('builtProjectContext', () => {
+  const boot = { name: 'boot' };
+  const other = { name: 'other' };
+  const peek = vi.fn((id: string) => (id === 'beta' ? other : undefined));
+
+  it('maps the boot project by its registry id and by the default alias', () => {
+    expect(builtProjectContext('alpha', { bootId: () => 'alpha', boot, peek })).toBe(boot);
+    expect(builtProjectContext('default', { bootId: () => 'alpha', boot, peek })).toBe(boot);
+    expect(builtProjectContext('default', { bootId: () => undefined, boot, peek })).toBe(boot);
+  });
+
+  it('answers any other id only from the built contexts, never building one', () => {
+    expect(builtProjectContext('beta', { bootId: () => 'alpha', boot, peek })).toBe(other);
+    expect(builtProjectContext('gamma', { bootId: () => 'alpha', boot, peek })).toBeUndefined();
+    expect(builtProjectContext('alpha', { bootId: () => undefined, boot, peek })).toBeUndefined();
   });
 });

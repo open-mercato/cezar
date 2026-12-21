@@ -3632,7 +3632,7 @@ export class ManagerEngine {
       const followed = followers.some(({ follows }) => followsIn(follows, projectId, run.id, rootId));
       if (followed && isUnmarkedWait(run) && this.deps.surfaceUnmarkedWait?.(projectId, run.id)) continue;
       for (const { manager, follows } of followers) {
-        const key = follows[followKey(projectId, run.id)]
+        const key = followsIn(follows, projectId, run.id)
           ? followKey(projectId, run.id)
           : rootId !== run.id && event.state === 'needs-you' ? followKey(projectId, rootId) : undefined;
         const follow = key ? follows[key] : undefined;
