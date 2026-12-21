@@ -6,8 +6,11 @@ import type { ManagerConnectorFailureCause } from '@open-mercato/cezar-contract'
 
 import type { ObservedConnectors } from './connectors.ts';
 
-/** A reply or error that names an expired or refused sign-in. */
-const AUTH = /\b(?:401|unauthori[sz]ed|unauthenticated|needs?[- ]auth|re-?authenticate|sign(?:ed)?[- ]?in|log(?:ged)?[- ]?in|(?:token|session|credentials?|grant)\b[^.\n]{0,40}\b(?:expired|revoked|invalid))/i;
+/**
+ * A reply or error that names an expired or refused sign-in. Only phrases that say so: a bare `401`,
+ * "login" or "sign in" in a tool's own reply is its data, and must not make that call retryable.
+ */
+const AUTH = /\b(?:unauthori[sz]ed|unauthenticated|needs?[- ]auth(?:entication|orization)?|re-?authenticate|(?:sign|log)[- ]?in again|(?:please|must) (?:sign|log)[- ]?in|(?:token|session|credentials?|grant)\b[^.\n]{0,40}\b(?:expired|revoked|invalid))/i;
 
 export const mentionsExpiredSignIn = (text: string): boolean => AUTH.test(text);
 

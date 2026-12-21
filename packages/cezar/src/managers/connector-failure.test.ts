@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { blockedBeforeRetry, connectorFailureCause } from './connector-failure.ts';
+import { blockedBeforeRetry, connectorFailureCause, mentionsExpiredSignIn } from './connector-failure.ts';
 
 const CAL = 'claude_ai_Example_Calendar';
 const observed = (status: string, tools = ['list_events', 'create_event'], key = CAL) => ({ observedAt: '2026-12-01T00:00:00.000Z', servers: [{ key, name: 'claude.ai Example Calendar', status, tools }] });
@@ -25,6 +25,15 @@ describe('connectorFailureCause', () => {
     expect(connectorFailureCause(observed('connected'), CAL, 'create_event', 'HTTP 401 Unauthorized')).toBe('auth');
     expect(connectorFailureCause(observed('connected'), CAL, 'create_event', 'The access token expired')).toBe('auth');
     expect(connectorFailureCause(observed('failed'), CAL, 'create_event', 'connection reset')).toBe('disconnected');
+  });
+
+  it('does not read a tool reply that merely mentions a login or 401 as an expired sign-in', () => {
+    expect(mentionsExpiredSignIn('Please sign in again to continue')).toBe(true);
+    expect(mentionsExpiredSignIn('The session has expired')).toBe(true);
+    expect(mentionsExpiredSignIn('recipient login@example.com rejected')).toBe(false);
+    expect(mentionsExpiredSignIn('issue #401 not found')).toBe(false);
+    expect(mentionsExpiredSignIn('the sign in page could not be created')).toBe(false);
+    expect(mentionsExpiredSignIn('Invalid token in the date field')).toBe(false);
   });
 });
 

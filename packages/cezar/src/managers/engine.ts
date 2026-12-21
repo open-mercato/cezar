@@ -7660,7 +7660,20 @@ export class ManagerEngine {
     for (const card of cards) this.publish(id, { ...card, status: 'running', connectorCall: { ...card.connectorCall, phase: 'checking' } }, true);
     this.emitChange(id);
     void this.runConnectorRetries(id, cards.map((card) => card.id)).catch((error) => {
-      console.warn(`[cezar] manager ${id} connector retry: ${error instanceof Error ? error.message : String(error)}`);
+      const reason = error instanceof Error ? error.message : String(error);
+      console.warn(`[cezar] manager ${id} connector retry: ${reason}`);
+      // Never strand a card in a retry phase. One cut off mid-call may have run, so it loses Retry.
+      try {
+        for (const card of cards) {
+          const current = this.deps.store.message(id, card.id);
+          if (current?.kind !== 'action' || current.status !== 'running' || !current.connectorCall?.phase) continue;
+          const { phase, cause, ...rest } = current.connectorCall;
+          const keep = phase === 'checking' && cause ? { cause } : {};
+          this.settleAction(id, { ...current, connectorCall: { ...rest, ...keep } }, 'failed', `The retry stopped: ${reason}. Check it before trying again.`);
+        }
+      } catch {
+        // A restart settles whatever is left.
+      }
     });
     return { ok: true as const };
   }
