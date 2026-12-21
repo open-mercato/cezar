@@ -129,8 +129,8 @@ export interface DiskGuardDeps {
   /** Open one project to reclaim in it (builds its context); undefined when it cannot. */
   open: (id: string) => Promise<GuardProject | undefined>;
   thresholds: () => Promise<DiskGuardThresholds>;
-  /** Settings → Worktrees "Reclaim automatically when the disk runs low" (default on). Off: the
-   *  guard still measures and warns, but removes nothing and retries nothing. */
+  /** Settings → Behaviour "Reclaim automatically when the disk runs low" (default on). Off: no
+   *  reclaim before a refusal and no retries; the configured-threshold reclaim still runs. */
   autoReclaim?: () => Promise<boolean>;
   probe?: (path: string) => DiskSpace | undefined;
   volume?: (path: string) => string | undefined;
@@ -198,7 +198,6 @@ export async function runDiskGuard(deps: DiskGuardDeps): Promise<DiskGuardPass> 
   const onReclaimed = deps.reclaimed ?? defaultReclaimed;
   const now = deps.now ?? Date.now;
   const thresholds = await deps.thresholds();
-  const autoReclaim = await (deps.autoReclaim?.() ?? Promise.resolve(true)).catch(() => true);
   const roots = await deps.roots().catch(() => [] as GuardRoot[]);
 
   const volumes = new Map<string, GuardVolume>();
@@ -224,7 +223,9 @@ export async function runDiskGuard(deps: DiskGuardDeps): Promise<DiskGuardPass> 
     return overTotal || shortVolumes.size > 0;
   };
 
-  if (autoReclaim && triggered()) {
+  // `autoReclaim` gates only what it added (the margin, `reclaimFor`, retries): the configured
+  // thresholds reclaim as before it, and have their own off switch (0).
+  if (triggered()) {
     // Only now pay for opening projects: the common pass ends above with a statfs and cached sizes.
     const opened = new Map<string, GuardProject>();
     const candidates: GuardCandidate[] = [];
@@ -339,7 +340,6 @@ export class DiskGuard {
       ...this.deps,
       thresholds: async () => ({ minFreePercent: 0, minFreeGb: targetFreeBytes / GIB, maxWorktreesGb: 0 }),
       size: async () => undefined,
-      autoReclaim: async () => true,
     }, true);
     const after = probe(path)?.freeBytes;
     const freedBytes = before !== undefined && after !== undefined ? Math.max(0, after - before) : 0;

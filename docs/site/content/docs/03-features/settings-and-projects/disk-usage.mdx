@@ -107,7 +107,7 @@ While the guard's minimum-free-space trigger is on, its regular check also keeps
 
 A task that failed for low disk in the last 7 days is retried automatically once there is room again, at most twice per task. The count is kept on the task, so a restart does not reset it. The task keeps its branch and waits in the queue like any other task. Its history says, at the refusal, whether it will be retried. A task dispatched by another task is never retried, because its parent already got its failed report.
 
-Turn it off in Settings → Behaviour → Worktrees → **Reclaim automatically when the disk runs low**, next to the disk guard thresholds. The switch applies to every project. With it off, tasks are refused as before, the disk guard only warns, and **Reclaim now** stays manual.
+Turn it off in Settings → Behaviour → Worktrees → **Reclaim automatically when the disk runs low**, next to the disk guard thresholds. The switch applies to every project. With it off, tasks are refused as before and nothing is retried. The disk guard still reclaims at its own thresholds, without the extra 4 GB margin.
 
 ## Task files and old versions
 

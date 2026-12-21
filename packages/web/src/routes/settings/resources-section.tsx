@@ -412,7 +412,7 @@ export function ResourcesForm({ config }: { config: WorkspaceConfigResponse }) {
           saved={savedFor('autoReclaimOnLowDisk')}
           htmlFor="resources-auto-reclaim"
           label="Reclaim automatically when the disk runs low"
-          description="Before a task would be refused for a nearly full disk, cezar removes finished tasks' worktrees, oldest first, until there is room again. While the minimum-free-space trigger above is on, the guard also keeps 4 GB above the refusal floor. Running, queued and waiting tasks, pinned tasks and trees with uncommitted or unpushed work are never touched. A task stopped for low disk is retried once there is room, at most twice. Off: tasks are refused as before and the guard only warns."
+          description="Before a task would be refused for a nearly full disk, cezar removes finished tasks' worktrees, oldest first, until there is room again. While the minimum-free-space trigger above is on, the guard also keeps 4 GB above the refusal floor. Running, queued and waiting tasks, pinned tasks and trees with uncommitted or unpushed work are never touched. A task stopped for low disk is retried once there is room, at most twice. Off: tasks are refused as before and nothing is retried; the guard still reclaims at the thresholds above."
         >
           <Switch
             id="resources-auto-reclaim"

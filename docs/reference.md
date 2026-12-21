@@ -1203,7 +1203,8 @@ a pass that fell short is not repeated on that disk for a minute. While a free-s
 threshold is on, the guard's regular check keeps that margin too (both at `0` keep
 the trigger off). A task that failed for low disk in the last 7 days is retried
 once there is room, at most twice per task (`lowDiskRetries` on the run record,
-so a restart does not reset it); a dispatched child is never retried.
+so a restart does not reset it); a dispatched child is never retried. Turning it
+off stops only these; the guard's own thresholds keep reclaiming.
 
 An archived task is deleted after `archivedTaskDeleteDays`, counted from
 `archivedAt` (older records: `finishedAt`, else last activity): its record,

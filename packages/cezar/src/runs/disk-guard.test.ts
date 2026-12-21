@@ -317,14 +317,15 @@ describe('DiskGuard', () => {
     expect(guard.status().thresholds).toEqual(DEFAULTS);
   });
 
-  it('reclaimFor and the periodic pass remove nothing when automatic reclaim is off', async () => {
+  it('automatic reclaim off: no reclaim before a refusal and no retries, but the configured thresholds still reclaim', async () => {
     const w = world({ runs: [run('a', 'done', '2026-01-01T00:00:00Z')], sizes: { a: 2 * GIB }, freeBytes: 0.5 * GIB });
     const retry = vi.fn(() => 0);
     const guard = new DiskGuard({ ...w.deps, autoReclaim: async () => false, open: async () => ({ ...(await w.deps.open('p'))!, retryLowDiskRefused: retry }) }, 60_000);
     expect(await guard.reclaimFor('/repo', 5 * GIB)).toBeUndefined();
-    const pass = await guard.runOnce();
     expect(w.reclaimCalls).toEqual([]);
-    expect(pass.status.warning).toBeDefined();
+    await guard.runOnce();
+    // The pre-existing guard (minFreeGb/minFreePercent) is not this switch's to turn off.
+    expect(w.reclaimCalls).toEqual(['a']);
     expect(retry).not.toHaveBeenCalled();
   });
 
