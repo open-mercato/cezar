@@ -5,11 +5,11 @@ const prUrl = 'https://github.com/acme/widget/pull/42';
 const pr = { host: 'github.com', owner: 'acme', repo: 'widget', number: 42, url: prUrl };
 
 describe('review card target', () => {
-  it('targets the declared PR when the text also mentions another one', () => {
+  it('targets the PR that about and the review link agree on', () => {
     expect(resolveReviewCardTarget({ aboutPrs: [42], prUrls: [prUrl] })).toEqual({ number: 42, pr });
   });
 
-  it('ignores a mention of a PR in another repository', () => {
+  it('targets the review link when about names no PR', () => {
     // The question text is not an input: a chip like [[pr:gadget/42]] can neither pick nor block the target.
     expect(resolveReviewCardTarget({ aboutPrs: [], prUrls: [prUrl] })).toEqual({ number: 42, pr });
   });

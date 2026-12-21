@@ -29,7 +29,7 @@ import {
 import { resolveReviewCardTarget } from './review-card-target.ts';
 import type { QuestionResult } from '../questions/types.ts';
 import { taskDraftReference } from '../runs/task-drafts.ts';
-import { openAsk } from './questions.ts';
+import { openAsk, prRefs } from './questions.ts';
 
 type Assistant = Extract<ManagerMessage, { kind: 'assistant' }>;
 type Attempt = Exclude<ReviewPublishReceipt, { status: 'discarded' | 'redone' }>;
@@ -469,8 +469,10 @@ export function createReviewPublishReceipts(deps: ReviewPublishDeps) {
       return { error: 'This card names more than one review. Open the latest card.', status: 409 };
     }
     const report = [...refs][0];
-    const projectId = report?.split('/')[0];
+    // A bare `{pr}` names no project: like `aboutPrProjects`, only a same-number chip naming one project pins it.
+    const chipProjects = new Set(prRefs(subjects).filter((ref) => ref.number === declaredNumber).map((ref) => ref.projectId!));
     const proposedUrl = pr?.url ?? threadPr?.url;
+    const projectId = report?.split('/')[0] ?? (!proposedUrl && chipProjects.size === 1 ? [...chipProjects][0] : undefined);
     // The task may provide evidence of the exact reviewed commit. When it no
     // longer exists, an independent saved draft can still pin its own commit.
     const hint = { number: declaredNumber, url: proposedUrl, headSha: review.reviewHeadSha };

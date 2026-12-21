@@ -493,6 +493,31 @@ describe('review publish receipt', () => {
     expect(projects).toEqual([undefined, undefined]);
   });
 
+  it('pins an unlinked {pr} card to the project of its own same-number chip', async () => {
+    const { deps } = fixture();
+    const questions = [{
+      header: 'Publish',
+      question: 'Approve [[pr:widget/42]]? It follows [[pr:gadget/9]].',
+      options: [{ label: 'Post' }, { label: 'Discard' }],
+    }];
+    const preview = { kind: 'review' as const, body: 'Exact synthetic summary.' };
+    let card: ManagerMessage = { ...asked, ask: { questions, about: [{ pr: 42 }], preview } };
+    deps.goalMessage = () => card;
+    deps.persist = (_scope, message) => (card = message);
+    deps.taskQuestions = async () => [];
+    deps.pin = undefined;
+    const locate = vi.fn(async (_scope: unknown, _hint: unknown, project?: string) => {
+      expect(project).toBe('widget');
+      return { prUrl, headSha: 'a'.repeat(40), liveHead: true as const, projectId: 'widget' };
+    });
+    const publish = vi.fn<NonNullable<ReviewPublishDeps['publish']>>(async () => ({ reviewUrl, submittedAt: '2026-12-03T10:01:07.000Z' }));
+    const answer = 'Publish: Post selected\nPost items: none · state: approve · body: skip';
+    expect(receiptFrom(await createReviewPublishReceipts({ ...deps, locate, publish })
+      .mutate(scope, { operation: 'submit', answer, preview }, async () => undefined)))
+      .toMatchObject({ status: 'posting', prNumber: 42, prUrl, projectId: 'widget' });
+    expect(locate).toHaveBeenCalledOnce();
+  });
+
   it('refuses a card whose about and prUrl conflict without locating or posting', async () => {
     const { deps } = fixture();
     const preview = { kind: 'review' as const, prUrl, body: 'Exact synthetic summary.' };
