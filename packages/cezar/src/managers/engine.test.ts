@@ -7561,6 +7561,13 @@ describe('ManagerEngine', () => {
       expect(posted()).toHaveLength(1);
     });
 
+    it('keeps a long failure reason whole in the headline', async () => {
+      const { engine, report, posted } = await setup();
+      const reason = 'worktree creation failed: managed worktree path is registered to refs/heads/topic-branch-one, expected refs/heads/task-branch-two';
+      engine.reportGoalRoutineRun(report({ outcome: 'failure', text: undefined, reason }));
+      expect(posted()[0]?.headline).toBe(`Daily notes brief failed: ${reason}`);
+    });
+
     it('marks a failure important and wakes the goal with it', async () => {
       const { engine, report, posted } = await setup();
       backend.scripts.push(say('Retrying it.'));
@@ -7669,6 +7676,14 @@ describe('ManagerEngine', () => {
       } finally {
         vi.useRealTimers();
       }
+    });
+
+    it('keeps a long failure reason whole in the headline instead of cutting it mid-ref', async () => {
+      const engine = makeEngine();
+      const id = await create(engine, 0);
+      const reason = 'worktree creation failed: managed worktree path is registered to refs/heads/topic-branch-one, expected refs/heads/task-branch-two';
+      engine.reportAutomationRun(report(id, { outcome: 'failure', text: undefined, reason }));
+      expect(assistants(id)[0]?.headline).toBe(`Daily notes brief failed: ${reason}`);
     });
 
     it('posts each run once, across a restart', async () => {
