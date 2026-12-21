@@ -100,7 +100,7 @@ import {
   workspaceLayoutsSchema,
 } from '@open-mercato/cezar-contract';
 import { describeAction, ensureManagerShim, ManagerEngine, MANAGER_INACTIVE, managerTaskRouting, type ManagerEngineDeps } from '../managers/engine.ts';
-import { routineManagerOf } from '../managers/routine-env.ts';
+import { wireRoutineManager } from './routine-manager-wiring.ts';
 import { answerDecision, forYouActionLine, ForYouActionLog } from '../managers/for-you-history.ts';
 import { cachedColdRunsReader, type ManagerProjectSource } from '../managers/snapshot.ts';
 import { ManagerStore } from '../managers/store.ts';
@@ -127,7 +127,7 @@ import { goalsRoutinesRoutes } from './goals-routes.ts';
 import { readSetupRecord } from '../managers/new-view-setup.ts';
 import { newViewRunRoutes } from './new-view-run-routes.ts';
 import { newViewSetupRoutes } from './new-view-setup-routes.ts';
-import { automationIdOf, watchAutomationReports } from '../managers/automation-reports.ts';
+import { watchAutomationReports } from '../managers/automation-reports.ts';
 import { watchTaskReports } from '../managers/task-reports.ts';
 import { createManagerQuestionProvider, openAsk } from '../managers/questions.ts';
 import { bindReviewDraftHead, isReviewQuestion, readTaskDrafts } from '../runs/task-drafts.ts';
@@ -11132,23 +11132,13 @@ export function createAppParts(deps: ServerDeps) {
       followsTask: (projectId, runId, rootRunId) => managerEngine.followsTask(projectId, runId, rootRunId),
     });
     // A routine's agent reaches the manager it serves through `cez-manager`, like that manager's job turn.
-    project.manager.setRoutineManagerProbe?.((run) => {
-      if (capabilities().managers === false) return undefined;
-      const projectId = project === bootContext ? bootProjectCache ?? bootProjectFallback ?? project.id : project.id;
-      const owner = routineManagerOf({
-        automationId: automationIdOf(run),
-        automation: (id) => project.automationStore.get(id),
-        goalServing: (automationId) => managerEngine.goalServing(projectId, automationId),
-        managerExists: (managerId) => managerStore.get(managerId) !== undefined,
-      });
-      if (!owner) return undefined;
-      let shimDir: string | undefined;
-      try {
-        shimDir = ensureManagerShim();
-      } catch {
-        // `cez-manager` may still be on the user's PATH
-      }
-      return { ...owner, ...(shimDir ? { shimDir } : {}) };
+    const offRoutine = wireRoutineManager(project, {
+      managersOn: () => capabilities().managers !== false,
+      projectId: () => (project === bootContext ? bootProjectCache ?? bootProjectFallback ?? project.id : project.id),
+      goalServing: (projectId, automationId) => managerEngine.goalServing(projectId, automationId),
+      managerExists: (managerId) => managerStore.get(managerId) !== undefined,
+      ensureShim: ensureManagerShim,
+      token: (managerId, projectId, runId, live) => managerEngine.routineToken(managerId, projectId, runId, live),
     });
     const off = watchTaskReports({
       projectId: () => (project === bootContext ? resolveBootProject() : project.id),
@@ -11159,7 +11149,7 @@ export function createAppParts(deps: ServerDeps) {
     });
     return () => {
       offUnmarked();
-      project.manager.setRoutineManagerProbe?.(undefined);
+      offRoutine();
       off();
     };
   };
@@ -11503,9 +11493,9 @@ export function createAppParts(deps: ServerDeps) {
       const input = c.req.valid('json');
       const turnToken = c.req.header(MANAGER_TURN_TOKEN_HEADER);
       // Only the manager's own running turn may merge on proposing; anything else (a cockpit Propose merge, a terminal
-      // call, a stale token) puts the card in the chat, held for the user's approval, which runs the device check.
+      // call, a stale token, a routine's task) puts the card in the chat, held for the user's approval, which runs the device check.
       const turn = managerEngine.callerTurn(id, turnToken);
-      const holdAutoMerge = input.action.type === 'merge-pr' && (turn === undefined || turn === 'ended') ? 'Approve this merge in the cockpit' : undefined;
+      const holdAutoMerge = input.action.type === 'merge-pr' && (turn === undefined || turn === 'ended' || turn === 'routine') ? 'Approve this merge in the cockpit' : undefined;
       const proposed = await managerEngine.propose(id, input, turnToken, holdAutoMerge ? { holdAutoMerge } : undefined);
       return 'error' in proposed ? c.json({ error: proposed.error }, proposed.status) : c.json(proposed, 201);
     })

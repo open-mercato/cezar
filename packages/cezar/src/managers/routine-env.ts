@@ -11,6 +11,8 @@ export interface RoutineManager {
   goalId?: string;
   /** Where `cez-manager` lives (`ensureManagerShim`), when it could be written. */
   shimDir?: string;
+  /** Sent as the turn token, so the server knows a routine's task from the user (`ManagerEngine.routineToken`). */
+  token?: string;
 }
 
 export interface RoutineManagerLookup {
@@ -21,7 +23,7 @@ export interface RoutineManagerLookup {
 }
 
 /** The goal that links the routine first, then the manager it reports to; nothing for a stray task. */
-export function routineManagerOf(lookup: RoutineManagerLookup): Omit<RoutineManager, 'shimDir'> | undefined {
+export function routineManagerOf(lookup: RoutineManagerLookup): Omit<RoutineManager, 'shimDir' | 'token'> | undefined {
   const { automationId } = lookup;
   if (!automationId) return undefined;
   const goal = lookup.goalServing(automationId);
@@ -30,12 +32,16 @@ export function routineManagerOf(lookup: RoutineManagerLookup): Omit<RoutineMana
   return reportTo && lookup.managerExists(reportTo) ? { managerId: reportTo } : undefined;
 }
 
-/** What a job turn's env says about its manager (`engine.ts` turn env), minus the turn's token. */
+/** The turn kind a routine's task names: the CLI refuses it a job run, and `--file` reads its own files. */
+export const ROUTINE_TURN = 'routine';
+
+/** What a job turn's env says about its manager (`engine.ts` turn env), with the routine's own token. */
 export function routineManagerEnv(owner: RoutineManager, path: string | undefined): Record<string, string> {
   return {
     CEZ_MANAGER_ID: owner.managerId,
-    CEZ_MANAGER_TURN: 'job',
-    CEZ_TURN_TRIGGER: 'job',
+    CEZ_MANAGER_TURN: ROUTINE_TURN,
+    CEZ_TURN_TRIGGER: ROUTINE_TURN,
+    ...(owner.token ? { CEZ_MANAGER_TURN_TOKEN: owner.token } : {}),
     ...(owner.goalId ? { CEZ_GOAL_ID: owner.goalId } : {}),
     ...(owner.shimDir ? { PATH: path ? `${owner.shimDir}${delimiter}${path}` : owner.shimDir } : {}),
   };

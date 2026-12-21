@@ -117,6 +117,16 @@ describe('cez automation', () => {
       expect(h.out.join('\n')).toContain('reports to manager m1: every result');
     });
 
+    it('a routine\'s task reports to the manager it serves when it asks to, and only then', async () => {
+      const routine = { ...env, CEZ_TASK_ID: 'r1', CEZ_MANAGER_ID: 'm1' };
+      const asked = harness([created]);
+      expect(await runAutomationCommand(['add', '--name', 'Brief', '--cron', '45 7 * * *', '--prompt', 'brief', '--report-to-manager'], routine, asked.io)).toBe(0);
+      expect(JSON.parse(String(asked.calls[0]?.init?.body))).toMatchObject({ report: { managerId: 'm1', mode: 'post-result' } });
+      const plain = harness([created]);
+      expect(await runAutomationCommand(['add', '--name', 'Brief', '--cron', '45 7 * * *', '--prompt', 'brief'], routine, plain.io)).toBe(0);
+      expect(JSON.parse(String(plain.calls[0]?.init?.body)).report).toBeUndefined();
+    });
+
     it('add without the flag sends no report; a flag with no manager is a usage error', async () => {
       const h = harness([created]);
       await runAutomationCommand(['add', '--name', 'Brief', '--cron', '45 7 * * *', '--prompt', 'brief'], env, h.io);

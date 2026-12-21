@@ -2346,6 +2346,8 @@ export class RunManager {
     // Shared transport still serves automations, tracker mediation (restored below), and reports.
     const needsDispatchTransport = this.dispatchReachable() && (authorized || Boolean(dispatch?.parentRunId));
     const routine = this.routineManagerOf(runId);
+    // The routine's token stays out of the transcript, like a tracker capability.
+    if (routine?.token) this.store.registerRunSecrets(runId, [routine.token]);
     const apiUrl = needsDispatchTransport || automationsReachable() || routine ? process.env.CEZ_API_URL : undefined;
     // The tree dir is otherwise made on the first child dispatch; `--add-dir` of a missing path
     // kills Claude/Antigravity at spawn (#1485). Best-effort, like the rest of this env.

@@ -741,6 +741,7 @@ const SPLIT_TASK_WINDOW_MS = 7 * 24 * 60 * 60_000;
 const SPLIT_TASKS_CHECKED = 5;
 const JOB_RUN_FROM_TURN = 'a job or watch turn cannot run a job: jobs triggering jobs would spend tokens with nobody watching. Say it is worth running and let the user click Run now.';
 const TURN_ENDED = 'this manager turn has ended: a call from it no longer acts.';
+const JOB_RUN_FROM_ROUTINE = 'a routine\'s task cannot run a job: jobs triggering jobs would spend tokens with nobody watching. Say it is worth running and let the user click Run now.';
 const WATCH_IN_PROGRESS = 'a watch check is running: try again in a moment';
 const RUN_DURING_JOB = 'another job is running: try again in a moment';
 const WATCH_REFUSAL = 'A watch check is read-only: it may ask the user to act, it may not act. Say what you would do and let the user ask for it.';
@@ -961,6 +962,9 @@ function lastAssistantText(root: string, runId: string): string | undefined {
 
 export class ManagerEngine {
   private readonly runtimes = new Map<string, Runtime>();
+  /** Routine tasks' tokens (`routineToken`): token → its manager and whether its run is still live. */
+  private readonly routineTokens = new Map<string, { managerId: string; live: () => boolean }>();
+  private readonly routineTokenOfRun = new Map<string, string>();
   private readonly leases = new Map<string, () => void>();
   private readonly settling = new Set<Promise<unknown>>();
   private timer?: NodeJS.Timeout;
@@ -5011,13 +5015,35 @@ export class ManagerEngine {
    * Resolve the caller from the token `cez-manager` sends (`MANAGER_TURN_TOKEN_HEADER`). A missing token
    * leaves the caller unattributed, and a token that doesn't match the running turn is treated as ended (#2616).
    */
-  callerTurn(id: string, token: string | undefined): ManagerTurnKind | 'ended' | undefined {
+  callerTurn(id: string, token: string | undefined): ManagerTurnKind | 'routine' | 'ended' | undefined {
     if (token === undefined) return undefined;
+    // A routine's task (spec § Routine tasks): its own token, live while its run is.
+    const routine = this.routineTokens.get(token);
+    if (routine) return routine.managerId === id && routine.live() ? 'routine' : 'ended';
     const active = this.runtimes.get(id)?.active;
     return active && active.token === token ? active.kind : 'ended';
   }
 
-  /** Goal writes accept chat and job turns. During a watch, an unattributed caller also has to wait. */
+  /**
+   * The token a routine's task sends as its turn token, one per run, so the server tells it from the user
+   * (spec 2026-10-31-managers § Routine tasks). `live` ends it with the run; dead ones are dropped here.
+   */
+  routineToken(managerId: string, projectId: string, runId: string, live: () => boolean): string {
+    for (const [token, entry] of this.routineTokens) {
+      if (entry.live()) continue;
+      this.routineTokens.delete(token);
+      for (const [run, held] of this.routineTokenOfRun) if (held === token) this.routineTokenOfRun.delete(run);
+    }
+    const key = `${projectId}/${runId}`;
+    const held = this.routineTokenOfRun.get(key);
+    if (held && this.routineTokens.get(held)?.managerId === managerId) return held;
+    const token = `routine-${randomUUID()}`;
+    this.routineTokens.set(token, { managerId, live });
+    this.routineTokenOfRun.set(key, token);
+    return token;
+  }
+
+  /** Goal writes accept chat and job turns and routine tasks. During a watch, an unattributed caller also has to wait. */
   goalWriteRefusal(id: string, token: string | undefined): { error: string; status: 403 | 409 } | undefined {
     const caller = this.callerTurn(id, token);
     if (caller === 'ended') return { error: TURN_ENDED, status: 403 };
@@ -8532,6 +8558,8 @@ export class ManagerEngine {
     const caller = this.callerTurn(id, from.token);
     if (caller === 'ended') return { error: TURN_ENDED, status: 403 };
     if (caller === 'job') return { error: JOB_RUN_FROM_TURN, status: 403 };
+    // A routine's prompt can carry outside text: it never starts a job, paused or not.
+    if (caller === 'routine') return { error: JOB_RUN_FROM_ROUTINE, status: 403 };
     // The agent's call is a write, refused during a watch with the agent's wording; the user's below.
     const scope = await this.toolScope(id, undefined, caller !== undefined);
     if ('error' in scope) return scope;

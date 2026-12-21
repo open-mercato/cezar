@@ -4090,6 +4090,40 @@ describe('ManagerEngine', () => {
       expect(engine.goalWriteRefusal(id, undefined)).toBeUndefined();
     });
 
+    it('a routine task\'s token writes through a watch, never runs a job, and ends with its run', async () => {
+      const engine = makeEngine();
+      const id = await create(engine, 0);
+      const otherId = await create(engine, 0);
+      store.update(id, (manager) => ({ ...manager, jobs: [
+        { id: 'j1', name: 'Digest', prompt: 'x', everyMinutes: 1440, enabled: true },
+        { id: 'j2', name: 'Paused digest', prompt: 'x', everyMinutes: 1440, enabled: false },
+      ] }));
+      let live = true;
+      const token = engine.routineToken(id, 'p1', 'r1', () => live);
+      // One token per run, and another run gets its own.
+      expect(engine.routineToken(id, 'p1', 'r1', () => live)).toBe(token);
+      expect(engine.routineToken(id, 'p1', 'r2', () => true)).not.toBe(token);
+      expect(engine.callerTurn(id, token)).toBe('routine');
+      expect(engine.callerTurn(otherId, token)).toBe('ended');
+      // Neither a live job nor a paused one: the routine's prompt may carry outside text.
+      for (const jobId of ['j1', 'j2']) {
+        expect(await engine.runJob(id, jobId, { token })).toMatchObject({ status: 403, error: expect.stringContaining('routine') });
+      }
+      expect(backend.specs).toHaveLength(0);
+      // A watch running does not bounce its goal writes, while a tokenless caller still waits.
+      backend.scripts.push({ hold: true });
+      engine.check(id);
+      await vi.waitFor(() => expect(backend.open).toHaveLength(1));
+      expect(engine.goalWriteRefusal(id, token)).toBeUndefined();
+      expect(engine.goalWriteRefusal(id, undefined)).toMatchObject({ status: 409 });
+      backend.open[0]?.finish();
+      await settled(engine);
+      // The run settled: the token no longer acts.
+      live = false;
+      expect(engine.callerTurn(id, token)).toBe('ended');
+      expect(engine.goalWriteRefusal(id, token)).toMatchObject({ status: 403 });
+    });
+
     it('allows active chat and job tokens and tokenless writes during those turns (#2616)', async () => {
       const engine = makeEngine();
       const id = await create(engine, 0);

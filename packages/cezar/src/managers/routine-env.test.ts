@@ -29,15 +29,16 @@ describe('routine manager env', () => {
     expect(lookup({ automation: () => ({ report: { managerId: 'gone', mode: 'post-result' } }), managerExists: () => false })).toBeUndefined();
   });
 
-  it('gives the task what a job turn has: the manager, the goal and `cez-manager` on PATH', () => {
-    expect(routineManagerEnv({ managerId: 'm1', goalId: 'g1', shimDir: '/shim' }, '/usr/bin')).toEqual({
+  it('gives the task what a job turn has: the manager, the goal, its own token and `cez-manager` on PATH', () => {
+    expect(routineManagerEnv({ managerId: 'm1', goalId: 'g1', shimDir: '/shim', token: 'tok' }, '/usr/bin')).toEqual({
       CEZ_MANAGER_ID: 'm1',
-      CEZ_MANAGER_TURN: 'job',
-      CEZ_TURN_TRIGGER: 'job',
+      CEZ_MANAGER_TURN: 'routine',
+      CEZ_TURN_TRIGGER: 'routine',
+      CEZ_MANAGER_TURN_TOKEN: 'tok',
       CEZ_GOAL_ID: 'g1',
       PATH: `/shim${delimiter}/usr/bin`,
     });
-    expect(routineManagerEnv({ managerId: 'm1' }, '/usr/bin')).toEqual({ CEZ_MANAGER_ID: 'm1', CEZ_MANAGER_TURN: 'job', CEZ_TURN_TRIGGER: 'job' });
+    expect(routineManagerEnv({ managerId: 'm1' }, '/usr/bin')).toEqual({ CEZ_MANAGER_ID: 'm1', CEZ_MANAGER_TURN: 'routine', CEZ_TURN_TRIGGER: 'routine' });
   });
 
   it('keeps a routine task a task for the instructions it gets', () => {
@@ -51,9 +52,10 @@ describe('routine manager env', () => {
       const brief = join(dir, 'brief.md');
       writeFileSync(brief, 'review the change');
       const home = { CEZ_HOME: join(dir, 'home'), CEZ_MANAGER_ID: 'm1' };
-      expect(await readManagerFile(brief, { ...home, CEZ_TASK_ID: 'r1' })).toBe('review the change');
-      // A turn carries its token: an inherited task id does not lift the confinement.
-      await expect(readManagerFile(brief, { ...home, CEZ_TASK_ID: 'r1', CEZ_MANAGER_TURN_TOKEN: 't' })).rejects.toThrow('only files in the manager');
+      expect(await readManagerFile(brief, { ...home, CEZ_TASK_ID: 'r1', CEZ_MANAGER_TURN: 'routine', CEZ_MANAGER_TURN_TOKEN: 't' })).toBe('review the change');
+      // A manager turn names its own kind: an inherited task id does not lift the confinement.
+      await expect(readManagerFile(brief, { ...home, CEZ_TASK_ID: 'r1', CEZ_MANAGER_TURN: 'job', CEZ_MANAGER_TURN_TOKEN: 't' })).rejects.toThrow('only files in the manager');
+      await expect(readManagerFile(brief, { ...home, CEZ_MANAGER_TURN: 'routine' })).rejects.toThrow('only files in the manager');
       await expect(readManagerFile(brief, home)).rejects.toThrow('only files in the manager');
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -89,12 +91,24 @@ describe('routine manager env', () => {
     it('sets the manager env on a routine run only', async () => {
       const routine = newRun();
       const plain = newRun();
-      manager.setRoutineManagerProbe((run) => (run.id === routine.id ? { managerId: 'm1', goalId: 'g1', shimDir: '/shim' } : undefined));
+      manager.setRoutineManagerProbe((run) => (run.id === routine.id ? { managerId: 'm1', goalId: 'g1', shimDir: '/shim', token: 'tok' } : undefined));
       const seam = manager as unknown as Seam;
       const env = (await seam.agentEnvForStep(routine.id, 'claude')).env;
-      expect(env).toMatchObject({ CEZ_MANAGER_ID: 'm1', CEZ_GOAL_ID: 'g1', CEZ_MANAGER_TURN: 'job', CEZ_TASK_ID: routine.id });
+      expect(env).toMatchObject({ CEZ_MANAGER_ID: 'm1', CEZ_GOAL_ID: 'g1', CEZ_MANAGER_TURN: 'routine', CEZ_MANAGER_TURN_TOKEN: 'tok', CEZ_TASK_ID: routine.id });
       expect(env.PATH?.split(delimiter)[0]).toBe('/shim');
       expect((await seam.agentEnvForStep(plain.id, 'claude')).env.CEZ_MANAGER_ID).toBeUndefined();
+      // The cockpit's address reaches a routine even with dispatch and automations off.
+      const saved = { url: process.env.CEZ_API_URL, dispatch: process.env.CEZ_DISPATCH, automations: process.env.CEZ_AUTOMATIONS };
+      Object.assign(process.env, { CEZ_API_URL: 'http://127.0.0.1:9', CEZ_DISPATCH: '0', CEZ_AUTOMATIONS: '0' });
+      try {
+        expect((await seam.agentEnvForStep(routine.id, 'claude')).env.CEZ_API_URL).toBe('http://127.0.0.1:9');
+        expect((await seam.agentEnvForStep(plain.id, 'claude')).env.CEZ_API_URL || undefined).toBeUndefined();
+      } finally {
+        for (const [key, value] of [['CEZ_API_URL', saved.url], ['CEZ_DISPATCH', saved.dispatch], ['CEZ_AUTOMATIONS', saved.automations]] as const) {
+          if (value === undefined) delete process.env[key];
+          else process.env[key] = value;
+        }
+      }
       // A failing probe degrades to a plain task.
       manager.setRoutineManagerProbe(() => { throw new Error('boom'); });
       expect((await seam.agentEnvForStep(routine.id, 'claude')).env.CEZ_MANAGER_ID).toBeUndefined();

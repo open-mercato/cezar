@@ -73,74 +73,130 @@ export function finalAssistantText(dataDir: string, runId: string): string | und
 const SUMMARY_LINES = 4;
 const SUMMARY_LINE_CHARS = 160;
 
-const isTableRow = (line: string): boolean => line.trimStart().startsWith('|');
+interface CodeSpan { start: number; fence: string; close: number }
 
-/** The backtick run of a code span `text` leaves open, if any. */
-function openCodeSpan(text: string): string | undefined {
-  let open: string | undefined;
-  for (const [run] of text.matchAll(/`+/g)) {
-    if (open === undefined) open = run;
-    else if (run === open) open = undefined;
+/** Inline code spans as CommonMark pairs them: equal backtick runs, escapes outside spans skipped. */
+function codeSpans(text: string): CodeSpan[] {
+  const spans: CodeSpan[] = [];
+  const runEnd = (from: number) => { let end = from; while (text[end] === '`') end += 1; return end; };
+  let index = 0;
+  while (index < text.length) {
+    if (text[index] === '\\') { index += 2; continue; }
+    if (text[index] !== '`') { index += 1; continue; }
+    const openEnd = runEnd(index);
+    const fence = text.slice(index, openEnd);
+    let close = -1;
+    for (let at = openEnd; at < text.length;) {
+      if (text[at] !== '`') { at += 1; continue; }
+      const end = runEnd(at);
+      if (end - at === fence.length) { close = at; break; }
+      at = end;
+    }
+    // An unmatched run is literal text.
+    if (close < 0) { index = openEnd; continue; }
+    spans.push({ start: index, fence, close });
+    index = close + fence.length;
   }
-  return open;
+  return spans;
 }
 
-/** One line cut to the limit; an inline code span the cut opens is closed after the ellipsis. */
+/** One line cut to the limit; a code span the cut lands in is closed after the ellipsis, or dropped whole. */
 function cutLine(line: string): string {
   if (line.length <= SUMMARY_LINE_CHARS) return line;
-  const cut = `${line.slice(0, SUMMARY_LINE_CHARS - 1).replace(/`+$/, '').trimEnd()}…`;
-  return `${cut}${openCodeSpan(cut) ?? ''}`;
+  let at = SUMMARY_LINE_CHARS - 1;
+  let closer = '';
+  const span = codeSpans(line).find((candidate) => candidate.start < at && at < candidate.close + candidate.fence.length);
+  if (span && at <= span.start + span.fence.length) at = span.start;
+  else if (span) {
+    at = Math.min(at, span.close);
+    closer = span.fence;
+  }
+  // A trailing lone backslash would escape the ellipsis' neighbour.
+  const kept = line.slice(0, at).trimEnd().replace(/(?<!\\)\\$/, '');
+  return `${kept}…${closer}`;
 }
+
+/** A line's text without its blockquote markers, for telling what kind of line it is. */
+const unquoted = (line: string): string => line.replace(/^\s*(?:>\s?)*/, '');
+const hasPipe = (line: string): boolean => /(?<!\\)\|/.test(unquoted(line));
+const DELIMITER_ROW = /^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$/;
+/** A GFM delimiter row (`|---|:--|` or `--- | ---`); a bare `---` is a heading underline, not a table. */
+const isDelimiterRow = (line: string): boolean => {
+  const bare = unquoted(line);
+  return bare.includes('|') && DELIMITER_ROW.test(bare);
+};
+
+type Block = { kind: 'line' | 'table'; lines: string[] };
 
 /**
  * A goal chat's few lines from a run's last message: no headings' hashes, no code fences (#uc=goal-routines).
- * Still valid markdown: a code span the cut opens is closed, and a table is kept whole or not at all.
+ * Still valid markdown: a code span the cut lands in is closed, and a table (GFM, with or without outer pipes,
+ * quoted or not) is kept whole or left out for an ellipsis, with the text after it still read.
  */
 export function condenseRunText(text: string | undefined): string | undefined {
   if (!text) return undefined;
-  // Blocks: a table's adjacent rows are one block, every other line its own.
-  const blocks: string[][] = [];
+  // Non-blank, unfenced lines, each knowing whether a blank line or a fence came before it.
+  const lines: Array<{ text: string; adjacent: boolean }> = [];
   let fenced = false;
   let adjacent = false;
   for (const raw of text.split(/\r?\n/)) {
-    if (/^\s*(```|~~~)/.test(raw)) {
+    if (/^\s*(?:>\s*)*(```|~~~)/.test(raw)) {
       fenced = !fenced;
       adjacent = false;
       continue;
     }
-    const line = raw.replace(/^\s*#{1,6}\s+/, '').trimEnd();
-    if (fenced || !line.trim()) {
+    const line = raw.replace(/^(\s*(?:>\s?)*)#{1,6}\s+/, '$1').trimEnd();
+    if (fenced || !unquoted(line).trim()) {
       adjacent = false;
       continue;
     }
-    const last = blocks.at(-1);
-    if (adjacent && last && isTableRow(line) && isTableRow(last[0]!)) last.push(line);
-    else blocks.push([line]);
+    lines.push({ text: line, adjacent });
     adjacent = true;
   }
-  if (blocks.length === 0) return undefined;
-  const kept: string[][] = [];
+  if (lines.length === 0) return undefined;
+  const blocks: Block[] = [];
+  for (let index = 0; index < lines.length; index += 1) {
+    const head = lines[index]!;
+    const next = lines[index + 1];
+    if (hasPipe(head.text) && next?.adjacent && isDelimiterRow(next.text)) {
+      const rows = [head.text, next.text];
+      index += 2;
+      while (index < lines.length && lines[index]!.adjacent && hasPipe(lines[index]!.text)) rows.push(lines[index++]!.text);
+      index -= 1;
+      blocks.push({ kind: 'table', lines: rows });
+    } else {
+      blocks.push({ kind: 'line', lines: [head.text] });
+    }
+  }
+  const kept: Block[] = [];
+  const elide = () => { if (kept.at(-1)?.lines[0] !== '…') kept.push({ kind: 'table', lines: ['…'] }); };
   let used = 0;
   let truncated = false;
   for (const block of blocks) {
-    const table = isTableRow(block[0]!);
-    // A cut row or a missing row breaks a table: it fits whole, or it and the rest are left out.
-    if (used + block.length > SUMMARY_LINES || (table && block.some((row) => row.length > SUMMARY_LINE_CHARS))) {
+    if (used >= SUMMARY_LINES) {
       truncated = true;
       break;
     }
-    kept.push(table ? block : block.map(cutLine));
-    used += block.length;
+    if (block.kind === 'table') {
+      // A cut row or a missing row breaks a table: it fits whole, or an ellipsis stands in for it.
+      if (used + block.lines.length > SUMMARY_LINES || block.lines.some((row) => row.length > SUMMARY_LINE_CHARS)) elide();
+      else {
+        kept.push(block);
+        used += block.lines.length;
+      }
+      continue;
+    }
+    kept.push({ kind: 'line', lines: block.lines.map(cutLine) });
+    used += 1;
   }
-  if (kept.length === 0) return '…';
-  // A table needs a blank line on both sides, or the next line becomes one of its rows.
-  const parts = kept.map((block) => block.join('\n'));
-  let out = parts[0]!;
-  for (let index = 1; index < parts.length; index += 1) {
-    out += isTableRow(kept[index]![0]!) || isTableRow(kept[index - 1]![0]!) ? `\n\n${parts[index]}` : `\n${parts[index]}`;
+  if (truncated && kept.at(-1)?.lines[0] !== '…') kept.push({ kind: 'line', lines: ['…'] });
+  // A table (or the ellipsis standing in for one) gets a blank line on both sides, or the next line joins it.
+  let out = kept[0]!.lines.join('\n');
+  for (let index = 1; index < kept.length; index += 1) {
+    const apart = kept[index]!.kind === 'table' || kept[index - 1]!.kind === 'table';
+    out += `${apart ? '\n\n' : '\n'}${kept[index]!.lines.join('\n')}`;
   }
-  if (!truncated) return out;
-  return isTableRow(kept.at(-1)![0]!) ? `${out}\n\n…` : `${out}\n…`;
+  return out;
 }
 
 const ASKS = [
