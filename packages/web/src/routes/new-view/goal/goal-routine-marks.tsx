@@ -164,7 +164,7 @@ export function RoutineMarker({ routineId, interactive = false, className }: { r
   const mark = marks.get(routineId)
   if (!mark) return null
   const title = titles.get(routineId) ?? ''
-  const look = cn('inline-flex size-4 shrink-0 items-center justify-center rounded-[4px] text-[10px] leading-none font-semibold tabular-nums', mark.hue, className)
+  const look = cn('inline-flex size-4 shrink-0 items-center justify-center rounded-[4px] text-micro leading-none font-semibold tabular-nums', mark.hue, className)
   if (!interactive) return <span data-slot="goal-routine-mark" aria-hidden="true" title={title} className={look}>{mark.letter}</span>
   const pressed = focus === routineId
   return (
