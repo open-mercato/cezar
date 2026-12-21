@@ -318,7 +318,8 @@ function taskResultLine(run: RunRecord, outcome: RoutineOutcome, reportMsg: Mana
   // A failure leads: a run that posted a review and then failed must not read as a success.
   const error = outcome === 'failed' && run.error ? clipLine(run.error) : '';
   if (error) return latest ? `${RESULT_WORDS[latest.kind]}, then failed: ${error}` : error;
-  const reported = reportMsg?.kind === 'assistant' ? clipLine(reportMsg.text) : '';
+  // A goal report opens with the routine's bold name (`reportGoalRoutineRun`): its line is what follows.
+  const reported = reportMsg?.kind === 'assistant' ? clipLine(reportMsg.text.replace(/^\s*\*\*[^*\n]+\*\*[ \t]*\r?\n(?=[^\S\n]*\S)/, '')) : '';
   if (reported) return reported;
   return latest ? RESULT_WORDS[latest.kind] : undefined;
 }

@@ -63,7 +63,7 @@ import { GoalAttentionBar } from './goal-attention-bar'
 import { GoalWorkingLine, useTasksActivityStore, type TaskActivityStore } from './goal-working-line'
 import { useRoutineActions, type PastRoutine, type Routine } from '../routines-source'
 import { DayDivider, GoalRoutineRunRows, useOpenRuns, useToday, type RunRowsContext } from './goal-routine-run-rows'
-import { threadPlan, threadRuns, trailingRunIds } from './goal-routine-runs'
+import { foldedReports, threadPlan, threadRuns, trailingRunIds } from './goal-routine-runs'
 import { liveTaskRoutines, RoutineFocusBar, RoutineMarksProvider, useRoutineMarks } from './goal-routine-marks'
 import { GoalSettingsPopover } from '../goal-settings-page'
 import { GoalColorPicker } from '../goal-icon'
@@ -258,11 +258,14 @@ function GoalChat({ box, manager, goal, messages, loading = false, decisions, me
   // Keep the reply line and pending decisions responsive while React renders history.
   const history = useDeferredValue(messages, EMPTY_GOAL_HISTORY)
   // A decision may come from the workspace chat (it names this goal's task or PR): it joins the stream by time.
+  // A routine's plain run report reads as its run's row, not a message (its text is in the row's details).
+  const reports = useMemo(() => foldedReports([...routines, ...pastRoutines], history), [routines, pastRoutines, history])
   const stream = useMemo(() => {
-    const visibleHistory = history.filter((message) => message.kind !== 'assistant' || !message.reviewPublishReceipt?.workspace || reviewCardMatchesGoal(message, tasks))
+    const visibleHistory = history.filter((message) => !reports.has(message.id)
+      && (message.kind !== 'assistant' || !message.reviewPublishReceipt?.workspace || reviewCardMatchesGoal(message, tasks)))
     const shown = new Set([...open, ...visibleHistory.map((message) => message.id)])
     return [...visibleHistory.filter((message) => !open.has(message.id)), ...decisions, ...merges.filter((merge) => !shown.has(merge.id))].sort(byTime)
-  }, [history, decisions, merges, open, tasks])
+  }, [history, reports, decisions, merges, open, tasks])
   // A run of goal task updates reads as one row of quiet chips, as the TODO backlinks do (item-f3b833).
   const rows = useMemo(() => groupTaskUpdates(stream, open), [stream, open])
   const retryGroups = useMemo(() => connectorRetryGroups(stream), [stream])
@@ -276,8 +279,8 @@ function GoalChat({ box, manager, goal, messages, loading = false, decisions, me
   const { open: openRuns, toggle: toggleRun } = useOpenRuns()
   const runContext = useMemo<RunRowsContext>(() => ({
     workspaceId: manager.id, routines: new Map(routines.map((routine) => [routine.id, routine])), past: new Map(pastRoutines.map((routine) => [routine.id, routine])),
-    actions: routineActions, open: openRuns, toggle: toggleRun, activity,
-  }), [manager.id, routines, pastRoutines, routineActions, openRuns, toggleRun, activity])
+    actions: routineActions, open: openRuns, toggle: toggleRun, activity, reports,
+  }), [manager.id, routines, pastRoutines, routineActions, openRuns, toggleRun, activity, reports])
   const outbox = useThreadOutbox(goalThreadKey(manager.id, goal.id))
   const pendingOutbox = useMemo(() => pendingOutboxFor(stream, outbox), [stream, outbox])
   // The last streaming assistant message: any user message after it is saved on the server and queued for the next turn.

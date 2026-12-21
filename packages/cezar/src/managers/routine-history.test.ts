@@ -86,6 +86,11 @@ describe('automation run history across edits', () => {
     expect(read().runIds).toContain('run:task-1');
   });
 
+  it('reads a goal report\'s summary as its run\'s line, not the routine\'s bold name', () => {
+    const reported = read().routines[0]!.runs.find((run) => run.id === 'run:task-1');
+    expect(reported?.result).toBe('Done.');
+  });
+
   const edits: Array<[string, Partial<Input>]> = [
     ['name', { name: 'Renamed routine' }],
     ['description', { description: 'Now with a description' }],
