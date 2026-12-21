@@ -929,9 +929,10 @@ export function buildWorkspaceRoutines(params: {
         const rid = routineIdOf(past);
         if (!snapshotOf(past.projectId)) continue;
         const live = liveDefinition(past.projectId, past.automationId);
-        // A live automation shows its runs where it is linked now; this goal keeps those from before it left.
+        // A live automation shows its runs where it is linked now; this goal keeps those from before it left,
+        // even once it is deleted later from the goal it moved to.
         if (live && !past.unlinkedAt) continue;
-        const cutoff = live && past.unlinkedAt ? Date.parse(past.unlinkedAt) : Infinity;
+        const cutoff = past.unlinkedAt ? Date.parse(past.unlinkedAt) : Infinity;
         const runs = automationRuns(past.projectId, past.automationId, goal.id, new Map())
           .filter((run) => !(Date.parse(run.at) > cutoff));
         if (!runs.length) continue;

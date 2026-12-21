@@ -186,4 +186,15 @@ describe('automation run history across edits', () => {
     expect(back.past).toEqual([]);
     expect(back.routines[0]!.runs).toHaveLength(3);
   });
+
+  it('keeps the first goal to its own runs when the routine is deleted after a move to another goal', () => {
+    const other = goals.create('m1', { title: 'Other goal' }, AT).id;
+    goals.linkRoutine('m1', other, { kind: 'automation', projectId: 'p1', automationId }, '2026-12-09T10:00:00.000Z');
+    stores.p1!.appendLog({ automationId, revision: 1, result: 'no-match', reason: 'Nothing new', ts: '2026-12-10T08:00:00.000Z' });
+    goals.unlinkRoutine('m1', other, routineIdOf({ kind: 'automation', projectId: 'p1', automationId }), AT, 'Sample routine');
+    stores.p1!.delete(automationId);
+
+    expect(read().past[0]!.runs).toHaveLength(2);
+    expect(read(other).past[0]!.runs).toHaveLength(3);
+  });
 });
