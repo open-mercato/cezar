@@ -138,9 +138,14 @@ export function supersedingPrEnd(
 ): { number: number; state: 'merged' | 'closed' } | undefined {
   const end = run.prEnded;
   if (!end || run.status === 'queued' || run.status === 'running' || run.status === 'cancelled') return undefined;
-  const since = Date.parse(run.waitingSince ?? run.awaitingAnswerSince ?? run.finishedAt ?? '');
-  if (Number.isFinite(since) && since > Date.parse(end.at)) return undefined;
+  if (waitBeganAfter(run, end.at)) return undefined;
   return { number: end.number, state: end.state };
+}
+
+/** The current wait began after `at` (a PR's end): it is the task's own, not one the end overtook. */
+export function waitBeganAfter(run: Pick<TaskStateInput, 'waitingSince' | 'awaitingAnswerSince' | 'finishedAt'>, at: string): boolean {
+  const since = Date.parse(run.waitingSince ?? run.awaitingAnswerSince ?? run.finishedAt ?? '');
+  return Number.isFinite(since) && since > Date.parse(at);
 }
 
 function isWorktreeRestoring(lifecycle: TaskStateInput['worktreeLifecycle']): boolean {

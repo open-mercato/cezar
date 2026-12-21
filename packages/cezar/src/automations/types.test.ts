@@ -3,6 +3,7 @@ import {
   automationDefinitionSchema,
   automationDefinitionsFileSchema,
   automationRuntimeStateSchema,
+  isLogUrl,
   isTrackerAutomation,
 } from './types.ts';
 
@@ -139,5 +140,25 @@ describe('automation schemas — tracker kind (2026-09-19)', () => {
 
   it('does not identify a github or schedule definition as a tracker automation', () => {
     expect(isTrackerAutomation(automationDefinitionSchema.parse(definition))).toBe(false);
+  });
+
+  it('needs JSON output for a task per item, and a task per item for a routine across projects', () => {
+    const schedule = {
+      id: 'self-review', revision: 1, name: 'Self-review', enabled: false, kind: 'schedule', schedule: { type: 'daily', hour: 4, minute: 0 },
+      task: { prompt: 'Review {{item.url}}' }, createdAt: '2026-07-26T00:00:00.000Z', updatedAt: '2026-07-26T00:00:00.000Z',
+    };
+    const fanOut = { run: 'scripts/ready-prs.sh', output: 'json', fanOut: 'items' };
+    expect(automationDefinitionSchema.safeParse({ ...schedule, prepare: fanOut, projects: ['web', 'api'] }).success).toBe(true);
+    const text = automationDefinitionSchema.safeParse({ ...schedule, prepare: { ...fanOut, output: 'text' } });
+    expect(text.success ? '' : text.error.issues[0]?.message).toBe('a task per item needs JSON output');
+    const across = automationDefinitionSchema.safeParse({ ...schedule, prepare: { run: 'scripts/ready-prs.sh', output: 'json' }, projects: ['web', 'api'] });
+    expect(across.success ? '' : across.error.issues[0]?.message).toBe('a routine across projects needs a script that starts a task per item');
+  });
+
+  it('accepts a log URL only when the log schema would', () => {
+    expect(isLogUrl('https://example.test/o/web/pull/1')).toBe(true);
+    expect(isLogUrl('http://exa mple')).toBe(false);
+    expect(isLogUrl('ftp://example.test/x')).toBe(false);
+    expect(isLogUrl(undefined)).toBe(false);
   });
 });

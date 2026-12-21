@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { AutomationCoordinator } from '../automations/coordinator.ts';
 import { WorkspaceAutomationScheduler } from '../automations/scheduler.ts';
 import { AutomationStore } from '../automations/store.ts';
+import { automationKindIssue } from '../automations/validate-input.ts';
 import { RunStore } from '../runs/store.ts';
 import type { RunManager } from '../workflows/run.ts';
 import { apiRequest } from './loopback-request.testkit.ts';
@@ -346,6 +347,46 @@ describe('automation API — kinds, run, templates (spec 2026-09-14)', () => {
     expect(((await (await apiRequest(server, `/api/v1/automations/${created.id}`)).json()) as any).state.nextRunAt).toBe(armed);
   });
 
+  it('stores a cron schedule with a pinned zone, re-arms on a zone change, and refuses bad timing (spec 2026-12-15-cron-schedules)', async () => {
+    const server = app();
+    const cron = { ...schedule, schedule: { type: 'cron', expr: '0 18 L * *' }, timeZone: 'Asia/Tokyo' };
+    for (const [body, reason] of [
+      [{ ...cron, schedule: { type: 'cron', expr: '* * * * *' } }, 'every 5 minutes'],
+      [{ ...cron, schedule: { type: 'cron', expr: '0 0 30 2 *' } }, 'never runs'],
+      [{ ...cron, schedule: { type: 'cron', expr: '0 9 * *' } }, 'cron needs 5'],
+      [{ ...cron, timeZone: 'Mars/Olympus' }, 'unknown time zone'],
+    ] as const) {
+      const refused = await apiRequest(server, '/api/v1/automations', json(body));
+      expect(refused.status, reason).toBe(400);
+      expect(JSON.stringify(await refused.json())).toContain(reason);
+    }
+    const created = ((await (await apiRequest(server, '/api/v1/automations', json({ ...cron, enable: true }))).json()) as any).automation;
+    expect(created).toMatchObject({ schedule: { type: 'cron', expr: '0 18 L * *' }, timeZone: 'Asia/Tokyo' });
+    const armed = ((await (await apiRequest(server, `/api/v1/automations/${created.id}`)).json()) as any).state.nextRunAt;
+    // 18:00 in Tokyo is 09:00 UTC, on the month's last day.
+    expect(armed).toMatch(/T09:00:00\.000Z$/);
+    await apiRequest(server, `/api/v1/automations/${created.id}`, json({ name: cron.name, schedule: cron.schedule, timeZone: 'UTC', task: schedule.task, enabled: true, expectedRevision: created.revision }, 'PUT'));
+    expect(((await (await apiRequest(server, `/api/v1/automations/${created.id}`)).json()) as any).state.nextRunAt).toBeUndefined();
+    // A schedule edit without a zone unpins it: back on the machine's clock.
+    const unpinned = await apiRequest(server, `/api/v1/automations/${created.id}`, json({ name: cron.name, schedule: cron.schedule, task: schedule.task, enabled: true, expectedRevision: created.revision + 1 }, 'PUT'));
+    expect(((await unpinned.json()) as any).automation.timeZone).toBeUndefined();
+  });
+
+  it('enable and pause keep a pinned zone and its armed time (spec 2026-12-15-cron-schedules)', async () => {
+    const server = app();
+    const body = { ...schedule, schedule: { type: 'cron', expr: '0 18 L * *' }, timeZone: 'Asia/Tokyo' };
+    const created = ((await (await apiRequest(server, '/api/v1/automations', json(body))).json()) as any).automation;
+    const enabled = ((await (await apiRequest(server, `/api/v1/automations/${created.id}/enable`, { method: 'POST' })).json()) as any).automation;
+    expect(enabled).toMatchObject({ enabled: true, timeZone: 'Asia/Tokyo' });
+    expect(((await (await apiRequest(server, `/api/v1/automations/${created.id}`)).json()) as any).state.nextRunAt).toMatch(/T09:00:00\.000Z$/);
+    const paused = ((await (await apiRequest(server, `/api/v1/automations/${created.id}/pause`, { method: 'POST' })).json()) as any).automation;
+    expect(paused).toMatchObject({ enabled: false, timeZone: 'Asia/Tokyo' });
+  });
+
+  it('refuses a time zone on a tracker automation', () => {
+    expect(automationKindIssue({ trackerTrigger: {} as never, timeZone: 'Asia/Tokyo' } as never, 'tracker')).toBe('a tracker automation has no time zone');
+  });
+
   it('runs a schedule by hand while paused, links the run in the log, and refuses run/check across kinds', async () => {
     const server = app();
     const created = ((await (await apiRequest(server, '/api/v1/automations', json(schedule))).json()) as any).automation;
@@ -374,6 +415,25 @@ describe('automation API — kinds, run, templates (spec 2026-09-14)', () => {
     expect(ran.status).toBe(409);
     const { error } = (await ran.json()) as { error: string };
     expect(error).toMatch(/^the launch failed: .*no-such-workflow/);
+  });
+
+  it('refuses Run now and Retry with 409 "Already running" while the automation\'s run is in flight', async () => {
+    const server = app();
+    const created = ((await (await apiRequest(server, '/api/v1/automations', json({ ...schedule, task: { ...schedule.task, workflow: 'no-such-workflow' } }))).json()) as any).automation;
+    // A failed by-hand launch leaves a retryable launch-error receipt.
+    expect((await apiRequest(server, `/api/v1/automations/${created.id}/run`, { method: 'POST' })).status).toBe(409);
+    const failed = ((await (await apiRequest(server, `/api/v1/automation-log?automationId=${created.id}`)).json()) as any).records[0];
+    expect(failed).toMatchObject({ result: 'failed', receiptId: expect.any(String) });
+    // An earlier scheduled run of this automation is still queued.
+    const busy = store.createRun({ title: 'automation', workflow: 'quick-task', task: 't', steps: [{ id: 'task', name: 'Task', kind: 'agent' }] });
+    store.updateRun(busy.id, { automationTrigger: { automationId: created.id, automationRevision: 1, receiptId: 'r-busy', trigger: 'schedule', occurrenceAt: '2026-09-14T04:00:00.000Z' } });
+    const ran = await apiRequest(server, `/api/v1/automations/${created.id}/run`, { method: 'POST' });
+    expect(ran.status).toBe(409);
+    expect(((await ran.json()) as { error: string }).error).toMatch(/^Already running: the \d\d:\d\d run is still queued/);
+    const retried = await apiRequest(server, `/api/v1/automation-log/${failed.receiptId}/retry`, { method: 'POST' });
+    expect(retried.status).toBe(409);
+    expect(((await retried.json()) as { error: string }).error).toMatch(/^Already running/);
+    expect(store.listRuns().filter((run) => run.automationTrigger?.automationId === created.id)).toHaveLength(1);
   });
 
   it('lists the other registered projects\' automations as templates', async () => {

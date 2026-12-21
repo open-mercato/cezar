@@ -122,6 +122,21 @@ describe('a KimiRunner session over the ACP mock', () => {
     expect(ui.at(-1)).toEqual({ type: 'session.ended', reason: 'end_turn' });
   });
 
+  it.each([
+    ['new', {}],
+    ['resumed', { resume: true, sessionId: 'session_00000000-0000-4000-8000-00000000kimi' }],
+  ])('skips a missing or non-directory additional directory on a %s session', async (_, resume) => {
+    const gone = join(dir, 'gone');
+    const file = join(dir, 'file');
+    writeFileSync(file, '');
+    const { session, events } = run({ ...resume, additionalDirectories: [gone, file, dir] });
+    await session.result;
+
+    const notes = events.flatMap((e) => (e.type === 'note' ? [e.message] : []));
+    expect(notes).toContain(`kimi: skipped additional directories that are not there: ${gone}, ${file}`);
+    expect(notes.join('\n')).not.toContain('could not resume');
+  });
+
   it('switches to the requested model before the first prompt', async () => {
     const { session, ui } = run({ model: 'kimi-code/k3-256k' });
     await session.result;

@@ -233,6 +233,8 @@ export const githubRefStatusDataSchema = z.discriminatedUnion('available', [
      * also what it answers while it is still computing) is never listed.
      */
     conflicts: z.array(z.number()).optional(),
+    /** Open PRs whose mergeability GitHub is still computing (UNKNOWN); absent when none or unknown. */
+    mergeUnknown: z.array(z.number()).optional(),
     /** Open PRs GitHub reports clean and mergeable in a repository the viewer can write to. */
     mergeReady: z.record(z.number(), z.string()).optional(),
     recheckAfterMs: recheckAfterMsSchema,
@@ -455,6 +457,8 @@ export const githubPrMergeStateSchema = z.object({
   blockers: z.array(z.object({ code: z.string(), message: z.string() })),
   canMerge: z.boolean(),
   canOverride: z.boolean(),
+  /** The user's gh can push to the head branch: its own repo, or a fork maintainers may edit. Absent: unknown. */
+  pushable: z.boolean().optional(),
 });
 export type GithubPrMergeState = z.infer<typeof githubPrMergeStateSchema>;
 

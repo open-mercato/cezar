@@ -59,6 +59,7 @@ const development: SelfUpdateDevelopment = {
       commit: { sha: 'a1b2c3d', subject: 'fix(self-update): label worktrees', at: '2026-09-29T08:00:00.000Z' },
       builtAt: '2026-09-29T08:05:00.000Z',
       stale: false,
+      outdated: false,
       task: { id: 'abc', title: 'Switch the desktop app to a worktree', status: 'review' },
       pr: 1170,
     },
@@ -72,6 +73,7 @@ const development: SelfUpdateDevelopment = {
       commit: { sha: 'd4e5f6a', subject: 'feat: landing check', at: '2026-09-29T07:00:00.000Z' },
       builtAt: '2026-09-29T06:00:00.000Z',
       stale: true,
+      outdated: false,
       task: { id: 'def', title: 'Landing check core', status: 'done' },
       pr: null,
     },
@@ -85,6 +87,7 @@ const development: SelfUpdateDevelopment = {
       commit: null,
       builtAt: null,
       stale: false,
+      outdated: false,
       task: null,
       pr: null,
     },
@@ -345,6 +348,28 @@ describe('SelfUpdateDialog', () => {
     expect(applySelfUpdate.mock.calls[0]?.[0]).toBe('0.13.0+cez-ghi')
   })
 
+  // A link is an installed copy (#2851): rebuilding the running worktree must stay installable.
+  it('reinstalls the running linked worktree once it was rebuilt since install', async () => {
+    applySelfUpdate.mockClear()
+    applySelfUpdate.mockReturnValue(new Promise(() => {}))
+    const [abc, ...rest] = development.checkouts
+    renderDialog(
+      {
+        channel: 'development',
+        installed: [
+          { id: '0.13.0+cez-abc', version: '0.13.0', source: 'link', branch: 'cez/abc', installedAt: '2026-09-29T08:00:00.000Z', active: true },
+        ],
+      },
+      { development: { ...development, checkouts: [{ ...abc!, outdated: true }, ...rest] } },
+    )
+    const rows = within(await screen.findByRole('listbox', { name: 'Worktrees' })).getAllByRole('option')
+    expect(rows[0]!.textContent).toContain('rebuilt since install')
+    fireEvent.click(rows[0]!)
+    fireEvent.click(screen.getByRole('button', { name: 'Reinstall & restart' }))
+    await waitFor(() => expect(applySelfUpdate).toHaveBeenCalledTimes(1))
+    expect(applySelfUpdate.mock.calls[0]?.[0]).toBe('0.13.0+cez-abc')
+  })
+
   it('filters worktrees by task title and switches to the picked one', async () => {
     applySelfUpdate.mockClear()
     applySelfUpdate.mockReturnValue(new Promise(() => {}))
@@ -464,6 +489,36 @@ describe('SelfUpdateDialog', () => {
     )
     fireEvent.click(await screen.findByRole('button', { name: /close/i }))
     expect(onOpenChange).not.toHaveBeenCalled()
+  })
+
+  it('shows folded review status on the PR worktree row and matches folded review branch/title in the filter', async () => {
+    const devWithReviews: SelfUpdateDevelopment = {
+      ...development,
+      checkouts: [
+        {
+          ...development.checkouts[0]!,
+          reviews: [
+            { id: 'rev-2', title: '1170: re-reviewing switch worktree', status: 'done', branch: 'cez/rev-two' },
+            { id: 'rev-1', title: 'Review PR 1170 switch worktree', status: 'done', branch: 'cez/rev-one' },
+          ],
+        },
+        development.checkouts[1]!,
+      ],
+    }
+    renderDialog({ channel: 'development' }, { development: devWithReviews })
+    const listbox = await screen.findByRole('listbox', { name: 'Worktrees' })
+    const options = within(listbox).getAllByRole('option')
+    expect(options).toHaveLength(2)
+    expect(options[0]!.querySelector('[data-slot="checkout-review-status"]')?.textContent).toBe('2 reviews')
+
+    const filter = screen.getByRole('textbox', { name: 'Filter' })
+    fireEvent.change(filter, { target: { value: 'cez/rev-two' } })
+    expect(within(listbox).getAllByRole('option')).toHaveLength(1)
+    expect(within(listbox).getByRole('option').textContent).toContain('Switch the desktop app to a worktree')
+
+    fireEvent.change(filter, { target: { value: 're-reviewing' } })
+    expect(within(listbox).getAllByRole('option')).toHaveLength(1)
+    expect(within(listbox).getByRole('option').textContent).toContain('#1170')
   })
 })
 

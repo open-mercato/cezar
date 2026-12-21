@@ -169,6 +169,8 @@ export const stepStateSchema = z.object({
   tokensUsed: z.number(),
   inputTokens: usageCounterSchema.optional(),
   outputTokens: usageCounterSchema.optional(),
+  cacheReadTokens: usageCounterSchema.optional(),
+  cacheCreationTokens: usageCounterSchema.optional(),
   usageInvocationsStarted: usageCounterSchema.optional(),
   usageInvocationsObserved: usageCounterSchema.optional(),
   usageTurnsStarted: usageCounterSchema.optional(),
@@ -358,6 +360,9 @@ export const runRecordSchema = z.object({
   /** Account/workflow confirmed for a composer-scheduled start (#1340); checked at launch. */
   deferredBinding: deferredBindingSchema.optional(),
   queueWaitReason: queueWaitReasonSchema.optional(),
+  /** Set when the user Continued this run from a settled state (review, done, failed,
+   *  cancelled): it resumes old work, so it no longer holds its automation's schedule. */
+  continuedFromSettledAt: z.string().optional(),
   /**
    * Provenance for a task a SCHEDULED automation launched (spec 2026-09-14-automations-redesign
    * § Data Model). A separate optional key rather than a loosened `automation`: `runs.json` is
@@ -457,6 +462,9 @@ export const runRecordSchema = z.object({
    *  On a `waiting` run: housekeeping, no live process, and a message reopens it. On a `failed` run
    *  (older records, dispatched children): it settled the run, and the cockpit shows a quiet "idle". */
   idleClosedAt: z.string().optional(),
+  /** ISO-8601 instant cezar settled an idle park `done` on its own: read-only, its PR ended, or quiet
+   *  for 7 days with no open question. Housekeeping, not news; present only on a `done` run. */
+  quietSettledAt: z.string().optional(),
   /** ISO-8601 instant the agent last finished a turn inside a session. */
   lastTurnAt: z.string().optional(),
   /** ISO-8601 instant the stall watchdog restarted the run on its own; cleared by the next completed turn. */
@@ -491,6 +499,8 @@ export const runRecordSchema = z.object({
   tokensUsed: z.number(),
   inputTokens: usageCounterSchema.optional(),
   outputTokens: usageCounterSchema.optional(),
+  cacheReadTokens: usageCounterSchema.optional(),
+  cacheCreationTokens: usageCounterSchema.optional(),
   costUsd: z.number().optional(),
   liveUsage: runLiveUsageSchema.optional(),
   pullRequestUrl: z.string().optional(),
@@ -942,7 +952,7 @@ export type CreateRunResponse = z.infer<typeof createRunResponseSchema>;
 
 /** `POST /runs/:id/cancel` body, optional: why it was stopped and who stopped it, kept on the run. */
 export const cancelRunInputSchema = z.object({
-  /** Internal manager cancellation for one checklist item; the route checks the loopback token. */
+  /** The removed checklist item-removal tool's scoped cancel: answers 410 for one release (spec 2026-12-17). */
   onlyRun: z.literal(true).optional(),
   reason: z.string().trim().min(1).max(2000).optional(),
   cancelledBy: z.string().trim().min(1).max(200).optional(),
@@ -1590,6 +1600,9 @@ export const createRunInputBaseSchema = z
     /** The manager starting this task (spec 2026-10-31-managers): provenance for `task cancel`'s
      *  own-tasks rule and the manager's `startedBy`. Never an authorization by itself. */
     startedByManager: runStartedByManagerSchema.extend({ id: z.string().min(1).max(64), name: z.string().min(1).max(80) }).optional(),
+    /** The PR this task is about (`cez-manager task create --pr`), recorded as if the agent declared
+     *  `CEZ:PR` — on the first variant only. Honored only with `startedByManager`. */
+    pr: z.number().int().positive().max(1_000_000_000).optional(),
     /** How the starting manager chose the agent: a timeline note, and the manager's other allowed
      *  accounts a usage limit falls back to. Honored only with `startedByManager`. */
     managerAgent: z.object({

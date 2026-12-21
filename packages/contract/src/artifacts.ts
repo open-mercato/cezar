@@ -75,6 +75,8 @@ export const artifactFileQuerySchema = z.object({
   v: z.string().regex(/^[1-9][0-9]{0,5}$/).optional(),
   picker: z.literal('1').optional(),
   parent: z.string().regex(/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}$/).optional(),
+  /** An element id: an HTML page scrolls to it and outlines it (a question card's View). */
+  focus: z.string().regex(/^[A-Za-z][A-Za-z0-9_.:-]{0,79}$/).optional(),
 });
 export type ArtifactFileQuery = z.infer<typeof artifactFileQuerySchema>;
 

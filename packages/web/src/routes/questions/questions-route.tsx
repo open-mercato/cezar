@@ -52,6 +52,7 @@ import {
   questionSummary,
   QUESTIONS_OLDER_DEFAULT_DAYS,
   splitQuestionText,
+  type ForYouActionContext,
   type ManagerAsk,
   type ManagerListResponse,
   type ManagerSummary,
@@ -467,6 +468,8 @@ interface AnswerHandlers {
   done: (item: QuestionItem, text: string, settled: QuestionItem) => void
   /** `closedMeanwhile`: the server says it closed first (409), so the card finishes with `message`. */
   failed: (item: QuestionItem, message: string, closedMeanwhile: boolean) => void
+  /** For you's publish sheet: the answer is logged in its history (spec 2026-12-18-for-you-history). */
+  forYou?: ForYouActionContext
 }
 
 interface CardProps {
@@ -522,7 +525,10 @@ function QuestionCard({ item, state, now, managerById, onDismiss, onUndo, answer
     questions: item.questions,
     ...(item.preview ? { preview: item.preview } : {}),
     ...(item.prEnded ? { prEnded: item.prEnded } : {}),
-  }), [item.key, item.questions, item.preview, item.prEnded])
+    assets: item.assets,
+    about: item.about,
+    askedAt: item.askedAt,
+  }), [item.key, item.questions, item.preview, item.prEnded, item.assets, item.about, item.askedAt])
   const key = parseQuestionKey(item.key)
   const root = useRef<HTMLDivElement>(null)
   // Focus was inside when the chips or the Undo it sat on unmounted: hand it to what replaced them.
@@ -559,7 +565,7 @@ function QuestionCard({ item, state, now, managerById, onDismiss, onUndo, answer
     sentFrom.current = from
     answer.start(item, text)
     try {
-      answer.done(item, text, await answerQuestion(item.key, text, inactive ? { reactivate: true } : undefined))
+      answer.done(item, text, await answerQuestion(item.key, text, inactive || answer.forYou ? { ...(inactive ? { reactivate: true } : {}), ...(answer.forYou ? { forYou: answer.forYou } : {}) } : undefined))
       return undefined
     } catch (failure) {
       const gone = failure instanceof ApiError && failure.status === 409
@@ -659,7 +665,7 @@ function QuestionCard({ item, state, now, managerById, onDismiss, onUndo, answer
       <div>
         <QuestionText item={item} managerById={managerById} ask={card}>
           {state.kind === 'open' ? (
-            <AskForm ask={card} ownerId="questions" delivery={{ mode: 'live', isPending, ...(error ? { error } : {}), send }} asker="Your decision" composerBelow={false} framed={false} reviewSubmit={reviewSubmit} reviewPublishRefusal={reviewRefusal} questionKey={item.key} inboxKeys={item.linked ? [item.key, item.linked.key] : [item.key]} rereviewAskId={item.cardId ?? item.key} />
+            <AskForm ask={card} askingTask={item.source.kind === 'task' ? `${item.source.projectId}/${item.source.runId}` : undefined} ownerId="questions" delivery={{ mode: 'live', isPending, ...(error ? { error } : {}), send }} asker="Your decision" composerBelow={false} framed={false} reviewSubmit={reviewSubmit} reviewPublishRefusal={reviewRefusal} questionKey={item.key} inboxKeys={item.linked ? [item.key, item.linked.key] : [item.key]} rereviewAskId={item.cardId ?? item.key} />
           ) : (
             <LockedQuestion item={item}>
               {state.kind === 'dismissing' ? (
@@ -680,6 +686,47 @@ function QuestionCard({ item, state, now, managerById, onDismiss, onUndo, answer
       </div>
       {dialog}
     </div>
+  )
+}
+
+/**
+ * One question's live card outside the Questions page (For you's publish sheet, spec
+ * 2026-12-18-for-you-next-up): the same chips, review draft, item selection and publish path, so a
+ * review is never posted from anywhere that shows less.
+ */
+export function SingleQuestionCard({ item, onAnswered, onDismissed, forYou }: {
+  item: QuestionItem
+  onAnswered: (text: string) => void
+  onDismissed: () => void
+  forYou?: ForYouActionContext
+}) {
+  const queryClient = useQueryClient()
+  const health = useHealth()
+  const managers = useManagers(health.data?.capabilities.managers === true)
+  const managerById = useCallback((id: string) => managers.data?.managers.find((manager) => manager.id === id), [managers.data])
+  const answer = useMemo<AnswerHandlers>(() => ({
+    start: (asked) => { markAnswering(asked.key, true) },
+    done: (asked, text, settled) => {
+      settleQuestion(queryClient, settled)
+      markAnswering(asked.key, false)
+      void queryClient.invalidateQueries({ queryKey: managerKeys.list })
+      if (asked.source.kind === 'manager') void refreshManagerChat(queryClient, asked.source.managerId)
+      onAnswered(text)
+    },
+    failed: (asked) => {
+      markAnswering(asked.key, false)
+      void queryClient.invalidateQueries({ queryKey: managerKeys.list })
+    },
+    ...(forYou ? { forYou } : {}),
+  }), [queryClient, onAnswered, forYou])
+  const dismiss = useCallback((asked: QuestionItem) => {
+    scheduleDismiss(queryClient, asked.key, firstHeader(asked))
+    dropManagerQuestion(queryClient, asked)
+    onDismissed()
+  }, [queryClient, onDismissed])
+  return (
+    <QuestionCard item={item} state={{ kind: 'open' }} now={Date.now()} managerById={managerById}
+      cardState={() => ({ kind: 'open' })} onDismiss={dismiss} onUndo={() => {}} answer={answer} />
   )
 }
 

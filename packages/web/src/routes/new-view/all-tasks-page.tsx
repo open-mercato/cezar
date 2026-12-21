@@ -30,6 +30,7 @@ import {
   csv,
   groupByDay,
   isAllTasksTab,
+  liveTaskNote,
   mergeStatuses,
   needsYou,
   PR_STATE_TEXT,
@@ -43,7 +44,6 @@ import { CANCEL_UNDO_MS, scheduleCancel, undoCancel, useCancelledKeys } from './
 import { GoalIcon } from './goal-icon'
 import { NewViewPage, useNewViewPhone } from './new-view-shell'
 import { ALL_TASKS_FROM_PARAM, goalPath, newViewTaskPath } from './paths'
-import { liveTaskNote } from './phone-tasks-model'
 import { TaskHandOffButton } from './task-hand-off'
 import { useWorkspaceIndex } from './workspace-index'
 
@@ -591,6 +591,8 @@ function TaskPeek({ run, phone, goalById, projectNames, parentTitle, actions, on
   if (!shown) return null
   const state = actions.cancelled.has(runKey(shown)) ? 'cancelled' : taskState(shown)
   const reference = taskReference(shown)
+  // Every PR the task produced (a merged one stays listed after a continuation opens the next).
+  const prs = taskReferences(shown).filter((entry) => entry.kind === 'PR')
   const project = projectNames.get(shown.projectId) ?? shown.projectId
   const agent = agentLine(shown)
   const go = (to: string) => { onClose(); void navigate(to, { state: { from: `${location.pathname}${location.search}` } }) }
@@ -601,7 +603,9 @@ function TaskPeek({ run, phone, goalById, projectNames, parentTitle, actions, on
     ['Project · workspace', `${project}${shown.workspace ? ` · ${shown.workspace.name}` : ''}`],
     ...(agent ? [['Agent', agent] as [string, React.ReactNode]] : []),
     ...(shown.branch ? [['Branch', <span className="font-mono">{shown.branch}</span>] as [string, React.ReactNode]] : []),
-    ...(reference ? [[reference.kind === 'PR' ? 'Pull request' : 'Issue', <TaskReferenceChip run={shown} reference={reference} projectId={shown.projectId} />] as [string, React.ReactNode]] : []),
+    ...(prs.length > 1
+      ? [['Pull requests', <span data-slot="all-tasks-peek-prs" className="flex flex-wrap gap-1">{prs.map((pr) => <TaskReferenceChip key={pr.url ?? pr.number} run={shown} reference={pr} projectId={shown.projectId} />)}</span>] as [string, React.ReactNode]]
+      : reference ? [[reference.kind === 'PR' ? 'Pull request' : 'Issue', <TaskReferenceChip run={shown} reference={reference} projectId={shown.projectId} />] as [string, React.ReactNode]] : []),
     ...(parentTitle ? [['Dispatched by', parentTitle] as [string, React.ReactNode]] : []),
   ]
   return (

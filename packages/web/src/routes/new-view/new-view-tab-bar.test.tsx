@@ -41,7 +41,7 @@ vi.mock('@/lib/task-state', () => ({ taskState: (run: { state: string }) => run.
 vi.mock('@/api/host-usage', () => ({ useHostTransport: () => 'remote' }))
 vi.mock('@/components/theme-toggle', () => ({ ThemeToggle: () => null }))
 vi.mock('@/api/phones', () => ({ usePhones: () => ({ data: undefined }) }))
-vi.mock('./for-you', () => ({ useForYou: () => ({ decide: [], tryIt: [], count: 8, loading: false, error: null }) }))
+vi.mock('./for-you', () => ({ useForYou: () => ({ items: [], doneToday: 0, count: 8, loading: false, error: null }) }))
 vi.mock('./add-repo', () => ({ AddRepoMenu: ({ trigger }: { trigger: ReactNode }) => trigger }))
 vi.mock('./view-preference', () => ({ useSwitchView: () => mocks.switchView }))
 vi.mock('./phone-say', () => ({
@@ -57,17 +57,11 @@ vi.mock('./new-view-sidebar', () => ({
   NewViewSidebarFooter: () => null,
   useWorkspaces: () => ({ workspaces: [{ id: 'm1', name: 'cezar' }], loading: false }),
 }))
-const goal = { id: 'g1', title: 'New view on phones', status: 'active' }
 vi.mock('./workspace-index', () => ({
   useWorkspaceIndex: () => mocks.index,
   // Task p1/r1 belongs to goal g1 in workspace m1.
   placeTasks: (runs: { projectId: string; id: string }[]) => new Map(runs.filter((run) => run.projectId === 'p1' && run.id === 'r1')
     .map((run) => [`${run.projectId}/${run.id}`, { workspace: { id: 'm1' }, goal: { id: 'g1' } }])),
-}))
-vi.mock('./todos-model', async (importOriginal) => ({
-  ...(await importOriginal<object>()),
-  openTodoGroups: () => [{ workspace: { id: 'm1' }, open: 8, done: 1, goals: [{ goal, open: 4, done: 1, rows: [{ needsYou: true }] }] }],
-  goalTodoItems: () => [{ done: false }, { done: false }, { done: false }, { done: false }, { done: true }],
 }))
 
 import { NewViewPage, NewViewShell } from './new-view-shell'
@@ -146,7 +140,7 @@ describe('NewViewTabBar', () => {
     expect(tab(id).getAttribute('aria-current')).toBe('page')
   })
 
-  it('names the place a tap opens, one level up, never the current page; Tasks becomes Checklist N in a goal (item-4beeca)', () => {
+  it('names the place a tap opens, one level up, never the current page; Tasks becomes Branches in a goal (item-4beeca)', () => {
     renderShell('/w/workspaces')
     expect(tab('workspaces').textContent).toBe('Workspaces')
     cleanup()
@@ -165,7 +159,8 @@ describe('NewViewTabBar', () => {
     renderShell('/ws/m1/goals/g1')
     expect(tab('workspaces').textContent).toBe('cezar')
     expect(tab('workspaces').getAttribute('href')).toBe('/ws/m1/goals')
-    expect(tab('tasks').textContent).toBe('Checklist4')
+    // A goal's tab counts its branches (item-879fef); the fixture's tasks have none.
+    expect(tab('tasks').textContent).toBe('Branches')
     expect(tab('tasks').getAttribute('href')).toBe('/ws/m1/goals/g1')
     cleanup()
     sessionStorage.clear()
@@ -174,10 +169,10 @@ describe('NewViewTabBar', () => {
     expect(tab('workspaces').getAttribute('href')).toBe('/ws/m1/goals/g1')
   })
 
-  it('in a goal the Checklist tab opens its checklist sheet; no two tabs share a name (item-0f5839)', () => {
+  it('in a goal the Branches tab opens its branches sheet; no two tabs share a name (item-0f5839)', () => {
     renderShell('/ws/m1/goals/g1')
     const names = ['todos', 'tasks', 'workspaces'].map((id) => tab(id).querySelector('.truncate')!.textContent)
-    expect(names).toEqual(['For you', 'Checklist', 'cezar'])
+    expect(names).toEqual(['For you', 'Branches', 'cezar'])
     expect(new Set(names).size).toBe(3)
     tap(tab('tasks'))
     expect(at()).toBe('/ws/m1/goals/g1')
@@ -185,7 +180,7 @@ describe('NewViewTabBar', () => {
     expect(tab('workspaces').getAttribute('aria-current')).toBeNull()
   })
 
-  it('opening the Checklist pushes, so Back or closing the sheet returns to the goal, not past it', () => {
+  it('opening the Branches sheet pushes, so Back or closing the sheet returns to the goal, not past it', () => {
     render(createElement(MemoryRouter, { initialEntries: ['/ws/m1/chat', '/ws/m1/goals/g1'], initialIndex: 1 }, createElement(NewViewShell, null, createElement(Page))))
     tap(tab('tasks'))
     expect(tab('tasks').getAttribute('aria-current')).toBe('page')

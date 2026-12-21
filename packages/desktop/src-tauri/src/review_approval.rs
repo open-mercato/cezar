@@ -120,6 +120,8 @@ fn review_receipt_path(path: &str) -> bool {
         ["", "api", "v1", "workspace", "managers", manager, "goals", goal, "review-receipts", message] => {
             safe_id(manager) && safe_id(goal) && safe_id(message)
         }
+        // A cockpit Propose merge (#2984): under automatic merges it merges like an approval.
+        ["", "api", "v1", "workspace", "managers", manager, "actions"] => safe_id(manager),
         ["", "api", "v1", "workspace", "managers", manager, "actions", action, "decision"] => {
             safe_id(manager) && safe_id(action)
         }
@@ -257,6 +259,7 @@ mod tests {
         assert!(review_receipt_path(
             "/api/v1/workspace/managers/m/actions/a/decision"
         ));
+        assert!(review_receipt_path("/api/v1/workspace/managers/m/actions"));
         assert!(review_receipt_path(
             "/api/v1/runs/run-1/review-receipts/draft"
         ));
@@ -269,6 +272,7 @@ mod tests {
             "/api/v1/workspace/managers/m/review-receipts/%2e%2e",
             "/api/v1/workspace/managers/m/review-receipts/msg?redirect=1",
             "/api/v1/workspace/managers/m/messages",
+            "/api/v1/workspace/managers/../actions",
             "/api/v1/p/../github/prs/42/merge",
             "/api/v1/p/project/github/prs/+42/merge",
             "/api/v1/p/project/github/prs/42/merge-state",
