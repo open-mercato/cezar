@@ -14,7 +14,7 @@ import { currentRestrictedPlatform, restrictedPlatformSupported, samePath, type 
 // System and package-manager bins only (Homebrew, Linuxbrew, Nix); never a repo or worktree dir.
 const SEALED_PATH = ['/usr/bin', '/bin', '/usr/sbin', '/sbin', '/opt/homebrew/bin', '/usr/local/bin', '/home/linuxbrew/.linuxbrew/bin', '/nix/var/nix/profiles/default/bin', '/run/current-system/sw/bin'].join(':');
 
-// Fixed admin-owned Windows locations only (Git for Windows, GitHub CLI, ripgrep via winget are not trusted: user-writable).
+// Windows: System32 plus Git and GitHub CLI under Program Files (admin-write only, needed by the brokered reads); per-user winget installs are excluded.
 function sealedPath(platform: RestrictedPlatform, env: NodeJS.ProcessEnv): string {
   if (platform.os !== 'win32') return SEALED_PATH;
   const root = env.SystemRoot || env.SYSTEMROOT || 'C:\\Windows';
@@ -94,8 +94,9 @@ export function prepareRestrictedCodexHome(
 ): RestrictedCodexHome {
   if (!restrictedPlatformSupported(platform)) throw new CodexToolPolicyError('restricted execution is unavailable on this platform');
   const nullDevice = platform.os === 'win32' ? 'NUL' : '/dev/null';
-  // Windows managed policy locations are unverifiable here; the requirements/system-layer protocol checks cover them.
-  if (platform.os !== 'win32' && existsSync('/etc/codex') && readdirSync('/etc/codex').length) throw new CodexToolPolicyError('system Codex policies cannot be isolated');
+  // Managed policy dir: /etc/codex, or %ProgramData%\OpenAI\Codex on Windows (best-effort guess, fail closed when non-empty); the preflight layer checks still apply.
+  const policyDir = platform.os === 'win32' ? `${hostEnv.ProgramData || hostEnv.PROGRAMDATA || 'C:\\ProgramData'}\\OpenAI\\Codex` : '/etc/codex';
+  if (existsSync(policyDir) && readdirSync(policyDir).length) throw new CodexToolPolicyError('system Codex policies cannot be isolated');
   const inherited = stripInheritedEndpointEnv(hostEnv, spec.env);
   const dry = hostEnv.CEZ_DRY_RUN === '1' && !opts?.allowRealHome;
   const originalHome = inherited.HOME || homedir();

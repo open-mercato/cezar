@@ -101,6 +101,20 @@ describe('restricted home for an injected Windows platform', () => {
   });
 });
 
+describe('Windows managed policy directory', () => {
+  it('refuses a non-empty %ProgramData%\\OpenAI\\Codex (fail closed)', () => {
+    const root = mkdtempSync(join(tmpdir(), 'cez-win-policy-')); dirs.push(root);
+    const cwd = join(root, 'repo'); const native = join(root, 'native');
+    mkdirSync(cwd); mkdirSync(native);
+    const pd = join(root, 'pd');
+    const policy = `${pd}\\OpenAI\\Codex`; // the exact string the code builds; a literal directory name on POSIX hosts
+    mkdirSync(policy, { recursive: true });
+    writeFileSync(join(policy, 'requirements.toml'), 'x');
+    const attempt = () => prepareRestrictedCodexHome({ cwd }, { CEZ_HOME: join(root, 'cezar'), CODEX_HOME: native, ProgramData: pd }, WINDOWS_PLATFORM);
+    expect(attempt).toThrow('system Codex policies cannot be isolated');
+  });
+});
+
 describe('restricted runner platform guard', () => {
   it('refuses a platform that is not verified before spawning anything', () => {
     const runner = new CodexAppServerRunner({ bin: 'codex', restrictedPlatform: { os: 'freebsd', path: LINUX_PLATFORM.path } });
