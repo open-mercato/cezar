@@ -9,7 +9,7 @@
  * in the repository itself (`git remote`, `git config cezar.*`), never in a cezar config file.
  */
 import { createHash } from 'node:crypto';
-import { closeSync, fstatSync, mkdirSync, openSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, fstatSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import {
   ROUTINE_SCRIPTS_ENV,
@@ -67,40 +67,30 @@ export const sha256 = (bytes: Buffer | string) => createHash('sha256').update(by
 
 // ---- git -----------------------------------------------------------------------------------
 
-/** Hide the user-info part of every URL in a text (a token in `https://<token>@host` must not show). */
+/** Hide credentials in URLs: `user:secret@` anywhere, any user-info in http(s) (a token is a user name there). */
 export function scrubUrls(text: string): string {
-  return text.replace(/([a-z][a-z0-9+.-]*:\/\/)[^\s/@]+@/gi, '$1***@');
+  return text
+    .replace(/(https?:\/\/)[^\s/@]+@/gi, '$1***@')
+    .replace(/([a-z][a-z0-9+.-]*:\/\/[^\s/@:]+):[^\s/@]+@/gi, '$1:***@');
 }
 
-/** Store config keys git would run or that change where it connects: refused before any git call. */
-const UNSAFE_CONFIG = /^(?:credential\b|core\.(?:fsmonitor|sshcommand|pager|editor|askpass|gitproxy|hookspath|alternaterefscommand)$|filter\.|diff\..*\.(?:textconv|command)$|merge\..*\.driver$|include\.|includeif\.|uploadpack\.|receivepack\.|remote\..*\.(?:uploadpack|receivepack|proxy|vcs)$|gpg\.|sequence\.editor$|protocol\.|url\.|http\.|safe\.)/i;
+/**
+ * The only keys the store's own config may hold: what `git init` and attaching write. Anything else
+ * (a credential helper, fsmonitor, a diff driver, an extension, a second remote) could make the
+ * server run a command or push elsewhere, so git refuses to run there (review of #3043).
+ */
+const ALLOWED_CONFIG = /^(?:core\.(?:repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode|symlinks)|remote\.origin\.(?:url|fetch)|cezar\.(?:kind|branch|autopush)|branch\.[^.]+\.(?:remote|merge))$/i;
 
-/** The repository's own config keys, lowercased as `section.sub.key` (a plain INI read: git never runs). */
-function localConfigKeys(dir: string): string[] {
-  let text: string;
-  try { text = readFileSync(join(dir, '.git', 'config'), 'utf8'); } catch { return []; }
-  const keys: string[] = [];
-  let section = '';
-  for (const raw of text.split('\n')) {
-    const line = raw.trim();
-    if (!line || line.startsWith('#') || line.startsWith(';')) continue;
-    const header = /^\[\s*([^\s"\]]+)(?:\s+"((?:[^"\\]|\\.)*)")?\s*\]/.exec(line);
-    if (header) { section = header[2] !== undefined ? `${header[1]!.toLowerCase()}.${header[2]}` : header[1]!.toLowerCase(); continue; }
-    const key = /^([A-Za-z][A-Za-z0-9-]*)/.exec(line)?.[1];
-    if (key) keys.push(`${section}.${key.toLowerCase()}`);
-  }
-  return keys;
-}
-
-/** Why the store's config cannot be trusted, or undefined. */
-function unsafeConfig(dir: string): string | undefined {
-  return localConfigKeys(dir).find((key) => UNSAFE_CONFIG.test(key));
+/** Where the server records what the user attached; outside the repository git reads. */
+const attachedPath = () => join(cezarHomeDir(), 'scripts-remote.json');
+function attachedUrl(): string | undefined {
+  try { return (JSON.parse(readFileSync(attachedPath(), 'utf8')) as { url?: string }).url; } catch { return undefined; }
 }
 
 /** Git's environment for the store: no prompts, no inherited repository, ssh in batch mode. */
 function gitEnv(): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env };
-  for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_CONFIG_PARAMETERS', 'GIT_CONFIG_COUNT', 'GIT_NAMESPACE', 'GIT_COMMON_DIR']) delete env[key];
+  for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_CONFIG_PARAMETERS', 'GIT_CONFIG_COUNT', 'GIT_NAMESPACE', 'GIT_COMMON_DIR', 'GIT_CONFIG']) delete env[key];
   return {
     ...env,
     GIT_TERMINAL_PROMPT: '0',
@@ -114,17 +104,67 @@ function gitEnv(): NodeJS.ProcessEnv {
 
 interface GitResult { ok: boolean; stdout: string; stderr: string }
 
-function git(args: string[], options: { cwd?: string; timeoutMs?: number } = {}): Promise<GitResult> {
+/** Git with no checks, outside any repository: reading a config file, the user's global helpers. */
+function plainGit(args: string[], cwd: string): Promise<GitResult> {
+  return new Promise((done) => {
+    execFile('git', args, { cwd, encoding: 'utf8', maxBuffer: 4 * 1024 * 1024, timeout: 10_000, env: gitEnv() },
+      (error, stdout, stderr) => done({ ok: !error, stdout: String(stdout ?? ''), stderr: String(stderr ?? '') }));
+  });
+}
+
+let configCache: { key: string; issue: string | undefined } | undefined;
+/** Why git must not run in the store, or undefined; cached until the config files change. */
+export async function storeConfigIssue(): Promise<string | undefined> {
+  const dir = join(scriptsDir(), '.git');
+  const stamp = (file: string) => { try { const st = statSync(file); return `${st.mtimeMs}:${st.size}:${st.isDirectory()}`; } catch { return '-'; } };
+  const key = [stamp(dir), stamp(join(dir, 'config')), stamp(join(dir, 'config.worktree')), stamp(attachedPath())].join('|');
+  if (configCache?.key === key) return configCache.issue;
+  const issue = await (async () => {
+    if (!statSync(dir, { throwIfNoEntry: false })?.isDirectory()) return '.git is not a folder';
+    if (statSync(join(dir, 'config.worktree'), { throwIfNoEntry: false })) return '.git/config.worktree exists';
+    // `--file` reads one file as data: no includes, no repository discovery.
+    const listed = await plainGit(['config', '--file', join(dir, 'config'), '--list', '--name-only'], dirname(scriptsDir()));
+    if (!listed.ok) return 'its config cannot be read';
+    const unknown = listed.stdout.split('\n').map((k) => k.trim()).filter(Boolean).find((k) => !ALLOWED_CONFIG.test(k));
+    if (unknown) return unknown;
+    const url = await plainGit(['config', '--file', join(dir, 'config'), '--get-all', 'remote.origin.url'], dirname(scriptsDir()));
+    const urls = url.ok ? url.stdout.split('\n').filter(Boolean) : [];
+    if (urls.length > 1 || (urls.length === 1 && urls[0] !== attachedUrl())) return 'remote.origin.url (not the repository you attached)';
+    return undefined;
+  })();
+  configCache = { key, issue };
+  return issue;
+}
+
+/** Record (or forget) the address the user attached; only attach and detach write it. */
+function recordAttached(url: string | undefined): void {
+  try {
+    if (url === undefined) rmSync(attachedPath(), { force: true });
+    else writeFileSync(attachedPath(), JSON.stringify({ url }), { mode: 0o600 });
+  } catch { /* the config check then refuses the unrecorded remote */ }
+}
+
+let globalHelpers: Promise<string[]> | undefined;
+/** The user's own credential helpers (their global config), re-added after clearing any the store could set. */
+function credentialHelpers(): Promise<string[]> {
+  return globalHelpers ??= plainGit(['config', '--global', '--get-all', 'credential.helper'], dirname(scriptsDir()))
+    .then((out) => (out.ok ? out.stdout.split('\n').map((l) => l.trim()).filter(Boolean) : []));
+}
+
+async function git(args: string[], options: { cwd?: string; timeoutMs?: number } = {}): Promise<GitResult> {
   const cwd = options.cwd ?? scriptsDir();
   // The store's own config is checked before git runs there; a project checkout is the user's repository.
-  if (!options.cwd) {
-    const unsafe = unsafeConfig(cwd);
-    if (unsafe) return Promise.resolve({ ok: false, stdout: '', stderr: `refusing to run git: the scripts repository sets ${unsafe}` });
+  if (!options.cwd && statSync(join(cwd, '.git'), { throwIfNoEntry: false })) {
+    const issue = await storeConfigIssue();
+    if (issue) return { ok: false, stdout: '', stderr: `refusing to run git: the scripts repository sets ${issue}` };
   }
+  const helpers = (await credentialHelpers()).flatMap((helper) => ['-c', `credential.helper=${helper}`]);
   return new Promise((done) => {
     execFile('git', [
       '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', `core.sshCommand=${SSH_COMMAND}`,
-      '-c', 'commit.gpgsign=false', '-c', 'protocol.ext.allow=never', ...args,
+      '-c', 'commit.gpgsign=false', '-c', 'protocol.ext.allow=never', '-c', 'diff.external=',
+      // An empty value clears every helper read so far; only the user's global ones come back.
+      '-c', 'credential.helper=', ...helpers, ...args,
     ], {
       cwd,
       encoding: 'utf8',
@@ -315,8 +355,10 @@ export async function settledPush(): Promise<void> {
 
 /** Network calls (push, fetch) take their own lock, never the write lock: a slow remote never blocks a save. */
 let network: Promise<unknown> = Promise.resolve();
+let networkBusy = 0;
 function onNetwork<T>(work: () => Promise<T>): Promise<T> {
-  const next = network.then(work, work);
+  networkBusy += 1;
+  const next = network.then(work, work).finally(() => { networkBusy -= 1; });
   network = next.catch(() => undefined);
   return next;
 }
@@ -344,7 +386,8 @@ export async function storeGitStatus(fresh = false): Promise<RoutineScriptGit | 
   const settings = await remoteSettings();
   if (!settings) return undefined;
   const state = readState();
-  if (fresh && (!state.lastFetch || Date.now() - Date.parse(state.lastFetch.at) > FETCH_EVERY_MS)) await onNetwork(() => fetchRemote(settings.branch));
+  // A push in flight already refreshes the tracking ref; the page never waits behind it.
+  if (fresh && !networkBusy && (!state.lastFetch || Date.now() - Date.parse(state.lastFetch.at) > FETCH_EVERY_MS)) await onNetwork(() => fetchRemote(settings.branch));
   const tracking = `refs/remotes/${REMOTE}/${settings.branch}`;
   const hasTracking = (await git(['rev-parse', '--verify', '--quiet', tracking])).ok;
   const hasHead = (await git(['rev-parse', '--verify', '--quiet', 'HEAD'])).ok;
@@ -392,14 +435,16 @@ export function attachStoreRemote(input: { kind: 'remote' | 'local'; target: str
       await commit(['README.md'], 'Start the scripts repository', { kind: 'cezar', label: 'cezar' });
     }
     await git(['remote', 'remove', REMOTE]);
+    recordAttached(target);
     const added = await git(['remote', 'add', REMOTE, target]);
-    if (!added.ok) return { ok: false, error: firstLine(added.stderr) };
+    if (!added.ok) { recordAttached(undefined); return { ok: false, error: firstLine(added.stderr) }; }
     await git(['config', 'cezar.kind', input.kind]);
     await git(['config', 'cezar.branch', branch]);
     await git(['config', 'cezar.autopush', input.autoPush === false ? 'false' : 'true']);
     const fetched = await git(['fetch', '-q', REMOTE, branch], { timeoutMs: 60_000 });
     if (!fetched.ok && !/couldn't find remote ref|not found/i.test(fetched.stderr)) {
       await git(['remote', 'remove', REMOTE]);
+      recordAttached(undefined);
       return { ok: false, error: `Could not reach the repository: ${firstLine(fetched.stderr)}` };
     }
     if (fetched.ok) {
@@ -407,6 +452,7 @@ export function attachStoreRemote(input: { kind: 'remote' | 'local'; target: str
       if (!merged.ok) {
         await git(['merge', '--abort']);
         await git(['remote', 'remove', REMOTE]);
+        recordAttached(undefined);
         return { ok: false, error: 'The repository has files that conflict with the scripts here. Attach an empty repository or another branch.' };
       }
     }
@@ -423,6 +469,7 @@ export function detachStoreRemote(): Promise<void> {
   return serial(async () => {
     if (!hasRepo()) return;
     await git(['remote', 'remove', REMOTE]);
+    recordAttached(undefined);
     for (const key of ['cezar.kind', 'cezar.branch', 'cezar.autopush']) await git(['config', '--unset', key]);
     writeState({ lastPush: undefined, lastFetch: undefined });
   });
@@ -507,13 +554,32 @@ function repoPathOf(abs: string): string | undefined {
 /** A folder a script and its siblings are read from: on disk, or a tree in git. */
 interface ScriptSource {
   read(name: string): Promise<string | undefined>;
+  /** Files under the folder, as posix paths relative to it (subfolders included, bounded). */
   list(): Promise<string[]>;
+}
+
+/** Files under a folder on disk, relative and posix, three levels deep at most. */
+function listDisk(dir: string): string[] {
+  const out: string[] = [];
+  const walk = (rel: string, depth: number) => {
+    if (depth > 3 || out.length >= 300) return;
+    let entries;
+    try { entries = readdirSync(join(dir, ...rel.split('/').filter(Boolean)), { withFileTypes: true }); } catch { return; }
+    for (const entry of entries) {
+      if (entry.name.startsWith('.')) continue;
+      const path = rel ? `${rel}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) walk(path, depth + 1);
+      else if (entry.isFile()) out.push(path);
+    }
+  };
+  walk('', 0);
+  return out;
 }
 
 function diskSource(dir: string): ScriptSource {
   return {
-    read: async (name) => readRegularFile(join(dir, name), FILE_CAP)?.toString('utf8'),
-    list: async () => { try { return readdirSync(dir, { withFileTypes: true }).filter((e) => e.isFile()).map((e) => e.name); } catch { return []; } },
+    read: async (name) => (name.split('/').includes('..') ? undefined : readRegularFile(join(dir, ...name.split('/')), FILE_CAP)?.toString('utf8')),
+    list: async () => listDisk(dir),
   };
 }
 
@@ -525,8 +591,8 @@ function gitSource(root: string, rev: string, dir: string): ScriptSource {
       return out.ok && out.stdout.length <= FILE_CAP ? out.stdout : undefined;
     },
     list: async () => {
-      const out = await git(['ls-tree', '--name-only', `${rev}:${dir}`], { cwd: root });
-      return out.ok ? out.stdout.split('\n').filter(Boolean) : [];
+      const out = await git(['ls-tree', '-r', '--name-only', `${rev}:${dir}`], { cwd: root });
+      return out.ok ? out.stdout.split('\n').filter(Boolean).slice(0, 300) : [];
     },
   };
 }
@@ -605,35 +671,87 @@ export async function converterScriptSource(root: string, path: string, from: { 
 
 /** A script that loads files beside it (`$(dirname "$0")`, `BASH_SOURCE`, relative imports). */
 const LOADS_SIBLINGS = /\$\(\s*dirname\s+["']?\$\{?(?:0|BASH_SOURCE)|\$\{BASH_SOURCE(?:\[0\])?%\/\*\}|__dirname|import\.meta\.(?:url|dirname)|(?:from|require\(|import\()\s*["']\.\.?\/|(?:^|\s)(?:source|\.)\s+["']?\.\.?\//m;
-const PARENT_REF = /(?:from|require\(|import\()\s*["']\.\.\/|(?:^|[\s"'/])\.\.\/[A-Za-z0-9._-]/m;
+const loadsSiblings = (text: string) => LOADS_SIBLINGS.test(text);
+const esc = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-const mentions = (content: string, name: string) => {
-  const stem = name.replace(/\.[^.]+$/, '');
-  const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return new RegExp(`(^|[^A-Za-z0-9._-])${esc(name)}($|[^A-Za-z0-9_-])`).test(content)
-    || new RegExp(`["']\\./${esc(stem)}["']`).test(content);
-};
+/** Whether a text names a file at `rel` (relative to the script's folder). */
+function mentions(content: string, rel: string): boolean {
+  const stem = rel.replace(/\.[^./]+$/, '');
+  if (new RegExp(`["']\\./${esc(stem)}["']`).test(content)) return true;
+  return rel.includes('/')
+    ? new RegExp(`(^|[\\s"'/=])(?:\\./)?${esc(rel)}($|[^A-Za-z0-9_-])`).test(content)
+    : new RegExp(`(^|[^A-Za-z0-9._-])${esc(rel)}($|[^A-Za-z0-9_-])`).test(content);
+}
 
-/** The script and the sibling files it loads, by name; throws when it reaches out of its folder. */
+/**
+ * The relative paths a script loads through its own folder: after `$(dirname …)`, `BASH_SOURCE`,
+ * a variable set from either, `__dirname`, `source ./…`, or a relative import.
+ */
+function folderRefs(content: string): string[] {
+  const vars = [...content.matchAll(/^\s*(?:export\s+|local\s+|readonly\s+|declare\s+\S+\s+)?([A-Za-z_][A-Za-z0-9_]*)=.*(?:dirname|BASH_SOURCE)/gm)].map((m) => m[1]!);
+  const dirExpr = ['\\$\\(\\s*dirname[^)]*\\)', '\\$\\{BASH_SOURCE(?:\\[0\\])?%\\/\\*\\}', ...vars.map((v) => `\\$\\{?${v}\\}?`)].join('|');
+  const refs = new Set<string>();
+  const add = (ref: string | undefined) => { const clean = ref?.replace(/^\.\//, '').replace(/["']+$/, ''); if (clean) refs.add(clean); };
+  for (const m of content.matchAll(new RegExp(`(?:${dirExpr})"?\\/([A-Za-z0-9._\\/-]+)`, 'g'))) add(m[1]);
+  for (const m of content.matchAll(/__dirname\s*,\s*["']([A-Za-z0-9._\/-]+)["']/g)) add(m[1]);
+  for (const m of content.matchAll(/(?:^|\s)(?:source|\.)\s+["']?(\.\.?\/[A-Za-z0-9._\/-]+)/gm)) add(m[1]);
+  for (const m of content.matchAll(/(?:from|require\(|import\()\s*["'](\.\.?\/[^"']+)["']/g)) add(m[1]);
+  return [...refs];
+}
+
+/**
+ * The script and the helper files it loads from its folder (subfolders included), by relative
+ * path. Throws, naming the file, when a helper is outside its folder or cannot be found: a helper
+ * is never left behind silently (review of #3043).
+ */
 async function withSiblings(name: string, content: string, source: ScriptSource): Promise<Map<string, string>> {
   const files = new Map([[name, content]]);
-  const loads = (text: string) => LOADS_SIBLINGS.test(text);
-  if (!loads(content)) return files;
+  if (!loadsSiblings(content)) return files;
   const names = (await source.list()).filter((n) => n !== name);
-  const queue = [content];
-  while (queue.length && files.size < 20) {
-    const text = queue.shift()!;
-    if (PARENT_REF.test(text)) throw new Error(`${name} loads files outside its folder. Move it by hand, with what it loads.`);
-    for (const sibling of names) {
-      if (files.has(sibling) || !mentions(text, sibling)) continue;
-      const body = await source.read(sibling);
+  const queue: Array<[string, string]> = [[name, content]];
+  while (queue.length) {
+    const [file, text] = queue.shift()!;
+    const base = file.split('/').slice(0, -1).join('/');
+    const within = (rel: string) => (base ? `${base}/${rel}` : rel);
+    for (const candidate of names) {
+      if (files.has(candidate)) continue;
+      const rel = base ? (candidate.startsWith(`${base}/`) ? candidate.slice(base.length + 1) : undefined) : candidate;
+      if (rel === undefined || !mentions(text, rel)) continue;
+      const body = await source.read(candidate);
       if (body === undefined) continue;
-      files.set(sibling, body);
-      if (loads(body)) queue.push(body);
+      if (files.size >= 20) throw new Error(`${name} loads more than 20 files. Move it by hand, with what it loads.`);
+      files.set(candidate, body);
+      if (loadsSiblings(body)) queue.push([candidate, body]);
+    }
+    for (const ref of folderRefs(text)) {
+      if (ref.split('/').includes('..')) throw new Error(`${name} loads files outside its folder (${ref}). Move it by hand, with what it loads.`);
+      const path = within(ref);
+      const found = files.has(path) || [...files.keys()].some((known) => known.replace(/\.[^./]+$/, '') === path);
+      if (!found) throw new Error(`${name} loads ${ref}, which cezar could not find beside it. Move it by hand, with what it loads.`);
     }
   }
-  if (files.size === 1) throw new Error(`${name} loads files beside it that cezar could not find. Move it by hand, with what it loads.`);
   return files;
+}
+
+/** The helpers a stored script loads from its store folder, as store paths: pinned with it. */
+export function storeHelpers(path: string): string[] {
+  const main = readStoreFile(path)?.toString('utf8');
+  if (!main || !loadsSiblings(main)) return [];
+  const dir = path.split('/').slice(0, -1).join('/');
+  const candidates = listDisk(join(scriptsDir(), ...dir.split('/'))).map((rel) => `${dir}/${rel}`).filter((p) => p !== path && isStorePath(p));
+  const helpers: string[] = [];
+  const queue = [{ path, text: main }];
+  while (queue.length && helpers.length < 20) {
+    const { path: from, text } = queue.shift()!;
+    const base = from.split('/').slice(0, -1).join('/');
+    for (const candidate of candidates) {
+      if (helpers.includes(candidate) || !candidate.startsWith(`${base}/`) || !mentions(text, candidate.slice(base.length + 1))) continue;
+      helpers.push(candidate);
+      const body = readStoreFile(candidate)?.toString('utf8');
+      if (body && loadsSiblings(body)) queue.push({ path: candidate, text: body });
+    }
+  }
+  return helpers;
 }
 
 /** Store paths for a group: one file takes a free name; a group keeps its names, or is refused. */
@@ -653,7 +771,7 @@ function storePathsFor(project: string, files: Map<string, string>): Map<string,
     throw new Error('Too many scripts with this name.');
   }
   for (const [name, content] of files) {
-    if (safe(name) !== name) throw new Error(`${name} has a name the scripts folder cannot keep. Rename it first.`);
+    if (name.split('/').some((part) => safe(part) !== part)) throw new Error(`${name} has a name the scripts folder cannot keep. Rename it first.`);
     const path = `${project}/${name}`;
     const existing = readStoreFile(path);
     if (existing && existing.toString('utf8') !== content) throw new Error(`cezar’s scripts already hold a different ${name}. Rename one of them first.`);
@@ -667,7 +785,13 @@ export function storeProjectKey(id: string): string {
 }
 
 /** One script moved into the store: the project path it came from, where it went, and its content's hash. */
-export interface ScriptMove { from: string; to: string; sha256: string }
+export interface ScriptMove {
+  from: string;
+  to: string;
+  sha256: string;
+  /** A helper the script at `of` (a store path) loads; it is not named in the command. */
+  of?: string;
+}
 
 /**
  * Move the scripts a command runs from a project's `.ai/cezar/` into the store, with the sibling
@@ -718,10 +842,14 @@ export async function adoptPrepareScripts(prepare: AutomationPrepare, options: {
     const to = paths.get(name)!;
     replacements.push({ start: word.start, end: word.end, text: `"$${ROUTINE_SCRIPTS_ENV}/${to}"` });
     moves.push({ from: rel, to, sha256: sha256(found.content) });
+    const relDir = rel.split('/').slice(0, -1).join('/');
+    for (const [file, content] of files) {
+      if (file !== name) moves.push({ from: relDir ? `${relDir}/${file}` : file, to: paths.get(file)!, sha256: sha256(content), of: to });
+    }
   }
   let run = prepare.run;
   for (const r of replacements.sort((a, b) => b.start - a.start)) run = run.slice(0, r.start) + r.text + run.slice(r.end);
-  return { prepare: { ...prepare, run }, moved: moves.map((m) => m.to), moves, missing };
+  return { prepare: { ...prepare, run }, moved: moves.filter((m) => !m.of).map((m) => m.to), moves, missing };
 }
 
 /** Whether a command still runs something from a project's `.ai/cezar/`. */

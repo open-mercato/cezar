@@ -10,7 +10,6 @@ import {
   routineScriptGitSettingsInputSchema,
   routineScriptMigrateInputSchema,
   routineScriptPathSchema,
-  routineScriptRefs,
   routineScriptRestoreInputSchema,
   routineScriptWriteInputSchema,
   type AutomationPrepare,
@@ -40,7 +39,7 @@ import {
   storeProjectKey,
   writeStoreFile,
 } from '../automations/script-store.ts';
-import { approveStoreScripts, carryScriptPins } from '../automations/prepare.ts';
+import { approveStoreScripts, carryScriptPins, storeScriptFiles } from '../automations/prepare.ts';
 import type { PrepareLifecycle } from '../automations/prepare-lifecycle.ts';
 import type { AutomationDefinition } from '../automations/types.ts';
 import { AGENT_HEADER, fromAgent, SCRIPT_REMOTE_REFUSAL } from './prepare-automation-routes.ts';
@@ -108,7 +107,7 @@ export function routineScriptsRoutes(deps: RoutineScriptsRouteDeps) {
         if (author.kind === 'you') {
           for (const target of await everyProject(project)) {
             for (const automation of target.automationStore.list()) {
-              if (!automation.prepare?.pins || !routineScriptRefs(automation.prepare.run).includes(path)) continue;
+              if (!automation.prepare?.pins || !storeScriptFiles(automation.prepare.run).includes(path)) continue;
               await saveRoutine(target, automation, approveStoreScripts(automation.prepare, { [path]: sha256(content) }));
             }
           }
@@ -147,7 +146,8 @@ export function routineScriptsRoutes(deps: RoutineScriptsRouteDeps) {
           const restored = adopted.moves.find((move) => move.from === found.path);
           if (!restored) return c.json({ error: 'That copy could not be restored.' }, 409);
           // The picked copy is approved by this click; every other moved script keeps the approval it had.
-          next = approveStoreScripts(carryScriptPins(adopted.prepare, adopted.moves), { [restored.to]: restored.sha256 });
+          const picked = adopted.moves.filter((move) => move === restored || move.of === restored.to);
+          next = approveStoreScripts(carryScriptPins(adopted.prepare, adopted.moves), Object.fromEntries(picked.map((move) => [move.to, move.sha256])));
         }
         const saved = await saveRoutine(project, automation, next);
         return c.json({ ok: true as const, revision: saved.revision }, 200);

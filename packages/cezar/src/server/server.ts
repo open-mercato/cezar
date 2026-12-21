@@ -1923,6 +1923,12 @@ export function createAppParts(deps: ServerDeps) {
     const adopted = await adoptPrepareScripts(prepare, { root: project.root, project: await scriptProjectKey(project), author: scriptAuthor(agentHeader), ...(from ? { from } : {}) });
     return { ...prepare, run: adopted.prepare.run };
   };
+  /** An agent's own copy comes first: the run its request names, when that run is this project's (review of #3043). */
+  const agentScriptFrom = (project: ProjectContext, agentHeader: string | undefined, runHeader: string | undefined) => {
+    if (!fromAgent(agentHeader) || !runHeader) return undefined;
+    const run = project.store.getRun(runHeader);
+    return run ? { runId: run.id, branches: run.branch ? [run.branch] : [] } : undefined;
+  };
   // Account management needs the machine; a phone gets only the managed subset below.
   // One read of the boundary for both closures below (relay/authorization.test.ts counts them).
   const accountsAllowed = () => agentAccountsEnabled(process.env, bindHost);
@@ -5761,7 +5767,7 @@ export function createAppParts(deps: ServerDeps) {
         if (enable && fromAgent(c.req.header(AGENT_HEADER))) return c.json({ error: SCRIPT_AGENT_REFUSAL }, 409);
       }
       try {
-        const adopted = input.prepare ? await adoptScripts(c.get('project'), input.prepare, c.req.header(AGENT_HEADER)) : undefined;
+        const adopted = input.prepare ? await adoptScripts(c.get('project'), input.prepare, c.req.header(AGENT_HEADER), agentScriptFrom(c.get('project'), c.req.header(AGENT_HEADER), c.req.header(RUN_HEADER))) : undefined;
         const prepare = adopted && enable ? await approveScript(c.get('project'), adopted) : adopted;
         const automation = automationStore.create(
           { ...input, ...(prepare ? { prepare } : {}), kind, enabled: enable === true },
@@ -5849,7 +5855,7 @@ export function createAppParts(deps: ServerDeps) {
       const prepareChanged = canonicalJson(kept.prepare ?? null) !== canonicalJson(current.prepare ? withoutPins(current.prepare) : null);
       let body = kept;
       if (kept.prepare && prepareChanged && scriptWritesAllowed()) {
-        try { body = { ...kept, prepare: await adoptScripts(c.get('project'), kept.prepare, c.req.header(AGENT_HEADER)) }; }
+        try { body = { ...kept, prepare: await adoptScripts(c.get('project'), kept.prepare, c.req.header(AGENT_HEADER), agentScriptFrom(c.get('project'), c.req.header(AGENT_HEADER), c.req.header(RUN_HEADER))) }; }
         catch (error) { return c.json({ error: error instanceof Error ? error.message : String(error) }, 400); }
       }
       if (prepareChanged && !scriptWritesAllowed()) return c.json({ error: SCRIPT_REMOTE_REFUSAL }, 409);

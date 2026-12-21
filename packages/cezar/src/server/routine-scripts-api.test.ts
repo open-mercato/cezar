@@ -147,6 +147,18 @@ describe('routine scripts API', () => {
     expect((await apiRequest(server, '/api/v1/routine-scripts/git/settings', json({ autoPush: false }, 'PUT', { 'x-cez-agent': 'manager demo' }))).status).toBe(409);
   });
 
+  it('takes an agent’s own worktree copy when its run creates a routine', async () => {
+    const run = store.createRun({ title: 'demo', workflow: 'quick-task', task: 'demo', steps: [] });
+    const own = join(root, '.ai/cezar/worktrees', run.id, '.ai/cezar/scripts');
+    mkdirSync(own, { recursive: true });
+    writeFileSync(join(own, 'fresh.sh'), 'echo from the agent\n');
+    const res = await apiRequest(app(), '/api/v1/automations', json(routine('bash .ai/cezar/scripts/fresh.sh'), 'POST', { 'x-cez-agent': 'task', 'x-cez-run': run.id }));
+    expect(res.status).toBe(201);
+    const created = (await read(res)).automation;
+    const path = created.prepare.run.match(/CEZ_SCRIPTS_DIR\/([^"]+)/)[1];
+    expect(readStoreFile(path)?.toString()).toBe('echo from the agent\n');
+  });
+
   it('refuses the store from a hosted cockpit', async () => {
     process.env.CEZ_REMOTE = '1';
     expect((await apiRequest(app(), '/api/v1/routine-scripts')).status).toBe(409);

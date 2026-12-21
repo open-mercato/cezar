@@ -20,7 +20,7 @@ import {
   storeHistory,
   writeStoreFile,
 } from './script-store.ts';
-import { changedPin, pinPrepare } from './prepare.ts';
+import { carryScriptPins, changedPin, pinPrepare } from './prepare.ts';
 
 const you = { kind: 'you' as const, label: 'you' };
 const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd, encoding: 'utf8' });
@@ -213,6 +213,68 @@ describe('routine scripts store', () => {
     const configPath = join(scriptsDir(), '.git', 'config');
     writeFileSync(configPath, `${readFileSync(configPath, 'utf8')}[core]\n\tfsmonitor = touch /tmp/never\n`);
     await expect(writeStoreFile('demo/gate.sh', 'exit 1\n', you)).rejects.toThrow(/core\.fsmonitor/);
+  });
+
+  it('refuses a key on the section header line, a config.worktree and any key off the allow-list', async () => {
+    await writeStoreFile('demo/gate.sh', 'exit 0\n', you);
+    const configPath = join(scriptsDir(), '.git', 'config');
+    const clean = readFileSync(configPath, 'utf8');
+    const refused = async (extra: string, pattern: RegExp) => {
+      writeFileSync(configPath, clean + extra);
+      await expect(writeStoreFile('demo/gate.sh', `echo ${Math.random()}\n`, you)).rejects.toThrow(pattern);
+      writeFileSync(configPath, clean);
+    };
+    await refused('[credential] helper = !touch /tmp/never\n', /credential\.helper/);
+    await refused('[diff]\n\texternal = touch /tmp/never\n', /diff\.external/);
+    await refused('[core]\n\tworktree = /tmp\n', /core\.worktree/);
+    await refused('[extensions]\n\tworktreeConfig = true\n', /extensions\.worktreeconfig/i);
+    await refused('[remote "origin"]\n\turl = /tmp/elsewhere\n', /not the repository you attached/);
+    writeFileSync(join(scriptsDir(), '.git', 'config.worktree'), '[core]\n\tfsmonitor = touch /tmp/never\n');
+    await expect(writeStoreFile('demo/gate.sh', 'exit 2\n', you)).rejects.toThrow(/config\.worktree/);
+    rmSync(join(scriptsDir(), '.git', 'config.worktree'));
+    expect(await writeStoreFile('demo/gate.sh', 'exit 3\n', you)).toMatch(/^[0-9a-f]{40}$/);
+  });
+
+  it('masks credentials in URLs but not a plain ssh user', () => {
+    expect(scrubUrls('ssh://git@example.com/demo.git')).toBe('ssh://git@example.com/demo.git');
+    expect(scrubUrls('ssh://user:secret@example.com/demo.git')).toBe('ssh://user:***@example.com/demo.git');
+    expect(scrubUrls('https://token123@example.com/x.git')).toBe('https://***@example.com/x.git');
+  });
+
+  it('moves helpers from subfolders, pins them, and sees a change to one', async () => {
+    const root = project();
+    const dir = join(root, '.ai/cezar/scripts');
+    mkdirSync(join(dir, 'lib'), { recursive: true });
+    writeFileSync(join(dir, 'main.sh'), 'DIR="$(cd "$(dirname "$0")" && pwd)"\nsource "$DIR/lib/util.sh"\nhello\n');
+    writeFileSync(join(dir, 'lib', 'util.sh'), 'hello() { echo hi; }\n');
+    const adopted = await adoptPrepareScripts({ run: 'bash .ai/cezar/scripts/main.sh' }, { root, project: 'demo', author: you });
+    expect(adopted.moves.map((m) => [m.from, m.to, m.of])).toEqual([
+      ['.ai/cezar/scripts/main.sh', 'demo/main.sh', undefined],
+      ['.ai/cezar/scripts/lib/util.sh', 'demo/lib/util.sh', 'demo/main.sh'],
+    ]);
+    const pinned = await pinPrepare(adopted.prepare, root);
+    expect(pinned.pins!.map((p) => p.path).sort()).toEqual(['~scripts/demo/lib/util.sh', '~scripts/demo/main.sh']);
+    await writeStoreFile('demo/lib/util.sh', 'hello() { echo changed; }\n', { kind: 'task', label: 'task demo' });
+    expect(changedPin(pinned, root)).toMatchObject({ path: '~scripts/demo/lib/util.sh' });
+  });
+
+  it('carries a moved helper into the pins of an approved routine', async () => {
+    const pinned = { run: 'bash x', pins: [{ path: '.ai/cezar/scripts/main.sh', sha256: 'a'.repeat(64) }] };
+    const carried = carryScriptPins(pinned, [
+      { from: '.ai/cezar/scripts/main.sh', to: 'demo/main.sh', sha256: 'b'.repeat(64) },
+      { from: '.ai/cezar/scripts/lib.sh', to: 'demo/lib.sh', sha256: 'c'.repeat(64), of: 'demo/main.sh' },
+    ]);
+    expect(carried.pins).toEqual([{ path: '~scripts/demo/main.sh', sha256: 'a'.repeat(64) }, { path: '~scripts/demo/lib.sh', sha256: 'c'.repeat(64) }]);
+  });
+
+  it('refuses a script whose helper cannot be found, naming it', async () => {
+    const root = project();
+    const dir = join(root, '.ai/cezar/scripts');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'main.sh'), 'source "$(dirname "$0")/lib.sh"\nsource "$(dirname "$0")/lib/gone.sh"\n');
+    writeFileSync(join(dir, 'lib.sh'), 'true\n');
+    await expect(adoptPrepareScripts({ run: 'bash .ai/cezar/scripts/main.sh' }, { root, project: 'demo', author: you })).rejects.toThrow(/lib\/gone\.sh/);
+    expect(readStoreFile('demo/main.sh')).toBeUndefined();
   });
 
   it('refuses a folder that is not a repository and an option-like address', async () => {

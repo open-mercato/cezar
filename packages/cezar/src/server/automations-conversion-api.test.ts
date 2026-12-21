@@ -1208,6 +1208,23 @@ describe('automation API — conversion to script', () => {
       expect(stored?.toString()).toBe('echo "release"\n');
     });
 
+    it('answers 409 with the reason when the scripts store refuses the converter’s script', async () => {
+      seed();
+      const app = server();
+      const inner = '.ai/cezar/scripts/release-digest.sh';
+      const { put, runId } = await startAndPropose(app, {
+        scriptFiles: [{ path: inner, branch: 'cez/converter' }],
+        change: { prepare: { run: `bash ${inner}`, output: 'text', agentWhen: 'always' }, prompt: 'Summarise:\n{{script.output}}', schedules: [{ type: 'cron', expr: '0 9 * * 1-5' }] },
+      });
+      expect(put.status).toBe(200);
+      const copy = join(root, '.ai/cezar/worktrees', runId, inner);
+      mkdirSync(dirname(copy), { recursive: true });
+      writeFileSync(copy, 'source "$(dirname "$0")/lib/gone.sh"\n');
+      const refused = await apiRequest(app, `${base}/proposal/apply`, json({}));
+      expect(refused.status).toBe(409);
+      expect(((await refused.json()) as { error: string }).error).toContain('lib/gone.sh');
+    });
+
     it('waits for a never-landed script when only another task has a copy', async () => {
       seed();
       const app = server();

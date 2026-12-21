@@ -847,9 +847,14 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
       }
 
       // The converter's own copies: its task worktree, then the branches its proposal named.
-      const converterFrom = {
-        runId: proposal.converterRunId,
-        branches: [...new Set((proposal.scriptFiles ?? []).flatMap((file) => (file.branch ? [file.branch] : [])))],
+      // Only the converter run's own branch: a ref the proposal names is the converter's claim, not its record.
+      const converterBranch = project.store.getRun(proposal.converterRunId)?.branch;
+      const converterFrom = { runId: proposal.converterRunId, branches: converterBranch ? [converterBranch] : [] };
+      /** Move the proposal's scripts into the store; a refusal or a git failure is the user's message, never a 500. */
+      const adopt = async <P extends AutomationPrepare>(prepare: P): Promise<{ prepare: P } | { error: string }> => {
+        if (!deps.adoptScripts) return { prepare };
+        try { return { prepare: await deps.adoptScripts(project, prepare, `task ${proposal.converterRunId.slice(0, 8)}`, converterFrom) }; }
+        catch (error) { return { error: error instanceof Error ? error.message : String(error) }; }
       };
       // If the proposal references repo script files, they must be present in the checkout so approval can pin them.
       if (proposal.scriptFiles?.length) {
@@ -882,7 +887,9 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
         const schedules = toSchedules ?? job.schedules;
         if (!schedules?.length) return c.json({ error: 'A script for a manager job needs a schedule to run on.' }, 400);
         const proposed = proposal.change!.prepare!;
-        const prepare = deps.adoptScripts ? await deps.adoptScripts(project, proposed, `task ${proposal.converterRunId.slice(0, 8)}`, converterFrom) : proposed;
+        const adopted = await adopt(proposed);
+        if ('error' in adopted) return c.json({ error: adopted.error }, 409);
+        const prepare = adopted.prepare;
         const zone = proposal.change?.timeZone ?? job.timeZone;
         const routinePrompt = body.useGate && proposal.choice === 'script' ? (proposal.change?.gatePrompt ?? job.prompt) : (proposal.change?.prompt ?? job.prompt);
         // The routine starts paused: its script waits for the existing approval, like any other.
@@ -925,9 +932,12 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
       }
 
 
-      const proposedPrepare = isScriptChange && deps.adoptScripts
-        ? await deps.adoptScripts(project, proposal.change!.prepare!, `task ${proposal.converterRunId.slice(0, 8)}`, converterFrom)
-        : proposal.change?.prepare;
+      let proposedPrepare = proposal.change?.prepare;
+      if (isScriptChange) {
+        const adopted = await adopt(proposal.change!.prepare!);
+        if ('error' in adopted) return c.json({ error: adopted.error }, 409);
+        proposedPrepare = adopted.prepare;
+      }
       const nextPrepare = isScriptChange
         ? {
             ...proposedPrepare!,

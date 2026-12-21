@@ -34,7 +34,7 @@ import { CheckOutputBuffer, stripAnsi } from '../workflows/check-step.ts';
 import { chooseForkBase } from '../git-worktree.ts';
 import { prepareOwnerIsGone, prepareStatePath, writePrepareOwner } from './prepare-lifecycle.ts';
 import { PrepareOutputRedactor } from './prepare-output.ts';
-import { ROUTINE_SCRIPTS_ENV, STORE_PIN_PREFIX, readStoreFile, routineScriptRefs, scriptsDir } from './script-store.ts';
+import { ROUTINE_SCRIPTS_ENV, STORE_PIN_PREFIX, readStoreFile, routineScriptRefs, scriptsDir, storeHelpers } from './script-store.ts';
 
 /** JSON mode parses stdout whole; past this the round fails rather than parse a cut document. */
 export const PREPARE_STDOUT_LIMIT = 1024 * 1024;
@@ -574,9 +574,14 @@ export async function commandScriptFiles(command: string, root: string, ref?: st
 }
 
 
-/** Stored scripts the command names (`$CEZ_SCRIPTS_DIR/…`), pinned like repository files. */
+/** Every stored file a command runs: the scripts it names and the helpers they load (review of #3043). */
+export function storeScriptFiles(run: string): string[] {
+  return [...new Set(routineScriptRefs(run).flatMap((path) => [path, ...storeHelpers(path)]))];
+}
+
+/** Stored scripts the command names (`$CEZ_SCRIPTS_DIR/…`) and their helpers, pinned like repository files. */
 function storePins(run: string): PreparePin[] {
-  return routineScriptRefs(run).flatMap((path) => {
+  return storeScriptFiles(run).flatMap((path) => {
     const bytes = readStoreFile(path);
     return bytes ? [{ path: STORE_PIN_PREFIX + path, sha256: hash(bytes) }] : [];
   });
@@ -604,13 +609,15 @@ export function approveStoreScripts(prepare: AutomationPrepare, approved: Record
  * A script moved from a project path into the store keeps the approval it had: its pin moves to the
  * store key with the same hash. A file whose content had changed since approval stays pending.
  */
-export function carryScriptPins(prepare: AutomationPrepare, moves: ReadonlyArray<{ from: string; to: string }>): AutomationPrepare {
+export function carryScriptPins(prepare: AutomationPrepare, moves: ReadonlyArray<{ from: string; to: string; sha256: string; of?: string }>): AutomationPrepare {
   return editPins(prepare, (pins) => {
     let next = pins;
     for (const move of moves) {
       const old = next.find((pin) => pin.path === move.from);
       next = next.filter((pin) => pin.path !== move.from && pin.path !== STORE_PIN_PREFIX + move.to);
-      if (old) next = [...next, { path: STORE_PIN_PREFIX + move.to, sha256: old.sha256 }];
+      // A helper was never pinned in the checkout: it is pinned as moved, so a later change pauses the routine.
+      const sha256 = old?.sha256 ?? (move.of ? move.sha256 : undefined);
+      if (sha256) next = [...next, { path: STORE_PIN_PREFIX + move.to, sha256 }];
     }
     return next;
   });
@@ -639,7 +646,7 @@ export async function pinPrepare(prepare: AutomationPrepare, root: string, baseR
 export function changedPin(prepare: AutomationPrepare, cwd: string, projectRoot = cwd): Omit<AutomationScriptChange, 'at'> | undefined {
   const all = new Map((prepare.pins ?? []).map(pin => [pin.path, pin.sha256]));
   const stored = new Set([...[...all.keys()].filter(path => path.startsWith(STORE_PIN_PREFIX)),
-    ...routineScriptRefs(prepare.run).map(path => STORE_PIN_PREFIX + path)]);
+    ...storeScriptFiles(prepare.run).map(path => STORE_PIN_PREFIX + path)]);
   for (const key of stored) {
     const bytes = readStoreFile(key.slice(STORE_PIN_PREFIX.length));
     const currentSha256 = bytes ? hash(bytes) : undefined;
