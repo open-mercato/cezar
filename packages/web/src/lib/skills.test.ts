@@ -14,6 +14,7 @@ import {
   orderSkillsByUsage,
   partitionSkillsForDisplay,
   queryScore,
+  searchPickerSources,
   searchSkills,
   searchWorkflows,
   skillKeywords,
@@ -308,6 +309,51 @@ describe('queryScore (#484)', () => {
   })
   it('0 when neither name nor description matches', () => {
     expect(queryScore('alpha', 'beta', 'zzz')).toBe(0)
+  })
+  it('does not match scattered character subsequences inside long descriptions', () => {
+    // "spec" appears as s...p...e...c across unrelated words in the description, which used to
+    // keep unrelated "Most used" skills visible during search.
+    expect(
+      queryScore('om-auto-review-pr', 'Runs checks on a pull request and posts comments', 'spec'),
+    ).toBe(0)
+    // Literal substrings in descriptions and subsequences in names still match.
+    expect(queryScore('om-auto-review-pr', 'Reviews a spec-only design PR', 'spec')).toBeGreaterThan(0)
+    expect(queryScore('om-fix-issue', 'Unrelated text', 'omfx')).toBeGreaterThan(0)
+  })
+})
+
+describe('searchPickerSources', () => {
+  const skills = [
+    skill({ name: 'om-auto-review-pr', source: 'ai', description: 'Runs checks on a pull request and posts comments' }),
+    skill({ name: 'om-auto-fix-issue', source: 'ai', description: 'Runs om-fix internally' }),
+    skill({ name: 'om-fix', source: 'global', description: 'Apply the minimal fix' }),
+  ]
+  const workflows: WorkflowDef[] = [
+    { name: 'fix-and-verify', source: 'file', description: 'Fix and verify', steps: [] },
+  ]
+
+  it('ranks skills, workflows, and No skill in one flat relevance-ordered list', () => {
+    // Even though om-auto-fix-issue is heavily used, exact match om-fix lands first.
+    const hits = searchPickerSources({
+      skills,
+      workflows,
+      query: 'om-fix',
+      usage: { 'om-auto-fix-issue': 99, 'om-auto-review-pr': 50 },
+    })
+    expect(hits.map((h) => (h.kind === 'skill' ? h.skill.name : h.kind === 'workflow' ? h.workflow.name : 'none'))).toEqual([
+      'om-fix',
+      'om-auto-fix-issue',
+    ])
+  })
+
+  it('lets a workflow outrank weaker skill hits when the query matches the workflow name', () => {
+    const hits = searchPickerSources({
+      skills,
+      workflows,
+      query: 'fix-and-verify',
+      usage: { 'om-auto-fix-issue': 99 },
+    })
+    expect(hits.map((h) => (h.kind === 'workflow' ? `wf:${h.workflow.name}` : h.kind))).toEqual(['wf:fix-and-verify'])
   })
 })
 

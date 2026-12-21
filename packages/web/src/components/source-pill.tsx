@@ -26,9 +26,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import {
   isProjectSkill,
   partitionSkillsForDisplay,
-  queryScore,
-  searchSkills,
-  searchWorkflows,
+  searchPickerSources,
   skillKeywords,
 } from '@/lib/skills'
 import { cn } from '@/lib/utils'
@@ -75,23 +73,19 @@ export function SourcePill({
   // Hover only: a focus-driven tooltip on a popover trigger re-opens every time the menu closes.
   const [hovered, setHovered] = useState(false)
   const listRef = useRef<HTMLDivElement>(null)
-  // #484: rank in JS (cmdk's own score-sort does not re-order reliably here), then split the
-  // ranked matches into the #519 display tiers so each group stays match-ordered.
-  const matched = searchSkills(skills, search, skillUsage)
-  const { mostUsed, project, global } = partitionSkillsForDisplay(matched, skillUsage)
+  const isSearching = search.trim() !== ''
   const quickTask = workflows.find((workflow) => workflow.name === QUICK_TASK)
-  const matchedWorkflows = searchWorkflows(workflows, search).filter((workflow) => workflow.name !== QUICK_TASK)
-  // The empty row answers to what people type when they mean "none of these" — including the
-  // built-in's own name, which is no longer a row of its own. Same match signal as every other
-  // row, so one query ranks the whole list.
-  const noneMatches =
-    queryScore('no skill', `none plain ${QUICK_TASK} ${quickTask?.description ?? ''}`, search) > 0
-  const nothingMatches =
-    !noneMatches
-    && mostUsed.length === 0
-    && project.length === 0
-    && global.length === 0
-    && matchedWorkflows.length === 0
+  const listedWorkflows = workflows.filter((workflow) => workflow.name !== QUICK_TASK)
+  // Browse mode (empty query): grouped tiers with Most used at the top (#519).
+  // Search mode (non-empty query): one flat relevance-ordered list so "Most used" never crowds
+  // out better matches and the strongest hit lands first.
+  const { mostUsed, project, global } = isSearching
+    ? { mostUsed: [] as Skill[], project: [] as Skill[], global: [] as Skill[] }
+    : partitionSkillsForDisplay(skills, skillUsage)
+  const searchResults = isSearching
+    ? searchPickerSources({ skills, workflows: listedWorkflows, quickTask, query: search, usage: skillUsage })
+    : []
+  const nothingMatches = isSearching && searchResults.length === 0
   const pick = (next: TaskSource | null) => {
     onPick(next)
     setOpen(false)
@@ -140,6 +134,52 @@ export function SourcePill({
           </button>
         </IconTooltip>
         {selected ? <CheckIcon aria-hidden="true" className="size-3.5 shrink-0 text-primary" /> : null}
+      </CommandItem>
+    )
+  }
+
+  const noneItem = () => (
+    <CommandItem
+      key="none"
+      value="none no-skill"
+      keywords={['none', 'plain', ...skillKeywords(QUICK_TASK)]}
+      data-slot="source-option"
+      data-source-kind="none"
+      onSelect={() => pick(null)}
+    >
+      <CircleSlashIcon aria-hidden="true" className="size-3.5 shrink-0 text-soft-foreground" />
+      <span className="shrink-0 text-xs font-medium">No skill</span>
+      <span className="min-w-0 flex-1 truncate text-label text-muted-foreground">
+        {quickTask?.description ?? 'One agent run on your task — no ceremony.'}
+      </span>
+      {source === null ? (
+        <CheckIcon aria-hidden="true" className="ml-auto size-3.5 shrink-0 text-primary" />
+      ) : null}
+    </CommandItem>
+  )
+
+  const workflowItem = (workflow: WorkflowDef, showIcon: boolean) => {
+    const selected = source?.source === 'workflow' && source.ref === workflow.name
+    return (
+      <CommandItem
+        key={workflow.name}
+        value={`workflow ${workflow.name}`}
+        keywords={skillKeywords(workflow.name, workflow.description)}
+        data-slot="source-option"
+        data-source-kind="workflow"
+        data-source-ref={workflow.name}
+        onSelect={() => toggle({ source: 'workflow', ref: workflow.name })}
+      >
+        {showIcon ? <WorkflowIcon aria-hidden="true" className="size-3 shrink-0 text-soft-foreground" /> : null}
+        <span className="shrink-0 text-xs">{workflow.name}</span>
+        {workflow.description ? (
+          <span className="min-w-0 flex-1 truncate text-label text-muted-foreground">
+            {workflow.description}
+          </span>
+        ) : null}
+        {selected ? (
+          <CheckIcon aria-hidden="true" className="ml-auto size-3.5 shrink-0 text-primary" />
+        ) : null}
       </CommandItem>
     )
   }
@@ -249,71 +289,43 @@ export function SourcePill({
               className="max-h-[min(18rem,calc(var(--radix-popover-content-available-height)-3rem))]"
             >
               {nothingMatches ? <CommandEmpty>Nothing matches.</CommandEmpty> : null}
-              {/* Heading-less and first: "run it plain" is not a kind of skill, and the way out
-                  of a selection has to be the thing you see when the list opens. */}
-              {noneMatches ? (
-                <CommandGroup>
-                  <CommandItem
-                    value="none no-skill"
-                    keywords={['none', 'plain', ...skillKeywords(QUICK_TASK)]}
-                    data-slot="source-option"
-                    data-source-kind="none"
-                    onSelect={() => pick(null)}
-                  >
-                    <CircleSlashIcon aria-hidden="true" className="size-3.5 shrink-0 text-soft-foreground" />
-                    <span className="shrink-0 text-xs font-medium">No skill</span>
-                    <span className="min-w-0 flex-1 truncate text-label text-muted-foreground">
-                      {quickTask?.description ?? 'One agent run on your task — no ceremony.'}
-                    </span>
-                    {source === null ? (
-                      <CheckIcon aria-hidden="true" className="ml-auto size-3.5 shrink-0 text-primary" />
-                    ) : null}
-                  </CommandItem>
-                </CommandGroup>
-              ) : null}
-              {/* Most used leads (#519), then Project skills before Global — the closer a
-                  skill lives to the repo, the more likely it's the one being picked. */}
-              {mostUsed.length > 0 ? (
-                <CommandGroup heading="Most used">
-                  {mostUsed.map((skill) => skillItem(skill, isProjectSkill(skill)))}
-                </CommandGroup>
-              ) : null}
-              {project.length > 0 ? (
-                <CommandGroup heading="Project skills">
-                  {project.map((skill) => skillItem(skill, true))}
-                </CommandGroup>
-              ) : null}
-              {matchedWorkflows.length > 0 ? (
-                <CommandGroup heading="Workflows">
-                  {matchedWorkflows.map((workflow) => {
-                    const selected = source?.source === 'workflow' && source.ref === workflow.name
-                    return (
-                      <CommandItem
-                        key={workflow.name}
-                        value={`workflow ${workflow.name}`}
-                        keywords={skillKeywords(workflow.name, workflow.description)}
-                        data-slot="source-option"
-                        data-source-kind="workflow"
-                        data-source-ref={workflow.name}
-                        onSelect={() => toggle({ source: 'workflow', ref: workflow.name })}
-                      >
-                        <span className="shrink-0 text-xs">{workflow.name}</span>
-                        {workflow.description ? (
-                          <span className="min-w-0 flex-1 truncate text-label text-muted-foreground">
-                            {workflow.description}
-                          </span>
-                        ) : null}
-                        {selected ? (
-                          <CheckIcon aria-hidden="true" className="ml-auto size-3.5 shrink-0 text-primary" />
-                        ) : null}
-                      </CommandItem>
-                    )
-                  })}
-                </CommandGroup>
-              ) : null}
-              {global.length > 0 ? (
-                <CommandGroup heading="Global">{global.map((skill) => skillItem(skill, false))}</CommandGroup>
-              ) : null}
+              {isSearching ? (
+                searchResults.length > 0 ? (
+                  <CommandGroup>
+                    {searchResults.map((entry) => {
+                      if (entry.kind === 'none') return noneItem()
+                      if (entry.kind === 'workflow') return workflowItem(entry.workflow, true)
+                      return skillItem(entry.skill, isProjectSkill(entry.skill))
+                    })}
+                  </CommandGroup>
+                ) : null
+              ) : (
+                <>
+                  {/* Heading-less and first: "run it plain" is not a kind of skill, and the way out
+                      of a selection has to be the thing you see when the list opens. */}
+                  <CommandGroup>{noneItem()}</CommandGroup>
+                  {/* Most used leads (#519), then Project skills before Global — the closer a
+                      skill lives to the repo, the more likely it's the one being picked. */}
+                  {mostUsed.length > 0 ? (
+                    <CommandGroup heading="Most used">
+                      {mostUsed.map((skill) => skillItem(skill, isProjectSkill(skill)))}
+                    </CommandGroup>
+                  ) : null}
+                  {project.length > 0 ? (
+                    <CommandGroup heading="Project skills">
+                      {project.map((skill) => skillItem(skill, true))}
+                    </CommandGroup>
+                  ) : null}
+                  {listedWorkflows.length > 0 ? (
+                    <CommandGroup heading="Workflows">
+                      {listedWorkflows.map((workflow) => workflowItem(workflow, false))}
+                    </CommandGroup>
+                  ) : null}
+                  {global.length > 0 ? (
+                    <CommandGroup heading="Global">{global.map((skill) => skillItem(skill, false))}</CommandGroup>
+                  ) : null}
+                </>
+              )}
             </CommandList>
           </Command>
         </PopoverContent>
