@@ -94,7 +94,13 @@ import {
   workspaceLayoutsResponseSchema,
   workspaceLayoutsSchema,
 } from '@open-mercato/cezar-contract';
+<<<<<<< HEAD
 import { describeAction, ManagerEngine, MANAGER_INACTIVE, type ManagerEngineDeps } from '../managers/engine.ts';
+=======
+import { describeAction, ensureManagerShim, ManagerEngine, MANAGER_INACTIVE, managerTaskRouting, type ManagerEngineDeps } from '../managers/engine.ts';
+import { wireRoutineManager } from './routine-manager-wiring.ts';
+import { answerDecision, forYouActionLine, ForYouActionLog } from '../managers/for-you-history.ts';
+>>>>>>> 663e7ab (fix(managers): give a routine's agent its manager env and keep run summaries valid markdown (#3028))
 import { cachedColdRunsReader, type ManagerProjectSource } from '../managers/snapshot.ts';
 import { ManagerStore } from '../managers/store.ts';
 import { GoalsStore } from '../managers/goals-store.ts';
@@ -11003,6 +11009,7 @@ export function createAppParts(deps: ServerDeps) {
     timeZone: localTimeZone(),
   });
   // A task a manager started or follows reports to it the moment it settles (spec § Followed tasks).
+<<<<<<< HEAD
   const watchTasks = (project: ProjectContext) => watchTaskReports({
     projectId: () => (project === bootContext ? resolveBootProject() : project.id),
     dataDir: project.dataDir,
@@ -11010,6 +11017,38 @@ export function createAppParts(deps: ServerDeps) {
     engine: managerEngine,
     enabled: () => capabilities().managers !== false,
   });
+=======
+  const watchTasks = (project: ProjectContext) => {
+    // A followed task's chat has no reader either: it never parks on prose (unmarked-turn.ts).
+    const offUnmarked = wireUnmarkedWaits(project, {
+      cardId: () => (project === bootContext ? bootProjectCache ?? bootProjectFallback ?? project.id : project.id),
+      managersOn: () => capabilities().managers !== false,
+      trial: trialMode,
+      followsTask: (projectId, runId, rootRunId) => managerEngine.followsTask(projectId, runId, rootRunId),
+    });
+    // A routine's agent reaches the manager it serves through `cez-manager`, like that manager's job turn.
+    const offRoutine = wireRoutineManager(project, {
+      managersOn: () => capabilities().managers !== false,
+      projectId: () => (project === bootContext ? bootProjectCache ?? bootProjectFallback ?? project.id : project.id),
+      goalServing: (projectId, automationId) => managerEngine.goalServing(projectId, automationId),
+      managerExists: (managerId) => managerStore.get(managerId) !== undefined,
+      ensureShim: ensureManagerShim,
+      token: (managerId, runId, live) => managerEngine.routineToken(managerId, runId, live),
+    });
+    const off = watchTaskReports({
+      projectId: () => (project === bootContext ? resolveBootProject() : project.id),
+      dataDir: project.dataDir,
+      store: project.store,
+      engine: managerEngine,
+      enabled: () => capabilities().managers !== false,
+    });
+    return () => {
+      offUnmarked();
+      offRoutine();
+      off();
+    };
+  };
+>>>>>>> 663e7ab (fix(managers): give a routine's agent its manager env and keep run summaries valid markdown (#3028))
   const watchProject = (project: ProjectContext) => [watchReports(project), watchTasks(project)];
   const offReports = watchProject(bootContext);
   for (const id of contexts.ids()) {
@@ -11021,7 +11060,8 @@ export function createAppParts(deps: ServerDeps) {
 
   const requireManagers = async (c: Context, next: Next) => {
     if (!capabilities().managers) return c.json({ error: MANAGERS_OFF }, 409);
-    await next();
+    // The caller's turn token stays in scope, so a tool can tell a routine's task from the user.
+    await managerEngine.withRequestToken(c.req.header(MANAGER_TURN_TOKEN_HEADER), () => next());
   };
   const MANAGER_NOT_FOUND = { error: 'manager not found' } as const;
 
@@ -11219,7 +11259,13 @@ export function createAppParts(deps: ServerDeps) {
     // The one route that performs a proposal. The agent's tools below can only create them.
     .post('/workspace/managers/:id/actions/:actionId/decision', paramZodValidator(managerActionParamSchema), jsonZodValidator(managerActionDecisionInputSchema), async (c) => {
       const { id, actionId } = c.req.valid('param');
+<<<<<<< HEAD
       const { decision, onlyIfStale, choice, proposalChoice, mergeMethod, mergeHeadSha, mergePrUrl } = c.req.valid('json');
+=======
+      // A decision is the user's: an agent that keeps its turn or routine token cannot approve its own card.
+      if (c.req.header(MANAGER_TURN_TOKEN_HEADER) !== undefined) return c.json({ error: 'Only the user can decide a card.' }, 403);
+      const { decision, onlyIfStale, choice, proposalChoice, mergeMethod, mergeHeadSha, mergePrUrl, forYou } = c.req.valid('json');
+>>>>>>> 663e7ab (fix(managers): give a routine's agent its manager env and keep run summaries valid markdown (#3028))
       const message = managerStore.message(id, actionId);
       if (message?.kind === 'action' && message.action.type === 'merge-pr' && decision === 'approve') {
         if (!await canWriteForge(c)) return c.json({ error: 'Your computer is unavailable to merge this pull request.' }, 403);
@@ -11308,7 +11354,18 @@ export function createAppParts(deps: ServerDeps) {
       return 'error' in created ? c.json({ error: created.error }, created.status) : c.json(created, 201);
     })
     .post('/workspace/managers/:id/actions', paramZodValidator(managerIdParamSchema), jsonZodValidator(managerProposeActionInputSchema), async (c) => {
+<<<<<<< HEAD
       const proposed = await managerEngine.propose(c.req.valid('param').id, c.req.valid('json'), c.req.header(MANAGER_TURN_TOKEN_HEADER));
+=======
+      const { id } = c.req.valid('param');
+      const input = c.req.valid('json');
+      const turnToken = c.req.header(MANAGER_TURN_TOKEN_HEADER);
+      // Only the manager's own running turn may merge on proposing; anything else (a cockpit Propose merge, a terminal
+      // call, a stale token, a routine's task) puts the card in the chat, held for the user's approval, which runs the device check.
+      const turn = managerEngine.callerTurn(id, turnToken);
+      const holdAutoMerge = input.action.type === 'merge-pr' && (turn === undefined || turn === 'ended' || turn === 'routine') ? 'Approve this merge in the cockpit' : undefined;
+      const proposed = await managerEngine.propose(id, input, turnToken, holdAutoMerge ? { holdAutoMerge } : undefined);
+>>>>>>> 663e7ab (fix(managers): give a routine's agent its manager env and keep run summaries valid markdown (#3028))
       return 'error' in proposed ? c.json({ error: proposed.error }, proposed.status) : c.json(proposed, 201);
     })
     .post('/workspace/managers/:id/jobs/:jobId/run', paramZodValidator(managerJobParamSchema), async (c) => {
@@ -11319,7 +11376,12 @@ export function createAppParts(deps: ServerDeps) {
     })
     .delete('/workspace/managers/:id/jobs/:jobId', paramZodValidator(managerJobParamSchema), async (c) => {
       const { id, jobId } = c.req.valid('param');
+<<<<<<< HEAD
       const removed = await managerEngine.removeJob(id, jobId);
+=======
+      const removed = await managerEngine.removeJob(id, jobId, c.req.header(MANAGER_TURN_TOKEN_HEADER));
+      if (!('error' in removed)) await forgetJobConversions(id, [jobId]).catch(() => {});
+>>>>>>> 663e7ab (fix(managers): give a routine's agent its manager env and keep run summaries valid markdown (#3028))
       return 'error' in removed ? c.json({ error: removed.error }, removed.status) : c.json(removed);
     });
 

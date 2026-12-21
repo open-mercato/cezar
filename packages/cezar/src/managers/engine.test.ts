@@ -1885,6 +1885,45 @@ describe('ManagerEngine', () => {
       expect(summary).toMatchObject({ taskCount: 1, activeTaskCount: 1 });
     });
 
+<<<<<<< HEAD
+=======
+    it('R1: tasks a goal chat turn starts link the user message it answers, once per message', async () => {
+      const { goals, engine, id, goal, inGoalTurn } = await setup();
+      await inGoalTurn(async () => {
+        await engine.createTask(id, { projectId: 'alpha', task: 'Build the shell' });
+        await engine.followTask(id, { projectId: 'alpha', runId: 'theirs' });
+      });
+      const asked = goals.allMessages(id, goal.id).find((message) => message.kind === 'user' && message.text === 'Start it');
+      const fromOf = (runId: string) => goals.get(id, goal.id)?.taskRefs.find((ref) => ref.runId === runId)?.fromMessageIds;
+      expect(fromOf('new-run')).toEqual([asked?.id]);
+      expect(fromOf('theirs')).toEqual([asked?.id]);
+      // A second turn on the same task adds its message once.
+      backend.scripts.push({ hold: true });
+      engine.sendGoalMessage(id, goal.id, 'Start it');
+      await vi.waitFor(() => expect(backend.open).toHaveLength(2));
+      await engine.createTask(id, { projectId: 'alpha', task: 'More of the same' });
+      backend.open[1]?.finish();
+      await settled(engine);
+      const again = goals.allMessages(id, goal.id).filter((message) => message.kind === 'user' && message.text === 'Start it').at(-1);
+      expect(fromOf('new-run')).toEqual([asked?.id, again?.id]);
+    });
+
+    it('a routine\'s task files in its own goal or none, whatever turn runs at the time', async () => {
+      const { engine, id, goal, other, refs, inGoalTurn } = await setup();
+      const token = engine.routineToken(id, 'routine-run', () => true);
+      await inGoalTurn(async () => {
+        // Its own goal while the user's turn replies in another goal: filed there, never refused.
+        const own = await engine.createTask(id, { projectId: 'alpha', task: 'Routine work', goalId: other.id }, undefined, true, undefined, token);
+        expect(own).toMatchObject({ goal: { id: other.id } });
+        // No goal named: none, not the running turn's goal.
+        const unfiled = await engine.createTask(id, { projectId: 'alpha', task: 'Routine work' }, undefined, true, undefined, token);
+        expect(unfiled).not.toHaveProperty('goal');
+      });
+      expect(refs(goal.id)).toEqual([]);
+      expect(refs(other.id)).toEqual(['alpha/new-run']);
+    });
+
+>>>>>>> 663e7ab (fix(managers): give a routine's agent its manager env and keep run summaries valid markdown (#3028))
     it('outside a goal turn a task joins no goal', async () => {
       const { engine, id, goal, other, refs } = await setup();
       const created = await engine.createTask(id, { projectId: 'alpha', task: 'Build the shell' });
@@ -3921,6 +3960,92 @@ describe('ManagerEngine', () => {
       await settled(engine);
       expect(engine.goalWriteRefusal(id, token)).toEqual({ status: 403, error: expect.stringContaining('has ended') });
       expect(engine.goalWriteRefusal(id, undefined)).toBeUndefined();
+    });
+
+    it('a routine task\'s token writes through a watch, never runs a job, and ends with its run', async () => {
+      const engine = makeEngine();
+      const id = await create(engine, 0);
+      const otherId = await create(engine, 0);
+      store.update(id, (manager) => ({ ...manager, jobs: [
+        { id: 'j1', name: 'Digest', prompt: 'x', everyMinutes: 1440, enabled: true },
+        { id: 'j2', name: 'Paused digest', prompt: 'x', everyMinutes: 1440, enabled: false },
+      ] }));
+      let live = true;
+      const token = engine.routineToken(id, 'r1', () => live);
+      // One token per run, and another run gets its own.
+      expect(engine.routineToken(id, 'r1', () => live)).toBe(token);
+      expect(engine.routineToken(id, 'r2', () => true)).not.toBe(token);
+      expect(engine.callerTurn(id, token)).toBe('routine');
+      expect(engine.callerTurn(otherId, token)).toBe('ended');
+      // Neither a live job nor a paused one: the routine's prompt may carry outside text.
+      for (const jobId of ['j1', 'j2']) {
+        expect(await engine.runJob(id, jobId, { token })).toMatchObject({ status: 403, error: expect.stringContaining('routine') });
+      }
+      expect(backend.specs).toHaveLength(0);
+      // A watch running does not bounce its goal writes, while a tokenless caller still waits.
+      backend.scripts.push({ hold: true });
+      engine.check(id);
+      await vi.waitFor(() => expect(backend.open).toHaveLength(1));
+      expect(engine.goalWriteRefusal(id, token)).toBeUndefined();
+      expect(engine.goalWriteRefusal(id, undefined)).toMatchObject({ status: 409 });
+      // Tool writes too: past the watch refusal to the tool's own answer, where a tokenless call is turned away.
+      expect(await engine.withRequestToken(token, () => engine.removePrWatch(id, 'missing'))).not.toMatchObject({ status: 409 });
+      expect(await engine.withRequestToken(undefined, () => engine.removePrWatch(id, 'missing'))).toMatchObject({ status: 409, error: expect.stringContaining('read-only') });
+      backend.open[0]?.finish();
+      await settled(engine);
+      // The run settled: the token no longer acts.
+      live = false;
+      expect(engine.callerTurn(id, token)).toBe('ended');
+      expect(engine.goalWriteRefusal(id, token)).toMatchObject({ status: 403 });
+      // A run relinked to another manager: the new manager's token revokes the old one.
+      const before = engine.routineToken(id, 'r3', () => true);
+      const after = engine.routineToken(otherId, 'r3', () => true);
+      expect(after).not.toBe(before);
+      expect(engine.callerTurn(id, before)).toBe('ended');
+      expect(engine.callerTurn(otherId, after)).toBe('routine');
+      // Neither a routine nor a job or watch turn removes a job.
+      expect(await engine.removeJob(id, 'j1', engine.routineToken(id, 'r4', () => true))).toMatchObject({ status: 403 });
+      expect(store.get(id)?.jobs.map((job) => job.id)).toEqual(['j1', 'j2']);
+    });
+
+    it('removes a job for the user\'s own chat turn, never for an unattended follow-up', async () => {
+      const engine = makeEngine();
+      const id = await create(engine, 0);
+      store.update(id, (manager) => ({ ...manager, jobs: [
+        { id: 'j1', name: 'Digest', prompt: 'x', everyMinutes: 1440, enabled: true },
+        { id: 'j2', name: 'Weekly', prompt: 'x', everyMinutes: 10080, enabled: true },
+      ] }));
+      // A follow-up is a chat turn too, but no user asked it anything.
+      backend.scripts.push({ hold: true });
+      (engine as unknown as { enqueue: (id: string, item: unknown) => void }).enqueue(id, { kind: 'chat', text: '[cezar] a task settled', images: [], paths: [], messageIds: [] });
+      await vi.waitFor(() => expect(backend.open).toHaveLength(1));
+      expect(backend.specs[0]?.env?.CEZ_TURN_TRIGGER).toBe('followup');
+      expect(await engine.removeJob(id, 'j1', backend.specs[0]?.env?.CEZ_MANAGER_TURN_TOKEN)).toMatchObject({ status: 403 });
+      backend.open[0]?.finish();
+      await settled(engine);
+      // The user's own message: its turn may.
+      backend.scripts.push({ hold: true });
+      engine.send(id, 'Drop the digest job');
+      await vi.waitFor(() => expect(backend.open).toHaveLength(2));
+      expect(backend.specs[1]?.env?.CEZ_TURN_TRIGGER).toBe('user');
+      expect(await engine.removeJob(id, 'j1', backend.specs[1]?.env?.CEZ_MANAGER_TURN_TOKEN)).toEqual({ ok: true });
+      backend.open[1]?.finish();
+      await settled(engine);
+      expect(store.get(id)?.jobs.map((job) => job.id)).toEqual(['j2']);
+    });
+
+    it('a routine request\'s token never reaches work it leaves behind', async () => {
+      const engine = makeEngine();
+      const id = await create(engine, 0);
+      const token = engine.routineToken(id, 'routine-run', () => true);
+      let later: Promise<unknown> | undefined;
+      const seen = await engine.withRequestToken(token, async () => {
+        // A timer the request schedules (a reschedule, a poller, a turn it kicks off) runs after it is served.
+        later = new Promise((resolve) => setTimeout(() => resolve((engine as unknown as { requestCaller(): string | undefined }).requestCaller()), 0));
+        return (engine as unknown as { requestCaller(): string | undefined }).requestCaller();
+      });
+      expect(seen).toBe(token);
+      expect(await later).toBeUndefined();
     });
 
     it('allows active chat and job tokens and tokenless writes during those turns (#2616)', async () => {
