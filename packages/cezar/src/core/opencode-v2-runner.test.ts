@@ -199,6 +199,8 @@ describe('OpenCode V1 + V2 runner compatibility', () => {
       expect(result.text).toContain('continue the task');
       expect(result.text).toContain('SYSTEM');
       const sent = requests();
+      expect(sent).toContain('GET /api/session');
+      expect(sent.every((line) => !line.includes('?'))).toBe(true);
       expect(sent).toContain('GET /api/session/ses_v2_mock');
       expect(sent).not.toContain('POST /api/session');
       // A claim the server restarted on its own is interrupted before the reopened session is driven (#2468).
@@ -217,7 +219,10 @@ describe('OpenCode V1 + V2 runner compatibility', () => {
       expect(errors).toHaveLength(1);
       expect(isOpencodeMissingSessionError(errors[0]!.message)).toBe(true);
       expect(events.some((e) => e.type === 'session')).toBe(false);
-      expect(requests().some((line) => line.endsWith('/prompt'))).toBe(false);
+      const sent = requests();
+      expect(sent.some((line) => line.endsWith('/prompt'))).toBe(false);
+      if (id === 'ses_moved_away') expect(sent).toContain('GET /api/session/ses_moved_away');
+      else expect(sent.some((line) => line.includes(id))).toBe(false);
       cleanup();
     });
   });
