@@ -1092,10 +1092,17 @@ class OpencodeSession implements AgentSession {
   /** OpenCode's native `question` tool blocks the session until it is answered; show it as an
    *  ask card and hold the next message back as the answer (#1652). */
   private handleQuestion(props: Record<string, unknown>): void {
-    const id = stringField(props, 'id');
-    if (!id) return;
+    const id = stringField(props, 'id') ?? stringField(props, 'requestID');
+    if (!id) {
+      // A silent drop left the run waiting on a tool call with no trace (#3002).
+      this.emit({ type: 'note', message: 'opencode: ignored a question event with no id' });
+      return;
+    }
     const sid = stringField(props, 'sessionID');
-    if (sid !== undefined && sid !== this.sessionId) return;
+    if (sid !== undefined && sid !== this.sessionId) {
+      this.emit({ type: 'note', message: 'opencode: a sub-agent session asked a question the cockpit cannot answer' });
+      return;
+    }
     const raw = Array.isArray(props.questions) ? props.questions : [];
     const questions = parseAskRequest({
       questions: raw.map((q, i) => {

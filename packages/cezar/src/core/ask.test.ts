@@ -852,3 +852,24 @@ describe('mergeAskRequests (a task run raises one card)', () => {
     expect(mergeAskRequests([])).toBeNull();
   });
 });
+
+describe('weak-model payload repair (#3002)', () => {
+  const quoted = askJson.replace(/"question":"([^"]*)"/, '"question":"Which „$1" fits?"');
+  it('reads a card with trailing junk after the closing brace', () => {
+    expect(parseAskMarker(`Intro\nCEZ:ASK ${askJson} |`)).toEqual(valid);
+    const { text, results } = splitAskMarkers(`Intro\nCEZ:ASK ${askJson}|`);
+    expect(results[0]?.kind).toBe('valid');
+    expect(text).toBe('Intro');
+  });
+  it('escapes an unescaped inner ASCII quote when the schema then accepts it', () => {
+    expect(quoted).not.toBe(askJson);
+    expect(() => JSON.parse(quoted)).toThrow();
+    const card = parseAskMarker(`CEZ:ASK ${quoted} |`);
+    expect(card?.questions[0]?.question).toContain('„');
+  });
+  it('still refuses a repaired payload the schema rejects', () => {
+    const bad = '{"questions":[{"header":"h","question":"a „b" c","options":[{"label":"only"}]}]} |';
+    expect(parseAskMarker(`CEZ:ASK ${bad}`)).toBeNull();
+    expect(parseAskMarkerResult(`CEZ:ASK ${bad}`).kind).toBe('invalid-json');
+  });
+});
