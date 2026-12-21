@@ -23,8 +23,16 @@ interface Interpreter {
   evalLong: readonly string[];
   /** A first positional that runs code (`deno eval`). */
   evalCommand?: string;
+  /** Single-dash long options matched whole or by prefix (PowerShell), never letter by letter:
+   *  each entry is the full name and the shortest prefix that still means it. */
+  evalPrefixes?: ReadonlyArray<readonly [full: string, shortest: number]>;
 }
 
+// `-NonInteractive` and `-ExecutionPolicy` hold a `c` too: only whole names or prefixes count.
+const POWERSHELL: Interpreter = {
+  evalChars: '', argChars: '', evalLong: ['-ec', '-e', '-cwa'],
+  evalPrefixes: [['-command', 2], ['-encodedcommand', 3], ['-commandwithargs', 9]],
+};
 const NODE_LIKE: Interpreter = { evalChars: 'ep', argChars: 'r', evalLong: ['--eval', '--print'] };
 // A Map, not an object literal: `toString` or `__proto__` as a command word must find nothing.
 const INTERPRETERS = new Map<string, Interpreter>([
@@ -40,14 +48,23 @@ const INTERPRETERS = new Map<string, Interpreter>([
   ['perl', { evalChars: 'eE', argChars: 'IMmx0', evalLong: [] }],
   ['php', { evalChars: 'rBRFE', argChars: 'cdfz', evalLong: [] }],
   ['osascript', { evalChars: 'e', argChars: 'lis', evalLong: [] }],
-  ['pwsh', { evalChars: 'c', argChars: '', evalLong: ['-c', '-command', '-encodedcommand', '-ec'] }],
-  ['powershell', { evalChars: 'c', argChars: '', evalLong: ['-c', '-command', '-encodedcommand', '-ec'] }],
+  ['pwsh', POWERSHELL],
+  ['powershell', POWERSHELL],
 ]);
 /** Shells: `bash -c 'a short one-liner'` is fine, a whole script in the argument is not. */
 const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh', 'ash', 'fish']);
 const SHELL_LONG_WITH_ARG = new Set(['--rcfile', '--init-file']);
 /** Words that run the command after them. */
-const WRAPPERS = new Set(['env', 'exec', 'command', 'builtin', 'time', 'nohup', 'nice', 'timeout', 'sudo', 'stdbuf']);
+const WRAPPERS = new Set(['env', 'exec', 'command', 'builtin', 'time', 'nohup', 'nice', 'timeout', 'sudo', 'stdbuf', 'npx', 'bunx', 'xargs']);
+/** Package runners whose subcommand runs the command after it (`pnpm dlx tsx …`). */
+const RUNNER_SUBCOMMANDS = new Map<string, ReadonlySet<string>>([
+  ['pnpm', new Set(['dlx', 'exec'])],
+  ['yarn', new Set(['dlx', 'exec'])],
+  ['npm', new Set(['exec', 'x'])],
+  ['bun', new Set(['x'])],
+]);
+/** Wrapper options that take the next word (`nice -n 5`, `npx -p pkg`, `xargs -I {}`). */
+const WRAPPER_OPTION_WITH_ARG = /^(-[nugkspILP]|--package|--max-args|--replace)$/;
 
 interface Word { text: string; raw: string }
 interface Segment { words: Word[]; piped: boolean }
@@ -171,11 +188,13 @@ function commandOf(words: Word[]): { name: string; args: Word[] } | undefined {
     const word = words[i]!;
     if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(word.raw)) { i++; continue; }
     const name = programName(word.text);
-    if (!WRAPPERS.has(name)) return { name, args: words.slice(i + 1) };
+    const sub = RUNNER_SUBCOMMANDS.get(name);
+    const runnerSub = sub?.has(words[i + 1]?.text ?? '') ? words[i + 1] : undefined;
+    if (!WRAPPERS.has(name) && !runnerSub) return { name, args: words.slice(i + 1) };
     i++;
     // A wrapper's own options, and `timeout`'s duration or `nice -n`'s number.
-    while (i < words.length && (words[i]!.text.startsWith('-') || /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i]!.raw))) {
-      if (/^-(n|u|g|k|s)$/.test(words[i]!.text)) i++;
+    while (i < words.length && (words[i]!.text.startsWith('-') || /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i]!.raw) || runnerSub && words[i] === runnerSub)) {
+      if (WRAPPER_OPTION_WITH_ARG.test(words[i]!.text)) i++;
       i++;
     }
     if (name === 'timeout' && i < words.length && /^\d/.test(words[i]!.text)) i++;
@@ -188,6 +207,11 @@ function interpreterIssue(spec: Interpreter, args: Word[], piped: boolean): bool
   for (let j = 0; j < args.length; j++) {
     const arg = args[j]!.text;
     if (arg === '--') { positional = args[j + 1]?.text; break; }
+    if (spec.evalPrefixes && arg.startsWith('-')) {
+      const name = arg.toLowerCase().split(':')[0]!;
+      if (spec.evalLong.includes(name) || spec.evalPrefixes.some(([full, shortest]) => name.length >= shortest && full.startsWith(name))) return true;
+      continue;
+    }
     if (arg.startsWith('--') || spec.evalLong.includes(arg.toLowerCase().split('=')[0]!)) {
       const name = arg.toLowerCase().split('=')[0]!;
       if (spec.evalLong.includes(name)) return true;

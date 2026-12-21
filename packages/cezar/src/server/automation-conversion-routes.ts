@@ -23,7 +23,7 @@ import {
 import { isCredentialName } from '../core/secret-redaction.ts';
 import { AutomationConversionStore, JobConversionHosts } from '../automations/conversion-store.ts';
 import { converterScriptSource } from '../automations/script-store.ts';
-import { inspectScriptFile, isSafeScriptRelPath } from '../automations/conversion-script-file.ts';
+import { converterHasScript, inspectScriptFile, isSafeScriptRelPath } from '../automations/conversion-script-file.ts';
 import {
   collectRunCommands,
   computeAutomationCost,
@@ -543,7 +543,6 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
 
       const converterRun = proposal ? project.store.getRun(proposal.converterRunId) : undefined;
       const includeContent = deps.scriptWritesAllowed();
-      const statusFrom = { runId: proposal?.converterRunId, branches: converterRun?.branch ? [converterRun.branch] : [] };
       const scriptFilesStatus: AutomationConversionScriptFileStatus[] = await Promise.all((proposal?.scriptFiles ?? []).map(async (file) => {
         const status = inspectScriptFile(project.root, file.path, file.branch, {
           ...(converterRun?.prNumber ? { prNumber: converterRun.prNumber } : {}),
@@ -552,7 +551,7 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
         });
         if (!deps.adoptScripts || !file.path.startsWith(CONVERTER_STORE_SCRIPT_DIR)) return status;
         // Apply takes it from the converter's worktree or branch into the store: it never lands.
-        const ready = status.landed || Boolean(await converterScriptSource(project.root, file.path, statusFrom).catch(() => undefined));
+        const ready = status.landed || converterHasScript(project.root, file.path, { runId: proposal?.converterRunId, branch: converterRun?.branch });
         return { ...status, landed: ready, movesToStore: true as const };
       }));
 

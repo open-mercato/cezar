@@ -96,3 +96,23 @@ describe('proposalInlineScriptIssue', () => {
     expect(proposalInlineScriptIssue({ choice: 'gate' })).toBeUndefined();
   });
 });
+
+describe('inlineScriptIssue — PowerShell and package runners', () => {
+  it('matches PowerShell options by whole name or prefix, never letter by letter', () => {
+    for (const command of ['pwsh -NonInteractive -File check.ps1', 'powershell -ExecutionPolicy Bypass -File check.ps1', 'pwsh -NoProfile -File check.ps1']) {
+      expect(inline(command), command).toBe(false);
+    }
+    for (const command of [`pwsh -c 'Get-Date'`, `pwsh -Command 'Get-Date'`, `pwsh -com 'Get-Date'`, `pwsh -NonInteractive -Command 'Get-Date'`, 'pwsh -EncodedCommand ZQBjAGgAbwA=', 'pwsh -ec ZQBjAGgAbwA=', 'pwsh -enc ZQBjAGgAbwA=']) {
+      expect(inline(command), command).toBe(true);
+    }
+  });
+
+  it('looks through npx, bunx, pnpm dlx, npm exec and xargs to the command they run', () => {
+    for (const command of [`npx tsx -e 'console.log(1)'`, `npx -y tsx -e 'x'`, `bunx tsx -e 'x'`, `pnpm dlx tsx -e 'x'`, `npm exec -- ts-node -e 'x'`, `ls | xargs node -e 'x'`, `ls | xargs -I {} node -e 'x'`, `bun x tsx -e 'x'`]) {
+      expect(inline(command), command).toBe(true);
+    }
+    for (const command of ['npx tsx .ai/cezar/scripts/sample.ts', 'pnpm dlx tsx scripts/sample.ts', 'ls | xargs -n 1 echo', `bun -e 'x'`]) {
+      expect(inline(command), command).toBe(command === `bun -e 'x'`);
+    }
+  });
+});

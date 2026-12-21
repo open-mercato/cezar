@@ -44,7 +44,7 @@ import {
 import { AutomationConversionStore, JobConversionHosts } from '../automations/conversion-store.ts';
 import { computeAutomationCost, computeManagerJobCost } from '../automations/conversion-signals.ts';
 import { foldRepeatDuplicates, logRoundKind, runBelongsElsewhere } from '../automations/log-outcome.ts';
-import { inspectScriptFile } from '../automations/conversion-script-file.ts';
+import { converterHasScript, inspectScriptFile } from '../automations/conversion-script-file.ts';
 import { lastActivityAt } from '../runs/run-index.ts';
 import { jobIsScheduled, scheduledJobBase, scheduledJobDueAt } from './job-schedule.ts';
 import type { RunRecord } from '../runs/store.ts';
@@ -828,8 +828,13 @@ export function buildWorkspaceRoutines(params: {
       else if (proposal) {
         const projectRoot = project.root ?? dirname(dirname(project.dataDir));
         const hasUnlanded = Boolean(
-          // A script under .ai/cezar/scripts/ moves into the store on apply (#3043): it never waits to land.
-          proposal.scriptFiles?.some((f) => !f.path.startsWith(CONVERTER_STORE_SCRIPT_DIR) && !inspectScriptFile(projectRoot, f.path, f.branch, { includeContent: false }).landed),
+          proposal.scriptFiles?.some((f) => {
+            if (inspectScriptFile(projectRoot, f.path, f.branch, { includeContent: false }).landed) return false;
+            // A script under .ai/cezar/scripts/ moves into the store on apply (#3043), from the
+            // converter's worktree or branch: the same rule as the proposal card.
+            if (!f.path.startsWith(CONVERTER_STORE_SCRIPT_DIR)) return true;
+            return !converterHasScript(projectRoot, f.path, { runId: proposal.converterRunId, branch: runById.get(proposal.converterRunId)?.branch });
+          }),
         );
         convStatus = hasUnlanded ? 'waitfile' : 'proposal';
       }

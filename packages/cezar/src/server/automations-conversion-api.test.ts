@@ -998,14 +998,16 @@ describe('automation API — conversion to script', () => {
     conversions.setProposal({ ...conversions.getProposal(created.id)!, converterRunId: run.id });
     const status = async () => ((await (await apiRequest(server, `/api/v1/automations/${created.id}/proposal`)).json()) as AutomationProposalResponse).scriptFilesStatus[0];
     expect(await status()).toMatchObject({ landed: false, movesToStore: true });
+    const fakeManager = { id: 'mgr-1', name: 'Workspace', jobs: [], projects: ['default'] } as unknown as Manager;
+    const listed = () => buildWorkspaceRoutines({ manager: fakeManager, projects: [{ projectId: 'default', root, dataDir: join(root, '.ai/cezar'), runs: [] }], goals: [], messages: [] })[0]?.conversion?.status;
+    // The routine list follows the card: the converter has no copy, so it waits.
+    expect(listed()).toBe('waitfile');
     const inWorktree = join(root, '.ai/cezar/worktrees', run.id, '.ai/cezar/scripts/sample.ts');
     mkdirSync(dirname(inWorktree), { recursive: true });
     writeFileSync(inWorktree, 'console.log("[]")\n');
     expect(await status()).toMatchObject({ landed: true, movesToStore: true });
 
-    const fakeManager = { id: 'mgr-1', name: 'Workspace', jobs: [], projects: ['default'] } as unknown as Manager;
-    const routines = buildWorkspaceRoutines({ manager: fakeManager, projects: [{ projectId: 'default', root, dataDir: join(root, '.ai/cezar'), runs: [] }], goals: [], messages: [] });
-    expect(routines[0]?.conversion?.status).toBe('proposal');
+    expect(listed()).toBe('proposal');
 
     // Apply moves it into the store and keeps its own interpreter, not only bash.
     const applied = await apiRequest(server, `/api/v1/automations/${created.id}/proposal/apply`, json({}));
