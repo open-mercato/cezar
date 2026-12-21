@@ -41,7 +41,7 @@ type Candidate = {
   automationId?: string;
 };
 export type GoalRoutineTask = TaskRef & { linkedAt: string };
-export type GoalRoutineProjection = { tasks: GoalRoutineTask[]; items: GoalRoutineItem[]; legacy?: GoalRoutineItem[]; aliases?: ReadonlyMap<string, string> };
+export type GoalRoutineProjection = { tasks: GoalRoutineTask[]; items: GoalRoutineItem[]; aliases?: ReadonlyMap<string, string> };
 
 export type RoutinePrRef = NonNullable<ReturnType<typeof githubReviewPrRef>>;
 type ForgeObservation = NonNullable<ReturnType<typeof readExactPrStatus>>;
@@ -106,12 +106,15 @@ export function goalRoutineInput(
   const jobNames = new Map(manager.jobs.map((job) => [job.id, job.name]));
   const jobs = new Set(goal.routineRefs.flatMap((ref) => ref.kind === 'manager-job' && jobNames.has(ref.jobId) ? [ref.jobId] : []));
   const sources = new Map<string, Set<string>>();
+  /** Projects a routine across projects starts tasks in besides the one storing it. */
+  const covered = new Set<string>();
   const candidates = new Map<string, Candidate>();
   for (const ref of goal.routineRefs) {
     if (ref.kind !== 'automation' || !scoped(manager, goal, ref.projectId)) continue;
     const ids = sources.get(ref.projectId) ?? new Set<string>();
     ids.add(ref.automationId);
     sources.set(ref.projectId, ids);
+    for (const other of ref.projectIds ?? []) if (other !== ref.projectId && scoped(manager, goal, other)) covered.add(other);
   }
   for (const ref of goal.taskRefs) {
     // A job that has since been paused, unlinked or removed still started this goal's task.
@@ -152,7 +155,7 @@ export function goalRoutineInput(
     if (!candidates.has(key)) candidates.set(key, { ref: report, requestedAt: '', routineId, automationId: report.automationId });
   }
   return {
-    projectIds: new Set([...sources.keys(), ...goal.taskRefs.filter((ref) => scoped(manager, goal, ref.projectId)).map((ref) => ref.projectId), ...[...candidates.values()].map(({ ref }) => ref.projectId)]),
+    projectIds: new Set([...sources.keys(), ...covered, ...goal.taskRefs.filter((ref) => scoped(manager, goal, ref.projectId)).map((ref) => ref.projectId), ...[...candidates.values()].map(({ ref }) => ref.projectId)]),
     sources,
     candidates,
     goalMessages,
@@ -219,11 +222,15 @@ export function goalRoutineTasks(
     }
     for (const log of logsByProject?.get(projectId) ?? []) {
       if (!log.runId || !automationIds.has(log.automationId) || !['launched', 'manual', 'catch-up'].includes(log.result)) continue;
-      const run = projectRuns?.get(log.runId);
+      // A fan-out item's task runs in the project that printed it (spec 2026-12-16 § 5).
+      const runProject = log.projectId && log.projectId !== projectId ? log.projectId : projectId;
+      if (runProject !== projectId && !scoped(manager, input.goal, runProject)) continue;
+      const run = (runProject === projectId ? projectRuns : runs.get(runProject))?.get(log.runId);
       if (!run) continue;
       const origin = run.automation ?? run.automationTracker ?? run.automationTrigger;
       if (origin && (origin.automationId !== log.automationId || (log.receiptId && origin.receiptId !== log.receiptId))) continue;
-      const ref = { projectId, runId: run.id };
+      if (runProject !== projectId && !origin) continue;
+      const ref = { projectId: runProject, runId: run.id };
       const key = keyOf(ref);
       if (!matches.has(key)) add({ ref, requestedAt: run.createdAt, routineId: routineIdOf({ kind: 'automation', projectId, automationId: log.automationId }) }, run);
       const entry = matches.get(key)!;
@@ -398,22 +405,6 @@ export function chatResolvedKeys(messages: readonly ManagerMessage[]): Map<strin
   return keys;
 }
 
-function legacyRoutineRow(match: MatchedRoutineRun, subject: Subject | undefined, goal: Goal, review: boolean): GoalRoutineItem | undefined {
-  if (goal.routineChecklistHistory) return undefined;
-  const { ref, run } = match;
-  const exact = subject?.kind === 'pr' ? routinePrRef(subject.url) : undefined;
-  const id = exact ? routinePrItemId(exact)
-    : `routine:${ref.projectId}/${subject?.kind === 'pr' ? `pr:${subject.number}`
-      : subject?.kind === 'issue' ? `issue:${subject.label}` : `task:${ref.runId}`}`;
-  const title = subject?.kind === 'pr' ? `${review ? 'Review' : 'Work on'} PR ${subject.number}`
-    : subject?.kind === 'issue' ? `Work on ${subject.label}` : 'Routine run completed';
-  return {
-    id, title, task: ref, routineId: match.routineId, state: 'done',
-    ...(run.finishedAt ? { doneAt: run.finishedAt } : {}),
-    ...(subject ? { subject } : {}),
-  };
-}
-
 /** One upsert per subject, with the latest launch as the only attempt eligible for a tick. */
 export function projectGoalRoutineWork(
   matches: readonly MatchedRoutineRun[],
@@ -421,7 +412,7 @@ export function projectGoalRoutineWork(
   runs: GoalRunsByProject,
   context?: GoalPrContext,
   options?: RoutinePrOptions,
-): GoalRoutineProjection & { aliases: ReadonlyMap<string, string>; checks: RoutinePrCheck[]; legacy: GoalRoutineItem[] } {
+): GoalRoutineProjection & { aliases: ReadonlyMap<string, string>; checks: RoutinePrCheck[] } {
   const items = new Map<string, GoalRoutineItem>();
   const receiptMessages = [...input.goalMessages, ...input.workspaceMessages].filter((message) =>
     message.kind === 'assistant' && message.reviewPublishReceipt);
@@ -431,8 +422,6 @@ export function projectGoalRoutineWork(
   const checks: RoutinePrCheck[] = [];
   const legacyIds = new Map<string, Set<string>>();
   const titles = new Map<string, string>();
-  const legacyItems = new Map<string, GoalRoutineItem>();
-  const explicit = new Set(input.goal.taskRefs.filter((ref) => !ref.job).map(keyOf));
   const candidates = ordered.flatMap((match) => {
     const { run, ref } = match;
     const pr = goalTaskPr(run, context?.get(ref.projectId));
@@ -447,22 +436,6 @@ export function projectGoalRoutineWork(
       receiptMessages.some((message) => receiptFor(message, match, previousSubject) !== undefined) ||
       verifiedReviewResult(match, previousSubject) !== undefined
     );
-    const legacy = legacyRoutineRow(match, previousSubject, input.goal, hasReviewEvidence);
-    if (legacy && !legacyItems.has(legacy.id)) legacyItems.set(legacy.id, legacy);
-    if (legacy && explicit.has(keyOf(ref)) && !input.candidates.has(keyOf(ref)) && !match.log) {
-      const origin = run.automation ?? run.automationTracker ?? run.automationTrigger;
-      const matchedBefore = origin && input.sources.get(ref.projectId)?.has(origin.automationId);
-      const fallbackId = pr ? `pr:${ref.projectId}#${pr.number}` : `task:${keyOf(ref)}`;
-      if (!matchedBefore) {
-        legacyItems.delete(legacy.id);
-        const carriedByOtherMine = input.goal.checklist?.mine?.some((item) =>
-          !item.done && item.id !== fallbackId && item.task && keyOf(item.task) === keyOf(ref));
-        const shown = !carriedByOtherMine && (pr || ['queued', 'in_progress', 'waiting_on_you', 'failed'].includes(deriveTaskState(run)) ||
-          input.goal.checklist?.ticked?.[fallbackId] === true ||
-          input.goal.checklist?.mine?.some((item) => item.id === fallbackId && item.task && keyOf(item.task) === keyOf(ref)));
-        if (shown && !legacyItems.has(fallbackId)) legacyItems.set(fallbackId, { ...legacy, id: fallbackId });
-      }
-    }
     return [
       ...opened.map((pullRequest) => ({
         subject: { kind: 'pr', number: pullRequest.number, ...(pullRequest.url ? { url: pullRequest.url } : {}) } as const,
@@ -637,6 +610,5 @@ export function projectGoalRoutineWork(
     resolvedKeys: chatResolvedKeys(input.goalMessages),
   });
   for (const item of followUps) items.set(item.id, item);
-  const legacy = [...legacyItems.values()].filter((item) => !items.has(aliases.get(item.id) ?? item.id));
-  return { tasks: matches.map(({ ref, linkedAt }) => ({ ...ref, linkedAt })), items: [...items.values()], legacy, aliases, checks };
+  return { tasks: matches.map(({ ref, linkedAt }) => ({ ...ref, linkedAt })), items: [...items.values()], aliases, checks };
 }

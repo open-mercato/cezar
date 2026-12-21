@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { chatMessageLocationSchema, goalDetailResponseSchema, goalListResponseSchema, goalReviewReceiptResponseSchema, MANAGER_TURN_TOKEN_HEADER, type Manager, type ManagerMessage } from '@open-mercato/cezar-contract';
+import { chatMessageLocationSchema, GOAL_CHECKLIST_REMOVED, goalDetailResponseSchema, goalListResponseSchema, goalReviewReceiptResponseSchema, MANAGER_TURN_TOKEN_HEADER, type Manager, type ManagerMessage } from '@open-mercato/cezar-contract';
 import type { AgentRunner, AgentRunSpec } from '../core/agent-runner.ts';
 import { ManagerEngine } from '../managers/engine.ts';
 import { GoalsStore } from '../managers/goals-store.ts';
@@ -26,6 +26,7 @@ describe('goalsRoutinesRoutes HTTP API', () => {
   let goalsStore: GoalsStore;
   let automationEnabled: Record<string, boolean>;
   let app: ReturnType<typeof goalsRoutinesRoutes>;
+  let baseDeps: GoalsRoutesDeps;
   const goalWriteRefusal = vi.fn<GoalsRoutesDeps['goalWriteRefusal']>();
   const projectSources = vi.fn<GoalsRoutesDeps['projectSources']>();
   const deliverReview = vi.fn<NonNullable<ReviewPublishDeps['deliver']>>();
@@ -94,7 +95,7 @@ describe('goalsRoutinesRoutes HTTP API', () => {
     deliverReview.mockReset().mockResolvedValue(undefined);
     reviewEvidence.mockReset().mockResolvedValue({});
     projectSources.mockReset().mockResolvedValue([{ projectId: 'p1', dataDir: join(home, 'p1-data'), runs }]);
-    app = goalsRoutinesRoutes({
+    baseDeps = {
       requireManagers: async (_c, next) => {
         await next();
       },
@@ -126,6 +127,30 @@ describe('goalsRoutinesRoutes HTTP API', () => {
         verify: async (_receipt, url) => url,
       }),
       now: () => new Date('2026-12-01T12:00:00.000Z'),
+    };
+    app = goalsRoutinesRoutes(baseDeps);
+  });
+
+  describe('routines across projects (spec 2026-12-16-multi-project-automations)', () => {
+    it('refuses Combine in a read-only watch turn before combining anything', async () => {
+      const combineRoutines = vi.fn<NonNullable<GoalsRoutesDeps['combineRoutines']>>();
+      app = goalsRoutinesRoutes({ ...baseDeps, combineRoutines });
+      const goal = goalsStore.create('m1', { title: 'Ship it' }, '2026-12-01T10:00:00Z');
+      goalWriteRefusal.mockReturnValueOnce({ error: 'a watch check is read-only', status: 409 });
+      const refused = await jsonReq(`/workspace/managers/m1/goals/${goal.id}/routines/combine`, { method: 'POST', body: { routineIds: ['automation:p1:a1', 'automation:p2:b1'], script: 'template' }, token: 'watch-token' });
+      expect(refused).toEqual({ status: 409, body: { error: 'a watch check is read-only' } });
+      expect(combineRoutines).not.toHaveBeenCalled();
+    });
+
+    it('makes the goal the report target when a project routine is filed under it', async () => {
+      const routineLinked = vi.fn<NonNullable<GoalsRoutesDeps['routineLinked']>>(async () => {});
+      app = goalsRoutinesRoutes({ ...baseDeps, routineLinked });
+      const goal = goalsStore.create('m1', { title: 'Ship it' }, '2026-12-01T10:00:00Z');
+      const linked = await jsonReq(`/workspace/managers/m1/goals/${goal.id}/routines`, { method: 'POST', body: { kind: 'automation', projectId: 'p1', automationId: 'a1' } });
+      expect(linked.status).toBe(200);
+      expect(routineLinked).toHaveBeenCalledWith('m1', 'p1', 'a1');
+      await jsonReq(`/workspace/managers/m1/goals/${goal.id}/routines`, { method: 'POST', body: { kind: 'manager-job', jobId: 'j1' } });
+      expect(routineLinked).toHaveBeenCalledTimes(1);
     });
   });
 
@@ -136,30 +161,21 @@ describe('goalsRoutinesRoutes HTTP API', () => {
     rmSync(home, { recursive: true, force: true });
   });
 
-  it('gives every workspace one pinned Quick tasks goal on load, and refuses to delete or finish it (item-3ce5f2)', async () => {
+  it('lists no catch-all goal, and any goal can be finished or deleted', async () => {
     const first = await jsonReq('/workspace/managers/m1/goals');
     expect(first.status).toBe(200);
-    const quick = (first.body.goals as Array<{ id: string; title: string; kind: string; status: string }>).filter((goal) => goal.title === 'Quick tasks');
-    expect(quick).toEqual([expect.objectContaining({ id: 'quick-tasks', kind: 'ongoing', status: 'active' })]);
-    const again = await jsonReq('/workspace/managers/m1/goals');
-    expect((again.body.goals as unknown[]).length).toBe(1);
+    expect(first.body.goals).toEqual([]);
 
-    const deleted = await jsonReq('/workspace/managers/m1/goals/quick-tasks', { method: 'DELETE' });
-    expect(deleted.status).toBe(409);
-    const done = await jsonReq('/workspace/managers/m1/goals/quick-tasks/done', { method: 'POST', body: {} });
-    expect(done.status).toBe(409);
-    expect(goalsStore.get('m1', 'quick-tasks')?.status).toBe('active');
+    const small = goalsStore.create('m1', { title: 'Bump the footer year', kind: 'once' }, '2026-12-01T12:00:00.000Z');
+    expect((await jsonReq(`/workspace/managers/m1/goals/${small.id}/done`, { method: 'POST', body: {} })).status).toBe(200);
+    expect((await jsonReq(`/workspace/managers/m1/goals/${small.id}`, { method: 'DELETE' })).status).toBe(200);
+    expect(goalsStore.get('m1', small.id)).toBeUndefined();
   });
 
-  it('reuses an existing workspace’s hand-made Quick tasks goal on load instead of adding a second', async () => {
-    goalsStore.create('m1', { title: 'Quick tasks' }, '2026-12-01T12:00:00.000Z');
-    const suffixed = goalsStore.create('m1', { title: 'Quick tasks' }, '2026-12-01T12:00:00.000Z');
-    goalsStore.remove('m1', 'quick-tasks');
-    expect(suffixed.id).toMatch(/^quick-tasks-/);
-    const listed = await jsonReq('/workspace/managers/m1/goals');
-    const quick = (listed.body.goals as Array<{ id: string; title: string }>).filter((goal) => goal.title === 'Quick tasks');
-    expect(quick.map((goal) => goal.id)).toEqual([suffixed.id]);
-    expect((await jsonReq(`/workspace/managers/m1/goals/${suffixed.id}`, { method: 'DELETE' })).status).toBe(409);
+  it('a Move to the old Quick tasks id is an unknown goal, not a new one', async () => {
+    const moved = await jsonReq('/workspace/managers/m1/goals/quick-tasks/tasks', { method: 'POST', body: { projectId: 'p1', runId: 'moved' } });
+    expect(moved.status).toBe(404);
+    expect(goalsStore.list('m1')).toEqual([]);
   });
 
   it('projects only open cards for the scoped chat in both goal reads', async () => {
@@ -187,37 +203,6 @@ describe('goalsRoutinesRoutes HTTP API', () => {
     managerStore.persistMessage('m1', { ...approval, status: 'dismissed' });
     expect((await list()).find(({ id }) => id === goal.id)?.attention?.openCards).toEqual({ questions: 0, approvals: 0, messageIds: [] });
     expect((await detail()).attention?.openCards).toEqual({ questions: 0, approvals: 0, messageIds: [] });
-  });
-
-  it('records a derived checklist reopen when the detail loses sight of its linked task', async () => {
-    const at = '2026-12-01T12:00:00.000Z';
-    const goal = goalsStore.create('m1', { title: 'Print a sample' }, at);
-    const task = { projectId: 'p1', runId: 'press' };
-    const added = goalsStore.addChecklistItem('m1', goal.id, { title: 'Print checks', task }, at);
-    if (!added || 'error' in added) throw new Error('test item was not added');
-    const run = {
-      id: task.runId, title: 'Print checks', task: 'Print checks', workflow: 'quick-task', status: 'done',
-      archived: false, steps: [], tokensUsed: 0, createdAt: at, landing: { status: 'landed', at },
-    } satisfies RunRecord;
-    const source = { projectId: task.projectId, dataDir: join(home, 'p1-data') };
-    projectSources.mockResolvedValue([{ ...source, runs: [run] }]);
-    const path = `/workspace/managers/m1/goals/${goal.id}`;
-    const done = async () => goalDetailResponseSchema.parse((await jsonReq(path)).body).goal.checklist?.mine?.[0]?.done;
-    expect(await done()).toBe(true);
-    expect(await done()).toBe(true);
-
-    projectSources.mockResolvedValue([{ ...source, runs: [] }]);
-    expect(await done()).toBe(false);
-    expect(await done()).toBe(false);
-    expect(goalDetailResponseSchema.parse((await jsonReq(path)).body).goal.checklist?.mine?.[0]?.reopened).toBeUndefined();
-    const historyPath = join(goalsStore.goalDir('m1', goal.id), 'tick-history.json');
-    expect(JSON.parse(readFileSync(historyPath, 'utf8'))).toEqual({
-      ticked: [],
-      events: [
-        { at, itemId: added.item.id, done: true, source: 'goal-detail', reason: 'landing-observed', runId: task.runId, runStatus: 'done', doneBy: 'landed' },
-        { at, itemId: added.item.id, done: false, source: 'goal-detail', reason: 'linked-task-unavailable', runId: task.runId },
-      ],
-    });
   });
 
   it('accepts a user review approval and reads the confirmed receipt in the same transcript slot', async () => {
@@ -271,7 +256,7 @@ describe('goalsRoutinesRoutes HTTP API', () => {
     }
   });
 
-  it('resolves a checklist lead against its actual worktree head before stale refs or child PRs', async () => {
+  it('resolves a goal task against its actual worktree head before stale refs or child PRs', async () => {
     const root = mkdtempSync(join(home, 'repo-'));
     const worktreePath = join(root, '.ai', 'cezar', 'worktrees', 'lead');
     const git = (...args: string[]) => execFileSync('git', args, { cwd: root, timeout: 5000, stdio: 'ignore' });
@@ -298,15 +283,9 @@ describe('goalsRoutinesRoutes HTTP API', () => {
     const goal = goalsStore.create('m1', { title: 'New view' }, at);
     goalsStore.linkTask('m1', goal.id, { projectId: 'p1', runId: 'lead' }, at);
     goalsStore.linkTask('m1', goal.id, { projectId: 'p1', runId: 'review' }, at);
-    const added = goalsStore.addChecklistItem('m1', goal.id, { title: 'Ship the view', task: { projectId: 'p1', runId: 'lead' } }, at);
-    if (!added || 'error' in added) throw new Error('test item was not added');
 
     const detail = await jsonReq(`/workspace/managers/m1/goals/${goal.id}`);
     expect(detail).toMatchObject({ status: 200, body: {
-      goal: {
-        checklist: { mine: [{ id: added.item.id, done: false }] },
-        itemWork: { [added.item.id]: { state: 'finished', prs: [2616, 2589, 2590].map((number) => ({ projectId: 'p1', number, url: pr(number) })) } },
-      },
       tasks: expect.arrayContaining([
         expect.objectContaining({ runId: 'lead', branch: 'cez/new-view', prNumber: 2616, prUrl: pr(2616), prStatus: 'draft', prBase: { number: 2589, url: pr(2589) } }),
         expect.objectContaining({ runId: 'review', prNumber: 2616, taskState: 'done' }),
@@ -319,9 +298,9 @@ describe('goalsRoutinesRoutes HTTP API', () => {
     vi.mocked(fetchGithubBranchPrs).mockResolvedValue(new Map([['cez/new-view', [
       { number: 2616, url: pr(2616), status: 'merged', updatedAt: at, checkedAt, endedAt: at },
     ]]]));
-    expect((await jsonReq(`/workspace/managers/m1/goals/${goal.id}`)).body.goal).toMatchObject({
-      checklist: { mine: [{ id: added.item.id, done: true, doneBy: 'landed' }] },
-    });
+    const landed = goalDetailResponseSchema.parse((await jsonReq(`/workspace/managers/m1/goals/${goal.id}`)).body);
+    expect(landed.tasks.find((task) => task.runId === 'lead')).toMatchObject({ prNumber: 2616, prStatus: 'merged' });
+    expect(landed.goal).not.toHaveProperty('checklist');
   });
 
   it('a task whose own PR merged after its wait began is done in the goal detail and out of the needs-you count', async () => {
@@ -349,7 +328,7 @@ describe('goalsRoutinesRoutes HTTP API', () => {
     expect((detail.body.goal as { waitingTaskCount: number }).waitingTaskCount).toBe(1);
   });
 
-  it('lists each open goal’s checklist tasks — PRs and live tasks, the detail’s own rows — without a detail read', async () => {
+  it('lists each open goal’s branches — the detail’s own task rows — without a detail read', async () => {
     const base = { workflow: 'quick-task', archived: false, steps: [], tokensUsed: 0, createdAt: '2026-11-30T09:00:00.000Z', task: 't' };
     const runs = [
       { ...base, id: 'pr', title: 'Tab bar', status: 'done', pullRequestUrl: 'https://github.com/o/r/pull/21' },
@@ -369,12 +348,11 @@ describe('goalsRoutinesRoutes HTTP API', () => {
     const list = await jsonReq('/workspace/managers/m1/goals');
     const tasks = list.body.checklistTasks as Record<string, Array<{ runId: string; prNumber?: number; taskState: string }>>;
     expect(Object.keys(tasks)).toEqual([goal.id]);
-    expect(tasks[goal.id]!.map((task) => task.runId).sort()).toEqual(['live', 'pr']);
+    expect(tasks[goal.id]!.map((task) => task.runId).sort()).toEqual(['live', 'pr', 'quiet']);
     expect(tasks[goal.id]!.find((task) => task.runId === 'pr')?.prNumber).toBe(21);
     // The same entries the goal page reads from its detail.
     const detail = await jsonReq(`/workspace/managers/m1/goals/${goal.id}`);
-    const detailTasks = (detail.body.tasks as Array<{ runId: string }>).filter((task) => task.runId !== 'quiet')
-    expect(tasks[goal.id]).toEqual(expect.arrayContaining(detailTasks))
+    expect(tasks[goal.id]).toEqual(expect.arrayContaining(detail.body.tasks as Array<{ runId: string }>));
   });
 
   it('a goal message carries pictures and files to the engine, read like the workspace chat’s', async () => {
@@ -414,10 +392,6 @@ describe('goalsRoutinesRoutes HTTP API', () => {
     expect(
       (await jsonReq(`/workspace/managers/m1/goals/${goal.id}/tasks`, { method: 'POST', body: { projectId: 'p1', runId: 'r1' } })).status,
     ).toBe(200);
-    // A Move to Quick tasks before it exists makes it and moves the task there (item-a7bf0f).
-    const quick = await jsonReq(`/workspace/managers/m1/goals/quick-tasks/tasks`, { method: 'POST', body: { projectId: 'p1', runId: 'moved' } });
-    expect(quick.status).toBe(200);
-    expect(quick.body.goal).toMatchObject({ id: 'quick-tasks', title: 'Quick tasks', taskRefs: [{ projectId: 'p1', runId: 'moved' }] });
     expect(
       (await jsonReq(`/workspace/managers/m1/goals/${goal.id}/routines`, { method: 'POST', body: { kind: 'manager-job', jobId: 'j1' } })).status,
     ).toBe(200);
@@ -498,15 +472,12 @@ describe('goalsRoutinesRoutes HTTP API', () => {
 
   it.each([
     { method: 'PATCH', suffix: '', body: { title: 'Updated goal' }, success: 200 },
-    { method: 'POST', suffix: '/items', body: { title: 'New item' }, success: 201 },
-    { method: 'PATCH', suffix: '/items/:itemId', body: { done: true }, success: 200 },
-    { method: 'DELETE', suffix: '/items/:itemId', body: undefined, success: 200 },
+    { method: 'POST', suffix: '/tasks/p1/r1/try', body: { tryIt: { target: '/search' } }, success: 200 },
   ])('guards goal writes at $method …$suffix (#2616)', async ({ method, suffix, body, success }) => {
     const at = '2026-12-01T10:00:00Z';
     const goal = goalsStore.create('m1', { title: 'Ship it' }, at);
-    const added = goalsStore.addChecklistItem('m1', goal.id, { title: 'Existing item' }, at);
-    if (!added || 'error' in added) throw new Error('test item was not added');
-    const path = `/workspace/managers/m1/goals/${goal.id}${suffix.replace(':itemId', added.item.id)}?turn=chat`;
+    const linked = goalsStore.linkTask('m1', goal.id, { projectId: 'p1', runId: 'r1' }, at);
+    const path = `/workspace/managers/m1/goals/${goal.id}${suffix}?turn=chat`;
     const write = (token?: string) => jsonReq(path, { method, body, ...(token !== undefined ? { token } : {}) });
     const refused = [
       { token: undefined, status: 409, error: 'a watch check is running: try again in a moment' },
@@ -519,326 +490,45 @@ describe('goalsRoutinesRoutes HTTP API', () => {
       expect(await write(token)).toEqual({ status, body: { error } });
       expect(goalWriteRefusal).toHaveBeenLastCalledWith('m1', token);
     }
-    expect(goalsStore.get('m1', goal.id)).toEqual(added.goal);
+    expect(goalsStore.get('m1', goal.id)).toEqual(linked);
     expect((await write('chat-token')).status).toBe(success);
     expect(goalWriteRefusal).toHaveBeenLastCalledWith('m1', 'chat-token');
   });
 
-  it.each(['POST', 'PATCH'] as const)('rechecks a checklist %s after reading projects (#2616)', async (method) => {
-    const at = '2026-12-01T10:00:00Z';
-    const goal = goalsStore.create('m1', { title: 'Ship it' }, at);
-    const added = goalsStore.addChecklistItem('m1', goal.id, { title: 'Existing item' }, at);
-    if (!added || 'error' in added) throw new Error('test item was not added');
-    const base = `/workspace/managers/m1/goals/${goal.id}/items`;
-    const error = 'a watch check is running: try again in a moment';
-    projectSources.mockImplementationOnce(async () => {
-      goalWriteRefusal.mockReturnValue({ error, status: 409 });
-      return [];
-    });
-    const response = method === 'POST'
-      ? await jsonReq(base, { method, body: { title: 'New item' } })
-      : await jsonReq(`${base}/${added.item.id}`, { method, body: { done: true } });
-    expect(response).toEqual({ status: 409, body: { error } });
-    expect(goalsStore.get('m1', goal.id)).toEqual(added.goal);
-  });
-
-  it('adds checklist items linked to a task and the message that raised them, ticks and removes them', async () => {
+  it('answers 410 on every removed checklist route (spec 2026-12-17-goal-checklist-removal)', async () => {
     const goal = goalsStore.create('m1', { title: 'Ship it' }, '2026-12-01T10:00:00Z');
-    const raised = goalsStore.appendUserMessage('m1', goal.id, 'The drafts card blocks the goal view', '2026-12-01T10:01:00Z');
-    const base = `/workspace/managers/m1/goals/${goal.id}/items`;
-
-    const added = await jsonReq(base, { method: 'POST', body: { title: 'Drafts card blocks the view', task: { projectId: 'p1', runId: 'r1' }, fromMessageId: 'last', addedBy: 'manager' } });
-    expect(added.status).toBe(201);
-    const item = added.body.item as { id: string; done: boolean; fromMessageId?: string; task?: unknown };
-    expect(item).toMatchObject({ done: false, fromMessageId: raised.id, task: { projectId: 'p1', runId: 'r1' } });
-    expect((added.body.goal as { checklist?: { mine?: unknown[] } }).checklist?.mine).toHaveLength(1);
-
-    expect((await jsonReq(base, { method: 'POST', body: { title: 'x', task: { projectId: 'p1', runId: 'nope' } } })).status).toBe(400);
-    expect((await jsonReq(base, { method: 'POST', body: { title: 'x', fromMessageId: 'not-a-message' } })).status).toBe(400);
-    expect((await jsonReq('/workspace/managers/m1/goals/no-goal/items', { method: 'POST', body: { title: 'x' } })).status).toBe(404);
-
-    const ticked = await jsonReq(`${base}/${item.id}`, { method: 'PATCH', body: { done: true, by: 'manager' } });
-    expect(ticked.status).toBe(200);
-    expect(ticked.body.item).toMatchObject({ done: true, doneBy: 'manager' });
-    expect((await jsonReq(`${base}/item-missing`, { method: 'PATCH', body: { done: true } })).status).toBe(404);
-
-    const untick = await jsonReq(`${base}/${item.id}`, { method: 'PATCH', body: { done: false } });
-    expect(untick.status).toBe(200);
-    expect(untick.body.item).toMatchObject({ done: false });
-
-    const removed = await jsonReq(`${base}/${item.id}`, { method: 'DELETE' });
-    expect(removed.status).toBe(200);
-    expect((removed.body.goal as { checklist?: { mine?: unknown[] } }).checklist?.mine).toEqual([]);
-    expect((await jsonReq(`${base}/${item.id}`, { method: 'DELETE' })).status).toBe(404);
+    const base = `/workspace/managers/m1/goals/${goal.id}`;
+    const gone = { status: 410, body: { error: GOAL_CHECKLIST_REMOVED } };
+    expect(await jsonReq(`${base}/items`, { method: 'POST', body: { title: 'New item' } })).toEqual(gone);
+    expect(await jsonReq(`${base}/items/i1`, { method: 'PATCH', body: { done: true } })).toEqual(gone);
+    expect(await jsonReq(`${base}/items/i1`, { method: 'DELETE' })).toEqual(gone);
+    expect(await jsonReq(`${base}/items/i1/try-verdict`, { method: 'POST', body: { verdict: 'good' } })).toEqual(gone);
+    expect(await jsonReq(`${base}/checklist-order`, { method: 'PATCH', body: { ids: [] } })).toEqual(gone);
+    expect(await jsonReq(`${base}/items/i1/removal`, { method: 'POST', body: {} })).toEqual(gone);
+    expect(await jsonReq(`${base}/items/i1/mark-done`, { method: 'POST', body: {} })).toEqual(gone);
+    expect(await jsonReq(`${base}/items/i1/reopen`, { method: 'POST', body: {} })).toEqual(gone);
+    expect(await jsonReq(`${base}/items/i1/tick`, { method: 'POST', body: {} })).toEqual(gone);
+    expect(await jsonReq(`${base}/complete-item-removal`, { method: 'POST', body: {} })).toEqual(gone);
+    expect(await jsonReq('/workspace/goal-items')).toEqual(gone);
+    expect(await jsonReq('/workspace/goal-items/link', { method: 'POST', body: {} })).toEqual(gone);
   });
 
-  it('backfills legacy manager titles, keeps user titles, and persists outcome titles for new automatic items', async () => {
-    const at = '2026-12-01T10:00:00Z';
-    const goal = goalsStore.create('m1', { title: 'Release the storefront' }, at);
-    const path = `/workspace/managers/m1/goals/${goal.id}`;
-    const task = { projectId: 'p1', runId: 'owner' };
-    const child = { projectId: 'p1', runId: 'child' };
-    const url = 'https://github.com/acme/store/pull/42';
-    const prTitle = 'fix(checkout): Retry checkout after a timeout (#42)';
-    const common = { workflow: 'quick-task', status: 'running' as const, archived: false, steps: [], tokensUsed: 0, createdAt: at };
-    const runs: RunRecord[] = [
-      { ...common, id: task.runId, title: 'Change checkout', task: 'Improve checkout retries', branch: 'cez/checkout' },
-      { ...common, id: child.runId, title: 'Task', task: 'Keep focus on the payment form\nExtra instructions', prNumber: 42, branch: 'cez/payment',
-        dispatch: { rootRunId: task.runId, parentRunId: task.runId } as RunRecord['dispatch'] },
-    ];
-    projectSources.mockResolvedValue([{ projectId: 'p1', dataDir: join(home, 'repo', '.ai', 'cezar'), runs }]);
-    vi.mocked(fetchGithubBranchPrs).mockResolvedValue(new Map([
-      ['cez/checkout', [{ number: 42, url, title: prTitle, status: 'open', updatedAt: at, checkedAt: Date.now() }]],
-      ['cez/payment', []],
-    ]));
-    goalsStore.linkTask('m1', goal.id, task, at);
-    const initial = [
-      { title: 'Merge PR 42', addedBy: 'manager' },
-      { title: 'Merged PR 42', addedBy: 'manager', task },
-      { title: 'Merge #42: Implement the child fix', addedBy: 'manager', task: child },
-      { title: 'Merge PR 42', addedBy: 'user', task },
-      { title: 'Merged PR 42', addedBy: 'user' },
-      { title: 'Merge #42: Keep my wording', addedBy: 'user' },
-    ] as const;
-    const stored = initial.map((input) => {
-      const added = goalsStore.addChecklistItem('m1', goal.id, input, at);
-      if (!added || 'error' in added) throw new Error('test item was not added');
-      return added.item;
-    });
-    goalsStore.updateChecklistItem('m1', goal.id, stored[1]!.id, { done: true, by: 'manager' }, at);
-
-    const detail = await jsonReq(path);
-    expect(detail).toMatchObject({ status: 200, body: {
-      goal: { checklist: { mine: [
-        { ...stored[0], title: 'Retry checkout after a timeout', finalRole: 'merge' },
-        { ...stored[1], title: 'Retry checkout after a timeout', finalRole: 'merge', done: true, doneBy: 'manager' },
-        { ...stored[2], title: 'Keep focus on the payment form', finalRole: 'merge' },
-        ...stored.slice(3),
-      ] } },
-      tasks: expect.arrayContaining([
-        expect.objectContaining({ runId: task.runId, prNumber: 42, prUrl: url, prTitle }),
-        expect.objectContaining({ runId: child.runId, taskOutcome: 'Keep focus on the payment form' }),
-      ]),
-    } });
-    expect(fetchGithubBranchPrs).toHaveBeenCalledExactlyOnceWith(join(home, 'repo'), ['cez/checkout', 'cez/payment']);
-    expect(goalsStore.get('m1', goal.id)?.checklist?.mine?.map((item) => item.title)).toEqual(initial.map((item) => item.title));
-
-    for (const [input, title, finalRole] of [
-      [{ title: 'Merge PR 42', addedBy: 'manager' }, 'Retry checkout after a timeout', 'merge'],
-      [{ title: 'Merge #42: Child task', addedBy: 'manager', task: child }, 'Keep focus on the payment form', 'merge'],
-      [{ title: 'Review PR #42', addedBy: 'manager' }, goal.title, 'review'],
-      [{ title: 'Merged PR 42', addedBy: 'user', task }, 'Merged PR 42', undefined],
-    ] as const) {
-      expect(await jsonReq(`${path}/items`, { method: 'POST', body: input })).toMatchObject({
-        status: 201, body: { item: { ...input, title, ...(finalRole ? { finalRole } : {}) } },
-      });
-      expect(goalsStore.get('m1', goal.id)?.checklist?.mine?.at(-1)?.title).toBe(title);
-      expect(goalsStore.get('m1', goal.id)?.checklist?.mine?.at(-1)?.finalRole).toBe(finalRole);
-    }
-  });
-
-  it('reorders the current mixed checklist without reviving or overwriting rows edited while reading projects', async () => {
-    const at = '2026-12-01T10:00:00Z';
-    const goal = goalsStore.create('m1', { title: 'Ship it' }, at);
-    const path = `/workspace/managers/m1/goals/${goal.id}`;
-    goalsStore.update('m1', goal.id, { checklist: { gaps: [{ id: 'release', title: 'Release notes' }] } }, at);
-    const first = goalsStore.addChecklistItem('m1', goal.id, { title: 'Check the release', addedBy: 'user' }, at);
-    const closing = goalsStore.addChecklistItem('m1', goal.id, { title: 'Update docs', addedBy: 'manager' }, at);
-    if (!first || 'error' in first || !closing || 'error' in closing) throw new Error('test items were not added');
-    const run = { workflow: 'quick-task', task: 't', status: 'running', archived: false, steps: [], tokensUsed: 0, createdAt: at } as const;
-    const runs: RunRecord[] = [
-      { ...run, steps: [], id: 'impl', title: 'Implement release', pullRequestUrl: 'https://github.com/o/r/pull/42' },
-      { ...run, steps: [], id: 'check', title: 'Check release' },
-    ];
-    goalsStore.linkTask('m1', goal.id, { projectId: 'p1', runId: 'impl' }, at);
-    goalsStore.linkTask('m1', goal.id, { projectId: 'p1', runId: 'check' }, at);
-    const sources = [{ projectId: 'p1', dataDir: join(home, 'p1-data'), runs }];
-    projectSources.mockResolvedValue(sources);
-    expect((await jsonReq(path)).body.checklistPriorities).toEqual([
-      expect.objectContaining({ id: 'task:p1/check' }),
-      expect.objectContaining({ id: 'gap:release' }),
-      expect.objectContaining({ id: first.item.id }),
-      expect.objectContaining({ id: closing.item.id }),
-      expect.objectContaining({ id: 'pr:p1#42', finalRole: 'merge' }),
-    ]);
-    projectSources.mockImplementationOnce(async () => {
-      goalsStore.addChecklistItem('m1', goal.id, { title: 'Concurrent addition' }, at);
-      goalsStore.updateChecklistItem('m1', goal.id, closing.item.id, { done: true, by: 'manager' }, at);
-      return sources;
-    });
-    const order = ['gap:release', first.item.id, 'task:p1/check', 'pr:p1#42'];
-    const reordered = await app.request(`${path}/checklist-order`, {
-      method: 'PATCH',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ order: [closing.item.id, ...order, 'gap:removed'] }),
-    });
-    expect(reordered.status).toBe(200);
-    expect(await reordered.json()).toMatchObject({ goal: { checklistOrder: order } });
-    const detail = await jsonReq(path);
-    expect(detail.body.checklistPriorities).toEqual([
-      expect.objectContaining({ id: 'gap:release', kind: 'gap' }),
-      expect.objectContaining({ id: first.item.id, addedBy: 'user' }),
-      expect.objectContaining({ id: 'task:p1/check', kind: 'task' }),
-      expect.objectContaining({ title: 'Concurrent addition', done: false }),
-      expect.objectContaining({ id: 'pr:p1#42', kind: 'pr', finalRole: 'merge' }),
-      expect.objectContaining({ id: closing.item.id, done: true, doneBy: 'manager' }),
-    ]);
-  });
-
-  it('places adds and moves atomically, persists explicit exceptions through reload, and leaves later work before the trailing gates', async () => {
-    const at = '2026-12-01T10:00:00Z';
-    const goal = goalsStore.create('m1', { title: 'Ship checkout' }, at);
-    const path = `/workspace/managers/m1/goals/${goal.id}`;
-    const add = async (title: string, placement?: object) =>
-      jsonReq(`${path}/items`, { method: 'POST', body: { title, ...(placement ? { placement } : {}) } });
-    const addId = async (title: string, placement?: object) => {
-      const { status, body } = await add(title, placement);
-      expect(status).toBe(201);
-      return (body.item as { id: string }).id;
-    };
-    const move = (itemId: string, placement: object) =>
-      jsonReq(`${path}/checklist-order`, { method: 'PATCH', body: { itemId, placement } });
-    const ids = async () => ((await jsonReq(path)).body.checklistPriorities as { id: string }[]).map((item) => item.id);
-    const merge = 'pr:p1#42';
-    const run = { workflow: 'quick-task', task: 't', status: 'running', archived: false, steps: [], tokensUsed: 0, createdAt: at } as const;
-    projectSources.mockResolvedValue([{ projectId: 'p1', dataDir: join(home, 'p1-data'), runs: [
-      { ...run, steps: [], id: 'impl', title: 'Retry checkout', pullRequestUrl: 'https://github.com/o/r/pull/42' },
-    ] }]);
-    goalsStore.linkTask('m1', goal.id, { projectId: 'p1', runId: 'impl' }, at);
-    const ordinary = await addId('Fix banner');
-    const review = await addId('Final review');
-    const audit = await addId('Audit checkout');
-    const followup = await addId('Fix review findings');
-    expect(await ids()).toEqual([ordinary, followup, audit, review, merge]);
-
-    const initial = goalsStore.get('m1', goal.id);
-    expect(await add('Fix spacing', { before: 'missing' })).toMatchObject({ status: 400, body: { error: expect.stringContaining('missing') } });
-    expect(await add('Fix spacing', { top: true, after: audit })).toMatchObject({ status: 400 });
-    expect(await add('Fix spacing', { position: 7 })).toMatchObject({ status: 400 });
-    expect(await move(review, { before: review })).toMatchObject({ status: 400, body: { error: expect.stringContaining('own placement anchor') } });
-    expect(await move('missing', { top: true })).toMatchObject({ status: 400 });
-    expect(goalsStore.get('m1', goal.id)).toEqual(initial);
-
-    const urgent = await addId('Fix spacing', { top: true });
-    const verification = await addId('Verify checkout', { after: merge });
-    expect(await ids()).toEqual([urgent, ordinary, followup, audit, review, merge, verification]);
-    expect(await move(merge, { position: 2 })).toMatchObject({ status: 200 });
-    expect(await move(review, { before: urgent })).toMatchObject({ status: 200 });
-    expect(await move(followup, { bottom: true })).toMatchObject({ status: 200 });
-    expect(await ids()).toEqual([review, urgent, merge, ordinary, audit, verification, followup]);
-    const afterMoves = new GoalsStore(() => {}).get('m1', goal.id);
-    expect(afterMoves?.checklistOrder).toEqual(await ids());
-
-    // Retrying either request keeps the existing rank and the original item identity.
-    expect(await move(followup, { bottom: true })).toMatchObject({ status: 200 });
-    expect(await addId('Verify checkout', { after: merge })).toBe(verification);
-    expect(goalsStore.get('m1', goal.id)).toEqual(afterMoves);
-
-    // A user drag can also place a final gate anywhere. The next ordinary addition preserves that drag.
-    const order = [audit, review, urgent, merge, ordinary, followup, verification];
-    expect(await jsonReq(`${path}/checklist-order`, { method: 'PATCH', body: { order } })).toMatchObject({ status: 200 });
-    const later = await addId('Fix keyboard focus');
-    expect(await ids()).toEqual([audit, review, urgent, merge, ordinary, followup, later, verification]);
-    expect(new GoalsStore(() => {}).get('m1', goal.id)?.checklistOrder).toEqual(order);
-
-    goalsStore.updateChecklistItem('m1', goal.id, verification, { done: true }, at);
-    const beforeRetry = goalsStore.get('m1', goal.id);
-    expect(await add('Fix another bug', { before: verification })).toMatchObject({ status: 400 });
-    expect(await move(urgent, { after: verification })).toMatchObject({ status: 400 });
-    expect(goalsStore.get('m1', goal.id)).toEqual(beforeRetry);
-  });
-
-  it('refuses malformed orders, an ended manager turn, a watch that starts during resolution, and a done goal', async () => {
+  it('PATCH ignores a pre-removal client’s checklist, and done takes the open branches', async () => {
     const goal = goalsStore.create('m1', { title: 'Ship it' }, '2026-12-01T10:00:00Z');
-    const path = `/workspace/managers/m1/goals/${goal.id}`;
-    const write = (order: string[], token?: string) => jsonReq(`${path}/checklist-order`, { method: 'PATCH', body: { order }, ...(token ? { token } : {}) });
-    const order = ['gap:a', 'gap:b'];
-    expect((await write(['gap:a', 'gap:a'])).status).toBe(400);
-    expect((await write(['gap:a'])).status).toBe(400);
-    expect((await write(['gap:a', 'x'.repeat(407)])).status).toBe(400);
-    goalWriteRefusal.mockReturnValueOnce({ error: 'the manager turn ended', status: 403 });
-    expect(await write(order, 'old-token')).toMatchObject({ status: 403 });
-    expect(goalWriteRefusal).toHaveBeenLastCalledWith('m1', 'old-token');
-    projectSources.mockImplementationOnce(async () => {
-      goalWriteRefusal.mockReturnValueOnce({ error: 'a watch check is running', status: 409 });
-      return [];
-    });
-    expect(await write(order)).toEqual({ status: 409, body: { error: 'a watch check is running' } });
-    expect(goalsStore.get('m1', goal.id)).not.toHaveProperty('checklistOrder');
-    expect((await jsonReq(`${path}/done`, { method: 'POST', body: {} })).status).toBe(200);
-    expect(await write(order)).toEqual({ status: 409, body: { error: 'a done goal has no open checklist to reorder' } });
+    const base = `/workspace/managers/m1/goals/${goal.id}`;
+    const patched = await jsonReq(base, { method: 'PATCH', body: { title: 'Ship it now', checklist: { mine: [{ id: 'x', title: 'Old', done: false }] } } });
+    expect(patched.status).toBe(200);
+    expect(goalsStore.get('m1', goal.id)).not.toHaveProperty('checklist');
+    const done = await jsonReq(`${base}/done`, { method: 'POST', body: { openBranches: ['cez/one', 'cez/two'], openChecklistItems: ['Old'] } });
+    expect(done.status).toBe(200);
+    const note = goalsStore.allMessages('m1', goal.id).at(-1);
+    const text = note && 'text' in note ? note.text : '';
+    expect(text).toContain('2 branches still open');
+    expect(text).toContain('cez/one');
+    expect(text).not.toContain('Old');
   });
 
-  it('lets a task link items of its own goal to a child of its tree, and nothing else', async () => {
-    const base = { workflow: 'quick-task', archived: false, steps: [], tokensUsed: 0, createdAt: '2026-12-01T09:00:00.000Z' };
-    const runs = [
-      { ...base, id: 'lead', title: 'Lead', task: 't', status: 'running', branch: 'cez/lead', dispatch: { rootRunId: 'lead' } },
-      { ...base, id: 'child-1', title: 'Fix the badge', titleSummary: 'verifying pr ui', task: 't', status: 'running', dispatch: { rootRunId: 'lead', parentRunId: 'lead' } },
-      { ...base, id: 'stranger', title: 'Other tree', task: 't', status: 'running' },
-      { ...base, id: 'child-2', title: 'Fix the label', task: 't', status: 'running', dispatch: { rootRunId: 'lead', parentRunId: 'lead' } },
-      { ...base, id: 'verify', title: 'Rendered badges', task: 't', status: 'done', dispatch: { rootRunId: 'lead', parentRunId: 'lead', verification: true } },
-    ] as RunRecord[];
-    app = goalsRoutinesRoutes({
-      requireManagers: async (_c, next) => { await next(); },
-      managerStore,
-      goalsStore,
-      projectSources: async () => [{ projectId: 'p1', dataDir: join(home, 'p1-data'), runs }],
-      setAutomationEnabled: async () => false,
-      goalWriteRefusal,
-      now: () => new Date('2026-12-01T12:00:00.000Z'),
-    });
-    const goal = goalsStore.create('m1', { title: 'Ship it' }, '2026-12-01T10:00:00Z');
-    goalsStore.linkTask('m1', goal.id, { projectId: 'p1', runId: 'lead' }, '2026-12-01T10:00:00Z');
-    const added = goalsStore.addChecklistItem('m1', goal.id, { title: 'Badge overlaps', task: { projectId: 'p1', runId: 'lead' } }, '2026-12-01T10:01:00Z');
-    if (!added || 'error' in added) throw new Error('not added');
-    const itemId = added.item.id;
-
-    // A child asks from inside the tree: its root's goal.
-    const own = await jsonReq('/workspace/goal-items?projectId=p1&runId=child-1');
-    expect(own.body).toMatchObject({ goal: { managerId: 'm1', id: goal.id }, items: [{ id: itemId }] });
-    expect((await jsonReq('/workspace/goal-items?projectId=p1&runId=stranger')).body).toEqual({ goal: null, items: [] });
-
-    const link = (body: Record<string, unknown>) => jsonReq('/workspace/goal-items/link', { method: 'POST', body: { projectId: 'p1', callerRunId: 'lead', goalId: goal.id, itemId, runId: 'child-1', ...body } });
-    const linked = await link({});
-    expect(linked.status).toBe(200);
-    expect(linked.body.item).toMatchObject({ id: itemId, task: { projectId: 'p1', runId: 'child-1' } });
-    expect(await link({ runId: 'verify' })).toMatchObject({ status: 409, body: { error: expect.stringContaining('only implementation tasks') } });
-    expect(await link({ callerRunId: 'verify', runId: 'verify' })).toMatchObject({ status: 409 });
-    const itemsPath = `/workspace/managers/m1/goals/${goal.id}/items`;
-    const task = { projectId: 'p1', runId: 'verify' };
-    expect(await jsonReq(itemsPath, { method: 'POST', body: { title: 'Verify the badge', task } })).toMatchObject({ status: 409 });
-    expect(await jsonReq(`${itemsPath}/${itemId}`, { method: 'PATCH', body: { task } })).toMatchObject({ status: 409 });
-    const goalPath = `/workspace/managers/m1/goals/${goal.id}`;
-    const patchMine = (mine: unknown[]) => jsonReq(goalPath, { method: 'PATCH', body: { checklist: { mine } } });
-    expect(await patchMine([{ ...added.item, task }])).toMatchObject({ status: 409 });
-    const forged = await patchMine([{ ...added.item, task: { projectId: 'p1', runId: 'child-1' }, fixedIn: { sha: '1111111', at: '2026-12-01T11:00:00Z' } }]);
-    expect(forged.status).toBe(200);
-    expect(goalsStore.get('m1', goal.id)?.checklist?.mine?.[0]?.fixedIn).toBeUndefined();
-    expect((await link({ runId: 'stranger' })).status).toBe(403);
-    expect((await link({ callerRunId: 'stranger' })).status).toBe(403);
-    expect((await link({ itemId: 'item-nope' })).status).toBe(404);
-    // A prefix two runs share links neither (#2616 review).
-    const ambiguous = await link({ runId: 'child' });
-    expect(ambiguous.status).toBe(409);
-    expect(goalsStore.get('m1', goal.id)?.checklist?.mine?.[0]?.task).toEqual({ projectId: 'p1', runId: 'child-1' });
-
-    // The lead running does not make the item "being worked on" by the lead: it reads its child.
-    const detail = await jsonReq(`/workspace/managers/m1/goals/${goal.id}`);
-    expect((detail.body.goal as { itemWork: Record<string, unknown> }).itemWork[itemId]).toMatchObject({ state: 'working', worker: { runId: 'child-1', title: 'verifying pr ui' } });
-
-    // Simulate an old persisted automatic tick on a verification link, then a human decision.
-    const at = '2026-12-01T11:00:00Z';
-    goalsStore.mutate('m1', (goals) => goals.map((entry) => ({
-      ...entry,
-      checklist: { mine: [{ ...added.item, task, done: true, doneBy: 'landed', doneAt: at }] },
-    })));
-    const old = await jsonReq('/workspace/goal-items?projectId=p1&runId=lead');
-    expect(old.body.items).toMatchObject([{ id: itemId, done: false }]);
-    const manual = await jsonReq(`${itemsPath}/${itemId}`, { method: 'PATCH', body: { done: true, by: 'manager' } });
-    expect(manual.body.item).toMatchObject({ id: itemId, done: true, doneBy: 'manager' });
-  });
-
-  it('keeps 24 read-only briefs in history without any open checklist rows', async () => {
+  it('keeps 24 read-only briefs as routine tasks without any open routine steps', async () => {
     const at = '2026-11-01T10:00:00.000Z';
     const goal = goalsStore.create('m1', { title: 'Track personal tasks with daily briefs', kind: 'ongoing' }, at);
     goalsStore.linkRoutine('m1', goal.id, { kind: 'automation', projectId: 'p1', automationId: 'a1' }, at);
@@ -856,22 +546,7 @@ describe('goalsRoutinesRoutes HTTP API', () => {
     expect(fresh.tasks).toHaveLength(24);
     expect(fresh.tasks.every((task) => task.viaRoutine)).toBe(true);
     expect(fresh.goal.routineItems ?? []).toEqual([]);
-    expect(fresh.checklistPriorities).toEqual([]);
-
-    goalsStore.mutate('m1', (goals) => goals.map((entry) => {
-      const { routineChecklistHistory: _history, ...rest } = entry;
-      return rest;
-    }));
-    const detail = goalDetailResponseSchema.parse((await jsonReq(`/workspace/managers/m1/goals/${goal.id}`)).body);
-    expect(detail.goal.routineItems).toHaveLength(24);
-    expect(detail.goal.routineItems?.every((item) => item.state === 'done' && item.title === 'Routine run completed')).toBe(true);
-    expect(detail.goal.routineItems?.some((item) => /ing |Read the notes/.test(item.title))).toBe(false);
-    expect(detail.checklistPriorities.filter((item) => !item.done)).toEqual([]);
-    const stored = goalsStore.get('m1', goal.id);
-    expect(stored?.routineChecklistHistory?.items).toHaveLength(24);
-    const again = goalDetailResponseSchema.parse((await jsonReq(`/workspace/managers/m1/goals/${goal.id}`)).body);
-    expect(again.goal.routineItems).toEqual(detail.goal.routineItems);
-    expect(goalsStore.get('m1', goal.id)?.routineChecklistHistory).toEqual(stored?.routineChecklistHistory);
+    expect(goalsStore.get('m1', goal.id)).not.toHaveProperty('routineChecklistHistory');
   });
 
   it('keeps referenced-only routine PRs in task history on both goal reads', async () => {
@@ -900,40 +575,6 @@ describe('goalsRoutinesRoutes HTTP API', () => {
     expect(list.goals[0]).toMatchObject({ taskCount: 2 });
     expect(detail.goal.routineItems).toEqual(list.goals[0]?.routineItems);
     expect(detail.tasks.map((task) => task.runId)).toEqual(['second', 'first']);
-    expect(detail.checklistPriorities).toEqual([]);
-  });
-
-  it('reads an item done once its linked task landed, until the user unticks it', async () => {
-    const runs = [{ id: 'fix', title: 'Fix drafts', task: 't', workflow: 'quick-task', status: 'done', archived: false, steps: [], tokensUsed: 0, createdAt: '2026-12-01T09:00:00.000Z', finishedAt: '2026-12-01T09:30:00.000Z', landing: { status: 'landed', at: '2026-12-01T09:30:00.000Z' } }] as RunRecord[];
-    app = goalsRoutinesRoutes({
-      requireManagers: async (_c, next) => { await next(); },
-      managerStore,
-      goalsStore,
-      projectSources: async () => [{ projectId: 'p1', dataDir: join(home, 'p1-data'), runs }],
-      setAutomationEnabled: async () => false,
-      goalWriteRefusal,
-      now: () => new Date('2026-12-01T12:00:00.000Z'),
-    });
-    const goal = goalsStore.create('m1', { title: 'Ship it' }, '2026-12-01T10:00:00Z');
-    const base = `/workspace/managers/m1/goals/${goal.id}/items`;
-    const added = await jsonReq(base, { method: 'POST', body: { title: 'Drafts', task: { projectId: 'p1', runId: 'fix' } } });
-    expect(added.body.item).toMatchObject({ done: false });
-    const detail = await jsonReq(`/workspace/managers/m1/goals/${goal.id}`);
-    expect((detail.body.goal as { checklist: { mine: unknown[] } }).checklist.mine[0]).toMatchObject({ done: true, doneBy: 'landed', doneAt: '2026-12-01T09:30:00.000Z' });
-    const id = (added.body.item as { id: string }).id;
-    // `cez task items` answers the items as the goal reads them: landed reads ticked (#2616 review).
-    goalsStore.linkTask('m1', goal.id, { projectId: 'p1', runId: 'fix' }, '2026-12-01T10:00:00Z');
-    expect((await jsonReq('/workspace/goal-items?projectId=p1&runId=fix')).body.items).toEqual([expect.objectContaining({ id: (added.body.item as { id: string }).id, done: true, doneBy: 'landed' })]);
-    const reopened = await jsonReq(`${base}/${id}`, { method: 'PATCH', body: { done: false, by: 'user' } });
-    expect(reopened.body.item).toMatchObject({ done: false, reopened: true });
-
-    // An accidental tick and untick of an item that has not landed leaves it free to tick itself later.
-    const plain = await jsonReq(base, { method: 'POST', body: { title: 'Labels' } });
-    const plainId = (plain.body.item as { id: string }).id;
-    await jsonReq(`${base}/${plainId}`, { method: 'PATCH', body: { done: true, by: 'user' } });
-    const unticked = await jsonReq(`${base}/${plainId}`, { method: 'PATCH', body: { done: false, by: 'user' } });
-    expect(unticked.body.item).toMatchObject({ done: false });
-    expect((unticked.body.item as { reopened?: true }).reopened).toBeUndefined();
   });
 
   it('refuses a link past the schema cap instead of writing a goal that no longer parses', async () => {
@@ -948,6 +589,58 @@ describe('goalsRoutinesRoutes HTTP API', () => {
     // Re-linking a task already on the goal is still fine at the cap.
     expect((await jsonReq(`/workspace/managers/m1/goals/${goalId}/tasks`, { method: 'POST', body: { projectId: 'p1', runId: 'r-5' } })).status).toBe(200);
     expect(goalsStore.get('m1', goalId)?.taskRefs).toHaveLength(2000);
+  });
+
+  it('scopes goal detail tasks strictly to that goal and its dispatched children across goals sharing a project and PR', async () => {
+    const at = '2026-12-01T10:00:00.000Z';
+    const prUrl = 'https://github.com/acme/widgets/pull/42';
+    const makeBranchRun = (id: string, extra: Partial<RunRecord> = {}): RunRecord => ({
+      id,
+      title: `Task ${id}`,
+      task: `Task ${id}`,
+      workflow: 'quick-task',
+      status: 'done',
+      archived: false,
+      branch: `cez/${id}`,
+      pullRequestUrl: prUrl,
+      diffStat: { files: 2, adds: 10, dels: 1 },
+      steps: [],
+      tokensUsed: 0,
+      createdAt: at,
+      finishedAt: at,
+      ...extra,
+    });
+    const runs: RunRecord[] = [
+      makeBranchRun('task-a'),
+      makeBranchRun('child-a', { pullRequestUrl: undefined, dispatch: { rootRunId: 'task-a', parentRunId: 'task-a' } }),
+      makeBranchRun('task-b'),
+      makeBranchRun('task-small'),
+      makeBranchRun('task-unfiled'),
+    ];
+    app = goalsRoutinesRoutes({
+      requireManagers: async (_c, next) => { await next(); },
+      managerStore,
+      goalsStore,
+      projectSources: async () => [{ projectId: 'p1', dataDir: join(home, 'p1-data'), runs }],
+      setAutomationEnabled: async () => false,
+      goalWriteRefusal,
+      now: () => new Date('2026-12-01T12:00:00.000Z'),
+    });
+
+    const goalA = goalsStore.create('m1', { title: 'Example goal A' }, at);
+    const goalB = goalsStore.create('m1', { title: 'Example goal B' }, at);
+    const small = goalsStore.create('m1', { title: 'Example small goal' }, at);
+    goalsStore.linkTask('m1', goalA.id, { projectId: 'p1', runId: 'task-a' }, at);
+    goalsStore.linkTask('m1', goalB.id, { projectId: 'p1', runId: 'task-b' }, at);
+    goalsStore.linkTask('m1', small.id, { projectId: 'p1', runId: 'task-small' }, at);
+    goalsStore.linkTask('m1', goalA.id, { projectId: 'p1', runId: 'child-a' }, at);
+
+    const detailA = goalDetailResponseSchema.parse((await jsonReq(`/workspace/managers/m1/goals/${goalA.id}`)).body);
+    const detailB = goalDetailResponseSchema.parse((await jsonReq(`/workspace/managers/m1/goals/${goalB.id}`)).body);
+
+    expect(detailA.tasks.map((task) => task.runId).sort()).toEqual(['child-a', 'task-a']);
+    expect(detailA.tasks.find((task) => task.runId === 'child-a')).toMatchObject({ leadRunId: 'task-a' });
+    expect(detailB.tasks.map((task) => task.runId)).toEqual(['task-b']);
   });
 
   it('wakes the workspace manager with goal context, streams live goal-scoped events, and keeps Classic manager chat clean', async () => {

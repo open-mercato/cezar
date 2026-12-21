@@ -38,8 +38,11 @@ vi.mock('@/api/managers', async (importOriginal) => ({
   undoMergeWorkspace: mocks.undoMergeWorkspace,
 }))
 
-afterEach(() => {
+afterEach(async () => {
   cleanup()
+  // Unmounting an open Radix dialog/select queues a setTimeout(0) FocusScope event; let it fire
+  // while jsdom is live, or a slow worker tears the env down first and it throws unhandled.
+  await new Promise((resolve) => setTimeout(resolve, 0))
   resetToasts()
   vi.clearAllMocks()
   mocks.routines = undefined
