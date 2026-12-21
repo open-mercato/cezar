@@ -5,7 +5,7 @@ import { delimiter, join } from 'node:path';
 import lockfile from 'proper-lockfile';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mergeWriteAgentAccounts } from '../workspace/agent-accounts.ts';
-import { MERGE_PROPOSALS_OFF_RESULT, formatPreviewKept, managerAccessOf, parsePreviewKept, type GithubData, type ManagerAsk, type ManagerMessage, type QuestionPreview } from '@open-mercato/cezar-contract';
+import { MERGE_PROPOSALS_OFF_RESULT, OPENING_BRIEF_ID_PREFIX, formatPreviewKept, managerAccessOf, parsePreviewKept, type GithubData, type Goal, type ManagerAsk, type ManagerMessage, type QuestionPreview } from '@open-mercato/cezar-contract';
 import type { AgentEvent, AgentRunner, AgentRunSpec, AgentSession, RunnerId } from '../core/agent-runner.ts';
 import { inRelayScope, runInRelayScope } from '../relay/scope.ts';
 import { buildClaudeArgs, ClaudeCliRunner } from '../core/claude-cli-runner.ts';
@@ -19,7 +19,7 @@ import { MANAGER_BASH_FILTERS, MANAGER_TEXT_IN_FILES } from './bash-policy.ts';
 import { compileCodexRestrictedPolicy } from '../core/codex-restricted-policy.ts';
 import { CodexReadBroker } from '../core/codex-restricted-tools.ts';
 import { GoalsStore } from './goals-store.ts';
-import { ManagerEngine, managerWriteRules, type AutomationRunReport, type GoalRoutineRunReport, type ManagerEngineDeps } from './engine.ts';
+import { classifyPrTaskKind, ManagerEngine, managerWriteRules, type AutomationRunReport, type GoalRoutineRunReport, type ManagerEngineDeps } from './engine.ts';
 import { followupPrompt, MANAGER_GLOBAL_INSTRUCTIONS_HEADING, MANAGER_QUIET, managerSystemPrompt, watchPrompt } from './prompts.ts';
 import { mergeWriteWorkspaceConfig } from '../workspace/config.ts';
 import { readColdRuns, type ManagerProjectSource } from './snapshot.ts';
@@ -40,12 +40,14 @@ interface Script {
   /** Keep the turn open until `finish()`. */
   hold?: boolean;
   fail?: string;
+  /** Each later message to the session plays the next one. */
+  next?: Array<NonNullable<Script['play']>>;
 }
 
 function fakeBackend() {
   const specs: AgentRunSpec[] = [];
   const scripts: Script[] = [];
-  const open: Array<{ finish: () => void; interrupted: boolean }> = [];
+  const open: Array<{ finish: () => void; interrupted: boolean; sent: string[] }> = [];
   const runner = {
     backend: 'claude',
     startSession(spec: AgentRunSpec, onEvent?: (event: AgentEvent) => void): AgentSession {
@@ -57,7 +59,7 @@ function fakeBackend() {
         settle = () => resolve({ text: '', toolCalls: [], tokensUsed: 0 } as never);
         reject = fail;
       });
-      const handle = { finish: settle, interrupted: false };
+      const handle = { finish: settle, interrupted: false, sent: [] as string[] };
       open.push(handle);
       queueMicrotask(() => {
         script.play?.((event) => onEvent?.(event), spec);
@@ -68,7 +70,13 @@ function fakeBackend() {
       });
       return {
         result,
-        sendMessage: () => false,
+        sendMessage: (content: Array<{ type: string; text?: string }>) => {
+          const play = script.next?.shift();
+          if (!play) return false;
+          handle.sent.push(content.map((block) => block.text ?? '').join(''));
+          queueMicrotask(() => play((event) => onEvent?.(event), spec));
+          return true;
+        },
         end: () => settle(),
         interrupt: () => { handle.interrupted = true; settle(); },
         open: true,
@@ -1931,6 +1939,149 @@ describe('ManagerEngine', () => {
         expect(await engine.createTask(id, { projectId: 'alpha', task: 'Write docs', goalId: other.id, approved: 'split-ok' })).toMatchObject({ goal: { id: other.id } });
       });
       expect(refs(other.id)).toEqual(['alpha/new-run']);
+    });
+
+    it('asked to make the work its own goal, goal create then task create --goal <new id> files it there with no split card', async () => {
+      const { goals, engine, id, goal, other, refs, inGoalTurn } = await setup();
+      goals.linkTask(id, goal.id, { projectId: 'alpha', runId: 'theirs' }, at);
+      await inGoalTurn(async () => {
+        const token = backend.specs.at(-1)!.env!.CEZ_MANAGER_TURN_TOKEN!;
+        const created = goals.create(id, { title: 'Example goal' }, at);
+        engine.goalCreatedByTurn(id, created, token);
+        expect(await engine.createTask(id, { projectId: 'alpha', task: 'Make this its own goal', goalId: created.id })).toMatchObject({ goal: { id: created.id } });
+        // Only new work: moving this goal's existing task out still needs a card, as does another goal.
+        expect(await engine.goalTask(id, { projectId: 'alpha', runId: 'theirs', goalId: created.id }, token)).toMatchObject({ status: 403 });
+        expect(await engine.followTask(id, { projectId: 'alpha', runId: 'theirs', goalId: created.id })).toMatchObject({ status: 403 });
+        expect(await engine.createTask(id, { projectId: 'alpha', task: 'Write docs', goalId: other.id })).toMatchObject({ status: 403 });
+      });
+      expect(goals.list(id).filter((entry) => entry.title === 'Example goal')).toHaveLength(1);
+      expect(refs(goal.id)).toEqual(['alpha/theirs']);
+      expect(goals.list(id).find((entry) => entry.title === 'Example goal')?.taskRefs.map((ref) => ref.runId)).toEqual(['new-run']);
+    });
+
+    it('a goal created this turn does not let a task already in the goal leave without a card (#2616)', async () => {
+      const { goals, engine, id, goal, refs, inGoalTurn } = await setup();
+      goals.linkTask(id, goal.id, { projectId: 'alpha', runId: 'theirs' }, at);
+      await inGoalTurn(async () => {
+        const token = backend.specs.at(-1)!.env!.CEZ_MANAGER_TURN_TOKEN!;
+        const created = goals.create(id, { title: 'Example goal' }, at);
+        engine.goalCreatedByTurn(id, created, token);
+        expect(await engine.goalTask(id, { projectId: 'alpha', runId: 'theirs', goalId: created.id })).toMatchObject({ status: 403 });
+        // Re-linking it here first does not make it this turn's work.
+        expect(await engine.goalTask(id, { projectId: 'alpha', runId: 'theirs', goalId: goal.id })).toMatchObject({ linked: true });
+        expect(await engine.goalTask(id, { projectId: 'alpha', runId: 'theirs', goalId: created.id })).toMatchObject({ status: 403 });
+      });
+      expect(refs(goal.id)).toEqual(['alpha/theirs']);
+    });
+
+    describe('approving "Make it its own goal" after goal create', () => {
+      type Variant = 'turn' | 'with-task' | 'done' | 'by-hand' | 'after-card' | 'earlier-turn';
+      /** One goal-chat turn: `goal create` (per variant) and a split card for the same title; then the user approves it. */
+      const run = async (variant: Variant, subject: { text: string } | { projectId: string; runId: string } = { text: 'Make this its own goal' }) => {
+        const { goals, engine, id, goal } = await setup();
+        const turn = async (act: (token: string) => Promise<void>) => {
+          const before = backend.open.length;
+          backend.scripts.push({ hold: true });
+          engine.sendGoalMessage(id, goal.id, 'Make this its own goal');
+          await vi.waitFor(() => expect(backend.open).toHaveLength(before + 1));
+          const token = backend.specs.at(-1)!.env!.CEZ_MANAGER_TURN_TOKEN!;
+          await act(token);
+          backend.open[before]!.finish();
+          await settled(engine);
+        };
+        let made: Goal | undefined;
+        const make = (token?: string) => {
+          made = goals.create(id, { title: 'Example goal' }, new Date().toISOString());
+          if (token) engine.goalCreatedByTurn(id, made, token);
+        };
+        if (variant === 'by-hand') make();
+        if (variant === 'earlier-turn') await turn(async (token) => make(token));
+        let actionId = '';
+        await turn(async (token) => {
+          if (variant === 'turn' || variant === 'with-task' || variant === 'done') make(token);
+          const proposed = await engine.propose(id, { action: { type: 'split', goalId: goal.id, title: 'Example goal', ...subject } }, token);
+          if ('error' in proposed) throw new Error(proposed.error);
+          actionId = proposed.actionId;
+          if (variant === 'after-card') make(token);
+        });
+        if (variant === 'with-task') goals.linkTask(id, made!.id, { projectId: 'alpha', runId: 'new-run' }, at);
+        if (variant === 'done') goals.setLifecycle(id, made!.id, 'done', at);
+        backend.scripts.push(say('Started it.'));
+        await engine.decide(id, actionId, 'approve', {}, false, 'own-goal');
+        await settled(engine);
+        expect(store.message(id, actionId)).toMatchObject({ status: 'done', result: 'Made it its own goal: “Example goal”.' });
+        const twins = goals.list(id).filter((entry) => entry.title === 'Example goal');
+        return { goals, id, made: made!, twins, thread: (goalId: string) => goals.messages(id, goalId).messages };
+      };
+
+      it('reuses the goal this turn created: one goal, one request and one opening brief in its thread', async () => {
+        const { made, twins, thread } = await run('turn');
+        expect(twins.map((entry) => entry.id)).toEqual([made.id]);
+        const messages = thread(made.id);
+        expect(messages.filter((message) => message.kind === 'user')).toHaveLength(1);
+        expect(messages.filter((message) => message.id.startsWith(OPENING_BRIEF_ID_PREFIX))).toHaveLength(1);
+        expect(messages.some((message) => message.kind === 'notice' && message.text.startsWith('Split out of'))).toBe(false);
+        // The request it opened with is answered: the turn ran in the reused goal.
+        expect(backend.specs.at(-1)?.userPrompt).toContain('Make this its own goal');
+      });
+
+      it('a task card moves the task into the reused goal without a second opening brief', async () => {
+        const { made, twins, thread, goals, id } = await run('turn', { projectId: 'alpha', runId: 'theirs' });
+        expect(twins.map((entry) => entry.id)).toEqual([made.id]);
+        expect(goals.get(id, made.id)?.taskRefs.map((ref) => ref.runId)).toEqual(['theirs']);
+        expect(thread(made.id).filter((message) => message.id.startsWith(OPENING_BRIEF_ID_PREFIX))).toHaveLength(1);
+      });
+
+      /** Split, then goal create, then the same split again in one turn: the repeat lands on the waiting card. */
+      const repeat = async (repeatTitle: string) => {
+        const { goals, engine, id, goal } = await setup();
+        backend.scripts.push({ hold: true });
+        engine.sendGoalMessage(id, goal.id, 'Make this its own goal');
+        await vi.waitFor(() => expect(backend.open).toHaveLength(1));
+        const token = backend.specs.at(-1)!.env!.CEZ_MANAGER_TURN_TOKEN!;
+        const split = { type: 'split', goalId: goal.id, text: 'Make this its own goal' } as const;
+        const first = await engine.propose(id, { action: { ...split, title: 'Example goal' } }, token);
+        if ('error' in first) throw new Error(first.error);
+        const made = goals.create(id, { title: repeatTitle }, new Date().toISOString());
+        engine.goalCreatedByTurn(id, made, token);
+        const again = await engine.propose(id, { action: { ...split, title: repeatTitle } }, token);
+        if ('error' in again) throw new Error(again.error);
+        expect(again.actionId).toBe(first.actionId);
+        backend.open[0]!.finish();
+        await settled(engine);
+        backend.scripts.push(say('Started it.'));
+        await engine.decide(id, first.actionId, 'approve', {}, false, 'own-goal');
+        await settled(engine);
+        expect(store.message(id, first.actionId)).toMatchObject({ status: 'done', result: 'Made it its own goal: “Example goal”.' });
+        return { goals, id, made };
+      };
+
+      it('a repeat split after goal create in the same turn reuses that goal on the same card', async () => {
+        const { goals, id, made } = await repeat('Example goal');
+        expect(goals.list(id).filter((entry) => entry.title === 'Example goal').map((entry) => entry.id)).toEqual([made.id]);
+      });
+
+      it('a repeat split under another title never files the card\'s work into that goal', async () => {
+        const { goals, id, made } = await repeat('Other example goal');
+        const own = goals.list(id).filter((entry) => entry.title === 'Example goal');
+        expect(own).toHaveLength(1);
+        expect(own[0]!.id).not.toBe(made.id);
+        expect(goals.messages(id, made.id).messages.filter((message) => message.kind === 'user')).toHaveLength(1);
+      });
+
+      for (const [variant, why] of [
+        ['with-task', 'the goal already has tasks'],
+        ['done', 'the goal is done'],
+        ['by-hand', 'the user made it by hand'],
+        ['earlier-turn', 'an earlier turn created it'],
+        ['after-card', 'it was created after the card'],
+      ] as const) {
+        it(`makes a new goal when ${why}`, async () => {
+          const { made, twins } = await run(variant);
+          expect(twins).toHaveLength(2);
+          expect(twins.map((entry) => entry.id)).toContain(made.id);
+        });
+      }
     });
 
     it('an approval names this move: a split for another task or target, or a question answered before this turn, is refused (#2616)', async () => {
@@ -3883,6 +4034,52 @@ describe('ManagerEngine', () => {
       await engine.decide(id, proposed.actionId, 'approve');
       expect(backend.open.at(-1)?.interrupted).toBe(true);
       expect(actions(id)[0]).toMatchObject({ status: 'failed', result: expect.stringContaining('claude.ai Google Calendar is temporarily unavailable') });
+    });
+
+    // Claude Code lists claude.ai connectors only after they load, not in a turn's first init.
+    const bare: NonNullable<Script['play']> = (emit) => {
+      emit({ type: 'mcp-servers', servers: [{ name: 'local', status: 'connected' }], tools: ['Read', 'mcp__local__ping'] });
+      emit({ type: 'text', text: 'CONNECTOR-UNAVAILABLE' });
+      emit({ type: 'turn-end' });
+    };
+
+    it('an approved call waits for claude.ai connectors that load after the first init', async () => {
+      const engine = makeEngine({ connectorLoadWaitMs: 0 });
+      const id = await granted(engine, { [CAL]: { level: 'write' } });
+      const proposed = await engine.propose(id, { action: { type: 'connector-call', connector: CAL, tool: 'create_event', args: createArgs } });
+      if ('error' in proposed) throw new Error(proposed.error);
+      backend.scripts.push({ hold: true, play: bare, next: [(emit) => {
+        init()!(emit, {} as AgentRunSpec);
+        emit({ type: 'tool-call', id: 't1', tool: CREATE, input: createArgs });
+        emit({ type: 'tool-result', toolCallId: 't1', result: 'Event created: evt_1', isError: false });
+        emit({ type: 'text', text: 'Added Kick-Off.' });
+        emit({ type: 'turn-end' });
+      }] });
+      await engine.decide(id, proposed.actionId, 'approve');
+      const session = backend.open.at(-1)!;
+      expect(session.interrupted).toBe(false);
+      expect(session.sent).toEqual([backend.specs.at(-1)!.userPrompt]);
+      expect(actions(id)[0]).toMatchObject({ status: 'done', result: 'Added Kick-Off.\nEvent created: evt_1' });
+    });
+
+    it('a claude.ai connector that never loads fails the card as temporarily unavailable after bounded retries', async () => {
+      const engine = makeEngine({ connectorLoadWaitMs: 0 });
+      const id = await granted(engine, { [CAL]: { level: 'write' } });
+      const proposed = await engine.propose(id, { action: { type: 'connector-call', connector: CAL, tool: 'create_event', args: createArgs } });
+      if ('error' in proposed) throw new Error(proposed.error);
+      backend.scripts.push({ hold: true, play: bare, next: [bare, bare, bare] });
+      await engine.decide(id, proposed.actionId, 'approve');
+      expect(backend.open.at(-1)?.sent).toHaveLength(2);
+      expect(actions(id)[0]).toMatchObject({ status: 'failed', result: expect.stringContaining('claude.ai Google Calendar is temporarily unavailable') });
+    });
+
+    it('the probe asks once more when the first init came before the claude.ai connectors', async () => {
+      const engine = makeEngine({ connectorLoadWaitMs: 0 });
+      const id = await create(engine, 0);
+      backend.scripts.push({ hold: true, play: bare, next: [init()!] });
+      await engine.refreshConnectors(id);
+      expect(backend.open.at(-1)?.sent).toEqual(['Reply with OK.']);
+      expect(store.state(id).connectors?.servers.map((server) => [server.key, server.status])).toEqual([[CAL, 'connected'], ['claude_ai_Gmail', 'connected']]);
     });
 
     it('a grant revoked while the card waited fails it without calling anything', async () => {
@@ -9101,6 +9298,187 @@ describe('ManagerEngine', () => {
       const revRes = await engine.createTask(id, { projectId: 'alpha', task: 'Review PR #2463', workflow: 'review-pr' });
       expect(revRes).toMatchObject({ projectId: 'alpha', runId: 'new-run' });
       expect(requests.some((r) => r.path.endsWith('/runs'))).toBe(true);
+    });
+
+    const fixFor = (n: number, over: Record<string, unknown> = {}) =>
+      mkRun(`fix-${n}`, { title: 'Add a sample widget', pullRequestUrl: `https://github.com/org/repo/pull/${n}`, ...over });
+    const created = () => requests.some((r) => r.path.endsWith('/runs') && r.method === 'POST');
+
+    it('creates a new task when the brief only mentions a PR number in prose', async () => {
+      const engine = withPrRuns([fixFor(41)]);
+      const id = await create(engine);
+      const res = await engine.createTask(id, {
+        projectId: 'alpha',
+        task: 'Fix the sample parser crash on empty input\n\nThe parser was last touched in PR #41 and #41 is merged; see https://github.com/org/repo/pull/41.',
+      });
+      expect(res).toMatchObject({ runId: 'new-run' });
+      expect(res).not.toHaveProperty('continued');
+      expect(created()).toBe(true);
+    });
+
+    it('creates a new task when the first line only cites a PR instead of acting on it', async () => {
+      const engine = withPrRuns([fixFor(41)]);
+      const id = await create(engine);
+      expect(await engine.createTask(id, { projectId: 'alpha', task: 'Fix a regression introduced by PR #41 in the sample parser' }))
+        .toMatchObject({ runId: 'new-run' });
+    });
+
+    it('never continues a task whose PR is merged or closed', async () => {
+      const merged = withPrRuns([fixFor(41, { prEnded: { number: 41, state: 'merged', at: '2026-12-02T10:00:00Z' } })]);
+      const id = await create(merged);
+      expect(await merged.createTask(id, { projectId: 'alpha', task: 'Fix review findings on PR #41' })).toMatchObject({ runId: 'new-run' });
+
+      requests.length = 0;
+      const closed = makeEngine({
+        projects: async () => [{ ...connected, runs: () => [fixFor(42)] }],
+        request: async (path, init) => {
+          requests.push({ path, method: init?.method ?? 'GET' });
+          if (path.includes('/merge-state')) return Response.json({ available: true, mergeState: { state: 'closed' } });
+          if (path.endsWith('/runs')) return Response.json({ id: 'new-run' }, { status: 201 });
+          return Response.json({ ok: true });
+        },
+      });
+      const other = await create(closed);
+      expect(await closed.createTask(other, { projectId: 'alpha', task: 'Fix review findings on PR #42' })).toMatchObject({ runId: 'new-run' });
+      expect(requests.some((r) => r.path.includes('/runs/fix-42/'))).toBe(false);
+    });
+
+    it('a review never continues the implementation task that opened the PR, even one titled like a review', async () => {
+      const impl = fixFor(43, { title: 'Review queue: add sorting', prRefs: [{ number: 43, origin: 'created' }] });
+      const engine = withPrRuns([impl]);
+      const id = await create(engine);
+      expect(await engine.createTask(id, { projectId: 'alpha', task: 'https://github.com/org/repo/pull/43', workflow: 'review-pr' }))
+        .toMatchObject({ runId: 'new-run' });
+      expect(requests.some((r) => r.path.includes('/runs/fix-43/'))).toBe(false);
+    });
+
+    it('a fix skips a task titled like a review, even the one that opened the PR, as resolveOwnerRun does', async () => {
+      const impl = fixFor(43, { title: 'Review queue: add sorting', prRefs: [{ number: 43, origin: 'created' }] });
+      const engine = withPrRuns([impl]);
+      const id = await create(engine);
+      expect(await engine.createTask(id, { projectId: 'alpha', task: 'Fix findings on PR #43' })).toMatchObject({ runId: 'new-run' });
+      expect(requests.some((r) => r.path.includes('/runs/fix-43/'))).toBe(false);
+    });
+
+    const readOnlyReview = (n: number) =>
+      mkRun(`ro-${n}`, { title: `Review PR #${n}`, workflow: 'quick-task', readOnly: true, enforceReadOnly: true, markerRefs: { pr: n } });
+
+    it('a read-only manager\'s repeated quick-task review continues its read-only review task', async () => {
+      const engine = withPrRuns([readOnlyReview(7)]);
+      const created = await engine.create({ instructions: '', projects: ['alpha'], access: 'read' });
+      if ('error' in created) throw created;
+      expect(await engine.createTask(created.id, { projectId: 'alpha', task: 'Review PR #7' }))
+        .toMatchObject({ runId: 'ro-7', continued: { kind: 'review', prNumber: 7 } });
+      expect(requests.some((r) => r.path.endsWith('/runs') && r.method === 'POST')).toBe(false);
+    });
+
+    it('a read-only manager\'s --pr re-review continues its read-only review task', async () => {
+      const engine = withPrRuns([readOnlyReview(7)]);
+      const created = await engine.create({ instructions: '', projects: ['alpha'], access: 'read' });
+      if ('error' in created) throw created;
+      expect(await engine.createTask(created.id, { projectId: 'alpha', task: 'Look again at the latest head', pr: 7 }))
+        .toMatchObject({ runId: 'ro-7', continued: { kind: 'review', prNumber: 7 } });
+    });
+
+    it('a quick-task review with --pr never continues the implementation task that opened the PR', async () => {
+      const engine = withPrRuns([fixFor(45)]);
+      const id = await create(engine);
+      expect(await engine.createTask(id, { projectId: 'alpha', task: 'Review PR #45', pr: 45 })).toMatchObject({ runId: 'new-run' });
+      expect(requests.some((r) => r.path.includes('/runs/fix-45/'))).toBe(false);
+    });
+
+    it('a fix never continues a task that only carries the PR as a derived ref', async () => {
+      const engine = withPrRuns([mkRun('carrier', { title: 'Add a sample widget', prRefs: [{ number: 46, url: 'https://github.com/org/repo/pull/46', origin: 'derived', at: '2026-12-01T10:00:00Z' }] })]);
+      const id = await create(engine);
+      expect(await engine.createTask(id, { projectId: 'alpha', task: 'Fix findings on PR #46' })).toMatchObject({ runId: 'new-run' });
+    });
+
+    it('a fix never continues a read-only quick-task review of the same PR', async () => {
+      const engine = withPrRuns([readOnlyReview(7)]);
+      const id = await create(engine);
+      expect(await engine.createTask(id, { projectId: 'alpha', task: 'Fix findings on PR #7' })).toMatchObject({ runId: 'new-run' });
+      expect(requests.some((r) => r.path.includes('/runs/ro-7/'))).toBe(false);
+    });
+
+    it('a --pr task records its PR, so the next fix request continues it while it is still queued', async () => {
+      const engine = withPrRuns([mkRun('queued-fix', { title: 'Handle the remaining edge cases', status: 'queued', markerRefs: { pr: 48 } })]);
+      const id = await create(engine);
+      expect(await engine.createTask(id, { projectId: 'alpha', task: 'Handle one more edge case', pr: 49 })).toMatchObject({ runId: 'new-run' });
+      expect(requests.find((r) => r.path.endsWith('/runs') && r.method === 'POST')?.body).toMatchObject({ pr: 49 });
+      expect(await engine.createTask(id, { projectId: 'alpha', task: 'Handle one more edge case', pr: 48 }))
+        .toMatchObject({ runId: 'queued-fix', continued: { kind: 'fix', prNumber: 48 } });
+    });
+
+    it('a failed merge-state lookup treats the PR as open and continues the task', async () => {
+      const engine = makeEngine({
+        projects: async () => [{ ...connected, runs: () => [fixFor(47)] }],
+        request: async (path, init) => {
+          requests.push({ path, method: init?.method ?? 'GET' });
+          if (path.includes('/merge-state')) return Response.json({ error: 'gh failed' }, { status: 502 });
+          if (path.endsWith('/runs')) return Response.json({ id: 'new-run' }, { status: 201 });
+          return Response.json({ ok: true });
+        },
+      });
+      const id = await create(engine);
+      expect(await engine.createTask(id, { projectId: 'alpha', task: 'Fix findings on PR #47' }))
+        .toMatchObject({ runId: 'fix-47', continued: { kind: 'fix', prNumber: 47 } });
+      expect(requests.some((r) => r.path.includes('/merge-state'))).toBe(true);
+      expect(created()).toBe(false);
+    });
+
+    it('--pr names the PR explicitly, the output says the task was continued, and --new forces a fresh task', async () => {
+      const engine = withPrRuns([fixFor(44)]);
+      const id = await create(engine);
+      const continued = await engine.createTask(id, { projectId: 'alpha', task: 'Handle the remaining edge cases', pr: 44 });
+      expect(continued).toMatchObject({
+        runId: 'fix-44',
+        continued: { kind: 'fix', prNumber: 44 },
+        notice: expect.stringContaining('instead of creating a new task; pass --new'),
+      });
+      expect(created()).toBe(false);
+
+      const fresh = await engine.createTask(id, { projectId: 'alpha', task: 'Fix review findings on PR #44', new: true });
+      expect(fresh).toMatchObject({ runId: 'new-run' });
+      expect(fresh).not.toHaveProperty('continued');
+    });
+  });
+
+  describe('classifyPrTaskKind', () => {
+    it('takes the PR only from an explicit target', () => {
+      expect(classifyPrTaskKind('quick-task', undefined, 'Fix the crash\n\nRelated: PR #7 and #8')).toBeUndefined();
+      expect(classifyPrTaskKind('quick-task', undefined, 'Fix the crash from #7')).toBeUndefined();
+      expect(classifyPrTaskKind('quick-task', undefined, 'Fix the crash introduced by PR #7')).toBeUndefined();
+      expect(classifyPrTaskKind('quick-task', undefined, 'Fix a regression introduced in PR #7')).toBeUndefined();
+      expect(classifyPrTaskKind('quick-task', undefined, `Fix ${'word '.repeat(5_000)}on PR #7`)).toBeUndefined();
+      expect(classifyPrTaskKind('quick-task', undefined, 'Fix review findings on PR #7')).toEqual({ kind: 'fix', prNumber: 7 });
+      expect(classifyPrTaskKind('quick-task', undefined, 'Rebase PR #7 onto main')).toEqual({ kind: 'fix', prNumber: 7 });
+      expect(classifyPrTaskKind('quick-task', 'Review PR #7', 'Look at it')).toEqual({ kind: 'review', prNumber: 7 });
+      expect(classifyPrTaskKind('review-pr', undefined, 'https://github.com/org/repo/pull/7')).toEqual({ kind: 'review', prNumber: 7 });
+      expect(classifyPrTaskKind('review-pr', undefined, 'Check the changes\nPR #7')).toBeUndefined();
+      expect(classifyPrTaskKind('quick-task', undefined, 'Anything at all', 9)).toEqual({ kind: 'fix', prNumber: 9 });
+      expect(classifyPrTaskKind('review-pr', undefined, 'Anything at all', 9)).toEqual({ kind: 'review', prNumber: 9 });
+      expect(classifyPrTaskKind('quick-task', 'Review PR #12', 'Review PR #12', 12)).toEqual({ kind: 'review', prNumber: 12 });
+      expect(classifyPrTaskKind('quick-task', undefined, 'Look at the sorting change', 12, true)).toEqual({ kind: 'review', prNumber: 12 });
+      expect(classifyPrTaskKind('quick-task', undefined, 'Fix review findings', 12)).toEqual({ kind: 'fix', prNumber: 12 });
+      expect(classifyPrTaskKind('quick-task', undefined, 'Review the fix for PR #12')).toEqual({ kind: 'review', prNumber: 12 });
+      expect(classifyPrTaskKind('quick-task', undefined, 'Re-review fixes on PR #12')).toEqual({ kind: 'review', prNumber: 12 });
+      expect(classifyPrTaskKind('quick-task', undefined, 'Fix review findings on PR #12')).toEqual({ kind: 'fix', prNumber: 12 });
+      expect(classifyPrTaskKind('quick-task', undefined, 'Apply review feedback', 12)).toEqual({ kind: 'fix', prNumber: 12 });
+      expect(classifyPrTaskKind('quick-task', undefined, 'Handle review comments', 12)).toEqual({ kind: 'fix', prNumber: 12 });
+      expect(classifyPrTaskKind('quick-task', undefined, 'Code review fixes for PR #12')).toEqual({ kind: 'fix', prNumber: 12 });
+      expect(classifyPrTaskKind('quick-task', undefined, 'Code review follow-up for PR #12')).toEqual({ kind: 'fix', prNumber: 12 });
+      expect(classifyPrTaskKind('quick-task', 'Sorting', 'Please review PR #12')).toEqual({ kind: 'review', prNumber: 12 });
+      expect(classifyPrTaskKind('quick-task', undefined, 'Review comments on PR #12: apply them', 12)).toEqual({ kind: 'fix', prNumber: 12 });
+      expect(classifyPrTaskKind('quick-task', undefined, 'Review feedback: rename the helper', 12)).toEqual({ kind: 'fix', prNumber: 12 });
+      expect(classifyPrTaskKind('quick-task', undefined, 'Review findings on PR #12')).toBeUndefined();
+    });
+
+    it('a read-only manager sets only the kind, never how the PR is found', () => {
+      expect(classifyPrTaskKind('quick-task', 'Check whether PR #41 conflicts', 'Compare it with the sorting refactor', undefined, true)).toBeUndefined();
+      expect(classifyPrTaskKind('quick-task', undefined, 'Check whether PR #41 conflicts with the sorting refactor', undefined, true)).toBeUndefined();
+      expect(classifyPrTaskKind('quick-task', undefined, 'Review PR #41', undefined, true)).toEqual({ kind: 'review', prNumber: 41 });
+      expect(classifyPrTaskKind('quick-task', undefined, 'Fix findings on PR #41', undefined, true)).toEqual({ kind: 'review', prNumber: 41 });
+      expect(classifyPrTaskKind('review-pr', undefined, 'https://github.com/org/repo/pull/41', undefined, true)).toEqual({ kind: 'review', prNumber: 41 });
     });
   });
 });

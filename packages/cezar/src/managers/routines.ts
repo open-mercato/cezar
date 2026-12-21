@@ -3,10 +3,10 @@ import { AUTOMATION_ACTIONS, AUTOMATION_DEFINITIONS, definitionRows } from '../a
 import { routineSteps, settleDeclaredOnDonePrs, settleMineOnRoutineRows } from './goal-routine-settle.ts';
 import { join } from 'node:path';
 import {
-  deriveTaskState,
   goalChecklistOutcome,
   isAutomaticDoneBy,
   legacyGoalChecklistPrNumber,
+  routineOutcomeOfTask,
   localTimeZone,
   routineIdOf,
   scheduleSentence,
@@ -309,24 +309,6 @@ function weekWithResults(runs: readonly RoutineRun[], nowMs: number, results: Re
   return week;
 }
 
-function outcomeFromRun(run: RunRecord): RoutineOutcome {
-  const state = deriveTaskState(run);
-  switch (state) {
-    case 'queued':
-      return 'queued';
-    case 'in_progress':
-    case 'waiting_on_you':
-      return 'running';
-    case 'done':
-    case 'closed_after_inactivity':
-      return 'done';
-    case 'failed':
-      return 'failed';
-    case 'cancelled':
-      return 'cancelled';
-  }
-}
-
 function prInfoOfRun(run: RunRecord): { number?: number; url?: string } {
   // A PR closed unmerged never speaks for a task that has another one.
   const live = run.prRefs?.filter((ref) => !(run.prEnded?.state === 'closed' && run.prEnded.number === ref.number));
@@ -371,7 +353,7 @@ function mapAutomationLogToRoutineRun(
     outcome = 'failed';
     summary = log.reason ?? (log.result === 'rate-limited' ? 'GitHub rate limit reached' : 'Failed');
   } else {
-    outcome = run ? outcomeFromRun(run) : 'done';
+    outcome = run ? routineOutcomeOfTask(run) : 'done';
     summary =
       run?.titleSummary ??
       run?.title ??
@@ -690,6 +672,12 @@ export function buildWorkspaceRoutines(params: {
           kind: 'run-task',
           projectId: project.projectId,
           workflow: def.task.workflow ?? 'quick-task',
+          ...(def.task.steps?.length ? { steps: def.task.steps.map((step) => ({
+            id: step.id,
+            ...(step.name !== undefined ? { name: step.name } : {}),
+            ...(step.skill !== undefined ? { skill: step.skill } : {}),
+            ...(step.command !== undefined ? { check: true as const } : {}),
+          })) } : {}),
           prompt: def.task.prompt,
           ...(def.prepare ? { prepareMode: def.prepare.agentWhen === 'never' ? 'script' as const : 'script-agent' as const, prepareRun: def.prepare.run, ...(def.prepare.output === 'json' ? { prepareJson: true as const } : {}) } : {}),
           ...(def.projects && def.projects.length > 1 ? { projectIds: [project.projectId, ...def.projects.filter((other) => other !== project.projectId)] } : {}),

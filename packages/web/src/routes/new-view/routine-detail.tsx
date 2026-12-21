@@ -32,7 +32,7 @@ import { automationSettingsPath, newRoutinePath, routinePath, workflowPath, work
 import { PickSelect, RunStrip, cut } from './routines-page'
 import { RunNowButton } from './run-now-button'
 import { RoutinePrepareEditor, useRoutineRunLog, useRoutineScript, useRoutineScriptFiles } from './routine-script'
-import { editableWhen, everyText, jobSchedule, projectWorkflows, routineKeys, type GoalLinkable, type Routine, type RoutineActions, type RoutineReport, type RoutineRun, type RunReference, type WorkspaceRoutines } from './routines-source'
+import { editableWhen, everyText, jobSchedule, projectWorkflows, routineKeys, type GoalLinkable, type Routine, type RoutineActions, type RoutineReport, type RoutineRun, type RoutineStep, type RunReference, type WorkspaceRoutines } from './routines-source'
 
 const NEW_RECURRING_GOAL = '__new_goal__'
 /** A routine that serves no goal reports to the workspace itself (`goalId: null`). */
@@ -52,6 +52,8 @@ export function RoutineSheet({
   onClose,
   onOpen,
   onShowOverlap,
+  fullPageHref,
+  routineHref,
 }: {
   workspace: ManagerSummary
   data: WorkspaceRoutines
@@ -65,6 +67,10 @@ export function RoutineSheet({
   onClose: () => void
   onOpen: (id: string) => void
   onShowOverlap: (routine: Routine) => void
+  /** Opened in place (the goal's side card): a small link to the same routine on the Routines page. */
+  fullPageHref?: (id: string) => string
+  /** Where a link to another routine goes; defaults to the Routines page. */
+  routineHref?: (id: string) => string
 }) {
   const phone = useNewViewPhone()
   const routine = selected && selected !== 'new' ? data.routines.find((candidate) => candidate.id === selected) : undefined
@@ -79,7 +85,7 @@ export function RoutineSheet({
         {selected === 'new' ? (
           <RoutineEditor key={`${goalId}:${startWithScript}`} startWithScript={startWithScript} workspace={workspace} data={data} actions={actions} goalId={goalId} onCreated={onOpen} onCancel={onClose} />
         ) : routine ? (
-          <RoutineDetail key={routine.id} editAction={editAction} onCloseAction={onCloseAction} workspace={workspace} data={data} routine={routine} actions={actions} attention={attention} onClose={onClose} onMoved={onOpen} onShowOverlap={() => onShowOverlap(routine)} />
+          <RoutineDetail key={routine.id} {...(fullPageHref ? { fullPageHref: fullPageHref(routine.id) } : {})} {...(routineHref ? { routineHref } : {})} editAction={editAction} onCloseAction={onCloseAction} workspace={workspace} data={data} routine={routine} actions={actions} attention={attention} onClose={onClose} onMoved={onOpen} onShowOverlap={() => onShowOverlap(routine)} />
         ) : null}
       </SheetContent>
     </Sheet>
@@ -88,7 +94,9 @@ export function RoutineSheet({
 
 // ---- one routine ---------------------------------------------------------------------------------
 
-function RoutineDetail({ workspace, data, routine, actions, attention, editAction, onCloseAction, onClose, onMoved, onShowOverlap }: {
+function RoutineDetail({ workspace, data, routine, actions, attention, editAction, onCloseAction, onClose, onMoved, onShowOverlap, fullPageHref, routineHref }: {
+  fullPageHref?: string
+  routineHref?: (id: string) => string
   workspace: ManagerSummary
   data: WorkspaceRoutines
   routine: Routine
@@ -199,7 +207,10 @@ function RoutineDetail({ workspace, data, routine, actions, attention, editActio
   return (
     <div data-slot="routine-detail" className="flex flex-col">
       <SheetHeader className="px-5 pt-5 pb-0">
-        <p className="eyebrow text-soft-foreground">Routine</p>
+        <div className="flex items-center gap-2">
+          <p className="eyebrow flex-1 text-soft-foreground">Routine</p>
+          {fullPageHref ? <Link data-slot="routine-open-full" to={fullPageHref} className="text-meta text-muted-foreground underline-offset-2 hover:text-foreground hover:underline">Open in Routines</Link> : null}
+        </div>
         <SheetTitle className="text-lg">{routine.title}</SheetTitle>
         <SheetDescription asChild>
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-meta">
@@ -222,11 +233,12 @@ function RoutineDetail({ workspace, data, routine, actions, attention, editActio
       <div className="flex flex-col gap-3 px-5 pt-3 pb-6">
         {review && scriptChange ? <p role="alert" className="text-meta text-warning">{scriptChange.currentSha256 ? `${scriptChange.path} changed since approval.` : `${scriptChange.path} is missing.`}</p> : null}
         {review && savedScript && files.data ? <ScriptReview command={savedScript.run} files={files.data.files} {...(files.data.projects ? { projects: files.data.projects } : {})} {...(projectAutomation ? { home: projectAutomation.projectId } : {})} /> : null}
-        {review && !files.data && !files.isError && !script.isError ? <p className="text-meta text-muted-foreground">Reading the command and repository files…</p> : null}
+        {review && !script.isError && !files.isError && (script.isPending || !!savedScript && !files.data) ? <p className="text-meta text-muted-foreground">Reading the command and repository files…</p> : null}
+        {review && script.isSuccess && !savedScript ? <p role="alert" className="text-meta text-danger">This automation has no script to approve. <button type="button" className="underline" onClick={() => void script.refetch()}>Reload script</button></p> : null}
         {review && files.isError ? <p role="alert" className="text-meta text-danger">{files.error.message} <button type="button" className="underline" onClick={() => void files.refetch()}>Reload files</button></p> : null}
         {scriptMode && !routine.on && !data.canEditScripts ? <p className="text-meta text-muted-foreground">Approve this script in the local cockpit.</p> : null}
         {scriptMode && script.isError ? <p role="alert" className="text-meta text-danger">{script.error.message} <button type="button" className="underline" onClick={() => void script.refetch()}>Reload script</button></p> : null}
-        {routine.replacedBy ? <p data-slot="routine-replaced" className="text-meta text-muted-foreground">Replaced: Combine folded it into <Link className="text-foreground underline underline-offset-2" to={routinePath(workspace.id, routine.replacedBy)}>one routine across projects</Link>. {routine.on ? 'It was turned back on, so both run.' : 'It stays paused and keeps its history.'}</p> : null}
+        {routine.replacedBy ? <p data-slot="routine-replaced" className="text-meta text-muted-foreground">Replaced: Combine folded it into <Link className="text-foreground underline underline-offset-2" to={routineHref ? routineHref(routine.replacedBy) : routinePath(workspace.id, routine.replacedBy)}>one routine across projects</Link>. {routine.on ? 'It was turned back on, so both run.' : 'It stays paused and keeps its history.'}</p> : null}
         {routine.projectIds && routine.projectIds.length > 1 ? <p data-slot="routine-projects" className="text-meta text-muted-foreground">Runs in {routine.what.kind === 'task' ? routine.what.project : routine.projectIds.join(', ')}. The script runs in each; every task starts in its own project and shows in this goal.</p> : null}
         {canDeleteOriginals ? (
           <p data-slot="routine-delete-originals" className="flex flex-wrap items-center gap-2 text-meta text-muted-foreground">
@@ -407,7 +419,7 @@ function Sentence({ routine, workspace, data, actions, onMoved, editAction, onCl
           <><Chip>ask the manager</Chip> {promptChip}</>
         ) : (
           <>
-            <Chip on={part === 'workflow'} onClick={automation ? () => toggle('workflow') : undefined} slot="routine-chip-workflow">{scriptMode === 'script' ? 'run a script' : scriptMode === 'script-agent' ? 'run a script → agent' : `run workflow ${what.workflow}`}</Chip>{' '}
+            <Chip on={part === 'workflow'} onClick={automation ? () => toggle('workflow') : undefined} slot="routine-chip-workflow">{scriptMode === 'script' ? 'run a script' : scriptMode === 'script-agent' ? 'run a script → agent' : what.steps ? `run ${what.steps.length === 1 ? 'its step' : `its ${what.steps.length} steps`}` : `run workflow ${what.workflow}`}</Chip>{' '}
             <W>in</W> <Chip on={part === 'proj'} onClick={automation ? () => toggle('proj') : undefined} slot="routine-chip-project">{what.project}</Chip> {scriptMode === 'script' ? null : promptChip}
           </>
         )}{' '}
@@ -454,7 +466,7 @@ function Sentence({ routine, workspace, data, actions, onMoved, editAction, onCl
         </div>
       ) : null}
       {automation && what.kind === 'task' && scriptMode !== 'script' && part !== 'workflow' ? (
-        <WorkflowBlock workspaceId={workspace.id} projectId={automation.projectId} name={what.workflow} />
+        what.steps ? <StepsBlock steps={what.steps} /> : <WorkflowBlock workspaceId={workspace.id} projectId={automation.projectId} name={what.workflow} />
       ) : null}
     </>
   )
@@ -466,6 +478,7 @@ function WorkflowBlock({ workspaceId, projectId, name }: { workspaceId: string; 
     queryKey: routineKeys.workflows(projectId),
     queryFn: ({ signal }) => projectWorkflows(projectId, signal),
     staleTime: 60_000,
+    networkMode: 'always',
   })
   const workflow = query.data?.workflows.find((candidate) => candidate.name === name)
   return (
@@ -476,8 +489,33 @@ function WorkflowBlock({ workspaceId, projectId, name }: { workspaceId: string; 
         <span className="flex-1" />
         <Link to={workflowPath(workspaceId, name, projectId)} state={{ from: 'routines' }} className="text-xs text-muted-foreground hover:text-foreground hover:underline">Open workflow</Link>
       </p>
-      {workflow ? <WorkflowFacts workflow={workflow} /> : <p className="mt-1 text-muted-foreground">{query.isPending ? 'Reading the workflow…' : 'This project has no workflow by that name any more.'}</p>}
+      {workflow ? <WorkflowFacts workflow={workflow} />
+        : query.isError ? <p role="alert" className="mt-1 text-danger">{query.error.message} <button type="button" className="underline" onClick={() => void query.refetch()}>Reload workflow</button></p>
+        : <p className="mt-1 text-muted-foreground">{query.isPending ? 'Reading the workflow…' : 'This project has no workflow by that name any more.'}</p>}
     </div>
+  )
+}
+
+/** An automation that runs its own steps rather than a named workflow: list them, look nothing up. */
+function StepsBlock({ steps }: { steps: RoutineStep[] }) {
+  return (
+    <div data-slot="routine-steps" className="rounded-xl border border-border px-3 py-2.5 text-meta">
+      <p className="text-soft-foreground">Its steps</p>
+      <StepList steps={steps} />
+    </div>
+  )
+}
+
+/** A workflow's or an automation's own steps, one pill each: a check, or the skill it uses. */
+function StepList({ steps }: { steps: Array<{ id: string; name?: string | undefined; skill?: string | undefined; check?: boolean | undefined }> }) {
+  return (
+    <ol className="mt-1.5 flex flex-wrap gap-1.5">
+      {steps.map((step, index) => (
+        <li key={step.id} className="rounded-full border border-border px-2 text-xs">
+          {index + 1}. {step.name ?? step.id}{step.check ? ' · check' : step.skill ? ` · ${step.skill}` : ''}
+        </li>
+      ))}
+    </ol>
   )
 }
 
@@ -490,13 +528,7 @@ function WorkflowFacts({ workflow }: { workflow: WorkflowCatalogEntry }) {
   return (
     <>
       {workflow.description ? <p className="mt-1 text-muted-foreground">{workflow.description}</p> : null}
-      <ol className="mt-1.5 flex flex-wrap gap-1.5">
-        {workflow.steps.map((step, index) => (
-          <li key={step.id} className="rounded-full border border-border px-2 text-xs">
-            {index + 1}. {step.name ?? step.id}{step.command ? ' · check' : step.skill ? ` · ${step.skill}` : ''}
-          </li>
-        ))}
-      </ol>
+      <StepList steps={workflow.steps.map((step) => ({ id: step.id, name: step.name, skill: step.skill, check: !!step.command }))} />
       <p className="mt-1.5"><span className="text-soft-foreground">It may </span>{may.length ? may.join(', ') : 'change files in its own worktree only; it pushes nothing'}.</p>
     </>
   )
@@ -929,6 +961,7 @@ function WorkflowPicker({ projectId, value, disabled, onChange }: { projectId: s
     queryFn: ({ signal }) => projectWorkflows(projectId, signal),
     enabled: !!projectId,
     staleTime: 60_000,
+    networkMode: 'always',
   })
   const list = workflows.data?.workflows ?? [{ name: 'quick-task' } as WorkflowCatalogEntry]
   // A workflow the project no longer has still shows, so the select never lies about the saved one.
