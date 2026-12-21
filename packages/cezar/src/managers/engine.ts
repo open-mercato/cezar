@@ -190,7 +190,7 @@ import { ExistingWorkChat } from './existing-work-chat.ts';
 import { cachedGoalPrContext, loadGoalPrContext } from './goal-prs.ts';
 import { effectiveMergeProposals, goalRunRefs, resolveGoalTasks } from './routines.ts';
 import { claudeAutoMemory, memoryCompaction, memoryResponse, persistMemoryResult, readMemory, removeMemoryEntry, renderMemory, setMemoryEntry, writeMemory, type MemoryFile } from './memory.ts';
-import { buildSnapshot, findRun, gateAttention, settledKey, openTaskAskId, prTie, runPrNumber, taskDetailRows, taskEventOf, type ManagerGithubFacts, type ManagerProjectSource, type TaskEvent } from './snapshot.ts';
+import { buildSnapshot, findRun, gateAttention, settledKey, openTaskAsk, openTaskAskId, prTie, runPrNumber, taskDetailRows, taskEventOf, type ManagerGithubFacts, type ManagerProjectSource, type TaskEvent } from './snapshot.ts';
 import { isUnmarkedWait } from '../workflows/unmarked-turn.ts';
 import { askWithTaskDrafts, isReviewQuestion, prDraftReference, taskDraftReference, type DraftsSource } from '../runs/task-drafts.ts';
 import {
@@ -393,6 +393,8 @@ const NOTE_MARK = '\nIts note:\n';
 const followupHeadline = (entry: string): string => entry.split(FINAL_MESSAGE_MARK)[0]!.split(NOTE_MARK)[0] ?? entry;
 /** At most this many events owed a follow-up turn per followed task per window; past it, cards and notes only. */
 const FOLLOWUP_TURNS_PER_TASK = 5;
+/** Waits per follow whose follow-up turn was queued: a task holds one wait at a time. */
+const HANDED_OFF_LIMIT = 10;
 const FOLLOWUP_TURN_WINDOW_MS = 60 * 60_000;
 /** At most this many `cez task notify` cards (and turns) per followed task per window; past it they are dropped. */
 const NOTIFY_TURNS_PER_TASK = 12;
@@ -3695,6 +3697,31 @@ export class ManagerEngine {
     });
   }
 
+  /**
+   * Whether this task's current wait was handed to a manager: a follow-up turn was queued for that very
+   * wait (`handedOff`). Only then is a wait that asks nothing off For you, the badge and push; a wait no
+   * turn took stays the user's, whatever the gates say later.
+   */
+  managerHandlesWait(projectId: string, run: RunRecord): boolean {
+    if (this.disposed || trialMode()) return false;
+    const event = taskEventOf(projectId, run);
+    if (event?.state !== 'needs-you') return false;
+    const rootId = run.dispatch?.parentRunId ? run.dispatch.rootRunId : run.id;
+    return this.deps.store.list().some((manager) => {
+      if (!connectedTo(manager, projectId)) return false;
+      const { follows } = this.deps.store.state(manager.id);
+      return [followKey(projectId, run.id), followKey(projectId, rootId)].some((key) => follows[key]?.handedOff?.includes(event.ledger) === true);
+    });
+  }
+
+  /** The gates `postTaskEvent` applies before it queues a follow-up turn (cancel and auto-resume aside). */
+  private followUpOpen(manager: Manager, follow: string): boolean {
+    if (manager.followUp === false || this.inactive(manager.id)) return false;
+    const now = this.now();
+    const recent = (this.deps.store.state(manager.id).follows[follow]?.turns ?? []).filter((at) => now - msOf(at) < FOLLOWUP_TURN_WINDOW_MS);
+    return recent.length < FOLLOWUP_TURNS_PER_TASK;
+  }
+
   /** A dispatched child reaches its root's followers only when it needs the user; a follow of the child itself hears all of it. */
   private deliverFollowed(projectId: string, dataDir: string, runs: RunRecord[], getRun: (runId: string) => RunRecord | undefined, only?: string): void {
     // A trial's tasks are mock runs: their events must not wake a manager (TRY-ON-MY-DATA.md).
@@ -3757,21 +3784,31 @@ export class ManagerEngine {
     const detail = firstLine(event.detail, REPORT_REASON_LIMIT);
     const resumes = event.state === 'failed' && run.autoResumeAt ? resumeLabel(run.autoResumeAt, undefined) : undefined;
     const under = root ? ` (dispatched under "${root.titleSummary ?? root.title ?? root.id}")` : '';
-    // A wait with no question is a turn that ended: its last message is what the user answers.
-    const why = detail ?? (event.state === 'needs-you' ? 'waiting for your reply' : undefined);
-    const state = `${TASK_STATE_LINE[event.state]}${under}${why ? `: ${why}` : '.'}${resumes ? ` It resumes on its own at ${resumes}.` : ''}`;
+    // A turn that ended asking nothing is the manager's to settle: a quiet line, never "needs you".
+    // Only when a follow-up turn will really run: otherwise nobody would act on it, and the user must hear.
+    const plainWait = event.state === 'needs-you' && isUnmarkedWait(run) && this.followUpOpen(manager, follow);
+    // A wait asking nothing that no follow-up turn will take: the user hears it, with the reason.
+    const why = detail ?? (event.state === 'needs-you' && !plainWait && isUnmarkedWait(run) ? 'its turn ended without a question, and its manager won\'t follow up.' : undefined);
+    const state = plainWait
+      ? `Waiting${under}: its turn ended without a question for you.`
+      : `${TASK_STATE_LINE[event.state]}${under}${why ? `: ${why}` : '.'}${resumes ? ` It resumes on its own at ${resumes}.` : ''}`;
     const final = event.state === 'done' || event.state === 'review' || event.state === 'needs-you' ? finalAssistantText(dataDir, run.id) : undefined;
     const clipped = final && final.length > TASK_REPORT_TEXT_LIMIT ? `${final.slice(0, TASK_REPORT_TEXT_LIMIT)}…` : final;
-    const important = event.state === 'failed' || event.state === 'needs-you';
+    const important = event.state === 'failed' || (event.state === 'needs-you' && !plainWait);
     const switched = run.agentSwitch?.summary;
     const text = `${card}\n\n**${state}**${switched ? `\n\n${switched}` : ''}${clipped ? `\n\n${clipped}` : ''}`;
     const headline = important ? `${title}: ${TASK_STATE_LINE[event.state].toLowerCase()}${detail ? ` (${detail})` : ''}`.slice(0, HEADLINE_LIMIT) : undefined;
     const taskReport = { projectId, runId: run.id, state: event.state, ...(root ? { rootRunId: root.id } : {}), ...(goal && title ? { title: title.slice(0, 200) } : {}) };
+    // The task's own question card, copied here so the user answers it in this chat; `about.ask` sends the answer back.
+    const asked = event.state === 'needs-you' ? openTaskAsk(run) : undefined;
+    const ask = asked && asked.questions.length > 0
+      ? { about: [{ task: `${projectId}/${run.id}`, ask: asked.cardId ?? asked.requestId }], questions: asked.questions }
+      : undefined;
     if (goal && this.deps.goalsStore) {
       // A goal's task reports in that goal's chat; the main chat gets a pointer only when it needs the user (item-f3b833).
       this.publishGoal(id, goal.id, {
         id: messageId, seq: this.deps.goalsStore.nextSeq(id, goal.id), at: this.iso(), kind: 'assistant', turn: 'watch', text,
-        streaming: false, commands: [], taskReport, ...(headline ? { important: true, headline } : {}),
+        streaming: false, commands: [], taskReport, ...(ask ? { ask } : {}), ...(headline ? { important: true, headline } : {}),
       }, true);
       if (headline) {
         this.postDirect(id, {
@@ -3787,11 +3824,14 @@ export class ManagerEngine {
         this.emitChange(id);
       }
     } else {
-      this.postDirect(id, { messageId, turn: 'watch', text, ...(headline ? { headline } : {}), fields: { taskReport }, attentionKeys: event.attentionKeys });
+      const written = this.postDirect(id, { messageId, turn: 'watch', text, ...(headline ? { headline } : {}), fields: { taskReport, ...(ask ? { ask } : {}) }, attentionKeys: event.attentionKeys });
+      if (ask && written.kind === 'assistant') this.askChanged(id, written, false);
     }
     const askId = event.state === 'needs-you' ? openTaskAskId(run) : undefined;
     // The id a relayed card names, so the inbox shows one question, not two (Questions inbox spec).
-    const relay = askId ? ` Its open question's id is "${askId}": a card that asks it for the task declares "about":[{"task":"${projectId}/${run.id}","ask":"${askId}"}].` : '';
+    const relay = ask
+      ? ' cezar already put its open question to the user as a card in this chat, and the answer goes back to the task: do not relay it again.'
+      : askId ? ` Its open question's id is "${askId}": a card that asks it for the task declares "about":[{"task":"${projectId}/${run.id}","ask":"${askId}"}].` : '';
     const line = `${card} "${title}": ${state}${clipped ? ' Its final message is on the card; `cez-manager task` reads the rest.' : ''}${relay}`;
     // The follow-up acts on what the task said, so it gets the words, not just the state.
     const excerpt = final ? (final.length > FOLLOWUP_EXCERPT_LIMIT ? `${final.slice(0, FOLLOWUP_EXCERPT_LIMIT)}…` : final) : undefined;
@@ -3811,7 +3851,12 @@ export class ManagerEngine {
     }
     store.updateState(id, (current) => ({
       ...current,
-      follows: current.follows[follow] ? { ...current.follows, [follow]: { ...current.follows[follow], turns: [...recent, this.iso()] } } : current.follows,
+      follows: current.follows[follow] ? { ...current.follows, [follow]: {
+        ...current.follows[follow],
+        turns: [...recent, this.iso()],
+        // This wait is the manager's now: For you reads it (`managerHandlesWait`).
+        ...(plainWait ? { handedOff: [...(current.follows[follow].handedOff ?? []).filter((ledger) => ledger !== event.ledger), event.ledger].slice(-HANDED_OFF_LIMIT) } : {}),
+      } } : current.follows,
       followups: [...current.followups.filter((entry) => entry.ledger !== event.ledger), { ledger: event.ledger, line: followup, ...(goal ? { goalId: goal.id } : {}) }].slice(-PENDING_FOLLOWUP_LIMIT),
     }));
     this.scheduleFollowup(id);
