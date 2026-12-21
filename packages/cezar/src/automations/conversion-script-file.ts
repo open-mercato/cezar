@@ -1,8 +1,8 @@
-import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { closeSync, fstatSync, openSync, readSync, realpathSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { AutomationConversionScriptFileStatus } from '@open-mercato/cezar-contract';
+import { execFileSync } from '../core/process-launch.ts';
 
 const SCRIPT_FILE_MAX_BYTES = 64 * 1024;
 
