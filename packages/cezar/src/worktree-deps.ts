@@ -12,7 +12,7 @@
 // only to a tree that would install exactly the same thing itself. Root and workspace lifecycle
 // scripts are stripped before the install (they are repository code that could write anything into
 // the shared tree); dependencies' own install scripts run, as the lockfile's integrity hashes pin
-// them. Clones only — APFS clonefile (`cp -c`) or `cp --reflink=always` — never hardlinks or
+// them. Clones only — APFS clonefile(2) (`cp -c` as fallback) or `cp --reflink=always` — never hardlinks or
 // symlinks, which would share writable inodes with the cache. Every clone and install lands in
 // `<cache>/.staging/` and is renamed into place only when complete; a killed process leaves its
 // staging there (never in a worktree), swept by `sweepStaleDepsStaging`. Best-effort: any miss or
@@ -334,12 +334,41 @@ function cloneFn(opts: CloneDepsOptions): { clone: CloneFn; method: 'clonefile' 
   const tool = cloneCommand(opts.platform ?? process.platform);
   if (!tool) return undefined;
   if (opts.clone) return { clone: opts.clone, method: tool.method };
+  const platform = opts.platform ?? process.platform;
   return {
     method: tool.method,
-    clone: async (src, dest, timeoutMs) => {
+    clone: (src, dest, timeoutMs) => oneCloneAtATime(async () => {
+      if (platform === 'darwin' && await cloneDirectoryTree(src, dest, timeoutMs)) return;
+      await rm(dest, { recursive: true, force: true }); // whatever a failed directory clone left
       await execFileAsync('cp', tool.args(src, dest), { timeout: timeoutMs, killSignal: 'SIGKILL' });
-    },
+    }),
   };
+}
+
+/** One clonefile(2) of the whole directory, through JXA (osascript ships with macOS; Node has no
+ *  binding). `cp -c -R` clones file by file: 32 s of system CPU for a 132k-entry pnpm tree, 2 s this way. */
+const CLONE_DIR_JXA = `function run(argv) {
+  ObjC.bindFunction('clonefile', ['int', ['char *', 'char *', 'unsigned int']]);
+  if ($.clonefile(argv[0], argv[1], 1) !== 0) throw new Error('clonefile failed');
+}`;
+
+/** True when the tree was cloned; false sends the caller to `cp -c -R` (not APFS, no osascript). */
+async function cloneDirectoryTree(src: string, dest: string, timeoutMs: number): Promise<boolean> {
+  try {
+    await execFileAsync('osascript', ['-l', 'JavaScript', '-e', CLONE_DIR_JXA, src, dest], { timeout: timeoutMs, killSignal: 'SIGKILL' });
+    return isDir(dest);
+  } catch {
+    return false;
+  }
+}
+
+/** Clones are kernel-heavy and every created entry is an fsevent: tasks launched together queue
+ *  here instead of running three `cp`s at once. */
+let cloneQueue: Promise<unknown> = Promise.resolve();
+function oneCloneAtATime(job: () => Promise<void>): Promise<void> {
+  const next = cloneQueue.then(job);
+  cloneQueue = next.catch(() => undefined);
+  return next;
 }
 
 /** Clone `<tree>/<rel>/node_modules` for every rel into cache-side staging, then rename them all in.

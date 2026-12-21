@@ -8,6 +8,7 @@ import {
   dirSizeForBackground,
   forgetDirSize,
   formatBytes,
+  knownDirSize,
   probeDiskSpace,
   volumeOf,
   type DiskSpace,
@@ -115,6 +116,9 @@ export interface DiskGuardDeps {
   volume?: (path: string) => string | undefined;
   /** Cached size of a directory, awaiting one `du` only when nothing is cached. */
   size?: (dir: string) => Promise<number | undefined>;
+  /** A candidate tree's size as already known (its folder's scan), never starting a `du`: the tree
+   *  is about to be removed, and a stale entry used to spawn one `du` per candidate, unbounded. */
+  treeSize?: (path: string) => number | undefined;
   /** Reclaim these runs' trees; returns the ids reclaimed. Defaults to `reclaimSelectedWorktrees`.
    *  `diskShort`: the candidate's volume is below its floor (not merely over `maxWorktreesGb`). */
   reclaim?: (project: GuardProject, ids: readonly string[], opts: { diskShort: boolean }) => Promise<string[]>;
@@ -166,6 +170,7 @@ export async function runDiskGuard(deps: DiskGuardDeps): Promise<DiskGuardPass> 
   const probe = deps.probe ?? probeDiskSpace;
   const volumeKey = deps.volume ?? volumeOf;
   const size = deps.size ?? defaultSize;
+  const treeSize = deps.treeSize ?? knownDirSize;
   const reclaim = deps.reclaim ?? defaultReclaim;
   const onReclaimed = deps.reclaimed ?? defaultReclaimed;
   const now = deps.now ?? Date.now;
@@ -216,7 +221,7 @@ export async function runDiskGuard(deps: DiskGuardDeps): Promise<DiskGuardPass> 
       remaining = remaining.filter((candidate) => candidate !== picked);
       const project = opened.get(picked.projectId)!;
       const path = project.store.listRuns().find((run) => run.id === picked.runId)?.worktreePath;
-      const bytes = path ? await size(path).catch(() => undefined) : undefined;
+      const bytes = path ? treeSize(path) : undefined;
       const diskShort = picked.volume !== undefined && guardTriggers(state(), thresholds).shortVolumes.has(picked.volume);
       const done = await reclaim(project, [picked.runId], { diskShort }).catch(() => [] as string[]);
       if (!done.includes(picked.runId)) continue;

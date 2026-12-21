@@ -56,6 +56,7 @@ function world(opts: {
     probe: () => ({ freeBytes: free, totalBytes: opts.totalBytes ?? 100 * GIB }),
     volume: () => 'vol',
     size: async (dir) => sizeOf(dir),
+    treeSize: (path) => sizeOf(path),
     reclaim: async (_project, ids) => {
       const out: string[] = [];
       for (const id of ids) {
@@ -127,6 +128,19 @@ describe('runDiskGuard', () => {
     expect(pass.reclaimed.map((r) => r.runId)).toEqual(['oldest', 'middle']);
     expect(pass.status.warning).toBeUndefined();
     expect(pass.status.lastAction).toEqual({ at: '2026-11-19T12:00:00.000Z', reclaimed: 2, freedBytes: 4 * GIB });
+  });
+
+  it('sizes only worktrees folders: a candidate tree it is about to remove never gets a du', async () => {
+    const w = world({
+      runs: [run('a', 'done', '2026-01-01T00:00:00Z'), run('b', 'done', '2026-02-01T00:00:00Z')],
+      sizes: { a: 2 * GIB, b: 2 * GIB },
+      freeBytes: GIB,
+    });
+    const size = vi.fn(w.deps.size!);
+    const { treeSize: _known, ...deps } = w.deps;
+    const pass = await runDiskGuard({ ...deps, size });
+    expect(pass.reclaimed.map((r) => r.runId)).toEqual(['a', 'b']);
+    expect(size.mock.calls.map(([dir]) => dir)).toEqual([join('/repo', '.ai/cezar/worktrees')]);
   });
 
   it('reclaims for the worktrees total, subtracting cached sizes', async () => {
