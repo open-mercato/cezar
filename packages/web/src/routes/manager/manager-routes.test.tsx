@@ -1997,6 +1997,39 @@ describe('/manager/:id', () => {
       await waitFor(() => expect(patches()).toContainEqual({ failback: 'manual' }))
     })
 
+    it('removes any row from the list in one PATCH, #1 included, but never the last one', async () => {
+      seedChat({ runner: 'claude', model: 'opus', backups: [{ runner: 'codex', model: 'gpt-5.5' }, { runner: 'opencode' }] })
+      renderAt('/manager/global')
+      fireEvent.click(await screen.findByRole('button', { name: 'Manager settings' }))
+      fireEvent.click(within(await waitFor(() => document.querySelector<HTMLElement>('[data-slot="manager-settings-menu"]')!)).getByRole('button', { name: 'Manager agent…' }))
+      const dialog = await screen.findByRole('dialog', { name: 'Manager agent' })
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Remove agent #2' }))
+      await waitFor(() => expect(patches()).toContainEqual({
+        runner: 'claude', agentProfile: null, model: 'opus', effort: null,
+        backups: [{ runner: 'opencode' }],
+      }))
+      await waitFor(() => expect(dialog.querySelectorAll('[data-slot="manager-chain-row"]')).toHaveLength(2))
+      // #1 removed: the next row becomes primary; the last row has no remove control.
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Remove agent #1' }))
+      await waitFor(() => expect(patches()).toContainEqual({
+        runner: 'opencode', agentProfile: null, model: null, effort: null, backups: [],
+      }))
+      await waitFor(() => expect(dialog.querySelectorAll('[data-slot="manager-chain-row"]')).toHaveLength(1))
+      expect(dialog.querySelector('[data-slot="manager-chain-remove"]')).toBeNull()
+    })
+
+    it('the only agent has no remove control and says why', async () => {
+      seedChat({ runner: 'claude' })
+      renderAt('/manager/global')
+      fireEvent.click(await screen.findByRole('button', { name: 'Manager settings' }))
+      fireEvent.click(within(await waitFor(() => document.querySelector<HTMLElement>('[data-slot="manager-settings-menu"]')!)).getByRole('button', { name: 'Manager agent…' }))
+      const dialog = await screen.findByRole('dialog', { name: 'Manager agent' })
+      expect(dialog.querySelector('[data-slot="manager-chain-remove"]')).toBeNull()
+      fireEvent.click(dialog.querySelector<HTMLElement>('[data-slot="manager-chain-row"]')!)
+      expect(dialog.querySelector('[data-action="manager-chain-remove"]')).toBeNull()
+      expect(within(dialog).getByText('The Manager needs one agent to reply.')).toBeTruthy()
+    })
+
     it('a backup answering shows a quiet (i) whose popover explains it and switches back', async () => {
       seedChat({
         backups: [{ runner: 'codex' }],

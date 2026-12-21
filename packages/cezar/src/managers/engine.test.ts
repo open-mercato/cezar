@@ -9278,6 +9278,27 @@ describe('ManagerEngine', () => {
       expect(store.get(id)).not.toHaveProperty('backups');
     });
 
+    it('removing the answering backup hands the next turn to #1, and the removal survives a reload', async () => {
+      const engine = makeEngine({ now: () => clock });
+      const id = await withBackup(engine);
+      backend.scripts.push(limited, say('Rebased on codex.'));
+      engine.send(id, 'rebase the stack');
+      await settled(engine);
+      expect((await engine.summary(id))?.activeAgent).toMatchObject({ agent: { slot: 1, runner: 'codex' } });
+      await engine.update(id, { backups: [] });
+      expect((await engine.summary(id))).not.toHaveProperty('activeAgent');
+      expect(new ManagerStore(() => undefined).get(id)).not.toHaveProperty('backups');
+    });
+
+    it('removing #1 promotes the backup, and the removal survives a reload', async () => {
+      const engine = makeEngine();
+      const id = await withBackup(engine);
+      await engine.update(id, { runner: 'codex', model: 'gpt-5.5', effort: 'medium', backups: [] });
+      const reloaded = new ManagerStore(() => undefined).get(id);
+      expect(reloaded).toMatchObject({ runner: 'codex', model: 'gpt-5.5', effort: 'medium' });
+      expect(reloaded).not.toHaveProperty('backups');
+    });
+
     it('a usage limit on #1 hands the same message to #2, says so, and shares the limit with tasks', async () => {
       const engine = makeEngine({ now: () => clock });
       const id = await withBackup(engine);
