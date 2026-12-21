@@ -52,6 +52,19 @@ describe('buildAttentionList', () => {
     expect(items.find((item) => item.questionKey === 'm:mgr:note')?.preview).toBeUndefined();
   });
 
+  it('leaves a managed task waiting on no question to its manager: no row, no count', () => {
+    const asked = { requestId: 'q1', askedAt: ago(5), questions: [{ header: 'Next', question: 'Which way?', options: [] }] };
+    const list = buildAttentionList(sources({
+      followed: (_projectId, record) => record.id !== 'mine',
+      projects: [{ id: 'app', runs: [
+        run('managed', { status: 'waiting', waitingSince: ago(5) }),
+        run('managed-asking', { status: 'waiting', askParked: true, waitingSince: ago(5), asks: [asked] } as Partial<RunRecord>),
+        run('mine', { status: 'waiting', waitingSince: ago(5) }),
+      ] }],
+    }));
+    expect(list.items.filter((item) => item.kind === 'task').map((item) => item.runId).sort()).toEqual(['managed-asking', 'mine']);
+  });
+
   it('drops a parked task whose question was answered after the park began, before and after a restart (item-226b11)', () => {
     const answeredAsk = { requestId: 'q1', askedAt: ago(60), questions: [{ header: 'Post', question: 'Post it?', options: [] }], closed: { reason: 'answered' as const, at: ago(30) } };
     const list = buildAttentionList(sources({ projects: [{ id: 'app', runs: [

@@ -95,11 +95,19 @@ describe('a followed task waiting on prose surfaces as a question', () => {
     } as unknown as RunRecord;
     engine.taskChanged('alpha', join(home, 'data'), current, () => undefined);
     expect(surfaced).toHaveLength(asked);
+    // The task's question reaches the chat as an answerable card linked to it, not a "waiting for your reply" status.
+    const cards = store.messages(id).filter((message) => message.kind === 'assistant' && message.ask);
+    expect(cards).toHaveLength(1);
+    const card = cards[0]?.kind === 'assistant' ? cards[0] : undefined;
+    expect(card?.ask?.about).toEqual([{ task: 'alpha/new-run', ask: 'cezar-next-step' }]);
+    expect(card?.ask?.questions[0]?.question).toBe('How should it go on?');
+    expect(card?.ask?.questions[0]?.options.map((option) => option.label)).toEqual(['Continue with the next step', 'Finish the task now']);
+    expect(card?.text).not.toContain('waiting for your reply');
     const followups = store.state(id).followups.map((entry) => entry.line).join('\n');
-    expect(followups).toContain('"about":[{"task":"alpha/new-run","ask":"cezar-next-step"}]');
+    expect(followups).toContain('do not relay it again');
   });
 
-  it('posts the ordinary report when the task cannot raise a card', async () => {
+  it('a wait with no question is a quiet line for the manager, never "needs you"', async () => {
     raises = false;
     const created = await engine.create({ instructions: 'Watch my tasks', projects: 'all', cronMinutes: 0 });
     if ('error' in created) throw new Error(created.error);
@@ -110,7 +118,14 @@ describe('a followed task waiting on prose surfaces as a question', () => {
     expect(surfaced.at(-1)).toBe('alpha/new-run');
     const reports = store.messages(id).filter((message) => message.kind === 'assistant' && message.taskReport);
     expect(reports).toHaveLength(1);
-    expect(reports[0]?.kind === 'assistant' ? reports[0].text : '').toContain('waiting for your reply');
+    const report = reports[0]?.kind === 'assistant' ? reports[0] : undefined;
+    expect(report?.text).not.toContain('waiting for your reply');
+    expect(report?.text).not.toContain('Needs you');
+    expect(report?.important).toBeUndefined();
+    expect(report?.headline).toBeUndefined();
+    expect(report?.ask).toBeUndefined();
+    // The manager still wakes to decide.
+    expect(store.state(id).followups.map((entry) => entry.line).join('\n')).toContain('its turn ended without a question for you');
   });
 
   it('never asks an unfollowed task, nor one in another project', async () => {

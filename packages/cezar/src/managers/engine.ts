@@ -190,7 +190,7 @@ import { ExistingWorkChat } from './existing-work-chat.ts';
 import { cachedGoalPrContext, loadGoalPrContext } from './goal-prs.ts';
 import { effectiveMergeProposals, goalRunRefs, resolveGoalTasks } from './routines.ts';
 import { claudeAutoMemory, memoryCompaction, memoryResponse, persistMemoryResult, readMemory, removeMemoryEntry, renderMemory, setMemoryEntry, writeMemory, type MemoryFile } from './memory.ts';
-import { buildSnapshot, findRun, gateAttention, settledKey, openTaskAskId, prTie, runPrNumber, taskDetailRows, taskEventOf, type ManagerGithubFacts, type ManagerProjectSource, type TaskEvent } from './snapshot.ts';
+import { buildSnapshot, findRun, gateAttention, settledKey, openTaskAsk, openTaskAskId, prTie, runPrNumber, taskDetailRows, taskEventOf, type ManagerGithubFacts, type ManagerProjectSource, type TaskEvent } from './snapshot.ts';
 import { isUnmarkedWait } from '../workflows/unmarked-turn.ts';
 import { askWithTaskDrafts, isReviewQuestion, taskDraftReference, type DraftsSource } from '../runs/task-drafts.ts';
 import {
@@ -3757,21 +3757,28 @@ export class ManagerEngine {
     const detail = firstLine(event.detail, REPORT_REASON_LIMIT);
     const resumes = event.state === 'failed' && run.autoResumeAt ? resumeLabel(run.autoResumeAt, undefined) : undefined;
     const under = root ? ` (dispatched under "${root.titleSummary ?? root.title ?? root.id}")` : '';
-    // A wait with no question is a turn that ended: its last message is what the user answers.
-    const why = detail ?? (event.state === 'needs-you' ? 'waiting for your reply' : undefined);
-    const state = `${TASK_STATE_LINE[event.state]}${under}${why ? `: ${why}` : '.'}${resumes ? ` It resumes on its own at ${resumes}.` : ''}`;
+    // A turn that ended asking nothing is the manager's to settle: a quiet line, never "needs you".
+    const plainWait = event.state === 'needs-you' && isUnmarkedWait(run);
+    const state = plainWait
+      ? `Waiting${under}: its turn ended without a question for you.`
+      : `${TASK_STATE_LINE[event.state]}${under}${detail ? `: ${detail}` : '.'}${resumes ? ` It resumes on its own at ${resumes}.` : ''}`;
     const final = event.state === 'done' || event.state === 'review' || event.state === 'needs-you' ? finalAssistantText(dataDir, run.id) : undefined;
     const clipped = final && final.length > TASK_REPORT_TEXT_LIMIT ? `${final.slice(0, TASK_REPORT_TEXT_LIMIT)}…` : final;
-    const important = event.state === 'failed' || event.state === 'needs-you';
+    const important = event.state === 'failed' || (event.state === 'needs-you' && !plainWait);
     const switched = run.agentSwitch?.summary;
     const text = `${card}\n\n**${state}**${switched ? `\n\n${switched}` : ''}${clipped ? `\n\n${clipped}` : ''}`;
     const headline = important ? `${title}: ${TASK_STATE_LINE[event.state].toLowerCase()}${detail ? ` (${detail})` : ''}`.slice(0, HEADLINE_LIMIT) : undefined;
     const taskReport = { projectId, runId: run.id, state: event.state, ...(root ? { rootRunId: root.id } : {}), ...(goal && title ? { title: title.slice(0, 200) } : {}) };
+    // The task's own question card, copied here so the user answers it in this chat; `about.ask` sends the answer back.
+    const asked = event.state === 'needs-you' ? openTaskAsk(run) : undefined;
+    const ask = asked && asked.questions.length > 0
+      ? { about: [{ task: `${projectId}/${run.id}`, ask: asked.cardId ?? asked.requestId }], questions: asked.questions }
+      : undefined;
     if (goal && this.deps.goalsStore) {
       // A goal's task reports in that goal's chat; the main chat gets a pointer only when it needs the user (item-f3b833).
       this.publishGoal(id, goal.id, {
         id: messageId, seq: this.deps.goalsStore.nextSeq(id, goal.id), at: this.iso(), kind: 'assistant', turn: 'watch', text,
-        streaming: false, commands: [], taskReport, ...(headline ? { important: true, headline } : {}),
+        streaming: false, commands: [], taskReport, ...(ask ? { ask } : {}), ...(headline ? { important: true, headline } : {}),
       }, true);
       if (headline) {
         this.postDirect(id, {
@@ -3787,11 +3794,14 @@ export class ManagerEngine {
         this.emitChange(id);
       }
     } else {
-      this.postDirect(id, { messageId, turn: 'watch', text, ...(headline ? { headline } : {}), fields: { taskReport }, attentionKeys: event.attentionKeys });
+      const written = this.postDirect(id, { messageId, turn: 'watch', text, ...(headline ? { headline } : {}), fields: { taskReport, ...(ask ? { ask } : {}) }, attentionKeys: event.attentionKeys });
+      if (ask && written.kind === 'assistant') this.askChanged(id, written, false);
     }
     const askId = event.state === 'needs-you' ? openTaskAskId(run) : undefined;
     // The id a relayed card names, so the inbox shows one question, not two (Questions inbox spec).
-    const relay = askId ? ` Its open question's id is "${askId}": a card that asks it for the task declares "about":[{"task":"${projectId}/${run.id}","ask":"${askId}"}].` : '';
+    const relay = ask
+      ? ' cezar already put its open question to the user as a card in this chat, and the answer goes back to the task: do not relay it again.'
+      : askId ? ` Its open question's id is "${askId}": a card that asks it for the task declares "about":[{"task":"${projectId}/${run.id}","ask":"${askId}"}].` : '';
     const line = `${card} "${title}": ${state}${clipped ? ' Its final message is on the card; `cez-manager task` reads the rest.' : ''}${relay}`;
     // The follow-up acts on what the task said, so it gets the words, not just the state.
     const excerpt = final ? (final.length > FOLLOWUP_EXCERPT_LIMIT ? `${final.slice(0, FOLLOWUP_EXCERPT_LIMIT)}…` : final) : undefined;
