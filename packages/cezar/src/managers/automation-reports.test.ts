@@ -143,6 +143,8 @@ describe('automation reports', () => {
   });
 
   it('keeps what follows a table that opens the message and does not fit', () => {
+    // A left-out table and a cut tail each get their ellipsis; the text between them stays.
+    expect(condenseRunText('A.\nB.\nC.\n| a |\n|---|\n| b |\nD.\nE.')).toBe('A.\nB.\nC.\n\n…\n\nD.\n…');
     const long = '| A |\n|---|\n| 1 |\n| 2 |\n| 3 |';
     expect(condenseRunText(`${long}\n\nFiled two notes.\nSkipped one.`)).toBe('…\n\nFiled two notes.\nSkipped one.');
     // A row over the line limit is never cut mid-row.
