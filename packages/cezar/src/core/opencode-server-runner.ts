@@ -1062,6 +1062,7 @@ class OpencodeSession implements AgentSession {
     this.opts.onUiEvent?.({
       type: 'ask.requested',
       requestId: `opencode-permission-${head.id}`,
+      source: 'permission',
       questions: [{
         header: 'Permission',
         question: `OpenCode asks for ${permissionSubject(head.props)}. Allow it?`,

@@ -28,6 +28,7 @@ describe('a followed task waiting on prose surfaces as a question', () => {
   let store: ManagerStore;
   let engine: ManagerEngine;
   const surfaced: string[] = [];
+  let raises = true;
   const previous = process.env.CEZ_HOME;
   const at = (offset: number) => new Date(Date.now() + offset).toISOString();
   const waiting = { id: 'new-run', title: 'Synthetic task', status: 'waiting', workflow: 'quick-task', createdAt: at(0), steps: [], tokensUsed: 0 } as unknown as RunRecord;
@@ -38,6 +39,7 @@ describe('a followed task waiting on prose surfaces as a question', () => {
     home = mkdtempSync(join(tmpdir(), 'cez-unmarked-relay-'));
     process.env.CEZ_HOME = home;
     surfaced.length = 0;
+    raises = true;
     current = waiting;
     store = new ManagerStore(() => undefined);
     engine = new ManagerEngine({
@@ -55,7 +57,7 @@ describe('a followed task waiting on prose surfaces as a question', () => {
       retryDelayMs: 0,
       surfaceUnmarkedWait: (projectId, runId) => {
         surfaced.push(`${projectId}/${runId}`);
-        return true;
+        return raises;
       },
       request: async (path) => path.endsWith('/runs') ? Response.json({ id: 'new-run' }, { status: 201 }) : Response.json({ ok: true }),
     });
@@ -75,11 +77,11 @@ describe('a followed task waiting on prose surfaces as a question', () => {
     expect(engine.followsTask('alpha', 'new-run')).toBe(true);
     expect(engine.followsTask('alpha', 'other-run')).toBe(false);
 
+    // The follow's own catch-up already asked once, for the wait it found.
+    await expect.poll(() => surfaced.length).toBe(1);
     current = { ...waiting, waitingSince: at(1_000) } as RunRecord;
     engine.taskChanged('alpha', join(home, 'data'), current, () => undefined);
-    // The follow's own catch-up already asked once; the change asks again, idempotent on the task side.
-    expect(surfaced.length).toBeGreaterThan(0);
-    expect(new Set(surfaced)).toEqual(new Set(['alpha/new-run']));
+    expect(surfaced).toEqual(['alpha/new-run', 'alpha/new-run']);
     const asked = surfaced.length;
     expect(store.messages(id).filter((message) => message.kind === 'assistant' && message.taskReport)).toHaveLength(0);
 
@@ -95,5 +97,27 @@ describe('a followed task waiting on prose surfaces as a question', () => {
     expect(surfaced).toHaveLength(asked);
     const followups = store.state(id).followups.map((entry) => entry.line).join('\n');
     expect(followups).toContain('"about":[{"task":"alpha/new-run","ask":"cezar-next-step"}]');
+  });
+
+  it('posts the ordinary report when the task cannot raise a card', async () => {
+    raises = false;
+    const created = await engine.create({ instructions: 'Watch my tasks', projects: 'all', cronMinutes: 0 });
+    if ('error' in created) throw new Error(created.error);
+    const id = created.id;
+    await engine.createTask(id, { projectId: 'alpha', task: 'Synthetic task' });
+    current = { ...waiting, waitingSince: at(1_000) } as RunRecord;
+    engine.taskChanged('alpha', join(home, 'data'), current, () => undefined);
+    expect(surfaced.at(-1)).toBe('alpha/new-run');
+    const reports = store.messages(id).filter((message) => message.kind === 'assistant' && message.taskReport);
+    expect(reports).toHaveLength(1);
+    expect(reports[0]?.kind === 'assistant' ? reports[0].text : '').toContain('waiting for your reply');
+  });
+
+  it('never asks an unfollowed task, nor one in another project', async () => {
+    const created = await engine.create({ instructions: 'Watch my tasks', projects: 'all', cronMinutes: 0 });
+    if ('error' in created) throw new Error(created.error);
+    engine.taskChanged('alpha', join(home, 'data'), { ...waiting, id: 'other-run', waitingSince: at(1_000) } as RunRecord, () => undefined);
+    expect(surfaced).toEqual([]);
+    expect(engine.followsTask('beta', 'new-run')).toBe(false);
   });
 });

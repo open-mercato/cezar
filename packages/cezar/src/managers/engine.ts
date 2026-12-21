@@ -477,6 +477,10 @@ const withoutHeard = (pending: PendingFollowup[], heard: PendingFollowup[]): Pen
 };
 
 const followKey = (projectId: string, runId: string): string => `${projectId}/${runId}`;
+/** The one reading of "a manager follows this task or its dispatch root", for `followsTask` and `deliverFollowed` alike. */
+const followsIn = (follows: Record<string, unknown>, projectId: string, runId: string, rootRunId?: string): boolean =>
+  follows[followKey(projectId, runId)] !== undefined
+  || (rootRunId !== undefined && follows[followKey(projectId, rootRunId)] !== undefined);
 const prWatchHubKey = (projectId: string, pr: number): string => `${projectId}#${pr}`;
 
 /** A `cez task notify` card's bold line, per kind. */
@@ -3605,8 +3609,7 @@ export class ManagerEngine {
     return this.deps.store.list().some((manager) => {
       if (!connectedTo(manager, projectId)) return false;
       const { follows } = this.deps.store.state(manager.id);
-      return follows[followKey(projectId, runId)] !== undefined
-        || (rootRunId !== undefined && follows[followKey(projectId, rootRunId)] !== undefined);
+      return followsIn(follows, projectId, runId, rootRunId);
     });
   }
 
@@ -3626,7 +3629,7 @@ export class ManagerEngine {
       const rootId = run.dispatch?.parentRunId ? run.dispatch.rootRunId : run.id;
       // A wait on prose has nothing to relay: the task raises a card first, and that change reports
       // (with the ask id) through this same path. Older waits than the follow surface too.
-      const followed = followers.some(({ follows }) => follows[followKey(projectId, run.id)] || follows[followKey(projectId, rootId)]);
+      const followed = followers.some(({ follows }) => followsIn(follows, projectId, run.id, rootId));
       if (followed && isUnmarkedWait(run) && this.deps.surfaceUnmarkedWait?.(projectId, run.id)) continue;
       for (const { manager, follows } of followers) {
         const key = follows[followKey(projectId, run.id)]

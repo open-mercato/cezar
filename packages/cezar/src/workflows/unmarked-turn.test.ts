@@ -4,10 +4,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AgentEvent, AgentRunResult, AgentRunSpec, SessionOptions } from '../core/agent-runner.ts';
-import type { ContentBlock } from '../core/agent-runner.ts';
+import type { AgentEvent, AgentRunResult, AgentRunSpec, ContentBlock, SessionOptions } from '../core/agent-runner.ts';
 import { RunStore, type RunRecord } from '../runs/store.ts';
-import { RunManager } from './run.ts';
+import { MAX_AUTO_CONTINUES, RunManager } from './run.ts';
 import type { WorkflowDef } from './types.ts';
 import { isUnmarkedWait, UNMARKED_CONTINUE_LABEL, UNMARKED_TURN_CARD_ID, UNMARKED_TURN_NUDGE, unmarkedTurnAsk } from './unmarked-turn.ts';
 
@@ -15,54 +14,68 @@ const run = promisify(execFile);
 const GIT_ID = ['-c', 'user.name=test', '-c', 'user.email=test@local'];
 
 /**
- * A scripted session: turn N is `script[N]`, emitted on start and after each delivered message.
- * A string is the turn's text; `{ ask }` raises a native `ask.requested` instead (codex, opencode).
+ * A scripted session. Turn N (counted across sessions, so a Continue picks up the script) is
+ * `script[N]`: a string is the turn's text, `{ ask }` a native `ask.requested`. Each backend gets
+ * the session shape its real runner has: codex streams text deltas, cursor's print mode is
+ * one-shot (refuses messages, ends its process after the turn), the rest take messages.
  */
-type Turn = string | { ask: string };
+type Turn = string | { ask: string; source?: 'permission' };
 const scripted = vi.hoisted(() => ({
-  script: [] as Array<string | { ask: string }>,
+  script: [] as Array<string | { ask: string; source?: 'permission' }>,
+  turn: 0,
   received: [] as string[],
+  prompts: [] as string[],
+  hold: undefined as Promise<void> | undefined,
 }));
 
 vi.mock('../core/runner-factory.ts', () => ({
   createRunner: (backend: string) => ({
     backend,
     run: async () => ({ text: '', toolCalls: [], tokensUsed: 0 }),
-    startSession: (_spec: AgentRunSpec, onEvent?: (event: AgentEvent) => void, opts?: SessionOptions) => {
+    startSession: (spec: AgentRunSpec, onEvent?: (event: AgentEvent) => void, opts?: SessionOptions) => {
+      const oneShot = backend === 'cursor';
+      scripted.prompts.push(spec.userPrompt ?? '');
       let open = true;
-      let turn = 0;
       let resolve!: (result: AgentRunResult) => void;
       const result = new Promise<AgentRunResult>((done) => { resolve = done; });
-      const play = () => setTimeout(() => {
+      const close = () => {
         if (!open) return;
-        const next = scripted.script[turn++];
-        if (next === undefined) return;
-        if (typeof next !== 'string') {
-          opts?.onUiEvent?.({ type: 'ask.requested', requestId: `native-${turn}`, questions: [{ header: 'Pick', question: next.ask, options: [{ label: 'Yes' }, { label: 'No' }] }] });
-          return;
-        }
-        onEvent?.({ type: 'text', text: next });
-        onEvent?.({ type: 'turn-end' });
+        open = false;
+        resolve({ text: '', toolCalls: [], tokensUsed: 0 });
+      };
+      const play = () => setTimeout(() => {
+        void (scripted.hold ?? Promise.resolve()).then(() => {
+          if (!open) return;
+          const next = scripted.script[scripted.turn++];
+          if (next === undefined) return;
+          if (typeof next !== 'string') {
+            opts?.onUiEvent?.({ type: 'ask.requested', requestId: `native-${scripted.turn}`, ...(next.source ? { source: next.source } : {}), questions: [{ header: 'Pick', question: next.ask, options: [{ label: 'Yes' }, { label: 'No' }] }] });
+            return;
+          }
+          if (backend === 'codex' && next.length > 4) {
+            onEvent?.({ type: 'text', text: next.slice(0, 4) });
+            onEvent?.({ type: 'text', text: next.slice(4) });
+          } else {
+            onEvent?.({ type: 'text', text: next });
+          }
+          onEvent?.({ type: 'turn-end' });
+          // Print mode: the turn's `result` frame comes first, then the process exits.
+          if (oneShot) setTimeout(close, 30);
+        });
       }, 5);
-      setTimeout(() => onEvent?.({ type: 'session', sessionId: 'sess-1' }), 0);
+      setTimeout(() => onEvent?.({ type: 'session', sessionId: `sess-${scripted.prompts.length}` }), 0);
       play();
       return {
         result,
+        ...(oneShot ? { acceptsMessages: false } : {}),
         sendMessage: (content: ContentBlock[]) => {
-          if (!open) return false;
+          if (!open || oneShot) return false;
           scripted.received.push(content.map((block) => (block.type === 'text' ? block.text : '')).join(''));
           play();
           return true;
         },
-        end: () => {
-          if (!open) return;
-          open = false;
-          resolve({ text: '', toolCalls: [], tokensUsed: 0 });
-        },
-        interrupt: () => {
-          open = false;
-          resolve({ text: '', toolCalls: [], tokensUsed: 0 });
-        },
+        end: close,
+        interrupt: close,
         get open() { return open; },
       };
     },
@@ -73,16 +86,24 @@ vi.mock('../core/runner-factory.ts', () => ({
 const DEF: WorkflowDef = { name: 'quick-task', source: 'built-in', steps: [{ id: 'task', name: 'Task', prompt: '{{task}}' }] };
 const MANAGER = { id: 'mgr-1', name: 'Synthetic manager' };
 const PROSE = 'I looked at the parser. The next step would be to split the tokenizer.';
-const RUNNERS = ['claude', 'codex', 'cursor', 'antigravity', 'opencode', 'pi'] as const;
+const LIVE_RUNNERS = ['claude', 'codex', 'antigravity', 'opencode', 'pi'] as const;
+const SETTLED = ['done', 'review'];
 
-describe('a managed task never waits on prose (unmarked turns)', { timeout: 20_000 }, () => {
+type Internals = { active: Map<string, { autoContinues?: number; idleClosed?: boolean; session?: { end(): void } }> };
+
+describe('a followed task never waits on prose (unmarked turns)', { timeout: 20_000 }, () => {
   let repoRoot: string;
   let store: RunStore;
   let manager: RunManager;
+  let followed: boolean;
 
   beforeEach(async () => {
     scripted.script = [];
+    scripted.turn = 0;
     scripted.received = [];
+    scripted.prompts = [];
+    scripted.hold = undefined;
+    followed = true;
     repoRoot = mkdtempSync(join(tmpdir(), 'cez-unmarked-'));
     await run('git', ['init', '-q', '-b', 'main'], { cwd: repoRoot });
     writeFileSync(join(repoRoot, 'a.txt'), 'one\n');
@@ -90,6 +111,7 @@ describe('a managed task never waits on prose (unmarked turns)', { timeout: 20_0
     await run('git', [...GIT_ID, 'commit', '-q', '-m', 'base'], { cwd: repoRoot });
     store = RunStore.open(join(repoRoot, '.ai/cezar'));
     manager = new RunManager(store, repoRoot);
+    manager.setFollowedProbe(() => followed);
   });
 
   afterEach(() => {
@@ -101,15 +123,22 @@ describe('a managed task never waits on prose (unmarked turns)', { timeout: 20_0
     rmSync(repoRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
-  const start = (runner: string, script: Turn[], managed = true): string => {
+  const start = (runner: string, script: Turn[], extra: { readOnly?: boolean } = {}): string => {
     scripted.script = script;
-    return manager.startRun(DEF, { task: 'synthetic task', worktree: false, runner: runner as 'claude', ...(managed ? { startedByManager: MANAGER } : {}) }).id;
+    return manager.startRun(DEF, { task: 'synthetic task', worktree: false, runner: runner as 'claude', startedByManager: MANAGER, ...extra }).id;
   };
   const status = (id: string) => store.getRun(id)?.status;
-  const settled = (id: string) => expect.poll(() => status(id), { timeout: 15_000 }).toSatisfy((s) => s === 'done' || s === 'review');
+  const settled = (id: string) => expect.poll(() => status(id), { timeout: 15_000 }).toSatisfy((s) => SETTLED.includes(String(s)));
   const openAsk = (record: RunRecord | undefined) => record?.asks?.find((ask) => !ask.closed);
+  const parkedOnCard = (id: string) => expect.poll(() => store.getRun(id)?.askParked, { timeout: 15_000 }).toBe(true);
+  const idleClose = async (id: string) => {
+    const state = (manager as unknown as Internals).active.get(id)!;
+    state.idleClosed = true;
+    state.session?.end();
+    await expect.poll(() => store.getRun(id)?.idleClosedAt, { timeout: 15_000 }).toBeDefined();
+  };
 
-  describe.each(RUNNERS)('%s', (runner) => {
+  describe.each(LIVE_RUNNERS)('%s', (runner) => {
     it('a prose turn is nudged once, and a CEZ:DONE answer finishes instead of waiting', async () => {
       const id = start(runner, [PROSE, 'All done.\nCEZ:DONE']);
       await settled(id);
@@ -119,7 +148,7 @@ describe('a managed task never waits on prose (unmarked turns)', { timeout: 20_0
 
     it('a second prose turn raises a question card, and its answer resumes the task', async () => {
       const id = start(runner, [PROSE, PROSE, 'Split it.\nCEZ:DONE']);
-      await expect.poll(() => store.getRun(id)?.askParked, { timeout: 15_000 }).toBe(true);
+      await parkedOnCard(id);
       const parked = store.getRun(id);
       expect(parked?.status).toBe('waiting');
       const ask = openAsk(parked);
@@ -137,24 +166,57 @@ describe('a managed task never waits on prose (unmarked turns)', { timeout: 20_0
     it('a real CEZ:ASK parks on its own card with no nudge', async () => {
       const card = JSON.stringify({ questions: [{ header: 'Scope', question: 'Which module first?', options: [{ label: 'Parser' }, { label: 'Lexer' }] }] });
       const id = start(runner, [`Need a call.\nCEZ:ASK ${card}`]);
-      await expect.poll(() => store.getRun(id)?.askParked, { timeout: 15_000 }).toBe(true);
+      await parkedOnCard(id);
       expect(scripted.received).toEqual([]);
       expect(openAsk(store.getRun(id))?.questions[0]?.question).toBe('Which module first?');
     });
   });
 
-  it('a task nobody manages still waits in its own chat (control)', async () => {
-    const id = start('codex', [PROSE], false);
+  it('cursor: a one-shot prose turn settles as before, never parked on a card', async () => {
+    const id = start('cursor', [PROSE]);
+    await settled(id);
+    const record = store.getRun(id);
+    expect(record?.askParked).toBeUndefined();
+    expect(record?.asks ?? []).toHaveLength(0);
+    expect(scripted.received).toEqual([]);
+  });
+
+  it('a manager-started task nobody follows still waits in its own chat', async () => {
+    followed = false;
+    const id = start('codex', [PROSE]);
     await expect.poll(() => status(id), { timeout: 15_000 }).toBe('waiting');
     expect(scripted.received).toEqual([]);
     expect(store.getRun(id)?.asks ?? []).toHaveLength(0);
   });
 
-  it('a task a manager follows gets the same rule', async () => {
-    manager.setFollowedProbe(() => true);
-    const id = start('cursor', [PROSE, 'Done.\nCEZ:DONE'], false);
+  it('a read-only task is left to its quiet settle, never nudged or carded', async () => {
+    const id = start('claude', [PROSE], { readOnly: true });
+    await expect.poll(() => status(id), { timeout: 15_000 }).toBe('waiting');
+    expect(scripted.received).toEqual([]);
+    expect(store.getRun(id)?.asks ?? []).toHaveLength(0);
+  });
+
+  it('past the continue budget the nudge is skipped and the card is raised at once', async () => {
+    let release!: () => void;
+    scripted.hold = new Promise<void>((done) => { release = done; });
+    const id = start('claude', [PROSE]);
+    await expect.poll(() => (manager as unknown as Internals).active.get(id), { timeout: 15_000 }).toBeDefined();
+    (manager as unknown as Internals).active.get(id)!.autoContinues = MAX_AUTO_CONTINUES;
+    release();
+    await parkedOnCard(id);
+    expect(scripted.received).toEqual([]);
+    expect(openAsk(store.getRun(id))?.cardId).toBe(UNMARKED_TURN_CARD_ID);
+  });
+
+  it('a Continue turn goes through the same rule (runContinuation)', async () => {
+    const id = start('claude', ['Done.\nCEZ:DONE', PROSE, PROSE, 'Finished.\nCEZ:DONE']);
     await settled(id);
+    expect(manager.continueRun(id, { text: 'one more change' })).toEqual({ ok: true });
+    await parkedOnCard(id);
     expect(scripted.received).toEqual([UNMARKED_TURN_NUDGE]);
+    const ask = openAsk(store.getRun(id))!;
+    expect(manager.sendMessage(id, [{ type: 'text', text: UNMARKED_CONTINUE_LABEL }], { askRequestId: ask.requestId })).toBe(true);
+    await settled(id);
   });
 
   it('a native ask is recorded as a task question, and the delivered answer closes it', async () => {
@@ -168,10 +230,16 @@ describe('a managed task never waits on prose (unmarked turns)', { timeout: 20_0
     expect(store.getRun(id)?.asks?.find((entry) => entry.requestId === ask.requestId)?.closed?.reason).toBe('answered');
   });
 
-  it('a task already parked on prose surfaces a card once a manager follows it', async () => {
-    let followed = false;
-    manager.setFollowedProbe(() => followed);
-    const id = start('codex', [PROSE, 'Resumed.\nCEZ:DONE'], false);
+  it('a native permission prompt stays out of the relay: no task question is recorded', async () => {
+    const id = start('opencode', [{ ask: 'Allow writing outside the tree?', source: 'permission' }]);
+    await expect.poll(() => store.getRun(id)?.attentionRequest?.questions[0]?.question, { timeout: 15_000 }).toBe('Allow writing outside the tree?');
+    expect(status(id)).toBe('waiting');
+    expect(store.getRun(id)?.asks ?? []).toHaveLength(0);
+  });
+
+  it('a live wait on prose surfaces a card once a manager follows it', async () => {
+    followed = false;
+    const id = start('codex', [PROSE, 'Resumed.\nCEZ:DONE']);
     await expect.poll(() => status(id), { timeout: 15_000 }).toBe('waiting');
     expect(isUnmarkedWait(store.getRun(id)!)).toBe(true);
     expect(manager.surfaceUnmarkedWaits()).toBe(0);
@@ -184,6 +252,38 @@ describe('a managed task never waits on prose (unmarked turns)', { timeout: 20_0
     expect(store.getRun(id)?.attentionRequest?.requestId).toBe(ask.requestId);
     expect(manager.sendMessage(id, [{ type: 'text', text: UNMARKED_CONTINUE_LABEL }], { askRequestId: ask.requestId })).toBe(true);
     await settled(id);
+  });
+
+  it('an idle-parked wait gets a clean card, and answering it reopens the task', async () => {
+    followed = false;
+    const id = start('claude', [`${PROSE}\nCEZ:PR=12`, 'Reopened.\nCEZ:DONE']);
+    await expect.poll(() => status(id), { timeout: 15_000 }).toBe('waiting');
+    await idleClose(id);
+    expect(status(id)).toBe('waiting');
+
+    followed = true;
+    expect(manager.surfaceUnmarkedWaits()).toBe(1);
+    const record = store.getRun(id)!;
+    const ask = openAsk(record)!;
+    expect(record.askParked).toBeUndefined();
+    expect(ask.questions[0]?.question).toContain('split the tokenizer');
+    expect(ask.questions[0]?.question).not.toContain('CEZ:');
+
+    expect(manager.sendMessage(id, [{ type: 'text', text: UNMARKED_CONTINUE_LABEL }], { askRequestId: ask.requestId })).toBe(true);
+    await settled(id);
+    expect(scripted.prompts.at(-1)).toContain(UNMARKED_CONTINUE_LABEL);
+    expect(store.getRun(id)?.asks?.find((entry) => entry.requestId === ask.requestId)?.closed?.reason).toBe('answered');
+  });
+
+  it('a dispatched subtask is never carded, even when its root is followed', async () => {
+    followed = false;
+    const id = start('claude', [PROSE]);
+    await expect.poll(() => status(id), { timeout: 15_000 }).toBe('waiting');
+    await idleClose(id);
+    store.updateRun(id, { dispatch: { rootRunId: 'root-run', parentRunId: 'root-run' } });
+    followed = true;
+    expect(manager.surfaceUnmarkedWaits()).toBe(0);
+    expect(store.getRun(id)?.asks ?? []).toHaveLength(0);
   });
 });
 

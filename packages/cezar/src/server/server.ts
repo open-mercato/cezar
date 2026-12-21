@@ -1,5 +1,6 @@
 import { loadGithubAsset } from './forge/github-assets.ts';
 import { createWebhookRoutes } from './webhooks.ts';
+import { surfaceUnmarkedWaitIn, wireUnmarkedWaits } from './unmarked-waits-wiring.ts';
 import { WebhookCoordinator } from '../webhooks/coordinator.ts';
 import { webhooksEnabled } from '../webhooks/service.ts';
 import { listServerInstances } from '../server-install/state.ts';
@@ -10731,9 +10732,9 @@ export function createAppParts(deps: ServerDeps) {
   void attentionSkips.list().catch(() => {});
   /** The built context of a project as manager cards name it, without building one. */
   const builtContext = (projectId: string): ProjectContext | undefined =>
-    projectId === bootProjectCache || projectId === bootContext.id ? bootContext : contexts.peek(projectId);
+    projectId === (bootProjectCache ?? bootProjectFallback) ? bootContext : contexts.peek(projectId);
   const managerEngine = new ManagerEngine({
-    surfaceUnmarkedWait: (projectId, runId) => (builtContext(projectId)?.manager.surfaceUnmarkedWaits?.(runId) ?? 0) > 0,
+    surfaceUnmarkedWait: (projectId, runId) => surfaceUnmarkedWaitIn({ built: builtContext, load: (id) => contexts.context(id) }, projectId, runId),
     merge: async (projectId, number, input, stillApproved) => {
       const project = (await workspaceProjectSources()).find((entry) => entry.id === projectId && entry.available);
       if (!project || (capabilities().singleProject && projectId !== await resolveBootProject())) {
@@ -11122,9 +11123,12 @@ export function createAppParts(deps: ServerDeps) {
   // A task a manager started or follows reports to it the moment it settles (spec § Followed tasks).
   const watchTasks = (project: ProjectContext) => {
     // A followed task's chat has no reader either: it never parks on prose (unmarked-turn.ts).
-    const cardId = () => (project === bootContext ? bootProjectCache ?? project.id : project.id);
-    project.manager.setFollowedProbe?.((runId) => capabilities().managers !== false
-      && managerEngine.followsTask(cardId(), runId, project.store.getRun(runId)?.dispatch?.rootRunId));
+    const offUnmarked = wireUnmarkedWaits(project, {
+      cardId: () => (project === bootContext ? bootProjectCache ?? bootProjectFallback ?? project.id : project.id),
+      managersOn: () => capabilities().managers !== false,
+      trial: trialMode,
+      followsTask: (projectId, runId, rootRunId) => managerEngine.followsTask(projectId, runId, rootRunId),
+    });
     const off = watchTaskReports({
       projectId: () => (project === bootContext ? resolveBootProject() : project.id),
       dataDir: project.dataDir,
@@ -11132,18 +11136,8 @@ export function createAppParts(deps: ServerDeps) {
       engine: managerEngine,
       enabled: () => capabilities().managers !== false,
     });
-    // Tasks a manager started that parked on prose before this rule: raise their cards now.
-    const sweep = setImmediate(() => {
-      if (capabilities().managers === false) return;
-      try {
-        project.manager.surfaceUnmarkedWaits?.();
-      } catch (error) {
-        console.warn(`[cezar] unmarked waits: ${error instanceof Error ? error.message : String(error)}`);
-      }
-    });
     return () => {
-      clearImmediate(sweep);
-      project.manager.setFollowedProbe?.(undefined);
+      offUnmarked();
       off();
     };
   };
