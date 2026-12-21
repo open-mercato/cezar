@@ -9332,14 +9332,34 @@ describe('ManagerEngine', () => {
       expect(assistants(id)).toEqual([expect.objectContaining({ text: 'The build passes.', agent: expect.objectContaining({ slot: 1, runner: 'codex', model: 'gpt-5.5' }) })]);
     });
 
+    it.each(['streamed', 'terminal'])('keeps a successful %s reply that quotes limit text in a code block', async (delivery) => {
+      const engine = makeEngine({ now: () => clock });
+      const id = await withBackup(engine);
+      const text = [
+        'The docs can use this example:',
+        '```text',
+        "You've hit your 5-hour limit · resets 3:25pm (Etc/UTC)",
+        '```',
+        'The reset time is local to the account.',
+      ].join('\n');
+      backend.scripts.push(delivery === 'streamed' ? say(text) : { resultText: text });
+      engine.send(id, 'Show a sample CLI notice.');
+      await settled(engine);
+      expect(backend.specs).toHaveLength(1);
+      expect(switches(id)).toEqual([]);
+      expect(store.state(id).resume).toBeUndefined();
+      expect(assistants(id)).toEqual([expect.objectContaining({ text, replyTo: [expect.any(String)] })]);
+    });
+
     it('keeps a successful turn that ran commands as the answer even when a limit line appears', async () => {
       const engine = makeEngine({ now: () => clock });
       const id = await withBackup(engine);
+      const text = "PR 1 is open.\nYou've hit your 5-hour limit · resets 3:25pm (Etc/UTC)";
       backend.scripts.push({
         play: (emit) => {
           emit({ type: 'tool-call', id: 'c1', tool: 'Bash', input: { command: 'gh pr view 1' } });
           emit({ type: 'tool-result', toolCallId: 'c1', result: 'open', isError: false });
-          emit({ type: 'text', text: "PR 1 is open.\nYou've hit your 5-hour limit · resets 3:25pm (Etc/UTC)" });
+          emit({ type: 'text', text });
         },
       });
       engine.send(id, 'Check PR 1.');
@@ -9348,7 +9368,7 @@ describe('ManagerEngine', () => {
       expect(switches(id)).toEqual([]);
       expect(store.state(id).resume).toBeUndefined();
       const [reply] = assistants(id);
-      expect(reply).toMatchObject({ text: 'PR 1 is open.' });
+      expect(reply).toMatchObject({ text });
       expect(reply).not.toHaveProperty('resumeAt');
       expect(reply).not.toHaveProperty('error');
       expect(reply?.replyTo).toHaveLength(1);
@@ -9597,6 +9617,51 @@ describe('ManagerEngine', () => {
         expect.objectContaining({ guessed: true, until: hour }),
         expect.objectContaining({ guessed: true, until: hour }),
       ]);
+    });
+
+    it('probes one estimated hold per new user turn and alerts only once before recovery', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        const notifySystem = vi.fn();
+        const engine = makeEngine({ now: () => clock, notifySystem });
+        const id = await withBackup(engine, {
+          backups: [{ runner: 'codex', model: 'gpt-5.5' }, { runner: 'cursor', model: 'auto' }],
+        });
+        const noReset = { fail: 'You’ve hit your usage limit.' };
+        backend.scripts.push(limited, noReset, noReset);
+        engine.send(id, 'Check the build.');
+        await settled(engine);
+        expect(backend.specs).toHaveLength(3);
+
+        clock += 60_000;
+        engine.tick();
+        await settled(engine);
+        expect(backend.specs).toHaveLength(3);
+        backend.scripts.push(noReset);
+        engine.send(id, 'Check the tests.');
+        await settled(engine);
+        expect(backend.specs).toHaveLength(4);
+        expect(backend.specs[3]?.model).toBe('gpt-5.5');
+        expect(store.state(id).resume?.chat?.messageIds).toHaveLength(2);
+        vi.advanceTimersByTime(3_000);
+        expect(notifySystem).toHaveBeenCalledTimes(1);
+
+        backend.scripts.push(say('All three checks pass.'));
+        engine.send(id, 'Check the docs.');
+        await settled(engine);
+        expect(backend.specs).toHaveLength(5);
+        expect(backend.specs[4]?.model).toBe('gpt-5.5');
+        for (const request of ['Check the build.', 'Check the tests.', 'Check the docs.']) {
+          expect(backend.specs[4]?.userPrompt).toContain(request);
+        }
+        expect(assistants(id).at(-1)).toMatchObject({ text: 'All three checks pass.' });
+        expect(assistants(id).at(-1)?.replyTo).toHaveLength(3);
+        expect(store.state(id).resume).toBeUndefined();
+        expect(store.state(id).chain?.holds['codex|default']).toBeUndefined();
+        expect(notifySystem).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it('a reply cut off after it acted stays, and the backup is told what already ran', async () => {
