@@ -151,6 +151,7 @@ import { classifyManagerFailure, failureCause, managerFailureMessage, retryPlan,
 import { placeholderIn, placeholderRefusal, withForwarded, withRecoveredDraftMapping } from './forward.ts';
 import {
   canonicalJson,
+  claudeAiConnectorsLoaded,
   CONNECTOR_UNAVAILABLE,
   connectorAllowRules,
   connectorCallFence,
@@ -160,6 +161,7 @@ import {
   connectorPromptSection,
   connectorToolName,
   hasConnectorGrant,
+  isClaudeAiConnector,
   observeConnectors,
   type ObservedConnectors,
 } from './connectors.ts';
@@ -262,6 +264,8 @@ export interface ManagerEngineDeps {
    *  settings filter on (spec 2026-11-20-phone-notifications-inbox); no text reaches a push. */
   pushSignal?: (managerId: string, kind: AttentionKind) => void;
   runnerFor?: (runner: RunnerId) => AgentRunner;
+  /** Pause before asking again while claude.ai connectors load; tests shorten it. */
+  connectorLoadWaitMs?: number;
   /** Usage telemetry (docs/telemetry.md); absent sends nothing. Consent is the sender's to check. */
   telemetry?: ManagerTelemetry;
   now?: () => number;
@@ -639,6 +643,10 @@ const CONNECTORS_CLAUDE_ONLY = 'Only a Claude Code manager can use connectors: C
 /** A probe needs only Claude's `system/init`; an approved call gets one tool call's worth of time. */
 const CONNECTOR_PROBE_LIMIT_MS = 60_000;
 const CONNECTOR_CALL_LIMIT_MS = 5 * 60_000;
+/** claude.ai connectors arrived 2–9 s after a session started (Claude Code 2.1.353). */
+const CONNECTOR_LOAD_WAIT_MS = 5_000;
+const CONNECTOR_LOAD_RETRIES = 2;
+const PROBE_PROMPT = 'Reply with OK.';
 
 type ConnectorCall = Extract<ManagerActionRequest, { type: 'connector-call' }>;
 type SplitAction = Extract<ManagerActionRequest, { type: 'split' }>;
@@ -4768,6 +4776,8 @@ export class ManagerEngine {
     const profile = await resolveProfileEnvForRoot(undefined, runner, manager.agentProfile);
     let session: AgentSession | undefined;
     let seen = false;
+    let retried = false;
+    let again: NodeJS.Timeout | undefined;
     const stop = () => {
       if (!session) return;
       if (session.hardStop) session.hardStop();
@@ -4775,23 +4785,33 @@ export class ManagerEngine {
     };
     try {
       session = (this.deps.runnerFor ?? createRunner)(runner).startSession({
-        userPrompt: 'Reply with OK.',
+        userPrompt: PROBE_PROMPT,
         // A connector probe: it answers nothing the user reads, so nothing can steer it.
         globalInstructions: false,
         cwd: this.deps.store.workdir(id),
         allowedTools: [],
         env: { ...profile.env, CEZ_MANAGER_ID: id },
       }, (event) => {
+        if (event.type === 'turn-end') {
+          // The claude.ai list was still loading: one more init, once it had time to arrive.
+          if (!seen && !retried) {
+            retried = true;
+            again = setTimeout(() => { if (!session?.sendMessage([{ type: 'text', text: PROBE_PROMPT }])) stop(); }, this.deps.connectorLoadWaitMs ?? CONNECTOR_LOAD_WAIT_MS);
+            again.unref?.();
+          } else stop();
+          return;
+        }
         if (event.type !== 'mcp-servers') return;
         this.observeConnectors(id, event);
+        if (!retried && !claudeAiConnectorsLoaded(event)) return;
         seen = true;
         stop();
-      }, { autoEndAfterFirstTurn: true });
+      });
       // An init that arrived before `session` was assigned could not stop it.
       if (seen) stop();
       const limit = setTimeout(stop, CONNECTOR_PROBE_LIMIT_MS);
       limit.unref?.();
-      await session.result.catch(() => undefined).finally(() => clearTimeout(limit));
+      await session.result.catch(() => undefined).finally(() => { clearTimeout(limit); clearTimeout(again); });
     } catch (error) {
       console.warn(`[cezar] manager ${id} connector probe: ${error instanceof Error ? error.message : String(error)}`);
     }
@@ -4819,6 +4839,9 @@ export class ManagerEngine {
     const inputs = new Map<string, unknown>();
     const results: Array<{ input: unknown; result: string; isError: boolean }> = [];
     let gone = false;
+    let loading = false;
+    let retries = 0;
+    let again: NodeJS.Timeout | undefined;
     let text = '';
     let error: string | undefined;
     let session: AgentSession | undefined;
@@ -4827,10 +4850,11 @@ export class ManagerEngine {
       if (session.hardStop) session.hardStop();
       else session.interrupt();
     };
+    const prompt = connectorCallPrompt(tool, action.args);
     try {
       session = (this.deps.runnerFor ?? createRunner)(runner).startSession({
         systemPrompt: 'You run one tool call the user approved in cezar, exactly as approved, and nothing else.',
-        userPrompt: connectorCallPrompt(tool, action.args),
+        userPrompt: prompt,
         // The user approved this exact call; instructions must not rewrite it after the fact.
         globalInstructions: false,
         cwd: store.workdir(id),
@@ -4842,13 +4866,26 @@ export class ManagerEngine {
         switch (event.type) {
           case 'mcp-servers': {
             const server = this.observeConnectors(id, event)?.servers.find((candidate) => candidate.key === action.connector);
-            // `pending` may still connect within the session; anything else will not.
-            if (!server || (server.status !== 'pending' && (server.status !== 'connected' || !event.tools.includes(tool)))) {
+            const ready = server?.status === 'connected' && event.tools.includes(tool);
+            // `pending`, or a claude.ai list not loaded yet, may still connect; anything else will not.
+            loading = !ready && (server?.status === 'pending' || (isClaudeAiConnector(action.connector) && !claudeAiConnectorsLoaded(event)));
+            if (!ready && !loading) {
               gone = true;
               stop();
             }
             break;
           }
+          case 'turn-end':
+            // Ask again once the connector had time to load; the fence still allows only one call.
+            if (loading && results.length === 0 && retries < CONNECTOR_LOAD_RETRIES) {
+              retries += 1;
+              again = setTimeout(() => {
+                text = '';
+                if (!session?.sendMessage([{ type: 'text', text: prompt }])) stop();
+              }, this.deps.connectorLoadWaitMs ?? CONNECTOR_LOAD_WAIT_MS);
+              again.unref?.();
+            } else session?.end();
+            break;
           case 'tool-call':
             if (event.tool === tool) inputs.set(event.id, event.input);
             break;
@@ -4864,13 +4901,13 @@ export class ManagerEngine {
           default:
             break;
         }
-      }, { autoEndAfterFirstTurn: true });
+      });
       if (gone) stop();
       const limit = setTimeout(stop, CONNECTOR_CALL_LIMIT_MS);
       limit.unref?.();
       await session.result.catch((cause) => {
         error ??= cause instanceof Error ? cause.message : String(cause);
-      }).finally(() => clearTimeout(limit));
+      }).finally(() => { clearTimeout(limit); clearTimeout(again); });
     } finally {
       fence.cleanup();
     }

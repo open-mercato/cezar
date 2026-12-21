@@ -84,6 +84,12 @@ the action.
 ## Connection churn
 
 The reconnect churn is Claude Code's own claude.ai connector client; cezar cannot keep it alive.
+
+Amended 2026-12-21: Claude Code (seen on 2.1.353) loads claude.ai connectors in the background, so
+a session whose first message arrives at once gets a first init naming none of them. An init that
+names no claude.ai server means "not loaded yet": `observeConnectors` keeps the last seen claude.ai
+connectors as `pending`, an approved call asks again (at most twice, 5 s apart, still fenced to one
+call), and the probe asks once more. Each message starts a turn with a fresh init that lists them.
 Mitigations here: status is re-observed every turn and shown in the prompt; the executor reports
 "temporarily unavailable" instead of failing silently. Not in scope: a keepalive.
 
