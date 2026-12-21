@@ -27,7 +27,15 @@ export interface ObservedConnector {
 export interface ObservedConnectors {
   observedAt: string;
   servers: ObservedConnector[];
+  /** A report that came after the load wait named no claude.ai connector: the account has none. */
+  claudeAiAbsentAt?: string;
 }
+
+/** How long a confirmed absence holds before a probe or call waits for claude.ai connectors again. */
+export const CLAUDE_AI_ABSENT_TTL_MS = 6 * 3600_000;
+
+export const claudeAiRecentlyAbsent = (observed: ObservedConnectors | undefined, now: number): boolean =>
+  observed?.claudeAiAbsentAt !== undefined && now - Date.parse(observed.claudeAiAbsentAt) < CLAUDE_AI_ABSENT_TTL_MS;
 
 const MCP_TOOL = /^mcp__([A-Za-z0-9_-]+?)__([A-Za-z0-9_-]+)$/;
 
@@ -61,12 +69,14 @@ export const claudeAiConnectorsLoaded = (event: { servers: Array<{ name: string 
 /**
  * One `mcp-servers` event as stored state. A server that is not connected lists no tools, so its
  * last known ones are kept: a reconnect between turns must not drop a grant's rules. Nor may an
- * init that came before the claude.ai list loaded: those connectors stay, as `pending`.
+ * init that came before the claude.ai list loaded: those connectors stay, as `pending`, until a
+ * `settled` report (one sent after the load wait) names none, which clears them.
  */
 export function observeConnectors(
   event: { servers: Array<{ name: string; status: string }>; tools: string[] },
   previous: ObservedConnectors | undefined,
   at: string,
+  settled = false,
 ): ObservedConnectors {
   const byKey = new Map<string, string[]>();
   for (const name of event.tools) {
@@ -87,14 +97,17 @@ export function observeConnectors(
   for (const [key, tools] of byKey) {
     if (!seen.has(key)) servers.push({ key, name: key, status: 'connected', tools });
   }
-  if (!claudeAiConnectorsLoaded(event)) {
+  const loaded = claudeAiConnectorsLoaded(event);
+  if (!loaded && !settled) {
     for (const server of previous?.servers ?? []) {
       if (isClaudeAiConnector(server.key) && !seen.has(server.key)) servers.push({ ...server, status: 'pending' });
     }
   }
+  const absentAt = loaded ? undefined : settled ? at : previous?.claudeAiAbsentAt;
   const before = new Map((previous?.servers ?? []).map((server) => [server.key, server]));
   return {
     observedAt: at,
+    ...(absentAt ? { claudeAiAbsentAt: absentAt } : {}),
     servers: servers.map((server) => (server.tools.length === 0 && server.status !== 'connected' && before.get(server.key)?.tools.length
       ? { ...server, tools: before.get(server.key)!.tools }
       : server)),
