@@ -62,6 +62,7 @@ import { accountStateHint, classifyAgentFailure, isOauthRefreshRace, transientRe
 import { reportAgentError } from '../runs/agent-error-telemetry.ts';
 import { createRunner } from '../core/runner-factory.ts';
 import { GoalsStore } from '../managers/goals-store.ts';
+import { routineManagerEnv, type RoutineManager } from '../managers/routine-env.ts';
 import { isRunnerId, REASONING_EFFORT_UNSUPPORTED_ERROR, runnerSupportsReasoningEffort, type RunnerId } from '../core/agent-runner.ts';
 import { modelConflictsWithRunner, pinSurvivesRunnerSwitch } from '../core/model-presets.ts';
 import { AGENT_MODELS_LOCKED_ERROR, agentModelsLocked } from '../core/agent-model-policy.ts';
@@ -1991,6 +1992,7 @@ export class RunManager {
   private readonly dataDir: string;
   /** Whether a manager follows a run; set by the server once the manager engine is wired. */
   private followedProbe: ((runId: string) => boolean) | undefined;
+  private routineManagerProbe: ((run: RunRecord) => RoutineManager | undefined) | undefined;
 
   /** Runs currently being paused by the memory guard, with the error they settle with — dedupes
    *  the ~2 s samples so one breach triggers one pause, not a burst. Cleared in dropActive when the
@@ -2338,12 +2340,16 @@ export class RunManager {
    *  write-probed here, on the last common path before a spawn, so an unusable
    *  temp directory throws `AgentTempDirError` at the caller rather than
    *  turning into empty command output inside a running agent. */
-  private agentEnv(runId: string, generateFollowups = true): Record<string, string> {
+  private agentEnv(runId: string, generateFollowups = true, options: { routine?: boolean } = {}): Record<string, string> {
     const dispatch = this.dispatchOf(runId);
     const authorized = this.dispatchAuthorized(runId);
     // Shared transport still serves automations, tracker mediation (restored below), and reports.
     const needsDispatchTransport = this.dispatchReachable() && (authorized || Boolean(dispatch?.parentRunId));
-    const apiUrl = needsDispatchTransport || automationsReachable() ? process.env.CEZ_API_URL : undefined;
+    // Only an agent step answers to the routine's manager: naming and auto-land checks never call it.
+    const routine = options.routine === false ? undefined : this.routineManagerOf(runId);
+    // The routine's token stays out of the transcript, like a tracker capability.
+    if (routine?.token) this.store.registerRunSecrets(runId, [routine.token]);
+    const apiUrl = needsDispatchTransport || automationsReachable() || routine ? process.env.CEZ_API_URL : undefined;
     // The tree dir is otherwise made on the first child dispatch; `--add-dir` of a missing path
     // kills Claude/Antigravity at spawn (#1485). Best-effort, like the rest of this env.
     const tree = dispatch ? treeDir(this.dataDir, dispatch.rootRunId) : undefined;
@@ -2354,6 +2360,7 @@ export class RunManager {
         /* a read-only data dir degrades to today's behavior */
       }
     }
+    const heavy = heavyShimEnv({ runId });
     return {
       CEZ_HANDOFF_FILE: handoffPath(this.dataDir, runId),
       ...(process.env.CEZ_HANDOFF_SOCKET ? { CEZ_HANDOFF_SOCKET: '' } : {}), // Clear a parent task's writer.
@@ -2378,8 +2385,26 @@ export class RunManager {
       // The tree directory — brief, notes, inbox — for a run in a dispatch tree only.
       ...(tree ? { CEZ_TREE_DIR: tree } : {}),
       // Installs, builds and test runners an agent starts wait for a machine-wide heavy slot.
-      ...heavyShimEnv({ runId }),
+      ...heavy,
+      // A routine's agent answers to the manager it serves, like that manager's job turn.
+      ...(routine ? routineManagerEnv(routine, heavy.PATH ?? process.env.PATH) : {}),
     };
+  }
+
+  /** The manager a routine run serves (server wiring), or nothing; a failing probe is nothing. */
+  private routineManagerOf(runId: string): RoutineManager | undefined {
+    const run = this.store.getRun(runId);
+    if (!run || !this.routineManagerProbe) return undefined;
+    try {
+      return this.routineManagerProbe(run);
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Server wiring: names the manager a routine run serves, so its agent can call `cez-manager`. */
+  setRoutineManagerProbe(probe: ((run: RunRecord) => RoutineManager | undefined) | undefined): void {
+    this.routineManagerProbe = probe;
   }
 
   private closeHandoffWriter(runId: string): void {
@@ -2580,7 +2605,7 @@ export class RunManager {
     }
     return {
       env: {
-        ...this.agentEnv(runId, options.generateFollowups), ...resolved.env, ...trackerEnv,
+        ...this.agentEnv(runId, options.generateFollowups, { routine: !options.namingOnly }), ...resolved.env, ...trackerEnv,
         ...(publication?.hasManagedCredentials ? { CEZ_HANDOFF_SOCKET: handoffWriter?.address ?? 'unavailable' } : {}),
       },
       ...(trackerContext ? { trackerContext } : {}),
@@ -11997,7 +12022,7 @@ export class RunManager {
       type: 'note',
       message: `auto-land — committing, rebasing${policy.checks.length ? ', running required checks' : ''} and pushing`,
     });
-    const env = { ...process.env, ...this.agentEnv(runId) };
+    const env = { ...process.env, ...this.agentEnv(runId, true, { routine: false }) };
     const outcome = await landInPlace(this.repoRoot, {
       // From the staged change itself: the title names the first request and goes stale.
       describe: async (staged) => {
