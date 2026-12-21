@@ -428,6 +428,32 @@ describe('review publish receipt', () => {
     expect(publish.mock.calls[0]?.[1]).toMatchObject({ answer, receipt: expect.objectContaining({ liveHead: true, headSha }) });
   });
 
+  it('posts to the declared PR when the question mentions another repository’s PR', async () => {
+    const { deps } = fixture();
+    const preview = { kind: 'review' as const, prUrl, body: 'Exact synthetic summary.' };
+    const questions = [{
+      header: 'Publish',
+      question: 'Approve [[pr:widget/42]]? Note: pinned 5 commits newer than [[pr:gadget/9001]].',
+      options: [{ label: 'Post' }, { label: 'Discard' }],
+    }];
+    let card: ManagerMessage = { ...asked, ask: { questions, about: [{ pr: 42 }], preview } };
+    deps.goalMessage = () => card;
+    deps.persist = (_scope, message) => (card = message);
+    deps.taskQuestions = async () => [];
+    deps.pin = undefined;
+    const locate = vi.fn(async (_scope: unknown, hint: unknown, project?: string) => {
+      expect(hint).toEqual({ number: 42, url: prUrl, headSha: undefined });
+      expect(project).toBe('widget');
+      return { prUrl, headSha: 'a'.repeat(40), liveHead: true as const, projectId: 'widget' };
+    });
+    const publish = vi.fn<NonNullable<ReviewPublishDeps['publish']>>(async () => ({ reviewUrl, submittedAt: '2026-12-03T10:01:07.000Z' }));
+    const service = createReviewPublishReceipts({ ...deps, locate, publish });
+    const answer = 'Publish: Post selected\nPost items: none · state: approve · body: skip';
+    expect(receiptFrom(await service.mutate(scope, { operation: 'submit', answer, preview }, async () => undefined)))
+      .toMatchObject({ status: 'posting', action: 'approve', prNumber: 42, prUrl });
+    expect(locate).toHaveBeenCalledOnce();
+  });
+
   it('refuses empty Comment and Request changes without posting, and discards without GitHub work', async () => {
     const { deps, deliver } = fixture();
     const preview = { kind: 'review' as const, prUrl, body: 'Exact synthetic summary.', items: asked.ask!.preview!.items };
