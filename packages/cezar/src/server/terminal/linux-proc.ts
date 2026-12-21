@@ -4,7 +4,7 @@ import { createRequire } from 'node:module';
 import { dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { z } from 'zod';
-import { execFileSync } from '../../core/process-launch.ts';
+import { execFileSync } from 'node:child_process';
 
 interface ProcRow {
   pid: number;

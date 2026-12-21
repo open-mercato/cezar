@@ -1,9 +1,5 @@
-<<<<<<< HEAD
 import { execFileSync } from 'node:child_process';
-=======
-import { execFileSync } from '../../core/process-launch.ts';
 import { readLinuxProcessTreeSync } from './linux-proc.ts';
->>>>>>> 96c687c (security(terminal): avoid unrelated Linux proc reads (#2349) (#2371))
 
 /**
  * The process groups under a shell (spec `.ai/specs/2026-10-07-task-workspace.md` §6: "stops its
