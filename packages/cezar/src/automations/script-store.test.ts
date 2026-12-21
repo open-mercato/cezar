@@ -79,7 +79,7 @@ describe('routine scripts store', () => {
     expect(adopted.prepare.run).toBe('bash "$CEZ_SCRIPTS_DIR/demo/gate.sh" --quiet');
     expect(readStoreFile('demo/gate.sh')?.toString()).toBe('exit 0\n');
     expect(runsProjectScript(adopted.prepare.run, root)).toBe(false);
-    expect(prepareScriptRefs(adopted.prepare.run, root)).toEqual([{ kind: 'store', path: 'demo/gate.sh', exists: true }]);
+    expect(await prepareScriptRefs(adopted.prepare.run, root)).toEqual([{ kind: 'store', path: 'demo/gate.sh', exists: true }]);
   });
 
   it('restores a missing script from a task worktree, then from a branch', async () => {
@@ -101,7 +101,7 @@ describe('routine scripts store', () => {
       ['worktree', 'task-1', 'echo from worktree\n'],
       ['branch', 'cez/task-2', 'echo from branch\n'],
     ]);
-    expect(prepareScriptRefs(`bash ${inner}`, root)).toEqual([{ kind: 'project', path: inner, exists: false }]);
+    expect(await prepareScriptRefs(`bash ${inner}`, root)).toEqual([{ kind: 'project', path: inner, exists: false }]);
 
     const fromBranch = await adoptPrepareScripts({ run: `bash ${inner}` }, { root, project: 'demo', author: you, copy: { path: inner, copy: copies[1]! } });
     expect(readStoreFile(fromBranch.moved[0]!)?.toString()).toBe('echo from branch\n');
@@ -316,7 +316,7 @@ describe('routine scripts store', () => {
     const adopted = await adoptPrepareScripts({ run }, { root, project: 'demo', author: you });
     expect(adopted.prepare.run).toBe('bash .ai/cezar/scripts/main.sh && bash "$CEZ_SCRIPTS_DIR/demo/plain.sh"');
     expect(adopted.notMoved).toEqual([{ path: '.ai/cezar/scripts/main.sh', reason: expect.stringMatching(/main\.sh line 2 reaches above its own folder/) }]);
-    expect(prepareScriptRefs(adopted.prepare.run, root).find((ref) => ref.kind === 'project')).toMatchObject({ notMoved: expect.stringContaining('line 2') });
+    expect((await prepareScriptRefs(adopted.prepare.run, root)).find((ref) => ref.kind === 'project')).toMatchObject({ notMoved: expect.stringContaining('line 2') });
     await expect(adoptPrepareScripts({ run }, { root, project: 'demo', author: you, strict: true })).rejects.toThrow(/main\.sh line 2/);
     expect(readStoreFile('demo/main.sh')).toBeUndefined();
   });
@@ -330,7 +330,7 @@ describe('routine scripts store', () => {
     const adopted = await adoptPrepareScripts({ run: 'bash .ai/cezar/scripts/up.sh && node .ai/cezar/scripts/up.js' }, { root, project: 'demo', author: you });
     expect(adopted.prepare.run).toBe('bash .ai/cezar/scripts/up.sh && node .ai/cezar/scripts/up.js');
     expect(adopted.notMoved.map((n) => n.reason)).toEqual([expect.stringMatching(/up\.sh line 2 reaches above/), expect.stringMatching(/up\.js line 1 reaches above/)]);
-    expect(prepareScriptRefs(adopted.prepare.run, root).map((ref) => ref.notMoved)).toEqual([expect.stringContaining('line 2'), expect.stringContaining('line 1')]);
+    expect((await prepareScriptRefs(adopted.prepare.run, root)).map((ref) => ref.notMoved)).toEqual([expect.stringContaining('line 2'), expect.stringContaining('line 1')]);
   });
 
   it('reads only dirname of the script’s own path as its folder', async () => {
@@ -367,6 +367,75 @@ describe('routine scripts store', () => {
     try {
       await writeStoreFile('demo/gate.sh', 'exit 0\n', you);
       git(scriptsDir(), 'config', 'remote.other.url', 'https://example.com/sample/scripts.git');
+      expect((await credentialHelpers()).map(([, value]) => value)).not.toContain('remote-only-helper');
+    } finally {
+      for (const [key, value] of [['GIT_CONFIG_GLOBAL', saved.global], ['GIT_CONFIG_SYSTEM', saved.system]] as const) {
+        if (value === undefined) delete process.env[key]; else process.env[key] = value;
+      }
+    }
+  });
+
+  it('moves helpers loaded through dirname --, realpath and readlink -f', async () => {
+    const root = project();
+    const dir = join(root, '.ai/cezar/scripts');
+    mkdirSync(dir, { recursive: true });
+    const forms = ['$(dirname -- "$0")', '$(dirname "$(realpath "$0")")', '$(dirname "$(readlink -f "$0")")'];
+    for (const [i, form] of forms.entries()) {
+      writeFileSync(join(dir, `main${i}.sh`), `HERE="${form}"\nsource "$HERE/lib${i}.sh"\n`);
+      writeFileSync(join(dir, `lib${i}.sh`), `echo ${i}\n`);
+    }
+    writeFileSync(join(dir, 'gone.sh'), 'source "$(dirname -- "$0")/missing.sh"\n');
+    const run = 'bash .ai/cezar/scripts/main0.sh && bash .ai/cezar/scripts/main1.sh && bash .ai/cezar/scripts/main2.sh && bash .ai/cezar/scripts/gone.sh';
+    expect((await prepareScriptRefs(run, root)).map((ref) => ref.notMoved)).toEqual([undefined, undefined, undefined, expect.stringContaining('missing.sh')]);
+    const adopted = await adoptPrepareScripts({ run }, { root, project: 'demo', author: you });
+    expect(adopted.moves.filter((m) => m.of).map((m) => m.to).sort()).toEqual(['demo/lib0.sh', 'demo/lib1.sh', 'demo/lib2.sh']);
+    expect(adopted.notMoved.map((n) => n.path)).toEqual(['.ai/cezar/scripts/gone.sh']);
+  });
+
+  it('agrees with the move: a dot argument is no source, and the 20-file cap shows on the card', async () => {
+    const root = project();
+    const dir = join(root, '.ai/cezar/scripts');
+    mkdirSync(join(dir, 'lib'), { recursive: true });
+    writeFileSync(join(dir, 'copy.sh'), 'ls . ..\ncp -r . ../out\n');
+    writeFileSync(join(dir, 'many.sh'), Array.from({ length: 21 }, (_, i) => `source "$(dirname "$0")/lib/h${i}.sh"`).join('\n') + '\n');
+    for (let i = 0; i < 21; i++) writeFileSync(join(dir, 'lib', `h${i}.sh`), `echo ${i}\n`);
+    const run = 'bash .ai/cezar/scripts/copy.sh && bash .ai/cezar/scripts/many.sh';
+    const card = (await prepareScriptRefs(run, root)).map((ref) => ref.notMoved);
+    const adopted = await adoptPrepareScripts({ run }, { root, project: 'demo', author: you });
+    expect(card).toEqual([undefined, expect.stringContaining('more than 20 files')]);
+    expect(adopted.moved).toEqual(['demo/copy.sh']);
+    expect(adopted.notMoved).toEqual([{ path: '.ai/cezar/scripts/many.sh', reason: card[1] }]);
+  });
+
+  it('leaves the store as it was when writing one of the moved files fails', async () => {
+    const root = project();
+    const dir = join(root, '.ai/cezar/scripts');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'a.sh'), 'echo a\n');
+    writeFileSync(join(dir, 'b.sh'), 'echo b\n');
+    await writeStoreFile('other/keep.sh', 'echo keep\n', you);
+    mkdirSync(join(scriptsDir(), 'demo', 'b.sh'), { recursive: true });
+    await expect(adoptPrepareScripts({ run: 'bash .ai/cezar/scripts/a.sh && bash .ai/cezar/scripts/b.sh' }, { root, project: 'demo', author: you })).rejects.toThrow();
+    expect(readStoreFile('demo/a.sh')).toBeUndefined();
+    expect((await storeHistory()).map((c) => c.message)).toEqual(['Add keep.sh']);
+  });
+
+  it('reads credential helpers again when the attached-remote record changes', async () => {
+    const saved = { global: process.env.GIT_CONFIG_GLOBAL, system: process.env.GIT_CONFIG_SYSTEM };
+    const global = join(scratch, 'global.gitconfig');
+    const included = join(scratch, 'remote-only.gitconfig');
+    writeFileSync(included, '[credential]\n\thelper = remote-only-helper\n');
+    writeFileSync(global, `[includeIf "hasconfig:remote.*.url:https://example.com/**"]\n\tpath = ${included}\n`);
+    process.env.GIT_CONFIG_GLOBAL = global;
+    process.env.GIT_CONFIG_SYSTEM = join(scratch, 'no-system.gitconfig');
+    try {
+      await writeStoreFile('demo/gate.sh', 'exit 0\n', you);
+      const record = join(dirname(scriptsDir()), 'scripts-remote.json');
+      writeFileSync(record, JSON.stringify({ url: 'https://example.com/sample/scripts.git' }));
+      git(scriptsDir(), 'config', 'remote.origin.url', 'https://example.com/sample/scripts.git');
+      expect((await credentialHelpers()).map(([, value]) => value)).toContain('remote-only-helper');
+      // Only the record changes: the store's config no longer matches what was attached.
+      writeFileSync(record, JSON.stringify({ url: 'https://example.com/another/scripts-repository.git' }));
       expect((await credentialHelpers()).map(([, value]) => value)).not.toContain('remote-only-helper');
     } finally {
       for (const [key, value] of [['GIT_CONFIG_GLOBAL', saved.global], ['GIT_CONFIG_SYSTEM', saved.system]] as const) {

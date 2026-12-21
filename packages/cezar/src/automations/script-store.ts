@@ -161,7 +161,8 @@ function defaultConfigFiles(): string[] {
   return [process.env.GIT_CONFIG_GLOBAL, process.env.GIT_CONFIG_SYSTEM, home && join(home, '.gitconfig'), xdg && join(xdg, 'git', 'config')].filter((f): f is string => Boolean(f));
 }
 // The store's config is in the key too: its remote decides an `includeIf "hasconfig:remote.*.url:…"`.
-const helperKey = (files: string[]) => [...files, ...defaultConfigFiles(), join(scriptsDir(), '.git', 'config')].map(fileStamp).join('|');
+// So is the attached-remote record, which the store's config check reads.
+const helperKey = (files: string[]) => [...files, ...defaultConfigFiles(), join(scriptsDir(), '.git', 'config'), attachedPath()].map(fileStamp).join('|');
 
 /**
  * The user's own credential helpers from every scope but the repository's (system, global, git's
@@ -266,12 +267,26 @@ export function writeStoreFiles(files: Array<{ path: string; content: string }>,
   }
   return serial(async () => {
     await ensureRepo();
-    for (const file of files) {
-      const target = join(scriptsDir(), file.path);
-      mkdirSync(dirname(target), { recursive: true });
-      writeFileSync(target, file.content, { mode: 0o755 });
+    // What each path held before, so a write or commit that fails puts every file back.
+    const before = new Map<string, Buffer | undefined>();
+    try {
+      for (const file of files) {
+        const target = join(scriptsDir(), file.path);
+        if (!before.has(file.path)) before.set(file.path, readRegularFile(target));
+        mkdirSync(dirname(target), { recursive: true });
+        writeFileSync(target, file.content, { mode: 0o755 });
+      }
+      return await commit(files.map((f) => f.path), message, author);
+    } catch (error) {
+      for (const [path, bytes] of before) {
+        try {
+          if (bytes) writeFileSync(join(scriptsDir(), path), bytes, { mode: 0o755 });
+          else rmSync(join(scriptsDir(), path), { force: true });
+        } catch { /* best effort: the next write commits what is there */ }
+      }
+      await git(['reset', '-q', '--', ...before.keys()]);
+      throw error;
     }
-    return commit(files.map((f) => f.path), message, author);
   });
 }
 
@@ -576,11 +591,11 @@ const posixRel = (root: string, abs: string) => {
 };
 
 /** Where every script a command runs lives now: in the store, or under a project's `.ai/cezar/`. */
-export function prepareScriptRefs(run: string, root: string): RoutineScriptRef[] {
+export async function prepareScriptRefs(run: string, root: string): Promise<RoutineScriptRef[]> {
   const refs: RoutineScriptRef[] = routineScriptRefs(run).map((path) => ({ kind: 'store' as const, path, exists: readStoreFile(path) !== undefined }));
   for (const { abs } of projectWords(run, root)) {
     const bytes = readRegularFile(abs, FILE_CAP);
-    const stays = bytes ? stayIssue(abs, bytes.toString('utf8')) : undefined;
+    const stays = bytes ? await stayIssue(abs, bytes.toString('utf8')) : undefined;
     refs.push({ kind: 'project', path: posixRel(root, abs), exists: readRegularFile(abs) !== undefined, ...(abs.includes(`${CEZAR_DATA}worktrees${sep}`) ? { inWorktree: true } : {}), ...(stays ? { notMoved: stays } : {}) });
   }
   return refs;
@@ -715,8 +730,15 @@ export async function converterScriptSource(root: string, path: string, from: { 
   return undefined;
 }
 
-/** A script that loads files beside it (`$(dirname "$0")`, `BASH_SOURCE`, relative imports). */
-const LOADS_SIBLINGS = /\$\(\s*dirname\s+["']?\$\{?(?:0|BASH_SOURCE)|\$\{BASH_SOURCE(?:\[0\])?%\/\*\}|__dirname|import\.meta\.(?:url|dirname)|(?:from|require\(|import\()\s*["']\.\.?\/|(?:^|\s)(?:source|\.)\s+["']?\.\.?\//m;
+// The script's own path, maybe resolved: "$0", "${BASH_SOURCE[0]}", "$(realpath "$0")", "$(readlink -f "$0")".
+const SELF = String.raw`\$\{?(?:0|BASH_SOURCE(?:\[0\])?)\}?`;
+const RESOLVED_SELF = String.raw`(?:\$\(\s*(?:realpath|readlink\s+-[A-Za-z]+)\s+(?:--\s+)?["']?${SELF}["']?\s*\)|${SELF})`;
+/** `$(dirname "$0")` and its `dirname --`, `realpath` and `readlink -f` spellings: the script's own folder. */
+const OWN_DIRNAME = String.raw`\$\(\s*dirname\s+(?:--\s+)?["']?${RESOLVED_SELF}["']?\s*\)`;
+/** `source` or `.` as a command (line start, or after `;`, `&&`, `||`, `|`, `(`, `then`, `do`, `else`), never `ls . ..`. */
+const SOURCE_CMD = String.raw`(?:^|[;&|(]\s*|\b(?:then|do|else)\s+)\s*(?:source|\.)\s+["']?`;
+/** A script that loads files beside it (its own `dirname`, `BASH_SOURCE`, relative imports). */
+const LOADS_SIBLINGS = new RegExp(String.raw`${OWN_DIRNAME}|\$\{BASH_SOURCE(?:\[0\])?%\/\*\}|__dirname|import\.meta\.(?:url|dirname)|(?:from|require\(|import\()\s*["']\.\.?\/|${SOURCE_CMD}\.\.?\/`, 'm');
 const loadsSiblings = (text: string) => LOADS_SIBLINGS.test(text);
 const esc = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -735,8 +757,9 @@ function mentions(content: string, rel: string): boolean {
  */
 /** The script's own folder in shell: `$(dirname "$0")`, `BASH_SOURCE`, or a variable set from either; never `dirname` of another path. */
 function dirExpression(content: string): string {
-  const vars = [...content.matchAll(/^\s*(?:export\s+|local\s+|readonly\s+|declare\s+\S+\s+)?([A-Za-z_][A-Za-z0-9_]*)=.*(?:dirname\s+["']?\$\{?(?:0|BASH_SOURCE)\b|\$\{BASH_SOURCE(?:\[0\])?%\/\*\})/gm)].map((m) => m[1]!);
-  return ['\\$\\(\\s*dirname\\s+["\']?\\$\\{?(?:0|BASH_SOURCE(?:\\[0\\])?)\\}?["\']?\\s*\\)', '\\$\\{BASH_SOURCE(?:\\[0\\])?%\\/\\*\\}', ...vars.map((v) => `\\$\\{?${v}\\}?`)].join('|');
+  const assigned = new RegExp(String.raw`^\s*(?:export\s+|local\s+|readonly\s+|declare\s+\S+\s+)?([A-Za-z_][A-Za-z0-9_]*)=.*(?:${OWN_DIRNAME}|\$\{BASH_SOURCE(?:\[0\])?%\/\*\})`, 'gm');
+  const vars = [...content.matchAll(assigned)].map((m) => m[1]!);
+  return [OWN_DIRNAME, String.raw`\$\{BASH_SOURCE(?:\[0\])?%\/\*\}`, ...vars.map((v) => String.raw`\$\{?${v}\}?`)].join('|');
 }
 
 /**
@@ -745,7 +768,7 @@ function dirExpression(content: string): string {
  */
 function climbingLine(content: string): { line: number; text: string } | undefined {
   // From its own folder (`$(dirname "$0")/..`, `__dirname, '..'`), or a relative `source ../`, `require('../')` or import.
-  const climbs = new RegExp(`(?:(?:${dirExpression(content)})"?\\/|__dirname\\s*,\\s*["']|(?:^|\\s)(?:source|\\.)\\s+["']?|(?:from|require\\(|import\\()\\s*["'])\\.\\.(?:[\\/"'\\s)]|$)`);
+  const climbs = new RegExp(`(?:(?:${dirExpression(content)})"?\\/|__dirname\\s*,\\s*["']|${SOURCE_CMD}|(?:from|require\\(|import\\()\\s*["'])\\.\\.(?:[\\/"'\\s)]|$)`);
   const lines = content.split('\n');
   const at = lines.findIndex((line) => climbs.test(line));
   return at < 0 ? undefined : { line: at + 1, text: lines[at]!.trim().slice(0, 120) };
@@ -760,19 +783,14 @@ function climbIssue(file: string, content: string): string | undefined {
   return climb && `${file} line ${climb.line} reaches above its own folder (${climb.text}). In the scripts folder that path no longer leads to the repository; a routine runs in the project, so use paths relative to the working directory, or move it by hand.`;
 }
 
-/** For a script's card: why adoption would leave it where it is (a climb, a helper outside or missing), checked on disk. */
-function stayIssue(abs: string, content: string): string | undefined {
-  const name = basename(abs);
-  const climb = climbIssue(name, content);
-  if (climb || !loadsSiblings(content)) return climb;
-  const dir = dirname(abs);
-  const stems = new Set(listDisk(dir).map((rel) => rel.replace(/\.[^./]+$/, '')));
-  for (const ref of folderRefs(content)) {
-    if (isGlob(ref)) continue;
-    if (ref.split('/').includes('..')) return `${name} loads files outside its folder (${ref}). Move it by hand, with what it loads.`;
-    if (!readRegularFile(join(dir, ...ref.split('/'))) && !stems.has(ref)) return `${name} loads ${ref}, which cezar could not find beside it. Move it by hand, with what it loads.`;
+/** For a script's card: why adoption would leave it where it is, by the same check the move runs. */
+async function stayIssue(abs: string, content: string): Promise<string | undefined> {
+  try {
+    await withSiblings(basename(abs), content, diskSource(dirname(abs)));
+    return undefined;
+  } catch (error) {
+    return error instanceof ScriptStaysError ? error.message : undefined;
   }
-  return undefined;
 }
 
 const isGlob = (ref: string) => /[*?]/.test(ref);
@@ -785,7 +803,7 @@ function folderRefs(content: string): string[] {
   const add = (ref: string | undefined) => { const clean = ref?.replace(/^\.\//, '').replace(/["']+$/, ''); if (clean) refs.add(clean); };
   for (const m of content.matchAll(new RegExp(`(?:${dirExpr})"?\\/"?([A-Za-z0-9._\\/*?-]+)`, 'g'))) add(m[1]);
   for (const m of content.matchAll(/__dirname\s*,\s*["']([A-Za-z0-9._\/-]+)["']/g)) add(m[1]);
-  for (const m of content.matchAll(/(?:^|\s)(?:source|\.)\s+["']?(\.\.?\/[A-Za-z0-9._\/-]+)/gm)) add(m[1]);
+  for (const m of content.matchAll(new RegExp(`${SOURCE_CMD}(\\.\\.?\\/[A-Za-z0-9._\\/-]+)`, 'gm'))) add(m[1]);
   for (const m of content.matchAll(/(?:from|require\(|import\()\s*["'](\.\.?\/[^"']+)["']/g)) add(m[1]);
   return [...refs];
 }
@@ -984,10 +1002,11 @@ export async function adoptPrepareScripts(prepare: AutomationPrepare, options: {
       if (file !== name) moves.push({ from: relDir ? `${relDir}/${file}` : file, to: paths.get(file)!, sha256: sha256(content), of: to });
     }
   }
-  // Every script is read and checked before any is written: a refusal leaves the store as it was.
-  for (const { files, paths, label } of planned) {
-    await writeStoreFiles([...files].map(([file, content]) => ({ path: paths.get(file)!, content })), options.author,
-      `Move ${[...files.keys()].join(', ')} from ${label}`);
+  // Every script is read and checked first, then all are written in one commit: a refusal, or a
+  // failing git, leaves the store as it was.
+  if (planned.length) {
+    await writeStoreFiles(planned.flatMap(({ files, paths }) => [...files].map(([file, content]) => ({ path: paths.get(file)!, content }))), options.author,
+      planned.map(({ files, label }) => `Move ${[...files.keys()].join(', ')} from ${label}`).join('; '));
   }
   let run = prepare.run;
   for (const r of replacements.sort((a, b) => b.start - a.start)) run = run.slice(0, r.start) + r.text + run.slice(r.end);

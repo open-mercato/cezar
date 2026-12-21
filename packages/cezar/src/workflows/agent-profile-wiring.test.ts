@@ -297,6 +297,8 @@ describe('RunManager agent-profile resolution', () => {
     expect(env.CEZ_RUN_TOKEN).toMatch(/^[0-9a-f]{64}$/);
     const event = store.appendEvent(run.id, { type: 'note', message: `token ${env.CEZ_RUN_TOKEN}` });
     expect(JSON.stringify(event)).not.toContain(env.CEZ_RUN_TOKEN);
+    // The token alone is no credential: the session is not wrapped as an API-key session.
+    expect(store.publicationForRun(run.id)?.hasRegisteredCredentials).toBe(false);
   });
 
   it('every CEZ_* key a run hands its agent is one the test suite drops at load', async () => {

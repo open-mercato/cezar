@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { runAutomationCommand } from '../automations/automation-cli.ts';
 import { PrepareLifecycle } from '../automations/prepare-lifecycle.ts';
 import { readStoreFile, settledPush, sha256 } from '../automations/script-store.ts';
 import { AutomationStore } from '../automations/store.ts';
@@ -177,6 +178,30 @@ describe('routine scripts API', () => {
     const res = await apiRequest(app(), '/api/v1/automations', json(routine('bash .ai/cezar/scripts/fresh.sh'), 'POST', { 'x-cez-agent': 'task', 'x-cez-run': run.id, 'x-cez-run-token': 'f'.repeat(64) }));
     expect(res.status).toBe(400);
     expect((await read(res)).error).toContain('not the caller');
+  });
+
+  it('reports a script it left in the project on create and edit, and cez prints it', async () => {
+    const server = app();
+    const body = 'ROOT="$(cd "$(dirname "$0")/../.." && pwd)"\nsource "$ROOT/tools/x.sh"\n';
+    writeFileSync(join(root, '.ai/cezar/scripts/rooted.sh'), body);
+    const created = await apiRequest(server, '/api/v1/automations', json(routine('bash .ai/cezar/scripts/rooted.sh')));
+    expect(created.status).toBe(201);
+    const first = await read(created);
+    expect(first.automation.prepare.run).toBe('bash .ai/cezar/scripts/rooted.sh');
+    expect(first.scriptsNotMoved).toEqual([{ path: '.ai/cezar/scripts/rooted.sh', reason: expect.stringContaining('line 1 reaches above its own folder') }]);
+    writeFileSync(join(root, '.ai/cezar/scripts/rooted-2.sh'), body);
+    const edited = await apiRequest(server, `/api/v1/automations/${first.automation.id}`, json({ ...routine('bash .ai/cezar/scripts/rooted-2.sh'), expectedRevision: first.automation.revision }, 'PUT'));
+    expect(edited.status).toBe(200);
+    expect((await read(edited)).scriptsNotMoved).toEqual([{ path: '.ai/cezar/scripts/rooted-2.sh', reason: expect.stringContaining('line 1') }]);
+
+    const logs: string[] = [];
+    const code = await runAutomationCommand(['create', '--json', JSON.stringify(routine('bash .ai/cezar/scripts/rooted.sh'))], { CEZ_API_URL: 'http://127.0.0.1:4321' }, {
+      fetch: (input, init) => { const url = new URL(String(input)); return apiRequest(server, url.pathname + url.search, init); },
+      log: (line) => logs.push(line),
+      error: (line) => logs.push(line),
+    });
+    expect(code).toBe(0);
+    expect(logs.some((line) => line.startsWith("not moved into cezar's scripts: .ai/cezar/scripts/rooted.sh — rooted.sh line 1"))).toBe(true);
   });
 
   it('forgets a run’s token when the run settles', () => {
