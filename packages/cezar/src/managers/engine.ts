@@ -153,7 +153,7 @@ import {
   MANAGER_BASH_FILTERS,
 } from './bash-policy.ts';
 import { blockedBeforeRetry, connectorFailureCause } from './connector-failure.ts';
-import { classifyManagerFailure, failureCause, managerFailureMessage, retryPlan, type ManagerFailureKind } from './failure.ts';
+import { classifyManagerFailure, failureCause, managerFailureMessage, providerLimitReply, retryPlan, type ManagerFailureKind } from './failure.ts';
 import { placeholderIn, placeholderRefusal, withForwarded, withRecoveredDraftMapping } from './forward.ts';
 import {
   canonicalJson,
@@ -311,7 +311,10 @@ interface ChainOutcome {
   ref?: ManagerAgentRef;
   /** Every row is out of usage limits: the turn waits until the first of them resets. */
   exhaustedUntil?: Date;
+  usageLimit?: ManagerUsageLimit;
 }
+
+type ManagerUsageLimit = NonNullable<Extract<ManagerMessage, { kind: 'assistant' }>['usageLimit']>;
 
 /** A row's identity for holds and the chat; resolved once per turn. */
 interface RowInfo {
@@ -578,7 +581,7 @@ function goalContextOf(goal: Goal, tasks?: readonly GoalTaskEntry[]): NonNullabl
 const plural = (count: number, one: string, many = `${one}s`): string => `${count} ${count === 1 ? one : many}`;
 
 type QueueItem =
-  | { kind: 'chat'; goalId?: string; text: string; images: ContentBlock[]; paths: string[]; messageIds: string[]; held?: true; seeded?: true }
+  | { kind: 'chat'; goalId?: string; text: string; images: ContentBlock[]; paths: string[]; messageIds: string[]; held?: true; seeded?: true; replay?: true; probeEstimatedHold?: true }
   | { kind: 'watch'; forced: boolean }
   /** `manual`: queued by Run now, so its reply reads as a by-hand run. */
   | { kind: 'job'; jobId: string; manual?: boolean }
@@ -590,6 +593,8 @@ type QueueItem =
 interface ActiveTurn {
   /** A held chat replayed after a usage limit: automatic, like a follow-up or a job. */
   replay?: boolean;
+  /** A new user message may try one account whose reset time was only estimated. */
+  probeEstimatedHold?: true;
   /** A follow-up to cards the chat already shows: its goal line reads quietly (`followUpGoalIds`). */
   followUp?: boolean;
   sourceTasks?: ReturnType<typeof taskSources>;
@@ -858,7 +863,7 @@ function chatAskCards(messages: readonly ManagerMessage[], base: Omit<ManagerAsk
 }
 
 /** Claude prints its limit as the reply and exits 1: only a short, tool-free reply is read as one. */
-const LIMIT_REPLY_MAX = 500;
+const stripProviderLimit = (text: string): string => providerLimitReply(text) ? '' : text;
 
 type TurnOutcome = 'heard' | 'failed' | 'limited';
 
@@ -1626,7 +1631,22 @@ export class ManagerEngine {
     if (!updated) return { error: 'manager not found', status: 404 };
     if (input.clearBashDenials) this.deps.store.updateState(id, (state) => ({ ...state, bashDenials: [] }));
     // Editing the chain, or "Switch back now", answers with #1 from the next turn.
-    if (input.switchToPrimary || chainChanged(current, updated)) this.resetChain(id, updated, input.switchToPrimary === true);
+    if (input.switchToPrimary || chainChanged(current, updated)) {
+      this.resetChain(id, updated, input.switchToPrimary === true);
+      // Older single-account holds have no row entry. Keep the old account held when adding a backup.
+      const resume = this.deps.store.state(id).resume;
+      if (!hasChain(current) && hasChain(updated) && resume && msOf(resume.at) > this.now()) {
+        const info = await this.rowInfo(chainOf(current)[0]!);
+        this.updateChain(id, (chain) => ({
+          ...chain,
+          holds: { ...chain.holds, [info.key]: { reason: 'usage-limit', until: resume.at, accountKey: info.accountKey } },
+        }));
+      }
+      if ((resume?.chat || resume?.goalChats?.length) && (hasChain(updated) || current.runner !== updated.runner || current.agentProfile !== updated.agentProfile)) {
+        const infos = await Promise.all(chainOf(updated).map((row) => this.rowInfo(row)));
+        if (infos.some((info) => !this.rowHold(id, info, this.now()))) this.liftResume(id);
+      }
+    }
     if (input.active !== undefined && this.applyActivity(id, input.active, input.catchUp === true)) updated = this.deps.store.get(id) ?? updated;
     // "Use another account" (spec 2026-11-18-inline-account-reconnect): the chat turn the old login
     // failed re-runs on the new one, in a fresh session (the session key follows the account).
@@ -1933,15 +1953,7 @@ export class ManagerEngine {
     const images: ContentBlock[] = attachments.flatMap((attachment) => (isImageMediaType(attachment.mediaType)
       ? [{ type: 'image' as const, source: { type: 'base64' as const, media_type: attachment.mediaType, data: attachment.data } }]
       : []));
-    const item: QueueItem = { kind: 'chat', text: opts.reviewResultInstruction ? `${opts.reviewResultInstruction}\n\n${turnText}` : turnText, images, paths: files.map((file) => file.path), messageIds: [messageId], ...(opts.hold ? { held: true as const } : {}) };
-    // A message typed while a limit holds carries the one waiting for it, and runs now.
-    const pending = this.deps.store.state(id).resume?.chat;
-    if (pending) {
-      this.clearResume(id, true, true);
-      item.text = [pending.text, opts.reviewResultInstruction ? item.text : turnText].filter(Boolean).join('\n\n');
-      item.paths = [...pending.paths, ...item.paths];
-      item.messageIds = [...pending.messageIds, ...item.messageIds];
-    }
+    const item: QueueItem = { kind: 'chat', text: opts.reviewResultInstruction ? `${opts.reviewResultInstruction}\n\n${turnText}` : turnText, images, paths: files.map((file) => file.path), messageIds: [messageId], probeEstimatedHold: true, ...(opts.hold ? { held: true as const } : {}) };
     this.enqueue(id, item);
     return true;
   }
@@ -1994,7 +2006,7 @@ export class ManagerEngine {
       ? [{ type: 'image' as const, source: { type: 'base64' as const, media_type: attachment.mediaType, data: attachment.data } }]
       : []));
     const turnText = [reviewResultInstruction, text, taskDefaultsNote(taskDefaults)].filter(Boolean).join('\n\n');
-    this.enqueue(id, { kind: 'chat', goalId, text: turnText, images, paths: files.map((file) => file.path), messageIds: [messageId], ...(hold ? { held: true as const } : {}), ...(seeded ? { seeded: true as const } : {}) });
+    this.enqueue(id, { kind: 'chat', goalId, text: turnText, images, paths: files.map((file) => file.path), messageIds: [messageId], ...(hold ? { held: true as const } : {}), ...(seeded ? { seeded: true as const } : { probeEstimatedHold: true as const }) });
     return written;
   }
 
@@ -2101,28 +2113,26 @@ export class ManagerEngine {
     const resume = store.state(id).resume;
     if (!resume) return;
     const goalMessages = resume.goalMessages ?? [];
-    const kept = keepGoalHints && goalMessages.length > 0 ? { goalMessages } : {};
+    const kept = keepGoalHints ? { goalMessages, goalChats: resume.goalChats } : {};
     store.updateState(id, (state) => ({ ...state, resume: keepWindow ? { at: resume.at, messageIds: [], ...kept } : undefined }));
     for (const message of store.messages(id)) {
       if (message.kind !== 'assistant' || !resume.messageIds.includes(message.id) || !message.resumeAt) continue;
       const { resumeAt: _resumeAt, ...rest } = message;
-      this.publish(id, rest, true);
+      this.publish(id, { ...rest, text: stripProviderLimit(rest.text), usageLimit: rest.usageLimit ?? { accounts: [] } }, true);
     }
     if (keepGoalHints) return;
     for (const { goalId, messageId } of goalMessages) {
       const message = this.deps.goalsStore?.message(id, goalId, messageId);
       if (message?.kind !== 'assistant' || !message.resumeAt) continue;
       const { resumeAt: _resumeAt, ...rest } = message;
-      this.publishGoal(id, goalId, rest, true);
+      this.publishGoal(id, goalId, { ...rest, text: stripProviderLimit(rest.text), usageLimit: rest.usageLimit ?? { accounts: [] } }, true);
     }
   }
 
   /** The reset of a usage limit that ended this turn, when the provider named one (spec 2026-08-03-auto-resume-after-usage-limit). */
   private usageLimit(result: DriveResult, turn: ActiveTurn): Date | undefined {
-    if (!result.error || turn.stopped || turn.timedOut || this.deps.autoResume?.() === false) return undefined;
-    const now = this.now();
-    const quiet = result.commands.length === 0 && result.text.length <= LIMIT_REPLY_MAX;
-    return (parseUsageLimit(result.error, now) ?? (quiet ? parseUsageLimit(result.text, now) : null))?.resetAt;
+    if (turn.stopped || turn.timedOut || this.deps.autoResume?.() === false) return undefined;
+    return parseUsageLimit(result.error, this.now())?.resetAt;
   }
 
   /**
@@ -2151,13 +2161,17 @@ export class ManagerEngine {
     this.deps.store.updateState(id, (state) => {
       const prior = state.resume;
       const at = prior && msOf(prior.at) > resetAt.getTime() ? prior.at : resetAt.toISOString();
+      const goalChats = prior?.goalChats ?? [];
+      const pending = goalId ? goalChats.find((entry) => entry.goalId === goalId) : prior?.chat;
       const merged = chat
         ? {
-            text: [prior?.chat?.text, chat.text].filter(Boolean).join('\n\n'),
-            paths: [...(prior?.chat?.paths ?? []), ...chat.paths],
-            messageIds: [...(prior?.chat?.messageIds ?? []), ...chat.messageIds],
+            text: [pending?.text, chat.text].filter(Boolean).join('\n\n'),
+            paths: [...(pending?.paths ?? []), ...chat.paths],
+            messageIds: [...(pending?.messageIds ?? []), ...chat.messageIds],
           }
-        : prior?.chat;
+        : pending;
+      const nextGoalChats = goalId && merged ? [...goalChats.filter((entry) => entry.goalId !== goalId), { ...merged, goalId }] : goalChats;
+      const mainChat = goalId ? prior?.chat : merged;
       const goalMessages = [...(prior?.goalMessages ?? []).filter((entry) => entry.messageId !== messageId), ...(goalId ? [{ goalId, messageId }] : [])];
       return {
         ...state,
@@ -2165,7 +2179,8 @@ export class ManagerEngine {
           at,
           messageIds: goalId ? prior?.messageIds ?? [] : [...new Set([...(prior?.messageIds ?? []), messageId])],
           ...(goalMessages.length > 0 ? { goalMessages } : {}),
-          ...(merged ? { chat: merged } : {}),
+          ...(mainChat ? { chat: mainChat } : {}),
+          ...(nextGoalChats.length ? { goalChats: nextGoalChats } : {}),
         },
       };
     });
@@ -2256,6 +2271,8 @@ export class ManagerEngine {
         images: chats.flatMap((item) => item.images),
         paths: chats.flatMap((item) => item.paths),
         messageIds: chats.flatMap((item) => item.messageIds),
+        ...(chats.every((item) => item.replay) ? { replay: true as const } : {}),
+        ...(chats.some((item) => item.probeEstimatedHold) ? { probeEstimatedHold: true as const } : {}),
         ...(seeded ? { seeded: true as const } : {}),
       };
     }
@@ -2381,11 +2398,12 @@ export class ManagerEngine {
       const resume = store.state(id).resume;
       if (!resume || msOf(resume.at) > this.now()) return;
       this.clearResume(id, false);
-      if (!resume.chat) return;
       // Pasted images are not kept as blocks; their saved paths still reach the prompt.
-      item = { kind: 'chat', ...resume.chat, images: [] };
-      turn.messageIds = item.messageIds;
-      turn.replay = true;
+      const chats = [...(resume.chat ? [resume.chat] : []), ...(resume.goalChats ?? []).filter(({ goalId }) => this.deps.goalsStore?.get(id, goalId))];
+      const [first, ...rest] = chats;
+      if (!first) return;
+      for (const chat of rest) this.enqueue(id, { kind: 'chat', ...chat, images: [], replay: true });
+      item = { kind: 'chat', ...first, images: [], replay: true };
     }
     if (item.kind === 'watch') {
       // Stamped first: a snapshot that throws must wait for the next tick, not retry in a loop.
@@ -2413,6 +2431,27 @@ export class ManagerEngine {
       return;
     }
     if (item.kind === 'chat') {
+      turn.replay = item.replay;
+      turn.probeEstimatedHold = item.probeEstimatedHold;
+      const resume = store.state(id).resume;
+      const goalId = item.goalId;
+      const pending = goalId ? resume?.goalChats?.find((entry) => entry.goalId === goalId) : resume?.chat;
+      if (pending) {
+        if (goalId) {
+          store.updateState(id, (state) => state.resume ? {
+            ...state, resume: { ...state.resume, goalChats: state.resume.goalChats?.filter((entry) => entry.goalId !== goalId) },
+          } : state);
+        } else {
+          this.clearResume(id, true, true);
+        }
+        item = {
+          ...item,
+          text: [pending.text, item.text].filter(Boolean).join('\n\n'),
+          paths: [...pending.paths, ...item.paths],
+          messageIds: [...pending.messageIds, ...item.messageIds],
+        };
+      }
+      turn.messageIds = item.messageIds;
       if (item.goalId) {
         const goal = this.deps.goalsStore?.get(id, item.goalId);
         if (!goal) return;
@@ -2552,7 +2591,7 @@ export class ManagerEngine {
         const { output: _output, ...rest } = command;
         return rest;
       });
-      const text = judged(turn.publication.redactText(latest.text)).text.replace(STREAMING_ASK, '').trim();
+      const text = judged(stripProviderLimit(turn.publication.redactText(latest.text))).text.replace(STREAMING_ASK, '').trim();
       // Diffed after redaction: a secret completing mid-stream rewrites the prefix, a full frame.
       const live = setLiveTurnMessage({ ...base, text, commands, streaming: true });
       if (live.kind !== 'assistant' || sent.kind !== 'assistant') return;
@@ -2649,11 +2688,14 @@ export class ManagerEngine {
       ...(routine?.followUps.length && !result.error && !turn.stopped ? { routineFollowUps: routine.followUps } : {}),
       ...(turn.timedOut ? { error: TURN_LIMIT_ERROR } : turn.stopped ? { stopped: true } : {}),
       ...(resetAt ? { resumeAt: resetAt.toISOString() } : failed ? { error: failed } : {}),
+      ...(chain.usageLimit ? { usageLimit: chain.usageLimit } : {}),
+      ...(!result.error && !turn.stopped && turn.messageIds?.length ? { replyTo: turn.messageIds } : {}),
       ...(authFailure ? { authFailure } : {}),
       ...(this.deps.costVisible() && result.costUsd > 0 ? { costUsd: result.costUsd } : {}),
     }, true);
     turn.replied = true;
     turn.replyMessage = undefined;
+    this.notifyUsageLimit(id, final, chain);
     const limitOnly = resetAt && result.commands.length === 0
       ? { messageId: final.id, ...(goalId ? { goalId } : {}), ...(chat ? { chat: chat.messageIds } : {}) }
       : undefined;
@@ -2674,7 +2716,7 @@ export class ManagerEngine {
       this.closeMarked(id, judgement.closes, final.id, goalId);
       // The limit is the manager's, not the thread's: hold follow-ups, watches and jobs until the reset.
       if (resetAt) {
-        this.armResume(id, resetAt, base.id, undefined, goalId);
+        this.armResume(id, resetAt, base.id, chat, goalId);
         return 'limited';
       }
       // A goal turn that got through proves the limit lifted: replay what the main chat was holding now.
@@ -2685,7 +2727,10 @@ export class ManagerEngine {
     if (body && !goalId) this.alert(id, base, body, judgement.important ? 'message' : 'question');
     const heard = !result.error && !turn.stopped;
     // A turn that got through proves the limit lifted (or the account changed).
-    if (!goalId && heard && kind === 'chat') this.clearResume(id, false);
+    if (!goalId && heard && kind === 'chat') {
+      if (store.state(id).resume?.goalChats?.length) this.liftResume(id);
+      else this.clearResume(id, false);
+    }
     return heard ? 'heard' : 'failed';
   }
 
@@ -4080,20 +4125,28 @@ export class ManagerEngine {
   }
 
   /** Delayed, then skipped if the chat was read meanwhile: an open tab needs no interruption. */
-  private alert(id: string, message: { id: string; seq: number }, body: string, kind: AttentionKind): void {
+  private alert(id: string, message: { id: string; seq: number }, body: string, kind: AttentionKind, evenIfRead = false): void {
     const { notifySystem, pushSignal, store } = this.deps;
     // An inactive manager raises nothing: its tasks' own surfaces (Questions, Now) still show them.
     if ((!notifySystem && !pushSignal) || this.inactive(id)) return;
     const timer = outsideRelayScope(() => setTimeout(() => {
       this.alerts.delete(timer);
       const manager = store.get(id);
-      if (!manager || manager.notify === false || manager.inactive || !unseen(store.state(id), message)) return;
+      if (!manager || manager.notify === false || manager.inactive || (!evenIfRead && !unseen(store.state(id), message))) return;
       // The OS shows this verbatim: no control line, ever (item-c466d0).
       notifySystem?.(manager.name, controlFreePreview(body) || 'New message', managerNotifyTarget(id));
       pushSignal?.(id, kind);
     }, SYSTEM_NOTIFY_DELAY_MS));
     timer.unref?.();
     this.alerts.add(timer);
+  }
+
+  private notifyUsageLimit(id: string, message: ManagerMessage, chain: ChainOutcome): void {
+    const { store } = this.deps;
+    if (!chain.usageLimit || store.state(id).limitNotified) return;
+    store.updateState(id, (state) => ({ ...state, limitNotified: true }));
+    const allLimited = chain.usageLimit.accounts.every(({ reason }) => reason === 'usage-limit' || reason === 'held');
+    this.alert(id, message, allLimited ? 'All manager agent accounts are out of limits.' : 'No configured manager agent account can take this turn.', 'message', true);
   }
 
   /** A task newly waiting on the user wakes the phone before the model is asked, whatever it says. */
@@ -4137,7 +4190,7 @@ export class ManagerEngine {
       // Not a failure: no backoff, and its keys stay fresh for the check after the reset.
       const repeat = lastMessage?.kind === 'assistant' && lastMessage.turn === 'watch' && lastMessage.resumeAt ? lastMessage : undefined;
       const messageId = repeat?.id ?? randomUUID();
-      this.publish(id, {
+      const limited = this.publish(id, {
         id: messageId,
         seq: repeat?.seq ?? store.nextSeq(id),
         at: this.iso(),
@@ -4148,7 +4201,9 @@ export class ManagerEngine {
         commands: [],
         ...agent,
         resumeAt: resetAt.toISOString(),
+        ...(chain.usageLimit ? { usageLimit: chain.usageLimit } : {}),
       }, true);
+      this.notifyUsageLimit(id, limited, chain);
       this.armResume(id, resetAt, messageId);
       return;
     }
@@ -4304,6 +4359,7 @@ export class ManagerEngine {
     prompt: string,
     turn: ActiveTurn,
     onProgress: (progress: Progress) => void,
+    allowRetry = true,
   ): Promise<DriveResult> {
     const { store, goalsStore } = this.deps;
     const goalId = turn.goalId;
@@ -4449,7 +4505,7 @@ export class ManagerEngine {
     const origin: TurnOrigin = { startedAt: this.now(), ...(resumeId && priorMeta ? { prior: priorMeta } : {}) };
     const first = await this.session(id, base, sessionKey, runner, resumeId, turn, onProgress, origin);
     // A turn that ran a command may have acted: running it twice could act twice.
-    if (!first.error || turn.stopped || turn.timedOut || first.commands.length > 0) return { ...first, runner };
+    if (!allowRetry || !first.error || turn.stopped || turn.timedOut || first.commands.length > 0) return { ...first, runner };
     const plan = retryPlan(classifyManagerFailure(failureCause(first.error, first.text)), resumable);
     if (plan === 'none') return { ...first, runner };
     if (plan === 'again') {
@@ -4482,6 +4538,7 @@ export class ManagerEngine {
     let costUsd = 0;
     let tokensUsed = 0;
     let error: string | undefined;
+    let resultText: string | undefined;
     let saved = false;
     let savedId: string | undefined;
     let resumeHandle: string | undefined;
@@ -4589,9 +4646,17 @@ export class ManagerEngine {
       const session = runner.startSession(spec, (event) => { planUsage?.event(event); onEvent(event); }, options);
       turn.session = session;
       if (turn.stopped) session.interrupt();
-      await session.result;
+      resultText = (await session.result).text;
     } catch (cause) {
       error ??= cause instanceof Error ? cause.message : String(cause);
+    }
+    const reply = turn.publication.redactText(committed || draft || resultText || '');
+    const now = this.now();
+    const limitReply = providerLimitReply(resultText?.trim() || reply);
+    // Keep an explicit runner failure. Infer a limit from a complete provider reply when the
+    // runner only gave a generic error, or when it exited successfully without acting.
+    if (limitReply && (error ? classifyManagerFailure(error) === 'unknown' && !parseUsageLimit(error, now) : commands.length === 0)) {
+      error = limitReply;
     }
     const sessionTurn = (priorSession?.turns ?? 0) + 1;
     const stats = turnStats.stats({
@@ -4635,7 +4700,9 @@ export class ManagerEngine {
         };
       });
     }
-    return { text: turn.publication.redactText(committed || draft), commands, costUsd, ...(tokensUsed > 0 ? { tokensUsed } : {}), ...(error ? { error } : {}) };
+    const visible = stripProviderLimit(reply);
+    const textIsLimit = error && visible.trim() === error.trim() && (classifyManagerFailure(error) === 'usage-limit' || parseUsageLimit(error, this.now()));
+    return { text: textIsLimit ? '' : visible, commands, costUsd, ...(tokensUsed > 0 ? { tokensUsed } : {}), ...(error ? { error } : {}) };
   }
 
   // ---- the timer ---------------------------------------------------------------------------
@@ -4873,7 +4940,7 @@ export class ManagerEngine {
     const active = Math.min(state.chain?.active?.slot ?? 0, rows.length - 1);
     const preferred = manager.failback === 'manual' ? active : 0;
     const { row, skipped } = pickRow(rows, preferred, (candidate) => this.rowHold(id, infos[candidate.slot]!, now));
-    // Every row held: the preferred row is tried as today, but nothing switched, so no notice.
+    // Every row held: keep the current row until driveChain can confirm what blocks the turn.
     if (row.slot !== active && skipped.length < rows.length) {
       if (row.slot === 0) {
         this.chainNotice(id, manager, infos[active]!, infos[0]!, 'back');
@@ -4902,10 +4969,48 @@ export class ManagerEngine {
     onProgress: (progress: Progress) => void,
     hooks: { cutOff?: (partial: DriveResult, ref: ManagerAgentRef) => void; resumed?: () => void } = {},
   ): Promise<ChainOutcome> {
-    if (!plan) return { result: await this.drive(id, manager, prompt, turn, onProgress), ran: manager };
+    if (!plan) {
+      const result = await this.drive(id, manager, prompt, turn, onProgress);
+      if (!result.error && !turn.stopped) this.clearLimitNotification(id);
+      const resetAt = parseUsageLimit(result.error, this.now())?.resetAt;
+      if (!turn.stopped && !turn.timedOut && result.error && (resetAt || classifyManagerFailure(result.error) === 'usage-limit')) {
+        const { ref } = await this.rowInfo(chainOf(manager)[0]!);
+        return {
+          result, ran: manager,
+          usageLimit: { accounts: [{ agent: ref, reason: 'usage-limit', ...(resetAt ? { resetAt: resetAt.toISOString() } : {}) }] },
+        };
+      }
+      return { result, ran: manager };
+    }
     const { rows, infos } = plan;
+    const holds = () => infos.map((info) => this.rowHold(id, info, this.now()));
+    const usageLimitOf = (blocked: ReturnType<typeof holds>): ManagerUsageLimit => ({
+      accounts: infos.flatMap(({ ref }, index) => {
+        const hold = blocked[index];
+        if (!hold) return [];
+        return [{ agent: ref, reason: hold.reason, ...(!hold.guessed && (hold.reason === 'usage-limit' || hold.reason === 'held') ? { resetAt: hold.until } : {}) }];
+      }),
+    });
+    const blocked = holds();
+    const probe = turn.probeEstimatedHold && !turn.stopped && blocked.every(Boolean)
+      ? [...rows.slice(plan.row.slot), ...rows.slice(0, plan.row.slot)].find(({ slot }) => {
+          const hold = blocked[slot];
+          const workspaceUntil = infos[slot]!.workspaceUntil;
+          // The workspace also sees this manager's own estimate. A distinct workspace hold still applies.
+          return hold?.guessed && (workspaceUntil === undefined || workspaceUntil <= this.now() || workspaceUntil === msOf(hold.until));
+        })
+      : undefined;
+    if (!probe && !turn.stopped && this.deps.autoResume?.() !== false && blocked.every((hold) => hold?.reason === 'usage-limit' || hold?.reason === 'held')) {
+      const release = earliestRelease(blocked);
+      if (release !== undefined) return {
+        result: { text: '', commands: [], costUsd: 0, error: 'Usage limit reached.' },
+        ran: withRow(manager, plan.row),
+        usageLimit: usageLimitOf(blocked),
+        exhaustedUntil: new Date(release),
+      };
+    }
     const attempted = new Set<number>();
-    let row = plan.row;
+    let row = probe ?? plan.row;
     let current = prompt;
     let spent = 0;
     let spentTokens = 0;
@@ -4913,16 +5018,17 @@ export class ManagerEngine {
       attempted.add(row.slot);
       const info = infos[row.slot]!;
       const ran = withRow(manager, row);
-      const attempt = await this.drive(id, ran, current, turn, onProgress);
+      const attempt = await this.drive(id, ran, current, turn, onProgress, row !== probe);
       spent += attempt.costUsd;
       spentTokens += attempt.tokensUsed ?? 0;
       const result = { ...attempt, costUsd: spent, ...(spentTokens > 0 ? { tokensUsed: spentTokens } : {}) };
       if (!this.deps.store.get(id)) return { result, ran, ref: info.ref };
       const now = this.now();
-      const resetAt = this.usageLimit(result, turn);
+      const resetAt = parseUsageLimit(result.error, now)?.resetAt;
       const cause = result.error ? failureCause(result.error, result.text) : undefined;
       const reason = cause && !turn.stopped && !turn.timedOut ? failoverReason(classifyManagerFailure(cause), resetAt !== undefined) : undefined;
       if (!reason) {
+        if (!result.error && !turn.stopped) this.clearLimitNotification(id);
         // A turn that got through proves the row works again.
         if (!result.error && !turn.stopped && this.deps.store.state(id).chain?.holds[info.key]) {
           this.updateChain(id, (chain) => ({ ...chain, holds: Object.fromEntries(Object.entries(chain.holds).filter(([key]) => key !== info.key)) }));
@@ -4939,10 +5045,18 @@ export class ManagerEngine {
       const next = nextRow(rows, row.slot, attempted, (candidate) => this.rowHold(id, infos[candidate.slot]!, now));
       if (!next) {
         // Every row is out: wait for the first reset, as a manager without backups waits for its own.
+        const blocked = holds();
+        const quota = blocked.map((hold) => (hold?.reason === 'usage-limit' || hold?.reason === 'held' ? hold : undefined));
+        const quotaBlocked = quota.some(Boolean);
+        // A login or billing failure on this row keeps its reconnect card; only quota holds set the wait.
         const release = reason === 'usage-limit' && this.deps.autoResume?.() !== false
-          ? earliestRelease(infos.map((candidate) => this.rowHold(id, candidate, now)))
+          ? earliestRelease(quota)
           : undefined;
-        return { result, ran, ref: info.ref, ...(release !== undefined ? { exhaustedUntil: new Date(release) } : {}) };
+        return {
+          result, ran, ref: info.ref,
+          ...(quotaBlocked ? { usageLimit: usageLimitOf(blocked) } : {}),
+          ...(release !== undefined ? { exhaustedUntil: new Date(release) } : {}),
+        };
       }
       hooks.cutOff?.(result, info.ref);
       this.chainNotice(id, manager, info, infos[next.slot]!, reason, reason === 'usage-limit' ? hold.until : undefined);
@@ -4950,6 +5064,13 @@ export class ManagerEngine {
       hooks.resumed?.();
       current = `${cutOffNote(refName(info.ref), result.commands)}${prompt}`;
       row = next;
+    }
+  }
+
+  private clearLimitNotification(id: string): void {
+    const { store } = this.deps;
+    if (store.get(id) && store.state(id).limitNotified) {
+      store.updateState(id, (state) => ({ ...state, limitNotified: undefined }));
     }
   }
 
