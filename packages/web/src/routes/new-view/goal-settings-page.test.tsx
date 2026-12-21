@@ -20,7 +20,7 @@ const updatedAt = '2026-12-03T00:00:00Z'
 
 function seedGoal(
   client: QueryClient,
-  goal: { id: string; title?: string; kind?: GoalDetailResponse['goal']['kind'] },
+  goal: { id: string; title?: string; kind?: GoalDetailResponse['goal']['kind']; settings?: GoalDetailResponse['goal']['settings'] },
 ) {
   client.setQueryData<GoalDetailResponse>(goalQueryKeys.detail(workspace.id, goal.id), {
     goal: {
@@ -28,8 +28,9 @@ function seedGoal(
       taskRefs: [], routineRefs: [], createdAt: updatedAt, updatedAt,
       taskCount: 0, activeTaskCount: 0, waitingTaskCount: 0, routineCount: 0, memoryCount: 0,
       effectiveMergeProposals: 'card',
+      ...(goal.settings ? { settings: goal.settings } : {}),
     },
-    tasks: [], routines: [], checklistPriorities: [],
+    tasks: [], routines: [],
   })
 }
 
@@ -37,7 +38,7 @@ function Where() {
   return <output data-testid="where">{useLocation().pathname}</output>
 }
 
-function renderSettings(phone: boolean, extra: Array<{ id: string; title?: string; kind?: GoalDetailResponse['goal']['kind'] }> = []) {
+function renderSettings(phone: boolean, extra: Array<{ id: string; title?: string; kind?: GoalDetailResponse['goal']['kind']; settings?: GoalDetailResponse['goal']['settings'] }> = []) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
   for (const id of ['alpha', 'beta']) seedGoal(client, { id })
   for (const goal of extra) seedGoal(client, goal)
@@ -78,20 +79,11 @@ it.each([false, true])('links to the combined memory without loading it (phone=%
   expect(fetchMemory).not.toHaveBeenCalled()
 })
 
-it('hides Mark done and Delete on Quick tasks, by pinned id or by title (item-3ce5f2)', () => {
-  for (const goal of [
-    { id: 'quick-tasks', title: 'Quick tasks', kind: 'ongoing' as const },
-    { id: 'quick-tasks-2', title: 'Quick tasks', kind: 'ongoing' as const },
-  ]) {
-    const showSettings = renderSettings(false, [goal])
-    showSettings(true, goal.id)
-    expect(screen.getByRole('button', { name: 'Pause' })).toBeTruthy()
-    expect(screen.queryByRole('button', { name: 'Mark done' })).toBeNull()
-    expect(screen.queryByRole('button', { name: 'Delete…' })).toBeNull()
-    cleanup()
-  }
-  const showSettings = renderSettings(false)
-  showSettings(true)
+it('offers Pause, Mark done and Delete on every open goal, ongoing ones included', () => {
+  const goal = { id: 'small-fixes', title: 'Small fixes', kind: 'ongoing' as const }
+  const showSettings = renderSettings(false, [goal])
+  showSettings(true, goal.id)
+  expect(screen.getByRole('button', { name: 'Pause' })).toBeTruthy()
   expect(screen.getByRole('button', { name: 'Mark done' })).toBeTruthy()
   expect(screen.getByRole('button', { name: 'Delete…' })).toBeTruthy()
 })
@@ -103,4 +95,25 @@ it.each([[false, '/ws/delivery/chat'], [true, '/ws/delivery/goals']])('lands on 
   fireEvent.click(screen.getByRole('button', { name: 'Delete…' }))
   fireEvent.click(await screen.findByRole('button', { name: 'Delete' }))
   await waitFor(() => expect(screen.getByTestId('where').textContent).toBe(target))
+})
+
+it('offers a Wait for checks override that follows the workspace, hidden when merges are off', async () => {
+  const fetchPatch = vi.fn(async (_url: string, init?: RequestInit) => new Response(JSON.stringify({
+    goal: {
+      id: 'alpha', managerId: workspace.id, title: 'alpha', kind: 'once', status: 'active', taskRefs: [], routineRefs: [],
+      createdAt: updatedAt, updatedAt, taskCount: 0, activeTaskCount: 0, waitingTaskCount: 0, routineCount: 0, memoryCount: 0,
+      effectiveMergeProposals: 'card', settings: JSON.parse(String(init?.body)).settings,
+    },
+  }), { status: 200, headers: { 'content-type': 'application/json' } }))
+  vi.stubGlobal('fetch', fetchPatch)
+  const showSettings = renderSettings(false, [{ id: 'gamma', settings: { mergeProposals: 'off' } }])
+  showSettings(true, 'gamma')
+  expect(screen.queryByRole('radiogroup', { name: 'Goal wait for checks' })).toBeNull()
+  showSettings(true)
+  const row = screen.getByRole('radiogroup', { name: 'Goal wait for checks' })
+  expect(row.querySelector('[aria-checked="true"]')?.textContent).toBe('Follow (Off)')
+  fireEvent.click(screen.getByRole('radio', { name: 'On' }))
+  await waitFor(() => expect(fetchPatch).toHaveBeenCalled())
+  const [, init] = fetchPatch.mock.calls[0]!
+  expect(JSON.parse(String(init?.body))).toMatchObject({ settings: { mergeWaitForChecks: 'on' } })
 })

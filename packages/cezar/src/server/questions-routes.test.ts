@@ -65,6 +65,22 @@ describe('Questions inbox routes', () => {
     expect(manager.items.get('m:a:m1')!.closed).toMatchObject({ answeredIn: 'task:p1/run1' });
   });
 
+  it('logs an answer given in For you with its decision, and none without the context (#2924 review)', async () => {
+    const app = build();
+    const quiet = await post(app, `/api/v1/workspace/questions/${enc('m:a:m2')}/answer`, { text: 'Later' });
+    expect(quiet.status).toBe(200);
+    expect(await quiet.json()).not.toHaveProperty('actionId');
+    const forYou = { itemKey: 'question:r:p1:run1:req1', title: 'Which library?', device: 'phone' };
+    const res = await post(app, `/api/v1/workspace/questions/${enc('r:p1:run1:req1')}/answer`, { text: 'Yes', forYou });
+    expect(res.status).toBe(200);
+    const { actionId } = (await res.json()) as { actionId?: string };
+    expect(actionId).toMatch(/^act_/);
+    const history = (await (await apiRequest(app, '/api/v1/workspace/for-you/history')).json()) as { entries: Array<{ id: string; itemKey: string; kind: string; device?: string; decision: { text?: string } }> };
+    expect(history.entries.filter((entry) => entry.itemKey === forYou.itemKey)).toEqual([
+      expect.objectContaining({ id: actionId, kind: 'ask', device: 'phone', decision: expect.objectContaining({ text: 'Yes' }) }),
+    ]);
+  });
+
   it('dismisses, then 409s the closed question and 404s an unknown one', async () => {
     const app = build();
     const first = await post(app, `/api/v1/workspace/questions/${enc('m:a:m2')}/dismiss`);

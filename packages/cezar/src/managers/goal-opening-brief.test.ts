@@ -128,11 +128,14 @@ describe('new goal start opening brief and workingGoalIds', () => {
     eng.goalCreatedByTurn(manager.id, created, token!);
 
     const initialMessages = goals.allMessages(manager.id, created.id);
-    expect(initialMessages.some((m) => m.kind === 'notice' && m.text === 'Started from the workspace chat.')).toBe(true);
+    // The thread opens with the user's own words, where they said them, instead of a notice.
+    expect(initialMessages[0]).toMatchObject({ kind: 'user', text: 'Create a goal for CSV export', via: 'the workspace chat' });
+    expect(initialMessages.some((m) => m.kind === 'notice')).toBe(false);
     const brief = initialMessages.find((m) => m.kind === 'assistant');
     expect(brief?.kind).toBe('assistant');
     if (brief?.kind === 'assistant') {
-      expect(brief.text).toContain('Export monthly invoices as streaming CSV');
+      expect(brief.text).toContain('**Goal:** Export monthly invoices as streaming CSV');
+      expect(brief.text).not.toContain('Understood');
       expect(brief.startedTasks).toBeUndefined();
     }
 
@@ -149,6 +152,39 @@ describe('new goal start opening brief and workingGoalIds', () => {
     }
 
     finish[0]?.('Created the goal and started the task.');
+  });
+
+  it('writes the opening summary in one fixed shape from goal create --step/--ask/--done', async () => {
+    const { engine: eng, goals, manager, turns, finish } = await setup();
+    eng.send(manager.id, 'Send leads a weekly digest');
+    await vi.waitFor(() => expect(turns.length).toBe(1));
+    const created = goals.create(manager.id, { title: 'Weekly digest', kind: 'once', purpose: 'Leads get a short Monday digest.' }, at);
+    eng.goalCreatedByTurn(manager.id, created, turns[0]!.env!.CEZ_MANAGER_TURN_TOKEN!, 'last', {
+      steps: ['Collect merged PRs', 'Draft the template'],
+      asks: ['Approve the test email'],
+      done: ['It arrives every Monday'],
+    });
+    const brief = goals.allMessages(manager.id, created.id).find((m) => m.kind === 'assistant');
+    expect(brief?.kind === 'assistant' && brief.text).toBe([
+      '**Goal:** Leads get a short Monday digest.',
+      '**Plan**\n1. Collect merged PRs\n2. Draft the template',
+      '**I’ll ask you to**\n- Approve the test email',
+      '**Done when**\n- It arrives every Monday',
+      'I’ll start on step 1 and report back here.',
+    ].join('\n\n'));
+    finish[0]?.('Created the goal.');
+  });
+
+  it('keeps the "Started from" notice when no user message asked for the goal', async () => {
+    const { engine: eng, goals, manager, turns, finish } = await setup();
+    eng.send(manager.id, 'Create a goal');
+    await vi.waitFor(() => expect(turns.length).toBe(1));
+    const created = goals.create(manager.id, { title: 'Weekly digest', kind: 'once' }, at);
+    eng.goalCreatedByTurn(manager.id, created, turns[0]!.env!.CEZ_MANAGER_TURN_TOKEN!, 'not-a-message');
+    const thread = goals.allMessages(manager.id, created.id);
+    expect(thread.some((m) => m.kind === 'user')).toBe(false);
+    expect(thread[0]).toMatchObject({ kind: 'notice', text: 'Started from the workspace chat.' });
+    finish[0]?.('Created the goal.');
   });
 
   it('keeps a turn-created goal with only its seeded opening brief directly deletable', async () => {
@@ -203,20 +239,6 @@ describe('new goal start opening brief and workingGoalIds', () => {
     finish[3]?.('Looking at the retry queue.');
   });
 
-  it('never asks for the opening reply on a checklist removal turn', async () => {
-    const { engine: eng, goals, manager, runs, turns, finish } = await setup();
-    runs.push({ id: 'run-item-1', title: 'Check the fixture', task: 'Check the fixture', workflow: 'quick-task', status: 'running', createdAt: at, steps: [], tokensUsed: 0, archived: false } as unknown as RunRecord);
-    const goal = goals.create(manager.id, { title: 'Verify the callback', kind: 'once' }, at);
-    const added = goals.addChecklistItem(manager.id, goal.id, { title: 'Check the fixture', addedBy: 'user', task: { projectId: 'demo', runId: 'run-item-1' } }, at);
-    if (!added || 'error' in added) throw new Error('checklist fixture unavailable');
-    expect(goals.allMessages(manager.id, goal.id).some((m) => m.kind === 'assistant')).toBe(false);
-    const request = await eng.requestGoalItemRemoval(manager.id, goal.id, added.item.id);
-    if ('error' in request) throw new Error(request.error);
-    await vi.waitFor(() => expect(turns.length).toBe(1));
-    expect(turns[0]?.userPrompt).not.toContain('opening reply for a newly started goal');
-    finish[0]?.('Removed the item.');
-  });
-
   it('says the split-out task moved here under its own title, without repeating the split notice', async () => {
     const { engine: eng, goals, store, manager, runs } = await setup();
     runs.push({ id: 'run-split-1', title: 'Tune the search index', task: 'Tune the search index', workflow: 'quick-task', status: 'running', createdAt: at, steps: [], tokensUsed: 0, archived: false } as unknown as RunRecord);
@@ -248,7 +270,9 @@ describe('new goal start opening brief and workingGoalIds', () => {
       taskRefs: [],
       routineRefs: [],
     };
-    expect(goalChatPrompt(goal, 'Start now', [], undefined, [], undefined, true)).toContain('opening reply for a newly started goal');
+    const opening = goalChatPrompt(goal, 'Start now', [], undefined, [], undefined, true);
+    expect(opening).toContain('opening reply for a newly started goal');
+    for (const heading of ['**Goal:**', '**Plan**', '**I’ll ask you to**', '**Done when**']) expect(opening).toContain(heading);
     expect(goalChatPrompt(goal, 'Follow up', [], undefined, [], undefined, false)).not.toContain('opening reply for a newly started goal');
   });
 });

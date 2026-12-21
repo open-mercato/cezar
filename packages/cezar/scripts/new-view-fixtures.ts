@@ -3,7 +3,10 @@
  * Seeds a throwaway CEZ_HOME for clicking through the new workspaces-and-goals view offline
  * (`.ai/specs/2026-11-26-manager-workspace/FIXTURES.md`):
  *
- *   tsx packages/cezar/scripts/new-view-fixtures.ts --home <dir> --scenario full|existing|first [--force]
+ *   tsx packages/cezar/scripts/new-view-fixtures.ts --home <dir> --scenario full|existing|first|large [--force]
+ *
+ * `large` sizes a workspace like a long-lived real one (many goals, hundreds of tasks each, long
+ * threads) for timing goal and task loads; see `new-view-fixtures/large.ts`.
  *
  * Never writes the real ~/.cezar; `--force` only wipes a directory this script seeded before.
  */
@@ -13,7 +16,7 @@ import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 
 const MARKER = '.new-view-fixtures';
-const SCENARIOS = ['full', 'existing', 'first'] as const;
+const SCENARIOS = ['full', 'existing', 'first', 'large'] as const;
 type Scenario = (typeof SCENARIOS)[number];
 
 function fail(message: string): never {
@@ -53,14 +56,21 @@ process.env.CEZ_HOME = home;
 const { GoalsStore } = await import('../src/managers/goals-store.ts');
 const { ManagerStore } = await import('../src/managers/store.ts');
 const { createRepo, toMessages, writeAutomations, writeGoals, writeManagers, writeRuns } = await import('./new-view-fixtures/write.ts');
-const { BOOT_PROJECT, PROJECT_NAMES, buildAutomations, buildGoals, buildManagers, buildQuickTasksChat, buildRuns, buildSplit } = await import(
+const { BOOT_PROJECT, PROJECT_NAMES, buildAutomations, buildGoals, buildManagers, buildRuns, buildSmallGoalChat, buildSplit } = await import(
   './new-view-fixtures/scenarios.ts'
 );
 
 const projectsDir = join(home, 'projects');
 const summary: string[] = [];
 
-if (scenario === 'first') {
+if (scenario === 'large') {
+  const { seedLarge } = await import('./new-view-fixtures/large.ts');
+  const repos = [];
+  for (let i = 1; i <= 8; i += 1) repos.push(await createRepo(projectsDir, `project-${i}`, true));
+  const seeded = seedLarge(repos);
+  summary.push(...seeded.lines, `first goal: /api/v1/workspace/managers/${seeded.managerId}/goals/${seeded.goalIds[0]}`);
+  finish(repos.at(-1)!.root);
+} else if (scenario === 'first') {
   // An empty home: the dev server registers the one repo it boots in, like a first `cezar` run.
   const repo = await createRepo(projectsDir, 'my-app', false);
   summary.push(`repo ${repo.root} (unregistered; the server registers it on boot)`);
@@ -97,10 +107,10 @@ if (scenario === 'first') {
     const [split] = toMessages([buildSplit(ids, goalIdOf)]);
     managerStore.persistMessage('delivery', { ...split!, seq: managerStore.nextSeq('delivery') });
     summary.push('delivery: one pending split on Ship checkout v2');
-    // A question in Quick tasks beside the goal's own (item-cfec0d): For you lists both.
-    const quick = goalsStore.ensureQuickTasks('delivery', new Date().toISOString());
-    for (const message of toMessages(buildQuickTasksChat())) goalsStore.persistMessage('delivery', quick.id, message);
-    summary.push('delivery: one open question in Quick tasks');
+    // A question in a small one-off goal beside the other goal's own (item-cfec0d): For you lists both.
+    const small = goalsStore.create('delivery', { title: 'Bump the footer year', kind: 'once' }, new Date().toISOString());
+    for (const message of toMessages(buildSmallGoalChat())) goalsStore.persistMessage('delivery', small.id, message);
+    summary.push('delivery: one open question in Bump the footer year');
     // A user who already works in goals has had their first visit: `/w` opens a workspace, and More ›
     // First-visit setup can still show the review.
     writeFileSync(join(home, 'new-view-setup.json'), `${JSON.stringify({ version: 1, status: 'fresh', at: new Date().toISOString(), created: [] })}\n`);

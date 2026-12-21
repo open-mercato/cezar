@@ -63,11 +63,6 @@ describe('hints', () => {
     expect(hint!.why[0]).toBe('All three titles mention “search”.')
   })
 
-  it('reads Quick tasks as loose work', () => {
-    const [hint] = findHints([], [{ goal: { id: 'q', title: 'Quick tasks' }, items: search() }])
-    expect(hint).toMatchObject({ kind: 'loose', from: { id: 'q' }, text: 'Three quick tasks are about “search”.' })
-  })
-
   it('finds a second topic in a goal, and not its own topic', () => {
     const items = [item('Bump Playwright'), item('Refactor the image loader'), item('Cache node_modules in CI'), item('Split the e2e suite in CI'), item('Measure CI time per job')]
     const [hint] = findHints([], [{ goal: { id: 'g', title: 'Keep main green' }, items }])

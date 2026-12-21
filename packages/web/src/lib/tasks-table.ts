@@ -145,6 +145,8 @@ export interface TaskPrRef {
   number: number
   url?: string
   origin: 'created' | 'marker' | 'legacy' | 'derived'
+  /** When the task linked it; orders the PRs it created, newest first. */
+  at?: string
 }
 
 /**
@@ -178,7 +180,9 @@ export function taskPrRefs(run: TaskReferenceInput, repoBase?: string): TaskPrRe
       .filter((ref) => Number.isInteger(ref.number) && ref.number > 0)
   }
   const rank = { created: 0, marker: 1, legacy: 2, derived: 3 } as const
-  const refs = [...run.prRefs].sort((a, b) => rank[a.origin] - rank[b.origin])
+  // Of the PRs it created the newest leads: a task continued after its PR merged opens its current one last.
+  const refs = [...run.prRefs].sort((a, b) => rank[a.origin] - rank[b.origin]
+    || (a.origin === 'created' && b.origin === 'created' ? (b.at ?? '').localeCompare(a.at ?? '') : 0))
   return refs.map((ref) => ({
     number: ref.number,
     url: ref.url ?? synthesizeUrl('PR', ref.number, repoBase, run.referencedPrCandidates),

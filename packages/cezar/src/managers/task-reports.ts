@@ -1,3 +1,4 @@
+import type { TaskNotifyInput } from '@open-mercato/cezar-contract';
 import type { RunRecord, RunStore } from '../runs/store.ts';
 import type { ManagerEngine } from './engine.ts';
 import { taskEventOf } from './snapshot.ts';
@@ -13,7 +14,7 @@ export interface TaskReportWatch {
   projectId: () => string | Promise<string>;
   dataDir: string;
   store: RunStore;
-  engine: Pick<ManagerEngine, 'taskChanged' | 'reconcileProject'> & Partial<Pick<ManagerEngine, 'taskEnded'>>;
+  engine: Pick<ManagerEngine, 'taskChanged' | 'reconcileProject'> & Partial<Pick<ManagerEngine, 'taskEnded' | 'taskNotified'>>;
   /** `CEZ_MANAGERS=0` posts nothing. */
   enabled: () => boolean;
 }
@@ -66,10 +67,19 @@ export function watchTaskReports(watch: TaskReportWatch): () => void {
     ends.delete(runId);
     ended(runId, undefined);
   };
+  // A running task's `cez task notify`: no state change, so it never reaches `onRun`'s signature.
+  const onNotify = (run: RunRecord, input: TaskNotifyInput) => {
+    if (!watch.engine.taskNotified || !watch.enabled()) return;
+    void Promise.resolve(watch.projectId())
+      .then((projectId) => watch.engine.taskNotified?.(projectId, run, input, (runId) => watch.store.getRun(runId)))
+      .catch(warn);
+  };
   watch.store.on('run', onRun);
   watch.store.on('deleted', onDeleted);
+  watch.store.on('notify', onNotify);
   return () => {
     watch.store.off('run', onRun);
     watch.store.off('deleted', onDeleted);
+    watch.store.off('notify', onNotify);
   };
 }

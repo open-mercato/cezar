@@ -30,8 +30,8 @@ import { normalizeReviewPreview } from './draft-selection'
 import { previewFingerprint, REVIEW_BODY_DRAFT } from './publish-revise'
 
 const PR_NUMBER = 104
-const PR_URL = `https://github.com/acme/widgets/pull/${PR_NUMBER}`
-const REPORT_KEY = 'widgets/run-demo-104'
+const PR_URL = `https://github.com/acme/widget/pull/${PR_NUMBER}`
+const REPORT_KEY = 'widget/run-demo-104'
 const HEAD_SHA = '0a1b2c3d4e5f60718293a4b5c6d7e8f901234567'
 const MOVED_SHA = '9f8e7d6c5b4a39281706f5e4d3c2b1a098765432'
 
@@ -39,7 +39,7 @@ const baseQuestion = [
   {
     id: 'publish-review',
     header: `#${PR_NUMBER} review`,
-    question: `Post the review of acme/widgets#${PR_NUMBER} to GitHub?`,
+    question: `Post the review of acme/widget#${PR_NUMBER} to GitHub?`,
     multiSelect: false,
     options: [
       { label: 'Post selected', description: 'Submit the chosen review state and checked comments.' },
@@ -257,7 +257,15 @@ const reviewCardDataSchema = z.object({
    * the diff (PR #2818), the same after GitHub's 422, or the re-review restarted on the same card.
    */
   receipt: z.object({
-    state: z.enum(['posting', 'refused', 'stale', 'github-422', 'revising']),
+    /**
+     * `unsure`: a card that could not confirm its post (an earlier try's claim on the commit, item-99a08a);
+     * `not-posted` and `moved`: what Check status turns it into when GitHub has no such review.
+     */
+    state: z.enum(['posting', 'refused', 'stale', 'github-422', 'revising', 'unsure', 'not-posted', 'moved']),
+    /** What the fake server's Check status finds: the review on GitHub, nothing yet, or never answers. */
+    check: z.enum(['posted', 'unchanged', 'pending']).optional(),
+    /** Press Check status on mount, as the user would. */
+    autoCheck: z.boolean().optional(),
     /** The refusal's text, for `refused`. */
     error: z.string().optional(),
     /** How many of the selected comments no longer match (the first N drafts). */
@@ -303,6 +311,18 @@ function designReceipt(data: ReviewCardData, receipt: ReceiptData): ReviewPublis
   }
   if (receipt.state === 'revising') return { ...base, status: 'redone', newHeadSha: data.headMoved ? MOVED_SHA : HEAD_SHA }
   if (receipt.state === 'posting') return { ...base, status: 'posting' }
+  if (receipt.state === 'unsure') {
+    return { ...base, status: 'failed', failure: 'ambiguous', retryable: false, error: 'This card could not confirm its post. Check status to look for it on GitHub.' }
+  }
+  if (receipt.state === 'not-posted') {
+    return { ...base, status: 'failed', failure: 'transient', retryable: true, error: 'Nothing was posted: an earlier try on this commit never reached GitHub.' }
+  }
+  if (receipt.state === 'moved') {
+    return {
+      ...base, status: 'failed', failure: 'moved', retryable: true, redoHeadSha: MOVED_SHA,
+      error: 'The pull request has new commits since this review. Nothing was posted. Re-review the new changes, or post this review on the commit it was written for.',
+    }
+  }
   if (receipt.state === 'refused') {
     return { ...base, status: 'failed', failure: 'refused', retryable: true, error: receipt.error ?? 'GitHub refused the review.' }
   }
@@ -358,6 +378,8 @@ type CardState = {
   advanced?: boolean
   /** The fake server's own posting: it lands "posted" after `POST_MS` (a posting scenario stays posting). */
   settles?: true
+  /** What Check status finds. */
+  check?: ReceiptData['check']
 }
 
 /** The second card in the stack, so the pager and Next have somewhere to go. */
@@ -379,10 +401,10 @@ const followUp = (id: string) => ({
  * The goal view's reply box, whole, as the app shows it: label and pager, the question, the drafts, the
  * actions and the composer. A stack of two cards, keyed per card as the goal page keys them.
  */
-function GoalBox({ data, receipt, id }: { data: ReviewCardData; receipt?: ReviewPublishReceipt | undefined; id: string }) {
+function GoalBox({ data, receipt, check, id }: { data: ReviewCardData; receipt?: ReviewPublishReceipt | undefined; check?: ReceiptData['check']; id: string }) {
   const askId = data.versionKey ?? `ask-${id}`
   useState(() => seedPicks(id, askId, data.preview, receipt ? undefined : data.initialReviewAnswer))
-  const initial: CardState = receipt ? { receipt, answer: data.initialReviewAnswer ?? ANSWER } : {}
+  const initial: CardState = receipt ? { receipt, answer: data.initialReviewAnswer ?? ANSWER, ...(check ? { check } : {}) } : {}
   // The fake server's answers land here, as the goal's refetch would land them; keyed by the scenario's own state.
   const queryKey = [...RECEIPT_KEY, id, JSON.stringify(initial)]
   const state = useQuery({ queryKey, queryFn: () => initial, initialData: initial, staleTime: Infinity }).data
@@ -424,7 +446,18 @@ function GoalBox({ data, receipt, id }: { data: ReviewCardData; receipt?: Review
 
 /** The box once a publish left a receipt; stale comments show in the card itself (#2818). */
 function ReceiptBox({ data, receipt, id }: { data: ReviewCardData; receipt: ReceiptData; id: string }) {
-  return <GoalBox data={data} receipt={designReceipt(data, receipt)} id={id} />
+  const box = <GoalBox data={data} receipt={designReceipt(data, receipt)} check={receipt.check} id={id} />
+  return receipt.autoCheck ? <CheckOnMount>{box}</CheckOnMount> : box
+}
+
+/** Presses the card's Check status once, as the user would. */
+function CheckOnMount({ children }: { children: ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const timer = setTimeout(() => ref.current?.querySelector<HTMLButtonElement>('[data-slot="receipt-check"]')?.click(), 50)
+    return () => clearTimeout(timer)
+  }, [])
+  return <div ref={ref}>{children}</div>
 }
 
 
@@ -449,6 +482,22 @@ async function goalReceiptApi(messageId: string, body: unknown, { queryClient, w
     set(next)
     return message(next)
   }
+  if (input.operation === 'check' && state.receipt?.status === 'failed') {
+    if (state.check === 'pending') return undefined
+    await wait(1200)
+    const next: CardState = state.check === 'posted'
+      ? { ...state, receipt: { ...state.receipt, status: 'posted', reviewUrl: `${PR_URL}#pullrequestreview-3`, submittedAt: '2026-11-20T10:00:02.000Z' } as ReviewPublishReceipt }
+      : { ...state }
+    set(next)
+    return message(next)
+  }
+  if (input.operation === 'retry' && state.receipt?.status === 'failed') {
+    const { error: _e, retryable: _r, failure: _f, redoHeadSha: _h, ...base } = state.receipt
+    const next: CardState = { ...state, settles: true, receipt: { ...base, status: 'posting', startedAt: '2026-11-20T10:01:00.000Z' } as ReviewPublishReceipt }
+    await wait(300)
+    set(next)
+    return message(next)
+  }
   if (input.operation === 'next') {
     const next = { ...state, advanced: true }
     set(next)
@@ -468,7 +517,7 @@ async function goalReceiptApi(messageId: string, body: unknown, { queryClient, w
 /** The task card's last Post, for its status poll. */
 let taskPost: (TaskReviewPublication & { receipt: Extract<ReviewPublishReceipt, { status: 'posting' }> }) | undefined
 
-const TASK_PROJECT = 'widgets'
+const TASK_PROJECT = 'widget'
 const TASK_RUN = 'run-demo-104'
 
 /** The same card in a task's thread, its publish stored on the run (#2818). */
@@ -477,7 +526,7 @@ function TaskBox({ data, receipt, id }: { data: ReviewCardData; receipt: Receipt
   const answer = data.initialReviewAnswer ?? ANSWER
   const publication: TaskReviewPublication = { answer, preview: data.preview, receipt: designReceipt(data, receipt) }
   const run = {
-    id: TASK_RUN, title: 'Review acme/widgets#104', workflow: 'quick-task', task: 'Review acme/widgets#104', status: 'waiting',
+    id: TASK_RUN, title: 'Review acme/widget#104', workflow: 'quick-task', task: 'Review acme/widget#104', status: 'waiting',
     createdAt: '2026-11-20T08:00:00.000Z', tokensUsed: 0, archived: false, runner: 'claude', steps: [],
     asks: [{ requestId, askedAt: '2026-11-20T09:00:00.000Z', cardId: 'publish-review', questions: baseQuestion, preview: data.preview, reviewPublication: publication }],
   } as unknown as ApiRun
@@ -667,6 +716,36 @@ export default defineScenarios<ReviewCardData>({
       label: 'Task thread · nothing posted · 2 comments no longer match · Revise',
       group: 'Stale comments',
       data: { ...baseCard, headMoved: true, surface: 'task', receipt: { state: 'stale', staleCount: 2 } },
+    },
+    {
+      id: 'already-recorded-on-github',
+      label: 'Already recorded: review is on GitHub',
+      group: 'Already recorded',
+      data: { ...baseCard, preview: singlePreview, receipt: { state: 'unsure', staleCount: 1, check: 'posted', autoCheck: true } },
+    },
+    {
+      id: 'already-recorded-not-on-github',
+      label: 'Already recorded: no review on GitHub',
+      group: 'Already recorded',
+      data: { ...baseCard, preview: singlePreview, receipt: { state: 'not-posted', staleCount: 1 } },
+    },
+    {
+      id: 'already-recorded-head-moved',
+      label: 'Already recorded: PR head moved',
+      group: 'Already recorded',
+      data: { ...baseCard, preview: singlePreview, headMoved: true, receipt: { state: 'moved', staleCount: 1 } },
+    },
+    {
+      id: 'check-status-in-progress',
+      label: 'Check status in progress',
+      group: 'Already recorded',
+      data: { ...baseCard, preview: singlePreview, receipt: { state: 'unsure', staleCount: 1, check: 'pending', autoCheck: true } },
+    },
+    {
+      id: 'check-status-result',
+      label: 'Check status result',
+      group: 'Already recorded',
+      data: { ...baseCard, preview: singlePreview, receipt: { state: 'unsure', staleCount: 1, check: 'unchanged', autoCheck: true } },
     },
     {
       id: 'stale-comments-revising',

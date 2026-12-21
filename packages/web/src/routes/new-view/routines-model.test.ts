@@ -121,6 +121,13 @@ describe('the Runs log', () => {
     expect(runLog(runs, false)).toEqual([{ kind: 'quiet', count: 3, lastAt: hoursAgo(0.25) }, { kind: 'run', run: runs[4] }])
   })
 
+  it('keeps a quiet skipped round visible when its receipt can be retried', () => {
+    const retryable = { ...quiet(0.25), retryReceiptId: 'sample-receipt' }
+    expect(runLog([retryable, quiet(0.5)], false)).toEqual([
+      { kind: 'run', run: retryable }, { kind: 'quiet', count: 1, lastAt: hoursAgo(0.5) },
+    ])
+  })
+
   it('caps the rows, never the fold lines', () => {
     const runs = Array.from({ length: 12 }, (_, index) => run('done', index + 1))
     expect(runLog([quiet(0.1), ...runs], false, 8).filter((entry) => entry.kind === 'run')).toHaveLength(8)
@@ -204,6 +211,13 @@ describe('overlaps', () => {
     expect(attentionOf(a, [overlap!], NOW)).toMatchObject({ short: 'Overlaps', overlap: true })
   })
 
+  it('keeps script routines apart even when their workflow and prompt match', () => {
+    for (const prepareMode of ['script', 'script-agent'] as const) {
+      const what = { kind: 'task' as const, workflow: 'review', project: 'Samples', prompt: 'Review the samples', prepareMode }
+      expect(findOverlaps([automation('a', { what }), automation('b', { what })], new Set())).toEqual([])
+    }
+  })
+
   it('needs the same prompt for quick-task, and ignores paused or pending routines', () => {
     const quick = (id: string, prompt: string, extra: Partial<Routine> = {}) => automation(id, { what: { kind: 'task', workflow: 'quick-task', project: 'Shop', prompt }, ...extra })
     expect(findOverlaps([quick('a', 'one'), quick('b', 'two')], new Set())).toEqual([])
@@ -231,12 +245,18 @@ describe('kept-apart storage', () => {
 })
 
 describe('groups', () => {
-  it('puts goals first in goal order, then projects, then the workspace', () => {
+  it('puts goals first in goal order, then the routines in no goal yet, then the workspace', () => {
     const groups = groupRoutines(
       [job('w', 'p'), automation('loose'), automation('g2', { goalId: 'g2' }), automation('g1', { goalId: 'g1' })],
       [{ id: 'g1', title: 'First', done: false }, { id: 'g2', title: 'Second', done: false }],
     )
-    expect(groups.map((group) => group.key)).toEqual(['goal:g1', 'goal:g2', 'project:p1', 'workspace'])
+    expect(groups.map((group) => group.key)).toEqual(['goal:g1', 'goal:g2', 'unlinked', 'workspace'])
+    expect(groups[2]).toMatchObject({ title: 'Not in a goal yet', kind: 'unlinked' })
+  })
+
+  it('keeps one line per project while the workspace has no open goal', () => {
+    const groups = groupRoutines([automation('loose')], [{ id: 'g1', title: 'Finished', done: true }])
+    expect(groups.map((group) => group.key)).toEqual(['project:p1'])
   })
 
   it('treats a link to an unknown goal as unlinked', () => {

@@ -14,6 +14,7 @@ const api = vi.hoisted(() => ({
   closed: [] as unknown[],
   goalMessages: [] as unknown[],
   answer: vi.fn(async (key: string) => ({ key, closed: { reason: 'answered' } })),
+  markAnswering: vi.fn(),
   goalReceipt: vi.fn(async (_client: unknown, _workspaceId: string, _goalId: string, messageId: string) => ({
     message: { id: messageId, seq: 1, at: '2026-12-04T00:00:00.000Z', kind: 'assistant', text: '', turn: 'chat', streaming: false, commands: [] },
   })),
@@ -34,6 +35,7 @@ vi.mock('@/api/questions', async (load) => ({
   useQuestions: () => ({ data: { open: api.open, closed: api.closed, counts: { live: 0, older: 0 }, olderAfterDays: 7 } }),
   answerQuestion: api.answer,
   settleQuestion: vi.fn(),
+  markAnswering: api.markAnswering,
 }))
 vi.mock('@/api/goals', async (load) => ({
   ...(await load<object>()),
@@ -47,7 +49,7 @@ vi.mock('@/api/managers', async (load) => ({
 
 import { selectGoalDecisions, type Decision } from './goal-reply'
 import { GoalScopeContext } from './goal-panel'
-import { GoalReplyLine } from './goal-reply-line'
+import { cardReplyAccepts, GoalReplyLine, replyPlaceholder } from './goal-reply-line'
 import { isRereviewingAskId } from '@/routes/task-thread/publish-revise'
 
 beforeEach(() => {
@@ -65,6 +67,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   vi.unstubAllGlobals()
+  localStorage.removeItem('cez-last-merge-method')
 })
 
 /** The user's "466 POST" card: publishes drafts it does not carry. */
@@ -89,12 +92,13 @@ const blind = {
   },
 } as unknown as Decision
 
-function renderLine(decision: Decision = blind, onDecide = vi.fn(() => Promise.resolve())) {
+function renderLine(decision: Decision = blind, onDecide = vi.fn(() => Promise.resolve()), seed?: (client: ReturnType<typeof createQueryClient>) => void) {
   const onAnswerAsk = vi.fn(() => Promise.resolve())
   const onSkipAsk = vi.fn(() => Promise.resolve())
   const onSend = vi.fn(() => Promise.resolve())
   const elsewhere = vi.fn()
   const client = createQueryClient()
+  seed?.(client)
   const element = () => (
     <QueryClientProvider client={client}>
       <MemoryRouter>
@@ -624,7 +628,7 @@ describe('Post selected on a stacked review card (#4009d7)', () => {
     })
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     await waitFor(() => expect(onAnswerAsk).toHaveBeenCalledWith(
-      review, 'Review: Post selected\nPost items: 1 · state: comment · body: skip',
+      review, 'Review: Post selected\nPost items: 1 · state: comment · body: skip', [],
     ))
     expect(api.goalReceipt).not.toHaveBeenCalled()
     expect(api.answer).not.toHaveBeenCalled()
@@ -786,6 +790,24 @@ describe('merge proposal card (#2616 item-168879)', () => {
     },
   } as unknown as Decision
 
+  it('gives a phone a short one-line placeholder for the merge reply', () => {
+    expect(replyPlaceholder(merge, true)).toBe('What should change first…')
+    expect(replyPlaceholder(merge)).toBe('Or say what should change before it merges…')
+  })
+
+  it('names the PR title once, in the question, not again beside the chip', () => {
+    renderLine(merge)
+    expect(document.querySelector('[data-slot="goal-reply-sub"]')?.textContent).not.toContain('Fix overflow')
+    expect(document.querySelector('[data-slot="goal-reply-question"]')?.textContent).toBe('Merge “Fix overflow”?')
+  })
+
+  it('gives the phone row of quieter choices one even height, touch size on a touch screen', () => {
+    renderLine(merge)
+    // Skip carries its own pointer-coarse:min-h-11, so the row lifts its siblings to match on touch.
+    const row = document.querySelector('[data-slot="goal-merge-secondary"]')!.className.split(/\s+/)
+    expect(row).toEqual(expect.arrayContaining(['max-md:*:h-10', 'pointer-coarse:max-md:*:h-11', 'max-md:*:flex-1']))
+  })
+
   it('wraps the merge question so a phone does not clip it', () => {
     renderLine(merge)
     const question = document.querySelector('[data-slot="goal-reply-question"]') as HTMLElement
@@ -823,6 +845,63 @@ describe('merge proposal card (#2616 item-168879)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Approve and merge' }))
     expect((await screen.findByRole('alert')).textContent).toContain('Pull request is not mergeable')
     expect(screen.getByRole('button', { name: 'Retry merge' })).toBeTruthy()
+  })
+
+  describe('the remembered merge method', () => {
+    // jsdom has no scrollIntoView; the Select calls it on open.
+    beforeEach(() => { Element.prototype.scrollIntoView = vi.fn() })
+    const open = { ...merge, action: { type: 'merge-pr', projectId: 'p', number: 42, title: 'Fix overflow' } } as unknown as Decision
+    const allowing = (methods: string[], defaultMethod: string | null = methods[0] ?? null) => (client: ReturnType<typeof createQueryClient>) =>
+      client.setQueryData(['merge-card-state', 'p', 42], { available: true, mergeState: { state: 'open', mergeable: 'mergeable', methods, defaultMethod } })
+    const approve = () => screen.getByRole('button', { name: 'Approve and merge' }) as HTMLButtonElement
+    const method = () => screen.getByRole('combobox', { name: 'Merge method' }).textContent
+
+    it('preselects it on a card with none, so Approve and merge is enabled', () => {
+      localStorage.setItem('cez-last-merge-method', 'rebase')
+      const onDecide = vi.fn(() => Promise.resolve())
+      renderLine(open, onDecide, allowing(['merge', 'squash', 'rebase']))
+      expect(method()).toBe('Rebase and merge')
+      expect(screen.queryByText('Choose a merge method first.')).toBeNull()
+      fireEvent.click(approve())
+      expect(onDecide).toHaveBeenCalledWith('merge-1', 'approve', expect.objectContaining({ mergeMethod: 'rebase' }))
+    })
+
+    it('keeps Approve and merge disabled while the remembered method is being checked', () => {
+      localStorage.setItem('cez-last-merge-method', 'rebase')
+      renderLine(open)
+      expect(method()).toBe('Rebase and merge')
+      expect(approve().disabled).toBe(true)
+    })
+
+    it('falls back to the repository default when it disallows the remembered one, and keeps the preference', () => {
+      localStorage.setItem('cez-last-merge-method', 'squash')
+      const onDecide = vi.fn(() => Promise.resolve())
+      renderLine(open, onDecide, allowing(['merge', 'rebase'], 'rebase'))
+      expect(method()).toBe('Rebase and merge')
+      fireEvent.click(approve())
+      expect(onDecide).toHaveBeenCalledWith('merge-1', 'approve', expect.objectContaining({ mergeMethod: 'rebase' }))
+      expect(localStorage.getItem('cez-last-merge-method')).toBe('squash')
+    })
+
+    it('remembers a method picked from the select, and merges with it', async () => {
+      const fetch = vi.fn(() => new Promise<never>(() => {}))
+      vi.stubGlobal('fetch', fetch)
+      const onDecide = vi.fn(() => Promise.resolve())
+      renderLine(merge, onDecide, allowing(['merge', 'squash', 'rebase']))
+      fireEvent.click(screen.getByRole('combobox', { name: 'Merge method' }))
+      fireEvent.click(await screen.findByRole('option', { name: 'Create a merge commit' }))
+      expect(localStorage.getItem('cez-last-merge-method')).toBe('merge')
+      expect(fetch).toHaveBeenCalledWith(expect.stringContaining('/api/v1/workspace/ui-state'), expect.objectContaining({ method: 'PUT', body: JSON.stringify({ lastMergeMethod: 'merge' }) }))
+      fireEvent.click(approve())
+      expect(onDecide).toHaveBeenCalledWith('merge-1', 'approve', expect.objectContaining({ mergeMethod: 'merge' }))
+      expect(localStorage.getItem('cez-last-merge-method')).toBe('merge')
+    })
+
+    it('does not remember a proposal’s method approved as is', () => {
+      renderLine(merge)
+      fireEvent.click(approve())
+      expect(localStorage.getItem('cez-last-merge-method')).toBeNull()
+    })
   })
 
   it('a stored refusal stays on the card with Retry; a running merge shows it is merging (#2760)', () => {
@@ -910,6 +989,7 @@ describe('a publish refused for stale comments (#2818)', () => {
   } as unknown as Decision
 
   it('warns in the card, marks the obsolete comment and leads with Revise, with no separate receipt box', async () => {
+    api.markAnswering.mockClear()
     renderLine(stale)
     expect(document.querySelector('[data-slot="goal-review-receipt"]')).toBeNull()
     const warning = document.querySelector('[data-slot="ask-preview-stale"]')!.textContent
@@ -922,6 +1002,9 @@ describe('a publish refused for stale comments (#2818)', () => {
     expect(buttons).not.toContain('ask-rereview')
     fireEvent.click(screen.getByRole('button', { name: 'Revise comments for the new changes' }))
     await waitFor(() => expect(api.goalReceipt).toHaveBeenCalledWith(expect.anything(), 'ws', 'g1', 'm-stale', { operation: 'redo', attemptId: '4c51df71-3ec9-4bb3-8151-de693518763e' }))
+    // The card stays in the stack to show its working state (item-c419f8).
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Revise comments for the new changes' }).hasAttribute('disabled')).toBe(false))
+    expect(api.markAnswering).not.toHaveBeenCalledWith(expect.anything(), true)
   })
 
   it('starts the obsolete comment unticked and keeps the rest', () => {
@@ -937,5 +1020,46 @@ describe('a publish refused for stale comments (#2818)', () => {
     await waitFor(() => expect(api.goalReceipt).toHaveBeenCalledWith(expect.anything(), 'ws', 'g1', 'm-stale', { operation: 'next' }))
     fireEvent.click(document.querySelector('[data-slot="goal-ask-skip"]')!)
     await waitFor(() => expect(onSkipAsk).toHaveBeenCalledTimes(1))
+  })
+
+  const revising = { ...stale, reviewPublishReceipt: { ...(stale as { reviewPublishReceipt: object }).reviewPublishReceipt,
+    revising: { task: 'fixture-project/review-run', since: '2026-12-03T10:02:00.000Z', headSha: 'b'.repeat(40) } } } as unknown as Decision
+
+  it('shows a calm working state while Revise runs, locks posting and keeps Next and Skip (item-c419f8)', async () => {
+    const { onSkipAsk } = renderLine(revising)
+    const status = document.querySelector('[data-slot="goal-review-revising"] [role="status"]')!
+    expect(status.querySelector('.shimmer')?.textContent).toBe('Revising the comments for the new changes')
+    expect(status.textContent).toContain('this card comes back here with the revised comments when they are ready')
+    expect(screen.queryByRole('button', { name: 'Revise comments for the new changes' })).toBeNull()
+    const locked = document.querySelector('[data-slot="goal-review-revising"] fieldset')!
+    expect(locked.hasAttribute('disabled')).toBe(true)
+    expect(locked.querySelector('[data-slot="ask-publish-buttons"]')).not.toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Next question →' }))
+    await waitFor(() => expect(api.goalReceipt).toHaveBeenCalledWith(expect.anything(), 'ws', 'g1', 'm-stale', { operation: 'next' }))
+    fireEvent.click(document.querySelector('[data-slot="goal-ask-skip"]')!)
+    await waitFor(() => expect(onSkipAsk).toHaveBeenCalledTimes(1))
+  })
+
+  it('says what failed and offers Revise again (item-c419f8)', () => {
+    renderLine({ ...stale, reviewPublishReceipt: { ...(stale as { reviewPublishReceipt: object }).reviewPublishReceipt,
+      revisionError: 'The review task failed: synthetic crash. Revise again to retry.' } } as unknown as Decision)
+    expect(document.querySelector('[data-slot="goal-review-revision-error"]')?.textContent)
+      .toBe('Revising failed: The review task failed: synthetic crash. Revise again to retry. Nothing was posted.')
+    expect(screen.getByRole('button', { name: 'Revise comments for the new changes' })).toBeTruthy()
+  })
+})
+
+describe('cardReplyAccepts: what a card’s reply box can take a lent draft into', () => {
+  const ask = { questions: [{ header: 'Pick', question: 'Ship it?', options: [{ label: 'Yes' }, { label: 'No' }] }] }
+  const base = { id: 'd1', seq: 1, at: '2026-12-03T08:00:00.000Z' }
+  it('has no box on a goal’s old-style review receipt, or a goal completion without its controls', () => {
+    const receipt = { ...base, kind: 'assistant', turn: 'chat', streaming: false, commands: [], text: 'Synthetic.', ask, reviewPublishReceipt: { status: 'posted' } } as unknown as Decision
+    expect(cardReplyAccepts(receipt, { inGoal: true, completion: false })).toBe('none')
+    expect(cardReplyAccepts(receipt, { inGoal: false, completion: false })).toBe('full')
+    const completion = { ...base, kind: 'action', status: 'pending', action: { type: 'complete-goal', goalTitle: 'Ship it', evidence: 'Done.' } } as unknown as Decision
+    expect(cardReplyAccepts(completion, { inGoal: true, completion: false })).toBe('none')
+    expect(cardReplyAccepts(completion, { inGoal: true, completion: true })).toBe('text')
+    const merge = { ...base, kind: 'action', status: 'pending', action: { type: 'merge-pr', projectId: 'p1', number: 7 } } as unknown as Decision
+    expect(cardReplyAccepts(merge, { inGoal: true, completion: false })).toBe('full')
   })
 })
