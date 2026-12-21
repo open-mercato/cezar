@@ -188,8 +188,10 @@ function ago(ms: number): string {
  * Expands to every running job with its last few steps. One line tall when folded, so an update
  * never moves the composer. A task's name opens its branch beside the chat; there is no task view.
  */
-export function GoalWorkingLine({ managerWorking, hasAssistantReply, activeTasks, queuedTasks, workspaceId, goalId, feeds: sharedFeeds, taskRoutines }: {
+export function GoalWorkingLine({ managerWorking, managerFollowUp = false, hasAssistantReply, activeTasks, queuedTasks, workspaceId, goalId, feeds: sharedFeeds, taskRoutines }: {
   managerWorking: boolean
+  /** The manager's turn only follows up on cards the chat already shows: read quietly. */
+  managerFollowUp?: boolean
   hasAssistantReply: boolean
   activeTasks: readonly GoalTask[]
   queuedTasks: readonly GoalTask[]
@@ -248,8 +250,11 @@ export function GoalWorkingLine({ managerWorking, hasAssistantReply, activeTasks
       : null
   }
 
+  // A follow-up with no task running is secondary: no shimmer, a muted spinner (the card already said "Done").
+  const quiet = managerWorking && managerFollowUp && activeTasks.length === 0
   let lead: string
-  if (managerWorking) lead = hasAssistantReply ? 'Manager is working' : 'Planning the first step'
+  if (quiet) lead = 'Reading the update'
+  else if (managerWorking) lead = hasAssistantReply ? 'Manager is working' : 'Planning the first step'
   else if (activeTasks.length > 1) lead = `${activeTasks.length} working`
   else if (activeTasks.length === 1) lead = 'Working'
   else lead = queuedLead(queuedTasks)
@@ -261,9 +266,9 @@ export function GoalWorkingLine({ managerWorking, hasAssistantReply, activeTasks
     <div data-slot="goal-working-footer" className="flex min-w-0 flex-col px-1 pt-1.5 pb-2 text-xs text-muted-foreground">
       <div role="status" data-slot="goal-working-line" className="flex h-5 min-w-0 items-center gap-2">
         {moving
-          ? <LoaderCircleIcon aria-hidden="true" data-slot="goal-working-spinner" className="size-3.5 shrink-0 animate-spin text-violet motion-reduce:animate-none" />
+          ? <LoaderCircleIcon aria-hidden="true" data-slot="goal-working-spinner" className={cn('size-3.5 shrink-0 animate-spin motion-reduce:animate-none', quiet ? 'text-soft-foreground' : 'text-violet')} />
           : <span aria-hidden="true" className="size-2 shrink-0 rounded-full bg-muted-foreground/50" />}
-        <span className={cn('shrink-0', moving && 'shimmer working-shimmer')}>{lead}{moving ? '…' : ''}</span>
+        <span data-quiet={quiet ? '' : undefined} className={cn('shrink-0', moving && !quiet && 'shimmer working-shimmer')}>{lead}{moving ? '…' : ''}</span>
         {!managerWorking && shown ? (
           <span key={taskKey(shown)} data-slot="goal-working-current" className="flex min-w-0 flex-1 items-center gap-1.5 animate-in fade-in-0 motion-reduce:animate-none">
             {routineName(shown, 'max-w-[40%] text-foreground/90 max-md:max-w-[55%]')}

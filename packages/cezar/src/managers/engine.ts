@@ -582,6 +582,8 @@ type QueueItem =
 interface ActiveTurn {
   /** A held chat replayed after a usage limit: automatic, like a follow-up or a job. */
   replay?: boolean;
+  /** A follow-up to cards the chat already shows: its goal line reads quietly (`followUpGoalIds`). */
+  followUp?: boolean;
   sourceTasks?: ReturnType<typeof taskSources>;
   jobStartedTasks?: ReturnType<typeof taskSources>;
   /** Tasks filed under `goalId` during this turn: attached to the assistant reply as live chips. */
@@ -1293,14 +1295,21 @@ export class ManagerEngine {
     const newestFirst = [...messages].reverse();
     const lastTalk = newestFirst.find((message) => message.kind !== 'action' && (message.kind !== 'assistant' || message.text));
     const lastAssistant = newestFirst.find((message) => message.kind === 'assistant');
-    const working = runtime?.active?.started === true || (runtime?.queue.length ?? 0) > 0;
+    // A queued follow-up is not work yet: a restart gate or another thread's turn can hold it for minutes,
+    // and its card is already in the chat. It counts once it runs.
+    const queued = (runtime?.queue ?? []).filter((item) => item.kind !== 'followup');
+    const working = runtime?.active?.started === true || queued.length > 0;
     const workingGoalIds = new Set<string>();
-    if (runtime?.active?.goalId && (runtime.active.started || runtime.active.kind === 'chat')) {
-      workingGoalIds.add(runtime.active.goalId);
+    const followUpGoalIds = new Set<string>();
+    const active = runtime?.active;
+    if (active?.goalId && (active.started || active.kind === 'chat')) {
+      workingGoalIds.add(active.goalId);
+      if (active.followUp) followUpGoalIds.add(active.goalId);
     }
-    for (const item of runtime?.queue ?? []) {
-      if ((item.kind === 'chat' || item.kind === 'followup') && item.goalId) {
+    for (const item of queued) {
+      if (item.kind === 'chat' && item.goalId) {
         workingGoalIds.add(item.goalId);
+        followUpGoalIds.delete(item.goalId);
       }
     }
     const preview = lastTalk && 'text' in lastTalk
@@ -1315,6 +1324,7 @@ export class ManagerEngine {
       ...manager,
       status: working ? 'working' : lastAssistant?.kind === 'assistant' && lastAssistant.error ? 'error' : 'idle',
       ...(workingGoalIds.size > 0 ? { workingGoalIds: [...workingGoalIds] } : {}),
+      ...(followUpGoalIds.size > 0 ? { followUpGoalIds: [...followUpGoalIds] } : {}),
       connectedProjectIds: (await this.sources(manager, projects)).map((source) => source.id),
       ...(last ? { lastActivityAt: last.at } : {}),
       ...(preview ? { preview } : {}),
@@ -2287,6 +2297,7 @@ export class ManagerEngine {
     const turn: ActiveTurn = {
       // A follow-up acts like a chat turn, in the chat's session: it may start and steer tasks.
       kind: item.kind === 'resume' || item.kind === 'followup' ? 'chat' : item.kind,
+      ...(item.kind === 'followup' ? { followUp: true } : {}),
       ...((item.kind === 'chat' || item.kind === 'followup') && item.goalId ? { goalId: item.goalId } : {}),
       ...(item.kind === 'job' ? { jobId: item.jobId, ...(item.manual ? { manual: true } : {}) } : {}),
       token: randomUUID(),
