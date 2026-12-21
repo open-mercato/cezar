@@ -27,6 +27,14 @@ describe('fanOutHandles', () => {
     expect(launch).not.toHaveBeenCalled();
   });
 
+  it('reads an item task\'s status in the project that printed it', async () => {
+    const store = { getRun: (id: string) => (id === 'run-1' ? { status: 'failed' } : undefined) } as unknown as RunStore;
+    const handles = fanOutHandles({ project: async (id) => (id === 'api' ? { ...projects.api!, store } : undefined), root: async () => undefined, timeZone: () => 'UTC', dispatchEnabled: () => false });
+    await expect(handles.itemRunStatus('api', 'run-1')).resolves.toBe('failed');
+    await expect(handles.itemRunStatus('api', 'run-2')).resolves.toBeUndefined();
+    await expect(handles.itemRunStatus('gone', 'run-1')).resolves.toBeUndefined();
+  });
+
   it('places each script leg in its project\'s root and data dir, with that root\'s base ref', async () => {
     const baseRef = vi.fn(async (root: string) => `${root}#main`);
     const handles = fanOutHandles({ project: async (id) => projects[id], root: async (id) => projects[id]?.root, timeZone: () => 'UTC', dispatchEnabled: () => false, baseRef });

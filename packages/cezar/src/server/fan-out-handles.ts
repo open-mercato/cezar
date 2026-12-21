@@ -31,7 +31,11 @@ export function fanOutHandles(options: {
   /** Injectable for tests. */
   launch?: typeof launchScheduledRun;
   baseRef?: (root: string) => Promise<string>;
-}): { launchItem: ScheduleItemLauncher; resolveProject: (projectId: string) => Promise<PrepareProjectPlace | undefined> } {
+}): {
+  launchItem: ScheduleItemLauncher;
+  itemRunStatus: (projectId: string, runId: string) => Promise<string | undefined>;
+  resolveProject: (projectId: string) => Promise<PrepareProjectPlace | undefined>;
+} {
   const launch = options.launch ?? launchScheduledRun;
   const baseRef = options.baseRef ?? (async (root: string) => prepareBaseRef(root, (await loadConfig(root)).baseBranch));
   return {
@@ -44,6 +48,8 @@ export function fanOutHandles(options: {
         resolveAgent: options.resolveAgent,
       });
     },
+    // Whether an item's earlier task failed, so the next round starts it again.
+    itemRunStatus: async (projectId, runId) => (await options.project(projectId))?.store.getRun(runId)?.status,
     resolveProject: async (projectId) => {
       const root = await options.root(projectId);
       return root === undefined ? undefined : { root, dataDir: join(root, '.ai/cezar'), baseRef: () => baseRef(root) };
