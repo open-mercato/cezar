@@ -12,6 +12,8 @@ import { createReviewPublishReceipts, type ReviewPublishDeps } from '../managers
 import type { RunRecord } from '../runs/store.ts';
 import { relayDeviceId, runInRelayScope } from '../relay/scope.ts';
 import { goalsRoutinesRoutes, type GoalsRoutesDeps } from './goals-routes.ts';
+import { AutomationStore } from '../automations/store.ts';
+import { routinesResponseSchema } from '@open-mercato/cezar-contract';
 import { fetchGithubBranchPrs } from './forge/github.ts';
 
 vi.mock('./forge/github.ts', async (importOriginal) => ({
@@ -152,6 +154,24 @@ describe('goalsRoutinesRoutes HTTP API', () => {
       await jsonReq(`/workspace/managers/m1/goals/${goal.id}/routines`, { method: 'POST', body: { kind: 'manager-job', jobId: 'j1' } });
       expect(routineLinked).toHaveBeenCalledTimes(1);
     });
+  });
+
+  it('keeps a deleted routine\'s runs in its goal, under the name it had', async () => {
+    const store = AutomationStore.open(join(home, 'p1-data'));
+    const automation = store.create({ name: 'Sample routine', enabled: false, kind: 'schedule', schedule: { type: 'daily', hour: 9, minute: 0 }, task: { workflow: 'quick-task', prompt: 'Do the sample work' } } as Parameters<AutomationStore['create']>[0]);
+    store.appendLog({ automationId: automation.id, revision: 1, result: 'no-match', reason: 'Nothing new', ts: '2026-12-01T09:00:00.000Z' });
+    const goal = goalsStore.create('m1', { title: 'Ship it' }, '2026-12-01T08:00:00Z');
+    await jsonReq(`/workspace/managers/m1/goals/${goal.id}/routines`, { method: 'POST', body: { kind: 'automation', projectId: 'p1', automationId: automation.id } });
+    // The cockpit's delete: unlink from the goal, then delete the automation.
+    const routineId = `automation:p1:${automation.id}`;
+    expect((await jsonReq(`/workspace/managers/m1/goals/${goal.id}/routines/${encodeURIComponent(routineId)}`, { method: 'DELETE' })).status).toBe(200);
+    store.delete(automation.id);
+
+    const read = await jsonReq(`/workspace/managers/m1/routines`);
+    const body = routinesResponseSchema.parse(read.body);
+    expect(body.routines.some((routine) => routine.id === routineId)).toBe(false);
+    expect(body.pastRoutines).toEqual([expect.objectContaining({ id: routineId, goalId: goal.id, name: 'Sample routine', projectId: 'p1' })]);
+    expect(body.pastRoutines![0]!.runs).toHaveLength(1);
   });
 
   afterEach(() => {

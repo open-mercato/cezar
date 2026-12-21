@@ -157,8 +157,23 @@ export interface Routine {
   conversion?: RoutineConversionSummary
 }
 
+/**
+ * An automation that left a goal (deleted, or moved to another project or goal): its runs from
+ * while it served the goal stay in the goal's thread, with the project each one ran in.
+ */
+export interface PastRoutine {
+  id: string
+  title: string
+  goalId: string
+  projectId: string
+  projectName: string
+  runs: RoutineRun[]
+}
+
 export interface WorkspaceRoutines {
   routines: Routine[]
+  /** Automations that left a goal, with their runs there. */
+  pastRoutines?: PastRoutine[]
   loading: boolean
   /** Automations are off on this cockpit: only manager jobs show, and none can be added. */
   automationsOff: boolean
@@ -423,6 +438,7 @@ export function useGoalMoves(workspaceId: string | undefined): ReadonlyMap<strin
 }
 
 const NO_PROJECTS: readonly string[] = []
+const NO_PAST: PastRoutine[] = []
 
 /** `undefined` while the sidebar has not resolved the workspace yet: reads nothing. */
 export function useWorkspaceRoutines(workspace: ManagerSummary | undefined): WorkspaceRoutines {
@@ -456,8 +472,16 @@ export function useWorkspaceRoutines(workspace: ManagerSummary | undefined): Wor
     }) : []),
     [query.data, workspace, names, moves],
   )
+  const pastRoutines = useMemo(
+    () => (workspace ? (query.data?.pastRoutines ?? []).map((past): PastRoutine => ({
+      id: past.id, title: past.name, goalId: past.goalId, projectId: past.projectId,
+      projectName: names.get(past.projectId) ?? past.projectId, runs: past.runs.map((run) => runOf(run, workspace.id)),
+    })) : NO_PAST),
+    [query.data, workspace, names],
+  )
   return {
     routines,
+    pastRoutines,
     loading: !!workspace && query.isPending,
     automationsOff,
     canEditScripts: health.data?.capabilities?.localHandoff === true,

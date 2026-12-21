@@ -73,6 +73,7 @@ import {
   type SayTaskDefaults,
   type MergeGoalResponse,
   type MoveGoalResponse,
+  type PastRoutine,
   type RoutinesResponse,
   type UndoMoveGoalResponse,
 } from '@open-mercato/cezar-contract';
@@ -89,6 +90,7 @@ import { compareForYouHistory, foldForYouHistory, forYouActionLine, pageForYouHi
 import { WorkspaceReorg } from '../managers/reorg.ts';
 import {
   buildWorkspaceRoutines,
+  readProjectAutomationsFromDisk,
   goalRunRefs,
   resolveGoalTasks,
   summarizeGoal,
@@ -257,7 +259,7 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
   const routineMessages = (id: string) => [
     ...deps.managerStore.messages(id),
     ...deps.goalsStore.list(id)
-      .filter((goal) => goal.routineRefs.length > 0)
+      .filter((goal) => goal.routineRefs.length > 0 || (goal.pastRoutineRefs?.length ?? 0) > 0)
       .flatMap((goal) => deps.goalsStore.allMessages(id, goal.id).filter((message) => message.kind === 'assistant' && message.turn === 'job')),
   ];
   // The review sweep asks GitHub whether each card's PR ended: it never holds the read (item-845533).
@@ -1105,9 +1107,15 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         const { id, goalId, routineId } = c.req.valid('param');
         const manager = deps.managerStore.get(id);
         if (!manager) return c.json(MANAGER_NOT_FOUND, 404);
-        const updated = deps.goalsStore.unlinkRoutine(id, goalId, routineId, iso());
-        if (!updated) return c.json(GOAL_NOT_FOUND, 404);
         const sources = await deps.projectSources(manager);
+        // The name as it leaves: its past rows keep it once the automation is deleted.
+        const ref = deps.goalsStore.get(id, goalId)?.routineRefs.find((candidate) => routineIdOf(candidate) === routineId);
+        const source = ref?.kind === 'automation' ? sources.find((candidate) => candidate.projectId === ref.projectId) : undefined;
+        const name = source && ref?.kind === 'automation'
+          ? readProjectAutomationsFromDisk(source.dataDir).definitions.find((definition) => definition.id === ref.automationId)?.name
+          : undefined;
+        const updated = deps.goalsStore.unlinkRoutine(id, goalId, routineId, iso(), name);
+        if (!updated) return c.json(GOAL_NOT_FOUND, 404);
         const body: GoalResponse = {
           goal: summarize(manager, updated, sources),
         };
@@ -1277,6 +1285,7 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         const manager = deps.managerStore.get(id);
         if (!manager) return c.json(MANAGER_NOT_FOUND, 404);
         const sources = await deps.projectSources(manager);
+        const pastRoutines: PastRoutine[] = [];
         const routines = buildWorkspaceRoutines({
           manager,
           goals: deps.goalsStore.list(id),
@@ -1284,8 +1293,10 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
           projects: sources,
           now: deps.now ? deps.now() : new Date(),
           ...(goalId !== undefined ? { filterGoalId: goalId } : {}),
+          onPastRoutine: (past) => { pastRoutines.push(past); },
+          goalMessages: (gid) => deps.goalsStore.allMessages(id, gid).filter((message) => message.kind === 'assistant' && message.automationReport),
         });
-        const body: RoutinesResponse = { routines };
+        const body: RoutinesResponse = { routines, ...(pastRoutines.length ? { pastRoutines } : {}) };
         return c.json(body);
       },
     );

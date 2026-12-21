@@ -6,7 +6,7 @@ import { ReferenceChip } from '@/components/reference-chip'
 import { cn } from '@/lib/utils'
 
 import { routinePath } from '../paths'
-import type { Routine, RoutineActions, RoutineRun } from '../routines-source'
+import type { PastRoutine, Routine, RoutineActions, RoutineRun } from '../routines-source'
 import { RunNowButton } from '../run-now-button'
 import { useActivityFeeds, type TaskActivityStore } from './goal-working-line'
 import { RoutineMarker, useHoverLink, useRoutineHover, useRoutineMarks } from './goal-routine-marks'
@@ -16,6 +16,8 @@ import { clockTime, fireCount, isLive, msUntilTomorrow, runDuration, runLine, ru
 export interface RunRowsContext {
   workspaceId: string
   routines: ReadonlyMap<string, Routine>
+  /** Automations that left the goal: their rows say where they ran and link no settings. */
+  past?: ReadonlyMap<string, PastRoutine>
   actions: Pick<RoutineActions, 'runNow'>
   open: ReadonlySet<string>
   toggle: (runId: string) => void
@@ -124,6 +126,7 @@ function ActivityLine({ run, store }: { run: RoutineRun; store: TaskActivityStor
 function RunDetails({ item, context }: { item: ThreadRun; context: RunRowsContext }) {
   const { run } = item
   const routine = context.routines.get(item.routine.id)
+  const past = routine ? undefined : context.past?.get(item.routine.id)
   const taskTo = runTaskTo(run)
   const reference = runReference(run)
   const duration = runDuration(run)
@@ -135,6 +138,7 @@ function RunDetails({ item, context }: { item: ThreadRun; context: RunRowsContex
   return (
     <div data-slot="goal-run-details" className={DETAILS}>
       <p><span className="text-foreground/90">{item.routine.title}</span> · {when}</p>
+      {past ? <p data-slot="goal-run-past">Ran in {past.projectName}. This routine no longer runs for this goal.</p> : null}
       {live ? <ActivityLine run={run} store={context.activity} /> : (
         <>
           {title ? <p className="break-words">{title}</p> : null}
@@ -151,7 +155,7 @@ function RunDetails({ item, context }: { item: ThreadRun; context: RunRowsContex
         ) : null}
         {/* Retrying one item needs its receipt, which only the routine page reads: this runs the routine. */}
         {run.state === 'failed' && routine?.canRunNow ? <RunNowButton routine={routine} actions={context.actions} idleLabel="Run routine again" /> : null}
-        <Link to={routinePath(context.workspaceId, item.routine.id)} className={LINK}>Routine settings</Link>
+        {past ? null : <Link to={routinePath(context.workspaceId, item.routine.id)} className={LINK}>Routine settings</Link>}
       </p>
     </div>
   )

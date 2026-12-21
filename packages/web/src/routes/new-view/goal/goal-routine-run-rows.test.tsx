@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/rea
 import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import type { Routine, RoutineRun } from '../routines-source'
+import type { PastRoutine, Routine, RoutineRun } from '../routines-source'
 import { GoalRoutineRunRows, useOpenRuns, type RunRowsContext } from './goal-routine-run-rows'
 import { runEntries, type ThreadRun } from './goal-routine-runs'
 import type { TaskActivityStore } from './goal-working-line'
@@ -22,9 +22,9 @@ const pr = (number: number): Pick<RoutineRun, 'dest' | 'text'> => ({
 const item = (run: Partial<RoutineRun> & Pick<RoutineRun, 'id' | 'at'>): ThreadRun => ({ routine, run: { state: 'done', text: 'Sample', dest: { label: 'Task' }, ...run } })
 const activity: TaskActivityStore = { subscribe: () => () => {}, get: () => ({ 'p1/t45': { recent: [{ text: 'Run npm test -- sample.test.ts', at: 0 }] } }) }
 
-function Rows({ items }: { items: ThreadRun[] }) {
+function Rows({ items, past }: { items: ThreadRun[]; past?: PastRoutine[] }) {
   const open = useOpenRuns()
-  const context: RunRowsContext = { workspaceId: 'ws', routines: new Map([[routine.id, routine]]), actions: { runNow: vi.fn() }, activity, ...open }
+  const context: RunRowsContext = { workspaceId: 'ws', routines: new Map([[routine.id, routine]]), ...(past ? { past: new Map(past.map((entry) => [entry.id, entry])) } : {}), actions: { runNow: vi.fn() }, activity, ...open }
   return <MemoryRouter><GoalRoutineRunRows entries={runEntries(items)} context={context} /></MemoryRouter>
 }
 const draw = (items: ThreadRun[]) => render(<Rows items={items} />)
@@ -46,6 +46,15 @@ describe('GoalRoutineRunRows', () => {
     expect(within(details).getByRole('link', { name: 'Open its task →' }).getAttribute('href')).toBe('/task/t1')
     expect(within(details).getByRole('link', { name: /Open PR/ }).getAttribute('href')).toBe('https://example.test/pull/41')
     expect(within(details).getByRole('link', { name: 'Routine settings' })).toBeTruthy()
+  })
+
+  it('keeps a removed routine’s row, saying which project it ran in, with no settings link', () => {
+    const removed: PastRoutine = { id: 'automation:p0:old', title: 'Sample old routine', goalId: 'g1', projectId: 'p0', projectName: 'sample-project', runs: [] }
+    render(<Rows past={[removed]} items={[{ routine: { id: removed.id, title: removed.title }, run: { id: 'a', at: at('09:00'), state: 'done', text: 'Sample', result: 'Sample result', dest: { label: 'Task' } } }]} />)
+    fireEvent.click(screen.getByText('Sample result'))
+    const details = document.querySelector('[data-slot="goal-run-details"]') as HTMLElement
+    expect(within(details).getByText(/Ran in sample-project/)).toBeTruthy()
+    expect(within(details).queryByRole('link', { name: 'Routine settings' })).toBeNull()
   })
 
   it('pulses a live run in place, says what its task is doing, and offers Run routine again after a failure', () => {

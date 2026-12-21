@@ -12,6 +12,8 @@ import {
   type GoalHandedFrom,
   type GoalHandoff,
   type GoalRoutineRef,
+  type GoalPastRoutineRef,
+  GOAL_PAST_ROUTINE_REFS_MAX,
   type GoalTaskRef,
   type GoalTryItInput,
   type GoalTryVerdict,
@@ -196,6 +198,18 @@ export const isOpeningBriefId = (id: string): boolean => id.startsWith(OPENING_B
 export const GOAL_TASK_REFS_MAX = 2000;
 export const GOAL_ROUTINE_REFS_MAX = 500;
 export const GOAL_LINKS_FULL = { error: 'goal link limit reached', status: 409 } as const;
+
+/** The goal's past automations after `ref` leaves it: newest last, oldest dropped past the cap. */
+function pastRefsAfter(goal: Goal, ref: GoalRoutineRef, at: string, name?: string): Pick<Goal, 'pastRoutineRefs'> {
+  if (ref.kind !== 'automation') return goal.pastRoutineRefs ? { pastRoutineRefs: goal.pastRoutineRefs } : {};
+  const rid = routineIdOf(ref);
+  const earlier = (goal.pastRoutineRefs ?? []).filter((past) => routineIdOf(past) !== rid);
+  const past: GoalPastRoutineRef = {
+    kind: 'automation', projectId: ref.projectId, automationId: ref.automationId,
+    ...(name ? { name: name.slice(0, 200) } : {}), linkedAt: ref.linkedAt, unlinkedAt: at,
+  };
+  return { pastRoutineRefs: [...earlier, past].slice(-GOAL_PAST_ROUTINE_REFS_MAX) };
+}
 export { GOAL_TASK_FROM_MESSAGES_MAX };
 
 /** Equal but for `updatedAt`: a write that changes nothing else is a no-op. */
@@ -1017,7 +1031,14 @@ export class GoalsStore {
       return goals.map((goal) => {
         const filtered = goal.routineRefs.filter((ref) => routineIdOf(ref) !== rid);
         if (goal.id !== goalId) {
-          return filtered.length === goal.routineRefs.length ? goal : { ...goal, routineRefs: filtered, updatedAt: at };
+          if (filtered.length === goal.routineRefs.length) return goal;
+          // Its runs while it served that goal stay in that goal's thread.
+          const left = goal.routineRefs.find((ref) => routineIdOf(ref) === rid)!;
+          return { ...goal, routineRefs: filtered, ...pastRefsAfter(goal, left, at), updatedAt: at };
+        }
+        // Back in this goal: its live link shows every run again.
+        if (goal.pastRoutineRefs?.some((past) => routineIdOf(past) === rid)) {
+          goal = { ...goal, pastRoutineRefs: goal.pastRoutineRefs.filter((past) => routineIdOf(past) !== rid) };
         }
         const existing = goal.routineRefs.find((ref) => routineIdOf(ref) === rid);
         const newRef: GoalRoutineRef =
@@ -1036,13 +1057,16 @@ export class GoalsStore {
     return full ? GOAL_LINKS_FULL : target;
   }
 
-  unlinkRoutine(managerId: string, goalId: string, routineId: string, at: string): Goal | undefined {
+  /** `name` is the automation's name as it leaves, kept for its past rows once it is deleted. */
+  unlinkRoutine(managerId: string, goalId: string, routineId: string, at: string, name?: string): Goal | undefined {
     let target: Goal | undefined;
     this.mutate(managerId, (goals) =>
       goals.map((goal) => {
         if (goal.id !== goalId) return goal;
         const routineRefs = goal.routineRefs.filter((ref) => routineIdOf(ref) !== routineId);
-        target = { ...goal, routineRefs, updatedAt: at };
+        const left = goal.routineRefs.find((ref) => routineIdOf(ref) === routineId);
+        // Unlinking (before a delete or a move to another project) never hides the runs it had.
+        target = { ...goal, routineRefs, ...(left ? pastRefsAfter(goal, left, at, name) : {}), updatedAt: at };
         return target;
       }),
     );
