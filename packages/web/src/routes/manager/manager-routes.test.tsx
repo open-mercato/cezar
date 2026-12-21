@@ -2038,6 +2038,30 @@ describe('/manager/:id', () => {
       expect(dialog.textContent).not.toContain('codex')
     })
 
+    it('a backup’s own edit while a move is saving cannot resend the old list', async () => {
+      seedChat({ runner: 'claude', model: 'opus', backups: [{ runner: 'codex', model: 'gpt-5.5' }, { runner: 'opencode' }] })
+      let release!: () => void
+      server.patchGate = new Promise((resolve) => { release = resolve })
+      renderAt('/manager/global', (client) => {
+        client.setQueryData(workspaceQueryKeys.providerStatus, { providers: ['claude', 'codex', 'opencode'].map((provider) => ({ provider, status: 'connected', enabled: true })) })
+      })
+      fireEvent.click(await screen.findByRole('button', { name: 'Manager settings' }))
+      fireEvent.click(within(await waitFor(() => document.querySelector<HTMLElement>('[data-slot="manager-settings-menu"]')!)).getByRole('button', { name: 'Manager agent…' }))
+      const dialog = await screen.findByRole('dialog', { name: 'Manager agent' })
+      fireEvent.click(dialog.querySelectorAll<HTMLElement>('[data-slot="manager-chain-row"]')[2]!)
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Move up' }))
+      await waitFor(() => expect(patches()).toHaveLength(1))
+      // Until the move lands, #2's editor still shows codex: switching it would resend the list from before the move.
+      fireEvent.pointerDown(within(dialog).getByRole('button', { name: 'Manager agent' }))
+      fireEvent.click(await screen.findByRole('menuitemradio', { name: 'opencode' }))
+      release()
+      await waitFor(() => expect(dialog.querySelectorAll('[data-slot="manager-chain-row"]')[1]!.textContent).toContain('opencode'))
+      expect(patches()).toEqual([{
+        runner: 'claude', agentProfile: null, model: 'opus', effort: null,
+        backups: [{ runner: 'opencode' }, { runner: 'codex', model: 'gpt-5.5' }],
+      }])
+    })
+
     it('Remove in #1’s editor promotes the backup, like the row (x)', async () => {
       seedChat({ runner: 'claude', model: 'opus', backups: [{ runner: 'opencode' }] })
       renderAt('/manager/global')

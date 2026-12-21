@@ -346,7 +346,11 @@ export function AgentChainSection({ manager, onPatch, initialEditing }: { manage
       canReorder={canReorder}
       busy={busy}
       // #1's own fields patch as they always did; a backup's edit rewrites the list.
-      onChange={(patch) => (slot === 0 ? onPatch(patch) : save(rows.map((row, index) => (index === slot ? applyPatch(row, patch) : row))))}
+      onChange={(patch) => {
+        if (slot === 0) onPatch(patch)
+        // A backup's edit resends the whole list: wait out a pending save like the other list edits.
+        else if (!busy) save(rows.map((row, index) => (index === slot ? applyPatch(row, patch) : row)))
+      }}
       onMove={() => move(slot, slot - 1)}
       onPrimary={() => swapToFirst(slot)}
       onRemove={() => remove(slot)}
