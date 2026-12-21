@@ -514,6 +514,24 @@ describe('Settings → Resources → Worktrees (spec 2026-11-19-worktree-disk-us
     expect(puts()).toHaveLength(0)
   })
 
+  it('shows automatic low-disk reclaim on by default beside the guard, and saves the opt-out', async () => {
+    serve()
+    renderResources()
+    const toggle = await screen.findByRole('switch', { name: 'Reclaim automatically when the disk runs low' })
+    expect(toggle.getAttribute('aria-checked')).toBe('true')
+    expect(toggle.closest('[data-slot="resources-worktrees"]')).not.toBeNull()
+    fireEvent.click(toggle)
+    await waitFor(() => expect(puts()).toHaveLength(1))
+    expect(puts()[0]?.body).toEqual({ resources: { autoReclaimOnLowDisk: false } })
+  })
+
+  it('shows a saved off', async () => {
+    serve({ autoReclaimOnLowDisk: false })
+    renderResources()
+    const toggle = await screen.findByRole('switch', { name: 'Reclaim automatically when the disk runs low' })
+    expect(toggle.getAttribute('aria-checked')).toBe('false')
+  })
+
   it('saves each guard threshold alone, so the others keep their value', async () => {
     serve()
     renderResources()

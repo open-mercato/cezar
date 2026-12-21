@@ -101,11 +101,13 @@ Set the thresholds in Settings → Behaviour. Set a threshold to `0` to turn tha
 
 ## Automatic reclaim on low disk
 
-A task, routine run or manager-started task is refused when the disk has less than **1 GB** free (or 2% of a small disk). Before refusing, Cezar runs the same reclaim as the disk guard: it removes the worktrees of finished tasks, oldest first, until **4 GB** above that floor is free. Branches are kept. Running, queued and waiting tasks, pinned tasks and worktrees with uncommitted or unpushed work are never removed. The task's history gets one line, for example **Freed 4.2 GB by removing 12 finished worktrees**. If the disk is still short, the task fails with a message that says what was reclaimed and that nothing more could be freed safely.
+A task, routine run or manager-started task is refused when the disk has less than **1 GB** free (or 2% of a small disk). Before refusing, Cezar runs the same reclaim as the disk guard: it removes the worktrees of finished tasks, oldest first, until **4 GB** above that floor is free. Branches are kept. Running, queued and waiting tasks, pinned tasks and worktrees with uncommitted or unpushed work are never removed. The task's history gets one line, for example **Freed 4.2 GB by removing 12 finished worktrees**. If the disk is still short, the task fails with a message that says what was reclaimed and that nothing more could be freed safely. A pass that fell short is not repeated on the same disk for a minute.
 
-The disk guard's regular check also keeps that much free, so a task rarely meets the floor. A task that failed for low disk in the last 7 days is continued automatically once there is room again, at most twice. It keeps its branch, and it waits in the queue like any other task.
+While the guard's minimum-free-space trigger is on, its regular check also keeps that much free, so a task rarely meets the floor. With both free-space thresholds at `0`, that trigger stays off.
 
-Turn it off in Project settings → Worktrees → **Reclaim automatically when the disk runs low**. The switch applies to every project. With it off, tasks are refused as before, the disk guard only warns, and **Reclaim now** stays manual.
+A task that failed for low disk in the last 7 days is retried automatically once there is room again, at most twice per task. The count is kept on the task, so a restart does not reset it. The task keeps its branch and waits in the queue like any other task. Its history says, at the refusal, whether it will be retried. A task dispatched by another task is never retried, because its parent already got its failed report.
+
+Turn it off in Settings → Behaviour → Worktrees → **Reclaim automatically when the disk runs low**, next to the disk guard thresholds. The switch applies to every project. With it off, tasks are refused as before, the disk guard only warns, and **Reclaim now** stays manual.
 
 ## Task files and old versions
 

@@ -58,7 +58,7 @@ import { inheritedEndpointEnvFilter, parentOnlyEnv } from '../core/agent-env.ts'
 import { apiKeyAccountState } from '../workspace/agent-api-keys.ts';
 import { isUsageExhaustion, parseUsageLimit } from '../core/usage-limit.ts';
 import { diskFullAgentErrorText, diskReclaimNote, ensureDiskRoom } from '../disk-space.ts';
-import { isLowDiskRetryable } from '../runs/disk-guard.ts';
+import { isLowDiskRetryable, LOW_DISK_RETRY_LIMIT, lowDiskRetryAllowed } from '../runs/disk-guard.ts';
 import { cloneWorktreeDeps, depsCloneNote } from '../worktree-deps.ts';
 import { accountStateHint, classifyAgentFailure, isOauthRefreshRace, transientRetryCap, transientRetryDelayMs } from '../core/agent-failure-class.ts';
 import { reportAgentError } from '../runs/agent-error-telemetry.ts';
@@ -1292,8 +1292,6 @@ const AUTH_RECONNECTED_PROMPT = 'Your sign-in was renewed. Continue where you st
 const LOW_DISK_RETRY_NOTE = 'the disk has room again — retrying the task that was stopped for low disk space';
 const LOW_DISK_RETRY_PROMPT =
   'This task was stopped because the disk was almost full; cezar has freed space since. Read the handoff file (CEZ_HANDOFF_FILE) if there is one, then start or continue the task from where it stopped.';
-/** Automatic low-disk retries per run per process (`retryLowDiskRefused`). */
-const LOW_DISK_RETRY_LIMIT = 2;
 const TRANSIENT_RETRY_PROMPT =
   'Your previous turn stopped on a temporary provider error (overloaded, unreachable or a login refresh race), not on anything in the task. Read the handoff file (CEZ_HANDOFF_FILE) to recover context, then continue the task from where you left off.';
 
@@ -1969,8 +1967,6 @@ export class RunManager {
    *  from the record rather than losing the wait. Runs here are `failed` and therefore NOT in
    *  `active`, which is why the timer cannot live on an `ActiveRun` like the monitoring one. */
   private readonly autoResumeTimers = new Map<string, NodeJS.Timeout>();
-  /** Automatic low-disk retries per run, this process (`retryLowDiskRefused`). */
-  private readonly lowDiskRetries = new Map<string, number>();
   /** Hold-expiry wakeups for accounts a fallback moved away from. */
   private readonly holdTimers = new Set<NodeJS.Timeout>();
   private readonly holdDeadlines = new Set<number>();
@@ -6204,16 +6200,15 @@ export class RunManager {
    * `maxParallel`. A run with an agent session is Continued; one refused before its first
    * session (often before its worktree existed) goes back to the queue whole, as startup
    * recovery does, so it never runs in the repository root. At most `LOW_DISK_RETRY_LIMIT`
-   * times per run per process, so a task that fills the disk itself does not loop.
+   * times per run (`lowDiskRetries`, persisted), so a task that fills the disk itself does not
+   * loop; a dispatched child is never retried, since its parent already heard it failed.
    */
   async retryLowDiskRefused(now = Date.now()): Promise<number> {
     if (this.disposed) return 0;
     let retried = 0;
     for (const run of this.store.listRuns()) {
       if (!isLowDiskRetryable(run, now) || this.active.has(run.id) || this.starting.has(run.id)) continue;
-      const attempts = this.lowDiskRetries.get(run.id) ?? 0;
-      if (attempts >= LOW_DISK_RETRY_LIMIT) continue;
-      this.lowDiskRetries.set(run.id, attempts + 1);
+      this.store.updateRun(run.id, { lowDiskRetries: (run.lowDiskRetries ?? 0) + 1 });
       if (!run.steps.some((step) => step.sessionId)) {
         for (const step of run.steps) {
           if (step.status !== 'pending' && step.status !== 'done') this.store.updateStep(run.id, step.id, { status: 'pending' });
@@ -6242,6 +6237,16 @@ export class RunManager {
     if (!path) return;
     await ensureDiskRoom(path, {
       onReclaimed: (reclaim) => this.store.appendEvent(runId, { type: 'note', message: diskReclaimNote(reclaim) }),
+      // About to be refused: say whether it comes back on its own, only when it really will.
+      onStillShort: () => {
+        const run = this.store.getRun(runId);
+        if (!run || !lowDiskRetryAllowed(run)) return;
+        const attempt = (run.lowDiskRetries ?? 0) + 1;
+        this.store.appendEvent(runId, {
+          type: 'note',
+          message: `cezar retries this task once the disk has room again (automatic retry ${attempt} of ${LOW_DISK_RETRY_LIMIT})`,
+        });
+      },
     }).catch(() => undefined);
   }
 
@@ -9033,6 +9038,11 @@ export class RunManager {
           return;
         }
         await this.makeDiskRoom(runId, this.repoRoot);
+        // The reclaim pass can take a while; a Cancel during it must not fork either.
+        if (state.cancelled) {
+          this.dropActive(runId, state);
+          return;
+        }
         const preparationController = new AbortController();
         state.interrupt = () => preparationController.abort();
         // A generated name git still refuses (ref race, an exotic conflict) degrades to

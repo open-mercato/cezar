@@ -458,6 +458,9 @@ export const runRecordSchema = z.object({
   /** Consecutive automatic resumes since the last human turn — the safety cap's counter.
    *  Persisted so a restart cannot reset a loop back to zero. */
   autoResumeAttempts: z.number().int().min(0).optional().catch(undefined),
+  /** Automatic retries after a low-disk refusal (runs/disk-guard.ts `LOW_DISK_RETRY_LIMIT`).
+   *  Persisted so a restart cannot reset the cap. */
+  lowDiskRetries: z.number().int().min(0).optional().catch(undefined),
   /** Accounts this run exhausted before a fallback moved it on (spec 2026-10-20-agent-usage-limit-fallback):
    *  known reset times also persist in the workspace hold store, independently of this run. */
   usageLimitHolds: z.array(z.object({ account: z.string().min(1), until: z.string().datetime() })).max(20).optional().catch(undefined),

@@ -90,7 +90,7 @@ export function ResourcesCards() {
   return <ResourcesForm config={config.data} />
 }
 
-function ResourcesForm({ config }: { config: WorkspaceConfigResponse }) {
+export function ResourcesForm({ config }: { config: WorkspaceConfigResponse }) {
   const queryClient = useQueryClient()
   const [saved, flash] = useSavedFlash()
   const [savedKey, setSavedKey] = useState<string | null>(null)
@@ -115,6 +115,8 @@ function ResourcesForm({ config }: { config: WorkspaceConfigResponse }) {
   // Shipped ON: a server that predates the key answers without it, and reading that as "off"
   // would silently disable the feature on the one client that cannot tell the difference.
   const autoResume = config.resources.autoResumeOnUsageLimit ?? true
+  // Shipped ON, like auto-resume: a server predating the key answers without it.
+  const autoReclaim = config.resources.autoReclaimOnLowDisk ?? true
   const composerDefaults = config.composerDefaults ?? {
     autonomous: null,
     worktree: null,
@@ -404,6 +406,21 @@ function ResourcesForm({ config }: { config: WorkspaceConfigResponse }) {
             onCommit={(value) => saveGuard('maxWorktreesGb', value)}
           />
           <span className="text-label text-muted-foreground">GB</span>
+        </FormRow>
+        <FormRow
+          id="auto-reclaim"
+          saved={savedFor('autoReclaimOnLowDisk')}
+          htmlFor="resources-auto-reclaim"
+          label="Reclaim automatically when the disk runs low"
+          description="Before a task would be refused for a nearly full disk, cezar removes finished tasks' worktrees, oldest first, until there is room again. While the minimum-free-space trigger above is on, the guard also keeps 4 GB above the refusal floor. Running, queued and waiting tasks, pinned tasks and trees with uncommitted or unpushed work are never touched. A task stopped for low disk is retried once there is room, at most twice. Off: tasks are refused as before and the guard only warns."
+        >
+          <Switch
+            id="resources-auto-reclaim"
+            data-slot="resources-auto-reclaim"
+            checked={autoReclaim}
+            disabled={save.isPending}
+            onCheckedChange={(on) => save.mutate({ resources: { autoReclaimOnLowDisk: on } })}
+          />
         </FormRow>
         <CardNote>
           Reclaiming removes only the directory: the branch stays, and Continue on the task restores

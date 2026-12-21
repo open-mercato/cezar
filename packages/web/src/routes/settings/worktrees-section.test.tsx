@@ -22,11 +22,9 @@ import { ThemeProvider } from '@/components/theme-provider'
  */
 
 let requests: Array<{ method: string; url: string; body?: unknown }> = []
-let workspaceResources: { autoReclaimOnLowDisk: boolean } = { autoReclaimOnLowDisk: true }
 
-function serve(config: Partial<ConfigResponse> = {}, autoReclaimOnLowDisk = true) {
+function serve(config: Partial<ConfigResponse> = {}) {
   requests = []
-  workspaceResources = { autoReclaimOnLowDisk }
   const state: ConfigResponse = {
     baseBranch: null,
     defaultRunner: 'claude',
@@ -52,12 +50,6 @@ function serve(config: Partial<ConfigResponse> = {}, autoReclaimOnLowDisk = true
       const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : undefined
       requests.push({ method, url, body })
       if (url === '/api/v1/config' && method === 'GET') return json(state)
-      // Only the key the Low disk card reads; the rest of the workspace config is not this file's.
-      if (url === '/api/v1/workspace/config' && method === 'GET') return json({ resources: { ...workspaceResources } })
-      if (url === '/api/v1/workspace/config' && method === 'PUT') {
-        Object.assign(workspaceResources, (body as { resources?: object } | undefined)?.resources)
-        return json({ resources: { ...workspaceResources } })
-      }
       if (url === '/api/v1/config' && method === 'PUT') {
         if (body?.worktreeRetention !== undefined) {
           state.worktreeRetention = body.worktreeRetention as number
@@ -273,27 +265,5 @@ describe('Project settings → Worktrees: archived-task lifetime (spec 2026-11-1
     await waitFor(() => expect(deletePuts()).toHaveLength(1))
     expect(deletePuts()[0]?.body).toEqual({ archivedTaskDeleteDays: null })
     await waitFor(() => expect(days()).toBeNull())
-  })
-})
-
-describe('Project settings → Worktrees: automatic reclaim on low disk', () => {
-  const toggle = () => document.querySelector<HTMLButtonElement>('[data-slot="worktrees-auto-reclaim"]')
-
-  it('is on by default and turning it off saves the workspace key', async () => {
-    serve()
-    renderAt('/settings/worktrees')
-    await waitFor(() => expect(toggle()?.getAttribute('aria-checked')).toBe('true'))
-    await waitFor(() => expect(toggle()!.disabled).toBe(false))
-    fireEvent.click(toggle()!)
-    await waitFor(() =>
-      expect(requests.find((r) => r.method === 'PUT' && r.url === '/api/v1/workspace/config')?.body).toEqual({ resources: { autoReclaimOnLowDisk: false } }),
-    )
-    await waitFor(() => expect(toggle()!.getAttribute('aria-checked')).toBe('false'))
-  })
-
-  it('shows a saved off', async () => {
-    serve({}, false)
-    renderAt('/settings/worktrees')
-    await waitFor(() => expect(toggle()?.getAttribute('aria-checked')).toBe('false'))
   })
 })

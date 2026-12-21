@@ -251,3 +251,34 @@ describe('ensureDiskRoom (automatic low-disk reclaim)', () => {
     expect(isLowDiskRefusal('ENOSPC: no space left on device')).toBe(false);
   });
 });
+
+describe('ensureDiskRoom backoff and per-volume memory', () => {
+  const total = 100 * GIB;
+  afterEach(() => resetDirSizeCacheForTests());
+
+  it('does not repeat a pass that just fell short on the same volume, but still reports it short', async () => {
+    let at = 0;
+    const probe = () => ({ freeBytes: 100 * MIB, totalBytes: total });
+    const reclaimer = vi.fn(async () => ({ removed: 0, freedBytes: 0 }));
+    const off = setLowDiskReclaimer(reclaimer);
+    const short = vi.fn();
+    await ensureDiskRoom(tmpdir(), { probe, now: () => at, onStillShort: short });
+    at = 30_000;
+    await ensureDiskRoom(tmpdir(), { probe, now: () => at, onStillShort: short });
+    expect(reclaimer).toHaveBeenCalledTimes(1);
+    expect(short).toHaveBeenCalledTimes(2);
+    at = 61_000;
+    await ensureDiskRoom(tmpdir(), { probe, now: () => at, onStillShort: short });
+    off();
+    expect(reclaimer).toHaveBeenCalledTimes(2);
+  });
+
+  it('names a short reclaim in the refusal on its volume, without promising a retry', async () => {
+    const probe = () => ({ freeBytes: 100 * MIB, totalBytes: total });
+    const off = setLowDiskReclaimer(async () => ({ removed: 1, freedBytes: 10 * MIB }));
+    await ensureDiskRoom(tmpdir(), { probe });
+    off();
+    expect(diskFloorRefusal('worktree', tmpdir(), probe)).toContain('Automatic reclaim:');
+    expect(diskFloorRefusal('worktree', tmpdir(), probe)).not.toContain('retries itself');
+  });
+});

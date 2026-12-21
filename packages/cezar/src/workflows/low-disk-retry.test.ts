@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { RunStore as Store } from '../runs/store.ts';
+import type { RunRecord, RunStore as Store } from '../runs/store.ts';
 import type { RunManager as Manager } from './run.ts';
 
 const MIB = 1024 ** 2;
@@ -13,7 +13,11 @@ vi.mock('../disk-space.ts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../disk-space.ts')>();
   return {
     ...actual,
-    ensureDiskRoom: async () => undefined,
+    // Automatic reclaim is on and finds nothing: a low disk stays short.
+    ensureDiskRoom: async (_path: string, opts?: { onStillShort?: (reclaim: { removed: number; freedBytes: number }) => void }) => {
+      if (disk.low) opts?.onStillShort?.({ removed: 0, freedBytes: 0 });
+      return undefined;
+    },
     diskFloorRefusal: (backend: string, path: string) =>
       disk.low ? actual.lowDiskSpaceMessage(backend, path, 100 * MIB, { removed: 0, freedBytes: 0 }) : null,
   };
@@ -74,6 +78,8 @@ describe('retryLowDiskRefused', () => {
     expect(isLowDiskRefusal(record(id).error)).toBe(true);
     expect(record(id).error).toContain('Automatic reclaim: cezar found no finished worktree it could remove safely');
     expect(record(id).worktreePath).toBeUndefined();
+    const lines = () => store.readEvents(id).map((event) => String(event.message ?? ''));
+    expect(lines()).toContain('cezar retries this task once the disk has room again (automatic retry 1 of 2)');
 
     await expect(manager!.retryLowDiskRefused()).resolves.toBe(1);
     await until(() => ['review', 'done'].includes(record(id).status) && !manager!.isActive(id));
@@ -99,5 +105,51 @@ describe('retryLowDiskRefused', () => {
       await until(() => record(archived).status === 'failed' && !manager!.isActive(archived));
     }
     await expect(manager!.retryLowDiskRefused()).resolves.toBe(0);
+    // The count is on the record: a restart does not reset the cap.
+    expect(record(archived).lowDiskRetries).toBe(2);
+    // The last refusal promised no retry.
+    expect(store.readEvents(archived).map((event) => String(event.message ?? '')).at(-1)).not.toContain('cezar retries this task');
+    manager!.dispose();
+    manager = new RunManager(store, repoRoot);
+    await expect(manager.retryLowDiskRefused()).resolves.toBe(0);
+  }, 40_000);
+
+  it('never retries a dispatched child (its parent already heard it failed)', async () => {
+    const id = await refusedRun();
+    store.updateRun(id, { dispatch: { parentRunId: 'parent-run' } } as Partial<RunRecord>);
+    await expect(manager!.retryLowDiskRefused()).resolves.toBe(0);
+    expect(record(id).status).toBe('failed');
+  }, 40_000);
+
+  async function refusedContinue(): Promise<string> {
+    const started = manager!.startRun(QUICK_TASK_WORKFLOW, { task: 'mock:done synthetic task', worktree: false });
+    await until(() => ['review', 'done'].includes(record(started.id).status) && !manager!.isActive(started.id));
+    disk.low = true;
+    expect(manager!.continueRun(started.id, { text: 'one more change' }).ok).toBe(true);
+    await until(() => record(started.id).status === 'failed' && !manager!.isActive(started.id));
+    disk.low = false;
+    expect(isLowDiskRefusal(record(started.id).error)).toBe(true);
+    expect(record(started.id).steps.some((step) => step.sessionId)).toBe(true);
+    return started.id;
+  }
+
+  it('Continues a run that already had an agent session, with the low-disk prompt, queued for capacity', async () => {
+    const id = await refusedContinue();
+    const continueRun = vi.spyOn(manager!, 'continueRun');
+    await expect(manager!.retryLowDiskRefused()).resolves.toBe(1);
+    expect(continueRun).toHaveBeenCalledTimes(1);
+    expect(continueRun.mock.calls[0]?.[0]).toBe(id);
+    expect(continueRun.mock.calls[0]?.[1]?.text).toContain('stopped because the disk was almost full');
+    expect(continueRun.mock.calls[0]?.[2]).toBe(true);
+    expect(store.readEvents(id).some((event) => String(event.message ?? '').includes('the disk has room again'))).toBe(true);
+    await until(() => ['review', 'done'].includes(record(id).status) && !manager!.isActive(id));
+  }, 40_000);
+
+  it('notes a Continue the retry could not start, and does not count it as retried', async () => {
+    const id = await refusedContinue();
+    vi.spyOn(manager!, 'continueRun').mockReturnValueOnce({ ok: false, error: 'synthetic refusal' });
+    await expect(manager!.retryLowDiskRefused()).resolves.toBe(0);
+    expect(store.readEvents(id).map((event) => String(event.message ?? ''))).toContain('automatic retry after freeing disk could not start — synthetic refusal');
+    expect(record(id).status).toBe('failed');
   }, 40_000);
 });
