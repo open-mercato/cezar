@@ -10733,7 +10733,7 @@ export function createAppParts(deps: ServerDeps) {
   const builtContext = (projectId: string): ProjectContext | undefined =>
     projectId === bootProjectCache || projectId === bootContext.id ? bootContext : contexts.peek(projectId);
   const managerEngine = new ManagerEngine({
-    surfaceUnmarkedWait: (projectId, runId) => (builtContext(projectId)?.manager.surfaceUnmarkedWaits(runId) ?? 0) > 0,
+    surfaceUnmarkedWait: (projectId, runId) => (builtContext(projectId)?.manager.surfaceUnmarkedWaits?.(runId) ?? 0) > 0,
     merge: async (projectId, number, input, stillApproved) => {
       const project = (await workspaceProjectSources()).find((entry) => entry.id === projectId && entry.available);
       if (!project || (capabilities().singleProject && projectId !== await resolveBootProject())) {
@@ -11123,7 +11123,7 @@ export function createAppParts(deps: ServerDeps) {
   const watchTasks = (project: ProjectContext) => {
     // A followed task's chat has no reader either: it never parks on prose (unmarked-turn.ts).
     const cardId = () => (project === bootContext ? bootProjectCache ?? project.id : project.id);
-    project.manager.setFollowedProbe((runId) => capabilities().managers !== false
+    project.manager.setFollowedProbe?.((runId) => capabilities().managers !== false
       && managerEngine.followsTask(cardId(), runId, project.store.getRun(runId)?.dispatch?.rootRunId));
     const off = watchTaskReports({
       projectId: () => (project === bootContext ? resolveBootProject() : project.id),
@@ -11136,14 +11136,14 @@ export function createAppParts(deps: ServerDeps) {
     const sweep = setImmediate(() => {
       if (capabilities().managers === false) return;
       try {
-        project.manager.surfaceUnmarkedWaits();
+        project.manager.surfaceUnmarkedWaits?.();
       } catch (error) {
         console.warn(`[cezar] unmarked waits: ${error instanceof Error ? error.message : String(error)}`);
       }
     });
     return () => {
       clearImmediate(sweep);
-      project.manager.setFollowedProbe(undefined);
+      project.manager.setFollowedProbe?.(undefined);
       off();
     };
   };
