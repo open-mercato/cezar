@@ -246,3 +246,36 @@ describe('GoalWorkingLine (item-879fef)', () => {
     expect(pageRenders).toBe(before)
   })
 })
+
+describe('GoalWorkingLine manager follow-up', () => {
+  const renderManager = (props: { managerFollowUp?: boolean; active?: GoalTask[]; hasAssistantReply?: boolean }) => render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <MemoryRouter>
+        <RoutineMarksProvider routines={[]} goalId="g1">
+          <GoalWorkingLine managerWorking managerFollowUp={props.managerFollowUp} hasAssistantReply={props.hasAssistantReply ?? true} activeTasks={props.active ?? []} queuedTasks={[]} workspaceId="ws" goalId="g1" />
+        </RoutineMarksProvider>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  )
+
+  it('reads quietly while the manager only follows up on a card already shown', () => {
+    const view = renderManager({ managerFollowUp: true })
+    const line = view.container.querySelector('[data-slot="goal-working-line"]')!
+    expect(line.textContent).toContain('Reading the update…')
+    expect(line.textContent).not.toContain('Manager is working')
+    expect(line.querySelector('[data-quiet]')?.className).not.toContain('shimmer')
+    expect(line.querySelector('[data-slot="goal-working-spinner"]')?.getAttribute('class')).not.toContain('text-violet')
+  })
+
+  it('keeps the working line for a user turn, and while a task still runs', () => {
+    expect(renderManager({}).container.textContent).toContain('Manager is working…')
+    cleanup()
+    expect(renderManager({ managerFollowUp: true, active: [task('r1', 'Parser')] }).container.textContent).toContain('Manager is working…')
+  })
+
+  it('still says it is planning when the follow-up comes before the first reply', () => {
+    const text = renderManager({ managerFollowUp: true, hasAssistantReply: false }).container.textContent
+    expect(text).toContain('Planning the first step…')
+    expect(text).not.toContain('Reading the update')
+  })
+})

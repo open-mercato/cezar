@@ -48,13 +48,14 @@ const ROUTINES = [{ id: 'automation:widget:speed', title: 'Keep the widget parse
 const TASK_ROUTINES = new Map([[`${PROJECT}/widget-parser`, ROUTINES[0]!], [`${PROJECT}/tokenizer-bench`, ROUTINES[1]!], [`${PROJECT}/widget-docs`, ROUTINES[2]!]])
 
 function Line({
-  active = [], queued = [], managerWorking = false, hasAssistantReply = true, steps = STEPS, expanded = false, routines = [],
+  active = [], queued = [], managerWorking = false, managerFollowUp = false, hasAssistantReply = true, steps = STEPS, expanded = false, routines = [],
 }: {
   /** The goal's routines; with two or more the line names the running one. */
   routines?: Array<{ id: string; title: string }>
   active?: GoalTaskEntry[]
   queued?: GoalTaskEntry[]
   managerWorking?: boolean
+  managerFollowUp?: boolean
   hasAssistantReply?: boolean
   steps?: Steps
   expanded?: boolean
@@ -70,6 +71,7 @@ function Line({
       <GoalWorkingLine
         taskRoutines={TASK_ROUTINES}
         managerWorking={managerWorking}
+        managerFollowUp={managerFollowUp}
         hasAssistantReply={hasAssistantReply}
         activeTasks={active}
         queuedTasks={queued}
@@ -100,6 +102,7 @@ export default defineScenarios({
     { id: 'routines-expanded', label: 'Several routines, expanded', group: 'Routines', render: () => <Line active={[PARSER, BENCH]} queued={[DOCS]} routines={ROUTINES} expanded /> },
     { id: 'one-routine', label: 'One routine: as before', group: 'Routines', render: () => <Line active={[PARSER]} routines={ROUTINES.slice(0, 1)} /> },
     { id: 'manager', label: 'Manager is working', group: 'Manager', render: () => <Line managerWorking active={[PARSER]} /> },
+    { id: 'follow-up', label: 'Reading a finished task\'s update', group: 'Manager', render: () => <Line managerWorking managerFollowUp /> },
     { id: 'planning', label: 'Planning the first step', group: 'Manager', render: () => <Line managerWorking hasAssistantReply={false} /> },
     { id: 'queued', label: 'Only queued tasks', group: 'Queued', render: () => <Line queued={[DOCS]} /> },
     { id: 'queued-expanded', label: 'Queued, why and Start now', group: 'Queued', render: () => <Line queued={[DOCS]} expanded /> },

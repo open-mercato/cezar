@@ -958,6 +958,8 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
     Boolean(manager.workingGoalIds?.includes(goalId))
     || goalMessages.some((message) => message.kind === 'assistant' && message.streaming)
   )
+  // Only a follow-up to a card already in the chat: the line reads quietly, not as more work starting.
+  const managerFollowUp = managerWorkingOnGoal && Boolean(manager.followUpGoalIds?.includes(goalId))
   const goalWorking = !done && (managerWorkingOnGoal || runningTaskCount > 0)
   const replyLineOccupied = !done && (openingId !== undefined || Boolean(replying && !held))
   const hasAssistantReply = goalMessages.some((message) => message.kind === 'assistant')
@@ -1508,6 +1510,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
               {chatVisible && goalWorking && !replyLineOccupied ? (
                 <GoalWorkingLine
                   managerWorking={managerWorkingOnGoal}
+                  managerFollowUp={managerFollowUp}
                   hasAssistantReply={hasAssistantReply}
                   activeTasks={activeTasks}
                   taskRoutines={taskRoutines}
