@@ -871,7 +871,7 @@ export function useGlobalEvents(usage: UsageStore, url: string = SSE_URL): void 
                 noteRoutineTaskChanged(queryClient, parsed.project, parsed.event.id, undefined)
               } else {
                 noteGoalTaskChanged(queryClient, parsed.project, parsed.event.run.id, [parsed.event.run.dispatch?.parentRunId, parsed.event.run.dispatch?.rootRunId])
-                noteRoutineTaskChanged(queryClient, parsed.project, parsed.event.run.id, parsed.event.run.status)
+                noteRoutineTaskChanged(queryClient, parsed.project, parsed.event.run.id, parsed.event.run)
               }
             }
             noteQuestionsMaybeChanged(queryClient)

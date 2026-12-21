@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { createUsageStore, type UsageStore } from './events'
 import { managerKeys } from './managers'
+import { goalQueryKeys } from './goals'
 import { connectionStatus } from './connection-status'
 import { GlobalEventsProvider, POLL_WHILE_DOWN_MS, PROBE_DELAY_MS, PROBE_WHILE_DOWN_MS, RECONCILE_TIMEOUT_MS, RETURN_SILENCE_MS, useGlobalEvents, useRunUsage, useUsage } from './global-events'
 import { setApiScope, WORKSPACE_RUN_EVENT_OMITTED_KEYS } from '@open-mercato/cezar-api-client'
@@ -1068,6 +1069,35 @@ describe('useGlobalEvents — run events', () => {
     expect(client.getQueryData(queryKeys.runs.detail('r1'))).toBeUndefined()
     expect(client.getQueryData(queryKeys.runs.diff('r1'))).toBeUndefined()
     expect(client.getQueryData(queryKeys.runs.detail('r2'))).toBeUndefined()
+  })
+})
+
+describe('useGlobalEvents — routine runs follow their task', () => {
+  const routineKey = goalQueryKeys.routines('m1', 'g1')
+  const seedRoutines = (outcome: 'queued' | 'running') => client.setQueryData(routineKey, {
+    routines: [{ id: 'automation:boot:a1', runs: [{ id: 'run:r1', at: '2026-12-10T09:00:00.000Z', outcome, summary: 'Sample task', destination: { kind: 'task', label: 'Task · Sample task', projectId: BOOT, runId: 'r1' } }] }],
+  })
+  const routinesStale = () => client.getQueryState(routineKey)?.isInvalidated === true
+
+  it('a queued run’s list goes stale when its task starts', async () => {
+    vi.useFakeTimers()
+    seedRoutines('queued')
+    const { source } = mount()
+    source.emit('run', slimRun(runRecord('r1', { status: 'running' })))
+    await act(async () => { await vi.advanceTimersByTimeAsync(400) })
+    expect(routinesStale()).toBe(true)
+  })
+
+  it('a running run’s list goes stale when its task is deleted, not on an unchanged state', async () => {
+    vi.useFakeTimers()
+    seedRoutines('running')
+    const { source } = mount()
+    source.emit('run', slimRun(runRecord('r1', { status: 'running' })))
+    await act(async () => { await vi.advanceTimersByTimeAsync(400) })
+    expect(routinesStale()).toBe(false)
+    source.emit('run-deleted', JSON.stringify({ id: 'r1', project: BOOT }))
+    await act(async () => { await vi.advanceTimersByTimeAsync(400) })
+    expect(routinesStale()).toBe(true)
   })
 })
 

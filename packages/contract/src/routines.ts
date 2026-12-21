@@ -5,6 +5,7 @@ import { routineConversionSummarySchema } from './automation-conversion.ts';
 import { automationScheduleSchema } from './automation-schedule.ts';
 import { trackerAutomationEventSchema } from './tracker.ts';
 import { goalSummarySchema, goalTaskEntrySchema } from './goals.ts';
+import { deriveTaskState, type TaskStateInput } from './task-state.ts';
 
 /**
  * Routine read model over existing manager jobs and project automations (no storage rewrite).
@@ -26,6 +27,24 @@ export const routineOutcomeSchema = z.enum([
   'queued',
 ]);
 export type RoutineOutcome = z.infer<typeof routineOutcomeSchema>;
+
+/** A launched run's outcome, from its task's state: the read model and the cockpit's live refresh share it. */
+export function routineOutcomeOfTask(run: TaskStateInput): RoutineOutcome {
+  switch (deriveTaskState(run)) {
+    case 'queued':
+      return 'queued';
+    case 'in_progress':
+    case 'waiting_on_you':
+      return 'running';
+    case 'done':
+    case 'closed_after_inactivity':
+      return 'done';
+    case 'failed':
+      return 'failed';
+    case 'cancelled':
+      return 'cancelled';
+  }
+}
 
 export const routineReportModeSchema = z.enum(['every', 'failure', 'silent']);
 export type RoutineReportMode = z.infer<typeof routineReportModeSchema>;

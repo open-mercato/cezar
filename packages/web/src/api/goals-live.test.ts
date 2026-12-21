@@ -102,7 +102,7 @@ describe('routine run live updates', () => {
   }
   it('re-reads every routine list whose queued run’s task started', () => {
     const query = routineClient('queued')
-    noteRoutineTaskChanged(query, 'p1', 'r1', 'running')
+    noteRoutineTaskChanged(query, 'p1', 'r1', { status: 'running' })
     vi.advanceTimersByTime(400)
     expect(stale(query, goalQueryKeys.routines('m1'))).toBe(true)
     expect(stale(query, goalQueryKeys.routines('m1', 'g1'))).toBe(true)
@@ -110,7 +110,7 @@ describe('routine run live updates', () => {
   })
   it('re-reads a running run whose task settled, or was deleted', () => {
     const query = routineClient('running')
-    noteRoutineTaskChanged(query, 'p1', 'r1', 'done')
+    noteRoutineTaskChanged(query, 'p1', 'r1', { status: 'done' })
     vi.advanceTimersByTime(400)
     expect(stale(query, goalQueryKeys.routines('m1'))).toBe(true)
     const deleted = routineClient('running')
@@ -120,9 +120,23 @@ describe('routine run live updates', () => {
   })
   it('leaves a list alone when the run’s state is unchanged, or no routine lists the task', () => {
     const query = routineClient('running')
-    noteRoutineTaskChanged(query, 'p1', 'r1', 'running')
-    noteRoutineTaskChanged(query, 'p1', 'other', 'done')
-    noteRoutineTaskChanged(query, 'p2', 'r1', 'done')
+    noteRoutineTaskChanged(query, 'p1', 'r1', { status: 'running' })
+    noteRoutineTaskChanged(query, 'p1', 'other', { status: 'done' })
+    noteRoutineTaskChanged(query, 'p2', 'r1', { status: 'done' })
+    vi.advanceTimersByTime(400)
+    expect(stale(query, goalQueryKeys.routines('m1'))).toBe(false)
+  })
+  // Parity with the read model (`routineOutcomeOfTask` over `deriveTaskState`), not the bare status.
+  it('a review task whose PR merged reads as done, so a running run re-reads', () => {
+    const query = routineClient('running')
+    noteRoutineTaskChanged(query, 'p1', 'r1', { status: 'review', finishedAt: '2026-12-10T09:10:00.000Z', prEnded: { number: 7, state: 'merged', at: '2026-12-10T09:20:00.000Z' } })
+    vi.advanceTimersByTime(400)
+    expect(stale(query, goalQueryKeys.routines('m1'))).toBe(true)
+  })
+  it('a failed task waiting to auto-resume still reads as running: no refetch per event', () => {
+    const query = routineClient('running')
+    noteRoutineTaskChanged(query, 'p1', 'r1', { status: 'failed', autoResumeAt: '2026-12-10T10:00:00.000Z' })
+    noteRoutineTaskChanged(query, 'p1', 'r1', { status: 'failed', autoResumeAt: '2026-12-10T10:00:00.000Z' })
     vi.advanceTimersByTime(400)
     expect(stale(query, goalQueryKeys.routines('m1'))).toBe(false)
   })
