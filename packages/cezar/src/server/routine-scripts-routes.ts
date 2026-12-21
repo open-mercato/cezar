@@ -5,7 +5,7 @@
  */
 import { execFile } from '../core/process-launch.ts';
 import { randomUUID } from 'node:crypto';
-import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, constants as fsConstants, cpSync, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { Hono } from 'hono';
@@ -452,11 +452,16 @@ export function routineScriptsRoutes(deps: RoutineScriptsRouteDeps) {
       try {
         const dir = join(run.worktreePath, ROUTINE_SCRIPT_DRAFT_DIR);
         const file = join(run.worktreePath, rel);
-        const dirStat = lstatSync(dir);
-        const stat = lstatSync(file);
-        if (!dirStat.isDirectory() || !stat.isFile() || stat.size > DRAFT_MAX_BYTES) return undefined;
-        if (dirname(realpathSync(file)) !== realpathSync(dir)) return undefined;
-        return readFileSync(file, 'utf8');
+        if (!lstatSync(dir).isDirectory() || realpathSync(dir) !== join(realpathSync(run.worktreePath), ROUTINE_SCRIPT_DRAFT_DIR)) return undefined;
+        // Checked on the open descriptor, never the path: no symlink, no swap between check and read.
+        const fd = openSync(file, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+        try {
+          const stat = fstatSync(fd);
+          if (!stat.isFile() || stat.size > DRAFT_MAX_BYTES) return undefined;
+          return readFileSync(fd, 'utf8');
+        } finally {
+          closeSync(fd);
+        }
       } catch { return undefined; }
     }
     if (!run?.branch) return undefined;
