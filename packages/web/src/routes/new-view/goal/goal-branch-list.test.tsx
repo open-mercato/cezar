@@ -89,9 +89,10 @@ function RouterProbe() {
 }
 const renderList = (tasks: GoalTask[], open?: string, extra: { onMove?: (task: GoalTask, target: string) => void; onClosed?: () => void; onGoToMessage?: (id: string) => void; prStatuses?: Map<string, 'merged' | 'closed' | 'ready'> } = {}) => render(
   <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-    <MemoryRouter initialEntries={['/goal']}>
-      <RouterProbe />
+    <MemoryRouter>
       <GoalBranchList tasks={tasks} workspaceId="ws" goalId="g1" prStatuses={extra.prStatuses ?? new Map()} open={open} otherGoals={[{ id: 'g2', title: 'Checkout polish' }]} {...extra} />
+      {/* After the list, so a test's rerender without it keeps the list mounted. */}
+      <RouterProbe />
     </MemoryRouter>
   </QueryClientProvider>,
 )
@@ -705,7 +706,7 @@ describe('Propose merge beside the PR chip', () => {
     expect(mocks.proposeMerge).toHaveBeenCalledWith('ws', { projectId: 'alpha', number: 7, goalId: 'g1' })
     // The card docks by the reply box on its own: no jump to a chat message, no navigation.
     expect(onGoToMessage).not.toHaveBeenCalled()
-    expect(routerAt).toBe('/goal')
+    expect(routerAt).toBe('/')
   })
 
   it('a review task row proposes merging its PR, and a refusal speaks of merging', async () => {
