@@ -1,4 +1,6 @@
-import type { RoutineScriptCommit, RoutineScriptsResponse } from '@open-mercato/cezar-api-client'
+import { useEffect, type ReactNode } from 'react'
+import { useSearchParams } from 'react-router'
+import type { RoutineScriptCommit, RoutineScriptImprovement, RoutineScriptRun, RoutineScriptsResponse } from '@open-mercato/cezar-api-client'
 
 import { defineScenarios, type DesignApiRequest } from '../../../design/types'
 
@@ -31,7 +33,27 @@ const listing: RoutineScriptsResponse = {
   git: { kind: 'remote', target: 'git@example.com:sample/scripts.git', branch: 'main', autoPush: true, ahead: 0, behind: 0, unpushed: [], lastPush: { ok: true, at: at(2) } },
 }
 
+const DRAFT = SCRIPT.replace("select(.isDraft | not)", "select((.isDraft | not) and (.labels | map(.name) | index(\"wip\") | not))")
+const ran = (patch: Partial<RoutineScriptRun> = {}): RoutineScriptRun => ({
+  id: 'run-1', path: 'widget-kit/stale-prs.sh', draft: false, gate: true, automationId: 'stale', automationName: 'Stale pull requests',
+  command: 'bash "$CEZ_SCRIPTS_DIR/widget-kit/stale-prs.sh"', cwd: 'the project folder', timeoutSec: 300,
+  startedAt: at(0.01), finishedAt: at(0.005), status: 'done',
+  result: { verdict: 'work', agentStarts: true, exitCode: 0, timedOut: false, durationMs: 2_400, stderr: '',
+    stdout: '[{"number":4182,"title":"Cache the widget manifest between builds","reason":"new"},{"number":4177,"title":"Fix focus ring on the date picker","reason":"stale"},{"number":4169,"title":"WIP: split the theme tokens file","reason":"stale"}]\n' },
+  ...patch,
+})
+const improvement = (patch: Partial<RoutineScriptImprovement> = {}): RoutineScriptImprovement => ({
+  taskId: 'task-sample', path: 'widget-kit/stale-prs.sh', request: 'Also skip pull requests labelled wip', createdAt: at(0.2), status: 'working', base: SCRIPT, ...patch,
+})
+let runs: RoutineScriptRun[] = []
+let improvements: RoutineScriptImprovement[] = []
+
 function api(request: DesignApiRequest): unknown {
+  if (request.path === '/routine-scripts/runs') return { runs: runs.filter((run) => run.path === request.query.get('path')) }
+  if (request.path === '/routine-scripts/improvements') return { improvements }
+  if (request.path === '/routine-scripts/run') return { runId: 'run-new' }
+  if (request.path === '/routine-scripts/improve') return { taskId: 'task-sample' }
+  if (request.path.startsWith('/routine-scripts/improve/')) return { ok: true }
   if (request.path === '/routine-scripts') return { ...listing, ...(current ? { git: current } : {}) }
   if (request.path === '/routine-scripts/history') return { commits: history }
   if (request.path === '/routine-scripts/file') {
@@ -50,19 +72,39 @@ function api(request: DesignApiRequest): unknown {
   return undefined
 }
 
-const page = (git: RoutineScriptsResponse['git']) => {
+/** Opens one script the way a link from the routine does (`?project=&script=`). */
+function Opened({ children }: { children: ReactNode }) {
+  const [params, setParams] = useSearchParams()
+  useEffect(() => { setParams({ project: 'widget-kit', script: 'widget-kit/stale-prs.sh' }, { replace: true }) }, [setParams])
+  return params.get('script') ? children : null
+}
+
+const page = (git: RoutineScriptsResponse['git'], state: { open?: boolean; runs?: RoutineScriptRun[]; improvements?: RoutineScriptImprovement[] } = {}) => {
   current = git
-  return <div className="p-6"><ScriptsPage workspaceId="sample" projects={[{ id: 'widget-kit', name: 'widget-kit' }]} /></div>
+  runs = state.runs ?? []
+  improvements = state.improvements ?? []
+  const body = <div className="p-6"><ScriptsPage workspaceId="sample" projects={[{ id: 'widget-kit', name: 'widget-kit' }]} /></div>
+  return state.open ? <Opened>{body}</Opened> : body
 }
 let current: RoutineScriptsResponse['git'] = listing.git
 
 export default defineScenarios({
   component: 'ScriptsPage',
   tags: ['list', 'code', 'button'],
-  widths: [1280],
+  widths: [1280, 390],
   themes: ['dark'],
   api,
   scenarios: [
+    { id: 'ran', group: 'Run', label: 'Open script after Run: the gate found work', render: () => page(listing.git, { open: true, runs: [ran()] }) },
+    { id: 'run-failed', group: 'Run', label: 'Run failed: ask the agent to fix it', render: () => page(listing.git, { open: true, runs: [ran({ result: { verdict: 'failed', agentStarts: false, exitCode: 4, timedOut: false, durationMs: 610, stdout: '', stderr: 'gh: HTTP 401: Bad credentials\n', summary: 'gh: HTTP 401: Bad credentials' } })] }) },
+    { id: 'open', group: 'Run', label: 'Open script, never run', render: () => page(listing.git, { open: true }) },
+    { id: 'agent-working', group: 'Edit with agent', label: 'Agent working (row)', render: () => page(listing.git, { improvements: [improvement()] }) },
+    { id: 'change-ready', group: 'Edit with agent', label: 'Change ready · Review (row)', render: () => page(listing.git, { improvements: [improvement({ status: 'ready', draft: DRAFT })] }) },
+    { id: 'review', group: 'Edit with agent', label: 'Reviewing the change: diff, new output, Keep / Discard', render: () => page(listing.git, {
+      open: true,
+      improvements: [improvement({ status: 'ready', draft: DRAFT, summary: 'Skips pull requests with the wip label; the run found 2 instead of 3.' })],
+      runs: [ran({ id: 'run-d', draft: true, taskId: 'task-sample', result: { ...ran().result!, durationMs: 2_200, stdout: '[{"number":4182,"title":"Cache the widget manifest between builds","reason":"new"},{"number":4177,"title":"Fix focus ring on the date picker","reason":"stale"}]\n' } }), ran()],
+    }) },
     { id: 'pushed', group: 'Repository', label: 'Every script, one missing, one in a worktree', render: () => page(listing.git) },
     { id: 'push-failed', group: 'Repository', label: 'Push failing', render: () => page({ ...listing.git!, ahead: 1, unpushed: ['widget-kit/stale-prs.sh'], lastPush: { ok: false, at: at(1), error: 'remote rejected: permission denied' } }) },
   ],

@@ -399,7 +399,7 @@ function ScriptRow({ workspaceId, projectId, file, git, open, onToggle, improvem
               automationId={routineId ?? routines[0]?.id} onClose={() => setBox(null)} />
           ) : null}
           {improvement ? <ScriptImprovePanel projectId={projectId} improvement={improvement} onChangeFurther={() => setBox({ fromTaskId: improvement.taskId })} /> : null}
-          {shown ? (
+          {shown && improvement?.status !== 'ready' ? (
             <ScriptRunCard run={shown} projectId={projectId} onAgain={() => run(shown.automationId)} onDismiss={() => setHidden(shown.id)}
               onFix={improvement ? undefined : (request) => setBox({ initial: request })} />
           ) : null}

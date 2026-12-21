@@ -110,8 +110,8 @@ export function ScriptRunCard({ run, projectId, onAgain, onFix, onDismiss, label
   return (
     <section data-slot="script-run-card" data-status={run.status} data-tone={headline.tone} aria-live="polite" className="flex flex-col gap-2 rounded-xl border border-border px-3.5 py-3">
       <header className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-        <span className={cn('size-2 shrink-0 translate-y-[-1px] self-center rounded-full', DOT[headline.tone])} aria-hidden="true" />
-        <span className="min-w-0 flex-1 font-medium">{label ? <span className="text-muted-foreground">{label} · </span> : null}{headline.text}</span>
+        <span className="min-w-[min(14rem,100%)] flex-1 font-medium">
+          <span className={cn('mr-2 inline-block size-2 -translate-y-px rounded-full', DOT[headline.tone])} aria-hidden="true" />{label ? <span className="text-muted-foreground">{label} · </span> : null}{headline.text}</span>
         <span className="text-meta text-muted-foreground">
           {run.status === 'running' ? `${seconds(elapsed)} · times out at ${timesOut}` : result ? `${seconds(result.durationMs)} · exit ${result.exitCode} · ${ago(run.finishedAt ?? run.startedAt, now)}` : ago(run.startedAt, now)}
         </span>
