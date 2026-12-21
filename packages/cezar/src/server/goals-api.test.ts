@@ -161,7 +161,7 @@ describe('goalsRoutinesRoutes HTTP API', () => {
     const automation = store.create({ name: 'Sample routine', enabled: false, kind: 'schedule', schedule: { type: 'daily', hour: 9, minute: 0 }, task: { workflow: 'quick-task', prompt: 'Do the sample work' } } as Parameters<AutomationStore['create']>[0]);
     store.appendLog({ automationId: automation.id, revision: 1, result: 'no-match', reason: 'Nothing new', ts: '2026-12-01T09:00:00.000Z' });
     const goal = goalsStore.create('m1', { title: 'Ship it' }, '2026-12-01T08:00:00Z');
-    await jsonReq(`/workspace/managers/m1/goals/${goal.id}/routines`, { method: 'POST', body: { kind: 'automation', projectId: 'p1', automationId: automation.id } });
+    goalsStore.linkRoutine('m1', goal.id, { kind: 'automation', projectId: 'p1', automationId: automation.id }, '2026-12-01T08:00:00.000Z');
     // The cockpit's delete: unlink from the goal, then delete the automation.
     const routineId = `automation:p1:${automation.id}`;
     expect((await jsonReq(`/workspace/managers/m1/goals/${goal.id}/routines/${encodeURIComponent(routineId)}`, { method: 'DELETE' })).status).toBe(200);

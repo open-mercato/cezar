@@ -933,8 +933,10 @@ export function buildWorkspaceRoutines(params: {
         // even once it is deleted later from the goal it moved to.
         if (live && !past.unlinkedAt) continue;
         const cutoff = past.unlinkedAt ? Date.parse(past.unlinkedAt) : Infinity;
+        // Only what it ran while it served this goal: from its link to when it left.
+        const since = past.linkedAt ? Date.parse(past.linkedAt) : -Infinity;
         const runs = automationRuns(past.projectId, past.automationId, goal.id, new Map())
-          .filter((run) => !(Date.parse(run.at) > cutoff));
+          .filter((run) => !(Date.parse(run.at) > cutoff) && !(Date.parse(run.at) < since));
         if (!runs.length) continue;
         onPastRoutine({
           id: rid, goalId: goal.id, name: live?.name ?? past.name ?? 'Removed routine',
@@ -951,23 +953,26 @@ export function buildWorkspaceRoutines(params: {
   return routines;
 }
 
+type PastGoalRoutine = { kind: 'automation'; projectId: string; automationId: string; name?: string; linkedAt?: string; unlinkedAt?: string };
+
 /**
  * The automations that served `goal` and are no longer linked to it: those it recorded leaving,
  * links whose automation is gone, and (for history from before goals recorded it) automations its
- * chat holds reports from. `unlinkedAt` is absent when the goal never saw it leave.
+ * chat holds reports from. `unlinkedAt` is absent when the goal never saw it leave, `linkedAt`
+ * when it never saw it arrive.
  */
 export function pastGoalRoutines(
   goal: Pick<Goal, 'routineRefs' | 'pastRoutineRefs'>,
   goalMessages: readonly ManagerMessage[] = [],
-): Array<{ kind: 'automation'; projectId: string; automationId: string; name?: string; unlinkedAt?: string }> {
+): PastGoalRoutine[] {
   const linked = new Set(goal.routineRefs.map((ref) => routineIdOf(ref)));
-  const out = new Map<string, { kind: 'automation'; projectId: string; automationId: string; name?: string; unlinkedAt?: string }>();
+  const out = new Map<string, PastGoalRoutine>();
   for (const past of goal.pastRoutineRefs ?? []) {
     if (!linked.has(routineIdOf(past))) out.set(routineIdOf(past), { ...past });
   }
   // A link the automation outlived only when it was deleted (CLI or manager): the caller checks that.
   for (const ref of goal.routineRefs) {
-    if (ref.kind === 'automation' && !out.has(routineIdOf(ref))) out.set(routineIdOf(ref), { kind: 'automation', projectId: ref.projectId, automationId: ref.automationId });
+    if (ref.kind === 'automation' && !out.has(routineIdOf(ref))) out.set(routineIdOf(ref), { kind: 'automation', projectId: ref.projectId, automationId: ref.automationId, linkedAt: ref.linkedAt });
   }
   for (const message of goalMessages) {
     const report = message.kind === 'assistant' ? message.automationReport : undefined;

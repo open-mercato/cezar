@@ -270,6 +270,19 @@ export class GoalsStore {
     private readonly onChange?: (managerId: string) => void,
   ) {}
 
+  private automationName?: (projectId: string, automationId: string) => string | undefined;
+
+  /** How a routine leaving a goal by any path (cockpit, CLI, manager) gets its name recorded. */
+  nameAutomationsWith(resolve: (projectId: string, automationId: string) => string | undefined): void {
+    this.automationName = resolve;
+  }
+
+  /** The name a leaving automation keeps on its past rows: the caller's, else the resolver's. */
+  private leavingName(ref: GoalRoutineRef, name?: string): string | undefined {
+    if (name || ref.kind !== 'automation') return name;
+    try { return this.automationName?.(ref.projectId, ref.automationId); } catch { return undefined; }
+  }
+
   private liveKey(managerId: string, goalId: string, messageId: string): string {
     return `${managerId}\0${goalId}\0${messageId}`;
   }
@@ -1034,7 +1047,7 @@ export class GoalsStore {
           if (filtered.length === goal.routineRefs.length) return goal;
           // Its runs while it served that goal stay in that goal's thread.
           const left = goal.routineRefs.find((ref) => routineIdOf(ref) === rid)!;
-          return { ...goal, routineRefs: filtered, ...pastRefsAfter(goal, left, at), updatedAt: at };
+          return { ...goal, routineRefs: filtered, ...pastRefsAfter(goal, left, at, this.leavingName(left)), updatedAt: at };
         }
         // Back in this goal: its live link shows every run again.
         if (goal.pastRoutineRefs?.some((past) => routineIdOf(past) === rid)) {
@@ -1066,7 +1079,7 @@ export class GoalsStore {
         const routineRefs = goal.routineRefs.filter((ref) => routineIdOf(ref) !== routineId);
         const left = goal.routineRefs.find((ref) => routineIdOf(ref) === routineId);
         // Unlinking (before a delete or a move to another project) never hides the runs it had.
-        target = { ...goal, routineRefs, ...(left ? pastRefsAfter(goal, left, at, name) : {}), updatedAt: at };
+        target = { ...goal, routineRefs, ...(left ? pastRefsAfter(goal, left, at, this.leavingName(left, name)) : {}), updatedAt: at };
         return target;
       }),
     );

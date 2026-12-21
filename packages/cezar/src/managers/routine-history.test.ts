@@ -12,6 +12,7 @@ import { buildWorkspaceRoutines, type ProjectRoutineSource } from './routines.ts
 
 const NOW = new Date('2026-12-10T12:00:00.000Z');
 const AT = '2026-12-10T11:00:00.000Z';
+const LINKED = '2026-12-01T00:00:00.000Z';
 
 const manager = (): Manager => ({
   id: 'm1', name: 'Workspace', instructions: '', avatar: 0, projects: ['p1', 'p2'], cronMinutes: 0, jobs: [],
@@ -67,7 +68,7 @@ describe('automation run history across edits', () => {
     goalId = goals.create('m1', { title: 'Sample goal' }, AT).id;
     const created = stores.p1!.create(scheduled);
     automationId = created.id;
-    goals.linkRoutine('m1', goalId, { kind: 'automation', projectId: 'p1', automationId }, AT);
+    goals.linkRoutine('m1', goalId, { kind: 'automation', projectId: 'p1', automationId }, LINKED);
     // Two earlier rounds: one that found nothing, one that ran a task and reported to the goal.
     stores.p1!.appendLog({ automationId, revision: 1, result: 'no-match', reason: 'Nothing new', ts: '2026-12-09T08:00:00.000Z' });
     stores.p1!.appendLog({ automationId, revision: 1, result: 'launched', runId: 'task-1', ts: '2026-12-09T09:00:00.000Z' });
@@ -195,6 +196,28 @@ describe('automation run history across edits', () => {
     stores.p1!.delete(automationId);
 
     expect(read().past[0]!.runs).toHaveLength(2);
-    expect(read(other).past[0]!.runs).toHaveLength(3);
+    // The other goal keeps only what ran while it held the routine: from its link to the delete.
+    expect(read(other).past[0]!.runs.map((run) => run.at)).toEqual(['2026-12-10T08:00:00.000Z']);
+  });
+
+  it('records the routine\'s name when it moves to another goal outside the cockpit, then is deleted', () => {
+    goals.nameAutomationsWith((projectId, id) => (projectId === 'p1' ? stores.p1!.get(id)?.name : undefined));
+    const other = goals.create('m1', { title: 'Other goal' }, AT).id;
+    // A CLI or manager move: a plain link to the other goal, no name passed.
+    goals.linkRoutine('m1', other, { kind: 'automation', projectId: 'p1', automationId }, '2026-12-09T10:00:00.000Z');
+    stores.p1!.appendLog({ automationId, revision: 1, result: 'no-match', reason: 'Nothing new', ts: '2026-12-10T08:00:00.000Z' });
+    goals.unlinkRoutine('m1', other, routineIdOf({ kind: 'automation', projectId: 'p1', automationId }), AT);
+    stores.p1!.delete(automationId);
+    expect(read().past.map((entry) => entry.name)).toEqual(['Sample routine']);
+    expect(read(other).past.map((entry) => entry.name)).toEqual(['Sample routine']);
+  });
+
+  it('leaves out runs from before the routine was linked to the goal', () => {
+    const other = goals.create('m1', { title: 'Other goal' }, AT).id;
+    goals.linkRoutine('m1', other, { kind: 'automation', projectId: 'p1', automationId }, '2026-12-09T08:30:00.000Z');
+    goals.unlinkRoutine('m1', other, routineIdOf({ kind: 'automation', projectId: 'p1', automationId }), AT, 'Sample routine');
+    stores.p1!.delete(automationId);
+    // The 08:00 round ran for the first goal; the other goal held it from 08:30.
+    expect(read(other).past[0]!.runs.map((run) => run.id)).toEqual(['run:task-1']);
   });
 });
