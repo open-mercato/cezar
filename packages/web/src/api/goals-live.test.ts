@@ -1,7 +1,7 @@
 import { QueryClient } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { applyGoalChange, goalQueryKeys, noteGoalTaskChanged } from './goals'
+import { applyGoalChange, goalQueryKeys, noteGoalTaskChanged, noteRoutineTaskChanged } from './goals'
 
 beforeEach(() => vi.useFakeTimers())
 afterEach(() => vi.useRealTimers())
@@ -86,5 +86,44 @@ describe('goal live updates', () => {
     applyGoalChange(query, 'not json')
     vi.advanceTimersByTime(400)
     expect(stale(query, goalQueryKeys.list('m1'))).toBe(false)
+  })
+})
+
+describe('routine run live updates', () => {
+  const routines = (outcome: string) => ({
+    routines: [{ id: 'automation:p1:a1', runs: [{ id: 'run:r1', at: '2026-12-10T09:00:00.000Z', outcome, summary: 'Sample task', destination: { kind: 'task', label: 'Task · Sample task', projectId: 'p1', runId: 'r1' } }] }],
+  })
+  function routineClient(outcome: string) {
+    const query = new QueryClient()
+    query.setQueryData(goalQueryKeys.routines('m1'), routines(outcome))
+    query.setQueryData(goalQueryKeys.routines('m1', 'g1'), routines(outcome))
+    query.setQueryData(goalQueryKeys.routines('m2'), { routines: [] })
+    return query
+  }
+  it('re-reads every routine list whose queued run’s task started', () => {
+    const query = routineClient('queued')
+    noteRoutineTaskChanged(query, 'p1', 'r1', 'running')
+    vi.advanceTimersByTime(400)
+    expect(stale(query, goalQueryKeys.routines('m1'))).toBe(true)
+    expect(stale(query, goalQueryKeys.routines('m1', 'g1'))).toBe(true)
+    expect(stale(query, goalQueryKeys.routines('m2'))).toBe(false)
+  })
+  it('re-reads a running run whose task settled, or was deleted', () => {
+    const query = routineClient('running')
+    noteRoutineTaskChanged(query, 'p1', 'r1', 'done')
+    vi.advanceTimersByTime(400)
+    expect(stale(query, goalQueryKeys.routines('m1'))).toBe(true)
+    const deleted = routineClient('running')
+    noteRoutineTaskChanged(deleted, 'p1', 'r1', undefined)
+    vi.advanceTimersByTime(400)
+    expect(stale(deleted, goalQueryKeys.routines('m1'))).toBe(true)
+  })
+  it('leaves a list alone when the run’s state is unchanged, or no routine lists the task', () => {
+    const query = routineClient('running')
+    noteRoutineTaskChanged(query, 'p1', 'r1', 'running')
+    noteRoutineTaskChanged(query, 'p1', 'other', 'done')
+    noteRoutineTaskChanged(query, 'p2', 'r1', 'done')
+    vi.advanceTimersByTime(400)
+    expect(stale(query, goalQueryKeys.routines('m1'))).toBe(false)
   })
 })

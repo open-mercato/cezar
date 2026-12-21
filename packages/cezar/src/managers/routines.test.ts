@@ -165,6 +165,21 @@ describe('routine read model & goal projections', () => {
     expect(sweep?.runs.find((run) => run.id === 'run:started-run')).not.toHaveProperty('queueWaitReason');
   });
 
+  it('a run reads its task’s live state, a script-first launch included', () => {
+    const now = new Date('2026-12-01T12:00:00.000Z');
+    const store = AutomationStore.open(dataDir, { now: () => now });
+    store.create({ name: 'Sample sweep', kind: 'schedule', enabled: true, schedule: { type: 'daily', hour: 5 }, task: { prompt: 'Sweep' } }, 'sweep');
+    store.appendLog({ automationId: 'sweep', revision: 1, result: 'launched', runId: 'agent-run', reason: 'Started a task' });
+    store.appendLog({ automationId: 'sweep', revision: 1, result: 'launched', runId: 'script-run', reason: 'Started a task. The script found work.', script: { verdict: 'work', exitCode: 0, durationMs: 40, agentStarted: true } });
+    const build = (status: 'queued' | 'running' | 'done') => buildWorkspaceRoutines({
+      manager: makeManager(), goals: [], messages: [], now,
+      projects: [{ projectId: 'p1', dataDir, runs: [makeRun({ id: 'agent-run', status }), makeRun({ id: 'script-run', status })] }],
+    }).find((routine) => routine.id === 'automation:p1:sweep')?.runs.map((run) => run.outcome);
+    expect(build('queued')).toEqual(['queued', 'queued']);
+    expect(build('running')).toEqual(['running', 'running']);
+    expect(build('done')).toEqual(['done', 'done']);
+  });
+
   it('a finished run carries when its task finished; a running one does not', () => {
     const now = new Date('2026-12-01T12:00:00.000Z');
     const store = AutomationStore.open(dataDir, { now: () => now });

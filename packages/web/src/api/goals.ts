@@ -607,6 +607,30 @@ function scheduleGoalRefresh(client: QueryClient, keys: readonly QueryKey[]): vo
   }, GOAL_REFRESH_MS)
 }
 
+type RoutineRunOutcome = RoutinesResponse['routines'][number]['runs'][number]['outcome']
+
+/** The routine outcome a task status reads as, coarsely (server: `outcomeFromRun`). */
+const STATUS_OUTCOME: Record<string, RoutineRunOutcome> = {
+  queued: 'queued', running: 'running', waiting: 'running', review: 'running', done: 'done', failed: 'failed', cancelled: 'cancelled',
+}
+
+/**
+ * A task changed: re-read every routine read model that lists it with another state. The read
+ * model derives a run's state from its task, but only `automation-change` refetched it, so a run
+ * stayed "Queued" after its task started. `status` undefined = the task was deleted.
+ */
+export function noteRoutineTaskChanged(client: QueryClient, projectId: string, runId: string, status: string | undefined): void {
+  const keys: QueryKey[] = []
+  for (const [key, data] of client.getQueriesData<RoutinesResponse>({ queryKey: ['workspace', 'managers'] })) {
+    if (key[3] !== 'routines' || !data?.routines) continue
+    const stale = data.routines.some((routine) => routine.runs.some((run) =>
+      run.destination.kind === 'task' && run.destination.projectId === projectId && run.destination.runId === runId
+      && (status === undefined || STATUS_OUTCOME[status] !== run.outcome)))
+    if (stale) keys.push(key)
+  }
+  if (keys.length > 0) scheduleGoalRefresh(client, keys)
+}
+
 /**
  * `goal-change` (`{ managerId }`): a workspace's goals were written (a task or routine linked or
  * unlinked, a goal created, edited, done or deleted). Re-read its goal list, every open goal
