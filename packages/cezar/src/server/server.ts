@@ -10729,7 +10729,11 @@ export function createAppParts(deps: ServerDeps) {
   const attentionSkips = deps.attentionSkips ?? createAttentionSkipStore();
   // The goal summaries read skips synchronously: load them once at boot, every list refreshes them.
   void attentionSkips.list().catch(() => {});
+  /** The built context of a project as manager cards name it, without building one. */
+  const builtContext = (projectId: string): ProjectContext | undefined =>
+    projectId === bootProjectCache || projectId === bootContext.id ? bootContext : contexts.peek(projectId);
   const managerEngine = new ManagerEngine({
+    surfaceUnmarkedWait: (projectId, runId) => (builtContext(projectId)?.manager.surfaceUnmarkedWaits(runId) ?? 0) > 0,
     merge: async (projectId, number, input, stillApproved) => {
       const project = (await workspaceProjectSources()).find((entry) => entry.id === projectId && entry.available);
       if (!project || (capabilities().singleProject && projectId !== await resolveBootProject())) {
@@ -11116,13 +11120,33 @@ export function createAppParts(deps: ServerDeps) {
     timeZone: localTimeZone(),
   });
   // A task a manager started or follows reports to it the moment it settles (spec § Followed tasks).
-  const watchTasks = (project: ProjectContext) => watchTaskReports({
-    projectId: () => (project === bootContext ? resolveBootProject() : project.id),
-    dataDir: project.dataDir,
-    store: project.store,
-    engine: managerEngine,
-    enabled: () => capabilities().managers !== false,
-  });
+  const watchTasks = (project: ProjectContext) => {
+    // A followed task's chat has no reader either: it never parks on prose (unmarked-turn.ts).
+    const cardId = () => (project === bootContext ? bootProjectCache ?? project.id : project.id);
+    project.manager.setFollowedProbe((runId) => capabilities().managers !== false
+      && managerEngine.followsTask(cardId(), runId, project.store.getRun(runId)?.dispatch?.rootRunId));
+    const off = watchTaskReports({
+      projectId: () => (project === bootContext ? resolveBootProject() : project.id),
+      dataDir: project.dataDir,
+      store: project.store,
+      engine: managerEngine,
+      enabled: () => capabilities().managers !== false,
+    });
+    // Tasks a manager started that parked on prose before this rule: raise their cards now.
+    const sweep = setImmediate(() => {
+      if (capabilities().managers === false) return;
+      try {
+        project.manager.surfaceUnmarkedWaits();
+      } catch (error) {
+        console.warn(`[cezar] unmarked waits: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    });
+    return () => {
+      clearImmediate(sweep);
+      project.manager.setFollowedProbe(undefined);
+      off();
+    };
+  };
   const watchProject = (project: ProjectContext) => [watchReports(project), watchTasks(project)];
   const offReports = watchProject(bootContext);
   for (const id of contexts.ids()) {

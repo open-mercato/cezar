@@ -222,6 +222,8 @@ import { MIN_SECRET_LEN } from '../core/secret-redaction.ts';
 import { track } from '../telemetry.ts';
 import { skillLabel, taskOriginOf, workflowLabel, type TaskOrigin } from '../feature-telemetry.ts';
 import { UiEventSink } from '../runs/ui-event-sink.ts';
+import { finalAssistantText } from '../managers/automation-reports.ts';
+import { isUnmarkedWait, UNMARKED_TURN_NUDGE, unmarkedTurnAsk } from './unmarked-turn.ts';
 import { outsideRelayScope } from '../relay/scope.ts';
 import type { UiEvent } from '../core/ui-events.ts';
 import {
@@ -801,6 +803,11 @@ interface ActiveRun extends AgentOutputTracker {
    *  budget: any turn that ends for another reason resets it, because that turn is the proof
    *  the session is working again. See `tryCompactionContinue`. */
   compactionContinues?: number;
+  /** A managed run's unmarked turn was nudged (`UNMARKED_TURN_NUDGE`); the next one raises a card.
+   *  Reset by a user message and by any turn that ends on a marker. */
+  unmarkedNudged?: boolean;
+  /** The open native ask (codex/opencode `ask.requested`) that the next delivered message answers. */
+  nativeAskId?: string;
   /**
    * A NON-FINAL agent step emitted `CEZ:ASK` or `CEZ:MONITORING`, so the workflow
    * is parked on that step instead of advancing into its next check (#917, #1076).
@@ -1439,7 +1446,9 @@ export { GLOBAL_INSTRUCTIONS_HEADING };
 export const PROJECT_INSTRUCTIONS_HEADING =
   '## Project instructions\n\nThese apply to this project unless they conflict with the global instructions above.';
 
-const MANAGER_TASK_SYSTEM_PROMPT = 'A cezar manager started this task. Do not merge pull requests or enable automations: leave that to the user.';
+/** What records written before the unmarked-turn rule carry, so they still peel (`splitTaskRules`). */
+const LEGACY_MANAGER_TASK_SYSTEM_PROMPT = 'A cezar manager started this task. Do not merge pull requests or enable automations: leave that to the user.';
+const MANAGER_TASK_SYSTEM_PROMPT = `${LEGACY_MANAGER_TASK_SYSTEM_PROMPT} Nobody reads replies in this task's chat: never end a turn waiting for one. End with CEZ:DONE when finished, CEZ:ASK when you need a decision or feedback (the manager shows it as a question box and the answer comes back to you), or CEZ:MONITORING while your own downstream work runs.`;
 
 const PART_DIVIDER = '\n\n---\n\n';
 
@@ -1453,7 +1462,7 @@ function splitTaskRules(text: string): { extra: string; rules: string[] } {
   const matchers: Array<(part: string) => boolean> = [
     (part) => part === READ_ONLY_PROMPT,
     (part) => part.startsWith(LANDING_PROMPT_LEAD),
-    (part) => part === MANAGER_TASK_SYSTEM_PROMPT,
+    (part) => part === MANAGER_TASK_SYSTEM_PROMPT || part === LEGACY_MANAGER_TASK_SYSTEM_PROMPT,
   ];
   let extra = text;
   const rules: string[] = [];
@@ -1967,6 +1976,8 @@ export class RunManager {
 
   /** `.ai/cezar` — where the per-task handoff files and todos.json live. */
   private readonly dataDir: string;
+  /** Whether a manager follows a run; set by the server once the manager engine is wired. */
+  private followedProbe: ((runId: string) => boolean) | undefined;
 
   /** Runs currently being paused by the memory guard, with the error they settle with — dedupes
    *  the ~2 s samples so one breach triggers one pause, not a burst. Cleared in dropActive when the
@@ -6965,6 +6976,14 @@ export class RunManager {
       if (!options.replyNoted) this.noteAskReply(runId, messageText(content), options.askRequestId);
       const state = this.active.get(runId);
       if (state) {
+        // Whatever reached the session answered the native ask, card or not.
+        if (state.nativeAskId) {
+          const answered = state.nativeAskId;
+          state.nativeAskId = undefined;
+          const answer = messageText(content).trim();
+          this.store.closeTaskAsks(runId, (ask) => ask.requestId === answered && !ask.closed, { reason: 'answered', at: new Date().toISOString(), ...(answer ? { answer } : {}) });
+        }
+        state.unmarkedNudged = false;
         state.monitoringWakeups = 0;
         // A human message is attention: the run gets fresh breaker and supervised allowances,
         // as the empty-turn breaker's park note promises.
@@ -8176,6 +8195,8 @@ export class RunManager {
         // neither leave a stale streak behind nor hide an empty turn from it.
         const turnWasEmpty = turnText.trim() === '' && !turnHadToolCall;
         state.emptyTurnStreak = turnWasEmpty ? (state.emptyTurnStreak ?? 0) + 1 : 0;
+        const endedText = turnText;
+        if (done || ask || monitoring || dispatchTurn.dispatched) state.unmarkedNudged = false;
         turnText = '';
         turnHadToolCall = false;
         for (const note of askNotes) this.store.appendEvent(runId, { type: 'note', ...note, stepId });
@@ -8212,7 +8233,12 @@ export class RunManager {
           !nudged && compacted && Boolean(sessionOpen)
             ? this.tryCompactionContinue(runId, state, stepId, { markerless, dispatchTurn })
             : false;
-        const autoContinued = nudged || compactionContinued;
+        // A managed run never waits on prose: nudge once, then park on a card the manager relays.
+        const unmarked =
+          sessionOpen && !nudged && !compactionContinued && !ask && !monitoring && !dispatchTurn.overBudget
+            ? this.settleUnmarkedTurn(runId, state, stepId, endedText)
+            : { continued: false, ask: null };
+        const autoContinued = nudged || compactionContinued || unmarked.continued;
         if (sessionOpen) {
           if (!autoContinued) {
             // `CEZ:ASK` → park `waiting` (attention) AND surface the structured
@@ -8220,8 +8246,9 @@ export class RunManager {
             // `running`/`activity:'monitoring'` (#490). Both share the waiting
             // lifecycle (free the slot), while only plain waiting keeps the idle timer. Monitoring is
             // checked before the autonomous nudge, so it remains non-attention.
-            const attentionRequest = ask ? this.recordAsk(runId, sink, ask) : undefined;
-            if (ask) {
+            const parkAsk = ask ?? unmarked.ask;
+            const attentionRequest = parkAsk ? this.recordAsk(runId, sink, parkAsk) : undefined;
+            if (parkAsk) {
               state.askPark = 'waiting';
               state.monitorHandoff = false;
             }
@@ -8234,7 +8261,7 @@ export class RunManager {
               this.clearIdleTimer(state);
               this.armMonitoringWakeTimer(runId, state);
             } else {
-              this.store.updateRun(runId, { status: 'waiting', activity: undefined, askParked: ask ? true : undefined, attentionRequest });
+              this.store.updateRun(runId, { status: 'waiting', activity: undefined, askParked: parkAsk ? true : undefined, attentionRequest });
               this.store.updateStep(runId, stepId, { status: 'waiting' });
               this.leaveMonitoring(runId);
               this.clearMonitoringWakeTimer(state, runId);
@@ -8263,7 +8290,9 @@ export class RunManager {
           `turn complete — status=${
             compactionContinued
               ? 'running (context compacted, continuing)'
-              : autoContinued
+              : unmarked.continued
+                ? 'running (asked to finish or raise a question)'
+                : autoContinued
                 ? 'running (autonomous nudge)'
                 : monitoring
                   ? 'monitoring'
@@ -10980,6 +11009,8 @@ export class RunManager {
           if (this.store.getRun(runId)?.askParked) this.store.updateRun(runId, { askParked: undefined });
         }
         if (graphHooks?.lastTurn) graphHooks.lastTurn.text = turnText;
+        const endedText = turnText;
+        if (done || ask || monitoring || dispatchTurn.dispatched) state.unmarkedNudged = false;
         turnText = '';
         turnHadToolCall = false;
         for (const note of askNotes) emit({ type: 'note', stepId: step.id, ...note });
@@ -11025,7 +11056,12 @@ export class RunManager {
           !autoContinued && compacted && Boolean(sessionOpen)
             ? this.tryCompactionContinue(runId, state, step.id, { markerless, dispatchTurn })
             : false;
-        const continued = autoContinued || compactionContinued;
+        // A managed run never waits on prose — the twin of `runContinuation`'s call.
+        const unmarked =
+          waiting && !autoContinued && !compactionContinued && !ask && !monitoring && !dispatchTurn.overBudget
+            ? this.settleUnmarkedTurn(runId, state, step.id, endedText)
+            : { continued: false, ask: null };
+        const continued = autoContinued || compactionContinued || unmarked.continued;
         if (waiting && !continued) {
           // Turn over, session open. Either the ball is in the user's court
           // (`waiting`) — optionally with a structured `CEZ:ASK` question the
@@ -11035,14 +11071,15 @@ export class RunManager {
           // instead of raising "needs you" (#490). Lifecycle is identical: the
           // run frees its slot; only plain waiting keeps the idle timer. The autonomous nudge
           // above still wins over either.
-          const attentionRequest = ask ? this.recordAsk(runId, sink, ask) : undefined;
+          const parkAsk = ask ?? unmarked.ask;
+          const attentionRequest = parkAsk ? this.recordAsk(runId, sink, parkAsk) : undefined;
           // The final interactive step already parks at `waiting` by its own
           // lifecycle; only a non-final step needs the workflow held back, so
           // `execute` does not mark it done and run the next check (#917).
           // Inside the `!autoContinued` branch on purpose: a nudged autonomous
           // turn did not park, so it must not leave a park behind for `execute`
           // to settle.
-          if (ask) {
+          if (parkAsk) {
             state.askPark = 'waiting';
             state.monitorHandoff = false;
           }
@@ -11061,7 +11098,7 @@ export class RunManager {
               // The durable half of the park, and the only thing a restart can
               // read: without it `recover()` cannot tell this `waiting` from a
               // finished interactive session and settles it as a success.
-              askParked: ask ? true : undefined,
+              askParked: parkAsk ? true : undefined,
               attentionRequest,
             });
             this.store.updateStep(runId, step.id, { status: 'waiting' });
@@ -11112,7 +11149,9 @@ export class RunManager {
           `turn complete — status=${
             compactionContinued
               ? 'running (context compacted, continuing)'
-              : autoContinued
+              : unmarked.continued
+                ? 'running (asked to finish or raise a question)'
+                : autoContinued
                 ? 'running (autonomous nudge)'
                 : monitoring
                   ? 'monitoring'
@@ -11396,7 +11435,22 @@ export class RunManager {
     this.leaveMonitoring(runId);
     this.clearMonitoringWakeTimer(state, runId);
     this.waiting.add(runId);
-    this.store.updateRun(runId, { status: 'waiting', activity: undefined, attentionRequest: this.recordAttention(event.requestId, event.questions) });
+    const attentionRequest = this.recordAttention(event.requestId, event.questions);
+    // A native ask is a question card like `CEZ:ASK`: recorded, so a manager relays it by id and
+    // the Questions inbox lists it. The next delivered message is its answer (`sendMessage`).
+    state.nativeAskId = event.requestId;
+    this.store.recordTaskAsk(runId, {
+      requestId: event.requestId,
+      askedAt: attentionRequest.askedAt,
+      questions: event.questions.map((question) => ({
+        ...(question.id ? { id: question.id } : {}),
+        header: question.header,
+        question: question.question,
+        ...(question.multiSelect ? { multiSelect: true } : {}),
+        options: question.options.map((option) => ({ label: option.label, ...(option.description ? { description: option.description } : {}) })),
+      })),
+    });
+    this.store.updateRun(runId, { status: 'waiting', activity: undefined, attentionRequest });
     if (state.currentStepId) this.store.updateStep(runId, state.currentStepId, { status: 'waiting' });
     this.releaseSlot();
   }
@@ -12650,6 +12704,70 @@ export class RunManager {
       message: `context was compacted mid-task — continuing on the same thread (${state.compactionContinues}/${MAX_COMPACTION_CONTINUES})`,
     });
     return true;
+  }
+
+  /** Whether a manager started this task or follows it: its chat has no reader. */
+  private isManagedRun(runId: string): boolean {
+    const run = this.store.getRun(runId);
+    if (!run) return false;
+    if (run.startedByManager) return true;
+    try {
+      return this.followedProbe?.(runId) === true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Server wiring: answers whether any manager follows the run (spec 2026-10-31-managers § Followed tasks). */
+  setFollowedProbe(probe: ((runId: string) => boolean) | undefined): void {
+    this.followedProbe = probe;
+  }
+
+  /**
+   * A managed run's turn would park `waiting` on prose alone. Both turn-end handlers call this
+   * after every marker, the autonomous nudge and the compaction continue had their say: the first
+   * time it nudges the agent to finish or ask (`continued`), the second time it hands back a card
+   * the caller parks on exactly like a `CEZ:ASK`, so the manager hears a question it can relay.
+   */
+  private settleUnmarkedTurn(runId: string, state: ActiveRun, stepId: string, lastText: string): { continued: boolean; ask: AskRequest | null } {
+    if (!this.isManagedRun(runId)) return { continued: false, ask: null };
+    if (!state.unmarkedNudged && state.session?.open && !state.cancelled) {
+      state.unmarkedNudged = true;
+      if (state.session.sendMessage([{ type: 'text', text: UNMARKED_TURN_NUDGE }])) {
+        this.store.appendEvent(runId, { type: 'note', stepId, message: 'turn ended without finishing or asking — asked the agent to finish, raise a question card, or keep working' });
+        return { continued: true, ask: null };
+      }
+    }
+    this.store.appendEvent(runId, { type: 'note', stepId, message: 'turn ended again without finishing or asking — raised a question for the manager instead of waiting in the chat' });
+    return { continued: false, ask: unmarkedTurnAsk(stripControlLines(stripTaskMarkers(turnEndMarkerText(lastText)))) };
+  }
+
+  /**
+   * Tasks parked on prose before this rule existed (or while no manager followed them): each managed
+   * one gets the same question card a live unmarked turn would, so its manager hears a question it
+   * can relay and the answer resumes it. Idempotent: a wait with a card is no longer unmarked.
+   */
+  surfaceUnmarkedWaits(only?: string): number {
+    let raised = 0;
+    const runs = only === undefined ? this.store.listRuns() : [this.store.getRun(only)].filter((run): run is RunRecord => run !== undefined);
+    for (const run of runs) {
+      if (!isUnmarkedWait(run) || !this.isManagedRun(run.id)) continue;
+      const state = this.active.get(run.id);
+      // Only a wait an answer can reach: a live session, or an idle park a message reopens.
+      if (!state?.session?.open && !isIdleParked(run)) continue;
+      const ask = unmarkedTurnAsk(finalAssistantText(this.dataDir, run.id));
+      const stepId = state?.currentStepId;
+      const sink: UiEventSink = state && stepId ? this.makeUiSink(run.id, stepId) : new UiEventSink({
+        persist: (event) => this.store.appendEvent(run.id, event),
+        emitLive: (event) => this.store.emitEphemeral(run.id, event),
+      });
+      const attentionRequest = this.recordAsk(run.id, sink, ask);
+      if (state?.session?.open) state.askPark = 'waiting';
+      this.store.updateRun(run.id, { attentionRequest, ...(state?.session?.open ? { askParked: true } : {}) });
+      this.store.appendEvent(run.id, { type: 'note', message: 'waiting without a question — raised one for the manager' });
+      raised += 1;
+    }
+    return raised;
   }
 
   private armIdleTimer(runId: string, state: ActiveRun): void {
