@@ -1,4 +1,4 @@
-import { deferredStartStateSchema } from '@open-mercato/cezar-contract';
+import { automationScriptStepSchema, automationWorkflowStepSchema, deferredStartStateSchema, preparePinSchema } from '@open-mercato/cezar-contract';
 import { z } from 'zod';
 import {
   DISPATCH_MAX_SUBTASKS,
@@ -60,7 +60,8 @@ export const automationTaskSchema = z
     // refinement below enforces it.
     prompt: z.string().max(100_000),
     workflow: z.string().trim().min(1).max(200).optional(),
-    steps: z.array(workflowStepSchema).min(1).max(100).optional(),
+    /** A routine's own steps: a stored script, a named workflow (expanded at launch), or a plain step. */
+    steps: z.array(z.union([automationScriptStepSchema, automationWorkflowStepSchema, workflowStepSchema])).min(1).max(100).optional(),
     runner: z.enum(RUNNER_IDS).optional(),
     /** Agent account the launched runs use — `POST /runs`' own `agentProfile`. Omitted = the
      *  project's selection at launch time. */
@@ -141,6 +142,8 @@ export const automationDefinitionObjectSchema = z
     /** A script that runs before the agent (spec 2026-12-15-automation-prepare-scripts). Stored
      *  under `action` on disk so an older cezar never runs the agent without it (`store.ts`). */
     prepare: automationPrepareStoredSchema.optional(),
+    /** Stored scripts the script steps run (and their helpers), hashed when last approved. Server-owned. */
+    stepPins: z.array(preparePinSchema).max(40).optional(),
     /** Previous definition and metadata kept when a routine is converted to a cheaper version. */
     conversion: automationConversionRecordStoredSchema.optional().catch(undefined),
     /** A manager's chat the server posts each run to. A link this version cannot read is dropped,

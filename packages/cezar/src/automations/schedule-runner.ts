@@ -7,6 +7,7 @@ import { ITEM_EVENT_PREFIX, itemEventId, type AutomationLease, type AutomationSt
 import { isLogUrl, isScheduleAutomation, type AutomationLogRecord, type AutomationReceipt, type AutomationRuntimeState, type ScheduleAutomationDefinition } from './types.ts';
 import { PREPARE_ITEMS_DEFAULT_PER_ROUND, prepareItems, type AutomationScriptChange, type PrepareItem } from '@open-mercato/cezar-contract';
 import { itemContext, type PrepareContext, type PrepareOutcome } from './prepare.ts';
+import { changedStepPin } from './step-kinds.ts';
 
 /**
  * The schedule kind's evaluator (spec 2026-09-14-automations-redesign § Lifecycle): what fires
@@ -738,6 +739,12 @@ export class ScheduleRunner {
     }
     const started = Date.now();
     const result: AutomationLogRecord['result'] = occurrence.trigger === 'schedule' ? 'launched' : occurrence.trigger;
+    // A stored script a step runs changed since it was approved: pause, like a changed prepare script.
+    const stepChange = changedStepPin(definition);
+    if (stepChange) {
+      if (options.advance) this.advance(definition, Date.parse(occurrence.at), now);
+      return this.pauseForChange(definition, receipt, stepChange);
+    }
     try {
       if (!lease.isValid()) throw new Error('automation schedule lease was lost');
       const launched = await this.handle.launch(definition, occurrence, receipt.receiptId);

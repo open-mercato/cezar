@@ -102,7 +102,7 @@ export const routineTargetSchema = z.discriminatedUnion('kind', [
     projectId: z.string(),
     workflow: z.string(),
     /** Inline steps the automation runs instead of `workflow` (which then reads `quick-task`). */
-    steps: z.array(z.object({ id: z.string(), name: z.string().optional(), skill: z.string().optional(), check: z.literal(true).optional() })).optional(),
+    steps: z.array(z.object({ id: z.string(), name: z.string().optional(), skill: z.string().optional(), check: z.literal(true).optional(), skills: z.array(z.string()).optional(), script: z.string().optional(), workflow: z.string().optional() })).optional(),
     prompt: z.string(),
     prepareMode: z.enum(['script', 'script-agent']).optional(),
     /** A routine across projects: every project it covers, `projectId` first. */

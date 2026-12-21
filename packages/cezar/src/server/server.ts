@@ -171,6 +171,7 @@ import type { ConverterRunContext } from '../automations/conversion-prompt.ts';
 import { automationConversionRoutes, type AutomationConversionApp, CONVERTER_WRITE_REFUSAL, isConverterRequest, RUN_HEADER } from './automation-conversion-routes.ts';
 import { AutomationConversionStore, JobConversionHosts } from '../automations/conversion-store.ts';
 import { applyConfigBundle, buildConfigBundle, planConfigBundle, projectRemote, type BundleEnv } from '../transfer/config-bundle.ts';
+import { changedStepPin, pinStepScripts, routineStepsIssue, stepScriptFiles, stepsRunCommands, stepsRunKey } from '../automations/step-kinds.ts';
 import { automationEditableSchema, automationInputIssue, automationKindIssue, oncePassedIssue, prepareIssue, type AutomationEditableBody } from '../automations/validate-input.ts';
 import { AutomationLaunchOutcome, launchAutomationRun, launchScheduledRun, launchTrackerAutomationRun, rebaselineIdleAutomations, reconcileAutomationReceipts, validateAutomationPrompt, type ResolveAutomationAgent } from '../automations/task-template.ts';
 import {
@@ -5422,6 +5423,12 @@ export function createAppParts(deps: ServerDeps) {
         }
       }
     }
+    if (stepsRunCommands(current.task.steps)) {
+      const pending = Boolean(store.state(id)?.scriptChange) || Boolean(changedStepPin(current));
+      if (options.agent && pending) return { error: SCRIPT_AGENT_REFUSAL, status: 409 };
+      if (options.resume && pending) return { error: SCRIPT_APPROVAL_REQUIRED, status: 409 };
+      if (!options.resume && !options.agent && stepScriptFiles(current.task.steps).length && !scriptWritesAllowed()) return { error: SCRIPT_REMOTE_REFUSAL, status: 409 };
+    }
     if (current.kind === 'tracker') {
       const issue = await trackerTriggerIssue(project, current.trackerTrigger);
       if (issue) return { error: issue, status: 400 };
@@ -5444,12 +5451,14 @@ export function createAppParts(deps: ServerDeps) {
           return { error: reviewConflict, status: 409 };
         }
       }
+      // Your own enable approves the stored scripts the steps run, as they are now.
+      const stepPins = options.agent || options.resume ? undefined : pinStepScripts(current.task.steps);
       automation = store.update(
         current.id, current.revision,
-        { ...editableAutomation(current), enabled: true, ...(prepare ? { prepare } : {}) },
+        { ...editableAutomation(current), enabled: true, ...(prepare ? { prepare } : {}), ...(stepPins ? { stepPins } : {}) },
         definition => {
           armAutomation(store, definition);
-          if (definition.prepare) clearScriptChange(store, definition.id);
+          if (definition.prepare || (!options.agent && !options.resume)) clearScriptChange(store, definition.id);
           // "Start from now" (spec 2026-12-16 § 5): turning on never launches the backlog the script already sees.
           if (definition.prepare?.fanOut && !options.resume && options.startFromNow !== false) store.setState(definition.id, state => ({ ...state, itemsBaseline: 'pending' }));
         },
@@ -5781,11 +5790,18 @@ export function createAppParts(deps: ServerDeps) {
         if (!scriptWritesAllowed()) return c.json({ error: SCRIPT_REMOTE_REFUSAL }, 409);
         if (enable && fromAgent(c.req.header(AGENT_HEADER))) return c.json({ error: SCRIPT_AGENT_REFUSAL }, 409);
       }
+      const stepIssue = await routineStepsIssue(c.get('project').root, input.task.steps);
+      if (stepIssue) return c.json({ error: stepIssue }, 400);
+      // Script and command steps are approved like a script: by the user's own save, never an agent's.
+      const agentCreate = fromAgent(c.req.header(AGENT_HEADER));
+      if (stepScriptFiles(input.task.steps).length && !scriptWritesAllowed()) return c.json({ error: SCRIPT_REMOTE_REFUSAL }, 409);
+      if (enable && agentCreate && stepsRunCommands(input.task.steps)) return c.json({ error: SCRIPT_AGENT_REFUSAL }, 409);
       try {
         const adopted = input.prepare ? await adoptScripts(c.get('project'), input.prepare, c.req.header(AGENT_HEADER), () => agentScriptFrom(c.get('project'), c.req.header(AGENT_HEADER), c.req.header(RUN_HEADER), c.req.header(RUN_TOKEN_HEADER))) : undefined;
         const prepare = adopted && enable ? await approveScript(c.get('project'), adopted) : adopted;
+        const stepPins = agentCreate ? undefined : pinStepScripts(input.task.steps);
         const automation = automationStore.create(
-          { ...input, ...(prepare ? { prepare } : {}), kind, enabled: enable === true },
+          { ...input, ...(prepare ? { prepare } : {}), ...(stepPins ? { stepPins } : {}), kind, enabled: enable === true },
           undefined,
           enable ? definition => armAutomation(automationStore, definition) : undefined,
         );
@@ -5858,6 +5874,8 @@ export function createAppParts(deps: ServerDeps) {
       if (promptIssue) return c.json({ error: promptIssue }, 400);
       const accountIssue = await automationAccountIssue(c.get('project').root, parsed.data.task);
       if (accountIssue) return c.json({ error: accountIssue }, 400);
+      const stepIssue = await routineStepsIssue(c.get('project').root, parsed.data.task.steps);
+      if (stepIssue) return c.json({ error: stepIssue }, 400);
       const { expectedRevision, startFromNow, ...sent } = parsed.data;
       // A routine across projects keeps its per-item tasks through an editor that does not know them (spec 2026-12-16).
       const fanOut = current.prepare?.fanOut;
@@ -5878,8 +5896,13 @@ export function createAppParts(deps: ServerDeps) {
       const enabling = body.enabled === true && !current.enabled;
       if (body.prepare && enabling && agent) return c.json({ error: SCRIPT_AGENT_REFUSAL }, 409);
       if (body.prepare && enabling && !scriptWritesAllowed()) return c.json({ error: SCRIPT_REMOTE_REFUSAL }, 409);
+      // Script and command steps follow the same rule: an agent's change waits for the user's approval.
+      const stepsChanged = stepsRunKey(body.task.steps) !== stepsRunKey(current.task.steps);
+      if (stepsChanged && stepScriptFiles(body.task.steps).length && !scriptWritesAllowed()) return c.json({ error: SCRIPT_REMOTE_REFUSAL }, 409);
+      if (agent && enabling && !stepsChanged && stepsRunCommands(body.task.steps) && automationStore.state(current.id)?.scriptChange) return c.json({ error: SCRIPT_AGENT_REFUSAL }, 409);
+      const stepsChangedByAgent = agent && stepsChanged && stepsRunCommands(body.task.steps);
       // An agent changing an enabled script pauses it: the new script waits for the user's approval.
-      const pausedByAgent = Boolean(body.prepare) && agent && prepareChanged && body.enabled === true;
+      const pausedByAgent = (Boolean(body.prepare) && agent && prepareChanged && body.enabled === true) || (stepsChangedByAgent && body.enabled === true);
       const enabledAfter = pausedByAgent ? false : body.enabled ?? false;
       const approving = Boolean(body.prepare) && enabledAfter && (enabling || prepareChanged);
       try {
@@ -5887,7 +5910,8 @@ export function createAppParts(deps: ServerDeps) {
           : approving ? await approveScriptAcross(c.get('project'), body.prepare, current.projects)
             : !prepareChanged && current.prepare?.pins ? { ...body.prepare, pins: current.prepare.pins, ...(current.prepare.pinsByProject ? { pinsByProject: current.prepare.pinsByProject } : {}) }
               : body.prepare;
-        const input = { ...body, prepare, enabled: enabledAfter };
+        const stepPins = agent || !stepsChanged ? current.stepPins : pinStepScripts(body.task.steps);
+        const input = { ...body, prepare, stepPins, enabled: enabledAfter };
         // Match the scanner's checkpoint identity: association and effective event selection.
         // Prompt and eligibility-filter edits keep progress so events since the last poll survive.
         const trackerScanIdentity = (trigger: AutomationEditableBody['trackerTrigger']) => JSON.stringify([
@@ -5906,6 +5930,9 @@ export function createAppParts(deps: ServerDeps) {
           { ...input, kind, enabled: input.enabled },
           definition => {
             if (approving || prepareChanged) clearScriptChange(automationStore, definition.id);
+            // The user's own save approves the steps; an agent's change waits for that approval.
+            if (stepsChangedByAgent) automationStore.setState(definition.id, state => ({ ...state, scriptChange: { path: 'steps', at: new Date().toISOString() } }));
+            else if (!agent && !definition.prepare && stepsChanged) clearScriptChange(automationStore, definition.id);
             // "Start from now" (spec 2026-12-16 § 5) on every path that turns a routine across projects on.
             if (definition.prepare?.fanOut && definition.enabled && !current.enabled && startFromNow !== false) automationStore.setState(definition.id, state => ({ ...state, itemsBaseline: 'pending' }));
             // Publish the new baseline and definition under the same mutation lease.
@@ -5934,7 +5961,7 @@ export function createAppParts(deps: ServerDeps) {
         }
         if (kind !== 'tracker' && automation.enabled && !current.enabled) armAutomation(automationStore, automation);
         if (!samePrepareRun(current, automation)) prepareLifecycle.abort(automationStore.dataDir, automation.id);
-        if (pausedByAgent) automationStore.appendLog({ automationId: automation.id, revision: automation.revision, result: 'skipped', reason: 'Paused: an agent changed the script. Review it and enable it again in the cockpit.' });
+        if (pausedByAgent) automationStore.appendLog({ automationId: automation.id, revision: automation.revision, result: 'skipped', reason: stepsChangedByAgent && !prepareChanged ? 'Paused: an agent changed a step\'s script or command. Review it and enable it again in the cockpit.' : 'Paused: an agent changed the script. Review it and enable it again in the cockpit.' });
         if (automation.enabled !== current.enabled) {
           track('automation_toggled', { label: automation.enabled ? 'enabled' : 'paused' }, { sid: deviceSid(c.req.header('x-cezar-sid')) });
         }

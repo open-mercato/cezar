@@ -5,7 +5,8 @@ import type { DispatchIntent } from '@open-mercato/cezar-contract';
 import { dispatchIntentSchema, isPreparePlaceholder, zonedParts } from '@open-mercato/cezar-contract';
 import { preparePrompt } from './prepare.ts';
 import { loadWorkflows } from '../workflows/load.ts';
-import { stepsIssue, type WorkflowDef } from '../workflows/types.ts';
+import type { WorkflowDef } from '../workflows/types.ts';
+import { changedStepPin, expandRoutineSteps } from './step-kinds.ts';
 import type { RunRecord, RunStore } from '../runs/store.ts';
 import { ITEM_EVENT_PREFIX } from './store.ts';
 import { VARIANT_HINTS, type RunManager, type StartRunInput } from '../workflows/run.ts';
@@ -142,9 +143,9 @@ export function renderTrackerTask(definition: TrackerAutomationDefinition, candi
 
 async function resolveWorkflow(root: string, definition: AutomationDefinition): Promise<WorkflowDef> {
   if (definition.task.steps) {
-    const issue = stepsIssue(definition.task.steps);
-    if (issue) throw new Error(issue);
-    return { name: '(planned)', source: 'built-in', steps: definition.task.steps };
+    const change = changedStepPin(definition);
+    if (change) throw new Error(`${change.path} changed since you approved this routine. Review it and save the routine or enable it again.`);
+    return { name: '(planned)', source: 'built-in', steps: await expandRoutineSteps(root, definition.task.steps) };
   }
   const loaded = await loadWorkflows(root);
   const workflow = loaded.workflows.find((item) => item.name === (definition.task.workflow ?? 'quick-task'));

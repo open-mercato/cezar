@@ -30,6 +30,8 @@ export const workflowStepSchema = z
     // agent step
     prompt: z.string().optional(),
     skill: z.string().optional(),
+    /** More skills the same agent step loads, after `skill`. */
+    skills: z.array(z.string().trim().min(1)).min(1).max(10).optional(),
     model: z.string().optional(),
     /** Per-step Codex reasoning level; values are discovered from the selected model. */
     reasoningEffort: z.string().trim().min(1).max(64).optional(),
@@ -69,7 +71,7 @@ export const workflowStepSchema = z
      *  load time — the one place YAML could try to route a secret to a backend. */
     secrets: stepSecretsSchema.optional(),
   })
-  .refine((s) => Boolean(s.command) !== Boolean(s.prompt ?? s.skill), {
+  .refine((s) => Boolean(s.command) !== Boolean(s.prompt ?? s.skill ?? s.skills), {
     message: 'a step is either an agent step (prompt/skill) or a check step (command), not both',
   })
   .refine((s) => s.timeoutMs === undefined || Boolean(s.command), {

@@ -523,7 +523,13 @@ export interface RoutineChange {
   workflow?: string
   prompt?: string
   prepare?: PrepareInput | null
+  /** The routine's own steps, replacing its workflow. */
+  steps?: RoutineTaskSteps
 }
+
+export type RoutineTaskSteps = NonNullable<AutomationDetailResponse['automation']['task']['steps']>
+/** The workflow choice that means "its own steps": switching to it copies the workflow's steps. */
+export const OWN_STEPS = '(own steps)'
 
 /** The Classic editor's draft with `change` applied (exported for tests). */
 export function applyChange(draft: EditorDraft, change: RoutineChange): EditorDraft {
@@ -531,7 +537,8 @@ export function applyChange(draft: EditorDraft, change: RoutineChange): EditorDr
     ...draft,
     // The Builder's list replaces the stored one, with its zone.
     ...(change.when ? whenDraft(change.when) : {}),
-    ...(change.workflow !== undefined ? pickSource(change.workflow === 'quick-task' ? null : { source: 'workflow', ref: change.workflow }) : {}),
+    ...(change.workflow !== undefined && change.workflow !== OWN_STEPS ? pickSource(change.workflow === 'quick-task' ? null : { source: 'workflow', ref: change.workflow }) : {}),
+    ...(change.steps ? { skill: null, workflow: 'quick-task', customSteps: change.steps } : {}),
     ...(change.prompt !== undefined ? { prompt: change.prompt } : {}),
     ...(change.prepare !== undefined ? { prepare: change.prepare } : {}),
   }
@@ -694,6 +701,15 @@ export function useRoutineActions(workspace: ManagerSummary): RoutineActions {
       } else {
         const { projectId, automationId } = routine.source
         const { automation: definition } = await readRoutineAutomation(projectId, automationId)
+        // "Its own steps" starts from the workflow it ran, copied into the routine.
+        if (change.workflow === OWN_STEPS && !definition.task.steps) {
+          const name = definition.task.workflow ?? 'quick-task'
+          const workflow = (await projectWorkflows(projectId)).workflows.find((entry) => entry.name === name)
+          if (!workflow) throw new Error(`This project has no workflow ${name} to copy steps from.`)
+          if (workflow.graph) throw new Error(`${name} is a graph workflow; its steps cannot be copied into a routine.`)
+          if (workflow.steps.length > 8) throw new Error(`${name} has ${workflow.steps.length} steps; a routine runs at most 8 of its own.`)
+          change = { ...change, steps: workflow.steps }
+        }
         // The Classic editor's round trip: what the sheet does not touch is saved as it was.
         const body = toBody(applyChange(fromDefinition(definition), change))
         await unwrap(await cez.api.v1.p[':projectId'].automations[':id'].$put({
