@@ -248,6 +248,17 @@ describe('routine script runs and agent edits API', () => {
     expect(readStoreFile(path)?.toString()).toBe('echo edited by hand\n');
   });
 
+  it('refuses a draft that is a FIFO instead of blocking on it', async () => {
+    const server = app();
+    const { path } = await setup(server, 'echo one\n');
+    const { taskId } = await read(await apiRequest(server, '/api/v1/routine-scripts/improve', json({ path, request: 'Add two' })));
+    const worktree = join(root, '.ai/cezar/worktrees/fifo');
+    mkdirSync(join(worktree, '.cezar-script'), { recursive: true });
+    execFileSync('mkfifo', [join(worktree, '.cezar-script/gate.sh')]);
+    store.updateRun(taskId, { status: 'review', worktreePath: worktree });
+    expect(await improvements(server)).toEqual([expect.objectContaining({ status: 'unchanged' })]);
+  });
+
   it('never reads a draft through a symlink', async () => {
     const server = app();
     const { path } = await setup(server, 'echo one\n');

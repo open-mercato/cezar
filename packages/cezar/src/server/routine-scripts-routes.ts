@@ -454,7 +454,8 @@ export function routineScriptsRoutes(deps: RoutineScriptsRouteDeps) {
         const file = join(run.worktreePath, rel);
         if (!lstatSync(dir).isDirectory() || realpathSync(dir) !== join(realpathSync(run.worktreePath), ROUTINE_SCRIPT_DRAFT_DIR)) return undefined;
         // Checked on the open descriptor, never the path: no symlink, no swap between check and read.
-        const fd = openSync(file, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+        // O_NONBLOCK: opening a FIFO would otherwise block the event loop; isFile() then refuses it.
+        const fd = openSync(file, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
         try {
           const stat = fstatSync(fd);
           if (!stat.isFile() || stat.size > DRAFT_MAX_BYTES) return undefined;
