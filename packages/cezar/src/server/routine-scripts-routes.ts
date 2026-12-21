@@ -3,10 +3,19 @@
  * them out of a project, and attach a git repository. The store itself is `script-store.ts`.
  * Local cockpit only, like every prepare-script write (spec 2026-12-15-automation-prepare-scripts).
  */
+import { execFile } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, dirname, join } from 'node:path';
 import { Hono } from 'hono';
 import { z } from 'zod';
 import {
+  ROUTINE_SCRIPT_DRAFT_DIR,
   routineScriptGitAttachInputSchema,
+  routineScriptImproveInputSchema,
+  routineScriptKeepInputSchema,
+  routineScriptRunInputSchema,
   routineScriptGitSettingsInputSchema,
   routineScriptMigrateInputSchema,
   routineScriptCommand,
@@ -17,7 +26,9 @@ import {
   type RoutineScriptAuthor,
   type RoutineScriptCopy,
   type RoutineScriptRef,
+  type RoutineScriptImprovement,
   type RoutineScriptMigrateResponse,
+  type RoutineScriptRun,
   type RoutineScriptsResponse,
 } from '@open-mercato/cezar-contract';
 import {
@@ -47,9 +58,12 @@ import type { PrepareLifecycle } from '../automations/prepare-lifecycle.ts';
 import { approveStepScripts, stepScriptFiles, type RoutineStep } from '../automations/step-kinds.ts';
 import type { AutomationDefinition } from '../automations/types.ts';
 import type { WorkflowStepDef } from '../workflows/types.ts';
-import { AGENT_HEADER, fromAgent, SCRIPT_REMOTE_REFUSAL } from './prepare-automation-routes.ts';
+import { AGENT_HEADER, fromAgent, SCRIPT_REMOTE_REFUSAL, type createPrepareTrier } from './prepare-automation-routes.ts';
+import { addScriptImprovement, getScriptRun, listScriptImprovements, listScriptRuns, removeScriptImprovement, saveScriptRun, type ScriptImprovementRecord } from '../automations/script-runs.ts';
+import { scriptDraftPath, scriptImprovePrompt, scriptRunCommand } from '../automations/script-improve.ts';
+import type { RunRecord } from '../runs/store.ts';
 import type { ProjectContext } from './project-context.ts';
-import { jsonZodValidator, queryZodValidator } from './validators.ts';
+import { jsonZodValidator, paramZodValidator, queryZodValidator } from './validators.ts';
 
 /** Who wrote a script: an agent's `cez` sends its header; anything else is the user. */
 export function scriptAuthor(agentHeader: string | undefined): RoutineScriptAuthor {
@@ -67,12 +81,22 @@ export interface RoutineScriptsRouteDeps {
   /** The project's folder in the store. */
   projectKey: (project: ProjectContext) => Promise<string>;
   onChanged?: (project: ProjectContext, automationId: string, revision: number) => void;
+  /** The prepare Try it machinery: a test run is exactly what the routine's own run would do. */
+  tryPrepare?: ReturnType<typeof createPrepareTrier>;
+  /** Start an Edit with agent task: an ordinary, autonomous cezar task. */
+  startTask?: (project: ProjectContext, prompt: string, title: string) => Promise<{ runId: string }>;
+  /** Settle a task: Keep finishes it, Discard cancels it. */
+  finishTask?: (project: ProjectContext, runId: string) => boolean;
+  cancelTask?: (project: ProjectContext, runId: string) => boolean;
 }
+
+const ACTIVE_TASK = new Set(['queued', 'running', 'waiting']);
 
 /** Project scope and the automations gate are mounted ahead of this family in server.ts. */
 export function routineScriptsRoutes(deps: RoutineScriptsRouteDeps) {
   const { scriptWritesAllowed, lifecycle, otherProject } = deps;
   const scripts = deps;
+  const running = new Map<string, AbortController>();
   return new Hono<{ Variables: { project: ProjectContext } }>()
     .get('/routine-scripts', queryZodValidator(z.object({ fresh: z.string().optional() })), async (c) => {
       if (!scriptWritesAllowed()) return c.json({ error: SCRIPT_REMOTE_REFUSAL }, 409);
@@ -110,23 +134,107 @@ export function routineScriptsRoutes(deps: RoutineScriptsRouteDeps) {
       const { path, content, message } = c.req.valid('json');
       const author = scriptAuthor(c.req.header(AGENT_HEADER));
       try {
-        const sha = await writeStoreFile(path, content, author, message);
-        // The user saving it approves this file, in every project that runs it, and nothing else.
-        if (author.kind === 'you') {
-          for (const target of await everyProject(project)) {
-            for (const automation of target.automationStore.list()) {
-              const prepare = automation.prepare?.pins && storeScriptFiles(automation.prepare.run).includes(path)
-                ? approveStoreScripts(automation.prepare, { [path]: sha256(content) }) : automation.prepare;
-              const steps = automation.stepPins && stepScriptFiles(automation.task.steps).includes(path);
-              if (prepare === automation.prepare && !steps) continue;
-              await saveRoutine(target, automation, prepare, steps ? approveStepScripts(automation.stepPins, { [path]: sha256(content) }) : automation.stepPins);
-            }
-          }
-        }
+        const sha = await saveScript(project, path, content, author, message);
         return c.json({ ok: true as const, ...(sha ? { sha } : {}) }, 200);
       } catch (error) {
         return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
       }
+    })
+    // Run a stored script now, where and how its routine would (the prepare Try it), and keep the
+    // newest 5 runs. Answers at once; the run is read back until it settles.
+    .post('/routine-scripts/run', jsonZodValidator(routineScriptRunInputSchema), async (c) => {
+      if (!scriptWritesAllowed()) return c.json({ error: SCRIPT_REMOTE_REFUSAL }, 409);
+      if (fromAgent(c.req.header(AGENT_HEADER))) return c.json({ error: 'Run a script from the cockpit or your terminal.' }, 409);
+      if (!deps.tryPrepare) return c.json({ error: 'Test runs are not available here.' }, 409);
+      const project = c.get('project');
+      const input = c.req.valid('json');
+      const started = await startScriptRun(project, input, c.req.url);
+      return 'error' in started ? c.json({ error: started.error }, started.status) : c.json({ runId: started.runId }, 200);
+    })
+    .get('/routine-scripts/runs', queryZodValidator(z.object({ path: routineScriptPathSchema })), async (c) => {
+      if (!scriptWritesAllowed()) return c.json({ error: SCRIPT_REMOTE_REFUSAL }, 409);
+      return c.json({ runs: listScriptRuns(c.req.valid('query').path).map(settleOrphan) }, 200);
+    })
+    .get('/routine-scripts/runs/:runId', paramZodValidator(z.object({ runId: z.string().min(1).max(100) })), queryZodValidator(z.object({ path: routineScriptPathSchema })), async (c) => {
+      if (!scriptWritesAllowed()) return c.json({ error: SCRIPT_REMOTE_REFUSAL }, 409);
+      const run = getScriptRun(c.req.valid('query').path, c.req.valid('param').runId);
+      if (!run) return c.json({ error: 'No such run.' }, 404);
+      return c.json(settleOrphan(run), 200);
+    })
+    .post('/routine-scripts/runs/:runId/stop', paramZodValidator(z.object({ runId: z.string().min(1).max(100) })), async (c) => {
+      if (!scriptWritesAllowed()) return c.json({ error: SCRIPT_REMOTE_REFUSAL }, 409);
+      const controller = running.get(c.req.valid('param').runId);
+      controller?.abort();
+      return c.json({ ok: Boolean(controller) }, 200);
+    })
+    // Edit with agent: an ordinary cezar task changes a copy of the script and stops; the change
+    // waits on that task until Keep (commits it as you) or Discard (the script is untouched).
+    .get('/routine-scripts/improvements', async (c) => {
+      if (!scriptWritesAllowed()) return c.json({ error: SCRIPT_REMOTE_REFUSAL }, 409);
+      const project = c.get('project');
+      const improvements = (await Promise.all(listScriptImprovements().filter((row) => row.projectId === project.id).map((row) => improvementOf(project, row))))
+        .filter((row): row is RoutineScriptImprovement => Boolean(row));
+      return c.json({ improvements }, 200);
+    })
+    .post('/routine-scripts/improve', jsonZodValidator(routineScriptImproveInputSchema), async (c) => {
+      if (!scriptWritesAllowed()) return c.json({ error: SCRIPT_REMOTE_REFUSAL }, 409);
+      if (fromAgent(c.req.header(AGENT_HEADER))) return c.json({ error: 'Ask for a change from the cockpit.' }, 409);
+      if (!deps.startTask) return c.json({ error: 'Agent edits are not available here.' }, 409);
+      const project = c.get('project');
+      const { path, request, automationId, fromTaskId } = c.req.valid('json');
+      const stored = readStoreFile(path);
+      if (!stored) return c.json({ error: 'No such script.' }, 404);
+      const open = listScriptImprovements().find((row) => row.projectId === project.id && row.path === path && row.taskId !== fromTaskId);
+      if (open) return c.json({ error: 'An agent is already working on this script. Keep or discard its change first.' }, 409);
+      let base = stored.toString('utf8');
+      const earlier = fromTaskId ? listScriptImprovements().find((row) => row.taskId === fromTaskId && row.path === path) : undefined;
+      if (earlier) base = (await draftOf(project, earlier)) ?? base;
+      const routine = automationId ? project.automationStore.get(automationId) : runnersOf(project, path)[0];
+      const prompt = scriptImprovePrompt({ path, content: base, request, command: scriptRunCommand(path, base), gate: Boolean(routine && isGateOf(routine, path)), ...(routine ? { routineName: routine.name } : {}) });
+      let started: { runId: string };
+      try {
+        started = await deps.startTask(project, prompt, `Edit ${basename(path)}: ${request.split('\n')[0]!.slice(0, 60)}`);
+      } catch (error) {
+        return c.json({ error: error instanceof Error ? error.message : String(error) }, 409);
+      }
+      const baseSha = (await storeHistory(path, 1))[0]?.sha;
+      addScriptImprovement({
+        taskId: started.runId, projectId: project.id, path, request, base, createdAt: new Date().toISOString(),
+        ...(baseSha ? { baseSha } : {}), ...(routine ? { automationId: routine.id } : {}),
+      });
+      if (earlier) settleTask(project, earlier.taskId, 'discard');
+      return c.json({ taskId: started.runId }, 200);
+    })
+    .post('/routine-scripts/improve/:taskId/keep', paramZodValidator(z.object({ taskId: z.string().min(1).max(100) })), jsonZodValidator(routineScriptKeepInputSchema), async (c) => {
+      if (!scriptWritesAllowed()) return c.json({ error: SCRIPT_REMOTE_REFUSAL }, 409);
+      if (fromAgent(c.req.header(AGENT_HEADER))) return c.json({ error: 'Keep a change from the cockpit.' }, 409);
+      const project = c.get('project');
+      const record = listScriptImprovements().find((row) => row.taskId === c.req.valid('param').taskId && row.projectId === project.id);
+      if (!record) return c.json({ error: 'That change is no longer waiting.' }, 404);
+      const draft = await draftOf(project, record);
+      if (draft === undefined) return c.json({ error: 'The agent left no change to keep.' }, 409);
+      const message = c.req.valid('json').message || `Edit with agent: ${record.request.split('\n')[0]!.slice(0, 120)}`;
+      try {
+        const sha = await saveScript(project, record.path, draft, { kind: 'you', label: 'you' }, message);
+        removeScriptImprovement(record.taskId);
+        settleTask(project, record.taskId, 'keep');
+        return c.json({ ok: true as const, ...(sha ? { sha } : {}) }, 200);
+      } catch (error) {
+        return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+      }
+    })
+    .post('/routine-scripts/improve/:taskId/discard', paramZodValidator(z.object({ taskId: z.string().min(1).max(100) })), async (c) => {
+      if (!scriptWritesAllowed()) return c.json({ error: SCRIPT_REMOTE_REFUSAL }, 409);
+      if (fromAgent(c.req.header(AGENT_HEADER))) return c.json({ error: 'Discard a change from the cockpit.' }, 409);
+      const project = c.get('project');
+      const record = listScriptImprovements().find((row) => row.taskId === c.req.valid('param').taskId && row.projectId === project.id);
+      if (record) {
+        removeScriptImprovement(record.taskId);
+        settleTask(project, record.taskId, 'discard');
+        const run = project.store.getRun(record.taskId);
+        if (run?.worktreePath) rmSync(join(run.worktreePath, ROUTINE_SCRIPT_DRAFT_DIR), { recursive: true, force: true });
+      }
+      return c.json({ ok: true as const }, 200);
     })
     // Copies of a routine's missing script: its task worktrees and branches, or the store's history.
     .get('/routine-scripts/copies', queryZodValidator(z.object({ id: z.string().min(1).max(200) })), async (c) => {
@@ -233,6 +341,126 @@ export function routineScriptsRoutes(deps: RoutineScriptsRouteDeps) {
       return c.json(await gitReply({ ok: true }), 200);
     });
 
+  /** Save a script; the user's own save approves it, in every project that runs it, and nothing else. */
+  async function saveScript(project: ProjectContext, path: string, content: string, author: RoutineScriptAuthor, message?: string) {
+    const sha = await writeStoreFile(path, content, author, message);
+    if (author.kind === 'you') {
+      for (const target of await everyProject(project)) {
+        for (const automation of target.automationStore.list()) {
+          const prepare = automation.prepare?.pins && storeScriptFiles(automation.prepare.run).includes(path)
+            ? approveStoreScripts(automation.prepare, { [path]: sha256(content) }) : automation.prepare;
+          const steps = automation.stepPins && stepScriptFiles(automation.task.steps).includes(path);
+          if (prepare === automation.prepare && !steps) continue;
+          await saveRoutine(target, automation, prepare, steps ? approveStepScripts(automation.stepPins, { [path]: sha256(content) }) : automation.stepPins);
+        }
+      }
+    }
+    return sha;
+  }
+
+  /** The routines in this project that run a stored script: its gate first. */
+  function runnersOf(project: ProjectContext, path: string): AutomationDefinition[] {
+    const runs = (automation: AutomationDefinition) => isGateOf(automation, path) || stepScriptFiles(automation.task.steps).includes(path)
+      || (automation.task.steps ?? []).some((step) => 'command' in step && typeof step.command === 'string' && storeScriptFiles(step.command).includes(path));
+    return project.automationStore.list().filter(runs).sort((a, b) => Number(isGateOf(b, path)) - Number(isGateOf(a, path)));
+  }
+
+  async function startScriptRun(project: ProjectContext, input: z.infer<typeof routineScriptRunInputSchema>, requestUrl: string):
+    Promise<{ runId: string } | { error: string; status: 400 | 404 | 409 }> {
+    const { path, sha, content, automationId, taskId } = input;
+    let text = content;
+    if (text === undefined) {
+      const file = await storeFileAt(path, sha);
+      if (!file) return { error: 'No such script.', status: 404 };
+      if (sha) text = file.content;
+    }
+    const definition = automationId ? project.automationStore.get(automationId) : undefined;
+    if (automationId && !definition) return { error: 'Routine not found.', status: 404 };
+    const runners = runnersOf(project, path);
+    const routine = definition ?? (runners.length === 1 ? runners[0] : undefined);
+    const gate = Boolean(routine && isGateOf(routine, path));
+    const prepare = gate ? { ...routine!.prepare! } : {
+      run: scriptRunCommand(path, text ?? readStoreFile(path)?.toString('utf8') ?? ''),
+      ...(routine?.prepare?.cwd ? { cwd: routine.prepare.cwd } : {}),
+      ...(routine?.prepare?.timeoutSec ? { timeoutSec: routine.prepare.timeoutSec } : {}),
+    };
+    const id = randomUUID();
+    const run: RoutineScriptRun = {
+      id, path, draft: content !== undefined, gate, command: prepare.run, cwd: prepare.cwd === 'worktree' ? 'a fresh checkout of the base branch' : 'the project folder',
+      timeoutSec: Math.min(prepare.timeoutSec ?? 300, 300), startedAt: new Date().toISOString(), status: 'running',
+      ...(sha ? { sha } : {}), ...(taskId ? { taskId } : {}),
+      ...(routine ? { automationId: routine.id, automationName: routine.name } : {}),
+    };
+    saveScriptRun(run);
+    const controller = new AbortController();
+    running.set(id, controller);
+    // A draft or an older version runs from a copy of the store with that one file replaced.
+    let overlay: string | undefined;
+    if (text !== undefined) {
+      overlay = mkdtempSync(join(tmpdir(), 'cez-script-run-'));
+      cpSync(scriptsDir(), overlay, { recursive: true, filter: (source) => basename(source) !== '.git' });
+      mkdirSync(dirname(join(overlay, path)), { recursive: true });
+      writeFileSync(join(overlay, path), text);
+    }
+    void deps.tryPrepare!({
+      project, prepare, ...(routine ? { definition: routine } : {}), requestUrl, signal: controller.signal,
+      ...(overlay ? { scriptsDir: overlay } : {}),
+    }).then((answer) => {
+      const finishedAt = new Date().toISOString();
+      if (answer.status === 200) {
+        const { prompt: _prompt, ...result } = answer.body;
+        void _prompt;
+        saveScriptRun({ ...run, finishedAt, status: 'done', result });
+      } else {
+        saveScriptRun({ ...run, finishedAt, status: controller.signal.aborted ? 'stopped' : 'error', error: answer.body.error });
+      }
+    }, (error: unknown) => {
+      saveScriptRun({ ...run, finishedAt: new Date().toISOString(), status: 'error', error: error instanceof Error ? error.message : String(error) });
+    }).finally(() => {
+      running.delete(id);
+      if (overlay) rmSync(overlay, { recursive: true, force: true });
+    });
+    return { runId: id };
+  }
+
+  /** A run this process no longer owns (the server restarted mid-run) is over. */
+  function settleOrphan(run: RoutineScriptRun): RoutineScriptRun {
+    return run.status === 'running' && !running.has(run.id) ? { ...run, status: 'stopped', error: 'cezar restarted during the run.' } : run;
+  }
+
+  /** The agent's version: its worktree's copy, else the copy on its branch (a reclaimed worktree). */
+  async function draftOf(project: ProjectContext, record: ScriptImprovementRecord): Promise<string | undefined> {
+    const run = project.store.getRun(record.taskId);
+    const rel = scriptDraftPath(record.path);
+    if (run?.worktreePath && existsSync(join(run.worktreePath, rel))) {
+      try { return readFileSync(join(run.worktreePath, rel), 'utf8'); } catch { /* fall through to the branch */ }
+    }
+    if (!run?.branch) return undefined;
+    return new Promise((done) => execFile('git', ['show', `${run.branch}:${rel}`], { cwd: project.root, encoding: 'utf8', maxBuffer: 4 * 1024 * 1024 },
+      (error, stdout) => done(error ? undefined : String(stdout))));
+  }
+
+  async function improvementOf(project: ProjectContext, record: ScriptImprovementRecord): Promise<RoutineScriptImprovement | undefined> {
+    const run: RunRecord | undefined = project.store.getRun(record.taskId);
+    if (!run) return undefined;
+    const draft = ACTIVE_TASK.has(run.status) ? undefined : await draftOf(project, record);
+    const changed = draft !== undefined && draft !== record.base;
+    const status: RoutineScriptImprovement['status'] = run.status === 'waiting' ? 'waiting'
+      : ACTIVE_TASK.has(run.status) ? 'working'
+      : changed ? 'ready' : run.status === 'failed' || run.status === 'cancelled' ? 'failed' : 'unchanged';
+    return {
+      taskId: record.taskId, path: record.path, request: record.request, createdAt: record.createdAt, status, taskStatus: run.status, base: record.base,
+      ...(changed ? { draft } : {}), ...(run.titleSummary && !ACTIVE_TASK.has(run.status) ? { summary: run.titleSummary } : {}),
+    };
+  }
+
+  function settleTask(project: ProjectContext, taskId: string, how: 'keep' | 'discard') {
+    const status = project.store.getRun(taskId)?.status;
+    if (!status) return;
+    if (ACTIVE_TASK.has(status) && how === 'discard') deps.cancelTask?.(project, taskId);
+    else if (status === 'review' || status === 'waiting') deps.finishTask?.(project, taskId);
+  }
+
   async function gitReply(result: { ok: boolean; error?: string }) {
     const git = await storeGitStatus();
     return { ok: result.ok, ...(result.error ? { error: result.error } : {}), ...(git ? { git } : {}) };
@@ -272,6 +500,11 @@ export function routineScriptsRoutes(deps: RoutineScriptsRouteDeps) {
     }
     return { path: ref.path, copies };
   }
+}
+
+/** The script is (part of) the routine's prepare: its gate, whose output decides whether the agent starts. */
+function isGateOf(automation: AutomationDefinition, path: string): boolean {
+  return Boolean(automation.prepare && storeScriptFiles(automation.prepare.run).includes(path));
 }
 
 /** A routine's script steps as store refs, for "used by" and the missing-script warning. */

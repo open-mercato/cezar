@@ -1,0 +1,173 @@
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { PrepareLifecycle } from '../automations/prepare-lifecycle.ts';
+import { readStoreFile, settledPush } from '../automations/script-store.ts';
+import { scriptRunsDir, SCRIPT_RUNS_KEPT } from '../automations/script-runs.ts';
+import { RunStore } from '../runs/store.ts';
+import type { RunManager } from '../workflows/run.ts';
+import { apiRequest } from './loopback-request.testkit.ts';
+import { createApp } from './server.ts';
+
+// Run and Edit with agent on the Scripts page (design 2026-12-21 scripts-run-improve).
+describe('routine script runs and agent edits API', () => {
+  let root: string;
+  let home: string;
+  let store: RunStore;
+  let lifecycle: PrepareLifecycle;
+  let started: Array<{ task: string; autonomous?: boolean }>;
+  let finished: string[];
+  let cancelled: string[];
+  const saved = { automations: process.env.CEZ_AUTOMATIONS, remote: process.env.CEZ_REMOTE, home: process.env.CEZ_HOME };
+
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), 'cezar-script-runs-'));
+    home = mkdtempSync(join(tmpdir(), 'cezar-script-runs-home-'));
+    process.env.CEZ_HOME = home;
+    delete process.env.CEZ_AUTOMATIONS;
+    delete process.env.CEZ_REMOTE;
+    execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: root });
+    store = RunStore.open(join(root, '.ai/cezar'));
+    lifecycle = new PrepareLifecycle();
+    started = [];
+    finished = [];
+    cancelled = [];
+  });
+  afterEach(async () => {
+    await settledPush();
+    await lifecycle.shutdown();
+    store.flush();
+    rmSync(root, { recursive: true, force: true });
+    rmSync(home, { recursive: true, force: true });
+    for (const [key, name] of [['automations', 'CEZ_AUTOMATIONS'], ['remote', 'CEZ_REMOTE'], ['home', 'CEZ_HOME']] as const) {
+      if (saved[key] === undefined) delete process.env[name];
+      else process.env[name] = saved[key];
+    }
+  });
+
+  const manager = {
+    startRun: (_workflow: unknown, input: { task: string; autonomous?: boolean }) => {
+      started.push(input);
+      return store.createRun({ title: 'Edit', workflow: 'quick-task', task: input.task, steps: [] });
+    },
+    finish: (id: string) => { finished.push(id); return true; },
+    cancel: (id: string) => { cancelled.push(id); return true; },
+  } as unknown as RunManager;
+  const app = () => createApp({ repoRoot: root, store, manager, version: 'test', prepareLifecycle: lifecycle });
+  const json = (body: unknown, method = 'POST', headers: Record<string, string> = {}): RequestInit => ({
+    method, headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body),
+  });
+  const read = async (res: Response) => (await res.json()) as any;
+
+  /** A stored script, and optionally a routine gated by it. */
+  async function setup(server: ReturnType<typeof app>, content: string, gate = true) {
+    const project = (await read(await apiRequest(server, '/api/v1/routine-scripts'))).project as string;
+    const path = `${project}/gate.sh`;
+    expect((await apiRequest(server, '/api/v1/routine-scripts/file', json({ path, content }, 'PUT'))).status).toBe(200);
+    const routine = gate ? (await read(await apiRequest(server, '/api/v1/automations', json({
+      name: 'Sample gate', kind: 'schedule', schedule: { type: 'daily', hour: 4, minute: 0 },
+      prepare: { run: `bash "$CEZ_SCRIPTS_DIR/${path}"` }, task: { prompt: 'Act on this:\n{{script.output}}' },
+    })))).automation : undefined;
+    return { path, routine };
+  }
+
+  async function settle(server: ReturnType<typeof app>, path: string, runId: string) {
+    for (let i = 0; i < 200; i++) {
+      const run = await read(await apiRequest(server, `/api/v1/routine-scripts/runs/${runId}?path=${encodeURIComponent(path)}`));
+      if (run.status !== 'running') return run;
+      await new Promise((done) => setTimeout(done, 25));
+    }
+    throw new Error('the run did not settle');
+  }
+
+  it('runs a gate script as its routine and says whether the agent would start', async () => {
+    const server = app();
+    const { path, routine } = await setup(server, 'echo "work item"\necho "token ghp_abcdefghijklmnopqrstuvwxyz0123456789" >&2\n');
+    const res = await apiRequest(server, '/api/v1/routine-scripts/run', json({ path }));
+    expect(res.status).toBe(200);
+    const run = await settle(server, path, (await read(res)).runId);
+    expect(run).toMatchObject({ status: 'done', gate: true, draft: false, automationId: routine.id, automationName: 'Sample gate' });
+    expect(run.result).toMatchObject({ verdict: 'work', agentStarts: true, exitCode: 0, timedOut: false, stdout: 'work item\n' });
+    expect(run.result.durationMs).toBeGreaterThanOrEqual(0);
+    expect(run.result.stderr).not.toContain('ghp_abcdefghijklmnopqrstuvwxyz0123456789');
+    // Kept outside the scripts repository.
+    expect(existsSync(scriptRunsDir())).toBe(true);
+    expect(scriptRunsDir().startsWith(join(home, 'scripts'))).toBe(false);
+  });
+
+  it('runs an unsaved draft without changing the stored script, and keeps only the newest runs', async () => {
+    const server = app();
+    const { path } = await setup(server, 'echo stored\n', false);
+    for (let i = 0; i < SCRIPT_RUNS_KEPT + 1; i++) {
+      const res = await read(await apiRequest(server, '/api/v1/routine-scripts/run', json({ path, content: `echo draft ${i}\n` })));
+      const run = await settle(server, path, res.runId);
+      expect(run).toMatchObject({ status: 'done', draft: true, gate: false });
+      expect(run.result.stdout).toBe(`draft ${i}\n`);
+    }
+    expect(readStoreFile(path)?.toString()).toBe('echo stored\n');
+    const runs = (await read(await apiRequest(server, `/api/v1/routine-scripts/runs?path=${encodeURIComponent(path)}`))).runs;
+    expect(runs).toHaveLength(SCRIPT_RUNS_KEPT);
+    expect(runs[0].result.stdout).toBe(`draft ${SCRIPT_RUNS_KEPT}\n`);
+  });
+
+  it('refuses a run from an agent and a run of a missing script', async () => {
+    const server = app();
+    const { path } = await setup(server, 'echo x\n', false);
+    expect((await apiRequest(server, '/api/v1/routine-scripts/run', json({ path }, 'POST', { 'x-cez-agent': 'task' }))).status).toBe(409);
+    expect((await apiRequest(server, '/api/v1/routine-scripts/run', json({ path: `${path}.missing` }))).status).toBe(404);
+  });
+
+  it('stops a running script', async () => {
+    const server = app();
+    const { path } = await setup(server, 'sleep 30\n', false);
+    const { runId } = await read(await apiRequest(server, '/api/v1/routine-scripts/run', json({ path })));
+    await new Promise((done) => setTimeout(done, 100));
+    expect((await read(await apiRequest(server, `/api/v1/routine-scripts/runs/${runId}/stop`, { method: 'POST' }))).ok).toBe(true);
+    expect((await settle(server, path, runId)).status).toBe('stopped');
+  });
+
+  it('edits with an agent as an ordinary task, then keeps the change as you', async () => {
+    const server = app();
+    const { path } = await setup(server, 'echo one\n');
+    const res = await apiRequest(server, '/api/v1/routine-scripts/improve', json({ path, request: 'Also print two' }));
+    expect(res.status).toBe(200);
+    const { taskId } = await read(res);
+    expect(started[0]).toMatchObject({ autonomous: true });
+    expect(started[0]!.task).toContain('Also print two');
+    expect(started[0]!.task).toContain('.cezar-script/gate.sh');
+    // A second request for the same script waits for this one.
+    expect((await apiRequest(server, '/api/v1/routine-scripts/improve', json({ path, request: 'Another' }))).status).toBe(409);
+
+    let list = (await read(await apiRequest(server, '/api/v1/routine-scripts/improvements'))).improvements;
+    expect(list).toEqual([expect.objectContaining({ taskId, path, status: 'working', base: 'echo one\n' })]);
+
+    const worktree = join(root, '.ai/cezar/worktrees/edit');
+    mkdirSync(join(worktree, '.cezar-script'), { recursive: true });
+    writeFileSync(join(worktree, '.cezar-script/gate.sh'), 'echo one\necho two\n');
+    store.updateRun(taskId, { status: 'review', worktreePath: worktree });
+    list = (await read(await apiRequest(server, '/api/v1/routine-scripts/improvements'))).improvements;
+    expect(list).toEqual([expect.objectContaining({ status: 'ready', draft: 'echo one\necho two\n' })]);
+
+    const kept = await apiRequest(server, `/api/v1/routine-scripts/improve/${taskId}/keep`, json({ message: 'Print two as well' }));
+    expect(kept.status).toBe(200);
+    expect(readStoreFile(path)?.toString()).toBe('echo one\necho two\n');
+    expect(finished).toEqual([taskId]);
+    const history = (await read(await apiRequest(server, `/api/v1/routine-scripts/history?path=${encodeURIComponent(path)}`))).commits;
+    expect(history[0]).toMatchObject({ message: 'Print two as well', author: { kind: 'you' } });
+    expect((await read(await apiRequest(server, '/api/v1/routine-scripts/improvements'))).improvements).toEqual([]);
+  });
+
+  it('discards a change: the task is cancelled and the script is untouched', async () => {
+    const server = app();
+    const { path } = await setup(server, 'echo one\n');
+    const { taskId } = await read(await apiRequest(server, '/api/v1/routine-scripts/improve', json({ path, request: 'Change it' })));
+    store.updateRun(taskId, { status: 'running' });
+    expect((await apiRequest(server, `/api/v1/routine-scripts/improve/${taskId}/discard`, { method: 'POST' })).status).toBe(200);
+    expect(cancelled).toEqual([taskId]);
+    expect(readStoreFile(path)?.toString()).toBe('echo one\n');
+    expect((await read(await apiRequest(server, '/api/v1/routine-scripts/improvements'))).improvements).toEqual([]);
+    expect(readFileSync(join(home, 'script-runs/improvements.json'), 'utf8')).toBe('[]\n');
+  });
+});

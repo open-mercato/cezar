@@ -307,6 +307,8 @@ export function prepareEnv(options: {
   projectId?: string;
   apiUrl?: string;
   replay?: boolean;
+  /** Another copy of the store: a test run of a draft or an older version. */
+  scriptsDir?: string;
 }): NodeJS.ProcessEnv {
   return {
     ...buildCheckEnv(process.env),
@@ -318,7 +320,7 @@ export function prepareEnv(options: {
     CEZ_LAST_WORK_AT: options.lastWorkAt ?? '',
     CEZ_PROJECT_DIR: options.projectDir,
     CEZ_STATE_DIR: options.stateDir,
-    [ROUTINE_SCRIPTS_ENV]: scriptsDir(),
+    [ROUTINE_SCRIPTS_ENV]: options.scriptsDir ?? scriptsDir(),
     ...(options.projectId ? { CEZ_PROJECT_ID: options.projectId } : {}),
     ...(options.apiUrl ? { CEZ_API_URL: options.apiUrl } : {}),
     ...(options.replay ? { CEZ_REPLAY: '1' } : {}),
