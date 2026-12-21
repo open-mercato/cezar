@@ -159,7 +159,7 @@ const resourcesSchema = z
      */
     autoResumeOnUsageLimit: z.boolean().default(true).catch(true),
     /** Reclaim finished tasks' worktrees (branches kept) when the disk runs low, before a task is
-     *  refused for it, and retry the tasks it refused. Default `true`; Settings → Worktrees. */
+     *  refused for it, and retry the tasks it refused. Default `true`; Settings → Behaviour → Worktrees. */
     autoReclaimOnLowDisk: z.boolean().default(true).catch(true),
     /** Per-task memory ceiling in MiB; null = no limit (matches the file's
      *  literal `"memoryLimitMb": null` in the spec's Data Model). */

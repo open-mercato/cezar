@@ -108,12 +108,17 @@ export function lowDiskReclaimTarget(totalBytes: number): number {
  *  reclaim is off. Registered by the server's disk guard — this module stays free of git and runs. */
 export type LowDiskReclaimer = (path: string, targetFreeBytes: number) => Promise<DiskReclaim | undefined>;
 let lowDiskReclaimer: LowDiskReclaimer | undefined;
+/** Whether automatic reclaim is on right now; read again on a backoff, where no pass asks it. */
+let lowDiskReclaimEnabled: (() => Promise<boolean>) | undefined;
 
 /** Install the reclaimer; the returned function removes it again (only if still the current one). */
-export function setLowDiskReclaimer(reclaimer: LowDiskReclaimer): () => void {
+export function setLowDiskReclaimer(reclaimer: LowDiskReclaimer, enabled?: () => Promise<boolean>): () => void {
   lowDiskReclaimer = reclaimer;
+  lowDiskReclaimEnabled = enabled;
   return () => {
-    if (lowDiskReclaimer === reclaimer) lowDiskReclaimer = undefined;
+    if (lowDiskReclaimer !== reclaimer) return;
+    lowDiskReclaimer = undefined;
+    lowDiskReclaimEnabled = undefined;
   };
 }
 
@@ -152,6 +157,8 @@ export async function ensureDiskRoom(
   const key = volumeKeyOf(path);
   const recent = shortAfterReclaim.get(key);
   if (recent && now() - recent.at < RECLAIM_BACKOFF_MS) {
+    // Switched off since that pass: refuse plainly, promising no retry.
+    if (lowDiskReclaimEnabled && !await lowDiskReclaimEnabled().catch(() => true)) return undefined;
     opts.onStillShort?.(recent.reclaim);
     return recent.reclaim;
   }

@@ -90,7 +90,7 @@ export function ResourcesCards() {
   return <ResourcesForm config={config.data} />
 }
 
-export function ResourcesForm({ config }: { config: WorkspaceConfigResponse }) {
+function ResourcesForm({ config }: { config: WorkspaceConfigResponse }) {
   const queryClient = useQueryClient()
   const [saved, flash] = useSavedFlash()
   const [savedKey, setSavedKey] = useState<string | null>(null)

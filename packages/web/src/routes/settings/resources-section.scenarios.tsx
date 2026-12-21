@@ -1,7 +1,10 @@
 import type { SetWorkspaceConfigInput, WorkspaceConfigResponse } from '@open-mercato/cezar-api-client'
 
-import { defineScenarios, type DesignApiRequest } from '../../../design/types'
-import { ResourcesForm } from './resources-section'
+import { useQueryClient } from '@tanstack/react-query'
+
+import { workspaceQueryKeys } from '@/api/queries'
+import { defineScenarios, type DesignApiContext, type DesignApiRequest } from '../../../design/types'
+import { ResourcesCards } from './resources-section'
 
 // Synthetic workspace settings only.
 const base: WorkspaceConfigResponse = {
@@ -44,36 +47,39 @@ const withResources = (resources: Partial<WorkspaceConfigResponse['resources']>)
   resources: { ...base.resources, ...resources },
 })
 
-let saved = base
+/** Seeds this cell's own query cache, so a save stays in the scenario that made it. */
+function Seeded({ config }: { config: WorkspaceConfigResponse }) {
+  const queryClient = useQueryClient()
+  if (!queryClient.getQueryData(workspaceQueryKeys.config)) queryClient.setQueryData(workspaceQueryKeys.config, config)
+  return <ResourcesCards />
+}
 
 export default defineScenarios({
-  component: 'ResourcesForm',
+  component: 'ResourcesCards',
   tags: ['form', 'card'],
   scenarios: [
-    { id: 'defaults', label: 'Defaults', group: 'Disk', render: () => <ResourcesForm config={base} /> },
+    { id: 'defaults', label: 'Defaults', group: 'Disk', render: () => <Seeded config={base} /> },
     {
       id: 'auto-reclaim-off',
       label: 'Automatic low-disk reclaim off',
       group: 'Disk',
-      render: () => <ResourcesForm config={withResources({ autoReclaimOnLowDisk: false })} />,
+      render: () => <Seeded config={withResources({ autoReclaimOnLowDisk: false })} />,
     },
     {
       id: 'guard-off',
       label: 'Disk guard thresholds off',
       group: 'Disk',
-      render: () => <ResourcesForm config={withResources({ diskGuard: { minFreePercent: 0, minFreeGb: 0, maxWorktreesGb: 0 } })} />,
+      render: () => <Seeded config={withResources({ diskGuard: { minFreePercent: 0, minFreeGb: 0, maxWorktreesGb: 0 } })} />,
     },
   ],
-  api(request: DesignApiRequest) {
+  api(request: DesignApiRequest, { queryClient }: DesignApiContext) {
     if (request.path !== '/workspace/config') return undefined
-    if (request.method === 'PUT') {
-      const patch = request.body as SetWorkspaceConfigInput
-      const { diskGuard, ...rest } = patch.resources ?? {}
-      saved = {
-        ...saved,
-        resources: { ...saved.resources, ...rest, diskGuard: { ...saved.resources.diskGuard, ...diskGuard } } as WorkspaceConfigResponse['resources'],
-      }
+    const current = queryClient.getQueryData<WorkspaceConfigResponse>(workspaceQueryKeys.config) ?? base
+    if (request.method !== 'PUT') return current
+    const { diskGuard, ...rest } = (request.body as SetWorkspaceConfigInput).resources ?? {}
+    return {
+      ...current,
+      resources: { ...current.resources, ...rest, diskGuard: { ...current.resources.diskGuard, ...diskGuard } } as WorkspaceConfigResponse['resources'],
     }
-    return saved
   },
 })

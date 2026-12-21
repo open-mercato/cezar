@@ -327,6 +327,11 @@ export class DiskGuard {
     return this.track(this.deps);
   }
 
+  /** Settings → Behaviour's automatic-reclaim switch as of now (on when the deps cannot say). */
+  autoReclaimEnabled(): Promise<boolean> {
+    return this.deps.autoReclaim ? this.deps.autoReclaim().catch(() => true) : Promise.resolve(true);
+  }
+
   /**
    * The reclaim a task runs before it is refused for low disk (disk-space.ts `ensureDiskRoom`):
    * the same pass, aimed at `targetFreeBytes` only — no size trigger and no `du`, so it costs a

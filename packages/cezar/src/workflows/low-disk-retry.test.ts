@@ -8,7 +8,7 @@ import type { RunRecord, RunStore as Store } from '../runs/store.ts';
 import type { RunManager as Manager } from './run.ts';
 
 const MIB = 1024 ** 2;
-const disk = vi.hoisted(() => ({ low: false }));
+const disk = vi.hoisted(() => ({ low: false, spawnOnly: false }));
 vi.mock('../disk-space.ts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../disk-space.ts')>();
   return {
@@ -19,7 +19,7 @@ vi.mock('../disk-space.ts', async (importOriginal) => {
       return undefined;
     },
     diskFloorRefusal: (backend: string, path: string) =>
-      disk.low ? actual.lowDiskSpaceMessage(backend, path, 100 * MIB, { removed: 0, freedBytes: 0 }) : null,
+      disk.low && !(disk.spawnOnly && backend === 'worktree') ? actual.lowDiskSpaceMessage(backend, path, 100 * MIB, { removed: 0, freedBytes: 0 }) : null,
   };
 });
 
@@ -43,6 +43,7 @@ describe('retryLowDiskRefused', () => {
   beforeEach(async () => {
     process.env.CEZ_DRY_RUN = '1';
     disk.low = false;
+    disk.spawnOnly = false;
     repoRoot = mkdtempSync(join(tmpdir(), 'cez-low-disk-'));
     await run('git', ['init', '-q', '-b', 'main'], { cwd: repoRoot });
     writeFileSync(join(repoRoot, 'a.txt'), 'one\n');
@@ -142,13 +143,29 @@ describe('retryLowDiskRefused', () => {
     expect(continueRun.mock.calls[0]?.[1]?.text).toContain('stopped because the disk was almost full');
     expect(continueRun.mock.calls[0]?.[2]).toBe(true);
     expect(store.readEvents(id).some((event) => String(event.message ?? '').includes('the disk has room again'))).toBe(true);
+    expect(record(id).lowDiskRetries).toBe(1);
     await until(() => ['review', 'done'].includes(record(id).status) && !manager!.isActive(id));
+    // The user's own Continue starts a fresh epoch for the cap.
+    expect(manager!.continueRun(id, { text: 'one more change', reply: {} }).ok).toBe(true);
+    expect(record(id).lowDiskRetries).toBeUndefined();
+  }, 40_000);
+
+  it('announces the retry once when the worktree check and the step launch both find the disk short', async () => {
+    disk.low = true;
+    disk.spawnOnly = true; // the worktree is created; the agent launch is refused
+    const started = manager!.startRun(QUICK_TASK_WORKFLOW, { task: 'mock:done synthetic task' });
+    await until(() => record(started.id).status === 'failed' && !manager!.isActive(started.id));
+    expect(record(started.id).worktreePath).toBeDefined();
+    const notes = store.readEvents(started.id).filter((event) => String(event.message ?? '').startsWith('cezar retries this task'));
+    expect(notes).toHaveLength(1);
   }, 40_000);
 
   it('notes a Continue the retry could not start, and does not count it as retried', async () => {
     const id = await refusedContinue();
     vi.spyOn(manager!, 'continueRun').mockReturnValueOnce({ ok: false, error: 'synthetic refusal' });
     await expect(manager!.retryLowDiskRefused()).resolves.toBe(0);
+    // A retry that could not start spends nothing.
+    expect(record(id).lowDiskRetries).toBeUndefined();
     expect(store.readEvents(id).map((event) => String(event.message ?? ''))).toContain('automatic retry after freeing disk could not start — synthetic refusal');
     expect(record(id).status).toBe('failed');
   }, 40_000);

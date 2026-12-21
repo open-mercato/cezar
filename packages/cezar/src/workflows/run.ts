@@ -1967,6 +1967,8 @@ export class RunManager {
    *  from the record rather than losing the wait. Runs here are `failed` and therefore NOT in
    *  `active`, which is why the timer cannot live on an `ActiveRun` like the monitoring one. */
   private readonly autoResumeTimers = new Map<string, NodeJS.Timeout>();
+  /** The low-disk retry attempt already announced per run (`makeDiskRoom`). */
+  private readonly lowDiskRetryNoted = new Map<string, number>();
   /** Hold-expiry wakeups for accounts a fallback moved away from. */
   private readonly holdTimers = new Set<NodeJS.Timeout>();
   private readonly holdDeadlines = new Set<number>();
@@ -6208,8 +6210,10 @@ export class RunManager {
     let retried = 0;
     for (const run of this.store.listRuns()) {
       if (!isLowDiskRetryable(run, now) || this.active.has(run.id) || this.starting.has(run.id)) continue;
-      this.store.updateRun(run.id, { lowDiskRetries: (run.lowDiskRetries ?? 0) + 1 });
+      // Spent only on a retry that starts: a refused Continue keeps its turn for the next pass.
+      const spend = () => this.store.updateRun(run.id, { lowDiskRetries: (run.lowDiskRetries ?? 0) + 1 });
       if (!run.steps.some((step) => step.sessionId)) {
+        spend();
         for (const step of run.steps) {
           if (step.status !== 'pending' && step.status !== 'done') this.store.updateStep(run.id, step.id, { status: 'pending' });
         }
@@ -6226,6 +6230,7 @@ export class RunManager {
         this.store.updateRun(run.id, { lowDiskRetries: run.lowDiskRetries });
         continue;
       }
+      spend();
       this.store.appendEvent(run.id, { type: 'note', message: LOW_DISK_RETRY_NOTE });
       retried++;
     }
@@ -6244,6 +6249,9 @@ export class RunManager {
         const run = this.store.getRun(runId);
         if (!run || !lowDiskRetryAllowed(run)) return;
         const attempt = (run.lowDiskRetries ?? 0) + 1;
+        // Worktree creation and the step launch both check before one refusal: note it once.
+        if (this.lowDiskRetryNoted.get(runId) === attempt) return;
+        this.lowDiskRetryNoted.set(runId, attempt);
         this.store.appendEvent(runId, {
           type: 'note',
           message: `cezar retries this task once the disk has room again (automatic retry ${attempt} of ${LOW_DISK_RETRY_LIMIT})`,
@@ -7582,6 +7590,12 @@ export class RunManager {
     internal: { freshSessionAllowed?: boolean } = {},
   ): { ok: boolean; error?: string } {
     const result = this.startContinuation(runId, opts, deferForCapacity, internal);
+    // The user's own Continue (the route always passes `reply`) is a fresh epoch for the
+    // low-disk retry cap, like `autoResumeAttempts`.
+    if (result.ok && opts.reply && this.store.getRun(runId)?.lowDiskRetries !== undefined) {
+      this.store.updateRun(runId, { lowDiskRetries: undefined });
+      this.lowDiskRetryNoted.delete(runId);
+    }
     // Recorded only once accepted (a refused Continue answers nothing), and still before the
     // continuation's opening prompt lists the open cards: that prompt is built after its awaits.
     if (result.ok && opts.reply) this.noteAskReply(runId, opts.text ?? '', opts.reply.askRequestId);

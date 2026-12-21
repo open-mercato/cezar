@@ -282,3 +282,22 @@ describe('ensureDiskRoom backoff and per-volume memory', () => {
     expect(diskFloorRefusal('worktree', tmpdir(), probe)).not.toContain('retries itself');
   });
 });
+
+describe('ensureDiskRoom backoff after automatic reclaim was switched off', () => {
+  afterEach(() => resetDirSizeCacheForTests());
+
+  it('promises nothing once the setting reads off', async () => {
+    let at = 0;
+    let enabled = true;
+    const probe = () => ({ freeBytes: 100 * MIB, totalBytes: 100 * GIB });
+    const off = setLowDiskReclaimer(async () => ({ removed: 0, freedBytes: 0 }), async () => enabled);
+    const short = vi.fn();
+    await ensureDiskRoom(tmpdir(), { probe, now: () => at, onStillShort: short });
+    expect(short).toHaveBeenCalledTimes(1);
+    enabled = false;
+    at = 10_000;
+    expect(await ensureDiskRoom(tmpdir(), { probe, now: () => at, onStillShort: short })).toBeUndefined();
+    off();
+    expect(short).toHaveBeenCalledTimes(1);
+  });
+});

@@ -12859,7 +12859,7 @@ export function startServer(deps: ServerDeps, port: number): ServerType & { shut
       const guard = diskGuard;
       diskGuard.start();
       // A task about to be refused for low disk reclaims through the guard first (disk-space.ts).
-      offLowDiskReclaimer = setLowDiskReclaimer((path, target) => guard.reclaimFor(path, target));
+      offLowDiskReclaimer = setLowDiskReclaimer((path, target) => guard.reclaimFor(path, target), () => guard.autoReclaimEnabled());
     }
     void listProjects().then((projects) => {
       if (shutdownPromise) return;
