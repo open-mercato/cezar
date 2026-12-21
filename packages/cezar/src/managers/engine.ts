@@ -6902,9 +6902,23 @@ export class ManagerEngine {
         const card = this.deps.store.messages(id).find((message) => message.kind === 'action' && message.status === 'pending'
           && (actionKey(message.action) === actionKey(action)
             || (cardSubject(message.action) === cardSubject(action) && message.resolveConflicts !== undefined && !message.resolveConflicts.failed)));
-        if (card) return { actionId: card.id, status: 'pending' };
+        // Clicked from a goal: the card (or hold) moves into that goal, so it docks where the user is. Only the goal changes.
+        const goalId = action.type === 'merge-pr' ? action.goalId : undefined;
+        if (card?.kind === 'action') {
+          if (goalId && card.action.type === 'merge-pr' && card.action.goalId !== goalId) {
+            this.publish(id, { ...card, action: { ...card.action, goalId } }, true);
+            this.emitChange(id);
+          }
+          return { actionId: card.id, status: 'pending' };
+        }
         const held = this.deps.store.state(id).checksHolds.find((other) => sameHoldPr(other.action, action));
-        if (held) return { actionId: held.id, status: 'pending', waitingOnChecks: true };
+        if (held) {
+          if (goalId && held.action.type === 'merge-pr' && held.action.goalId !== goalId) {
+            this.deps.store.updateState(id, (state) => ({ ...state, checksHolds: state.checksHolds.map((other) =>
+              other.id === held.id && other.action.type === 'merge-pr' ? { ...other, action: { ...other.action, goalId } } : other) }));
+          }
+          return { actionId: held.id, status: 'pending', waitingOnChecks: true };
+        }
       }
       const hold = mode === 'auto' ? options?.holdAutoMerge : undefined;
       clickHeld = hold !== undefined;
