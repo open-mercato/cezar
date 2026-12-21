@@ -1463,6 +1463,24 @@ describe('fetchCommitChecks (#525 Phase 2)', () => {
     expect(checks).toEqual({ [sha(1)]: 'passing', [sha(2)]: 'failing', [sha(3)]: 'pending' });
   });
 
+  it('reads a green rollup with a queued or empty-failed Actions suite as not passing (#2036)', async () => {
+    const run = (status: string, conclusion: string | null) =>
+      JSON.stringify({
+        data: {
+          repository: {
+            c0: {
+              statusCheckRollup: { state: 'SUCCESS' },
+              checkSuites: { nodes: [{ status, conclusion, workflowRun: { databaseId: 1, workflow: { id: 'W' } } }] },
+            },
+          },
+        },
+      });
+    const queued = await fetchCommitChecks(vi.fn(async () => run('QUEUED', null)), 'o', 'n', [sha(1)]);
+    expect(queued[sha(1)]).toBe('pending');
+    const dead = await fetchCommitChecks(vi.fn(async () => run('COMPLETED', 'FAILURE')), 'o', 'n', [sha(1)]);
+    expect(dead[sha(1)]).toBe('failing');
+  });
+
   it('leaves an unknown SHA absent rather than null — the alias resolved null', async () => {
     const runGraphql = vi.fn(async () => reply(['SUCCESS', 'missing']));
     const checks = await fetchCommitChecks(runGraphql, 'o', 'n', [sha(1), sha(2)]);
@@ -1487,7 +1505,7 @@ describe('fetchCommitChecks (#525 Phase 2)', () => {
 
     const checks = await fetchCommitChecks(runGraphql, 'o', 'n', shas);
 
-    expect(runGraphql).toHaveBeenCalledTimes(2); // 70 → 50 + 20
+    expect(runGraphql).toHaveBeenCalledTimes(3); // 70 → 50 + 20, the 20 retried without suites
     expect(Object.keys(checks)).toHaveLength(50);
     expect(checks[sha(1)]).toBe('passing');
     expect(sha(60) in checks).toBe(false);

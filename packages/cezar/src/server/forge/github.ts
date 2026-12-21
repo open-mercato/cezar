@@ -1486,16 +1486,19 @@ export const COMMIT_CHECKS_CHUNK = 50;
 /** One aliased `object(oid:)` per SHA. `oid` requires a FULL 40-char SHA in both literal and
  *  variable form (`Could not coerce value "babda63" to GitObjectID`), which constrains fixtures
  *  rather than production data — the timeline always supplies full SHAs. */
-function commitChecksQuery(shas: string[]): string {
+function commitChecksQuery(shas: string[], withSuites = true): string {
+  const suites = withSuites ? ` ${CHECK_SUITES_FIELD}` : '';
   const aliases = shas
-    .map((sha, i) => `    c${i}: object(oid: "${sha}") { ... on Commit { statusCheckRollup { state } } }`)
+    .map((sha, i) => `    c${i}: object(oid: "${sha}") { ... on Commit { statusCheckRollup { state }${suites} } }`)
     .join('\n');
   return `query ($owner: String!, $name: String!) {\n  repository(owner: $owner, name: $name) {\n${aliases}\n  }\n}`;
 }
 
 const ghCommitChecksSchema = z.record(
   z.string(),
-  z.object({ statusCheckRollup: z.object({ state: z.string().nullish() }).nullish() }).nullish(),
+  z
+    .object({ statusCheckRollup: z.object({ state: z.string().nullish() }).nullish(), checkSuites: ghCheckSuitesSchema })
+    .nullish(),
 );
 
 /**
@@ -1522,18 +1525,15 @@ export async function fetchCommitChecks(
   for (let i = 0; i < shas.length; i += chunkSize) {
     const chunk = shas.slice(i, i + chunkSize);
     try {
-      const raw = JSON.parse(await runGraphql(commitChecksQuery(chunk), { owner, name })) as {
-        data?: { repository?: unknown };
-      };
+      const raw = JSON.parse(
+        await runChecksQuery(runGraphql, (withSuites) => commitChecksQuery(chunk, withSuites), { owner, name }),
+      ) as { data?: { repository?: unknown } };
       const repository = ghCommitChecksSchema.parse(raw?.data?.repository ?? {});
       chunk.forEach((sha, index) => {
         const node = repository[`c${index}`];
         if (!node) return; // unknown SHA → alias resolved null; leave `checks` absent
-        // Adapt the single rollup state into the array shape `rollupToChecks` expects, so the
-        // existing FAILURE/PENDING/SUCCESS vocabulary is reused rather than duplicated.
-        out[sha] = node.statusCheckRollup
-          ? rollupToChecks([{ state: node.statusCheckRollup.state, status: null, conclusion: null }])
-          : null; // no CI configured — distinct from absent
+        // `null` = no CI configured — distinct from absent. Suites count too (#2036).
+        out[sha] = headChecksGlyph(node.statusCheckRollup?.state, !!node.statusCheckRollup, node.checkSuites);
       });
     } catch {
       // A failed chunk costs only its own glyphs; the rest still resolve.
