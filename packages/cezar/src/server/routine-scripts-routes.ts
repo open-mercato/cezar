@@ -3,7 +3,7 @@
  * them out of a project, and attach a git repository. The store itself is `script-store.ts`.
  * Local cockpit only, like every prepare-script write (spec 2026-12-15-automation-prepare-scripts).
  */
-import { execFile } from 'node:child_process';
+import { execFile } from '../core/process-launch.ts';
 import { randomUUID } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';

@@ -8,7 +8,7 @@ import { cn } from '@/lib/utils'
 import { useCodeTokens } from './code-editor'
 
 /** Shared by CodeView and SyntaxDiff: the reading font, the height cap and the wrap preference. */
-export const CODE_TEXT = 'font-mono text-[12.5px] leading-[1.7] [font-variant-ligatures:none] [tab-size:2]'
+export const CODE_TEXT = 'font-mono text-label leading-[1.7] [font-variant-ligatures:none] [tab-size:2]'
 export const CODE_SURFACE = 'max-h-[30rem] overflow-auto rounded-md border border-border bg-muted'
 /** The gutter number is CSS generated content, so a selection or copy never picks it up. */
 export const GUTTER = 'shrink-0 select-none px-2 text-right tabular-nums text-muted-foreground/70 before:content-[attr(data-line)]'
