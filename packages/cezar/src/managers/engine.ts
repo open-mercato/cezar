@@ -3695,6 +3695,30 @@ export class ManagerEngine {
     });
   }
 
+  /**
+   * Whether a manager will take a follow-up turn on this task's next event: it follows the task (or its
+   * dispatch root), follow-ups are on, it is active and the task is under its hourly turn bound. Only then
+   * is a wait that asks nothing the manager's to settle rather than the user's (For you, push, the chat card).
+   */
+  managerWillFollowUp(projectId: string, run: Pick<RunRecord, 'id' | 'dispatch'>): boolean {
+    if (this.disposed || trialMode()) return false;
+    const rootId = run.dispatch?.parentRunId ? run.dispatch.rootRunId : run.id;
+    return this.deps.store.list().some((manager) => {
+      if (!connectedTo(manager, projectId)) return false;
+      const { follows } = this.deps.store.state(manager.id);
+      const key = followsIn(follows, projectId, run.id) ? followKey(projectId, run.id) : rootId !== run.id && followsIn(follows, projectId, rootId) ? followKey(projectId, rootId) : undefined;
+      return key !== undefined && this.followUpOpen(manager, key);
+    });
+  }
+
+  /** The gates `postTaskEvent` applies before it queues a follow-up turn (cancel and auto-resume aside). */
+  private followUpOpen(manager: Manager, follow: string): boolean {
+    if (manager.followUp === false || this.inactive(manager.id)) return false;
+    const now = this.now();
+    const recent = (this.deps.store.state(manager.id).follows[follow]?.turns ?? []).filter((at) => now - msOf(at) < FOLLOWUP_TURN_WINDOW_MS);
+    return recent.length < FOLLOWUP_TURNS_PER_TASK;
+  }
+
   /** A dispatched child reaches its root's followers only when it needs the user; a follow of the child itself hears all of it. */
   private deliverFollowed(projectId: string, dataDir: string, runs: RunRecord[], getRun: (runId: string) => RunRecord | undefined, only?: string): void {
     // A trial's tasks are mock runs: their events must not wake a manager (TRY-ON-MY-DATA.md).
@@ -3758,7 +3782,8 @@ export class ManagerEngine {
     const resumes = event.state === 'failed' && run.autoResumeAt ? resumeLabel(run.autoResumeAt, undefined) : undefined;
     const under = root ? ` (dispatched under "${root.titleSummary ?? root.title ?? root.id}")` : '';
     // A turn that ended asking nothing is the manager's to settle: a quiet line, never "needs you".
-    const plainWait = event.state === 'needs-you' && isUnmarkedWait(run);
+    // Only when a follow-up turn will really run: otherwise nobody would act on it, and the user must hear.
+    const plainWait = event.state === 'needs-you' && isUnmarkedWait(run) && this.followUpOpen(manager, follow);
     const state = plainWait
       ? `Waiting${under}: its turn ended without a question for you.`
       : `${TASK_STATE_LINE[event.state]}${under}${detail ? `: ${detail}` : '.'}${resumes ? ` It resumes on its own at ${resumes}.` : ''}`;

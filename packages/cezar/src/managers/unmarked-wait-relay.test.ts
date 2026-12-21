@@ -128,6 +128,34 @@ describe('a followed task waiting on prose surfaces as a question', () => {
     expect(store.state(id).followups.map((entry) => entry.line).join('\n')).toContain('its turn ended without a question for you');
   });
 
+  // A quiet line is only right when the manager will act: else nobody hears the wait (review of PR 3071).
+  const blocks: Array<[string, (id: string) => Promise<void> | void]> = [
+    ['follow-ups are off', async (id) => { await engine.update(id, { followUp: false }); }],
+    ['the manager is inactive', (id) => { store.update(id, (manager) => ({ ...manager, inactive: { since: at(0) } })); }],
+    ['the task used up its follow-up turns this hour', (id) => {
+      store.updateState(id, (state) => ({ ...state, follows: { ...state.follows, 'alpha/new-run': { ...state.follows['alpha/new-run']!, turns: Array.from({ length: 5 }, () => at(0)) } } }));
+    }],
+  ];
+  for (const [why, block] of blocks) {
+    it(`keeps a plain wait "needs you" when ${why}, and For you keeps its row`, async () => {
+      raises = false;
+      const created = await engine.create({ instructions: 'Watch my tasks', projects: 'all', cronMinutes: 0 });
+      if ('error' in created) throw new Error(created.error);
+      const id = created.id;
+      await engine.createTask(id, { projectId: 'alpha', task: 'Synthetic task' });
+      expect(engine.managerWillFollowUp('alpha', waiting)).toBe(true);
+      await block(id);
+      expect(engine.managerWillFollowUp('alpha', waiting)).toBe(false);
+      current = { ...waiting, waitingSince: at(1_000) } as RunRecord;
+      engine.taskChanged('alpha', join(home, 'data'), current, () => undefined);
+      const reports = store.messages(id).filter((message) => message.kind === 'assistant' && message.taskReport);
+      expect(reports).toHaveLength(1);
+      const report = reports[0]?.kind === 'assistant' ? reports[0] : undefined;
+      expect(report?.important).toBe(true);
+      expect(report?.text).toContain('Needs you');
+    });
+  }
+
   it('never asks an unfollowed task, nor one in another project', async () => {
     const created = await engine.create({ instructions: 'Watch my tasks', projects: 'all', cronMinutes: 0 });
     if ('error' in created) throw new Error(created.error);

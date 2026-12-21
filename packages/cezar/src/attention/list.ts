@@ -57,7 +57,7 @@ export interface AttentionSources {
   /** Any PR in a project, as the forge cache already knows it: a question card's declared or mentioned PR. */
   prState?: (projectId: string, number: number) => PrEnd | undefined;
   overrides?: readonly AttentionOverride[];
-  /** Whether a manager started or follows the task: its wait on nothing is the manager's, not a row. */
+  /** Whether a manager follows the task and will take a turn on it: its wait on nothing is then the manager's, not a row. */
   followed?: (projectId: string, run: RunRecord) => boolean;
   /** Managers' calls on failed tasks (spec 2026-12-10-for-you): each lands only on the failure it was made on. */
   failureCalls?: readonly FailureCallRecord[];
