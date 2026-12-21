@@ -371,10 +371,12 @@ function cloneFn(opts: CloneDepsOptions): { clone: CloneFn; method: CloneMethod 
   let directFailed = false;
   return {
     method: 'clonefile',
-    clone: (src, dest, deadline) => oneCloneAtATime(async () => {
+    clone: (src, dest, deadline) => oneCloneAtATime(deadline, async () => {
       // Re-checked here: the time spent queued counts against the pass's budget.
       if (!directFailed) {
         try {
+          // The timeout is a bound on osascript, not on the clone: SIGKILL cannot interrupt a
+          // clonefile(2) in progress, and the process dies only once that syscall returns.
           await exec('osascript', ['-l', 'JavaScript', '-e', CLONE_DIR_JXA, src, dest], remaining(deadline));
           if (isDir(dest)) return 'clonefile';
         } catch (error) {
@@ -401,10 +403,18 @@ const CLONE_DIR_JXA = `function run(argv) {
  *  queue here instead of running three at once. Bounded: a queued clone gives up at its own pass's
  *  deadline. Linux reflinks are not queued (nothing measured there calls for it). */
 let cloneQueue: Promise<unknown> = Promise.resolve();
-function oneCloneAtATime<T>(job: () => Promise<T>): Promise<T> {
-  const next = cloneQueue.then(job);
+function oneCloneAtATime<T>(deadline: number, job: () => Promise<T>): Promise<T> {
+  let started = false;
+  const next = cloneQueue.then(() => { started = true; return job(); });
   cloneQueue = next.catch(() => undefined);
-  return next;
+  // Only while queued: a job that started is bounded by its own timeouts and must not be abandoned
+  // mid-clone. One given up here still takes its turn and throws at `remaining` before spawning.
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => { if (!started) reject(new Error(BUDGET_EXHAUSTED)); }, Math.max(0, deadline - Date.now()));
+    timer.unref?.();
+  });
+  return Promise.race([next, expired]).finally(() => clearTimeout(timer));
 }
 
 /** Clone `<tree>/<rel>/node_modules` for every rel into cache-side staging, then rename them all in.

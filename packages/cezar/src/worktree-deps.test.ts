@@ -363,7 +363,7 @@ describe('the default clone', { timeout: 30_000 }, () => {
   type Call = { file: string; args: string[]; timeoutMs: number; destExisted: boolean };
   const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
   /** A fake `osascript`/`cp`: `direct` says what the directory clonefile does. */
-  function fakeExec(direct: 'ok' | 'fail' | 'partial', opts: { delayMs?: number; failCp?: boolean; live?: { now: number; max: number } } = {}) {
+  function fakeExec(direct: 'ok' | 'fail' | 'partial', opts: { delayMs?: number; failCp?: boolean; live?: { now: number; max: number }; barrier?: () => Promise<void> } = {}) {
     const calls: Call[] = [];
     const exec: CloneDepsOptions['exec'] = async (file, args, timeoutMs) => {
       const [src, dest] = args.slice(-2) as [string, string];
@@ -371,6 +371,7 @@ describe('the default clone', { timeout: 30_000 }, () => {
       const live = opts.live;
       if (live) live.max = Math.max(live.max, ++live.now);
       try {
+        if (opts.barrier) await opts.barrier();
         if (opts.delayMs) await sleep(opts.delayMs);
         if (file === 'osascript') {
           if (direct === 'partial') mkdirSync(join(dest, 'half'), { recursive: true });
@@ -445,13 +446,17 @@ describe('the default clone', { timeout: 30_000 }, () => {
 
   it('time spent queued counts against the budget', async () => {
     const { worktree, base } = await populated('darwin');
-    const slow = fakeExec('ok', { delayMs: 300 });
+    const slow = fakeExec('ok', { delayMs: 800 });
     const quick = fakeExec('ok');
+    const started = Date.now();
+    let cTookMs = 0;
     const [b, c] = await Promise.all([
       cloneWorktreeDeps(worktree('b'), { ...base, exec: slow.exec }),
-      cloneWorktreeDeps(worktree('c'), { ...base, exec: quick.exec, budgetMs: 150 }),
+      cloneWorktreeDeps(worktree('c'), { ...base, exec: quick.exec, budgetMs: 150 }).finally(() => { cTookMs = Date.now() - started; }),
     ]);
     expect(b).toMatchObject({ status: 'cloned' });
+    // Gave up at its own deadline while still queued, not when the 800 ms clone ahead of it ended.
+    expect(cTookMs).toBeLessThan(600);
     expect(c).toEqual({ status: 'skipped', reason: 'time budget exhausted' });
     expect(quick.calls).toEqual([]);
   });
@@ -459,8 +464,14 @@ describe('the default clone', { timeout: 30_000 }, () => {
   it('Linux: cp --reflink=always, no osascript, not queued', async () => {
     const { worktree, base } = await populated('linux');
     const live = { now: 0, max: 0 };
-    const one = fakeExec('ok', { delayMs: 30, live });
-    const two = fakeExec('ok', { delayMs: 30, live });
+    // Opens once two clones are in flight together; a queued second one never arrives, so after
+    // 2 s it opens anyway and `max` stays 1.
+    let arrived = 0;
+    let open!: () => void;
+    const opened = new Promise<void>((resolve) => { open = resolve; setTimeout(resolve, 2_000).unref(); });
+    const barrier = () => { if (++arrived === 2) open(); return opened; };
+    const one = fakeExec('ok', { live, barrier });
+    const two = fakeExec('ok', { live, barrier });
     const [b, c] = await Promise.all([
       cloneWorktreeDeps(worktree('b'), { ...base, exec: one.exec }),
       cloneWorktreeDeps(worktree('c'), { ...base, exec: two.exec }),

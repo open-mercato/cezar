@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { describe, expect, it, vi } from 'vitest';
+import { dirSizeForBackground, knownDirSize } from '../disk-space.ts';
 import { createWorktree, localBranchExists } from '../git-worktree.ts';
 import { RunStore, type RunRecord, type RunStatus } from './store.ts';
 import {
@@ -157,6 +158,37 @@ describe('runDiskGuard', () => {
     expect(pass.status.lastAction?.freedBytes).toBe(2 * GIB);
   });
 
+  it('an unmeasurable tree drops the folder\'s cached total so the next pass rescans, and the warning says it reclaimed', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'cez-guard-'));
+    try {
+      const folder = join(root, '.ai/cezar/worktrees');
+      mkdirSync(folder, { recursive: true });
+      const tree = join(folder, 'a');
+      mkdirSync(tree);
+      const sizer = async (dir: string) => (dir === folder ? 30 * GIB : null);
+      await dirSizeForBackground(folder, sizer);
+      expect(knownDirSize(folder)).toBe(30 * GIB);
+      const runs = [run('a', 'done', '2026-01-01T00:00:00Z', { worktreePath: tree })];
+      const store = { listRuns: () => runs, updateRun: () => {} };
+      const pass = await runDiskGuard({
+        roots: async () => [{ id: 'p', root }],
+        open: async () => ({ id: 'p', root, store, isLive: () => false }),
+        thresholds: async () => DEFAULTS,
+        probe: () => ({ freeBytes: GIB, totalBytes: 100 * GIB }), // still short after the reclaim
+        volume: () => 'vol',
+        size: (dir) => dirSizeForBackground(dir, sizer),
+        treeSize: () => undefined,
+        reclaim: async (_project, ids) => [...ids],
+        now: () => Date.parse('2026-11-19T12:00:00Z'),
+      });
+      expect(pass.reclaimed.map((r) => r.runId)).toEqual(['a']);
+      expect(knownDirSize(folder)).toBeUndefined();
+      expect(pass.status.warning).toBe('Disk almost full — still short after reclaiming 1 task worktree');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('an unmeasurable tree makes the total unknown: no freedBytes, and the total stops driving removals', async () => {
     const w = world({
       runs: [run('a', 'done', '2026-01-01T00:00:00Z'), run('b', 'done', '2026-02-01T00:00:00Z'), run('c', 'done', '2026-03-01T00:00:00Z')],
@@ -240,6 +272,8 @@ describe('DiskGuard', () => {
 
   it('words the warning without a size when none is known', () => {
     expect(diskGuardWarning(undefined)).toBe('Disk almost full — task worktrees could not be reclaimed');
+    expect(diskGuardWarning(undefined, 1)).toBe('Disk almost full — still short after reclaiming 1 task worktree');
+    expect(diskGuardWarning(undefined, 3)).toBe('Disk almost full — still short after reclaiming 3 task worktrees');
   });
 
   it('never rounds a small worktrees total up to a gigabyte it does not hold', () => {

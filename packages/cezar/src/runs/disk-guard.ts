@@ -84,8 +84,12 @@ export function nextGuardCandidate(
 }
 
 /** The warning the cockpit, the attention dot and the notification share. */
-export function diskGuardWarning(worktreesBytes: number | undefined): string {
-  if (worktreesBytes === undefined) return 'Disk almost full — task worktrees could not be reclaimed';
+export function diskGuardWarning(worktreesBytes: number | undefined, reclaimed = 0): string {
+  if (worktreesBytes === undefined) {
+    return reclaimed > 0
+      ? `Disk almost full — still short after reclaiming ${reclaimed} task worktree${reclaimed === 1 ? '' : 's'}`
+      : 'Disk almost full — task worktrees could not be reclaimed';
+  }
   // Whole GiB: health carries this and is CORS-open, like its other sizes (#431).
   return worktreesBytes < GIB
     ? 'Disk almost full — under 1 GB in task worktrees'
@@ -149,7 +153,9 @@ const defaultSize = (dir: string) => dirSizeForBackground(dir, folderSizeBytes);
 
 function defaultReclaimed(worktreesDir: string, worktreePath: string, bytes: number | undefined): void {
   forgetDirSize(worktreePath);
+  // An unknown amount freed leaves the folder's cached total wrong: drop it so the next pass rescans.
   if (bytes !== undefined) adjustCachedDirSize(worktreesDir, -bytes);
+  else forgetDirSize(worktreesDir);
 }
 
 function defaultReclaim(project: GuardProject, ids: readonly string[], opts: { diskShort: boolean }): Promise<string[]> {
@@ -252,7 +258,7 @@ export async function runDiskGuard(deps: DiskGuardDeps): Promise<DiskGuardPass> 
     ...(tightest ? { freeBytes: tightest.freeBytes, totalBytes: tightest.totalBytes } : {}),
     ...(worktreesBytes !== undefined ? { worktreesBytes } : {}),
     ...(reclaimed.length > 0 ? { lastAction: { at, reclaimed: reclaimed.length, ...(freedBytes !== undefined ? { freedBytes } : {}) } } : {}),
-    ...(triggered() ? { warning: diskGuardWarning(worktreesBytes) } : {}),
+    ...(triggered() ? { warning: diskGuardWarning(worktreesBytes, reclaimed.length) } : {}),
   };
   return { reclaimed, status };
 }
