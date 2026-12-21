@@ -116,6 +116,10 @@ export function RoutineMarksProvider({ routines, goalId, onFocus, children }: {
   const marks = useMemo(() => routineMarks(routines), [routines])
   const titles = useMemo(() => new Map(routines.map((routine) => [routine.id, routine.title])), [routines])
   const focus = chosen?.goalId === goalId && marks.has(chosen.id) ? chosen.id : null
+  useEffect(() => {
+    const target = hover.get()
+    if (target && !marks.has(target.id)) hover.set(null)
+  }, [hover, marks])
   const value = useMemo<RoutineMarksValue>(() => ({
     marks,
     titles,
@@ -135,10 +139,11 @@ export function RoutineMarksProvider({ routines, goalId, onFocus, children }: {
  * another one (its rows stay bright, the rest step back). Re-renders only when that answer changes.
  */
 export function useRoutineHover(id: string | undefined): 'lit' | 'faded' | null {
-  const { hover } = useRoutineMarks()
+  const { hover, marks } = useRoutineMarks()
   const read = () => {
     const target = hover.get()
-    if (!target || !id) return null
+    // A card unmounted under the pointer never sends its mouseleave: ignore a routine that left.
+    if (!target || !id || !marks.has(target.id)) return null
     if (target.id === id) return 'lit'
     return target.from === 'card' ? 'faded' : null
   }

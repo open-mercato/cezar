@@ -79,4 +79,18 @@ describe('routine markers in the goal log', () => {
     fireEvent.mouseEnter(rows()[0]!)
     expect(rows().map((row) => row.dataset.hover)).toEqual(['lit', undefined, undefined, 'lit'])
   })
+
+  it('drops a card hover when that routine leaves, so no row stays faded', () => {
+    function Card() {
+      const { hover } = useRoutineMarks()
+      return <div data-testid="card" onMouseEnter={() => hover.set({ id: DEPS.id, from: 'card' })} />
+    }
+    const tree = (routines: Routine[]) => <MemoryRouter><RoutineMarksProvider routines={routines} goalId="g1"><Card /><Log runs={RUNS.filter((entry) => entry.routine.id !== DEPS.id)} /></RoutineMarksProvider></MemoryRouter>
+    const view = render(tree([API, WEB, DEPS]))
+    fireEvent.mouseEnter(screen.getByTestId('card'))
+    expect(rows().map((row) => row.dataset.hover)).toEqual(['faded', 'faded', 'faded'])
+    // Removed from its own card: the card unmounts under the pointer and never sends mouseleave.
+    view.rerender(tree([API, WEB]))
+    expect(rows().map((row) => row.dataset.hover)).toEqual([undefined, undefined, undefined])
+  })
 })
