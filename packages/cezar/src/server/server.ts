@@ -1590,6 +1590,7 @@ function withPromptTemplatesLock<T>(fn: () => Promise<T>): Promise<T> {
 const queryValue = z.union([z.string(), z.array(z.string()).transform((v) => v[0] as string)]).optional();
 
 const refreshQuery = z.object({ refresh: queryValue });
+const reviewCommentsQuery = z.object({ refresh: queryValue, head: z.string().min(1).max(255).optional() });
 const modelsRefreshQuery = queryValue.refine((v) => v === undefined || v === '1' || v === 'true');
 const waitQuery = z.object({ wait: queryValue });
 
@@ -9166,12 +9167,12 @@ export function createAppParts(deps: ServerDeps) {
     .get(
       '/github/prs/:number/review-comments',
       paramZodValidator(prChangesParams, { message: 'invalid pull request number' }),
-      queryZodValidator(refreshQuery),
+      queryZodValidator(reviewCommentsQuery),
       async (c) => {
         const { root: repoRoot } = c.get('project');
-        return c.json(
-          await fetchGithubReviewComments(repoRoot, c.req.valid('param').number, c.req.valid('query').refresh === '1'),
-        );
+        const { refresh, head } = c.req.valid('query');
+        // `head`: a PR the task only declared; its comments are fetched only when that is its head.
+        return c.json(await fetchGithubReviewComments(repoRoot, c.req.valid('param').number, refresh === '1', head));
       },
     )
     // A reply in one of those threads, typed in the Changes tab and posted with the user's own `gh`.
