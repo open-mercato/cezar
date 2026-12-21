@@ -93,6 +93,8 @@ export function buildConverterPrompt(input: BuildConverterPromptInput): string {
     '- Prefer one inline command up to 4,000 characters. Write a file only when the script is longer.',
     '  If you do, put it in `.ai/cezar/scripts/<routine-slug>.sh` in your worktree, keep it',
     '  POSIX-sh or bash, and name it in the command so its contents are pinned on approval.',
+    '  When the change is applied, cezar moves it into its scripts store and the command becomes',
+    '  `bash "$CEZ_SCRIPTS_DIR/<project>/<file>"`, so it does not need to be merged.',
     '- Read only what the runs already read. Do not add network calls, credentials, or writes that',
     '  the agent did not make. Put no secret value in the script or its env. Read secrets from the',
     '  environment the runs already had.',

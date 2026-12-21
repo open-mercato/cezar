@@ -1181,6 +1181,24 @@ describe('automation API — conversion to script', () => {
       expect(((await waiting.json()) as { error: string }).error).toContain('release-digest.sh');
     });
 
+    it('applies a script that never landed from the converter’s worktree into the scripts store', async () => {
+      seed();
+      const app = server();
+      const inner = '.ai/cezar/scripts/release-digest.sh';
+      const { put, runId } = await startAndPropose(app, {
+        scriptFiles: [{ path: inner, branch: 'cez/converter' }],
+        change: { prepare: { run: `bash ${inner}`, output: 'text', agentWhen: 'always' }, prompt: 'Summarise:\n{{script.output}}', schedules: [{ type: 'cron', expr: '0 9 * * 1-5' }] },
+      });
+      expect(put.status).toBe(200);
+      const copy = join(root, '.ai/cezar/worktrees', runId, inner);
+      mkdirSync(dirname(copy), { recursive: true });
+      writeFileSync(copy, 'echo "release"\n');
+      const applied = await apiRequest(app, `${base}/proposal/apply`, json({}));
+      expect(applied.status).toBe(200);
+      const { automation } = (await applied.json()) as { automation: { prepare: { run: string } } };
+      expect(automation.prepare.run).toMatch(/^bash "\$CEZ_SCRIPTS_DIR\/[^/]+\/release-digest\.sh"$/);
+    });
+
     it('reverts both sides from the replacement routine, unlinks it from the goal, and leaves a paused job paused', async () => {
       const managers = seed({ enabled: false });
       const goal = new GoalsStore(() => {}).create('m1', { title: 'Keep releases visible' }, at());

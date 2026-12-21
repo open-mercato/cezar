@@ -164,6 +164,8 @@ import { PrepareLifecycle, samePrepareRun, sweepPreparePreviews } from '../autom
 import { combineRoutines } from '../automations/combine.ts';
 import { routineIdOf, type CombineGoalRoutinesInput, type CombineGoalRoutinesResponse } from '@open-mercato/cezar-contract';
 import { AGENT_HEADER, fromAgent, prepareAutomationRoutes, SCRIPT_REMOTE_REFUSAL } from './prepare-automation-routes.ts';
+import { routineScriptsRoutes, scriptAuthor, type RoutineScriptsRoutes } from './routine-scripts-routes.ts';
+import { adoptPrepareScripts, runsProjectScript } from '../automations/script-store.ts';
 import type { ConverterRunContext } from '../automations/conversion-prompt.ts';
 import { automationConversionRoutes, type AutomationConversionApp, CONVERTER_WRITE_REFUSAL, isConverterRequest, RUN_HEADER } from './automation-conversion-routes.ts';
 import { AutomationConversionStore, JobConversionHosts } from '../automations/conversion-store.ts';
@@ -1913,6 +1915,14 @@ export function createAppParts(deps: ServerDeps) {
   const scriptBaseRef = async (project: ProjectContext) => prepareBaseRef(project.root, (await loadConfig(project.root)).baseBranch);
   const approveScript = async (project: ProjectContext, prepare: Parameters<typeof pinPrepare>[0]) =>
     pinPrepare(prepare, project.root, prepare.cwd === 'worktree' ? await scriptBaseRef(project) : undefined);
+  /** The project's folder in the routine scripts store: its registry id, the boot project's real one. */
+  const scriptProjectKey = async (project: ProjectContext) => (project === bootContext ? await resolveBootProject() : project.id);
+  /** A routine never runs a script from a checkout's `.ai/cezar/` or a task worktree: it moves into the store. */
+  const adoptScripts = async <P extends Parameters<typeof pinPrepare>[0]>(project: ProjectContext, prepare: P, agentHeader: string | undefined): Promise<P> => {
+    if (!runsProjectScript(prepare.run, project.root)) return prepare;
+    const adopted = await adoptPrepareScripts(prepare, { root: project.root, project: await scriptProjectKey(project), author: scriptAuthor(agentHeader) });
+    return { ...prepare, run: adopted.prepare.run };
+  };
   // Account management needs the machine; a phone gets only the managed subset below.
   // One read of the boundary for both closures below (relay/authorization.test.ts counts them).
   const accountsAllowed = () => agentAccountsEnabled(process.env, bindHost);
@@ -5561,6 +5571,9 @@ export function createAppParts(deps: ServerDeps) {
   const automationsRoutes = new Hono<ProjectApiEnv>()
     .use('/automations', requireAutomations)
     .use('/automations/*', requireAutomations)
+    // The routine scripts store (`routine-scripts-routes.ts`) is mounted after this table.
+    .use('/routine-scripts', requireAutomations)
+    .use('/routine-scripts/*', requireAutomations)
     .use('/automations', async (c, next) => {
       if (c.req.method !== 'GET' && c.req.method !== 'HEAD') {
         if (isConverterRequest(c.get('project'), c.req.header(RUN_HEADER))) {
@@ -5748,7 +5761,8 @@ export function createAppParts(deps: ServerDeps) {
         if (enable && fromAgent(c.req.header(AGENT_HEADER))) return c.json({ error: SCRIPT_AGENT_REFUSAL }, 409);
       }
       try {
-        const prepare = input.prepare && enable ? await approveScript(c.get('project'), input.prepare) : input.prepare;
+        const adopted = input.prepare ? await adoptScripts(c.get('project'), input.prepare, c.req.header(AGENT_HEADER)) : undefined;
+        const prepare = adopted && enable ? await approveScript(c.get('project'), adopted) : adopted;
         const automation = automationStore.create(
           { ...input, ...(prepare ? { prepare } : {}), kind, enabled: enable === true },
           undefined,
@@ -5826,9 +5840,14 @@ export function createAppParts(deps: ServerDeps) {
       const { expectedRevision, startFromNow, ...sent } = parsed.data;
       // A routine across projects keeps its per-item tasks through an editor that does not know them (spec 2026-12-16).
       const fanOut = current.prepare?.fanOut;
-      const body = sent.prepare && fanOut && sent.prepare.fanOut === undefined
+      const kept = sent.prepare && fanOut && sent.prepare.fanOut === undefined
         ? { ...sent, prepare: { ...sent.prepare, fanOut, output: 'json' as const, ...(current.prepare?.maxItemsPerRound ? { maxItemsPerRound: current.prepare.maxItemsPerRound } : {}) } }
         : sent;
+      let body = kept;
+      if (kept.prepare && scriptWritesAllowed()) {
+        try { body = { ...kept, prepare: await adoptScripts(c.get('project'), kept.prepare, c.req.header(AGENT_HEADER)) }; }
+        catch (error) { return c.json({ error: error instanceof Error ? error.message : String(error) }, 400); }
+      }
       // Prepare scripts (spec 2026-12-15-automation-prepare-scripts § Safety): only the local cockpit
       // writes one; enabling or changing an enabled one approves it as it is now, pinning its files.
       const prepareChanged = canonicalJson(body.prepare ?? null) !== canonicalJson(current.prepare ? withoutPins(current.prepare) : null);
@@ -12349,7 +12368,14 @@ export function createAppParts(deps: ServerDeps) {
     v1,
     workspaceV1,
     prepareV1: prepareAutomationRoutes(scriptWritesAllowed, scriptBaseRef, prepareLifecycle, automationContextById, () => deps.apiUrl?.() ?? process.env.CEZ_API_URL),
+    // Typed by name: inlining this family pushes createAppParts past TS7056.
+    scriptsV1: routineScriptsRoutes({
+      scriptWritesAllowed, scriptBaseRef, lifecycle: prepareLifecycle, otherProject: automationContextById,
+      projectKey: scriptProjectKey,
+      onChanged: (project, automationId, revision) => { emitAutomationChange(project, automationId, revision); automationsChanged(); },
+    }) as RoutineScriptsRoutes,
     conversionV1: automationConversionRoutes({
+      adoptScripts: (project, prepare, by) => adoptScripts(project, prepare, by),
       scriptWritesAllowed,
       timeZone: localTimeZone,
       otherProject: automationContextById,
@@ -12495,6 +12521,7 @@ type ProjectV1Schema = SchemaOf<AppParts['v1']>;
 type WorkspaceV1Schema = SchemaOf<AppParts['workspaceV1']>;
 type PrepareV1Schema = SchemaOf<ReturnType<typeof prepareAutomationRoutes>>;
 type ConversionV1Schema = SchemaOf<ReturnType<typeof automationConversionRoutes>>;
+type ScriptsV1Schema = SchemaOf<RoutineScriptsRoutes>;
 
 /**
  * The mounted HTTP app type: `v1` under both `/api/v1/p/:projectId` and `/api/v1`, plus
@@ -12509,12 +12536,14 @@ export type ServerApp = Hono<
   | PrefixSchema<PrepareV1Schema, typeof V1_PREFIX>
   | PrefixSchema<ConversionV1Schema, typeof V1_SCOPED_PREFIX>
   | PrefixSchema<ConversionV1Schema, typeof V1_PREFIX>
+  | PrefixSchema<ScriptsV1Schema, typeof V1_SCOPED_PREFIX>
+  | PrefixSchema<ScriptsV1Schema, typeof V1_PREFIX>
   | PrefixSchema<WorkspaceV1Schema, typeof V1_PREFIX>,
   '/'
 >;
 
 export function createApp(deps: ServerDeps): ServerApp {
-  const { app, v1, workspaceV1, prepareV1, conversionV1, finish } = createAppParts(deps);
+  const { app, v1, workspaceV1, prepareV1, conversionV1, scriptsV1, finish } = createAppParts(deps);
   const routed = app
     .route(V1_SCOPED_PREFIX, v1)
     .route(V1_PREFIX, v1)
@@ -12522,6 +12551,8 @@ export function createApp(deps: ServerDeps): ServerApp {
     .route(V1_PREFIX, prepareV1)
     .route(V1_SCOPED_PREFIX, conversionV1)
     .route(V1_PREFIX, conversionV1)
+    .route(V1_SCOPED_PREFIX, scriptsV1)
+    .route(V1_PREFIX, scriptsV1)
     .route(V1_PREFIX, workspaceV1);
   finish(routed);
   return routed as unknown as ServerApp;
