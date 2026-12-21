@@ -164,7 +164,40 @@ describe('drafts-extract: stored review previews', () => {
     it('borrows nothing when the number names PRs in two repositories', async () => {
       const a = run({ id: 'a', asks: [taskCard({ preview: PREVIEW })] });
       const b = run({ id: 'b', referencedPullRequestUrl: 'https://github.com/other-org/gadget/pull/12', asks: [taskCard({ preview: { ...PREVIEW, prUrl: 'https://github.com/other-org/gadget/pull/12' } })] });
-      expect(await askWithTaskDrafts(prCard, [{ projectId: 'acme', dataDir, runs: () => [a, b] }])).toBe(prCard);
+      expect(await askWithTaskDrafts(prCard, [{ projectId: 'acme', dataDir, runs: () => [a, b] }])).toEqual({ ...prCard, draftsLookup: 'ambiguous' });
+    });
+
+    it('never borrows newer drafts from a run that records the number without its repository', async () => {
+      const mine = run({ id: 'mine', asks: [taskCard({ preview: { kind: 'review', body: 'Drafts for this repository.\n', items: ITEMS }, askedAt: '2026-01-02T04:00:00.000Z' })] });
+      // The same number in another project's repository, known only as "#12": no URL, no repository.
+      const bare = run({
+        id: 'bare', referencedPullRequestUrl: undefined, markerRefs: { pr: 12 },
+        asks: [taskCard({ preview: { kind: 'review', body: 'Drafts for another repository.\n', items: ITEMS }, askedAt: '2026-01-02T05:00:00.000Z' })],
+      });
+      const sources = [{ projectId: 'acme', dataDir, runs: () => [mine] }, { projectId: 'other', dataDir, runs: () => [bare] }];
+      const recovered = await askWithTaskDrafts(prCard, sources);
+      expect(recovered.preview).toMatchObject({ body: 'Drafts for this repository.\n', report: 'acme/mine', prUrl: PR_URL });
+      expect(await askWithTaskDrafts(prCard, [sources[1]!])).toBe(prCard);
+    });
+
+    it('reads a blind card’s drafts once, not on every read of it', async () => {
+      put('runs/memo.ndjson', event(JUDGE, 1));
+      const review = run({ id: 'memo', graphState: { loops: {}, taken: [], outputs: { judge: { verdict: 'changes', summary: JUDGE } } } });
+      const sources = [{ projectId: 'acme', dataDir, runs: () => [review] }];
+      const first = await askWithTaskDrafts(prCard, sources);
+      expect(first.preview).toMatchObject({ report: 'acme/memo' });
+      const opened = vi.mocked(open).mock.calls.length;
+      expect(opened).toBeGreaterThan(0);
+      expect((await askWithTaskDrafts(prCard, sources)).preview).toEqual(first.preview);
+      expect(vi.mocked(open).mock.calls.length).toBe(opened);
+    });
+
+    it('drops a stored lookup verdict and finds the drafts once the number is unambiguous', async () => {
+      const review = run({ id: 'again', asks: [taskCard({ preview: PREVIEW })] });
+      const stale = { ...prCard, draftsLookup: 'ambiguous' as const };
+      const recovered = await askWithTaskDrafts(stale, [{ projectId: 'acme', dataDir, runs: () => [review] }]);
+      expect(recovered.draftsLookup).toBeUndefined();
+      expect(recovered.preview).toMatchObject({ report: 'acme/again', prUrl: PR_URL });
     });
   });
 
