@@ -3928,6 +3928,27 @@ describe('ManagerEngine', () => {
       await engine.decide(id, proposed.actionId, 'approve');
       expect(backend.open.at(-1)?.sent).toHaveLength(2);
       expect(actions(id)[0]).toMatchObject({ status: 'failed', result: expect.stringContaining('claude.ai Google Calendar is temporarily unavailable') });
+      // The last attempt confirmed it: no stale `pending` entry is left to wait for next time.
+      expect(store.state(id).connectors?.claudeAiAbsentAt).toEqual(expect.any(String));
+      expect(store.state(id).connectors?.servers.map((server) => server.key)).toEqual(['local']);
+    });
+
+    it('after a confirmed absence, the next approved call fails at once without retrying', async () => {
+      const engine = makeEngine({ connectorLoadWaitMs: 0 });
+      const id = await granted(engine, { [CAL]: { level: 'write' } });
+      const propose = async () => {
+        const proposed = await engine.propose(id, { action: { type: 'connector-call', connector: CAL, tool: 'create_event', args: createArgs } });
+        if ('error' in proposed) throw new Error(proposed.error);
+        return proposed.actionId;
+      };
+      const first = await propose();
+      backend.scripts.push({ hold: true, play: bare, next: [bare, bare] });
+      await engine.decide(id, first, 'approve');
+      const second = await propose();
+      backend.scripts.push({ hold: true, play: bare, next: [bare, bare] });
+      await engine.decide(id, second, 'approve');
+      expect(backend.open.at(-1)).toMatchObject({ interrupted: true, sent: [] });
+      expect(store.message(id, second)).toMatchObject({ status: 'failed', result: expect.stringContaining('temporarily unavailable') });
     });
 
     it('the probe asks once more when the first init came before the claude.ai connectors', async () => {
@@ -3937,6 +3958,39 @@ describe('ManagerEngine', () => {
       await engine.refreshConnectors(id);
       expect(backend.open.at(-1)?.sent).toEqual(['Reply with OK.']);
       expect(store.state(id).connectors?.servers.map((server) => [server.key, server.status])).toEqual([[CAL, 'connected'], ['claude_ai_Gmail', 'connected']]);
+    });
+
+    it('a Refresh after a confirmed absence still waits once, and finds a connector added since', async () => {
+      const engine = makeEngine({ connectorLoadWaitMs: 0 });
+      const id = await create(engine, 0);
+      backend.scripts.push({ hold: true, play: bare, next: [bare] });
+      await engine.refreshConnectors(id);
+      expect(backend.open.at(-1)?.sent).toEqual(['Reply with OK.']);
+      expect(store.state(id).connectors?.claudeAiAbsentAt).toEqual(expect.any(String));
+      // A person asked again: the absence must not stop the probe at an init sent before the list loaded.
+      backend.scripts.push({ hold: true, play: bare, next: [init()!] });
+      await engine.refreshConnectors(id);
+      expect(backend.open.at(-1)?.sent).toEqual(['Reply with OK.']);
+      expect(store.state(id).connectors?.claudeAiAbsentAt).toBeUndefined();
+      expect(store.state(id).connectors?.servers.map((server) => server.key)).toEqual([CAL, 'claude_ai_Gmail']);
+    });
+
+    it('through the dry-run CLI: every message gets its own init, so connectors that load late are seen', async () => {
+      vi.stubEnv('CEZ_MOCK_CONNECTOR_LATE', '1');
+      try {
+        const mockBin = fileURLToPath(new URL('../../scripts/mock-claude.mjs', import.meta.url));
+        const engine = makeEngine({ connectorLoadWaitMs: 0, runnerFor: () => new ClaudeCliRunner({ bin: mockBin, timeoutMs: 60_000 }) });
+        const id = await create(engine, 0);
+        await engine.update(id, { connectors: { [CAL]: { level: 'write' } } });
+        await engine.refreshConnectors(id);
+        expect(store.state(id).connectors?.servers.map((server) => [server.key, server.status])).toEqual([[CAL, 'connected']]);
+        const proposed = await engine.propose(id, { action: { type: 'connector-call', connector: CAL, tool: 'create_event', args: createArgs } });
+        if ('error' in proposed) throw new Error(proposed.error);
+        await engine.decide(id, proposed.actionId, 'approve');
+        expect(store.message(id, proposed.actionId)).toMatchObject({ status: 'done', result: expect.stringContaining('Created event (dry run)') });
+      } finally {
+        vi.unstubAllEnvs();
+      }
     });
 
     it('a grant revoked while the card waited fails it without calling anything', async () => {

@@ -118,6 +118,7 @@ const stateSchema = z
       .object({
         observedAt: z.string(),
         servers: z.array(z.object({ key: z.string(), name: z.string(), status: z.string(), tools: z.array(z.string()) })),
+        claudeAiAbsentAt: z.string().optional().catch(undefined),
       })
       .optional()
       .catch(undefined),
