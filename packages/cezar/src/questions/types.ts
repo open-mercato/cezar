@@ -29,7 +29,8 @@ export interface QuestionProvider {
 
 export interface AnswerOptions {
   reactivate?: boolean;
-  /** Typed by the user in the cockpit, not relayed by a manager (resets the low-disk retry cap). */
+  /** Sent without a manager header, so not relayed by a manager (resets the low-disk retry cap).
+   *  A local caller hitting the route directly counts too: it is no proof a person typed it. */
   userTurn?: boolean;
 }
 

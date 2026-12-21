@@ -7240,7 +7240,9 @@ export function createAppParts(deps: ServerDeps) {
           ...(parsed.data.freshContext ? { freshContext: true } : {}),
           // The user's own Continue: answers its card, or flags open cards as replied in chat.
           reply: parsed.data.askRequestId ? { askRequestId: parsed.data.askRequestId } : {},
-          // Typed in the cockpit, not forwarded by a manager (resets the low-disk retry cap).
+          // Typed in the cockpit, not forwarded by a manager (resets the low-disk retry cap). "User
+          // turn" means "no manager header": a local caller hitting the route directly counts too,
+          // so it is no proof a person typed it.
           ...(!isManagerRequest(c) ? { userTurn: true } : {}),
         });
         if (!result.ok) return c.json({ error: result.error }, 409);
@@ -11192,6 +11194,7 @@ export function createAppParts(deps: ServerDeps) {
       const card = reviewPublishChoice(text) || forYou ? (await questionInbox.list()).open.find((item) => item.key === key || item.linked?.key === key) : undefined;
       if (reviewPublishChoice(text) && reviewChoiceNeedsChat(text, card?.preview)) return c.json({ error: REVIEW_CHAT_REQUIRED }, 409);
       const at = new Date().toISOString();
+      // `userTurn` = no manager header (see the Continue route): not proof a person typed it.
       const result = await questionInbox.answer(c.req.valid('param').key, text, { reactivate: reactivate === true, ...(!isManagerRequest(c) ? { userTurn: true } : {}) });
       if (!result.ok) return c.json({ error: result.error }, result.status);
       let actionId: string | undefined;

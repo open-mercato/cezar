@@ -428,5 +428,16 @@ export function isLowDiskRetryable(run: RunRecord, now: number): boolean {
   return Number.isFinite(at) && now - at < LOW_DISK_RETRY_WINDOW_MS;
 }
 
+/** A direct user turn is a fresh epoch for the retry cap, like `autoResumeAttempts`. True when it reset. */
+export function resetLowDiskRetriesOnUserTurn(
+  store: { getRun(id: string): RunRecord | undefined; updateRun(id: string, patch: Partial<RunRecord>): unknown },
+  runId: string,
+  userTurn: boolean | undefined,
+): boolean {
+  if (!userTurn || store.getRun(runId)?.lowDiskRetries === undefined) return false;
+  store.updateRun(runId, { lowDiskRetries: undefined });
+  return true;
+}
+
 /** Free space above the refusal floor before a refused task is retried. */
 export const RETRY_HEADROOM_BYTES = GIB;

@@ -58,7 +58,7 @@ import { inheritedEndpointEnvFilter, parentOnlyEnv } from '../core/agent-env.ts'
 import { apiKeyAccountState } from '../workspace/agent-api-keys.ts';
 import { isUsageExhaustion, parseUsageLimit } from '../core/usage-limit.ts';
 import { diskFullAgentErrorText, diskReclaimNote, ensureDiskRoom } from '../disk-space.ts';
-import { isLowDiskRetryable, LOW_DISK_RETRY_LIMIT, lowDiskRetryAllowed } from '../runs/disk-guard.ts';
+import { isLowDiskRetryable, LOW_DISK_RETRY_LIMIT, lowDiskRetryAllowed, resetLowDiskRetriesOnUserTurn } from '../runs/disk-guard.ts';
 import { cloneWorktreeDeps, depsCloneNote } from '../worktree-deps.ts';
 import { accountStateHint, classifyAgentFailure, isOauthRefreshRace, transientRetryCap, transientRetryDelayMs } from '../core/agent-failure-class.ts';
 import { reportAgentError } from '../runs/agent-error-telemetry.ts';
@@ -671,8 +671,9 @@ interface SendMessageOptions {
 interface ContinueRunOptions {
   /** The user's own Continue (the route): it answers `askRequestId`, or flags open cards as replied-in-chat. */
   reply?: { askRequestId?: string };
-  /** Typed by the user directly (cockpit Continue, a question answer), not forwarded by a manager
-   *  or restarted by cezar: a fresh epoch for the low-disk retry cap. */
+  /** A direct turn (cockpit Continue, a question answer) without a manager header, not forwarded by
+   *  a manager or restarted by cezar: a fresh epoch for the low-disk retry cap. Not proof a person
+   *  typed it — a local caller hitting the route directly counts too. */
   userTurn?: boolean;
   text?: string;
   images?: PastedContent[];
@@ -7604,11 +7605,7 @@ export class RunManager {
     internal: { freshSessionAllowed?: boolean } = {},
   ): { ok: boolean; error?: string } {
     const result = this.startContinuation(runId, opts, deferForCapacity, internal);
-    // A direct user turn is a fresh epoch for the low-disk retry cap, like `autoResumeAttempts`.
-    if (result.ok && opts.userTurn && this.store.getRun(runId)?.lowDiskRetries !== undefined) {
-      this.store.updateRun(runId, { lowDiskRetries: undefined });
-      this.lowDiskRetryNoted.delete(runId);
-    }
+    if (result.ok && resetLowDiskRetriesOnUserTurn(this.store, runId, opts.userTurn)) this.lowDiskRetryNoted.delete(runId);
     // Recorded only once accepted (a refused Continue answers nothing), and still before the
     // continuation's opening prompt lists the open cards: that prompt is built after its awaits.
     if (result.ok && opts.reply) this.noteAskReply(runId, opts.text ?? '', opts.reply.askRequestId);
