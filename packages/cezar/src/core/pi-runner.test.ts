@@ -216,7 +216,8 @@ describe('pi session input after child exit', () => {
       }) as unknown as ChildProcessWithoutNullStreams;
       const stdout = child.stdout as PassThrough;
       spawnHook.override = () => child;
-      const session = new PiRunner({ bin: 'pi', timeoutMs: 0 }).startSession({
+      // Never the host's pi: startSession probes `pi --help` for real.
+      const session = new PiRunner({ bin: join(tmpdir(), 'cez-no-such-pi'), timeoutMs: 0 }).startSession({
         userPrompt: 'do it', cwd: process.cwd(),
       });
       let resultSettled = false;

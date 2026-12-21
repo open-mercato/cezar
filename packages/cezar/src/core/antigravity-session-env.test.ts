@@ -50,7 +50,7 @@ describe('antigravity status probe (#2937)', () => {
       if (exe === 'agy' && args[0] === 'models') seen.push(e);
       return { stdout: '', stderr: '', exitCode: 0 };
     };
-    await new ProviderAuthService({ runCommand, env, platform }).status();
+    await new ProviderAuthService({ runCommand, env, platform, probeJunie: async () => ({ connected: false, notInstalled: true }) }).status();
     return seen;
   };
   it('runs `agy models` with SSH_TTY when the unified token is the only sign-in, and never on macOS', async () => {
