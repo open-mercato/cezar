@@ -11,6 +11,7 @@ import {
   DiskGuard,
   diskGuardWarning,
   freeFloorBytes,
+  isLowDiskRetryable,
   nextGuardCandidate,
   runDiskGuard,
   type DiskGuardDeps,
@@ -82,6 +83,29 @@ describe('freeFloorBytes', () => {
     expect(freeFloorBytes(20 * GIB, DEFAULTS)).toBe(2 * GIB);
     expect(freeFloorBytes(100 * GIB, { ...DEFAULTS, minFreeGb: 0 })).toBe(10 * GIB);
     expect(freeFloorBytes(100 * GIB, { ...DEFAULTS, minFreePercent: 0, minFreeGb: 0 })).toBeUndefined();
+  });
+});
+
+describe('freeFloorBytes with automatic low-disk reclaim', () => {
+  it('raises the floor to the refusal floor plus the margin, even with both thresholds off', () => {
+    // 1 GiB refusal floor + 4 GiB margin on a large disk.
+    expect(freeFloorBytes(100 * GIB, { ...DEFAULTS, minFreeGb: 2, lowDiskFloor: true })).toBe(5 * GIB);
+    expect(freeFloorBytes(100 * GIB, { minFreePercent: 0, minFreeGb: 0, maxWorktreesGb: 0, lowDiskFloor: true })).toBe(5 * GIB);
+    expect(freeFloorBytes(100 * GIB, { ...DEFAULTS, minFreeGb: 20, lowDiskFloor: true })).toBe(10 * GIB);
+  });
+});
+
+describe('isLowDiskRetryable', () => {
+  const now = Date.parse('2026-11-19T12:00:00Z');
+  const refused = 'step "task" failed: claude: cannot start — only 700 MB free on the disk holding /repo. Please free space';
+  it('picks a recent failed, unarchived run a low-disk refusal stopped', () => {
+    expect(isLowDiskRetryable(run('a', 'failed', '', { error: refused, finishedAt: '2026-11-19T10:00:00Z' }), now)).toBe(true);
+  });
+  it('leaves other failures, archived, old and non-failed runs alone', () => {
+    expect(isLowDiskRetryable(run('a', 'failed', '', { error: 'boom', finishedAt: '2026-11-19T10:00:00Z' }), now)).toBe(false);
+    expect(isLowDiskRetryable(run('a', 'failed', '', { error: refused, archived: true, finishedAt: '2026-11-19T10:00:00Z' }), now)).toBe(false);
+    expect(isLowDiskRetryable(run('a', 'failed', '', { error: refused, finishedAt: '2026-11-01T10:00:00Z' }), now)).toBe(false);
+    expect(isLowDiskRetryable(run('a', 'waiting', '', { error: refused, finishedAt: '2026-11-19T10:00:00Z' }), now)).toBe(false);
   });
 });
 
@@ -258,6 +282,45 @@ describe('runDiskGuard', () => {
 });
 
 describe('DiskGuard', () => {
+  it('reclaimFor removes the oldest finished trees until the target is free, skipping a refused run, and reports what it freed', async () => {
+    const refused = run('refused', 'failed', '2026-01-01T00:00:00Z', { error: 'worktree: cannot start — only 1 MB free on the disk holding /repo' });
+    const w = world({
+      runs: [refused, run('old', 'done', '2026-02-01T00:00:00Z'), run('mid', 'done', '2026-03-01T00:00:00Z'), run('new', 'done', '2026-04-01T00:00:00Z'), run('live', 'running', '2026-01-01T00:00:00Z')],
+      sizes: { refused: 9 * GIB, old: 2 * GIB, mid: 2 * GIB, new: 2 * GIB, live: 9 * GIB },
+      freeBytes: 0.5 * GIB,
+      thresholds: { minFreePercent: 0, minFreeGb: 0, maxWorktreesGb: 0 },
+    });
+    const size = vi.fn(w.deps.size!);
+    const guard = new DiskGuard({ ...w.deps, size }, 60_000);
+    const result = await guard.reclaimFor('/repo', 3 * GIB);
+    expect(w.reclaimCalls).toEqual(['old', 'mid']);
+    expect(result).toEqual({ removed: 2, freedBytes: 4 * GIB });
+    expect(size).not.toHaveBeenCalled();
+    expect(guard.status().lastAction?.reclaimed).toBe(2);
+  });
+
+  it('reclaimFor and the periodic pass remove nothing when automatic reclaim is off', async () => {
+    const w = world({ runs: [run('a', 'done', '2026-01-01T00:00:00Z')], sizes: { a: 2 * GIB }, freeBytes: 0.5 * GIB });
+    const retry = vi.fn(() => 0);
+    const guard = new DiskGuard({ ...w.deps, autoReclaim: async () => false, open: async () => ({ ...(await w.deps.open('p'))!, retryLowDiskRefused: retry }) }, 60_000);
+    expect(await guard.reclaimFor('/repo', 5 * GIB)).toBeUndefined();
+    const pass = await guard.runOnce();
+    expect(w.reclaimCalls).toEqual([]);
+    expect(pass.status.warning).toBeDefined();
+    expect(retry).not.toHaveBeenCalled();
+  });
+
+  it('retries refused tasks after a periodic pass leaves room above the floor, not before', async () => {
+    const w = world({ runs: [run('a', 'done', '2026-01-01T00:00:00Z')], sizes: { a: 6 * GIB }, freeBytes: 0.5 * GIB });
+    const retry = vi.fn(() => 1);
+    const project = { ...(await w.deps.open('p'))!, retryLowDiskRefused: retry };
+    const guard = new DiskGuard({ ...w.deps, open: async () => project }, 60_000);
+    await guard.reclaimFor('/repo', 5 * GIB);
+    expect(retry).not.toHaveBeenCalled();
+    await guard.runOnce();
+    expect(retry).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps the last action across passes that reclaim nothing, and stops its timer', async () => {
     const w = world({ runs: [run('a', 'done', '2026-01-01T00:00:00Z')], sizes: { a: GIB }, freeBytes: 4.5 * GIB });
     const guard = new DiskGuard(w.deps, 60_000);

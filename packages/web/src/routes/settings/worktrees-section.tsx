@@ -2,12 +2,13 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { FolderGit2Icon } from 'lucide-react'
 import { useState } from 'react'
 
-import { putConfig } from '@/api/client'
-import { queryKeys, useConfig } from '@/api/queries'
+import { putConfig, putWorkspaceConfig } from '@/api/client'
+import { queryKeys, useConfig, useWorkspaceConfig, workspaceQueryKeys } from '@/api/queries'
 import type { ConfigResponse, SetConfigInput } from '@open-mercato/cezar-api-client'
 import { CenteredState } from '@/components/centered-state'
 import { IntegerStepper } from '@/components/integer-stepper'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { Switch } from '@/components/ui/switch'
 import { toast } from '@/components/ui/toaster'
 import { LoadingState, SettingsSkeleton } from '@/components/loading-state'
 import { FormRow, SettingsCard, useSavedFlash } from './form-row'
@@ -177,6 +178,8 @@ function WorktreesForm({ config }: { config: ConfigResponse }) {
         </FormRow>
       </SettingsCard>
 
+      <AutoReclaimCard />
+
       <WorktreeLifecycleEditor config={config} />
 
       <SettingsCard
@@ -189,5 +192,43 @@ function WorktreesForm({ config }: { config: ConfigResponse }) {
         </div>
       </SettingsCard>
     </div>
+  )
+}
+
+/**
+ * Automatic reclaim on low disk: a WORKSPACE setting (`resources.autoReclaimOnLowDisk`), since the
+ * disk is shared by every project. Shown here because it is the automatic "Reclaim now".
+ */
+function AutoReclaimCard() {
+  const workspace = useWorkspaceConfig()
+  const queryClient = useQueryClient()
+  const [saved, flash] = useSavedFlash()
+  const save = useMutation({
+    mutationFn: (on: boolean) => putWorkspaceConfig({ resources: { autoReclaimOnLowDisk: on } }),
+    onSuccess: (result) => {
+      queryClient.setQueryData(workspaceQueryKeys.config, result)
+      flash()
+    },
+    onError: (error: Error) => toast(error.message, { tone: 'danger' }),
+  })
+  // Shipped ON: a server predating the key answers without it.
+  const on = workspace.data?.resources.autoReclaimOnLowDisk ?? true
+  return (
+    <SettingsCard id="low-disk" title="Low disk">
+      <FormRow
+        saved={saved}
+        htmlFor="worktrees-auto-reclaim"
+        label="Reclaim automatically when the disk runs low"
+        description="Before a task would be refused for a nearly full disk, and on the disk guard's regular check, cezar removes finished tasks' worktrees, oldest first, until there is room again. Branches are kept and Continue restores a tree; running, queued and waiting tasks, pinned tasks and trees with uncommitted or unpushed work are never touched. Tasks stopped for low disk are retried once there is room. Applies to every project. Off: tasks are refused as before, and Reclaim now stays manual."
+      >
+        <Switch
+          id="worktrees-auto-reclaim"
+          data-slot="worktrees-auto-reclaim"
+          checked={on}
+          disabled={workspace.isPending || save.isPending}
+          onCheckedChange={(next) => save.mutate(next)}
+        />
+      </FormRow>
+    </SettingsCard>
   )
 }

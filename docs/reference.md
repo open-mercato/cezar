@@ -1195,6 +1195,13 @@ running task. It checks at boot and every 10 minutes, and
 repo keys in Project settings → Worktrees and the workspace keys in Settings →
 Behaviour.
 
+With `resources.autoReclaimOnLowDisk` on (the default; Project settings →
+Worktrees → **Reclaim automatically when the disk runs low**), a task about to be
+refused for a nearly full disk first runs that same reclaim up to 4 GB above the
+refusal floor and notes "Freed … by removing N finished worktrees" in its history.
+The guard's regular check keeps that margin too, and a task that failed for low disk
+in the last 7 days is continued automatically once there is room (at most twice).
+
 An archived task is deleted after `archivedTaskDeleteDays`, counted from
 `archivedAt` (older records: `finishedAt`, else last activity): its record,
 event log, handoff, images, drafts, artifacts, dispatch files, worktree and branch. The branch is kept, and only the task

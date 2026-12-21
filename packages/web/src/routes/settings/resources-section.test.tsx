@@ -52,6 +52,7 @@ function serve(resources: Partial<WorkspaceConfigResponse['resources']> = {}) {
       stallTimeoutMinutes: 10,
       monitoringWakeIntervalMinutes: null,
       autoResumeOnUsageLimit: true,
+      autoReclaimOnLowDisk: true,
       memoryLimitMb: null,
       worktreeRetentionDefault: 10, worktreeIdleDaysDefault: 7, archivedTaskDeleteDaysDefault: 90, taskFinishDefault: 'stop', worktreeRemoveGraceHours: 24, runsKept: 300, automationRunsKept: 300, diskGuard: { minFreePercent: 10, minFreeGb: 5, maxWorktreesGb: 20 },
       ...resources,

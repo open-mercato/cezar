@@ -4,7 +4,7 @@ import { existsSync, realpathSync, type Dirent } from 'node:fs';
 import { lstat, open, readdir, readFile, rm, stat, unlink } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
 import { stripInheritedEndpointEnv } from './core/agent-env.ts';
-import { diskFloorRefusal } from './disk-space.ts';
+import { diskFloorRefusal, ensureDiskRoom } from './disk-space.ts';
 import { resolveTaskDiffBase } from './git-diff-base.ts';
 import { gitSingleFlight } from './git-single-flight.ts';
 import { PROVISION_SKILL_DIRS } from './skill-dirs.ts';
@@ -319,7 +319,9 @@ function canonicalPath(path: string): string {
 
 /** A checkout (and its lifecycle install) on a near-full disk dies half-written with ENOSPC —
  *  refuse up front with the same reclaim hint the agent spawn guard gives (9cdcedc3). */
-function refuseBelowDiskFloor(worktreePath: string): void {
+async function refuseBelowDiskFloor(worktreePath: string): Promise<void> {
+  // Reclaim finished trees first (disk-space.ts `ensureDiskRoom`); refuse only if still short.
+  await ensureDiskRoom(worktreePath);
   const refusal = diskFloorRefusal('worktree', worktreePath);
   if (refusal) throw new Error(refusal);
 }
@@ -422,7 +424,7 @@ async function materializeWorktree(
       }
       return {...worktreeInfo(byBranch.path, branch, base), materialized: false};
     }
-    refuseBelowDiskFloor(absolutePath);
+    await refuseBelowDiskFloor(absolutePath);
     const attach = await git(repoRoot, ['worktree', 'add', absolutePath, branch]);
     if (!attach.ok) {
       throw new Error(`git worktree reattach failed: ${attach.stderr.trim() || attach.stdout.trim()}`);
@@ -434,7 +436,7 @@ async function materializeWorktree(
   // the resolved ref explicitly. `git worktree add` otherwise writes branch.*
   // tracking keys to the repository-wide config when `base` is origin/<name>,
   // making concurrent task launches contend on the shared config.lock.
-  refuseBelowDiskFloor(absolutePath);
+  await refuseBelowDiskFloor(absolutePath);
   const create = await git(repoRoot, ['worktree', 'add', '--no-track', '-b', branch, absolutePath, base]);
   if (!create.ok) {
     throw new Error(`git worktree add failed: ${create.stderr.trim() || create.stdout.trim()}`);
