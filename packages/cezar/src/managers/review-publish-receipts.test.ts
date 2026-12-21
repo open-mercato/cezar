@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { managerMessageSchema, reviewCardMatchesGoal, type ManagerMessage } from '@open-mercato/cezar-contract';
+import { managerMessageSchema, REVIEW_HEAD_MOVED, reviewCardMatchesGoal, type ManagerMessage } from '@open-mercato/cezar-contract';
 import { createReviewPublishReceipts, unconfirmedReviewReceiptIds, type ReviewPublishDeps } from './review-publish-receipts.ts';
 import { verifyPublishedReview } from '../server/forge/review-publish-result.ts';
 
@@ -160,6 +160,24 @@ describe('review publish receipt', () => {
     expect(await createReviewPublishReceipts({ ...unrelated.deps, reviewTree }).mutate(scope, { operation: 'submit', answer: approval }))
       .toMatchObject({ status: 409, error: 'This card names more than one review. Open the latest card.' });
     expect(unrelated.deliver).not.toHaveBeenCalled();
+  });
+
+  it('pins drafts a dispatched child wrote, through its root’s PR pin, so a moved PR head is refused', async () => {
+    const reviewed = 'a'.repeat(40);
+    const moved = 'b'.repeat(40);
+    // Like the server's pin: the run's own PR pin, else its tree root's, else the drafted head.
+    const pins: Record<string, string | undefined> = { 'widget/root': moved, 'widget/child': undefined };
+    const pin = vi.fn<NonNullable<ReviewPublishDeps['pin']>>(async (_scope, report, hint) =>
+      ({ prUrl, headSha: pins[report] ?? (report === 'widget/child' ? pins['widget/root'] : undefined) ?? hint.headSha ?? moved, projectId: 'widget' }));
+    const reviewTree = async (ref: string) => (ref === 'widget/child' || ref === 'widget/root' ? 'widget/root' : undefined);
+    const { deps, deliver } = fixture();
+    const preview = { ...asked.ask!.preview!, report: 'widget/child', reviewHeadSha: reviewed };
+    deps.goalMessage = () => ({ ...asked, ask: { ...asked.ask!, about: [{ pr: 42 }, { task: 'widget/root' }], preview } });
+    deps.taskQuestions = async () => [];
+    expect(await createReviewPublishReceipts({ ...deps, pin, reviewTree }).mutate(scope, { operation: 'submit', answer: approval }))
+      .toMatchObject({ status: 409, error: REVIEW_HEAD_MOVED });
+    expect(pin).toHaveBeenCalledWith(scope, 'widget/child', expect.anything());
+    expect(deliver).not.toHaveBeenCalled();
   });
 
   it('refuses a linked draft with the same comments but a different pull request', async () => {

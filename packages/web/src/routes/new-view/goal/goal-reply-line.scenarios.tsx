@@ -53,6 +53,18 @@ const relayed = (): Decision => ({
     }],
   },
 }) as unknown as Decision
+// The same question with the PR in `about` only and the review task named in the text.
+const prOnly = (): Decision => ({
+  id: 'review-card-pr', seq: 3, at, kind: 'assistant', text: '', turn: 'chat', streaming: false, commands: [],
+  ask: {
+    about: [{ pr: PR }],
+    questions: [{
+      header: String(PR),
+      question: `What should happen with [[pr:${DESIGN_PROJECT}/${PR}]] and its review [[task:${REVIEW_TASK}]]?`,
+      options: [{ label: 'Show the drafts' }, { label: 'Leave it', description: 'You handle it from the task directly.' }],
+    }],
+  },
+}) as unknown as Decision
 const storedDrafts: QuestionItem = {
   key: `r:${DESIGN_PROJECT}:review-1:ask-1`, cardId: 'ask-1', askedAt: at, older: false,
   source: { kind: 'task', projectId: DESIGN_PROJECT, runId: 'review-1', title: 'Review the widget timer', status: 'waiting' },
@@ -83,6 +95,8 @@ export default defineScenarios({
     { id: 'merging', label: 'Merging', group: 'Propose merge', seed, render: () => <Card decision={merge({ status: 'running' })} /> },
     { id: 'refused', label: 'GitHub refused', group: 'Propose merge', seed, render: () => <Card decision={merge({ mergeError: { reason: 'Blocked: a review is required.', at } })} /> },
     { id: 'review-known-drafts', label: 'Drafts cezar holds', group: 'Review card', seed: withQuestions([storedDrafts]), render: () => <Card decision={relayed()} /> },
+    { id: 'review-pr-only-drafts', label: 'PR only, drafts found', group: 'Review card', seed, render: () => <Card decision={{ ...prOnly(), ask: { ...(prOnly() as unknown as { ask: object }).ask, preview: storedDrafts.preview } } as unknown as Decision} /> },
+    { id: 'review-pr-only-no-drafts', label: 'PR only, no drafts', group: 'Review card', seed: withQuestions([]), render: () => <Card decision={prOnly()} /> },
     { id: 'review-no-drafts', label: 'No drafts yet', group: 'Review card', seed: withQuestions([]), render: () => <Card decision={relayed()} /> },
   ],
 })

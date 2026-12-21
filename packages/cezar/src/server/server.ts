@@ -124,7 +124,7 @@ import { newViewSetupRoutes } from './new-view-setup-routes.ts';
 import { watchAutomationReports } from '../managers/automation-reports.ts';
 import { watchTaskReports } from '../managers/task-reports.ts';
 import { createManagerQuestionProvider, openAsk } from '../managers/questions.ts';
-import { bindReviewDraftHead, isReviewQuestion, readTaskDrafts } from '../runs/task-drafts.ts';
+import { bindReviewDraftHead, isReviewQuestion, readTaskDrafts, borrowsRootPin } from '../runs/task-drafts.ts';
 import { createTaskQuestionProvider } from '../runs/questions.ts';
 import { askAlreadyClosed, QUESTION_ALREADY_CLOSED, reviewAskIsSuccessor } from '../runs/task-asks.ts';
 import { createQuestionInbox } from '../questions/inbox.ts';
@@ -11601,7 +11601,11 @@ export function createAppParts(deps: ServerDeps) {
       const task = await reviewTask(scope.managerId, report);
       if (!task) return { error: 'The review task is unavailable.', missingTask: true };
       if (!reviewScopeAccess(scope, task.projectId)) return { error: 'The review’s project is unavailable or read-only.' };
-      return reviewPostingTask.bindTask(task, hint);
+      // The run's own PR wins; a dispatched child that records none reviewed its tree root's.
+      const rootId = task.run.dispatch?.rootRunId;
+      const tree = rootId && rootId !== task.run.id ? await reviewTask(scope.managerId, `${task.projectId}/${rootId}`) : undefined;
+      const root = tree && borrowsRootPin(task.run, tree.run) ? tree : undefined;
+      return reviewPostingTask.bindTask(root ?? task, hint);
     },
     locate: async (scope, hint, projectHint) => {
       let target = githubReviewPrRef(hint.url);

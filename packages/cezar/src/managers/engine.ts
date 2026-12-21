@@ -186,7 +186,7 @@ import { cachedGoalPrContext, loadGoalPrContext } from './goal-prs.ts';
 import { effectiveMergeProposals, goalRunRefs, withLandedChecklist } from './routines.ts';
 import { claudeAutoMemory, memoryCompaction, memoryResponse, persistMemoryResult, readMemory, removeMemoryEntry, renderMemory, setMemoryEntry, writeMemory, type MemoryFile } from './memory.ts';
 import { buildSnapshot, findRun, gateAttention, settledKey, openTaskAskId, prTie, runPrNumber, taskDetailRows, taskEventOf, type ManagerGithubFacts, type ManagerProjectSource, type TaskEvent } from './snapshot.ts';
-import { askWithTaskDrafts, isReviewQuestion, taskDraftReference, type DraftsSource } from '../runs/task-drafts.ts';
+import { askWithTaskDrafts, isReviewQuestion, prDraftReference, taskDraftReference, type DraftsSource } from '../runs/task-drafts.ts';
 import {
   ageLabel,
   cardHeaders,
@@ -2997,7 +2997,7 @@ export class ManagerEngine {
 
   private async relayedPreview(id: string, ask: ManagerAsk): Promise<ManagerAsk> {
     const manager = this.deps.store.get(id);
-    if (!manager || (!isReviewPreview(ask.preview) && !taskDraftReference(ask))) return ask;
+    if (!manager || (!isReviewPreview(ask.preview) && !taskDraftReference(ask) && prDraftReference(ask) === undefined)) return ask;
     try {
       return await askWithTaskDrafts(ask, draftsSources(await this.sources(manager)));
     } catch {
@@ -3013,7 +3013,7 @@ export class ManagerEngine {
       && message.askClosed?.reason === 'expired' && /^Task finished(?:, ready for review)?$/.test(message.askClosed.detail ?? '')
       && !message.ask.about?.some((ref) => 'task' in ref && ref.ask);
     const needsDrafts = (message: ManagerMessage): message is AskMessage =>
-      (openAsk(message) && !message.streaming && !message.reviewPublishReceipt && (taskDraftReference(message.ask) !== undefined
+      (openAsk(message) && !message.streaming && !message.reviewPublishReceipt && (taskDraftReference(message.ask) !== undefined || prDraftReference(message.ask) !== undefined
         || isReviewPreview(message.ask.preview))) || expiredReport(message);
     if (!manager || !messages.some(needsDrafts)) return [...messages];
     try {
