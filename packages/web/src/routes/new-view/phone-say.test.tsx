@@ -149,7 +149,7 @@ describe('PhoneSay', () => {
   it('asks in the sheet when it is unclear where the work goes, and sends only after a pick (item-7fb3fc)', async () => {
     routed({ target: target({ workspaceId: 'docs', workspaceName: 'Docs' }), sure: true, alternative: null, ask: { question: 'Where should “Improve the dashboard” go?', choices: [
       { label: 'Start a new goal', choice: 'new-goal' },
-      { label: 'Make it a quick task', choice: 'quick-task' },
+      { label: 'Add it to “Docs refresh”', choice: 'add-to-goal' },
     ] } })
     renderSay()
     openSheet()
@@ -159,10 +159,10 @@ describe('PhoneSay', () => {
     expect(api.sendManagerMessage).not.toHaveBeenCalled()
     expect(box().value).toBe('Improve the dashboard')
     const ask = screen.getByRole('group', { name: 'Where should “Improve the dashboard” go?' })
-    fireEvent.click(within(ask).getByRole('button', { name: 'Make it a quick task' }))
+    fireEvent.click(within(ask).getByRole('button', { name: 'Add it to “Docs refresh”' }))
     expect(api.sendManagerMessage).not.toHaveBeenCalled()
     await act(() => vi.advanceTimersByTimeAsync(4_000))
-    expect(api.sendManagerMessage).toHaveBeenCalledExactlyOnceWith('docs', 'Improve the dashboard', [], undefined, { propose: true, decide: { always: true, choice: 'quick-task' } })
+    expect(api.sendManagerMessage).toHaveBeenCalledExactlyOnceWith('docs', 'Improve the dashboard', [], undefined, { propose: true, decide: { always: true, choice: 'add-to-goal' } })
     expect(screen.queryByRole('group', { name: /Where should/ })).toBeNull()
   })
 

@@ -85,7 +85,7 @@ export function goalAttentionReason(
 
 export function goalSidebarAttention(attention: GoalSummary['attention'], actions: readonly GoalAction[]) {
   const cards = attention?.openCards ?? { questions: 0, approvals: 0 }
-  // Routine rows waiting on the user bold the goal too, from the same rule as its checklist line (item-e188be).
+  // Routine rows waiting on the user bold the goal too (item-e188be).
   const steps = attention?.routineSteps?.length ?? 0
   const reason = goalAttentionReason(actions, cards)
   return {

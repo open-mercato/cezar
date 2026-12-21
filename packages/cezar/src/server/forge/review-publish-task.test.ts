@@ -1,7 +1,8 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { formatPreviewKept, githubReviewPrRef, parsePreviewKept, type GithubReviewThreads } from '@open-mercato/cezar-contract';
 import type { ApprovedReview } from '../../managers/review-publish-receipts.ts';
@@ -113,7 +114,9 @@ describe('user-approved review posting action', () => {
     const project = { root: task.root, dataDir: task.dataDir, projectId: 'review-project' };
     await expect(posting.run(project, standalone, authorized)).resolves.toEqual({ reviewUrl, submittedAt: startedAt });
     await expect(posting.reconcile(project, standalone.receipt)).resolves.toEqual({ reviewUrl, submittedAt: startedAt });
-    await expect(posting.run({ ...task, projectId: project.projectId }, approval, authorized)).resolves.toMatchObject({ failure: 'ambiguous', retryable: false });
+    // A second copy of the same review on this commit shows the one GitHub has, never a duplicate.
+    const copy = { ...standalone, receipt: { ...standalone.receipt, attemptId: '9b1f2e3d-4c5a-4b6c-8d7e-0f1a2b3c4d5e' } };
+    await expect(posting.run(project, copy, authorized)).resolves.toEqual({ reviewUrl, submittedAt: startedAt });
     expect(posts()).toEqual([['github.com', 'POST', `${endpoint}/reviews`, { commit_id: head, event: 'APPROVE' }]]);
   });
 
@@ -201,11 +204,10 @@ describe('user-approved review posting action', () => {
     await expect(posting.run(task, approval, authorized)).resolves.toMatchObject({ reviewUrl });
     const standalone = {
       ...approval,
-      receipt: { ...approval.receipt, action: 'approve', projectId: 'review-project', commentCount: 0, report: undefined },
-      answer: 'Publish: Post selected\nPost items: none · state: approve · body: skip',
+      receipt: { ...approval.receipt, attemptId: '9b1f2e3d-4c5a-4b6c-8d7e-0f1a2b3c4d5e', projectId: 'review-project', report: undefined },
+      answer: approval.answer.split('\n').filter((line) => !line.startsWith('Resolve review threads')).join('\n'),
     } satisfies ApprovedReview;
-    await expect(posting.run({ root: task.root, dataDir: task.dataDir }, standalone, authorized))
-      .resolves.toMatchObject({ failure: 'ambiguous', retryable: false });
+    await expect(posting.run({ root: task.root, dataDir: task.dataDir }, standalone, authorized)).resolves.toMatchObject({ reviewUrl });
     expect(posts()).toHaveLength(3);
   });
 
@@ -239,7 +241,7 @@ describe('user-approved review posting action', () => {
     });
     await expect(posting.reconcile(task, approval.receipt)).resolves.toBeUndefined();
     const concurrent = { ...approval, receipt: { ...approval.receipt, attemptId: 'bd6a518a-9eba-4cab-b57e-d6f58a9138c1' } };
-    await expect(posting.run(task, concurrent, authorized)).resolves.toMatchObject({ retryable: false });
+    await expect(posting.run(task, concurrent, authorized)).resolves.toMatchObject({ failure: 'transient', error: expect.stringContaining('pending review') });
     expect(posts()).toHaveLength(2);
     confirmed();
     await expect(posting.reconcile(task, approval.receipt)).resolves.toEqual({ reviewUrl, submittedAt: startedAt, threads: { resolved: [], unconfirmed: [threadId] } });
@@ -608,9 +610,13 @@ describe('moved and closed pull requests', () => {
     expect(resume).not.toHaveBeenCalled();
     liveUrl = prUrl;
     await expect(posting.redo(task, receipt, authorized, resume)).resolves.toEqual({ headSha: newHead });
-    expect(resume).toHaveBeenCalledExactlyOnceWith({ prUrl, headSha: newHead });
-    await expect(posting.redo(task, receipt, authorized, resume)).resolves.toHaveProperty('error');
-    expect(resume).toHaveBeenCalledTimes(1);
+    expect(resume).toHaveBeenCalledExactlyOnceWith({ prUrl, headSha: newHead, fromHeadSha: movedApproval.receipt.headSha });
+    // Revise again after a failed revision: the same attempt continues the task again.
+    await expect(posting.redo(task, receipt, authorized, resume)).resolves.toEqual({ headSha: newHead });
+    expect(resume).toHaveBeenCalledTimes(2);
+    // Another attempt on this commit still meets the redo claim.
+    await expect(posting.redo(task, { ...receipt, attemptId: 'bd6a518a-9eba-4cab-b57e-d6f58a9138c1' }, authorized, resume)).resolves.toHaveProperty('error');
+    expect(resume).toHaveBeenCalledTimes(2);
     expect(posts()).toHaveLength(0);
   });
 
@@ -670,5 +676,161 @@ describe('moved and closed pull requests', () => {
       await posting.run(task, chosen, authorized);
       expect(posts()).toHaveLength(1);
     }
+  });
+});
+
+describe('an earlier try’s claim on the same commit never dead-ends a card (item-99a08a)', () => {
+  const other = '9b1f2e3d-4c5a-4b6c-8d7e-0f1a2b3c4d5e';
+  const claimFile = (dataDir: string, runId: string) => join(reviewPublishDir(dataDir, runId),
+    `${createHash('sha256').update(JSON.stringify([prUrl.toLowerCase(), head])).digest('hex')}.json`);
+  const leaveClaim = (dataDir: string, runId: string, claim: object, ageMs: number) => {
+    const file = claimFile(dataDir, runId);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, JSON.stringify(claim));
+    const at = new Date(Date.now() - ageMs);
+    utimesSync(file, at, at);
+    return file;
+  };
+
+  it('posts when the earlier try wrote nothing and GitHub has no review from it', async () => {
+    const { task, authorized, posting, posts, request } = fixture();
+    const fallback = request.getMockImplementation()!;
+    request.mockImplementation((...args) => {
+      if (args[1] === 'GET' && args[2] === 'user') return Promise.resolve(JSON.stringify({ login: 'fixture-user' }));
+      if (args[1] === 'GET' && args[2].startsWith(`${endpoint}/reviews?`)) return Promise.resolve('[]');
+      return fallback(...args);
+    });
+    leaveClaim(task.dataDir, task.run.id, { attemptId: other }, 15 * 60_000);
+    await expect(posting.run(task, approval, authorized)).resolves.toMatchObject({ reviewUrl });
+    expect(posts().filter(([, , path]) => path === `${endpoint}/reviews`)).toHaveLength(1);
+  });
+
+  it('shows the review GitHub accepted from a try that lost its answer, without posting again', async () => {
+    const { task, authorized, posting, posts, request } = fixture();
+    const fallback = request.getMockImplementation()!;
+    request.mockImplementation((...args) => {
+      if (args[1] === 'GET' && args[2] === 'user') return Promise.resolve(JSON.stringify({ login: 'fixture-user' }));
+      if (args[1] === 'GET' && args[2].startsWith(`${endpoint}/reviews?`)) {
+        return Promise.resolve(JSON.stringify([{ id: 77, state: 'CHANGES_REQUESTED', commit_id: head, submitted_at: new Date().toISOString(), user: { login: 'fixture-user' } }]));
+      }
+      return fallback(...args);
+    });
+    leaveClaim(task.dataDir, task.run.id, { attemptId: other }, 15 * 60_000);
+    await expect(posting.run(task, approval, authorized)).resolves.toMatchObject({ reviewUrl: `${prUrl}#pullrequestreview-77` });
+    expect(posts()).toHaveLength(0);
+  });
+
+  it('a claim GitHub no longer knows is cleared; a fresh one is another copy still posting', async () => {
+    const { task, authorized, posting, posts, request } = fixture();
+    const fallback = request.getMockImplementation()!;
+    let gone = false;
+    request.mockImplementation((...args) => {
+      if (args[1] === 'GET' && args[2] === `${endpoint}/reviews/88` && gone) {
+        gone = false;
+        return Promise.reject(new ReviewForgeHttpError('Not Found', 404));
+      }
+      return fallback(...args);
+    });
+    const file = leaveClaim(task.dataDir, task.run.id, { attemptId: other }, 1_000);
+    await expect(posting.run(task, approval, authorized)).resolves.toMatchObject({ failure: 'transient', retryable: true, error: expect.stringContaining('Another copy') });
+    expect(posts()).toHaveLength(0);
+    writeFileSync(file, JSON.stringify({ attemptId: other, reviewId: 88 }));
+    gone = true;
+    await expect(posting.run(task, approval, authorized)).resolves.toMatchObject({ reviewUrl });
+    expect(posts().filter(([, , path]) => path === `${endpoint}/reviews`)).toHaveLength(1);
+  });
+
+  it('a claim whose write may still be waiting out a rate limit stays busy', async () => {
+    const { task, authorized, posting, posts, request } = fixture();
+    const fallback = request.getMockImplementation()!;
+    request.mockImplementation((...args) => {
+      if (args[1] === 'GET' && args[2] === 'user') return Promise.resolve(JSON.stringify({ login: 'fixture-user' }));
+      if (args[1] === 'GET' && args[2].startsWith(`${endpoint}/reviews?`)) return Promise.resolve('[]');
+      return fallback(...args);
+    });
+    // Two rate-limit waits of up to two minutes each can delay that try's write past three minutes.
+    leaveClaim(task.dataDir, task.run.id, { attemptId: other }, 4 * 60_000);
+    await expect(posting.run(task, approval, authorized)).resolves.toMatchObject({ failure: 'transient', error: expect.stringContaining('Another copy') });
+    expect(posts()).toHaveLength(0);
+  });
+
+  it('a re-review claim from another copy still fences the old commit', async () => {
+    const { task, authorized, posting, posts } = fixture();
+    const file = leaveClaim(task.dataDir, task.run.id, { attemptId: other, kind: 'redo' }, 60 * 60_000);
+    await expect(posting.run(task, approval, authorized)).resolves.toMatchObject({ retryable: true, error: expect.stringContaining('re-review') });
+    expect(posts()).toHaveLength(0);
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ attemptId: other, kind: 'redo' });
+  });
+
+  it.each([true, false])('a pull request comment claim settles on the comment GitHub has (landed: %s)', async (landed) => {
+    const { task, authorized, posting, posts, request } = fixture();
+    const body = 'Summary the user skipped.\n\nOn sample.ts:9 (outdated)\n\nExact edited body.\n\nOn sample.ts:15 (outdated)\n\nSkipped draft.';
+    request.mockImplementation(async (_host, method, path) => {
+      if (method === 'GET' && path === endpoint) return JSON.stringify({ html_url: prUrl, state: 'closed', merged: false, head: { sha: newHead } });
+      if (method === 'GET' && path === 'user') return JSON.stringify({ login: 'fixture-user' });
+      if (method === 'GET' && path.startsWith(`${commentEndpoint}?since=`)) {
+        return JSON.stringify(landed ? [{ id: 72, html_url: commentUrl, created_at: new Date().toISOString(), body, user: { login: 'fixture-user' } }] : []);
+      }
+      if (method === 'GET' && path === commentRead) return JSON.stringify({ id: 72, html_url: commentUrl, created_at: startedAt, body });
+      expect(path).toBe(commentEndpoint);
+      return JSON.stringify({ id: 72 });
+    });
+    const content = createHash('sha256').update(JSON.stringify(body)).digest('hex');
+    // That try's POST timed out after GitHub may have accepted it.
+    leaveClaim(task.dataDir, task.run.id, { attemptId: other, kind: 'comment', content }, 15 * 60_000);
+    const comment = { ...movedApproval, receipt: { ...movedApproval.receipt, attemptId: '012ecc4b-d0e2-459b-8887-ba543069162e', publication: 'pr-comment' as const } };
+    await expect(posting.run(task, comment, authorized)).resolves.toMatchObject({ reviewUrl: commentUrl });
+    expect(posts()).toHaveLength(landed ? 0 : 1);
+  });
+
+  it('a written claim GitHub still has is posted even when its readback no longer matches', async () => {
+    const { task, authorized, posting, posts, request } = fixture();
+    const fallback = request.getMockImplementation()!;
+    request.mockImplementation((...args) => {
+      if (args[1] === 'GET' && args[2] === `${endpoint}/reviews/88`) {
+        return Promise.resolve(JSON.stringify({ id: 88, state: 'DISMISSED', submitted_at: startedAt, commit_id: newHead, html_url: reviewUrl }));
+      }
+      return fallback(...args);
+    });
+    leaveClaim(task.dataDir, task.run.id, { attemptId: other, reviewId: 88 }, 15 * 60_000);
+    await expect(posting.run(task, approval, authorized)).resolves.toMatchObject({ reviewUrl: `${prUrl}#pullrequestreview-88` });
+    expect(posts()).toHaveLength(0);
+  });
+
+  it('two copies settling the same abandoned claim post once', async () => {
+    const { task, authorized, posting, posts, request } = fixture();
+    const fallback = request.getMockImplementation()!;
+    request.mockImplementation((...args) => {
+      if (args[1] === 'GET' && args[2] === 'user') return Promise.resolve(JSON.stringify({ login: 'fixture-user' }));
+      if (args[1] === 'GET' && args[2].startsWith(`${endpoint}/reviews?`)) return Promise.resolve('[]');
+      return fallback(...args);
+    });
+    leaveClaim(task.dataDir, task.run.id, { attemptId: other }, 15 * 60_000);
+    const second = { ...approval, receipt: { ...approval.receipt, attemptId: 'bd6a518a-9eba-4cab-b57e-d6f58a9138c1' } };
+    await Promise.all([posting.run(task, approval, authorized), posting.run(task, second, authorized)]);
+    expect(posts().filter(([, , path]) => path === `${endpoint}/reviews`)).toHaveLength(1);
+  });
+
+  it('Check status on a card an old claim blocked offers Post again, or Re-review once the head moved', async () => {
+    const { task, posting, request } = fixture();
+    const blocked = { ...approval.receipt, status: 'failed' as const, error: 'Synthetic blocked text.', failure: 'ambiguous' as const, retryable: false };
+    const fallback = request.getMockImplementation()!;
+    // GitHub not answering the search keeps the card uncertain: only an answer proves nothing landed.
+    request.mockImplementation(async () => { throw new ReviewForgeHttpError('Server Error', 500); });
+    await expect(posting.reconcile(task, { ...blocked, attemptId: other })).resolves.toBeUndefined();
+    request.mockImplementation((...args) => {
+      if (args[1] === 'GET' && args[2] === 'user') return Promise.resolve(JSON.stringify({ login: 'fixture-user' }));
+      if (args[1] === 'GET' && args[2].startsWith(`${endpoint}/reviews?`)) return Promise.resolve('[]');
+      return fallback(...args);
+    });
+    await expect(posting.reconcile(task, blocked)).resolves.toMatchObject({ failure: 'transient', retryable: true, error: expect.stringContaining('Nothing was posted') });
+    const moved = 'b'.repeat(40);
+    request.mockImplementation(async (_host, method, path) => {
+      if (method === 'GET' && path === endpoint) return JSON.stringify({ html_url: prUrl, state: 'open', head: { sha: moved } });
+      throw new Error('Unexpected forge request');
+    });
+    await expect(posting.reconcile(task, blocked)).resolves.toMatchObject({ failure: 'moved', retryable: true, redoHeadSha: moved });
+    // A card that may have written keeps its readback: a known review ID is never offered as not posted.
+    await expect(posting.reconcile(task, { ...blocked, forgeReviewId: 88 })).resolves.toBeUndefined();
   });
 });

@@ -152,6 +152,7 @@ export const bundleProjectConfigSchema = z
     worktreeRetention: jsonValue.optional(),
     worktreeIdleDays: jsonValue.optional(),
     archivedTaskDeleteDays: jsonValue.optional(),
+    taskFinish: jsonValue.optional(),
     defaultRunner: jsonValue.optional(),
     plannerModel: jsonValue.optional(),
     namerModel: jsonValue.optional(),

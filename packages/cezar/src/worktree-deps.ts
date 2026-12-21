@@ -19,7 +19,7 @@
 // failure leaves the worktree a plain checkout and the agent installs as before.
 import { execFile } from './core/process-launch.ts';
 import { createHash, randomBytes } from 'node:crypto';
-import { lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { promisify } from 'node:util';
@@ -131,9 +131,9 @@ export function isStaleDepsStage(name: string, isAlive: (pid: number) => boolean
   return !!match && !isAlive(Number(match[1]));
 }
 
-/** Remove such a stage. Never throws. */
-export function removeStaleDepsStage(path: string): void {
-  try { rmSync(path, { recursive: true, force: true }); } catch { /* retried on the next pass */ }
+/** Remove such a stage off the event loop (a node_modules clone is huge). Never rejects. */
+export async function removeStaleDepsStage(path: string): Promise<void> {
+  await rm(path, { recursive: true, force: true }).catch(() => undefined); // retried on the next pass
 }
 
 function alive(pid: number): boolean {
@@ -377,8 +377,9 @@ async function cloneDirsInto(
     for (const { aside } of parked) await rm(aside, { recursive: true, force: true });
     return { cloned: landed.map((rel) => rel || '.') };
   } catch (error) {
-    for (const rel of landed) rmSync(join(worktree, rel, 'node_modules'), { recursive: true, force: true });
-    for (const { temp } of staged) rmSync(temp, { recursive: true, force: true });
+    // Awaited: the parked copies are renamed back onto these same paths below.
+    for (const rel of landed) await rm(join(worktree, rel, 'node_modules'), { recursive: true, force: true }).catch(() => undefined);
+    for (const { temp } of staged) await rm(temp, { recursive: true, force: true }).catch(() => undefined);
     // A failed pass leaves the tree as it found it, partial trees included (PR #2657 re-review nit).
     // A copy that cannot go back is not deleted here, but it sits in staging, which the next sweep
     // clears (`sweepStaleDepsStaging`): say so rather than promise it is kept. It is regenerable.
@@ -655,6 +656,9 @@ export interface SweepDepsStagingOptions {
   nowMs?: number;
 }
 
+/** Trees already walked for legacy `node_modules.cez-clone-<pid>` temps with none left behind. */
+const legacyTempsSwept = new Set<string>();
+
 /**
  * Remove what a killed clone or install left: `<cache>/.staging/*` whose owner is dead (or that is
  * older than any live operation runs), entries of an older cache version (including those filled
@@ -665,9 +669,8 @@ export async function sweepStaleDepsStaging(opts: SweepDepsStagingOptions = {}):
   const removed: string[] = [];
   const isAlive = opts.isAlive ?? alive;
   const now = opts.nowMs ?? Date.now();
-  const drop = async (path: string) => {
-    await rm(path, { recursive: true, force: true }).then(() => removed.push(path), () => undefined);
-  };
+  const drop = (path: string): Promise<boolean> =>
+    rm(path, { recursive: true, force: true }).then(() => { removed.push(path); return true; }, () => false);
   const cacheDir = opts.cacheDir ?? depsCacheDir();
   const list = (dir: string): string[] => { try { return readdirSync(dir); } catch { return []; } };
   for (const name of list(join(cacheDir, STAGING))) {
@@ -684,14 +687,20 @@ export async function sweepStaleDepsStaging(opts: SweepDepsStagingOptions = {}):
   if (opts.worktreesParent) {
     for (const tree of list(opts.worktreesParent)) {
       const root = join(opts.worktreesParent, tree);
-      if (!isDir(root)) continue;
+      // Legacy temps are no longer created, so a tree needs this synchronous walk once per process,
+      // not on every sweep (every run end walked every package dir of every worktree, #perf).
+      if (legacyTempsSwept.has(root) || !isDir(root)) continue;
       const dirs = walkPackageDirs(root, () => true);
+      let pending = false;
       for (const rel of dirs) {
         for (const name of list(join(root, rel))) {
           const pid = Number(LEGACY_CLONE_TEMP.exec(name)?.[1]);
-          if (pid && pid !== process.pid && !isAlive(pid)) await drop(join(root, rel, name));
+          if (!pid) continue;
+          // A live owner's temp, or a dead one whose removal failed, needs another sweep.
+          if (pid === process.pid || isAlive(pid) || !(await drop(join(root, rel, name)))) pending = true;
         }
       }
+      if (!pending) legacyTempsSwept.add(root);
     }
   }
   return removed;
