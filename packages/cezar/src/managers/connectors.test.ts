@@ -52,6 +52,17 @@ describe('observeConnectors', () => {
     });
   });
 
+  it('keeps claude.ai connectors as pending when an init came before their list loaded', () => {
+    const state = observeConnectors({ servers: [{ name: 'e2e', status: 'connected' }], tools: ['mcp__e2e__call'] }, observed, 'later');
+    expect(state.servers.map((server) => [server.key, server.status])).toEqual([['e2e', 'connected'], [CALENDAR, 'pending'], ['claude_ai_Gmail', 'pending']]);
+    expect(state.servers[1]).toEqual({ key: CALENDAR, name: 'claude.ai Google Calendar', status: 'pending', tools: calendarTools });
+  });
+
+  it('drops a claude.ai connector the loaded list no longer names', () => {
+    const state = observeConnectors({ servers: [{ name: 'claude.ai Gmail', status: 'connected' }], tools: [] }, observed, 'later');
+    expect(state.servers.map((server) => server.key)).toEqual(['claude_ai_Gmail']);
+  });
+
   it('keeps the last known tools of a server that is reconnecting', () => {
     const state = observeConnectors({ servers: [{ name: 'claude.ai Google Calendar', status: 'pending' }], tools: [] }, observed, 'later');
     expect(state.servers).toEqual([{ key: CALENDAR, name: 'claude.ai Google Calendar', status: 'pending', tools: calendarTools }]);
