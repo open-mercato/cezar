@@ -848,6 +848,16 @@ export const managerMessageSchema = z.discriminatedUnion('kind', [
     agent: managerAgentRefSchema.optional(),
     /** A usage limit or a rejected login ended it and a backup took the turn over. */
     cutOff: z.boolean().optional(),
+    /** A quota interruption. Retained after the retry is cleared so it never counts as an answer. */
+    usageLimit: z.object({
+      accounts: z.array(z.object({
+        agent: managerAgentRefSchema,
+        reason: managerAgentSwitchReasonSchema,
+        resetAt: z.string().optional(),
+      })).max(4),
+    }).optional(),
+    /** User messages this successful turn answered, including messages replayed after a limit. */
+    replyTo: z.array(z.string()).optional(),
     /** The manager's own judgement that this should interrupt the user. */
     important: z.boolean().optional(),
     headline: z.string().optional(),

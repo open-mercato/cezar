@@ -40,6 +40,7 @@ interface Script {
   /** Keep the turn open until `finish()`. */
   hold?: boolean;
   fail?: string;
+  resultText?: string;
   /** Each later message to the session plays the next one. */
   next?: Array<NonNullable<Script['play']>>;
 }
@@ -56,7 +57,7 @@ function fakeBackend() {
       let settle!: () => void;
       let reject!: (error: Error) => void;
       const result = new Promise<never>((resolve, fail) => {
-        settle = () => resolve({ text: '', toolCalls: [], tokensUsed: 0 } as never);
+        settle = () => resolve({ text: script.resultText ?? '', toolCalls: [], tokensUsed: 0 } as never);
         reject = fail;
       });
       const handle = { finish: settle, interrupted: false, sent: [] as string[] };
@@ -668,11 +669,12 @@ describe('ManagerEngine', () => {
         expect(replies()).toHaveLength(1);
 
         clock = Date.parse(resetAt);
-        backend.scripts.push(say('Digest done'));
+        backend.scripts.push(say('Rebased.'), say('Digest done'));
         engine.tick();
         await settled(engine);
-        expect(backend.specs).toHaveLength(2);
-        expect(backend.specs[1]?.userPrompt).toContain('Summarize the week');
+        expect(backend.specs).toHaveLength(3);
+        expect(backend.specs[1]?.userPrompt).toContain('rebase the stack');
+        expect(backend.specs[2]?.userPrompt).toContain('Summarize the week');
         expect(store.state(id).resume).toBeUndefined();
         expect(replies()[0]).not.toHaveProperty('resumeAt');
       });
@@ -695,7 +697,6 @@ describe('ManagerEngine', () => {
       });
 
       describe('an automatic turn after a limit-only reply', () => {
-        const limitText = 'You’ve hit your session limit · resets 4:10pm (Europe/Warsaw)';
         const broken: Script = { play: (emit) => emit({ type: 'text', text: 'Half done' }), fail: 'claude CLI exited with code 1' };
 
         it('an answer replacing a read limit line counts as unread and alerts', async () => {
@@ -720,7 +721,10 @@ describe('ManagerEngine', () => {
             expect(assistants(id)[0]!.seq).toBeGreaterThan(limitReply.seq);
             expect((await engine.summary(id))).toMatchObject({ unread: 1, important: 1 });
             vi.advanceTimersByTime(3_000);
-            expect(raised).toEqual([[store.get(id)!.name, 'Stack rebased']]);
+            expect(raised).toEqual([
+              [store.get(id)!.name, 'All manager agent accounts are out of limits.'],
+              [store.get(id)!.name, 'Stack rebased'],
+            ]);
           } finally {
             vi.useRealTimers();
           }
@@ -763,7 +767,7 @@ describe('ManagerEngine', () => {
           backend.scripts.push(say('Digest done'));
           engine.tick();
           await settled(engine);
-          expect(assistants(id).map((message) => message.text)).toEqual([limitText, 'Digest done']);
+          expect(assistants(id).map((message) => message.text)).toEqual(['', 'Digest done']);
           expect(assistants(id)[1]).toMatchObject({ turn: 'job', jobName: 'Digest' });
         });
 
@@ -780,7 +784,7 @@ describe('ManagerEngine', () => {
           engine.tick();
           await settled(engine);
           expect(assistants(id)).toHaveLength(2);
-          expect(assistants(id)[0]).toMatchObject({ id: limitReply.id, text: limitText, seq: limitReply.seq });
+          expect(assistants(id)[0]).toMatchObject({ id: limitReply.id, text: '', seq: limitReply.seq });
           expect(assistants(id)[1]).toHaveProperty('error');
         });
 
@@ -798,7 +802,7 @@ describe('ManagerEngine', () => {
           engine.stop(id);
           await settled(engine);
           expect(assistants(id)).toHaveLength(2);
-          expect(assistants(id)[0]).toMatchObject({ id: limitReply.id, text: limitText, seq: limitReply.seq, streaming: false });
+          expect(assistants(id)[0]).toMatchObject({ id: limitReply.id, text: '', seq: limitReply.seq, streaming: false });
           expect(assistants(id)[1]).toMatchObject({ stopped: true });
         });
       });
@@ -9304,6 +9308,93 @@ describe('ManagerEngine', () => {
       const summary = await engine.summary(id);
       expect(summary?.activeAgent).toMatchObject({ agent: { slot: 1 }, reason: 'usage-limit', primaryBackAt: resetAt });
       expect(engine.accountHolds().deadlines.get('claude:default')).toBe(Date.parse(resetAt));
+    });
+
+    it.each(['streamed', 'terminal'])('retries a %s text-only limit on the configured backup without publishing it as a reply', async (delivery) => {
+      const engine = makeEngine({ now: () => clock });
+      const id = await withBackup(engine);
+      const limitText = "You've hit your 5-hour limit · resets 3:25pm (Etc/UTC)";
+      backend.scripts.push(
+        delivery === 'streamed' ? { ...say(limitText), hold: true } : { resultText: limitText, hold: true },
+        { ...say('The build passes.'), hold: true },
+      );
+      engine.send(id, 'Check the build.');
+      await vi.waitFor(() => expect(backend.open).toHaveLength(1));
+      if (delivery === 'streamed') await new Promise((resolve) => setTimeout(resolve, 150));
+      backend.open[0]!.finish();
+      await vi.waitFor(() => expect(backend.open).toHaveLength(2));
+      expect(assistants(id).filter((reply) => !reply.streaming)).toEqual([]);
+      expect(backend.specs[1]?.model).toBe('gpt-5.5');
+      expect(backend.specs[1]?.userPrompt).toContain('Check the build.');
+      backend.open[1]!.finish();
+      await settled(engine);
+      expect(JSON.stringify(events)).not.toContain(limitText);
+      expect(assistants(id)).toEqual([expect.objectContaining({ text: 'The build passes.', agent: expect.objectContaining({ slot: 1, runner: 'codex', model: 'gpt-5.5' }) })]);
+    });
+
+    it('starts on an available backup when a new message arrives during a single-account hold', async () => {
+      const engine = makeEngine({ now: () => clock });
+      const id = await create(engine, 0);
+      backend.scripts.push(limited);
+      engine.send(id, 'Check the build.');
+      await settled(engine);
+      expect(store.state(id).resume?.at).toBe(resetAt);
+      await engine.update(id, { backups: [{ runner: 'codex', model: 'gpt-5.5' }] });
+      backend.scripts.push(say('The build and tests pass.'));
+      engine.send(id, 'Check the tests too.');
+      await settled(engine);
+      expect(backend.specs).toHaveLength(2);
+      expect(backend.specs[1]?.model).toBe('gpt-5.5');
+      expect(backend.specs[1]?.userPrompt).toContain('Check the build.');
+      expect(backend.specs[1]?.userPrompt).toContain('Check the tests too.');
+      expect(store.state(id).resume).toBeUndefined();
+    });
+
+    it('reports all account resets once per outage and replays messages sent while the chain is held', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        const notifySystem = vi.fn();
+        const engine = makeEngine({ now: () => clock, notifySystem });
+        const id = await withBackup(engine);
+        const backupLimit = "You've hit your 5-hour limit · resets 4:40pm (Etc/UTC)";
+        backend.scripts.push(limited, say(backupLimit));
+        engine.send(id, 'Check the build.');
+        await settled(engine);
+        expect(assistants(id).at(-1)).toMatchObject({
+          text: '', resumeAt: resetAt,
+          usageLimit: {
+            accounts: [
+              { agent: { runner: 'claude' }, resetAt },
+              { agent: { runner: 'codex' }, resetAt: '2026-11-10T16:41:00.000Z' },
+            ],
+          },
+        });
+        engine.send(id, 'Check the tests.');
+        await settled(engine);
+        engine.send(id, 'Check the docs.');
+        await settled(engine);
+        expect(backend.specs).toHaveLength(2);
+        expect(assistants(id).every((reply) => !reply.replyTo && !reply.text)).toBe(true);
+        expect(store.state(id).resume?.chat?.messageIds).toHaveLength(3);
+        vi.advanceTimersByTime(3_000);
+        expect(notifySystem).toHaveBeenCalledTimes(1);
+        expect(notifySystem.mock.calls[0]?.[1]).toBe('All manager agent accounts are out of limits.');
+
+        clock = Date.parse(resetAt);
+        backend.scripts.push(say('All three checks pass.'));
+        engine.tick();
+        await settled(engine);
+        expect(backend.specs).toHaveLength(3);
+        for (const request of ['Check the build.', 'Check the tests.', 'Check the docs.']) {
+          expect(backend.specs[2]?.userPrompt).toContain(request);
+        }
+        expect(assistants(id).at(-1)).toMatchObject({ text: 'All three checks pass.', agent: { runner: 'claude' } });
+        expect(assistants(id).at(-1)?.replyTo).toHaveLength(3);
+        expect(store.state(id).resume).toBeUndefined();
+        expect(store.state(id).limitNotified).toBeUndefined();
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it('"out of usage credits" hands the turn to #2 and holds #1 until its named reset', async () => {
