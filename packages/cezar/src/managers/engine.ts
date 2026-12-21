@@ -3463,13 +3463,15 @@ export class ManagerEngine {
       const task = { projectId: input.projectId, runId: input.runId };
       const filedIn = this.deps.goalsStore?.list(id).find((goal) => goal.taskRefs.some((ref) => ref.projectId === task.projectId && ref.runId === task.runId));
       const active = this.runtimes.get(id)?.active;
+      const here = active?.kind === 'chat' ? active.goalId : undefined;
       // Only a task already in this goal chat's goal is the user's work here; `--no-goal` on a follow moves nothing.
-      if (filedIn && active?.kind === 'chat' && filedIn.id === active.goalId) {
+      if (filedIn && here !== undefined && filedIn.id === here) {
         const kept = this.keepsUserWorkInGoal(id, { goalId: input.goalId, approved: input.approved, task });
         if (kept) return kept;
       }
-      // A task already in a goal stays there unless `--goal` names another (#2616).
-      const goal = filedIn && input.goalId === undefined ? undefined : this.goalFor(id, input);
+      // A goal chat's follow files the task there, out of another goal too: one task, one goal.
+      // Elsewhere a filed task stays put unless `--goal` names another (#2616).
+      const goal = filedIn && input.goalId === undefined && here === undefined ? undefined : this.goalFor(id, input);
       if (goal && 'error' in goal) return goal;
       this.recordFollow(id, input.projectId, input.runId, this.iso(), false);
       const notice = this.fileUnderGoal(id, goal, input.projectId, input.runId);
