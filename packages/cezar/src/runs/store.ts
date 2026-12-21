@@ -2591,6 +2591,11 @@ export class RunStore extends EventEmitter {
     if (values.length > 0) this.managedPublicationForRun(runId).registerAmbient(values);
   }
 
+  /** cezar's own per-run secret (the run token): redacted, while the run still has no registered credentials. */
+  registerRunInternalSecret(runId: string, value: string): void {
+    if (value) this.managedPublicationForRun(runId).registerInternal([value]);
+  }
+
   registerManagedRunSecret(runId: string, key: string): void {
     const publication = this.managedPublicationForRun(runId);
     publication.register([key]);

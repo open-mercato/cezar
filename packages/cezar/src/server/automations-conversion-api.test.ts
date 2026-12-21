@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -318,6 +319,86 @@ describe('automation API — conversion to script', () => {
     );
     expect(secretEnv.status).toBe(400);
     expect(((await secretEnv.json()) as any).error).toContain('secret-named');
+  });
+
+  it('refuses a script inlined into the command, on propose and on apply of a stored proposal', async () => {
+    const server = app();
+    const created = await create(server);
+    const put = (run: string) => apiRequest(server, `/api/v1/automations/${created.id}/proposal`, json(sampleProposal(created.id, created.revision, {
+      change: { prepare: { run, output: 'json' }, prompt: 'Handle {{script.output}}' },
+    }), 'PUT'));
+    for (const run of [
+      `node --input-type=module-typescript -e 'console.log("[]")'`,
+      `python3 -c 'print("[]")'`,
+      `bash -c '${'echo sample; '.repeat(30)}'`,
+      `bash <<'EOF'\necho '[]'\nEOF`,
+    ]) {
+      const res = await put(run);
+      expect(res.status, run).toBe(400);
+      expect(((await res.json()) as any).error).toMatch(/inline/);
+    }
+    for (const run of ['bash .ai/cezar/scripts/sample.sh', 'node .ai/cezar/scripts/sample.ts', `bash -c 'echo "[]"'`, 'gh pr list --json number | jq -c .']) {
+      expect((await put(run)).status, run).toBe(200);
+    }
+
+    // A proposal stored before the rule: Apply refuses it and says to ask for a file.
+    const conversions = new AutomationConversionStore(join(root, '.ai/cezar'));
+    conversions.setProposal({
+      ...sampleProposal(created.id, created.revision, { change: { prepare: { run: `node -e 'console.log(1)'`, output: 'text' }, prompt: 'Go' } }),
+      converterRunId: 'manual', createdAt: new Date().toISOString(),
+    } as any);
+    const applied = await apiRequest(server, `/api/v1/automations/${created.id}/proposal/apply`, json({}));
+    expect(applied.status).toBe(409);
+    expect(((await applied.json()) as any).error).toMatch(/Ask for changes/);
+  });
+
+  it('refuses a script file the converter run has neither in its worktree nor on its own branch', async () => {
+    const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], { cwd: root, stdio: 'pipe' });
+    const commitOn = (branch: string, path: string) => {
+      git('checkout', '-qb', branch, 'main');
+      mkdirSync(dirname(join(root, path)), { recursive: true });
+      writeFileSync(join(root, path), 'echo "[]"\n');
+      git('add', '-f', path);
+      git('commit', '-qm', 'script');
+      git('checkout', '-q', 'main');
+    };
+    git('init', '-q', '-b', 'main');
+    writeFileSync(join(root, '.gitignore'), '.ai/\n');
+    git('add', '.gitignore');
+    git('commit', '-qm', 'init');
+    git('branch', 'cez/sample-conv');
+    // Another branch has the file: the proposal may name it, but only the run's own branch counts.
+    commitOn('cez/other-task', '.ai/cezar/scripts/sample.sh');
+    const server = app();
+    const created = await create(server);
+    const run = store.createRun({ title: 'Sample converter', workflow: 'quick-task', task: 'prompt', steps: [] });
+    store.updateRun(run.id, { branch: 'cez/sample-conv' });
+    // A submitted proposal ends the converter's turn; each try comes from it running again.
+    const put = (path = '.ai/cezar/scripts/sample.sh') => (new AutomationConversionStore(join(root, '.ai/cezar')).setActiveConverter(created.id, { runId: run.id, projectId: 'default', startedAt: new Date().toISOString() }), apiRequest(server, `/api/v1/automations/${created.id}/proposal`, json(sampleProposal(created.id, created.revision, {
+      change: { prepare: { run: `bash ${path}`, output: 'json' }, prompt: 'Handle {{script.output}}' },
+      scriptFiles: [{ path, branch: 'cez/other-task' }],
+      converterRunId: run.id,
+    }), 'PUT')));
+
+    const nowhere = await put();
+    expect(nowhere.status).toBe(400);
+    expect(((await nowhere.json()) as any).error).toMatch(/not in your worktree or committed on cez\/sample-conv.*git add -f \.ai\/cezar\/scripts\/sample\.sh/);
+
+    // A store-bound script need not be committed: apply takes it from the converter's worktree.
+    const inWorktree = join(root, '.ai/cezar/worktrees', run.id, '.ai/cezar/scripts/sample.sh');
+    mkdirSync(dirname(inWorktree), { recursive: true });
+    writeFileSync(inWorktree, 'echo "[]"\n');
+    expect((await put()).status).toBe(200);
+    rmSync(join(root, '.ai/cezar/worktrees', run.id), { recursive: true, force: true });
+    expect((await put()).status).toBe(400);
+    git('branch', '-q', '-D', 'cez/sample-conv');
+    commitOn('cez/sample-conv', '.ai/cezar/scripts/sample.sh');
+    expect((await put()).status).toBe(200);
+
+    // A file outside the store folder must land, so it must be committed on the run's branch.
+    commitOn('cez/other-task-2', 'scripts/gate.sh');
+    const landing = await put('scripts/gate.sh');
+    expect(landing.status).toBe(400);
   });
 
   it('applies a proposal paused with conversion.previous, and reverts back to previous exactly', async () => {
@@ -905,6 +986,35 @@ describe('automation API — conversion to script', () => {
     });
   });
 
+  it('never waits for a store-bound script to land: ready while the converter has it, flagged when it does not', async () => {
+    const server = app();
+    const created = await create(server);
+    const run = store.createRun({ title: 'Sample converter', workflow: 'quick-task', task: 'prompt', steps: [] });
+    await apiRequest(server, `/api/v1/automations/${created.id}/proposal`, json(sampleProposal(created.id, created.revision, {
+      change: { prepare: { run: 'node .ai/cezar/scripts/sample.ts', output: 'json' }, prompt: 'Handle {{script.output}}' },
+      scriptFiles: [{ path: '.ai/cezar/scripts/sample.ts', branch: 'cez/conv' }],
+    }), 'PUT'));
+    const conversions = new AutomationConversionStore(join(root, '.ai/cezar'));
+    conversions.setProposal({ ...conversions.getProposal(created.id)!, converterRunId: run.id });
+    const status = async () => ((await (await apiRequest(server, `/api/v1/automations/${created.id}/proposal`)).json()) as AutomationProposalResponse).scriptFilesStatus[0];
+    expect(await status()).toMatchObject({ landed: false, movesToStore: true });
+    const fakeManager = { id: 'mgr-1', name: 'Workspace', jobs: [], projects: ['default'] } as unknown as Manager;
+    const listed = () => buildWorkspaceRoutines({ manager: fakeManager, projects: [{ projectId: 'default', root, dataDir: join(root, '.ai/cezar'), runs: [] }], goals: [], messages: [] })[0]?.conversion?.status;
+    // The routine list follows the card: the converter has no copy, so it waits.
+    expect(listed()).toBe('waitfile');
+    const inWorktree = join(root, '.ai/cezar/worktrees', run.id, '.ai/cezar/scripts/sample.ts');
+    mkdirSync(dirname(inWorktree), { recursive: true });
+    writeFileSync(inWorktree, 'console.log("[]")\n');
+    expect(await status()).toMatchObject({ landed: true, movesToStore: true });
+
+    expect(listed()).toBe('proposal');
+
+    // Apply moves it into the store and keeps its own interpreter, not only bash.
+    const applied = await apiRequest(server, `/api/v1/automations/${created.id}/proposal/apply`, json({}));
+    expect(applied.status).toBe(200);
+    expect(((await applied.json()) as any).automation.prepare.run).toMatch(/^node "\$CEZ_SCRIPTS_DIR\/[^"]+\/sample\.ts"$/);
+  });
+
   it('transitions routine read model from waitfile to proposal once script file lands', async () => {
     const server = app();
     const created = await create(server);
@@ -912,7 +1022,7 @@ describe('automation API — conversion to script', () => {
       server,
       `/api/v1/automations/${created.id}/proposal`,
       json(sampleProposal(created.id, created.revision, {
-        scriptFiles: [{ path: '.ai/cezar/scripts/landed.sh', branch: 'cez/conv' }],
+        scriptFiles: [{ path: 'scripts/landed.sh', branch: 'cez/conv' }],
       }), 'PUT'),
     );
 
@@ -925,8 +1035,8 @@ describe('automation API — conversion to script', () => {
     });
     expect(before[0]?.conversion?.status).toBe('waitfile');
 
-    mkdirSync(join(root, '.ai/cezar/scripts'), { recursive: true });
-    writeFileSync(join(root, '.ai/cezar/scripts/landed.sh'), '#!/bin/sh\necho ok\n', 'utf8');
+    mkdirSync(join(root, 'scripts'), { recursive: true });
+    writeFileSync(join(root, 'scripts/landed.sh'), '#!/bin/sh\necho ok\n', 'utf8');
 
     const after = buildWorkspaceRoutines({
       manager: fakeManager,
@@ -1130,9 +1240,9 @@ describe('automation API — conversion to script', () => {
       const body = (await (await apiRequest(app, `${base}/proposal`)).json()) as AutomationProposalResponse;
       return body;
     };
-    const startAndPropose = async (app: ReturnType<typeof server>, extra: Record<string, unknown> = {}, prompt = 'Summarise new releases.') => {
+    const startAndPropose = async (app: ReturnType<typeof server>, extra: Record<string, unknown> = {}, prompt = 'Summarise new releases.', withToken = true) => {
       const { runId } = (await (await apiRequest(app, `${base}/convert`, json({}))).json()) as { runId: string };
-      const converter = { 'x-cez-agent': 'task', 'x-cez-run': runId, 'x-cez-run-token': runToken(runId) };
+      const converter: Record<string, string> = { 'x-cez-agent': 'task', 'x-cez-run': runId, ...(withToken ? { 'x-cez-run-token': runToken(runId) } : {}) };
       // The converter's revision is the one in its prompt: read it back from the stand-in definition.
       const revision = jobRevision({ prompt, everyMinutes: 240 });
       const put = await apiRequest(app, `${base}/proposal`, json(gate(revision, extra), 'PUT', converter));
@@ -1160,8 +1270,8 @@ describe('automation API — conversion to script', () => {
       expect((await revisionOf(app)).job?.goalId).toBe(goal.id);
 
       expect((await apiRequest(app, `${base}/proposal/progress`, json({ step: 2 }, 'POST', { 'x-cez-agent': 'task', 'x-cez-run': 'some-other-run' }))).status).toBe(409);
-      // The bare header proves nothing: no token, or another run's token, is refused.
-      expect((await apiRequest(app, `${base}/proposal/progress`, json({ step: 2 }, 'POST', { 'x-cez-agent': 'task', 'x-cez-run': runId }))).status).toBe(409);
+      // No token (an older cez) still reports for this routine's own converter; another run's token is refused.
+      expect((await apiRequest(app, `${base}/proposal/progress`, json({ step: 2 }, 'POST', { 'x-cez-agent': 'task', 'x-cez-run': runId }))).status).toBe(200);
       expect((await apiRequest(app, `${base}/proposal/progress`, json({ step: 2 }, 'POST', { 'x-cez-agent': 'task', 'x-cez-run': runId, 'x-cez-run-token': runToken('some-other-run') }))).status).toBe(409);
       const errors: string[] = [];
       const code = await runAutomationCommand(['progress', jobId, '4'], { CEZ_API_URL: 'http://127.0.0.1:4321', CEZ_TASK_ID: runId, CEZ_RUN_TOKEN: runToken(runId) }, {
@@ -1231,6 +1341,25 @@ describe('automation API — conversion to script', () => {
       const refused = await apiRequest(app, `${base}/proposal/apply`, json({}));
       expect(refused.status).toBe(409);
       expect(((await refused.json()) as { error: string }).error).toContain('lib/gone.sh');
+    });
+
+    it('files a converter’s proposal without a token under its run, so apply takes its worktree copy', async () => {
+      seed();
+      const app = server();
+      const inner = '.ai/cezar/scripts/release-digest.sh';
+      const { put, runId } = await startAndPropose(app, {
+        scriptFiles: [{ path: inner, branch: 'cez/converter' }],
+        change: { prepare: { run: `bash ${inner}`, output: 'text', agentWhen: 'always' }, prompt: 'Summarise:\n{{script.output}}', schedules: [{ type: 'cron', expr: '0 9 * * 1-5' }] },
+      }, undefined, false);
+      expect(put.status).toBe(200);
+      expect(((await put.json()) as { proposal: { converterRunId: string } }).proposal.converterRunId).toBe(runId);
+      const copy = join(root, '.ai/cezar/worktrees', runId, inner);
+      mkdirSync(dirname(copy), { recursive: true });
+      writeFileSync(copy, 'echo "release"\n');
+      const applied = await apiRequest(app, `${base}/proposal/apply`, json({}));
+      expect(applied.status).toBe(200);
+      const { automation } = (await applied.json()) as { automation: { prepare: { run: string } } };
+      expect(readStoreFile(automation.prepare.run.match(/CEZ_SCRIPTS_DIR\/([^"]+)/)![1]!)?.toString()).toBe('echo "release"\n');
     });
 
     it('waits for a never-landed script when only another task has a copy', async () => {

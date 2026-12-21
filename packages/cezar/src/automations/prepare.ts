@@ -502,6 +502,14 @@ async function refFiles(root: string, ref: string, paths: readonly string[]): Pr
   return files;
 }
 
+/** Whether `path` is committed on `ref`: undefined when the ref names no commit here. A script the
+ *  converter wrote but never committed (or that the repo ignores) can never land, so it is refused. */
+export async function committedOnRef(root: string, ref: string, path: string): Promise<boolean | undefined> {
+  const sha = await resolveCommit(root, ref);
+  if (!sha) return undefined;
+  return (await gitRun(root, ['--literal-pathspecs', 'cat-file', '-e', `${sha}:${path}`])).ok;
+}
+
 /** The commit a branch names, or undefined; the answer is a sha, safe to hand to `git worktree add`. */
 export async function resolveCommit(root: string, ref: string): Promise<string | undefined> {
   if (!/^[A-Za-z0-9._/-]+$/.test(ref) || ref.startsWith('-')) return undefined;

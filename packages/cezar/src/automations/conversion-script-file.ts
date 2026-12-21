@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import { closeSync, fstatSync, openSync, readSync, realpathSync } from 'node:fs';
-import { isAbsolute, relative, resolve, sep } from 'node:path';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { AutomationConversionScriptFileStatus } from '@open-mercato/cezar-contract';
+import { execFileSync } from '../core/process-launch.ts';
 
 const SCRIPT_FILE_MAX_BYTES = 64 * 1024;
 
@@ -64,5 +65,23 @@ export function inspectScriptFile(
     }
   } catch {
     return base;
+  }
+}
+
+/**
+ * Whether apply can take a store-bound script (#3043) from the converter: its task worktree, else
+ * its own branch. One rule for the proposal card and the routine list.
+ */
+export function converterHasScript(root: string, relPath: string, converter: { runId?: string; branch?: string }): boolean {
+  if (!isSafeScriptRelPath(relPath)) return false;
+  if (converter.runId && /^[A-Za-z0-9._-]+$/.test(converter.runId)
+    && inspectScriptFile(join(root, '.ai', 'cezar', 'worktrees', converter.runId), relPath, '', { includeContent: false }).landed) return true;
+  const branch = converter.branch;
+  if (!branch || !/^[A-Za-z0-9._/-]+$/.test(branch) || branch.startsWith('-')) return false;
+  try {
+    execFileSync('git', ['--literal-pathspecs', 'cat-file', '-e', `${branch}:${relPath.split(sep).join('/')}`], { cwd: root, stdio: 'ignore', timeout: 5_000 });
+    return true;
+  } catch {
+    return false;
   }
 }

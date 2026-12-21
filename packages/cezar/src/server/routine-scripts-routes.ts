@@ -78,13 +78,12 @@ export function routineScriptsRoutes(deps: RoutineScriptsRouteDeps) {
       if (!scriptWritesAllowed()) return c.json({ error: SCRIPT_REMOTE_REFUSAL }, 409);
       const project = c.get('project');
       const key = storeProjectKey(await scripts.projectKey(project));
-      const routines = project.automationStore.list().flatMap((a) => {
-        const prepareRefs = a.prepare ? prepareScriptRefs(a.prepare.run, project.root) : undefined;
-        const refs = [...(prepareRefs ?? []), ...stepScriptRefs(a), ...projectScriptSteps(a, project.root).flatMap(step => prepareScriptRefs(step.command, project.root))];
-        return a.prepare || refs.length ? [{
-          id: a.id, name: a.name, enabled: a.enabled, refs, ...(prepareRefs ? { prepareRefs } : {}),
-        }] : [];
-      });
+      const routines = (await Promise.all(project.automationStore.list().map(async (a) => {
+        const prepareRefs = a.prepare ? await prepareScriptRefs(a.prepare.run, project.root) : undefined;
+        const commandRefs = await Promise.all(projectScriptSteps(a, project.root).map(step => prepareScriptRefs(step.command, project.root)));
+        const refs = [...(prepareRefs ?? []), ...stepScriptRefs(a), ...commandRefs.flat()];
+        return { id: a.id, name: a.name, enabled: a.enabled, refs, ...(prepareRefs ? { prepareRefs } : {}) };
+      }))).filter(routine => routine.prepareRefs || routine.refs.length);
       const files = (await storeFiles()).filter((f) => f.path.startsWith(`${key}/`) || f.path.startsWith('tests/')).map((f) => ({
         ...f, routines: routines.filter((r) => r.refs.some((ref) => ref.kind === 'store' && ref.path === f.path)).map(({ id, name, enabled }) => ({ id, name, enabled })),
       }));
@@ -158,9 +157,11 @@ export function routineScriptsRoutes(deps: RoutineScriptsRouteDeps) {
           return c.json({ ok: true as const, revision: saved.revision }, 200);
         }
         const options = { root: project.root, project: await scripts.projectKey(project), author: { kind: 'you' as const, label: 'you' }, copy: { path: found.path, copy }, strict: true };
-        const steps = projectScriptSteps(automation, project.root).filter(step =>
-          prepareScriptRefs(step.command, project.root).some(ref => ref.kind === 'project' && ref.path === found.path));
-        if (next && prepareScriptRefs(next.run, project.root).some(ref => ref.kind === 'project' && ref.path === found.path)) {
+        const matchingRef = (ref: RoutineScriptRef) => ref.kind === 'project' && ref.path === found.path;
+        const steps = (await Promise.all(projectScriptSteps(automation, project.root).map(async (step) =>
+          (await prepareScriptRefs(step.command, project.root)).some(matchingRef) ? [step] : [],
+        ))).flat();
+        if (next && (await prepareScriptRefs(next.run, project.root)).some(matchingRef)) {
           const adopted = await adoptPrepareScripts(next, options);
           if (!adopted.moves.some(move => move.from === found.path)) return c.json({ error: 'That copy could not be restored.' }, 409);
           next = approveStoreScripts(carryScriptPins(adopted.prepare, adopted.moves), Object.fromEntries(adopted.moves.map(move => [move.to, move.sha256])));
@@ -255,7 +256,7 @@ export function routineScriptsRoutes(deps: RoutineScriptsRouteDeps) {
 
   /** The first missing script a command runs, with the copies that could replace it. */
   async function copiesOf(project: ProjectContext, run: string): Promise<{ path: string; copies: RoutineScriptCopy[] } | undefined> {
-    const refs = prepareScriptRefs(run, project.root);
+    const refs = await prepareScriptRefs(run, project.root);
     const ref = refs.find((r) => !r.exists) ?? refs.find((r) => r.kind === 'project');
     if (!ref) return undefined;
     if (ref.kind === 'project') return { path: ref.path, copies: await findScriptCopies(project.root, ref.path) };
