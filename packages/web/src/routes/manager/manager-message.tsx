@@ -574,7 +574,8 @@ function ResumeHint({ managerId, message }: { managerId: string; message: Extrac
           ))}
         </ul>
       ) : null}
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+      {/* A cleared hold keeps `usageLimit` only so it never reads as an answer: no stale action. */}
+      {at || message.error ? <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
         {switchAccount ? (
           <Button type="button" size="sm" variant="outline" onClick={switchAccount}>Choose an agent account</Button>
         ) : (
@@ -589,7 +590,7 @@ function ResumeHint({ managerId, message }: { managerId: string; message: Extrac
       >
         Don’t resume
         </button> : null}
-      </div>
+      </div> : null}
     </aside>
   )
 }

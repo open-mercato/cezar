@@ -9332,6 +9332,28 @@ describe('ManagerEngine', () => {
       expect(assistants(id)).toEqual([expect.objectContaining({ text: 'The build passes.', agent: expect.objectContaining({ slot: 1, runner: 'codex', model: 'gpt-5.5' }) })]);
     });
 
+    it('keeps a successful turn that ran commands as the answer even when a limit line appears', async () => {
+      const engine = makeEngine({ now: () => clock });
+      const id = await withBackup(engine);
+      backend.scripts.push({
+        play: (emit) => {
+          emit({ type: 'tool-call', id: 'c1', tool: 'Bash', input: { command: 'gh pr view 1' } });
+          emit({ type: 'tool-result', toolCallId: 'c1', result: 'open', isError: false });
+          emit({ type: 'text', text: "PR 1 is open.\nYou've hit your 5-hour limit · resets 3:25pm (Etc/UTC)" });
+        },
+      });
+      engine.send(id, 'Check PR 1.');
+      await settled(engine);
+      expect(backend.specs).toHaveLength(1);
+      expect(switches(id)).toEqual([]);
+      expect(store.state(id).resume).toBeUndefined();
+      const [reply] = assistants(id);
+      expect(reply).toMatchObject({ text: 'PR 1 is open.' });
+      expect(reply).not.toHaveProperty('resumeAt');
+      expect(reply).not.toHaveProperty('error');
+      expect(reply?.replyTo).toHaveLength(1);
+    });
+
     it('starts on an available backup when a new message arrives during a single-account hold', async () => {
       const engine = makeEngine({ now: () => clock });
       const id = await create(engine, 0);

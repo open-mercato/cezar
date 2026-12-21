@@ -4654,7 +4654,8 @@ export class ManagerEngine {
     const limitLine = reply.match(PROVIDER_LIMIT_LINE)?.[0]
       ?? resultText?.match(PROVIDER_LIMIT_LINE)?.[0];
     if (!parseUsageLimit(error, now)) {
-      if (limitLine) error = limitLine;
+      // A successful turn that ran commands is an answer: retrying it would repeat its actions.
+      if (limitLine && (error || commands.length === 0)) error = limitLine;
       else if (error && commands.length === 0 && reply.length <= 500 && parseUsageLimit(reply, now)) error = reply;
     }
     const sessionTurn = (priorSession?.turns ?? 0) + 1;
@@ -5037,9 +5038,11 @@ export class ManagerEngine {
       if (!next) {
         // Every row is out: wait for the first reset, as a manager without backups waits for its own.
         const blocked = holds();
-        const quotaBlocked = blocked.some((hold) => hold?.reason === 'usage-limit' || hold?.reason === 'held');
-        const release = quotaBlocked && this.deps.autoResume?.() !== false
-          ? earliestRelease(blocked)
+        const quota = blocked.map((hold) => (hold?.reason === 'usage-limit' || hold?.reason === 'held' ? hold : undefined));
+        const quotaBlocked = quota.some(Boolean);
+        // A login or billing failure on this row keeps its reconnect card; only quota holds set the wait.
+        const release = reason === 'usage-limit' && this.deps.autoResume?.() !== false
+          ? earliestRelease(quota)
           : undefined;
         return {
           result, ran, ref: info.ref,
