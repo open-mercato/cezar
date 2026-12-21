@@ -4209,6 +4209,39 @@ describe('ManagerEngine', () => {
       expect(actions(id)[0]?.connectorCall).toBeUndefined();
     });
 
+    it('a grant revoked or a manager deactivated after the Retry click runs no call', async () => {
+      const engine = makeEngine();
+      const id = await granted(engine, { [CAL]: { level: 'write' } });
+      const failedCard = async (summary: string) => {
+        const proposed = await engine.propose(id, { action: { type: 'connector-call', connector: CAL, tool: 'create_event', args: { ...createArgs, summary } } });
+        if ('error' in proposed) throw new Error(proposed.error);
+        backend.scripts.push({ play: init('failed'), hold: true });
+        await engine.decide(id, proposed.actionId, 'approve');
+        return proposed.actionId;
+      };
+      const revoked = await failedCard('Revoked');
+      backend.scripts.push({ play: init(), hold: true });
+      const beforeRevoke = backend.specs.length;
+      expect(engine.retryConnectorCalls(id, [revoked])).toEqual({ ok: true });
+      // Between the click and the call: the probe has not answered yet.
+      store.update(id, (manager) => ({ ...manager, connectors: { [CAL]: { level: 'read' } } }));
+      await vi.waitFor(() => expect(store.message(id, revoked)).toMatchObject({ status: 'failed', result: expect.stringContaining('not granted') }));
+      expect(store.message(id, revoked)).toMatchObject({ connectorCall: { retries: 1 } });
+      expect((store.message(id, revoked) as { connectorCall?: { cause?: string } }).connectorCall?.cause).toBeUndefined();
+      expect(backend.specs.length).toBe(beforeRevoke + 1);
+
+      store.update(id, (manager) => ({ ...manager, connectors: { [CAL]: { level: 'write' } } }));
+      const paused = await failedCard('Paused');
+      backend.scripts.push({ play: init(), hold: true });
+      const beforePause = backend.specs.length;
+      expect(engine.retryConnectorCalls(id, [paused])).toEqual({ ok: true });
+      store.update(id, (manager) => ({ ...manager, inactive: { since: '2026-12-01T00:00:00.000Z' } }));
+      await vi.waitFor(() => expect(store.message(id, paused)?.kind === 'action' && store.message(id, paused)?.status).toBe('failed'));
+      // Inactive: no call, and the card keeps its cause so Retry works after reactivation.
+      expect(store.message(id, paused)).toMatchObject({ result: expect.stringContaining('inactive'), connectorCall: { cause: 'disconnected', retries: 1 } });
+      expect(backend.specs.length).toBeLessThanOrEqual(beforePause + 1);
+    });
+
     it('Retry all skips a card another tab already retried and retries the rest', async () => {
       const engine = makeEngine();
       const id = await granted(engine, { [CAL]: { level: 'write' } });

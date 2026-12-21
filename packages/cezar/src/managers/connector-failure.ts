@@ -20,6 +20,9 @@ const isClaudeAi = (key: string): boolean => key.startsWith('claude_ai_');
  * A connector the init no longer lists. Claude Code fetches the claude.ai list after its first init,
  * so a claude.ai one is only still loading while no claude.ai server has come out of `pending`;
  * once the list loaded, an absent one was removed (#3040's `observeConnectors` drops it).
+ * Limitation: when the removed one was the user's only claude.ai connector, a loaded list and one
+ * still loading look the same (no claude.ai server at all), so it reads `loading`. The card then
+ * offers Claude's connector settings once a Retry has still failed (`connector-call-guidance.tsx`).
  */
 function unseenCause(observed: ObservedConnectors | undefined, connector: string): ManagerConnectorFailureCause {
   if (!isClaudeAi(connector)) return 'disconnected';

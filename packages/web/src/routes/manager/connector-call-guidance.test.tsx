@@ -58,6 +58,10 @@ describe('connector call guidance', () => {
     expect(screen.getByText(/was still starting when the call ran/)).toBeTruthy()
     expect(screen.queryByRole('link')).toBeNull()
     cleanup()
+    // Still starting after a retry may be a removed connector: the settings link shows then.
+    renderCard(failed(1, { cause: 'loading', retries: 1 }))
+    expect(screen.getByRole('link', { name: /Open connector settings/ }).getAttribute('href')).toBe(CLAUDE_CONNECTOR_SETTINGS_URL)
+    cleanup()
     renderCard(failed(1, { cause: 'auth' }))
     expect(screen.getByText(/needs you to sign in again/)).toBeTruthy()
     expect(screen.getByRole('link', { name: /Sign in again/ })).toBeTruthy()

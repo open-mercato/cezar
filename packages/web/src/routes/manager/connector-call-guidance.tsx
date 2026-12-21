@@ -58,12 +58,15 @@ export function connectorCallStatus(message: ActionMessage): { tone: StatusDotTo
 
 type Fix = { label: string; href?: string }
 
-function guidanceOf(cause: ManagerConnectorFailureCause, name: string, connector: string, tool: string): { line: string; sub: string; fix?: Fix } {
+function guidanceOf(cause: ManagerConnectorFailureCause, name: string, connector: string, tool: string, retried: boolean): { line: string; sub: string; fix?: Fix } {
   const claude = isClaudeAi(connector)
   const own: Fix = { label: 'Manager connectors' }
   switch (cause) {
     case 'loading':
-      return { line: `${name} was still starting when the call ran.`, sub: 'This usually clears in a few seconds.' }
+      // Still "starting" after a retry may be a removed connector the server cannot tell apart: offer the settings too.
+      return retried
+        ? { line: `${name} was still starting when the call ran.`, sub: 'If it keeps failing, check it in the connector settings.', fix: claude ? { label: 'Open connector settings', href: CLAUDE_CONNECTOR_SETTINGS_URL } : own }
+        : { line: `${name} was still starting when the call ran.`, sub: 'This usually clears in a few seconds.' }
     case 'disconnected':
       return claude
         ? { line: `${name} is disconnected.`, sub: 'Reconnect it in Claude’s connector settings, then retry.', fix: { label: 'Open connector settings', href: CLAUDE_CONNECTOR_SETTINGS_URL } }
@@ -100,7 +103,7 @@ export function ConnectorCallGuidance({ managerId, message }: { managerId: strin
     )
   }
   if (message.status !== 'failed' || !state.cause) return null
-  const guide = guidanceOf(state.cause, name, action.connector, action.tool)
+  const guide = guidanceOf(state.cause, name, action.connector, action.tool, Boolean(state.retries))
   const all = groups.get(message.id)
   const retry = async (ids: readonly string[]) => {
     if (inFlight.current) return
