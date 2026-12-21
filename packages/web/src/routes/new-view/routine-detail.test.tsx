@@ -25,6 +25,10 @@ vi.mock('./goals-source', () => ({ useWorkspaceGoals: () => ({ goals: [{ id: 'da
 vi.mock('@/api/goals', async (importOriginal) => ({ ...(await importOriginal<object>()), createGoal: vi.fn(async () => ({ goal: { id: 'g-new', title: 'New' } })) }))
 vi.mock('@/api/client', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/api/client')>()),
+  getSkillsForProject: vi.fn(async () => [
+    { name: 'sample-summary', description: 'Summarize notes' },
+    { name: 'sample-review', description: 'Review notes' },
+  ]),
   getAutomationLog: vi.fn(async () => ({ records: [], runs: {} })),
   getAutomationScript: vi.fn(async () => ({ files: [] })),
   retryAutomationReceipt: vi.fn(async () => ({ receiptId: 'receipt-1', preparing: true })),
@@ -105,7 +109,7 @@ async function optionsOf(label: string): Promise<string[]> {
   await waitFor(() => expect(screen.queryAllByRole('option')).toHaveLength(0))
   return labels
 }
-async function pick(label: string, option: string) {
+async function pick(label: string, option: string | RegExp) {
   fireEvent.click(screen.getByLabelText(label))
   fireEvent.click(await screen.findByRole('option', { name: option }))
   await waitFor(() => expect(screen.queryAllByRole('option')).toHaveLength(0))
@@ -126,13 +130,24 @@ function open(routine: Routine, actions = mockActions(), onOpen = vi.fn(), selec
 describe('routine sheet: every chip of the sentence is editable', () => {
   afterEach(cleanup)
 
-  it('names the inline steps an automation runs instead of the quick-task fallback', () => {
-    vi.mocked(projectWorkflows).mockClear()
-    const { chip } = open(brief({ target: { kind: 'run-task', projectId: 'notes', workflow: 'quick-task', prompt: 'Summarise the notes.',
-      steps: [{ id: 'sum', name: 'Summarise', skill: 'sample-summary' }, { id: 'test', check: true }] } }))
+  it('edits the inline Prompt with several skills and keeps the edit on a failed save', async () => {
+    const definition = scriptDefinition({ run: 'echo sample' }, 'Summarise the notes.').automation
+    const steps = [{ id: 'sum', name: 'Summarise', skill: 'sample-summary' }, { id: 'test', command: 'npm test' }]
+    vi.mocked(readRoutineAutomation).mockResolvedValueOnce({ automation: { ...definition, task: { ...definition.task, steps } } })
+    const { chip, actions } = open(brief({ target: { kind: 'run-task', projectId: 'notes', workflow: 'quick-task', prompt: 'Summarise the notes.',
+      steps: [steps[0]!, { id: 'test', check: true }] } }), mockActions(), undefined, undefined, { canEditScripts: false })
     expect(chip('routine-chip-workflow').textContent).toBe('run its 2 steps')
-    expect(document.querySelector('[data-slot="routine-steps"]')?.textContent).toContain('1. Summarise · sample-summary2. test · check')
-    expect(projectWorkflows).not.toHaveBeenCalled()
+    fireEvent.click((await screen.findByText('Summarise')).closest('button')!)
+    expect(screen.getAllByRole('radio').map(button => button.textContent)).toEqual(['Prompt', 'Script', 'Workflow', 'Command'])
+    expect(screen.getByRole('link', { name: 'Open skills' }).getAttribute('href')).toBe('/p/notes/skills')
+    await pick('Add a skill', /sample-review/)
+    vi.mocked(actions.edit).mockRejectedValueOnce(new Error('Save failed'))
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await screen.findByText('Save failed')
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(actions.edit).toHaveBeenLastCalledWith(expect.anything(), {
+      steps: [{ id: 'sum', name: 'Summarise', prompt: '{{task}}', skills: ['sample-summary', 'sample-review'] }, steps[1]], stepsRevision: 1,
+    }))
   })
 
   it('reads a goal routine with no saved report as a summary', () => {
@@ -188,14 +203,18 @@ describe('routine sheet: every chip of the sentence is editable', () => {
     expect(screen.getByRole('button', { name: 'Save action' })).toBeTruthy()
   })
 
-  it('picks one of the project’s workflows', async () => {
-    const { actions, chip } = open(brief())
-    fireEvent.click(chip('routine-chip-workflow'))
-    await waitFor(async () => expect(await optionsOf('Workflow')).toEqual(['quick-task · One step', 'triage · Sort issues']))
-    await pick('Workflow', 'triage · Sort issues')
+  it('shows an existing named workflow as one editable step', async () => {
+    const { prepare: _prepare, ...definition } = scriptDefinition({ run: 'echo sample' }, 'Summarise the notes.').automation
+    vi.mocked(readRoutineAutomation).mockResolvedValueOnce({ automation: { ...definition, task: { ...definition.task, workflow: 'quick-task' } } })
+    const { actions } = open(brief(), mockActions(), undefined, undefined, { canEditScripts: false })
+    fireEvent.click((await screen.findByText(/^quick-task ·/)).closest('button')!)
+    await pick('Workflow', /triage/)
     expect(actions.edit).not.toHaveBeenCalled()
-    fireEvent.click(screen.getByRole('button', { name: 'Save action' }))
-    await waitFor(() => expect(actions.edit).toHaveBeenCalledWith(expect.objectContaining({ id: 'automation:notes:a1' }), { workflow: 'triage' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(actions.edit).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'automation:notes:a1' }),
+      { steps: [{ id: 'workflow', workflow: 'triage' }], stepsRevision: 1 },
+    ))
   })
 
   it('moves it to another of the workspace’s projects and follows it there', async () => {
@@ -252,7 +271,7 @@ describe('routine sheet: every chip of the sentence is editable', () => {
       trigger: { kind: 'github-event', events: ['issue.opened'], label: 'when an issue is opened' },
     } as Partial<ReadModelRoutine>))
     expect(chip('routine-chip-when').tagName).toBe('SPAN')
-    expect(chip('routine-chip-workflow').tagName).toBe('BUTTON')
+    expect(chip('routine-chip-workflow').tagName).toBe('SPAN')
   })
 
   it('offers the workspace itself for a routine that serves no goal, and moves it back there', async () => {
@@ -615,10 +634,10 @@ describe('goal routine scripts', () => {
       expect(await screen.findByText('echo "[]"')).toBeTruthy()
       expect(getAutomationScript).toHaveBeenCalledWith('b7', 'site')
       expect(screen.queryByText('Reading the command and repository files…')).toBeNull()
-      // It runs its own steps: the box lists them and looks up no `quick-task` workflow.
-      expect(document.querySelector('[data-slot="routine-steps"]')?.textContent).toContain('1. Review the item · sample-review')
+      const step = (await screen.findByText('Review the item')).closest('button')!
+      const order = screen.getByText('The script runs first. The steps run if it succeeds and returns work.')
+      expect(order.compareDocumentPosition(step) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
       expect(document.querySelector('[data-slot="routine-workflow"]')).toBeNull()
-      expect(projectWorkflows).not.toHaveBeenCalled()
       const approve = screen.getByRole<HTMLButtonElement>('button', { name: 'Approve script' })
       await waitFor(() => expect(approve.disabled).toBe(false))
       fireEvent.click(approve)

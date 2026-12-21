@@ -10631,11 +10631,11 @@ export class RunManager {
    */
   private async provisionTaskSkills(
     state: ActiveRun,
-    wantedSkills: { stepSkill?: string; slash?: string; text?: string },
+    wantedSkills: { stepSkills?: readonly (string | undefined)[]; slash?: string; text?: string },
   ): Promise<TaskSkillPreparation> {
     const none = NO_TASK_SKILLS;
-    const stepSkill = wantedSkills.stepSkill?.trim() || undefined;
-    const named = [stepSkill, wantedSkills.slash].filter((name): name is string => Boolean(name));
+    const stepSkills = [...new Set((wantedSkills.stepSkills ?? []).map((name) => name?.trim()).filter((name): name is string => Boolean(name)))];
+    const named = [...stepSkills, wantedSkills.slash].filter((name): name is string => Boolean(name));
     const text = wantedSkills.text?.trim() || undefined;
     if (!named.length && !text) return none;
     const requested = requestedOpenMercatoSkills(named, text);
@@ -10685,7 +10685,7 @@ export class RunManager {
       let roots = rootsIn(catalog);
       // An unknown `/name` may be a backend command (`/compact`). An explicitly requested
       // Open Mercato skill is recognizable before its team catalog has loaded.
-      if (!roots.length && !stepSkill && !requested.length) return none;
+      if (!roots.length && !stepSkills.length && !requested.length) return none;
       const inPlace = resolvePath(state.cwd) === resolvePath(this.repoRoot);
       if (!inPlace || !roots.length) {
         // A companion (or the step skill itself) often lives only in the team repo: wait, bounded.
@@ -10704,7 +10704,7 @@ export class RunManager {
       const missingShared = missingFrom(roots, catalog);
       // Only a selected step skill can be missing: a leading `/name` that is no skill is a
       // backend's own command (`/compact`), not a miss.
-      const stepSkillMissing = Boolean(stepSkill) && !catalog.some((s) => s.name === stepSkill);
+      const stepSkillMissing = stepSkills.some((name) => !catalog.some((s) => s.name === name));
       if (!roots.length) {
         if (stepSkillMissing || missingShared.length) track('skills_provisioned', { label: 'root_not_found', value: 0 });
         return { ...none, missingShared };
@@ -10810,7 +10810,7 @@ export class RunManager {
     const rawPrompt = applyTemplate(step.prompt ?? '{{task}}', taskText);
     // Install the selected skill and its companions where the agent's own skill lookup looks.
     const provision = await this.provisionTaskSkills(state, {
-      stepSkill: step.skill,
+      stepSkills: [step.skill, ...(step.skills ?? [])],
       slash: leadingSlashSkillName(rawPrompt),
       text: rawPrompt,
     });
@@ -10820,22 +10820,25 @@ export class RunManager {
       emit({ type: 'note', stepId: step.id, message: `skills installed in the task's workspace: ${installed.join(', ')}` });
     }
     if (missingShared.length) emit(missingSharedSkillsEvent(step.id, missingShared));
-    if (step.skill) {
-      const skill = (state.skills ?? skills).find((s) => s.name === step.skill);
+    // A step may load several skills (`skill`, then `skills`): each gets its own block.
+    const prompts: string[] = [];
+    for (const name of [...new Set([step.skill, ...(step.skills ?? [])].filter((value): value is string => Boolean(value)))]) {
+      const skill = (state.skills ?? skills).find((s) => s.name === name);
       if (skill) {
         // The body alone often does not identify the selected skill. Keep its
         // name and catalog description in the normalized runner payload so a
         // numeric task such as "432" still gives the model enough context to
         // describe the work — and therefore derive a useful title (#432).
-        systemPrompt = skillSystemPrompt(skill, { runner: step.runner ?? taskBackend, args: taskText });
-      } else if (!missingShared.includes(step.skill)) {
+        prompts.push(skillSystemPrompt(skill, { runner: step.runner ?? taskBackend, args: taskText }));
+      } else if (!missingShared.includes(name)) {
         emit({
           type: 'note',
           stepId: step.id,
-          message: `skill "${step.skill}" not found in .ai/cezar/skills, .ai/skills or the team skills repo — running with the plain prompt`,
+          message: `skill "${name}" not found in .ai/cezar/skills, .ai/skills or the team skills repo — running without this skill`,
         });
       }
     }
+    if (prompts.length) systemPrompt = prompts.join('\n\n---\n\n');
 
     let userPrompt = rawPrompt;
     // A fresh run's OPENING prompt is delivered straight to `startSession`, never through

@@ -71,6 +71,18 @@ describe('routine scripts UI', () => {
     expect(screen.getByRole('link', { name: 'Open in Scripts' }).getAttribute('href')).toBe('/ws/w1/routines/scripts?project=demo&script=demo%2Fcheck.sh')
   })
 
+  it('shows the prepare script even when a later Script step is missing', async () => {
+    const prepareRefs = [{ kind: 'store' as const, path: 'demo/check.sh', exists: true }]
+    const data = listing([...prepareRefs, { kind: 'store', path: 'demo/missing.sh', exists: false }])
+    vi.mocked(getRoutineScripts).mockResolvedValue({
+      ...data,
+      routines: data.routines.map(routine => ({ ...routine, prepareRefs })),
+    })
+    render(wrap(<RoutineScriptCard workspaceId="w1" projectId="demo" automationId="a1" canEdit />))
+    expect(await screen.findByText('check.sh')).toBeTruthy()
+    expect(screen.queryByText(/is missing/)).toBeNull()
+  })
+
   it('restores a missing script from the copy it found', async () => {
     vi.mocked(getRoutineScripts).mockResolvedValue(listing([{ kind: 'project', path: '.ai/cezar/scripts/check.sh', exists: false }]))
     vi.mocked(getRoutineScriptCopies).mockResolvedValue({ path: '.ai/cezar/scripts/check.sh', copies: [

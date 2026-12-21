@@ -523,8 +523,12 @@ export interface RoutineChange {
   workflow?: string
   prompt?: string
   prepare?: PrepareInput | null
+  /** The routine's own steps, replacing its workflow. */
+  steps?: RoutineTaskSteps
+  stepsRevision?: number
 }
 
+export type RoutineTaskSteps = NonNullable<AutomationDetailResponse['automation']['task']['steps']>
 /** The Classic editor's draft with `change` applied (exported for tests). */
 export function applyChange(draft: EditorDraft, change: RoutineChange): EditorDraft {
   return {
@@ -532,6 +536,7 @@ export function applyChange(draft: EditorDraft, change: RoutineChange): EditorDr
     // The Builder's list replaces the stored one, with its zone.
     ...(change.when ? whenDraft(change.when) : {}),
     ...(change.workflow !== undefined ? pickSource(change.workflow === 'quick-task' ? null : { source: 'workflow', ref: change.workflow }) : {}),
+    ...(change.steps ? { skill: null, workflow: 'quick-task', customSteps: change.steps } : {}),
     ...(change.prompt !== undefined ? { prompt: change.prompt } : {}),
     ...(change.prepare !== undefined ? { prepare: change.prepare } : {}),
   }
@@ -694,6 +699,9 @@ export function useRoutineActions(workspace: ManagerSummary): RoutineActions {
       } else {
         const { projectId, automationId } = routine.source
         const { automation: definition } = await readRoutineAutomation(projectId, automationId)
+        if (change.stepsRevision !== undefined && change.stepsRevision !== definition.revision) {
+          throw new Error('This routine changed while you were editing. Close the step and reopen it to try again.')
+        }
         // The Classic editor's round trip: what the sheet does not touch is saved as it was.
         const body = toBody(applyChange(fromDefinition(definition), change))
         await unwrap(await cez.api.v1.p[':projectId'].automations[':id'].$put({

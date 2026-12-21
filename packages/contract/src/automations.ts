@@ -8,8 +8,9 @@ import { trackerAssociationSchema, trackerAutomationEventSchema, trackerFailureS
 import { createRunInputBaseSchema, runStatusSchema } from './runs.ts';
 import { DISPATCH_MAX_SUBTASKS, dispatchKindSchema, dispatchIntentSchema } from './dispatch.ts';
 import { automationScheduleSchema, automationSchedulesSchema } from './automation-schedule.ts';
-import { automationPrepareSchema, automationScriptChangeSchema, automationScriptSummarySchema, prepareInputSchema } from './automation-prepare.ts';
+import { automationPrepareSchema, automationScriptChangeSchema, automationScriptSummarySchema, preparePinSchema, prepareInputSchema } from './automation-prepare.ts';
 import { automationConversionRecordSchema } from './automation-conversion.ts';
+import { AUTOMATION_RUN_STEPS_MAX, automationStepSchema } from './automation-steps.ts';
 
 /**
  * The AUTOMATIONS family of `/api/v1` (#694) — the per-project GitHub triggers, their runtime
@@ -136,6 +137,8 @@ export const automationTaskSchema = createRunInputBaseSchema
      *  `{{github.labels}}` are substituted per match; GitHub content is appended as untrusted
      *  context, never interpolated into instructions. */
     prompt: z.string(),
+    /** A routine's own steps: a script from the store, a named workflow, a skill or a command. */
+    steps: z.array(automationStepSchema).min(1).max(AUTOMATION_RUN_STEPS_MAX).optional(),
     variants: z.union([z.literal(1), z.literal(2), z.literal(3)]).optional(),
     systemPrompt: z.string().optional(),
     dispatch: automationDispatchSchema.optional(),
@@ -191,6 +194,8 @@ export const automationDefinitionSchema = z.object({
   deferredStart: deferredStartStateSchema.optional(),
   /** `schedule` kind: a script that runs before the agent and can skip it. */
   prepare: automationPrepareSchema.optional(),
+  /** Stored scripts the routine's script steps run, and their helpers, as last approved. Server-owned. */
+  stepPins: z.array(preparePinSchema).optional(),
   /** Conversion metadata kept when a routine was converted to a cheaper version. */
   conversion: automationConversionRecordSchema.optional(),
   /** Absent = reports nowhere, as before. Edited only by `PUT /automations/:id/report`. */

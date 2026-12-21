@@ -7,6 +7,7 @@ import { ITEM_EVENT_PREFIX, itemEventId, type AutomationLease, type AutomationSt
 import { isLogUrl, isScheduleAutomation, type AutomationLogRecord, type AutomationReceipt, type AutomationRuntimeState, type ScheduleAutomationDefinition } from './types.ts';
 import { PREPARE_ITEMS_DEFAULT_PER_ROUND, prepareItems, type AutomationScriptChange, type PrepareItem } from '@open-mercato/cezar-contract';
 import { itemContext, type PrepareContext, type PrepareOutcome } from './prepare.ts';
+import { changedStepPin } from './step-kinds.ts';
 
 /**
  * The schedule kind's evaluator (spec 2026-09-14-automations-redesign § Lifecycle): what fires
@@ -254,6 +255,11 @@ export class ScheduleRunner {
         preparation?.release();
         return { result: 'skipped', reason: 'The receipt is no longer retryable.' };
       }
+      const stepChange = changedStepPin(definition);
+      if (stepChange) {
+        preparation?.release();
+        return this.pauseForChange(definition, reserved, stepChange);
+      }
       if (preparation) return this.startPrepare(definition, occurrence, reserved, now, { advance: false }, preparation);
       return await this.launchReserved(definition, occurrence, reserved, now, { advance: false }, lease);
     } catch (error) {
@@ -320,6 +326,12 @@ export class ScheduleRunner {
           this.retireOnce(definition);
         }
         return { result: 'duplicate', occurrenceAt: occurrence.at };
+      }
+      const stepChange = changedStepPin(definition);
+      if (stepChange) {
+        preparation?.release();
+        if (options.advance) this.advance(definition, Date.parse(occurrence.at), now);
+        return this.pauseForChange(definition, receipt, stepChange);
       }
       if (!preparation) return await this.launchReserved(definition, occurrence, receipt, now, options, lease);
       // The script runs outside the lease: it may take minutes, and the lease is the project's.
@@ -397,6 +409,8 @@ export class ScheduleRunner {
     if (round.kind === 'items') {
       const changed = round.legs.find((leg) => leg.change);
       if (changed?.change) return this.pauseForChange(definition, receipt, { ...changed.change, path: `${changed.projectId}: ${changed.change.path}` });
+      const stepChange = changedStepPin(definition);
+      if (stepChange) return this.pauseForChange(definition, receipt, stepChange);
       return this.launchItems(definition, occurrence, receipt, now, options, round.legs, signal);
     }
     const { outcome } = round;
@@ -738,6 +752,12 @@ export class ScheduleRunner {
     }
     const started = Date.now();
     const result: AutomationLogRecord['result'] = occurrence.trigger === 'schedule' ? 'launched' : occurrence.trigger;
+    // A stored script a step runs changed since it was approved: pause, like a changed prepare script.
+    const stepChange = changedStepPin(definition);
+    if (stepChange) {
+      if (options.advance) this.advance(definition, Date.parse(occurrence.at), now);
+      return this.pauseForChange(definition, receipt, stepChange);
+    }
     try {
       if (!lease.isValid()) throw new Error('automation schedule lease was lost');
       const launched = await this.handle.launch(definition, occurrence, receipt.receiptId);

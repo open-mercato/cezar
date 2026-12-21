@@ -62,8 +62,8 @@ export function exportAutomations(
   };
 }
 
-export function runsCommands(row: { task: { steps?: Array<{ command?: string }> }; prepare?: unknown }): boolean {
-  return !!row.prepare || !!row.task.steps?.some((step) => typeof step.command === 'string');
+export function runsCommands(row: { task: { steps?: ReadonlyArray<object> }; prepare?: unknown }): boolean {
+  return !!row.prepare || !!row.task.steps?.some((step) => ('command' in step && typeof step.command === 'string') || ('script' in step && typeof step.script === 'string'));
 }
 
 const key = (name: string) => name.trim().toLocaleLowerCase();

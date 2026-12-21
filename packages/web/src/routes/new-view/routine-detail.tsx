@@ -28,14 +28,15 @@ import { ScriptReview, scriptReviewBlocked, scriptReviewOf } from '@/routes/auto
 import { useWorkspaceGoals } from './goals-source'
 import { useNewViewPhone } from './new-view-shell'
 import { ASK_EVERY, REPORT_WORDS, askEvery, distinctRuns, isQuiet, runLog, scheduleOf, schedulesOf, taskEvery, weekLine, type Attention, type When } from './routines-model'
-import { automationSettingsPath, newRoutinePath, routinePath, workflowPath, workspaceChatPath } from './paths'
+import { automationSettingsPath, newRoutinePath, routinePath, workspaceChatPath } from './paths'
 import { PickSelect, RunStrip, cut } from './routines-page'
 import { RunNowButton } from './run-now-button'
 import { RowMenu, type RowMenuItem } from './row-menu'
 import { RoutinePrepareEditor, useRoutineRunLog, useRoutineScript, useRoutineScriptFiles } from './routine-script'
 import { RoutineScriptCard } from './routine-scripts-ui'
 import { formatTokensK, RoutineCostSection } from './routine-cost'
-import { editableWhen, everyText, jobSchedule, projectWorkflows, routineKeys, type GoalLinkable, type Routine, type RoutineActions, type RoutineReport, type RoutineRun, type RoutineStep, type RunReference, type WorkspaceRoutines } from './routines-source'
+import { RoutineSteps, stepSkills } from './routine-steps'
+import { editableWhen, everyText, jobSchedule, projectWorkflows, routineKeys, type GoalLinkable, type Routine, type RoutineActions, type RoutineReport, type RoutineRun, type RunReference, type WorkspaceRoutines } from './routines-source'
 
 const NEW_RECURRING_GOAL = '__new_goal__'
 /** A routine that serves no goal reports to the workspace itself (`goalId: null`). */
@@ -304,7 +305,6 @@ function RoutineDetail({ workspace, data, routine, actions, attention, editActio
           </div>
         ) : null}
         <Sentence editAction={editAction} onCloseAction={onCloseAction} script={script} routine={routine} workspace={workspace} data={data} actions={actions} onMoved={onMoved} />
-        {scriptMode && projectAutomation ? <RoutineScriptCard workspaceId={workspace.id} projectId={projectAutomation.projectId} automationId={projectAutomation.automationId} canEdit={data.canEditScripts === true} /> : null}
         <div className="flex items-center gap-2">
           {routine.pending || scriptMode && !routine.on ? null : (
             <>
@@ -413,7 +413,7 @@ function Sentence({ routine, workspace, data, actions, onMoved, editAction, onCl
   script: ReturnType<typeof useRoutineScript>
 }) {
   const [localPart, setLocalPart] = useState<SheetPart>(null)
-  const part = editAction ? 'workflow' : localPart
+  const part = editAction && routine.source.kind === 'automation' && routine.source.automationKind === 'schedule' ? 'workflow' : localPart
   const [when, setWhen] = useState<When | null>(routine.whenValue)
   const [prompt, setPrompt] = useState(routine.what.prompt)
   // A save (or another tab) refreshes the routine: the pickers follow what is stored.
@@ -451,10 +451,6 @@ function Sentence({ routine, workspace, data, actions, onMoved, editAction, onCl
         else setWhen((current) => current === next ? before : current)
       })
   }
-  const saveWorkflow = (workflow: string) => {
-    if (what.kind !== 'task' || workflow === what.workflow) return
-    void save(() => actions.edit(routine, { workflow }), `“${routine.title}” now runs ${workflow}.`)
-  }
   const saveProject = (projectId: string) => {
     if (!automation || projectId === automation.projectId) return
     const name = data.projects.find((project) => project.id === projectId)?.name ?? projectId
@@ -480,7 +476,7 @@ function Sentence({ routine, workspace, data, actions, onMoved, editAction, onCl
           <><Chip>ask the manager</Chip> {promptChip}</>
         ) : (
           <>
-            <Chip on={part === 'workflow'} onClick={automation ? () => toggle('workflow') : undefined} slot="routine-chip-workflow">{scriptMode === 'script' ? 'run a script' : scriptMode === 'script-agent' ? 'run a script → agent' : what.steps ? `run ${what.steps.length === 1 ? 'its step' : `its ${what.steps.length} steps`}` : `run workflow ${what.workflow}`}</Chip>{' '}
+            <Chip on={part === 'workflow'} onClick={scheduled ? () => toggle('workflow') : undefined} slot="routine-chip-workflow">{scriptMode === 'script' ? 'run a script' : scriptMode === 'script-agent' ? 'run a script → agent' : what.steps ? `run ${what.steps.length === 1 ? 'its step' : `its ${what.steps.length} steps`}` : `run workflow ${what.workflow}`}</Chip>{' '}
             <W>in</W> <Chip on={part === 'proj'} onClick={automation ? () => toggle('proj') : undefined} slot="routine-chip-project">{what.project}</Chip> {scriptMode === 'script' ? null : promptChip}
           </>
         )}{' '}
@@ -495,14 +491,11 @@ function Sentence({ routine, workspace, data, actions, onMoved, editAction, onCl
           {part === 'when' && when ? (
             <RoutineWhen value={when} ask={ask} disabled={actions.busy} onSave={saveWhen} />
           ) : part === 'workflow' && automation && what.kind === 'task' ? (
-            scheduled ? (
-                scriptMode && !script.data ? <p className="text-meta text-muted-foreground">{script.isError ? 'Script settings are unavailable.' : 'Loading script settings…'}</p> : (
-                  <RoutinePrepareEditor key={scriptMode ?? 'agent'} routine={{ ...routine, source: automation }}
-                    initial={script.data ? fromDefinition(script.data.automation).prepare : null}
-                    initialWorkflow={what.workflow} canEditScript={data.canEditScripts === true} actions={actions} onDone={() => selectPart(null)}
-                    renderWorkflow={(value, onChange, disabled) => <WorkflowPicker projectId={automation.projectId} value={value} onChange={onChange} disabled={disabled} />} />
-                )
-            ) : <WorkflowPicker projectId={automation.projectId} value={what.workflow} disabled={actions.busy} onChange={saveWorkflow} />
+            scriptMode && !script.data ? <p className="text-meta text-muted-foreground">{script.isError ? 'Script settings are unavailable.' : 'Loading script settings…'}</p> : (
+              <RoutinePrepareEditor key={scriptMode ?? 'agent'} routine={{ ...routine, source: automation }}
+                initial={script.data ? fromDefinition(script.data.automation).prepare : null}
+                canEditScript={data.canEditScripts === true} actions={actions} onDone={() => selectPart(null)} />
+            )
           ) : part === 'proj' && automation && routine.projectIds && routine.projectIds.length > 1 ? (
             <p data-slot="routine-projects-fixed" className="text-meta text-muted-foreground">It runs in {what.kind === 'task' ? what.project : routine.projectIds.join(', ')} and keeps its seen items there. Combine set these projects; it does not move.</p>
           ) : part === 'proj' && automation ? (
@@ -526,48 +519,31 @@ function Sentence({ routine, workspace, data, actions, onMoved, editAction, onCl
           {part !== 'prompt' && part !== 'when' && !(part === 'workflow' && scheduled && (!scriptMode || script.data)) ? <div className="flex justify-end"><Button size="sm" variant="ghost" onClick={() => selectPart(null)}>Done</Button></div> : null}
         </div>
       ) : null}
+      {scriptMode && automation ? (
+        <RoutineScriptCard workspaceId={workspace.id} projectId={automation.projectId} automationId={automation.automationId} canEdit={data.canEditScripts === true} />
+      ) : null}
+      {scriptMode === 'script-agent' && part !== 'workflow' ? (
+        <p data-slot="routine-prepare-order" className="text-meta text-muted-foreground">
+          {prepareOrder(script.data?.automation.prepare)}
+        </p>
+      ) : null}
       {automation && what.kind === 'task' && scriptMode !== 'script' && part !== 'workflow' ? (
-        what.steps ? <StepsBlock steps={what.steps} /> : <WorkflowBlock workspaceId={workspace.id} projectId={automation.projectId} name={what.workflow} />
+        <RoutineSteps key={routine.id} routine={routine} workspaceId={workspace.id} projectId={automation.projectId} automationId={automation.automationId} actions={actions} canEditScripts={data.canEditScripts === true} renderGraphDetails={(workflow) => <WorkflowFacts workflow={workflow} />} />
       ) : null}
     </>
   )
 }
 
-/** The workflow a routine runs and what it may do (IMPLEMENTATION-MAP § 7). */
-function WorkflowBlock({ workspaceId, projectId, name }: { workspaceId: string; projectId: string; name: string }) {
-  const query = useQuery({
-    queryKey: routineKeys.workflows(projectId),
-    queryFn: ({ signal }) => projectWorkflows(projectId, signal),
-    staleTime: 60_000,
-    networkMode: 'always',
-  })
-  const workflow = query.data?.workflows.find((candidate) => candidate.name === name)
-  return (
-    <div data-slot="routine-workflow" className="rounded-xl border border-border px-3 py-2.5 text-meta">
-      <p className="flex items-center gap-2">
-        <span className="text-soft-foreground">Its workflow</span>
-        <b className="font-semibold">{name}</b>
-        <span className="flex-1" />
-        <Link to={workflowPath(workspaceId, name, projectId)} state={{ from: 'routines' }} className="text-xs text-muted-foreground hover:text-foreground hover:underline">Open workflow</Link>
-      </p>
-      {workflow ? <WorkflowFacts workflow={workflow} />
-        : query.isError ? <p role="alert" className="mt-1 text-danger">{query.error.message} <button type="button" className="underline" onClick={() => void query.refetch()}>Reload workflow</button></p>
-        : <p className="mt-1 text-muted-foreground">{query.isPending ? 'Reading the workflow…' : 'This project has no workflow by that name any more.'}</p>}
-    </div>
-  )
+function prepareOrder(prepare: PrepareInput | undefined): string {
+  if (!prepare) return 'The script runs before the steps.'
+  if (prepare.fanOut) return 'The script runs first. Each eligible item starts a run of the steps.'
+  const when = prepare.agentWhen ?? 'output'
+  if (when === 'failure') return 'The script runs first. The steps run only if it fails.'
+  const output = prepare.output === 'json' ? 'returns work' : 'produces output'
+  return `The script runs first. The steps run if it succeeds and ${output}${when === 'always' ? ', or if it fails' : ''}.`
 }
 
-/** An automation that runs its own steps rather than a named workflow: list them, look nothing up. */
-function StepsBlock({ steps }: { steps: RoutineStep[] }) {
-  return (
-    <div data-slot="routine-steps" className="rounded-xl border border-border px-3 py-2.5 text-meta">
-      <p className="text-soft-foreground">Its steps</p>
-      <StepList steps={steps} />
-    </div>
-  )
-}
-
-/** A workflow's or an automation's own steps, one pill each: a check, or the skill it uses. */
+/** A workflow's steps, one pill each. */
 function StepList({ steps }: { steps: Array<{ id: string; name?: string | undefined; skill?: string | undefined; check?: boolean | undefined }> }) {
   return (
     <ol className="mt-1.5 flex flex-wrap gap-1.5">
@@ -589,7 +565,7 @@ function WorkflowFacts({ workflow }: { workflow: WorkflowCatalogEntry }) {
   return (
     <>
       {workflow.description ? <p className="mt-1 text-muted-foreground">{workflow.description}</p> : null}
-      <StepList steps={workflow.steps.map((step) => ({ id: step.id, name: step.name, skill: step.skill, check: !!step.command }))} />
+      <StepList steps={workflow.steps.map((step) => ({ id: step.id, name: step.name, skill: stepSkills(step).join(', '), check: !!step.command }))} />
       <p className="mt-1.5"><span className="text-soft-foreground">It may </span>{may.length ? may.join(', ') : 'change files in its own worktree only; it pushes nothing'}.</p>
     </>
   )

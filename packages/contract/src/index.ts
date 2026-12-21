@@ -24,6 +24,7 @@ export * from './automation-schedule.ts';
 export * from './automations.ts';
 export * from './automation-prepare.ts';
 export * from './routine-scripts.ts';
+export * from './automation-steps.ts';
 export * from './automation-conversion.ts';
 export * from './automation-inline-script.ts';
 export * from './dispatch.ts';

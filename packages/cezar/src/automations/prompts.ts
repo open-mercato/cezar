@@ -146,6 +146,8 @@ Prompt placeholders, substituted per launch — GitHub poll: {{github.kind}} (is
 
 An optional "report": { "managerId": "<manager id>", "mode": "post-result" | "notify-on-failure" | "none" } posts each finished run to that manager's chat (create only; change it later with cez automation report <id>). A manager's own create sets it to itself.
 
+An inline step uses "prompt" with optional "skills", a stored "script" path such as "demo/check.sh", a linear "workflow" name, or a shell "command". Named workflow steps expand on each launch. The expanded list must fit in eight steps.
+The server-owned "stepPins" field records the approved stored script files. It is returned with the definition and must be omitted from create/update JSON.
 The server-owned "deferredStart" field marks a scheduled task from the composer; it is not accepted by automation create/update JSON. Manage those starts in Tasks.
 The server-owned "conversion" field records the previous definition and metadata when a routine is converted to a cheaper version; it is not accepted by automation create/update JSON.
 

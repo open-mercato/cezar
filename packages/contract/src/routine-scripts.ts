@@ -95,7 +95,11 @@ export const routineScriptsResponseSchema = z.object({
   project: z.string(),
   commits: z.number().int(),
   files: z.array(routineScriptFileSchema),
-  routines: z.array(routineScriptRoutineSchema.extend({ refs: z.array(routineScriptRefSchema) })),
+  routines: z.array(routineScriptRoutineSchema.extend({
+    refs: z.array(routineScriptRefSchema),
+    /** The files belonging to the prepare action, before any task step. */
+    prepareRefs: z.array(routineScriptRefSchema).optional(),
+  })),
   git: routineScriptGitSchema.optional(),
 });
 export type RoutineScriptsResponse = z.infer<typeof routineScriptsResponseSchema>;
