@@ -7948,6 +7948,48 @@ describe('ManagerEngine', () => {
         expect(assistants(id)).toEqual([]);
       });
 
+      it('a queued follow-up is not working; once it runs it reads as a follow-up, and settling clears both', async () => {
+        const gate = new RestartGate();
+        const goals = new GoalsStore(() => {});
+        const engine = followedEngine({ goalsStore: goals, restartGate: gate, followupCoalesceMs: 10 });
+        const id = await create(engine, 0);
+        const goal = goals.create(id, { title: 'Ship the parser' }, '2026-12-01T10:00:00.000Z');
+        await engine.createTask(id, { projectId: 'alpha', task: 'Fix the parser', goalId: goal.id });
+        // A pending "restart when idle" holds the follow-up in the queue, behind the card.
+        gate.hold();
+        const done = run({ id: 'new-run', title: 'Fix the parser', status: 'review', finishedAt: later(1) });
+        runs = [done];
+        backend.scripts.push({ hold: true });
+        // This gate is the test's own, passed only to the engine: only the engine's `pump` reads it here, so a read means the follow-up was queued and held.
+        const holding = vi.spyOn(gate, 'holding', 'get');
+        engine.taskChanged('alpha', dataDir(), done, () => undefined);
+        expect(goalCards(goals, id, goal.id)).toHaveLength(1);
+        await vi.waitFor(() => expect(holding).toHaveReturnedWith(true), { timeout: 5_000 });
+        expect(engine.inFlight()).toBe(0);
+        expect(backend.specs).toHaveLength(0);
+        expect(store.state(id).followups).toEqual([expect.objectContaining({ goalId: goal.id })]);
+        const held = await engine.summary(id);
+        expect(held?.status).toBe('idle');
+        expect(held?.workingGoalIds).toBeUndefined();
+        expect(held?.followUpGoalIds).toBeUndefined();
+
+        gate.release();
+        await vi.waitFor(() => expect(backend.open).toHaveLength(1), { timeout: 5_000 });
+        const running = await engine.summary(id);
+        expect(running?.workingGoalIds).toEqual([goal.id]);
+        expect(running?.followUpGoalIds).toEqual([goal.id]);
+        // A message the user sends meanwhile is real work waiting: no longer only a follow-up.
+        engine.sendGoalMessage(id, goal.id, 'And the docs?');
+        expect((await engine.summary(id))?.followUpGoalIds).toBeUndefined();
+
+        backend.scripts.push(say('Docs next.'));
+        backend.open[0]?.finish();
+        await settled(engine);
+        const after = await engine.summary(id);
+        expect(after?.workingGoalIds).toBeUndefined();
+        expect(after?.followUpGoalIds).toBeUndefined();
+      });
+
       it('a failure is an important card in the goal chat and one short pointer in the main chat', async () => {
         const { goals, engine, id, goal } = await goalSetup();
         await engine.update(id, { followUp: false });
