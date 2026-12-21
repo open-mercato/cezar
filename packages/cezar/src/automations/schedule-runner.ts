@@ -88,8 +88,9 @@ export type ScheduleLauncher = (
   receiptId: string,
 ) => Promise<{ runId: string }>;
 
-/** A fan-out item's task as the runner needs it: `autoResumeAt` = a failed run that resumes itself. */
-export type ItemRunStatus = { status: string; autoResumeAt?: string };
+/** A fan-out item's task as the runner needs it: `autoResumeAt` = a failed run that resumes itself;
+ *  `awaitingAnswer` = a failed run that still owes the user a question or an idle park (still live). */
+export type ItemRunStatus = { status: string; autoResumeAt?: string; awaitingAnswer?: boolean };
 
 /** Start one fan-out item's task in the project that printed it. */
 export type ScheduleItemLauncher = (
@@ -638,12 +639,13 @@ export class ScheduleRunner {
   }
 
   /** Only a task that ended for good frees its item: a failed run with a pending auto-resume comes back
-   *  under the same id (usage limit, transient error). An unknown or unreadable status keeps it taken. */
+   *  under the same id (usage limit, transient error), and one still waiting on the user's answer is
+   *  not over either. An unknown or unreadable status keeps it taken. */
   private async endedUnsuccessfully(projectId: string, runId: string): Promise<boolean> {
     if (!this.handle.itemRunStatus) return false;
     try {
       const run = await this.handle.itemRunStatus(projectId, runId);
-      return run?.status === 'cancelled' || (run?.status === 'failed' && !run.autoResumeAt);
+      return run?.status === 'cancelled' || (run?.status === 'failed' && !run.autoResumeAt && !run.awaitingAnswer);
     } catch {
       return false;
     }

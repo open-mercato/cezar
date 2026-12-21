@@ -51,7 +51,10 @@ export function fanOutHandles(options: {
     // Whether an item's earlier task failed, so the next round starts it again.
     itemRunStatus: async (projectId, runId) => {
       const run = (await options.project(projectId))?.store.getRun(runId);
-      return run ? { status: run.status, ...(run.autoResumeAt ? { autoResumeAt: run.autoResumeAt } : {}) } : undefined;
+      if (!run) return undefined;
+      // A failed run parked on an unanswered question, or idle-closed, still needs the user (#3038).
+      const awaitingAnswer = run.status === 'failed' && (run.awaitingAnswerSince !== undefined || run.idleClosedAt !== undefined);
+      return { status: run.status, ...(run.autoResumeAt ? { autoResumeAt: run.autoResumeAt } : {}), ...(awaitingAnswer ? { awaitingAnswer: true } : {}) };
     },
     resolveProject: async (projectId) => {
       const root = await options.root(projectId);

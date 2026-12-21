@@ -139,6 +139,16 @@ describe('fan-out rounds', () => {
       expect(receipt.relaunches).toBeUndefined();
     });
 
+    it('stays taken while its failed task still waits on the user\'s answer', async () => {
+      const { store, launchItem, fire, clock } = await start();
+      await fire();
+      statuses.set('run-1', { status: 'failed', awaitingAnswer: true });
+      clock.set(FIRST_RUN + DAY + 1_000);
+      await expect(fire()).resolves.toMatchObject({ result: 'nothing-to-do', reason: '1 item already has a task.' });
+      expect(launchItem).toHaveBeenCalledTimes(1);
+      expect(store.receiptFor('self-review', eventId)).toMatchObject({ status: 'launched', runId: 'run-1' });
+    });
+
     it('stays taken when reading the task status throws', async () => {
       const dir = await setup(() => [leg('web', [item]), leg('api', [])], 2, undefined, undefined, () => { throw new Error('project store unreadable'); });
       await dir.fire();

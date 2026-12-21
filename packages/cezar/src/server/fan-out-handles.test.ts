@@ -28,11 +28,14 @@ describe('fanOutHandles', () => {
   });
 
   it('reads an item task\'s status in the project that printed it', async () => {
-    const runs: Record<string, object> = { 'run-1': { status: 'failed' }, 'run-3': { status: 'failed', autoResumeAt: '2026-12-01T05:00:00.000Z' } };
+    const runs: Record<string, object> = { 'run-1': { status: 'failed' }, 'run-3': { status: 'failed', autoResumeAt: '2026-12-01T05:00:00.000Z' },
+      'run-4': { status: 'failed', awaitingAnswerSince: '2026-12-01T05:00:00.000Z' }, 'run-5': { status: 'failed', idleClosedAt: '2026-12-01T05:00:00.000Z' } };
     const store = { getRun: (id: string) => runs[id] } as unknown as RunStore;
     const handles = fanOutHandles({ project: async (id) => (id === 'api' ? { ...projects.api!, store } : undefined), root: async () => undefined, timeZone: () => 'UTC', dispatchEnabled: () => false });
     await expect(handles.itemRunStatus('api', 'run-1')).resolves.toEqual({ status: 'failed' });
     await expect(handles.itemRunStatus('api', 'run-3')).resolves.toEqual({ status: 'failed', autoResumeAt: '2026-12-01T05:00:00.000Z' });
+    await expect(handles.itemRunStatus('api', 'run-4')).resolves.toEqual({ status: 'failed', awaitingAnswer: true });
+    await expect(handles.itemRunStatus('api', 'run-5')).resolves.toEqual({ status: 'failed', awaitingAnswer: true });
     await expect(handles.itemRunStatus('api', 'run-2')).resolves.toBeUndefined();
     await expect(handles.itemRunStatus('gone', 'run-1')).resolves.toBeUndefined();
   });
