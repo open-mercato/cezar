@@ -1,8 +1,8 @@
-import { ArrowLeftRightIcon, BotIcon, ChevronLeftIcon, CircleAlertIcon, CircleCheckIcon, GripVerticalIcon, InfoIcon, PlusIcon } from 'lucide-react'
+import { ArrowLeftRightIcon, BotIcon, ChevronLeftIcon, CircleAlertIcon, CircleCheckIcon, GripVerticalIcon, InfoIcon, PlusIcon, XIcon } from 'lucide-react'
 import { useEffect, useId, useRef, useState, type DragEvent, type FocusEvent, type PointerEvent } from 'react'
 
 import { useAgentProfiles, useHealth, useProviderStatus, useRunnerModels } from '@/api/queries'
-import { useUpdateManager } from '@/api/managers'
+import { useManagerUpdatePending, useUpdateManager } from '@/api/managers'
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
@@ -99,6 +99,9 @@ function RowSummary({ row, fallbackRunner }: { row: Row; fallbackRunner: string 
     </>
   )
 }
+
+/** The Manager always needs one agent to reply, so the last row cannot be removed. */
+export const LAST_AGENT_TEXT = 'The Manager needs one agent to reply.'
 
 const NO_CONNECTORS_TEXT = 'Connectors are Claude-only. While this agent answers, the Manager works without them.'
 
@@ -211,12 +214,13 @@ function StatusPill({ tone, children }: { tone: 'ok' | 'warn' | 'bad' | 'plain';
   )
 }
 
-function RowEditor({ row, slot, count, fallbackRunner, canReorder, onChange, onMove, onPrimary, onRemove }: {
+function RowEditor({ row, slot, count, fallbackRunner, canReorder, busy, onChange, onMove, onPrimary, onRemove }: {
   row: Row
   slot: number
   count: number
   fallbackRunner: string
   canReorder: boolean
+  busy: boolean
   onChange: (patch: ManagerPatch) => void
   onMove: () => void
   onPrimary: () => void
@@ -252,9 +256,11 @@ function RowEditor({ row, slot, count, fallbackRunner, canReorder, onChange, onM
           <>
             <Button variant="outline" size="sm" className="pointer-coarse:h-11" data-action="manager-chain-up" disabled={!canReorder} onClick={onMove}>Move up</Button>
             <Button variant="outline" size="sm" className="pointer-coarse:h-11" data-action="manager-chain-primary" disabled={!canReorder} onClick={onPrimary}>Make primary</Button>
-            <Button variant="ghost" size="sm" className="ml-auto text-danger hover:text-danger pointer-coarse:h-11" data-action="manager-chain-remove" onClick={onRemove}>Remove</Button>
           </>
-        ) : count > 1 ? <p className="text-xs text-muted-foreground">#1 is the primary: it answers whenever it can.</p> : null}
+        ) : count > 1 ? <p className="text-xs text-muted-foreground">#1 is the primary: it answers whenever it can.</p> : <p className="text-xs text-muted-foreground">{LAST_AGENT_TEXT}</p>}
+        {count > 1 ? (
+          <Button variant="ghost" size="sm" className="ml-auto text-danger hover:text-danger pointer-coarse:h-11" data-action="manager-chain-remove" disabled={busy} onClick={onRemove}>Remove</Button>
+        ) : null}
       </div>
     </div>
   )
@@ -275,13 +281,15 @@ export function AgentChainSection({ manager, onPatch, initialEditing }: { manage
   const [editing, setEditing] = useState<number | null>(initialEditing ?? null)
   const [dragging, setDragging] = useState<number | null>(null)
   const rows = rowsOf(manager)
+  // Every list edit is built from the last answer: a second one sent before it lands would revive what the first removed.
+  const busy = useManagerUpdatePending(manager.id)
   // An unpinned #1 moved down is saved with the default runner: wait until that is known.
-  const canReorder = rows[0]?.runner !== undefined || health.data !== undefined
+  const canReorder = !busy && (rows[0]?.runner !== undefined || health.data !== undefined)
   const active = manager.activeAgent?.agent.slot ?? 0
   const grants = Object.values(manager.connectors ?? {}).some((grant) => grant.level !== 'off')
   const save = (next: Row[]) => onPatch(chainPatch(next, fallbackRunner))
   const move = (from: number, to: number) => {
-    if (from === to) return
+    if (from === to || busy) return
     // A #1 that followed the default needs a runner of its own once it is a backup.
     const next = rows.map((row, index) => (index === 0 ? { ...row, runner: row.runner ?? fallbackRunner } : row))
     const [moved] = next.splice(from, 1)
@@ -291,10 +299,17 @@ export function AgentChainSection({ manager, onPatch, initialEditing }: { manage
   }
   // "Make primary" swaps: the old #1 takes the row's place (design 1C).
   const swapToFirst = (slot: number) => {
+    if (busy) return
     const next = [...rows]
     ;[next[0], next[slot]] = [next[slot]!, { ...next[0]!, runner: next[0]!.runner ?? fallbackRunner }]
     save(next)
     setEditing(0)
+  }
+  // Removing the answering row (or #1) is a chain edit: the server answers with the first available row next.
+  const remove = (slot: number) => {
+    if (rows.length <= 1 || busy) return
+    save(rows.filter((_, index) => index !== slot))
+    setEditing(null)
   }
   const keyOf = (row: Row) => `${row.runner ?? fallbackRunner}|${row.agentProfile ?? DEFAULT_AGENT_ACCOUNT_ID}`
   const add = () => {
@@ -309,6 +324,7 @@ export function AgentChainSection({ manager, onPatch, initialEditing }: { manage
       toast('Every agent and account you have is already in the chain.', { tone: 'danger' })
       return
     }
+    if (busy) return
     save([...rows, fresh])
     setEditing(rows.length)
   }
@@ -328,11 +344,16 @@ export function AgentChainSection({ manager, onPatch, initialEditing }: { manage
       count={rows.length}
       fallbackRunner={fallbackRunner}
       canReorder={canReorder}
+      busy={busy}
       // #1's own fields patch as they always did; a backup's edit rewrites the list.
-      onChange={(patch) => (slot === 0 ? onPatch(patch) : save(rows.map((row, index) => (index === slot ? applyPatch(row, patch) : row))))}
+      onChange={(patch) => {
+        if (slot === 0) onPatch(patch)
+        // A backup's edit resends the whole list: wait out a pending save like the other list edits.
+        else if (!busy) save(rows.map((row, index) => (index === slot ? applyPatch(row, patch) : row)))
+      }}
       onMove={() => move(slot, slot - 1)}
       onPrimary={() => swapToFirst(slot)}
-      onRemove={() => { save(rows.filter((_, index) => index !== slot)); setEditing(null) }}
+      onRemove={() => remove(slot)}
     />
   )
   // A phone pushes the row's editor as its own page (design 1C, phone).
@@ -366,7 +387,7 @@ export function AgentChainSection({ manager, onPatch, initialEditing }: { manage
             >
               <div
                 className={cn(
-                  'flex min-h-11 w-full items-center gap-1 rounded-lg border border-border bg-background px-2 text-sm hover:bg-muted has-[[data-slot="manager-chain-row"]:focus-visible]:ring-[3px] has-[[data-slot="manager-chain-row"]:focus-visible]:ring-ring/50',
+                  'group/chain-row flex min-h-11 w-full items-center gap-1 rounded-lg border border-border bg-background px-2 text-sm hover:bg-muted has-[[data-slot="manager-chain-row"]:focus-visible]:ring-[3px] has-[[data-slot="manager-chain-row"]:focus-visible]:ring-ring/50',
                   editing === slot && 'border-primary ring-1 ring-primary',
                 )}
               >
@@ -387,6 +408,20 @@ export function AgentChainSection({ manager, onPatch, initialEditing }: { manage
                   {status}
                 </button>
                 {showNoConnectors ? <NoConnectorsInfo /> : null}
+                {rows.length > 1 ? (
+                  <button
+                    type="button"
+                    data-slot="manager-chain-remove"
+                    aria-label={`Remove agent #${slot + 1}`}
+                    title="Remove"
+                    disabled={busy}
+                    onClick={() => remove(slot)}
+                    // Quiet until the row is hovered or focused; always there on touch.
+                    className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-0 outline-none group-hover/chain-row:opacity-100 group-focus-within/chain-row:opacity-100 hover:bg-background hover:text-danger focus-visible:opacity-100 focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:text-muted-foreground/50 pointer-coarse:size-11 pointer-coarse:opacity-100"
+                  >
+                    <XIcon aria-hidden="true" className="size-3.5" />
+                  </button>
+                ) : null}
               </div>
               {!phone && editing === slot ? editor(slot) : null}
             </li>
@@ -394,7 +429,7 @@ export function AgentChainSection({ manager, onPatch, initialEditing }: { manage
         })}
       </ol>
       {rows.length <= MANAGER_BACKUPS_MAX ? (
-        <button type="button" data-action="manager-chain-add" disabled={!providerStatus.data} className="flex min-h-8 items-center gap-1.5 text-sm text-primary pointer-coarse:min-h-11 disabled:opacity-50" onClick={add}>
+        <button type="button" data-action="manager-chain-add" disabled={!providerStatus.data || busy} className="flex min-h-8 items-center gap-1.5 text-sm text-primary pointer-coarse:min-h-11 disabled:opacity-50" onClick={add}>
           <PlusIcon aria-hidden="true" className="size-3.5" />
           Add backup agent
         </button>
