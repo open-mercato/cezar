@@ -707,6 +707,31 @@ describe('RoutineCostSection on a routine that replaced a manager job', () => {
     ...extra,
   })
 
+  const comparison = {
+    job: { managerId: 'mgr-1', jobId: 'job-1' },
+    routine: { projectId: 'proj-1', automationId: 'auto-1' },
+    since: applied.appliedAt,
+    agent: { tokens: 8_400_000, runs: 7, tokensPerRun: 1_200_000, from: '2026-11-24T00:00:00.000Z', to: applied.appliedAt },
+    script: { tokens: 42_000, runs: 14, tokensPerRun: 3_000, from: '2026-12-01T00:00:00.000Z', to: '2026-12-04T00:00:00.000Z' },
+  }
+  const sides = () => [...document.querySelectorAll('[data-slot="routine-cost-compare"] tbody tr')].map((row) =>
+    [row.getAttribute('data-side'), ...[...row.querySelectorAll('td')].map((cell) => cell.textContent)])
+
+  it('sets its own week beside the job’s last agent week, in the same units, linking back to the job', () => {
+    wrap(<RoutineCostSection workspaceId="mgr-1" canEditScripts currentPrompt="Review open PRs." routine={makeRoutine()} initialData={data({ comparison })} />)
+    expect(sides()).toEqual([['script', '3 k', '42 k', '14'], ['agent', '1.2 M', '8.4 M', '7']])
+    const compare = document.querySelector('[data-slot="routine-cost-compare"]') as HTMLElement
+    expect(compare.textContent).toMatch(/Script routinesince /)
+    expect(compare.textContent).toMatch(/Agent job7 days to /)
+    expect(screen.getByRole('link', { name: 'Open the job' }).getAttribute('href')).toContain('routine=job%3Ajob-1')
+    expect(document.querySelector('[data-slot="routine-cost-was"]')).toBeNull()
+  })
+
+  it('says a routine with no runs yet has none, beside the job’s figures', () => {
+    wrap(<RoutineCostSection workspaceId="mgr-1" canEditScripts currentPrompt="Review open PRs." routine={makeRoutine()} initialData={data({ comparison: { ...comparison, script: { ...comparison.script, tokens: 0, runs: 0, tokensPerRun: 0 } } })} />)
+    expect(sides()).toEqual([['script', 'No runs yet'], ['agent', '1.2 M', '8.4 M', '7']])
+  })
+
   it('compares its cost with the job it replaced, linking back to the job', () => {
     wrap(<RoutineCostSection workspaceId="mgr-1" canEditScripts currentPrompt="Review open PRs." routine={makeRoutine()} initialData={data({ replacedJob: { managerId: 'mgr-1', jobId: 'job-1', tokensPerRun: 1_200_000 } })} />)
     const line = document.querySelector('[data-slot="routine-cost-was"]') as HTMLElement
@@ -949,6 +974,31 @@ describe('RoutineCostSection for a manager job', () => {
     expect(before.textContent).toContain('40 %')
     expect(before.textContent).not.toContain('about')
     expect(screen.getByText(/A scheduled routine under the same goal does this job now/)).toBeTruthy()
+  })
+
+  it('compares a replaced job’s last agent week with the routine’s, the job first', () => {
+    wrap(
+      <RoutineCostSection
+        workspaceId="mgr-1"
+        canEditScripts
+        currentPrompt="Review open PRs."
+        routine={jobRoutine({ status: 'applied', hostProjectId: 'proj-1', tokensThisWeek: 0, tokensPerRun: 0, nothingShare: null, signal: null })}
+        initialData={jobData({
+          conversion: { previous: { prompt: 'Review open PRs.' }, appliedAt: '2026-12-01T00:00:00.000Z', appliedRevision: 1, choice: 'gate', proposalRunId: 'conv-1' },
+          job: { managerId: 'mgr-1', jobId: 'job-1', goalId: 'goal-1', replacedBy: { projectId: 'proj-1', automationId: 'auto-9' }, costAsOf: '2026-12-01T00:00:00.000Z' },
+          comparison: {
+            job: { managerId: 'mgr-1', jobId: 'job-1' }, routine: { projectId: 'proj-1', automationId: 'auto-9' }, since: '2026-12-01T00:00:00.000Z',
+            agent: { tokens: 8_400_000, runs: 7, tokensPerRun: 1_200_000, from: '2026-11-24T00:00:00.000Z', to: '2026-12-01T00:00:00.000Z', estimated: true },
+            script: { tokens: 70_000, runs: 14, tokensPerRun: 5_000, from: '2026-12-01T00:00:00.000Z', to: '2026-12-08T00:00:00.000Z' },
+          },
+        })}
+      />,
+    )
+    const rows = [...document.querySelectorAll('[data-slot="routine-cost-compare"] tbody tr')].map((row) => [row.getAttribute('data-side'), ...[...row.querySelectorAll('td')].map((cell) => cell.textContent)])
+    expect(rows).toEqual([['agent', 'about 1.2 M', 'about 8.4 M', '7'], ['script', '5 k', '70 k', '14']])
+    expect(document.querySelector('[data-slot="routine-cost-compare"]')?.textContent).toContain('last 7 days')
+    expect(screen.getByText(/A scheduled routine under the same goal does this job now/)).toBeTruthy()
+    expect(document.querySelector('[data-slot="routine-cost-before"]')).toBeNull()
   })
 
   it('says “about” on the frozen figures when the server’s cost as of the conversion is estimated', () => {

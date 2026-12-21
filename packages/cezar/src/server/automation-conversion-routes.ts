@@ -11,6 +11,7 @@ import {
   jobConversionId,
   unsafePrepareEnvName,
   type AutomationConversionProposal,
+  type AutomationCostComparison,
   type AutomationCostSummary,
   type AutomationConversionScriptFileStatus,
   type AutomationProposalResponse,
@@ -98,6 +99,8 @@ export interface ManagerJobConversionSource {
   turns: ConverterRunContext[];
   recentAnswers: Array<{ at: string; text: string }>;
 }
+
+const WEEK_MS = 7 * 24 * 60 * 60_000;
 
 /** A job has no revision counter: this one changes whenever what the converter read changes,
  *  so a proposal made before an edit shows as stale and cannot overwrite it on apply. */
@@ -374,8 +377,41 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
       .then((moved) => { if (moved) deps.onAutomationChanged(project, automation.id, automation.revision); })
       .catch(() => undefined);
   };
-  /** A routine that replaced a manager job: that job's per-run cost when the routine took over. */
-  const replacedJobCost = async (project: ProjectContext, automation: AutomationDefinition, conversionStore: AutomationConversionStore): Promise<AutomationProposalResponse['replacedJob']> => {
+  /** An automation's Cost figures, its tasks read in whichever project they ran. */
+  const automationCostOf = async (project: ProjectContext, automation: AutomationDefinition, conversionStore: AutomationConversionStore): Promise<AutomationCostSummary> => {
+    const logs = costHistory(project, automation.id);
+    // A multi-project routine's tasks run in the projects it covers (spec 2026-12-16 § 5). Only a
+    // project a row's task ran in is loaded, once per request; quiet checks name none.
+    const contexts = new Map<string, ProjectContext | undefined>([[project.id, project]]);
+    for (const pid of new Set(logs.filter((row) => row.runId && row.projectId).map((row) => row.projectId!))) {
+      if (!contexts.has(pid)) contexts.set(pid, await deps.otherProject?.(pid).catch(() => undefined));
+    }
+    const runsOf = new Map<string, readonly RunRecord[]>();
+    for (const [pid, ctx] of contexts) if (ctx) runsOf.set(pid, ctx.store.listRuns());
+    const runs = runsOf.get(project.id)!;
+    // A row whose project is gone reads this one, like Cost (`ownTokensOnly`) and `/convert`.
+    const ctxOf = (row: AutomationLogRecord) => (row.projectId ? contexts.get(row.projectId) : undefined) ?? project;
+    const commandsByRunId = new Map<string, string[]>();
+    // The same newest agent runs the signals judge, each read in the project where it ran.
+    for (const row of sampleAgentRows(automation, logs, (runId, row) => Boolean(ctxOf(row).store.getRun(runId)))) {
+      const ctx = ctxOf(row);
+      if (!row.runId || commandsByRunId.has(row.runId)) continue;
+      const { commands: cmds } = collectRunCommands(ctx.store, row.runId, 200, runsOf.get(ctx.id));
+      if (cmds.length) commandsByRunId.set(row.runId, cmds);
+    }
+    return computeAutomationCost({
+      definition: automation,
+      logs,
+      runs,
+      runsInProject: (pid) => runsOf.get(pid),
+      commandsByRunId,
+      now: Date.now(),
+      timeZone: deps.timeZone(),
+      dismissedUntil: conversionStore.getDismissedUntil(automation.id),
+    });
+  };
+  /** A routine that replaced a manager job: that job, and its cost as it stood when the routine took over. */
+  const replacedJobOf = async (project: ProjectContext, automation: AutomationDefinition, conversionStore: AutomationConversionStore) => {
     const conversion = automation.conversion;
     const ref = conversion?.previous.replacedJob ?? conversion?.replacesJob;
     if (!ref || !deps.managerJob) return undefined;
@@ -384,10 +420,36 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
     if (!record || record.revertedAt || record.replacedBy?.projectId !== project.id || record.replacedBy.automationId !== automation.id) return undefined;
     const job = await deps.managerJob(ref.managerId, ref.jobId).catch(() => undefined);
     if (!job) return undefined;
-    const cost = job.costAt?.(Date.parse(record.appliedAt)) ?? job.cost;
-    if (!cost.tokensPerRun) return undefined;
-    const estimated = (cost as { estimated?: boolean }).estimated;
-    return { managerId: ref.managerId, jobId: ref.jobId, tokensPerRun: cost.tokensPerRun, ...(estimated ? { estimated: true as const } : {}) };
+    return { ref: { managerId: ref.managerId, jobId: ref.jobId }, since: record.appliedAt, cost: job.costAt?.(Date.parse(record.appliedAt)) ?? job.cost };
+  };
+  /** The same 7-day units on both sides: the job's week before the routine took over, the routine's latest week. */
+  const comparisonOf = (
+    job: { managerId: string; jobId: string },
+    routine: { projectId: string; automationId: string },
+    since: string,
+    agent: AutomationCostSummary & { estimated?: boolean },
+    script: AutomationCostSummary,
+  ): AutomationCostComparison => {
+    const sinceMs = Date.parse(since);
+    const now = Date.now();
+    const side = (cost: AutomationCostSummary & { estimated?: boolean }, from: number, to: number) => {
+      const runs = cost.runsThisWeek ?? 0;
+      return {
+        tokens: cost.tokensThisWeek,
+        runs,
+        tokensPerRun: runs ? Math.round(cost.tokensThisWeek / runs) : 0,
+        from: new Date(from).toISOString(),
+        to: new Date(to).toISOString(),
+        ...(cost.estimated ? { estimated: true as const } : {}),
+      };
+    };
+    return {
+      job,
+      routine,
+      since,
+      agent: side(agent, sinceMs - WEEK_MS, sinceMs),
+      script: side(script, Math.max(now - WEEK_MS, sinceMs), now),
+    };
   };
   return new Hono<{ Variables: { project: ProjectContext } }>()
     .get('/automations/:id/proposal', async (c) => {
@@ -404,41 +466,23 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
       let cost: AutomationCostSummary;
       let replacedJob: AutomationProposalResponse['replacedJob'];
       let costEstimated = false;
+      let comparison: AutomationCostComparison | undefined;
       if (subject.kind === 'job') {
         cost = costAsOf ? subject.job.costAt!(Date.parse(costAsOf)) : subject.job.cost;
         costEstimated = Boolean(costAsOf && (cost as { estimated?: boolean }).estimated);
+        const by = costAsOf ? jobRecord?.replacedBy : undefined;
+        const replacement = by && by.projectId === project.id ? project.automationStore.get(by.automationId) : undefined;
+        if (costAsOf && by && replacement) {
+          comparison = comparisonOf({ managerId: subject.job.managerId, jobId: subject.job.jobId }, by, costAsOf, cost, await automationCostOf(project, replacement, conversionStore));
+        }
       } else {
-        replacedJob = await replacedJobCost(project, automation, conversionStore);
-        const logs = costHistory(project, id);
-        // A multi-project routine's tasks run in the projects it covers (spec 2026-12-16 § 5). Only a
-        // project a row's task ran in is loaded, once per request; quiet checks name none.
-        const contexts = new Map<string, ProjectContext | undefined>([[project.id, project]]);
-        for (const pid of new Set(logs.filter((row) => row.runId && row.projectId).map((row) => row.projectId!))) {
-          if (!contexts.has(pid)) contexts.set(pid, await deps.otherProject?.(pid).catch(() => undefined));
+        cost = await automationCostOf(project, automation, conversionStore);
+        const replaced = await replacedJobOf(project, automation, conversionStore);
+        if (replaced) {
+          const estimated = (replaced.cost as { estimated?: boolean }).estimated;
+          if (replaced.cost.tokensPerRun) replacedJob = { ...replaced.ref, tokensPerRun: replaced.cost.tokensPerRun, ...(estimated ? { estimated: true as const } : {}) };
+          comparison = comparisonOf(replaced.ref, { projectId: project.id, automationId: automation.id }, replaced.since, replaced.cost, cost);
         }
-        const runsOf = new Map<string, readonly RunRecord[]>();
-        for (const [pid, ctx] of contexts) if (ctx) runsOf.set(pid, ctx.store.listRuns());
-        const runs = runsOf.get(project.id)!;
-        // A row whose project is gone reads this one, like Cost (`ownTokensOnly`) and `/convert`.
-        const ctxOf = (row: AutomationLogRecord) => (row.projectId ? contexts.get(row.projectId) : undefined) ?? project;
-        const commandsByRunId = new Map<string, string[]>();
-        // The same newest agent runs the signals judge, each read in the project where it ran.
-        for (const row of sampleAgentRows(automation, logs, (runId, row) => Boolean(ctxOf(row).store.getRun(runId)))) {
-          const ctx = ctxOf(row);
-          if (!row.runId || commandsByRunId.has(row.runId)) continue;
-          const { commands: cmds } = collectRunCommands(ctx.store, row.runId, 200, runsOf.get(ctx.id));
-          if (cmds.length) commandsByRunId.set(row.runId, cmds);
-        }
-        cost = computeAutomationCost({
-          definition: automation,
-          logs,
-          runs,
-          runsInProject: (pid) => runsOf.get(pid),
-          commandsByRunId,
-          now: Date.now(),
-          timeZone: deps.timeZone(),
-          dismissedUntil: conversionStore.getDismissedUntil(id),
-        });
       }
 
       const proposal = conversionStore.getProposal(id);
@@ -487,6 +531,7 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
           ? { job: { managerId: subject.job.managerId, jobId: subject.job.jobId, goalId: subject.job.goalId, ...(replacedBy && !jobRecord?.revertedAt ? { replacedBy } : {}), ...(costAsOf ? { costAsOf } : {}), ...(costEstimated ? { costEstimated: true as const } : {}) } }
           : {}),
         ...(replacedJob ? { replacedJob } : {}),
+        ...(comparison ? { comparison } : {}),
       };
       return c.json(response);
     })

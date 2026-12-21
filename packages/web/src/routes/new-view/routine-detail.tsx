@@ -33,7 +33,7 @@ import { PickSelect, RunStrip, cut } from './routines-page'
 import { RunNowButton } from './run-now-button'
 import { RowMenu, type RowMenuItem } from './row-menu'
 import { RoutinePrepareEditor, useRoutineRunLog, useRoutineScript, useRoutineScriptFiles } from './routine-script'
-import { RoutineCostSection } from './routine-cost'
+import { formatTokensK, RoutineCostSection } from './routine-cost'
 import { editableWhen, everyText, jobSchedule, projectWorkflows, routineKeys, type GoalLinkable, type Routine, type RoutineActions, type RoutineReport, type RoutineRun, type RoutineStep, type RunReference, type WorkspaceRoutines } from './routines-source'
 
 const NEW_RECURRING_GOAL = '__new_goal__'
@@ -632,7 +632,13 @@ function Runs({ routine, workspace, canRun }: { routine: Routine; workspace: Man
             {run.manual ? <span data-slot="routine-run-manual" className="shrink-0 rounded-full border border-border px-1.5 text-xs text-muted-foreground">Manual</span> : null}
             <span className={cn('min-w-0 flex-1 truncate', isQuiet(run) && 'text-muted-foreground')}>
               {run.said ? words(run.said) : run.text}
-              {isQuiet(run) ? null : <span className="block truncate text-xs text-muted-foreground">{run.dest.reference ? (run.dest.reference.kind === 'PR' ? 'Pull request' : 'Issue') : run.dest.label}</span>}
+              {isQuiet(run) ? null : (
+                <span className="flex min-w-0 text-xs text-muted-foreground">
+                  <span className="truncate">{run.dest.reference ? (run.dest.reference.kind === 'PR' ? 'Pull request' : 'Issue') : run.dest.label}</span>
+                  {/* Its own slot, so a long destination never hides the cost. */}
+                  {run.tokens ? <span data-slot="routine-run-tokens" className="shrink-0 whitespace-pre"> · {formatTokensK(run.tokens)} tokens</span> : null}
+                </span>
+              )}
             </span>
           </div>
           {run.dest.reference && !mentions(run.said ?? run.text, run.dest.reference.number) ? <span className="relative z-10 inline-flex"><RunReferenceChip reference={run.dest.reference} title={routine.title} /></span> : null}

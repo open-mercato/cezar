@@ -1006,6 +1006,13 @@ describe('automation API — conversion to script', () => {
     // The routine that replaced it compares against that per-run figure.
     const routineCard = (await (await apiRequest(server, `/api/v1/automations/${replacement.id}/proposal`)).json()) as AutomationProposalResponse;
     expect(routineCard.replacedJob).toEqual({ managerId: 'm1', jobId: 'j1', tokensPerRun: 100_000 });
+    // Both cards set the job's last agent week beside the routine's, in the same units.
+    const since = after.conversion!.appliedAt;
+    const agentWeek = { tokens: 200_000, runs: 2, tokensPerRun: 100_000, to: since };
+    const noRuns = { tokens: 0, runs: 0, tokensPerRun: 0, from: since };
+    expect(frozen.comparison).toMatchObject({ job: { managerId: 'm1', jobId: 'j1' }, routine: { automationId: replacement.id }, since, agent: agentWeek, script: noRuns });
+    expect(Date.parse(frozen.comparison!.agent.to) - Date.parse(frozen.comparison!.agent.from)).toBe(7 * 24 * 60 * 60_000);
+    expect(routineCard.comparison).toMatchObject({ since, agent: agentWeek, script: noRuns });
     // A later trim of that routine keeps the comparison; reverting the trim keeps it too, and the job stays paused.
     const routineBase = `/api/v1/automations/${replacement.id}`;
     const routineRev = () => apiRequest(server, routineBase).then(async (res) => ((await res.json()) as { automation: { revision: number } }).automation.revision);
@@ -1028,6 +1035,8 @@ describe('automation API — conversion to script', () => {
     // Reverted, the routine no longer stands in for the job: no comparison line.
     const afterRevert = (await (await apiRequest(server, `/api/v1/automations/${replacement.id}/proposal`)).json()) as AutomationProposalResponse;
     expect(afterRevert.replacedJob).toBeUndefined();
+    expect(afterRevert.comparison).toBeUndefined();
+    expect(back.comparison).toBeUndefined();
 
     // A trim rewrites the job's own prompt, and its revert restores it.
     await apiRequest(server, `${base}/proposal`, json(sampleProposal(id, jobRev(), { choice: 'trim', change: { prompt: 'List new releases in one line each.' } }), 'PUT'));

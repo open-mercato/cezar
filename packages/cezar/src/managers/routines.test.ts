@@ -257,6 +257,25 @@ describe('routine read model & goal projections', () => {
     expect(routines.find((routine) => routine.id === 'automation:p1:old')).toMatchObject({ replacedBy: 'automation:p1:wide' });
   });
 
+  it('puts each job turn’s tokens on its run row, the tasks it started included', () => {
+    const now = new Date('2026-12-01T12:00:00.000Z');
+    const turn = (id: string, seq: number, extra: Partial<ManagerMessage>): ManagerMessage => ({
+      id, kind: 'assistant', seq, at: new Date(now.getTime() - seq * 3_600_000).toISOString(), turn: 'job', jobId: 'j1', jobName: 'Check',
+      text: `Sample turn ${id}.`, streaming: false, commands: [], ...extra,
+    } as ManagerMessage);
+    const routines = buildWorkspaceRoutines({
+      manager: makeManager({ projects: ['p1'] }), goals: [],
+      messages: [
+        turn('t1', 1, { tokensUsed: 40_000, jobStartedTasks: [{ projectId: 'p1', runId: 'started' }] }),
+        turn('t2', 2, { tokensUsed: 30_000 }),
+        turn('t3', 3, {}),
+      ],
+      projects: [{ projectId: 'p1', dataDir, runs: [makeRun({ id: 'started', tokensUsed: 150_000 })] }], now,
+    });
+    const job = routines.find((routine) => routine.source.kind === 'manager-job');
+    expect(job?.runs.map((run) => run.tokensUsed)).toEqual([190_000, 30_000, undefined]);
+  });
+
   it('counts unique recorded results within the week across both routine sources, beyond the visible history', () => {
     const now = new Date('2026-12-01T12:00:00.000Z');
     const edge = '2026-11-24T12:00:00.000Z';
