@@ -15,6 +15,8 @@ import { JobConversionHosts } from '../automations/conversion-store.ts';
 import { RunStore } from '../runs/store.ts';
 import type { RunManager } from '../workflows/run.ts';
 import { inspectScriptFile } from '../automations/conversion-script-file.ts';
+import { readStoreFile } from '../automations/script-store.ts';
+import { runToken } from '../core/run-token.ts';
 import { apiRequest } from './loopback-request.testkit.ts';
 import { createApp } from './server.ts';
 import { jobRevision } from './automation-conversion-routes.ts';
@@ -104,9 +106,13 @@ describe('automation API — conversion to script', () => {
     const putProp = await apiRequest(
       server,
       `/api/v1/automations/${created.id}/proposal`,
-      json(sampleProposal(created.id, created.revision), 'PUT', { 'x-cez-agent': 'task', 'x-cez-run': 'converter-run-1' }),
+      json(sampleProposal(created.id, created.revision), 'PUT', { 'x-cez-agent': 'task', 'x-cez-run': 'converter-run-1', 'x-cez-run-token': runToken('converter-run-1') }),
     );
     expect(putProp.status).toBe(200);
+    // Naming the converter with another run's token is refused.
+    const wrong = await apiRequest(server, `/api/v1/automations/${created.id}/proposal`,
+      json(sampleProposal(created.id, created.revision), 'PUT', { 'x-cez-agent': 'task', 'x-cez-run': 'converter-run-1', 'x-cez-run-token': runToken('other-run-2') }));
+    expect(wrong.status).toBe(409);
 
     // Converter run CANNOT update, pause, apply, or revert the routine
     const convUpdate = await apiRequest(
@@ -544,7 +550,7 @@ describe('automation API — conversion to script', () => {
     const errors: string[] = [];
     const code = await runAutomationCommand(
       ['propose', created.id, '--file', proposalFile],
-      { CEZ_API_URL: 'http://127.0.0.1:4321', CEZ_TASK_ID: 'cli-conv-1' },
+      { CEZ_API_URL: 'http://127.0.0.1:4321', CEZ_TASK_ID: 'cli-conv-1', CEZ_RUN_TOKEN: runToken('cli-conv-1') },
       {
         fetch: (input, init) => {
           const url = new URL(String(input));
@@ -950,7 +956,7 @@ describe('automation API — conversion to script', () => {
     const rev = jobRevision({ ...managers.get('m1')!.jobs[0]!, schedules: undefined, timeZone: undefined });
     expect((await apiRequest(server, `${base}/proposal`, json(sampleProposal(id, rev, {
       change: { prepare: { run: 'echo "release"', output: 'text', agentWhen: 'always' }, prompt: 'Summarise:\n{{script.output}}', schedules: [{ type: 'cron', expr: '0 9 * * 1-5' }] },
-    }), 'PUT', { 'x-cez-agent': 'task', 'x-cez-run': runId }))).status).toBe(200);
+    }), 'PUT', { 'x-cez-agent': 'task', 'x-cez-run': runId, 'x-cez-run-token': runToken(runId) }))).status).toBe(200);
     const { automation: replacement } = (await (await apiRequest(server, `${base}/proposal/apply`, json({}))).json()) as { automation: { id: string } };
 
     // No run in the week before the switch: the job's week ending at its last run, never an empty row.
@@ -1003,7 +1009,7 @@ describe('automation API — conversion to script', () => {
 
     // Only the converter itself reports a step; the Cost section reads it back.
     expect((await apiRequest(server, `${base}/proposal/progress`, json({ step: 3 }))).status).toBe(409);
-    expect((await apiRequest(server, `${base}/proposal/progress`, json({ step: 3 }, 'POST', { 'x-cez-agent': 'task', 'x-cez-run': runId }))).status).toBe(200);
+    expect((await apiRequest(server, `${base}/proposal/progress`, json({ step: 3 }, 'POST', { 'x-cez-agent': 'task', 'x-cez-run': runId, 'x-cez-run-token': runToken(runId) }))).status).toBe(200);
     const working = (await (await apiRequest(server, `${base}/proposal`)).json()) as AutomationProposalResponse;
     expect(working.analysing).toMatchObject({ runId, step: 3 });
     // The routine card reads the same state: which project hosts it, and the step.
@@ -1016,7 +1022,7 @@ describe('automation API — conversion to script', () => {
     const jobRev = () => jobRevision({ ...managers.get('m1')!.jobs[0]!, schedules: undefined, timeZone: undefined });
     const put = await apiRequest(server, `${base}/proposal`, json(sampleProposal(id, jobRev(), {
       change: { prepare: { run: 'echo "release"', output: 'text', agentWhen: 'always' }, prompt: 'Summarise:\n{{script.output}}', schedules: [{ type: 'cron', expr: '0 9 * * 1-5' }] },
-    }), 'PUT', { 'x-cez-agent': 'task', 'x-cez-run': runId }));
+    }), 'PUT', { 'x-cez-agent': 'task', 'x-cez-run': runId, 'x-cez-run-token': runToken(runId) }));
     expect(put.status).toBe(200);
 
     const applied = await apiRequest(server, `${base}/proposal/apply`, json({}));
@@ -1126,7 +1132,7 @@ describe('automation API — conversion to script', () => {
     };
     const startAndPropose = async (app: ReturnType<typeof server>, extra: Record<string, unknown> = {}, prompt = 'Summarise new releases.') => {
       const { runId } = (await (await apiRequest(app, `${base}/convert`, json({}))).json()) as { runId: string };
-      const converter = { 'x-cez-agent': 'task', 'x-cez-run': runId };
+      const converter = { 'x-cez-agent': 'task', 'x-cez-run': runId, 'x-cez-run-token': runToken(runId) };
       // The converter's revision is the one in its prompt: read it back from the stand-in definition.
       const revision = jobRevision({ prompt, everyMinutes: 240 });
       const put = await apiRequest(app, `${base}/proposal`, json(gate(revision, extra), 'PUT', converter));
@@ -1154,8 +1160,11 @@ describe('automation API — conversion to script', () => {
       expect((await revisionOf(app)).job?.goalId).toBe(goal.id);
 
       expect((await apiRequest(app, `${base}/proposal/progress`, json({ step: 2 }, 'POST', { 'x-cez-agent': 'task', 'x-cez-run': 'some-other-run' }))).status).toBe(409);
+      // The bare header proves nothing: no token, or another run's token, is refused.
+      expect((await apiRequest(app, `${base}/proposal/progress`, json({ step: 2 }, 'POST', { 'x-cez-agent': 'task', 'x-cez-run': runId }))).status).toBe(409);
+      expect((await apiRequest(app, `${base}/proposal/progress`, json({ step: 2 }, 'POST', { 'x-cez-agent': 'task', 'x-cez-run': runId, 'x-cez-run-token': runToken('some-other-run') }))).status).toBe(409);
       const errors: string[] = [];
-      const code = await runAutomationCommand(['progress', jobId, '4'], { CEZ_API_URL: 'http://127.0.0.1:4321', CEZ_TASK_ID: runId }, {
+      const code = await runAutomationCommand(['progress', jobId, '4'], { CEZ_API_URL: 'http://127.0.0.1:4321', CEZ_TASK_ID: runId, CEZ_RUN_TOKEN: runToken(runId) }, {
         fetch: (input, init) => { const url = new URL(String(input)); return apiRequest(app, url.pathname + url.search, init); },
         log: () => {},
         error: (line) => errors.push(line),
@@ -1179,6 +1188,64 @@ describe('automation API — conversion to script', () => {
       const waiting = await apiRequest(app, `${base}/proposal/apply`, json({}));
       expect(waiting.status).toBe(409);
       expect(((await waiting.json()) as { error: string }).error).toContain('release-digest.sh');
+    });
+
+    it('applies a script that never landed from the converter’s worktree into the scripts store', async () => {
+      seed();
+      const app = server();
+      const inner = '.ai/cezar/scripts/release-digest.sh';
+      const { put, runId } = await startAndPropose(app, {
+        scriptFiles: [{ path: inner, branch: 'cez/converter' }],
+        change: { prepare: { run: `bash ${inner}`, output: 'text', agentWhen: 'always' }, prompt: 'Summarise:\n{{script.output}}', schedules: [{ type: 'cron', expr: '0 9 * * 1-5' }] },
+      });
+      expect(put.status).toBe(200);
+      const copy = join(root, '.ai/cezar/worktrees', runId, inner);
+      mkdirSync(dirname(copy), { recursive: true });
+      writeFileSync(copy, 'echo "release"\n');
+      // A stale checkout file and another task's copy never win over the converter's own.
+      mkdirSync(join(root, '.ai/cezar/scripts'), { recursive: true });
+      writeFileSync(join(root, inner), 'echo "stale"\n');
+      const other = join(root, '.ai/cezar/worktrees/other-task', inner);
+      mkdirSync(dirname(other), { recursive: true });
+      writeFileSync(other, 'echo "other"\n');
+      const applied = await apiRequest(app, `${base}/proposal/apply`, json({}));
+      expect(applied.status).toBe(200);
+      const { automation } = (await applied.json()) as { automation: { prepare: { run: string } } };
+      expect(automation.prepare.run).toMatch(/^bash "\$CEZ_SCRIPTS_DIR\/[^/]+\/release-digest\.sh"$/);
+      const stored = readStoreFile(automation.prepare.run.match(/CEZ_SCRIPTS_DIR\/([^"]+)/)![1]!);
+      expect(stored?.toString()).toBe('echo "release"\n');
+    });
+
+    it('answers 409 with the reason when the scripts store refuses the converter’s script', async () => {
+      seed();
+      const app = server();
+      const inner = '.ai/cezar/scripts/release-digest.sh';
+      const { put, runId } = await startAndPropose(app, {
+        scriptFiles: [{ path: inner, branch: 'cez/converter' }],
+        change: { prepare: { run: `bash ${inner}`, output: 'text', agentWhen: 'always' }, prompt: 'Summarise:\n{{script.output}}', schedules: [{ type: 'cron', expr: '0 9 * * 1-5' }] },
+      });
+      expect(put.status).toBe(200);
+      const copy = join(root, '.ai/cezar/worktrees', runId, inner);
+      mkdirSync(dirname(copy), { recursive: true });
+      writeFileSync(copy, 'source "$(dirname "$0")/lib/gone.sh"\n');
+      const refused = await apiRequest(app, `${base}/proposal/apply`, json({}));
+      expect(refused.status).toBe(409);
+      expect(((await refused.json()) as { error: string }).error).toContain('lib/gone.sh');
+    });
+
+    it('waits for a never-landed script when only another task has a copy', async () => {
+      seed();
+      const app = server();
+      const inner = '.ai/cezar/scripts/release-digest.sh';
+      const { put } = await startAndPropose(app, {
+        scriptFiles: [{ path: inner, branch: 'cez/converter' }],
+        change: { prepare: { run: `bash ${inner}`, output: 'text', agentWhen: 'always' }, prompt: 'Summarise:\n{{script.output}}', schedules: [{ type: 'cron', expr: '0 9 * * 1-5' }] },
+      });
+      expect(put.status).toBe(200);
+      const other = join(root, '.ai/cezar/worktrees/other-task', inner);
+      mkdirSync(dirname(other), { recursive: true });
+      writeFileSync(other, 'echo "other"\n');
+      expect((await apiRequest(app, `${base}/proposal/apply`, json({}))).status).toBe(409);
     });
 
     it('reverts both sides from the replacement routine, unlinks it from the goal, and leaves a paused job paused', async () => {

@@ -1,5 +1,6 @@
 import type { ApiKeyAccountState, QueueWaitReason, StepToolPolicy, SwitchRunAgentInput } from '@open-mercato/cezar-contract';
 import { readOnlyEnv } from '../core/read-only-env.ts';
+import { runToken } from '../core/run-token.ts';
 import { untrustedCheckEnv } from './untrusted-check-env.ts';
 import { AgentUsageHolds } from '../workspace/agent-usage-holds.ts';
 import { completionReason } from './completion-reason.ts';
@@ -2365,6 +2366,8 @@ export class RunManager {
       CEZ_HANDOFF_FILE: handoffPath(this.dataDir, runId),
       ...(process.env.CEZ_HANDOFF_SOCKET ? { CEZ_HANDOFF_SOCKET: '' } : {}), // Clear a parent task's writer.
       CEZ_TASK_ID: runId,
+      // Proves this run to the cockpit; `x-cez-run` alone is only a name (core/run-token.ts).
+      CEZ_RUN_TOKEN: runToken(runId),
       // Who may reap this agent later: this home and this cezar process only (task-processes.ts).
       ...taskProcessTags(process.env, runId),
       CEZ_TODOS_FILE: generateFollowups ? todosPath(this.dataDir) : '',

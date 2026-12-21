@@ -1,0 +1,119 @@
+import type {
+  RoutineScriptCopiesResponse, RoutineScriptFileResponse, RoutineScriptGitAttachInput, RoutineScriptGitResult,
+  RoutineScriptHistoryResponse, RoutineScriptMigrateResponse, RoutineScriptsResponse,
+} from '@open-mercato/cezar-api-client'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+
+import { cez, unwrap } from './client'
+
+/** The routine scripts store under ~/.cezar/scripts: one git repository, a folder per project. */
+
+const scripts = () => cez.api.v1.p[':projectId']['routine-scripts']
+const PATH = '/routine-scripts'
+
+export const routineScriptKeys = {
+  all: ['routine-scripts'] as const,
+  list: (projectId: string) => ['routine-scripts', projectId, 'list'] as const,
+  history: (projectId: string, path: string) => ['routine-scripts', projectId, 'history', path] as const,
+  file: (projectId: string, path: string, sha?: string) => ['routine-scripts', projectId, 'file', path, sha ?? 'now'] as const,
+  copies: (projectId: string, id: string) => ['routine-scripts', projectId, 'copies', id] as const,
+}
+
+export async function getRoutineScripts(projectId: string, fresh = false, signal?: AbortSignal): Promise<RoutineScriptsResponse> {
+  return unwrap(await scripts().$get({ param: { projectId }, query: fresh ? { fresh: '1' } : {} }, { init: { signal } }), PATH)
+}
+
+export async function getRoutineScriptHistory(projectId: string, path: string, signal?: AbortSignal): Promise<RoutineScriptHistoryResponse> {
+  return unwrap(await scripts().history.$get({ param: { projectId }, query: { path } }, { init: { signal } }), `${PATH}/history`)
+}
+
+export async function getRoutineScriptFile(projectId: string, path: string, sha?: string, signal?: AbortSignal): Promise<RoutineScriptFileResponse> {
+  return unwrap(await scripts().file.$get({ param: { projectId }, query: { path, ...(sha ? { sha } : {}) } }, { init: { signal } }), `${PATH}/file`)
+}
+
+export async function saveRoutineScript(projectId: string, input: { path: string; content: string; message?: string }) {
+  return unwrap(await scripts().file.$put({ param: { projectId }, json: input }), `${PATH}/file`)
+}
+
+export async function getRoutineScriptCopies(projectId: string, id: string, signal?: AbortSignal): Promise<RoutineScriptCopiesResponse> {
+  return unwrap(await scripts().copies.$get({ param: { projectId }, query: { id } }, { init: { signal } }), `${PATH}/copies`)
+}
+
+export async function restoreRoutineScript(projectId: string, id: string, copyId: string) {
+  return unwrap(await scripts().restore.$post({ param: { projectId }, json: { id, copyId } }), `${PATH}/restore`)
+}
+
+export async function migrateRoutineScripts(projectId: string, ids: string[]): Promise<RoutineScriptMigrateResponse> {
+  return unwrap(await scripts().migrate.$post({ param: { projectId }, json: { ids } }), `${PATH}/migrate`)
+}
+
+export async function attachScriptsRepo(projectId: string, input: RoutineScriptGitAttachInput): Promise<RoutineScriptGitResult> {
+  return unwrap(await scripts().git.attach.$post({ param: { projectId }, json: input }), `${PATH}/git/attach`)
+}
+
+export async function detachScriptsRepo(projectId: string) {
+  return unwrap(await scripts().git.detach.$post({ param: { projectId } }), `${PATH}/git/detach`)
+}
+
+export async function pushScriptsRepo(projectId: string): Promise<RoutineScriptGitResult> {
+  return unwrap(await scripts().git.push.$post({ param: { projectId } }), `${PATH}/git/push`)
+}
+
+export async function pullScriptsRepo(projectId: string): Promise<RoutineScriptGitResult> {
+  return unwrap(await scripts().git.pull.$post({ param: { projectId } }), `${PATH}/git/pull`)
+}
+
+export async function setScriptsAutoPush(projectId: string, autoPush: boolean): Promise<RoutineScriptGitResult> {
+  return unwrap(await scripts().git.settings.$put({ param: { projectId }, json: { autoPush } }), `${PATH}/git/settings`)
+}
+
+export function useRoutineScripts(projectId: string | undefined, options: { fresh?: boolean; enabled?: boolean } = {}) {
+  return useQuery({
+    queryKey: routineScriptKeys.list(projectId ?? ''),
+    queryFn: ({ signal }) => getRoutineScripts(projectId!, options.fresh, signal),
+    enabled: !!projectId && options.enabled !== false,
+    networkMode: 'always',
+  })
+}
+
+export function useRoutineScriptHistory(projectId: string | undefined, path: string | undefined, enabled = true) {
+  return useQuery({
+    queryKey: routineScriptKeys.history(projectId ?? '', path ?? ''),
+    queryFn: ({ signal }) => getRoutineScriptHistory(projectId!, path!, signal),
+    enabled: enabled && !!projectId && !!path,
+    networkMode: 'always',
+  })
+}
+
+export function useRoutineScriptFile(projectId: string | undefined, path: string | undefined, sha?: string, enabled = true) {
+  return useQuery({
+    queryKey: routineScriptKeys.file(projectId ?? '', path ?? '', sha),
+    queryFn: ({ signal }) => getRoutineScriptFile(projectId!, path!, sha, signal),
+    enabled: enabled && !!projectId && !!path,
+    networkMode: 'always',
+  })
+}
+
+export function useRoutineScriptCopies(projectId: string | undefined, automationId: string | undefined, enabled = true) {
+  return useQuery({
+    queryKey: routineScriptKeys.copies(projectId ?? '', automationId ?? ''),
+    queryFn: ({ signal }) => getRoutineScriptCopies(projectId!, automationId!, signal),
+    enabled: enabled && !!projectId && !!automationId,
+    networkMode: 'always',
+  })
+}
+
+/** Any store change refreshes every store read and the routines that name a script. */
+export function useInvalidateRoutineScripts() {
+  const client = useQueryClient()
+  return () => Promise.all([
+    client.invalidateQueries({ queryKey: routineScriptKeys.all }),
+    client.invalidateQueries({ queryKey: ['workspace', 'managers'] }),
+    client.invalidateQueries({ predicate: (query) => query.queryKey[1] === 'routine-automation' || query.queryKey[0] === 'routine-script-files' }),
+  ])
+}
+
+export function useScriptsMutation<A extends unknown[], R>(work: (...args: A) => Promise<R>) {
+  const invalidate = useInvalidateRoutineScripts()
+  return useMutation({ mutationFn: (args: A) => work(...args), onSettled: () => invalidate() })
+}
