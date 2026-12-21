@@ -8,7 +8,7 @@ import { RunStore } from '../runs/store.ts';
 import { registerProject } from '../workspace/projects.ts';
 import { RunManager } from '../workflows/run.ts';
 import { readManagerFile } from './manager-cli.ts';
-import { routineManagerEnv, routineManagerOf } from './routine-env.ts';
+import { isRoutineTaskEnv, routineManagerEnv, routineManagerOf } from './routine-env.ts';
 
 /** A routine's agent runs as a task, but its prompt calls `cez-manager` for the manager it serves. */
 describe('routine manager env', () => {
@@ -42,8 +42,14 @@ describe('routine manager env', () => {
   });
 
   it('keeps a routine task a task for the instructions it gets', () => {
+    const routine = { CEZ_MANAGER_ID: 'm1', CEZ_TASK_ID: 'r1', CEZ_MANAGER_TURN: 'routine' };
     expect(isManagerSpec({ userPrompt: 'x', cwd: '/', env: { CEZ_MANAGER_ID: 'm1' } })).toBe(true);
-    expect(isManagerSpec({ userPrompt: 'x', cwd: '/', env: { CEZ_MANAGER_ID: 'm1', CEZ_TASK_ID: 'r1' } })).toBe(false);
+    expect(isManagerSpec({ userPrompt: 'x', cwd: '/', env: routine })).toBe(false);
+    // One rule everywhere: a task id plus the routine turn kind. A manager turn names its own kind.
+    expect(isRoutineTaskEnv(routine)).toBe(true);
+    expect(isRoutineTaskEnv({ CEZ_TASK_ID: 'r1', CEZ_MANAGER_TURN: 'chat' })).toBe(false);
+    expect(isRoutineTaskEnv({ CEZ_MANAGER_TURN: 'routine' })).toBe(false);
+    expect(isRoutineTaskEnv(undefined)).toBe(false);
   });
 
   it('lets a routine task pass its own brief with --file, but still confines a manager turn', async () => {
@@ -68,7 +74,10 @@ describe('routine manager env', () => {
     let repoRoot: string;
     let store: RunStore;
     let manager: RunManager;
-    type Seam = { agentEnvForStep(runId: string, backend: 'claude'): Promise<{ env: Record<string, string> }> };
+    type Seam = {
+      agentEnvForStep(runId: string, backend: 'claude', options?: { namingOnly?: boolean }): Promise<{ env: Record<string, string> }>;
+      agentEnv(runId: string, generateFollowups?: boolean, options?: { routine?: boolean }): Record<string, string>;
+    };
 
     beforeEach(async () => {
       home = mkdtempSync(join(realpathSync(tmpdir()), 'cez-routine-env-home-'));
@@ -97,6 +106,11 @@ describe('routine manager env', () => {
       expect(env).toMatchObject({ CEZ_MANAGER_ID: 'm1', CEZ_GOAL_ID: 'g1', CEZ_MANAGER_TURN: 'routine', CEZ_MANAGER_TURN_TOKEN: 'tok', CEZ_TASK_ID: routine.id });
       expect(env.PATH?.split(delimiter)[0]).toBe('/shim');
       expect((await seam.agentEnvForStep(plain.id, 'claude')).env.CEZ_MANAGER_ID).toBeUndefined();
+      // Naming a launch and auto-land's checks never call the manager: no routine env, no token.
+      for (const env of [(await seam.agentEnvForStep(routine.id, 'claude', { namingOnly: true })).env, seam.agentEnv(routine.id, true, { routine: false })]) {
+        expect(env.CEZ_MANAGER_ID).toBeUndefined();
+        expect(env.CEZ_MANAGER_TURN_TOKEN).toBeUndefined();
+      }
       // The cockpit's address reaches a routine even with dispatch and automations off.
       const saved = { url: process.env.CEZ_API_URL, dispatch: process.env.CEZ_DISPATCH, automations: process.env.CEZ_AUTOMATIONS };
       Object.assign(process.env, { CEZ_API_URL: 'http://127.0.0.1:9', CEZ_DISPATCH: '0', CEZ_AUTOMATIONS: '0' });

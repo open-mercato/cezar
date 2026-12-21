@@ -11138,7 +11138,7 @@ export function createAppParts(deps: ServerDeps) {
       goalServing: (projectId, automationId) => managerEngine.goalServing(projectId, automationId),
       managerExists: (managerId) => managerStore.get(managerId) !== undefined,
       ensureShim: ensureManagerShim,
-      token: (managerId, projectId, runId, live) => managerEngine.routineToken(managerId, projectId, runId, live),
+      token: (managerId, runId, live) => managerEngine.routineToken(managerId, runId, live),
     });
     const off = watchTaskReports({
       projectId: () => (project === bootContext ? resolveBootProject() : project.id),
@@ -11164,7 +11164,8 @@ export function createAppParts(deps: ServerDeps) {
 
   const requireManagers = async (c: Context, next: Next) => {
     if (!capabilities().managers) return c.json({ error: MANAGERS_OFF }, 409);
-    await next();
+    // The caller's turn token stays in scope, so a tool can tell a routine's task from the user.
+    await managerEngine.withRequestToken(c.req.header(MANAGER_TURN_TOKEN_HEADER), () => next());
   };
   const MANAGER_NOT_FOUND = { error: 'manager not found' } as const;
   /** A deleted job's conversion state lives in its host project only; drop it with the host claim. */
@@ -11381,6 +11382,8 @@ export function createAppParts(deps: ServerDeps) {
     // The one route that performs a proposal. The agent's tools below can only create them.
     .post('/workspace/managers/:id/actions/:actionId/decision', paramZodValidator(managerActionParamSchema), jsonZodValidator(managerActionDecisionInputSchema), async (c) => {
       const { id, actionId } = c.req.valid('param');
+      // A decision is the user's: an agent that keeps its turn or routine token cannot approve its own card.
+      if (c.req.header(MANAGER_TURN_TOKEN_HEADER) !== undefined) return c.json({ error: 'Only the user can decide a card.' }, 403);
       const { decision, onlyIfStale, choice, proposalChoice, mergeMethod, mergeHeadSha, mergePrUrl, forYou } = c.req.valid('json');
       const message = managerStore.message(id, actionId);
       if (message?.kind === 'action' && message.action.type === 'merge-pr' && decision === 'approve') {
@@ -11507,7 +11510,7 @@ export function createAppParts(deps: ServerDeps) {
     })
     .delete('/workspace/managers/:id/jobs/:jobId', paramZodValidator(managerJobParamSchema), async (c) => {
       const { id, jobId } = c.req.valid('param');
-      const removed = await managerEngine.removeJob(id, jobId);
+      const removed = await managerEngine.removeJob(id, jobId, c.req.header(MANAGER_TURN_TOKEN_HEADER));
       if (!('error' in removed)) await forgetJobConversions(id, [jobId]).catch(() => {});
       return 'error' in removed ? c.json({ error: removed.error }, removed.status) : c.json(removed);
     });

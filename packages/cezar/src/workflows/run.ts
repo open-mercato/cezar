@@ -2340,12 +2340,13 @@ export class RunManager {
    *  write-probed here, on the last common path before a spawn, so an unusable
    *  temp directory throws `AgentTempDirError` at the caller rather than
    *  turning into empty command output inside a running agent. */
-  private agentEnv(runId: string, generateFollowups = true): Record<string, string> {
+  private agentEnv(runId: string, generateFollowups = true, options: { routine?: boolean } = {}): Record<string, string> {
     const dispatch = this.dispatchOf(runId);
     const authorized = this.dispatchAuthorized(runId);
     // Shared transport still serves automations, tracker mediation (restored below), and reports.
     const needsDispatchTransport = this.dispatchReachable() && (authorized || Boolean(dispatch?.parentRunId));
-    const routine = this.routineManagerOf(runId);
+    // Only an agent step answers to the routine's manager: naming and auto-land checks never call it.
+    const routine = options.routine === false ? undefined : this.routineManagerOf(runId);
     // The routine's token stays out of the transcript, like a tracker capability.
     if (routine?.token) this.store.registerRunSecrets(runId, [routine.token]);
     const apiUrl = needsDispatchTransport || automationsReachable() || routine ? process.env.CEZ_API_URL : undefined;
@@ -2604,7 +2605,7 @@ export class RunManager {
     }
     return {
       env: {
-        ...this.agentEnv(runId, options.generateFollowups), ...resolved.env, ...trackerEnv,
+        ...this.agentEnv(runId, options.generateFollowups, { routine: !options.namingOnly }), ...resolved.env, ...trackerEnv,
         ...(publication?.hasManagedCredentials ? { CEZ_HANDOFF_SOCKET: handoffWriter?.address ?? 'unavailable' } : {}),
       },
       ...(trackerContext ? { trackerContext } : {}),
@@ -12021,7 +12022,7 @@ export class RunManager {
       type: 'note',
       message: `auto-land — committing, rebasing${policy.checks.length ? ', running required checks' : ''} and pushing`,
     });
-    const env = { ...process.env, ...this.agentEnv(runId) };
+    const env = { ...process.env, ...this.agentEnv(runId, true, { routine: false }) };
     const outcome = await landInPlace(this.repoRoot, {
       // From the staged change itself: the title names the first request and goes stale.
       describe: async (staged) => {

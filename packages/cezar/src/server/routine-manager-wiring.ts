@@ -10,8 +10,11 @@ import type { RunRecord } from '../runs/store.ts';
  */
 
 export interface RoutineManagerProject {
-  manager: { setRoutineManagerProbe?(probe: ((run: RunRecord) => RoutineManager | undefined) | undefined): void };
-  store: { getRun(runId: string): RunRecord | undefined };
+  manager: {
+    setRoutineManagerProbe?(probe: ((run: RunRecord) => RoutineManager | undefined) | undefined): void;
+    /** The run's agent session is open (running, queued or parked): the token lives exactly as long. */
+    isActive(runId: string): boolean;
+  };
   automationStore: { get(id: string): Pick<AutomationDefinition, 'report'> | undefined };
 }
 
@@ -24,10 +27,8 @@ export interface RoutineManagerWiring {
   /** `ensureManagerShim`: may throw on a read-only home, and the task then relies on its own PATH. */
   ensureShim: () => string;
   /** `ManagerEngine.routineToken`. */
-  token: (managerId: string, projectId: string, runId: string, live: () => boolean) => string;
+  token: (managerId: string, runId: string, live: () => boolean) => string;
 }
-
-const ENDED = new Set<RunRecord['status']>(['done', 'failed', 'cancelled']);
 
 /** Arms the probe on one project's run manager; returns the undo. */
 export function wireRoutineManager(project: RoutineManagerProject, wiring: RoutineManagerWiring): () => void {
@@ -47,11 +48,9 @@ export function wireRoutineManager(project: RoutineManagerProject, wiring: Routi
     } catch {
       // `cez-manager` may still be on the user's PATH
     }
-    const live = () => {
-      const current = project.store.getRun(run.id);
-      return current !== undefined && !ENDED.has(current.status);
-    };
-    return { ...owner, ...(shimDir ? { shimDir } : {}), token: wiring.token(owner.managerId, projectId, run.id, live) };
+    // Review or a settled run has no agent left to call: Continue mints a fresh token at its spawn.
+    const live = () => project.manager.isActive(run.id);
+    return { ...owner, ...(shimDir ? { shimDir } : {}), token: wiring.token(owner.managerId, run.id, live) };
   });
   return () => project.manager.setRoutineManagerProbe?.(undefined);
 }

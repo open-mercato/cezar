@@ -82,8 +82,10 @@ function runningCost(obj) {
   return { ...obj, total_cost_usd: mockTotals.total };
 }
 
-// A routine's task names its manager too, but stays a task (src/managers/routine-env.ts).
-const MANAGER_SESSION = Boolean(process.env.CEZ_MANAGER_ID) && !process.env.CEZ_TASK_ID;
+// A routine's task names its manager too, but stays a task: a copy of `isRoutineTaskEnv`
+// (src/managers/routine-env.ts), which this script cannot import.
+const ROUTINE_TASK = Boolean(process.env.CEZ_TASK_ID) && process.env.CEZ_MANAGER_TURN === 'routine';
+const MANAGER_SESSION = Boolean(process.env.CEZ_MANAGER_ID) && !ROUTINE_TASK;
 
 function emit(obj) {
   obj = runningCost(obj);

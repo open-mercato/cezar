@@ -35,6 +35,15 @@ export function routineManagerOf(lookup: RoutineManagerLookup): Omit<RoutineMana
 /** The turn kind a routine's task names: the CLI refuses it a job run, and `--file` reads its own files. */
 export const ROUTINE_TURN = 'routine';
 
+/**
+ * THE test for a routine's task, wherever an env is read (instructions, `cez-manager`, the dry-run mock
+ * keeps a copy): a task id plus the routine turn kind. A manager turn sets its own kind and cannot rewrite
+ * it, since its shell refuses any command not led by `cez-manager` (bash-policy.ts).
+ */
+export function isRoutineTaskEnv(env: Readonly<Record<string, string | undefined>> | undefined): boolean {
+  return Boolean(env?.CEZ_TASK_ID) && env?.CEZ_MANAGER_TURN === ROUTINE_TURN;
+}
+
 /** What a job turn's env says about its manager (`engine.ts` turn env), with the routine's own token. */
 export function routineManagerEnv(owner: RoutineManager, path: string | undefined): Record<string, string> {
   return {

@@ -153,6 +153,14 @@ describe('cez automation', () => {
       expect(dropped.out[0]).toContain('reports to no manager');
     });
 
+    it('report --mode on an unlinked automation in a routine\'s task links it to the routine\'s manager', async () => {
+      const unlinked = { status: 200, body: { automation: { ...created.body.automation, report: undefined } } };
+      const routine = { ...env, CEZ_TASK_ID: 'r1', CEZ_MANAGER_ID: 'm9' };
+      const h = harness([unlinked, { status: 200, body: { automation: { ...created.body.automation, report: { managerId: 'm9', mode: 'none' } } } }]);
+      expect(await runAutomationCommand(['report', 'a1', '--mode', 'none'], routine, h.io)).toBe(0);
+      expect(JSON.parse(String(h.calls[1]?.init?.body))).toEqual({ report: { managerId: 'm9', mode: 'none' } });
+    });
+
     it('list --json prints the rows, link included', async () => {
       const h = harness([{ status: 200, body: { available: true, scheduler: { state: 'idle' }, timeZone: 'UTC', stats: {}, automations: [{ ...created.body.automation, counts: { launched: 0, duplicates: 0, errors: 0, matches: 0 }, runs7d: 0 }] } }]);
       expect(await runAutomationCommand(['list', '--json'], env, h.io)).toBe(0);

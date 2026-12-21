@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { isRoutineTaskEnv } from '../managers/routine-env.ts';
 import type { AgentRunSpec } from './agent-runner.ts';
 import { workspaceConfigPath } from '../paths.ts';
 
@@ -148,7 +149,7 @@ export function withGlobalInstructions(
 /** A manager turn (chat, watch, job, follow-up): its env names the manager (`managers/engine.ts`).
  *  A routine's task names its manager too, but stays a task (`managers/routine-env.ts`). */
 export function isManagerSpec(spec: AgentRunSpec): boolean {
-  return Boolean(spec.env?.CEZ_MANAGER_ID) && !spec.env?.CEZ_TASK_ID;
+  return Boolean(spec.env?.CEZ_MANAGER_ID) && !isRoutineTaskEnv(spec.env);
 }
 
 /** A spec as `createRunner` hands it on: instructed, unless it opted out (`globalInstructions: false`);

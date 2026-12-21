@@ -1906,6 +1906,21 @@ describe('ManagerEngine', () => {
       expect(fromOf('new-run')).toEqual([asked?.id, again?.id]);
     });
 
+    it('a routine\'s task files in its own goal or none, whatever turn runs at the time', async () => {
+      const { engine, id, goal, other, refs, inGoalTurn } = await setup();
+      const token = engine.routineToken(id, 'routine-run', () => true);
+      await inGoalTurn(async () => {
+        // Its own goal while the user's turn replies in another goal: filed there, never refused.
+        const own = await engine.createTask(id, { projectId: 'alpha', task: 'Routine work', goalId: other.id }, undefined, true, undefined, token);
+        expect(own).toMatchObject({ goal: { id: other.id } });
+        // No goal named: none, not the running turn's goal.
+        const unfiled = await engine.createTask(id, { projectId: 'alpha', task: 'Routine work' }, undefined, true, undefined, token);
+        expect(unfiled).not.toHaveProperty('goal');
+      });
+      expect(refs(goal.id)).toEqual([]);
+      expect(refs(other.id)).toEqual(['alpha/new-run']);
+    });
+
     it('outside a goal turn a task joins no goal', async () => {
       const { engine, id, goal, other, refs } = await setup();
       const created = await engine.createTask(id, { projectId: 'alpha', task: 'Build the shell' });
@@ -4099,10 +4114,10 @@ describe('ManagerEngine', () => {
         { id: 'j2', name: 'Paused digest', prompt: 'x', everyMinutes: 1440, enabled: false },
       ] }));
       let live = true;
-      const token = engine.routineToken(id, 'p1', 'r1', () => live);
+      const token = engine.routineToken(id, 'r1', () => live);
       // One token per run, and another run gets its own.
-      expect(engine.routineToken(id, 'p1', 'r1', () => live)).toBe(token);
-      expect(engine.routineToken(id, 'p1', 'r2', () => true)).not.toBe(token);
+      expect(engine.routineToken(id, 'r1', () => live)).toBe(token);
+      expect(engine.routineToken(id, 'r2', () => true)).not.toBe(token);
       expect(engine.callerTurn(id, token)).toBe('routine');
       expect(engine.callerTurn(otherId, token)).toBe('ended');
       // Neither a live job nor a paused one: the routine's prompt may carry outside text.
@@ -4116,12 +4131,24 @@ describe('ManagerEngine', () => {
       await vi.waitFor(() => expect(backend.open).toHaveLength(1));
       expect(engine.goalWriteRefusal(id, token)).toBeUndefined();
       expect(engine.goalWriteRefusal(id, undefined)).toMatchObject({ status: 409 });
+      // Tool writes too: past the watch refusal to the tool's own answer, where a tokenless call is turned away.
+      expect(await engine.withRequestToken(token, () => engine.removePrWatch(id, 'missing'))).not.toMatchObject({ status: 409 });
+      expect(await engine.withRequestToken(undefined, () => engine.removePrWatch(id, 'missing'))).toMatchObject({ status: 409, error: expect.stringContaining('read-only') });
       backend.open[0]?.finish();
       await settled(engine);
       // The run settled: the token no longer acts.
       live = false;
       expect(engine.callerTurn(id, token)).toBe('ended');
       expect(engine.goalWriteRefusal(id, token)).toMatchObject({ status: 403 });
+      // A run relinked to another manager: the new manager's token revokes the old one.
+      const before = engine.routineToken(id, 'r3', () => true);
+      const after = engine.routineToken(otherId, 'r3', () => true);
+      expect(after).not.toBe(before);
+      expect(engine.callerTurn(id, before)).toBe('ended');
+      expect(engine.callerTurn(otherId, after)).toBe('routine');
+      // Neither a routine nor a job or watch turn removes a job.
+      expect(await engine.removeJob(id, 'j1', engine.routineToken(id, 'r4', () => true))).toMatchObject({ status: 403 });
+      expect(store.get(id)?.jobs.map((job) => job.id)).toEqual(['j1', 'j2']);
     });
 
     it('allows active chat and job tokens and tokenless writes during those turns (#2616)', async () => {

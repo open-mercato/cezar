@@ -10,11 +10,10 @@ const run = (id: string, status: RunRecord['status'], automationId?: string) =>
   ({ id, status, ...(automationId ? { automationTrigger: { automationId } } : {}) }) as unknown as RunRecord;
 
 function setup(overrides: Partial<RoutineManagerWiring> = {}) {
-  const runs = new Map<string, RunRecord>();
+  const active = new Set<string>();
   let probe: Probe;
   const project = {
-    manager: { setRoutineManagerProbe: (next: Probe) => { probe = next; } },
-    store: { getRun: (id: string) => runs.get(id) },
+    manager: { setRoutineManagerProbe: (next: Probe) => { probe = next; }, isActive: (runId: string) => active.has(runId) },
     automationStore: { get: () => undefined },
   };
   const goalServing = vi.fn((projectId: string, automationId: string) =>
@@ -26,21 +25,22 @@ function setup(overrides: Partial<RoutineManagerWiring> = {}) {
     goalServing,
     managerExists: () => true,
     ensureShim: () => '/shim',
-    token: (_managerId, _projectId, runId, live) => { lives.push(live); return `tok-${runId}`; },
+    token: (_managerId, runId, live) => { lives.push(live); return `tok-${runId}`; },
     ...overrides,
   };
   const off = wireRoutineManager(project, wiring);
-  return { runs, probe: () => probe, off, goalServing, lives };
+  return { active, probe: () => probe, off, goalServing, lives };
 }
 
 describe('wireRoutineManager', () => {
-  it('names the goal\'s manager for a routine run, with the shim and a token that ends with the run', () => {
-    const { runs, probe, lives } = setup();
+  it('names the goal\'s manager for a routine run, with the shim and a token live only while its agent session is', () => {
+    const { active, probe, lives } = setup();
     const routine = run('r1', 'running', 'auto');
-    runs.set('r1', routine);
+    active.add('r1');
     expect(probe()?.(routine)).toEqual({ managerId: 'm1', goalId: 'g1', shimDir: '/shim', token: 'tok-r1' });
     expect(lives[0]?.()).toBe(true);
-    runs.set('r1', run('r1', 'done', 'auto'));
+    // Parked in review, its session closed: no agent left to call, so the token ends (Continue mints anew).
+    active.delete('r1');
     expect(lives[0]?.()).toBe(false);
     // A plain task names nothing.
     expect(probe()?.(run('r2', 'running'))).toBeUndefined();

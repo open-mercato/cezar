@@ -111,8 +111,9 @@ function cutLine(line: string): string {
     at = Math.min(at, span.close);
     closer = span.fence;
   }
-  // A trailing lone backslash would escape the ellipsis' neighbour.
-  const kept = line.slice(0, at).trimEnd().replace(/(?<!\\)\\$/, '');
+  // Outside a span, a trailing lone backslash would escape the ellipsis' neighbour; inside, it is literal.
+  const cut = line.slice(0, at).trimEnd();
+  const kept = closer ? cut : cut.replace(/(?<!\\)\\$/, '');
   return `${kept}…${closer}`;
 }
 
@@ -125,6 +126,10 @@ const isDelimiterRow = (line: string): boolean => {
   const bare = unquoted(line);
   return bare.includes('|') && DELIMITER_ROW.test(bare);
 };
+
+/** A row's cell count as GFM counts it: unescaped pipes, outer ones not separating. */
+const cellCount = (line: string): number =>
+  unquoted(line).trim().replace(/^\|/, '').replace(/(?<!\\)\|$/, '').split(/(?<!\\)\|/).length;
 
 type Block = { kind: 'line' | 'table'; lines: string[] };
 
@@ -158,7 +163,8 @@ export function condenseRunText(text: string | undefined): string | undefined {
   for (let index = 0; index < lines.length; index += 1) {
     const head = lines[index]!;
     const next = lines[index + 1];
-    if (hasPipe(head.text) && next?.adjacent && isDelimiterRow(next.text)) {
+    // GFM: the delimiter row has exactly the header's cells, or there is no table.
+    if (hasPipe(head.text) && next?.adjacent && isDelimiterRow(next.text) && cellCount(head.text) === cellCount(next.text)) {
       const rows = [head.text, next.text];
       index += 2;
       while (index < lines.length && lines[index]!.adjacent && hasPipe(lines[index]!.text)) rows.push(lines[index++]!.text);

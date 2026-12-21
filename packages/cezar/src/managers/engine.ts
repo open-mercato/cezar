@@ -6,6 +6,7 @@ import { PR_WATCH_CONDITIONS } from '@open-mercato/cezar-contract';
 import { newlyHeld, prWatchKey, prWatchViewOf, PrWatchHub, type PrWatchView } from '../pr-watch.ts';
 import { listenPrEvents } from '../pr-watch-events.ts';
 import type { StoredPrWatch } from './store.ts';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
 import { chmodSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, writeFileSync } from 'node:fs';
 import { delimiter, join, resolve } from 'node:path';
@@ -965,6 +966,8 @@ export class ManagerEngine {
   /** Routine tasks' tokens (`routineToken`): token → its manager and whether its run is still live. */
   private readonly routineTokens = new Map<string, { managerId: string; live: () => boolean }>();
   private readonly routineTokenOfRun = new Map<string, string>();
+  /** The turn token of the HTTP call being served (`withRequestToken`), for checks deep in a tool. */
+  private readonly requestToken = new AsyncLocalStorage<{ token: string | undefined }>();
   private readonly leases = new Map<string, () => void>();
   private readonly settling = new Set<Promise<unknown>>();
   private timer?: NodeJS.Timeout;
@@ -5028,19 +5031,26 @@ export class ManagerEngine {
    * The token a routine's task sends as its turn token, one per run, so the server tells it from the user
    * (spec 2026-10-31-managers § Routine tasks). `live` ends it with the run; dead ones are dropped here.
    */
-  routineToken(managerId: string, projectId: string, runId: string, live: () => boolean): string {
+  routineToken(managerId: string, runId: string, live: () => boolean): string {
     for (const [token, entry] of this.routineTokens) {
       if (entry.live()) continue;
       this.routineTokens.delete(token);
       for (const [run, held] of this.routineTokenOfRun) if (held === token) this.routineTokenOfRun.delete(run);
     }
-    const key = `${projectId}/${runId}`;
-    const held = this.routineTokenOfRun.get(key);
+    // Keyed by the run alone (a run id is unique), so a boot project id that resolves late is still one run.
+    const held = this.routineTokenOfRun.get(runId);
     if (held && this.routineTokens.get(held)?.managerId === managerId) return held;
+    // A goal relinked to another manager mid-run: the old manager's token goes with the new one's minting.
+    if (held) this.routineTokens.delete(held);
     const token = `routine-${randomUUID()}`;
     this.routineTokens.set(token, { managerId, live });
-    this.routineTokenOfRun.set(key, token);
+    this.routineTokenOfRun.set(runId, token);
     return token;
+  }
+
+  /** Serves one manager route with its caller's turn token in scope (server `requireManagers`). */
+  withRequestToken<T>(token: string | undefined, serve: () => T): T {
+    return this.requestToken.run({ token }, serve);
   }
 
   /** Goal writes accept chat and job turns and routine tasks. During a watch, an unattributed caller also has to wait. */
@@ -5313,7 +5323,10 @@ export class ManagerEngine {
   private async toolScope(id: string, projectId: string | undefined, write: boolean): Promise<{ manager: Manager; source?: ManagerProjectSource } | ManagerRefusal> {
     const manager = this.deps.store.get(id);
     if (!manager) return { error: 'manager not found', status: 404 };
-    if (write && this.runtimes.get(id)?.active?.kind === 'watch') return { error: WATCH_REFUSAL, status: 409 };
+    if (write && this.runtimes.get(id)?.active?.kind === 'watch') {
+      // A routine's task runs beside the watch: it writes as a job turn would (spec § Routine tasks).
+      if (this.callerTurn(id, this.requestToken.getStore()?.token) !== 'routine') return { error: WATCH_REFUSAL, status: 409 };
+    }
     if (projectId === undefined) return { manager };
     const source = (await this.sources(manager)).find((candidate) => candidate.id === projectId);
     if (!source) return { error: `this manager is not connected to project ${projectId}`, status: 403 };
@@ -5525,7 +5538,10 @@ export class ManagerEngine {
     const jobTurn = caller === 'job' ? this.runtimes.get(id)?.active : undefined;
     const scope = await this.toolScope(id, input.projectId, true);
     if ('error' in scope) return scope;
-    const picked = fileInGoal === true ? this.taskGoal(id, input) : input.goalId === undefined ? undefined : this.goalFor(id, input);
+    // A routine's task files only where it says (its own goal, via CEZ_GOAL_ID), never under whatever turn runs now.
+    const picked = caller === 'routine'
+      ? (input.goalId === undefined || input.noGoal ? undefined : this.goalFor(id, { goalId: input.goalId }))
+      : fileInGoal === true ? this.taskGoal(id, input) : input.goalId === undefined ? undefined : this.goalFor(id, input);
     if (picked && picked !== NEW_SMALL_GOAL && 'error' in picked) return picked;
     let goal: Goal | undefined = picked === NEW_SMALL_GOAL ? undefined : picked;
     /** The small goal unfiled chat work gets (item-a7bf0f), made at most once and only after every check. */
@@ -8580,7 +8596,11 @@ export class ManagerEngine {
     return { ok: true as const, queued: runtime.active?.jobId !== jobId };
   }
 
-  async removeJob(id: string, jobId: string): Promise<{ ok: true } | ManagerRefusal> {
+  /** The user, or a chat turn they asked (`cez manager job remove`); a job, watch or routine's task never. */
+  async removeJob(id: string, jobId: string, token?: string): Promise<{ ok: true } | ManagerRefusal> {
+    const caller = this.callerTurn(id, token);
+    if (caller === 'ended') return { error: TURN_ENDED, status: 403 };
+    if (caller !== undefined && caller !== 'chat') return { error: 'only the user, or a chat turn they asked, removes a job', status: 403 };
     const scope = await this.toolScope(id, undefined, true);
     if ('error' in scope) return scope;
     if (!scope.manager.jobs.some((job) => job.id === jobId)) return { error: 'job not found', status: 404 };

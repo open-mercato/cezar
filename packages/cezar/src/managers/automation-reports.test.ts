@@ -163,6 +163,14 @@ describe('automation reports', () => {
     expect(condenseRunText(opening)).toBe(`${'w'.repeat(158)}…`);
   });
 
+  it('needs matching header and delimiter cells for a table, and keeps a backslash a cut code span ends on', () => {
+    // Two header cells over a one-cell delimiter is not a GFM table: plain lines, nothing dropped.
+    expect(condenseRunText('Intro.\n| a | b |\n|---|\n| c |')).toBe('Intro.\n| a | b |\n|---|\n| c |');
+    // Inside a code span a backslash is literal, so the cut keeps it before the ellipsis.
+    const cut = condenseRunText(`see \`${'w'.repeat(153)}\\tail and more\` after`)!;
+    expect(cut.endsWith('\\…`')).toBe(true);
+  });
+
   it('knows GFM tables without outer pipes and inside a blockquote', () => {
     const bare = 'Item | Note\n--- | ---\none | first\ntwo | second';
     expect(condenseRunText(`Intro.\n${bare}`)).toBe('Intro.\n\n…');
