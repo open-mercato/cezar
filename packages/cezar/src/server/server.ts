@@ -103,7 +103,7 @@ import { REVIEW_WORKFLOW } from '../managers/pr-review.ts';
 import { routeSay } from '../managers/say-route.ts';
 import { cachedGoalPrContext } from '../managers/goal-prs.ts';
 import { goalRunRefs, resolveGoalTasks } from '../managers/routines.ts';
-import { createReviewApproval, FORGE_QUEUED_AT_HEADER, proveDesktopReviewListener, reviewApprovalError, REVIEW_COCKPIT_ERROR } from './review-approval.ts';
+import { createReviewApproval, FORGE_QUEUED_AT_HEADER, proveDesktopReviewListener, reviewActionTarget, reviewApprovalError, REVIEW_COCKPIT_ERROR, type ReviewTarget } from './review-approval.ts';
 import { createReviewPublishReceipts, unconfirmedReviewReceiptIds, type ApprovedReview, type ReviewReceiptScope, type ReviseCard, type RevisionStart } from '../managers/review-publish-receipts.ts';
 import {
   createReviewPublishTask, hasReviewPublishRemote, matchingReviewers, matchesReviewPublishState,
@@ -2130,6 +2130,7 @@ export function createAppParts(deps: ServerDeps) {
     previewSecret: deps.devReviewSecret,
     previewOnly: isLocalReviewTrial,
     hosted: () => !isLocallyDeployed(),
+    hostedForge: (prUrl) => reviewPostingTask.canRead(prUrl),
   });
 
   const readForgeProjectRegistration = (id: string) => {
@@ -6663,14 +6664,20 @@ export function createAppParts(deps: ServerDeps) {
           return c.json({ error: blocked }, 409);
         }
       }
+      // Honored only with `startedByManager`, like `managerAgent`. Recorded now, so a second request
+      // for the same PR finds this task before the agent declares it.
+      const managerPr = parsed.data.startedByManager ? parsed.data.pr : undefined;
       if (variants > 1) {
         const runs = manager.startVariants(workflow, input, variants);
         // The entry points at the first variant — the thread the composer navigates to.
         const first = runs[0];
+        // One variant carries the PR, so a later fix continues a fixed task, not whichever ran last.
+        if (managerPr !== undefined && first) store.applyMarkerRefs(first.id, { pr: managerPr });
         if (parsed.data.todoId && first) await noteTodoStarted(dataDir, parsed.data.todoId, first.id);
         return c.json({ runs: runs.map(publicRunRecord) }, 201);
       }
       const run = manager.startRun(workflow, input);
+      if (managerPr !== undefined) store.applyMarkerRefs(run.id, { pr: managerPr });
       if (parsed.data.todoId) await noteTodoStarted(dataDir, parsed.data.todoId, run.id);
       return c.json(publicRunRecord(store.getRun(run.id) ?? run), 201);
     })
@@ -6825,9 +6832,25 @@ export function createAppParts(deps: ServerDeps) {
     })
 
     .post('/runs/:id/review-receipts/:requestId', paramZodValidator(taskReviewReceiptParamSchema), jsonZodValidator(goalReviewReceiptInputSchema), async (c) => {
-      const authorize = await reviewApproval.authority(c);
-      if (!authorize) return c.json({ error: REVIEW_COCKPIT_ERROR }, 403);
       const input = c.req.valid('json');
+      const { id: runId, requestId: askId } = c.req.valid('param');
+      // A hosted check reads the card's own stored PR, never a URL from the request body.
+      const storedAsk = () => {
+        const run = c.get('project').store.getRun(runId);
+        const ask = run?.asks?.find((row) => row.requestId === askId);
+        return run && ask ? { run, ask } : undefined;
+      };
+      const authorize = await reviewApproval.authority(c, reviewActionTarget(input, {
+        receiptPrUrl: () => storedAsk()?.ask.reviewPublication?.receipt.prUrl,
+        cardPrUrl: async () => {
+          const stored = storedAsk();
+          if (!stored) return undefined;
+          const project = c.get('project');
+          const projectId = project === bootContext ? await resolveBootProject() : project.id;
+          return (stored.ask.preview ?? await readTaskDrafts(projectId, project.dataDir, stored.run, stored.ask))?.prUrl;
+        },
+      }));
+      if (!authorize) return c.json({ error: REVIEW_COCKPIT_ERROR }, 403);
       const refusal = reviewApprovalError(authorize, input);
       if (refusal) return c.json({ error: refusal }, 403);
       const project = c.get('project');
@@ -8587,7 +8610,14 @@ export function createAppParts(deps: ServerDeps) {
     return resolveForge(await getRepoInfo(root), liveInTrial)
       ?? (process.env.CEZ_DRY_RUN === '1' && !liveInTrial ? createGithubDriver(root, { host: 'github.com', owner: 'mock', repo: 'repo' }) : null);
   };
-  const canWriteForge = (c: Context) => reviewApproval.canWrite(c);
+  const canWriteForge = (c: Context, prUrl?: ReviewTarget) => reviewApproval.canWrite(c, prUrl);
+  // The merge panel's PR, from the project's own remote: a hosted check never reads a client-chosen URL.
+  // Same remote `mergeForge` merges through; move both together if the merge route adopts resolveTaskRemotes.
+  const projectPrUrl = async (root: string, number: number) => {
+    const remote = (await getRepoInfo(root))?.remote;
+    const parsed = remote ? parseRemote(remote) : null;
+    return parsed ? `https://${parsed.host}/${parsed.owner}/${parsed.repo}/pull/${number}` : undefined;
+  };
   const prChangesParams = z.object({ number: z.coerce.number().int().positive().safe() });
   const prChangesQuery = z.object({ refresh: queryValue.refine((v) => v === undefined || v === '1') });
   // Serialize validation and persistence per project: a slow Connect cannot resurrect a
@@ -9076,7 +9106,7 @@ export function createAppParts(deps: ServerDeps) {
       paramZodValidator(mergeNumberParams, { message: 'invalid pull request number' }),
       jsonZodValidator(githubMergeInputSchema, { message: 'invalid merge request' }),
       async (c) => {
-        if (!await canWriteForge(c)) return c.json({ error: 'Your computer is unavailable to merge this pull request.' }, 403);
+        if (!await canWriteForge(c, () => projectPrUrl(c.get('project').root, c.req.valid('param').number))) return c.json({ error: 'Your computer is unavailable to merge this pull request.' }, 403);
         if (isLocalReviewTrial() && !trialMerge()) return c.json({ error: 'Merging is unavailable in this preview.' }, 409);
         const project = c.get('project');
         const repoRoot = project.root;
@@ -10973,9 +11003,12 @@ export function createAppParts(deps: ServerDeps) {
     // by remote (a fork clone's number may be another repo's), so it stamps nothing.
     if (!verify) {
       const built = [bootContext, ...contexts.ids().flatMap((id) => contexts.peek(id) ?? [])];
-      const stamped = stampEndedPr([...new Map(built.map((ctx) => [ctx.store, ctx])).values()], root, number, state);
+      const projects = [...new Map(built.map((ctx) => [ctx.store, ctx])).values()];
+      const stamped = stampEndedPr(projects, root, number, state);
       // Workspace cards about those tasks expire as for any ended task.
       for (const { projectId, run } of stamped) managerEngine.taskEnded(projectId, run.id, run);
+      // An idle park on that PR now waits on nobody: it settles `done` (runs/quiet-waits.ts).
+      if (stamped.length > 0) for (const project of projects) project.manager.settleQuietWaits();
     }
     void managerEngine.pullRequestClosed(root, number, state, verify).catch(() => {});
     // A paused task or a card on that PR moves to Probably done.
@@ -11124,12 +11157,18 @@ export function createAppParts(deps: ServerDeps) {
     })
     .post('/workspace/managers/:id/review-receipts/:messageId', paramZodValidator(managerReviewReceiptParamSchema), jsonZodValidator(goalReviewReceiptInputSchema), async (c) => {
       const { id, messageId } = c.req.valid('param');
-      const authorize = await reviewApproval.authority(c);
+      const input = c.req.valid('json');
+      const stored = managerStore.message(id, messageId);
+      // A hosted check reads the card's own stored PR, never a URL from the request body.
+      const authorize = await reviewApproval.authority(c, reviewActionTarget(input, {
+        receiptPrUrl: () => stored?.kind === 'assistant' ? stored.reviewPublishReceipt?.prUrl : undefined,
+        cardPrUrl: async () => stored?.kind === 'assistant'
+          ? (await managerEngine.withStoredDrafts(id, [stored]))[0]?.ask?.preview?.prUrl : undefined,
+      }));
       if (!authorize) {
         return c.json({ error: REVIEW_COCKPIT_ERROR }, 403);
       }
       if (!managerStore.get(id)) return c.json(MANAGER_NOT_FOUND, 404);
-      const input = c.req.valid('json');
       const refusal = reviewApprovalError(authorize, input);
       if (refusal) return c.json({ error: refusal }, 403);
       const result = await reviewReceipts.mutate({ managerId: id, messageId }, input, authorize);
@@ -11223,7 +11262,7 @@ export function createAppParts(deps: ServerDeps) {
       const { decision, onlyIfStale, choice, proposalChoice, mergeMethod, mergeHeadSha, mergePrUrl } = c.req.valid('json');
       const message = managerStore.message(id, actionId);
       if (message?.kind === 'action' && message.action.type === 'merge-pr' && decision === 'approve') {
-        if (!await canWriteForge(c)) return c.json({ error: 'Your computer is unavailable to merge this pull request.' }, 403);
+        if (!await canWriteForge(c, message.action.prUrl)) return c.json({ error: 'Your computer is unavailable to merge this pull request.' }, 403);
         if (isLocalReviewTrial() && !trialMerge()) return c.json({ error: 'Merging is unavailable in this preview.' }, 409);
         if (!mergeMethod) return c.json({ error: 'Choose a merge method.' }, 400);
         if ((mergeHeadSha !== undefined && message.action.headSha !== mergeHeadSha)
@@ -11242,7 +11281,7 @@ export function createAppParts(deps: ServerDeps) {
       // A start or Try again that leaves the field out keeps the card's earlier choice: gate on the effective one.
       const card = managerStore.message(id, actionId);
       const merges = input.mergeWhenResolved ?? (card?.kind === 'action' && card.resolveConflicts?.mergeWhenResolved === true);
-      if (merges && !await canWriteForge(c)) return c.json({ error: 'Your computer is unavailable to merge this pull request.' }, 403);
+      if (merges && !await canWriteForge(c, card?.kind === 'action' && card.action.type === 'merge-pr' ? card.action.prUrl : undefined)) return c.json({ error: 'Your computer is unavailable to merge this pull request.' }, 403);
       const outcome = await managerEngine.resolveConflicts(id, actionId, input);
       return 'error' in outcome ? c.json({ error: outcome.error }, outcome.status) : c.json(outcome);
     })

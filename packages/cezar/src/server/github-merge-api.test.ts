@@ -12,6 +12,7 @@ import type { RunManager } from '../workflows/run.ts';
 import { apiRequest } from './loopback-request.testkit.ts';
 import { createApp } from './server.ts';
 import type { ForgeDriver } from './forge/types.ts';
+import { createReviewPublishTask } from './forge/review-publish-task.ts';
 
 const mergeFixture = vi.hoisted(() => vi.fn<NonNullable<ForgeDriver['mergePR']>>());
 vi.mock('./forge/index.ts', async (importOriginal) => {
@@ -108,6 +109,30 @@ describe('the GitHub merge API', () => {
     }));
     expect(stale.status).toBe(409);
     expect(await stale.json()).toMatchObject({ code: 'stale-head', current: { number: 128 } });
+  });
+
+  it('on a hosted cockpit, checks the project’s own PR with its credentials, never the body’s url', async () => {
+    vi.stubEnv('CEZ_REMOTE', '1');
+    const canRead = vi.fn(async (url: string | undefined) => url === target);
+    const forge = createReviewPublishTask((async () => { throw new Error('unused'); }) as never);
+    app = createApp({ repoRoot, store, manager: {} as RunManager, version: '0.0.0-test', reviewPublishTask: { ...forge, canRead } });
+    mergeFixture.mockImplementation(async (number) => ({ outcome: 'merged', merged: true, number, url: target, method: 'squash' }) as never);
+    const hosted = {
+      'content-type': 'application/json', host: 'cockpit.fixture.invalid', origin: 'https://cockpit.fixture.invalid',
+      'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors',
+    };
+    const send = (url: string) => app.request('/api/v1/github/prs/128/merge', {
+      method: 'POST', headers: hosted, body: JSON.stringify({ method: 'squash', expectedHeadSha: dryRunHead, url }),
+    });
+    expect((await send('https://github.com/fixture-other/elsewhere/pull/9')).status).toBe(200);
+    // mergePR is mocked: the body's url reaches it unchanged, and production mergePullRequest refuses a mismatch (409).
+    expect(mergeFixture).toHaveBeenCalledExactlyOnceWith(128,
+      expect.objectContaining({ url: 'https://github.com/fixture-other/elsewhere/pull/9' }), expect.any(Function));
+    expect(canRead).toHaveBeenCalledExactlyOnceWith(target);
+    canRead.mockResolvedValue(false);
+    const refused = await send(target);
+    expect(refused.status).toBe(403);
+    expect(await refused.json()).toEqual({ error: 'Your computer is unavailable to merge this pull request.' });
   });
 
   it('keeps the existing origin guard in front of the merge mutation', async () => {

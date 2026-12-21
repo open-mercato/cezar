@@ -148,6 +148,21 @@ describe('routine read model & goal projections', () => {
     rmSync(dataDir, { recursive: true, force: true });
   });
 
+  it('a run reads its task’s live state, a script-first launch included', () => {
+    const now = new Date('2026-12-01T12:00:00.000Z');
+    const store = AutomationStore.open(dataDir, { now: () => now });
+    store.create({ name: 'Sample sweep', kind: 'schedule', enabled: true, schedule: { type: 'daily', hour: 5 }, task: { prompt: 'Sweep' } }, 'sweep');
+    store.appendLog({ automationId: 'sweep', revision: 1, result: 'launched', runId: 'agent-run', reason: 'Started a task' });
+    store.appendLog({ automationId: 'sweep', revision: 1, result: 'launched', runId: 'script-run', reason: 'Started a task. The script found work.', script: { verdict: 'work', exitCode: 0, durationMs: 40, agentStarted: true } });
+    const build = (status: 'queued' | 'running' | 'done') => buildWorkspaceRoutines({
+      manager: makeManager(), goals: [], messages: [], now,
+      projects: [{ projectId: 'p1', dataDir, runs: [makeRun({ id: 'agent-run', status }), makeRun({ id: 'script-run', status })] }],
+    }).find((routine) => routine.id === 'automation:p1:sweep')?.runs.map((run) => run.outcome);
+    expect(build('queued')).toEqual(['queued', 'queued']);
+    expect(build('running')).toEqual(['running', 'running']);
+    expect(build('done')).toEqual(['done', 'done']);
+  });
+
   it('projects goal-linked script actions and counts empty output as nothing to do', () => {
     const now = new Date('2026-12-01T12:00:00.000Z');
     const store = AutomationStore.open(dataDir, { now: () => now });
@@ -165,6 +180,19 @@ describe('routine read model & goal projections', () => {
     });
     expect(routines.find(routine => routine.id === 'automation:p1:review')?.target).toMatchObject({ prepareMode: 'script-agent' });
     expect(routines.find(routine => routine.id === 'automation:p1:review')?.target).not.toHaveProperty('scriptApprovalRequired');
+  });
+
+  it('lists the inline steps of an automation that runs no named workflow', () => {
+    const now = new Date('2026-12-01T12:00:00.000Z');
+    const store = AutomationStore.open(dataDir, { now: () => now });
+    store.create({ name: 'Sample review', kind: 'schedule', enabled: false, schedule: { type: 'daily', hour: 5 }, prepare: { run: 'echo "[]"', output: 'json' },
+      task: { prompt: 'Review {{item.key}}', steps: [{ id: 'review', name: 'Review the item', prompt: '{{task}}', skill: 'sample-review' }, { id: 'test', command: 'true' }] } }, 'inline');
+    store.create({ name: 'Sample sweep', kind: 'schedule', enabled: true, schedule: { type: 'daily', hour: 5 }, task: { prompt: 'Sweep' } }, 'sweep');
+    const routines = buildWorkspaceRoutines({ manager: makeManager(), goals: [], messages: [], projects: [{ projectId: 'p1', dataDir, runs: [] }], now });
+    expect(routines.find((routine) => routine.id === 'automation:p1:inline')?.target).toMatchObject({
+      steps: [{ id: 'review', name: 'Review the item', skill: 'sample-review' }, { id: 'test', check: true }],
+    });
+    expect(routines.find((routine) => routine.id === 'automation:p1:sweep')?.target).not.toHaveProperty('steps');
   });
 
   it('reads a combined routine across projects: its projects, its script, a replaced original and item runs elsewhere', () => {
