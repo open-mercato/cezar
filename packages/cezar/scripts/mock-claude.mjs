@@ -142,16 +142,6 @@ if (resumedId && (missingSessions.includes('*') || missingSessions.includes(resu
 const MOCK_CONNECTOR_STATUS = process.env.CEZ_MOCK_CONNECTOR_STATUS || 'connected';
 const MOCK_CONNECTOR_LATE = process.env.CEZ_MOCK_CONNECTOR_LATE === '1';
 const MOCK_CONNECTOR_TOOLS = ['mcp__claude_ai_Google_Calendar__list_events', 'mcp__claude_ai_Google_Calendar__create_event'];
-<<<<<<< HEAD
-emit(process.env.CEZ_MANAGER_ID
-  ? {
-      type: 'system',
-      subtype: 'init',
-      mcp_servers: [{ name: 'claude.ai Google Calendar', status: MOCK_CONNECTOR_STATUS }],
-      tools: ['Bash', 'Read', 'Grep', 'Glob', ...(MOCK_CONNECTOR_STATUS === 'connected' ? MOCK_CONNECTOR_TOOLS : [])],
-    }
-  : { type: 'system', subtype: 'init', model: MOCK_MODEL });
-=======
 const managerInit = (loaded) => ({
   type: 'system',
   subtype: 'init',
@@ -159,8 +149,7 @@ const managerInit = (loaded) => ({
   tools: ['Bash', 'Read', 'Grep', 'Glob', ...(loaded && MOCK_CONNECTOR_STATUS === 'connected' ? MOCK_CONNECTOR_TOOLS : [])],
 });
 // The real CLI sends an init with every user message; a manager session gets one per message here too.
-if (!MANAGER_SESSION) emit({ type: 'system', subtype: 'init', model: MOCK_MODEL });
->>>>>>> 8b30f12 (fix(managers): stop waiting for claude.ai connectors an account does not have (#3044))
+if (!process.env.CEZ_MANAGER_ID) emit({ type: 'system', subtype: 'init', model: MOCK_MODEL });
 
 // Plan usage windows, so the dry-run header shows its live gauges (real wire shape), and the
 // plan-usage ledger sees a rising account (spec 2026-11-19-plan-usage). Every ordinary turn
@@ -532,7 +521,7 @@ function writeDemoReview() {
 
 async function respond(userText, imageCount) {
   turn += 1;
-  if (MANAGER_SESSION) emit(managerInit(!MOCK_CONNECTOR_LATE || turn > 1));
+  if (process.env.CEZ_MANAGER_ID) emit(managerInit(!MOCK_CONNECTOR_LATE || turn > 1));
   await pace(250);
   if (userText.includes('[cez-connector-call]')) return connectorCall(userText);
   if (userText.includes('[cez-manager:')) return managerTurn(userText);
