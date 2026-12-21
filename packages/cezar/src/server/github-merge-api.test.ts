@@ -164,7 +164,9 @@ describe('the GitHub merge API', () => {
       method: 'POST', headers: hosted, body: JSON.stringify({ method: 'squash', expectedHeadSha: dryRunHead, url }),
     });
     expect((await send('https://github.com/fixture-other/elsewhere/pull/9')).status).toBe(200);
-    expect(mergeFixture).toHaveBeenCalledOnce();
+    // mergePR is mocked: the body's url reaches it unchanged, and production mergePullRequest refuses a mismatch (409).
+    expect(mergeFixture).toHaveBeenCalledExactlyOnceWith(128,
+      expect.objectContaining({ url: 'https://github.com/fixture-other/elsewhere/pull/9' }), expect.any(Function));
     expect(canRead).toHaveBeenCalledExactlyOnceWith(target);
     canRead.mockResolvedValue(false);
     const refused = await send(target);
@@ -237,6 +239,8 @@ describe('the GitHub merge API', () => {
     const response = await merge();
     expect(response.status).toBe(409);
     expect(await response.json()).toEqual({ error: 'Merge approval expired.' });
-    expect(mergeFixture).toHaveBeenCalledOnce();
+    // mergePR is mocked: the body's url reaches it unchanged, and production mergePullRequest refuses a mismatch (409).
+    expect(mergeFixture).toHaveBeenCalledExactlyOnceWith(128,
+      expect.objectContaining({ url: 'https://github.com/fixture-other/elsewhere/pull/9' }), expect.any(Function));
   });
 });

@@ -61,9 +61,9 @@ export function createReviewApproval(
       if (relayDeviceId()) {
         if (!relayApprovalCurrent()) return undefined;
         if (previewOnly) return statusOnly;
+        if (queuedAt === undefined) return hosted ? hostedAuthority(target, approved) : approved;
         const age = Date.now() - Number(queuedAt);
-        const lease = queuedAt === undefined ? approved
-          : /^\d{13}$/.test(queuedAt) && age >= -60_000 && age <= 15 * 60_000 ? queuedApproval : undefined;
+        const lease = /^\d{13}$/.test(queuedAt) && age >= -60_000 && age <= 15 * 60_000 ? queuedApproval : undefined;
         if (hosted) return lease ? hostedAuthority(target, lease) : statusOnly;
         return lease;
       }

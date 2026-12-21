@@ -8677,6 +8677,7 @@ export function createAppParts(deps: ServerDeps) {
   };
   const canWriteForge = (c: Context, prUrl?: ReviewTarget) => reviewApproval.canWrite(c, prUrl);
   // The merge panel's PR, from the project's own remote: a hosted check never reads a client-chosen URL.
+  // Same remote `mergeForge` merges through; move both together if the merge route adopts resolveTaskRemotes.
   const projectPrUrl = async (root: string, number: number) => {
     const remote = (await getRepoInfo(root))?.remote;
     const parsed = remote ? parseRemote(remote) : null;
