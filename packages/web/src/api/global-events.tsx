@@ -2,7 +2,7 @@ import { worktreeLifecycleInvalidationSchema } from '@open-mercato/cezar-api-cli
 import { lifecycleQueryKeys } from './worktree-lifecycle'
 import { applyAccountReconnectedEvent, applyAgentLoginEvent } from './agent-login'
 import { newViewRunKeys } from './new-view-runs'
-import { applyGoalChange, noteGoalTaskChanged } from './goals'
+import { applyGoalChange, noteGoalTaskChanged, noteRoutineTaskChanged } from './goals'
 import { applyManagerEvent, managerKeys, MANAGER_EVENT_NAMES, refreshManagerApprovalLists, refreshManagerChats } from './managers'
 import { dashboardProjectTransition, dashboardTransition } from './dashboard-truth'
 import { dashboardWorkspaceUsageSchema } from '@open-mercato/cezar-api-client'
@@ -866,8 +866,13 @@ export function useGlobalEvents(usage: UsageStore, url: string = SSE_URL): void 
           if (parsed.event.type === 'run' || parsed.event.type === 'run-deleted') {
             // Goal task details and relayed cards span projects too.
             if (parsed.project) {
-              if (parsed.event.type === 'run-deleted') noteGoalTaskChanged(queryClient, parsed.project, parsed.event.id)
-              else noteGoalTaskChanged(queryClient, parsed.project, parsed.event.run.id, [parsed.event.run.dispatch?.parentRunId, parsed.event.run.dispatch?.rootRunId])
+              if (parsed.event.type === 'run-deleted') {
+                noteGoalTaskChanged(queryClient, parsed.project, parsed.event.id)
+                noteRoutineTaskChanged(queryClient, parsed.project, parsed.event.id, undefined)
+              } else {
+                noteGoalTaskChanged(queryClient, parsed.project, parsed.event.run.id, [parsed.event.run.dispatch?.parentRunId, parsed.event.run.dispatch?.rootRunId])
+                noteRoutineTaskChanged(queryClient, parsed.project, parsed.event.run.id, parsed.event.run)
+              }
             }
             noteQuestionsMaybeChanged(queryClient)
             noteAttentionMaybeChanged(queryClient)

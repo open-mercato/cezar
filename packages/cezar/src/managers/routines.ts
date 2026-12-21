@@ -3,8 +3,8 @@ import { AUTOMATION_ACTIONS, AUTOMATION_DEFINITIONS, definitionRows } from '../a
 import { routineSteps, settleDeclaredOnDonePrs } from './goal-routine-settle.ts';
 import { dirname, join } from 'node:path';
 import {
-  deriveTaskState,
   goalChecklistOutcome,
+  routineOutcomeOfTask,
   localTimeZone,
   routineIdOf,
   scheduleSentence,
@@ -321,24 +321,6 @@ function taskResultLine(run: RunRecord, outcome: RoutineOutcome, reportMsg: Mana
   return latest ? RESULT_WORDS[latest.kind] : undefined;
 }
 
-function outcomeFromRun(run: RunRecord): RoutineOutcome {
-  const state = deriveTaskState(run);
-  switch (state) {
-    case 'queued':
-      return 'queued';
-    case 'in_progress':
-    case 'waiting_on_you':
-      return 'running';
-    case 'done':
-    case 'closed_after_inactivity':
-      return 'done';
-    case 'failed':
-      return 'failed';
-    case 'cancelled':
-      return 'cancelled';
-  }
-}
-
 function prInfoOfRun(run: RunRecord): { number?: number; url?: string } {
   // A PR closed unmerged never speaks for a task that has another one.
   const live = run.prRefs?.filter((ref) => !(run.prEnded?.state === 'closed' && run.prEnded.number === ref.number));
@@ -384,7 +366,7 @@ function mapAutomationLogToRoutineRun(
     outcome = 'failed';
     summary = log.reason ?? (log.result === 'rate-limited' ? 'GitHub rate limit reached' : 'Failed');
   } else {
-    outcome = run ? outcomeFromRun(run) : 'done';
+    outcome = run ? routineOutcomeOfTask(run) : 'done';
     summary =
       run?.titleSummary ??
       run?.title ??

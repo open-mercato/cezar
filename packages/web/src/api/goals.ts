@@ -1,6 +1,7 @@
 import {
   deriveTaskState,
   routineIdOf,
+  routineOutcomeOfTask,
   TASK_STATES,
   TASK_STATE_META,
   type BranchSessionEntry,
@@ -605,6 +606,24 @@ function scheduleGoalRefresh(client: QueryClient, keys: readonly QueryKey[]): vo
     staleGoalKeys.clear()
     for (const queryKey of due) void client.invalidateQueries({ queryKey, exact: true })
   }, GOAL_REFRESH_MS)
+}
+
+/**
+ * A task changed: re-read every routine read model that lists it with another state. The read
+ * model derives a run's state from its task, but only `automation-change` refetched it, so a run
+ * stayed "Queued" after its task started. `task` undefined = the task was deleted.
+ */
+export function noteRoutineTaskChanged(client: QueryClient, projectId: string, runId: string, task: TaskStateInput | undefined): void {
+  const outcome = task && routineOutcomeOfTask(task)
+  const keys: QueryKey[] = []
+  for (const [key, data] of client.getQueriesData<RoutinesResponse>({ queryKey: ['workspace', 'managers'] })) {
+    if (key[3] !== 'routines' || !data?.routines) continue
+    const stale = data.routines.some((routine) => routine.runs.some((run) =>
+      run.destination.kind === 'task' && run.destination.projectId === projectId && run.destination.runId === runId
+      && outcome !== run.outcome))
+    if (stale) keys.push(key)
+  }
+  if (keys.length > 0) scheduleGoalRefresh(client, keys)
 }
 
 /**
