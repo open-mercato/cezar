@@ -967,7 +967,7 @@ export class ManagerEngine {
   private readonly routineTokens = new Map<string, { managerId: string; live: () => boolean }>();
   private readonly routineTokenOfRun = new Map<string, string>();
   /** The turn token of the HTTP call being served (`withRequestToken`), for checks deep in a tool. */
-  private readonly requestToken = new AsyncLocalStorage<{ token: string | undefined }>();
+  private readonly requestToken = new AsyncLocalStorage<{ token: string | undefined; served: boolean }>();
   private readonly leases = new Map<string, () => void>();
   private readonly settling = new Set<Promise<unknown>>();
   private timer?: NodeJS.Timeout;
@@ -5049,8 +5049,20 @@ export class ManagerEngine {
   }
 
   /** Serves one manager route with its caller's turn token in scope (server `requireManagers`). */
-  withRequestToken<T>(token: string | undefined, serve: () => T): T {
-    return this.requestToken.run({ token }, serve);
+  async withRequestToken<T>(token: string | undefined, serve: () => T | Promise<T>): Promise<T> {
+    const scope = { token, served: false };
+    try {
+      return await this.requestToken.run(scope, serve);
+    } finally {
+      // Timers, pollers and turns started while serving inherit this scope: once served, it names no caller.
+      scope.served = true;
+    }
+  }
+
+  /** The caller's token while its own request is being served; never in work it left behind. */
+  private requestCaller(): string | undefined {
+    const scope = this.requestToken.getStore();
+    return scope && !scope.served ? scope.token : undefined;
   }
 
   /** Goal writes accept chat and job turns and routine tasks. During a watch, an unattributed caller also has to wait. */
@@ -5325,7 +5337,7 @@ export class ManagerEngine {
     if (!manager) return { error: 'manager not found', status: 404 };
     if (write && this.runtimes.get(id)?.active?.kind === 'watch') {
       // A routine's task runs beside the watch: it writes as a job turn would (spec § Routine tasks).
-      if (this.callerTurn(id, this.requestToken.getStore()?.token) !== 'routine') return { error: WATCH_REFUSAL, status: 409 };
+      if (this.callerTurn(id, this.requestCaller()) !== 'routine') return { error: WATCH_REFUSAL, status: 409 };
     }
     if (projectId === undefined) return { manager };
     const source = (await this.sources(manager)).find((candidate) => candidate.id === projectId);
@@ -8600,7 +8612,8 @@ export class ManagerEngine {
   async removeJob(id: string, jobId: string, token?: string): Promise<{ ok: true } | ManagerRefusal> {
     const caller = this.callerTurn(id, token);
     if (caller === 'ended') return { error: TURN_ENDED, status: 403 };
-    if (caller !== undefined && caller !== 'chat') return { error: 'only the user, or a chat turn they asked, removes a job', status: 403 };
+    // A follow-up is a chat turn too, but unattended and fed a task's output: only one answering the user's message counts.
+    if (caller !== undefined && !this.userAskedToSurfaceMerge(id, token)) return { error: 'only the user, or a chat turn they asked, removes a job', status: 403 };
     const scope = await this.toolScope(id, undefined, true);
     if ('error' in scope) return scope;
     if (!scope.manager.jobs.some((job) => job.id === jobId)) return { error: 'job not found', status: 404 };
