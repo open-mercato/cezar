@@ -98,7 +98,7 @@ import { openAsk } from '../managers/questions.ts';
 import type { ManagerStore } from '../managers/store.ts';
 import type { RunRecord } from '../runs/store.ts';
 import { MessageReceipts } from './message-receipts.ts';
-import { reviewApprovalError, REVIEW_COCKPIT_ERROR, type createReviewApproval } from './review-approval.ts';
+import { reviewActionTarget, reviewApprovalError, REVIEW_COCKPIT_ERROR, type createReviewApproval } from './review-approval.ts';
 import type { createReviewPublishReceipts } from '../managers/review-publish-receipts.ts';
 import { jsonZodValidator, paramZodValidator, queryZodValidator } from './validators.ts';
 
@@ -1213,14 +1213,27 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
       jsonZodValidator(goalReviewReceiptInputSchema),
       async (c) => {
         const { id, goalId, messageId } = c.req.valid('param');
-        const authorize = await deps.reviewApproval?.authority(c);
+        const input = c.req.valid('json');
+        // A hosted check reads the card's own stored PR, never a URL from the request body.
+        const stored = () => {
+          const message = deps.goalsStore.message(id, goalId, messageId);
+          return message?.kind === 'assistant' ? message : undefined;
+        };
+        const authorize = await deps.reviewApproval?.authority(c, reviewActionTarget(input, {
+          receiptPrUrl: () => stored()?.reviewPublishReceipt?.prUrl,
+          cardPrUrl: async () => {
+            const message = stored();
+            if (!message) return undefined;
+            const [card] = await deps.withStoredDrafts?.(id, [message]) ?? [message];
+            return card?.kind === 'assistant' ? card.ask?.preview?.prUrl : undefined;
+          },
+        }));
         if (c.req.header(MANAGER_TURN_TOKEN_HEADER) !== undefined || deps.isManagerAgent?.(c) || !authorize) {
           return c.json({ error: REVIEW_COCKPIT_ERROR }, 403);
         }
         if (!deps.managerStore.get(id)) return c.json(MANAGER_NOT_FOUND, 404);
         if (!deps.goalsStore.get(id, goalId)) return c.json(GOAL_NOT_FOUND, 404);
         if (!deps.reviewReceipts) return c.json({ error: 'Review publishing is unavailable.' }, 409);
-        const input = c.req.valid('json');
         const refusal = reviewApprovalError(authorize, input);
         if (refusal) return c.json({ error: refusal }, 403);
         const result = await deps.reviewReceipts.mutate({ managerId: id, goalId, messageId }, input, authorize);
