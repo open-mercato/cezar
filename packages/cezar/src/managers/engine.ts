@@ -152,7 +152,7 @@ import {
   MANAGER_SHELL_DESCRIPTION,
   MANAGER_BASH_FILTERS,
 } from './bash-policy.ts';
-import { blockedBeforeRetry, connectorFailureCause, mentionsExpiredSignIn } from './connector-failure.ts';
+import { blockedBeforeRetry, connectorFailureCause } from './connector-failure.ts';
 import { classifyManagerFailure, failureCause, managerFailureMessage, retryPlan, type ManagerFailureKind } from './failure.ts';
 import { placeholderIn, placeholderRefusal, withForwarded, withRecoveredDraftMapping } from './forward.ts';
 import {
@@ -5371,7 +5371,7 @@ export class ManagerEngine {
     }
     if (gone || text.includes(CONNECTOR_UNAVAILABLE)) return { ...unavailable, connectorCause: connectorFailureCause(store.state(id).connectors, action.connector, action.tool, error) };
     const failed = results.at(-1);
-    if (failed) return { ok: false, result: clipResult(`The call failed: ${failed.result}`), ...(mentionsExpiredSignIn(failed.result) ? { connectorCause: 'auth' as const } : {}) };
+    if (failed) return { ok: false, result: clipResult(`The call failed: ${failed.result}`) };
     return { ok: false, result: error ? clipResult(`The call did not run: ${error}`) : 'The call did not run.' };
   }
 
@@ -7642,20 +7642,27 @@ export class ManagerEngine {
 
   /**
    * Retry on failed connector-call cards: the same approved call again, one call per card, with no
-   * new approval. The cards turn `running` before this answers, so a second click is refused.
+   * new approval. The cards turn `running` before this answers, so a second click is refused. A card
+   * that no longer qualifies (another tab retried it) is skipped; only a batch with none left is refused.
    */
   retryConnectorCalls(id: string, actionIds: readonly string[]): { ok: true } | ManagerRefusal {
     const manager = this.deps.store.get(id);
     if (!manager) return { error: 'manager not found', status: 404 };
     if (manager.inactive) return { error: MANAGER_INACTIVE, status: 409 };
     const cards: ConnectorCard[] = [];
+    let found = false;
+    let running = false;
     for (const actionId of new Set(actionIds)) {
       const card = this.deps.store.message(id, actionId);
-      if (card?.kind !== 'action' || card.action.type !== 'connector-call') return { error: 'connector call not found', status: 404 };
-      if (card.status === 'running') return { error: 'This call is already running.', status: 409 };
+      if (card?.kind !== 'action' || card.action.type !== 'connector-call') continue;
+      found = true;
+      running ||= card.status === 'running';
       // Only a call that never reached its connector: a tool's own error or a refusal is not retried blindly.
-      if (card.status !== 'failed' || !card.connectorCall?.cause) return { error: 'Only a connector call that could not reach its connector can be retried.', status: 409 };
-      cards.push({ ...card, action: card.action });
+      if (card.status === 'failed' && card.connectorCall?.cause) cards.push({ ...card, action: card.action });
+    }
+    if (!found) return { error: 'connector call not found', status: 404 };
+    if (cards.length === 0) {
+      return { error: running ? 'This call is already running.' : 'Only a connector call that could not reach its connector can be retried.', status: 409 };
     }
     for (const card of cards) this.publish(id, { ...card, status: 'running', connectorCall: { ...card.connectorCall, phase: 'checking' } }, true);
     this.emitChange(id);

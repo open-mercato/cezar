@@ -4177,6 +4177,61 @@ describe('ManagerEngine', () => {
       expect(backend.specs.length).toBe(before + 1);
     });
 
+    it('a claude.ai connector absent once the list loaded fails as disconnected, and its retry makes no call', async () => {
+      const engine = makeEngine();
+      const id = await granted(engine, { [CAL]: { level: 'write' } });
+      const proposed = await engine.propose(id, { action: { type: 'connector-call', connector: CAL, tool: 'create_event', args: createArgs } });
+      if ('error' in proposed) throw new Error(proposed.error);
+      const mailOnly: Script['play'] = (emit) => emit({ type: 'mcp-servers', servers: [{ name: 'claude.ai Gmail', status: 'connected' }], tools: ['Read', 'mcp__claude_ai_Gmail__search_threads'] });
+      backend.scripts.push({ play: mailOnly, hold: true });
+      await engine.decide(id, proposed.actionId, 'approve');
+      expect(actions(id)[0]).toMatchObject({ status: 'failed', connectorCall: { cause: 'disconnected' } });
+      backend.scripts.push({ play: mailOnly, hold: true });
+      const before = backend.specs.length;
+      expect(engine.retryConnectorCalls(id, [proposed.actionId])).toEqual({ ok: true });
+      await vi.waitFor(() => expect(actions(id)[0]?.status).toBe('failed'));
+      expect(actions(id)[0]).toMatchObject({ connectorCall: { cause: 'disconnected', retries: 1 } });
+      expect(backend.specs.length).toBe(before + 1);
+    });
+
+    it('a tool’s own error reply is never read as an expired sign-in', async () => {
+      const engine = makeEngine();
+      const id = await granted(engine, { [CAL]: { level: 'write' } });
+      const proposed = await engine.propose(id, { action: { type: 'connector-call', connector: CAL, tool: 'create_event', args: createArgs } });
+      if ('error' in proposed) throw new Error(proposed.error);
+      backend.scripts.push({ play: (emit) => {
+        init()!(emit, {} as AgentRunSpec);
+        emit({ type: 'tool-call', id: 't1', tool: CREATE, input: createArgs });
+        emit({ type: 'tool-result', toolCallId: 't1', result: 'Please sign in to the shared calendar first', isError: true });
+      } });
+      await engine.decide(id, proposed.actionId, 'approve');
+      expect(actions(id)[0]).toMatchObject({ status: 'failed', result: expect.stringContaining('The call failed') });
+      expect(actions(id)[0]?.connectorCall).toBeUndefined();
+    });
+
+    it('Retry all skips a card another tab already retried and retries the rest', async () => {
+      const engine = makeEngine();
+      const id = await granted(engine, { [CAL]: { level: 'write' } });
+      const propose = async (summary: string) => {
+        const proposed = await engine.propose(id, { action: { type: 'connector-call', connector: CAL, tool: 'create_event', args: { ...createArgs, summary } } });
+        if ('error' in proposed) throw new Error(proposed.error);
+        backend.scripts.push({ play: init('failed'), hold: true });
+        await engine.decide(id, proposed.actionId, 'approve');
+        return proposed.actionId;
+      };
+      const first = await propose('First');
+      const second = await propose('Second');
+      // Every session reports the connector failed, whichever retry takes it: none makes a call.
+      for (let i = 0; i < 4; i += 1) backend.scripts.push({ play: init('failed'), hold: true });
+      expect(engine.retryConnectorCalls(id, [first])).toEqual({ ok: true });
+      expect(engine.retryConnectorCalls(id, [first, second])).toEqual({ ok: true });
+      expect(store.message(id, first)).toMatchObject({ status: 'running' });
+      expect(store.message(id, second)).toMatchObject({ status: 'running', connectorCall: { phase: 'checking' } });
+      expect(engine.retryConnectorCalls(id, [first, second])).toMatchObject({ status: 409 });
+      await vi.waitFor(() => expect(actions(id).map((card) => card.status)).toEqual(['failed', 'failed']));
+      expect(actions(id).map((card) => card.connectorCall?.retries)).toEqual([1, 1]);
+    });
+
     it('retries only a card that failed for a known cause, and not while the manager is inactive', async () => {
       const engine = makeEngine();
       const id = await granted(engine, { [CAL]: { level: 'write' } });

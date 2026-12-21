@@ -7,17 +7,27 @@ import type { ManagerConnectorFailureCause } from '@open-mercato/cezar-contract'
 import type { ObservedConnectors } from './connectors.ts';
 
 /**
- * A reply or error that names an expired or refused sign-in. Only phrases that say so: a bare `401`,
- * "login" or "sign in" in a tool's own reply is its data, and must not make that call retryable.
+ * A session error that names an expired or refused sign-in. Only whole phrases that say so: a bare
+ * `401`, "login" or "sign in" is data, and a tool's own reply is never read at all.
  */
-const AUTH = /\b(?:unauthori[sz]ed|unauthenticated|needs?[- ]auth(?:entication|orization)?|re-?authenticate|(?:sign|log)[- ]?in again|(?:please|must) (?:sign|log)[- ]?in|(?:token|session|credentials?|grant)\b[^.\n]{0,40}\b(?:expired|revoked|invalid))/i;
+const AUTH = /\b(?:unauthori[sz]ed|unauthenticated|needs?[- ]auth(?:entication|orization)?|re-?authenticate|(?:sign|log)[- ]?in again|(?:please|must) (?:sign|log)[- ]?in|(?:token|session|credentials?|grant)\b[^.\n]{0,40}\b(?:expired|revoked|invalid))\b/i;
 
 export const mentionsExpiredSignIn = (text: string): boolean => AUTH.test(text);
 
+const isClaudeAi = (key: string): boolean => key.startsWith('claude_ai_');
+
 /**
- * `observed` is the manager's connector state after the call's session. A claude.ai connector absent
- * from it is still loading: Claude Code fetches that list after its first init.
+ * A connector the init no longer lists. Claude Code fetches the claude.ai list after its first init,
+ * so a claude.ai one is only still loading while no claude.ai server has come out of `pending`;
+ * once the list loaded, an absent one was removed (#3040's `observeConnectors` drops it).
  */
+function unseenCause(observed: ObservedConnectors | undefined, connector: string): ManagerConnectorFailureCause {
+  if (!isClaudeAi(connector)) return 'disconnected';
+  const loaded = observed?.servers.some((server) => isClaudeAi(server.key) && server.status !== 'pending') ?? false;
+  return loaded ? 'disconnected' : 'loading';
+}
+
+/** `observed` is the manager's connector state after the call's session; `detail` its session error, never the tool's own reply. */
 export function connectorFailureCause(
   observed: ObservedConnectors | undefined,
   connector: string,
@@ -26,7 +36,7 @@ export function connectorFailureCause(
 ): ManagerConnectorFailureCause {
   const server = observed?.servers.find((candidate) => candidate.key === connector);
   if (server?.status === 'needs-auth' || mentionsExpiredSignIn(detail)) return 'auth';
-  if (!server) return connector.startsWith('claude_ai_') ? 'loading' : 'disconnected';
+  if (!server) return unseenCause(observed, connector);
   if (server.status === 'pending') return 'loading';
   if (server.status !== 'connected') return 'disconnected';
   // Connected, yet the session could not call it: listed tools without this one mean it is gone.
@@ -35,11 +45,16 @@ export function connectorFailureCause(
 
 /**
  * Whether a fresh probe already says a retry cannot work, so it is not worth a call: the cause, or
- * `undefined` to go ahead. Anything still loading or unseen goes ahead; the call's own session waits.
+ * `undefined` to go ahead. Anything still loading, or no probe at all, goes ahead; the call's own session waits.
  */
 export function blockedBeforeRetry(observed: ObservedConnectors | undefined, connector: string, tool: string): ManagerConnectorFailureCause | undefined {
-  const server = observed?.servers.find((candidate) => candidate.key === connector);
-  if (!server || server.status === 'pending') return undefined;
+  if (!observed) return undefined;
+  const server = observed.servers.find((candidate) => candidate.key === connector);
+  if (!server) {
+    const cause = unseenCause(observed, connector);
+    return cause === 'loading' ? undefined : cause;
+  }
+  if (server.status === 'pending') return undefined;
   if (server.status === 'needs-auth') return 'auth';
   if (server.status !== 'connected') return 'disconnected';
   return server.tools.length > 0 && !server.tools.includes(tool) ? 'tool' : undefined;

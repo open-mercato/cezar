@@ -21,6 +21,12 @@ describe('connectorFailureCause', () => {
     expect(connectorFailureCause(undefined, 'local_server', 'write')).toBe('disconnected');
   });
 
+  it('reads an absent claude.ai connector as removed once the claude.ai list loaded', () => {
+    const loaded = observed('connected', ['search_threads'], 'claude_ai_Example_Mail');
+    expect(connectorFailureCause(loaded, CAL, 'create_event')).toBe('disconnected');
+    expect(connectorFailureCause(observed('pending', [], 'claude_ai_Example_Mail'), CAL, 'create_event')).toBe('loading');
+  });
+
   it('reads an expired sign-in from the error text', () => {
     expect(connectorFailureCause(observed('connected'), CAL, 'create_event', 'HTTP 401 Unauthorized')).toBe('auth');
     expect(connectorFailureCause(observed('connected'), CAL, 'create_event', 'The access token expired')).toBe('auth');
@@ -35,6 +41,13 @@ describe('connectorFailureCause', () => {
     expect(mentionsExpiredSignIn('the sign in page could not be created')).toBe(false);
     expect(mentionsExpiredSignIn('Invalid token in the date field')).toBe(false);
   });
+
+  it('does not read an ordinary error as a sign-in', () => {
+    for (const text of ['Error while signing the request', 'Not shared with login-team', 'Quota 4010 reached', 'Invalid start date']) {
+      expect(connectorFailureCause(observed('connected'), CAL, 'create_event', text)).toBe('loading');
+    }
+    expect(connectorFailureCause(observed('connected'), CAL, 'create_event', 'Please sign in again')).toBe('auth');
+  });
 });
 
 describe('blockedBeforeRetry', () => {
@@ -45,5 +58,8 @@ describe('blockedBeforeRetry', () => {
     expect(blockedBeforeRetry(observed('needs-auth'), CAL, 'create_event')).toBe('auth');
     expect(blockedBeforeRetry(observed('failed'), CAL, 'create_event')).toBe('disconnected');
     expect(blockedBeforeRetry(observed('connected', ['list_events']), CAL, 'create_event')).toBe('tool');
+    // The claude.ai list loaded without it: removed, so the retry is blocked up front.
+    expect(blockedBeforeRetry(observed('connected', ['search_threads'], 'claude_ai_Example_Mail'), CAL, 'create_event')).toBe('disconnected');
+    expect(blockedBeforeRetry(observed('pending', [], 'claude_ai_Example_Mail'), CAL, 'create_event')).toBeUndefined();
   });
 });
