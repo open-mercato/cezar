@@ -83,7 +83,8 @@ describe('Questions inbox routes', () => {
   });
 
   describe('low-disk retry cap (userTurn)', () => {
-    /** The task provider applies RunManager's rule to a stored run, as its Continue would. */
+    /** The task provider applies RunManager's rule to a stored run, as its Continue would.
+     *  These route tests only prove the flag is set; RunManager acting on it is in low-disk-retry.test.ts. */
     const withRun = () => {
       const runId = store.createRun({ title: 't', workflow: 'quick-task', task: 't', steps: [] }).id;
       store.updateRun(runId, { lowDiskRetries: 1 });

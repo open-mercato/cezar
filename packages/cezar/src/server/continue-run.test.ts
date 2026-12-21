@@ -68,6 +68,7 @@ describe('POST /api/v1/runs/:id/continue override', () => {
         if (refuse) return { ok: false, error: refuse };
         captured = { id, opts };
         // RunManager's own rule for the low-disk retry cap, applied to the run the route continued.
+        // These route tests only prove the flag is set; RunManager acting on it is in low-disk-retry.test.ts.
         resetLowDiskRetriesOnUserTurn(store, id, opts.userTurn);
         return { ok: true };
       },
