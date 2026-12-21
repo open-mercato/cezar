@@ -76,6 +76,7 @@ export interface ReviewPublishDeps {
   persist(scope: Scope, message: Assistant): ManagerMessage;
   closeWorkspace(scope: Scope): void;
   closeTask(key: string): Promise<QuestionResult>;
+  /** Binds through the run's own PR pin, else its dispatch tree root's (a child records none). */
   pin?(scope: Scope, report: string, hint: ReviewTargetHint): Promise<ReviewBinding | { error: string; missingTask?: true }>;
   locate?(scope: Scope, hint: ReviewTargetHint, projectHint?: string): Promise<ReviewBinding | { error: string }>;
   publish?(scope: Scope, approved: ApprovedReview, exactApproval: () => boolean): Promise<ReviewPostingOutcome>;
@@ -469,6 +470,7 @@ export function createReviewPublishReceipts(deps: ReviewPublishDeps) {
     if (refs.size > 1) {
       return { error: 'This card names more than one review. Open the latest card.', status: 409 };
     }
+<<<<<<< HEAD
     const report = [...refs][0];
     const declaredPrs = [...(candidate?.about ?? []), ...(ask.about ?? [])].flatMap((ref) => 'pr' in ref ? [ref.pr] : []);
     const prMarkers = [...subjects.matchAll(/\[\[pr:([^/\]\s]+)\/(\d+)\]\]/g)];
@@ -485,6 +487,17 @@ export function createReviewPublishReceipts(deps: ReviewPublishDeps) {
     // A number in prose can check a recorded target but only a saved reference can select one.
     const number = pr?.number ?? aboutPr?.pr ?? (prMarkers.length ? declaredNumber : threadPr?.number);
     const hint = { number, url: proposedUrl, headSha: review.reviewHeadSha };
+=======
+    // The run that wrote the drafts is pinned; `pin` falls back to its tree root's PR pin when it has none.
+    const report = structured[0];
+    const proposedUrl = pr?.url ?? threadPr?.url;
+    if (!report && declaredNumber === undefined && !proposedUrl) return NO_TARGET;
+    // Only structured data picks the project: the task report, else locate matches the prUrl or searches all.
+    const projectId = report?.split('/')[0];
+    // The review task may pin the exact reviewed commit. When it no longer
+    // exists, an independent saved draft can still pin its own commit.
+    const hint = { number: declaredNumber, url: proposedUrl, headSha: review.reviewHeadSha };
+>>>>>>> a1a5974 (fix(managers): pin child-run review drafts through their tree root and pick the newest drafts (#3070))
     const taskPin = report ? await deps.pin?.(scope, report, hint) : undefined;
     const fallback = !report || (taskPin && 'error' in taskPin && taskPin.missingTask && !taskQuestionKey && !linked && !threads && !authorize?.queued);
     const pinned = fallback && deps.locate
