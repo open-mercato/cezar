@@ -1536,6 +1536,24 @@ describe('GoalPage — new goal start Variant A', () => {
     expect(tasksToggle.querySelector('[data-slot="task-state-dot"]')).toBeTruthy()
   })
 
+  it('reads a follow-up turn quietly once the manager has replied, and still says planning before that (#3041)', () => {
+    mocks.messages = [{ id: 'a1', seq: 1, at: '2026-12-03T08:00:00.000Z', kind: 'assistant', turn: 'chat', streaming: false, commands: [], text: 'Synthetic reply.' }]
+    const view = renderGoalPage({ status: 'working', workingGoalIds: ['g1'], followUpGoalIds: ['g1'] })
+    const footer = document.querySelector('[data-slot="goal-working-footer"]')!
+    expect(footer.textContent).toContain('Reading the update')
+    expect(footer.textContent).not.toContain('Manager is working')
+    expect(footer.querySelector('[data-quiet]')?.className).not.toContain('shimmer')
+    view.unmount()
+
+    renderGoalPage({ status: 'working', workingGoalIds: ['g1'] })
+    expect(document.querySelector('[data-slot="goal-working-footer"]')?.textContent).toContain('Manager is working')
+    cleanup()
+
+    mocks.messages = []
+    renderGoalPage({ status: 'working', workingGoalIds: ['g1'], followUpGoalIds: ['g1'] })
+    expect(document.querySelector('[data-slot="goal-working-footer"]')?.textContent).toContain('Planning the first step')
+  })
+
   it('shows phone Working indicator in subtitle when working on 390px phone', () => {
     mocks.phone = true
     renderGoalPage({ status: 'working', workingGoalIds: ['g1'] })
