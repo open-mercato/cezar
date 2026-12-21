@@ -46,6 +46,8 @@ import { GoalCompletionButtons, GoalCompletionEvidence, type GoalCompletionReply
 
 // No drafts exist anywhere for that card's PR: someone has to review it first.
 const REVIEW_REQUEST = 'No review drafts exist for that card\'s pull request. Review it and ask again with the drafts attached as a "preview".'
+// cezar's lookup gave up (the number matches several repositories, or too many reviews): drafts may exist.
+const WHICH_REVIEW_REQUEST = 'cezar could not tell which review\'s drafts that card means: its pull request number matches several repositories or reviews. Ask again naming the review task in "about" (or with its drafts attached as a "preview"); review it only if no drafts exist.'
 
 type Action = Extract<ManagerMessage, { kind: 'action' }>
 type Assistant = Extract<ManagerMessage, { kind: 'assistant' }>
@@ -364,7 +366,7 @@ function BlindAsk({ decision, ask, ownerId, onAnswerAsk: answerAsk, onAskManager
     askingReview.current = true
     setReviewAskedAt(new Date().toISOString())
     try {
-      await onAskManager(REVIEW_REQUEST)
+      await onAskManager(ask.draftsLookup === 'ambiguous' ? WHICH_REVIEW_REQUEST : REVIEW_REQUEST)
     } catch (error) {
       setReviewAskedAt(undefined)
       toast(errorText(error), { tone: 'danger' })
@@ -398,7 +400,7 @@ function BlindAsk({ decision, ask, ownerId, onAnswerAsk: answerAsk, onAskManager
       ) : (
         <>
           <DraftsMissing phase={task ? drafts.phase : reviewPhase} task={task} error={drafts.error}
-            onRequest={task ? drafts.request : askForReview} />
+            ambiguous={ask.draftsLookup === 'ambiguous'} onRequest={task ? drafts.request : askForReview} />
           <ManagerAskText ask={ask}>
             {/* The question in full; only what publishes nothing is a pick until the drafts arrive. */}
             {safe.length === 0 ? <p data-slot="goal-blind-question" className="mb-1.5 text-body"><ManagerReferenceText text={ask.questions.map((question) => question.question).join(' ')} /></p> : null}
