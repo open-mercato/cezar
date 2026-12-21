@@ -29,6 +29,7 @@ import { relayForgeOptions } from './queued-forge-actions'
 import { newViewRunKeys } from './new-view-runs'
 import {
   useInfiniteQuery,
+  useIsMutating,
   useMutation,
   useQuery,
   useQueryClient,
@@ -783,15 +784,22 @@ export function useManagerChat(id: string, enabled = true) {
   return { ...query, messages }
 }
 
+const settingsScope = (id: string) => `manager-settings:${id}`
+
 export function useUpdateManager(id: string) {
   const queryClient = useQueryClient()
   return useMutation({
-    scope: { id: `manager-settings:${id}` },
+    scope: { id: settingsScope(id) },
     mutationFn: (patch: UpdateManagerInput) => updateManager(id, patch),
     onSuccess: (manager) => {
       queryClient.setQueryData<ManagerListResponse>(managerKeys.list, (list) => applyManagerChange(list, id, manager, false))
     },
   })
+}
+
+/** True while any settings PATCH for this manager is in flight: a list edit built before its answer would be stale. */
+export function useManagerUpdatePending(id: string): boolean {
+  return useIsMutating({ predicate: (mutation) => mutation.options.scope?.id === settingsScope(id) }) > 0
 }
 
 /** Deactivate or reactivate any manager; the list row updates from the answer. */

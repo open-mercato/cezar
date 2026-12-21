@@ -19,7 +19,7 @@ import { ManagerNewRoute, applySetupPatch, MANAGER_PRESETS, managerNameFrom } fr
 import { ManagerSidebar } from './manager-sidebar'
 
 interface Page { messages: ManagerMessage[]; hasMore: boolean }
-let server: { managers: ManagerSummary[]; messages: ManagerMessage[]; hasMore: boolean; pending: Page; pages?: (path: string) => Page }
+let server: { managers: ManagerSummary[]; messages: ManagerMessage[]; hasMore: boolean; pending: Page; pages?: (path: string) => Page; patchGate?: Promise<void> }
 const calls: Array<{ method: string; path: string; body?: unknown }> = []
 
 const json = (body: unknown, status = 200) =>
@@ -44,6 +44,7 @@ function stubServer() {
     const body = init?.body ? JSON.parse(init.body as string) : undefined
     if (input.includes('/workspace/managers')) {
       calls.push({ method, path: input, body })
+      if (method === 'PATCH' && server.patchGate) await server.patchGate
       return route(input, method, body)
     }
     return json({})
@@ -2016,6 +2017,38 @@ describe('/manager/:id', () => {
       }))
       await waitFor(() => expect(dialog.querySelectorAll('[data-slot="manager-chain-row"]')).toHaveLength(1))
       expect(dialog.querySelector('[data-slot="manager-chain-remove"]')).toBeNull()
+    })
+
+    it('a second remove while the first is saving cannot bring the removed agent back', async () => {
+      seedChat({ runner: 'claude', model: 'opus', backups: [{ runner: 'codex', model: 'gpt-5.5' }, { runner: 'opencode' }] })
+      let release!: () => void
+      server.patchGate = new Promise((resolve) => { release = resolve })
+      renderAt('/manager/global')
+      fireEvent.click(await screen.findByRole('button', { name: 'Manager settings' }))
+      fireEvent.click(within(await waitFor(() => document.querySelector<HTMLElement>('[data-slot="manager-settings-menu"]')!)).getByRole('button', { name: 'Manager agent…' }))
+      const dialog = await screen.findByRole('dialog', { name: 'Manager agent' })
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Remove agent #2' }))
+      await waitFor(() => expect(patches()).toHaveLength(1))
+      const third = within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Remove agent #3' })
+      await waitFor(() => expect(third.disabled).toBe(true))
+      fireEvent.click(third)
+      release()
+      await waitFor(() => expect(dialog.querySelectorAll('[data-slot="manager-chain-row"]')).toHaveLength(2))
+      expect(patches()).toEqual([{ runner: 'claude', agentProfile: null, model: 'opus', effort: null, backups: [{ runner: 'opencode' }] }])
+      expect(dialog.textContent).not.toContain('codex')
+    })
+
+    it('Remove in #1’s editor promotes the backup, like the row (x)', async () => {
+      seedChat({ runner: 'claude', model: 'opus', backups: [{ runner: 'opencode' }] })
+      renderAt('/manager/global')
+      fireEvent.click(await screen.findByRole('button', { name: 'Manager settings' }))
+      fireEvent.click(within(await waitFor(() => document.querySelector<HTMLElement>('[data-slot="manager-settings-menu"]')!)).getByRole('button', { name: 'Manager agent…' }))
+      const dialog = await screen.findByRole('dialog', { name: 'Manager agent' })
+      fireEvent.click(dialog.querySelector<HTMLElement>('[data-slot="manager-chain-row"]')!)
+      fireEvent.click(dialog.querySelector<HTMLElement>('[data-action="manager-chain-remove"]')!)
+      await waitFor(() => expect(patches()).toContainEqual({
+        runner: 'opencode', agentProfile: null, model: null, effort: null, backups: [],
+      }))
     })
 
     it('the only agent has no remove control and says why', async () => {
