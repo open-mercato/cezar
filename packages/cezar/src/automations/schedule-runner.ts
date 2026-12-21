@@ -88,6 +88,9 @@ export type ScheduleLauncher = (
   receiptId: string,
 ) => Promise<{ runId: string }>;
 
+/** A fan-out item's task as the runner needs it: `autoResumeAt` = a failed run that resumes itself. */
+export type ItemRunStatus = { status: string; autoResumeAt?: string };
+
 /** Start one fan-out item's task in the project that printed it. */
 export type ScheduleItemLauncher = (
   definition: ScheduleAutomationDefinition,
@@ -106,8 +109,9 @@ export interface ScheduleRunnerHandle {
   /** A fan-out item's launch, in any covered project. Absent = items are detected, not launched. */
   launchItem?: ScheduleItemLauncher;
   /** A fan-out item's task status in the project that printed it; undefined when unknown. Absent = an
-   *  item with a task never starts again; with it, a failed or cancelled task's item starts again. */
-  itemRunStatus?: (projectId: string, runId: string) => string | undefined | Promise<string | undefined>;
+   *  item with a task never starts again; with it, a task that ended for good (failed with no pending
+   *  auto-resume, or cancelled) frees its item. */
+  itemRunStatus?: (projectId: string, runId: string) => ItemRunStatus | undefined | Promise<ItemRunStatus | undefined>;
   onChange?: (automationId: string, revision: number) => void;
   /** The earlier run of this automation still queued or running, if any: a due round skips behind
    *  it and a by-hand run refuses, so runs never pile up (#2094). Independent of the schedule type. */
@@ -622,12 +626,13 @@ export class ScheduleRunner {
     return { result: 'nothing-to-do', occurrenceAt: occurrence.at, ...(quietReason ? { reason: quietReason } : {}) };
   }
 
-  /** Only a failed or cancelled task frees its item; an unknown or unreadable status keeps it taken. */
+  /** Only a task that ended for good frees its item: a failed run with a pending auto-resume comes back
+   *  under the same id (usage limit, transient error). An unknown or unreadable status keeps it taken. */
   private async endedUnsuccessfully(projectId: string, runId: string): Promise<boolean> {
     if (!this.handle.itemRunStatus) return false;
     try {
-      const status = await this.handle.itemRunStatus(projectId, runId);
-      return status === 'failed' || status === 'cancelled';
+      const run = await this.handle.itemRunStatus(projectId, runId);
+      return run?.status === 'cancelled' || (run?.status === 'failed' && !run.autoResumeAt);
     } catch {
       return false;
     }

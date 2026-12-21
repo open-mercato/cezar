@@ -2,7 +2,7 @@ import { basename, join } from 'node:path';
 import { scheduleZoneOf } from '@open-mercato/cezar-contract';
 import { loadConfig } from '../config.ts';
 import { prepareBaseRef, type PrepareProjectPlace } from '../automations/prepare.ts';
-import type { ScheduleItemLauncher } from '../automations/schedule-runner.ts';
+import type { ItemRunStatus, ScheduleItemLauncher } from '../automations/schedule-runner.ts';
 import { launchScheduledRun, type ResolveAutomationAgent } from '../automations/task-template.ts';
 import type { RunStore } from '../runs/store.ts';
 import type { RunManager } from '../workflows/run.ts';
@@ -33,7 +33,7 @@ export function fanOutHandles(options: {
   baseRef?: (root: string) => Promise<string>;
 }): {
   launchItem: ScheduleItemLauncher;
-  itemRunStatus: (projectId: string, runId: string) => Promise<string | undefined>;
+  itemRunStatus: (projectId: string, runId: string) => Promise<ItemRunStatus | undefined>;
   resolveProject: (projectId: string) => Promise<PrepareProjectPlace | undefined>;
 } {
   const launch = options.launch ?? launchScheduledRun;
@@ -49,7 +49,10 @@ export function fanOutHandles(options: {
       });
     },
     // Whether an item's earlier task failed, so the next round starts it again.
-    itemRunStatus: async (projectId, runId) => (await options.project(projectId))?.store.getRun(runId)?.status,
+    itemRunStatus: async (projectId, runId) => {
+      const run = (await options.project(projectId))?.store.getRun(runId);
+      return run ? { status: run.status, ...(run.autoResumeAt ? { autoResumeAt: run.autoResumeAt } : {}) } : undefined;
+    },
     resolveProject: async (projectId) => {
       const root = await options.root(projectId);
       return root === undefined ? undefined : { root, dataDir: join(root, '.ai/cezar'), baseRef: () => baseRef(root) };
