@@ -81,6 +81,20 @@ describe('GoalWorkingLine routine name (routine-log-attribution.html)', () => {
     expect(line.textContent).toContain('Speed up the parser')
   })
 
+  it('names each running and queued job’s routine in the expanded list', () => {
+    const jobs = new Map([['alpha/r1', first], ['alpha/r2', second]])
+    const { container } = renderLine([task('r1', 'Speed up the parser')], [task('r2', 'Add benchmarks', { status: 'queued', taskState: 'queued' })], [first, second], jobs)
+    fireEvent.click(container.querySelector('[data-slot="goal-working-expand"]')!)
+    const list = container.querySelector('[data-slot="goal-working-jobs"]') as HTMLElement
+    expect(list.hidden).toBe(false)
+    const items = [...list.querySelectorAll<HTMLElement>('[data-slot="goal-working-job"]')]
+    expect(items.map((item) => [
+      item.querySelector('[data-slot="goal-routine-mark"]')?.textContent,
+      item.querySelector('[data-slot="goal-working-routine"]')?.textContent,
+      item.querySelector('[data-slot="goal-working-task"]')?.textContent,
+    ])).toEqual([['A', 'Keep the parser fast', 'Speed up the parser'], ['B', 'Refresh benchmarks', 'Add benchmarks']])
+  })
+
   it('stays as before with one routine: the task, no marker', () => {
     const { container } = renderLine([task('r1', 'Speed up the parser')], [], [first], byTask)
     expect(container.querySelector('[data-slot="goal-routine-mark"]')).toBeNull()

@@ -116,10 +116,18 @@ export function RoutineMarksProvider({ routines, goalId, onFocus, children }: {
   const marks = useMemo(() => routineMarks(routines), [routines])
   const titles = useMemo(() => new Map(routines.map((routine) => [routine.id, routine.title])), [routines])
   const focus = chosen?.goalId === goalId && marks.has(chosen.id) ? chosen.id : null
+  // A card removed under the pointer never sends mouseleave, and a focus on a routine that left
+  // must not come back with it: both drop when their routine leaves the marks.
   useEffect(() => {
     const target = hover.get()
     if (target && !marks.has(target.id)) hover.set(null)
+    setChosen((was) => (was && !marks.has(was.id) ? null : was))
   }, [hover, marks])
+  // Another goal starts clean: no hover, no focus.
+  useEffect(() => {
+    hover.set(null)
+    setChosen((was) => (was && was.goalId !== goalId ? null : was))
+  }, [hover, goalId])
   const value = useMemo<RoutineMarksValue>(() => ({
     marks,
     titles,

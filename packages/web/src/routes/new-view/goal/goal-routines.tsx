@@ -480,7 +480,9 @@ function RoutineCard({ manager, routine, actions }: { manager: ManagerSummary; r
       {...hoverLink}
       // A click on the card's body shows only its runs; its links, buttons and menu keep their own.
       onClick={marked ? (event) => {
-        if ((event.target as HTMLElement).closest('a, button, input, textarea, [role="menu"], [role="dialog"]') || mode !== 'idle') return
+        // React bubbles clicks from portaled menus and sheets, whose targets sit outside the card (row-menu.tsx).
+        if (!(event.target instanceof Element) || !event.currentTarget.contains(event.target)) return
+        if (event.target.closest('a, button, input, select, textarea, label, [role="button"], [role="menu"], [role="dialog"]') || mode !== 'idle') return
         setFocus(focus === routine.id ? null : routine.id)
       } : undefined}
       className={cn(

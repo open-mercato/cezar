@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ManagerMessage, ManagerSummary } from '@open-mercato/cezar-api-client'
 
 import type { Routine, RoutineRun } from '../routines-source'
+import { NewViewPhoneProvider } from '../new-view-shell'
 import { RoutineMarksProvider, useRoutineMarks } from './goal-routine-marks'
 import { approvalOutcome, GoalAttachExisting, GoalRoutines } from './goal-routines'
 
@@ -68,9 +69,11 @@ const renderSection = () => render(
 describe('GoalRoutines routine markers (routine-log-attribution.html)', () => {
   const two = () => [routine({ id: 'job:j1', title: 'Dependency updates' }), routine({ id: 'job:j2', title: 'Docs refresh' })]
   const Focus = () => <span data-testid="focus">{useRoutineMarks().focus ?? 'none'}</span>
-  const renderMarked = (routines: Routine[]) => render(
+  const renderMarked = (routines: Routine[], phone = false) => render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-      <MemoryRouter><RoutineMarksProvider routines={routines} goalId="deps"><GoalRoutines manager={workspace} goalId="deps" /><Focus /></RoutineMarksProvider></MemoryRouter>
+      <NewViewPhoneProvider value={phone}>
+        <MemoryRouter><RoutineMarksProvider routines={routines} goalId="deps"><GoalRoutines manager={workspace} goalId="deps" /><Focus /></RoutineMarksProvider></MemoryRouter>
+      </NewViewPhoneProvider>
     </QueryClientProvider>,
   )
   beforeEach(() => {
@@ -88,6 +91,33 @@ describe('GoalRoutines routine markers (routine-log-attribution.html)', () => {
     expect(screen.getByTestId('focus').textContent).toBe('job:j2')
     expect(cards[0]!.className).toContain('opacity-50')
     fireEvent.click(cards[1]!.querySelector('[data-slot="goal-routine-schedule"]')!)
+    expect(screen.getByTestId('focus').textContent).toBe('none')
+  })
+
+  it('leaves the focus alone for a click on the card’s link, its menu, a portaled menu item or while it asks to remove', async () => {
+    state.routines = two()
+    const { container } = renderMarked(state.routines)
+    const card = () => container.querySelectorAll<HTMLElement>('[data-slot="goal-panel-routine"]')[0]!
+    fireEvent.click(within(card()).getByRole('link', { name: 'Dependency updates' }))
+    expect(screen.getByTestId('focus').textContent).toBe('none')
+    fireEvent.pointerDown(within(card()).getByRole('button', { name: 'More for “Dependency updates”' }), { button: 0, pointerType: 'mouse' })
+    expect(screen.getByTestId('focus').textContent).toBe('none')
+    const remove = await screen.findByRole('menuitem', { name: 'Remove…' })
+    fireEvent.click(remove)
+    await screen.findByText('Remove this routine? Its past runs stay in the goal.')
+    fireEvent.click(card().querySelector('[data-slot="goal-routine-schedule"]')!)
+    expect(screen.getByTestId('focus').textContent).toBe('none')
+  })
+
+  it('ignores a tap on the phone menu sheet’s backdrop, which React bubbles through the card from its portal', async () => {
+    state.routines = two()
+    const { container } = renderMarked(state.routines, true)
+    const card = container.querySelectorAll<HTMLElement>('[data-slot="goal-panel-routine"]')[0]!
+    fireEvent.click(within(card).getByRole('button', { name: 'More for “Dependency updates”' }))
+    await screen.findByRole('dialog')
+    const backdrop = document.querySelector<HTMLElement>('[data-slot="sheet-overlay"]')!
+    expect(card.contains(backdrop)).toBe(false)
+    fireEvent.click(backdrop)
     expect(screen.getByTestId('focus').textContent).toBe('none')
   })
 
