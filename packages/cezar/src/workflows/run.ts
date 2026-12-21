@@ -1848,7 +1848,7 @@ interface PersistedAttachments {
 interface PreparedUserMessage {
   text: string;
   persisted: PersistedAttachment[];
-  imageLibraryWrites: Array<() => void>;
+  libraryWrites: Array<() => void>;
   skills?: TaskSkillPreparation;
   /** The refreshed-checkout note; `''` once checked or not applicable — the sentinel `awaitingPrep` reads so re-entry does not re-fetch. */
   prCheckoutNote?: string;
@@ -7094,9 +7094,9 @@ export class RunManager {
         .filter((b): b is Extract<ContentBlock, { type: 'text' }> => b.type === 'text')
         .map((b) => b.text)
         .join('\n');
-      const imageLibraryWrites: Array<() => void> = [];
-      const persisted = this.persistPastedAttachments(runId, content, imageLibraryWrites);
-      prepared = { text, persisted, imageLibraryWrites };
+      const libraryWrites: Array<() => void> = [];
+      const persisted = this.persistPastedAttachments(runId, content, libraryWrites);
+      prepared = { text, persisted, libraryWrites };
       this.store.appendEvent(runId, {
         type: 'user-message',
         stepId: state.currentStepId,
@@ -7128,9 +7128,9 @@ export class RunManager {
     // Persist the attachments so the thread can render them (not just count them) — the same
     // on-disk store + `/images/` route the agent's own screenshots use. `pasted` prefix marks
     // these as user attachments (vs. agent tool screenshots) on disk (#357).
-    // The session can still refuse despite reporting open. Commit image library copies
+    // The session can still refuse despite reporting open. Commit attachment library copies
     // only after it accepts; the run-local paths are needed to build the message first.
-    const imageLibraryWrites = prepared?.imageLibraryWrites ?? [];
+    const libraryWrites = prepared?.libraryWrites ?? [];
     const persisted = prepared?.persisted ?? [];
 
     // Tell the agent where the pasted files live on disk (#357): image blocks still ride along
@@ -7187,7 +7187,7 @@ export class RunManager {
     const withSkills = skillNotes.length ? [...withPrCheckout, { type: 'text' as const, text: skillNotes.join('\n\n') }] : withPrCheckout;
     const withAttachments = persisted.length
       ? [...withSkills, pastedAttachmentsNote(persisted, this.attachmentLibraryHint(persisted, state.grantedAttachmentLibrary) ??
-          (imageLibraryWrites.length ? this.usableAttachmentLibrary(state.grantedAttachmentLibrary) : undefined))]
+          (libraryWrites.length ? this.usableAttachmentLibrary(state.grantedAttachmentLibrary) : undefined))]
       : withSkills;
     // Every turn names the run's open questions so the agent can close stale ones (Questions inbox spec).
     const asksBlock = openAsksBlock(this.store.getRun(runId)?.asks, answering);
@@ -7201,7 +7201,7 @@ export class RunManager {
       if (prepared?.skills?.missingShared.length) {
         this.store.appendEvent(runId, missingSharedSkillsEvent(state.currentStepId, prepared.skills.missingShared));
       }
-      for (const write of imageLibraryWrites) write();
+      for (const write of libraryWrites) write();
       this.clearPendingAsk(runId);
       this.clearIdleTimer(state);
       this.clearMonitoringWakeTimer(state, runId);
@@ -12378,18 +12378,18 @@ export class RunManager {
   private persistPastedAttachments(
     runId: string,
     content: readonly PastedContent[],
-    imageLibraryWrites?: Array<() => void>,
+    deferredLibraryWrites?: Array<() => void>,
   ): PersistedAttachment[] {
     return content
       .map((b) =>
         b.type === 'image'
           ? this.fileInAttachmentLibrary(
-              this.persistAttachment(runId, b.source.media_type, b.source.data, 'pasted'), imageLibraryNames.get(b), imageLibraryWrites,
+              this.persistAttachment(runId, b.source.media_type, b.source.data, 'pasted'), imageLibraryNames.get(b), deferredLibraryWrites,
             )
           : b.type === 'file'
             ? this.fileInAttachmentLibrary(
                 this.persistAttachment(runId, b.mediaType, b.data, 'pasted', storedAttachmentExtension(b.mediaType, b.name)),
-                b.name,
+                b.name, deferredLibraryWrites,
               )
             : null,
       )
