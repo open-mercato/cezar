@@ -652,7 +652,9 @@ interface ContentValues {
 export async function readManagerFile(path: string, env: ManagerCliEnv): Promise<string> {
   const real = await realpath(resolve(path));
   const id = env.CEZ_MANAGER_ID;
-  if (id) {
+  // A routine's task (no turn token) already reads anything through its own tools: nothing to confine.
+  const routineTask = Boolean(env.CEZ_TASK_ID) && !env.CEZ_MANAGER_TURN_TOKEN;
+  if (id && !routineTask) {
     const base = join(cezarHomeDir(env), 'managers', id);
     const roots = (await Promise.all(['workdir', 'attachments'].map((dir) => realpath(join(base, dir)).catch(() => undefined))))
       .filter((root): root is string => root !== undefined);

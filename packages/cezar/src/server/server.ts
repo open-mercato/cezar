@@ -99,7 +99,8 @@ import {
   workspaceLayoutsResponseSchema,
   workspaceLayoutsSchema,
 } from '@open-mercato/cezar-contract';
-import { describeAction, ManagerEngine, MANAGER_INACTIVE, managerTaskRouting, type ManagerEngineDeps } from '../managers/engine.ts';
+import { describeAction, ensureManagerShim, ManagerEngine, MANAGER_INACTIVE, managerTaskRouting, type ManagerEngineDeps } from '../managers/engine.ts';
+import { routineManagerOf } from '../managers/routine-env.ts';
 import { answerDecision, forYouActionLine, ForYouActionLog } from '../managers/for-you-history.ts';
 import { cachedColdRunsReader, type ManagerProjectSource } from '../managers/snapshot.ts';
 import { ManagerStore } from '../managers/store.ts';
@@ -126,7 +127,7 @@ import { goalsRoutinesRoutes } from './goals-routes.ts';
 import { readSetupRecord } from '../managers/new-view-setup.ts';
 import { newViewRunRoutes } from './new-view-run-routes.ts';
 import { newViewSetupRoutes } from './new-view-setup-routes.ts';
-import { watchAutomationReports } from '../managers/automation-reports.ts';
+import { automationIdOf, watchAutomationReports } from '../managers/automation-reports.ts';
 import { watchTaskReports } from '../managers/task-reports.ts';
 import { createManagerQuestionProvider, openAsk } from '../managers/questions.ts';
 import { bindReviewDraftHead, isReviewQuestion, readTaskDrafts } from '../runs/task-drafts.ts';
@@ -11130,6 +11131,25 @@ export function createAppParts(deps: ServerDeps) {
       trial: trialMode,
       followsTask: (projectId, runId, rootRunId) => managerEngine.followsTask(projectId, runId, rootRunId),
     });
+    // A routine's agent reaches the manager it serves through `cez-manager`, like that manager's job turn.
+    project.manager.setRoutineManagerProbe?.((run) => {
+      if (capabilities().managers === false) return undefined;
+      const projectId = project === bootContext ? bootProjectCache ?? bootProjectFallback ?? project.id : project.id;
+      const owner = routineManagerOf({
+        automationId: automationIdOf(run),
+        automation: (id) => project.automationStore.get(id),
+        goalServing: (automationId) => managerEngine.goalServing(projectId, automationId),
+        managerExists: (managerId) => managerStore.get(managerId) !== undefined,
+      });
+      if (!owner) return undefined;
+      let shimDir: string | undefined;
+      try {
+        shimDir = ensureManagerShim();
+      } catch {
+        // `cez-manager` may still be on the user's PATH
+      }
+      return { ...owner, ...(shimDir ? { shimDir } : {}) };
+    });
     const off = watchTaskReports({
       projectId: () => (project === bootContext ? resolveBootProject() : project.id),
       dataDir: project.dataDir,
@@ -11139,6 +11159,7 @@ export function createAppParts(deps: ServerDeps) {
     });
     return () => {
       offUnmarked();
+      project.manager.setRoutineManagerProbe?.(undefined);
       off();
     };
   };

@@ -124,4 +124,23 @@ describe('automation reports', () => {
     expect(runAsksForAction('Please confirm the new folder.')).toBe(true);
     expect(runAsksForAction(undefined)).toBe(false);
   });
+
+  it('condenses to valid markdown: closes a cut code span and never cuts a table', () => {
+    // The cut lands inside a code span: it is closed after the ellipsis, not left open.
+    const span = condenseRunText(`Notes are in \`/tmp/${'a'.repeat(200)}\` for later.`)!;
+    expect(span.endsWith('…`')).toBe(true);
+    expect(span.match(/`/g)).toHaveLength(2);
+    // A table past the line budget is left out whole; the ellipsis never becomes a row.
+    const lead = 'Two items need a look.';
+    const table = '| Item | Note |\n|---|---|\n| one | first |\n| two | second |';
+    expect(condenseRunText(`${lead}\nBoth are new.\n\n${table}\n\nDone.`)).toBe(`${lead}\nBoth are new.\n…`);
+    // A table that fits stays whole, set apart by blank lines from the text around it.
+    const small = '| Item |\n|---|';
+    expect(condenseRunText(`${lead}\n${small}\nDone.`)).toBe(`${lead}\n\n${small}\n\nDone.`);
+    expect(condenseRunText(`${lead}\n${small}\nDone.\nMore.`)).toBe(`${lead}\n\n${small}\n\nDone.\n…`);
+    // Two tables stay two tables; the one that does not fit goes, and the ellipsis stays out of the first.
+    expect(condenseRunText(`${lead}\n${small}\n\n| a |\n|---|\n| b |`)).toBe(`${lead}\n\n${small}\n\n…`);
+    // A table with an over-long row is never cut mid-row.
+    expect(condenseRunText(`| ${'x'.repeat(200)} |\n|---|`)).toBe('…');
+  });
 });

@@ -145,9 +145,10 @@ export function withGlobalInstructions(
   return systemPrompt?.trim() ? `${block}\n\n---\n\n${systemPrompt}` : block;
 }
 
-/** A manager turn (chat, watch, job, follow-up): its env names the manager (`managers/engine.ts`). */
+/** A manager turn (chat, watch, job, follow-up): its env names the manager (`managers/engine.ts`).
+ *  A routine's task names its manager too, but stays a task (`managers/routine-env.ts`). */
 export function isManagerSpec(spec: AgentRunSpec): boolean {
-  return Boolean(spec.env?.CEZ_MANAGER_ID);
+  return Boolean(spec.env?.CEZ_MANAGER_ID) && !spec.env?.CEZ_TASK_ID;
 }
 
 /** A spec as `createRunner` hands it on: instructed, unless it opted out (`globalInstructions: false`);
