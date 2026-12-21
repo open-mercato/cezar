@@ -47,7 +47,10 @@ export function prFramedQuestions<Q extends ManagerAsk['questions'][number]>(que
   const prs = [...new Set((ask.about ?? []).flatMap((ref) => 'pr' in ref ? [ref.pr] : []))]
   if (prs.length !== 1) return [...questions]
   const pr = projectId ? `[[pr:${projectId}/${prs[0]}]]` : `#${prs[0]}`
-  return questions.map((question) => ({ ...question, question: `No review drafts are attached for ${pr} yet. What should happen with its review?` }))
+  // Only the first question carries the PR sentence; the others keep their own words.
+  return questions.map((question, index) => index === 0
+    ? { ...question, question: `No review drafts are attached for ${pr} yet. What should happen with its review?` }
+    : question)
 }
 
 /** Each question cut to its picks that publish nothing ("Don't post", "Keep the drafts", "Not yet"). */
