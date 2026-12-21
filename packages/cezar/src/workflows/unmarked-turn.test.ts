@@ -200,3 +200,22 @@ describe('unmarkedTurnAsk', () => {
     expect(unmarkedTurnAsk(undefined).questions[0]?.question).not.toContain('last message');
   });
 });
+
+describe('isUnmarkedWait', () => {
+  it('leaves out a finished auto-land run waiting for review, until it is no longer waiting', () => {
+    const root = mkdtempSync(join(tmpdir(), 'cez-unmarked-review-'));
+    try {
+      const store = RunStore.open(join(root, '.ai/cezar'));
+      const id = store.createRun({ title: 't', workflow: 'quick-task', task: 't', steps: [] }).id;
+      store.updateRun(id, { status: 'waiting' });
+      expect(isUnmarkedWait(store.getRun(id)!)).toBe(true);
+      store.updateRun(id, { reviewParked: true });
+      expect(isUnmarkedWait(store.getRun(id)!)).toBe(false);
+      store.updateRun(id, { status: 'running' });
+      expect(store.getRun(id)?.reviewParked).toBeUndefined();
+      store.flush();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});

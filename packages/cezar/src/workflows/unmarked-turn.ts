@@ -43,6 +43,7 @@ export function isUnmarkedWait(run: RunRecord): boolean {
   return run.status === 'waiting'
     && !run.archived
     && !run.askParked
+    && !run.reviewParked
     && run.attentionRequest === undefined
     && openTaskAsks(run.asks).length === 0
     && run.parked === undefined

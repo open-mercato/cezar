@@ -12038,7 +12038,7 @@ export class RunManager {
   /** The waiting park of an interactive auto-land run with changes: the session and the
    *  working-tree lease stay, so the user can review, send corrections, or Finish to land. */
   private parkForReview(runId: string, state: ActiveRun, stepId: string | undefined): void {
-    this.store.updateRun(runId, { status: 'waiting', activity: undefined });
+    this.store.updateRun(runId, { status: 'waiting', activity: undefined, reviewParked: true });
     if (stepId) this.store.updateStep(runId, stepId, { status: 'waiting' });
     this.leaveMonitoring(runId);
     this.clearMonitoringWakeTimer(state, runId);
