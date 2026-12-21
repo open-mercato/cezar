@@ -11,7 +11,7 @@ import type { PastRoutine, Routine, RoutineActions, RoutineRun } from '../routin
 import { RunNowButton } from '../run-now-button'
 import { useActivityFeeds, type TaskActivityStore } from './goal-working-line'
 import { RoutineMarker, useHoverLink, useRoutineHover, useRoutineMarks } from './goal-routine-marks'
-import { clockTime, fireCount, isLive, msUntilTomorrow, runDuration, runLine, runReference, runReport, runTask, runTaskTo, type RunEntry, type ThreadRun } from './goal-routine-runs'
+import { clockTime, fireCount, isLive, msUntilTomorrow, runDuration, runLine, runReference, runReport, runTask, runTaskTo, type FoldedReport, type RunEntry, type ThreadRun } from './goal-routine-runs'
 
 /** Shared by the thread's run rows. Open details live here, by run id, so a row that joins a fire keeps them open. */
 export interface RunRowsContext {
@@ -25,7 +25,7 @@ export interface RunRowsContext {
   /** Live steps of the goal's running tasks: a live run's details say what its task is doing. */
   activity?: TaskActivityStore | undefined
   /** Routine reports folded into their rows (`foldedReports`), by message id: a row's details show its report. */
-  reports?: ReadonlyMap<string, string>
+  reports?: ReadonlyMap<string, FoldedReport>
 }
 
 /** The open details of a thread's run rows, by run id. */

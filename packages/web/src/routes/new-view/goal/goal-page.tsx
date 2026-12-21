@@ -261,7 +261,7 @@ function GoalChat({ box, manager, goal, messages, loading = false, decisions, me
   // A routine's plain run report reads as its run's row, not a message (its text is in the row's details).
   const reports = useMemo(() => foldedReports([...routines, ...pastRoutines], history), [routines, pastRoutines, history])
   const stream = useMemo(() => {
-    const visibleHistory = history.filter((message) => !reports.has(message.id)
+    const visibleHistory = history.filter((message) => !reports.texts.has(message.id)
       && (message.kind !== 'assistant' || !message.reviewPublishReceipt?.workspace || reviewCardMatchesGoal(message, tasks)))
     const shown = new Set([...open, ...visibleHistory.map((message) => message.id)])
     return [...visibleHistory.filter((message) => !open.has(message.id)), ...decisions, ...merges.filter((merge) => !shown.has(merge.id))].sort(byTime)
@@ -270,7 +270,7 @@ function GoalChat({ box, manager, goal, messages, loading = false, decisions, me
   const rows = useMemo(() => groupTaskUpdates(stream, open), [stream, open])
   const retryGroups = useMemo(() => connectorRetryGroups(stream), [stream])
   // A run the thread already shows as a message (a job's reply, an automation's report) stays that message.
-  const runs = useMemo(() => threadRuns([...routines, ...pastRoutines], new Set(stream.map((message) => message.id))), [routines, pastRoutines, stream])
+  const runs = useMemo(() => threadRuns([...routines, ...pastRoutines], new Set(stream.map((message) => message.id)), reports.runs), [routines, pastRoutines, stream, reports])
   // A focused routine (its card or marker) shows only its runs; messages stay (routine-log-attribution.html).
   const { focus: routineFocus } = useRoutineMarks()
   const shownRuns = useMemo(() => (routineFocus ? runs.filter((entry) => entry.routine.id === routineFocus) : runs), [runs, routineFocus])
@@ -279,7 +279,7 @@ function GoalChat({ box, manager, goal, messages, loading = false, decisions, me
   const { open: openRuns, toggle: toggleRun } = useOpenRuns()
   const runContext = useMemo<RunRowsContext>(() => ({
     workspaceId: manager.id, routines: new Map(routines.map((routine) => [routine.id, routine])), past: new Map(pastRoutines.map((routine) => [routine.id, routine])),
-    actions: routineActions, open: openRuns, toggle: toggleRun, activity, reports,
+    actions: routineActions, open: openRuns, toggle: toggleRun, activity, reports: reports.texts,
   }), [manager.id, routines, pastRoutines, routineActions, openRuns, toggleRun, activity, reports])
   const outbox = useThreadOutbox(goalThreadKey(manager.id, goal.id))
   const pendingOutbox = useMemo(() => pendingOutboxFor(stream, outbox), [stream, outbox])

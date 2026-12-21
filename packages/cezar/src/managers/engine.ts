@@ -2797,6 +2797,7 @@ export class ManagerEngine {
     const name = `**${input.automationName}**`;
     const reason = input.reason?.split('\n').find((line) => line.trim())?.trim().slice(0, REPORT_REASON_LIMIT);
     const summary = condenseRunText(input.text);
+    const asks = input.outcome === 'success' && runAsksForAction(input.text);
     const body = input.outcome === 'success'
       ? (summary ? `${name}\n${summary}` : `${name} finished without a final message.`)
       : input.outcome === 'cancelled'
@@ -2811,7 +2812,7 @@ export class ManagerEngine {
       kind: 'assistant',
       turn: 'job',
       jobName: input.automationName,
-      automationReport: { projectId: input.projectId, automationId: input.automationId, runId: input.runId, outcome: input.outcome === 'success' ? 'success' : 'failure' },
+      automationReport: { projectId: input.projectId, automationId: input.automationId, runId: input.runId, outcome: input.outcome === 'success' ? 'success' : 'failure', ...(asks ? { asks: true } : {}) },
       text: `${body}\n\n${card}`,
       streaming: false,
       commands: [],
@@ -2821,12 +2822,13 @@ export class ManagerEngine {
     this.emitChange(id);
     // The task follow-up's brakes (#2616 review): a cancel is the user's doing, an auto-resume reports again,
     // followUp off or an inactive manager buys no turn, and one routine gets at most FOLLOWUP_TURNS_PER_TASK an hour.
-    const wantsTurn = input.outcome === 'failure' ? !input.resumesAt : input.outcome === 'success' && runAsksForAction(input.text);
+    const wantsTurn = input.outcome === 'failure' ? !input.resumesAt : asks;
     if (wantsTurn && manager.followUp !== false && !this.inactive(id) && this.takeGoalRoutineTurn(`${id}/${goal.id}/${input.projectId}/${input.automationId}`)) {
       const what = input.outcome === 'success' ? 'finished and asks for something' : input.outcome === 'cancelled' ? 'was cancelled' : 'failed';
       const detail = input.outcome === 'failure' && reason ? `\nReason: ${reason}` : '';
       const last = input.text ? `\nIts final message:\n${input.text.slice(0, FOLLOWUP_EXCERPT_LIMIT)}` : '';
-      // No message ids: the user typed nothing, cezar posted the summary above already.
+      // No message ids: the user typed nothing. The report above stays a full message (a failure, or `asks`),
+      // never folded into its run's row, so the thread shows what this turn answers.
       this.enqueue(id, {
         kind: 'chat',
         goalId: goal.id,

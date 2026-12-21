@@ -3,6 +3,7 @@
  * one status row per run, a fire that touched several PRs under one header, and back-to-back
  * nothing-to-do runs folded into one line.
  */
+import { newViewTaskPath } from '../paths'
 import type { Routine, RoutineRun, RunReference } from '../routines-source'
 
 export interface ThreadRun {
@@ -31,10 +32,11 @@ const messageIds = (run: RoutineRun) => [run.dest.messageId, ...(run.dest.extra 
  * message, and an automation's failed or asking report is one too: those stay messages, never a
  * second row. A plain report is folded into its row first (`foldedReports`).
  */
-export function threadRuns(routines: ReadonlyArray<Pick<Routine, 'id' | 'title' | 'runs'> & { source?: Pick<Routine['source'], 'kind'> }>, shown: ReadonlySet<string> = new Set()): ThreadRun[] {
+export function threadRuns(routines: ReadonlyArray<Pick<Routine, 'id' | 'title' | 'runs'> & { source?: Pick<Routine['source'], 'kind'> }>, shown: ReadonlySet<string> = new Set(), extra: readonly ThreadRun[] = []): ThreadRun[] {
   return routines
     .filter((routine) => routine.source?.kind !== 'job')
     .flatMap((routine) => routine.runs.map((run) => ({ routine: { id: routine.id, title: routine.title }, run })))
+    .concat(extra)
     // A live run keeps its row until it finishes, even if its report lands first.
     .filter((entry) => Number.isFinite(ms(entry.run.at)) && (isLive(entry.run) || !messageIds(entry.run).some((id) => shown.has(id))))
     .sort((a, b) => ms(a.run.at) - ms(b.run.at))
@@ -44,36 +46,82 @@ export function threadRuns(routines: ReadonlyArray<Pick<Routine, 'id' | 'title' 
 interface ReportMessage {
   id: string
   kind: string
+  at: string
   text?: string
+  jobName?: string
   important?: boolean
   ask?: unknown
-  automationReport?: { outcome: string }
+  automationReport?: { projectId: string; automationId: string; runId: string; outcome: string; asks?: boolean }
+}
+
+/** A folded report: its text and the routine name its first line carries (`reportGoalRoutineRun`). */
+export interface FoldedReport { text: string; name?: string }
+
+export interface FoldedReports {
+  /** By message id. */
+  texts: Map<string, FoldedReport>
+  /** Rows for folded reports whose run is no longer among its routine's listed runs (the newest few). */
+  runs: ThreadRun[]
+}
+
+const TASK_CARD_LINE = /^\s*\[\[task:[^\]]+\]\]\s*$/
+
+/** A report's text without its task card line and, when it opens with it, the routine's bold name line. */
+function reportBody(report: FoldedReport): string {
+  const lines = report.text.split(/\r?\n/).filter((line) => !TASK_CARD_LINE.test(line))
+  if (report.name !== undefined && lines[0]?.trim() === `**${report.name}**` && lines.slice(1).some((line) => line.trim())) lines.shift()
+  return lines.join('\n').trim()
 }
 
 /**
- * A routine's plain finished-run reports in the thread, by message id, with their text: each folds into
- * its run's row, its report one click away in the row's details. A failure or a report that asks
- * something stays a message, so it still stands out.
+ * A routine's plain finished-run reports in the thread: each folds into its run's row, its report one
+ * click away in the row's details. A failure or a report that asks something stays a message, so it
+ * still stands out. A report whose run its routine no longer lists still folds, into a row of its own.
  */
-export function foldedReports(routines: ReadonlyArray<Pick<Routine, 'runs'> & { source?: Pick<Routine['source'], 'kind'> }>, messages: readonly ReportMessage[]): Map<string, string> {
-  const runMessages = new Set(routines
-    .filter((routine) => routine.source?.kind !== 'job')
-    .flatMap((routine) => routine.runs.filter((run) => !isLive(run) && run.state !== 'failed').flatMap(messageIds)))
-  const folded = new Map<string, string>()
-  for (const message of messages) {
-    if (message.kind !== 'assistant' || message.automationReport?.outcome !== 'success' || message.important || message.ask) continue
-    if (runMessages.has(message.id)) folded.set(message.id, message.text ?? '')
+export function foldedReports(routines: ReadonlyArray<Pick<Routine, 'id' | 'title' | 'runs'> & { source?: Pick<Routine['source'], 'kind'> }>, messages: readonly ReportMessage[]): FoldedReports {
+  const owned = routines.filter((routine) => routine.source?.kind !== 'job')
+  const byId = new Map(owned.map((routine) => [routine.id, routine]))
+  const listed = new Map<string, RoutineRun>()
+  // A listed run by its report, or by its task when the read model did not link the report.
+  for (const routine of owned) {
+    for (const run of routine.runs) {
+      for (const id of messageIds(run)) listed.set(id, run)
+      const task = runTask(run)
+      if (task) listed.set(`task:${task.projectId}/${task.runId}`, run)
+    }
   }
-  return folded
+  const texts = new Map<string, FoldedReport>()
+  const runs: ThreadRun[] = []
+  for (const message of messages) {
+    const report = message.automationReport
+    if (message.kind !== 'assistant' || !report || report.outcome !== 'success' || report.asks || message.important || message.ask) continue
+    const folded: FoldedReport = { text: message.text ?? '', ...(message.jobName !== undefined ? { name: message.jobName } : {}) }
+    const run = listed.get(message.id) ?? listed.get(`task:${report.projectId}/${report.runId}`)
+    if (run) {
+      // A live row stays until its run finishes; a failed run's report is no plain one.
+      if (isLive(run) || run.state === 'failed') continue
+      texts.set(message.id, folded)
+      continue
+    }
+    const routine = byId.get(`automation:${report.projectId}:${report.automationId}`)
+    if (!routine || !Number.isFinite(ms(message.at))) continue
+    texts.set(message.id, folded)
+    const line = reportBody(folded).split('\n').find((one) => one.trim())?.trim() ?? 'Finished'
+    runs.push({
+      routine: { id: routine.id, title: routine.title },
+      run: {
+        id: message.id, at: message.at, state: 'done', text: line, result: line,
+        dest: { label: 'Task', to: newViewTaskPath(report.projectId, report.runId), openLabel: 'Open its task', messageId: message.id, task: { projectId: report.projectId, runId: report.runId } },
+      },
+    })
+  }
+  return { texts, runs }
 }
 
 /** A folded run's report text, for its details: without the routine's bold name line and its task card line. */
-export function runReport(run: RoutineRun, reports: ReadonlyMap<string, string> | undefined): string | undefined {
-  const text = messageIds(run).map((id) => reports?.get(id)).find((found) => found !== undefined)
-  if (!text) return undefined
-  const lines = text.split(/\r?\n/).filter((line) => !/^\s*\[\[task:[^\]]+\]\]\s*$/.test(line))
-  if (/^\*\*[^*]+\*\*\s*$/.test(lines[0] ?? '') && lines.slice(1).some((line) => line.trim())) lines.shift()
-  return lines.join('\n').trim() || undefined
+export function runReport(run: RoutineRun, reports: ReadonlyMap<string, FoldedReport> | undefined): string | undefined {
+  const report = messageIds(run).map((id) => reports?.get(id)).find((found) => found !== undefined)
+  return report ? reportBody(report) || undefined : undefined
 }
 
 /**

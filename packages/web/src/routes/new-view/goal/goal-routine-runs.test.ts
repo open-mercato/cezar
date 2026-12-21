@@ -41,26 +41,49 @@ describe('goal routine run rows', () => {
     expect(list.map((entry) => entry.run.id)).toEqual(['elsewhere', 'still-live'])
   })
 
-  it('folds a routine\'s plain reports into their rows; a failed or asking report stays a message', () => {
+  describe('folded reports', () => {
     const posted = (id: string, messageId: string, over: Partial<RoutineRun> = {}) => run(id, at(10, '10:00'), { dest: { label: 'Task', extra: [{ label: 'Posted in chat', messageId }] }, ...over })
+    // Shaped as `reportGoalRoutineRun` posts it: the bold name line, the condensed summary, the task card.
+    const report = (id: string, runId: string, summary = 'Reviewed two PRs.', over: Record<string, unknown> = {}) => ({
+      id, kind: 'assistant', at: at(10, '10:01'), jobName: review.title, text: `**${review.title}**\n${summary}\n\n[[task:p1/${runId}]]`,
+      automationReport: { projectId: 'p1', automationId: 'review', runId, outcome: 'success' }, ...over,
+    })
     const routines = [
       { id: 'job:sweep', title: 'Nightly sweep', source: { kind: 'job' as const }, runs: [run('job-msg', at(10, '09:00'), { dest: { label: 'Posted', messageId: 'job-msg' } })] },
       { ...review, source: automation, runs: [posted('plain', 'r-plain'), posted('failed', 'r-failed', { state: 'failed' }), posted('asks', 'r-asks'), posted('live', 'r-live', { state: 'running' })] },
     ]
-    const report = (id: string, over: Record<string, unknown> = {}) => ({ id, kind: 'assistant', text: `**Self-review PRs**\nReviewed two PRs.\n\n[[task:p1/${id}]]`, automationReport: { outcome: 'success' }, ...over })
-    const messages = [
-      { id: 'job-msg', kind: 'assistant', text: 'Swept' },
-      report('r-plain'),
-      report('r-failed', { automationReport: { outcome: 'failure' }, important: true }),
-      report('r-asks', { ask: { questions: [] } }),
-      report('r-live'),
-    ]
-    const folded = foldedReports(routines, messages)
-    expect([...folded.keys()]).toEqual(['r-plain'])
-    // Its run is a row again, with the report one click away.
-    const shown = new Set(messages.map((message) => message.id).filter((id) => !folded.has(id)))
-    expect(threadRuns(routines, shown).map((entry) => entry.run.id)).toEqual(['plain', 'live'])
-    expect(runReport(posted('plain', 'r-plain'), folded)).toBe('Reviewed two PRs.')
+
+    it('folds a plain report into its row; a failed, asking or live one stays a message', () => {
+      const messages = [
+        { id: 'job-msg', kind: 'assistant', at: at(10, '09:00'), text: 'Swept' },
+        report('r-plain', 't-plain'),
+        report('r-failed', 't-failed', 'Failed.', { automationReport: { projectId: 'p1', automationId: 'review', runId: 't-failed', outcome: 'failure' }, important: true }),
+        // A success whose last message asks the user something: the server marks it `asks`.
+        report('r-asks', 't-asks', 'Two PRs need a decision. Please review them.', { automationReport: { projectId: 'p1', automationId: 'review', runId: 't-asks', outcome: 'success', asks: true } }),
+        report('r-live', 't-live'),
+      ]
+      const folded = foldedReports(routines, messages)
+      expect([...folded.texts.keys()]).toEqual(['r-plain'])
+      expect(folded.runs).toEqual([])
+      const shown = new Set(messages.map((message) => message.id).filter((id) => !folded.texts.has(id)))
+      expect(threadRuns(routines, shown, folded.runs).map((entry) => entry.run.id)).toEqual(['plain', 'live'])
+      expect(runReport(posted('plain', 'r-plain'), folded.texts)).toBe('Reviewed two PRs.')
+    })
+
+    it('folds a report whose run its routine no longer lists into a row of its own', () => {
+      const folded = foldedReports(routines, [report('r-old', 't-old', 'Reviewed one PR.'), { ...report('r-gone', 't-gone'), automationReport: { projectId: 'p1', automationId: 'removed', runId: 't-gone', outcome: 'success' } }])
+      expect([...folded.texts.keys()]).toEqual(['r-old'])
+      const rows = threadRuns(routines, new Set(), folded.runs).filter((entry) => entry.run.id === 'r-old')
+      expect(rows.map((entry) => [entry.routine.id, runLine(entry.run), entry.run.dest.task])).toEqual([[review.id, 'Reviewed one PR.', { projectId: 'p1', runId: 't-old' }]])
+      expect(runReport(rows[0]!.run, folded.texts)).toBe('Reviewed one PR.')
+    })
+
+    it('strips the name line by the routine\'s own name, asterisks included', () => {
+      const name = 'Check *all* PRs'
+      const texts = new Map([['m', { name, text: `**${name}**\nAll green.\n\n[[task:p1/t]]` }], ['n', { name, text: '**Heading**\nAgent words.' }]])
+      expect(runReport(posted('a', 'm'), texts)).toBe('All green.')
+      expect(runReport(posted('b', 'n'), texts)).toBe('**Heading**\nAgent words.')
+    })
   })
 
   it('places runs between thread rows by time', () => {
