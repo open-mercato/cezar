@@ -40,12 +40,14 @@ interface Script {
   /** Keep the turn open until `finish()`. */
   hold?: boolean;
   fail?: string;
+  /** Each later message to the session plays the next one. */
+  next?: Array<NonNullable<Script['play']>>;
 }
 
 function fakeBackend() {
   const specs: AgentRunSpec[] = [];
   const scripts: Script[] = [];
-  const open: Array<{ finish: () => void; interrupted: boolean }> = [];
+  const open: Array<{ finish: () => void; interrupted: boolean; sent: string[] }> = [];
   const runner = {
     backend: 'claude',
     startSession(spec: AgentRunSpec, onEvent?: (event: AgentEvent) => void): AgentSession {
@@ -57,7 +59,7 @@ function fakeBackend() {
         settle = () => resolve({ text: '', toolCalls: [], tokensUsed: 0 } as never);
         reject = fail;
       });
-      const handle = { finish: settle, interrupted: false };
+      const handle = { finish: settle, interrupted: false, sent: [] as string[] };
       open.push(handle);
       queueMicrotask(() => {
         script.play?.((event) => onEvent?.(event), spec);
@@ -68,7 +70,13 @@ function fakeBackend() {
       });
       return {
         result,
-        sendMessage: () => false,
+        sendMessage: (content: Array<{ type: string; text?: string }>) => {
+          const play = script.next?.shift();
+          if (!play) return false;
+          handle.sent.push(content.map((block) => block.text ?? '').join(''));
+          queueMicrotask(() => play((event) => onEvent?.(event), spec));
+          return true;
+        },
         end: () => settle(),
         interrupt: () => { handle.interrupted = true; settle(); },
         open: true,
@@ -3883,6 +3891,52 @@ describe('ManagerEngine', () => {
       await engine.decide(id, proposed.actionId, 'approve');
       expect(backend.open.at(-1)?.interrupted).toBe(true);
       expect(actions(id)[0]).toMatchObject({ status: 'failed', result: expect.stringContaining('claude.ai Google Calendar is temporarily unavailable') });
+    });
+
+    // Claude Code lists claude.ai connectors only after they load, not in a turn's first init.
+    const bare: NonNullable<Script['play']> = (emit) => {
+      emit({ type: 'mcp-servers', servers: [{ name: 'local', status: 'connected' }], tools: ['Read', 'mcp__local__ping'] });
+      emit({ type: 'text', text: 'CONNECTOR-UNAVAILABLE' });
+      emit({ type: 'turn-end' });
+    };
+
+    it('an approved call waits for claude.ai connectors that load after the first init', async () => {
+      const engine = makeEngine({ connectorLoadWaitMs: 0 });
+      const id = await granted(engine, { [CAL]: { level: 'write' } });
+      const proposed = await engine.propose(id, { action: { type: 'connector-call', connector: CAL, tool: 'create_event', args: createArgs } });
+      if ('error' in proposed) throw new Error(proposed.error);
+      backend.scripts.push({ hold: true, play: bare, next: [(emit) => {
+        init()!(emit, {} as AgentRunSpec);
+        emit({ type: 'tool-call', id: 't1', tool: CREATE, input: createArgs });
+        emit({ type: 'tool-result', toolCallId: 't1', result: 'Event created: evt_1', isError: false });
+        emit({ type: 'text', text: 'Added Kick-Off.' });
+        emit({ type: 'turn-end' });
+      }] });
+      await engine.decide(id, proposed.actionId, 'approve');
+      const session = backend.open.at(-1)!;
+      expect(session.interrupted).toBe(false);
+      expect(session.sent).toEqual([backend.specs.at(-1)!.userPrompt]);
+      expect(actions(id)[0]).toMatchObject({ status: 'done', result: 'Added Kick-Off.\nEvent created: evt_1' });
+    });
+
+    it('a claude.ai connector that never loads fails the card as temporarily unavailable after bounded retries', async () => {
+      const engine = makeEngine({ connectorLoadWaitMs: 0 });
+      const id = await granted(engine, { [CAL]: { level: 'write' } });
+      const proposed = await engine.propose(id, { action: { type: 'connector-call', connector: CAL, tool: 'create_event', args: createArgs } });
+      if ('error' in proposed) throw new Error(proposed.error);
+      backend.scripts.push({ hold: true, play: bare, next: [bare, bare, bare] });
+      await engine.decide(id, proposed.actionId, 'approve');
+      expect(backend.open.at(-1)?.sent).toHaveLength(2);
+      expect(actions(id)[0]).toMatchObject({ status: 'failed', result: expect.stringContaining('claude.ai Google Calendar is temporarily unavailable') });
+    });
+
+    it('the probe asks once more when the first init came before the claude.ai connectors', async () => {
+      const engine = makeEngine({ connectorLoadWaitMs: 0 });
+      const id = await create(engine, 0);
+      backend.scripts.push({ hold: true, play: bare, next: [init()!] });
+      await engine.refreshConnectors(id);
+      expect(backend.open.at(-1)?.sent).toEqual(['Reply with OK.']);
+      expect(store.state(id).connectors?.servers.map((server) => [server.key, server.status])).toEqual([[CAL, 'connected'], ['claude_ai_Gmail', 'connected']]);
     });
 
     it('a grant revoked while the card waited fails it without calling anything', async () => {

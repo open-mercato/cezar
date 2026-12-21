@@ -48,9 +48,20 @@ function keyCandidates(name: string): string[] {
   return name.startsWith('claude.ai ') ? [collapsed, plain] : [plain, collapsed];
 }
 
+const CLAUDE_AI_KEY = 'claude_ai_';
+export const isClaudeAiConnector = (key: string): boolean => key.startsWith(CLAUDE_AI_KEY);
+
+/**
+ * Claude Code fetches the claude.ai connectors in the background, so a turn that starts at once gets
+ * an init naming none of them (seen on 2.1.353). Such an init says "not loaded yet", never "gone".
+ */
+export const claudeAiConnectorsLoaded = (event: { servers: Array<{ name: string }>; tools: string[] }): boolean =>
+  event.servers.some((server) => server.name.startsWith('claude.ai ')) || event.tools.some((tool) => tool.startsWith(`mcp__${CLAUDE_AI_KEY}`));
+
 /**
  * One `mcp-servers` event as stored state. A server that is not connected lists no tools, so its
- * last known ones are kept: a reconnect between turns must not drop a grant's rules.
+ * last known ones are kept: a reconnect between turns must not drop a grant's rules. Nor may an
+ * init that came before the claude.ai list loaded: those connectors stay, as `pending`.
  */
 export function observeConnectors(
   event: { servers: Array<{ name: string; status: string }>; tools: string[] },
@@ -75,6 +86,11 @@ export function observeConnectors(
   // Tools whose server the init did not name: listed, so callable.
   for (const [key, tools] of byKey) {
     if (!seen.has(key)) servers.push({ key, name: key, status: 'connected', tools });
+  }
+  if (!claudeAiConnectorsLoaded(event)) {
+    for (const server of previous?.servers ?? []) {
+      if (isClaudeAiConnector(server.key) && !seen.has(server.key)) servers.push({ ...server, status: 'pending' });
+    }
   }
   const before = new Map((previous?.servers ?? []).map((server) => [server.key, server]));
   return {
