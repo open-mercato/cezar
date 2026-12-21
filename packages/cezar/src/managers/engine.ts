@@ -7012,7 +7012,7 @@ export class ManagerEngine {
       if (pending.kind === 'action' && action.type === 'merge-pr' && pending.action.type === 'merge-pr') {
         // A user turn re-homes the card and moves it to the bottom of the goal thread (`at`).
         // A job or routine reuses it in place, even across goals. `proposedAt` is the first proposal time.
-        const userTurn = this.userAskedToSurfaceMerge(id, turnToken);
+        const userTurn = this.userAskedThisTurn(id, turnToken);
         if (!userTurn) {
           // A repeat merge is still a judgement of the head, so a held card may merge on the next watch; a click never is.
           if (pending.autoMergeHeld && !clickHeld) {
@@ -7192,7 +7192,7 @@ export class ManagerEngine {
    * The user's own chat turn (`CEZ_TURN_TRIGGER=user`: a chat turn that answers their message).
    * A follow-up, job, watch or a call with no live turn token does not count.
    */
-  private userAskedToSurfaceMerge(id: string, token: string | undefined): boolean {
+  private userAskedThisTurn(id: string, token: string | undefined): boolean {
     if (!token) return false;
     const active = this.runtimes.get(id)?.active;
     if (!active || active.token !== token) return false;
@@ -8613,7 +8613,7 @@ export class ManagerEngine {
     const caller = this.callerTurn(id, token);
     if (caller === 'ended') return { error: TURN_ENDED, status: 403 };
     // A follow-up is a chat turn too, but unattended and fed a task's output: only one answering the user's message counts.
-    if (caller !== undefined && !this.userAskedToSurfaceMerge(id, token)) return { error: 'only the user, or a chat turn they asked, removes a job', status: 403 };
+    if (caller !== undefined && !this.userAskedThisTurn(id, token)) return { error: 'only the user, or a chat turn they asked, removes a job', status: 403 };
     const scope = await this.toolScope(id, undefined, true);
     if ('error' in scope) return scope;
     if (!scope.manager.jobs.some((job) => job.id === jobId)) return { error: 'job not found', status: 404 };
