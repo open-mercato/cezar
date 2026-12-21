@@ -383,6 +383,9 @@ export const runRecordSchema = z.object({
    *  parked. Invariant: only a `waiting` run carries it — `updateRun` and
    *  `reconcileLoadedRun` retire it on any other status, so no caller has to. */
   askParked: z.boolean().optional(),
+  /** An interactive auto-land run said `CEZ:DONE` and waits for review (`parkForReview`): finished, not
+   *  stopped on prose (unmarked-turn.ts). Only a `waiting` run carries it. */
+  reviewParked: z.literal(true).optional().catch(undefined),
   /**
    * When the run's session ended — the inactivity timer, a crash, a cezar restart — while a
    * `CEZ:ASK` question was still unanswered. The run is `failed` on the record (no process, no
@@ -1207,6 +1210,7 @@ export function reconcileLoadedRun(run: RunRecord, opts?: { keepLive?: boolean }
   // A mid-workflow ask park (#917) means nothing off a `waiting` run — including
   // the `failed` written just above for readers that do not recover.
   if (run.status !== 'waiting') run.askParked = undefined;
+  if (run.status !== 'waiting') run.reviewParked = undefined;
   // A "Run First" place is a place in the QUEUE — the `failed` written above for readers that do
   // not recover gives it up, exactly as `updateRun` retires it on any other status. Left behind,
   // a later Continue would re-queue the run carrying a mark the user never renewed.
@@ -1723,6 +1727,7 @@ export class RunStore extends EventEmitter {
     // enforcing the invariant here spares every one of those callers the bookkeeping.
     if (normalized.status && normalized.status !== 'waiting') {
       normalized.askParked = undefined;
+      normalized.reviewParked = undefined;
     }
     // "Run First" (brief 2026-09-23-queued-task-run-next) is a place in the QUEUE, so any run
     // leaving it — starting, cancelled, failed — gives the place up. A run that later comes back

@@ -23,7 +23,8 @@ export function holdsUser(run: RunRecord): boolean {
   return (run.askParked === true || run.attentionRequest !== undefined || run.awaitingAnswerSince !== undefined) && !answeredPark(run);
 }
 
-const readOnlyRun = (run: RunRecord): boolean =>
+/** A run that may not write: it has nothing to land and nothing a manager needs to decide. */
+export const readOnlyRun = (run: RunRecord): boolean =>
   run.readOnly === true || run.enforceReadOnly === true || (!!run.workflowDef && isReadOnlyWorkflow(run.workflowDef));
 
 /**

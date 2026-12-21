@@ -186,6 +186,7 @@ import { cachedGoalPrContext, loadGoalPrContext } from './goal-prs.ts';
 import { effectiveMergeProposals, goalRunRefs, resolveGoalTasks } from './routines.ts';
 import { claudeAutoMemory, memoryCompaction, memoryResponse, persistMemoryResult, readMemory, removeMemoryEntry, renderMemory, setMemoryEntry, writeMemory, type MemoryFile } from './memory.ts';
 import { buildSnapshot, findRun, gateAttention, settledKey, openTaskAskId, prTie, runPrNumber, taskDetailRows, taskEventOf, type ManagerGithubFacts, type ManagerProjectSource, type TaskEvent } from './snapshot.ts';
+import { isUnmarkedWait } from '../workflows/unmarked-turn.ts';
 import { askWithTaskDrafts, isReviewQuestion, taskDraftReference, type DraftsSource } from '../runs/task-drafts.ts';
 import {
   ageLabel,
@@ -244,6 +245,8 @@ export interface ManagerEngineDeps {
   /** Every project this cockpit can see, read without building contexts. */
   projects: () => Promise<ManagerProjectSource[]>;
   github: ManagerGithubFacts;
+  /** A followed task waits on prose alone: raise its question card (`RunManager.surfaceUnmarkedWaits`). True when one was raised. */
+  surfaceUnmarkedWait?: (projectId: string, runId: string) => boolean;
   workPullRequest?: (root: string, number: number) => Promise<WorkPr | undefined>;
   defaultRunner: () => Promise<RunnerId>;
   /** Why this account cannot be picked, as `POST /runs` would say it. */
@@ -474,6 +477,10 @@ const withoutHeard = (pending: PendingFollowup[], heard: PendingFollowup[]): Pen
 };
 
 const followKey = (projectId: string, runId: string): string => `${projectId}/${runId}`;
+/** The one reading of "a manager follows this task or its dispatch root", for `followsTask` and `deliverFollowed` alike. */
+const followsIn = (follows: Record<string, unknown>, projectId: string, runId: string, rootRunId?: string): boolean =>
+  follows[followKey(projectId, runId)] !== undefined
+  || (rootRunId !== undefined && follows[followKey(projectId, rootRunId)] !== undefined);
 const prWatchHubKey = (projectId: string, pr: number): string => `${projectId}#${pr}`;
 
 /** A `cez task notify` card's bold line, per kind. */
@@ -3596,6 +3603,16 @@ export class ManagerEngine {
     }
   }
 
+  /** Whether a manager follows the task or its dispatch root: the run manager then never parks it on prose. */
+  followsTask(projectId: string, runId: string, rootRunId?: string): boolean {
+    if (this.disposed || trialMode()) return false;
+    return this.deps.store.list().some((manager) => {
+      if (!connectedTo(manager, projectId)) return false;
+      const { follows } = this.deps.store.state(manager.id);
+      return followsIn(follows, projectId, runId, rootRunId);
+    });
+  }
+
   /** A dispatched child reaches its root's followers only when it needs the user; a follow of the child itself hears all of it. */
   private deliverFollowed(projectId: string, dataDir: string, runs: RunRecord[], getRun: (runId: string) => RunRecord | undefined, only?: string): void {
     // A trial's tasks are mock runs: their events must not wake a manager (TRY-ON-MY-DATA.md).
@@ -3610,8 +3627,12 @@ export class ManagerEngine {
       const event = taskEventOf(projectId, run);
       if (!event) continue;
       const rootId = run.dispatch?.parentRunId ? run.dispatch.rootRunId : run.id;
+      // A wait on prose has nothing to relay: the task raises a card first, and that change reports
+      // (with the ask id) through this same path. Older waits than the follow surface too.
+      const followed = followers.some(({ follows }) => followsIn(follows, projectId, run.id, rootId));
+      if (followed && isUnmarkedWait(run) && this.deps.surfaceUnmarkedWait?.(projectId, run.id)) continue;
       for (const { manager, follows } of followers) {
-        const key = follows[followKey(projectId, run.id)]
+        const key = followsIn(follows, projectId, run.id)
           ? followKey(projectId, run.id)
           : rootId !== run.id && event.state === 'needs-you' ? followKey(projectId, rootId) : undefined;
         const follow = key ? follows[key] : undefined;
