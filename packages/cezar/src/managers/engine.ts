@@ -420,22 +420,10 @@ const withoutHeard = (pending: PendingFollowup[], heard: PendingFollowup[]): Pen
 };
 
 const followKey = (projectId: string, runId: string): string => `${projectId}/${runId}`;
-<<<<<<< HEAD
-=======
 /** The one reading of "a manager follows this task or its dispatch root", for `followsTask` and `deliverFollowed` alike. */
 const followsIn = (follows: Record<string, unknown>, projectId: string, runId: string, rootRunId?: string): boolean =>
   follows[followKey(projectId, runId)] !== undefined
   || (rootRunId !== undefined && follows[followKey(projectId, rootRunId)] !== undefined);
-const prWatchHubKey = (projectId: string, pr: number): string => `${projectId}#${pr}`;
-
-/** A `cez task notify` card's bold line, per kind. */
-const TASK_NOTIFY_LINE: Record<TaskNotifyKind, string> = {
-  'ready-for-merge': 'Ready for merge',
-  'conflict-free': 'Conflict-free',
-  'ci-green': 'CI green',
-  'needs-decision': 'Needs a decision',
-};
->>>>>>> 850bdf5 (fix(tasks): never park a managed task waiting on prose in its own chat (#3014))
 
 function withCreated(created: ManagerState['created'], key: string, at: string): ManagerState['created'] {
   const kept = Object.entries(created).filter(([other]) => other !== key)
