@@ -5,6 +5,7 @@ import {
   zonedWallTimeToUtc,
   type AutomationListEntry,
   type ZonedParts,
+  scheduleZoneOf,
 } from '@open-mercato/cezar-api-client'
 
 import { StatusDot } from '@/components/status-dot'
@@ -59,7 +60,8 @@ export function occurrencesIn(
   const out: CalendarOccurrence[] = []
   for (const automation of automations) {
     if (automation.kind !== 'schedule' || !automation.schedule) continue
-    for (const at of scheduleOccurrencesBetween(automation, fromMs, toMs, timeZone)) {
+    // Instants on the automation's own clock, placed on the viewer's grid.
+    for (const at of scheduleOccurrencesBetween(automation, fromMs, toMs, scheduleZoneOf(automation, timeZone))) {
       const parts = zonedParts(at, timeZone)
       if (parts) out.push({ automation, at, parts })
     }

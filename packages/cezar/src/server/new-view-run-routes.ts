@@ -35,7 +35,7 @@ import {
 } from '@open-mercato/cezar-contract';
 
 import { describeAction } from '../managers/engine.ts';
-import { canFixChecklistItem } from '../managers/goal-items.ts';
+import { runCanImplement } from '../managers/run-can-implement.ts';
 import { cachedGoalPrContext, goalRunTaskState, goalTaskPr, ownedGoalPrs } from '../managers/goal-prs.ts';
 import { openGoalDecisions } from '../managers/goal-attention.ts';
 import { buildWorkspaceRoutines, effectiveMergeProposals, goalRunRefs } from '../managers/routines.ts';
@@ -98,7 +98,6 @@ function briefRuns(
   now: number,
 ): Omit<BriefRunsResponse, 'goalDecisions' | 'goalDecisionCount'> {
   const goalByRun = new Map<string, Goal>();
-  const landedItems = new Map<string, { at: string; sha?: string | undefined }>();
   const automationIdsByProject = new Map<string, Set<string>>();
   for (const goal of goals) {
     for (const ref of goal.routineRefs) {
@@ -111,9 +110,6 @@ function briefRuns(
       const key = keyOf(ref.projectId, ref.runId);
       const current = goalByRun.get(key);
       if (!current || (current.status === 'done' && goal.status !== 'done')) goalByRun.set(key, goal);
-    }
-    for (const { task, fixedIn } of goal.checklist?.mine ?? []) {
-      if (task && fixedIn) landedItems.set(keyOf(task.projectId, task.runId), fixedIn);
     }
   }
   const relevant = new Set([...followed, ...goalByRun.keys()]);
@@ -180,7 +176,7 @@ function briefRuns(
         ...(goal ? { goalId: goal.id, goalTitle: goal.title } : {}),
       };
       let landedAt = 0;
-      if (canFixChecklistItem(run)) {
+      if (runCanImplement(run)) {
         // An old task can have a newly cached merge. Keep checking its PR evidence,
         // even when the task itself has had no recent activity.
         const created = Date.parse(run.createdAt);
@@ -196,7 +192,7 @@ function briefRuns(
             ...(prUrl ? { prUrl } : {}),
           });
         }
-        const local = run.landing?.status === 'landed' ? run.landing : landedItems.get(key);
+        const local = run.landing?.status === 'landed' ? run.landing : undefined;
         if (!merged.length && local && Date.parse(local.at) >= created) {
           landedAt = Date.parse(local.at);
           addLanding(local.sha ? `commit:${projectId}/${local.sha}` : key, { ...task, taskState: 'landed', at: local.at });

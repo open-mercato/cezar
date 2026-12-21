@@ -25,6 +25,7 @@ import {
   cardedTasks,
   checkFailureCause,
   everyLabel,
+  jobCadenceLabel,
   lastCheckResult,
   managerRailSummary,
   needsYouCount,
@@ -397,6 +398,8 @@ describe('the screen around the chat', () => {
     expect(everyLabel(60)).toBe('hourly')
     expect(everyLabel(120)).toBe('every 2 hours')
     expect(everyLabel(1440)).toBe('daily')
+    expect(jobCadenceLabel({ everyMinutes: 60 })).toBe('hourly')
+    expect(jobCadenceLabel({ everyMinutes: 60, schedules: [{ type: 'cron', expr: '30 8 * * 1' }], timeZone: 'Europe/Lisbon' })).toBe('Mondays at 08:30 (Europe/Lisbon)')
   })
 
   it('lists the tasks the replies carded, newest first and once each', () => {
