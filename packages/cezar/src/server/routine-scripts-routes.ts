@@ -80,12 +80,10 @@ export function routineScriptsRoutes(deps: RoutineScriptsRouteDeps) {
       const key = storeProjectKey(await scripts.projectKey(project));
       const routines = (await Promise.all(project.automationStore.list().map(async (a) => {
         const prepareRefs = a.prepare ? await prepareScriptRefs(a.prepare.run, project.root) : undefined;
-        const stepRefs = await Promise.all(projectScriptSteps(a, project.root).map(step => prepareScriptRefs(step.command, project.root)));
-        const refs = [...(prepareRefs ?? []), ...stepScriptRefs(a), ...stepRefs.flat()];
-        return a.prepare || refs.length ? [{
-          id: a.id, name: a.name, enabled: a.enabled, refs, ...(prepareRefs ? { prepareRefs } : {}),
-        }] : [];
-      }))).flat();
+        const commandRefs = await Promise.all(projectScriptSteps(a, project.root).map(step => prepareScriptRefs(step.command, project.root)));
+        const refs = [...(prepareRefs ?? []), ...stepScriptRefs(a), ...commandRefs.flat()];
+        return { id: a.id, name: a.name, enabled: a.enabled, refs, ...(prepareRefs ? { prepareRefs } : {}) };
+      }))).filter(routine => routine.prepareRefs || routine.refs.length);
       const files = (await storeFiles()).filter((f) => f.path.startsWith(`${key}/`) || f.path.startsWith('tests/')).map((f) => ({
         ...f, routines: routines.filter((r) => r.refs.some((ref) => ref.kind === 'store' && ref.path === f.path)).map(({ id, name, enabled }) => ({ id, name, enabled })),
       }));
@@ -159,10 +157,11 @@ export function routineScriptsRoutes(deps: RoutineScriptsRouteDeps) {
           return c.json({ ok: true as const, revision: saved.revision }, 200);
         }
         const options = { root: project.root, project: await scripts.projectKey(project), author: { kind: 'you' as const, label: 'you' }, copy: { path: found.path, copy }, strict: true };
-        const usesCopy = async (run: string) => (await prepareScriptRefs(run, project.root)).some(ref => ref.kind === 'project' && ref.path === found.path);
-        const steps: CommandStep[] = [];
-        for (const step of projectScriptSteps(automation, project.root)) if (await usesCopy(step.command)) steps.push(step);
-        if (next && await usesCopy(next.run)) {
+        const matchingRef = (ref: RoutineScriptRef) => ref.kind === 'project' && ref.path === found.path;
+        const steps = (await Promise.all(projectScriptSteps(automation, project.root).map(async (step) =>
+          (await prepareScriptRefs(step.command, project.root)).some(matchingRef) ? [step] : [],
+        ))).flat();
+        if (next && (await prepareScriptRefs(next.run, project.root)).some(matchingRef)) {
           const adopted = await adoptPrepareScripts(next, options);
           const restored = adopted.moves.find(move => move.from === found.path);
           if (!restored) return c.json({ error: 'That copy could not be restored.' }, 409);
