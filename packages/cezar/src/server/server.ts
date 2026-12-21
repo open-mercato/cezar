@@ -186,7 +186,7 @@ import { streamSSE } from 'hono/streaming';
 import { jsonZodValidator, multipartZodValidator, paramZodValidator, queryZodValidator } from './validators.ts';
 import { getAgentFallbackPolicyQuerySchema, putAgentFallbackPolicySchema } from '@open-mercato/cezar-contract';
 import { providerConnectSchema, loginSessionStartSchema, loginSessionInputSchema, type LoginSession } from '@open-mercato/cezar-contract';
-import { LoginSessionManager, phoneSafeSession, type LoginSessionResult } from '../core/login-session.ts';
+import { LoginSessionManager, loginConfirmation, phoneSafeSession, type LoginSessionResult } from '../core/login-session.ts';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { z } from 'zod';
 import {
@@ -265,7 +265,7 @@ import { resolveClaudeExecutable } from '../core/claude-cli-runner.ts';
 import { resolveCodexExecutable } from '../core/codex-app-server-transport.ts';
 import { resolveJunieExecutable } from '../core/junie-acp-transport.ts';
 import { resolveKimiExecutable } from '../core/kimi-runner.ts';
-import { isMacOsQuarantined, macOsQuarantineHint } from '../core/macos-quarantine.ts';
+import { isMacOsQuarantined, macOsQuarantineHint, macOsQuarantinedIdentity, noteMacOsExecutableRan } from '../core/macos-quarantine.ts';
 import { discoverJunieModels } from '../core/junie-model-catalog.ts';
 import { discoverKimiModels } from '../core/kimi-model-catalog.ts';
 import {
@@ -2789,12 +2789,16 @@ export function createAppParts(deps: ServerDeps) {
         if (latched) providerAuth.clearRuntimeAuthFailure(provider, latched);
         const row = (await providerStatus({ refresh: true })).providers.find((candidate) => candidate.provider === provider);
         if (row) workspaceEvents.emit('provider-status', row);
-        return row?.status === 'connected';
+        return loginConfirmation(row);
       }
       // No `provider-status` here: that event carries default-login rows only.
       providerAuth.recheckProfileAuthFailure(provider, profile.id);
       providerAuth.forgetProfileStatus(provider, profile.id);
-      return (await providerAuth.profileStatus(provider, { id: profile.id, configDir: profile.path })).status === 'connected';
+      return loginConfirmation(await providerAuth.profileStatus(provider, { id: profile.id, configDir: profile.path }));
+    },
+    watchExecutable: (executable, env) => {
+      const started = macOsQuarantinedIdentity(executable, { env });
+      return started ? () => noteMacOsExecutableRan(started) : undefined;
     },
     // Consulted only off a phone, where it is exactly the Connect gate.
     remoteAccountsEnabled: accountsEnabled,

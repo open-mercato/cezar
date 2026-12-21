@@ -15,7 +15,7 @@ import { agentHomePaths } from '../paths.ts';
 import { installHintCommand, locateInstalledCli, planUpdate, type CommandPlan, type InstallEnv, type InstalledCli } from './agent-install.ts';
 import { resolveKimiExecutable } from './kimi-runner.ts';
 import { spawnableCommand } from './windows-shim.ts';
-import { isMacOsQuarantined, macOsQuarantineHint } from './macos-quarantine.ts';
+import { isMacOsQuarantined, isMacOsQuarantineHint, macOsQuarantineHint } from './macos-quarantine.ts';
 import { geminiHasCredentials } from './gemini-credentials.ts';
 import { GEMINI_AUTH_HINT } from './gemini-ui-mapper.ts';
 
@@ -230,6 +230,12 @@ const TIMEOUT_HINT = 'Authentication check timed out. Try again.';
 const INTERRUPTED_HINT = 'Authentication check was interrupted. Try again.';
 const RUNTIME_AUTH_HINT =
   'Authentication was rejected during a run. Reconnect, then try again.';
+/** Whether a status row's hint is one of cezar's own fixed lines (no vendor output, no path),
+ *  so it may be shown on a sign-in card, a paired phone's included. */
+export function isFixedProbeHint(hint: string): boolean {
+  return hint === UNKNOWN_HINT || hint === TIMEOUT_HINT || hint === INTERRUPTED_HINT || hint === RUNTIME_AUTH_HINT
+    || isMacOsQuarantineHint(hint);
+}
 const ANSI_SEQUENCE = /\u001B\[[0-?]*[ -/]*[@-~]/g;
 /** Claude Code's own verdict after its token refresh was refused (`OAuthRefreshDeadError`), while
  *  `claude auth status` keeps answering `loggedIn: true` from the token still on disk — so the
