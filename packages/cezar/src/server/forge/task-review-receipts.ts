@@ -6,7 +6,7 @@ import { createReviewPublishReceipts, type AuthorizeReview, type ReviewPublishDe
 import { relayApprovalCurrent } from '../../relay/scope.ts';
 import { readRunIndexFromDisk } from '../../runs/run-index.ts';
 import { redactPreview } from '../../runs/task-asks.ts';
-import { bindReviewDraftHead, draftsReportFrom, draftsTreeRoot, readTaskDrafts } from '../../runs/task-drafts.ts';
+import { bindReviewDraftHead, draftsReportFrom, draftsTreeRoot, readTaskDrafts, borrowsRootPin } from '../../runs/task-drafts.ts';
 import type { ProjectContext } from '../project-context.ts';
 import { matchesReviewPublishState, resolveReviewPublishTarget, type createReviewPublishTask } from './review-publish-task.ts';
 
@@ -90,9 +90,10 @@ export function createTaskReviewReceipts(
     closeTask,
     pin: async ({ managerId: runId }, report, hint) => {
       const run = store.getRun(runId);
-      // A dispatched child pins through its tree root, which holds the PR pin it reviewed.
-      const root = run?.dispatch?.rootRunId && run.dispatch.rootRunId !== runId ? store.getRun(run.dispatch.rootRunId) : undefined;
-      if (!run || (report !== `${projectId}/${runId}` && report !== `${projectId}/${root?.id}`)) return { error: 'The card does not identify this review task.' };
+      if (!run || report !== `${projectId}/${runId}`) return { error: 'The card does not identify this review task.' };
+      // The run's own PR wins; a dispatched child that records none reviewed its tree root's.
+      const tree = run.dispatch?.rootRunId && run.dispatch.rootRunId !== runId ? store.getRun(run.dispatch.rootRunId) : undefined;
+      const root = borrowsRootPin(run, tree) ? tree : undefined;
       return forge.bindTask({ ...project, projectId, run: root ?? run }, hint);
     },
     publish: async ({ managerId: runId, messageId: requestId }, approval, exactApproval) => {

@@ -162,13 +162,13 @@ describe('review publish receipt', () => {
     expect(unrelated.deliver).not.toHaveBeenCalled();
   });
 
-  it('pins drafts a dispatched child wrote through the tree root, so a moved PR head is refused', async () => {
+  it('pins drafts a dispatched child wrote, through its root’s PR pin, so a moved PR head is refused', async () => {
     const reviewed = 'a'.repeat(40);
     const moved = 'b'.repeat(40);
-    // Like the forge's bindTask: the run's own PR pin, else the drafted head, else the live head.
+    // Like the server's pin: the run's own PR pin, else its tree root's, else the drafted head.
     const pins: Record<string, string | undefined> = { 'widget/root': moved, 'widget/child': undefined };
     const pin = vi.fn<NonNullable<ReviewPublishDeps['pin']>>(async (_scope, report, hint) =>
-      ({ prUrl, headSha: pins[report] ?? hint.headSha ?? moved, projectId: 'widget' }));
+      ({ prUrl, headSha: pins[report] ?? (report === 'widget/child' ? pins['widget/root'] : undefined) ?? hint.headSha ?? moved, projectId: 'widget' }));
     const reviewTree = async (ref: string) => (ref === 'widget/child' || ref === 'widget/root' ? 'widget/root' : undefined);
     const { deps, deliver } = fixture();
     const preview = { ...asked.ask!.preview!, report: 'widget/child', reviewHeadSha: reviewed };
@@ -176,7 +176,7 @@ describe('review publish receipt', () => {
     deps.taskQuestions = async () => [];
     expect(await createReviewPublishReceipts({ ...deps, pin, reviewTree }).mutate(scope, { operation: 'submit', answer: approval }))
       .toMatchObject({ status: 409, error: REVIEW_HEAD_MOVED });
-    expect(pin).toHaveBeenCalledWith(scope, 'widget/root', expect.anything());
+    expect(pin).toHaveBeenCalledWith(scope, 'widget/child', expect.anything());
     expect(deliver).not.toHaveBeenCalled();
   });
 
