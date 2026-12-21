@@ -27,7 +27,7 @@ import type {
   SpawnLogin,
   StartDriver,
 } from './login-drivers/types.ts';
-import type { ProviderId } from './provider-auth.ts';
+import { isFixedProbeHint, type ProviderId } from './provider-auth.ts';
 
 /**
  * Server-side login sessions for inline account reconnect (spec
@@ -52,10 +52,11 @@ export interface LoginSessionDeps {
   /** `providerAuth.loginCommand`: the terminal fallback, or null when the folder cannot be quoted. */
   loginCommand(provider: ProviderId, configDir: string | null): string | null;
   /** Lift the account's runtime incident, probe it fresh, publish the row; true when connected,
-   *  else optionally cezar's own one-line reason (the probe's hint), shown on the card. */
+   *  else optionally one of cezar's fixed reasons ({@link loginConfirmation}), shown on the card. */
   confirmConnected(provider: ProviderId, profile: ResolvedAgentProfile): Promise<boolean | { connected: false; detail?: string }>;
-  /** The sign-in CLI ran to a clean exit: Gatekeeper lets cezar run it (#2801). */
-  noteExecutableRan?(executable: string, env: NodeJS.ProcessEnv): void;
+  /** Before the sign-in CLI starts: a callback to run if it exits 0, vouching that Gatekeeper lets
+   *  cezar run that exact file (#2801), or undefined when there is nothing to vouch for. */
+  watchExecutable?(executable: string, env: NodeJS.ProcessEnv): (() => void) | undefined;
   /** `CEZ_REMOTE_AGENT_ACCOUNTS=1` on a hosted cockpit. */
   remoteAccountsEnabled(): boolean;
   emit(event: 'agent-login' | 'account-reconnected', payload: unknown): void;
@@ -123,15 +124,12 @@ function emailOf(identity: AccountIdentity | undefined): string | undefined {
 }
 
 /** A confirming probe's row as {@link LoginSessionDeps.confirmConnected} answers it: connected, or
- *  the probe's own hint as the reason (a quarantined CLI, a timeout), never the vendor's output. */
+ *  not, with the probe's hint as the reason only when it is one of cezar's own fixed lines. */
 export function loginConfirmation(
   row: { status: string; hint?: string } | undefined,
 ): true | { connected: false; detail?: string } {
   if (row?.status === 'connected') return true;
-  if (row?.hint) return { connected: false, detail: row.hint };
-  return row?.status === 'disconnected'
-    ? { connected: false, detail: 'Its CLI still reports that it is signed out.' }
-    : { connected: false };
+  return row?.hint && isFixedProbeHint(row.hint) ? { connected: false, detail: row.hint } : { connected: false };
 }
 
 /** The first line of a probe hint, capped to the contract's `detail` length. */
@@ -314,11 +312,18 @@ export class LoginSessionManager {
       succeed: () => {
         if (!entry.settled) void this.connect(entry, { verify: true });
       },
-      ran: () => {
+      spawning: () => {
         try {
-          this.deps.noteExecutableRan?.(executable, env);
+          const ran = this.deps.watchExecutable?.(executable, env);
+          return ran && (() => {
+            try {
+              ran();
+            } catch {
+              // Best effort: the confirm probe then reports the quarantine as the reason.
+            }
+          });
         } catch {
-          // Best effort: the confirm probe then reports the quarantine as the reason.
+          return undefined;
         }
       },
       fail: (reason) => {

@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -7,6 +7,7 @@ import {
   isMacOsQuarantined,
   isUnapprovedQuarantineValue,
   macOsQuarantineHint,
+  macOsQuarantinedIdentity,
   noteMacOsExecutableRan,
 } from './macos-quarantine.ts';
 import { execFileSync } from './process-launch.ts';
@@ -132,42 +133,71 @@ describe('macos-quarantine', () => {
     expect(readQuarantineAttr).toHaveBeenCalledTimes(2);
   });
 
-  it('stops blocking a quarantined binary a sign-in ran to a clean exit, across restarts, until it changes', () => {
-    const dir = makeTempDir();
-    const bin = join(dir, 'codex');
-    writeFileSync(bin, MACHO_64_HEADER);
-    chmodSync(bin, 0o755);
-    let ino = 7;
-    let ctimeMs = 1_000;
-    const opts = {
-      platform: 'darwin' as const,
-      env: { PATH: dir },
-      // Homebrew Cask's flags: never approved, yet the CLI runs without a prompt.
-      readQuarantineAttr: () => '0181;6afc1ba0;;SYNTHETIC-UUID',
-      stat: () => ({ ino, ctimeMs }),
-      ranStorePath: join(dir, 'ran.json'),
+  describe('a sign-in that ran a quarantined binary', () => {
+    const QUARANTINED = '0181;6afc1ba0;;SYNTHETIC-UUID';
+    const setup = (attr: string | null = QUARANTINED) => {
+      const dir = makeTempDir();
+      const bin = join(dir, 'codex');
+      writeFileSync(bin, MACHO_64_HEADER);
+      chmodSync(bin, 0o755);
+      const file = { ino: 7, ctimeMs: 1_000 };
+      const opts = {
+        platform: 'darwin' as const,
+        env: { PATH: dir },
+        readQuarantineAttr: () => attr,
+        stat: () => ({ ...file }),
+        ranStorePath: join(dir, 'ran.json'),
+      };
+      return { dir, bin, file, opts };
     };
 
-    expect(isMacOsQuarantined('codex', opts)).toBe(true);
-    noteMacOsExecutableRan('codex', opts);
-    expect(isMacOsQuarantined('codex', opts)).toBe(false);
+    it('stops blocking it, across restarts, until it changes', () => {
+      const { file, opts } = setup();
+      expect(isMacOsQuarantined('codex', opts)).toBe(true);
+      const started = macOsQuarantinedIdentity('codex', opts);
+      expect(started).not.toBeNull();
+      noteMacOsExecutableRan(started!, opts);
+      expect(isMacOsQuarantined('codex', opts)).toBe(false);
 
-    // A restarted server reads it back from disk.
-    clearMacOsQuarantineCache();
-    expect(isMacOsQuarantined('codex', opts)).toBe(false);
+      // A restarted server reads it back from disk.
+      clearMacOsQuarantineCache();
+      expect(isMacOsQuarantined('codex', opts)).toBe(false);
 
-    // An upgrade is a different file: the guard applies again.
-    ino += 1;
-    ctimeMs += 1;
-    expect(isMacOsQuarantined('codex', opts)).toBe(true);
-  });
+      // An upgrade is a different file: the guard applies again.
+      file.ino += 1;
+      file.ctimeMs += 1;
+      expect(isMacOsQuarantined('codex', opts)).toBe(true);
+    });
 
-  it('remembers nothing outside darwin or for a missing binary', () => {
-    const dir = makeTempDir();
-    const ranStorePath = join(dir, 'ran.json');
-    noteMacOsExecutableRan('codex', { platform: 'linux', env: { PATH: dir }, ranStorePath });
-    noteMacOsExecutableRan('codex', { platform: 'darwin', env: { PATH: dir }, ranStorePath });
-    expect(existsSync(ranStorePath)).toBe(false);
+    it('records nothing for a binary that is not quarantined', () => {
+      const { opts } = setup(null);
+      expect(macOsQuarantinedIdentity('codex', opts)).toBeNull();
+      expect(macOsQuarantinedIdentity('codex', { ...opts, platform: 'linux' })).toBeNull();
+      expect(macOsQuarantinedIdentity('missing', opts)).toBeNull();
+    });
+
+    it('records nothing when the file changed between spawn and exit', () => {
+      const { file, opts } = setup();
+      const started = macOsQuarantinedIdentity('codex', opts)!;
+      file.ino += 1; // replaced by an upgrade mid-sign-in
+      noteMacOsExecutableRan(started, opts);
+      expect(existsSync(opts.ranStorePath)).toBe(false);
+      expect(isMacOsQuarantined('codex', opts)).toBe(true);
+    });
+
+    it('merges with another process\'s record and drops binaries that are gone or changed', () => {
+      const { dir, opts } = setup();
+      const other = join(dir, 'other-cli');
+      writeFileSync(other, MACHO_64_HEADER);
+      writeFileSync(opts.ranStorePath, JSON.stringify({
+        [other]: { ino: 7, ctimeMs: 1_000 },
+        [join(dir, 'removed-cli')]: { ino: 7, ctimeMs: 1_000 },
+        [join(dir, 'codex')]: { ino: 3, ctimeMs: 1 },
+      }));
+      noteMacOsExecutableRan(macOsQuarantinedIdentity('codex', opts)!, opts);
+      const stored = JSON.parse(readFileSync(opts.ranStorePath, 'utf8')) as Record<string, unknown>;
+      expect(Object.keys(stored).sort()).toEqual([realpathSync(join(dir, 'codex')), other].sort());
+    });
   });
 
   it('keeps host directory paths out of user-facing hints', () => {

@@ -50,7 +50,7 @@ export function urlHost(url: string | undefined): string | undefined {
   }
 }
 
-/** A fixed reason, never vendor output; `detail` is the server's own line for why its check did not confirm the sign-in. */
+/** A fixed reason, never vendor output; `detail` is one of the server's fixed lines for why its check did not confirm the sign-in. */
 export function failureCopy(
   reason: LoginFailureReason | undefined,
   method: LoginMethod | undefined,

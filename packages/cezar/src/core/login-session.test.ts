@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { LoginSession } from '@open-mercato/cezar-contract';
 import { onAccountReconnected } from './account-reconnected.ts';
+import { macOsQuarantineHint } from './macos-quarantine.ts';
 import type { LoginChild, LoginFetch, SpawnLogin } from './login-drivers/types.ts';
 import { DRY_RUN_USER_CODE, LOGIN_SESSION_TTL_MS, LoginSessionManager, loginConfirmation, phoneSafeSession, type LoginSessionDeps } from './login-session.ts';
 import type { ProviderId } from './provider-auth.ts';
@@ -277,49 +278,58 @@ describe('codex', () => {
   // confirm probe skipped it as quarantined, so a finished browser sign-in failed as rejected.
   it('connects when the guard skipped the CLI as quarantined but the sign-in ran it to a clean exit', async () => {
     let ran = false;
-    const quarantined = { status: 'unknown', hint: 'macOS Gatekeeper has quarantined `codex`.' };
-    const noteExecutableRan = vi.fn(() => { ran = true; });
+    const quarantined = { status: 'unknown', hint: macOsQuarantineHint('codex') };
+    const vouch = vi.fn(() => { ran = true; });
+    const watchExecutable = vi.fn(() => vouch);
     const h = harness({
-      noteExecutableRan,
+      watchExecutable,
       confirmConnected: async () => loginConfirmation(ran ? { status: 'connected' } : quarantined),
     });
     await h.manager.start({ provider: 'codex' }, LOCAL);
     await flush();
+    expect(watchExecutable).toHaveBeenCalledWith('codex', expect.objectContaining({ PATH: expect.any(String) }));
+    expect(vouch).not.toHaveBeenCalled();
     h.children[0]!.exit(0);
     await flush();
-    expect(noteExecutableRan).toHaveBeenCalledWith('codex', expect.objectContaining({ PATH: expect.any(String) }));
+    expect(vouch).toHaveBeenCalledTimes(1);
     expect(h.last()).toMatchObject({ phase: 'connected' });
   });
 
   it('does not vouch for a CLI that exited with an error', async () => {
-    const noteExecutableRan = vi.fn();
-    const h = harness({ noteExecutableRan });
+    const vouch = vi.fn();
+    const h = harness({ watchExecutable: () => vouch });
     await h.manager.start({ provider: 'codex' }, LOCAL);
     await flush();
     h.children[0]!.exit(1);
     await flush();
-    expect(noteExecutableRan).not.toHaveBeenCalled();
+    expect(vouch).not.toHaveBeenCalled();
     expect(h.last()).toMatchObject({ phase: 'failed', reason: 'exited' });
   });
 
-  it('fails as rejected with the probe\'s own reason in one line', async () => {
+  it('fails as rejected with the probe\'s fixed reason', async () => {
     const h = harness({
-      confirmConnected: async () => loginConfirmation({ status: 'unknown', hint: 'Timed out checking the login.\nsecond line' }),
+      confirmConnected: async () => loginConfirmation({ status: 'unknown', hint: macOsQuarantineHint('codex') }),
     });
     await h.manager.start({ provider: 'codex' }, LOCAL);
     await flush();
     h.children[0]!.exit(0);
     await flush();
-    expect(h.last()).toMatchObject({ phase: 'failed', reason: 'rejected', detail: 'Timed out checking the login.' });
+    expect(h.last()).toMatchObject({ phase: 'failed', reason: 'rejected', detail: macOsQuarantineHint('codex') });
   });
 });
 
 describe('loginConfirmation', () => {
-  it('maps a probe row to the confirm answer', () => {
+  it('passes only cezar\'s own fixed hints, never vendor output or a path', () => {
     expect(loginConfirmation({ status: 'connected' })).toBe(true);
-    expect(loginConfirmation({ status: 'unknown', hint: 'Quarantined.' })).toEqual({ connected: false, detail: 'Quarantined.' });
-    expect(loginConfirmation({ status: 'disconnected' })).toEqual({ connected: false, detail: 'Its CLI still reports that it is signed out.' });
-    expect(loginConfirmation({ status: 'unknown' })).toEqual({ connected: false });
+    expect(loginConfirmation({ status: 'unknown', hint: 'Authentication check timed out. Try again.' }))
+      .toEqual({ connected: false, detail: 'Authentication check timed out. Try again.' });
+    expect(loginConfirmation({ status: 'unknown', hint: macOsQuarantineHint('/opt/tools/codex') }))
+      .toEqual({ connected: false, detail: macOsQuarantineHint('/opt/tools/codex') });
+    expect(loginConfirmation({ status: 'not-installed', hint: '`/opt/tools/codex` could not start (exit 127: "synthetic stderr").' }))
+      .toEqual({ connected: false });
+    expect(loginConfirmation({ status: 'unknown', hint: 'Junie authentication check failed: synthetic error' })).toEqual({ connected: false });
+    // A bare signed-out answer keeps the card's "<Agent> did not accept the sign-in."
+    expect(loginConfirmation({ status: 'disconnected' })).toEqual({ connected: false });
     expect(loginConfirmation(undefined)).toEqual({ connected: false });
   });
 });

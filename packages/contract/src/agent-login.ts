@@ -59,7 +59,7 @@ export const loginSessionSchema = z.object({
   userCode: z.string().optional(),
   expiresAt: z.string().optional(),
   reason: loginFailureReasonSchema.optional(),
-  /** `rejected` after the vendor finished: cezar's own one-line reason its check did not confirm the sign-in. */
+  /** `rejected` after the vendor finished: why cezar's check did not confirm it, one of cezar's fixed lines (never vendor output or a path). */
   detail: z.string().max(LOGIN_DETAIL_MAX).optional(),
   /** Terminal fallback (`terminal` method, hosted refusals). */
   command: z.string().optional(),

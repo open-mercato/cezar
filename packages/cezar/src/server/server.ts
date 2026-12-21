@@ -274,7 +274,7 @@ import { resolveClaudeExecutable } from '../core/claude-cli-runner.ts';
 import { resolveCodexExecutable } from '../core/codex-app-server-transport.ts';
 import { resolveJunieExecutable } from '../core/junie-acp-transport.ts';
 import { resolveKimiExecutable } from '../core/kimi-runner.ts';
-import { isMacOsQuarantined, macOsQuarantineHint, noteMacOsExecutableRan } from '../core/macos-quarantine.ts';
+import { isMacOsQuarantined, macOsQuarantineHint, macOsQuarantinedIdentity, noteMacOsExecutableRan } from '../core/macos-quarantine.ts';
 import { discoverJunieModels } from '../core/junie-model-catalog.ts';
 import { discoverKimiModels } from '../core/kimi-model-catalog.ts';
 import {
@@ -2804,7 +2804,10 @@ export function createAppParts(deps: ServerDeps) {
       providerAuth.forgetProfileStatus(provider, profile.id);
       return loginConfirmation(await providerAuth.profileStatus(provider, { id: profile.id, configDir: profile.path }));
     },
-    noteExecutableRan: (executable, env) => noteMacOsExecutableRan(executable, { env }),
+    watchExecutable: (executable, env) => {
+      const started = macOsQuarantinedIdentity(executable, { env });
+      return started ? () => noteMacOsExecutableRan(started) : undefined;
+    },
     // Consulted only off a phone, where it is exactly the Connect gate.
     remoteAccountsEnabled: accountsEnabled,
     emit: (event, payload) => workspaceEvents.emit(event, payload),
