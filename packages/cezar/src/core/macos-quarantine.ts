@@ -6,8 +6,9 @@
  * while self-healing automatically as soon as the user approves or unquarantines the binary
  * (modifying xattrs updates inode `ctimeMs`).
  */
-import { realpathSync, statSync } from 'node:fs';
-import { basename } from 'node:path';
+import { mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
+import { assertCezarHomeWriteIsSandboxed, cezarHomeDir } from '../paths.ts';
 import { isMachO, resolveProgram } from './disclaim-spawn.ts';
 import { execFileSync } from './process-launch.ts';
 
@@ -25,6 +26,8 @@ export interface QuarantineCheckOptions {
   readQuarantineAttr?: (realPath: string) => string | null;
   /** Test seam: inspect `(ino, ctimeMs)` for cache invalidation. */
   stat?: (realPath: string) => { ino: number; ctimeMs: number };
+  /** Test seam: where binaries seen running are remembered. */
+  ranStorePath?: string;
 }
 
 interface CacheEntry {
@@ -38,6 +41,75 @@ const quarantineCache = new Map<string, CacheEntry>();
 /** Clear the in-process quarantine memo table (intended for tests). */
 export function clearMacOsQuarantineCache(): void {
   quarantineCache.clear();
+  ranStores.clear();
+}
+
+type RanStore = Map<string, { ino: number; ctimeMs: number }>;
+const ranStores = new Map<string, RanStore>();
+
+const defaultRanStorePath = (): string => join(cezarHomeDir(), 'cache', 'macos-quarantine-ran.json');
+
+/** Binaries a cezar sign-in ran to a clean exit, by real path and the inode/ctime they had. */
+function loadRanStore(path: string): RanStore {
+  let store = ranStores.get(path);
+  if (store) return store;
+  store = new Map();
+  try {
+    const parsed = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>;
+    for (const [real, value] of Object.entries(parsed)) {
+      const entry = value as { ino?: unknown; ctimeMs?: unknown };
+      if (typeof entry?.ino === 'number' && typeof entry.ctimeMs === 'number') store.set(real, { ino: entry.ino, ctimeMs: entry.ctimeMs });
+    }
+  } catch {
+    // Missing or corrupt: nothing remembered.
+  }
+  ranStores.set(path, store);
+  return store;
+}
+
+function resolveMachO(executable: string, options: QuarantineCheckOptions): { real: string; stat: { ino: number; ctimeMs: number } } | null {
+  if ((options.platform ?? process.platform) !== 'darwin') return null;
+  const resolved = resolveProgram(executable, (options.env ?? process.env).PATH);
+  if (!resolved) return null;
+  let real = resolved;
+  try {
+    real = realpathSync(resolved);
+  } catch {
+    // keep resolved if realpath fails
+  }
+  try {
+    if (!isMachO(real)) return null;
+    const info = (options.stat ?? statSync)(real);
+    return { real, stat: { ino: info.ino, ctimeMs: info.ctimeMs } };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * `executable` just ran from cezar to a clean exit (a sign-in the user started), so Gatekeeper lets
+ * this process tree run it: the quarantine flag alone no longer blocks probes of this exact file.
+ * A Homebrew Cask CLI can run without a prompt and never get the approval bit; without this a
+ * finished sign-in was reported as rejected because the confirming probe never ran.
+ */
+export function noteMacOsExecutableRan(executable: string, options: QuarantineCheckOptions = {}): void {
+  const found = resolveMachO(executable, options);
+  if (!found) return;
+  const path = options.ranStorePath ?? defaultRanStorePath();
+  const store = loadRanStore(path);
+  const known = store.get(found.real);
+  if (known && known.ino === found.stat.ino && known.ctimeMs === found.stat.ctimeMs) return;
+  store.set(found.real, found.stat);
+  quarantineCache.delete(found.real);
+  try {
+    assertCezarHomeWriteIsSandboxed(path);
+    mkdirSync(dirname(path), { recursive: true });
+    const tmp = `${path}.${process.pid}.tmp`;
+    writeFileSync(tmp, `${JSON.stringify(Object.fromEntries(store))}\n`, { mode: 0o600 });
+    renameSync(tmp, path);
+  } catch {
+    // Remembered for this process only.
+  }
 }
 
 /** True when a `com.apple.quarantine` value carries non-zero flags with `0x0040` (approved) clear. */
@@ -80,31 +152,12 @@ export function isMacOsQuarantined(
   executable: string,
   options: QuarantineCheckOptions = {},
 ): boolean {
-  if ((options.platform ?? process.platform) !== 'darwin') return false;
-  const env = options.env ?? process.env;
-  const resolved = resolveProgram(executable, env.PATH);
-  if (!resolved) return false;
+  const found = resolveMachO(executable, options);
+  if (!found) return false;
+  const { real, stat } = found;
 
-  let real = resolved;
-  try {
-    real = realpathSync(resolved);
-  } catch {
-    // keep resolved if realpath fails
-  }
-
-  try {
-    if (!isMachO(real)) return false;
-  } catch {
-    return false;
-  }
-
-  let stat: { ino: number; ctimeMs: number } | null = null;
-  try {
-    const info = (options.stat ?? statSync)(real);
-    stat = { ino: info.ino, ctimeMs: info.ctimeMs };
-  } catch {
-    return false;
-  }
+  const ran = loadRanStore(options.ranStorePath ?? defaultRanStorePath()).get(real);
+  if (ran && ran.ino === stat.ino && ran.ctimeMs === stat.ctimeMs) return false;
 
   const cached = quarantineCache.get(real);
   if (cached && cached.ino === stat.ino && cached.ctimeMs === stat.ctimeMs) {

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
+import { LOGIN_DETAIL_MAX } from '@open-mercato/cezar-contract';
 import type {
   LoginFailureReason,
   LoginSession,
@@ -50,8 +51,11 @@ export interface LoginSessionDeps {
   resolveProfile(provider: ProviderId, profileId?: string): Promise<{ profile: ResolvedAgentProfile } | { error: string }>;
   /** `providerAuth.loginCommand`: the terminal fallback, or null when the folder cannot be quoted. */
   loginCommand(provider: ProviderId, configDir: string | null): string | null;
-  /** Lift the account's runtime incident, probe it fresh, publish the row; true when connected. */
-  confirmConnected(provider: ProviderId, profile: ResolvedAgentProfile): Promise<boolean>;
+  /** Lift the account's runtime incident, probe it fresh, publish the row; true when connected,
+   *  else optionally cezar's own one-line reason (the probe's hint), shown on the card. */
+  confirmConnected(provider: ProviderId, profile: ResolvedAgentProfile): Promise<boolean | { connected: false; detail?: string }>;
+  /** The sign-in CLI ran to a clean exit: Gatekeeper lets cezar run it (#2801). */
+  noteExecutableRan?(executable: string, env: NodeJS.ProcessEnv): void;
   /** `CEZ_REMOTE_AGENT_ACCOUNTS=1` on a hosted cockpit. */
   remoteAccountsEnabled(): boolean;
   emit(event: 'agent-login' | 'account-reconnected', payload: unknown): void;
@@ -116,6 +120,25 @@ let exitHookInstalled = false;
 function emailOf(identity: AccountIdentity | undefined): string | undefined {
   if (!identity?.available) return undefined;
   return identity.fields.find((field) => field.label === 'Email')?.value.trim().toLowerCase();
+}
+
+/** A confirming probe's row as {@link LoginSessionDeps.confirmConnected} answers it: connected, or
+ *  the probe's own hint as the reason (a quarantined CLI, a timeout), never the vendor's output. */
+export function loginConfirmation(
+  row: { status: string; hint?: string } | undefined,
+): true | { connected: false; detail?: string } {
+  if (row?.status === 'connected') return true;
+  if (row?.hint) return { connected: false, detail: row.hint };
+  return row?.status === 'disconnected'
+    ? { connected: false, detail: 'Its CLI still reports that it is signed out.' }
+    : { connected: false };
+}
+
+/** The first line of a probe hint, capped to the contract's `detail` length. */
+function oneLine(text: string | undefined): string | undefined {
+  const line = text?.split(/\r?\n/)[0]?.trim();
+  if (!line) return undefined;
+  return line.length > LOGIN_DETAIL_MAX ? `${line.slice(0, LOGIN_DETAIL_MAX - 1)}…` : line;
 }
 
 /** A session as a paired phone may see it: a named account's command carries its folder path. */
@@ -271,14 +294,16 @@ export class LoginSessionManager {
   private control(entry: Entry, input: LoginSessionStartInput, remote: boolean): DriverControl {
     const { provider } = entry.session;
     const accountEnv = entry.profile.isDefault ? {} : profileEnv(provider, entry.profile.path);
+    const executable = loginExecutable(provider);
+    const env = buildChildEnv({ backend: provider, extraEnv: accountEnv });
     return {
       provider,
       profile: entry.profile,
       remote,
       ...(input.method ? { method: input.method } : {}),
       ...(input.authProvider ? { authProvider: input.authProvider } : {}),
-      executable: loginExecutable(provider),
-      env: buildChildEnv({ backend: provider, extraEnv: accountEnv }),
+      executable,
+      env,
       spawn: this.deps.spawn ?? spawnLoginProcess,
       fetch: this.deps.fetch ?? defaultLoginFetch,
       browserShim: this.deps.browserShim ?? createBrowserShim,
@@ -288,6 +313,13 @@ export class LoginSessionManager {
       },
       succeed: () => {
         if (!entry.settled) void this.connect(entry, { verify: true });
+      },
+      ran: () => {
+        try {
+          this.deps.noteExecutableRan?.(executable, env);
+        } catch {
+          // Best effort: the confirm probe then reports the quarantine as the reason.
+        }
       },
       fail: (reason) => {
         if (!entry.settled) this.finish(entry, 'failed', reason);
@@ -348,10 +380,11 @@ export class LoginSessionManager {
           return;
         }
       }
-      const connected = await this.deps.confirmConnected(provider, entry.profile).catch(() => false);
+      const confirmed = await this.deps.confirmConnected(provider, entry.profile).catch(() => false as const);
       if (ENDED.has(entry.session.phase)) return;
-      if (!connected) {
-        this.finish(entry, 'failed', 'rejected');
+      if (confirmed !== true) {
+        const detail = typeof confirmed === 'object' ? oneLine(confirmed.detail) : undefined;
+        this.finish(entry, 'failed', 'rejected', undefined, detail);
         return;
       }
     }
@@ -390,7 +423,13 @@ export class LoginSessionManager {
     return resumed;
   }
 
-  private finish(entry: Entry, phase: 'connected' | 'failed' | 'cancelled', reason?: LoginFailureReason, resumed?: ReconnectResumed): void {
+  private finish(
+    entry: Entry,
+    phase: 'connected' | 'failed' | 'cancelled',
+    reason?: LoginFailureReason,
+    resumed?: ReconnectResumed,
+    detail?: string,
+  ): void {
     entry.settled = true;
     entry.driver?.dispose();
     entry.driver = undefined;
@@ -399,6 +438,7 @@ export class LoginSessionManager {
       ...entry.session,
       phase,
       ...(reason ? { reason } : {}),
+      ...(detail ? { detail } : {}),
       ...(resumed ? { resumed } : {}),
     };
     this.publish(entry);

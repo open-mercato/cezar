@@ -54,6 +54,8 @@ export interface DriverControl {
   update(patch: LoginSessionPatch): void;
   /** The vendor's sign-in finished on its side; the manager verifies it. */
   succeed(): void;
+  /** The vendor CLI ran to a clean exit (Gatekeeper let it run, #2801). */
+  ran?(): void;
   fail(reason: LoginFailureReason): void;
   /** No headless path here: hand over to the watched terminal sign-in. */
   fallbackToTerminal(): void;

@@ -190,6 +190,7 @@ export function runLoginCli(
   });
   child.onExit((code, error) => {
     if (ctl.done()) return;
+    if (!error && code === 0) ctl.ran?.();
     if (error === 'ENOENT') ctl.fail('not-installed');
     else if (error) ctl.fail('unavailable');
     else if (options.onExit?.(code)) return;

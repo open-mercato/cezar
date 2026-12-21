@@ -330,7 +330,7 @@ function SignInStep({ account, narrow, onSignedIn, onCancel }: {
   }
 
   if (view === 'failed') {
-    const reason = startError?.message ?? failureCopy(session?.reason, session?.method, account.provider, account.label)
+    const reason = startError?.message ?? failureCopy(session?.reason, session?.method, account.provider, account.label, session?.detail)
     return (
       <div className="flex flex-col gap-3">
         <div data-slot="add-account-failed" role="alert" className="rounded-lg border border-danger/30 bg-danger/5 px-3 py-2 text-ui">

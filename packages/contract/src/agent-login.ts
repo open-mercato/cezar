@@ -43,6 +43,8 @@ export const reconnectResumedSchema = z.object({
 });
 export type ReconnectResumed = z.infer<typeof reconnectResumedSchema>;
 
+export const LOGIN_DETAIL_MAX = 240;
+
 /** One login session: the start route's answer, and the workspace SSE `agent-login` payload. */
 export const loginSessionSchema = z.object({
   sessionId: z.string(),
@@ -57,6 +59,8 @@ export const loginSessionSchema = z.object({
   userCode: z.string().optional(),
   expiresAt: z.string().optional(),
   reason: loginFailureReasonSchema.optional(),
+  /** `rejected` after the vendor finished: cezar's own one-line reason its check did not confirm the sign-in. */
+  detail: z.string().max(LOGIN_DETAIL_MAX).optional(),
   /** Terminal fallback (`terminal` method, hosted refusals). */
   command: z.string().optional(),
   /** `key` method on OpenCode: the provider ids a key can be saved for. */

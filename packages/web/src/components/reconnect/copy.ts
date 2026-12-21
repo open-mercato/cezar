@@ -50,8 +50,14 @@ export function urlHost(url: string | undefined): string | undefined {
   }
 }
 
-/** A fixed reason, never vendor output. */
-export function failureCopy(reason: LoginFailureReason | undefined, method: LoginMethod | undefined, provider: ProviderId, account: string): string {
+/** A fixed reason, never vendor output; `detail` is the server's own line for why its check did not confirm the sign-in. */
+export function failureCopy(
+  reason: LoginFailureReason | undefined,
+  method: LoginMethod | undefined,
+  provider: ProviderId,
+  account: string,
+  detail?: string,
+): string {
   const name = agentName(provider)
   switch (reason) {
     case 'expired':
@@ -59,7 +65,7 @@ export function failureCopy(reason: LoginFailureReason | undefined, method: Logi
     case 'rejected':
       if (method === 'key') return 'The key was rejected by the provider.'
       if (method === 'paste') return 'That code was not accepted. Codes are single-use and expire after a few minutes.'
-      return `${name} did not accept the sign-in.`
+      return detail ?? `${name} did not accept the sign-in.`
     case 'account-mismatch':
       return `Signed in as another account than ${account} used, so cezar kept the work paused rather than continue on someone else's plan.`
     case 'exited':

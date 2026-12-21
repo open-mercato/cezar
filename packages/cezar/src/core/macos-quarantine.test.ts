@@ -1,4 +1,4 @@
-import { chmodSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -7,6 +7,7 @@ import {
   isMacOsQuarantined,
   isUnapprovedQuarantineValue,
   macOsQuarantineHint,
+  noteMacOsExecutableRan,
 } from './macos-quarantine.ts';
 import { execFileSync } from './process-launch.ts';
 
@@ -129,6 +130,44 @@ describe('macos-quarantine', () => {
     expect(isMacOsQuarantined('codex', opts)).toBe(false);
     expect(isMacOsQuarantined('codex', opts)).toBe(true);
     expect(readQuarantineAttr).toHaveBeenCalledTimes(2);
+  });
+
+  it('stops blocking a quarantined binary a sign-in ran to a clean exit, across restarts, until it changes', () => {
+    const dir = makeTempDir();
+    const bin = join(dir, 'codex');
+    writeFileSync(bin, MACHO_64_HEADER);
+    chmodSync(bin, 0o755);
+    let ino = 7;
+    let ctimeMs = 1_000;
+    const opts = {
+      platform: 'darwin' as const,
+      env: { PATH: dir },
+      // Homebrew Cask's flags: never approved, yet the CLI runs without a prompt.
+      readQuarantineAttr: () => '0181;6afc1ba0;;SYNTHETIC-UUID',
+      stat: () => ({ ino, ctimeMs }),
+      ranStorePath: join(dir, 'ran.json'),
+    };
+
+    expect(isMacOsQuarantined('codex', opts)).toBe(true);
+    noteMacOsExecutableRan('codex', opts);
+    expect(isMacOsQuarantined('codex', opts)).toBe(false);
+
+    // A restarted server reads it back from disk.
+    clearMacOsQuarantineCache();
+    expect(isMacOsQuarantined('codex', opts)).toBe(false);
+
+    // An upgrade is a different file: the guard applies again.
+    ino += 1;
+    ctimeMs += 1;
+    expect(isMacOsQuarantined('codex', opts)).toBe(true);
+  });
+
+  it('remembers nothing outside darwin or for a missing binary', () => {
+    const dir = makeTempDir();
+    const ranStorePath = join(dir, 'ran.json');
+    noteMacOsExecutableRan('codex', { platform: 'linux', env: { PATH: dir }, ranStorePath });
+    noteMacOsExecutableRan('codex', { platform: 'darwin', env: { PATH: dir }, ranStorePath });
+    expect(existsSync(ranStorePath)).toBe(false);
   });
 
   it('keeps host directory paths out of user-facing hints', () => {
