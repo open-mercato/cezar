@@ -74,6 +74,8 @@ const SUMMARY_LINES = 4;
 const SUMMARY_LINE_CHARS = 160;
 
 const isTableRow = (line: string): boolean => line.trimStart().startsWith('|');
+/** Stands in for a table left out (compared by identity). */
+const ELLIPSIS = ['…'];
 
 /** The backtick run of a code span `text` leaves open, if any. */
 function openCodeSpan(text: string): string | undefined {
@@ -124,12 +126,22 @@ export function condenseRunText(text: string | undefined): string | undefined {
   let truncated = false;
   for (const block of blocks) {
     const table = isTableRow(block[0]!);
-    // A cut row or a missing row breaks a table: it fits whole, or it and the rest are left out.
-    if (used + block.length > SUMMARY_LINES || (table && block.some((row) => row.length > SUMMARY_LINE_CHARS))) {
+    const fits = used + block.length <= SUMMARY_LINES;
+    // A cut row or a missing row breaks a table: it fits whole, or an ellipsis stands in for it
+    // and the text after it still shows.
+    if (table && (!fits || block.some((row) => row.length > SUMMARY_LINE_CHARS))) {
+      if (kept.at(-1) === ELLIPSIS) continue;
+      if (used < SUMMARY_LINES) {
+        kept.push(ELLIPSIS);
+        used += 1;
+      } else truncated = true;
+      continue;
+    }
+    if (!fits) {
       truncated = true;
       break;
     }
-    kept.push(table ? block : block.map(cutLine));
+    kept.push(block.map(cutLine));
     used += block.length;
   }
   if (kept.length === 0) return '…';
@@ -139,7 +151,7 @@ export function condenseRunText(text: string | undefined): string | undefined {
   for (let index = 1; index < parts.length; index += 1) {
     out += isTableRow(kept[index]![0]!) || isTableRow(kept[index - 1]![0]!) ? `\n\n${parts[index]}` : `\n${parts[index]}`;
   }
-  if (!truncated) return out;
+  if (!truncated || kept.at(-1) === ELLIPSIS) return out;
   return isTableRow(kept.at(-1)![0]!) ? `${out}\n\n…` : `${out}\n…`;
 }
 

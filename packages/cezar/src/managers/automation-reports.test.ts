@@ -130,16 +130,20 @@ describe('automation reports', () => {
     const span = condenseRunText(`Notes are in \`/tmp/${'a'.repeat(200)}\` for later.`)!;
     expect(span.endsWith('…`')).toBe(true);
     expect(span.match(/`/g)).toHaveLength(2);
-    // A table past the line budget is left out whole; the ellipsis never becomes a row.
+    // A table past the line budget is left out whole; the ellipsis never becomes a row, and the text after it stays.
     const lead = 'Two items need a look.';
     const table = '| Item | Note |\n|---|---|\n| one | first |\n| two | second |';
-    expect(condenseRunText(`${lead}\nBoth are new.\n\n${table}\n\nDone.`)).toBe(`${lead}\nBoth are new.\n…`);
+    expect(condenseRunText(`${lead}\nBoth are new.\n\n${table}\n\nDone.`)).toBe(`${lead}\nBoth are new.\n…\nDone.`);
+    // A report that opens with a long table still shows its prose.
+    expect(condenseRunText(`| PR | State |\n|---|---|\n| 1 | ok |\n| 2 | ok |\n| 3 | ok |\n\nAll merged, nothing left.`)).toBe('…\nAll merged, nothing left.');
     // A table that fits stays whole, set apart by blank lines from the text around it.
     const small = '| Item |\n|---|';
     expect(condenseRunText(`${lead}\n${small}\nDone.`)).toBe(`${lead}\n\n${small}\n\nDone.`);
     expect(condenseRunText(`${lead}\n${small}\nDone.\nMore.`)).toBe(`${lead}\n\n${small}\n\nDone.\n…`);
     // Two tables stay two tables; the one that does not fit goes, and the ellipsis stays out of the first.
     expect(condenseRunText(`${lead}\n${small}\n\n| a |\n|---|\n| b |`)).toBe(`${lead}\n\n${small}\n\n…`);
+    // One ellipsis, never two, when a left-out table is followed by more text than fits.
+    expect(condenseRunText(`A.\nB.\nC.\n| a |\n|---|\n| b |\nD.\nE.`)).toBe('A.\nB.\nC.\n…');
     // A table with an over-long row is never cut mid-row.
     expect(condenseRunText(`| ${'x'.repeat(200)} |\n|---|`)).toBe('…');
   });
