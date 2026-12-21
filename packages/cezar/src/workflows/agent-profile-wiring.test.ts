@@ -295,6 +295,12 @@ describe('RunManager agent-profile resolution', () => {
     const { env } = await seam().agentEnvForStep(newRun().id, 'claude');
     const keys = Object.keys(env).filter((key) => key.startsWith('CEZ_'));
     expect(keys.filter((key) => !RUN_SCOPED_ENV.includes(key))).toEqual([]);
+    // A routine's run adds its manager's env: those keys must be dropped too.
+    manager.setRoutineManagerProbe(() => ({ managerId: 'm1', goalId: 'g1' }));
+    const routine = (await seam().agentEnvForStep(newRun().id, 'claude')).env;
+    expect(routine.CEZ_MANAGER_ID).toBe('m1');
+    const routineKeys = Object.keys(routine).filter((key) => key.startsWith('CEZ_'));
+    expect(routineKeys.filter((key) => !RUN_SCOPED_ENV.includes(key))).toEqual([]);
   });
 
   it('points the CLI at the project\'s account and reports the id to record', async () => {

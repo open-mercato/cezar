@@ -4,6 +4,7 @@
  * both set on every manager turn. The `cez-manager` shim on the turn's PATH lands here.
  */
 import { readFile, realpath } from 'node:fs/promises';
+import { isRoutineTaskEnv } from './routine-env.ts';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { cezarHomeDir } from '../paths.ts';
 import { parseArgs } from 'node:util';
@@ -652,7 +653,10 @@ interface ContentValues {
 export async function readManagerFile(path: string, env: ManagerCliEnv): Promise<string> {
   const real = await realpath(resolve(path));
   const id = env.CEZ_MANAGER_ID;
-  if (id) {
+  // A routine's task already reads anything through its own tools: nothing to confine. A manager turn
+  // cannot claim this: bash-policy.ts refuses any command not led by `cez-manager`, so no `VAR=… ` prefix.
+  const routineTask = isRoutineTaskEnv(env);
+  if (id && !routineTask) {
     const base = join(cezarHomeDir(env), 'managers', id);
     const roots = (await Promise.all(['workdir', 'attachments'].map((dir) => realpath(join(base, dir)).catch(() => undefined))))
       .filter((root): root is string => root !== undefined);
@@ -1341,7 +1345,7 @@ export async function runManagerCommand(
         if (sub === 'run') {
           if (!jobArgs[0]) fail('usage: cez manager job run <id>');
           // Only a chat turn runs a job by hand (#2616); the server decides from the turn token, this only says it sooner.
-          if (env.CEZ_MANAGER_TURN === 'job' || env.CEZ_MANAGER_TURN === 'watch') fail('a job or watch turn cannot run a job: say it is worth running and let the user click Run now');
+          if (env.CEZ_MANAGER_TURN === 'job' || env.CEZ_MANAGER_TURN === 'watch' || isRoutineTaskEnv(env)) fail('a job or watch turn, or a routine, cannot run a job: say it is worth running and let the user click Run now');
           await call(`/jobs/${encodeURIComponent(jobArgs[0])}/run`, { method: 'POST' });
           io.log(`job ${jobArgs[0]} queued: it runs as soon as this turn ends`);
           return 0;

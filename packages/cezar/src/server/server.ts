@@ -99,7 +99,8 @@ import {
   workspaceLayoutsResponseSchema,
   workspaceLayoutsSchema,
 } from '@open-mercato/cezar-contract';
-import { describeAction, ManagerEngine, MANAGER_INACTIVE, managerTaskRouting, type ManagerEngineDeps } from '../managers/engine.ts';
+import { describeAction, ensureManagerShim, ManagerEngine, MANAGER_INACTIVE, managerTaskRouting, type ManagerEngineDeps } from '../managers/engine.ts';
+import { wireRoutineManager } from './routine-manager-wiring.ts';
 import { answerDecision, forYouActionLine, ForYouActionLog } from '../managers/for-you-history.ts';
 import { cachedColdRunsReader, type ManagerProjectSource } from '../managers/snapshot.ts';
 import { ManagerStore } from '../managers/store.ts';
@@ -109,7 +110,7 @@ import { REVIEW_WORKFLOW } from '../managers/pr-review.ts';
 import { routeSay } from '../managers/say-route.ts';
 import { cachedGoalPrContext } from '../managers/goal-prs.ts';
 import { goalRunRefs, managerJobCostOf, managerJobTurns, readProjectAutomationsFromDisk, resolveGoalTasks } from '../managers/routines.ts';
-import { createReviewApproval, FORGE_QUEUED_AT_HEADER, proveDesktopReviewListener, reviewApprovalError, REVIEW_COCKPIT_ERROR } from './review-approval.ts';
+import { createReviewApproval, FORGE_QUEUED_AT_HEADER, proveDesktopReviewListener, reviewActionTarget, reviewApprovalError, REVIEW_COCKPIT_ERROR, type ReviewTarget } from './review-approval.ts';
 import { createReviewPublishReceipts, unconfirmedReviewReceiptIds, type ApprovedReview, type ReviewReceiptScope, type ReviseCard, type RevisionStart } from '../managers/review-publish-receipts.ts';
 import {
   createReviewPublishTask, hasReviewPublishRemote, matchingReviewers, matchesReviewPublishState,
@@ -2134,6 +2135,7 @@ export function createAppParts(deps: ServerDeps) {
     previewSecret: deps.devReviewSecret,
     previewOnly: isLocalReviewTrial,
     hosted: () => !isLocallyDeployed(),
+    hostedForge: (prUrl) => reviewPostingTask.canRead(prUrl),
   });
 
   const readForgeProjectRegistration = (id: string) => {
@@ -6880,9 +6882,25 @@ export function createAppParts(deps: ServerDeps) {
     })
 
     .post('/runs/:id/review-receipts/:requestId', paramZodValidator(taskReviewReceiptParamSchema), jsonZodValidator(goalReviewReceiptInputSchema), async (c) => {
-      const authorize = await reviewApproval.authority(c);
-      if (!authorize) return c.json({ error: REVIEW_COCKPIT_ERROR }, 403);
       const input = c.req.valid('json');
+      const { id: runId, requestId: askId } = c.req.valid('param');
+      // A hosted check reads the card's own stored PR, never a URL from the request body.
+      const storedAsk = () => {
+        const run = c.get('project').store.getRun(runId);
+        const ask = run?.asks?.find((row) => row.requestId === askId);
+        return run && ask ? { run, ask } : undefined;
+      };
+      const authorize = await reviewApproval.authority(c, reviewActionTarget(input, {
+        receiptPrUrl: () => storedAsk()?.ask.reviewPublication?.receipt.prUrl,
+        cardPrUrl: async () => {
+          const stored = storedAsk();
+          if (!stored) return undefined;
+          const project = c.get('project');
+          const projectId = project === bootContext ? await resolveBootProject() : project.id;
+          return (stored.ask.preview ?? await readTaskDrafts(projectId, project.dataDir, stored.run, stored.ask))?.prUrl;
+        },
+      }));
+      if (!authorize) return c.json({ error: REVIEW_COCKPIT_ERROR }, 403);
       const refusal = reviewApprovalError(authorize, input);
       if (refusal) return c.json({ error: refusal }, 403);
       const project = c.get('project');
@@ -8662,7 +8680,14 @@ export function createAppParts(deps: ServerDeps) {
     return resolveForge(await getRepoInfo(root), liveInTrial)
       ?? (process.env.CEZ_DRY_RUN === '1' && !liveInTrial ? createGithubDriver(root, { host: 'github.com', owner: 'mock', repo: 'repo' }) : null);
   };
-  const canWriteForge = (c: Context) => reviewApproval.canWrite(c);
+  const canWriteForge = (c: Context, prUrl?: ReviewTarget) => reviewApproval.canWrite(c, prUrl);
+  // The merge panel's PR, from the project's own remote: a hosted check never reads a client-chosen URL.
+  // Same remote `mergeForge` merges through; move both together if the merge route adopts resolveTaskRemotes.
+  const projectPrUrl = async (root: string, number: number) => {
+    const remote = (await getRepoInfo(root))?.remote;
+    const parsed = remote ? parseRemote(remote) : null;
+    return parsed ? `https://${parsed.host}/${parsed.owner}/${parsed.repo}/pull/${number}` : undefined;
+  };
   const prChangesParams = z.object({ number: z.coerce.number().int().positive().safe() });
   const prChangesQuery = z.object({ refresh: queryValue.refine((v) => v === undefined || v === '1') });
   // Serialize validation and persistence per project: a slow Connect cannot resurrect a
@@ -9151,7 +9176,7 @@ export function createAppParts(deps: ServerDeps) {
       paramZodValidator(mergeNumberParams, { message: 'invalid pull request number' }),
       jsonZodValidator(githubMergeInputSchema, { message: 'invalid merge request' }),
       async (c) => {
-        if (!await canWriteForge(c)) return c.json({ error: 'Your computer is unavailable to merge this pull request.' }, 403);
+        if (!await canWriteForge(c, () => projectPrUrl(c.get('project').root, c.req.valid('param').number))) return c.json({ error: 'Your computer is unavailable to merge this pull request.' }, 403);
         if (isLocalReviewTrial() && !trialMerge()) return c.json({ error: 'Merging is unavailable in this preview.' }, 409);
         const project = c.get('project');
         const repoRoot = project.root;
@@ -11141,6 +11166,15 @@ export function createAppParts(deps: ServerDeps) {
       trial: trialMode,
       followsTask: (projectId, runId, rootRunId) => managerEngine.followsTask(projectId, runId, rootRunId),
     });
+    // A routine's agent reaches the manager it serves through `cez-manager`, like that manager's job turn.
+    const offRoutine = wireRoutineManager(project, {
+      managersOn: () => capabilities().managers !== false,
+      projectId: () => (project === bootContext ? bootProjectCache ?? bootProjectFallback ?? project.id : project.id),
+      goalServing: (projectId, automationId) => managerEngine.goalServing(projectId, automationId),
+      managerExists: (managerId) => managerStore.get(managerId) !== undefined,
+      ensureShim: ensureManagerShim,
+      token: (managerId, runId, live) => managerEngine.routineToken(managerId, runId, live),
+    });
     const off = watchTaskReports({
       projectId: () => (project === bootContext ? resolveBootProject() : project.id),
       dataDir: project.dataDir,
@@ -11150,6 +11184,7 @@ export function createAppParts(deps: ServerDeps) {
     });
     return () => {
       offUnmarked();
+      offRoutine();
       off();
     };
   };
@@ -11164,7 +11199,8 @@ export function createAppParts(deps: ServerDeps) {
 
   const requireManagers = async (c: Context, next: Next) => {
     if (!capabilities().managers) return c.json({ error: MANAGERS_OFF }, 409);
-    await next();
+    // The caller's turn token stays in scope, so a tool can tell a routine's task from the user.
+    await managerEngine.withRequestToken(c.req.header(MANAGER_TURN_TOKEN_HEADER), () => next());
   };
   const MANAGER_NOT_FOUND = { error: 'manager not found' } as const;
   /** A deleted job's conversion state lives in its host project only; drop it with the host claim. */
@@ -11284,12 +11320,18 @@ export function createAppParts(deps: ServerDeps) {
     })
     .post('/workspace/managers/:id/review-receipts/:messageId', paramZodValidator(managerReviewReceiptParamSchema), jsonZodValidator(goalReviewReceiptInputSchema), async (c) => {
       const { id, messageId } = c.req.valid('param');
-      const authorize = await reviewApproval.authority(c);
+      const input = c.req.valid('json');
+      const stored = managerStore.message(id, messageId);
+      // A hosted check reads the card's own stored PR, never a URL from the request body.
+      const authorize = await reviewApproval.authority(c, reviewActionTarget(input, {
+        receiptPrUrl: () => stored?.kind === 'assistant' ? stored.reviewPublishReceipt?.prUrl : undefined,
+        cardPrUrl: async () => stored?.kind === 'assistant'
+          ? (await managerEngine.withStoredDrafts(id, [stored]))[0]?.ask?.preview?.prUrl : undefined,
+      }));
       if (!authorize) {
         return c.json({ error: REVIEW_COCKPIT_ERROR }, 403);
       }
       if (!managerStore.get(id)) return c.json(MANAGER_NOT_FOUND, 404);
-      const input = c.req.valid('json');
       const refusal = reviewApprovalError(authorize, input);
       if (refusal) return c.json({ error: refusal }, 403);
       const result = await reviewReceipts.mutate({ managerId: id, messageId }, input, authorize);
@@ -11381,10 +11423,12 @@ export function createAppParts(deps: ServerDeps) {
     // The one route that performs a proposal. The agent's tools below can only create them.
     .post('/workspace/managers/:id/actions/:actionId/decision', paramZodValidator(managerActionParamSchema), jsonZodValidator(managerActionDecisionInputSchema), async (c) => {
       const { id, actionId } = c.req.valid('param');
+      // A decision is the user's: an agent that keeps its turn or routine token cannot approve its own card.
+      if (c.req.header(MANAGER_TURN_TOKEN_HEADER) !== undefined) return c.json({ error: 'Only the user can decide a card.' }, 403);
       const { decision, onlyIfStale, choice, proposalChoice, mergeMethod, mergeHeadSha, mergePrUrl, forYou } = c.req.valid('json');
       const message = managerStore.message(id, actionId);
       if (message?.kind === 'action' && message.action.type === 'merge-pr' && decision === 'approve') {
-        if (!await canWriteForge(c)) return c.json({ error: 'Your computer is unavailable to merge this pull request.' }, 403);
+        if (!await canWriteForge(c, message.action.prUrl)) return c.json({ error: 'Your computer is unavailable to merge this pull request.' }, 403);
         if (isLocalReviewTrial() && !trialMerge()) return c.json({ error: 'Merging is unavailable in this preview.' }, 409);
         if (!mergeMethod) return c.json({ error: 'Choose a merge method.' }, 400);
         if ((mergeHeadSha !== undefined && message.action.headSha !== mergeHeadSha)
@@ -11408,7 +11452,7 @@ export function createAppParts(deps: ServerDeps) {
       // A start or Try again that leaves the field out keeps the card's earlier choice: gate on the effective one.
       const card = managerStore.message(id, actionId);
       const merges = input.mergeWhenResolved ?? (card?.kind === 'action' && card.resolveConflicts?.mergeWhenResolved === true);
-      if (merges && !await canWriteForge(c)) return c.json({ error: 'Your computer is unavailable to merge this pull request.' }, 403);
+      if (merges && !await canWriteForge(c, card?.kind === 'action' && card.action.type === 'merge-pr' ? card.action.prUrl : undefined)) return c.json({ error: 'Your computer is unavailable to merge this pull request.' }, 403);
       const outcome = await managerEngine.resolveConflicts(id, actionId, input);
       return 'error' in outcome ? c.json({ error: outcome.error }, outcome.status) : c.json(outcome);
     })
@@ -11493,9 +11537,9 @@ export function createAppParts(deps: ServerDeps) {
       const input = c.req.valid('json');
       const turnToken = c.req.header(MANAGER_TURN_TOKEN_HEADER);
       // Only the manager's own running turn may merge on proposing; anything else (a cockpit Propose merge, a terminal
-      // call, a stale token) puts the card in the chat, held for the user's approval, which runs the device check.
+      // call, a stale token, a routine's task) puts the card in the chat, held for the user's approval, which runs the device check.
       const turn = managerEngine.callerTurn(id, turnToken);
-      const holdAutoMerge = input.action.type === 'merge-pr' && (turn === undefined || turn === 'ended') ? 'Approve this merge in the cockpit' : undefined;
+      const holdAutoMerge = input.action.type === 'merge-pr' && (turn === undefined || turn === 'ended' || turn === 'routine') ? 'Approve this merge in the cockpit' : undefined;
       const proposed = await managerEngine.propose(id, input, turnToken, holdAutoMerge ? { holdAutoMerge } : undefined);
       return 'error' in proposed ? c.json({ error: proposed.error }, proposed.status) : c.json(proposed, 201);
     })
@@ -11507,7 +11551,7 @@ export function createAppParts(deps: ServerDeps) {
     })
     .delete('/workspace/managers/:id/jobs/:jobId', paramZodValidator(managerJobParamSchema), async (c) => {
       const { id, jobId } = c.req.valid('param');
-      const removed = await managerEngine.removeJob(id, jobId);
+      const removed = await managerEngine.removeJob(id, jobId, c.req.header(MANAGER_TURN_TOKEN_HEADER));
       if (!('error' in removed)) await forgetJobConversions(id, [jobId]).catch(() => {});
       return 'error' in removed ? c.json({ error: removed.error }, removed.status) : c.json(removed);
     });
