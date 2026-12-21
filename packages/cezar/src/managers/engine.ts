@@ -151,6 +151,7 @@ import { classifyManagerFailure, failureCause, managerFailureMessage, retryPlan,
 import { placeholderIn, placeholderRefusal, withForwarded, withRecoveredDraftMapping } from './forward.ts';
 import {
   canonicalJson,
+  claudeAiConnectorsLoaded,
   CONNECTOR_UNAVAILABLE,
   connectorAllowRules,
   connectorCallFence,
@@ -160,6 +161,7 @@ import {
   connectorPromptSection,
   connectorToolName,
   hasConnectorGrant,
+  isClaudeAiConnector,
   observeConnectors,
   type ObservedConnectors,
 } from './connectors.ts';
@@ -262,6 +264,8 @@ export interface ManagerEngineDeps {
    *  settings filter on (spec 2026-11-20-phone-notifications-inbox); no text reaches a push. */
   pushSignal?: (managerId: string, kind: AttentionKind) => void;
   runnerFor?: (runner: RunnerId) => AgentRunner;
+  /** Pause before asking again while claude.ai connectors load; tests shorten it. */
+  connectorLoadWaitMs?: number;
   /** Usage telemetry (docs/telemetry.md); absent sends nothing. Consent is the sender's to check. */
   telemetry?: ManagerTelemetry;
   now?: () => number;
@@ -639,6 +643,10 @@ const CONNECTORS_CLAUDE_ONLY = 'Only a Claude Code manager can use connectors: C
 /** A probe needs only Claude's `system/init`; an approved call gets one tool call's worth of time. */
 const CONNECTOR_PROBE_LIMIT_MS = 60_000;
 const CONNECTOR_CALL_LIMIT_MS = 5 * 60_000;
+/** claude.ai connectors arrived 2–9 s after a session started (Claude Code 2.1.353). */
+const CONNECTOR_LOAD_WAIT_MS = 5_000;
+const CONNECTOR_LOAD_RETRIES = 2;
+const PROBE_PROMPT = 'Reply with OK.';
 
 type ConnectorCall = Extract<ManagerActionRequest, { type: 'connector-call' }>;
 type SplitAction = Extract<ManagerActionRequest, { type: 'split' }>;
@@ -3169,7 +3177,8 @@ export class ManagerEngine {
 
   /** The goal a task the manager starts joins: `goalId`, else the goal chat this turn replies in; `noGoal` none. */
   private taskGoal(id: string, input: { goalId?: string; noGoal?: boolean; approved?: string } = {}): Goal | undefined | ManagerRefusal {
-    const kept = this.keepsUserWorkInGoal(id, input);
+    // Only the filing fields: a create input's `task` is its objective text, not a task to move.
+    const kept = this.keepsUserWorkInGoal(id, { goalId: input.goalId, noGoal: input.noGoal, approved: input.approved });
     if (kept) return kept;
     const goal = this.goalFor(id, input);
     if (goal || input.noGoal || input.goalId !== undefined) return goal;
@@ -3208,6 +3217,10 @@ export class ManagerEngine {
     const here = active?.kind === 'chat' ? active.goalId : undefined;
     if (!here || !active?.messageIds?.length) return undefined;
     if (!input.noGoal && (input.goalId === undefined || input.goalId === here)) return undefined;
+    // A goal this turn created for the user's message is where they asked the work to go: no split card too.
+    // Only for work this turn started; a task already in the goal still needs the card (#2616).
+    const startedNow = !input.task || Boolean(active.startedGoalTasks?.some((t) => t.projectId === input.task!.projectId && t.runId === input.task!.runId));
+    if (!input.noGoal && input.goalId !== undefined && startedNow && active.createdGoalBriefs?.has(input.goalId)) return undefined;
     if (input.approved !== undefined) {
       if (this.approvesMove(id, here, active.messageIds, { ...input, approved: input.approved })) return undefined;
       return { error: `--approved ${input.approved} is not a split card the user approved for this move, or a question they answered in this turn`, status: 403 };
@@ -3312,10 +3325,12 @@ export class ManagerEngine {
   /** Files the task under `goal`; a line for the agent when it could not. */
   private fileUnderGoal(id: string, goal: Goal | undefined, projectId: string, runId: string, job?: GoalTaskRef['job'], title?: string): string | undefined {
     if (!goal || !this.deps.goalsStore) return undefined;
+    // A re-link is not new work this turn: recording it would let it leave without a card (#2616).
+    const already = goal.taskRefs.some((ref) => ref.projectId === projectId && ref.runId === runId);
     const linked = this.deps.goalsStore.linkTask(id, goal.id, { projectId, runId }, this.iso(), job);
     if (!linked) return `not filed under goal ${goal.id}: it is gone`;
     if ('error' in linked) return `not filed under goal “${goal.title}”: ${linked.error}`;
-    this.recordStartedGoalTask(id, goal.id, { projectId, runId, ...(title ? { title } : {}) });
+    if (!already) this.recordStartedGoalTask(id, goal.id, { projectId, runId, ...(title ? { title } : {}) });
     return undefined;
   }
 
@@ -3347,7 +3362,7 @@ export class ManagerEngine {
     if (!linked) return { error: `no goal ${input.goalId} in this workspace`, status: 404 };
     if ('error' in linked) return { error: linked.error, status: linked.status };
     const linkedRun = scope.source?.runs().find((run) => run.id === input.runId);
-    this.recordStartedGoalTask(id, goal.id, { projectId: input.projectId, runId: input.runId, ...(linkedRun?.title ? { title: linkedRun.title } : {}) });
+    if (!(inHere && goal.id === here)) this.recordStartedGoalTask(id, goal.id, { projectId: input.projectId, runId: input.runId, ...(linkedRun?.title ? { title: linkedRun.title } : {}) });
     this.landTurnWork(id, token, goal, { task: { projectId: input.projectId, runId: input.runId } });
     return { goal: { id: goal.id, title: goal.title }, linked: true };
   }
@@ -4770,6 +4785,8 @@ export class ManagerEngine {
     const profile = await resolveProfileEnvForRoot(undefined, runner, manager.agentProfile);
     let session: AgentSession | undefined;
     let seen = false;
+    let retried = false;
+    let again: NodeJS.Timeout | undefined;
     const stop = () => {
       if (!session) return;
       if (session.hardStop) session.hardStop();
@@ -4777,23 +4794,33 @@ export class ManagerEngine {
     };
     try {
       session = (this.deps.runnerFor ?? createRunner)(runner).startSession({
-        userPrompt: 'Reply with OK.',
+        userPrompt: PROBE_PROMPT,
         // A connector probe: it answers nothing the user reads, so nothing can steer it.
         globalInstructions: false,
         cwd: this.deps.store.workdir(id),
         allowedTools: [],
         env: { ...profile.env, CEZ_MANAGER_ID: id },
       }, (event) => {
+        if (event.type === 'turn-end') {
+          // The claude.ai list was still loading: one more init, once it had time to arrive.
+          if (!seen && !retried) {
+            retried = true;
+            again = setTimeout(() => { if (!session?.sendMessage([{ type: 'text', text: PROBE_PROMPT }])) stop(); }, this.deps.connectorLoadWaitMs ?? CONNECTOR_LOAD_WAIT_MS);
+            again.unref?.();
+          } else stop();
+          return;
+        }
         if (event.type !== 'mcp-servers') return;
         this.observeConnectors(id, event);
+        if (!retried && !claudeAiConnectorsLoaded(event)) return;
         seen = true;
         stop();
-      }, { autoEndAfterFirstTurn: true });
+      });
       // An init that arrived before `session` was assigned could not stop it.
       if (seen) stop();
       const limit = setTimeout(stop, CONNECTOR_PROBE_LIMIT_MS);
       limit.unref?.();
-      await session.result.catch(() => undefined).finally(() => clearTimeout(limit));
+      await session.result.catch(() => undefined).finally(() => { clearTimeout(limit); clearTimeout(again); });
     } catch (error) {
       console.warn(`[cezar] manager ${id} connector probe: ${error instanceof Error ? error.message : String(error)}`);
     }
@@ -4821,6 +4848,9 @@ export class ManagerEngine {
     const inputs = new Map<string, unknown>();
     const results: Array<{ input: unknown; result: string; isError: boolean }> = [];
     let gone = false;
+    let loading = false;
+    let retries = 0;
+    let again: NodeJS.Timeout | undefined;
     let text = '';
     let error: string | undefined;
     let session: AgentSession | undefined;
@@ -4829,10 +4859,11 @@ export class ManagerEngine {
       if (session.hardStop) session.hardStop();
       else session.interrupt();
     };
+    const prompt = connectorCallPrompt(tool, action.args);
     try {
       session = (this.deps.runnerFor ?? createRunner)(runner).startSession({
         systemPrompt: 'You run one tool call the user approved in cezar, exactly as approved, and nothing else.',
-        userPrompt: connectorCallPrompt(tool, action.args),
+        userPrompt: prompt,
         // The user approved this exact call; instructions must not rewrite it after the fact.
         globalInstructions: false,
         cwd: store.workdir(id),
@@ -4844,13 +4875,26 @@ export class ManagerEngine {
         switch (event.type) {
           case 'mcp-servers': {
             const server = this.observeConnectors(id, event)?.servers.find((candidate) => candidate.key === action.connector);
-            // `pending` may still connect within the session; anything else will not.
-            if (!server || (server.status !== 'pending' && (server.status !== 'connected' || !event.tools.includes(tool)))) {
+            const ready = server?.status === 'connected' && event.tools.includes(tool);
+            // `pending`, or a claude.ai list not loaded yet, may still connect; anything else will not.
+            loading = !ready && (server?.status === 'pending' || (isClaudeAiConnector(action.connector) && !claudeAiConnectorsLoaded(event)));
+            if (!ready && !loading) {
               gone = true;
               stop();
             }
             break;
           }
+          case 'turn-end':
+            // Ask again once the connector had time to load; the fence still allows only one call.
+            if (loading && results.length === 0 && retries < CONNECTOR_LOAD_RETRIES) {
+              retries += 1;
+              again = setTimeout(() => {
+                text = '';
+                if (!session?.sendMessage([{ type: 'text', text: prompt }])) stop();
+              }, this.deps.connectorLoadWaitMs ?? CONNECTOR_LOAD_WAIT_MS);
+              again.unref?.();
+            } else session?.end();
+            break;
           case 'tool-call':
             if (event.tool === tool) inputs.set(event.id, event.input);
             break;
@@ -4866,13 +4910,13 @@ export class ManagerEngine {
           default:
             break;
         }
-      }, { autoEndAfterFirstTurn: true });
+      });
       if (gone) stop();
       const limit = setTimeout(stop, CONNECTOR_CALL_LIMIT_MS);
       limit.unref?.();
       await session.result.catch((cause) => {
         error ??= cause instanceof Error ? cause.message : String(cause);
-      }).finally(() => clearTimeout(limit));
+      }).finally(() => { clearTimeout(limit); clearTimeout(again); });
     } finally {
       fence.cleanup();
     }
@@ -5299,12 +5343,14 @@ export class ManagerEngine {
     const prefix = `/p/${encodeURIComponent(input.projectId)}`;
     // Keep one review task and one fix task per pull request: if this request starts a review or
     // fix for a PR that already has a matching non-archived/non-failed/non-cancelled task, continue
-    // that existing task instead of creating a duplicate.
-    if (!retry && !input.dispatch && !user) {
-      const prTask = classifyPrTaskKind(workflowName, input.title, input.task ?? composed.text);
-      const existing = prTask
-        ? findExistingPrTask(scope.source?.runs() ?? [], prTask.prNumber, prTask.kind, readOnly)
+    // that existing task instead of creating a duplicate. `new` opts out; a merged or closed PR never continues.
+    if (!retry && !input.dispatch && !user && !input.new) {
+      const prTask = classifyPrTaskKind(workflowName, input.title, input.task ?? composed.text, input.pr, readOnly);
+      const runs = scope.source?.runs() ?? [];
+      const candidate = prTask && !prKnownEnded(runs, prTask.prNumber)
+        ? findExistingPrTask(runs, prTask.prNumber, prTask.kind, readOnly)
         : undefined;
+      const existing = candidate && prTask && !(await this.prStateOf(input.projectId, prTask.prNumber)) ? candidate : undefined;
       if (prTask && existing) {
         const requestedAt = this.iso();
         const msgBody = { text: composed.text, ...(forward && forward.images.length > 0 ? { images: forward.images } : {}) };
@@ -5331,7 +5377,8 @@ export class ManagerEngine {
             projectId: input.projectId,
             runId: existing.id,
             ...(forward ? { forwarded: forward.forwarded } : {}),
-            ...filed(existing.id, `Continued existing ${prTask.kind} task for PR #${prTask.prNumber} (${existing.id})`, requestedAt, existing.title ?? input.title?.trim()),
+            continued: { kind: prTask.kind, prNumber: prTask.prNumber },
+            ...filed(existing.id, `Continued existing ${prTask.kind} task for PR #${prTask.prNumber} (${existing.id}) instead of creating a new task; pass --new to start a fresh one`, requestedAt, existing.title ?? input.title?.trim()),
           };
         }
       }
@@ -5354,6 +5401,7 @@ export class ManagerEngine {
         ...(effectiveModel ? { model: effectiveModel } : {}),
         ...(carried.effort ? { reasoningEffort: carried.effort } : {}),
         ...(dispatch ? { dispatch: {} } : {}),
+        ...(input.pr !== undefined ? { pr: input.pr } : {}),
         startedByManager: {
           id: scope.manager.id,
           name: scope.manager.name,
@@ -5704,13 +5752,13 @@ export class ManagerEngine {
   }
 
   /** Checked against the forge now, so a card never offers a merge that was already impossible. */
-  private async stampAction(id: string, action: ManagerActionRequest): Promise<ManagerActionRequest | ManagerRefusal> {
+  private async stampAction(id: string, action: ManagerActionRequest, turnToken?: string): Promise<ManagerActionRequest | ManagerRefusal> {
     if (action.type === 'add-job' && action.goalId && !this.deps.goalsStore?.get(id, action.goalId)) {
       return { error: `no goal ${action.goalId} in this workspace`, status: 404 };
     }
     if (action.type === 'add-job' || action.type === 'goal-proposal' || action.type === 'complete-goal') return action;
     if (action.type === 'cleanup-goals') return this.stampCleanupGoals(id, action);
-    if (action.type === 'split') return this.stampSplit(id, action);
+    if (action.type === 'split') return this.stampSplit(id, action, turnToken);
     if (action.type === 'handoff') {
       const manager = this.deps.store.get(id);
       return manager ? this.stampHandoff(id, manager, action) : { error: 'manager not found', status: 404 };
@@ -5954,7 +6002,7 @@ export class ManagerEngine {
   }
 
   /** The goals a split names must exist now; the card shows their titles as they are. */
-  private stampSplit(id: string, action: SplitAction): SplitAction | ManagerRefusal {
+  private stampSplit(id: string, action: SplitAction, turnToken?: string): SplitAction | ManagerRefusal {
     const goals = this.deps.goalsStore;
     const from = goals?.get(id, action.goalId);
     if (!goals || !from) return { error: 'goal not found', status: 404 };
@@ -5962,7 +6010,20 @@ export class ManagerEngine {
     if (action.targetGoalId !== undefined && (!target || target.id === from.id || target.status === 'done')) return { error: 'the target goal is not an active goal', status: 409 };
     if ((action.projectId === undefined) !== (action.runId === undefined)) return { error: 'a task is named by both projectId and runId', status: 400 };
     if (action.projectId === undefined && !action.text?.trim()) return { error: 'a split names a task or the text it is about', status: 400 };
-    return { ...action, goalTitle: from.title, ...(target ? { targetTitle: target.title } : {}) };
+    const { turnGoalId: _client, ...rest } = action;
+    const turnGoalId = action.targetGoalId === undefined ? this.turnCreatedGoal(id, action.title, turnToken) : undefined;
+    return { ...rest, goalTitle: from.title, ...(target ? { targetTitle: target.title } : {}), ...(turnGoalId ? { turnGoalId } : {}) };
+  }
+
+  /** The goal the calling turn created under `title` (`goal create`), never one made any other way. */
+  private turnCreatedGoal(id: string, title: string, turnToken: string | undefined): string | undefined {
+    const active = this.runtimes.get(id)?.active;
+    if (!turnToken || !active || active.token !== turnToken || !active.createdGoalBriefs) return undefined;
+    const wanted = title.trim().toLowerCase();
+    for (const [goalId, brief] of active.createdGoalBriefs) {
+      if (brief.goalTitle.trim().toLowerCase() === wanted) return goalId;
+    }
+    return undefined;
   }
 
   /** An approved split: a new goal, or the target goal, takes the task (or the message) over. */
@@ -5973,9 +6034,14 @@ export class ManagerEngine {
     const how = choice ?? (action.targetGoalId !== undefined ? 'move' : 'own-goal');
     const at = this.iso();
     let to: Goal | undefined;
+    // The turn that raised the card already created this goal and opened it with the request: take it, never a twin.
+    const reused = how === 'own-goal' ? this.splitTwin(id, action, from.id) : undefined;
     if (how === 'own-goal') {
-      to = goals.create(id, { title: action.title, kind: 'once', purpose: `Split out of “${from.title}”.`, ...(from.projects?.length ? { projects: from.projects } : {}) }, at);
-      this.publishGoal(id, to.id, { id: randomUUID(), seq: goals.nextSeq(id, to.id), at, kind: 'notice', text: `Split out of “${from.title}”.` }, true);
+      to = reused;
+      if (!to) {
+        to = goals.create(id, { title: action.title, kind: 'once', purpose: `Split out of “${from.title}”.`, ...(from.projects?.length ? { projects: from.projects } : {}) }, at);
+        this.publishGoal(id, to.id, { id: randomUUID(), seq: goals.nextSeq(id, to.id), at, kind: 'notice', text: `Split out of “${from.title}”.` }, true);
+      }
     } else {
       to = action.targetGoalId === undefined ? undefined : goals.get(id, action.targetGoalId);
       if (!to || to.status === 'done') return { ok: false, result: 'The goal to move it to is no longer active.' };
@@ -5984,7 +6050,7 @@ export class ManagerEngine {
       // One goal per task: linking it to the new goal unlinks it here.
       const linked = goals.linkTask(id, to.id, { projectId: action.projectId, runId: action.runId }, at);
       if (!linked || 'error' in linked) return { ok: false, result: linked ? linked.error : 'That goal is gone.' };
-      if (how === 'own-goal') {
+      if (how === 'own-goal' && !reused) {
         // The moved run's own title: `action.title` names the new goal (#2779 review).
         const runTitle = sources?.find((source) => source.id === action.projectId)?.runs().find((run) => run.id === action.runId)?.title?.trim();
         const startedTasks = [{ projectId: action.projectId, runId: action.runId, ...(runTitle ? { title: runTitle.slice(0, 200) } : {}) }];
@@ -6003,12 +6069,23 @@ export class ManagerEngine {
         }, true);
       }
     } else if (action.text?.trim()) {
-      const sent = this.sendGoalMessage(id, to.id, action.text);
-      if (!('kind' in sent)) return { ok: false, result: sent.error };
+      // A reused goal already opens with the request (`goalCreatedByTurn`): answer that message, never post it twice.
+      const opening = reused && goals.messages(id, to.id).messages.find((message) => message.kind === 'user');
+      if (opening) this.enqueue(id, { kind: 'chat', goalId: to.id, text: action.text, images: [], paths: [], messageIds: [opening.id] });
+      else {
+        const sent = this.sendGoalMessage(id, to.id, action.text);
+        if (!('kind' in sent)) return { ok: false, result: sent.error };
+      }
     }
     const done = how === 'own-goal' ? `Made it its own goal: “${to.title}”.` : `Moved it to “${to.title}”.`;
     this.publishGoal(id, from.id, { id: randomUUID(), seq: goals.nextSeq(id, from.id), at, kind: 'notice', text: done, goalLink: { workspaceId: id, goalId: to.id } }, true);
     return { ok: true, result: done };
+  }
+
+  /** The goal the proposing turn created for this split (`turnGoalId`), while it is still empty and open. */
+  private splitTwin(id: string, action: SplitAction, fromId: string): Goal | undefined {
+    const goal = action.turnGoalId === undefined ? undefined : this.deps.goalsStore?.get(id, action.turnGoalId);
+    return goal && goal.id !== fromId && goal.status !== 'done' && goal.taskRefs.length === 0 ? goal : undefined;
   }
 
   /** Whether a workspace can start write work in a project: connected to it, and not read-only there. */
@@ -6278,7 +6355,7 @@ export class ManagerEngine {
       }
       if ((await this.runnerOf(scope.manager)) !== 'claude') return { error: CONNECTORS_CLAUDE_ONLY, status: 409 };
     }
-    const stamped = await this.stampAction(id, input.action);
+    const stamped = await this.stampAction(id, input.action, turnToken);
     if ('error' in stamped) return stamped;
     const action: ManagerActionRequest = stamped.type === 'merge-pr' && stamped.goalId && this.deps.goalsStore && !this.deps.goalsStore.get(id, stamped.goalId)
       ? (() => { const { goalId: _unknown, ...rest } = stamped; return rest; })()
@@ -6314,6 +6391,14 @@ export class ManagerEngine {
     }
     const same = (other: ManagerActionRequest) => actionKey(other) === actionKey(action) && sameMethod(other, action);
     const pending = this.deps.store.messages(id).find((message) => message.kind === 'action' && message.status === 'pending' && same(message.action));
+    if (pending?.kind === 'action' && action.type === 'split' && pending.action.type === 'split' && action.turnGoalId !== undefined && pending.action.turnGoalId !== action.turnGoalId
+      && pending.action.title.trim().toLowerCase() === action.title.trim().toLowerCase()) {
+      // A repeat split from the turn that created its goal: the waiting card learns which goal that is.
+      // Only under the card's own title: the user approves that title, never another goal's.
+      this.publish(id, { ...pending, action: { ...pending.action, turnGoalId: action.turnGoalId } }, true);
+      this.emitChange(id);
+      return { actionId: pending.id, status: 'pending' };
+    }
     if (pending) {
       if (pending.kind === 'action' && action.type === 'merge-pr' && pending.action.type === 'merge-pr') {
         // A user turn re-homes the card and moves it to the bottom of the goal thread (`at`).
@@ -7580,27 +7665,70 @@ async function someAsync<T>(items: T[], test: (item: T) => Promise<boolean>): Pr
   return false;
 }
 
-const PR_FIX_HEAD_RE = /\b(?:fix(?:es|ed|ing)?|address(?:es|ed|ing)?\s+(?:review|findings|comments)|follow-?up|rebase(?:d|s|ing)?|resolve\s+conflicts?|autofix)\b/i;
-const PR_REVIEW_HEAD_RE = /\b(?:re-?)?review(?:s|ed|ing)?\b/i;
+// An explicit PR reference: a URL, a `[[pr:…]]` chip, or "PR #N"/"pull request #N" — never a bare "#N".
+const PR_REF = String.raw`(?:\[\[pr:[^\]/\s]+\/(\d+)\]\]|https?:\/\/\S+?\/pull\/(\d+)|\b(?:PR|pull\s+request)\s*#?\s*(\d+)\b)`;
+// The verb must act ON the PR ("fix findings on PR #12", "rebase PR #12"), not cite it ("fix a bug from PR #12").
+const onPr = (verbs: string) =>
+  new RegExp(String.raw`\b(?:${verbs})\b\s+(?:[^\n.;]*?\b(?:on|for|to|of)\s+)?(?:the\s+)?${PR_REF}`, 'i');
+const FIX_VERBS = String.raw`fix(?:es|ed|ing)?|address(?:es|ed|ing)?|follow-?up|rebase(?:d|s|ing)?|resolve(?:s|d)?\s+(?:the\s+)?conflicts?|autofix`;
+// Not the noun in "Review comments/feedback on PR #12", which asks for a fix. "fixes" stays out:
+// "Re-review fixes on PR #12" is a review.
+const REVIEW_VERBS = String.raw`(?:re-?)?review(?:s|ed|ing)?\b(?!\s+(?:comments?|feedback|findings|notes)\b)`;
+const PR_FIX_TARGET_RE = onPr(FIX_VERBS);
+const PR_REVIEW_TARGET_RE = onPr(REVIEW_VERBS);
+// "Review" decides only as the verb leading a line ("Review the fix for PR #12"); as a noun
+// ("Apply review feedback", "Code review fixes for PR #12") the request stays a fix.
+const LEADING_REVIEW_RE = new RegExp(String.raw`^\s*(?:please\s+)?${REVIEW_VERBS}\b`, 'im');
+const PR_REF_RE = new RegExp(PR_REF, 'i');
 
-/** Detect whether a task request is a PR review or PR fix tied to a single PR number. */
+const refNumber = (match: RegExpExecArray | null): number | undefined => {
+  const n = Number(match?.slice(1).find((group) => group !== undefined));
+  return Number.isSafeInteger(n) && n > 0 ? n : undefined;
+};
+
+// A read-only task counts as a review: a read-only manager can only start `quick-task`, and such a task never opened the PR.
+const isReviewWorkflowRun = (run: RunRecord): boolean =>
+  /review/i.test(run.workflow) || run.dispatch?.kind === 'review' || run.enforceReadOnly === true;
+
+// Caps the line the lazy target regexes scan, which grow quadratically with it.
+const HEAD_LIMIT = 500;
+
+/**
+ * Whether a task request is a review or fix OF one PR, so it may continue that PR's task. Only an
+ * explicit target counts (`pr`, or the title/first line acting on a PR reference): a number cited in
+ * the brief's prose never does.
+ */
 export function classifyPrTaskKind(
   workflowName: string,
   title: string | undefined,
   task: string,
+  pr?: number,
+  readOnly = false,
 ): { kind: 'review' | 'fix'; prNumber: number } | undefined {
+  // A review workflow's objective is the PR, so any reference in the head names it.
+  const reviewWorkflow = /review/i.test(workflowName);
   const firstLine = task.split(/\r?\n/, 1)[0] ?? '';
-  const head = `${title ?? ''}\n${firstLine}`;
-  const prNumber = extractPrNumber(head) ?? extractPrNumber(task);
-  if (prNumber === undefined) return undefined;
-  if (/review/i.test(workflowName)) return { kind: 'review', prNumber };
-  if (PR_FIX_HEAD_RE.test(head)) return { kind: 'fix', prNumber };
-  if (PR_REVIEW_HEAD_RE.test(head)) return { kind: 'review', prNumber };
-  return undefined;
+  const head = `${(title ?? '').slice(0, HEAD_LIMIT)}\n${firstLine.slice(0, HEAD_LIMIT)}`;
+  const leadsWithReview = LEADING_REVIEW_RE.test(head);
+  // A read-only manager can only review: readOnly sets the kind, never how the PR is found.
+  if (pr !== undefined) return { kind: readOnly || reviewWorkflow || leadsWithReview ? 'review' : 'fix', prNumber: pr };
+  if (reviewWorkflow) {
+    const prNumber = refNumber(PR_REF_RE.exec(head));
+    return prNumber === undefined ? undefined : { kind: 'review', prNumber };
+  }
+  const fix = leadsWithReview ? undefined : refNumber(PR_FIX_TARGET_RE.exec(head));
+  if (fix !== undefined) return { kind: readOnly ? 'review' : 'fix', prNumber: fix };
+  const reviewed = refNumber(PR_REVIEW_TARGET_RE.exec(head));
+  return reviewed === undefined ? undefined : { kind: 'review', prNumber: reviewed };
 }
 
-/** Find the newest reusable review or fix task for a PR in this project. */
-function findExistingPrTask(
+/**
+ * The newest reusable review or fix task for a PR in this project. A review continues only a
+ * review-workflow or read-only (`enforceReadOnly`) task, never the implementation task that opened
+ * the PR. A fix continues only a task that can push: never a read-only, review-workflow or
+ * review-titled one (`isReviewRun`, as `resolveOwnerRun`).
+ */
+export function findExistingPrTask(
   runs: readonly RunRecord[],
   prNumber: number,
   kind: 'review' | 'fix',
@@ -7609,15 +7737,20 @@ function findExistingPrTask(
   const matches = runs.filter((run) => {
     if (run.archived || run.status === 'failed' || run.status === 'cancelled') return false;
     if (readOnly && !run.enforceReadOnly) return false;
-    const tied = prTie(run, prNumber) !== undefined
-      || runPrNumber(run) === prNumber
-      || extractPrNumber(run.titleSummary ?? run.title) === prNumber;
-    if (!tied) return false;
-    const review = isReviewRun(run);
-    return kind === 'review' ? review : !review;
+    const review = isReviewWorkflowRun(run);
+    // A fix goes only to a task that can push to the PR, as `resolveOwnerRun` picks it.
+    if (kind === 'review' ? !review : review || run.readOnly || run.enforceReadOnly || isReviewRun(run)) return false;
+    const tie = prTie(run, prNumber);
+    if (kind === 'fix') return tie === 0 || tie === 1;
+    return tie !== undefined || runPrNumber(run) === prNumber || extractPrNumber(run.titleSummary ?? run.title) === prNumber;
   });
   matches.sort(byLastActivityDesc);
   return matches[0];
+}
+
+/** A run already recorded PR `prNumber` as merged or closed. */
+export function prKnownEnded(runs: readonly RunRecord[], prNumber: number): boolean {
+  return runs.some((run) => run.prEnded?.number === prNumber && (run.prEnded.state === 'merged' || run.prEnded.state === 'closed'));
 }
 
 /** How often a resolving merge card asks GitHub again. */
