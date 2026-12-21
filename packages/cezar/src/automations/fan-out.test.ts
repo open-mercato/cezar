@@ -102,7 +102,7 @@ describe('fan-out rounds', () => {
       expect(launchItem).toHaveBeenCalledTimes(1);
     });
 
-    it(`stops after ${ITEM_RELAUNCH_LIMIT} failed tasks in a row and says why`, async () => {
+    it(`stops after ${ITEM_RELAUNCH_LIMIT} failed tasks in a row and says why, once`, async () => {
       const { store, launchItem, fire, clock } = await start();
       for (let round = 0; round <= ITEM_RELAUNCH_LIMIT + 1; round++) {
         clock.set(FIRST_RUN + round * DAY + 1_000);
@@ -115,6 +115,13 @@ describe('fan-out rounds', () => {
         result: 'nothing-to-do',
         reason: `1 item was skipped after ${ITEM_RELAUNCH_LIMIT} failed or cancelled tasks in a row: ${item.title}.`,
       });
+      expect(store.receiptFor('self-review', eventId)!.capNotedAt).toBeDefined();
+      // The next round, still printed: no note again, and no relaunch.
+      clock.set(FIRST_RUN + (ITEM_RELAUNCH_LIMIT + 2) * DAY + 1_000);
+      await expect(fire()).resolves.toMatchObject({ result: 'nothing-to-do', reason: '1 item already has a task.' });
+      expect(store.logs({ automationId: 'self-review', limit: 1 })[0]).toMatchObject({ result: 'nothing-to-do', reason: '1 item already has a task.' });
+      expect(store.logs({ automationId: 'self-review' }).filter((row) => /skipped after/.test(row.reason ?? ''))).toHaveLength(1);
+      expect(launchItem).toHaveBeenCalledTimes(ITEM_RELAUNCH_LIMIT + 1);
     });
 
     it('stays taken while its failed task waits to resume itself, without using up a relaunch', async () => {
@@ -174,6 +181,23 @@ describe('fan-out rounds', () => {
       expect(launchItem).toHaveBeenCalledTimes(3);
     });
 
+    it('counts the other items out of all printed on the round one hits the cap', async () => {
+      const other = pr('web', 2);
+      const { store, launchItem, fire, clock } = await setup(() => [leg('web', [item, other]), leg('api', [])], 2, undefined, undefined, (_project, runId) => statuses.get(runId));
+      for (let round = 0; round <= ITEM_RELAUNCH_LIMIT + 1; round++) {
+        clock.set(FIRST_RUN + round * DAY + 1_000);
+        await fire();
+        // Only the first item's tasks fail; the other one's stays running (unknown status = taken).
+        for (const [index, call] of launchItem.mock.calls.entries()) {
+          if ((call[1].prepared?.item as { key?: string } | undefined)?.key === item.key) statuses.set((await launchItem.mock.results[index]!.value).runId, { status: 'failed' });
+        }
+      }
+      expect(store.logs({ automationId: 'self-review', limit: 1 })[0]).toMatchObject({
+        result: 'nothing-to-do',
+        reason: `1 of 2 items already has a task. 1 item was skipped after ${ITEM_RELAUNCH_LIMIT} failed or cancelled tasks in a row: ${item.title}.`,
+      });
+    });
+
     it('notes an item that hit the cap beside the ones that start, and counts the rest', async () => {
       const capped = item;
       let printed = [capped];
@@ -190,12 +214,12 @@ describe('fan-out rounds', () => {
       printed = [capped, pr('web', 2), pr('web', 3)];
       await next();
       expect(latest()).toMatchObject({ result: 'script-ok', reason: `1 started, 1 left for the next round. ${note}` });
-      // The last one starts; nothing waits, so the note gets its own skipped row.
+      // The last one starts; the capped item was already named, so no skipped row repeats it.
       await next();
-      expect(latest()).toMatchObject({ result: 'skipped', reason: note });
-      // Nothing new: the two started items are counted out of three.
+      expect(latest()).toMatchObject({ result: 'launched', itemKey: pr('web', 3).key });
       await next();
-      expect(latest()).toMatchObject({ result: 'nothing-to-do', reason: `2 of 3 items already have a task. ${note}` });
+      expect(latest()).toMatchObject({ result: 'nothing-to-do', reason: 'All 3 items already have a task.' });
+      expect(store.logs({ automationId: 'self-review' }).filter((row) => row.reason?.includes(note))).toHaveLength(1);
       expect(launchItem).toHaveBeenCalledTimes(ITEM_RELAUNCH_LIMIT + 3);
     });
   });

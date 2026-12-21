@@ -471,6 +471,7 @@ export class ScheduleRunner {
     let forced: typeof perLeg[number][number] | undefined;
     let seen = 0;
     const gaveUp: string[] = [];
+    const capNoted: AutomationReceipt[] = [];
     let failedLegs = 0;
     let found = 0;
     const ranLegs = new Set<string>();
@@ -497,7 +498,16 @@ export class ScheduleRunner {
         if (prior && prior.status !== 'reserved' && now - Date.parse(prior.seenAt ?? prior.updatedAt) > SEEN_REFRESH_MS) refresh.push(prior);
         if (eventId === options.forceItem && prior?.status === 'launch-error') { forced = entry; continue; }
         if (prior?.status === 'launched' && prior.runId && await this.endedUnsuccessfully(leg.projectId, prior.runId)) {
-          if ((prior.relaunches ?? 0) >= ITEM_RELAUNCH_LIMIT) { gaveUp.push(item.title ?? item.key); continue; }
+          if ((prior.relaunches ?? 0) >= ITEM_RELAUNCH_LIMIT) {
+            // Said once, on the round it hits the cap; after that it reads like any item with a task.
+            if (prior.capNotedAt) { seen++; continue; }
+            gaveUp.push(item.title ?? item.key);
+            // This write also refreshes its 90 days, so it replaces the refresh row (which would undo it).
+            const refreshing = refresh.indexOf(prior);
+            if (refreshing >= 0) refresh.splice(refreshing, 1);
+            capNoted.push({ ...prior, capNotedAt: at, ...(refreshing >= 0 ? { seenAt: at } : {}) });
+            continue;
+          }
           mine.push({ ...entry, relaunch: prior });
           continue;
         }
@@ -506,6 +516,7 @@ export class ScheduleRunner {
       }
     }
     if (refresh.length) store.touchReceipts(refresh, at);
+    for (const noted of capNoted) store.appendReceipt(noted);
     if (options.forceItem && !forced) {
       store.appendLog({ automationId: definition.id, revision: definition.revision, result: 'nothing-to-do', receiptId: receipt.receiptId,
         reason: 'Nothing to retry: the script no longer prints that item.' });

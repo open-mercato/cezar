@@ -333,6 +333,8 @@ export const automationReceiptSchema = z
     attempts: z.number().int().min(0).max(1_000).optional(),
     /** A fan-out item: tasks started again after an earlier one failed or was cancelled. */
     relaunches: z.number().int().min(0).max(1_000).optional(),
+    /** A fan-out item: when the log said it hit the relaunch cap, so later rounds stay quiet. */
+    capNotedAt: z.string().datetime().optional(),
     /** A fan-out item: the last round whose script printed its key; it ages out 90 days later. */
     seenAt: z.string().datetime().optional(),
     candidate: z
