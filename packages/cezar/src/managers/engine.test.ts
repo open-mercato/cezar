@@ -8278,10 +8278,14 @@ describe('ManagerEngine', () => {
         const done = run({ id: 'new-run', title: 'Fix the parser', status: 'review', finishedAt: later(1) });
         runs = [done];
         backend.scripts.push({ hold: true });
+        // Only `pump` reads `holding`: a read means the coalesced follow-up reached the queue and was held there.
+        const holding = vi.spyOn(gate, 'holding', 'get');
         engine.taskChanged('alpha', dataDir(), done, () => undefined);
         expect(goalCards(goals, id, goal.id)).toHaveLength(1);
-        await new Promise((resolve) => setTimeout(resolve, 100));
+        await vi.waitFor(() => expect(holding).toHaveReturnedWith(true), { timeout: 5_000 });
+        expect(engine.inFlight()).toBe(0);
         expect(backend.specs).toHaveLength(0);
+        expect(store.state(id).followups).toEqual([expect.objectContaining({ goalId: goal.id })]);
         const held = await engine.summary(id);
         expect(held?.status).toBe('idle');
         expect(held?.workingGoalIds).toBeUndefined();

@@ -251,7 +251,8 @@ export function GoalWorkingLine({ managerWorking, managerFollowUp = false, hasAs
   }
 
   // A follow-up with no task running is secondary: no shimmer, a muted spinner (the card already said "Done").
-  const quiet = managerWorking && managerFollowUp && activeTasks.length === 0
+  // Before the manager's first reply the goal is still being planned: that line wins.
+  const quiet = managerWorking && managerFollowUp && hasAssistantReply && activeTasks.length === 0
   let lead: string
   if (quiet) lead = 'Reading the update'
   else if (managerWorking) lead = hasAssistantReply ? 'Manager is working' : 'Planning the first step'

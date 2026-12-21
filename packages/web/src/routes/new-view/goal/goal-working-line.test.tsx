@@ -248,11 +248,11 @@ describe('GoalWorkingLine (item-879fef)', () => {
 })
 
 describe('GoalWorkingLine manager follow-up', () => {
-  const renderManager = (props: { managerFollowUp?: boolean; active?: GoalTask[] }) => render(
+  const renderManager = (props: { managerFollowUp?: boolean; active?: GoalTask[]; hasAssistantReply?: boolean }) => render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
       <MemoryRouter>
         <RoutineMarksProvider routines={[]} goalId="g1">
-          <GoalWorkingLine managerWorking managerFollowUp={props.managerFollowUp} hasAssistantReply activeTasks={props.active ?? []} queuedTasks={[]} workspaceId="ws" goalId="g1" />
+          <GoalWorkingLine managerWorking managerFollowUp={props.managerFollowUp} hasAssistantReply={props.hasAssistantReply ?? true} activeTasks={props.active ?? []} queuedTasks={[]} workspaceId="ws" goalId="g1" />
         </RoutineMarksProvider>
       </MemoryRouter>
     </QueryClientProvider>,
@@ -271,5 +271,11 @@ describe('GoalWorkingLine manager follow-up', () => {
     expect(renderManager({}).container.textContent).toContain('Manager is working…')
     cleanup()
     expect(renderManager({ managerFollowUp: true, active: [task('r1', 'Parser')] }).container.textContent).toContain('Manager is working…')
+  })
+
+  it('still says it is planning when the follow-up comes before the first reply', () => {
+    const text = renderManager({ managerFollowUp: true, hasAssistantReply: false }).container.textContent
+    expect(text).toContain('Planning the first step…')
+    expect(text).not.toContain('Reading the update')
   })
 })
