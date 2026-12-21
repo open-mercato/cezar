@@ -146,7 +146,7 @@ describe('task review receipts', () => {
     const failedAttempt = async () => {
       vi.stubEnv('CEZ_REMOTE', '1');
       const run = runWithAsk({ kind: 'review', prUrl, body: 'Exact synthetic summary.' });
-      const fallback = request.getMockImplementation()!;
+      const fallback = request.getMockImplementation() as (host: string, method: 'GET' | 'POST', path: string, body?: object) => Promise<string>;
       request.mockImplementation(async (host: string, method: 'GET' | 'POST', path: string, body?: object) => {
         if (method === 'POST' && path === `${endpoint}/reviews`) throw new Error('HTTP 422: synthetic forge rejection');
         return fallback(host, method, path, body);
