@@ -964,6 +964,18 @@ describe('merge proposal card (#2616 item-168879)', () => {
     expect(selectGoalDecisions(tasks, [], [{ ...merge, status: 'running' } as never], 'card').map((decision) => decision.id)).toEqual(['merge-1'])
     expect(selectGoalDecisions(tasks, [], [{ ...merge, status: 'done' } as never], 'card')).toEqual([])
   })
+
+  it('docks a merge card filed under this goal by Propose merge, and leaves one filed under another goal', () => {
+    // A PR none of this goal's tasks own: only the card's goal decides where it docks.
+    const filed = { ...merge, action: { ...(merge as { action: object }).action, goalId: 'g-here' } }
+    const docked = selectGoalDecisions([], [], [filed as never], 'card', 'g-here')
+    expect(docked.map((decision) => decision.id)).toEqual(['merge-1'])
+    expect(selectGoalDecisions([], [], [filed as never], 'card', 'g-elsewhere')).toEqual([])
+    // What docks is the reply line's merge box, with its own Merge / Don't merge.
+    renderLine(docked[0]!)
+    expect(screen.getByRole('button', { name: 'Approve and merge' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Don’t merge' })).toBeTruthy()
+  })
 })
 
 describe('a publish refused for stale comments (#2818)', () => {

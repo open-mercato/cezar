@@ -165,6 +165,29 @@ describe('Merges › Wait for checks to finish', () => {
     expect(mergeCalls).toEqual([42]);
   });
 
+  it('a click from a goal files a new card under it, and moves a waiting card or checks hold into it, changing nothing else', async () => {
+    const { engine, store, goalsStore, pr, id, goal } = await setup({ mergeProposals: 'card', mergeWaitForChecks: true });
+    const other = goalsStore.create(id, { title: 'Second synthetic goal', projects: ['demo'] }, new Date(clock).toISOString());
+    const click = { holdAutoMerge: 'Approve this merge in the cockpit' };
+
+    // Fresh: the card is filed under the clicked goal.
+    const fresh = await engine.propose(id, { action: { ...merge42, goalId: goal.id } }, undefined, click);
+    if ('error' in fresh) throw new Error(fresh.error);
+    expect(store.message(id, fresh.actionId)).toMatchObject({ status: 'pending', action: { goalId: goal.id } });
+
+    // Waiting under another goal: the click moves it, and only its goal changes.
+    const before = store.message(id, fresh.actionId) as Extract<ManagerMessage, { kind: 'action' }>;
+    expect(await engine.propose(id, { action: { ...merge42, goalId: other.id } }, undefined, click)).toEqual({ actionId: fresh.actionId, status: 'pending' });
+    expect(store.message(id, fresh.actionId)).toEqual({ ...before, action: { ...before.action, goalId: other.id } });
+
+    // A checks hold moves the same way, so its card comes back in the clicked goal.
+    pr.checks = ['pending'];
+    await engine.checksTick();
+    expect(store.state(id).checksHolds).toHaveLength(1);
+    expect(await engine.propose(id, { action: { ...merge42, goalId: goal.id } }, undefined, click)).toMatchObject({ waitingOnChecks: true });
+    expect(store.state(id).checksHolds[0]!.action).toMatchObject({ goalId: goal.id });
+  });
+
   it('a click after the PR moved replaces the stale card with a held one for the current head', async () => {
     const { engine, store, pr, mergeCalls, id } = await setup({ mergeProposals: 'auto' });
     pr.checks = ['failing'];
