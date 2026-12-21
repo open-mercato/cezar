@@ -238,6 +238,20 @@ describe('a card that names its task only in the text', () => {
     expect(screen.getByRole('button', { name: 'Ask the manager to attach them' })).toBeTruthy()
     expect(screen.getByText(/No review drafts are attached for/)).toBeTruthy()
   })
+
+  it('asks the manager for the drafts once and waits for them', async () => {
+    const questions = [{ header: '466 POST', question: 'Post the drafts from [[task:p/r1]]?', options: [{ label: 'Post' }, { label: 'Don’t post' }] }]
+    let finish: (() => void) | undefined
+    const { onSend } = renderLine({ ...blind, id: 'm-ask', ask: { about: [{ pr: 466 }], questions } } as Decision)
+    onSend.mockImplementation(() => new Promise<void>((resolve) => { finish = resolve }))
+    const button = await screen.findByRole('button', { name: 'Ask the manager to attach them' })
+    fireEvent.click(button)
+    fireEvent.click(button)
+    expect(onSend).toHaveBeenCalledOnce()
+    expect(await screen.findByText(/Waiting for drafts from the manager/)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Ask the manager to attach them' })).toBeNull()
+    finish?.()
+  })
 })
 
 describe('resending and displaying drafts', () => {

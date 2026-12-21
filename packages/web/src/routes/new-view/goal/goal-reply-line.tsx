@@ -353,6 +353,21 @@ function BlindAsk({ decision, ask, ownerId, onAnswerAsk: answerAsk, onAskManager
     send: async (text: string) => { try { await answer(text); return undefined } catch (error) { return errorText(error) } },
   })
   const safe = prFramedQuestions(safeQuestions(ask.questions), ask, task?.projectId)
+  // No structured task: ask the manager once; the card waits until the drafts arrive.
+  const [managerAsked, setManagerAsked] = useState(false)
+  const askingManager = useRef(false)
+  const askManagerForDrafts = async () => {
+    if (askingManager.current) return
+    askingManager.current = true
+    setManagerAsked(true)
+    try {
+      await onAskManager(ATTACH_DRAFTS_REQUEST)
+    } catch (error) {
+      askingManager.current = false
+      setManagerAsked(false)
+      toast(errorText(error), { tone: 'danger' })
+    }
+  }
   return (
     <>
       {reasked && task ? (
@@ -378,8 +393,8 @@ function BlindAsk({ decision, ask, ownerId, onAnswerAsk: answerAsk, onAskManager
         </div>
       ) : (
         <>
-          <DraftsMissing phase={drafts.phase} task={task} error={drafts.error}
-            onRequest={task ? drafts.request : () => onAskManager(ATTACH_DRAFTS_REQUEST).catch((error: unknown) => toast(errorText(error), { tone: 'danger' }))} />
+          <DraftsMissing phase={task ? drafts.phase : managerAsked ? 'pending' : 'idle'} task={task} error={drafts.error}
+            onRequest={task ? drafts.request : askManagerForDrafts} />
           <ManagerAskText ask={ask}>
             {/* The question in full; only what publishes nothing is a pick until the drafts arrive. */}
             {safe.length === 0 ? <p data-slot="goal-blind-question" className="mb-1.5 text-body"><ManagerReferenceText text={ask.questions.map((question) => question.question).join(' ')} /></p> : null}

@@ -100,14 +100,36 @@ describe('drafts-extract: stored review previews', () => {
     expect(await askWithTaskDrafts(explicit, [])).toBe(explicit);
   });
 
-  it('reads the drafts a dispatched child of the review task stored, under the child’s report', async () => {
-    const root = run();
+  it('reads the drafts a dispatched child stored, under the child’s report, at the root’s reviewed commit', async () => {
+    const head = 'a'.repeat(40);
+    const root = run({ prHead: { number: 12, headSha: head } } as Partial<DraftsRun>);
     const child = run({
       id: 'r1-child', dispatch: { rootRunId: 'r1', parentRunId: 'r1' },
       asks: [taskCard({ preview: PREVIEW, about: [{ pr: 12 }] })],
     });
     const recovered = await askWithTaskDrafts(CARD, [{ projectId: 'acme', dataDir, runs: () => [root, child] }]);
-    expect(recovered.preview).toEqual({ ...PREVIEW, report: 'acme/r1-child' });
+    expect(recovered.preview).toEqual({ ...PREVIEW, report: 'acme/r1-child', reviewHeadSha: head });
+  });
+
+  it('picks the newest drafts across the review’s dispatch tree', async () => {
+    const older = { ...PREVIEW, body: 'Older root drafts.\n' };
+    const newer = { ...PREVIEW, body: 'Newer child drafts.\n' };
+    const root = run({ asks: [taskCard({ preview: older, about: [{ pr: 12 }], askedAt: '2026-01-02T04:00:00.000Z' })] });
+    const child = run({
+      id: 'r1-child', createdAt: '2026-01-02T04:30:00.000Z', dispatch: { rootRunId: 'r1', parentRunId: 'r1' },
+      asks: [taskCard({ preview: newer, about: [{ pr: 12 }], askedAt: '2026-01-02T05:00:00.000Z' })],
+    });
+    const sources = (runs: DraftsRun[]) => [{ projectId: 'acme', dataDir, runs: () => runs }];
+    expect((await askWithTaskDrafts(CARD, sources([root, child]))).preview).toMatchObject({ body: newer.body, report: 'acme/r1-child' });
+    // The root re-asked after its child: its drafts are the newest now.
+    const reasked = run({ asks: [taskCard({ preview: older, about: [{ pr: 12 }], askedAt: '2026-01-02T06:00:00.000Z' })] });
+    expect((await askWithTaskDrafts(CARD, sources([reasked, child]))).preview).toMatchObject({ body: older.body, report: 'acme/r1' });
+  });
+
+  it('never takes the drafting task from a [[task:…]] chip in the card text', async () => {
+    const record = run({ asks: [taskCard({ preview: PREVIEW, about: [{ pr: 12 }] })] });
+    const chipOnly: ManagerAsk = { questions: CARD.questions.map((question) => ({ ...question, question: 'Post the drafts from [[task:acme/r1]] on [[pr:acme/12]]?' })) };
+    expect(await askWithTaskDrafts(chipOnly, [{ projectId: 'acme', dataDir, runs: () => [record] }])).toBe(chipOnly);
   });
 
   it('reads the judge summary when nothing newer is stored and uses the entire draft section over the findings', async () => {

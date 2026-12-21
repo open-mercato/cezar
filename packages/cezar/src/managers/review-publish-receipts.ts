@@ -479,16 +479,18 @@ export function createReviewPublishReceipts(deps: ReviewPublishDeps) {
     if (trees.size > 1) {
       return { error: 'This card names more than one review. Open the latest card.', status: 409 };
     }
-    // The run that wrote the drafts holds the reviewed commit, so it is the one pinned.
+    // The receipt names the run that wrote the drafts; the head is pinned through its tree root,
+    // because a dispatched child has no PR pin of its own and would bind the live head.
     const report = structured[0];
+    const pinRef = report ? (await deps.reviewTree?.(report)) ?? report : undefined;
     const proposedUrl = pr?.url ?? threadPr?.url;
     if (!report && declaredNumber === undefined && !proposedUrl) return NO_TARGET;
     // Only structured data picks the project: the task report, else locate matches the prUrl or searches all.
     const projectId = report?.split('/')[0];
-    // The task may provide evidence of the exact reviewed commit. When it no
-    // longer exists, an independent saved draft can still pin its own commit.
+    // The review task may pin the exact reviewed commit. When it no longer
+    // exists, an independent saved draft can still pin its own commit.
     const hint = { number: declaredNumber, url: proposedUrl, headSha: review.reviewHeadSha };
-    const taskPin = report ? await deps.pin?.(scope, report, hint) : undefined;
+    const taskPin = pinRef ? await deps.pin?.(scope, pinRef, hint) : undefined;
     const fallback = !report || (taskPin && 'error' in taskPin && taskPin.missingTask && !taskQuestionKey && !linked && !threads && !authorize?.queued);
     const pinned = fallback && deps.locate
       ? await deps.locate(scope, hint, projectId)
