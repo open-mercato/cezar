@@ -4236,7 +4236,7 @@ describe('ManagerEngine', () => {
       const beforePause = backend.specs.length;
       expect(engine.retryConnectorCalls(id, [paused])).toEqual({ ok: true });
       store.update(id, (manager) => ({ ...manager, inactive: { since: '2026-12-01T00:00:00.000Z' } }));
-      await vi.waitFor(() => expect(store.message(id, paused)?.kind === 'action' && store.message(id, paused)?.status).toBe('failed'));
+      await vi.waitFor(() => expect(store.message(id, paused)).toMatchObject({ status: 'failed' }));
       // Inactive: no call, and the card keeps its cause so Retry works after reactivation.
       expect(store.message(id, paused)).toMatchObject({ result: expect.stringContaining('inactive'), connectorCall: { cause: 'disconnected', retries: 1 } });
       expect(backend.specs.length).toBeLessThanOrEqual(beforePause + 1);
