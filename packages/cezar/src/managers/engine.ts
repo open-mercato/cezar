@@ -2999,7 +2999,9 @@ export class ManagerEngine {
     const manager = this.deps.store.get(id);
     if (!manager || (!isReviewPreview(ask.preview) && !taskDraftReference(ask) && prDraftReference(ask) === undefined)) return ask;
     try {
-      return await askWithTaskDrafts(ask, draftsSources(await this.sources(manager)));
+      // Stored: the lookup's verdict is read-time only.
+      const { draftsLookup: _verdict, ...stored } = await askWithTaskDrafts(ask, draftsSources(await this.sources(manager)));
+      return stored;
     } catch {
       return ask;
     }
