@@ -9,6 +9,7 @@ import { routinePath } from '../paths'
 import type { Routine, RoutineActions, RoutineRun } from '../routines-source'
 import { RunNowButton } from '../run-now-button'
 import { useActivityFeeds, type TaskActivityStore } from './goal-working-line'
+import { RoutineMarker, useHoverLink, useRoutineHover, useRoutineMarks } from './goal-routine-marks'
 import { clockTime, fireCount, isLive, msUntilTomorrow, runDuration, runLine, runReference, runTask, runTaskTo, type RunEntry, type ThreadRun } from './goal-routine-runs'
 
 /** Shared by the thread's run rows. Open details live here, by run id, so a row that joins a fire keeps them open. */
@@ -57,7 +58,9 @@ function RunIcon({ run }: { run: RoutineRun }) {
 const fromControl = (event: MouseEvent) => (event.target as HTMLElement).closest('a, button') !== null
 
 /** One quiet line in the merge-result style (`MergeLine`), with its time; a click opens the details. */
-function RowLine({ label, hint, time, icon, chip, text, live = false, open, onToggle, slot }: {
+function RowLine({ routineId, label, hint, time, icon, chip, text, live = false, open, onToggle, slot }: {
+  /** Its routine: the marker and the hover link to its card, when the goal has several. */
+  routineId: string
   label: string
   /** The routine's name, on hover (the design's row tooltip). */
   hint: string
@@ -70,15 +73,20 @@ function RowLine({ label, hint, time, icon, chip, text, live = false, open, onTo
   onToggle: () => void
   slot: string
 }) {
+  const hover = useRoutineHover(routineId)
   return (
     <div
       data-slot={slot}
+      data-routine={routineId}
       data-live={live || undefined}
+      data-hover={hover ?? undefined}
       title={hint}
       onClick={(event) => { if (!fromControl(event)) onToggle() }}
-      className="-mx-1.5 flex min-h-7 min-w-0 cursor-pointer items-center gap-1.5 rounded-md px-1.5 text-meta text-muted-foreground hover:bg-muted/50 pointer-coarse:min-h-9"
+      {...useHoverLink(routineId, 'row')}
+      className={cn('-mx-1.5 flex min-h-7 min-w-0 cursor-pointer items-center gap-1.5 rounded-md px-1.5 text-meta text-muted-foreground transition-opacity hover:bg-muted/50 pointer-coarse:min-h-9 motion-reduce:transition-none', hover === 'lit' && 'bg-muted/50', hover === 'faded' && 'opacity-40')}
     >
       {time !== null ? <span className="min-w-10 shrink-0 whitespace-nowrap tabular-nums text-soft-foreground">{time}</span> : null}
+      <RoutineMarker routineId={routineId} interactive />
       {icon}
       {chip ? <span className={cn('flex shrink-0', live && 'animate-pulse motion-reduce:animate-none')}>{chip}</span> : null}
       <span className={cn('min-w-0 flex-1 truncate', live && 'animate-pulse motion-reduce:animate-none')}>{text}</span>
@@ -156,6 +164,7 @@ function RunRow({ item, context, showTime = true }: { item: ThreadRun; context: 
   return (
     <>
       <RowLine
+        routineId={item.routine.id}
         slot="goal-run-row"
         label={`${clockTime(run.at)}, ${item.routine.title}: ${text}`}
         hint={item.routine.title}
@@ -181,7 +190,7 @@ function IdleRow({ items, context }: { items: readonly ThreadRun[]; context: Run
   const names = [...new Set(items.map((item) => item.routine.title))].join(', ')
   return (
     <>
-      <RowLine slot="goal-run-idle" label={text} hint={names} time={last} icon={<CircleMinusIcon aria-hidden="true" className="size-3.5 shrink-0" />} text={text} open={open} onToggle={() => context.toggle(head)} />
+      <RowLine routineId={items[0]!.routine.id} slot="goal-run-idle" label={text} hint={names} time={last} icon={<CircleMinusIcon aria-hidden="true" className="size-3.5 shrink-0" />} text={text} open={open} onToggle={() => context.toggle(head)} />
       {open ? (
         <ul data-slot="goal-run-details" className={DETAILS}>
           {items.map((item) => (
@@ -195,6 +204,25 @@ function IdleRow({ items, context }: { items: readonly ThreadRun[]; context: Run
   )
 }
 
+/** One fire that touched several items: "10:05 · Self-review PRs · 2 PRs", or "10:05 [A] 2 PRs" once a marker names it. */
+function FireRows({ items, context }: { items: readonly ThreadRun[]; context: RunRowsContext }) {
+  const head = items[0]!
+  const marked = useRoutineMarks().marks.has(head.routine.id)
+  const hover = useRoutineHover(head.routine.id)
+  return (
+    <div data-slot="goal-run-fire" className="flex min-w-0 flex-col">
+      <p {...useHoverLink(head.routine.id, 'row')} className={cn('flex min-h-7 items-center gap-1.5 text-meta text-soft-foreground transition-opacity pointer-coarse:min-h-9 motion-reduce:transition-none', hover === 'faded' && 'opacity-40')}>
+        <span className="min-w-10 shrink-0 whitespace-nowrap tabular-nums">{clockTime(head.run.at)}</span>
+        <RoutineMarker routineId={head.routine.id} interactive />
+        <span className="truncate text-muted-foreground" title={marked ? head.routine.title : undefined}>{marked ? fireCount(items) : `${head.routine.title} · ${fireCount(items)}`}</span>
+      </p>
+      <div className="ml-11.5 flex min-w-0 flex-col max-md:ml-2">
+        {items.map((item) => <RunRow key={item.run.id} item={item} context={context} showTime={false} />)}
+      </div>
+    </div>
+  )
+}
+
 /** Runs between two thread rows, in thread order (design routine-run-rows.html, variant B). */
 export function GoalRoutineRunRows({ entries, context }: { entries: readonly RunEntry[]; context: RunRowsContext }) {
   if (!entries.length) return null
@@ -203,18 +231,7 @@ export function GoalRoutineRunRows({ entries, context }: { entries: readonly Run
       {entries.map((entry) => {
         if (entry.kind === 'idle') return <IdleRow key={entry.key} items={entry.items} context={context} />
         if (entry.kind === 'run') return <RunRow key={entry.key} item={entry.item} context={context} />
-        const head = entry.items[0]!
-        return (
-          <div key={entry.key} data-slot="goal-run-fire" className="flex min-w-0 flex-col">
-            <p className="flex min-h-7 items-center gap-1.5 text-meta text-soft-foreground pointer-coarse:min-h-9">
-              <span className="min-w-10 shrink-0 whitespace-nowrap tabular-nums">{clockTime(head.run.at)}</span>
-              <span className="truncate text-muted-foreground">{head.routine.title} · {fireCount(entry.items)}</span>
-            </p>
-            <div className="ml-11.5 flex min-w-0 flex-col max-md:ml-2">
-              {entry.items.map((item) => <RunRow key={item.run.id} item={item} context={context} showTime={false} />)}
-            </div>
-          </div>
-        )
+        return <FireRows key={entry.key} items={entry.items} context={context} />
       })}
     </div>
   )

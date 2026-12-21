@@ -26,6 +26,7 @@ import { attachSuggestions, combineCandidates, readDismissed, unlinkedRoutines, 
 import { AttachRoutinesDialog, CombineRoutinesDialog, type OutsideProject, type OutsideRoutine } from './goal-routine-dialogs'
 import { goalJobProposals, goalRoutinePrimary, goalRoutineState, lastFinishedRun, liveRun, scheduleLine, shortTime, STATE_WORDS, type GoalRoutineState, type JobProposal } from './goal-routine-model'
 import { queueWaitShort } from '@/lib/queue-wait-label'
+import { RoutineMarker, useHoverLink, useRoutineHover, useRoutineMarks } from './goal-routine-marks'
 
 /** The section's anchor: the header's loop icon scrolls here. */
 export const GOAL_ROUTINES_ID = 'goal-routines'
@@ -50,8 +51,10 @@ export function useGoalRoutines(manager: ManagerSummary, goalId: string) {
     queryFn: ({ signal }) => getPendingManagerActions(manager.id, signal),
     enabled: manager.pendingActions > 0,
   })
+  // Stable between renders: the log's markers and focus are keyed off this list.
+  const mine = useMemo(() => routines.filter((routine) => routine.goalId === goalId), [routines, goalId])
   return {
-    routines: routines.filter((routine) => routine.goalId === goalId),
+    routines: mine,
     /** Routines in no goal: what "Add an existing routine…" offers. */
     unlinked: unlinkedRoutines(routines),
     all: routines,
@@ -464,10 +467,33 @@ function RoutineCard({ manager, routine, actions }: { manager: ManagerSummary; r
   }
   items.push({ key: 'open', label: 'Open in Routines', icon: PanelRightOpenIcon, slot: 'goal-routine-menu-open', onSelect: () => void navigate(fullPage) })
   items.push({ key: 'remove', label: 'Remove…', icon: Trash2Icon, slot: 'goal-routine-menu-remove', destructive: true, separated: true, onSelect: () => setMode('remove') })
+  const { marks, focus, setFocus } = useRoutineMarks()
+  const marked = marks.has(routine.id)
+  const lit = useRoutineHover(routine.id) === 'lit'
+  const hoverLink = useHoverLink(routine.id, 'card')
   return (
-    <div ref={card} data-slot="goal-panel-routine" data-state={state} className={cn('rounded-xl border px-3 py-2.5', state === 'pending' ? 'border-pending/40 bg-pending/10' : state === 'failed' ? 'border-danger/40' : 'border-border')}>
+    <div
+      ref={card}
+      data-slot="goal-panel-routine"
+      data-state={state}
+      data-focused={focus === routine.id || undefined}
+      {...hoverLink}
+      // A click on the card's body shows only its runs; its links, buttons and menu keep their own.
+      onClick={marked ? (event) => {
+        if ((event.target as HTMLElement).closest('a, button, input, textarea, [role="menu"], [role="dialog"]') || mode !== 'idle') return
+        setFocus(focus === routine.id ? null : routine.id)
+      } : undefined}
+      className={cn(
+        'rounded-xl border px-3 py-2.5 transition-[opacity,border-color,background-color] motion-reduce:transition-none',
+        state === 'pending' ? 'border-pending/40 bg-pending/10' : state === 'failed' ? 'border-danger/40' : 'border-border',
+        marked && 'cursor-pointer hover:bg-card',
+        lit && 'border-foreground/25',
+        focus === routine.id && 'bg-card',
+        focus && focus !== routine.id && 'opacity-50',
+      )}
+    >
       <div className="flex min-w-0 items-center gap-2">
-        <RepeatIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
+        {marked ? <RoutineMarker routineId={routine.id} interactive /> : <RepeatIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />}
         <Link to={open} state={location.state} data-slot="goal-routine-open" className="min-w-0 flex-1 truncate text-ui font-medium hover:underline" title={routine.title}>{routine.title}</Link>
         <RowMenu label={`More for “${routine.title}”`} title={routine.title} items={items} open={menuOpen} onOpenChange={setMenuOpen} reveal="opacity-100" triggerSlot="goal-routine-menu" className="-my-1 size-6 text-soft-foreground" />
       </div>

@@ -40,6 +40,12 @@ describe('goal routine run rows', () => {
     expect(slots.map((slot) => slot.map((entry) => entry.run.id))).toEqual([['a'], [], ['b']])
   })
 
+  it('folds nothing-to-do runs only within one routine, so a folded line has one routine', () => {
+    const nothing = (routine: ThreadRun['routine'], id: string, hhmm: string) => item(routine, run(id, at(10, hhmm), { state: 'nothing', text: 'Nothing to do' }))
+    const entries = runEntries([nothing(review, 'a', '09:00'), nothing(review, 'b', '09:15'), nothing(merge, 'c', '09:20'), nothing(merge, 'd', '09:30')])
+    expect(entries.map((entry) => [entry.kind, entry.kind === 'run' ? entry.item.routine.id : entry.items.map((one) => one.run.id).join()])).toEqual([['idle', 'a,b'], ['idle', 'c,d']])
+  })
+
   it('folds back-to-back nothing-to-do runs into one line and keeps a lone one as a row', () => {
     const nothing = (id: string, hhmm: string) => item(review, run(id, at(10, hhmm), { state: 'nothing', text: 'Nothing to do' }))
     const entries = runEntries([nothing('a', '09:00'), nothing('b', '09:15'), nothing('c', '09:30'), item(review, run('d', at(10, '10:05'))), nothing('e', '13:15')])

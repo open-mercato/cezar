@@ -4,6 +4,7 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { GoalTask } from './goal-data'
+import { RoutineMarksProvider } from './goal-routine-marks'
 import { foldActivity, GoalWorkingLine, QUIET_AFTER_MS, queuedLead, useTasksActivityStore } from './goal-working-line'
 
 const mocks = vi.hoisted(() => ({ startRunNow: vi.fn(), toast: vi.fn() }))
@@ -55,15 +56,37 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-function renderLine(active: GoalTask[], queued: GoalTask[] = []) {
+function renderLine(active: GoalTask[], queued: GoalTask[] = [], routines: Array<{ id: string; title: string }> = [], taskRoutines?: ReadonlyMap<string, { id: string; title: string }>) {
   return render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
       <MemoryRouter>
-        <GoalWorkingLine managerWorking={false} hasAssistantReply activeTasks={active} queuedTasks={queued} workspaceId="ws" goalId="g1" />
+        <RoutineMarksProvider routines={routines} goalId="g1">
+          <GoalWorkingLine managerWorking={false} hasAssistantReply activeTasks={active} queuedTasks={queued} workspaceId="ws" goalId="g1" taskRoutines={taskRoutines} />
+        </RoutineMarksProvider>
       </MemoryRouter>
     </QueryClientProvider>,
   )
 }
+
+describe('GoalWorkingLine routine name (routine-log-attribution.html)', () => {
+  const first = { id: 'automation:alpha:one', title: 'Keep the parser fast' }
+  const second = { id: 'automation:alpha:two', title: 'Refresh benchmarks' }
+  const byTask = new Map([['alpha/r1', first]])
+
+  it('leads with the running routine’s marker and name when the goal has several', () => {
+    const { container } = renderLine([task('r1', 'Speed up the parser')], [], [first, second], byTask)
+    const line = container.querySelector('[data-slot="goal-working-line"]') as HTMLElement
+    expect(line.querySelector('[data-slot="goal-routine-mark"]')?.textContent).toBe('A')
+    expect(line.querySelector('[data-slot="goal-working-routine"]')?.textContent).toBe('Keep the parser fast')
+    expect(line.textContent).toContain('Speed up the parser')
+  })
+
+  it('stays as before with one routine: the task, no marker', () => {
+    const { container } = renderLine([task('r1', 'Speed up the parser')], [], [first], byTask)
+    expect(container.querySelector('[data-slot="goal-routine-mark"]')).toBeNull()
+    expect(container.querySelector('[data-slot="goal-working-routine"]')).toBeNull()
+  })
+})
 
 describe('foldActivity (item-879fef)', () => {
   it('keeps the newest few steps, counts a start and its end once, and hears every frame', () => {

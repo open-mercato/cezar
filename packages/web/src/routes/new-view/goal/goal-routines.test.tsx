@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ManagerMessage, ManagerSummary } from '@open-mercato/cezar-api-client'
 
 import type { Routine, RoutineRun } from '../routines-source'
+import { RoutineMarksProvider, useRoutineMarks } from './goal-routine-marks'
 import { approvalOutcome, GoalAttachExisting, GoalRoutines } from './goal-routines'
 
 const state = vi.hoisted(() => ({
@@ -63,6 +64,41 @@ const renderSection = () => render(
     <MemoryRouter><GoalRoutines manager={workspace} goalId="deps" /></MemoryRouter>
   </QueryClientProvider>,
 )
+
+describe('GoalRoutines routine markers (routine-log-attribution.html)', () => {
+  const two = () => [routine({ id: 'job:j1', title: 'Dependency updates' }), routine({ id: 'job:j2', title: 'Docs refresh' })]
+  const Focus = () => <span data-testid="focus">{useRoutineMarks().focus ?? 'none'}</span>
+  const renderMarked = (routines: Routine[]) => render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <MemoryRouter><RoutineMarksProvider routines={routines} goalId="deps"><GoalRoutines manager={workspace} goalId="deps" /><Focus /></RoutineMarksProvider></MemoryRouter>
+    </QueryClientProvider>,
+  )
+  beforeEach(() => {
+    state.pending = []
+    workspace = { id: 'm1', name: 'Synthetic', jobs: [], pendingActions: 0 } as unknown as ManagerSummary
+  })
+  afterEach(cleanup)
+
+  it('letters each card and focuses its routine on a click of the card body', () => {
+    state.routines = two()
+    const { container } = renderMarked(state.routines)
+    const cards = [...container.querySelectorAll<HTMLElement>('[data-slot="goal-panel-routine"]')]
+    expect(cards.map((card) => card.querySelector('[data-slot="goal-routine-mark"]')?.textContent)).toEqual(['A', 'B'])
+    fireEvent.click(cards[1]!.querySelector('[data-slot="goal-routine-schedule"]')!)
+    expect(screen.getByTestId('focus').textContent).toBe('job:j2')
+    expect(cards[0]!.className).toContain('opacity-50')
+    fireEvent.click(cards[1]!.querySelector('[data-slot="goal-routine-schedule"]')!)
+    expect(screen.getByTestId('focus').textContent).toBe('none')
+  })
+
+  it('keeps a lone routine’s card as before: no marker, no focus', () => {
+    state.routines = two().slice(0, 1)
+    const { container } = renderMarked(state.routines)
+    expect(container.querySelector('[data-slot="goal-routine-mark"]')).toBeNull()
+    fireEvent.click(container.querySelector('[data-slot="goal-routine-schedule"]')!)
+    expect(screen.getByTestId('focus').textContent).toBe('none')
+  })
+})
 
 describe('GoalRoutines (variant C)', () => {
   beforeEach(() => {
