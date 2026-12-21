@@ -48,6 +48,7 @@ import { useManagerActivityActions } from '@/routes/manager/manager-activity'
 import { ChatJumpControl, ChatJumpStrip } from '@/components/my-messages/chat-jump-control'
 import { useChatAway, useChatMyMessages } from '@/components/my-messages/use-chat-my-messages'
 import { ManagerMessageRow, OptimisticUserMessageRow } from '@/routes/manager/manager-message'
+import { ConnectorRetryGroupsContext, connectorRetryGroups } from '@/routes/manager/connector-call-guidance'
 import { PrTitlesContext, usePrTitles } from '@/routes/manager/manager-reference'
 import { ReplySelection, useReplyQuoteActions } from '@/routes/task-thread/reply-selection'
 import { messageSkipCard, OPENING_BRIEF_ID_PREFIX, reviewCardMatchesGoal, type AttachmentEntry, type DecideGoalCompletionInput, type ManagerMessage, type ManagerSummary } from '@open-mercato/cezar-api-client'
@@ -264,6 +265,7 @@ function GoalChat({ box, manager, goal, messages, loading = false, decisions, me
   }, [history, decisions, merges, open, tasks])
   // A run of goal task updates reads as one row of quiet chips, as the TODO backlinks do (item-f3b833).
   const rows = useMemo(() => groupTaskUpdates(stream, open), [stream, open])
+  const retryGroups = useMemo(() => connectorRetryGroups(stream), [stream])
   // A run the thread already shows as a message (a job's reply, an automation's report) stays that message.
   const runs = useMemo(() => threadRuns([...routines, ...pastRoutines], new Set(stream.map((message) => message.id))), [routines, pastRoutines, stream])
   // A focused routine (its card or marker) shows only its runs; messages stay (routine-log-attribution.html).
@@ -410,6 +412,7 @@ function GoalChat({ box, manager, goal, messages, loading = false, decisions, me
             ) : null}
           </article>
         ) : null}
+        <ConnectorRetryGroupsContext.Provider value={retryGroups}>
         {plan.map((step) => {
           if (step.kind === 'divider') return <DayDivider key={step.key} label={step.label} />
           if (step.kind === 'runs') return <GoalRoutineRunRows key={step.key} entries={step.entries} context={runContext} />
@@ -454,6 +457,7 @@ function GoalChat({ box, manager, goal, messages, loading = false, decisions, me
           // A reply's started tasks show as branch chips under the user message it answers (R1).
           return <ManagerMessageRow key={rowKey} message={message} origin={origin} onDecide={decide} superseded={superseded} queued={queued} />
         })}
+        </ConnectorRetryGroupsContext.Provider>
         {pendingOutbox.map((entry) => (
           <OptimisticUserMessageRow key={entry.clientId} entry={entry} />
         ))}

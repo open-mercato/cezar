@@ -46,6 +46,7 @@ import {
   createManagerInputSchema,
   managerActionDecisionInputSchema,
   managerResolveConflictsInputSchema,
+  managerConnectorRetryInputSchema,
   managerActionParamSchema,
   managerCreateTaskInputSchema,
   managerIdParamSchema,
@@ -1158,6 +1159,12 @@ type GraphBodyMatches = [WorkflowGraphBody, z.input<typeof workflowGraphSchema>]
 const graphBodyMatches: GraphBodyMatches = true;
 void graphBodyMatches;
 const validateGraphSchema = z.object({ graph: graphBodySchema });
+// Named for the same reason: the inlined action union is the managers family's largest body (TS7056).
+interface ManagerProposeActionBody extends z.input<typeof managerProposeActionInputSchema> {}
+const managerProposeActionBodySchema = managerProposeActionInputSchema as unknown as z.ZodType<z.output<typeof managerProposeActionInputSchema>, ManagerProposeActionBody>;
+type ProposeBodyMatches = [ManagerProposeActionBody, z.input<typeof managerProposeActionInputSchema>] extends [z.input<typeof managerProposeActionInputSchema>, ManagerProposeActionBody] ? true : false;
+const proposeBodyMatches: ProposeBodyMatches = true;
+void proposeBodyMatches;
 const saveGraphSchema = z.object({
   name: z.string().trim().min(1).max(80),
   description: z.string().max(2_000, 'must be at most 2000 characters').optional(),
@@ -11457,6 +11464,12 @@ export function createAppParts(deps: ServerDeps) {
       const outcome = await managerEngine.resolveConflicts(id, actionId, input);
       return 'error' in outcome ? c.json({ error: outcome.error }, outcome.status) : c.json(outcome);
     })
+    // Retry on failed connector-call cards: re-runs the calls the user already approved, one each.
+    .post('/workspace/managers/:id/connector-retry', paramZodValidator(managerIdParamSchema), jsonZodValidator(managerConnectorRetryInputSchema), (c) => {
+      if (c.req.header(MANAGER_TURN_TOKEN_HEADER) !== undefined) return c.json({ error: 'Only the user can retry a call.' }, 403);
+      const outcome = managerEngine.retryConnectorCalls(c.req.valid('param').id, c.req.valid('json').actionIds);
+      return 'error' in outcome ? c.json({ error: outcome.error }, outcome.status) : c.json(outcome);
+    })
     // The agent's tools (`cez manager`): scope and the watch refusal live in the engine.
     .get('/workspace/managers/:id/snapshot', paramZodValidator(managerIdParamSchema), async (c) => {
       const snapshot = await managerEngine.snapshot(c.req.valid('param').id);
@@ -11533,7 +11546,7 @@ export function createAppParts(deps: ServerDeps) {
       const created = await managerEngine.retryTask(c.req.valid('param').id, c.req.valid('json'));
       return 'error' in created ? c.json({ error: created.error }, created.status) : c.json(created, 201);
     })
-    .post('/workspace/managers/:id/actions', paramZodValidator(managerIdParamSchema), jsonZodValidator(managerProposeActionInputSchema), async (c) => {
+    .post('/workspace/managers/:id/actions', paramZodValidator(managerIdParamSchema), jsonZodValidator(managerProposeActionBodySchema), async (c) => {
       const { id } = c.req.valid('param');
       const input = c.req.valid('json');
       const turnToken = c.req.header(MANAGER_TURN_TOKEN_HEADER);

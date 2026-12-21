@@ -309,6 +309,14 @@ export async function resolveManagerConflicts(id: string, actionId: string, inpu
   )
 }
 
+/** Retry on failed connector-call cards: the server re-runs each approved call once; the cards update live. */
+export async function retryManagerConnectorCalls(id: string, actionIds: readonly string[]) {
+  return unwrap(
+    await managers()[':id']['connector-retry'].$post({ param: managerParam(id), json: { actionIds: [...actionIds] } }),
+    managerPath(id, '/connector-retry'),
+  )
+}
+
 export async function getManagerConnectors(id: string, opts?: { signal?: AbortSignal }): Promise<ManagerConnectorsResponse> {
   return unwrap(await managers()[':id'].connectors.$get({ param: managerParam(id) }, { init: { signal: opts?.signal } }), managerPath(id, '/connectors'))
 }

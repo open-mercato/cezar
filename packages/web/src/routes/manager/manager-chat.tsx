@@ -80,6 +80,7 @@ import { ManagerChatLoading, useHideShellTopBar } from './manager-loading'
 import { ReconnectSurfaceContext, type ReconnectSurface } from '@/components/reconnect/surface'
 import { answersShownOnCard, ManagerChatActionsContext, ManagerLandedLine, ManagerMessageRow, OptimisticUserMessageRow, PrTitlesContext, usePrTitles, type ManagerChatActions } from './manager-message'
 import { useManagerMyMessages } from './use-manager-my-messages'
+import { ConnectorRetryGroupsContext, connectorRetryGroups } from './connector-call-guidance'
 import type { ManagerPatch } from './manager-pickers'
 import { ManagerSettings, useCheckNow, type ManagerSettingsHandle } from './manager-settings'
 import { ManagerListRail } from './manager-sidebar'
@@ -571,6 +572,7 @@ function ManagerChat({ manager }: { manager: ManagerSummary }) {
   const working = manager.status === 'working'
   const onCard = useMemo(() => answersShownOnCard(chat.messages), [chat.messages])
   const superseded = useMemo(() => supersededAskIds(chat.messages), [chat.messages])
+  const retryGroups = useMemo(() => connectorRetryGroups(chat.messages), [chat.messages])
   // "Your messages" (spec 2026-11-17-my-message-navigation): the ↓ button grows into ▲ · 💬 · ▼ | ↓.
   const myMessages = useManagerMyMessages({
     id,
@@ -919,6 +921,7 @@ function ManagerChat({ manager }: { manager: ManagerSummary }) {
           <ManagerChatActionsContext.Provider value={chatActions}>
             <ReconnectSurfaceContext.Provider value={reconnectSurface}>
             <PrTitlesContext.Provider value={prTitles}>
+            <ConnectorRetryGroupsContext.Provider value={retryGroups}>
               {chat.messages.map((message, index) => (onCard.has(message.id) ? null : (
                 <Fragment key={message.kind === 'user' && message.clientId ? message.clientId : message.id}>
                 <ManagerMessageRow
@@ -939,6 +942,7 @@ function ManagerChat({ manager }: { manager: ManagerSummary }) {
               {pendingOutbox.map((entry) => (
                 <OptimisticUserMessageRow key={entry.clientId} entry={entry} />
               ))}
+            </ConnectorRetryGroupsContext.Provider>
             </PrTitlesContext.Provider>
             </ReconnectSurfaceContext.Provider>
           </ManagerChatActionsContext.Provider>

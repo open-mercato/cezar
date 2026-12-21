@@ -1,6 +1,6 @@
 import { deriveTaskState, localTimeZone } from '@open-mercato/cezar-contract';
 import { jobIsScheduled, jobScheduleIssue, scheduledJobBase, scheduledJobDueAt, scheduledJobRunsBetween, stampScheduledSince } from './job-schedule.ts';
-import type { ManagerPrWatch, ManagerPrWatchInput, ManagerPrWatchListResponse, ManagerPrWatchRemoveResponse, ManagerPrWatchResponse, PrWatchCondition, TaskNotifyInput, TaskNotifyKind, GithubMergeInput, GithubMergeMethod, GithubMergeOutcome, GithubPrMergeState, GithubPrMergeStateResponse, ManagerResolveConflicts, ManagerResolveConflictsInput, ManagerResolveConflictsResponse } from '@open-mercato/cezar-contract';
+import type { ManagerPrWatch, ManagerPrWatchInput, ManagerPrWatchListResponse, ManagerPrWatchRemoveResponse, ManagerPrWatchResponse, PrWatchCondition, TaskNotifyInput, TaskNotifyKind, GithubMergeInput, GithubMergeMethod, GithubMergeOutcome, GithubPrMergeState, GithubPrMergeStateResponse, ManagerResolveConflicts, ManagerResolveConflictsInput, ManagerResolveConflictsResponse, ManagerConnectorFailureCause } from '@open-mercato/cezar-contract';
 import type { ForgeMergeResult } from '../server/forge/types.ts';
 import { PR_WATCH_CONDITIONS } from '@open-mercato/cezar-contract';
 import { newlyHeld, prWatchKey, prWatchViewOf, PrWatchHub, type PrWatchView } from '../pr-watch.ts';
@@ -152,6 +152,7 @@ import {
   MANAGER_SHELL_DESCRIPTION,
   MANAGER_BASH_FILTERS,
 } from './bash-policy.ts';
+import { blockedBeforeRetry, connectorFailureCause, mentionsExpiredSignIn } from './connector-failure.ts';
 import { classifyManagerFailure, failureCause, managerFailureMessage, retryPlan, type ManagerFailureKind } from './failure.ts';
 import { placeholderIn, placeholderRefusal, withForwarded, withRecoveredDraftMapping } from './forward.ts';
 import {
@@ -453,6 +454,8 @@ type MergeAttempt = {
   baseRef?: string;
   headSha?: string;
   conflicting?: boolean;
+  /** A connector call that could not run, and why: the card offers the fix and a Retry. */
+  connectorCause?: ManagerConnectorFailureCause;
 };
 type PendingSiblingRecheck = {
   key: string;
@@ -741,6 +744,8 @@ const CONNECTOR_LOAD_RETRIES = 2;
 const PROBE_PROMPT = 'Reply with OK.';
 
 type ConnectorCall = Extract<ManagerActionRequest, { type: 'connector-call' }>;
+type ConnectorCard = Extract<ManagerMessage, { kind: 'action' }> & { action: ConnectorCall };
+const connectorUnavailableText = (name: string): string => `${name} is temporarily unavailable. Try again when it reconnects.`;
 type SplitAction = Extract<ManagerActionRequest, { type: 'split' }>;
 type GoalProposalAction = Extract<ManagerActionRequest, { type: 'goal-proposal' }>;
 type HandoffAction = Extract<ManagerActionRequest, { type: 'handoff' }>;
@@ -1165,7 +1170,9 @@ export class ManagerEngine {
         this.publish(id, { ...message, status: 'pending', mergeError: { reason, at: this.iso() } }, true);
         this.mergeLine(id, message, `Couldn’t confirm the merge of #${message.action.number}: ${reason}`);
       } else if (message.kind === 'action' && message.status === 'running') {
-        this.publish(id, { ...message, status: 'failed', result: 'cezar restarted before this finished. Check it before trying again.' }, true);
+        // A connector retry cut off mid-call may have run: no one-click Retry, the user checks first.
+        const { connectorCall: _retry, ...settled } = message;
+        this.publish(id, { ...settled, status: 'failed', result: 'cezar restarted before this finished. Check it before trying again.' }, true);
       }
     }
     if (!answering && messages.at(-1)?.kind === 'user') this.addNotice(id, 'cezar restarted before answering this. Send it again if you still need it.');
@@ -5265,7 +5272,7 @@ export class ManagerEngine {
    * One approved call, and nothing else: a one-shot session whose only allowed tool is that one,
    * fenced by a `PreToolUse` hook that denies any input but the approved one.
    */
-  private async callConnector(id: string, action: ConnectorCall): Promise<{ ok: boolean; result: string }> {
+  private async callConnector(id: string, action: ConnectorCall): Promise<{ ok: boolean; result: string; connectorCause?: ManagerConnectorFailureCause }> {
     const { store } = this.deps;
     const manager = store.get(id);
     if (!manager) return { ok: false, result: 'manager not found' };
@@ -5362,9 +5369,9 @@ export class ManagerEngine {
       const raw = clipResult(done.result);
       return { ok: true, result: [summary, raw].filter(Boolean).join('\n') || `Called ${action.tool}.` };
     }
-    if (gone || text.includes(CONNECTOR_UNAVAILABLE)) return unavailable;
+    if (gone || text.includes(CONNECTOR_UNAVAILABLE)) return { ...unavailable, connectorCause: connectorFailureCause(store.state(id).connectors, action.connector, action.tool, error) };
     const failed = results.at(-1);
-    if (failed) return { ok: false, result: clipResult(`The call failed: ${failed.result}`) };
+    if (failed) return { ok: false, result: clipResult(`The call failed: ${failed.result}`), ...(mentionsExpiredSignIn(failed.result) ? { connectorCause: 'auth' as const } : {}) };
     return { ok: false, result: error ? clipResult(`The call did not run: ${error}`) : 'The call did not run.' };
   }
 
@@ -7629,8 +7636,69 @@ export class ManagerEngine {
     if (message.action.type === 'merge-pr') return this.mergeDecided(id, message, outcome, mergeMethod);
     const stamped = outcome.action;
     if (stamped) this.settleAction(id, { ...message, action: stamped }, outcome.ok ? 'done' : 'failed', outcome.result);
-    else this.settleAction(id, { ...message, ...(outcome.mergeOutcome ? { mergeOutcome: outcome.mergeOutcome } : {}) }, outcome.dismissed ? 'dismissed' : outcome.ok ? 'done' : 'failed', outcome.result);
+    else this.settleAction(id, { ...message, ...(outcome.mergeOutcome ? { mergeOutcome: outcome.mergeOutcome } : {}), ...(outcome.connectorCause ? { connectorCall: { cause: outcome.connectorCause } } : {}) }, outcome.dismissed ? 'dismissed' : outcome.ok ? 'done' : 'failed', outcome.result);
     return { ok: true as const };
+  }
+
+  /**
+   * Retry on failed connector-call cards: the same approved call again, one call per card, with no
+   * new approval. The cards turn `running` before this answers, so a second click is refused.
+   */
+  retryConnectorCalls(id: string, actionIds: readonly string[]): { ok: true } | ManagerRefusal {
+    const manager = this.deps.store.get(id);
+    if (!manager) return { error: 'manager not found', status: 404 };
+    if (manager.inactive) return { error: MANAGER_INACTIVE, status: 409 };
+    const cards: ConnectorCard[] = [];
+    for (const actionId of new Set(actionIds)) {
+      const card = this.deps.store.message(id, actionId);
+      if (card?.kind !== 'action' || card.action.type !== 'connector-call') return { error: 'connector call not found', status: 404 };
+      if (card.status === 'running') return { error: 'This call is already running.', status: 409 };
+      // Only a call that never reached its connector: a tool's own error or a refusal is not retried blindly.
+      if (card.status !== 'failed' || !card.connectorCall?.cause) return { error: 'Only a connector call that could not reach its connector can be retried.', status: 409 };
+      cards.push({ ...card, action: card.action });
+    }
+    for (const card of cards) this.publish(id, { ...card, status: 'running', connectorCall: { ...card.connectorCall, phase: 'checking' } }, true);
+    this.emitChange(id);
+    void this.runConnectorRetries(id, cards.map((card) => card.id)).catch((error) => {
+      console.warn(`[cezar] manager ${id} connector retry: ${error instanceof Error ? error.message : String(error)}`);
+    });
+    return { ok: true as const };
+  }
+
+  /** One probe for the batch, then each card's call in turn; a card the probe already rules out makes none. */
+  private async runConnectorRetries(id: string, actionIds: readonly string[]): Promise<void> {
+    try {
+      await this.refreshConnectors(id);
+    } catch {
+      // The call's own session reports the connector too.
+    }
+    const observed = this.deps.store.state(id).connectors;
+    for (const actionId of actionIds) {
+      const card = this.deps.store.message(id, actionId);
+      if (card?.kind !== 'action' || card.action.type !== 'connector-call' || card.status !== 'running') continue;
+      const manager = this.deps.store.get(id);
+      if (!manager) return;
+      const action = card.action;
+      const previous = card.connectorCall ?? {};
+      const name = action.connectorName ?? connectorDisplayName(action.connector, observed);
+      const refused = accessRefusal(manager, action);
+      const blocked = refused || manager.inactive ? undefined : blockedBeforeRetry(observed, action.connector, action.tool);
+      let outcome: { ok: boolean; result: string; connectorCause?: ManagerConnectorFailureCause };
+      if (refused) outcome = { ok: false, result: refused };
+      // Deactivated meanwhile: the card keeps its Retry for after reactivation.
+      else if (manager.inactive) outcome = { ok: false, result: 'This manager is inactive: reactivate it to run the call.', ...(previous.cause ? { connectorCause: previous.cause } : {}) };
+      else if (blocked) outcome = { ok: false, result: connectorUnavailableText(name), connectorCause: blocked };
+      else {
+        this.publish(id, { ...card, connectorCall: { ...previous, phase: 'retrying' } }, true);
+        try {
+          outcome = await this.callConnector(id, action);
+        } catch (cause) {
+          outcome = { ok: false, result: cause instanceof Error ? cause.message : String(cause) };
+        }
+      }
+      const retries = (previous.retries ?? 0) + 1;
+      this.settleAction(id, { ...card, connectorCall: { retries, ...(!outcome.ok && outcome.connectorCause ? { cause: outcome.connectorCause } : {}) } }, outcome.ok ? 'done' : 'failed', outcome.result);
+    }
   }
 
   /**

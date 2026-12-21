@@ -4132,6 +4132,64 @@ describe('ManagerEngine', () => {
       expect(backend.specs.length).toBe(before);
       expect(actions(id)[0]).toMatchObject({ status: 'failed', result: expect.stringContaining('not granted') });
     });
+
+    it('a failed call carries its cause, and Retry runs the same approved call once more', async () => {
+      const engine = makeEngine();
+      const id = await granted(engine, { [CAL]: { level: 'write' } });
+      const proposed = await engine.propose(id, { action: { type: 'connector-call', connector: CAL, tool: 'create_event', args: createArgs } });
+      if ('error' in proposed) throw new Error(proposed.error);
+      backend.scripts.push({ play: init('failed'), hold: true });
+      await engine.decide(id, proposed.actionId, 'approve');
+      expect(actions(id)[0]).toMatchObject({ status: 'failed', connectorCall: { cause: 'disconnected' } });
+      backend.scripts.push({ play: init(), hold: true });
+      backend.scripts.push({ play: (emit) => {
+        init()!(emit, {} as AgentRunSpec);
+        emit({ type: 'tool-call', id: 't1', tool: CREATE, input: createArgs });
+        emit({ type: 'tool-result', toolCallId: 't1', result: 'Event created: evt_2', isError: false });
+        emit({ type: 'text', text: 'Added Kick-Off.' });
+      } });
+      const before = backend.specs.length;
+      expect(engine.retryConnectorCalls(id, [proposed.actionId])).toEqual({ ok: true });
+      expect(actions(id)[0]).toMatchObject({ status: 'running', connectorCall: { cause: 'disconnected', phase: 'checking' } });
+      // A second click while it runs is refused: still one call per retry.
+      expect(engine.retryConnectorCalls(id, [proposed.actionId])).toMatchObject({ status: 409 });
+      await vi.waitFor(() => expect(actions(id)[0]?.status).toBe('done'));
+      expect(actions(id)[0]).toMatchObject({ result: expect.stringContaining('Event created: evt_2'), connectorCall: { retries: 1 } });
+      expect(actions(id)[0]?.connectorCall?.cause).toBeUndefined();
+      expect(backend.specs.length).toBe(before + 2);
+      const call = backend.specs.at(-1)!;
+      expect(call.allowedTools).toEqual([CREATE]);
+      expect(call.userPrompt).toContain(JSON.stringify(createArgs));
+    });
+
+    it('a retry the connector probe rules out makes no call and keeps the card failing with the new cause', async () => {
+      const engine = makeEngine();
+      const id = await granted(engine, { [CAL]: { level: 'write' } });
+      const proposed = await engine.propose(id, { action: { type: 'connector-call', connector: CAL, tool: 'create_event', args: createArgs } });
+      if ('error' in proposed) throw new Error(proposed.error);
+      backend.scripts.push({ play: init('failed'), hold: true });
+      await engine.decide(id, proposed.actionId, 'approve');
+      backend.scripts.push({ play: init('needs-auth'), hold: true });
+      const before = backend.specs.length;
+      expect(engine.retryConnectorCalls(id, [proposed.actionId])).toEqual({ ok: true });
+      await vi.waitFor(() => expect(actions(id)[0]?.status).toBe('failed'));
+      expect(actions(id)[0]).toMatchObject({ connectorCall: { cause: 'auth', retries: 1 } });
+      expect(backend.specs.length).toBe(before + 1);
+    });
+
+    it('retries only a card that failed for a known cause, and not while the manager is inactive', async () => {
+      const engine = makeEngine();
+      const id = await granted(engine, { [CAL]: { level: 'write' } });
+      const proposed = await engine.propose(id, { action: { type: 'connector-call', connector: CAL, tool: 'create_event', args: createArgs } });
+      if ('error' in proposed) throw new Error(proposed.error);
+      expect(engine.retryConnectorCalls(id, [proposed.actionId])).toMatchObject({ status: 409 });
+      await engine.update(id, { connectors: { [CAL]: { level: 'read' } } });
+      await engine.decide(id, proposed.actionId, 'approve');
+      expect(engine.retryConnectorCalls(id, [proposed.actionId])).toMatchObject({ status: 409 });
+      expect(engine.retryConnectorCalls(id, ['nope'])).toMatchObject({ status: 404 });
+      store.update(id, (manager) => ({ ...manager, inactive: { since: '2026-12-01T00:00:00.000Z' } }));
+      expect(engine.retryConnectorCalls(id, [proposed.actionId])).toMatchObject({ status: 409 });
+    });
   });
 
   describe('goal write authorization', () => {
