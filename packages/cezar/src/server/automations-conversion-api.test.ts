@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -312,6 +313,60 @@ describe('automation API — conversion to script', () => {
     );
     expect(secretEnv.status).toBe(400);
     expect(((await secretEnv.json()) as any).error).toContain('secret-named');
+  });
+
+  it('refuses a script inlined into the command, on propose and on apply of a stored proposal', async () => {
+    const server = app();
+    const created = await create(server);
+    const put = (run: string) => apiRequest(server, `/api/v1/automations/${created.id}/proposal`, json(sampleProposal(created.id, created.revision, {
+      change: { prepare: { run, output: 'json' }, prompt: 'Handle {{script.output}}' },
+    }), 'PUT'));
+    for (const run of [
+      `node --input-type=module-typescript -e 'console.log("[]")'`,
+      `python3 -c 'print("[]")'`,
+      `bash -c '${'echo sample; '.repeat(30)}'`,
+      `bash <<'EOF'\necho '[]'\nEOF`,
+    ]) {
+      const res = await put(run);
+      expect(res.status, run).toBe(400);
+      expect(((await res.json()) as any).error).toMatch(/inline/);
+    }
+    for (const run of ['bash .ai/cezar/scripts/sample.sh', 'node .ai/cezar/scripts/sample.ts', `bash -c 'echo "[]"'`, 'gh pr list --json number | jq -c .']) {
+      expect((await put(run)).status, run).toBe(200);
+    }
+
+    // A proposal stored before the rule: Apply refuses it and says to ask for a file.
+    const conversions = new AutomationConversionStore(join(root, '.ai/cezar'));
+    conversions.setProposal({
+      ...sampleProposal(created.id, created.revision, { change: { prepare: { run: `node -e 'console.log(1)'`, output: 'text' }, prompt: 'Go' } }),
+      converterRunId: 'manual', createdAt: new Date().toISOString(),
+    } as any);
+    const applied = await apiRequest(server, `/api/v1/automations/${created.id}/proposal/apply`, json({}));
+    expect(applied.status).toBe(409);
+    expect(((await applied.json()) as any).error).toMatch(/Ask for changes/);
+  });
+
+  it('refuses a script file that is not committed on the converter branch', async () => {
+    const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], { cwd: root, stdio: 'pipe' });
+    git('init', '-q', '-b', 'main');
+    writeFileSync(join(root, '.gitignore'), '.ai/\n');
+    git('add', '.gitignore');
+    git('commit', '-qm', 'init');
+    git('checkout', '-qb', 'cez/sample-conv');
+    mkdirSync(join(root, '.ai/cezar/scripts'), { recursive: true });
+    writeFileSync(join(root, '.ai/cezar/scripts/sample.sh'), 'echo "[]"\n');
+    const server = app();
+    const created = await create(server);
+    const put = () => apiRequest(server, `/api/v1/automations/${created.id}/proposal`, json(sampleProposal(created.id, created.revision, {
+      change: { prepare: { run: 'bash .ai/cezar/scripts/sample.sh', output: 'json' }, prompt: 'Handle {{script.output}}' },
+      scriptFiles: [{ path: '.ai/cezar/scripts/sample.sh', branch: 'cez/sample-conv' }],
+    }), 'PUT'));
+    const ignored = await put();
+    expect(ignored.status).toBe(400);
+    expect(((await ignored.json()) as any).error).toMatch(/not committed on cez\/sample-conv.*git add -f/);
+    git('add', '-f', '.ai/cezar/scripts/sample.sh');
+    git('commit', '-qm', 'script');
+    expect((await put()).status).toBe(200);
   });
 
   it('applies a proposal paused with conversion.previous, and reverts back to previous exactly', async () => {

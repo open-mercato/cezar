@@ -15,6 +15,7 @@ import {
   AUTOMATION_CONVERSION_CHOICE_LABELS,
   AUTOMATION_CONVERTER_STEPS,
   jobConversionId,
+  inlineScriptIssue,
   routineIdOf,
   type AutomationConversionProposal,
   type AutomationConversionScriptFileStatus,
@@ -401,6 +402,12 @@ function ProposalReview({
   const unlandedFiles = scriptFilesStatus.filter((f) => !f.landed)
   const hasScript = Boolean(proposal.change?.prepare && proposal.choice !== 'trim')
   const canRunReplay = hasScript && unlandedFiles.length === 0 && canApply
+  const inlineIssue = hasScript ? inlineScriptIssue(proposal.change!.prepare!.run) : undefined
+  // A disabled Apply always says why (stale and unlanded have their own banners above).
+  const applyBlocked = hasScript && !canApply
+    ? 'Scripts run commands on the computer cezar runs on, so a script is run and applied from the cezar cockpit on that computer, not from a phone or a hosted page. Open this routine there to run or apply it.'
+    : inlineIssue ? `${inlineIssue} Use Ask for changes to get it as a file.` : undefined
+  const applyDisabled = busy || stale || unlandedFiles.length > 0 || !canApply || Boolean(inlineIssue)
   const matches = proposal.replay.filter((r) => {
     if (proposal.choice === 'trim') return true
     if (r.actual === 'nothing') return r.predicted === 'nothing'
@@ -709,6 +716,12 @@ function ProposalReview({
         </div>
       ) : null}
 
+      {applyBlocked ? (
+        <p role="note" data-slot="proposal-apply-blocked" className="rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-xs">
+          {applyBlocked}
+        </p>
+      ) : null}
+
       {/* Actions */}
       <div className="flex flex-wrap items-center gap-2 pt-1">
         {proposal.choice === 'script' && proposal.needsJudgementWarning ? (
@@ -716,7 +729,7 @@ function ProposalReview({
             <Button
               size="sm"
               variant="primary"
-              disabled={busy || stale || unlandedFiles.length > 0 || !canApply}
+              disabled={applyDisabled}
               onClick={() => onApplied({ useGate: true, applyModel })}
             >
               Use as gate instead
@@ -724,7 +737,7 @@ function ProposalReview({
             <Button
               size="sm"
               variant="outline"
-              disabled={busy || stale || unlandedFiles.length > 0 || !canApply}
+              disabled={applyDisabled}
               onClick={() => onApplied({ useGate: false, applyModel })}
             >
               Apply script only
@@ -735,7 +748,7 @@ function ProposalReview({
             size="sm"
             variant="primary"
             data-slot="proposal-apply"
-            disabled={busy || stale || unlandedFiles.length > 0 || !canApply}
+            disabled={applyDisabled}
             onClick={() => onApplied({ applyModel })}
           >
             {hasScript ? 'Apply…' : 'Apply'}
@@ -1179,7 +1192,7 @@ export function RoutineCostSection({
       <div data-slot="routine-cost-waitfile" data-flash={flash === 'waitfile' || undefined} className={cn('flex flex-col gap-2 rounded-lg transition-shadow', flash === 'waitfile' && 'ring-2 ring-primary/60 ring-offset-2 ring-offset-background')}>
         <p className="text-sm font-semibold">Waiting for the script file</p>
         <p className="text-xs text-muted-foreground">
-          The script is longer than an inline command, so it lives in the repository. The converter{' '}
+          The script is a file in the repository. The converter{' '}
           {file.prNumber && file.prUrl ? <>opened pull request <a href={file.prUrl} target="_blank" rel="noreferrer" className="text-primary hover:underline">#{file.prNumber}</a></> : <Link to={newViewTaskPath(target.projectId, proposal.converterRunId)} className="text-primary hover:underline">wrote it on its branch</Link>}
           {' '}with <code className="font-mono">{file.path}</code>. Apply continues once the file is on main with the same contents, because approval pins it there.
         </p>

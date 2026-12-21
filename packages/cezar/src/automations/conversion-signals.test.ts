@@ -566,6 +566,24 @@ describe('buildConverterPrompt & prepareEnv', () => {
     expect(prompt).toContain('Limited history');
   });
 
+  it('asks for the script as a committed file in any language, run by its interpreter, never inline', () => {
+    const prompt = buildConverterPrompt({
+      automationId: 'auto-1',
+      definition: baseDefinition(),
+      runs: [],
+      stats14d: { totalOccurrences: 0, agentRuns: 0, tokensTotal: 0 },
+      revisionNote: 'Write the script in TypeScript.',
+    });
+    expect(prompt).toContain('**The script is a file.**');
+    expect(prompt).toContain('`node .ai/cezar/scripts/x.ts`');
+    expect(prompt).toContain('`python3 .ai/cezar/scripts/x.py`');
+    expect(prompt).toContain('git add -f');
+    expect(prompt).toContain('Never put a script\'s body in the command');
+    expect(prompt).not.toContain('Prefer one inline command');
+    expect(prompt).not.toContain('POSIX-sh or bash');
+    expect(prompt).toContain('"scriptFiles"');
+  });
+
   it('leans toward a cron schedule with a script check, and offers it to event-triggered routines', () => {
     const schedule = buildConverterPrompt({
       automationId: 'auto-1',

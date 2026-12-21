@@ -173,10 +173,10 @@ function api(request: DesignApiRequest): unknown {
 const withScript = (id: string): Routine => ({ ...automation, source: { ...automation.source, automationId: id } as Routine['source'] })
 const fileProposal = (id: string) => proposal({ automationId: id, change: { ...proposal().change, prepare: { run: `bash .ai/cezar/scripts/${id}.sh`, output: 'json', agentWhen: 'always' } } })
 
-const frame = (routine: Routine, initial: AutomationProposalResponse, requestConfirm = 0, withApproval = false, activity?: TaskActivityStore) => (
+const frame = (routine: Routine, initial: AutomationProposalResponse, requestConfirm = 0, withApproval = false, activity?: TaskActivityStore, canEditScripts = true) => (
   <div className="max-w-[520px] p-4">
     {withApproval ? <div className="mb-3 rounded-lg border border-border px-3 py-2 text-sm">{routine.title}<RoutineConversionHint routine={routine} workspaceId="sample" /></div> : null}
-    <RoutineCostSection routine={routine} workspaceId="sample" canEditScripts currentPrompt={routine.what.kind === 'task' ? routine.what.prompt : routine.source.kind === 'job' ? routine.source.job.prompt : ''} initialData={initial} requestConfirm={requestConfirm} activity={activity} {...(withApproval ? { approval } : {})} />
+    <RoutineCostSection routine={routine} workspaceId="sample" canEditScripts={canEditScripts} currentPrompt={routine.what.kind === 'task' ? routine.what.prompt : routine.source.kind === 'job' ? routine.source.job.prompt : ''} initialData={initial} requestConfirm={requestConfirm} activity={activity} {...(withApproval ? { approval } : {})} />
   </div>
 )
 
@@ -202,6 +202,8 @@ export default defineScenarios({
     { id: 'proposal-file', group: 'Automation', label: 'Proposal with a script file: see it and run it', render: () => frame(withScript('audit-file'), data({ proposal: fileProposal('audit-file') })) },
     { id: 'proposal-file-quiet', group: 'Automation', label: 'Script file that finds nothing to do', render: () => frame(withScript('audit-quiet'), data({ proposal: fileProposal('audit-quiet') })) },
     { id: 'proposal-file-broken', group: 'Automation', label: 'Script file that fails when run', render: () => frame(withScript('audit-broken'), data({ proposal: { ...fileProposal('audit-broken'), sideEffects: true } })) },
+    { id: 'proposal-remote', group: 'Automation', label: 'Script proposal on a cockpit that cannot run scripts', render: () => frame(withScript('audit-remote'), data({ proposal: fileProposal('audit-remote') }), 0, false, undefined, false) },
+    { id: 'proposal-inline', group: 'Automation', label: 'Script written inline in the command', render: () => frame(withScript('audit-inline'), data({ proposal: proposal({ automationId: 'audit-inline', change: { ...proposal().change, prepare: { run: `node -e 'console.log(JSON.stringify([]))'`, output: 'json', agentWhen: 'always' } } }) })) },
     { id: 'keep', group: 'Automation', label: 'Already cheap', render: () => frame(automation, data({ proposal: proposal({ choice: 'keep', change: undefined, summary: 'Every run needs judgement and costs little; a script would not help.' }) })) },
     { id: 'applied', group: 'Automation', label: 'Applied, tokens drop in the graph', render: () => frame(automation, data({ conversion: applied, cost: cost({ tokensThisWeek: 42_000, signal: null, trend: { weeks: weeks(273_000, [61_000, 48_000, 42_000]), runs: [], convertedAt: day(28) } }) })) },
     { id: 'replaced-job', group: 'Automation', label: 'Routine that replaced a manager job, compared with it', render: () => frame(automation, data({ conversion: { ...applied, previous: { prompt: 'Summarise the latest dependency updates.', replacedJob: { managerId: 'sample', jobId: 'check-in' } } }, replacedJob: { managerId: 'sample', jobId: 'check-in', tokensPerRun: 210_000 }, comparison, cost: cost({ tokensThisWeek: 42_000, tokensPerRun: 14_000, perAgentRun: true, agentRunsSampled: 3, signal: null, trend: { weeks: weeks(273_000, [61_000, 48_000, 42_000]), runs: [], convertedAt: day(28) } }) })) },

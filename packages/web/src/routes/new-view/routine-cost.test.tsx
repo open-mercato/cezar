@@ -567,6 +567,29 @@ describe('RoutineCostSection proposal script', () => {
     <RoutineCostSection routine={makeRoutine()} workspaceId="mgr-1" canEditScripts={canEditScripts} currentPrompt="Check things." initialData={scriptProposal(sideEffects)} />,
   )
 
+  it('says why Apply is off on a cockpit that cannot run scripts, instead of a silently dead button', () => {
+    vi.spyOn(routinesSource, 'getProposalScript').mockResolvedValue(files)
+    wrap(<RoutineCostSection routine={makeRoutine()} workspaceId="mgr-1" canEditScripts={false} currentPrompt="Check things." initialData={scriptProposal()} />)
+    expect((screen.getByRole('button', { name: 'Apply…' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(document.querySelector('[data-slot="proposal-apply-blocked"]')?.textContent).toMatch(/cockpit on that computer/)
+  })
+
+  it('keeps Apply off for a script inlined into the command and asks for it as a file', () => {
+    vi.spyOn(routinesSource, 'getProposalScript').mockResolvedValue(files)
+    const inline = scriptProposal()
+    inline.proposal!.change!.prepare!.run = `node --input-type=module-typescript -e 'console.log("[]")'`
+    wrap(<RoutineCostSection routine={makeRoutine()} workspaceId="mgr-1" canEditScripts currentPrompt="Check things." initialData={inline} />)
+    expect((screen.getByRole('button', { name: 'Apply…' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(document.querySelector('[data-slot="proposal-apply-blocked"]')?.textContent).toMatch(/inline.*Ask for changes/s)
+  })
+
+  it('leaves Apply on with no blocked note for a script file on a local cockpit', () => {
+    vi.spyOn(routinesSource, 'getProposalScript').mockResolvedValue(files)
+    wrap(<RoutineCostSection routine={makeRoutine()} workspaceId="mgr-1" canEditScripts currentPrompt="Check things." initialData={scriptProposal()} />)
+    expect((screen.getByRole('button', { name: 'Apply…' }) as HTMLButtonElement).disabled).toBe(false)
+    expect(document.querySelector('[data-slot="proposal-apply-blocked"]')).toBeNull()
+  })
+
   it('shows the script’s files on the card, clipped, with where they come from', async () => {
     vi.spyOn(routinesSource, 'getProposalScript').mockResolvedValue(files)
     section()

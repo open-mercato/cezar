@@ -10,6 +10,7 @@ import {
   parseJobConversionId,
   jobConversionId,
   unsafePrepareEnvName,
+  inlineScriptIssue,
   type AutomationConversionProposal,
   type AutomationCostComparison,
   type AutomationCostSummary,
@@ -30,6 +31,7 @@ import {
   trendWindowStart,
 } from '../automations/conversion-signals.ts';
 import { buildConverterPrompt, type ConverterRunContext } from '../automations/conversion-prompt.ts';
+import { committedOnRef } from '../automations/prepare.ts';
 import type { AutomationDefinition, AutomationLogRecord } from '../automations/types.ts';
 import type { ProjectContext } from './project-context.ts';
 import type { RunRecord } from '../runs/store.ts';
@@ -735,6 +737,9 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
       if (automation.kind !== 'schedule' && body.change?.schedules?.length && !body.change.prepare) {
         return c.json({ error: 'Moving a GitHub or tracker poll onto a schedule needs change.prepare: a script that finds the items.' }, 400);
       }
+      // A script is a file the user can open and edit, never a program inlined into the command.
+      const inlineIssue = body.choice !== 'trim' && body.change?.prepare ? inlineScriptIssue(body.change.prepare.run) : undefined;
+      if (inlineIssue) return c.json({ error: inlineIssue }, 400);
       if (body.scriptFiles?.length) {
         if (!deps.scriptWritesAllowed()) {
           return c.json({ error: SCRIPT_REMOTE_REFUSAL }, 409);
@@ -742,6 +747,11 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
         const unsafe = body.scriptFiles.find((f) => !isSafeScriptRelPath(f.path));
         if (unsafe) {
           return c.json({ error: `Invalid script file path "${unsafe.path}".` }, 400);
+        }
+        for (const file of body.scriptFiles) {
+          if (await committedOnRef(project.root, file.branch, file.path) === false) {
+            return c.json({ error: `${file.path} is not committed on ${file.branch}. Commit it (git add -f when the repository ignores it) so it can land and run.` }, 400);
+          }
         }
       }
       if (body.change?.prepare?.env) {
@@ -830,6 +840,9 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
       if (isScriptChange && !proposal.change?.prepare) {
         return c.json({ error: 'The proposal does not include a prepare script.' }, 400);
       }
+      // A proposal stored before the converter was told to write files: ask it for a file instead.
+      const inlineIssue = isScriptChange ? inlineScriptIssue(proposal.change!.prepare!.run) : undefined;
+      if (inlineIssue) return c.json({ error: `${inlineIssue} Use Ask for changes to get it as a file.` }, 409);
       // Re-checked here: a stored proposal predates any rule change, and the zone can differ now.
       const applyScheduleIssue = proposalScheduleIssue(proposal, automation, deps.timeZone());
       if (applyScheduleIssue) return c.json({ error: applyScheduleIssue }, 400);
