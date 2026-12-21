@@ -274,6 +274,9 @@ const BACKEND_ALLOW_NAMES: Partial<Record<AgentBackend, ReadonlySet<string>>> = 
     'GOOGLE_GENAI_USE_GCA',
     'GOOGLE_GEMINI_BASE_URL',
   ]),
+  // `agy` picks its token store by whether it runs inside an SSH session, so a sign-in made over
+  // SSH looks signed out without these (#2937). Session indicators, not credentials.
+  antigravity: upperSet(['SSH_CONNECTION', 'SSH_CLIENT', 'SSH_TTY']),
 };
 
 /** `gh` handoff (draft PRs) works in every backend — the one credential the
