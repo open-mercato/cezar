@@ -90,7 +90,8 @@ jobs:
       # unit suites, build, packaged CLI, cross-platform). Re-running the full suite
       # serially here exceeded the job timeout; instead, confirm ci.yml succeeded for
       # this exact commit (polling briefly if still in flight) so provenance still
-      # attests main's tip and a red main skips cleanly without duplicate failure spam.
+      # attests main's tip, and fail the job whenever CI is not green so an
+      # unpublished nightly never looks green.
       - name: Verify main CI is green
         id: ci
         if: steps.decide.outputs.publish == 'true'
@@ -144,33 +145,33 @@ jobs:
         run: |
           if [ "$PUBLISH" != "true" ]; then
             {
-              echo "## 🌙 Nightly skipped"
+              echo "## 🌙 Nightly skipped — nothing published"
               echo ""
-              echo "\`main\` has not moved in the last 24 hours — the current \`nightly\` tag is already this build."
+              echo "Nothing was published because \`main\` has not moved in the last 24 hours — the current \`nightly\` tag is already this build."
             } >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           if [ "$CI_OK" = "false" ]; then
             SHORT_SHA="${GITHUB_SHA:0:12}"
             {
-              echo "## 🌙 Nightly skipped"
+              echo "## ❌ Nightly NOT published"
               echo ""
               case "$CI_REASON" in
                 superseded)
-                  echo "CI (\`ci.yml\`) for \`main\` at \`$SHORT_SHA\` was cancelled (superseded by a newer push to \`main\`) — skipping this run."
+                  echo "CI (\`ci.yml\`) for \`main\` at \`$SHORT_SHA\` was cancelled (superseded by a newer push to \`main\`)."
                   ;;
                 failed)
-                  echo "CI (\`ci.yml\`) for \`main\` at \`$SHORT_SHA\` finished with \`$CI_CONCLUSION\` — refusing to publish."
+                  echo "CI (\`ci.yml\`) for \`main\` at \`$SHORT_SHA\` finished with \`$CI_CONCLUSION\`."
                   ;;
                 timed_out)
                   WAITED="${CI_WAITED_MINUTES:-0}"
-                  echo "CI (\`ci.yml\`) for \`main\` at \`$SHORT_SHA\` was still \`$CI_CONCLUSION\` after waiting $WAITED minute(s) — refusing to publish."
+                  echo "CI (\`ci.yml\`) for \`main\` at \`$SHORT_SHA\` was still \`$CI_CONCLUSION\` after waiting $WAITED minute(s)."
                   ;;
                 no_run)
-                  echo "No \`ci.yml\` push run was found for \`main\` at \`$SHORT_SHA\` — refusing to publish."
+                  echo "No \`ci.yml\` push run was found for \`main\` at \`$SHORT_SHA\` (missing or only ran for a different commit)."
                   ;;
                 *)
-                  echo "CI (\`ci.yml\`) for \`main\` at \`$SHORT_SHA\` is not green (\`$CI_REASON\`) — refusing to publish."
+                  echo "CI (\`ci.yml\`) for \`main\` at \`$SHORT_SHA\` is not green (\`$CI_REASON\`)."
                   ;;
               esac
               if [ -n "$CI_RUN_URL" ]; then
@@ -181,7 +182,7 @@ jobs:
             exit 0
           fi
           if [ "$ATTEMPTED" != "true" ]; then
-            echo "## 🌙 Nightly did not publish (see the job log)" >> "$GITHUB_STEP_SUMMARY"
+            echo "## ❌ Nightly NOT published (see the job log)" >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           node - <<'EOF' >> "$GITHUB_STEP_SUMMARY"

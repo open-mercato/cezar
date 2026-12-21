@@ -85,6 +85,10 @@ describe('release workflows', () => {
       expect(step, `missing step: ${name}`).toBeDefined();
       expect(step?.if).toBe(gatedCondition);
     }
+    const summary = jobSteps.find((s) => s.name === 'Write workflow summary');
+    expect(summary?.if).toBe("always() && steps.decide.outputs.publish != ''");
+    expect(summary?.run).toContain('Nightly NOT published');
+    expect(summary?.run).toContain('nothing published');
   });
 });
 
