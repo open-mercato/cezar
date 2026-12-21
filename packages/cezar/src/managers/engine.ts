@@ -5215,8 +5215,8 @@ export class ManagerEngine {
   }
 
   /**
-   * A Claude session with no tools, ended as soon as its init reports the servers. Only when the
-   * claude.ai list may still be loading does it let one turn run and ask again after the load wait.
+   * A Claude session with no tools, ended as soon as its init reports the servers. When that init
+   * lists no claude.ai connector, it lets one turn run and asks again after the load wait.
    */
   async refreshConnectors(id: string): Promise<ManagerConnectorsResponse | ManagerRefusal | undefined> {
     const manager = this.deps.store.get(id);
@@ -5253,7 +5253,8 @@ export class ManagerEngine {
           return;
         }
         if (event.type !== 'mcp-servers') return;
-        if (!retried && this.claudeAiMayBeLoading(id, event)) {
+        // A person asked (Refresh, or a first open): a confirmed absence must not hide a connector added since.
+        if (!retried && !claudeAiConnectorsLoaded(event)) {
           this.observeConnectors(id, event);
           return;
         }

@@ -94,11 +94,12 @@ Every message starts a turn with a fresh init, and a later one lists them.
   claude.ai connectors as `pending`.
 - An approved call asks again, at most twice and 5 s apart, still fenced to one call. The same
   retries cover any server the init reports `pending`, a local MCP server still starting included.
-- The probe lets one turn run and asks once more, only while the claude.ai list may be loading.
+- The probe lets one turn run and asks once more whenever its first init names no claude.ai server.
+  It runs only when a person asks (Refresh, or a first open), so it must find a connector added since.
 - A report sent after the load wait (the probe's second, a call's last) that names no claude.ai
   server is settled: it clears the `pending` claude.ai entries and records `claudeAiAbsentAt`. For
-  six hours after that, the probe stops at the first init and a call to a claude.ai connector fails
-  at once. Any report that lists claude.ai connectors clears the mark.
+  six hours after that, a call to a claude.ai connector fails at once. Any report that lists
+  claude.ai connectors clears the mark.
 
 ## Not in v1
 

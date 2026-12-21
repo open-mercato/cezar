@@ -4142,17 +4142,19 @@ describe('ManagerEngine', () => {
       expect(store.state(id).connectors?.servers.map((server) => [server.key, server.status])).toEqual([[CAL, 'connected'], ['claude_ai_Gmail', 'connected']]);
     });
 
-    it('an account without claude.ai connectors costs the probe one extra turn, then none', async () => {
+    it('a Refresh after a confirmed absence still waits once, and finds a connector added since', async () => {
       const engine = makeEngine({ connectorLoadWaitMs: 0 });
       const id = await create(engine, 0);
       backend.scripts.push({ hold: true, play: bare, next: [bare] });
       await engine.refreshConnectors(id);
       expect(backend.open.at(-1)?.sent).toEqual(['Reply with OK.']);
       expect(store.state(id).connectors?.claudeAiAbsentAt).toEqual(expect.any(String));
-      backend.scripts.push({ hold: true, play: bare, next: [bare] });
+      // A person asked again: the absence must not stop the probe at an init sent before the list loaded.
+      backend.scripts.push({ hold: true, play: bare, next: [init()!] });
       await engine.refreshConnectors(id);
-      // Stopped at the init: no model turn, no wait.
-      expect(backend.open.at(-1)).toMatchObject({ interrupted: true, sent: [] });
+      expect(backend.open.at(-1)?.sent).toEqual(['Reply with OK.']);
+      expect(store.state(id).connectors?.claudeAiAbsentAt).toBeUndefined();
+      expect(store.state(id).connectors?.servers.map((server) => server.key)).toEqual([CAL, 'claude_ai_Gmail']);
     });
 
     it('through the dry-run CLI: every message gets its own init, so connectors that load late are seen', async () => {
