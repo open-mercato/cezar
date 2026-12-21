@@ -20,6 +20,7 @@ describe('goal completion proposal', () => {
   let spec: AgentRunSpec | undefined;
   let workspace: string;
   let goal: string;
+  let runs: RunStore;
 
   const startSession: AgentRunner['startSession'] = (runSpec) => {
     spec = runSpec;
@@ -67,10 +68,11 @@ describe('goal completion proposal', () => {
     spec = undefined;
     dispose = [];
     execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: scratch, timeout: 5000 });
+    runs = RunStore.open(join(scratch, '.ai/cezar'));
     app = createApp({
       repoRoot: scratch,
       version: 'test',
-      store: RunStore.open(join(scratch, '.ai/cezar')),
+      store: runs,
       manager: { isActive: () => false } as unknown as RunManager,
       managerRunnerFor: () => ({ backend: 'claude', startSession }) as AgentRunner,
       workspaceEvents: new WorkspaceEventBus(),
@@ -136,7 +138,7 @@ describe('goal completion proposal', () => {
     expect((await api(path('/routines'), { kind: 'manager-job', jobId: source.jobId })).status).toBe(200);
 
     const replies = await Promise.all([
-      settle(actionId, { decision: 'approve', openChecklistItems: ['Verify regional load'] }),
+      settle(actionId, { decision: 'approve', openBranches: ['cez/regional-load'], openChecklistItems: ['Ignored item'] }),
       settle(actionId, { decision: 'reject' }),
     ]);
     expect(replies.map((reply) => reply.status)).toEqual([200, 409]);
@@ -144,7 +146,7 @@ describe('goal completion proposal', () => {
     expect((await detail()).routines[0]?.enabled).toBe(false);
     expect(await messages()).toEqual(expect.arrayContaining([
       expect.objectContaining({ id: actionId, status: 'done', result: 'Marked done' }),
-      expect.objectContaining({ kind: 'notice', text: 'Marked done with 1 item still open: Verify regional load.' }),
+      expect.objectContaining({ kind: 'notice', text: 'Marked done with 1 branch still open: cez/regional-load.' }),
     ]));
 
     expect((await api(path('/resume'), { resumeRoutines: true })).status).toBe(200);
@@ -172,5 +174,50 @@ describe('goal completion proposal', () => {
     expect((await detail()).goal.status).toBe('active');
     expect(await messages()).toEqual(expect.arrayContaining([expect.objectContaining({ id: actionId, status: 'dismissed' })]));
     expect((await settle(actionId, { decision: 'approve' })).status).toBe(409);
+  });
+
+  it('marks a goal done anyway with its open branches named, ignoring a pre-removal checklist list', async () => {
+    const open = Array.from({ length: 75 }, (_, i) => `cez/open-${i}`);
+    expect((await api(path('/done'), { openBranches: open, openChecklistItems: ['Old item'] })).status).toBe(200);
+    expect((await detail()).goal.status).toBe('done');
+    const texts = (await messages()).flatMap((message) => ('text' in message && typeof message.text === 'string' ? [message.text] : []));
+    expect(texts.some((text) => text.includes('75 branches still open') && text.includes('cez/open-74'))).toBe(true);
+    expect(texts.some((text) => text.includes('Old item'))).toBe(false);
+  });
+
+  it('names the goal\'s merged pull requests in the proposal evidence, once', async () => {
+    const projects = (await (await api('/projects')).json()) as { projects: Array<{ id: string }> };
+    const projectId = projects.projects[0]!.id;
+    const merged = runs.createRun({ title: 'Speed up search', workflow: 'quick-task', task: 't', steps: [] });
+    runs.updateRun(merged.id, { status: 'done', prEnded: { number: 41, state: 'merged', at: '2026-12-01T10:00:00.000Z' } });
+    const open = runs.createRun({ title: 'Cache results', workflow: 'quick-task', task: 't', steps: [] });
+    runs.updateRun(open.id, { status: 'done', prEnded: { number: 42, state: 'closed', at: '2026-12-01T10:00:00.000Z' } });
+    for (const runId of [merged.id, open.id]) expect((await api(path('/tasks'), { projectId, runId })).status).toBe(200);
+    const actionId = await proposeFromTurn(await turn());
+    const card = (await messages()).find((message) => message.id === actionId);
+    const written = card?.kind === 'action' && card.action.type === 'complete-goal' ? card.action.evidence : '';
+    expect(written).toBe(`${evidence}\n\nMerged pull requests: [[pr:${projectId}/41]]`);
+  });
+
+  it('merging a goal via the merge route dismisses pending completion and split cards on the source', async () => {
+    const other = await createGoal('Target goal');
+    const token = await turn();
+    const completionId = await proposeFromTurn(token);
+    const splitRes = await api(`/workspace/managers/${workspace}/actions`, {
+      action: { type: 'split', goalId: goal, title: 'Separate work', text: 'Separate work' },
+      reason: 'belongs elsewhere',
+    }, token);
+    expect(splitRes.status).toBe(201);
+    const { actionId: splitId } = (await splitRes.json()) as { actionId: string };
+
+    const mergeRes = await api(path('/merge'), { targetGoalId: other });
+    expect(mergeRes.status).toBe(200);
+    expect(await messages()).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: completionId, status: 'dismissed', result: 'Goal merged' }),
+    ]));
+    const wsMsgs = (await (await api(`/workspace/managers/${workspace}/messages`)).json()) as ManagerMessagesResponse;
+    expect(wsMsgs.messages).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: splitId, status: 'dismissed', result: 'Goal merged' }),
+    ]));
   });
 });

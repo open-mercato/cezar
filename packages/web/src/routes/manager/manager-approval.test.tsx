@@ -20,8 +20,10 @@ function renderCard(
   onDecide: DecideAction = vi.fn(async () => ({ ok: true })),
   managerConfirm?: ManagerConfirm,
   own?: ManagerConfirm,
+  seed?: (client: QueryClient) => void,
 ) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
+  seed?.(client)
   client.setQueryData(workspaceQueryKeys.projects, {
     projects: [{ id: 'alpha', name: 'Meblohand', repoUrl: 'https://github.com/o/alpha' }],
     bootProject: 'alpha',
@@ -62,9 +64,55 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   vi.unstubAllGlobals()
+  localStorage.removeItem('cez-last-merge-method')
 })
 
 describe('ActionCard', () => {
+  describe('a head that moved since the proposal', () => {
+    const pinned = 'a'.repeat(40)
+    const live = 'b'.repeat(40)
+    const card = { ...merge, headSha: pinned, prUrl: 'https://github.com/fixture-owner/fixture-repo/pull/12' } as ManagerActionRequest
+    const seedHead = (headSha: string, newCommits?: number, rewritten?: true) => (client: QueryClient) => client.setQueryData(['merge-card-head', 'alpha', 12, pinned], {
+      available: true,
+      ...(newCommits !== undefined ? { newCommits } : {}),
+      ...(rewritten ? { rewritten } : {}),
+      mergeState: { number: 12, title: 'Fix the thing', url: 'https://github.com/fixture-owner/fixture-repo/pull/12', state: 'open', headSha },
+    })
+
+    it('warns before the click, with the count and a compare link, and still offers Merge', () => {
+      renderCard(actionMessage(1, { action: card }), undefined, undefined, undefined, seedHead(live, 3))
+      const warning = document.querySelector('[data-slot="manager-merge-moved-head"]')
+      expect(warning?.textContent).toContain('3 new commits since this was proposed')
+      expect(warning?.querySelector('a')?.getAttribute('href')).toBe(`https://github.com/fixture-owner/fixture-repo/compare/${pinned}...${live}`)
+      expect(screen.getByRole('button', { name: 'Merge' })).toBeTruthy()
+    })
+
+    it('says the branch was rewritten after a rebase or force-push, with no count', () => {
+      renderCard(actionMessage(1, { action: card }), undefined, undefined, undefined, seedHead(live, undefined, true))
+      const warning = document.querySelector('[data-slot="manager-merge-moved-head"]')
+      expect(warning?.textContent).toContain('The branch was rewritten since this was proposed')
+      expect(warning?.textContent).not.toMatch(/new commits?/)
+      expect(warning?.querySelector('a')?.getAttribute('href')).toBe(`https://github.com/fixture-owner/fixture-repo/compare/${pinned}...${live}`)
+    })
+
+    it('says the branch changed, with no compare link, when GitHub could not compare the heads', () => {
+      renderCard(actionMessage(1, { action: card }), undefined, undefined, undefined, seedHead(live))
+      const warning = document.querySelector('[data-slot="manager-merge-moved-head"]')
+      expect(warning?.textContent).toContain('The branch changed since this was proposed')
+      expect(warning?.querySelector('a')).toBeNull()
+    })
+
+    it('shows no warning when the merge state is unavailable', () => {
+      renderCard(actionMessage(1, { action: card }), undefined, undefined, undefined, (client) => client.setQueryData(['merge-card-head', 'alpha', 12, pinned], { available: false, reason: 'GitHub is unavailable' }))
+      expect(document.querySelector('[data-slot="manager-merge-moved-head"]')).toBeNull()
+    })
+
+    it('says nothing while the head is the one proposed', () => {
+      renderCard(actionMessage(1, { action: card }), undefined, undefined, undefined, seedHead(pinned))
+      expect(document.querySelector('[data-slot="manager-merge-moved-head"]')).toBeNull()
+    })
+  })
+
   it('fills the column with two equal 40 px buttons on a phone, natural width on a desktop', () => {
     renderCard(actionMessage(1))
     const card = screen.getByRole('region', { name: 'Merge #12 — Fix the thing' })
@@ -85,7 +133,7 @@ describe('ActionCard', () => {
     const facts = [...card.querySelectorAll('dt')].map((term) => term.textContent)
     expect(facts).toEqual(['Project', 'Pull request', 'Method', 'Head'])
     expect(card.querySelector('[data-slot="pr-chip"]')?.textContent).toContain('#12')
-    expect(card.textContent).toContain('3fa9c1d2e4b5 · pinned, a new push refuses')
+    expect(card.textContent).toContain('3fa9c1d2e4b5 · as proposed')
     expect(card.querySelector('[data-slot="manager-card-actions"]')?.textContent).toBe('Squash and mergeMergeDon’t mergeDismiss')
     cleanup()
     renderCard(actionMessage(1, { status: 'done', result: 'Merged #12' }))
@@ -147,11 +195,114 @@ describe('ActionCard', () => {
     expect(await screen.findByRole('button', { name: 'Merging…' })).toBeTruthy()
   })
 
+  it('keeps a refused merge open with GitHub’s reason and a Retry (#2760)', () => {
+    renderCard(actionMessage(1, { action: merge, mergeError: { reason: 'Blocked: review required. Your GitHub account cannot bypass branch rules here.', at: '2026-12-04T08:01:00.000Z' } }))
+    const card = screen.getByRole('region', { name: 'Merge #12 — Fix the thing' })
+    expect(card.querySelector('[data-slot="manager-card-header"]')?.textContent).toBe('Merge pull requestNot merged')
+    expect(screen.getByRole('alert').textContent).toBe('Blocked: review required. Your GitHub account cannot bypass branch rules here.')
+    expect(screen.getByRole('button', { name: 'Retry merge' })).toBeTruthy()
+  })
+
+  it('shows Blocked: conflicts in the header when blocked by sibling merge conflicts', () => {
+    renderCard(actionMessage(1, { action: merge, mergeError: { reason: 'Blocked: conflicts', at: '2026-12-04T08:01:00.000Z' } }))
+    const card = screen.getByRole('region', { name: 'Merge #12 — Fix the thing' })
+    expect(card.querySelector('[data-slot="manager-card-header"]')?.textContent).toBe('Merge pull requestBlocked: conflicts')
+  })
+
+  it('shows Blocked: conflicts in the header when GitHub refused an approved merge for conflicts', () => {
+    renderCard(actionMessage(1, {
+      action: merge,
+      mergeError: { reason: 'Merge conflict: resolve the conflicts before merging.', at: '2026-12-04T08:01:00.000Z' },
+      conflictRearm: { headSha: 'a'.repeat(40), retryMode: 'approved' },
+    }))
+    const card = screen.getByRole('region', { name: 'Merge #12 — Fix the thing' })
+    expect(card.querySelector('[data-slot="manager-card-header"]')?.textContent).toBe('Merge pull requestBlocked: conflicts')
+  })
+
   it('requires a method when the proposal omits its suggestion', () => {
     renderCard(actionMessage(1, { action: { type: 'merge-pr', projectId: 'gone', number: 12 } }))
     expect((screen.getByRole('button', { name: /^Merge$/ }) as HTMLButtonElement).disabled).toBe(true)
     expect(screen.getByRole('combobox', { name: 'Merge method' }).textContent).toBe('Choose merge method')
     expect(screen.getByText('Choose a merge method first.')).toBeTruthy()
+  })
+
+  describe('the remembered merge method', () => {
+    // jsdom has no scrollIntoView; the Select calls it on open.
+    beforeEach(() => { Element.prototype.scrollIntoView = vi.fn() })
+    const open = { type: 'merge-pr', projectId: 'alpha', number: 12, title: 'Fix the thing' } as ManagerActionRequest
+    const remembered = (method: 'merge' | 'squash' | 'rebase') => (client: QueryClient) => client.setQueryData(workspaceQueryKeys.uiState, { lastMergeMethod: method })
+    const allowing = (methods: string[], defaultMethod: string | null = methods[0] ?? null) => (client: QueryClient) => client.setQueryData(['merge-card-state', 'alpha', 12], {
+      available: true,
+      mergeState: { state: 'open', methods, defaultMethod },
+    })
+    const both = (...seeds: Array<(client: QueryClient) => void>) => (client: QueryClient) => seeds.forEach((seed) => seed(client))
+    const mergeButton = () => screen.getByRole('button', { name: /^Merge$/ }) as HTMLButtonElement
+    const method = () => screen.getByRole('combobox', { name: 'Merge method' }).textContent
+
+    it('preselects it on a card with no method, so Merge is enabled once the repository allows it', () => {
+      const { onDecide } = renderCard(actionMessage(1, { action: open }), undefined, undefined, undefined, both(remembered('rebase'), allowing(['merge', 'squash', 'rebase'])))
+      expect(method()).toBe('Rebase and merge')
+      expect(screen.queryByText('Choose a merge method first.')).toBeNull()
+      fireEvent.click(mergeButton())
+      expect(onDecide).toHaveBeenCalledWith('a1', 'approve', { mergeMethod: 'rebase' })
+    })
+
+    it('keeps Merge disabled while the remembered method is being checked, and enables it when the check fails', async () => {
+      renderCard(actionMessage(1, { action: open }), undefined, undefined, undefined, remembered('rebase'))
+      expect(method()).toBe('Rebase and merge')
+      expect(mergeButton().disabled).toBe(true)
+      cleanup()
+      vi.stubGlobal('fetch', vi.fn(() => Promise.reject(new Error('offline'))))
+      renderCard(actionMessage(1, { action: open }), undefined, undefined, undefined, remembered('rebase'))
+      await waitFor(() => expect(mergeButton().disabled).toBe(false))
+    })
+
+    it('never waits on the check for the proposal’s own method', () => {
+      renderCard(actionMessage(1, { action: merge }), undefined, undefined, undefined, remembered('rebase'))
+      expect(method()).toBe('Squash and merge')
+      expect(mergeButton().disabled).toBe(false)
+    })
+
+    it('falls back to the repository default when it disallows the remembered one, and keeps the preference', () => {
+      const fetch = vi.fn(() => new Promise(() => {}))
+      vi.stubGlobal('fetch', fetch)
+      const { onDecide } = renderCard(actionMessage(1, { action: open }), undefined, undefined, undefined, both(remembered('squash'), allowing(['merge', 'rebase'], 'rebase')))
+      expect(method()).toBe('Rebase and merge')
+      fireEvent.click(mergeButton())
+      expect(onDecide).toHaveBeenCalledWith('a1', 'approve', { mergeMethod: 'rebase' })
+      expect(localStorage.getItem('cez-last-merge-method')).toBeNull()
+      expect(fetch).not.toHaveBeenCalledWith(expect.stringContaining('/api/v1/workspace/ui-state'), expect.objectContaining({ method: 'PUT' }))
+    })
+
+    it('lets the server’s answer win over a different localStorage value', () => {
+      localStorage.setItem('cez-last-merge-method', 'merge')
+      renderCard(actionMessage(1, { action: open }), undefined, undefined, undefined, both(remembered('rebase'), allowing(['merge', 'squash', 'rebase'])))
+      expect(method()).toBe('Rebase and merge')
+    })
+
+    it('reads the localStorage mirror before the server answers', () => {
+      localStorage.setItem('cez-last-merge-method', 'merge')
+      renderCard(actionMessage(1, { action: open }))
+      expect(method()).toBe('Create a merge commit')
+    })
+
+    it('remembers a method picked from the select, and merges with it', async () => {
+      const fetch = vi.fn(() => new Promise(() => {}))
+      vi.stubGlobal('fetch', fetch)
+      const { onDecide } = renderCard(actionMessage(1, { action: merge }))
+      fireEvent.click(screen.getByRole('combobox', { name: 'Merge method' }))
+      fireEvent.click(await screen.findByRole('option', { name: 'Rebase and merge' }))
+      expect(localStorage.getItem('cez-last-merge-method')).toBe('rebase')
+      expect(fetch).toHaveBeenCalledWith(expect.stringContaining('/api/v1/workspace/ui-state'), expect.objectContaining({ method: 'PUT', body: JSON.stringify({ lastMergeMethod: 'rebase' }) }))
+      fireEvent.click(mergeButton())
+      expect(onDecide).toHaveBeenCalledWith('a1', 'approve', expect.objectContaining({ mergeMethod: 'rebase' }))
+    })
+
+    it('does not remember a proposal’s method approved as is', () => {
+      renderCard(actionMessage(1, { action: merge }))
+      fireEvent.click(mergeButton())
+      expect(localStorage.getItem('cez-last-merge-method')).toBeNull()
+    })
   })
 
   it('restates an automation: name, revision and the whole summary', () => {
@@ -247,12 +398,25 @@ describe('ActionCard', () => {
   })
 
   it('writes a refusal on the card, and clears it on the next try', async () => {
-    const onDecide = vi.fn<DecideAction>().mockRejectedValueOnce(new Error('this action is already running')).mockReturnValue(new Promise(() => {}))
+    const onDecide = vi.fn<DecideAction>().mockRejectedValueOnce(new Error('this action is already rejected')).mockReturnValue(new Promise(() => {}))
     renderCard(actionMessage(1), onDecide)
     fireEvent.click(screen.getByRole('button', { name: 'Don’t merge' }))
-    expect((await screen.findByRole('alert')).textContent).toContain('this action is already running')
+    expect((await screen.findByRole('alert')).textContent).toContain('this action is already rejected')
     fireEvent.click(screen.getByRole('button', { name: 'Don’t merge' }))
     expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('a merge already running in another tab is no refusal; GitHub’s stored reason wins (#2763)', async () => {
+    const onDecide = vi.fn<DecideAction>().mockRejectedValueOnce(new Error('this action is already running')).mockRejectedValueOnce(new Error('local words'))
+    const { rerender } = renderCard(actionMessage(1), onDecide)
+    fireEvent.click(screen.getByRole('button', { name: 'Don’t merge' }))
+    await waitFor(() => expect(onDecide).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Don’t merge' }) as HTMLButtonElement).disabled).toBe(false))
+    expect(screen.queryByRole('alert')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Don’t merge' }))
+    expect((await screen.findByRole('alert')).textContent).toContain('local words')
+    rerender(actionMessage(1, { mergeError: { reason: 'Blocked: review required.', at: '2026-12-04T08:01:00.000Z' } } as never))
+    expect(screen.getByRole('alert').textContent).toContain('Blocked: review required.')
   })
 
   it('replaces the buttons with the outcome once decided', () => {

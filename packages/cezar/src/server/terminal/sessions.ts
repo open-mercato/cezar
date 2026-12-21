@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
-import { stripInheritedEndpointEnv } from '../../core/agent-env.ts';
+import { parentOnlyEnv, stripInheritedEndpointEnv } from '../../core/agent-env.ts';
 import { SCAN_OVERLAP, type DetectedUrls } from './detected-urls.ts';
 import { foregroundCommand, hasForeground, type ProcessRow } from './foreground.ts';
 import { descendantGroups, readProcessTreeSync, type TreeRow } from './process-tree.ts';
@@ -282,6 +282,10 @@ export class TerminalSessions {
     return ordinal;
   }
 
+  list(): TerminalSessionInfo[] {
+    return [...this.entries.values()].map((entry) => entry.info);
+  }
+
   listFor(runId: string): TerminalSessionInfo[] {
     return [...this.entries.values()].filter((entry) => entry.info.runId === runId).map((entry) => entry.info);
   }
@@ -487,7 +491,9 @@ function commandArgs(shell: string, command: string): string[] {
  *  `TERM` is set because a PTY with no TERM makes programs fall back to dumb output — no colours,
  *  no cursor addressing — which would make the terminal look broken rather than plain. */
 function terminalEnv(overrides?: Record<string, string>): Record<string, string> {
-  return stripInheritedEndpointEnv(process.env, {
+  // A cockpit started in this terminal must not inherit this one's tracker grant or notify switch.
+  const inherited = Object.fromEntries(Object.entries(process.env).filter(([name]) => !parentOnlyEnv(name)));
+  return stripInheritedEndpointEnv(inherited, {
     TERM: 'xterm-256color',
     COLORTERM: 'truecolor',
     ...overrides,

@@ -89,7 +89,8 @@ export function cachedColdRunsReader(): (dataDir: string) => RunRecord[] {
 
 export interface ManagerGithubFacts {
   list(root: string): Promise<GithubData>;
-  refStatus(root: string, prs: number[]): Promise<GithubRefStatusData>;
+  /** `checkedAfter`: ignore cached answers older than this (ms epoch). */
+  refStatus(root: string, prs: number[], checkedAfter?: number): Promise<GithubRefStatusData>;
 }
 
 const TASK_LIMIT = 50;
@@ -253,7 +254,7 @@ export function taskAttention(projectId: string, runs: RunRecord[], now: number)
       items.push({ ...base, key: settledKey('task-failed', projectId, run), kind: 'task-failed', since: finished });
     } else if (run.status === 'review' && unseenSince(run, finished)) {
       items.push({ ...base, key: settledKey('task-review', projectId, run), kind: 'task-review', since: finished });
-    } else if (run.status === 'done' && unseenSince(run, finished) && now - Date.parse(finished ?? '') < RECENT_FAILURE_MS) {
+    } else if (run.status === 'done' && run.quietSettledAt === undefined && unseenSince(run, finished) && now - Date.parse(finished ?? '') < RECENT_FAILURE_MS) {
       items.push({ ...base, key: settledKey('task-finished', projectId, run), kind: 'task-finished', since: finished });
     } else if (run.status === 'running' && now - Date.parse(lastActivityAt(run)) > STALLED_MS) {
       const since = lastActivityAt(run);
@@ -307,7 +308,8 @@ export function taskEventOf(projectId: string, run: RunRecord): TaskEvent | unde
   // `review → done` keeps `finishedAt`: one success, reported once.
   const success = [settledKey('task-review', projectId, run), settledKey('task-finished', projectId, run)];
   if (run.status === 'review') return event('review', 'success', success);
-  if (run.status === 'done') return event('done', 'success', success);
+  // cezar settling a wait nobody answered is housekeeping, as an idle close is: no card, no turn.
+  if (run.status === 'done') return run.quietSettledAt !== undefined ? undefined : event('done', 'success', success);
   if (run.status === 'failed') return idleClosedFailure(run) ? undefined : event('failed', 'failed', [settledKey('task-failed', projectId, run)]);
   if (run.status === 'cancelled') return event('cancelled', 'cancelled', []);
   return undefined;
@@ -351,6 +353,7 @@ async function projectPrs(
           // Absent list = nothing known about mergeability, never "no conflicts".
           ...(reference !== undefined ? { status: reference } : pr.checks === 'failing' ? { status: 'checks-failing' } : {}),
           ...(conflicts ? { mergeable: !conflicts.includes(pr.number) } : {}),
+          ...(pr.pushable !== undefined ? { pushable: pr.pushable } : {}),
         };
       }),
     };

@@ -57,7 +57,7 @@ export function finalAssistantText(dataDir: string, runId: string): string | und
       try {
         const event = JSON.parse(line) as { type?: unknown; text?: unknown };
         if (event.type !== 'text' || typeof event.text !== 'string') continue;
-        // Follow-ups are read first (they feed the checklist); then every control line goes (item-c466d0).
+        // Follow-ups are read first (they feed the goal's routine steps); then every control line goes (item-c466d0).
         const text = stripControlLines(stripTaskMarkers(readRoutineFollowUps(event.text).text)).trim();
         return text ? text.slice(0, TEXT_LIMIT) : undefined;
       } catch {

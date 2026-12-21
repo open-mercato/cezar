@@ -88,6 +88,22 @@ describe('creating a session', () => {
     }
   });
 
+  it('keeps the parent cockpit tracker grant and notify switch out of the shell', async () => {
+    vi.stubEnv('CEZ_DESKTOP_NOTIFY', '1');
+    vi.stubEnv('CEZ_TRACKER_CAPABILITY', 'parent-grant');
+    vi.stubEnv('CEZ_TEST_SHELL_VAR', 'host');
+    const { sessions, spawn } = harness();
+    try {
+      expect((await sessions.create({ runId: 'run-1', cwd: '/tmp/wt' })).ok).toBe(true);
+      const [, , { env }] = spawn.mock.calls[0]!;
+      expect(env.CEZ_DESKTOP_NOTIFY).toBeUndefined();
+      expect(env.CEZ_TRACKER_CAPABILITY).toBeUndefined();
+      expect(env.CEZ_TEST_SHELL_VAR).toBe('host');
+    } finally {
+      sessions.dispose();
+    }
+  });
+
   it('spawns one PTY in the task worktree, with a real terminal type', async () => {
     const { sessions, spawn } = harness();
     const session = await open(sessions);

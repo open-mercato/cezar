@@ -45,19 +45,30 @@ async function matchesRemote(root: string, pr: Pr): Promise<boolean> {
   return isGithubHost(pr.host) && !!(await prRemoteMatch(root, pr));
 }
 
+/** A cached close is re-read before it withdraws a card, since a closed PR can be reopened. */
+const CLOSED_CONFIRM_MS = 30_000;
+/** Review cards re-read an open PR once a minute: a cached answer up to this old is accepted even
+ *  after the chips' 15 s TTL, so frequent listings do not re-query GitHub per open review. */
+const OPEN_CONFIRM_MS = 60_000;
+
+/**
+ * How fresh a status must be to settle this ask. A merge is final, so a merged answer is never
+ * re-read: forcing one on every listing ran `gh api graphql` per poll per surface, and every few
+ * seconds for a merged PR whose card stays open in an unopened project.
+ */
 function checkedAfterOf(root: string, pr: Pr, askedAt: string, now: number): number | undefined {
   const asked = Date.parse(askedAt);
   if (!Number.isFinite(asked) || asked > now) return undefined;
-  const previous = readExactPrStatus(root, pr);
-  const maxAge = previous?.status === 'closed' || previous?.status === 'merged' ? 5_000 : 25_000;
-  return Math.max(asked, now - maxAge);
+  const status = readExactPrStatus(root, pr)?.status;
+  if (status === 'merged') return asked;
+  return Math.max(asked, now - (status === 'closed' ? CLOSED_CONFIRM_MS : OPEN_CONFIRM_MS));
 }
 
 /** Accept a fresh answer for the exact URL. A cached close can be invalidated by a reopen. */
 async function confirmedEnd(root: string, pr: Pr, askedAt: string): Promise<Ended | undefined> {
   const checkedAfter = checkedAfterOf(root, pr, askedAt, Date.now());
   if (checkedAfter === undefined) return undefined;
-  const result = await fetchGithubRefStatus(root, { prs: [pr.number] }, pr, checkedAfter);
+  const result = await fetchGithubRefStatus(root, { prs: [pr.number] }, pr, checkedAfter, OPEN_CONFIRM_MS);
   const observed = readExactPrStatus(root, pr);
   if (!result.available || !observed || observed.checkedAt < checkedAfter
       || result.prs[pr.number] !== observed.status || prKey(githubReviewPrRef(observed.url)) !== prKey(pr)
@@ -75,6 +86,8 @@ async function prefetchStatuses(targets: ReadonlyArray<{ root: string; pr: Pr; a
   for (const target of targets) {
     const checkedAfter = checkedAfterOf(target.root, target.pr, target.askedAt, now);
     if (checkedAfter === undefined) continue;
+    // Already fresh enough for this ask: the group's newest bound must not drag it along (a merged PR).
+    if ((readExactPrStatus(target.root, target.pr)?.checkedAt ?? -Infinity) >= checkedAfter) continue;
     const key = repoKey(target.root, target.pr);
     const group = groups.get(key) ?? { root: target.root, pr: target.pr, checkedAfter, numbers: new Set<number>() };
     group.checkedAfter = Math.max(group.checkedAfter, checkedAfter);
@@ -84,7 +97,7 @@ async function prefetchStatuses(targets: ReadonlyArray<{ root: string; pr: Pr; a
   await Promise.allSettled([...groups.values()].map(async (group) => {
     const numbers = [...group.numbers];
     for (let start = 0; start < numbers.length; start += GH_REF_STATUS_MAX) {
-      await fetchGithubRefStatus(group.root, { prs: numbers.slice(start, start + GH_REF_STATUS_MAX) }, group.pr, group.checkedAfter)
+      await fetchGithubRefStatus(group.root, { prs: numbers.slice(start, start + GH_REF_STATUS_MAX) }, group.pr, group.checkedAfter, OPEN_CONFIRM_MS)
         .catch(() => undefined);
     }
   }));

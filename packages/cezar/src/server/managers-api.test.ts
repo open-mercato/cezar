@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ManagerMessage } from '@open-mercato/cezar-contract';
 import { agentProfileResponseSchema, MANAGER_TURN_TOKEN_HEADER, runnerSchema } from '@open-mercato/cezar-contract';
 import { ClaudeCliRunner } from '../core/claude-cli-runner.ts';
-import type { AgentEvent } from '../core/agent-runner.ts';
+import type { AgentEvent, AgentRunner, AgentRunResult, AgentRunSpec } from '../core/agent-runner.ts';
 import type { ManagerEngine } from '../managers/engine.ts';
 import type { RunnerModelCatalog } from '../core/runner-model-catalog.ts';
 import { eligibleFallbackCandidates, fallbackConsentCurrent, managerFallbackPolicy } from '../workspace/agent-fallback.ts';
@@ -32,6 +32,7 @@ describe('the managers routes', () => {
   let engine: ManagerEngine;
   let startRun: ReturnType<typeof vi.fn>;
   let switchAgent: ReturnType<typeof vi.fn>;
+  let startVariants: ReturnType<typeof vi.fn>;
   let bus: WorkspaceEventBus;
   let app: ReturnType<typeof createApp>;
   const saved = { CEZ_HOME: process.env.CEZ_HOME, CEZ_DRY_RUN: process.env.CEZ_DRY_RUN, CEZ_MANAGERS: process.env.CEZ_MANAGERS };
@@ -57,12 +58,13 @@ describe('the managers routes', () => {
     store = RunStore.open(join(root, '.ai/cezar'));
     startRun = vi.fn(() => ({ id: 'run-1' }));
     switchAgent = vi.fn(() => ({ summary: 'Switched task agent' }));
+    startVariants = vi.fn(() => []);
     bus = new WorkspaceEventBus();
     app = createApp({
       repoRoot: root,
       version: 'test',
       store,
-      manager: { startRun, switchAgent, isActive: () => false } as unknown as RunManager,
+      manager: { startRun, startVariants, switchAgent, isActive: () => false } as unknown as RunManager,
       workspaceEvents: bus,
       onManagerEngine: (built) => { engine = built; },
     });
@@ -112,7 +114,10 @@ describe('the managers routes', () => {
     const { id } = await createManager({ instructions: '', projects: 'all', cronMinutes: 0 });
     const path = `${BASE}/${id}/messages`;
     const sent = await request(path, { method: 'POST', body: { text: 'look', images: [{ mediaType: 'image/png', data: 'aGk=', name: 'a.png' }] } });
-    expect(await sent.json()).toEqual({ ok: true, attachments: 1, messageId: expect.any(String) });
+    const body = await sent.json() as { messageId: string; message: { id: string; attachments: unknown[] } };
+    // The saved message rides back too, so the cockpit reconciles its optimistic bubble without a poll.
+    expect(body).toEqual({ ok: true, attachments: 1, messageId: expect.any(String), message: expect.objectContaining({ id: body.messageId }) });
+    expect(body.message.attachments).toHaveLength(1);
     expect((await request(path, { method: 'POST', body: { text: 'look', pictures: [] } })).status).toBe(400);
   });
 
@@ -261,6 +266,33 @@ describe('the managers routes', () => {
     expect(startRun).toHaveBeenCalledOnce();
     // The choice reaches the run's timeline through the real route.
     expect(startRun.mock.calls[0]?.[1]).toMatchObject({ task: 'Fix the login', managerAgent: { note: expect.stringContaining('Agent chosen by manager') } });
+  });
+
+  it('records a --pr task\'s PR on the run at creation, before the agent declares it', async () => {
+    startRun.mockImplementation((_workflow: unknown, input: { task: string }) =>
+      store.createRun({ id: 'run-pr', title: input.task, workflow: 'quick-task', task: input.task, steps: [] }));
+    const { id, connectedProjectIds: [projectId] } = await createManager();
+    const response = await request(`${BASE}/${id}/tasks`, { method: 'POST', body: { projectId, task: 'Handle the remaining edge cases', pr: 44 } });
+    expect(response.status).toBe(201);
+    expect(store.getRun('run-pr')).toMatchObject({ markerRefs: { pr: 44 }, prRefs: [expect.objectContaining({ number: 44, origin: 'marker' })] });
+  });
+
+  it('honors pr on POST /runs only with startedByManager, and on the first variant only', async () => {
+    const make = (runId: string, task: string) => store.createRun({ id: runId, title: task, workflow: 'quick-task', task, steps: [] });
+    startRun.mockImplementation((_workflow: unknown, input: { task: string }) => make('plain-run', input.task));
+    expect((await request('/api/v1/runs', { method: 'POST', body: { workflow: 'quick-task', task: 'Sample change', pr: 44 } })).status).toBe(201);
+    expect(store.getRun('plain-run')?.markerRefs).toBeUndefined();
+
+    // Variants need a repository with a commit.
+    execFileSync('git', ['-c', 'user.email=t@example.com', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'init'], { cwd: root });
+    startVariants.mockImplementation((_workflow: unknown, input: { task: string }) => [make('variant-a', input.task), make('variant-b', input.task)]);
+    const response = await request('/api/v1/runs', {
+      method: 'POST',
+      body: { workflow: 'quick-task', task: 'Sample change', pr: 45, variants: 2, startedByManager: { id: 'mgr-sample', name: 'Sample' } },
+    });
+    expect(response.status).toBe(201);
+    expect(store.getRun('variant-a')?.markerRefs).toEqual({ pr: 45 });
+    expect(store.getRun('variant-b')?.markerRefs).toBeUndefined();
   });
 
   it('only carries goal memory provenance into runs started under an owned goal', async () => {
@@ -424,7 +456,8 @@ describe('the managers routes', () => {
     const response = await request(path, { method: 'POST', body: { ...body, runner: 'codex' } });
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ ...body, notice: 'Switched task agent' });
-    expect(switchAgent).toHaveBeenCalledWith(run.id, { runner: 'codex', agentProfile: 'default', changedBy: 'Release Manager' }, 'claude');
+    // An explicit switch is the user's (delegated) Continue: it releases a settled run's schedule (PR #2862).
+    expect(switchAgent).toHaveBeenCalledWith(run.id, { runner: 'codex', agentProfile: 'default', changedBy: 'Release Manager' }, 'claude', undefined, { byUser: true });
   });
 
   it('a fallback entry’s model crosses POST /runs, with the manager token, into the run’s input', async () => {
@@ -562,10 +595,136 @@ describe('the managers routes', () => {
     }, { incoming: { socket: { localAddress: '127.0.0.1', remoteAddress: '127.0.0.1' } } });
     expect(await decided.json()).toEqual({ ok: true });
     const { messages } = (await (await request(`${BASE}/${id}/messages`)).json()) as { messages: Array<{ id: string; status?: string; result?: string }> };
-    expect(messages.find((message) => message.id === actionId)).toMatchObject({ status: 'done', result: 'Merged #128' });
+    expect(messages.find((message) => message.id === actionId)).toMatchObject({ status: 'done', result: 'Merged #128 (merge commit abcdef0)' });
 
     const again = await runInRelayScope({ deviceId: 'fixture' }, approve);
     expect(again.status).toBe(409);
+  });
+
+  it('a Propose merge from outside a manager turn only puts a held card in the chat, even under automatic merges', async () => {
+    const { id, connectedProjectIds } = await createManager({ instructions: 'Watch', projects: 'all', mergeProposals: 'auto' });
+    const [projectId] = connectedProjectIds;
+    const propose = (number: number, headers: Record<string, string>, socket?: true) => app.request(`${BASE}/${id}/actions`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ action: { type: 'merge-pr', projectId, number } }),
+    }, socket ? { incoming: { socket: { localAddress: '127.0.0.1', remoteAddress: '127.0.0.1' } } } : undefined);
+    const cockpit = { ...JSON_HEADERS, origin: 'http://127.0.0.1', 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors' };
+    const read = async () => ((await (await request(`${BASE}/${id}/messages`)).json()) as { messages: Array<{ id: string; status?: string; autoMergeHeld?: true }> }).messages;
+
+    // A trusted cockpit click, an unsigned one, a terminal call and a made-up turn token all leave the card, never a merge.
+    const cards: string[] = [];
+    for (const [headers, socket] of [[cockpit, true], [cockpit, undefined], [JSON_HEADERS, undefined], [{ ...JSON_HEADERS, [MANAGER_TURN_TOKEN_HEADER]: 'not-a-turn' }, undefined]] as const) {
+      const response = await propose(140, headers, socket);
+      expect(response.status).toBe(201);
+      const card = (await response.json()) as { actionId: string };
+      // The first creates the held card; later ones surface it as it is.
+      expect(card).toMatchObject(cards.length === 0
+        ? { status: 'pending', autoMerge: { outcome: 'fallback', result: 'Approve this merge in the cockpit' } }
+        : { status: 'pending' });
+      cards.push(card.actionId);
+    }
+    // One card, reused by every click.
+    expect(new Set(cards).size).toBe(1);
+
+    // A watch pass never merges it; only approving the card would.
+    await (engine as unknown as { mergeWaitingCards(id: string): Promise<void> }).mergeWaitingCards(id);
+    expect((await read()).find((message) => message.id === cards[0])).toMatchObject({ status: 'pending', autoMergeHeld: true });
+  });
+
+  it('the manager’s own running turn still merges on proposing under automatic merges', async () => {
+    let spec: AgentRunSpec | undefined;
+    let built: ManagerEngine | undefined;
+    const startSession: AgentRunner['startSession'] = (runSpec) => {
+      spec = runSpec;
+      let resolve!: (value: AgentRunResult) => void;
+      const result = new Promise<AgentRunResult>((settle) => { resolve = settle; });
+      const end = () => resolve({ text: 'Done.', toolCalls: [], tokensUsed: 0 });
+      return { result, end, interrupt: end, sendMessage: () => false, open: true };
+    };
+    const turnApp = createApp({
+      repoRoot: root,
+      version: 'test',
+      store,
+      manager: { isActive: () => false } as unknown as RunManager,
+      managerRunnerFor: () => ({ backend: 'claude', startSession }) as AgentRunner,
+      workspaceEvents: new WorkspaceEventBus(),
+      onManagerEngine: (engine) => { built = engine; },
+    });
+    try {
+      const post = (path: string, body: unknown, headers: Record<string, string> = {}) =>
+        turnApp.request(`${BASE}${path}`, { method: 'POST', headers: { ...JSON_HEADERS, ...headers }, body: JSON.stringify(body) });
+      const created = (await (await post('', { instructions: 'Watch', projects: 'all', mergeProposals: 'auto', cronMinutes: 0 })).json()) as { id: string; connectedProjectIds: string[] };
+      expect((await post(`/${created.id}/messages`, { text: 'Merge the synthetic PR.' })).ok).toBe(true);
+      await vi.waitFor(() => expect(spec?.env?.CEZ_MANAGER_TURN_TOKEN).toBeTruthy());
+      const proposed = await post(`/${created.id}/actions`, { action: { type: 'merge-pr', projectId: created.connectedProjectIds[0], number: 143 } },
+        { [MANAGER_TURN_TOKEN_HEADER]: spec!.env!.CEZ_MANAGER_TURN_TOKEN! });
+      expect(await proposed.json()).toMatchObject({ status: 'done', autoMerge: { outcome: 'merged' } });
+    } finally {
+      await built?.shutdown();
+    }
+  });
+
+  it('resolve conflicts that will merge needs the computer, even when the request keeps the earlier setting', async () => {
+    const { id, connectedProjectIds } = await createManager();
+    const [projectId] = connectedProjectIds;
+    const proposed = await request(`${BASE}/${id}/actions`, { method: 'POST', body: { action: { type: 'merge-pr', projectId, number: 130 } } });
+    const { actionId } = (await proposed.json()) as { actionId: string };
+    const path = `${BASE}/${id}/actions/${actionId}/resolve-conflicts`;
+    const trusted = (body: unknown) => app.request(path, {
+      method: 'POST',
+      headers: { ...JSON_HEADERS, origin: 'http://127.0.0.1', 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors' },
+      body: JSON.stringify(body),
+    }, { incoming: { socket: { localAddress: '127.0.0.1', remoteAddress: '127.0.0.1' } } });
+
+    expect((await request(path, { method: 'POST', body: { mergeWhenResolved: true } })).status).toBe(403);
+    const started = await trusted({ mergeWhenResolved: true, method: 'squash' });
+    expect(started.status).toBe(200);
+    expect(await started.json()).toMatchObject({ resolveConflicts: { projectId, mergeWhenResolved: true, method: 'squash' } });
+    // Omitting the field keeps the merge on, so it still needs the computer.
+    expect((await request(path, { method: 'POST', body: { optionsOnly: true, method: 'merge' } })).status).toBe(403);
+    const off = await request(path, { method: 'POST', body: { optionsOnly: true, mergeWhenResolved: false } });
+    expect(off.status).toBe(200);
+    expect(((await off.json()) as { resolveConflicts: { mergeWhenResolved?: boolean } }).resolveConflicts.mergeWhenResolved).toBeUndefined();
+  });
+
+  it('logs a decision made from For you, and none without its context (#2924 review)', async () => {
+    const { id, connectedProjectIds } = await createManager();
+    const [projectId] = connectedProjectIds;
+    const propose = async (number: number) => ((await (await request(`${BASE}/${id}/actions`, { method: 'POST', body: { action: { type: 'merge-pr', projectId, number } } })).json()) as { actionId: string }).actionId;
+    const plain = await propose(131);
+    const fromForYou = await propose(132);
+    const quiet = await request(`${BASE}/${id}/actions/${plain}/decision`, { method: 'POST', body: { decision: 'reject' } });
+    expect(quiet.status).toBe(200);
+    expect(await quiet.json()).not.toHaveProperty('actionId');
+    const forYou = { itemKey: `action:${id}/${fromForYou}`, title: 'Merge #132', device: 'desktop', workspace: { id, name: 'Shop' } };
+    const logged = await request(`${BASE}/${id}/actions/${fromForYou}/decision`, { method: 'POST', body: { decision: 'reject', forYou } });
+    expect(logged.status).toBe(200);
+    const { actionId } = (await logged.json()) as { actionId?: string };
+    expect(actionId).toMatch(/^act_/);
+    const history = (await (await request('/api/v1/workspace/for-you/history')).json()) as { entries: Array<{ id: string; itemKey: string; kind: string; decision: unknown }> };
+    expect(history.entries.filter((entry) => entry.itemKey.startsWith(`action:${id}/`))).toEqual([
+      expect.objectContaining({ id: actionId, kind: 'approve', decision: { decision: 'reject' } }),
+    ]);
+  });
+
+  it('answers 409 with GitHub’s reason when the approved merge is refused (#2763)', async () => {
+    const { id, connectedProjectIds } = await createManager();
+    const [projectId] = connectedProjectIds;
+    const proposed = await request(`${BASE}/${id}/actions`, { method: 'POST', body: { action: { type: 'merge-pr', projectId, number: 129 } } });
+    const { actionId } = (await proposed.json()) as { actionId: string };
+    // Access lowered while the card waited: the merge is refused, and no Retry could change that.
+    expect((await request(`${BASE}/${id}`, { method: 'PATCH', body: { access: 'read' } })).status).toBe(200);
+    const decided = await app.request(`${BASE}/${id}/actions/${actionId}/decision`, {
+      method: 'POST',
+      headers: { ...JSON_HEADERS, origin: 'http://127.0.0.1', 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors' },
+      body: JSON.stringify({ decision: 'approve', mergeMethod: 'rebase' }),
+    }, { incoming: { socket: { localAddress: '127.0.0.1', remoteAddress: '127.0.0.1' } } });
+    expect(decided.status).toBe(409);
+    expect(await decided.json()).toEqual({ error: expect.any(String) });
+    const { messages } = (await (await request(`${BASE}/${id}/messages`)).json()) as { messages: Array<{ id: string; status?: string; kind: string; text?: string }> };
+    expect(messages.find((message) => message.id === actionId)).toMatchObject({ status: 'failed' });
+    expect(messages.some((message) => message.kind === 'notice' && message.text?.startsWith('Couldn’t merge #129'))).toBe(true);
   });
 
   it('a forged decision from another origin never reaches the engine', async () => {

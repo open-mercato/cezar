@@ -13,6 +13,7 @@ import { Switch } from '@/components/ui/switch'
 import { toast } from '@/components/ui/toaster'
 import { LoadingState, SettingsSkeleton } from '@/components/loading-state'
 import { CardNote, FormRow, SettingsCard, useSavedFlash } from './form-row'
+import { TASK_FINISH_DESCRIPTION, TASK_FINISH_OPTIONS } from './task-finish'
 
 /**
  * Settings → Behaviour → Limits, Monitoring and New task defaults: how hard the MACHINE works.
@@ -125,6 +126,8 @@ function ResourcesForm({ config }: { config: WorkspaceConfigResponse }) {
   const triState = (value: boolean | null) => (value === null ? 'inherit' : value ? 'on' : 'off')
   const idleDaysDefault = config.resources.worktreeIdleDaysDefault ?? IDLE_DAYS_DEFAULT
   const archivedDeleteDaysDefault = config.resources.archivedTaskDeleteDaysDefault ?? ARCHIVED_DELETE_DAYS_DEFAULT
+  // A server predating the key answers without it: `stop` is what it does.
+  const taskFinishDefault = config.resources.taskFinishDefault ?? 'stop'
   const removeGraceHours = config.resources.worktreeRemoveGraceHours ?? REMOVE_GRACE_HOURS_DEFAULT
   const diskGuard = config.resources.diskGuard ?? DISK_GUARD_DEFAULTS
   const runsKept = config.resources.runsKept ?? RUNS_KEPT_DEFAULT
@@ -478,6 +481,26 @@ function ResourcesForm({ config }: { config: WorkspaceConfigResponse }) {
             disabled={save.isPending}
             onChange={(value) => saveComposerDefault('worktree', value)}
           />
+        </FormRow>
+        <FormRow
+          saved={savedFor('taskFinishDefault')}
+          label="When a task finishes"
+          description={`${TASK_FINISH_DESCRIPTION} Projects that set their own value in Project settings → Tasks keep it.`}
+        >
+          <Select
+            value={taskFinishDefault}
+            disabled={save.isPending}
+            onValueChange={(value) => save.mutate({ resources: { taskFinishDefault: value as typeof taskFinishDefault } })}
+          >
+            <SelectTrigger size="sm" aria-label="When a task finishes" data-slot="resources-task-finish" data-value={taskFinishDefault} className="w-44">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent position="popper">
+              {TASK_FINISH_OPTIONS.map((option) => (
+                <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         </FormRow>
         <CardNote>Set stable composer defaults across projects; a project's own Agents settings can still differ.</CardNote>
       </SettingsCard>

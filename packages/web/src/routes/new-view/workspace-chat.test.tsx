@@ -21,6 +21,9 @@ vi.mock('@/api/managers', () => ({
   useManagers: () => ({ data: { managers: [] } }),
 }))
 
+const scroll = vi.hoisted(() => ({ within: vi.fn() }))
+vi.mock('@/lib/scroll-within', () => ({ scrollWithin: scroll.within }))
+
 import { chatDraftKey, readChatDraft } from '@/lib/chat-drafts'
 import { NewViewPhoneProvider } from './new-view-shell'
 import { outcomeOf, outcomesOf, WORKSPACE_CHAT_HINT, WorkspaceChat } from './workspace-chat'
@@ -52,13 +55,13 @@ const proposal = (seq: number, sourceMessageId: string, extra: object = {}) => (
 
 const workspace = { id: 'delivery', name: 'Delivery', connectedProjectIds: [] } as unknown as ManagerSummary
 
-function renderChat(messages: ManagerMessage[], initial: ManagerSummary = workspace, phoneLink?: string) {
+function renderChat(messages: ManagerMessage[], initial: ManagerSummary = workspace, phoneLink?: string, entry?: string) {
   api.messages = messages
   let shown = initial
   const client = createQueryClient()
   const tree = () => (
     <QueryClientProvider client={client}>
-      <MemoryRouter initialEntries={phoneLink ? [phoneLink] : undefined}>
+      <MemoryRouter initialEntries={entry ? [entry] : phoneLink ? [phoneLink] : undefined}>
         <NewViewPhoneProvider value={Boolean(phoneLink)}>
           <WorkspaceChat workspace={shown} />
         </NewViewPhoneProvider>
@@ -80,6 +83,7 @@ describe('outcomeOf', () => {
     expect(outcomeOf(landed('new-goal', task), [landed('new-goal', task), reply(2, 'Started it.')])).toEqual({ state: 'done', text: 'New goal “Make search faster”, tracking it', goalId: 'search', task })
     expect(outcomeOf(landed('goal', task), [landed('goal', task)])).toEqual({ state: 'done', text: 'Added to “Make search faster”, a task started', goalId: 'search', task })
     expect(outcomeOf(landed('goal'), [landed('goal')])).toMatchObject({ text: 'Added to “Make search faster”' })
+    // An older record's landing, from before Quick tasks was removed, still reads.
     expect(outcomeOf(landed('quick-task', task), [landed('quick-task', task)])).toMatchObject({ text: 'Started as a quick task', goalId: 'search' })
   })
 
@@ -94,9 +98,9 @@ describe('outcomeOf', () => {
   })
 
   it('two requests show an outcome each, in the order they were said (#uc=wcj-multi)', () => {
-    const second = proposal(3, 'u1', { action: { type: 'goal-proposal', proposalKind: 'quick-task', sourceMessageId: 'u1', title: 'Bump vite', segment: 0 }, status: 'done', result: 'Started as a quick task' })
+    const second = proposal(3, 'u1', { action: { type: 'goal-proposal', proposalKind: 'new-goal', sourceMessageId: 'u1', title: 'Bump vite', segment: 0 }, status: 'done', result: 'New goal “Bump vite”, tracking it' })
     expect(outcomesOf(said, [said, proposal(2, 'u1', { action: { type: 'goal-proposal', proposalKind: 'add-to-goal', sourceMessageId: 'u1', title: 't', goalId: 'checkout', segment: 1 } }), second]))
-      .toEqual([{ state: 'done', text: 'Started as a quick task' }, { state: 'ask' }])
+      .toEqual([{ state: 'done', text: 'New goal “Bump vite”, tracking it' }, { state: 'ask' }])
   })
 
   it('a question is Answered once the manager replied, linked to the goal it was about (#uc=wcj-status)', () => {
@@ -108,6 +112,23 @@ describe('outcomeOf', () => {
 })
 
 describe('the workspace chat page', () => {
+  it('scrolls a message link onto that row and highlights it, on a wide layout too', () => {
+    vi.stubGlobal('CSS', { escape: (value: string) => value })
+    renderChat([user('m1', 1, 'The totals drift on retry')], workspace, undefined, '/ws/delivery/chat#message-m1')
+    const row = document.querySelector('[data-message-id="m1"]')!
+    expect(row.textContent).toContain('The totals drift on retry')
+    expect(row.className).toContain('ring-2')
+  })
+
+  it('lands on a linked message once, then a new message does not pull the reader back to it', () => {
+    vi.stubGlobal('CSS', { escape: (value: string) => value })
+    scroll.within.mockClear()
+    const chat = renderChat([user('m1', 1, 'The totals drift on retry')], workspace, undefined, '/ws/delivery/chat#message-m1')
+    expect(scroll.within).toHaveBeenCalledTimes(1)
+    chat.rerenderWith([user('m1', 1, 'The totals drift on retry'), user('m2', 2, 'A follow-up question')])
+    expect(scroll.within).toHaveBeenCalledTimes(1)
+  })
+
   it('opens the exact linked phone proposal when it arrives after the other questions', () => {
     const first = proposal(2, 'u1')
     const second = proposal(4, 'u3', { action: { ...('action' in first ? first.action : {}), goalTitle: 'Improve paper samples' } })
@@ -125,13 +146,13 @@ describe('the workspace chat page', () => {
     expect(screen.getByText('Waiting for your answer below')).toBeTruthy()
     expect(api.decide).not.toHaveBeenCalled()
     const picks = screen.getAllByRole('button').filter((button) => button.dataset.slot === 'wc-proposal-pick').map((button) => button.textContent)
-    expect(picks).toEqual(['Add to “Ship the checkout redesign”', 'Make it a quick task', 'Start a new goal'])
-    fireEvent.click(screen.getByRole('button', { name: 'Make it a quick task' }))
-    await waitFor(() => expect(api.decide).toHaveBeenCalledWith('delivery', 'p2', 'approve', { proposalChoice: 'quick-task' }))
+    expect(picks).toEqual(['Add to “Ship the checkout redesign”', 'Start a new goal'])
+    fireEvent.click(screen.getByRole('button', { name: 'Start a new goal' }))
+    await waitFor(() => expect(api.decide).toHaveBeenCalledWith('delivery', 'p2', 'approve', { proposalChoice: 'new-goal' }))
   })
 
   it('question-nav-workspace: ‹ › and ←/→ move through open proposals; an answered one leaves the stack', () => {
-    const second = proposal(3, 'u1', { action: { type: 'goal-proposal', proposalKind: 'quick-task', sourceMessageId: 'u1', title: 'Bump the widget lib' } })
+    const second = proposal(3, 'u1', { action: { type: 'goal-proposal', proposalKind: 'add-to-goal', sourceMessageId: 'u1', goalId: 'deps', goalTitle: 'Keep dependencies current', title: 'Bump the widget lib' } })
     const chat = renderChat([user('u1', 1, 'Two things.'), proposal(2, 'u1'), second])
     const label = () => document.querySelector('[data-slot="wc-proposal-label"]')?.textContent
     expect(label()).toBe('Where this goes · 1 of 2')
@@ -140,7 +161,7 @@ describe('the workspace chat page', () => {
     fireEvent.keyDown(document.body, { key: 'ArrowRight' })
     expect(label()).toBe('Where this goes · 1 of 2')
     fireEvent.click(screen.getByRole('button', { name: 'Previous question' }))
-    chat.rerenderWith([user('u1', 1, 'Two things.'), proposal(2, 'u1'), { ...second, status: 'done', result: 'Started as a quick task' } as ManagerMessage])
+    chat.rerenderWith([user('u1', 1, 'Two things.'), proposal(2, 'u1'), { ...second, status: 'done', result: 'Added to “Keep dependencies current”, a task started' } as ManagerMessage])
     expect(label()).toBe('Where this goes')
     expect(screen.queryByRole('button', { name: 'Next question' })).toBeNull()
   })
@@ -161,19 +182,29 @@ describe('the workspace chat page', () => {
     await waitFor(() => expect(api.decide).toHaveBeenCalledWith('delivery', 'p2', 'approve', { proposalChoice: 'pass-to-goal' }))
   })
 
-  it('a pasted failure offers its goal, a quick task or Ignore it (#uc=wcj-log)', async () => {
+  it('a pasted failure offers its goal, a new goal or Ignore it (#uc=wcj-log)', async () => {
     const log = 'FAIL tests/cart.spec.ts › cart badge shows 0 after reload\n  Expected: 1\n  Received: 0'
     renderChat([user('u1', 1, log), proposal(2, 'u1', { reason: '“cart badge shows 0 after reload” failed, and that goal works on it.', action: { type: 'goal-proposal', proposalKind: 'add-to-goal', sourceMessageId: 'u1', goalId: 'green', goalTitle: 'Keep main green', title: 'Investigate: cart badge shows 0 after reload', failure: 'cart badge shows 0 after reload' } })])
     expect(screen.getByText('A failure')).toBeTruthy()
     expect(screen.getByText('Add this failure to “Keep main green”?')).toBeTruthy()
     const picks = screen.getAllByRole('button').filter((button) => button.dataset.slot === 'wc-proposal-pick').map((button) => button.textContent)
-    expect(picks).toEqual(['Add it to “Keep main green”', 'Investigate as a quick task', 'Ignore it'])
+    expect(picks).toEqual(['Add it to “Keep main green”', 'Investigate it in a new goal', 'Ignore it'])
     fireEvent.click(screen.getByRole('button', { name: 'Ignore it' }))
     await waitFor(() => expect(api.decide).toHaveBeenCalledWith('delivery', 'p2', 'reject', undefined))
   })
 
+  it('a pasted failure no goal covers offers a new goal or Ignore it (#uc=wcj-log)', async () => {
+    const log = 'FAIL tests/cart.spec.ts › cart badge shows 0 after reload\n  Expected: 1\n  Received: 0'
+    renderChat([user('u1', 1, log), proposal(2, 'u1', { reason: 'No goal here covers it yet.', action: { type: 'goal-proposal', proposalKind: 'new-goal', sourceMessageId: 'u1', title: 'Investigate: cart badge shows 0 after reload', failure: 'cart badge shows 0 after reload' } })])
+    expect(screen.getByText('Investigate this failure in a new goal?')).toBeTruthy()
+    const picks = screen.getAllByRole('button').filter((button) => button.dataset.slot === 'wc-proposal-pick').map((button) => button.textContent)
+    expect(picks).toEqual(['Investigate it in a new goal', 'Ignore it'])
+    fireEvent.click(screen.getByRole('button', { name: 'Investigate it in a new goal' }))
+    await waitFor(() => expect(api.decide).toHaveBeenCalledWith('delivery', 'p2', 'approve', { proposalChoice: 'new-goal' }))
+  })
+
   it('a move names the tasks and asks Move them or Not now (#uc=wcj-move)', async () => {
-    renderChat([user('u1', 1, 'Move the cart tasks to the checkout goal.'), proposal(2, 'u1', { reason: 'Fix the cart drawer spacing (from Quick tasks)', action: { type: 'goal-proposal', proposalKind: 'move-tasks', sourceMessageId: 'u1', goalId: 'checkout', goalTitle: 'Ship the checkout redesign', title: 'Move one task to “Ship the checkout redesign”', tasks: [{ projectId: 'p', runId: 'r1', title: 'Fix the cart drawer spacing', fromGoalId: 'quick', fromGoalTitle: 'Quick tasks' }] } })])
+    renderChat([user('u1', 1, 'Move the cart tasks to the checkout goal.'), proposal(2, 'u1', { reason: 'Fix the cart drawer spacing (from UI polish)', action: { type: 'goal-proposal', proposalKind: 'move-tasks', sourceMessageId: 'u1', goalId: 'checkout', goalTitle: 'Ship the checkout redesign', title: 'Move one task to “Ship the checkout redesign”', tasks: [{ projectId: 'p', runId: 'r1', title: 'Fix the cart drawer spacing', fromGoalId: 'polish', fromGoalTitle: 'UI polish' }] } })])
     expect(screen.getByText('Move work')).toBeTruthy()
     expect(screen.getByText('Move one task to “Ship the checkout redesign”?')).toBeTruthy()
     const picks = screen.getAllByRole('button').filter((button) => button.dataset.slot === 'wc-proposal-pick').map((button) => button.textContent)
@@ -196,7 +227,7 @@ describe('the workspace chat page', () => {
   })
 
   it('“where is…” shows the goals and tasks it found, each linked (#uc=palette)', () => {
-    const found = { goals: [{ id: 'offline', title: 'Design offline mode', done: false }], tasks: [{ projectId: 'p', runId: 'r1', title: 'Rename CartBadge', goalId: 'quick', goalTitle: 'Quick tasks' }] }
+    const found = { goals: [{ id: 'offline', title: 'Design offline mode', done: false }], tasks: [{ projectId: 'p', runId: 'r1', title: 'Rename CartBadge', goalId: 'cart', goalTitle: 'Cart cleanup' }] }
     renderChat([user('u1', 1, 'Where is the offline work?'), { ...reply(2, 'These **match**:\n- Design offline mode\n[[task:p/r1]]'), found } as ManagerMessage])
     expect(screen.getByText('match').getAttribute('data-streamdown')).toBe('strong')
     expect(screen.getAllByText('Design offline mode')).toHaveLength(1)
@@ -213,7 +244,7 @@ describe('the workspace chat page', () => {
     expect(screen.getByText('Answered')).toBeTruthy()
     fireEvent.change(screen.getByLabelText('Tell the workspace what you need'), { target: { value: 'Add offline mode' } })
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
-    await waitFor(() => expect(api.send).toHaveBeenCalledWith('delivery', 'Add offline mode', [], undefined, {}))
+    await waitFor(() => expect(api.send).toHaveBeenCalledWith('delivery', 'Add offline mode', [], undefined, { idempotencyKey: expect.any(String) }))
   })
 
   it('a settled proposal leaves only its outcome line, linked to the goal', () => {
@@ -236,7 +267,7 @@ describe('a typed message holds an incoming proposal (user, 3 Dec)', () => {
     expect(screen.getByRole('button', { name: '1 question waiting' })).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     await waitFor(() => expect(document.querySelector('[data-slot="wc-proposal"]')).toBeTruthy())
-    expect(api.send).toHaveBeenCalledWith('delivery', 'Also the login page', [], undefined, {})
+    expect(api.send).toHaveBeenCalledWith('delivery', 'Also the login page', [], undefined, { idempotencyKey: expect.any(String) })
   })
 
   it('opens the proposal early from the hint and comes back to the draft', () => {

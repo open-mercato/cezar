@@ -106,7 +106,9 @@ export function projectGoalAttention(
       if (message.result === MERGE_PROPOSALS_OFF_RESULT) return;
       const scoped = action.type === 'split' || action.type === 'handoff'
         ? action.goalId === goal.id
-        : action.type === 'merge-pr' && workspace?.mergeStyle !== 'off' && prProjects.get(action.number)?.has(action.projectId);
+        : action.type === 'merge-pr' && workspace?.mergeStyle !== 'off' && (action.goalId
+          ? action.goalId === goal.id
+          : prProjects.get(action.number)?.has(action.projectId));
       if (!inGoalChat && !scoped) return;
       openCards.approvals += 1;
     } else {

@@ -1,10 +1,10 @@
-import { BotIcon, CircleDotIcon, LayersIcon, ListChecksIcon, ListIcon, PlusIcon, RepeatIcon, SettingsIcon } from 'lucide-react'
+import { BotIcon, CircleDotIcon, LayersIcon, ListIcon, PlusIcon, RepeatIcon, SettingsIcon } from 'lucide-react'
 import { GoalIcon } from './goal-icon'
 
 import { CommandGroup, CommandItem } from '@/components/ui/command'
 import { ManagerAvatar } from '@/routes/manager/manager-avatar'
 
-import { goalPath, NEW_VIEW_HOME, NEW_VIEW_NOW, NEW_VIEW_TASKS, NEW_VIEW_WELCOME, newGoalPath, routinesPath, workspacePath, workspaceSettingsPath } from './paths'
+import { goalPath, NEW_VIEW_HOME, NEW_VIEW_NOW, NEW_VIEW_WELCOME, newGoalPath, routinesPath, workspaceChatPath, workspaceSettingsPath } from './paths'
 import { isNewViewPhoneViewport } from './phone-navigation'
 import { useSwitchView } from './view-preference'
 import { useWorkspaceIndex } from './workspace-index'
@@ -12,6 +12,7 @@ import { useWorkspaceIndex } from './workspace-index'
 /**
  * ⌘K in the new view (prototype `palItems`): workspaces, then goals and routines of every workspace,
  * then settings. Tasks stay Classic's own group below, so a task is found the same way in both views.
+ * No All tasks item: it opens from a goal's "See all tasks" and the phone Tasks tab.
  * Goals and routines appear once you type, like the prototype's palette.
  */
 export function NewViewPaletteGroups({ searching, go, close }: { searching: boolean; go: (to: string) => void; close: () => void }) {
@@ -29,12 +30,8 @@ export function NewViewPaletteGroups({ searching, go, close }: { searching: bool
             <CircleDotIcon aria-hidden="true" />Now
           </CommandItem>
         )}
-        <CommandItem value="view Tasks every task" data-slot="palette-view" onSelect={() => go(NEW_VIEW_TASKS)}>
-          <ListChecksIcon aria-hidden="true" />
-          Tasks
-        </CommandItem>
         {index.workspaces.map((workspace) => (
-          <CommandItem key={workspace.id} value={`workspace ${workspace.name} ${workspace.id}`} data-slot="palette-workspace" onSelect={() => go(workspacePath(workspace.id))}>
+          <CommandItem key={workspace.id} value={`workspace ${workspace.name} ${workspace.id}`} data-slot="palette-workspace" onSelect={() => go(workspaceChatPath(workspace.id))}>
             <ManagerAvatar avatar={workspace.avatar} mascot={workspace.mascot} className="size-4 rounded-sm" sizes="16px" />
             {workspace.name}
           </CommandItem>

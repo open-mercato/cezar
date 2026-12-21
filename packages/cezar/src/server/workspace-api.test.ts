@@ -120,6 +120,7 @@ describe('the workspace settings API (step 2.7)', () => {
         worktreeRetentionDefault: 10,
         worktreeIdleDaysDefault: 7,
         archivedTaskDeleteDaysDefault: 90,
+        taskFinishDefault: 'stop',
         runsKept: 300,
         automationRunsKept: 300,
         worktreeRemoveGraceHours: 24,
@@ -342,6 +343,7 @@ describe('the workspace settings API (step 2.7)', () => {
         worktreeRetentionDefault: 10,
         worktreeIdleDaysDefault: 7,
         archivedTaskDeleteDaysDefault: 90,
+        taskFinishDefault: 'stop',
         runsKept: 300,
         automationRunsKept: 300,
         worktreeRemoveGraceHours: 24,
@@ -424,11 +426,19 @@ describe('the workspace settings API (step 2.7)', () => {
       worktreeRetentionDefault: 3,
       worktreeIdleDaysDefault: 7,
       archivedTaskDeleteDaysDefault: 90,
+      taskFinishDefault: 'stop',
       runsKept: 300,
       automationRunsKept: 300,
       worktreeRemoveGraceHours: 24,
       diskGuard: { minFreePercent: 10, minFreeGb: 5, maxWorktreesGb: 20 },
     });
+  });
+
+  it('PUT resources.taskFinishDefault persists and rejects an unknown value', async () => {
+    expect((await putConfig({ resources: { taskFinishDefault: 'pr' } })).status).toBe(200);
+    expect(((await (await getConfig()).json()) as WorkspaceConfigResponse).resources.taskFinishDefault).toBe('pr');
+    expect((await putConfig({ resources: { taskFinishDefault: 'merge' } })).status).toBe(400);
+    expect(((await (await getConfig()).json()) as WorkspaceConfigResponse).resources.taskFinishDefault).toBe('pr');
   });
 
   it('PUT sets each task history pool and rejects a size below 1', async () => {
@@ -637,6 +647,14 @@ describe('the workspace settings API (step 2.7)', () => {
     // A newer cockpit's view id never fails a write; this cezar reads it as Classic (absent).
     expect((await putUiState({ view: 'later' })).status).toBe(200);
     expect(await (await getUiState()).json()).not.toHaveProperty('view');
+  });
+
+  it('keeps the last merge method picked on a merge card, and refuses an unknown one', async () => {
+    expect((await putUiState({ lastMergeMethod: 'rebase' })).status).toBe(200);
+    expect(rawUiState().lastMergeMethod).toBe('rebase');
+    expect(await (await getUiState()).json()).toMatchObject({ lastMergeMethod: 'rebase' });
+    expect((await putUiState({ lastMergeMethod: 'fast-forward' })).status).toBe(400);
+    expect(rawUiState().lastMergeMethod).toBe('rebase');
   });
 
   it('GET answers {} when no file exists yet', async () => {

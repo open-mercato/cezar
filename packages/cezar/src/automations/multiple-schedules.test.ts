@@ -113,7 +113,7 @@ describe('#1818 multiple schedule union', () => {
     expect(otherStore.receipts().filter(row => row.status === 'launched')).toHaveLength(1);
   });
 
-  it('catches only the newest union miss after years asleep, not the first 1000 occurrences', async () => {
+  it('catches only the newest union miss after years asleep and reports the capped count', async () => {
     const { store, runner, dir, launch, setNow, now } = setup();
     const definition = store.update('shared', 1, { ...input, schedules: [{ type: 'hours', every: 1 }, second] }) as ScheduleAutomationDefinition;
     runner.dueAt(definition);
@@ -123,6 +123,8 @@ describe('#1818 multiple schedule union', () => {
     expect(await restarted.fire(definition)).toMatchObject({ result: 'catch-up', occurrenceAt: '2030-11-01T16:00:00.000Z' });
     expect(launch).toHaveBeenCalledTimes(1);
     expect(reopened.state('shared')?.nextRunAt).toBe('2030-11-01T17:00:00.000Z');
-    expect(reopened.logs().some(row => row.reason?.includes('latest nine days'))).toBe(true);
+    expect(reopened.logs().filter(row => row.result === 'skipped').map(row => row.reason)).toEqual([
+      'Missed at least 4000 older occurrences while cezar was not running; only the latest one caught up. Older missed occurrences omitted.',
+    ]);
   });
 });

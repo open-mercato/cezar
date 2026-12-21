@@ -1,4 +1,4 @@
-import { QUICK_TASKS_GOAL, type Goal } from '@open-mercato/cezar-contract';
+import type { Goal } from '@open-mercato/cezar-contract';
 
 import { clearGoal, namesGoal } from './goal-match.ts';
 import { topicWords } from './split-check.ts';
@@ -10,8 +10,8 @@ import { topicWords } from './split-check.ts';
 export type WorkspaceChatPlan =
   | {
     kind: 'propose';
-    proposalKind: 'add-to-goal' | 'new-goal' | 'quick-task' | 'complete-goal' | 'close-goal' | 'pass-to-goal' | 'move-tasks' | 'pass-to-workspace';
-    /** The goal it names, or the closest one for a new goal or quick task. */
+    proposalKind: 'add-to-goal' | 'new-goal' | 'complete-goal' | 'close-goal' | 'pass-to-goal' | 'move-tasks' | 'pass-to-workspace';
+    /** The goal it names, or the closest one for a new goal. */
     goalId?: string;
     goalTitle?: string;
     title: string;
@@ -85,8 +85,6 @@ export function closeReason(live: number): string {
   return `You said it’s no longer wanted. It stops${cancelled}, and it moves to Done with what it made.`;
 }
 
-export const QUICK_TASKS_TITLE = QUICK_TASKS_GOAL.title;
-
 const QUESTION = /^(?:where|find|show me|which|what|look for|how|status of|any news on|who|why|did|does|do|is|are|can|could you tell|tell me)\b/i;
 const RULE = /^(?:always|never|don['’]?t|do not|when|whenever)\b/i;
 const CONNECT_REPO = /\b(?:add|connect|watch|include)\b.*\b(?:repo|repository|project)\b/i;
@@ -139,18 +137,19 @@ export function proposalTitle(raw: string): string {
   return capped.length > 100 ? `${capped.slice(0, 99).trimEnd()}…` : capped;
 }
 
-/** Goals it may land in: open ones, never the Quick tasks bucket. */
-const candidates = (goals: readonly GoalLike[]) => goals.filter((goal) => goal.status !== 'done' && goal.title !== QUICK_TASKS_TITLE);
+/** Goals it may land in: open ones. */
+const candidates = (goals: readonly GoalLike[]) => goals.filter((goal) => goal.status !== 'done');
 
 /**
- * A message's requests (prototype `wcSegments`): sentences, lines and "…, and the …" each make one, but
- * "Give it to checkout." stays with the sentence before it, and a pasted log is one request.
+ * A message's requests (prototype `wcSegments`): single-line sentences and "…, and the …" can each
+ * make one, while "Give it to checkout." stays with the sentence before it, and multi-line text
+ * (pasted chats, paragraphs, lists, logs) always stays a single request.
  */
 export function workspaceChatSegments(rawText: string): string[] {
   const text = rawText.trim();
-  if (!text || LOG.test(text)) return [text];
+  if (!text || LOG.test(text) || /\r?\n/.test(text)) return [text];
   const raw = text
-    .split(/(?:[.!]\s+|;\s+|\n+|,?\s+and\s+(?=(?:also\s+)?(?:the|bump|fix|add|update|write|release|make|move|drop|close)\b))/i)
+    .split(/(?:[.!]\s+|;\s+|,?\s+and\s+(?=(?:also\s+)?(?:the|bump|fix|add|update|write|release|make|move|drop|close)\b))/i)
     .map((part) => part.trim().replace(/[.!]$/, ''))
     .filter(Boolean);
   const out: string[] = [];
@@ -168,15 +167,19 @@ export function workspaceChatSegments(rawText: string): string[] {
 export function planWorkspaceChat(goals: readonly GoalLike[], rawText: string, others: readonly WorkspaceChatOther[] = []): Array<{ text: string; plan: WorkspaceChatPlan }> {
   const segments = workspaceChatSegments(rawText);
   if (segments.length < 2) return [{ text: rawText.trim(), plan: planWorkspaceChatMessage(goals, rawText, others) }];
-  return segments.map((segment, index) => {
+  const planned = segments.map((segment, index) => {
     const plan = planWorkspaceChatMessage(goals, segment, others);
     return { text: segment, plan: plan.kind === 'propose' ? { ...plan, segment: index } : plan };
   });
+  // One user message never spawns multiple new goals: multi-sentence descriptions of one piece of work stay whole.
+  const newGoals = planned.filter((entry) => entry.plan.kind === 'propose' && entry.plan.proposalKind === 'new-goal').length;
+  if (newGoals > 1) return [{ text: rawText.trim(), plan: planWorkspaceChatMessage(goals, rawText, others) }];
+  return planned;
 }
 
 /**
  * "Move the cart tasks to the checkout goal" (prototype `wcMoveSpec`): the goal after "to", the tasks
- * before it by a topic word of their titles; loose quick tasks first when some are.
+ * before it by a topic word of their titles.
  */
 export function moveSpec(goals: readonly GoalLike[], text: string): { target?: GoalLike; tasks: WorkspaceChatMove[] } {
   const split = /\s(?:to|into)\s/i.exec(text);
@@ -192,8 +195,7 @@ export function moveSpec(goals: readonly GoalLike[], text: string): { target?: G
       // Inside a word too: "cart" moves "Rename CartBadge" (prototype `includes`).
       .filter((task) => [...words].some((word) => task.title.toLowerCase().includes(word)))
       .map((task) => ({ projectId: task.projectId, runId: task.runId, title: task.title, fromGoalId: goal.id, fromGoalTitle: goal.title })));
-  const loose = tasks.filter((task) => task.fromGoalTitle === QUICK_TASKS_TITLE);
-  return { ...(target ? { target } : {}), tasks: (loose.length > 0 ? loose : tasks).slice(0, 50) };
+  return { ...(target ? { target } : {}), tasks: tasks.slice(0, 50) };
 }
 
 const word = (n: number) => numberWord(n).replace(/^./, (c) => c.toUpperCase());
@@ -211,7 +213,6 @@ export function findText(query: string, goals: number, tasks: number): string {
 /** Goals (done ones too) and loose tasks a find names: up to four of each. */
 function findHits(goals: readonly GoalLike[], text: string): { goals: WorkspaceChatFound[]; tasks: WorkspaceChatMove[] } {
   const hits = goals
-    .filter((goal) => goal.title !== QUICK_TASKS_TITLE)
     .map((goal) => ({ goal, score: goalScore(goal, text) }))
     .filter((entry) => entry.score >= 1)
     .sort((a, b) => b.score - a.score)
@@ -219,7 +220,7 @@ function findHits(goals: readonly GoalLike[], text: string): { goals: WorkspaceC
     .map(({ goal }) => ({ id: goal.id, title: goal.title, done: goal.status === 'done' }));
   const words = topicWords(text);
   const listed = new Set(hits.map((goal) => goal.id));
-  // A task whose goal is not listed already: "Where is the CartBadge rename?" finds the quick task.
+  // A task whose goal is not listed already: "Where is the CartBadge rename?" finds that task.
   const tasks = goals
     .filter((goal) => !listed.has(goal.id))
     .flatMap((goal) => (goal.tasks ?? []).map((task) => ({ task, goal, score: [...words].filter((w) => task.title.toLowerCase().includes(w)).length })))
@@ -248,7 +249,7 @@ function otherGoal(others: readonly WorkspaceChatOther[], text: string): { other
 }
 
 /** Moves the chat files at once when it is sure (item-7fb3fc); done, close and move always ask. */
-export const ROUTING_KINDS: ReadonlySet<string> = new Set(['add-to-goal', 'quick-task', 'new-goal', 'pass-to-goal', 'pass-to-workspace']);
+export const ROUTING_KINDS: ReadonlySet<string> = new Set(['add-to-goal', 'new-goal', 'pass-to-goal', 'pass-to-workspace']);
 
 /** A proposal it may act on without asking: a routing move it is sure of. */
 export function sureRouting(plan: Extract<WorkspaceChatPlan, { kind: 'propose' }>): boolean {
@@ -256,13 +257,12 @@ export function sureRouting(plan: Extract<WorkspaceChatPlan, { kind: 'propose' }
 }
 
 /** The modal's choices for an unsure proposal, recommended first (item-7fb3fc). */
-export function routingChoices(plan: Extract<WorkspaceChatPlan, { kind: 'propose' }>): Array<{ label: string; choice: 'add-to-goal' | 'new-goal' | 'quick-task' | 'pass-to-workspace' }> {
+export function routingChoices(plan: Extract<WorkspaceChatPlan, { kind: 'propose' }>): Array<{ label: string; choice: 'add-to-goal' | 'new-goal' | 'pass-to-workspace' }> {
   const goal = plan.goalTitle ? cut(plan.goalTitle, 80) : undefined;
   const all = [
     ...(plan.proposalKind === 'pass-to-workspace' && goal ? [{ label: `Pass it to “${goal}” in ${cut(plan.workspaceName ?? 'the other workspace', 60)}`, choice: 'pass-to-workspace' as const }] : []),
     { label: 'Start a new goal', choice: 'new-goal' as const },
     ...(plan.proposalKind !== 'pass-to-workspace' && goal ? [{ label: `Add it to “${goal}”`, choice: 'add-to-goal' as const }] : []),
-    { label: 'Make it a quick task', choice: 'quick-task' as const },
   ];
   return all;
 }
@@ -277,7 +277,7 @@ export function planWorkspaceChatMessage(goals: readonly GoalLike[], rawText: st
   const answer = (): WorkspaceChatPlan => (near ? { kind: 'answer', goalId: near.id } : { kind: 'answer' });
   if (!text || CHATTER.test(text)) return { kind: 'answer' };
   // Questions, rules, setup and routines are the manager's to answer or set up (prototype `ask`/`status`/`routine`).
-  // A pasted failure: a goal that works on what it names takes it, else a quick task (prototype `wcProposal` `log`).
+  // A pasted failure: a goal that works on what it names takes it, else a small goal of its own (prototype `wcProposal` `log`).
   if (LOG.test(text)) {
     const failure = failureName(text);
     const owner = candidates(goals)
@@ -287,7 +287,7 @@ export function planWorkspaceChatMessage(goals: readonly GoalLike[], rawText: st
     const investigate = `Investigate: ${cut(failure, 50)}`;
     return owner
       ? { kind: 'propose', proposalKind: 'add-to-goal', goalId: owner.id, goalTitle: owner.title, title: investigate, failure, reason: `“${cut(failure, 60)}” failed, and that goal works on it.` }
-      : { kind: 'propose', proposalKind: 'quick-task', title: investigate, failure, reason: 'No goal here covers it yet.' };
+      : { kind: 'propose', proposalKind: 'new-goal', title: investigate, failure, reason: 'No goal here covers it yet: it gets a small goal of its own.' };
   }
   if (FIND.test(text)) {
     const found = findHits(goals, text);
@@ -354,7 +354,7 @@ export function planWorkspaceChatMessage(goals: readonly GoalLike[], rawText: st
   }
   const closest = near ? { goalId: near.id, goalTitle: near.title } : {};
   if (SMALL_TASK.test(text) && text.split(/\s+/).length <= 9) {
-    return { kind: 'propose', proposalKind: 'quick-task', ...closest, title, reason: 'Small and on its own: it lands in Quick tasks and ends at review, as usual.' };
+    return { kind: 'propose', proposalKind: 'new-goal', ...closest, title, reason: 'Small and on its own: it gets a small goal of its own and ends at review, as usual.' };
   }
   return {
     kind: 'propose',

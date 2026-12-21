@@ -9,6 +9,7 @@ import {
   type GoalReviewReceiptResponse,
   type ManagerDeltaEvent,
   type ManagerActionDecisionInput,
+  type ManagerResolveConflictsInput,
   type ManagerConnectorsResponse,
   type ManagerMemoryResponse,
   type PutManagerMemoryInput,
@@ -42,6 +43,7 @@ import { uuidv7 } from '@/lib/sid'
 import { bounded } from './bounded'
 import { ApiError, cez, unwrap } from './client'
 import { applyGoalChange, applyGoalMessage, goalQueryKeys } from './goals'
+import { aliasOutboxKey, goalThreadKey, managerThreadKey, reconcileOutboxMessage } from './manager-outbox'
 import { cachedAt } from './query-persist'
 
 /**
@@ -206,7 +208,7 @@ export function resetManagerSendKeys(): void {
   unansweredSends.clear()
 }
 
-export async function sendManagerMessage(id: string, text: string, images?: AttachmentEntry[], askId?: string, opts?: { reactivate?: boolean; propose?: boolean; routeOnly?: boolean; hold?: boolean; taskDefaults?: SayTaskDefaults | undefined; decide?: SayDecide | undefined }) {
+export async function sendManagerMessage(id: string, text: string, images?: AttachmentEntry[], askId?: string, opts?: { reactivate?: boolean; propose?: boolean; routeOnly?: boolean; hold?: boolean; taskDefaults?: SayTaskDefaults | undefined; decide?: SayDecide | undefined; idempotencyKey?: string | undefined }) {
   // Staging may re-upload a file under a new id, so a file counts by its name, not its upload.
   const files = (images ?? []).map((image) => ('data' in image ? `${image.mediaType}:${image.data.length}` : image.name ?? '?'))
   const fingerprint = JSON.stringify([id, askId ?? '', text, files, opts?.routeOnly === true])
@@ -228,8 +230,14 @@ export async function sendManagerMessage(id: string, text: string, images?: Atta
     })
   const startedAt = Date.now()
   const { entry, reused } = sendKey(fingerprint, id)
+  // A resend after an unanswered send keeps that send's key, even when the outbox entry it rode
+  // was reconciled or dismissed and the caller minted a fresh clientId: it may have landed.
+  if (!reused && opts?.idempotencyKey) entry.key = opts.idempotencyKey
+  const key = entry.key
+  // The echo then carries `key`: let the caller's outbox entry match it.
+  if (reused && opts?.idempotencyKey) aliasOutboxKey(opts.idempotencyKey, key)
   entry.inFlight += 1
-  const sent = await send({ ...base, idempotencyKey: entry.key, ...(askId ? { askId } : {}) })
+  const sent = await send({ ...base, idempotencyKey: key, ...(askId ? { askId } : {}) })
     .catch((failure: unknown) => {
       // The server answered, so it did not take the message: its next send is a new one.
       if (failure instanceof ApiError && failure.status !== 0) unansweredSends.delete(fingerprint)
@@ -277,6 +285,27 @@ export async function decideManagerAction(id: string, actionId: string, decision
     }, decision === 'approve' && opts?.mergeMethod ? desktopForgeOptions()
       : decision !== 'approve' && !opts?.onlyIfStale ? relayForgeOptions() : undefined),
     managerPath(id, `/actions/${encodeURIComponent(actionId)}/decision`),
+  )
+}
+
+/** A merge card for an open PR in the manager chat, through `cez manager merge`'s own route; it never merges on its own. */
+export async function proposeManagerMerge(id: string, input: { projectId: string; number: number; goalId?: string | undefined }) {
+  const action = { type: 'merge-pr' as const, projectId: input.projectId, number: input.number, ...(input.goalId ? { goalId: input.goalId } : {}) }
+  return unwrap(
+    // Unsigned on purpose: proposing only puts the card in the chat; approving it is what merges.
+    await managers()[':id'].actions.$post({ param: managerParam(id), json: { action } }),
+    managerPath(id, '/actions'),
+  )
+}
+
+/** A merge card's Resolve conflicts: start it, retry it, or change Merge when resolved. */
+export async function resolveManagerConflicts(id: string, actionId: string, input: ManagerResolveConflictsInput) {
+  return unwrap(
+    await managers()[':id'].actions[':actionId']['resolve-conflicts'].$post({
+      param: { ...managerParam(id), actionId: encodeURIComponent(actionId) },
+      json: input,
+    }, input.mergeWhenResolved ? desktopForgeOptions() : undefined),
+    managerPath(id, `/actions/${encodeURIComponent(actionId)}/resolve-conflicts`),
   )
 }
 
@@ -361,16 +390,23 @@ export function applyManagerChange(
 export function applyManagerMessage(pages: MessagePages | undefined, message: ManagerMessage): MessagePages | undefined {
   if (!pages || pages.pages.length === 0) return pages
   let replaced = false
+  let movedToNewest = false
   const next = pages.pages.map((page) => {
-    const at = page.messages.findIndex((row) => row.id === message.id)
+    const at = page.messages.findIndex((row) =>
+      row.id === message.id
+      || (row.kind === 'user' && message.kind === 'user' && message.clientId !== undefined && row.clientId === message.clientId))
     if (at === -1) return page
     replaced = true
+    if (message.seq > page.messages[at]!.seq) {
+      movedToNewest = true
+      return { ...page, messages: page.messages.filter((row) => row.id !== message.id) }
+    }
     const messages = [...page.messages]
     messages[at] = message
     return { ...page, messages }
   })
-  if (replaced) return { ...pages, pages: next }
-  const [newest, ...older] = pages.pages
+  if (replaced && !movedToNewest) return { ...pages, pages: next }
+  const [newest, ...older] = replaced ? next : pages.pages
   return { ...pages, pages: [{ ...newest!, messages: [...newest!.messages, message] }, ...older] }
 }
 
@@ -518,7 +554,7 @@ export function applyManagerEvent(queryClient: QueryClient, name: ManagerEventNa
     }
     const routineUpdate = message.kind === 'assistant' &&
       ((goalId && (message.jobStartedTasks || message.automationReport || message.taskReport)) || message.reviewPublishReceipt)
-    if (goalDecision || workspaceGoalDecision || routineUpdate || (goalId && message.kind === 'user' && message.checklistRemoval)) {
+    if (goalDecision || workspaceGoalDecision || routineUpdate) {
       applyGoalChange(queryClient, JSON.stringify({ managerId }))
     }
     if (message.kind === 'assistant') {
@@ -528,6 +564,9 @@ export function applyManagerEvent(queryClient: QueryClient, name: ManagerEventNa
         message = settleLive(managerId, message)
       }
       else remember(message)
+    }
+    if (message.kind === 'user' && message.clientId) {
+      reconcileOutboxMessage(goalId ? goalThreadKey(managerId, goalId) : managerThreadKey(managerId), message.clientId)
     }
     if (goalId) {
       queryClient.setQueryData<ManagerMessagesResponse>(

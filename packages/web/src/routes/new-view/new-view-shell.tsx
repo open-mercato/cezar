@@ -14,7 +14,7 @@ import { cn } from '@/lib/utils'
 import { ManagerAvatar } from '@/routes/manager/manager-avatar'
 
 import { NewViewSidebar, NewViewSidebarFooter, useWorkspaces } from './new-view-sidebar'
-import { NEW_VIEW_MORE, NEW_VIEW_SETUP, NEW_VIEW_WELCOME, rememberNewViewPage, rememberWorkspace, workspaceIdOf, workspacePath } from './paths'
+import { NEW_VIEW_MORE, NEW_VIEW_SETUP, NEW_VIEW_WELCOME, rememberNewViewPage, rememberWorkspace, workspaceIdOf, workspaceChatPath } from './paths'
 import { PhoneHistory, PhoneNamesContext, usePhoneBack, type PhoneNames } from './phone-back'
 import { activePhoneWorkspace, questionStackWorkspace } from './phone-navigation'
 import { NewViewTabBar, PhoneQuestionPager, PhoneSay, PhoneSetupMenu, PhoneWorkspaceMenu, PhoneWorkspacesContext } from './phone-workspace-chrome'
@@ -107,6 +107,7 @@ export function NewViewShell({ children, banner, footerBanner }: { children: Rea
     goal: (workspaceId, goalId) => index.goals.get(workspaceId)?.find((goal) => goal.id === goalId)?.title,
   }), [index])
   const [sayOpen, setSayOpen] = useState(false)
+  const sidebarShown = !phone && mode === 'full'
   useEffect(() => {
     if (workspaceId !== null) rememberWorkspace(workspaceId)
   }, [workspaceId])
@@ -116,6 +117,7 @@ export function NewViewShell({ children, banner, footerBanner }: { children: Rea
     <PhoneHistory>
     <PhoneNamesContext.Provider value={phoneChrome ? names : null}>
     <PhoneWorkspacesContext.Provider value={phoneChrome ? { active, all: workspaces } : null}>
+      {/* overflow-clip, not hidden: a hidden box is still a scroll container that script can move (item-fd376e). */}
       <div
         ref={shellRef}
         data-slot="new-view-shell"
@@ -123,15 +125,17 @@ export function NewViewShell({ children, banner, footerBanner }: { children: Rea
         data-chromeless={chromeless ? '' : undefined}
         data-sidebar-mode={mode}
         style={phoneChrome ? ({ '--phone-bar': '3.5rem' } as CSSProperties) : undefined}
-        className="flex h-dvh overflow-hidden bg-background text-foreground pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]"
+        className="flex h-dvh overflow-clip bg-background text-foreground pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]"
       >
-        {desktop === 'macos' ? <div data-tauri-drag-region="" className="fixed inset-x-0 top-0 z-[60] h-[28px] select-none" /> : null}
-        {phone || mode !== 'full' ? null : (
-          <SidebarFrame slot="new-view-sidebar-frame" width={width} onWidthChange={setWidth} titlebarInset={desktop === 'macos'} className="border-r-0 bg-background">
+        {/* The title-bar strip covers the sidebar (the traffic lights' column) only, so the page
+            beside it reaches the window's top; its headers are drag regions themselves. */}
+        {desktop === 'macos' ? <div data-tauri-drag-region="" className="fixed top-0 left-0 z-[60] h-[28px] select-none" style={sidebarShown ? { width } : { right: 0 }} /> : null}
+        {!sidebarShown ? null : (
+          <SidebarFrame slot="new-view-sidebar-frame" width={width} onWidthChange={setWidth} titlebarInset={desktop === 'macos'} className="bg-background">
             <NewViewSidebar />
           </SidebarFrame>
         )}
-        <div className={cn('relative grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[auto_1fr_auto] overflow-hidden', desktop === 'macos' ? 'pt-[28px]' : 'pt-[env(safe-area-inset-top)]')}>
+        <div className={cn('relative grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[auto_1fr_auto] overflow-clip', desktop === 'macos' && !sidebarShown ? 'pt-[28px]' : 'pt-[env(safe-area-inset-top)]')}>
           <div data-slot="banner-slot" className="row-start-1">
             {banner}
             {bare && !phone ? <BareTop /> : null}
@@ -179,12 +183,12 @@ function BareTop() {
 
 /**
  * The header of a workspace's sub-page (prototype `.mhead .whobtn`): the workspace's avatar and name,
- * then "‹ Overview · Routines". Spread it into `NewViewPage`.
+ * then "‹ Chat · Routines". Spread it into `NewViewPage`.
  */
 export function useWorkspaceCrumb(workspaceId: string, label: string): { title: ReactNode; subtitle: ReactNode; leading: ReactNode } {
   const workspace = useWorkspaces().workspaces.find((candidate) => candidate.id === workspaceId)
   const phone = useNewViewPhone()
-  const home = workspacePath(workspaceId)
+  const home = workspaceChatPath(workspaceId)
   // A phone's top bar already has "‹ <workspace>" as its way back (prototype `ptop`): just the page's name.
   if (phone) return { title: label, subtitle: undefined, leading: undefined }
   const link = 'rounded-md outline-none hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50'
@@ -203,7 +207,7 @@ export function useWorkspaceCrumb(workspaceId: string, label: string): { title: 
       <span data-slot="new-view-crumb">
         <Link to={home} className={cn(link, 'inline-flex items-center')}>
           <ChevronLeftIcon className="size-3" aria-hidden="true" />
-          Overview
+          Chat
         </Link>
         {' · '}
         {label}
@@ -253,6 +257,7 @@ export function NewViewPage({
     <div data-slot={slot ?? 'new-view-page'} data-fill-page={fill || undefined} className={cn('flex min-w-0 flex-col', fill ? 'h-full' : 'min-h-full')}>
       {hideHeader ? null : <header
         data-slot="new-view-header"
+        data-tauri-drag-region=""
         className={cn('sticky top-0 z-20 flex items-center border-b border-border bg-background', phone ? 'min-h-[58px] gap-2 px-3 pt-3 pb-2.5' : 'min-h-[62px] gap-3 px-[22px] py-3')}
       >
         {showBack ? (

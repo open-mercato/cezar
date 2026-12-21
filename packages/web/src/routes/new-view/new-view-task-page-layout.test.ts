@@ -1,6 +1,65 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { act, cleanup, render, screen } from '@testing-library/react'
+import { createElement } from 'react'
+import { MemoryRouter, Route, Routes } from 'react-router'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+// The rendered cases below stand in for the lists the route waits on; the source checks ignore them.
+const goalLists = vi.hoisted(() => ({ answer: undefined as undefined | (() => unknown) }))
+vi.mock('./new-view-sidebar', () => ({ useWorkspaces: () => ({ workspaces: [{ id: 'ws-1' }], loading: false, confirmedEmpty: false }) }))
+vi.mock('./new-view-shell', () => ({ useNewViewPhone: () => false }))
+vi.mock('./task-hand-off', () => ({ TaskHandOffButton: () => null }))
+vi.mock('./goal/goal-task-view', () => ({ GoalTaskView: () => createElement('div', { 'data-testid': 'task-opened' }) }))
+vi.mock('@/api/goals', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/api/goals')>(),
+  getGoals: () => new Promise((resolve) => { goalLists.answer = () => resolve({ goals: [{ id: 'goal-1', taskRefs: [{ projectId: 'proj', runId: 'run-1' }] }] }) }),
+}))
+
+const { NewViewTaskRoute } = await import('./new-view-task-page')
+
+function renderTaskRoute() {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  return render(createElement(QueryClientProvider, { client },
+    createElement(MemoryRouter, { initialEntries: ['/w/tasks/proj/run-1'] },
+      createElement(Routes, null,
+        createElement(Route, { path: '/w/tasks/:projectId/:id', element: createElement(NewViewTaskRoute) }),
+        createElement(Route, { path: '*', element: createElement('div', { 'data-testid': 'moved-away' }) }),
+      ))))
+}
+
+describe('new-view task page when goal lists do not load', () => {
+  afterEach(() => {
+    cleanup()
+    vi.useRealTimers()
+    goalLists.answer = undefined
+  })
+
+  it('opens the task after the wait instead of loading forever', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    renderTaskRoute()
+    expect(screen.queryByTestId('task-opened')).toBeNull()
+    await act(async () => { await vi.advanceTimersByTimeAsync(8_000) })
+    expect(screen.getByTestId('task-opened')).toBeTruthy()
+  })
+
+  it('stays on the opened task when the goal lists arrive late', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    renderTaskRoute()
+    await act(async () => { await vi.advanceTimersByTimeAsync(8_000) })
+    expect(screen.getByTestId('task-opened')).toBeTruthy()
+    await act(async () => { goalLists.answer?.(); await vi.advanceTimersByTimeAsync(50) })
+    expect(screen.queryByTestId('moved-away')).toBeNull()
+    expect(screen.getByTestId('task-opened')).toBeTruthy()
+  })
+
+  it('still sends a task to its goal when the lists answer in time', async () => {
+    renderTaskRoute()
+    await act(async () => { goalLists.answer?.() })
+    await vi.waitFor(() => expect(screen.getByTestId('moved-away')).toBeTruthy())
+  })
+})
 
 const read = (relative: string) => readFileSync(resolve(__dirname, relative), 'utf8')
 
@@ -37,9 +96,17 @@ describe('new-view task page containment', () => {
     expect(strip).toContain('data-slot="strip-fade"')
   })
 
-  it('the session status line wraps, and the composer dock can shrink', () => {
+  // item-fd376e: a hidden box is a scroll container script can move; scrollIntoView shifted the whole app.
+  it('the shell and its grid clip instead of hiding overflow', () => {
+    const shell = read('new-view-shell.tsx')
+    expect(shell).toMatch(/className="flex h-dvh overflow-clip /)
+    expect(shell).toMatch(/'relative grid min-w-0 flex-1 grid-cols-\[minmax\(0,1fr\)\] grid-rows-\[auto_1fr_auto\] overflow-clip'/)
+    expect(shell).not.toMatch(/h-dvh overflow-hidden|grid-rows-\[auto_1fr_auto\] overflow-hidden/)
+  })
+
+  it('the session status line stays inside the pane, and the composer dock can shrink', () => {
     const items = read('../task-thread/thread-items.tsx')
-    expect(items).toMatch(/data-slot="note-group-summary"[^>]*wrap-anywhere/)
+    expect(items).toMatch(/data-slot="note-group-summary"[^>]*min-w-0 truncate/)
     expect(items).toMatch(/data-slot="note-line"[\s\S]*?wrap-anywhere/)
     const dock = read('../task-thread/task-composer.tsx')
     const dockTag = dock.match(/data-slot="thread-dock"[\s\S]*?className=\{cn\([\s\S]*?'[^']*'/ )?.[0]

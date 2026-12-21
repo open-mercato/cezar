@@ -79,7 +79,7 @@ describe('WorkspaceReorg', () => {
     expect(isManagerReadOnly(mkManager('a', 'A', { projects: 'all' }))).toBe(false);
   });
 
-  it('moves a goal with tasks, routines, checklist, chat, memory, and adds missing projects (write or read-only), with full undo', () => {
+  it('moves a goal with tasks, routines, chat, memory, and adds missing projects (write or read-only), with full undo', () => {
     const job = { id: 'j-sync', name: 'Nightly sync', prompt: 'Check sync', everyMinutes: 60, enabled: true };
     managerStore.mutate(() => [
       mkManager('dl', 'Delivery', { projects: ['shop', 'mobile'], jobs: [job] }),
@@ -91,7 +91,6 @@ describe('WorkspaceReorg', () => {
     const g = goalsStore.create('dl', { title: 'Offline mode', purpose: 'Work offline', projects: ['mobile'] }, NOW);
     goalsStore.linkTask('dl', g.id, { projectId: 'mobile', runId: 'r-1' }, NOW);
     goalsStore.linkRoutine('dl', g.id, { kind: 'manager-job', jobId: 'j-sync' }, NOW);
-    goalsStore.update('dl', g.id, { checklist: { mine: [{ id: 'm1', title: 'Test airplane mode', done: false }] } }, NOW);
     goalsStore.appendUserMessage('dl', g.id, 'Can we ship offline sync?', NOW);
     goalsStore.setMemory('dl', g.id, 'offline-note', { kind: 'decision', text: 'Use IndexedDB', source: 'user' }, NOW);
 
@@ -107,7 +106,6 @@ describe('WorkspaceReorg', () => {
     expect(revGoals[0]!.id).toBe(moved.goal.id);
     expect(revGoals[0]!.taskRefs).toHaveLength(1);
     expect(revGoals[0]!.routineRefs).toHaveLength(1);
-    expect(revGoals[0]!.checklist?.mine).toHaveLength(1);
     // Chat + memory moved, plus quiet "Moved here from Delivery." notice
     const revMsgs = goalsStore.allMessages('rev', moved.goal.id);
     expect(revMsgs.map((m) => textOf(m))).toEqual(['Can we ship offline sync?', 'Moved here from Delivery.']);

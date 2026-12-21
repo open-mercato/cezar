@@ -14,6 +14,7 @@ import { readLoginShellPath, spawn, windowsStartCommand } from './core/process-l
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { runnableCezBin } from './paths.ts';
 import { detectEnvironment } from './core/backend-detect.ts';
 import {
   ProviderAuthService,
@@ -60,6 +61,7 @@ import { reportUncleanExits, startLiveMarker, supervisorGoneError } from './uncl
 import { collectFeatureInventory } from './feature-telemetry.ts';
 import { runTaskCommand } from './dispatch/task-cli.ts';
 import { runAutomationCommand } from './automations/automation-cli.ts';
+import { runGoalCommand } from './managers/goal-cli.ts';
 import { runManagerCommand } from './managers/manager-cli.ts';
 import { killLiveChecks } from './workflows/check-process.ts';
 import { installRunSignalHandlers } from './run-signals.ts';
@@ -131,8 +133,8 @@ Usage:
   cezar versions            list installed versions and cezar worktrees (\`cezar use <id>\` switches)
   cezar versions prune      remove old versions, keeping the running one + 2 previous
                             (--keep <n>, --dry-run, --backups for ~/.cezar/versions.backup-*)
-  cezar link [<dir>]        run a cezar checkout/worktree (default: cwd) as a version — a
-                            link, not a copy, so rebuilds are live (--use to switch to it now);
+  cezar link [<dir>]        install a built cezar checkout/worktree (default: cwd) as a version —
+                            a copy, so the worktree can go (--use to switch to it now);
                             the desktop app runs it after a restart or from Cezar ▸ Versions
   cezar unlink <id>         forget a linked checkout (the checkout itself is untouched)
 
@@ -211,6 +213,11 @@ async function main(): Promise<void> {
   // `cez manager …` (spec 2026-10-31-managers): the tools of a manager's agent, same shape again.
   if (process.argv[2] === 'manager') {
     process.exitCode = await runManagerCommand(process.argv.slice(3));
+    return;
+  }
+  // `cez goal …`: read-only goal queries for prepare scripts (needs no CEZ_TASK_ID).
+  if (process.argv[2] === 'goal') {
+    process.exitCode = await runGoalCommand(process.argv.slice(3));
     return;
   }
   // `cez handoff …`: an agent's own handoff file (CEZ_HANDOFF_FILE), no server involved.
@@ -600,11 +607,10 @@ async function serveCommand(
 
   // Task files whose task is gone (spec 2026-11-19-worktree-disk-usage); never blocks boot.
   setImmediate(() => {
-    try {
-      const swept = store.sweepOrphanTaskFiles();
+    store.sweepOrphanTaskFiles().then((swept) => {
       const count = swept.artifacts.length + swept.dispatch.length;
       if (count > 0) console.log(`  removed ${count} leftover task file set(s) of deleted tasks`);
-    } catch { /* best effort */ }
+    }).catch(() => { /* best effort */ });
   });
 
   let webhookPort = preferredPort;
@@ -715,7 +721,7 @@ async function serveCommand(
   // Where a dispatched agent's `cez task` CLI reaches this cockpit (spec 2026-09-10-dispatch).
   // Set before the first run can start, read by every manager's `agentEnv` while dispatch is on.
   process.env.CEZ_API_URL = apiOrigin(bindHost, port);
-  process.env.CEZ_BIN = resolve(process.argv[1] ?? fileURLToPath(import.meta.url));
+  process.env.CEZ_BIN = runnableCezBin(resolve(process.argv[1] ?? fileURLToPath(import.meta.url)));
   // #1498: reap `opencode serve` processes a dead cezar left behind (provable ones only).
   if (process.env.CEZ_DRY_RUN !== '1') {
     try {
@@ -909,7 +915,7 @@ async function runCommand(
     return;
   }
   // This entrypoint, so the agent can run `node "$CEZ_BIN" handoff …` here too (no cockpit needed).
-  process.env.CEZ_BIN = resolve(process.argv[1] ?? fileURLToPath(import.meta.url));
+  process.env.CEZ_BIN = runnableCezBin(resolve(process.argv[1] ?? fileURLToPath(import.meta.url)));
   await initWorkspace(repoRoot);
   const { workflows, issues } = await loadWorkflows(repoRoot);
   for (const issue of issues) console.error(`! skipped ${issue.path}: ${issue.message}`);

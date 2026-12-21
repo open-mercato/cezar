@@ -1,9 +1,22 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { routineIdOf, sortGoalChecklistItems } from '@open-mercato/cezar-contract';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { routineIdOf } from '@open-mercato/cezar-contract';
 import { GoalsStore } from './goals-store.ts';
+
+/** Makes every goals.json write throw, as a read-only home does. */
+const failGoalWrites = vi.hoisted(() => ({ on: false }));
+vi.mock('../workspace/config.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../workspace/config.ts')>();
+  return {
+    ...actual,
+    atomicWriteJsonSync: (path: string, value: unknown) => {
+      if (failGoalWrites.on && path.endsWith('goals.json')) throw new Error('EROFS: read-only file system');
+      return actual.atomicWriteJsonSync(path, value);
+    },
+  };
+});
 import { memoryResponse, readMemory, setMemoryEntry, writeMemory } from './memory.ts';
 
 describe('GoalsStore', () => {
@@ -38,66 +51,126 @@ describe('GoalsStore', () => {
     expect(changed).toHaveLength(5);
   });
 
-  describe('ensureQuickTasks (item-3ce5f2)', () => {
+  describe('retiring the old Quick tasks goal', () => {
     const at = '2026-12-04T10:00:00Z';
+    const legacy = (id: string, title: string, extra: Record<string, unknown> = {}) => ({
+      id, managerId: 'm1', title, kind: 'ongoing', status: 'active', taskRefs: [], routineRefs: [], createdAt: at, updatedAt: at, ...extra,
+    });
+    const writeLegacy = (goals: unknown[]) => {
+      mkdirSync(join(home, 'managers', 'm1'), { recursive: true });
+      writeFileSync(join(home, 'managers', 'm1', 'goals.json'), JSON.stringify({ version: 1, goals }));
+    };
 
-    it('creates the pinned goal on an empty workspace, and a second ensure writes nothing', () => {
-      const changed: string[] = [];
-      const watched = new GoalsStore(() => {}, (managerId) => changed.push(managerId));
-      const quick = watched.ensureQuickTasks('m1', at);
-      expect(quick).toMatchObject({ id: 'quick-tasks', title: 'Quick tasks', kind: 'ongoing', status: 'active', purpose: 'Small one-off tasks you asked for.' });
-      expect(watched.list('m1')).toHaveLength(1);
-      expect(changed).toEqual(['m1']);
-      expect(watched.ensureQuickTasks('m1', '2026-12-04T11:00:00Z')).toEqual(quick);
-      expect(watched.list('m1')).toHaveLength(1);
-      expect(changed).toEqual(['m1']);
+    it('drops it once, leaving its tasks and routines unfiled and keeping its chat on disk', () => {
+      writeLegacy([
+        legacy('quick-tasks', 'Quick tasks', {
+          taskRefs: [{ projectId: 'p1', runId: 'r1', linkedAt: at }],
+          routineRefs: [{ kind: 'manager-job', jobId: 'j1', linkedAt: at }],
+        }),
+        legacy('ship-it', 'Ship it', { kind: 'once' }),
+      ]);
+      const chatDir = join(home, 'managers', 'm1', 'goals', 'quick-tasks');
+      mkdirSync(chatDir, { recursive: true });
+      writeFileSync(join(chatDir, 'chat.ndjson'), '');
+
+      expect(store.list('m1').map((goal) => goal.id)).toEqual(['ship-it']);
+      expect(existsSync(chatDir)).toBe(false);
+      expect(readdirSync(join(home, 'managers', 'm1', 'goals')).some((name) => name.startsWith('quick-tasks.retired-'))).toBe(true);
+      expect(JSON.parse(readFileSync(join(home, 'managers', 'm1', 'goals.json'), 'utf8')).quickTasksRetired).toBe(true);
     });
 
-    it('reuses a hand-made Quick tasks goal with a suffixed id instead of adding another', () => {
-      store.create('m1', { title: 'Quick tasks' }, at);
-      store.create('m1', { title: 'Quick tasks' }, at);
-      const existing = store.list('m1').find((goal) => goal.id !== 'quick-tasks')!;
-      store.remove('m1', 'quick-tasks');
-      expect(store.ensureQuickTasks('m1', at).id).toBe(existing.id);
-      expect(store.list('m1').filter((goal) => goal.title === 'Quick tasks')).toHaveLength(1);
+    it('retires one titled Quick tasks from before the id was pinned', () => {
+      writeLegacy([legacy('quick-tasks-2', 'Quick tasks'), legacy('ship-it', 'Ship it')]);
+      expect(store.list('m1').map((goal) => goal.id)).toEqual(['ship-it']);
     });
 
-    it('reuses the pinned id whatever its title, and reopens a done or paused one', () => {
-      const made = store.create('m1', { title: 'Quick tasks', kind: 'ongoing' }, at);
+    it('retires it when the first touch after upgrade is a write', () => {
+      writeLegacy([legacy('quick-tasks', 'Quick tasks'), legacy('ship-it', 'Ship it')]);
+      store.create('m1', { title: 'Bump the footer year', kind: 'once' }, at);
+      const file = JSON.parse(readFileSync(join(home, 'managers', 'm1', 'goals.json'), 'utf8'));
+      expect(file.goals.map((goal: { id: string }) => goal.id)).toEqual(['ship-it', 'bump-the-footer-year']);
+      expect(file.quickTasksRetired).toBe(true);
+    });
+
+    it('keeps the goal and its chat, unstamped, when its chat cannot be moved aside, and retires it later', () => {
+      writeLegacy([legacy('quick-tasks', 'Quick tasks'), legacy('ship-it', 'Ship it')]);
+      const goalsDir = join(home, 'managers', 'm1', 'goals');
+      const chatDir = join(goalsDir, 'quick-tasks');
+      mkdirSync(chatDir, { recursive: true });
+      writeFileSync(join(chatDir, 'chat.ndjson'), '');
+      // A non-empty directory already at the target name makes the rename fail.
+      vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000);
+      const blocker = join(goalsDir, 'quick-tasks.retired-1700000000000');
+      mkdirSync(blocker, { recursive: true });
+      writeFileSync(join(blocker, 'keep'), '');
+      const warn = vi.fn();
+      const failing = new GoalsStore(warn);
+
+      expect(failing.list('m1').map((goal) => goal.id)).toEqual(['quick-tasks', 'ship-it']);
+      failing.create('m1', { title: 'Bump the footer year' }, at);
+      const file = JSON.parse(readFileSync(join(home, 'managers', 'm1', 'goals.json'), 'utf8'));
+      expect(file.quickTasksRetired).toBeUndefined();
+      expect(file.goals.map((goal: { id: string }) => goal.id)).toContain('quick-tasks');
+      expect(existsSync(join(chatDir, 'chat.ndjson'))).toBe(true);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('Could not retire the Quick tasks goal'));
+
+      vi.mocked(Date.now).mockReturnValue(1_700_000_000_001);
+      expect(new GoalsStore(() => {}).list('m1').map((goal) => goal.id)).toEqual(['ship-it', 'bump-the-footer-year']);
+      expect(existsSync(chatDir)).toBe(false);
+      expect(JSON.parse(readFileSync(join(home, 'managers', 'm1', 'goals.json'), 'utf8')).quickTasksRetired).toBe(true);
+      vi.restoreAllMocks();
+    });
+
+    it('stops retrying on reads when goals.json cannot be written, and the next write finishes it', () => {
+      writeLegacy([legacy('quick-tasks', 'Quick tasks'), legacy('ship-it', 'Ship it')]);
+      const chatDir = join(home, 'managers', 'm1', 'goals', 'quick-tasks');
+      mkdirSync(chatDir, { recursive: true });
+      const warn = vi.fn();
+      const readOnly = new GoalsStore(warn);
+      const mutate = vi.spyOn(readOnly, 'mutate');
+      failGoalWrites.on = true;
+      try {
+        expect(readOnly.list('m1').map((goal) => goal.id)).toEqual(['quick-tasks', 'ship-it']);
+        expect(readOnly.list('m1').map((goal) => goal.id)).toEqual(['quick-tasks', 'ship-it']);
+        expect(mutate).toHaveBeenCalledTimes(1);
+        expect(existsSync(chatDir)).toBe(false);
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining('Could not retire the Quick tasks goal'));
+      } finally {
+        failGoalWrites.on = false;
+      }
+      readOnly.create('m1', { title: 'Bump the footer year' }, at);
+      const file = JSON.parse(readFileSync(join(home, 'managers', 'm1', 'goals.json'), 'utf8'));
+      expect(file.goals.map((goal: { id: string }) => goal.id)).toEqual(['ship-it', 'bump-the-footer-year']);
+      expect(file.quickTasksRetired).toBe(true);
+    });
+
+    it('never gives a new goal the id of a goal directory left on disk', () => {
+      store.create('m1', { title: 'Ship it' }, at);
+      mkdirSync(join(home, 'managers', 'm1', 'goals', 'quick-tasks'), { recursive: true });
+      expect(store.create('m1', { title: 'Quick tasks' }, at).id).not.toBe('quick-tasks');
+    });
+
+    it('never touches a goal of that name made after the change', () => {
+      store.create('m1', { title: 'Ship it' }, at);
+      const made = store.create('m1', { title: 'Quick tasks' }, at);
       expect(made.id).toBe('quick-tasks');
-      store.setLifecycle('m1', made.id, 'done', at);
-      const reopened = store.ensureQuickTasks('m1', '2026-12-04T12:00:00Z');
-      expect(reopened).toMatchObject({ id: 'quick-tasks', status: 'active', updatedAt: '2026-12-04T12:00:00Z' });
-      expect(reopened.doneAt).toBeUndefined();
-      store.setLifecycle('m1', made.id, 'paused', at);
-      expect(store.ensureQuickTasks('m1', at).status).toBe('active');
-      expect(store.list('m1')).toHaveLength(1);
+      expect(new GoalsStore(() => {}).list('m1').map((goal) => goal.id)).toEqual(['ship-it', 'quick-tasks']);
     });
   });
 
-  it('records saved ticks, unticks, verified landings and relinks without duplicate entries', () => {
-    const at = '2026-12-01T10:00:00Z';
-    const goal = store.create('m1', { title: 'Ship it' }, at);
-    const added = store.addChecklistItem('m1', goal.id, { title: 'Sample task', task: { projectId: 'p1', runId: 'first' } }, at);
-    if (!added || 'error' in added) throw new Error('test item was not added');
-    const { id } = added.item;
-    const path = join(store.goalDir('m1', goal.id), 'tick-history.json');
-    expect(existsSync(path)).toBe(false);
-    store.updateChecklistItem('m1', goal.id, id, { done: true, by: 'manager' }, at);
-    store.updateChecklistItem('m1', goal.id, id, { done: true, by: 'manager' }, at);
-    const reopened = new GoalsStore(() => {});
-    reopened.updateChecklistItem('m1', goal.id, id, { done: false, by: 'manager' }, at);
-    reopened.markItemFixed('m1', goal.id, id, { at, sha: '1234567' }, 'first');
-    reopened.updateChecklistItem('m1', goal.id, id, { task: { projectId: 'p1', runId: 'second' } }, at);
-    expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({
-      ticked: [],
-      events: [
-        { at, itemId: id, done: true, source: 'goal-write', reason: 'saved-tick', runId: 'first', doneBy: 'manager' },
-        { at, itemId: id, done: false, source: 'goal-write', reason: 'saved-untick', runId: 'first' },
-        { at, itemId: id, done: true, source: 'goal-write', reason: 'landing-verified', runId: 'first' },
-        { at, itemId: id, done: false, source: 'goal-write', reason: 'task-relinked', runId: 'second', previousRunId: 'first' },
-      ],
-    });
+  it('reuses the parsed goals while goals.json is unchanged, and reads every write, its own or another process\'s', () => {
+    const goal = store.create('m1', { title: 'Ship it' }, '2026-12-01T10:00:00Z');
+    const first = store.get('m1', goal.id);
+    expect(store.get('m1', goal.id)).toBe(first);
+    // Another store (the CLI, another cezar) writes the same file.
+    new GoalsStore(() => {}).update('m1', goal.id, { title: 'Ship it now' }, '2026-12-01T10:01:00Z');
+    expect(store.get('m1', goal.id)?.title).toBe('Ship it now');
+    store.linkTask('m1', goal.id, { projectId: 'p1', runId: 'r1' }, '2026-12-01T10:02:00Z');
+    expect(store.get('m1', goal.id)?.taskRefs.map((ref) => ref.runId)).toEqual(['r1']);
+    // A goal handed out is never written through: it is frozen while tests run.
+    expect(() => { (store.get('m1', goal.id) as { title: string }).title = 'changed'; }).toThrow(TypeError);
+    rmSync(join(home, 'managers', 'm1', 'goals.json'));
+    expect(store.list('m1')).toEqual([]);
   });
 
   it('creates, lists, updates, and deletes goals with unique slug ids', () => {
@@ -123,45 +196,6 @@ describe('GoalsStore', () => {
     expect(store.remove('m1', g1.id)).toBe(true);
     expect(store.get('m1', g1.id)).toBeUndefined();
     expect(store.list('m1')).toHaveLength(1);
-  });
-
-  it('keeps checklist ranks through ordinary edits, completion, reopening and a new store', () => {
-    const at = '2026-12-01T10:00:00Z';
-    const changed: string[] = [];
-    const watched = new GoalsStore(() => {}, (managerId) => changed.push(managerId));
-    const goal = watched.create('m1', { title: 'Ship it' }, at);
-    const add = (title: string) => {
-      const result = watched.addChecklistItem('m1', goal.id, { title }, at);
-      if (!result || 'error' in result) throw new Error('test item was not added');
-      return result.item;
-    };
-    const a = add('A');
-    const b = add('B');
-    const c = add('C');
-    const open = new Set([a.id, b.id, c.id, 'gap:a']);
-    const apply = (ids: string[]) => watched.reorderChecklist('m1', goal.id, ids, () => open, at);
-    expect(goal).not.toHaveProperty('checklistOrder');
-    changed.length = 0;
-    const first = [b.id, a.id, 'gap:a', c.id];
-    expect(apply(first)).toMatchObject({ checklistOrder: first });
-    expect(apply(first)).toMatchObject({ checklistOrder: first });
-    expect(changed).toEqual(['m1']);
-
-    watched.updateChecklistItem('m1', goal.id, b.id, { done: true, by: 'user' }, at);
-    open.delete(b.id);
-    const second = [b.id, c.id, a.id, 'gap:a'];
-    expect(apply([c.id, a.id, b.id, 'gap:a'])).toMatchObject({ checklistOrder: second });
-    watched.update('m1', goal.id, { checklist: { gaps: [{ id: 'a', title: 'Renamed gap' }] } }, at);
-    watched.updateChecklistItem('m1', goal.id, b.id, { title: 'B renamed', done: false }, at);
-    const newest = add('Newest');
-    watched.setLifecycle('m1', goal.id, 'done', at);
-    expect(apply(first)).toBe('done');
-    watched.setLifecycle('m1', goal.id, 'active', at);
-
-    const read = new GoalsStore(() => {}).get('m1', goal.id);
-    expect(read?.checklistOrder).toEqual(second);
-    const visible = read?.checklist?.mine ?? [];
-    expect(sortGoalChecklistItems(visible, read?.checklistOrder).map((item) => item.title)).toEqual(['B renamed', 'C', 'A', newest.title]);
   });
 
   it('keeps the latest job attempt on an existing task link across restarts', () => {
@@ -218,6 +252,15 @@ describe('GoalsStore', () => {
     expect(store.get('m1', g2.id)?.routineRefs).toHaveLength(0);
   });
 
+  it('re-linking a routine that now covers more projects refreshes its projects and keeps its link time', () => {
+    const goal = store.create('m1', { title: 'Goal A' }, '2026-12-01T10:00:00Z');
+    store.linkRoutine('m1', goal.id, { kind: 'automation', projectId: 'web', automationId: 'a1' }, '2026-12-01T10:01:00Z');
+    store.linkRoutine('m1', goal.id, { kind: 'automation', projectId: 'web', automationId: 'a1', projectIds: ['web', 'api'] }, '2026-12-01T10:02:00Z');
+    expect(store.get('m1', goal.id)?.routineRefs).toEqual([
+      { kind: 'automation', projectId: 'web', automationId: 'a1', projectIds: ['web', 'api'], linkedAt: '2026-12-01T10:01:00Z' },
+    ]);
+  });
+
   it('persists goal memory and goal chat messages', () => {
     const g = store.create('m1', { title: 'Keep main green' }, '2026-12-01T10:00:00Z');
     const setRes = store.setMemory(
@@ -242,6 +285,54 @@ describe('GoalsStore', () => {
     expect(page.hasMore).toBe(true);
     expect(page.messages).toHaveLength(1);
     expect(page.messages[0]?.id).toBe(m1.id);
+  });
+
+  it('parses an unchanged chat once and reads only an appended tail', () => {
+    const g = store.create('m1', { title: 'Cached chat' }, '2026-12-01T10:00:00Z');
+    store.appendUserMessage('m1', g.id, 'First note', '2026-12-01T10:01:00Z');
+    const parse = vi.spyOn(JSON, 'parse');
+    try {
+      const lines = () => parse.mock.calls.filter(([text]) => typeof text === 'string' && text.includes('"kind":"user"')).length;
+      expect(store.allMessages('m1', g.id)).toHaveLength(1);
+      expect(store.allMessages('m1', g.id)).toHaveLength(1);
+      expect(lines()).toBe(1);
+
+      store.appendUserMessage('m1', g.id, 'Second note', '2026-12-01T10:02:00Z');
+      expect(store.allMessages('m1', g.id).map((m) => m.kind === 'user' && m.text)).toEqual(['First note', 'Second note']);
+      expect(lines()).toBe(2);
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
+  it('rereads a chat restored in place, even one that grew past a line end it kept', () => {
+    const g = store.create('m1', { title: 'Restored chat' }, '2026-12-01T10:00:00Z');
+    store.appendUserMessage('m1', g.id, 'First note', '2026-12-01T10:01:00Z');
+    store.appendUserMessage('m1', g.id, 'Second note', '2026-12-01T10:02:00Z');
+    const two = store.snapshotGoalFiles('m1', g.id);
+    store.appendUserMessage('m1', g.id, 'Third note', '2026-12-01T10:03:00Z');
+    const three = store.snapshotGoalFiles('m1', g.id);
+
+    store.restoreGoalFiles('m1', g.id, two);
+    expect(store.allMessages('m1', g.id)).toHaveLength(2);
+    // Same length text, so the old end is still a newline: only the restore can say it changed.
+    store.restoreGoalFiles('m1', g.id, { chat: three.chat!.replace('First note', 'Fixed note') });
+    expect(store.allMessages('m1', g.id).map((m) => m.kind === 'user' && m.text)).toEqual(['Fixed note', 'Second note', 'Third note']);
+  });
+
+  it('never keeps a chat that ends mid-line', () => {
+    const g = store.create('m1', { title: 'Partial chat' }, '2026-12-01T10:00:00Z');
+    store.appendUserMessage('m1', g.id, 'Only note', '2026-12-01T10:01:00Z');
+    const path = join(store.goalDir('m1', g.id), 'chat.ndjson');
+    writeFileSync(path, readFileSync(path, 'utf8').trimEnd());
+    const parse = vi.spyOn(JSON, 'parse');
+    try {
+      expect(store.allMessages('m1', g.id)).toHaveLength(1);
+      expect(store.allMessages('m1', g.id)).toHaveLength(1);
+      expect(parse.mock.calls.filter(([text]) => typeof text === 'string' && text.includes('"kind":"user"'))).toHaveLength(2);
+    } finally {
+      parse.mockRestore();
+    }
   });
 
   it('persists independent compaction refusals and retry tokens without touching existing rules', () => {
@@ -336,7 +427,20 @@ describe('GoalsStore', () => {
     expect(store.session('m1', again.id)).toEqual({});
   });
 
-  it('merges a goal into another (moving tasks and routines and noting both chats) and persists checklist state', () => {
+  it('keeps a session\'s resume meta while the transcript is the same, and drops it with a new one', () => {
+    const g = store.create('m1', { title: 'Ship checkout' }, '2026-12-01T10:00:00Z');
+    store.saveSession('m1', g.id, 's1', 'claude|');
+    const meta = { startedAt: '2026-12-01T10:00:00Z', lastAt: '2026-12-01T10:05:00Z', turns: 1, contextTokens: 40_000, contextDigest: 'abc' };
+    store.saveSessionMeta('m1', g.id, 's1', meta);
+    store.saveSession('m1', g.id, 's1', 'claude|');
+    expect(store.session('m1', g.id).meta).toEqual(meta);
+    store.saveSessionMeta('m1', g.id, 'other', { ...meta, turns: 9 });
+    expect(store.session('m1', g.id).meta?.turns).toBe(1);
+    store.saveSession('m1', g.id, 's2', 'claude|');
+    expect(store.session('m1', g.id)).toEqual({ sessionId: 's2', sessionKey: 'claude|' });
+  });
+
+  it('merges a goal into another (moving tasks and routines and noting both chats)', () => {
     const a = store.create('m1', { title: 'Flaky checkout test' }, '2026-12-01T10:00:00Z');
     const b = store.create('m1', { title: 'Ship checkout redesign' }, '2026-12-01T10:01:00Z');
     store.linkTask('m1', a.id, { projectId: 'p1', runId: 'r1' }, '2026-12-01T10:02:00Z');
@@ -350,184 +454,312 @@ describe('GoalsStore', () => {
     expect(res?.target.routineRefs).toHaveLength(1);
     expect(store.allMessages('m1', a.id)[0]?.kind).toBe('notice');
     expect(store.allMessages('m1', b.id)[0]?.kind).toBe('notice');
-
-    const updated = store.update('m1', b.id, {
-      checklist: {
-        gaps: [{ id: 'g-1', title: 'Mobile sign-off' }],
-        mine: [{ id: 'm-1', title: 'Update changelog', done: false }],
-        ticked: { 'pr-1': true },
-        dismissed: { 't-2': true },
-      },
-    }, '2026-12-01T10:06:00Z');
-    expect(updated?.checklist?.gaps).toHaveLength(1);
-    expect(updated?.checklist?.mine?.[0]?.title).toBe('Update changelog');
-    expect(updated?.checklist?.ticked?.['pr-1']).toBe(true);
-    expect(updated?.checklist?.dismissed?.['t-2']).toBe(true);
-  });
-
-  it('adds, ticks, relinks and removes checklist items one at a time', () => {
-    const goal = store.create('m1', { title: 'Ship it' }, '2026-12-01T10:00:00Z');
-    const added = store.addChecklistItem('m1', goal.id, { title: 'Fix the drafts card', task: { projectId: 'p1', runId: 'r1' }, fromMessageId: 'msg-1', addedBy: 'manager' }, '2026-12-01T10:01:00Z');
-    if (!added || 'error' in added) throw new Error('not added');
-    expect(added.item).toMatchObject({ title: 'Fix the drafts card', done: false, task: { projectId: 'p1', runId: 'r1' }, fromMessageId: 'msg-1', addedBy: 'manager' });
-    expect(added.item.id).toMatch(/^item-[0-9a-f]{6}$/);
-    expect(store.get('m1', goal.id)?.checklist?.mine).toHaveLength(1);
-
-    const done = store.updateChecklistItem('m1', goal.id, added.item.id, { done: true, by: 'manager' }, '2026-12-01T10:02:00Z');
-    expect(done?.item).toMatchObject({ done: true, doneBy: 'manager', doneAt: '2026-12-01T10:02:00Z' });
-    // Running `done` again keeps the first stamp (#2616 review).
-    expect(store.updateChecklistItem('m1', goal.id, added.item.id, { done: true, by: 'user' }, '2026-12-01T10:02:30Z')?.item).toMatchObject({ doneBy: 'manager', doneAt: '2026-12-01T10:02:00Z' });
-    // Unticking a hand tick leaves the item free to tick itself when its task lands.
-    const unticked = store.updateChecklistItem('m1', goal.id, added.item.id, { done: false }, '2026-12-01T10:02:40Z');
-    expect(unticked?.item.reopened).toBeUndefined();
-    // Unticking an item that read landed keeps it open against that tick; a new task starts over.
-    const reopened = store.updateChecklistItem('m1', goal.id, added.item.id, { done: false }, '2026-12-01T10:03:00Z', true);
-    expect(reopened?.item).toMatchObject({ done: false, reopened: true });
-    expect(reopened?.item.doneBy).toBeUndefined();
-    const relinked = store.updateChecklistItem('m1', goal.id, added.item.id, { task: { projectId: 'p1', runId: 'r2' } }, '2026-12-01T10:04:00Z');
-    expect(relinked?.item.task).toEqual({ projectId: 'p1', runId: 'r2' });
-    expect(relinked?.item.reopened).toBeUndefined();
-
-    expect(store.updateChecklistItem('m1', goal.id, 'item-nope', { done: true }, '2026-12-01T10:05:00Z')).toBeNull();
-    expect(store.updateChecklistItem('m1', 'no-goal', added.item.id, { done: true }, '2026-12-01T10:05:00Z')).toBeUndefined();
-    expect(store.removeChecklistItem('m1', goal.id, added.item.id, '2026-12-01T10:06:00Z')?.checklist?.mine).toEqual([]);
-    expect(store.removeChecklistItem('m1', goal.id, added.item.id, '2026-12-01T10:06:00Z')).toBeNull();
-  });
-
-  it("stamps where a child's work landed once, and a relink or untick starts the work over", () => {
-    const goal = store.create('m1', { title: 'Ship it' }, '2026-12-01T10:00:00Z');
-    const added = store.addChecklistItem('m1', goal.id, { title: 'Fix', task: { projectId: 'p1', runId: 'c1' } }, '2026-12-01T10:01:00Z');
-    if (!added || 'error' in added) throw new Error('not added');
-    const id = added.item.id;
-    expect(store.markItemFixed('m1', goal.id, id, { sha: 'abc1234', at: '2026-12-01T11:00:00Z' }, 'other')).toBe(false);
-    expect(store.markItemFixed('m1', goal.id, id, { sha: 'abc1234', at: '2026-12-01T11:00:00Z' }, 'c1')).toBe(true);
-    expect(store.markItemFixed('m1', goal.id, id, { sha: 'fff0000', at: '2026-12-01T11:05:00Z' }, 'c1')).toBe(false);
-    expect(store.get('m1', goal.id)?.checklist?.mine?.[0]?.fixedIn).toEqual({ sha: 'abc1234', at: '2026-12-01T11:00:00Z' });
-    expect(store.updateChecklistItem('m1', goal.id, id, { title: 'Fix it' }, '2026-12-01T11:10:00Z')?.item.fixedIn).toBeDefined();
-    expect(store.updateChecklistItem('m1', goal.id, id, { task: { projectId: 'p1', runId: 'c2' } }, '2026-12-01T11:11:00Z')?.item.fixedIn).toBeUndefined();
-  });
-
-  it('keeps which goal PR the work was pushed into, and never stores the in-goal-PR tick a client sends back', () => {
-    const goal = store.create('m1', { title: 'Ship it' }, '2026-12-01T10:00:00Z');
-    const added = store.addChecklistItem('m1', goal.id, { title: 'Fix', task: { projectId: 'p1', runId: 'c1' } }, '2026-12-01T10:01:00Z');
-    if (!added || 'error' in added) throw new Error('not added');
-    const goalPr = { projectId: 'p1', number: 2616 };
-    expect(store.markItemFixed('m1', goal.id, added.item.id, { sha: 'abc1234', at: '2026-12-01T11:00:00Z', goalPr }, 'c1')).toBe(true);
-    const stored = store.get('m1', goal.id)!.checklist!.mine![0]!;
-    expect(stored.fixedIn).toEqual({ sha: 'abc1234', at: '2026-12-01T11:00:00Z', goalPr });
-    const echoed = store.update('m1', goal.id, { checklist: { mine: [{ ...stored, done: true, doneBy: 'goal-pr', doneAt: '2026-12-01T11:00:00Z' }] } }, '2026-12-01T11:01:00Z');
-    expect(echoed?.checklist?.mine?.[0]).toMatchObject({ done: false, fixedIn: { goalPr } });
-    expect(echoed?.checklist?.mine?.[0]?.doneBy).toBeUndefined();
-    // Unticking it keeps it open against that tick, like a landed one.
-    expect(store.updateChecklistItem('m1', goal.id, added.item.id, { done: false }, '2026-12-01T11:02:00Z', true)?.item).toMatchObject({ done: false, reopened: true });
-  });
-
-  it('clears an in-goal-PR stamp without reopening the item, and never a landed one (item-1ff524)', () => {
-    const goal = store.create('m1', { title: 'Ship it' }, '2026-12-01T10:00:00Z');
-    const inPr = store.addChecklistItem('m1', goal.id, { title: 'In PR', task: { projectId: 'p1', runId: 'lead' } }, '2026-12-01T10:01:00Z');
-    const landed = store.addChecklistItem('m1', goal.id, { title: 'Landed', task: { projectId: 'p1', runId: 'c1' } }, '2026-12-01T10:01:00Z');
-    if (!inPr || 'error' in inPr || !landed || 'error' in landed) throw new Error('not added');
-    store.markItemFixed('m1', goal.id, inPr.item.id, { sha: 'abc1234', at: '2026-12-01T11:00:00Z', goalPr: { projectId: 'p1', number: 2616 } }, 'lead');
-    store.markItemFixed('m1', goal.id, landed.item.id, { sha: 'def5678', at: '2026-12-01T11:00:00Z' }, 'c1');
-    expect(store.clearItemFixed('m1', goal.id, inPr.item.id, 'other', '2026-12-01T11:05:00Z')).toBe(false);
-    expect(store.clearItemFixed('m1', goal.id, landed.item.id, 'c1', '2026-12-01T11:05:00Z')).toBe(false);
-    expect(store.clearItemFixed('m1', goal.id, inPr.item.id, 'lead', '2026-12-01T11:05:00Z')).toBe(true);
-    const [first, second] = store.get('m1', goal.id)!.checklist!.mine!;
-    expect(first).toMatchObject({ done: false, task: { runId: 'lead' } });
-    expect(first?.fixedIn).toBeUndefined();
-    expect(first?.reopened).toBeUndefined();
-    expect(second?.fixedIn).toEqual({ sha: 'def5678', at: '2026-12-01T11:00:00Z' });
-  });
-
-  it('keeps stored items when a goal-level checklist patch leaves `mine` out, and never stores a landed tick', () => {
-    const goal = store.create('m1', { title: 'Ship it' }, '2026-12-01T10:00:00Z');
-    const added = store.addChecklistItem('m1', goal.id, { title: 'Added by the manager meanwhile', addedBy: 'manager' }, '2026-12-01T10:01:00Z');
-    if (!added || 'error' in added) throw new Error('not added');
-    const patched = store.update('m1', goal.id, { checklist: { ticked: { 'pr-1': true } } }, '2026-12-01T10:02:00Z');
-    expect(patched?.checklist).toEqual({
-      ticked: { 'pr-1': true }, tickedAt: { 'pr-1': '2026-12-01T10:02:00Z' }, mine: [added.item],
-    });
-    const sameTick = store.update('m1', goal.id, { checklist: { ticked: { 'pr-1': true }, dismissed: { 'pr-2': true } } }, '2026-12-01T10:04:00Z');
-    expect(sameTick?.checklist?.tickedAt).toEqual({ 'pr-1': '2026-12-01T10:02:00Z' });
-    const untick = store.update('m1', goal.id, { checklist: { ticked: { 'pr-1': false } } }, '2026-12-01T10:05:00Z');
-    expect(untick?.checklist?.tickedAt).toBeUndefined();
-    const retick = store.update('m1', goal.id, { checklist: { ticked: { 'pr-1': true } } }, '2026-12-01T10:06:00Z');
-    expect(retick?.checklist?.tickedAt).toEqual({ 'pr-1': '2026-12-01T10:06:00Z' });
-    const landed = store.update('m1', goal.id, { checklist: { mine: [{ ...added.item, done: true, doneAt: '2026-12-01T09:00:00Z', doneBy: 'landed' }] } }, '2026-12-01T10:07:00Z');
-    expect(landed?.checklist?.mine?.[0]).toMatchObject({ id: added.item.id, done: false });
-    expect(landed?.checklist?.mine?.[0]?.doneBy).toBeUndefined();
-  });
-
-  it('only carries forward the server-written landing proof for the same worker', () => {
-    const at = '2026-12-01T10:00:00Z';
-    const goal = store.create('m1', { title: 'Ship it' }, at);
-    const task = { projectId: 'p1', runId: 'fix' };
-    const added = store.addChecklistItem('m1', goal.id, { title: 'Fix the badge', task }, at);
-    if (!added || 'error' in added) throw new Error('not added');
-    const invented = { at, sha: '1111111' };
-    const patch = (item: typeof added.item) => store.update('m1', goal.id, { checklist: { mine: [item] } }, at)?.checklist?.mine?.[0];
-    expect(patch({ ...added.item, fixedIn: invented })?.fixedIn).toBeUndefined();
-    const proof = { at, sha: '2222222' };
-    expect(store.markItemFixed('m1', goal.id, added.item.id, proof, task.runId)).toBe(true);
-    expect(patch({ ...added.item, fixedIn: invented })?.fixedIn).toEqual(proof);
-    expect(patch({ ...added.item, task: { ...task, runId: 'other' }, fixedIn: proof })?.fixedIn).toBeUndefined();
   });
 
   it('skips the file write and change event when a write changes nothing', () => {
     const changes: string[] = [];
     store = new GoalsStore(() => {}, (id) => changes.push(id));
     const goal = store.create('m1', { title: 'Ship it' }, '2026-12-01T10:00:00Z');
-    const added = store.addChecklistItem('m1', goal.id, { title: 'Fix', task: { projectId: 'p1', runId: 'c1' } }, '2026-12-01T10:01:00Z');
-    if (!added || 'error' in added) throw new Error('not added');
+    store.linkTask('m1', goal.id, { projectId: 'p1', runId: 'c1' }, '2026-12-01T10:01:00Z');
+    store.stampTaskMessages('m1', goal.id, 'p1', 'c1', ['msg-1'], '2026-12-01T10:01:00Z');
     changes.length = 0;
-    expect(store.markItemFixed('m1', goal.id, added.item.id, { at: '2026-12-01T11:00:00Z' }, 'other')).toBe(false);
-    expect(store.updateChecklistItem('m1', goal.id, 'item-nope', { done: true }, '2026-12-01T11:00:00Z')).toBeNull();
-    expect(store.updateChecklistItem('m1', goal.id, added.item.id, { title: 'Fix' }, '2026-12-01T11:00:00Z')?.item.title).toBe('Fix');
+    expect(store.stampTaskMessages('m1', goal.id, 'p1', 'nope', ['msg-1'], '2026-12-01T11:00:00Z')).toBe(false);
+    expect(store.stampTaskMessages('m1', goal.id, 'p1', 'c1', ['msg-1'], '2026-12-01T11:00:00Z')).toBe(true);
     expect(changes).toEqual([]);
     expect(store.get('m1', goal.id)?.updatedAt).toBe('2026-12-01T10:01:00Z');
-    store.updateChecklistItem('m1', goal.id, added.item.id, { done: true }, '2026-12-01T11:01:00Z');
+    store.stampTaskMessages('m1', goal.id, 'p1', 'c1', ['msg-2'], '2026-12-01T11:01:00Z');
     expect(changes).toEqual(['m1']);
   });
 
-  it('archives generated routine rows once and leaves manager and user items untouched', () => {
-    const at = '2026-11-24T10:00:00.000Z';
-    const goal = store.create('m1', { title: 'Track personal tasks with daily briefs', kind: 'ongoing' }, at);
-    store.mutate('m1', (goals) => goals.map((entry) => {
-      const { routineChecklistHistory: _history, ...rest } = entry;
-      return {
-        ...rest,
-        checklist: {
-          mine: [
-            { id: 'routine:p1/task:brief-0', title: 'compiling daily tasks brief', done: false, task: { projectId: 'p1', runId: 'brief-0' } },
-            { id: 'user-item', title: 'Buy garden soil', done: false, addedBy: 'user' as const },
-            { id: 'manager-item', title: 'Call the library', done: false, addedBy: 'manager' as const, fromMessageId: 'msg-1' },
-            { id: 'ticked-item', title: 'Pack a lunch', done: true, doneBy: 'user' as const, doneAt: at },
-          ],
-        },
-      };
-    }));
-    const current = store.get('m1', goal.id)!;
-    const legacy = [
-      { id: 'routine:p1/task:brief-0', title: 'Routine run completed', state: 'done' as const, task: { projectId: 'p1', runId: 'brief-0' }, doneAt: at },
-      { id: 'routine:p1/task:brief-1', title: 'Routine run completed', state: 'done' as const, task: { projectId: 'p1', runId: 'brief-1' }, doneAt: at },
-    ];
-    const first = store.migrateRoutineChecklist(current, legacy, '2026-11-25T10:00:00.000Z');
-    expect(first.checklist?.mine).toEqual([
-      expect.objectContaining({ id: 'routine:p1/task:brief-0', done: true, doneAt: at, title: 'compiling daily tasks brief' }),
-      expect.objectContaining({ id: 'user-item', done: false, addedBy: 'user', title: 'Buy garden soil' }),
-      expect.objectContaining({ id: 'manager-item', done: false, addedBy: 'manager', title: 'Call the library' }),
-      expect.objectContaining({ id: 'ticked-item', done: true, doneBy: 'user', title: 'Pack a lunch' }),
-    ]);
-    expect(first.routineChecklistHistory).toEqual({ version: 1, items: [legacy[1]] });
-    expect(store.migrateRoutineChecklist(first, legacy, '2026-11-26T10:00:00.000Z')).toEqual(first);
-    expect(store.migrateRoutineChecklist(first, [], '2026-11-26T10:00:00.000Z').routineChecklistHistory).toEqual(first.routineChecklistHistory);
+  it('plain merge leaves chat, memory and files on the done goal', () => {
+    const at = '2026-12-01T10:00:00.000Z';
+    const target = store.create('m1', { title: 'Plain target' }, at);
+    const source = store.create('m1', { title: 'Plain source' }, at);
+    store.setMemory('m1', source.id, 'rule-1', { kind: 'decision', text: 'Source only rule', source: 'user' }, at);
+    store.persistMessage('m1', source.id, { id: 'u1', seq: 0, at, kind: 'user', sourceTasks: [], text: 'Source only chat' });
+    writeFileSync(join(store.goalDir('m1', source.id), 'source-note.txt'), 'stays on source');
+
+    const result = store.merge('m1', source.id, target.id, '2026-12-01T11:00:00.000Z');
+    expect(result).toMatchObject({ movedMemory: 0, unmovedMemory: 0, movedMessages: 0, movedFiles: 0 });
+    expect(store.memory('m1', target.id).entries).toEqual([]);
+    expect(store.allMessages('m1', target.id).some((m) => m.kind === 'user')).toBe(false);
+    expect(existsSync(join(store.goalDir('m1', target.id), 'source-note.txt'))).toBe(false);
+    expect(existsSync(join(store.goalDir('m1', source.id), 'source-note.txt'))).toBe(true);
   });
 
-  it('refuses a checklist item past the cap instead of writing an unreadable goal', () => {
-    const goal = store.create('m1', { title: 'Ship it' }, '2026-12-01T10:00:00Z');
-    store.update('m1', goal.id, { checklist: { mine: Array.from({ length: 100 }, (_, i) => ({ id: `mine:${i}`, title: `Item ${i}`, done: false })) } }, '2026-12-01T10:01:00Z');
-    const refused = store.addChecklistItem('m1', goal.id, { title: 'One more' }, '2026-12-01T10:02:00Z');
-    expect(refused).toMatchObject({ status: 409 });
-    expect(store.get('m1', goal.id)?.checklist?.mine).toHaveLength(100);
+  it('merge with carryContents carries chat/memory/files, ignores tmp/lock, and handles memory collisions & full targets without pendingOverflow', () => {
+    const at = '2026-12-01T10:00:00.000Z';
+    const target = store.create('m1', { title: 'Example goal A' }, at);
+    const source = store.create('m1', { title: 'Example goal B' }, at);
+    store.setMemory('m1', target.id, 'rule-1', { kind: 'decision', text: 'Target rule', source: 'user' }, at);
+    store.setMemory('m1', target.id, 'dup-text-key', { kind: 'decision', text: 'Same text under another key', source: 'user' }, at);
+    store.setMemory('m1', source.id, 'rule-1', { kind: 'decision', text: 'Source rule', source: 'user' }, at);
+    // Duplicate text under a different key in source must be treated as already moved, not a blocker.
+    store.setMemory('m1', source.id, 'other-key', { kind: 'decision', text: 'Same text under another key', source: 'user' }, at);
+    store.persistMessage('m1', source.id, { id: 'u1', seq: 0, at, kind: 'user', sourceTasks: [], text: 'First user note' });
+    store.persistMessage('m1', source.id, { id: 'a1', seq: 1, at, kind: 'assistant', turn: 'chat', sourceTasks: [], text: 'Manager reply', streaming: false, commands: [] });
+    writeFileSync(join(store.goalDir('m1', source.id), 'attachment-note.txt'), 'saved file content');
+    writeFileSync(join(store.goalDir('m1', source.id), 'chat.ndjson.tmp'), 'leftover temp');
+    writeFileSync(join(store.goalDir('m1', source.id), 'lease.lock'), 'leftover lock');
+
+    const result = store.merge('m1', source.id, target.id, '2026-12-01T11:00:00.000Z', { carryContents: true });
+    expect(result).toBeDefined();
+    expect(result).toMatchObject({ movedMemory: 1, unmovedMemory: 0, movedMessages: 2, movedFiles: 1 });
+
+    // Memory, chat history, extra files (excluding tmp/lock), and quiet summary note all landed in target.
+    expect(store.memory('m1', target.id).entries.map((entry) => entry.text)).toEqual(expect.arrayContaining(['Target rule', 'Source rule', 'Same text under another key']));
+    const targetMsgs = store.allMessages('m1', target.id);
+    expect(targetMsgs.some((m) => m.kind === 'notice' && m.text.includes('Archived chat merged from “Example goal B”'))).toBe(true);
+    expect(targetMsgs.some((m) => m.kind === 'user' && m.text === 'First user note')).toBe(true);
+    expect(targetMsgs.some((m) => m.kind === 'assistant' && m.text === 'Manager reply')).toBe(true);
+    expect(targetMsgs.at(-1)).toMatchObject({
+      kind: 'notice',
+      text: expect.stringContaining('1 memory entry, 2 chat messages, 1 file moved here.'),
+    });
+    expect(existsSync(join(store.goalDir('m1', target.id), 'attachment-note.txt'))).toBe(true);
+    expect(existsSync(join(store.goalDir('m1', target.id), 'chat.ndjson.tmp'))).toBe(false);
+    expect(existsSync(join(store.goalDir('m1', target.id), 'lease.lock'))).toBe(false);
+
+    // When target memory is full, unmovedMemory is reported and NO pendingOverflow token is written to target.
+    const fullMemTarget = store.create('m1', { title: 'Full memory target' }, at);
+    const fullMemSource = store.create('m1', { title: 'Full memory source' }, at);
+    const filler = Array.from({ length: 30 }, (_, i) => ({
+      key: `k-${i}`,
+      kind: 'decision' as const,
+      text: `Rule number ${i} with enough text to occupy the memory budget cleanly ${'x'.repeat(180)}`,
+      updatedAt: at,
+      source: 'user' as const,
+    }));
+    writeMemory(store.goalDir('m1', fullMemTarget.id), { entries: filler });
+    store.setMemory('m1', fullMemSource.id, 'extra-rule', { kind: 'decision', text: `Unfitting rule ${'y'.repeat(200)}`, source: 'user' }, at);
+    const fullMemResult = store.merge('m1', fullMemSource.id, fullMemTarget.id, '2026-12-01T11:30:00.000Z', { carryContents: true });
+    expect(fullMemResult?.unmovedMemory).toBe(1);
+    expect(readMemory(store.goalDir('m1', fullMemTarget.id))?.pendingOverflow).toBeUndefined();
+  });
+
+  it('nonEmptyReasons detects chat history, memory and files while ignoring tmp/lock files', () => {
+    const at = '2026-12-01T10:00:00.000Z';
+    const empty = store.create('m1', { title: 'Truly empty' }, at);
+    expect(store.nonEmptyReasons('m1', empty.id)).toEqual([]);
+    // A single kickoff user message with no reply and leftover tmp/lock files still counts as empty.
+    store.persistMessage('m1', empty.id, { id: 'k1', seq: 0, at, kind: 'user', sourceTasks: [], text: 'Kickoff' });
+    writeFileSync(join(store.goalDir('m1', empty.id), 'memory.json.tmp'), 'temp');
+    writeFileSync(join(store.goalDir('m1', empty.id), 'goal.lock'), 'lock');
+    expect(store.nonEmptyReasons('m1', empty.id)).toEqual([]);
+    // Adding an assistant reply, memory, or extra file makes it non-empty.
+    store.persistMessage('m1', empty.id, { id: 'a1', seq: 1, at, kind: 'assistant', turn: 'chat', sourceTasks: [], text: 'Reply', streaming: false, commands: [] });
+    store.setMemory('m1', empty.id, 'k', { kind: 'decision', text: 'Remember this', source: 'user' }, at);
+    writeFileSync(join(store.goalDir('m1', empty.id), 'notes.txt'), 'data');
+    expect(store.nonEmptyReasons('m1', empty.id)).toEqual(expect.arrayContaining(['chat history', 'memory', 'files']));
+  });
+
+  it('merge with carryContents archives an open question closed and drops its review receipt', () => {
+    const at = '2026-12-01T10:00:00.000Z';
+    const target = store.create('m1', { title: 'Example goal A' }, at);
+    const source = store.create('m1', { title: 'Example goal B' }, at);
+    const ask = { questions: [{ header: 'Pick', question: 'Which one?', options: [{ label: 'A' }, { label: 'B' }] }] };
+    store.persistMessage('m1', source.id, { id: 'open', seq: 0, at, kind: 'assistant', turn: 'chat', sourceTasks: [], text: 'Which one?', streaming: false, commands: [], ask, reviewPublishReceipt: { status: 'discarded' } });
+    store.persistMessage('m1', source.id, { id: 'answered', seq: 1, at, kind: 'assistant', turn: 'chat', sourceTasks: [], text: 'Pick again?', streaming: false, commands: [], ask, askAnswer: 'A' });
+
+    store.merge('m1', source.id, target.id, '2026-12-01T11:00:00.000Z', { carryContents: true });
+
+    const carried = store.allMessages('m1', target.id);
+    const open = carried.find((message) => message.id === `merged-chat:${source.id}:open`);
+    expect(open).toMatchObject({ kind: 'assistant', ask, askClosed: { reason: 'ended', detail: 'Goal merged' } });
+    expect(open).not.toHaveProperty('reviewPublishReceipt');
+    const answered = carried.find((message) => message.id === `merged-chat:${source.id}:answered`);
+    expect(answered).toMatchObject({ askAnswer: 'A' });
+    expect(answered).not.toHaveProperty('askClosed');
+  });
+
+  it('a goal linked by a handoff is never empty and is refused by merge-and-delete', () => {
+    const at = '2026-12-01T10:00:00.000Z';
+    const target = store.create('m1', { title: 'Example goal A' }, at);
+    const source = store.create('m1', { title: 'Example goal B' }, at);
+    expect(store.canMergeAndDelete('m1', source.id, target.id, at)).toEqual({ ok: true });
+    store.linkHandoff('m1', source.id, { handoff: { workspaceId: 'w2', workspaceName: 'Other', goalId: 'g-other', goalTitle: 'Fix there', projectId: 'p1', runId: 'r1', at } }, at);
+    expect(store.nonEmptyReasons('m1', source.id)).toContain('handoffs');
+    expect(store.canMergeAndDelete('m1', source.id, target.id, at)).toEqual({ ok: false, reason: '“Example goal B” is linked to another workspace by a handoff' });
+    const handed = store.create('m1', { title: 'Handed here' }, at);
+    store.linkHandoff('m1', handed.id, { handedFrom: { workspaceId: 'w2', workspaceName: 'Other', goalId: 'g-other', goalTitle: 'Asked there' } }, at);
+    expect(store.nonEmptyReasons('m1', handed.id)).toContain('handoffs');
+  });
+
+  it('merge with carryContents is retry-safe after a mid-merge disk error without duplicating chat or files', () => {
+    const at = '2026-12-01T10:00:00.000Z';
+    const target = store.create('m1', { title: 'Retry target' }, at);
+    const source = store.create('m1', { title: 'Retry source' }, at);
+    store.persistMessage('m1', source.id, { id: 'm1', seq: 0, at, kind: 'user', sourceTasks: [], text: 'First message' });
+    store.persistMessage('m1', source.id, { id: 'm2', seq: 1, at, kind: 'assistant', turn: 'chat', sourceTasks: [], text: 'Second message', streaming: false, commands: [] });
+    writeFileSync(join(store.goalDir('m1', source.id), 'report.txt'), 'saved report');
+
+    // Inject a disk error partway through persisting carried chat messages (after file + header + m1 succeeded).
+    const origPersist = store.persistMessage.bind(store);
+    let calls = 0;
+    const spy = vi.spyOn(store, 'persistMessage').mockImplementation((...args) => {
+      calls += 1;
+      if (calls === 3) throw new Error('EIO: simulated disk write error');
+      return origPersist(...args);
+    });
+    try {
+      expect(() => store.merge('m1', source.id, target.id, '2026-12-01T11:00:00.000Z', { carryContents: true })).toThrow('EIO');
+    } finally {
+      spy.mockRestore();
+    }
+
+    // Retry after transient failure: must succeed with exactly one copy of the file and every chat message.
+    const retried = store.merge('m1', source.id, target.id, '2026-12-01T11:05:00.000Z', { carryContents: true });
+    expect(retried).toBeDefined();
+    const msgs = store.allMessages('m1', target.id);
+    expect(msgs.filter((m) => m.kind === 'notice' && m.text.includes('Archived chat merged from “Retry source”'))).toHaveLength(1);
+    expect(msgs.filter((m) => m.kind === 'user' && m.text === 'First message')).toHaveLength(1);
+    expect(msgs.filter((m) => m.kind === 'assistant' && m.text === 'Second message')).toHaveLength(1);
+    expect(existsSync(join(store.goalDir('m1', target.id), 'report.txt'))).toBe(true);
+    expect(existsSync(join(store.goalDir('m1', target.id), 'report.txt-2'))).toBe(false);
+  });
+  describe('goal checklist removal (spec 2026-12-17-goal-checklist-removal)', () => {
+    const at = '2026-12-01T10:00:00.000Z';
+    const seedChecklist = (goalId: string, mine: Array<Record<string, unknown>>) => {
+      const path = join(home, 'managers', 'm1', 'goals.json');
+      const file = JSON.parse(readFileSync(path, 'utf8')) as { goals: Array<Record<string, unknown>> };
+      const row = file.goals.find((goal) => goal.id === goalId)!;
+      row.checklist = { mine };
+      writeFileSync(path, JSON.stringify(file));
+    };
+
+    it('stamps the messages that started a task: merged, deduped and capped at 20', () => {
+      const goal = store.create('m1', { title: 'Ship it' }, at);
+      store.linkTask('m1', goal.id, { projectId: 'p1', runId: 'r1' }, at);
+      expect(store.stampTaskMessages('m1', goal.id, 'p1', 'r1', ['u1', 'u2'], at)).toBe(true);
+      store.stampTaskMessages('m1', goal.id, 'p1', 'r1', ['u2', 'u3'], at);
+      expect(store.get('m1', goal.id)?.taskRefs[0]?.fromMessageIds).toEqual(['u1', 'u2', 'u3']);
+      store.stampTaskMessages('m1', goal.id, 'p1', 'r1', Array.from({ length: 25 }, (_, i) => `m${i}`), at);
+      const ids = store.get('m1', goal.id)?.taskRefs[0]?.fromMessageIds ?? [];
+      expect(ids).toHaveLength(20);
+      expect(ids.at(-1)).toBe('m24');
+      expect(store.stampTaskMessages('m1', goal.id, 'p1', 'not-linked', ['u1'], at)).toBe(false);
+    });
+
+    it('a task moved to another goal and back keeps its starting messages and Try it', () => {
+      const from = store.create('m1', { title: 'Ship it' }, at);
+      const to = store.create('m1', { title: 'Polish it' }, at);
+      store.linkTask('m1', from.id, { projectId: 'p1', runId: 'r1' }, at);
+      store.stampTaskMessages('m1', from.id, 'p1', 'r1', ['u1'], at);
+      store.setTaskTryIt('m1', from.id, 'p1', 'r1', { target: '/search' }, at);
+      store.linkTask('m1', to.id, { projectId: 'p1', runId: 'r1' }, at);
+      expect(store.get('m1', from.id)?.taskRefs).toEqual([]);
+      expect(store.get('m1', to.id)?.taskRefs[0]).toMatchObject({ fromMessageIds: ['u1'], tryIt: { target: '/search' } });
+      store.linkTask('m1', from.id, { projectId: 'p1', runId: 'r1' }, at);
+      expect(store.get('m1', from.id)?.taskRefs[0]).toMatchObject({ fromMessageIds: ['u1'], tryIt: { target: '/search' } });
+    });
+
+    it("sets, verdicts and clears a task's Try it; a new Try it asks again", () => {
+      const goal = store.create('m1', { title: 'Ship it' }, at);
+      store.linkTask('m1', goal.id, { projectId: 'p1', runId: 'r1' }, at);
+      expect(store.setTaskTryVerdict('m1', goal.id, 'p1', 'r1', { verdict: 'good' }, at)).toBe('no-try');
+      expect(store.setTaskTryIt('m1', goal.id, 'p1', 'nope', { target: '/x' }, at)).toBeNull();
+      store.setTaskTryIt('m1', goal.id, 'p1', 'r1', { target: '/search', label: 'Open search' }, at);
+      store.setTaskTryVerdict('m1', goal.id, 'p1', 'r1', { verdict: 'not-yet', note: 'Slow' }, at);
+      expect(store.get('m1', goal.id)?.taskRefs[0]).toMatchObject({ tryIt: { target: '/search', label: 'Open search' }, tryVerdict: { verdict: 'not-yet', note: 'Slow' } });
+      store.setTaskTryIt('m1', goal.id, 'p1', 'r1', { target: '/search' }, at);
+      expect(store.get('m1', goal.id)?.taskRefs[0]?.tryVerdict).toBeUndefined();
+      store.setTaskTryIt('m1', goal.id, 'p1', 'r1', null, at);
+      expect(store.get('m1', goal.id)?.taskRefs[0]?.tryIt).toBeUndefined();
+    });
+
+    it('carries the old checklist over once: own tasks get their message, unstarted items one quiet note', () => {
+      const goal = store.create('m1', { title: 'Ship it' }, at);
+      store.linkTask('m1', goal.id, { projectId: 'p1', runId: 'linked' }, at);
+      seedChecklist(goal.id, [
+        { id: 'i1', title: 'Fix the badge', done: false, task: { projectId: 'p1', runId: 'linked' }, fromMessageId: 'u1', tryIt: { target: '/badge', at } },
+        { id: 'i2', title: 'Fix the cart', done: true, task: { projectId: 'p1', runId: 'unlinked' }, fromMessageId: 'u2' },
+        { id: 'i3', title: 'Write the docs', done: false },
+        { id: 'i4', title: 'Old finished idea', done: true },
+      ]);
+      const read = new GoalsStore(() => {});
+      const carried = read.get('m1', goal.id)!;
+      expect(carried.checklistCarriedAt).toBeDefined();
+      // An item's task the goal never linked (a dispatched child, another goal's task) stays out.
+      expect(carried.taskRefs).toEqual([
+        expect.objectContaining({ runId: 'linked', fromMessageIds: ['u1'], tryIt: { target: '/badge', at } }),
+      ]);
+      // The old fields stay for a downgrade.
+      expect(carried.checklist?.mine).toHaveLength(4);
+      const notes = read.allMessages('m1', goal.id).flatMap((message) => (message.kind === 'notice' && message.text.startsWith('Carried over') ? [message.text] : []));
+      expect(notes).toEqual(['Carried over from the old checklist, not started yet:\n- Write the docs']);
+      // Idempotent: a second store and read change nothing.
+      const again = new GoalsStore(() => {});
+      expect(again.get('m1', goal.id)).toEqual(carried);
+      expect(again.allMessages('m1', goal.id).filter((message) => message.kind === 'notice' && message.text.startsWith('Carried over'))).toHaveLength(1);
+    });
+
+    it('carries a done goal over without posting a notice into its finished chat', () => {
+      const goal = store.create('m1', { title: 'Ship it' }, at);
+      store.setLifecycle('m1', goal.id, 'done', at);
+      seedChecklist(goal.id, [{ id: 'i1', title: 'Write the docs', done: false }]);
+      const read = new GoalsStore(() => {});
+      expect(read.get('m1', goal.id)?.checklistCarriedAt).toBeDefined();
+      expect(read.allMessages('m1', goal.id).filter((message) => message.kind === 'notice' && message.text.startsWith('Carried over'))).toEqual([]);
+    });
+
+    it('repairs a goal the first carry-over filled with children and other goals\' tasks', () => {
+      const own = store.create('m1', { title: 'Ship it' }, at);
+      const other = store.create('m1', { title: 'Polish it' }, at);
+      store.linkTask('m1', own.id, { projectId: 'p1', runId: 'lead' }, '2026-12-01T09:00:00.000Z');
+      store.linkTask('m1', other.id, { projectId: 'p1', runId: 'elsewhere' }, '2026-12-01T09:00:00.000Z');
+      const path = join(home, 'managers', 'm1', 'goals.json');
+      const file = JSON.parse(readFileSync(path, 'utf8')) as { goals: Array<Record<string, unknown>> };
+      const row = file.goals.find((goal) => goal.id === own.id)!;
+      const itemAt = '2026-12-01T08:00:00.000Z';
+      row.checklist = { mine: [
+        { id: 'i1', title: 'Lead work', done: false, task: { projectId: 'p1', runId: 'lead' }, addedAt: itemAt },
+        { id: 'i2', title: 'Child work', done: false, task: { projectId: 'p1', runId: 'child' }, addedAt: itemAt },
+        { id: 'i3', title: 'Other goal work', done: true, task: { projectId: 'p1', runId: 'elsewhere' }, addedAt: itemAt },
+      ] };
+      // What the first carry-over wrote: a link per item task, stamped with the item's addedAt.
+      row.taskRefs = [...(row.taskRefs as unknown[]), { projectId: 'p1', runId: 'child', linkedAt: itemAt }, { projectId: 'p1', runId: 'elsewhere', linkedAt: itemAt }];
+      row.checklistCarriedAt = at;
+      writeFileSync(path, JSON.stringify(file));
+      const read = new GoalsStore(() => {});
+      const repaired = read.get('m1', own.id)!;
+      expect(repaired.taskRefs.map((ref) => ref.runId)).toEqual(['lead']);
+      expect(repaired.checklistCarryRepairedAt).toBeDefined();
+      expect(read.get('m1', other.id)!.taskRefs.map((ref) => ref.runId)).toEqual(['elsewhere']);
+      expect(new GoalsStore(() => {}).get('m1', own.id)).toEqual(repaired);
+    });
+
+    it('the repair keeps a real link that only matches an item without addedAt, and job links (#2924 review)', () => {
+      const own = store.create('m1', { title: 'Ship it' }, at);
+      const linkedAt = '2026-12-01T09:00:00.000Z';
+      // Linking stamps the goal's updatedAt with the same moment as the link.
+      store.linkTask('m1', own.id, { projectId: 'p1', runId: 'real' }, linkedAt);
+      const path = join(home, 'managers', 'm1', 'goals.json');
+      const file = JSON.parse(readFileSync(path, 'utf8')) as { goals: Array<Record<string, unknown>> };
+      const row = file.goals.find((goal) => goal.id === own.id)!;
+      expect(row.updatedAt).toBe(linkedAt);
+      const itemAt = '2026-12-01T08:00:00.000Z';
+      row.checklist = { mine: [
+        { id: 'i1', title: 'Real work', done: false, task: { projectId: 'p1', runId: 'real' } },
+        { id: 'i2', title: 'Scheduled work', done: false, task: { projectId: 'p1', runId: 'job-run' }, addedAt: itemAt },
+      ] };
+      row.taskRefs = [...(row.taskRefs as unknown[]), { projectId: 'p1', runId: 'job-run', linkedAt: itemAt, job: { id: 'nightly', requestedAt: itemAt } }];
+      row.checklistCarriedAt = at;
+      writeFileSync(path, JSON.stringify(file));
+      const repaired = new GoalsStore(() => {}).get('m1', own.id)!;
+      expect(repaired.taskRefs.map((ref) => ref.runId)).toEqual(['real', 'job-run']);
+    });
+
+    it('never throws when the carry-over cannot write', () => {
+      const goal = store.create('m1', { title: 'Ship it' }, at);
+      seedChecklist(goal.id, [{ id: 'i1', title: 'Write the docs', done: false }]);
+      const read = new GoalsStore(() => {});
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const mutate = vi.spyOn(read as unknown as { mutate: () => never }, 'mutate').mockImplementation(() => { throw new Error('EROFS'); });
+      expect(read.get('m1', goal.id)?.checklistCarriedAt).toBeUndefined();
+      expect(read.list('m1')).toHaveLength(1);
+      expect(mutate).toHaveBeenCalledTimes(1);
+      mutate.mockRestore();
+      warn.mockRestore();
+    });
   });
 });

@@ -235,7 +235,7 @@ describe('HANDOFF_INSTRUCTIONS — a publishing question shows its content', () 
   const paragraph = HANDOFF_INSTRUCTIONS.slice(HANDOFF_INSTRUCTIONS.indexOf('Structured question marker:'));
 
   it('asks for the drafts as the card\'s preview, not prose, and names its keys', () => {
-    expect(paragraph).toContain('"id", "about" and "preview" below');
+    expect(paragraph).toContain('"id", "about", "assets" and "preview" below');
     expect(paragraph).toContain('attach it as the card\'s "preview", never only as prose');
     for (const key of ['"summary"', '"recommendation"', '"items"', '"file"', '"line"', '"side"', '"why"', '"hunk"', '"severity"', '"prUrl"']) expect(paragraph).toContain(key);
   });

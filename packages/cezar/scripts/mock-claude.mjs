@@ -340,7 +340,7 @@ async function managerTurn(userText) {
     const card = /\[\[task:[^\]]+\]\]/.exec(filed ?? '')?.[0];
     return say(card ? `Filed it, word for word:\n\n${card}` : 'I could not file that. (dry run)');
   }
-  // item-a7bf0f: the user's work always lands — a new goal, an existing goal, a split, or Quick tasks.
+  // item-a7bf0f: the user's work always lands — a new goal, an existing goal or a split.
   const routed = projects[0] && routeWork(said, userText, projects[0].projectId, tool);
   if (routed) return say(routed);
   let card = projects.flatMap((project) => project.tasks.map((task) => `[[task:${project.projectId}/${task.runId}]]`))[0];
@@ -355,6 +355,8 @@ async function managerTurn(userText) {
     // Worded from the tool's output, as a real model would: a repeat finds the card already waiting.
     lines.push(!proposed
       ? 'There is no pull request I can propose merging.'
+      : /^surfaced/.test(proposed)
+        ? `I surfaced the pending merge card for [[pr:${pr.projectId}/${pr.number}]] right here in this chat. Approve it when you are ready.`
       : /^already pending/.test(proposed)
         ? `Merging [[pr:${pr.projectId}/${pr.number}]] is already waiting for your approval: its card is earlier in the chat, and the approvals button takes you there.`
         : `I proposed merging [[pr:${pr.projectId}/${pr.number}]]. Approve the card when you are ready.`);
@@ -423,8 +425,9 @@ function routeWork(said, userText, projectId, tool) {
   }
   if (/^\s*quick task\b/i.test(words)) {
     const name = title(words);
+    // No --goal: the server files it in a small goal of its own.
     const card = taskCard(tool(['task', 'create', '--project', projectId, '--title', name, '--attach-last-user-message', 'Do this small task']));
-    return card ? `Started it as a quick task:\n\n${card} (dry run)` : 'I could not start that. (dry run)';
+    return card ? `Started it in a small goal of its own:\n\n${card} (dry run)` : 'I could not start that. (dry run)';
   }
   const named = /\bgoal "([^"]+)"/i.exec(words)?.[1];
   if (named) {

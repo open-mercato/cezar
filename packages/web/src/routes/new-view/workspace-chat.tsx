@@ -1,10 +1,19 @@
-import { useQueryClient } from '@tanstack/react-query'
+import { useQueryClient, type InfiniteData } from '@tanstack/react-query'
 import { BotIcon, CheckIcon, ChevronRightIcon, ListTodoIcon, MessageSquareIcon, TargetIcon } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from 'react'
 import { Link, Navigate, useLocation } from 'react-router'
 
 import { goalQueryKeys, useGoals } from '@/api/goals'
-import { decideManagerAction, managerKeys, refreshManagerChat, sendManagerMessage, useManagerChat } from '@/api/managers'
+import { applyManagerMessage, decideManagerAction, managerKeys, refreshManagerChat, sendManagerMessage, useManagerChat } from '@/api/managers'
+import {
+  beginOutboxSend,
+  managerThreadKey,
+  markOutboxFailed,
+  optimisticAttachmentsOf,
+  pendingOutboxFor,
+  reconcileOutboxMessage,
+  useThreadOutbox,
+} from '@/api/manager-outbox'
 import { ChatMessageBody } from '@/components/chat/chat-message-body'
 import { ChatOriginContext, ManagerProjectsContext, useChatProjects } from '@/components/chat/chat-reference-scope'
 import { Composer as TaskComposer, type ComposerHandle } from '@/components/composer/composer'
@@ -16,18 +25,20 @@ import { useChatAway, useChatMyMessages } from '@/components/my-messages/use-cha
 import { Button } from '@/components/ui/button'
 import { toast } from '@/components/ui/toaster'
 import { goalProposalLabel, goalProposalOptions, goalProposalQuestion, type GoalProposalPick } from '@/lib/managers'
+import { scrollWithin } from '@/lib/scroll-within'
 import { cn } from '@/lib/utils'
 import { useDismissStaleMerges, type DecideAction } from '@/routes/manager/manager-approval'
 import { ManagerAvatar } from '@/routes/manager/manager-avatar'
-import { ManagerMessageRow } from '@/routes/manager/manager-message'
+import { ManagerMessageRow, OptimisticUserMessageRow } from '@/routes/manager/manager-message'
 import { PrTitlesContext, usePrTitles } from '@/routes/manager/manager-reference'
 import { ReplySelection, useReplyQuoteActions } from '@/routes/task-thread/reply-selection'
-import { supersededAskIds, type AttachmentEntry, type ManagerMessage, type ManagerSummary } from '@open-mercato/cezar-api-client'
+import { supersededAskIds, type AttachmentEntry, type ManagerMessage, type ManagerMessagesResponse, type ManagerSummary } from '@open-mercato/cezar-api-client'
 
 import { anchorTarget } from './anchor-seek'
+import { highlightChatMessage, SEEK_CHAT_MESSAGE } from './goal/chat-message-href'
 import { chatNavItems } from './chat-nav-items'
 import { QuestionNav, useQuestionCursor, useQuestionKeys, useQuestionSwipe } from './goal/question-nav'
-import { NewViewPage, useNewViewPhone, useWorkspaceCrumb } from './new-view-shell'
+import { NewViewPage, useNewViewPhone } from './new-view-shell'
 import { isGoalProposal, movedOutcome, outcomesOf, type GoalProposalCard, type Outcome } from './chat-outcome'
 import { MoveLanded } from './move-landed'
 import { goalDecisionPath, goalPath, newViewTaskPath } from './paths'
@@ -152,7 +163,7 @@ function ProposalReplyLine({ card, position, total, onPrev, onNext, onPick, chil
 }
 
 /** The task composer itself (paste, drop, picker, camera; same previews, limits and removal), with the chat's hint. */
-function Composer({ placeholder, label, onSend, compact = false, hint, chat, held, composerRef }: {
+export function WorkspaceComposer({ placeholder, label, onSend, compact = false, hint, chat, held, composerRef }: {
   placeholder: string
   label: string
   onSend: (text: string, attachments: AttachmentEntry[]) => Promise<unknown>
@@ -172,6 +183,8 @@ function Composer({ placeholder, label, onSend, compact = false, hint, chat, hel
         placeholder={placeholder}
         ariaLabel={label}
         sendShortcut="↵"
+        sendHint={false}
+        roomy
       />
       {held}
       {hint ? (
@@ -199,7 +212,9 @@ export function WorkspaceChat({ workspace }: { workspace: ManagerSummary }) {
   const location = useLocation()
   const phone = useNewViewPhone()
   const inQuestionStack = phone && Boolean(questionStackWorkspace(location.state))
-  const target = phone ? anchorTarget(location.hash) : null
+  const hashTarget = anchorTarget(location.hash)
+  const linkedMessageId = hashTarget?.startsWith('message-') ? hashTarget.slice('message-'.length) : null
+  const target = phone ? hashTarget : null
   const navigationKey = target ? location.key : undefined
   const decisionId = decisionIdOf(target)
   const prTitles = usePrTitles(messages)
@@ -217,6 +232,16 @@ export function WorkspaceChat({ workspace }: { workspace: ManagerSummary }) {
   const open = inQuestionStack ? exact : cursor.current
   // A settled proposal is told by its outcome line; an open one sits in the reply line.
   const stream = useMemo(() => messages.filter((message) => !isGoalProposal(message)), [messages])
+  const threadKey = managerThreadKey(workspace.id)
+  const outbox = useThreadOutbox(threadKey)
+  const pendingOutbox = useMemo(() => pendingOutboxFor(stream, outbox), [stream, outbox])
+  const lastStreamingIndex = useMemo(() => {
+    for (let i = stream.length - 1; i >= 0; i -= 1) {
+      const row = stream[i]!
+      if (row.kind === 'assistant' && row.streaming) return i
+    }
+    return -1
+  }, [stream])
   // Your unsent words keep the reply box: a proposal waits behind them until it is empty (user, 3 Dec).
   const chat = useChatComposer(chatDraftKey.workspace(workspace.id), proposals[0]?.id)
   const { hold } = chat
@@ -254,12 +279,36 @@ export function WorkspaceChat({ workspace }: { workspace: ManagerSummary }) {
   // A merge card whose PR merged or closed elsewhere closes instead of offering Merge (#2616 walk).
   useDismissStaleMerges(messages, decide)
 
-  const send = useCallback(async (text: string, attachments: AttachmentEntry[] = []) => {
-    // Conversation for the manager, never routed as new work (item-61b916): Do something is where work gets filed.
-    await sendManagerMessage(workspace.id, text, attachments, undefined, workspace.inactive ? { reactivate: true } : {})
-    // Delivered: held questions come back now, not after the chat re-reads.
-    void refresh()
-  }, [refresh, workspace.id, workspace.inactive])
+  const send = useCallback(async (text: string, attachments: AttachmentEntry[] = [], existingClientId?: string) => {
+    const key = managerThreadKey(workspace.id)
+    let clientId: string | undefined
+    clientId = beginOutboxSend(key, {
+      text,
+      attachments: optimisticAttachmentsOf(attachments),
+      ...(existingClientId ? { clientId: existingClientId } : {}),
+      retry: () => send(text, attachments, clientId),
+    })
+    try {
+      // Conversation for the manager, never routed as new work (item-61b916): Do something is where work gets filed.
+      const sent = await sendManagerMessage(workspace.id, text, attachments, undefined, {
+        ...(workspace.inactive ? { reactivate: true as const } : {}),
+        idempotencyKey: clientId,
+      })
+      if (sent?.message) {
+        queryClient.setQueryData<InfiniteData<ManagerMessagesResponse, number | undefined>>(
+          managerKeys.messages(workspace.id),
+          (pages) => applyManagerMessage(pages, sent.message!),
+        )
+      }
+      reconcileOutboxMessage(key, clientId)
+      // Delivered: held questions come back now, not after the chat re-reads.
+      void refresh()
+      return sent
+    } catch (error) {
+      markOutboxFailed(key, clientId, error instanceof Error ? error.message : String(error))
+      throw error
+    }
+  }, [queryClient, refresh, workspace.id, workspace.inactive])
 
   const pick = (card: GoalProposalCard) => (choice: GoalProposalPick) =>
     choice === 'keep' ? decide(card.id, 'reject') : decide(card.id, 'approve', { proposalChoice: choice })
@@ -270,28 +319,60 @@ export function WorkspaceChat({ workspace }: { workspace: ManagerSummary }) {
       void fetchNextPage()
     }
   }, [decisionId, fetchNextPage, hasNextPage, isFetching, isFetchNextPageError, messages])
+  // A message a branch links to may sit on an older page.
+  useEffect(() => {
+    if (linkedMessageId && hasNextPage && fetchNextPage && !isFetching && !isFetchNextPageError && !messages.some((message) => message.id === linkedMessageId)) {
+      void fetchNextPage()
+    }
+  }, [fetchNextPage, hasNextPage, isFetching, isFetchNextPageError, linkedMessageId, messages])
+  const messageMark = useRef<string | null>(null)
+  const [messageSeek, setMessageSeek] = useState(0)
+  useEffect(() => {
+    const onSeek = (event: Event) => {
+      const id = (event as CustomEvent<unknown>).detail
+      if (id === linkedMessageId) setMessageSeek((tick) => tick + 1)
+    }
+    window.addEventListener(SEEK_CHAT_MESSAGE, onSeek)
+    return () => window.removeEventListener(SEEK_CHAT_MESSAGE, onSeek)
+  }, [linkedMessageId])
 
   // Follow the tail only from the tail: a reader scrolled up stays put and the control counts what arrived.
   const scroll = useChatAway(box, workspace.id)
-  const tail = useMemo(() => stream.map((message) => ({ id: message.id, mine: message.kind === 'user' })), [stream])
-  const { settle, atTail } = scroll
+  const tail = useMemo(() => [
+    ...stream.map((message) => ({ id: message.kind === 'user' && message.clientId ? message.clientId : message.id, mine: message.kind === 'user' })),
+    ...pendingOutbox.filter((entry) => entry.status === 'sending').map((entry) => ({ id: entry.clientId, mine: true })),
+  ], [stream, pendingOutbox])
+  const { settle, atTail, sync } = scroll
   useLayoutEffect(() => {
     const node = box.current
     if (!node) return
     settle(tail)
+    // Land once per link click; later messages follow the tail as usual.
+    const mark = linkedMessageId ? `${location.key}:${linkedMessageId}:${messageSeek}` : null
+    if (linkedMessageId && messageMark.current !== mark) {
+      const row = node.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(linkedMessageId)}"]`)
+      if (row) {
+        messageMark.current = mark
+        scrollWithin(node, row)
+        sync()
+        highlightChatMessage(row)
+        return
+      }
+    }
     if (target && navigationKey && jumped.current !== navigationKey) {
       const card = target === 'needs-you' && !linkedProposal
         ? node.querySelector('[data-slot="manager-ask"][data-resolved="false"], [data-slot="manager-action"][data-status="pending"]')
         : document.getElementById(target)
       if (card && node.contains(card)) {
         card.scrollIntoView({ block: 'start' })
+        sync()
         jumped.current = navigationKey
         return
       }
     }
     // The reply line changing height keeps a pinned reader at the tail too.
     if (atTail()) node.scrollTop = node.scrollHeight
-  }, [linkedProposal, navigationKey, tail, settle, atTail, open?.id, target])
+  }, [linkedMessageId, linkedProposal, location.key, messageSeek, navigationKey, tail, settle, atTail, sync, open?.id, target])
 
   // The task page's "your messages" control (item-131d7d): your messages and the questions asked you.
   const navItems = useMemo(() => chatNavItems(stream), [stream])
@@ -305,21 +386,26 @@ export function WorkspaceChat({ workspace }: { workspace: ManagerSummary }) {
       <ReplySelection key={chat.key} scope={{ within: box }} {...replyQuotes} />
       <section ref={box} aria-label={`Conversation with ${workspace.name}`} tabIndex={0} className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain outline-none">
         <div className="mx-auto flex w-full min-w-0 max-w-[860px] max-md:max-w-[100vw] flex-col gap-4 px-4 py-6 md:px-6">
-          {!isLoading && stream.length === 0 ? (
+          {!isLoading && stream.length === 0 && pendingOutbox.length === 0 ? (
             <p className="py-8 text-center text-ui text-muted-foreground">Say what you need. I file it under a goal, start or close one, after you agree.</p>
           ) : null}
-          {stream.map((message) => {
+          {stream.map((message, index) => {
             const outcomes = message.kind === 'user' ? outcomesOf(message, messages) : []
             const found = message.kind === 'assistant' ? message.found : undefined
             const row = found && message.kind === 'assistant' ? { ...message, text: findLead(message.text, found) } : message
+            const rowKey = message.kind === 'user' && message.clientId ? message.clientId : message.id
+            const queued = message.kind === 'user' && lastStreamingIndex !== -1 && index > lastStreamingIndex
             return (
-              <div key={message.id} className="flex min-w-0 flex-col gap-1">
-                <ManagerMessageRow message={row} origin={origin} onDecide={decide} superseded={superseded.has(message.id)} />
+              <div key={rowKey} className="flex min-w-0 flex-col gap-1">
+                <ManagerMessageRow message={row} origin={origin} onDecide={decide} superseded={superseded.has(message.id)} queued={queued} />
                 {found ? <FindResults found={found} workspaceId={workspace.id} /> : null}
-                {outcomes.map((outcome, index) => <OutcomeLine key={index} outcome={outcome} workspaceId={workspace.id} request={message.kind === 'user' ? message.text : ''} goals={workspaceGoals} />)}
+                {outcomes.map((outcome, idx) => <OutcomeLine key={idx} outcome={outcome} workspaceId={workspace.id} request={message.kind === 'user' ? message.text : ''} goals={workspaceGoals} />)}
               </div>
             )
           })}
+          {pendingOutbox.map((entry) => (
+            <OptimisticUserMessageRow key={entry.clientId} entry={entry} />
+          ))}
         </div>
       </section>
       <ChatJumpStrip slot="wc-floating">
@@ -329,7 +415,7 @@ export function WorkspaceChat({ workspace }: { workspace: ManagerSummary }) {
         {open && !held ? (
           <>
             <ProposalReplyLine key={open.id} card={open} position={inQuestionStack ? 1 : cursor.index + 1} total={inQuestionStack ? 1 : proposals.length} onPrev={cursor.prev} onNext={cursor.next} onPick={pick(open)}>
-              <Composer
+              <WorkspaceComposer
                 key={chat.key}
                 composerRef={composer}
                 placeholder="Or say something else…"
@@ -342,7 +428,7 @@ export function WorkspaceChat({ workspace }: { workspace: ManagerSummary }) {
             {hold.peeking ? <BackToDraft onBack={hold.back} /> : null}
           </>
         ) : (
-          <Composer
+          <WorkspaceComposer
             key={chat.key}
             composerRef={composer}
             label="Tell the workspace what you need"
@@ -361,8 +447,8 @@ export function WorkspaceChat({ workspace }: { workspace: ManagerSummary }) {
   )
 }
 
-export function WorkspaceChatRoute({ workspace, back }: { workspace: ManagerSummary; back: { to: string; label: string } }) {
-  const crumb = useWorkspaceCrumb(workspace.id, 'Workspace chat')
+/** A workspace's page (the old overview redirects here): its manager chat under the workspace's name. */
+export function WorkspaceChatRoute({ workspace, actions }: { workspace: ManagerSummary; actions?: ReactNode }) {
   const phone = useNewViewPhone()
   const { hash, state } = useLocation()
   const decisionId = phone ? decisionIdOf(anchorTarget(hash)) : undefined
@@ -374,7 +460,13 @@ export function WorkspaceChatRoute({ workspace, back }: { workspace: ManagerSumm
     return <Navigate to={goalDecisionPath(workspace.id, owners[0].id, decisionId)} state={state} replace />
   }
   return (
-    <NewViewPage {...crumb} title={phone ? workspace.name : crumb.title} {...(phone ? { leading: <ManagerAvatar avatar={workspace.avatar} mascot={workspace.mascot} className="size-6" sizes="24px" /> } : {})} back={back} fill slot="new-view-workspace-chat-page">
+    <NewViewPage
+      title={workspace.name}
+      leading={<ManagerAvatar avatar={workspace.avatar} mascot={workspace.mascot} className={phone ? 'size-6' : 'size-[30px]'} sizes={phone ? '24px' : '30px'} />}
+      {...(actions ? { actions } : {})}
+      fill
+      slot="new-view-workspace-chat-page"
+    >
       <WorkspaceChat workspace={workspace} />
     </NewViewPage>
   )
