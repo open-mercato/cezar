@@ -88,6 +88,8 @@ export interface ReviewPublishDeps {
   evidence?(scope: Scope, receipt: Attempt): Promise<Evidence>;
   verify?(receipt: Attempt, url: string): Promise<string | undefined>;
   validateThreadTarget?(selection: ReviewThreadSelection): Promise<boolean>;
+  /** The dispatch tree a `<projectId>/<runId>` belongs to (its root run), or undefined when unknown. */
+  reviewTree?(ref: string): Promise<string | undefined>;
   now?: () => number;
 }
 
@@ -464,14 +466,17 @@ export function createReviewPublishReceipts(deps: ReviewPublishDeps) {
     const declaredNumber = prNumber ?? threadPr?.number;
     const candidateRef = candidate?.source.kind === 'task' ? `${candidate.source.projectId}/${candidate.source.runId}` : undefined;
     // Like PR chips, a `[[task:…]]` in the question is a reference: only structured refs name the review.
-    const refs = new Set([
+    // The drafts' report may be a dispatched child of the card's task: one dispatch tree is one review.
+    const structured = [
       review.report, candidateRef,
       ...(ask.about ?? []).flatMap((ref) => 'task' in ref ? [ref.task] : []),
-    ].filter((ref): ref is string => ref !== undefined));
-    if (refs.size > 1) {
+    ].filter((ref): ref is string => ref !== undefined);
+    const trees = new Set(await Promise.all(structured.map(async (ref) => (await deps.reviewTree?.(ref)) ?? ref)));
+    if (trees.size > 1) {
       return { error: 'This card names more than one review. Open the latest card.', status: 409 };
     }
-    const report = [...refs][0];
+    // The run that wrote the drafts holds the reviewed commit, so it is the one pinned.
+    const report = structured[0];
     const proposedUrl = pr?.url ?? threadPr?.url;
     if (!report && declaredNumber === undefined && !proposedUrl) return NO_TARGET;
     // Only structured data picks the project: the task report, else locate matches the prUrl or searches all.

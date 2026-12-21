@@ -108,6 +108,11 @@ export function createTaskReviewReceipts(
       });
     },
     reconcile: (_scope, receipt) => forge.reconcile({ root, dataDir, projectId }, receipt),
+    reviewTree: async (ref) => {
+      const [refProject, runId] = ref.split('/');
+      const run = refProject === projectId && runId ? store.getRun(runId) : undefined;
+      return run ? `${projectId}/${run.dispatch?.rootRunId ?? run.id}` : undefined;
+    },
   });
   return async (runId: string, requestId: string, input: GoalReviewReceiptInput, authorize: AuthorizeReview) => {
     if (!find(runId, requestId)) return { error: 'The task’s review question is unavailable.', status: 404 as const };

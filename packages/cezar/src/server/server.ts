@@ -11876,6 +11876,11 @@ export function createAppParts(deps: ServerDeps) {
       managerEngine.closeAsk(managerId, messageId, { reason: 'answered', at: new Date().toISOString() });
     },
     closeTask: closeReviewTaskQuestion,
+    reviewTree: async (ref) => {
+      const [projectId, runId] = ref.split('/');
+      const run = (await workspaceProjectSources()).find((project) => project.id === projectId)?.runs().find((candidate) => candidate.id === runId);
+      return run ? `${projectId}/${run.dispatch?.rootRunId ?? run.id}` : undefined;
+    },
     pin: async (scope, report, hint) => {
       const task = await reviewTask(scope.managerId, report);
       if (!task) return { error: 'The review task is unavailable.', missingTask: true };

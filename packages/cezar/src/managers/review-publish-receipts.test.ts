@@ -127,6 +127,29 @@ describe('review publish receipt', () => {
     expect(conflict.deliver).not.toHaveBeenCalled();
   });
 
+  it('treats drafts from a dispatched child of the card’s review task as the same review', async () => {
+    const trees: Record<string, string> = { 'widget/child': 'widget/root', 'widget/root': 'widget/root', 'widget/other': 'widget/other' };
+    const reviewTree = async (ref: string) => trees[ref];
+    const preview = { ...asked.ask!.preview!, report: 'widget/child' };
+    const card = (task: string): ManagerMessage => ({ ...asked, ask: { ...asked.ask!, about: [{ pr: 42 }, { task }], preview } });
+    const child = fixture();
+    let disk = card('widget/root');
+    child.deps.goalMessage = () => disk;
+    child.deps.persist = (_scope, message) => (disk = message);
+    child.deps.taskQuestions = async () => [];
+    expect(receiptFrom(await createReviewPublishReceipts({ ...child.deps, reviewTree }).mutate(scope, { operation: 'submit', answer: approval })))
+      .toMatchObject({ status: 'posting', prNumber: 42, report: 'widget/child' });
+    expect(child.deliver).toHaveBeenCalledOnce();
+
+    // Two unrelated review trees still refuse.
+    const unrelated = fixture();
+    unrelated.deps.goalMessage = () => card('widget/other');
+    unrelated.deps.taskQuestions = async () => [];
+    expect(await createReviewPublishReceipts({ ...unrelated.deps, reviewTree }).mutate(scope, { operation: 'submit', answer: approval }))
+      .toMatchObject({ status: 409, error: 'This card names more than one review. Open the latest card.' });
+    expect(unrelated.deliver).not.toHaveBeenCalled();
+  });
+
   it('refuses a linked draft with the same comments but a different pull request', async () => {
     const { deps, service, deliver } = fixture();
     const [item] = await deps.taskQuestions(scope.managerId);
