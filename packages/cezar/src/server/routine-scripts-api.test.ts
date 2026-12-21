@@ -160,6 +160,12 @@ describe('routine scripts API', () => {
     expect(list.files[0].routines).toEqual([{ id: created.id, name: base.name, enabled: true }]);
 
     expect((await apiRequest(server, '/api/v1/routine-scripts/file', json({ path, content: 'echo changed\n' }, 'PUT', { 'x-cez-agent': 'manager demo' }))).status).toBe(200);
+    const updatedTask = { ...task, steps: [...after.task.steps, { id: 'check', command: 'echo another check' }] };
+    const update = await apiRequest(server, `/api/v1/automations/${created.id}`, json({
+      ...base, enabled: true, task: updatedTask, expectedRevision: after.revision,
+    }, 'PUT'));
+    expect(update.status).toBe(200);
+    expect((await read(update)).automation.stepPins).toEqual(after.stepPins);
     const launch = await apiRequest(server, `/api/v1/automations/${created.id}/run`, { method: 'POST' });
     expect(launch.status).toBe(409);
     expect((await read(launch)).error).toMatch(/changed since/);

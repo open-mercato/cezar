@@ -121,13 +121,23 @@ export function stepScriptFiles(steps: readonly RoutineStep[] | undefined): stri
   return [...new Set(scripts.flatMap((path) => [path, ...storeHelpers(path)]))];
 }
 
-/** The script steps' files as they are now: what a save or an enable by the user approves. */
-export function pinStepScripts(steps: readonly RoutineStep[] | undefined): PreparePin[] | undefined {
+/** Approve new references on save. An explicit enable approves every file again. */
+export function pinStepScripts(
+  steps: readonly RoutineStep[] | undefined,
+  previous?: Pick<AutomationDefinition, 'task' | 'stepPins'>,
+): PreparePin[] | undefined {
   const files = stepScriptFiles(steps);
   if (!files.length) return undefined;
+  const oldFiles = new Set(stepScriptFiles(previous?.task.steps));
+  const oldPins = new Map((previous?.stepPins ?? []).map(pin => [pin.path, pin]));
   const pins = files.flatMap((path) => {
+    const key = STORE_PIN_PREFIX + path;
+    if (oldFiles.has(path)) {
+      const pin = oldPins.get(key);
+      return pin ? [pin] : [];
+    }
     const bytes = readStoreFile(path);
-    return bytes ? [{ path: STORE_PIN_PREFIX + path, sha256: sha256(bytes) }] : [];
+    return bytes ? [{ path: key, sha256: sha256(bytes) }] : [];
   });
   if (pins.length > 40) throw new Error('Script steps may run at most 40 stored files, counting the helpers they load.');
   return pins;
