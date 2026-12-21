@@ -75,7 +75,8 @@ describe('release workflows', () => {
     // npm provenance attests the run's own commit; checking anything else out would lie.
     expect(checkout?.with?.ref).toBeUndefined();
     const gate = jobSteps.find((s) => s.id === 'ci');
-    expect(gate?.run).toContain('scripts/nightly-ci-gate.mjs');
+    expect(gate?.['continue-on-error']).toBeFalsy();
+    expect(String(gate?.run).trim()).toBe('node scripts/nightly-ci-gate.mjs');
     // Must not re-run the full serial vitest suite that blew past the 30-minute job timeout.
     expect(jobSteps.some((s) => typeof s.run === 'string' && /\bnpm test\b/.test(s.run))).toBe(false);
     // Keeps build, packaged CLI E2E, and provenance-attested publish gated on the CI check.

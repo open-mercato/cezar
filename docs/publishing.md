@@ -196,8 +196,8 @@ and stamps the package, runs the packaged-CLI E2E suite (`npm run test:package`)
 and publishes under the `nightly` dist-tag. If `ci.yml` for that commit failed,
 was cancelled/superseded, is missing, or timed out, the workflow fails with a
 "Nightly NOT published" summary and a link to the CI run — the only skip that
-stays green is a scheduled run where `main` has had no commits in the last 24
-hours (which still states plainly that nothing was published). The
+stays green is a run where `main` has had no commits in the last 24 hours
+(without `force`), which still states plainly that nothing was published. The
 calendar-drift trade-off (a previously green commit turning red later) is
 accepted because `test:package` still runs against a fresh build:
 
