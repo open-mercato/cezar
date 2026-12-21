@@ -14,7 +14,7 @@ const HINT = /history is shallow.*git fetch --unshallow/;
 const roots: string[] = [];
 afterEach(() => { for (const r of roots.splice(0)) rmSync(r, { recursive: true, force: true, maxRetries: 5 }); });
 
-const g = (cwd: string, ...args: string[]) => run('git', [...ID, ...args], { cwd }).then((r) => r.stdout.trim());
+const g = (cwd: string, ...args: string[]) => run('git', [...ID, ...args], { cwd, env: { ...process.env, CEZ_GIT_SHALLOW_GUARD: '0' } }).then((r) => r.stdout.trim());
 async function commits(cwd: string, n: number, tag: string) {
   for (let i = 0; i < n; i++) { writeFileSync(join(cwd, `${tag}${i}.txt`), `${i}\n`); await g(cwd, 'add', '-A'); await g(cwd, 'commit', '-q', '-m', `${tag}${i}`); }
 }
