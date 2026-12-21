@@ -401,7 +401,9 @@ function ProposalReview({
   const repaidDays = proposal.converterTokensUsed && savedPerDay > 0 ? Math.max(1, Math.ceil(proposal.converterTokensUsed / savedPerDay)) : 0
   const unlandedFiles = scriptFilesStatus.filter((f) => !f.landed)
   const hasScript = Boolean(proposal.change?.prepare && proposal.choice !== 'trim')
-  const canRunReplay = hasScript && unlandedFiles.length === 0 && canApply
+  // Replay runs in a base-branch checkout, which lacks a script the store takes from the converter's copy.
+  const replayWaits = unlandedFiles.length > 0 || scriptFilesStatus.some((f) => f.movesToStore)
+  const canRunReplay = hasScript && !replayWaits && canApply
   const inlineIssue = proposalInlineScriptIssue(proposal)
   // A disabled Apply always says why (stale and unlanded have their own banners above).
   const applyBlocked = hasScript && !canApply
@@ -602,8 +604,8 @@ function ProposalReview({
             {matches} of {proposal.replay.length} recent runs match.{' '}
             {Object.keys(replayResults).length > 0
               ? `Script replayed against today’s checkout with each run’s dates${proposal.sideEffects ? ' and CEZ_REPLAY=1 (the script promises to change nothing; cezar cannot check that)' : ''}.`
-              : unlandedFiles.length > 0
-                ? 'Predictions only until the script file lands in the repository.'
+              : replayWaits
+                ? 'Predictions only: replay runs in a checkout of main, which does not have the script file.'
                 : 'Predictions from the converter.'}{' '}
             {canRunReplay && !replaying && Object.keys(replayResults).length === 0 ? (
               proposal.sideEffects ? (

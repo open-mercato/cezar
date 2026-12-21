@@ -590,6 +590,20 @@ describe('RoutineCostSection proposal script', () => {
     expect(document.querySelector('[data-slot="proposal-apply-blocked"]')).toBeNull()
   })
 
+  it('keeps replay as predictions for a script the store takes from the converter, but lets it apply', () => {
+    vi.spyOn(routinesSource, 'getProposalScript').mockResolvedValue(files)
+    const data = scriptProposal()
+    data.proposal!.replay = [{ occurrenceAt: '2026-12-17T03:00:00Z', actual: 'nothing', predicted: 'nothing', note: '' }]
+    const withFile = (status: AutomationProposalResponse['scriptFilesStatus'][number]) => ({ ...data, scriptFilesStatus: [status] })
+    const view = wrap(<RoutineCostSection routine={makeRoutine()} workspaceId="mgr-1" canEditScripts currentPrompt="Check things." initialData={withFile({ path: '.ai/cezar/scripts/gate.sh', branch: 'cez/sample', landed: true, movesToStore: true })} />)
+    expect(document.querySelector('[data-slot="proposal-replay-run"]')).toBeNull()
+    expect(document.querySelector('[data-slot="proposal-replay"]')?.textContent).toMatch(/Predictions only/)
+    expect((screen.getByRole('button', { name: 'Apply…' }) as HTMLButtonElement).disabled).toBe(false)
+    view.unmount()
+    wrap(<RoutineCostSection routine={makeRoutine()} workspaceId="mgr-1" canEditScripts currentPrompt="Check things." initialData={withFile({ path: 'scripts/gate.sh', branch: 'cez/sample', landed: true })} />)
+    expect(document.querySelector('[data-slot="proposal-replay-run"]')).not.toBeNull()
+  })
+
   it('shows the script’s files on the card, clipped, with where they come from', async () => {
     vi.spyOn(routinesSource, 'getProposalScript').mockResolvedValue(files)
     section()
