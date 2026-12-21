@@ -178,7 +178,8 @@ export function RoutineScriptCard({ workspaceId, projectId, automationId, canEdi
   const [mode, setMode] = useState<'view' | 'history' | 'edit'>('view')
   const migrate = useScriptsMutation(() => migrateRoutineScripts(projectId, [automationId]))
   const routine = scripts.data?.routines.find((candidate) => candidate.id === automationId)
-  const ref = routine?.refs.find((candidate) => !candidate.exists) ?? routine?.refs[0]
+  const refs = routine?.prepareRefs ?? routine?.refs
+  const ref = refs?.find((candidate) => !candidate.exists) ?? refs?.[0]
   const file = useRoutineScriptFile(projectId, ref?.kind === 'store' && ref.exists ? ref.path : undefined, undefined, mode === 'view')
   if (!canEdit || !ref) return null
   const stored = ref.kind === 'store'

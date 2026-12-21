@@ -305,7 +305,6 @@ function RoutineDetail({ workspace, data, routine, actions, attention, editActio
           </div>
         ) : null}
         <Sentence editAction={editAction} onCloseAction={onCloseAction} script={script} routine={routine} workspace={workspace} data={data} actions={actions} onMoved={onMoved} />
-        {scriptMode && projectAutomation ? <RoutineScriptCard workspaceId={workspace.id} projectId={projectAutomation.projectId} automationId={projectAutomation.automationId} canEdit={data.canEditScripts === true} /> : null}
         <div className="flex items-center gap-2">
           {routine.pending || scriptMode && !routine.on ? null : (
             <>
@@ -520,11 +519,28 @@ function Sentence({ routine, workspace, data, actions, onMoved, editAction, onCl
           {part !== 'prompt' && part !== 'when' && !(part === 'workflow' && scheduled && (!scriptMode || script.data)) ? <div className="flex justify-end"><Button size="sm" variant="ghost" onClick={() => selectPart(null)}>Done</Button></div> : null}
         </div>
       ) : null}
+      {scriptMode && automation ? (
+        <RoutineScriptCard workspaceId={workspace.id} projectId={automation.projectId} automationId={automation.automationId} canEdit={data.canEditScripts === true} />
+      ) : null}
+      {scriptMode === 'script-agent' && part !== 'workflow' ? (
+        <p data-slot="routine-prepare-order" className="text-meta text-muted-foreground">
+          {prepareOrder(script.data?.automation.prepare)}
+        </p>
+      ) : null}
       {automation && what.kind === 'task' && scriptMode !== 'script' && part !== 'workflow' ? (
         <RoutineSteps key={routine.id} routine={routine} workspaceId={workspace.id} projectId={automation.projectId} automationId={automation.automationId} actions={actions} canEditScripts={data.canEditScripts === true} renderGraphDetails={(workflow) => <WorkflowFacts workflow={workflow} />} />
       ) : null}
     </>
   )
+}
+
+function prepareOrder(prepare: PrepareInput | undefined): string {
+  if (!prepare) return 'The script runs before the steps.'
+  if (prepare.fanOut) return 'The script runs first. Each eligible item starts a run of the steps.'
+  const when = prepare.agentWhen ?? 'output'
+  if (when === 'failure') return 'The script runs first. The steps run only if it fails.'
+  const output = prepare.output === 'json' ? 'returns work' : 'produces output'
+  return `The script runs first. The steps run if it succeeds and ${output}${when === 'always' ? ', or if it fails' : ''}.`
 }
 
 /** A workflow's steps, one pill each. */

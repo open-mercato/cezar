@@ -634,7 +634,9 @@ describe('goal routine scripts', () => {
       expect(await screen.findByText('echo "[]"')).toBeTruthy()
       expect(getAutomationScript).toHaveBeenCalledWith('b7', 'site')
       expect(screen.queryByText('Reading the command and repository files…')).toBeNull()
-      expect((await screen.findByText('Review the item')).closest('button')).toBeTruthy()
+      const step = (await screen.findByText('Review the item')).closest('button')!
+      const order = screen.getByText('The script runs first. The steps run if it succeeds and returns work.')
+      expect(order.compareDocumentPosition(step) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
       expect(document.querySelector('[data-slot="routine-workflow"]')).toBeNull()
       const approve = screen.getByRole<HTMLButtonElement>('button', { name: 'Approve script' })
       await waitFor(() => expect(approve.disabled).toBe(false))

@@ -78,9 +78,13 @@ export function routineScriptsRoutes(deps: RoutineScriptsRouteDeps) {
       if (!scriptWritesAllowed()) return c.json({ error: SCRIPT_REMOTE_REFUSAL }, 409);
       const project = c.get('project');
       const key = storeProjectKey(await scripts.projectKey(project));
-      const routines = project.automationStore.list().filter((a) => a.prepare || stepScriptFiles(a.task.steps).length || projectScriptSteps(a, project.root).length).map((a) => ({
-        id: a.id, name: a.name, enabled: a.enabled, refs: [...(a.prepare ? prepareScriptRefs(a.prepare.run, project.root) : []), ...stepScriptRefs(a), ...projectScriptSteps(a, project.root).flatMap(step => prepareScriptRefs(step.command, project.root))],
-      }));
+      const routines = project.automationStore.list().flatMap((a) => {
+        const prepareRefs = a.prepare ? prepareScriptRefs(a.prepare.run, project.root) : undefined;
+        const refs = [...(prepareRefs ?? []), ...stepScriptRefs(a), ...projectScriptSteps(a, project.root).flatMap(step => prepareScriptRefs(step.command, project.root))];
+        return a.prepare || refs.length ? [{
+          id: a.id, name: a.name, enabled: a.enabled, refs, ...(prepareRefs ? { prepareRefs } : {}),
+        }] : [];
+      });
       const files = (await storeFiles()).filter((f) => f.path.startsWith(`${key}/`) || f.path.startsWith('tests/')).map((f) => ({
         ...f, routines: routines.filter((r) => r.refs.some((ref) => ref.kind === 'store' && ref.path === f.path)).map(({ id, name, enabled }) => ({ id, name, enabled })),
       }));
