@@ -10,6 +10,7 @@ import type { RunManager } from '../../workflows/run.ts';
 import { apiRequest } from '../loopback-request.testkit.ts';
 import { createApp } from '../server.ts';
 import { connectedProviderAuth } from '../provider-auth.testkit.ts';
+import { REVIEW_SESSION_UNAVAILABLE } from '../../managers/review-publish-receipts.ts';
 import { createReviewPublishTask } from './review-publish-task.ts';
 
 const projectId = 'fixture-project';
@@ -134,6 +135,47 @@ describe('task review receipts', () => {
       status: 'discarded', prNumber: 42, prUrl,
     });
     expect(request).not.toHaveBeenCalled();
+  });
+
+  describe('on a hosted cockpit with working GitHub credentials', () => {
+    const hostedHeaders = {
+      'content-type': 'application/json', host: 'cockpit.fixture.invalid', origin: 'https://cockpit.fixture.invalid',
+      'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors',
+    };
+    const answer = 'Publish: Post selected\nPost items: none · state: approve · body: skip';
+    const failedAttempt = async () => {
+      vi.stubEnv('CEZ_REMOTE', '1');
+      const run = runWithAsk({ kind: 'review', prUrl, body: 'Exact synthetic summary.' });
+      const fallback = request.getMockImplementation()!;
+      request.mockImplementation(async (host: string, method: 'GET' | 'POST', path: string, body?: object) => {
+        if (method === 'POST' && path === `${endpoint}/reviews`) throw new Error('HTTP 422: synthetic forge rejection');
+        return fallback(host, method, path, body);
+      });
+      const preview = decorated({ kind: 'review', prUrl, body: 'Exact synthetic summary.' });
+      expect((await postReceipt(run.id, { operation: 'submit', answer, preview }, hostedHeaders)).status).toBe(200);
+      const saved = await vi.waitFor(() => {
+        const receipt = store.getRun(run.id)?.asks?.find((ask) => ask.requestId === 'draft')?.reviewPublication?.receipt;
+        expect(receipt).toMatchObject({ status: 'failed', prUrl });
+        return receipt!;
+      });
+      request.mockClear();
+      return { run, attemptId: (saved as { attemptId: string }).attemptId };
+    };
+
+    it.each(['retry', 'redo', 'post-comment'] as const)('checks the card’s stored PR for %s instead of refusing', async (operation) => {
+      const { run, attemptId } = await failedAttempt();
+      const response = await postReceipt(run.id, { operation, attemptId }, hostedHeaders);
+      expect(await response.clone().json()).not.toEqual({ error: REVIEW_SESSION_UNAVAILABLE });
+      expect(request).toHaveBeenCalledWith('github.com', 'GET', endpoint);
+    });
+
+    it('still refuses a retry when its credentials cannot reach the stored PR', async () => {
+      const { run, attemptId } = await failedAttempt();
+      request.mockImplementation(async () => { throw new Error('HTTP 404: Not Found'); });
+      const response = await postReceipt(run.id, { operation: 'retry', attemptId }, hostedHeaders);
+      expect(response.status).toBe(403);
+      expect(await response.json()).toEqual({ error: REVIEW_SESSION_UNAVAILABLE });
+    });
   });
 
   it('refuses a forged cross-origin submit', async () => {

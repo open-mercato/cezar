@@ -6878,7 +6878,11 @@ export function createAppParts(deps: ServerDeps) {
 
     .post('/runs/:id/review-receipts/:requestId', paramZodValidator(taskReviewReceiptParamSchema), jsonZodValidator(goalReviewReceiptInputSchema), async (c) => {
       const input = c.req.valid('json');
-      const authorize = await reviewApproval.authority(c, reviewActionTarget(input));
+      const { id: runId, requestId: askId } = c.req.valid('param');
+      // Retry, redo and post-comment act on the card's own stored PR, never a client URL.
+      const storedPrUrl = c.get('project').store.getRun(runId)?.asks?.find((ask) => ask.requestId === askId)
+        ?.reviewPublication?.receipt.prUrl;
+      const authorize = await reviewApproval.authority(c, reviewActionTarget(input, storedPrUrl));
       if (!authorize) return c.json({ error: REVIEW_COCKPIT_ERROR }, 403);
       const refusal = reviewApprovalError(authorize, input);
       if (refusal) return c.json({ error: refusal }, 403);
