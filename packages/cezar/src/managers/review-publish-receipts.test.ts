@@ -104,6 +104,64 @@ describe('review publish receipt', () => {
     expect(deliver).toHaveBeenCalledWith(scope, posting, answer, expect.any(String));
   });
 
+  it('posts to its own review when the question mentions another task, and refuses disagreeing structured refs', async () => {
+    const questions = [{ header: 'Publish', question: 'Post the review? It builds on [[task:gadget/other]].', options: [{ label: 'Post' }, { label: 'Discard' }] }];
+    const mentions = fixture();
+    const card = { ...asked, ask: { ...asked.ask!, questions } };
+    let disk: ManagerMessage = card;
+    mentions.deps.goalMessage = () => disk;
+    mentions.deps.persist = (_scope, message) => (disk = message);
+    const item = (await mentions.deps.taskQuestions(scope.managerId))[0]!;
+    mentions.deps.taskQuestions = async () => [{ ...item, questions }];
+    const service = createReviewPublishReceipts(mentions.deps);
+    expect(receiptFrom(await service.mutate(scope, { operation: 'submit', answer: approval })))
+      .toMatchObject({ status: 'posting', prNumber: 42, report: 'widget/run' });
+    expect(mentions.deliver).toHaveBeenCalledOnce();
+
+    // A structured `about` task that disagrees with the draft's report still refuses.
+    const conflict = fixture();
+    conflict.deps.goalMessage = () => ({ ...asked, ask: { ...asked.ask!, about: [{ pr: 42 }, { task: 'widget/other' }] } });
+    conflict.deps.taskQuestions = async () => [];
+    expect(await createReviewPublishReceipts(conflict.deps).mutate(scope, { operation: 'submit', answer: approval }))
+      .toMatchObject({ status: 409, error: 'This card names more than one review. Open the latest card.' });
+    expect(conflict.deliver).not.toHaveBeenCalled();
+  });
+
+  it('lets no [[task:…]] chip tie a card to a task question', async () => {
+    const { deps, deliver } = fixture();
+    const questions = [{ header: 'Publish', question: 'Post the review from [[task:widget/run]]?', options: [{ label: 'Post' }, { label: 'Discard' }] }];
+    const { report: _report, ...preview } = asked.ask!.preview!;
+    deps.goalMessage = () => ({ ...asked, ask: { questions, about: [{ pr: 42 }], preview } });
+    const item = (await deps.taskQuestions(scope.managerId))[0]!;
+    deps.taskQuestions = async () => [{ ...item, questions, preview }];
+    expect(await createReviewPublishReceipts(deps).mutate(scope, { operation: 'submit', answer: approval, taskQuestionKey: taskKey }))
+      .toMatchObject({ status: 409, error: expect.stringContaining('does not name its review task') });
+    expect(deliver).not.toHaveBeenCalled();
+  });
+
+  it('treats drafts from a dispatched child of the card’s review task as the same review', async () => {
+    const trees: Record<string, string> = { 'widget/child': 'widget/root', 'widget/root': 'widget/root', 'widget/other': 'widget/other' };
+    const reviewTree = async (ref: string) => trees[ref];
+    const preview = { ...asked.ask!.preview!, report: 'widget/child' };
+    const card = (task: string): ManagerMessage => ({ ...asked, ask: { ...asked.ask!, about: [{ pr: 42 }, { task }], preview } });
+    const child = fixture();
+    let disk = card('widget/root');
+    child.deps.goalMessage = () => disk;
+    child.deps.persist = (_scope, message) => (disk = message);
+    child.deps.taskQuestions = async () => [];
+    expect(receiptFrom(await createReviewPublishReceipts({ ...child.deps, reviewTree }).mutate(scope, { operation: 'submit', answer: approval })))
+      .toMatchObject({ status: 'posting', prNumber: 42, report: 'widget/child' });
+    expect(child.deliver).toHaveBeenCalledOnce();
+
+    // Two unrelated review trees still refuse.
+    const unrelated = fixture();
+    unrelated.deps.goalMessage = () => card('widget/other');
+    unrelated.deps.taskQuestions = async () => [];
+    expect(await createReviewPublishReceipts({ ...unrelated.deps, reviewTree }).mutate(scope, { operation: 'submit', answer: approval }))
+      .toMatchObject({ status: 409, error: 'This card names more than one review. Open the latest card.' });
+    expect(unrelated.deliver).not.toHaveBeenCalled();
+  });
+
   it('refuses a linked draft with the same comments but a different pull request', async () => {
     const { deps, service, deliver } = fixture();
     const [item] = await deps.taskQuestions(scope.managerId);
@@ -493,11 +551,11 @@ describe('review publish receipt', () => {
     expect(projects).toEqual([undefined, undefined]);
   });
 
-  it('pins an unlinked {pr} card to the project of its own same-number chip', async () => {
+  it('lets no chip pick the project of an unlinked {pr} card, and treats a PR link in the text as a reference', async () => {
     const { deps } = fixture();
     const questions = [{
       header: 'Publish',
-      question: 'Approve [[pr:widget/42]]? It follows [[pr:gadget/9]].',
+      question: 'Approve [[pr:gadget/42]]? It follows [[pr:widget/9]].',
       options: [{ label: 'Post' }, { label: 'Discard' }],
     }];
     const preview = { kind: 'review' as const, body: 'Exact synthetic summary.' };
@@ -507,7 +565,8 @@ describe('review publish receipt', () => {
     deps.taskQuestions = async () => [];
     deps.pin = undefined;
     const locate = vi.fn(async (_scope: unknown, _hint: unknown, project?: string) => {
-      expect(project).toBe('widget');
+      // No prUrl and no task: locate searches every project rather than trusting the chip.
+      expect(project).toBeUndefined();
       return { prUrl, headSha: 'a'.repeat(40), liveHead: true as const, projectId: 'widget' };
     });
     const publish = vi.fn<NonNullable<ReviewPublishDeps['publish']>>(async () => ({ reviewUrl, submittedAt: '2026-12-03T10:01:07.000Z' }));
@@ -516,6 +575,21 @@ describe('review publish receipt', () => {
       .mutate(scope, { operation: 'submit', answer, preview }, async () => undefined)))
       .toMatchObject({ status: 'posting', prNumber: 42, prUrl, projectId: 'widget' });
     expect(locate).toHaveBeenCalledOnce();
+
+    // A full PR link only in the question text: refused, nothing located or posted.
+    const second = fixture();
+    second.deps.taskQuestions = async () => [];
+    second.deps.pin = undefined;
+    second.deps.goalMessage = () => ({
+      ...asked, ask: { questions: [{ ...questions[0]!, question: `Approve ${prUrl}?` }], preview },
+    });
+    const otherLocate = vi.fn();
+    const otherPublish = vi.fn();
+    expect(await createReviewPublishReceipts({ ...second.deps, locate: otherLocate, publish: otherPublish })
+      .mutate(scope, { operation: 'submit', answer, preview }))
+      .toMatchObject({ status: 409, error: expect.stringContaining('Links in the question text do not count') });
+    expect(otherLocate).not.toHaveBeenCalled();
+    expect(otherPublish).not.toHaveBeenCalled();
   });
 
   it('refuses a card whose about and prUrl conflict without locating or posting', async () => {
@@ -575,14 +649,14 @@ describe('review publish receipt', () => {
       operation: 'submit',
       answer: 'Publish: Post selected\nPost items: none · state: approve · body: skip',
       preview: { kind: 'review', body: 'Exact synthetic summary.' },
-    })).toMatchObject({ status: 409, error: 'This review card does not identify a GitHub pull request.' });
+    })).toMatchObject({ status: 409, error: expect.stringContaining('This review card does not identify a GitHub pull request.') });
     card = { ...asked, ask: { questions: asked.ask!.questions, about: [{ pr: 42 }], preview: { kind: 'review', prUrl, body: 'Exact synthetic summary.' } } };
     expect(await service.mutate(scope, {
       operation: 'submit',
       answer: 'Publish: Post selected\nPost items: none · state: approve · body: skip',
       preview: { kind: 'review', prUrl, body: 'Exact synthetic summary.' },
     })).toMatchObject({ status: 409, error: 'This pull request does not match a writable project in this chat.' });
-    expect(locate).toHaveBeenCalledTimes(2);
+    expect(locate).toHaveBeenCalledOnce();
     expect(deliver).not.toHaveBeenCalled();
   });
 
