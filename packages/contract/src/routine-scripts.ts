@@ -76,6 +76,8 @@ export const routineScriptRefSchema = z.object({
   exists: z.boolean(),
   /** For a `project` path: inside a task worktree, which a cleanup removes. */
   inWorktree: z.boolean().optional(),
+  /** For a `project` path that only works where it is (it reaches above its folder): why, with file and line. */
+  notMoved: z.string().optional(),
 });
 export type RoutineScriptRef = z.infer<typeof routineScriptRefSchema>;
 

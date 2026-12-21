@@ -199,7 +199,7 @@ export function RoutineScriptCard({ workspaceId, projectId, automationId, canEdi
       {!ref.exists ? <RestoreScript projectId={projectId} automationId={automationId} path={ref.path} /> : null}
       {ref.exists && !stored ? (
         <p data-slot="routine-script-move" className="flex flex-wrap items-center gap-2 text-meta">
-          <span className="min-w-[12rem] flex-1 text-warning">{ref.inWorktree ? 'It runs from a task worktree, which cezar removes after the task.' : 'It lives in the project checkout, where a reset or a branch switch can remove it.'}</span>
+          <span className="min-w-[12rem] flex-1 text-warning">{ref.notMoved ? `Not moved: ${ref.notMoved}` : ref.inWorktree ? 'It runs from a task worktree, which cezar removes after the task.' : 'It lives in the project checkout, where a reset or a branch switch can remove it.'}</span>
           <Button size="sm" variant="outline" disabled={migrate.isPending} onClick={() => migrate.mutate([], {
             onSuccess: (result) => toast(result.moved.length ? `Moved ${fileName(ref.path)} into cezar’s scripts.` : result.failed[0]?.error ?? 'Nothing moved.', result.moved.length ? undefined : { tone: 'danger' }),
             onError: (cause) => toast(errorText(cause), { tone: 'danger' }),

@@ -111,9 +111,9 @@ function gitEnv(store = false): NodeJS.ProcessEnv {
 interface GitResult { ok: boolean; stdout: string; stderr: string }
 
 /** Git with no checks, outside any repository: reading a config file, the user's global helpers. */
-function plainGit(args: string[], cwd: string): Promise<GitResult> {
+function plainGit(args: string[], cwd: string, store = false): Promise<GitResult> {
   return new Promise((done) => {
-    execFile('git', args, { cwd, encoding: 'utf8', maxBuffer: 4 * 1024 * 1024, timeout: 10_000, env: gitEnv() },
+    execFile('git', args, { cwd, encoding: 'utf8', maxBuffer: 4 * 1024 * 1024, timeout: 10_000, env: gitEnv(store) },
       (error, stdout, stderr) => done({ ok: !error, stdout: String(stdout ?? ''), stderr: String(stderr ?? '') }));
   });
 }
@@ -160,7 +160,8 @@ function defaultConfigFiles(): string[] {
   const xdg = process.env.XDG_CONFIG_HOME || (home ? join(home, '.config') : '');
   return [process.env.GIT_CONFIG_GLOBAL, process.env.GIT_CONFIG_SYSTEM, home && join(home, '.gitconfig'), xdg && join(xdg, 'git', 'config')].filter((f): f is string => Boolean(f));
 }
-const helperKey = (files: string[]) => [...files, ...defaultConfigFiles()].map(fileStamp).join('|');
+// The store's config is in the key too: its remote decides an `includeIf "hasconfig:remote.*.url:…"`.
+const helperKey = (files: string[]) => [...files, ...defaultConfigFiles(), join(scriptsDir(), '.git', 'config')].map(fileStamp).join('|');
 
 /**
  * The user's own credential helpers from every scope but the repository's (system, global, git's
@@ -171,8 +172,11 @@ export function credentialHelpers(): Promise<Array<[string, string]>> {
   const now = Date.now();
   if (helperCache && now - helperCache.at < HELPERS_TTL_MS && (!helperCache.key || helperCache.key === helperKey(helperCache.files))) return helperCache.helpers;
   const entry = { key: '', at: now, files: [] as string[], helpers: Promise.resolve([] as Array<[string, string]>) };
-  // From the filesystem root, outside any repository; `local` entries are skipped anyway.
-  entry.helpers = plainGit(['config', '--includes', '--show-scope', '--show-origin', '-z', '--get-regexp', '^credential\\..*helper$'], parse(process.cwd()).root)
+  // Read in the store (its config already passed the allow-list), so `hasconfig:remote.*.url`
+  // matches its remote as in a push; before the store exists, from outside any repository.
+  // `local` entries are skipped either way.
+  const inStore = hasRepo();
+  entry.helpers = plainGit(['config', '--includes', '--show-scope', '--show-origin', '-z', '--get-regexp', '^credential\\..*helper$'], inStore ? scriptsDir() : parse(process.cwd()).root, inStore)
     .then((out) => {
       const helpers: Array<[string, string]> = [];
       const fields = out.ok ? out.stdout.split('\0') : [];
@@ -575,7 +579,9 @@ const posixRel = (root: string, abs: string) => {
 export function prepareScriptRefs(run: string, root: string): RoutineScriptRef[] {
   const refs: RoutineScriptRef[] = routineScriptRefs(run).map((path) => ({ kind: 'store' as const, path, exists: readStoreFile(path) !== undefined }));
   for (const { abs } of projectWords(run, root)) {
-    refs.push({ kind: 'project', path: posixRel(root, abs), exists: readRegularFile(abs) !== undefined, ...(abs.includes(`${CEZAR_DATA}worktrees${sep}`) ? { inWorktree: true } : {}) });
+    const bytes = readRegularFile(abs, FILE_CAP);
+    const stays = bytes ? climbIssue(basename(abs), bytes.toString('utf8')) : undefined;
+    refs.push({ kind: 'project', path: posixRel(root, abs), exists: readRegularFile(abs) !== undefined, ...(abs.includes(`${CEZAR_DATA}worktrees${sep}`) ? { inWorktree: true } : {}), ...(stays ? { notMoved: stays } : {}) });
   }
   return refs;
 }
@@ -743,6 +749,15 @@ function climbingLine(content: string): { line: number; text: string } | undefin
   return at < 0 ? undefined : { line: at + 1, text: lines[at]!.trim().slice(0, 120) };
 }
 
+/** A script that only works where it is now: adoption leaves it in place unless the move was asked for. */
+export class ScriptStaysError extends Error {}
+
+/** Why a script must stay in the repository (the repo-root idiom), naming the file and line, or undefined. */
+function climbIssue(file: string, content: string): string | undefined {
+  const climb = climbingLine(content);
+  return climb && `${file} line ${climb.line} reaches above its own folder (${climb.text}). In the scripts folder that path no longer leads to the repository; a routine runs in the project, so use paths relative to the working directory, or move it by hand.`;
+}
+
 const isGlob = (ref: string) => /[*?]/.test(ref);
 /** A shell glob over relative paths as a regex: `*` and `?` never cross a `/`. */
 const globRe = (glob: string) => new RegExp(`^${glob.split(/([*?])/).map((part) => (part === '*' ? '[^/]*' : part === '?' ? '[^/]' : esc(part))).join('')}$`);
@@ -782,8 +797,8 @@ async function withSiblings(name: string, content: string, source: ScriptSource)
       files.set(candidate, body);
       if (loadsSiblings(body)) queue.push([candidate, body]);
     }
-    const climb = climbingLine(text);
-    if (climb) throw new Error(`${file} line ${climb.line} reaches above its own folder (${climb.text}). In the scripts folder that path no longer leads to the repository; a routine runs in the project, so use paths relative to the working directory, or move it by hand.`);
+    const climb = climbIssue(file, text);
+    if (climb) throw new ScriptStaysError(climb);
     for (const ref of folderRefs(text)) {
       if (ref.split('/').includes('..')) throw new Error(`${name} loads files outside its folder (${ref}). Move it by hand, with what it loads.`);
       const path = within(ref);
@@ -808,14 +823,18 @@ async function withSiblings(name: string, content: string, source: ScriptSource)
 /**
  * The stored files a stored script loads, as store paths, pinned with it: helpers in its folder
  * (named, or matched by a glob) and other stored scripts it names through `$CEZ_SCRIPTS_DIR/…`.
+ * Only the literal `$CEZ_SCRIPTS_DIR` is followed: an alias (`S="$CEZ_SCRIPTS_DIR"; source "$S/x.sh"`)
+ * is not. Past 20 helpers one more is returned: it has no pin, so the routine pauses for approval
+ * instead of skipping the rest silently (and approval refuses more than 20 pins).
  */
+const HELPER_CAP = 20;
 export function storeHelpers(path: string): string[] {
   const listings = new Map<string, string[]>();
   const listed = (top: string) => listings.get(top) ?? listings.set(top, listDisk(join(scriptsDir(), top)).map((rel) => `${top}/${rel}`).filter(isStorePath)).get(top)!;
   const helpers: string[] = [];
   const seen = new Set([path]);
   const queue = [path];
-  while (queue.length && helpers.length < 20) {
+  while (queue.length && helpers.length <= HELPER_CAP) {
     const from = queue.shift()!;
     const text = readStoreFile(from)?.toString('utf8');
     if (!text) continue;
@@ -831,13 +850,14 @@ export function storeHelpers(path: string): string[] {
       for (const ref of folderRefs(text)) if (isGlob(ref)) found.push(...candidates.filter((c) => globRe(`${base}/${ref}`).test(c)));
     }
     for (const file of found) {
+      if (helpers.length > HELPER_CAP) break;
       if (seen.has(file) || !isStorePath(file) || !readStoreFile(file)) continue;
       seen.add(file);
       helpers.push(file);
       queue.push(file);
     }
   }
-  return helpers.slice(0, 20);
+  return helpers;
 }
 
 /** Store paths for a group: one file takes a free name; a group keeps its names, or is refused. */
@@ -887,7 +907,9 @@ export interface ScriptMove {
  * - `copy`: the copy the user picked for the ONE script at `copy.path` (Restore);
  * - `from`: a converter's own worktree and branch, before the checkout (conversion apply);
  * - otherwise the file named, as it is on disk now.
- * A script found nowhere is left as it is and reported missing.
+ * A script found nowhere is left as it is and reported missing. A script that only works where it is
+ * (the repo-root idiom) is left as it is and reported in `notMoved`, unless `strict` (an explicit
+ * Move, Restore or conversion apply), which refuses it.
  */
 export async function adoptPrepareScripts(prepare: AutomationPrepare, options: {
   root: string;
@@ -895,11 +917,13 @@ export async function adoptPrepareScripts(prepare: AutomationPrepare, options: {
   author: RoutineScriptAuthor;
   copy?: { path: string; copy: RoutineScriptCopy };
   from?: { runId?: string; branches?: readonly string[] };
-}): Promise<{ prepare: AutomationPrepare; moved: string[]; moves: ScriptMove[]; missing: string[] }> {
+  strict?: boolean;
+}): Promise<{ prepare: AutomationPrepare; moved: string[]; moves: ScriptMove[]; missing: string[]; notMoved: Array<{ path: string; reason: string }> }> {
   const words = projectWords(prepare.run, options.root);
   const replacements: Array<{ start: number; end: number; text: string }> = [];
   const moves: ScriptMove[] = [];
   const missing: string[] = [];
+  const notMoved: Array<{ path: string; reason: string }> = [];
   const project = storeProjectKey(options.project);
   for (const word of words) {
     const rel = posixRel(options.root, word.abs);
@@ -921,7 +945,13 @@ export async function adoptPrepareScripts(prepare: AutomationPrepare, options: {
       if (content !== undefined) found = { content, source, label: rel };
     }
     if (!found) { missing.push(rel); continue; }
-    const files = await withSiblings(name, found.content, found.source);
+    let files: Map<string, string>;
+    try { files = await withSiblings(name, found.content, found.source); }
+    catch (error) {
+      if (options.strict || !(error instanceof ScriptStaysError)) throw error;
+      notMoved.push({ path: rel, reason: error.message });
+      continue;
+    }
     const paths = storePathsFor(project, files);
     await writeStoreFiles([...files].map(([file, content]) => ({ path: paths.get(file)!, content })), options.author,
       `Move ${[...files.keys()].join(', ')} from ${found.label}`);
@@ -935,7 +965,7 @@ export async function adoptPrepareScripts(prepare: AutomationPrepare, options: {
   }
   let run = prepare.run;
   for (const r of replacements.sort((a, b) => b.start - a.start)) run = run.slice(0, r.start) + r.text + run.slice(r.end);
-  return { prepare: { ...prepare, run }, moved: moves.filter((m) => !m.of).map((m) => m.to), moves, missing };
+  return { prepare: { ...prepare, run }, moved: moves.filter((m) => !m.of).map((m) => m.to), moves, missing, notMoved };
 }
 
 /** Whether a command still runs something from a project's `.ai/cezar/`. */

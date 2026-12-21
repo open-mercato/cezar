@@ -142,7 +142,7 @@ export function routineScriptsRoutes(deps: RoutineScriptsRouteDeps) {
           await writeStoreFile(found.path, copy.content, { kind: 'you', label: 'you' }, `Restore ${found.path.split('/').pop()} from ${copy.ref.slice(0, 12)}`);
           next = approveStoreScripts(next, { [found.path]: copy.sha256 });
         } else {
-          const adopted = await adoptPrepareScripts(next, { root: project.root, project: await scripts.projectKey(project), author: { kind: 'you', label: 'you' }, copy: { path: found.path, copy } });
+          const adopted = await adoptPrepareScripts(next, { root: project.root, project: await scripts.projectKey(project), author: { kind: 'you', label: 'you' }, copy: { path: found.path, copy }, strict: true });
           const restored = adopted.moves.find((move) => move.from === found.path);
           if (!restored) return c.json({ error: 'That copy could not be restored.' }, 409);
           // The picked copy is approved by this click; every other moved script keeps the approval it had.
@@ -166,7 +166,7 @@ export function routineScriptsRoutes(deps: RoutineScriptsRouteDeps) {
         const automation = project.automationStore.get(id);
         if (!automation?.prepare || !runsProjectScript(automation.prepare.run, project.root)) { result.failed.push({ id, error: 'Nothing to move.' }); continue; }
         try {
-          const adopted = await adoptPrepareScripts(automation.prepare, { root: project.root, project: key, author: { kind: 'you', label: 'you' } });
+          const adopted = await adoptPrepareScripts(automation.prepare, { root: project.root, project: key, author: { kind: 'you', label: 'you' }, strict: true });
           if (!adopted.moved.length) { result.failed.push({ id, error: `Missing: ${adopted.missing.join(', ')}. Restore it from the routine.` }); continue; }
           // Moving approves nothing: each script keeps the approval it had (review of #3043).
           await saveRoutine(project, automation, carryScriptPins(adopted.prepare, adopted.moves));

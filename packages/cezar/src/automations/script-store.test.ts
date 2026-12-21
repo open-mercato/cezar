@@ -14,6 +14,7 @@ import {
   runsProjectScript,
   scriptsDir,
   scrubUrls,
+  sha256,
   settledPush,
   storeFileAt,
   storeFiles,
@@ -21,6 +22,7 @@ import {
   storeHelpers,
   storeHistory,
   writeStoreFile,
+  writeStoreFiles,
 } from './script-store.ts';
 import { carryScriptPins, changedPin, pinPrepare, prepareFilesNow } from './prepare.ts';
 
@@ -157,7 +159,7 @@ describe('routine scripts store', () => {
     expect(readStoreFile('demo/unrelated.sh')).toBeUndefined();
 
     writeFileSync(join(dir, 'up.sh'), 'source "$(dirname "$0")/../shared/lib.sh"\n');
-    await expect(adoptPrepareScripts({ run: 'bash .ai/cezar/scripts/up.sh' }, { root, project: 'demo', author: you })).rejects.toThrow(/up\.sh line 1 reaches above its own folder/);
+    await expect(adoptPrepareScripts({ run: 'bash .ai/cezar/scripts/up.sh' }, { root, project: 'demo', author: you, strict: true })).rejects.toThrow(/up\.sh line 1 reaches above its own folder/);
   });
 
   it('takes a converter’s own worktree copy over the checkout, and never another task’s', async () => {
@@ -177,7 +179,7 @@ describe('routine scripts store', () => {
   it('reports a missing script with no copy and leaves the command alone', async () => {
     const root = project();
     const adopted = await adoptPrepareScripts({ run: 'bash .ai/cezar/scripts/none.sh' }, { root, project: 'demo', author: you });
-    expect(adopted).toEqual({ prepare: { run: 'bash .ai/cezar/scripts/none.sh' }, moved: [], moves: [], missing: ['.ai/cezar/scripts/none.sh'] });
+    expect(adopted).toEqual({ prepare: { run: 'bash .ai/cezar/scripts/none.sh' }, moved: [], moves: [], missing: ['.ai/cezar/scripts/none.sh'], notMoved: [] });
   });
 
   it('pins a stored script and sees a change to it', async () => {
@@ -301,13 +303,50 @@ describe('routine scripts store', () => {
     expect(readStoreFile('demo/main.sh')).toBeUndefined();
   });
 
-  it('refuses the repo-root idiom, naming the line', async () => {
+  it('keeps a repo-root script in the project with the reason, and refuses it only on an explicit move', async () => {
     const root = project();
     const dir = join(root, '.ai/cezar/scripts');
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, 'main.sh'), 'set -e\nROOT="$(cd "$(dirname "$0")/../.." && pwd)"\nsource "$ROOT/tools/x.sh"\n');
-    await expect(adoptPrepareScripts({ run: 'bash .ai/cezar/scripts/main.sh' }, { root, project: 'demo', author: you })).rejects.toThrow(/main\.sh line 2 reaches above its own folder/);
+    writeFileSync(join(dir, 'plain.sh'), 'echo plain\n');
+    const run = 'bash .ai/cezar/scripts/main.sh && bash .ai/cezar/scripts/plain.sh';
+    const adopted = await adoptPrepareScripts({ run }, { root, project: 'demo', author: you });
+    expect(adopted.prepare.run).toBe('bash .ai/cezar/scripts/main.sh && bash "$CEZ_SCRIPTS_DIR/demo/plain.sh"');
+    expect(adopted.notMoved).toEqual([{ path: '.ai/cezar/scripts/main.sh', reason: expect.stringMatching(/main\.sh line 2 reaches above its own folder/) }]);
+    expect(prepareScriptRefs(adopted.prepare.run, root).find((ref) => ref.kind === 'project')).toMatchObject({ notMoved: expect.stringContaining('line 2') });
+    await expect(adoptPrepareScripts({ run }, { root, project: 'demo', author: you, strict: true })).rejects.toThrow(/main\.sh line 2/);
     expect(readStoreFile('demo/main.sh')).toBeUndefined();
+  });
+
+  it('pauses a routine whose stored script loads more helpers than the cap', async () => {
+    const root = project();
+    const lines = Array.from({ length: 21 }, (_, i) => `source "$(dirname "$0")/lib/h${i}.sh"`);
+    await writeStoreFiles([{ path: 'demo/main.sh', content: `${lines.join('\n')}\n` }, ...Array.from({ length: 21 }, (_, i) => ({ path: `demo/lib/h${i}.sh`, content: `h${i}\n` }))], you, 'Add helpers');
+    const pinned = { run: 'bash "$CEZ_SCRIPTS_DIR/demo/main.sh"' };
+    expect(storeHelpers('demo/main.sh')).toHaveLength(21);
+    const approved = { ...pinned, pins: [{ path: '~scripts/demo/main.sh', sha256: sha256(readStoreFile('demo/main.sh')!) }, ...storeHelpers('demo/main.sh').slice(0, 20).map((path) => ({ path: `~scripts/${path}`, sha256: sha256(readStoreFile(path)!) }))] };
+    expect(changedPin(approved, root)).toMatchObject({ path: expect.stringMatching(/^~scripts\/demo\/lib\/h\d+\.sh$/), currentSha256: expect.any(String) });
+    expect(changedPin(approved, root)?.approvedSha256).toBeUndefined();
+  });
+
+  it('matches includeIf hasconfig on the store’s remote when it reads credential helpers', async () => {
+    const saved = { global: process.env.GIT_CONFIG_GLOBAL, system: process.env.GIT_CONFIG_SYSTEM };
+    const global = join(scratch, 'global.gitconfig');
+    const included = join(scratch, 'remote-only.gitconfig');
+    writeFileSync(included, '[credential]\n\thelper = remote-only-helper\n');
+    writeFileSync(global, `[includeIf "hasconfig:remote.*.url:https://example.com/**"]\n\tpath = ${included}\n`);
+    process.env.GIT_CONFIG_GLOBAL = global;
+    process.env.GIT_CONFIG_SYSTEM = join(scratch, 'no-system.gitconfig');
+    try {
+      await writeStoreFile('demo/gate.sh', 'exit 0\n', you);
+      expect((await credentialHelpers()).map(([, value]) => value)).not.toContain('remote-only-helper');
+      git(scriptsDir(), 'config', 'remote.origin.url', 'https://example.com/sample/scripts.git');
+      expect((await credentialHelpers()).map(([, value]) => value)).toContain('remote-only-helper');
+    } finally {
+      for (const [key, value] of [['GIT_CONFIG_GLOBAL', saved.global], ['GIT_CONFIG_SYSTEM', saved.system]] as const) {
+        if (value === undefined) delete process.env[key]; else process.env[key] = value;
+      }
+    }
   });
 
   it('moves and pins helpers a script reaches by a glob or through the scripts folder', async () => {

@@ -37,6 +37,7 @@ import type { ProjectContext } from './project-context.ts';
 import type { RunRecord } from '../runs/store.ts';
 import { AGENT_HEADER, fromAgent, SCRIPT_REMOTE_REFUSAL } from './prepare-automation-routes.ts';
 import { jsonZodValidator } from './validators.ts';
+import { RUN_TOKEN_HEADER, runTokenMatches } from '../core/run-token.ts';
 import { loadWorkflows } from '../workflows/load.ts';
 
 export const RUN_HEADER = 'x-cez-run';
@@ -228,7 +229,21 @@ function isTerminalRun(project: ProjectContext, runId: string): boolean {
   return status === 'review' || status === 'done' || status === 'failed' || status === 'cancelled';
 }
 
-/** Returns true if the request carries `x-cez-run` for a converter run in this project. */
+/**
+ * The run a request proves is its caller's own: `x-cez-run` with its matching `x-cez-run-token`.
+ * No token reads as no run; a wrong one is `'wrong'`, which callers refuse.
+ */
+export function provenRun(runHeader: string | undefined, tokenHeader: string | undefined): string | undefined | 'wrong' {
+  const runId = runHeader?.trim();
+  if (!runId || !tokenHeader?.trim()) return undefined;
+  return runTokenMatches(runId, tokenHeader) ? runId : 'wrong';
+}
+export const RUN_REFUSAL = 'This request names a task run that is not the caller’s own.';
+
+/**
+ * Returns true if the request carries `x-cez-run` for a converter run in this project. It only
+ * ever refuses (a converter may not edit or apply), so the bare header is enough to say no.
+ */
 export function isConverterRequest(project: ProjectContext, runHeader: string | undefined): boolean {
   const runId = runHeader?.trim();
   if (!runId) return false;
@@ -756,7 +771,11 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
       }
 
       const conversionStore = new AutomationConversionStore(project.automationStore.dataDir);
-      const converterRunId = c.req.header(RUN_HEADER)?.trim() || body.converterRunId || 'manual';
+      const proven = provenRun(c.req.header(RUN_HEADER), c.req.header(RUN_TOKEN_HEADER));
+      if (proven === 'wrong') return c.json({ error: RUN_REFUSAL }, 409);
+      // A body may only name the converter this routine started; its copy is what apply takes.
+      const named = body.converterRunId && body.converterRunId === conversionStore.getActiveConverter(id)?.runId ? body.converterRunId : undefined;
+      const converterRunId = proven || named || 'manual';
       const converterRun = project.store.getRun(converterRunId);
       const hadPrior = Boolean(conversionStore.getProposal(id));
 
@@ -775,7 +794,8 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
     .post('/automations/:id/proposal/progress', jsonZodValidator(automationConversionProgressInputSchema), async (c) => {
       const project = c.get('project');
       const id = c.req.param('id');
-      const runId = c.req.header(RUN_HEADER)?.trim();
+      const proven = provenRun(c.req.header(RUN_HEADER), c.req.header(RUN_TOKEN_HEADER));
+      const runId = proven === 'wrong' ? undefined : proven;
       const { step } = c.req.valid('json');
       const conversionStore = new AutomationConversionStore(project.automationStore.dataDir);
       if (!runId || !conversionStore.setConverterStep(id, runId, step)) {

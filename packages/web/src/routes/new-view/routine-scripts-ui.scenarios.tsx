@@ -27,6 +27,7 @@ const listing: RoutineScriptsResponse = {
     { id: 'stale', name: 'Stale pull requests', enabled: true, refs: [{ kind: 'store', path: 'widget-kit/stale-prs.sh', exists: true }] },
     { id: 'gone', name: 'Release notes check', enabled: true, refs: [{ kind: 'project', path: '.ai/cezar/scripts/release-notes.sh', exists: false }] },
     { id: 'worktree', name: 'Flaky test sweep', enabled: false, refs: [{ kind: 'project', path: '.ai/cezar/worktrees/a1b2c3d4/scripts/flaky.sh', exists: true, inWorktree: true }] },
+    { id: 'root', name: 'Lint sweep', enabled: true, refs: [{ kind: 'project', path: '.ai/cezar/scripts/lint-sweep.sh', exists: true, notMoved: 'lint-sweep.sh line 2 reaches above its own folder (ROOT="$(cd "$(dirname "$0")/../.." && pwd)"). In the scripts folder that path no longer leads to the repository; a routine runs in the project, so use paths relative to the working directory, or move it by hand.' }] },
   ],
   git: { kind: 'remote', target: 'git@example.com:sample/scripts.git', branch: 'main', autoPush: true, ahead: 0, behind: 0, unpushed: [], lastPush: { ok: true, at: at(2) } },
 }
@@ -66,5 +67,6 @@ export default defineScenarios({
     { id: 'stored', group: 'Stored', label: 'Stored script, pushed', render: () => card('stale') },
     { id: 'missing', group: 'Needs you', label: 'Missing script with copies to restore', render: () => card('gone') },
     { id: 'in-worktree', group: 'Needs you', label: 'Runs from a task worktree', render: () => card('worktree') },
+    { id: 'not-moved', group: 'Needs you', label: 'Kept in the project: reaches above its folder', render: () => card('root') },
   ],
 })

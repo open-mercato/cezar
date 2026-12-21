@@ -1919,15 +1919,19 @@ export function createAppParts(deps: ServerDeps) {
   /** The project's folder in the routine scripts store: its registry id, the boot project's real one. */
   const scriptProjectKey = async (project: ProjectContext) => (project === bootContext ? await resolveBootProject() : project.id);
   /** A routine never runs a script from a checkout's `.ai/cezar/` or a task worktree: it moves into the store. */
-  const adoptScripts = async <P extends Parameters<typeof pinPrepare>[0]>(project: ProjectContext, prepare: P, agentHeader: string | undefined, from?: { runId?: string; branches?: readonly string[] }): Promise<P> => {
+  const adoptScripts = async <P extends Parameters<typeof pinPrepare>[0]>(project: ProjectContext, prepare: P, agentHeader: string | undefined, from?: () => { runId?: string; branches?: readonly string[] } | undefined, strict = false): Promise<P> => {
     if (!runsProjectScript(prepare.run, project.root)) return prepare;
-    const adopted = await adoptPrepareScripts(prepare, { root: project.root, project: await scriptProjectKey(project), author: scriptAuthor(agentHeader), ...(from ? { from } : {}) });
+    // Only a command that runs a project script reads the caller's run: an inline command never does.
+    const own = from?.();
+    const adopted = await adoptPrepareScripts(prepare, { root: project.root, project: await scriptProjectKey(project), author: scriptAuthor(agentHeader), ...(own ? { from: own } : {}), strict });
     return { ...prepare, run: adopted.prepare.run };
   };
-  /** An agent's own copy comes first: the run its request names, when that run is this project's (review of #3043). */
-  /** An agent's own run, proven by its run token; naming another task's run is refused. */
+  /**
+   * An agent's own copy comes first: the run its request names, proven by its run token. No token
+   * (an older `cez`, a token from before a restart) reads the disk only; a wrong one is refused.
+   */
   const agentScriptFrom = (project: ProjectContext, agentHeader: string | undefined, runHeader: string | undefined, tokenHeader: string | undefined) => {
-    if (!fromAgent(agentHeader) || !runHeader) return undefined;
+    if (!fromAgent(agentHeader) || !runHeader || !tokenHeader?.trim()) return undefined;
     if (!runTokenMatches(runHeader, tokenHeader)) throw new Error('This request names a task run that is not the caller’s own.');
     const run = project.store.getRun(runHeader);
     return run ? { runId: run.id, branches: run.branch ? [run.branch] : [] } : undefined;
@@ -5770,7 +5774,7 @@ export function createAppParts(deps: ServerDeps) {
         if (enable && fromAgent(c.req.header(AGENT_HEADER))) return c.json({ error: SCRIPT_AGENT_REFUSAL }, 409);
       }
       try {
-        const adopted = input.prepare ? await adoptScripts(c.get('project'), input.prepare, c.req.header(AGENT_HEADER), agentScriptFrom(c.get('project'), c.req.header(AGENT_HEADER), c.req.header(RUN_HEADER), c.req.header(RUN_TOKEN_HEADER))) : undefined;
+        const adopted = input.prepare ? await adoptScripts(c.get('project'), input.prepare, c.req.header(AGENT_HEADER), () => agentScriptFrom(c.get('project'), c.req.header(AGENT_HEADER), c.req.header(RUN_HEADER), c.req.header(RUN_TOKEN_HEADER))) : undefined;
         const prepare = adopted && enable ? await approveScript(c.get('project'), adopted) : adopted;
         const automation = automationStore.create(
           { ...input, ...(prepare ? { prepare } : {}), kind, enabled: enable === true },
@@ -5858,7 +5862,7 @@ export function createAppParts(deps: ServerDeps) {
       const prepareChanged = canonicalJson(kept.prepare ?? null) !== canonicalJson(current.prepare ? withoutPins(current.prepare) : null);
       let body = kept;
       if (kept.prepare && prepareChanged && scriptWritesAllowed()) {
-        try { body = { ...kept, prepare: await adoptScripts(c.get('project'), kept.prepare, c.req.header(AGENT_HEADER), agentScriptFrom(c.get('project'), c.req.header(AGENT_HEADER), c.req.header(RUN_HEADER), c.req.header(RUN_TOKEN_HEADER))) }; }
+        try { body = { ...kept, prepare: await adoptScripts(c.get('project'), kept.prepare, c.req.header(AGENT_HEADER), () => agentScriptFrom(c.get('project'), c.req.header(AGENT_HEADER), c.req.header(RUN_HEADER), c.req.header(RUN_TOKEN_HEADER))) }; }
         catch (error) { return c.json({ error: error instanceof Error ? error.message : String(error) }, 400); }
       }
       if (prepareChanged && !scriptWritesAllowed()) return c.json({ error: SCRIPT_REMOTE_REFUSAL }, 409);
@@ -12386,7 +12390,8 @@ export function createAppParts(deps: ServerDeps) {
       onChanged: (project, automationId, revision) => { emitAutomationChange(project, automationId, revision); automationsChanged(); },
     }) as RoutineScriptsRoutes,
     conversionV1: automationConversionRoutes({
-      adoptScripts: (project, prepare, by, from) => adoptScripts(project, prepare, by, from),
+      // Applying a conversion is an explicit move: a script that must stay is refused, with its reason.
+      adoptScripts: (project, prepare, by, from) => adoptScripts(project, prepare, by, from ? () => from : undefined, true),
       scriptWritesAllowed,
       timeZone: localTimeZone,
       otherProject: automationContextById,
