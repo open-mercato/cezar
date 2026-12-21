@@ -393,6 +393,8 @@ const NOTE_MARK = '\nIts note:\n';
 const followupHeadline = (entry: string): string => entry.split(FINAL_MESSAGE_MARK)[0]!.split(NOTE_MARK)[0] ?? entry;
 /** At most this many events owed a follow-up turn per followed task per window; past it, cards and notes only. */
 const FOLLOWUP_TURNS_PER_TASK = 5;
+/** Waits per follow whose follow-up turn was queued: a task holds one wait at a time. */
+const HANDED_OFF_LIMIT = 10;
 const FOLLOWUP_TURN_WINDOW_MS = 60 * 60_000;
 /** At most this many `cez task notify` cards (and turns) per followed task per window; past it they are dropped. */
 const NOTIFY_TURNS_PER_TASK = 12;
@@ -3696,18 +3698,19 @@ export class ManagerEngine {
   }
 
   /**
-   * Whether a manager will take a follow-up turn on this task's next event: it follows the task (or its
-   * dispatch root), follow-ups are on, it is active and the task is under its hourly turn bound. Only then
-   * is a wait that asks nothing the manager's to settle rather than the user's (For you, push, the chat card).
+   * Whether this task's current wait was handed to a manager: a follow-up turn was queued for that very
+   * wait (`handedOff`). Only then is a wait that asks nothing off For you, the badge and push; a wait no
+   * turn took stays the user's, whatever the gates say later.
    */
-  managerWillFollowUp(projectId: string, run: Pick<RunRecord, 'id' | 'dispatch'>): boolean {
+  managerHandlesWait(projectId: string, run: RunRecord): boolean {
     if (this.disposed || trialMode()) return false;
+    const event = taskEventOf(projectId, run);
+    if (event?.state !== 'needs-you') return false;
     const rootId = run.dispatch?.parentRunId ? run.dispatch.rootRunId : run.id;
     return this.deps.store.list().some((manager) => {
       if (!connectedTo(manager, projectId)) return false;
       const { follows } = this.deps.store.state(manager.id);
-      const key = followsIn(follows, projectId, run.id) ? followKey(projectId, run.id) : rootId !== run.id && followsIn(follows, projectId, rootId) ? followKey(projectId, rootId) : undefined;
-      return key !== undefined && this.followUpOpen(manager, key);
+      return [followKey(projectId, run.id), followKey(projectId, rootId)].some((key) => follows[key]?.handedOff?.includes(event.ledger) === true);
     });
   }
 
@@ -3784,9 +3787,11 @@ export class ManagerEngine {
     // A turn that ended asking nothing is the manager's to settle: a quiet line, never "needs you".
     // Only when a follow-up turn will really run: otherwise nobody would act on it, and the user must hear.
     const plainWait = event.state === 'needs-you' && isUnmarkedWait(run) && this.followUpOpen(manager, follow);
+    // A wait asking nothing that no follow-up turn will take: the user hears it, with the reason.
+    const why = detail ?? (event.state === 'needs-you' && !plainWait && isUnmarkedWait(run) ? 'its turn ended without a question, and its manager won\'t follow up.' : undefined);
     const state = plainWait
       ? `Waiting${under}: its turn ended without a question for you.`
-      : `${TASK_STATE_LINE[event.state]}${under}${detail ? `: ${detail}` : '.'}${resumes ? ` It resumes on its own at ${resumes}.` : ''}`;
+      : `${TASK_STATE_LINE[event.state]}${under}${why ? `: ${why}` : '.'}${resumes ? ` It resumes on its own at ${resumes}.` : ''}`;
     const final = event.state === 'done' || event.state === 'review' || event.state === 'needs-you' ? finalAssistantText(dataDir, run.id) : undefined;
     const clipped = final && final.length > TASK_REPORT_TEXT_LIMIT ? `${final.slice(0, TASK_REPORT_TEXT_LIMIT)}…` : final;
     const important = event.state === 'failed' || (event.state === 'needs-you' && !plainWait);
@@ -3846,7 +3851,12 @@ export class ManagerEngine {
     }
     store.updateState(id, (current) => ({
       ...current,
-      follows: current.follows[follow] ? { ...current.follows, [follow]: { ...current.follows[follow], turns: [...recent, this.iso()] } } : current.follows,
+      follows: current.follows[follow] ? { ...current.follows, [follow]: {
+        ...current.follows[follow],
+        turns: [...recent, this.iso()],
+        // This wait is the manager's now: For you reads it (`managerHandlesWait`).
+        ...(plainWait ? { handedOff: [...(current.follows[follow].handedOff ?? []).filter((ledger) => ledger !== event.ledger), event.ledger].slice(-HANDED_OFF_LIMIT) } : {}),
+      } } : current.follows,
       followups: [...current.followups.filter((entry) => entry.ledger !== event.ledger), { ledger: event.ledger, line: followup, ...(goal ? { goalId: goal.id } : {}) }].slice(-PENDING_FOLLOWUP_LIMIT),
     }));
     this.scheduleFollowup(id);

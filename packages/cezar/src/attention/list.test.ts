@@ -55,7 +55,7 @@ describe('buildAttentionList', () => {
   it('leaves a managed task waiting on no question to its manager: no row, no count', () => {
     const asked = { requestId: 'q1', askedAt: ago(5), questions: [{ header: 'Next', question: 'Which way?', options: [] }] };
     const list = buildAttentionList(sources({
-      followed: (_projectId, record) => record.id !== 'mine',
+      managerHandles: (_projectId, record) => record.id !== 'mine',
       projects: [{ id: 'app', runs: [
         run('managed', { status: 'waiting', waitingSince: ago(5) }),
         run('managed-asking', { status: 'waiting', askParked: true, waitingSince: ago(5), asks: [asked] } as Partial<RunRecord>),

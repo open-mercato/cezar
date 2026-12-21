@@ -8885,7 +8885,7 @@ describe('ManagerEngine', () => {
       expect(cards(id).map((message) => [message.taskReport, message.text])).toEqual([[
         { projectId: 'alpha', runId: 'child', state: 'needs-you', rootRunId: 'new-run' },
         // Follow-ups are off: nobody would act on a quiet line, so the wait stays the user's.
-        '[[task:alpha/child]]\n\n**Needs you (dispatched under "Big refactor").**',
+        '[[task:alpha/child]]\n\n**Needs you (dispatched under "Big refactor"): its turn ended without a question, and its manager won\'t follow up.**',
       ]]);
       engine.taskChanged('alpha', dataDir(), { ...root, status: 'done', finishedAt: later(4) }, () => undefined);
       expect(cards(id).map((message) => message.taskReport?.state)).toEqual(['needs-you', 'done']);

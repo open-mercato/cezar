@@ -124,35 +124,56 @@ describe('a followed task waiting on prose surfaces as a question', () => {
     expect(report?.important).toBeUndefined();
     expect(report?.headline).toBeUndefined();
     expect(report?.ask).toBeUndefined();
-    // The manager still wakes to decide.
+    // The manager still wakes to decide, and For you leaves the wait to it.
     expect(store.state(id).followups.map((entry) => entry.line).join('\n')).toContain('its turn ended without a question for you');
+    expect(engine.managerHandlesWait('alpha', current)).toBe(true);
+  });
+
+  it('a wait whose own follow-up turn fills the hourly bound stays the manager\'s on For you', async () => {
+    raises = false;
+    const created = await engine.create({ instructions: 'Watch my tasks', projects: 'all', cronMinutes: 0 });
+    if ('error' in created) throw new Error(created.error);
+    const id = created.id;
+    await engine.createTask(id, { projectId: 'alpha', task: 'Synthetic task' });
+    store.updateState(id, (state) => ({ ...state, follows: { ...state.follows, 'alpha/new-run': { ...state.follows['alpha/new-run']!, turns: Array.from({ length: 4 }, () => at(0)) } } }));
+    current = { ...waiting, waitingSince: at(1_000) } as RunRecord;
+    engine.taskChanged('alpha', join(home, 'data'), current, () => undefined);
+    expect(store.state(id).follows['alpha/new-run']?.turns).toHaveLength(5);
+    const report = store.messages(id).find((message) => message.kind === 'assistant' && message.taskReport);
+    expect(report?.kind === 'assistant' ? report.important : undefined).toBeUndefined();
+    expect(engine.managerHandlesWait('alpha', current)).toBe(true);
   });
 
   // A quiet line is only right when the manager will act: else nobody hears the wait (review of PR 3071).
-  const blocks: Array<[string, (id: string) => Promise<void> | void]> = [
-    ['follow-ups are off', async (id) => { await engine.update(id, { followUp: false }); }],
-    ['the manager is inactive', (id) => { store.update(id, (manager) => ({ ...manager, inactive: { since: at(0) } })); }],
+  type Step = (id: string) => Promise<void> | void;
+  const blocks: Array<[string, Step, Step]> = [
+    ['follow-ups are off', async (id) => { await engine.update(id, { followUp: false }); }, async (id) => { await engine.update(id, { followUp: true }); }],
+    ['the manager is inactive', (id) => { store.update(id, (manager) => ({ ...manager, inactive: { since: at(0) } })); }, (id) => { store.update(id, ({ inactive: _inactive, ...manager }) => manager); }],
     ['the task used up its follow-up turns this hour', (id) => {
       store.updateState(id, (state) => ({ ...state, follows: { ...state.follows, 'alpha/new-run': { ...state.follows['alpha/new-run']!, turns: Array.from({ length: 5 }, () => at(0)) } } }));
+    }, (id) => {
+      store.updateState(id, (state) => ({ ...state, follows: { ...state.follows, 'alpha/new-run': { ...state.follows['alpha/new-run']!, turns: [] } } }));
     }],
   ];
-  for (const [why, block] of blocks) {
-    it(`keeps a plain wait "needs you" when ${why}, and For you keeps its row`, async () => {
+  for (const [why, block, unblock] of blocks) {
+    it(`keeps a plain wait "needs you" when ${why}, and For you keeps its row even after that changes`, async () => {
       raises = false;
       const created = await engine.create({ instructions: 'Watch my tasks', projects: 'all', cronMinutes: 0 });
       if ('error' in created) throw new Error(created.error);
       const id = created.id;
       await engine.createTask(id, { projectId: 'alpha', task: 'Synthetic task' });
-      expect(engine.managerWillFollowUp('alpha', waiting)).toBe(true);
       await block(id);
-      expect(engine.managerWillFollowUp('alpha', waiting)).toBe(false);
       current = { ...waiting, waitingSince: at(1_000) } as RunRecord;
       engine.taskChanged('alpha', join(home, 'data'), current, () => undefined);
       const reports = store.messages(id).filter((message) => message.kind === 'assistant' && message.taskReport);
       expect(reports).toHaveLength(1);
       const report = reports[0]?.kind === 'assistant' ? reports[0] : undefined;
       expect(report?.important).toBe(true);
-      expect(report?.text).toContain('Needs you');
+      expect(report?.text).toContain("Needs you: its turn ended without a question, and its manager won't follow up.");
+      expect(engine.managerHandlesWait('alpha', current)).toBe(false);
+      // No turn ever took this wait: it stays the user's once the gate reopens.
+      await unblock(id);
+      expect(engine.managerHandlesWait('alpha', current)).toBe(false);
     });
   }
 

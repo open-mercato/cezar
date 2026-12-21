@@ -112,6 +112,8 @@ const stateSchema = z
       turns: z.array(z.string()).optional(),
       /** When its recent `cez task notify` turns were owed: a separate bound, so notifies never eat a settle's turn. */
       notifyTurns: z.array(z.string()).optional(),
+      /** Ledgers of waits that asked nothing and got a follow-up turn: the manager handles them, not the user. */
+      handedOff: z.array(z.string()).optional(),
     })).catch({}),
     /** Tasks it created, `<projectId>/<runId>` → when: kept past an unfollow (the Tasks table's manager facet). */
     created: z.record(z.string(), z.string()).catch({}),

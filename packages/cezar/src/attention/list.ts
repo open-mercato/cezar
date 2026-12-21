@@ -57,8 +57,8 @@ export interface AttentionSources {
   /** Any PR in a project, as the forge cache already knows it: a question card's declared or mentioned PR. */
   prState?: (projectId: string, number: number) => PrEnd | undefined;
   overrides?: readonly AttentionOverride[];
-  /** Whether a manager follows the task and will take a turn on it: its wait on nothing is then the manager's, not a row. */
-  followed?: (projectId: string, run: RunRecord) => boolean;
+  /** Whether a manager took this wait on nothing (a follow-up turn was queued for it): then it is not a row. */
+  managerHandles?: (projectId: string, run: RunRecord) => boolean;
   /** Managers' calls on failed tasks (spec 2026-12-10-for-you): each lands only on the failure it was made on. */
   failureCalls?: readonly FailureCallRecord[];
   /** Skipped cards (item-cfec0d): out of the list and every count, listed apart for Reopen. */
@@ -253,7 +253,7 @@ export function buildAttentionList(sources: AttentionSources): AttentionResponse
     // Its question was answered after the park began: nothing waits on the user (item-226b11).
     const answeredRuns = new Set(project.runs.filter(answeredPark).map((run) => run.id));
     // A managed task that ended its turn asking nothing: its manager decides, the user is not asked.
-    const managerWaits = new Set(project.runs.filter((run) => isUnmarkedWait(run) && sources.followed?.(project.id, run) === true).map((run) => run.id));
+    const managerWaits = new Set(project.runs.filter((run) => isUnmarkedWait(run) && sources.managerHandles?.(project.id, run) === true).map((run) => run.id));
     for (const row of taskAttention(project.id, [...project.runs], sources.now)) {
       const kind = TASK_KIND[row.kind];
       if (!kind || !row.runId) continue;
