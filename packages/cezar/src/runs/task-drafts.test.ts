@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path';
 import { questionPreviewSchema, type ManagerAsk, type QuestionPreviewItem, type TaskAskRecord } from '@open-mercato/cezar-contract';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { askWithTaskDrafts, readTaskDrafts, type DraftsRun } from './task-drafts.ts';
+import { askWithTaskDrafts, draftsReportFrom, readTaskDrafts, type DraftsRun } from './task-drafts.ts';
 
 vi.mock('node:fs/promises', async (importOriginal) => {
   const fs = await importOriginal<typeof import('node:fs/promises')>();
@@ -98,6 +98,16 @@ describe('drafts-extract: stored review previews', () => {
     expect(questionPreviewSchema.safeParse(recovered.preview).success).toBe(true);
     const explicit = { ...CARD, preview: { summary: 'The card already says what to post.' } };
     expect(await askWithTaskDrafts(explicit, [])).toBe(explicit);
+  });
+
+  it('reads the drafts a dispatched child of the review task stored, under the child’s report', async () => {
+    const root = run();
+    const child = run({
+      id: 'r1-child', dispatch: { rootRunId: 'r1', parentRunId: 'r1' },
+      asks: [taskCard({ preview: PREVIEW, about: [{ pr: 12 }] })],
+    });
+    const recovered = await askWithTaskDrafts(CARD, [{ projectId: 'acme', dataDir, runs: () => [root, child] }]);
+    expect(recovered.preview).toEqual({ ...PREVIEW, report: 'acme/r1-child' });
   });
 
   it('reads the judge summary when nothing newer is stored and uses the entire draft section over the findings', async () => {
@@ -307,5 +317,22 @@ describe('drafts-extract: stored review previews', () => {
     rmSync(large);
     symlinkSync(outside, large);
     expect(await read(record)).toBeUndefined();
+  });
+});
+
+describe('draftsReportFrom', () => {
+  const root = { id: 'root' } as DraftsRun;
+  const child = { id: 'child', dispatch: { rootRunId: 'root', parentRunId: 'root' } } as DraftsRun;
+  const other = { id: 'other' } as DraftsRun;
+  const runs = new Map([root, child, other].map((run) => [run.id, run]));
+  const find = (id: string) => runs.get(id);
+  const preview = (report?: string) => ({ kind: 'review' as const, body: 'Synthetic summary.', ...(report ? { report } : {}) });
+
+  it('keeps a report in the drafting run’s dispatch tree and points any other at the drafting run', () => {
+    expect(draftsReportFrom(preview('widget/child'), 'widget', root, find).report).toBe('widget/child');
+    expect(draftsReportFrom(preview('widget/root'), 'widget', child, find).report).toBe('widget/root');
+    for (const report of ['widget/other', 'widget/missing', 'gadget/child', undefined]) {
+      expect(draftsReportFrom(preview(report), 'widget', root, find).report).toBe('widget/root');
+    }
   });
 });
