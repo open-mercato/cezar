@@ -1645,6 +1645,27 @@ describe('ManagerEngine', () => {
       expect(backend.specs).toHaveLength(1);
     });
 
+    it('summary explains an idle manager: scheduled watch, then a usage-limit hold, then nothing for a deactivated one (#3026)', async () => {
+      const now = Date.parse('2026-12-22T12:00:00.000Z');
+      const engine = makeEngine({ now: () => now, github: readyPrGithub });
+      const id = await create(engine);
+      const idle = (await engine.summary(id))?.idleStatus;
+      expect(idle?.reason).toBe('scheduled');
+      expect(idle?.nextWake.source).toBe('watch');
+      expect(idle?.nextWake.at).toBe((await engine.summary(id))?.nextCheckAt);
+      store.updateState(id, (state) => ({ ...state, resume: { at: new Date(now + 3_600_000).toISOString(), messageIds: [] } }));
+      expect((await engine.summary(id))?.idleStatus).toMatchObject({ reason: 'usage-limit', nextWake: { source: 'usage-limit-reset', at: new Date(now + 3_600_000).toISOString() } });
+      await engine.update(id, { active: false });
+      expect((await engine.summary(id))?.idleStatus?.reason).toBe('deactivated');
+    });
+
+    it('summary of a manager with a cadence of 0 and no jobs is event-driven, with no invented time (#3026)', async () => {
+      const engine = makeEngine({ github: readyPrGithub });
+      const id = await create(engine, 0);
+      expect((await engine.summary(id))?.idleStatus).toMatchObject({ reason: 'event-driven', nextWake: { source: 'event-driven' } });
+      expect((await engine.summary(id))?.idleStatus?.nextWake.at).toBeUndefined();
+    });
+
     it('never catches up: a week overdue is one check, not hundreds', async () => {
       let now = Date.parse('2026-10-31T12:00:00.000Z');
       const engine = makeEngine({ now: () => now, github: readyPrGithub });

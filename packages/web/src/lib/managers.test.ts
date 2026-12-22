@@ -2,6 +2,9 @@ import { afterEach, describe, expect, it } from 'vitest'
 import type { ManagerMessage } from '@open-mercato/cezar-api-client'
 
 import {
+  followedCountRows,
+  idleReasonLabel,
+  nextWakeLabel,
   liveAuthFailures,
   managerReplyAnnouncement,
   accessLabel,
@@ -541,5 +544,31 @@ describe('parseManagerText: a CEZ:ASK line no card was made from (PR 4242)', () 
     // A fence that holds nothing but a directive is the directive, wrapped (item-c466d0).
     expect(parseManagerText('```\nCEZ:ASK {"a":1}\n```')).toEqual([])
     expect(parseManagerText('CEZ:ASK-CLOSE old done')).toEqual([])
+  })
+})
+
+describe('idle status labels (#3026)', () => {
+  const now = new Date('2026-12-22T12:00:00.000Z')
+  const at = (minutes: number) => new Date(now.getTime() + minutes * 60_000).toISOString()
+
+  it('names the source and the time of a scheduled wake', () => {
+    expect(nextWakeLabel({ at: at(12), source: 'watch' }, now)).toBe('check in 12 min')
+    expect(nextWakeLabel({ at: at(180), source: 'goal-routine' }, now)).toBe('goal routine in 3 h')
+    expect(nextWakeLabel({ at: at(30), source: 'usage-limit-reset' }, now)).toBe('limit reset in 30 min')
+  })
+
+  it('says event-driven and unknown outright instead of inventing a time', () => {
+    expect(nextWakeLabel({ source: 'event-driven' }, now)).toBe('Event-driven, no set time')
+    expect(nextWakeLabel({ source: 'unknown' }, now)).toBe('Unknown')
+    expect(nextWakeLabel({ source: 'job' }, now)).toBe('Unknown')
+  })
+
+  it('keeps waiting for a human apart from monitoring and lists only non-zero counts', () => {
+    expect(followedCountRows({ waitingForHuman: 2, monitoring: 1, queued: 0, running: 0, unknown: 1 })).toEqual([
+      { label: 'Waiting for a human', count: 2 },
+      { label: 'Monitoring an external event', count: 1 },
+      { label: 'Unknown', count: 1 },
+    ])
+    expect(idleReasonLabel('monitoring')).not.toBe(idleReasonLabel('waiting-for-you'))
   })
 })

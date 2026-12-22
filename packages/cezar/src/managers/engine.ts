@@ -188,7 +188,8 @@ import { parsePrReview, prOwnerGoal, prReviewHome, prReviewProject, REVIEW_WORKF
 import { isReviewRun, type WorkPr } from './existing-work.ts';
 import { ExistingWorkChat } from './existing-work-chat.ts';
 import { cachedGoalPrContext, loadGoalPrContext } from './goal-prs.ts';
-import { effectiveMergeProposals, goalRunRefs, resolveGoalTasks } from './routines.ts';
+import { effectiveMergeProposals, goalRunRefs, readProjectAutomationsFromDisk, resolveGoalTasks } from './routines.ts';
+import { idleStatusOf, type WakeCandidate } from './idle-status.ts';
 import { claudeAutoMemory, memoryCompaction, memoryResponse, persistMemoryResult, readMemory, removeMemoryEntry, renderMemory, setMemoryEntry, writeMemory, type MemoryFile } from './memory.ts';
 import { buildSnapshot, findRun, gateAttention, settledKey, openTaskAsk, openTaskAskId, prTie, runPrNumber, taskDetailRows, taskEventOf, type ManagerGithubFacts, type ManagerProjectSource, type TaskEvent } from './snapshot.ts';
 import { isUnmarkedWait } from '../workflows/unmarked-turn.ts';
@@ -1343,9 +1344,13 @@ export class ManagerEngine {
     const important = messages.flatMap((message) =>
       message.kind === 'assistant' && message.important && !message.streaming && unseen(state, message) ? [message] : []);
     const superseded = supersededAskIds(messages);
+    const status = working ? 'working' : lastAssistant?.kind === 'assistant' && lastAssistant.error ? 'error' : 'idle';
+    const pendingActions = messages.filter(pendingAction).length;
+    const pendingQuestions = messages.filter((message) => openAsk(message) && !superseded.has(message.id) && !isOlder(message.at, this.now(), olderDays)).length;
     return {
       ...manager,
-      status: working ? 'working' : lastAssistant?.kind === 'assistant' && lastAssistant.error ? 'error' : 'idle',
+      status,
+      ...(status === 'idle' ? { idleStatus: await this.idleStatus(manager, state, projects, pendingActions + pendingQuestions) } : {}),
       ...(workingGoalIds.size > 0 ? { workingGoalIds: [...workingGoalIds] } : {}),
       ...(followUpGoalIds.size > 0 ? { followUpGoalIds: [...followUpGoalIds] } : {}),
       connectedProjectIds: (await this.sources(manager, projects)).map((source) => source.id),
@@ -1354,8 +1359,8 @@ export class ManagerEngine {
       unread: messages.filter((message) => unseen(state, message) && message.kind !== 'user' && !(message.kind === 'assistant' && message.streaming)).length,
       important: important.length,
       ...(important.at(-1)?.headline ? { headline: important.at(-1)!.headline } : {}),
-      pendingActions: messages.filter(pendingAction).length,
-      pendingQuestions: messages.filter((message) => openAsk(message) && !superseded.has(message.id) && !isOlder(message.at, this.now(), olderDays)).length,
+      pendingActions,
+      pendingQuestions,
       ...(state.lastCheckAt ? { lastCheckAt: state.lastCheckAt } : {}),
       ...(this.watchTimerEnabled(manager) && !manager.inactive ? { nextCheckAt: new Date(Math.max(dueAt, this.now())).toISOString() } : {}),
       costUsd: this.deps.costVisible() ? state.costUsd : 0,
@@ -1363,6 +1368,58 @@ export class ManagerEngine {
       ...denialsOf(manager, state.bashDenials),
       ...await this.activeAgentOf(manager, state).then((activeAgent) => (activeAgent ? { activeAgent } : {}), () => ({})),
     };
+  }
+
+  /** Why an idle manager is idle and when it next acts (#3026): the timer's own due times, read, never armed. */
+  private async idleStatus(manager: Manager, state: ManagerState, known: ManagerProjectSource[] | undefined, pendingForYou: number) {
+    const now = this.now();
+    const sources = await this.sources(manager, known);
+    const runs = new Map<string, RunRecord>();
+    for (const source of sources) for (const run of source.runs()) runs.set(`${source.id}/${run.id}`, run);
+    const followed = { waitingForHuman: 0, monitoring: 0, queued: 0, running: 0, unknown: 0 };
+    for (const key of followedTasks(state)) {
+      const run = runs.get(key);
+      if (!run) followed.unknown += 1;
+      else if (run.status === 'waiting' || (run.status === 'failed' && run.awaitingAnswerSince !== undefined)) followed.waitingForHuman += 1;
+      else if (run.status === 'queued') followed.queued += 1;
+      else if (run.status === 'running') followed[run.activity === 'monitoring' ? 'monitoring' : 'running'] += 1;
+    }
+    const candidates: WakeCandidate[] = [];
+    if (this.watchTimerEnabled(manager)) candidates.push({ source: 'watch', at: Math.max(this.checkDueAt(manager, state), now) });
+    for (const job of manager.jobs) if (job.enabled) candidates.push({ source: 'job', at: Math.max(jobDueAt(manager, job, now), now) });
+    let routineUnreadable = false;
+    let goalRoutines = 0;
+    const goals = this.deps.goalsStore?.list(manager.id) ?? [];
+    const snapshots = new Map<string, ReturnType<typeof readProjectAutomationsFromDisk> | undefined>();
+    for (const goal of goals) {
+      for (const ref of goal.routineRefs) {
+        if (ref.kind === 'manager-job') {
+          if (manager.jobs.some((job) => job.id === ref.jobId && job.enabled)) goalRoutines += 1;
+          continue;
+        }
+        const source = sources.find((entry) => entry.id === ref.projectId);
+        if (!source?.dataDir) { routineUnreadable = true; continue; }
+        if (!snapshots.has(source.id)) {
+          try { snapshots.set(source.id, readProjectAutomationsFromDisk(source.dataDir)); } catch { snapshots.set(source.id, undefined); }
+        }
+        const snapshot = snapshots.get(source.id);
+        if (!snapshot) { routineUnreadable = true; continue; }
+        const definition = snapshot.definitions.find((entry) => entry.id === ref.automationId);
+        if (!definition?.enabled) continue;
+        goalRoutines += 1;
+        const at = snapshot.states[definition.id]?.nextRunAt ?? snapshot.states[definition.id]?.nextCheckAt;
+        candidates.push({ source: 'goal-routine', ...(at && !Number.isNaN(Date.parse(at)) ? { at: Math.max(Date.parse(at), now) } : {}) });
+      }
+    }
+    return idleStatusOf({
+      inactive: manager.inactive !== undefined,
+      ...(state.resume ? { resumeAt: Math.max(msOf(state.resume.at), now) } : {}),
+      pendingForYou,
+      followed,
+      candidates,
+      routineUnreadable,
+      noRunnableRoutine: goals.length > 0 && goalRoutines === 0 && !manager.jobs.some((job) => job.enabled),
+    });
   }
 
   private async olderAfterDays(): Promise<number> {

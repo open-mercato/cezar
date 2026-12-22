@@ -383,6 +383,43 @@ export type Manager = z.infer<typeof managerSchema>;
 export const managerStatusSchema = z.enum(['idle', 'working', 'error']);
 export type ManagerStatus = z.infer<typeof managerStatusSchema>;
 
+/** Why an idle manager is not acting (#3026). Plain facts the server already knows; `unknown` is never guessed away. */
+export const managerIdleReasonSchema = z.enum([
+  'deactivated',
+  'usage-limit',
+  'waiting-for-you',
+  'queued',
+  'monitoring',
+  'scheduled',
+  'no-runnable-routine',
+  'event-driven',
+  'unknown',
+]);
+export type ManagerIdleReason = z.infer<typeof managerIdleReasonSchema>;
+
+/** Where the next known evaluation comes from. `event-driven`: no time, it wakes on a message or a task changing. */
+export const managerNextWakeSourceSchema = z.enum(['watch', 'job', 'goal-routine', 'usage-limit-reset', 'event-driven', 'unknown']);
+export type ManagerNextWakeSource = z.infer<typeof managerNextWakeSourceSchema>;
+
+/** `GET /workspace/managers`: only while `status` is `idle`. */
+export const managerIdleStatusSchema = z.object({
+  /** The one reason shown in the compact view. */
+  reason: managerIdleReasonSchema,
+  /** Other reasons that also hold, when known. */
+  also: z.array(managerIdleReasonSchema).optional(),
+  /** The earliest known scheduled evaluation. Not a promise that work starts. */
+  nextWake: z.object({ at: z.string().optional(), source: managerNextWakeSourceSchema }),
+  /** Followed tasks by what they wait for; `unknown` = a task the manager cannot read. */
+  followed: z.object({
+    waitingForHuman: z.number().int().min(0),
+    monitoring: z.number().int().min(0),
+    queued: z.number().int().min(0),
+    running: z.number().int().min(0),
+    unknown: z.number().int().min(0),
+  }),
+});
+export type ManagerIdleStatus = z.infer<typeof managerIdleStatusSchema>;
+
 /** A manager plus what the sidebar row and the chat header show. */
 export const managerSummarySchema = managerSchema.extend({
   status: managerStatusSchema,
@@ -410,6 +447,8 @@ export const managerSummarySchema = managerSchema.extend({
   lastCheckAt: z.string().optional(),
   /** Absent when `cronMinutes` is 0. */
   nextCheckAt: z.string().optional(),
+  /** Why it is idle and when it next acts (#3026). Absent while `working` or in `error`. */
+  idleStatus: managerIdleStatusSchema.optional(),
   /** Spend across this manager's own turns. Excludes tasks it started: they bill to the task. */
   costUsd: z.number().min(0),
   /** `<projectId>/<runId>` of every task it started or follows, newest first (the Tasks table's manager facet). */
