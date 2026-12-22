@@ -1,3 +1,4 @@
+import { existsSync, readFileSync } from 'node:fs';
 import { mkdtemp, rm, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -165,6 +166,23 @@ describe('scheduled automation task templates (spec 2026-09-14)', () => {
           if (dispatch === undefined) expect(manager.dispatch(run.id, { objective: 'child' })).toEqual({ refused: expect.stringContaining('disabled for this automation run') });
         }
       }
+    } finally { manager.dispose(); store.flush(); await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('writes a shortened prepare output beside the run and removes it with the run', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'cezar-script-output-'));
+    const store = RunStore.open(join(root, '.ai/cezar'));
+    const manager = new RunManager(store, root, { semaphore: new WorkspaceSemaphore({ initial: { maxParallel: 0 } }) });
+    try {
+      const output = Array.from({ length: 400 }, (_, i) => `synthetic item ${i}`).join('\n');
+      const prepared = { verdict: 'work' as const, output: 'synthetic item 0\n… 398 lines omitted …\nsynthetic item 399', full: output, exitCode: 0, summary: '', durationSec: 1, maxOutputBytes: 8_192 };
+      const definition = { ...nightly, task: { prompt: '{{script.output}}', workflow: 'quick-task' }, prepare: { run: 'scripts/list.sh' } };
+      const { runId } = await launchScheduledRun({ root, manager, store, definition, occurrence: { ...occurrence, prepared }, receiptId: 'receipt-a', projectName: 'p', timeZone: 'UTC' });
+      const file = join(root, '.ai/cezar/runs/receipt-a.script-output.txt');
+      expect(readFileSync(file, 'utf8')).toBe(`${output}\n`);
+      expect(store.getRun(runId)?.task).toContain(`is in ${file}`);
+      store.deleteRun(runId);
+      expect(existsSync(file)).toBe(false);
     } finally { manager.dispose(); store.flush(); await rm(root, { recursive: true, force: true }); }
   });
 
