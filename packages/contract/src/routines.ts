@@ -167,7 +167,7 @@ export const routineRunSchema = z.object({
   queueWaitReason: queueWaitReasonSchema.optional(),
   /** Tokens the run used, the tasks a job turn started included; absent when none were recorded. */
   tokensUsed: z.number().int().min(0).optional(),
-  /** A waiting run: `you` only while an open card about its task is in front of the user; else its manager has it. */
+  /** A waiting run: `you` only while an open chat card about its task asks the user; else its manager has it (its own ask included). */
   waitingOn: z.enum(['manager', 'you']).optional(),
 });
 export type RoutineRun = z.infer<typeof routineRunSchema>;

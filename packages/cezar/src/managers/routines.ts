@@ -44,7 +44,6 @@ import {
 import { AutomationConversionStore, JobConversionHosts } from '../automations/conversion-store.ts';
 import { computeAutomationCost, computeManagerJobCost } from '../automations/conversion-signals.ts';
 import { foldRepeatDuplicates, logRoundKind, runBelongsElsewhere } from '../automations/log-outcome.ts';
-import { openTaskAsk } from './snapshot.ts';
 import { converterHasScript, inspectScriptFile } from '../automations/conversion-script-file.ts';
 import { lastActivityAt } from '../runs/run-index.ts';
 import { jobIsScheduled, scheduledJobBase, scheduledJobDueAt } from './job-schedule.ts';
@@ -494,8 +493,8 @@ function mapAutomationLogToRoutineRun(
     ...(run?.automationTrigger ? { fire: `${run.automationTrigger.trigger}:${run.automationTrigger.occurrenceAt}` } : {}),
     ...(outcome === 'queued' && run?.queueWaitReason ? { queueWaitReason: run.queueWaitReason } : {}),
     ...(run?.tokensUsed ? { tokensUsed: run.tokensUsed } : {}),
-    // The run waits on the user only once a card asks them; until then its manager has it (#3090).
-    ...(outcome === 'waiting' && run ? { waitingOn: openTaskAsk(run) || taskCards().has(`${projectId}/${run.id}`) ? 'you' as const : 'manager' as const } : {}),
+    // A routine task's ask goes to its manager (#3090): the run needs the user only once a chat card asks them.
+    ...(outcome === 'waiting' && run ? { waitingOn: taskCards().has(`${projectId}/${run.id}`) ? 'you' as const : 'manager' as const } : {}),
   };
 }
 
