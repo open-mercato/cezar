@@ -232,6 +232,14 @@ describe('automation API — prepare scripts', () => {
     expect(empty).toMatchObject({ verdict: 'nothing', agentStarts: false });
   });
 
+  it('previews a long output the way a launch saves it, never as an unsaved copy', async () => {
+    const response = await apiRequest(app(), '/api/v1/automations/prepare/try', json({ prepare: { run: 'seq 1 4000' }, prompt: 'Fix:\n{{script.output}}' }));
+    const body = (await response.json()) as any;
+    expect(body.prompt).toContain('SHORTENED');
+    expect(body.prompt).toContain('script-output.txt');
+    expect(body.prompt).not.toContain('could not be saved');
+  });
+
   it('uses the saved identity and checkpoints with a disposable copy of scratch state for Try it', async () => {
     const server = app();
     const saved = await create(server);
