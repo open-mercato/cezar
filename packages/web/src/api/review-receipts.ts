@@ -3,6 +3,7 @@ import {
   REVIEW_DESKTOP_CALL_INVALID,
   REVIEW_DESKTOP_LINK_LOST,
   REVIEW_ORIGIN_REFUSED,
+  REVIEW_ROUTE_MISSING,
   REVIEW_SERVER_UNREACHABLE,
   REVIEW_SESSION_UNAVAILABLE,
   REVIEW_SIGNED_OUT,
@@ -67,6 +68,8 @@ export function reviewReceiptError(error: unknown) {
   if ([REVIEW_DESKTOP_LINK_LOST, REVIEW_DESKTOP_CALL_INVALID, REVIEW_SESSION_UNAVAILABLE].includes(error.message)) return error.message
   if (error.status === 0 || error.status >= 500) return REVIEW_SERVER_UNREACHABLE
   if (error.status === 401) return REVIEW_SIGNED_OUT
+  // A bare 404 has no `{ error }`: no route matched, which says nothing about the card itself.
+  if (error.status === 404 && /^404\b/.test(error.message)) return REVIEW_ROUTE_MISSING
   if (error.status === 404) return 'This review card is no longer available. Open the latest card.'
   if (error.status === 400 || error.status === 413) return 'The cockpit could not read this selection. Open the latest card.'
   if (error.status === 403 && /^forbidden:/i.test(error.message)) return REVIEW_ORIGIN_REFUSED

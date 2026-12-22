@@ -4,11 +4,16 @@ import {
   REVIEW_DESKTOP_CALL_INVALID,
   REVIEW_DESKTOP_LINK_LOST,
   REVIEW_ORIGIN_REFUSED,
+  REVIEW_ROUTE_MISSING,
   REVIEW_SERVER_UNREACHABLE,
   REVIEW_SIGNED_OUT,
   reviewRefusalStep,
 } from '@open-mercato/cezar-api-client'
-import { ApiError } from './client'
+import { QueryClient } from '@tanstack/react-query'
+import { ApiError, updateTaskReviewReceipt } from './client'
+import { decideGoalCompletion, updateGoalReviewReceipt } from './goals'
+import { updateManagerReviewReceipt } from './managers'
+import { isReviewReceiptPath } from './queued-forge-actions'
 import { desktopForgeOptions, reviewReceiptError } from './review-receipts'
 
 const path = '/api/v1/workspace/managers/manager-1/review-receipts/message-1'
@@ -77,6 +82,7 @@ describe('reviewReceiptError', () => {
     [new ApiError(401, 'Unauthorized'), REVIEW_SIGNED_OUT],
     [new ApiError(403, 'forbidden: cross-origin request rejected (same-origin only)'), REVIEW_ORIGIN_REFUSED],
     [new ApiError(403, REVIEW_DESKTOP_LINK_LOST), REVIEW_DESKTOP_LINK_LOST],
+    [new ApiError(404, '404 Not Found'), REVIEW_ROUTE_MISSING],
   ])('says what failed and offers Retry for %s', (error, message) => {
     expect(reviewReceiptError(error)).toBe(message)
     expect(reviewRefusalStep(message)).toBe('resend')
@@ -85,5 +91,67 @@ describe('reviewReceiptError', () => {
   it('passes a specific server refusal through unchanged', () => {
     const refusal = 'The pull request moved past the reviewed commit. Redo the review on the new head.'
     expect(reviewReceiptError(new ApiError(409, refusal))).toBe(refusal)
+  })
+})
+
+describe('the card id in the publish URL', () => {
+  // A card made from a task's question carries its task reference in the id: slashes and colons.
+  const cardId = 'task-report:project-a/run-1:task-needs-you:project-a:run-1:2026-01-01T00:00:00.000Z'
+  const input = { operation: 'submit', answer: 'Review: Post selected\nPost items: 1 · state: approve · body: skip' } as const
+  const reached = () => {
+    const sent = vi.fn(async (_url: RequestInfo | URL) => Response.json({ message: { id: cardId } }))
+    vi.stubGlobal('fetch', sent)
+    return () => new URL(String(sent.mock.calls[0]![0]), window.location.origin).pathname
+  }
+  const lastSegment = (pathname: string) => decodeURIComponent(pathname.split('/').at(-1)!)
+
+  it('keeps a goal card id with slashes in one path segment', async () => {
+    const path = reached()
+    await updateGoalReviewReceipt(new QueryClient(), 'manager-1', 'goal-1', cardId, input).catch(() => undefined)
+    expect(path()).toMatch(/^\/api\/v1\/workspace\/managers\/manager-1\/goals\/goal-1\/review-receipts\/[^/]+$/)
+    expect(lastSegment(path())).toBe(cardId)
+  })
+
+  it('keeps a workspace card id with slashes in one path segment', async () => {
+    const path = reached()
+    await updateManagerReviewReceipt(new QueryClient(), 'manager-1', cardId, input).catch(() => undefined)
+    expect(path()).toMatch(/^\/api\/v1\/workspace\/managers\/manager-1\/review-receipts\/[^/]+$/)
+    expect(lastSegment(path())).toBe(cardId)
+  })
+
+  it('keeps a task question id with reserved characters in one path segment', async () => {
+    const path = reached()
+    await updateTaskReviewReceipt('run-1', 'ask/1:a', input, 'project-a').catch(() => undefined)
+    expect(path()).toMatch(/^\/api\/v1\/p\/project-a\/runs\/run-1\/review-receipts\/[^/]+$/)
+    expect(lastSegment(path())).toBe('ask/1:a')
+  })
+})
+
+describe('the queued-publish path allowlist', () => {
+  const base = '/api/v1/workspace/managers/manager-1/goals/goal-1/review-receipts/'
+
+  it.each([
+    'card-1',
+    'task-report%3Aproject-a%2Frun-1%3Aasked',
+    'task-report%3aproject-a%2frun-1',
+  ])('accepts %s, as the desktop shell does', (id) => {
+    expect(isReviewReceiptPath(`${base}${id}`)).toBe(true)
+  })
+
+  it.each(['%2e%2e', '%2E', 'card%25', '%252e', 'card%2', 'card%zz', '.', '..', 'a/b', 'card?x=1'])(
+    'refuses %s, as the desktop shell does', (id) => {
+      expect(isReviewReceiptPath(`${base}${id}`)).toBe(false)
+    },
+  )
+})
+
+describe('the goal completion decision URL', () => {
+  it('keeps an action id with reserved characters in one path segment', async () => {
+    const sent = vi.fn(async (_url: RequestInfo | URL) => Response.json({ ok: true }))
+    vi.stubGlobal('fetch', sent)
+    await decideGoalCompletion('manager-1', 'goal-1', 'action/1:a', { decision: 'reject' }).catch(() => undefined)
+    const path = new URL(String(sent.mock.calls[0]![0]), window.location.origin).pathname
+    expect(path).toMatch(/^\/api\/v1\/workspace\/managers\/manager-1\/goals\/goal-1\/completion-proposals\/[^/]+\/decision$/)
+    expect(decodeURIComponent(path.split('/').at(-2)!)).toBe('action/1:a')
   })
 })

@@ -178,7 +178,7 @@ export async function markGoalDone(
 export async function decideGoalCompletion(managerId: string, goalId: string, actionId: string, input: DecideGoalCompletionInput) {
   return unwrap(
     await managers()[':id'].goals[':goalId']['completion-proposals'][':actionId'].decision.$post({
-      param: { ...goalParam(managerId, goalId), actionId },
+      param: { ...goalParam(managerId, goalId), actionId: encodeURIComponent(actionId) },
       json: input,
     }),
     goalPath(managerId, `/goals/${encodeURIComponent(goalId)}/completion-proposals/${encodeURIComponent(actionId)}/decision`),
@@ -433,7 +433,7 @@ export async function updateGoalReviewReceipt(
 ): Promise<GoalReviewReceiptResponse> {
   const result = await unwrap(
     await managers()[':id'].goals[':goalId']['review-receipts'][':messageId'].$post({
-      param: { ...goalParam(managerId, goalId), messageId }, json: input,
+      param: { ...goalParam(managerId, goalId), messageId: encodeURIComponent(messageId) }, json: input,
     }, desktopReviewReceiptOptions(input)),
     goalPath(managerId, `/goals/${encodeURIComponent(goalId)}/review-receipts/${encodeURIComponent(messageId)}`),
   )
