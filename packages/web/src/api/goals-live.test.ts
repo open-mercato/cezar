@@ -197,6 +197,16 @@ describe('routines read model refresh after a due slot', () => {
     expect(routinesRefetchDelay(served(third), third, third, backoff)).toBe(2 * ROUTINE_OVERDUE_POLL_MS)
   })
 
+  it('a held slot backed off to the cap never masks another routine’s slot still ahead', () => {
+    const now = at('2026-12-11T12:30:00.000Z')
+    const backoff: RoutinesOverdueBackoff = {}
+    const held = { enabled: true, nextRunAt: '2026-12-11T12:00:00.000Z' }
+    for (let answer = 1; answer <= 6; answer += 1) routinesRefetchDelay(routines(held), now, now + answer, backoff)
+    expect(routinesRefetchDelay(routines(held), now, now + 6, backoff)).toBe(ROUTINE_OVERDUE_MAX_POLL_MS)
+    const soon = routines(held, { enabled: true, nextRunAt: '2026-12-11T12:32:00.000Z' })
+    expect(routinesRefetchDelay(soon, now, now + 7, backoff)).toBe(2 * 60_000 + ROUTINE_DUE_SETTLE_MS)
+  })
+
   it('stops with nothing scheduled', () => {
     expect(routinesRefetchDelay(routines({ enabled: true }, { enabled: false, nextRunAt: '2026-12-11T12:00:00.000Z' }), at('2026-12-11T12:30:00.000Z'))).toBe(false)
     expect(routinesRefetchDelay(undefined)).toBe(false)

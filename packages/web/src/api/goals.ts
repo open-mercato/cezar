@@ -620,7 +620,17 @@ export function routinesRefetchDelay(
     backoff.answeredAt = fetchedAt
     backoff.earliest = earliest
   }
-  if (backoff.delay !== undefined) return backoff.delay
+  if (backoff.delay !== undefined) {
+    // A held slot must not mask another routine's slot still ahead: re-read just after that one.
+    let ahead = Infinity
+    for (const routine of data?.routines ?? []) {
+      if (!routine.enabled || !routine.nextRunAt) continue
+      const at = Date.parse(routine.nextRunAt)
+      if (Number.isFinite(at) && at > fetchedAt + ROUTINE_CLOCK_SKEW_MS && at < ahead) ahead = at
+    }
+    const untilAhead = ahead + ROUTINE_DUE_SETTLE_MS - now
+    return untilAhead > 0 ? Math.min(backoff.delay, untilAhead) : backoff.delay
+  }
   const wait = earliest + ROUTINE_DUE_SETTLE_MS - now
   return wait > 0 ? Math.min(wait, 2 ** 31 - 1) : ROUTINE_OVERDUE_POLL_MS
 }
