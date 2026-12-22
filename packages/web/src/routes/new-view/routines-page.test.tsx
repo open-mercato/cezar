@@ -9,7 +9,7 @@ import { routineFromReadModel, type RoutineActions } from './routines-source'
 
 const workspace = { id: 'm1', name: 'Personal', jobs: [], connectedProjectIds: ['notes'] } as unknown as ManagerSummary
 const names = new Map([['notes', 'notes']])
-const WEEK = { runs: 0, done: 0, nothing: 0, cancelled: 0, failed: 0, running: 0, queued: 0 }
+const WEEK = { runs: 0, done: 0, nothing: 0, cancelled: 0, failed: 0, running: 0, queued: 0, waiting: 0 }
 
 const brief = (extra: Partial<ReadModelRoutine> = {}) => routineFromReadModel({
   id: 'automation:notes:a1',

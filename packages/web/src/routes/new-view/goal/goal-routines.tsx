@@ -16,7 +16,11 @@ import type { ManagerSummary } from '@open-mercato/cezar-api-client'
 
 import { useNewViewPhone } from '../new-view-shell'
 import { newRoutinePath, routinePath, routinesPath, workspaceChatPath } from '../paths'
+<<<<<<< HEAD
 import { attentionOf, findOverlaps, readKeptApart, type When } from '../routines-model'
+=======
+import { answeredPause, answeredPauseText, attentionOf, findOverlaps, needsYou, readKeptApart, waitingWords, type When } from '../routines-model'
+>>>>>>> 3480ae0 (fix(routines): show a parked routine run as with its manager, not running (#3089))
 import { RowMenu, type RowMenuItem } from '../row-menu'
 import { RunNowButton } from '../run-now-button'
 import { RoutineSheet, RoutineWhen, whenText } from '../routine-detail'
@@ -32,6 +36,8 @@ const DOT: Record<GoalRoutineState, string> = {
   pending: 'bg-pending',
   running: 'bg-violet animate-pulse',
   queued: 'bg-violet',
+  'with-manager': 'bg-violet',
+  'needs-you': 'bg-pending',
   paused: 'bg-soft-foreground/60',
   inactive: 'bg-soft-foreground/60',
   failed: 'bg-danger',
@@ -350,12 +356,23 @@ function LastRunLine({ routine }: { routine: Routine }) {
   }
   const last = lastFinishedRun(routine)
   if (!last) return <p data-slot="goal-routine-last" className="text-meta text-muted-foreground">{routine.pending ? 'Nothing runs until you approve.' : 'No runs yet.'}</p>
+<<<<<<< HEAD
   const failed = last.state === 'failed'
   return (
     <p data-slot="goal-routine-last" className="flex min-w-0 flex-wrap gap-x-1.5 text-meta text-muted-foreground">
       <span className="shrink-0">Last run {shortTime(last.at)}:</span>
       <span className={cn('min-w-0 truncate', failed ? 'text-danger-strong' : 'text-foreground')} title={last.why ?? last.text}>{failed ? (last.why ?? last.text) : last.text}</span>
       <RunLink run={last} label={failed ? 'Open failed run' : 'Open task'} />
+=======
+  const resolved = answeredPause(routine, last)
+  const failed = last.state === 'failed' && !resolved
+  const waiting = last.state === 'waiting'
+  return (
+    <p data-slot="goal-routine-last" className="flex min-w-0 flex-wrap gap-x-1.5 text-meta text-muted-foreground">
+      <span className="shrink-0">Last run {shortTime(last.at)}:</span>
+      <span className={cn('min-w-0 truncate', failed ? 'text-danger-strong' : 'text-foreground')} title={last.why ?? last.text}>{resolved ? answeredPauseText(last) : failed ? (last.why ?? last.text) : waiting ? waitingWords(last) : last.text}</span>
+      <RunLink run={last} label={failed ? 'Open failed run' : waiting ? 'Open its task' : 'Open task'} />
+>>>>>>> 3480ae0 (fix(routines): show a parked routine run as with its manager, not running (#3089))
     </p>
   )
 }
@@ -373,7 +390,7 @@ function History({ routine }: { routine: Routine }) {
         <ul data-slot="goal-routine-history" className="mt-1 flex flex-col gap-0.5 border-t border-border pt-1">
           {runs.map((run) => (
             <li key={run.id} className="flex min-w-0 items-center gap-2 text-xs">
-              <span aria-hidden="true" className={cn('inline-block size-1.5 shrink-0 rounded-full', run.state === 'failed' ? 'bg-danger' : run.state === 'done' ? 'bg-success' : run.state === 'running' ? 'bg-violet' : 'bg-soft-foreground/60')} />
+              <span aria-hidden="true" className={cn('inline-block size-1.5 shrink-0 rounded-full', run.state === 'failed' ? 'bg-danger' : run.state === 'done' ? 'bg-success' : run.state === 'running' ? 'bg-violet' : needsYou(run) ? 'bg-pending' : run.state === 'waiting' ? 'bg-violet/60' : 'bg-soft-foreground/60')} />
               <span className="w-24 shrink-0 tabular-nums text-muted-foreground">{shortTime(run.at)}</span>
               <span className="min-w-0 flex-1 truncate" title={run.text}>{run.text}</span>
               <RunLink run={run} label="task" />
