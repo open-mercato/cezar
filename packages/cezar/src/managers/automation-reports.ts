@@ -23,8 +23,8 @@ export interface AutomationReportWatch {
   /** The goal a routine serves, if any: its runs report in that goal's chat instead. */
   goalOf?: (projectId: string, automationId: string) => { managerId: string; goalId: string } | undefined;
   reportGoal?: (input: GoalRoutineRunReport) => 'posted' | 'duplicate' | 'skipped' | 'gone';
-  /** A run waits on someone: its manager follows it from there, whatever the report mode (`followRoutineWait`). */
-  followWait?: (managerId: string, projectId: string, run: RunRecord) => void;
+  /** A run waits on someone: its manager (linked, else the project's workspace) follows it from there, whatever the report mode. */
+  followWait?: (linkedManagerId: string | undefined, projectId: string, run: RunRecord) => void;
   /** The linked manager is gone: drop the link quietly. */
   unlink: (automationId: string) => void;
   /** `CEZ_MANAGERS=0` posts nothing. */
@@ -253,8 +253,7 @@ export function watchAutomationReports(watch: AutomationReportWatch): () => void
     waits.set(run.id, ask.requestId);
     setImmediate(() => {
       void Promise.resolve(watch.projectId()).then((projectId) => {
-        const managerId = routineManagerOf(watch.automation(automationId), watch.goalOf?.(projectId, automationId));
-        if (managerId) watch.followWait?.(managerId, projectId, run);
+        watch.followWait?.(routineManagerOf(watch.automation(automationId), watch.goalOf?.(projectId, automationId)), projectId, run);
       }).catch((error) => console.warn(`[cezar] automation wait for ${run.id}: ${error instanceof Error ? error.message : String(error)}`));
     });
   };

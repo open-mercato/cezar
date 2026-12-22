@@ -3706,17 +3706,26 @@ export class ManagerEngine {
 
   /**
    * A routine's task waits on someone: the manager it reports to follows it from that wait on, so the
-   * wait reaches the chat with its card whatever the report mode (unmarked-turn.ts). True when a follow was added.
+   * wait reaches the chat with its card and ask id whatever the report mode (unmarked-turn.ts). With no
+   * linked manager, the workspace connected to the project takes it. True when a follow was added.
    */
-  followRoutineWait(managerId: string, projectId: string, run: RunRecord): boolean {
+  followRoutineWait(linkedManagerId: string | undefined, projectId: string, run: RunRecord): boolean {
     if (this.disposed || trialMode()) return false;
-    const manager = this.deps.store.get(managerId);
-    if (!manager || !connectedTo(manager, projectId)) return false;
+    const linked = linkedManagerId ? this.deps.store.get(linkedManagerId) : undefined;
+    const manager = linked && connectedTo(linked, projectId) ? linked : this.workspaceFor(projectId);
+    if (!manager) return false;
     if (followsIn(this.deps.store.state(manager.id).follows, projectId, run.id)) return false;
     const event = taskEventOf(projectId, run);
     if (event?.state !== 'needs-you') return false;
     this.recordFollow(manager.id, projectId, run.id, event.at, false);
     return true;
+  }
+
+  /** The workspace a project belongs to: an active one naming it first, then one connected to every project. */
+  private workspaceFor(projectId: string): Manager | undefined {
+    const connected = this.deps.store.list().filter((manager) => connectedTo(manager, projectId));
+    const rank = (manager: Manager) => (this.inactive(manager.id) ? 2 : 0) + (manager.projects === 'all' ? 1 : 0);
+    return [...connected].sort((a, b) => rank(a) - rank(b))[0];
   }
 
   /**

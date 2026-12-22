@@ -194,6 +194,37 @@ describe('a followed task waiting on prose surfaces as a question', () => {
     });
   }
 
+  it('routine: a routine task waiting on its card reaches the linked manager, else the project\'s workspace, with its ask id', async () => {
+    const workspace = await engine.create({ instructions: 'Watch my tasks', projects: 'all', cronMinutes: 0 });
+    const linked = await engine.create({ instructions: 'Run my routines', projects: ['alpha'], cronMinutes: 0 });
+    if ('error' in workspace || 'error' in linked) throw new Error('create failed');
+    const askedAt = at(1_000);
+    const routineWait = (id: string) => ({
+      ...waiting, id, askParked: true, waitingSince: askedAt,
+      automationTrigger: { automationId: 'auto-1', automationRevision: 1, receiptId: 'receipt-1', trigger: 'schedule', occurrenceAt: askedAt },
+      attentionRequest: { requestId: 'req-1', askedAt, questions: [{ question: 'How should it go on?' }] },
+      asks: [{ requestId: 'req-1', cardId: 'cezar-next-step', askedAt, questions: [{ header: 'Next step', question: 'How should it go on?', options: [{ label: 'Continue with the next step' }, { label: 'Finish the task now' }] }] }],
+    }) as unknown as RunRecord;
+    const cardOf = (managerId: string) => store.messages(managerId).find((message) => message.kind === 'assistant' && message.ask);
+
+    current = routineWait('routine-linked');
+    expect(engine.followRoutineWait(linked.id, 'alpha', current)).toBe(true);
+    await expect.poll(() => cardOf(linked.id)?.kind === 'assistant' ? cardOf(linked.id) : undefined).toBeDefined();
+    const card = cardOf(linked.id);
+    expect(card?.kind === 'assistant' ? card.ask?.about : undefined).toEqual([{ task: 'alpha/routine-linked', ask: 'cezar-next-step' }]);
+    expect(engine.followRoutineWait(linked.id, 'alpha', current)).toBe(false);
+
+    // No linked manager: the manager naming the project wins over one connected to every project.
+    current = routineWait('routine-unlinked');
+    expect(engine.followRoutineWait(undefined, 'alpha', current)).toBe(true);
+    expect(store.state(linked.id).follows['alpha/routine-unlinked']).toBeDefined();
+    expect(store.state(workspace.id).follows['alpha/routine-unlinked']).toBeUndefined();
+    // Elsewhere the workspace connected to every project takes it; a run not waiting follows nothing.
+    expect(engine.followRoutineWait(undefined, 'beta', routineWait('elsewhere'))).toBe(true);
+    expect(store.state(workspace.id).follows['beta/elsewhere']).toBeDefined();
+    expect(engine.followRoutineWait(undefined, 'alpha', { ...waiting, id: 'running-run', status: 'running' } as RunRecord)).toBe(false);
+  });
+
   it('never asks an unfollowed task, nor one in another project', async () => {
     const created = await engine.create({ instructions: 'Watch my tasks', projects: 'all', cronMinutes: 0 });
     if ('error' in created) throw new Error(created.error);

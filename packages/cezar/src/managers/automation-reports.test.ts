@@ -120,7 +120,7 @@ describe('automation reports', () => {
       goal: { id: 'goal', name: 'Goal routine' } as AutomationDefinition,
       plain: { id: 'plain', name: 'Unlinked' } as AutomationDefinition,
     };
-    const followed: Array<[string, string, string]> = [];
+    const followed: Array<[string | undefined, string, string]> = [];
     const off = watchAutomationReports({
       projectId: () => 'alpha',
       dataDir,
@@ -142,8 +142,9 @@ describe('automation reports', () => {
     wait('w1', 'failures', 'q1');
     wait('w2', 'goal', 'q2');
     wait('w3', 'plain', 'q3');
-    await vi.waitFor(() => expect(followed).toHaveLength(2));
-    expect(followed).toEqual([['m1', 'alpha', 'w1'], ['m2', 'alpha', 'w2']]);
+    await vi.waitFor(() => expect(followed).toHaveLength(3));
+    // An unlinked routine still hands its wait over: the engine gives it to the project's workspace.
+    expect(followed).toEqual([['m1', 'alpha', 'w1'], ['m2', 'alpha', 'w2'], [undefined, 'alpha', 'w3']]);
     off();
   });
 
