@@ -287,6 +287,7 @@ export const REVIEW_QUEUE_EXPIRED = `This queued approval expired before it reac
 export const REVIEW_DESKTOP_LINK_LOST = `The desktop app lost its link to the local cezar server, so nothing was posted. Retry, or reload the window if it keeps failing. ${KEPT}`;
 export const REVIEW_SERVER_UNREACHABLE = `The local cezar server did not answer. Check that cezar is running, then retry; a retry never posts the review twice. ${KEPT}`;
 export const REVIEW_SIGNED_OUT = `This cockpit’s sign-in expired. Reload the page, then retry. ${KEPT}`;
+export const REVIEW_ROUTE_MISSING = `The cockpit sent this review to an address the local cezar server does not know, so nothing was posted. Reload the page, then retry. ${KEPT}`;
 export const REVIEW_ORIGIN_REFUSED = `The local cezar server refused this request because it did not come from this cockpit page. Reload the page, then retry. ${KEPT}`;
 // The server's answer to a request that carried no publish authority at all; the desktop hop reads it.
 export const REVIEW_COCKPIT_ERROR = 'Open this review in the cockpit to use its publish controls.';
@@ -296,7 +297,7 @@ export type ReviewRefusalStep = 'open-newer' | 'redo' | 'retry' | 'check' | 'res
 
 const RESENDABLE: readonly string[] = [
   REVIEW_SESSION_UNAVAILABLE, REVIEW_FORGE_UNREACHABLE, REVIEW_QUEUE_EXPIRED, REVIEW_DESKTOP_LINK_LOST,
-  REVIEW_SERVER_UNREACHABLE, REVIEW_SIGNED_OUT, REVIEW_ORIGIN_REFUSED,
+  REVIEW_SERVER_UNREACHABLE, REVIEW_SIGNED_OUT, REVIEW_ORIGIN_REFUSED, REVIEW_ROUTE_MISSING,
 ];
 
 export function reviewRefusalStep(error: string | undefined): ReviewRefusalStep | undefined {

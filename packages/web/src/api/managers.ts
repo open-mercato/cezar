@@ -61,7 +61,7 @@ export async function updateManagerReviewReceipt(
 ): Promise<GoalReviewReceiptResponse> {
   const result = await unwrap(
     await managers()[':id']['review-receipts'][':messageId'].$post({
-      param: { ...managerParam(managerId), messageId }, json: input,
+      param: { ...managerParam(managerId), messageId: encodeURIComponent(messageId) }, json: input,
     }, desktopReviewReceiptOptions(input)),
     managerPath(managerId, `/review-receipts/${encodeURIComponent(messageId)}`),
   )
