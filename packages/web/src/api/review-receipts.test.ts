@@ -1,0 +1,74 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import {
+  REVIEW_DESKTOP_LINK_LOST,
+  REVIEW_ORIGIN_REFUSED,
+  REVIEW_SERVER_UNREACHABLE,
+  REVIEW_SIGNED_OUT,
+  reviewRefusalStep,
+} from '@open-mercato/cezar-api-client'
+import { ApiError } from './client'
+import { desktopForgeOptions, reviewReceiptError } from './review-receipts'
+
+const path = '/api/v1/workspace/managers/manager-1/review-receipts/message-1'
+const body = JSON.stringify({ operation: 'submit', answer: 'Review: Post selected\nPost items: 1 · state: approve · body: skip' })
+const post = { method: 'POST', body, headers: { 'content-type': 'application/json' } }
+
+function desktop(reviewReceipt: (path: string, body: string) => Promise<{ status: number; body: string }>) {
+  ;(window as unknown as { __CEZ_DESKTOP__?: unknown }).__CEZ_DESKTOP__ = { reviewReceipt: vi.fn(reviewReceipt) }
+  const direct = vi.fn(async () => Response.json({ message: { id: 'message-1' } }))
+  vi.stubGlobal('fetch', direct)
+  return { fetch: desktopForgeOptions()!.fetch, direct }
+}
+
+afterEach(() => {
+  delete (window as unknown as { __CEZ_DESKTOP__?: unknown }).__CEZ_DESKTOP__
+  vi.unstubAllGlobals()
+})
+
+describe('the desktop review hop', () => {
+  it('asks the cockpit directly when the shell refuses before sending, instead of calling the computer away', async () => {
+    const { fetch, direct } = desktop(async () => { throw 'This review session could not be verified.' })
+    const response = await fetch(path, post)
+    expect(response.status).toBe(200)
+    expect(direct).toHaveBeenCalledOnce()
+    const [url, init] = direct.mock.calls[0] as unknown as [URL, RequestInit]
+    expect(url.pathname).toBe(path)
+    expect(init.body).toBe(body)
+  })
+
+  it('never resends itself after the shell may have delivered the request', async () => {
+    const { fetch, direct } = desktop(async () => { throw 'The desktop cockpit did not answer. Check the card before trying again.' })
+    await expect(fetch(path, post)).rejects.toMatchObject({ status: 0, message: REVIEW_SERVER_UNREACHABLE })
+    expect(direct).not.toHaveBeenCalled()
+  })
+
+  it('names the lost desktop link when the cockpit also refuses the direct request', async () => {
+    const { fetch, direct } = desktop(async () => { throw new Error('IPC failed') })
+    direct.mockResolvedValueOnce(Response.json({ error: 'Open this review in the cockpit to use its publish controls.' }, { status: 403 }))
+    await expect(fetch(path, post)).rejects.toMatchObject({ status: 403, message: REVIEW_DESKTOP_LINK_LOST })
+  })
+
+  it('reports an unreachable server when the direct request cannot connect', async () => {
+    const { fetch, direct } = desktop(async () => { throw 'This review session could not be verified.' })
+    direct.mockRejectedValueOnce(new TypeError('Load failed'))
+    await expect(fetch(path, post)).rejects.toMatchObject({ status: 0, message: REVIEW_SERVER_UNREACHABLE })
+  })
+})
+
+describe('reviewReceiptError', () => {
+  it.each([
+    [new ApiError(0, 'offline'), REVIEW_SERVER_UNREACHABLE],
+    [new ApiError(502, 'Bad gateway'), REVIEW_SERVER_UNREACHABLE],
+    [new ApiError(401, 'Unauthorized'), REVIEW_SIGNED_OUT],
+    [new ApiError(403, 'forbidden: cross-origin request rejected (same-origin only)'), REVIEW_ORIGIN_REFUSED],
+    [new ApiError(403, REVIEW_DESKTOP_LINK_LOST), REVIEW_DESKTOP_LINK_LOST],
+  ])('says what failed and offers Retry for %s', (error, message) => {
+    expect(reviewReceiptError(error)).toBe(message)
+    expect(reviewRefusalStep(message)).toBe('resend')
+  })
+
+  it('passes a specific server refusal through unchanged', () => {
+    const refusal = 'The pull request moved past the reviewed commit. Redo the review on the new head.'
+    expect(reviewReceiptError(new ApiError(409, refusal))).toBe(refusal)
+  })
+})
