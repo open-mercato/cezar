@@ -8,7 +8,8 @@ import type { AgentEvent, AgentRunResult, AgentRunSpec, ContentBlock, SessionOpt
 import { RunStore, type RunRecord } from '../runs/store.ts';
 import { MAX_AUTO_CONTINUES, MAX_CONSECUTIVE_EMPTY_TURNS, MAX_SUPERVISED_CONTINUES, RunManager } from './run.ts';
 import type { WorkflowDef } from './types.ts';
-import { isUnmarkedWait, UNMARKED_CONTINUE_LABEL, UNMARKED_TURN_CARD_ID, UNMARKED_TURN_NUDGE, unmarkedTurnAsk } from './unmarked-turn.ts';
+import { isUnmarkedWait, UNMARKED_CONTINUE_LABEL, UNMARKED_ROUTINE_NUDGE, UNMARKED_TURN_CARD_ID, UNMARKED_TURN_NUDGE, unmarkedTurnAsk } from './unmarked-turn.ts';
+import { wireUnmarkedWaits } from '../server/unmarked-waits-wiring.ts';
 
 const run = promisify(execFile);
 const GIT_ID = ['-c', 'user.name=test', '-c', 'user.email=test@local'];
@@ -338,6 +339,91 @@ describe('a followed task never waits on prose (unmarked turns)', { timeout: 20_
     await settled(id);
     expect(scripted.prompts.at(-1)).toContain(UNMARKED_CONTINUE_LABEL);
     expect(store.getRun(id)?.asks?.find((entry) => entry.requestId === ask.requestId)?.closed?.reason).toBe('answered');
+  });
+
+  describe('routine runs', () => {
+    const TRIGGER = { automationId: 'auto-1', automationRevision: 1, receiptId: 'receipt-1', trigger: 'schedule' as const, occurrenceAt: '2026-01-01T00:00:00.000Z' };
+    /** A run a routine launched: its provenance lands before the first turn ends. Nobody follows it. */
+    const startRoutine = (script: Turn[], autonomous: boolean, routine = true): string => {
+      followed = false;
+      let release!: () => void;
+      scripted.hold = new Promise<void>((done) => { release = done; });
+      scripted.script = script;
+      scripted.turn = 0;
+      const id = manager.startRun(DEF, { task: 'synthetic routine task', worktree: false, runner: 'claude', autonomous }).id;
+      if (routine) store.updateRun(id, { automationTrigger: TRIGGER });
+      release();
+      return id;
+    };
+    /** The server's probe: a routine reporting to a manager counts as managed. */
+    const reportsToManager = () => wireUnmarkedWaits({ manager, store }, {
+      cardId: () => 'proj-1', managersOn: () => true, trial: () => false, followsTask: () => false,
+      routineReports: (_projectId, record) => record.automationTrigger?.automationId === TRIGGER.automationId,
+    });
+
+    it('routine: an autonomous task is nudged once, then a second prose turn finishes it instead of waiting', async () => {
+      const id = startRoutine([PROSE, PROSE], true);
+      await settled(id);
+      expect(scripted.received).toEqual([UNMARKED_ROUTINE_NUDGE]);
+      expect(store.getRun(id)?.asks ?? []).toHaveLength(0);
+    });
+
+    it('routine: an autonomous task that answers the nudge with CEZ:DONE finishes as usual', async () => {
+      const id = startRoutine([PROSE, 'All done.\nCEZ:DONE'], true);
+      await settled(id);
+      expect(scripted.received).toEqual([UNMARKED_ROUTINE_NUDGE]);
+    });
+
+    it('routine: a task reporting to a manager raises the Next step card', async () => {
+      const off = reportsToManager();
+      try {
+        const id = startRoutine([PROSE, PROSE], false);
+        await parkedOnCard(id);
+        expect(scripted.received).toEqual([UNMARKED_TURN_NUDGE]);
+        const record = store.getRun(id);
+        expect(record?.status).toBe('waiting');
+        expect(openAsk(record)?.cardId).toBe(UNMARKED_TURN_CARD_ID);
+        expect(record?.attentionRequest?.requestId).toBe(openAsk(record)?.requestId);
+      } finally {
+        off();
+      }
+    });
+
+    it('routine: the boot sweep finishes an autonomous task already parked on prose', async () => {
+      const id = startRoutine([PROSE], false, false);
+      await expect.poll(() => status(id), { timeout: 15_000 }).toBe('waiting');
+      await idleClose(id);
+      store.updateRun(id, { autonomous: true, automationTrigger: TRIGGER });
+      expect(manager.surfaceUnmarkedWaits()).toBe(1);
+      await settled(id);
+      expect(store.getRun(id)?.asks ?? []).toHaveLength(0);
+    });
+
+    it('routine: the boot sweep raises the card for a task reporting to a manager already parked on prose', async () => {
+      const id = startRoutine([PROSE], false);
+      await expect.poll(() => status(id), { timeout: 15_000 }).toBe('waiting');
+      expect(scripted.received).toEqual([]);
+      await idleClose(id);
+      const off = reportsToManager();
+      try {
+        await expect.poll(() => openAsk(store.getRun(id))?.cardId, { timeout: 15_000 }).toBe(UNMARKED_TURN_CARD_ID);
+      } finally {
+        off();
+      }
+    });
+
+    it('routine: control — a task with no manager and no routine still waits in its own chat', async () => {
+      const off = reportsToManager();
+      try {
+        const id = startRoutine([PROSE], false, false);
+        await expect.poll(() => status(id), { timeout: 15_000 }).toBe('waiting');
+        expect(scripted.received).toEqual([]);
+        expect(store.getRun(id)?.asks ?? []).toHaveLength(0);
+        expect(manager.surfaceUnmarkedWaits()).toBe(0);
+      } finally {
+        off();
+      }
+    });
   });
 
   it('a dispatched subtask is never carded, even when its root is followed', async () => {

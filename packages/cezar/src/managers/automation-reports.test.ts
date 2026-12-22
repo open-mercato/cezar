@@ -113,6 +113,40 @@ describe('automation reports', () => {
     off();
   });
 
+  it('hands a routine task waiting on a question to its manager once per question, whatever the report mode', async () => {
+    const store = Object.assign(new EventEmitter(), { listRuns: () => [] }) as unknown as RunStore;
+    const definitions: Record<string, AutomationDefinition> = {
+      failures: { id: 'failures', name: 'Nightly', report: { managerId: 'm1', mode: 'notify-on-failure' } } as AutomationDefinition,
+      goal: { id: 'goal', name: 'Goal routine' } as AutomationDefinition,
+      plain: { id: 'plain', name: 'Unlinked' } as AutomationDefinition,
+    };
+    const followed: Array<[string, string, string]> = [];
+    const off = watchAutomationReports({
+      projectId: () => 'alpha',
+      dataDir,
+      store,
+      automation: (id) => definitions[id],
+      report: () => 'posted',
+      goalOf: (_projectId, automationId) => (automationId === 'goal' ? { managerId: 'm2', goalId: 'g1' } : undefined),
+      followWait: (managerId, projectId, run) => { followed.push([managerId, projectId, run.id]); },
+      unlink: vi.fn(),
+      enabled: () => true,
+    });
+    const ask = (requestId: string) => ({ requestId, cardId: 'cezar-next-step', questions: [{ header: 'Next step', question: 'How should it go on?', options: [{ label: 'A' }, { label: 'B' }] }], askedAt: '2026-12-02T07:50:00.000Z' });
+    const wait = (id: string, automationId: string, requestId?: string) => store.emit('run', {
+      id, status: 'waiting', automationTrigger: { automationId, automationRevision: 1, receiptId: 'r', trigger: 'schedule', occurrenceAt: '' },
+      ...(requestId ? { askParked: true, asks: [ask(requestId)] } : {}),
+    } as unknown as RunRecord);
+    wait('w1', 'failures');
+    wait('w1', 'failures', 'q1');
+    wait('w1', 'failures', 'q1');
+    wait('w2', 'goal', 'q2');
+    wait('w3', 'plain', 'q3');
+    await vi.waitFor(() => expect(followed).toHaveLength(2));
+    expect(followed).toEqual([['m1', 'alpha', 'w1'], ['m2', 'alpha', 'w2']]);
+    off();
+  });
+
   it('condenses a run to a few lines and spots an ask', () => {
     expect(condenseRunText('## Today\n\n```\ncode\n```\n- a\n- b')).toBe('Today\n- a\n- b');
     expect(condenseRunText('1\n2\n3\n4\n5')).toBe('1\n2\n3\n4\n…');

@@ -128,7 +128,7 @@ import { goalsRoutinesRoutes } from './goals-routes.ts';
 import { readSetupRecord } from '../managers/new-view-setup.ts';
 import { newViewRunRoutes } from './new-view-run-routes.ts';
 import { newViewSetupRoutes } from './new-view-setup-routes.ts';
-import { watchAutomationReports } from '../managers/automation-reports.ts';
+import { automationIdOf, routineManagerOf, watchAutomationReports } from '../managers/automation-reports.ts';
 import { watchTaskReports } from '../managers/task-reports.ts';
 import { createManagerQuestionProvider, openAsk } from '../managers/questions.ts';
 import { bindReviewDraftHead, isReviewQuestion, readTaskDrafts, borrowsRootPin } from '../runs/task-drafts.ts';
@@ -11244,6 +11244,7 @@ export function createAppParts(deps: ServerDeps) {
     report: (input) => managerEngine.reportAutomationRun(input),
     goalOf: (projectId, automationId) => managerEngine.goalServing(projectId, automationId),
     reportGoal: (input) => managerEngine.reportGoalRoutineRun(input),
+    followWait: (managerId, projectId, run) => { managerEngine.followRoutineWait(managerId, projectId, run); },
     unlink: (automationId) => {
       try {
         const automation = project.automationStore.setReport(automationId, undefined);
@@ -11263,6 +11264,12 @@ export function createAppParts(deps: ServerDeps) {
       managersOn: () => capabilities().managers !== false,
       trial: trialMode,
       followsTask: (projectId, runId, rootRunId) => managerEngine.followsTask(projectId, runId, rootRunId),
+      routineReports: (projectId, run) => {
+        const automationId = automationIdOf(run);
+        if (!automationId) return false;
+        const managerId = routineManagerOf(project.automationStore.get(automationId), managerEngine.goalServing(projectId, automationId));
+        return managerId !== undefined && managerStore.get(managerId) !== undefined;
+      },
     });
     // A routine's agent reaches the manager it serves through `cez-manager`, like that manager's job turn.
     const offRoutine = wireRoutineManager(project, {

@@ -24,12 +24,18 @@ export interface UnmarkedWaitsWiring {
   managersOn: () => boolean;
   trial: () => boolean;
   followsTask: (projectId: string, runId: string, rootRunId?: string) => boolean;
+  /** A routine launched the run and reports to a manager: its chat has no reader either. */
+  routineReports?: (projectId: string, run: RunRecord) => boolean;
 }
 
 /** Arms the follow probe and the startup sweep for one project; returns the undo. */
 export function wireUnmarkedWaits(project: UnmarkedWaitsProject, wiring: UnmarkedWaitsWiring): () => void {
-  project.manager.setFollowedProbe?.((runId) => wiring.managersOn()
-    && wiring.followsTask(wiring.cardId(), runId, project.store.getRun(runId)?.dispatch?.rootRunId));
+  project.manager.setFollowedProbe?.((runId) => {
+    if (!wiring.managersOn()) return false;
+    const run = project.store.getRun(runId);
+    return wiring.followsTask(wiring.cardId(), runId, run?.dispatch?.rootRunId)
+      || (run !== undefined && wiring.routineReports?.(wiring.cardId(), run) === true);
+  });
   // Tasks already parked on prose when the project attaches: raise their cards now.
   const sweep = setImmediate(() => {
     if (!wiring.managersOn() || wiring.trial()) return;

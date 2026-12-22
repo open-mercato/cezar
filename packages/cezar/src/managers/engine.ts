@@ -3705,6 +3705,21 @@ export class ManagerEngine {
   }
 
   /**
+   * A routine's task waits on someone: the manager it reports to follows it from that wait on, so the
+   * wait reaches the chat with its card whatever the report mode (unmarked-turn.ts). True when a follow was added.
+   */
+  followRoutineWait(managerId: string, projectId: string, run: RunRecord): boolean {
+    if (this.disposed || trialMode()) return false;
+    const manager = this.deps.store.get(managerId);
+    if (!manager || !connectedTo(manager, projectId)) return false;
+    if (followsIn(this.deps.store.state(manager.id).follows, projectId, run.id)) return false;
+    const event = taskEventOf(projectId, run);
+    if (event?.state !== 'needs-you') return false;
+    this.recordFollow(manager.id, projectId, run.id, event.at, false);
+    return true;
+  }
+
+  /**
    * Whether this task's current wait was handed to a manager: a follow-up turn was queued for that very
    * wait (`handedOff`). Only then is a wait that asks nothing off For you, the badge and push; a wait no
    * turn took stays the user's, whatever the gates say later.

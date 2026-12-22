@@ -225,8 +225,11 @@ import { MIN_SECRET_LEN } from '../core/secret-redaction.ts';
 import { track } from '../telemetry.ts';
 import { skillLabel, taskOriginOf, workflowLabel, type TaskOrigin } from '../feature-telemetry.ts';
 import { UiEventSink } from '../runs/ui-event-sink.ts';
-import { finalAssistantText } from '../managers/automation-reports.ts';
-import { isUnmarkedWait, UNMARKED_TURN_NUDGE, unmarkedTurnAsk } from './unmarked-turn.ts';
+import { automationIdOf, finalAssistantText } from '../managers/automation-reports.ts';
+import { isUnmarkedWait, UNMARKED_ROUTINE_NUDGE, UNMARKED_TURN_NUDGE, unmarkedTurnAsk } from './unmarked-turn.ts';
+
+/** `settleUnmarkedTurn`'s answer: nudged, park on a card, or (an autonomous routine run) finish. */
+type UnmarkedSettle = { continued: boolean; ask: AskRequest | null; finish?: boolean };
 import { outsideRelayScope } from '../relay/scope.ts';
 import type { UiEvent } from '../core/ui-events.ts';
 import {
@@ -8364,10 +8367,20 @@ export class RunManager {
             ? this.tryCompactionContinue(runId, state, stepId, { markerless, dispatchTurn })
             : false;
         // A managed run never waits on prose: nudge once, then park on a card the manager relays.
-        const unmarked =
+        const unmarked: UnmarkedSettle =
           sessionOpen && !nudged && !compactionContinued && !ask && !monitoring && !dispatchTurn.overBudget
             ? this.settleUnmarkedTurn(runId, state, stepId, endedText)
             : { continued: false, ask: null };
+        if (unmarked.finish) {
+          // The `done` branch above, for an autonomous routine run nobody watches.
+          const close = () => {
+            this.store.appendEvent(runId, { type: 'lifecycle', message: 'finished without a marker — session closed' });
+            appendHandoffHeartbeat(this.dataDir, runId, 'turn complete — finished without a marker, session closed');
+            state.session?.end();
+          };
+          if (!this.landOnDone(runId, state, stepId, close)) close();
+          return;
+        }
         const autoContinued = nudged || compactionContinued || unmarked.continued;
         if (sessionOpen) {
           if (!autoContinued) {
@@ -11197,10 +11210,20 @@ export class RunManager {
             ? this.tryCompactionContinue(runId, state, step.id, { markerless, dispatchTurn })
             : false;
         // A managed run never waits on prose — the twin of `runContinuation`'s call.
-        const unmarked =
+        const unmarked: UnmarkedSettle =
           waiting && !autoContinued && !compactionContinued && !ask && !monitoring && !dispatchTurn.overBudget
             ? this.settleUnmarkedTurn(runId, state, step.id, endedText)
             : { continued: false, ask: null };
+        if (unmarked.finish) {
+          // The `done` branch above, for an autonomous routine run nobody watches.
+          const close = () => {
+            emit({ type: 'lifecycle', message: 'finished without a marker — session closed' });
+            appendHandoffHeartbeat(this.dataDir, runId, 'turn complete — finished without a marker, session closed');
+            state.session?.end();
+          };
+          if (!this.landOnDone(runId, state, step.id, close)) close();
+          return;
+        }
         const continued = autoContinued || compactionContinued || unmarked.continued;
         if (waiting && !continued) {
           // Turn over, session open. Either the ball is in the user's court
@@ -12699,6 +12722,9 @@ export class RunManager {
     dispatchTurn: DispatchTurnResult,
   ): boolean {
     if (!state.autonomous) return false;
+    // A routine's prose turn goes to `settleUnmarkedTurn`: one nudge, then it finishes instead of spinning.
+    const record = this.store.getRun(runId);
+    if (!ask && record && this.isUnattendedRoutineRun(record)) return false;
     // Three dispatch exceptions (spec 2026-09-10-dispatch), each closing a hole the nudge would
     // otherwise punch through the feature's guarantees — and living HERE, in the one helper both
     // turn-end handlers call, so neither site can drift from the other:
@@ -12887,19 +12913,21 @@ export class RunManager {
    * end, so it settles as before instead of parking on a card. The safety brakes (continue budget,
    * empty-turn breaker, supervised cap) skip the nudge and go straight to the card.
    */
-  private settleUnmarkedTurn(runId: string, state: ActiveRun, stepId: string, lastText: string): { continued: boolean; ask: AskRequest | null } {
+  private settleUnmarkedTurn(runId: string, state: ActiveRun, stepId: string, lastText: string): UnmarkedSettle {
     const none = { continued: false, ask: null };
     const run = this.store.getRun(runId);
     const session = state.session;
     if (!run || !session?.open || state.cancelled || session.acceptsMessages === false || state.readOnly) return none;
-    if (!this.isManagedRun(run)) return none;
+    // An autonomous routine run has nobody watching at all: it finishes rather than wait on anyone.
+    const finishes = this.isUnattendedRoutineRun(run);
+    if (!finishes && !this.isManagedRun(run)) return none;
     if (!state.unmarkedNudged) {
       state.unmarkedNudged = true;
       const supervising = this.supervisedChildCount(runId) > 0;
       const braked = !this.hasContinueBudget(state, supervising) || (state.emptyTurnStreak ?? 0) >= MAX_CONSECUTIVE_EMPTY_TURNS;
       if (!braked) {
         // A session that refuses the nudge cannot take the card's answer either.
-        if (!session.sendMessage([{ type: 'text', text: UNMARKED_TURN_NUDGE }])) return none;
+        if (!session.sendMessage([{ type: 'text', text: finishes ? UNMARKED_ROUTINE_NUDGE : UNMARKED_TURN_NUDGE }])) return none;
         this.store.appendEvent(runId, {
           type: 'note',
           stepId,
@@ -12908,8 +12936,18 @@ export class RunManager {
         return { continued: true, ask: null };
       }
     }
+    if (finishes) {
+      this.store.appendEvent(runId, { type: 'note', stepId, message: 'turn ended without finishing or asking — an autonomous routine task has nobody to wait for, so it finishes with its last message as the result' });
+      return { continued: false, ask: null, finish: true };
+    }
     this.store.appendEvent(runId, { type: 'note', stepId, message: 'turn ended without finishing or asking — raised a question for the manager instead of waiting in the chat' });
     return { continued: false, ask: unmarkedTurnAsk(unmarkedExcerpt(lastText)) };
+  }
+
+  /** An autonomous run a routine launched, answering to no parent task: nobody reads its chat. */
+  private isUnattendedRoutineRun(run: RunRecord): boolean {
+    return run.autonomous === true && automationIdOf(run) !== undefined
+      && run.dispatch?.parentRunId === undefined && !isReadOnlyRun(run);
   }
 
   /**
@@ -12922,11 +12960,18 @@ export class RunManager {
     let raised = 0;
     const runs = only === undefined ? this.store.listRuns() : [this.store.getRun(only)].filter((run): run is RunRecord => run !== undefined);
     for (const run of runs) {
-      if (!isUnmarkedWait(run) || !this.isManagedRun(run)) continue;
+      if (!isUnmarkedWait(run)) continue;
+      const finishes = this.isUnattendedRoutineRun(run);
+      if (!finishes && !this.isManagedRun(run)) continue;
       const state = this.active.get(run.id);
       const live = state?.session?.open === true && state.session.acceptsMessages !== false && !state.cancelled;
       // Only a wait an answer can reach: a live session, or an idle park a message reopens.
       if (!live && !(isIdleParked(run) && !this.active.has(run.id))) continue;
+      if (finishes) {
+        this.finishUnattendedWait(run, live ? state : undefined);
+        raised += 1;
+        continue;
+      }
       const ask = unmarkedTurnAsk(unmarkedExcerpt(finalAssistantText(this.dataDir, run.id) ?? ''));
       const stepId = live ? state?.currentStepId : undefined;
       const sink: UiEventSink = live && stepId ? this.makeUiSink(run.id, stepId) : new UiEventSink({
@@ -12940,6 +12985,24 @@ export class RunManager {
       raised += 1;
     }
     return raised;
+  }
+
+  /** An autonomous routine run already parked on prose settles the way a live one now would: finished. */
+  private finishUnattendedWait(run: RunRecord, live: ActiveRun | undefined): void {
+    this.store.appendEvent(run.id, { type: 'note', message: 'waiting without a question — an autonomous routine task has nobody to wait for, so it finishes with its last message as the result' });
+    if (live?.session?.open) {
+      this.clearIdleTimer(live);
+      live.idleClosed = undefined;
+      live.finishRequested = true;
+      live.session.end();
+      return;
+    }
+    const at = new Date().toISOString();
+    for (const step of run.steps) {
+      if (step.status === 'waiting' || step.status === 'running') this.store.updateStep(run.id, step.id, { status: 'done', finishedAt: at });
+    }
+    this.clearPendingAsk(run.id);
+    void this.settleSuccess(run.id);
   }
 
   private armIdleTimer(runId: string, state: ActiveRun): void {
