@@ -165,6 +165,12 @@ describe('routines read model refresh after a due slot', () => {
     expect(routinesRefetchDelay(undefined)).toBe(false)
   })
 
+  it('polls at the overdue pace when the server floored an overdue slot to the fetch time', () => {
+    const fetchedAt = at('2026-12-11T12:30:00.000Z')
+    const data = routines({ enabled: true, nextRunAt: '2026-12-11T12:30:00.000Z' })
+    expect(routinesRefetchDelay(data, fetchedAt + 1_000, fetchedAt)).toBe(ROUTINE_OVERDUE_POLL_MS)
+  })
+
   it('matches every cached routines read model and nothing else', () => {
     expect(isRoutinesQueryKey(goalQueryKeys.routines('m1'))).toBe(true)
     expect(isRoutinesQueryKey(goalQueryKeys.routines('m2', 'g1'))).toBe(true)

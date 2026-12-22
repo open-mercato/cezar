@@ -575,9 +575,11 @@ export const ROUTINE_OVERDUE_POLL_MS = 60_000
 /**
  * When to re-read the routines read model on its own: just after its earliest `nextRunAt`.
  * The `automation-change` event is the usual refresh; this is the fallback for one the stream
- * missed, so a fired slot never leaves the card saying it is still coming.
+ * missed, so a fired slot never leaves the card saying it is still coming. `fetchedAt` is when
+ * `data` arrived: the server floors an overdue job's `nextRunAt` to its own clock, so a slot due
+ * by then is overdue, not 20 s away.
  */
-export function routinesRefetchDelay(data: RoutinesResponse | undefined, now: number = Date.now()): number | false {
+export function routinesRefetchDelay(data: RoutinesResponse | undefined, now: number = Date.now(), fetchedAt: number = now): number | false {
   let earliest = Infinity
   for (const routine of data?.routines ?? []) {
     if (!routine.enabled || !routine.nextRunAt) continue
@@ -585,6 +587,7 @@ export function routinesRefetchDelay(data: RoutinesResponse | undefined, now: nu
     if (Number.isFinite(at) && at < earliest) earliest = at
   }
   if (earliest === Infinity) return false
+  if (earliest <= fetchedAt) return ROUTINE_OVERDUE_POLL_MS
   const wait = earliest + ROUTINE_DUE_SETTLE_MS - now
   return wait > 0 ? Math.min(wait, 2 ** 31 - 1) : ROUTINE_OVERDUE_POLL_MS
 }
@@ -596,7 +599,7 @@ export function useWorkspaceRoutines(managerId: string | undefined, goalId?: str
       : ['workspace', 'managers', 'none', 'routines', 'all'],
     queryFn: ({ signal }) => getWorkspaceRoutines(managerId!, { ...(goalId !== undefined ? { goalId } : {}), signal }),
     enabled: Boolean(managerId),
-    refetchInterval: (query) => routinesRefetchDelay(query.state.data),
+    refetchInterval: (query) => routinesRefetchDelay(query.state.data, Date.now(), query.state.dataUpdatedAt),
   })
 }
 
