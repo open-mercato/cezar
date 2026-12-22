@@ -167,6 +167,27 @@ describe('review approval principal', () => {
     expect(post).toHaveBeenCalledExactlyOnceWith(approved);
   });
 
+  it('accepts a desktop signature over an encoded task card id and hands the route the decoded id', async () => {
+    // A card made from a task's question: its id carries `/` and `:`, so the cockpit percent-encodes it.
+    const cardId = 'task-report:project-a/run-1:asked:2026-01-01T00:00:00.000Z';
+    const path = `/api/v1/workspace/managers/manager-1/goals/goal-1/review-receipts/${encodeURIComponent(cardId)}`;
+    expect(path).toContain('%2F');
+    expect(path).toContain('%3A');
+    const approval = createReviewApproval(() => false, (_c, value) => value === localOrigin, { desktopSecret });
+    const seen: { path: string; messageId: string; authorized: boolean }[] = [];
+    const app = new Hono().post('/api/v1/workspace/managers/:id/goals/:goalId/review-receipts/:messageId', async (c) => {
+      const lease = await approval.authority(c);
+      seen.push({ path: c.req.path, messageId: c.req.param('messageId'), authorized: lease !== undefined && !reviewApprovalError(lease, submit) });
+      return c.json({ ok: true });
+    });
+    const body = JSON.stringify(submit);
+    // The shell signs the pathname the cockpit hands it (review_approval.rs), unchanged.
+    const signature = createHmac('sha256', desktopSecret).update(`review-receipt\n${path}\n${body}`).digest('hex');
+    const response = await app.request(path, { method: 'POST', body, headers: { origin: localOrigin, 'x-cezar-desktop-review': signature } });
+    expect(response.status).toBe(200);
+    expect(seen).toEqual([{ path, messageId: cardId, authorized: true }]);
+  });
+
   it('keeps hosted and forwarded requests from using loopback browser authority', async () => {
     const hosted = fixture(localOrigin, { hosted: () => true, previewSecret });
     const local = fixture(localOrigin);
