@@ -99,6 +99,8 @@ export interface RoutineRun {
   queueWaitReason?: QueueWaitReason
   /** Tokens it used, the tasks a job turn started included. */
   tokens?: number
+  /** A waiting run: `you` only while a card asks the user about its task; else its manager has it. */
+  waitingOn?: 'manager' | 'you'
 }
 
 /** How a run reports: after every run, only on failure, or never (prototype `JREP`). */
@@ -279,7 +281,7 @@ const RUN_TEXT: Record<RoutineRunState, string> = {
   failed: 'Failed',
   running: 'Running',
   queued: 'Queued',
-  waiting: 'Waiting for you',
+  waiting: 'With manager',
 }
 
 const REPORT: Record<ReadModelRoutine['reportMode'], RoutineReport> = { every: 'every', failure: 'fail', silent: 'silent' }
@@ -404,6 +406,7 @@ function runOf(run: ReadModelRoutine['runs'][number], workspaceId: string): Rout
     ...(run.fire ? { fire: run.fire } : {}),
     ...(state === 'queued' && run.queueWaitReason ? { queueWaitReason: run.queueWaitReason } : {}),
     ...(run.tokensUsed ? { tokens: run.tokensUsed } : {}),
+    ...(state === 'waiting' ? { waitingOn: run.waitingOn ?? 'manager' } : {}),
   }
 }
 

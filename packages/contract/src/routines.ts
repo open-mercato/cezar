@@ -25,7 +25,7 @@ export const routineOutcomeSchema = z.enum([
   'failed',
   'running',
   'queued',
-  /** Its task is parked waiting on the user: the agent ended its turn without finishing. */
+  /** Its task is parked mid-run: its manager has it, or a card asks the user (`waitingOn`). */
   'waiting',
 ]);
 export type RoutineOutcome = z.infer<typeof routineOutcomeSchema>;
@@ -167,6 +167,8 @@ export const routineRunSchema = z.object({
   queueWaitReason: queueWaitReasonSchema.optional(),
   /** Tokens the run used, the tasks a job turn started included; absent when none were recorded. */
   tokensUsed: z.number().int().min(0).optional(),
+  /** A waiting run: `you` only while an open card about its task is in front of the user; else its manager has it. */
+  waitingOn: z.enum(['manager', 'you']).optional(),
 });
 export type RoutineRun = z.infer<typeof routineRunSchema>;
 

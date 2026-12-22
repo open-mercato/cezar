@@ -43,8 +43,9 @@ const RUNS: ThreadRun[] = [
   nothing('n4', at('13:00')), nothing('n5', at('13:15')),
   run(REVIEW, 'l1', at('13:20'), { state: 'running', ...pr(4135, 'Paginate audit log') }),
 ]
-/** Its task's agent ended its turn with a question: the run waits on the user, not working. */
-const WAITING = [run(REVIEW, 'w1', at('13:40'), { state: 'waiting', ...pr(4137, 'Trim export columns') })]
+/** Its task parked mid-run: its manager has it until a card asks the user. */
+const WITH_MANAGER = [run(REVIEW, 'w1', at('13:40'), { state: 'waiting', waitingOn: 'manager', ...pr(4137, 'Trim export columns') })]
+const NEEDS_YOU = [run(REVIEW, 'w2', at('13:45'), { state: 'waiting', waitingOn: 'you', ...pr(4138, 'Sort audit filters') })]
 
 // Three routines, two with near-identical names: the case markers are for.
 const API = routine('sec-api', 'Fix security alerts in api service')
@@ -153,7 +154,8 @@ export default defineScenarios({
     { id: 'report', label: 'Hourly reports, one opened', group: 'Thread', render: () => <Thread runs={REPORTED} thread={SEVERAL_THREAD} routines={[SORT]} reports={REPORTS} open="goal-run-row" /> },
     { id: 'live', label: 'Working, pulsing', group: 'Live', render: () => <Thread runs={RUNS.slice(-1)} /> },
     { id: 'live-open', label: 'Working, details', group: 'Live', render: () => <Thread runs={RUNS.slice(-1)} open="goal-run-row" /> },
-    { id: 'waiting', label: 'Waiting for you, details', group: 'Live', render: () => <Thread runs={WAITING} open="goal-run-row" /> },
+    { id: 'with-manager', label: 'With manager, details', group: 'Live', render: () => <Thread runs={WITH_MANAGER} open="goal-run-row" /> },
+    { id: 'needs-you', label: 'Needs you, details', group: 'Live', render: () => <Thread runs={NEEDS_YOU} open="goal-run-row" /> },
     { id: 'several', label: 'Three routines', group: 'Several routines', render: () => <Thread runs={SEVERAL_RUNS} thread={SEVERAL_THREAD} routines={SEVERAL} cards /> },
     { id: 'focused', label: 'One routine focused', group: 'Several routines', render: () => <Thread runs={SEVERAL_RUNS} thread={SEVERAL_THREAD} routines={SEVERAL} cards focus={WEB.id} /> },
     { id: 'one', label: 'One routine: as before', group: 'Several routines', render: () => <Thread runs={ONE_RUNS} thread={SEVERAL_THREAD} routines={[API]} /> },

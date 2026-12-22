@@ -129,7 +129,8 @@ describe('goal routine run rows', () => {
     const task = { dest: { label: 'Task', task: { projectId: 'p1', runId: 't1' } } }
     expect(runLine(run('a', at(10, '13:20'), { state: 'running', text: 'Review PR #45: sample title', ...task }))).toBe('Working…')
     expect(runLine(run('a', at(10, '13:20'), { state: 'queued', text: 'Queued' }))).toBe('Queued…')
-    expect(runLine(run('a', at(10, '09:34'), { state: 'waiting', text: 'Review PR #46: sample title', result: 'Sample question for you', ...task }))).toBe('Waiting for you')
+    expect(runLine(run('a', at(10, '09:34'), { state: 'waiting', waitingOn: 'manager', text: 'Review PR #46: sample title', result: 'Sample question', ...task }))).toBe('With manager')
+    expect(runLine(run('a', at(10, '09:34'), { state: 'waiting', waitingOn: 'you', text: 'Review PR #46: sample title', ...task }))).toBe('Needs you')
     // A task run's text is its title: the line is its result, else a word for its state.
     expect(runLine(run('a', at(10, '10:05'), { text: 'Review PR #41: sample title', result: 'PR merged', ...task }))).toBe('PR merged')
     expect(runLine(run('a', at(10, '10:05'), { text: 'Review PR #41: sample title', ...task }))).toBe('Finished')

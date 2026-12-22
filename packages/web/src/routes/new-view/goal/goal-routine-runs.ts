@@ -4,6 +4,7 @@
  * nothing-to-do runs folded into one line.
  */
 import { newViewTaskPath } from '../paths'
+import { waitingWords } from '../routines-model'
 import type { Routine, RoutineRun, RunReference } from '../routines-source'
 
 export interface ThreadRun {
@@ -194,7 +195,7 @@ const TASK_OUTCOME: Record<RoutineRun['state'], string> = {
   failed: 'Failed',
   running: 'Working…',
   queued: 'Queued…',
-  waiting: 'Waiting for you',
+  waiting: 'With manager',
 }
 
 /**
@@ -202,7 +203,8 @@ const TASK_OUTCOME: Record<RoutineRun['state'], string> = {
  * task's title, so its line is the recorded result, else a word for its state.
  */
 export function runLine(run: RoutineRun): string {
-  if (isLive(run) || run.state === 'waiting') return TASK_OUTCOME[run.state]
+  if (isLive(run)) return TASK_OUTCOME[run.state]
+  if (run.state === 'waiting') return waitingWords(run)
   if (run.result) return run.result
   return runTask(run) ? TASK_OUTCOME[run.state] : run.text
 }

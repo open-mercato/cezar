@@ -22,7 +22,8 @@ describe('goal routine state and its one action', () => {
     ['paused', routine({ on: false, runs: [run('done')] }), 'paused', 'resume'],
     ['paused with its goal', routine({ on: false, pausedWithGoal: true }), 'paused', null],
     ['last run failed', routine({ runs: [run('failed'), run('done')] }), 'failed', 'run-again'],
-    ['its task waits on the user', routine({ runs: [run('waiting'), run('done')] }), 'waiting', 'run-now'],
+    ['its task waits with its manager', routine({ runs: [{ ...run('waiting'), waitingOn: 'manager' }, run('done')] }), 'with-manager', 'run-now'],
+    ['its task waits on the user', routine({ runs: [{ ...run('waiting'), waitingOn: 'you' }, run('done')] }), 'needs-you', 'run-now'],
   ] as const)('%s', (_name, input, state, primary) => {
     expect(goalRoutineState(input)).toBe(state)
     expect(goalRoutinePrimary(input)).toBe(primary)

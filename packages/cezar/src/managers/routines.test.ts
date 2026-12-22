@@ -196,16 +196,33 @@ describe('routine read model & goal projections', () => {
     expect(sweep?.runs.find((run) => run.id === 'run:live-run')).not.toHaveProperty('finishedAt');
   });
 
-  it('a run whose task waits on the user reads as waiting, not running, in its row and the week', () => {
+  it('a parked run is its manager’s, and needs the user only once a card asks them (#3090)', () => {
     const now = new Date('2026-12-01T12:00:00.000Z');
     const store = AutomationStore.open(dataDir, { now: () => now });
     store.create({ name: 'Sample sweep', kind: 'schedule', enabled: true, schedule: { type: 'daily', hour: 5 }, task: { prompt: 'Sweep' } }, 'sweep');
-    store.appendLog({ automationId: 'sweep', revision: 1, result: 'launched', runId: 'parked-run', reason: 'Started a task' });
-    const runs = [makeRun({ id: 'parked-run', status: 'waiting', title: 'Sample parked task' })];
-    const routines = buildWorkspaceRoutines({ manager: makeManager(), goals: [], messages: [], projects: [{ projectId: 'p1', dataDir, runs }], now });
+    for (const id of ['with-manager', 'own-card', 'chat-card', 'answered-card']) store.appendLog({ automationId: 'sweep', revision: 1, result: 'launched', runId: id, reason: 'Started a task' });
+    const question = { header: 'Pick', question: 'Which sample option?', options: [{ label: 'A' }, { label: 'B' }] };
+    const runs = [
+      makeRun({ id: 'with-manager', status: 'waiting', title: 'Sample parked task' }),
+      makeRun({ id: 'own-card', status: 'waiting', asks: [{ requestId: 'q1', askedAt: now.toISOString(), questions: [question] }] } as Partial<RunRecord>),
+      makeRun({ id: 'chat-card', status: 'waiting' }),
+      makeRun({ id: 'answered-card', status: 'waiting' }),
+    ];
+    const card = (id: string, runId: string, extra: Partial<ManagerMessage> = {}) => ({
+      id, kind: 'assistant', seq: 1, at: now.toISOString(), text: 'Sample card.', streaming: false, commands: [],
+      ask: { about: [{ task: `p1/${runId}` }], questions: [question] }, ...extra,
+    } as ManagerMessage);
+    const routines = buildWorkspaceRoutines({
+      manager: makeManager(), goals: [], messages: [], projects: [{ projectId: 'p1', dataDir, runs }], now,
+      cardMessages: () => [card('c1', 'chat-card'), card('c2', 'answered-card', { askAnswer: 'A' })],
+    });
     const sweep = routines.find((routine) => routine.id === 'automation:p1:sweep');
-    expect(sweep?.runs.find((run) => run.id === 'run:parked-run')?.outcome).toBe('waiting');
-    expect(sweep?.week).toMatchObject({ runs: 1, running: 0, waiting: 1 });
+    const of = (id: string) => sweep?.runs.find((run) => run.id === `run:${id}`);
+    expect(of('with-manager')).toMatchObject({ outcome: 'waiting', waitingOn: 'manager' });
+    expect(of('own-card')).toMatchObject({ outcome: 'waiting', waitingOn: 'you' });
+    expect(of('chat-card')).toMatchObject({ outcome: 'waiting', waitingOn: 'you' });
+    expect(of('answered-card')).toMatchObject({ outcome: 'waiting', waitingOn: 'manager' });
+    expect(sweep?.week).toMatchObject({ runs: 4, running: 0, waiting: 4 });
   });
 
   it('a finished task run carries its result line and the fire that launched it', () => {
