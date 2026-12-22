@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { appendTurnText } from '../workflows/run.ts';
+import { parseVerdict } from '../workflows/graph.ts';
 import { V1TextCoalescer } from './v1-text-coalescer.ts';
 
 const collect = () => {
@@ -109,5 +111,16 @@ describe('V1TextCoalescer', () => {
     coalescer.complete('f', 'final');
     coalescer.flush();
     expect(texts).toEqual(['final', 'old']);
+  });
+
+  it('a CEZ:VERDICT streamed in fragments still parses after the run.ts fold (#3025)', () => {
+    const fragments = ['Review: no blocking defect.', '\n\nCEZ', ':VERD', 'ICT approve'];
+    // Pre-#2812: one v1 text per delta, folded with `\n` — the marker is split.
+    const perDelta = fragments.reduce(appendTurnText, '');
+    expect(parseVerdict(perDelta, ['approve', 'changes'])).toBeNull();
+    const { texts, coalescer } = collect();
+    for (const f of fragments) coalescer.append('m1', f);
+    coalescer.complete('m1');
+    expect(parseVerdict(texts.reduce(appendTurnText, ''), ['approve', 'changes'])).toBe('approve');
   });
 });
