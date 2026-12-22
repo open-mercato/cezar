@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import type { Hono } from 'hono';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ManagerMessage } from '@open-mercato/cezar-contract';
-import { REVIEW_SESSION_UNAVAILABLE } from '../managers/review-publish-receipts.ts';
+import { REVIEW_FORGE_UNREACHABLE } from '@open-mercato/cezar-contract';
 import { RunStore } from '../runs/store.ts';
 import type { RunManager } from '../workflows/run.ts';
 import { createApp } from './server.ts';
@@ -146,7 +146,7 @@ describe('goal-chat review card on a hosted cockpit', () => {
     const shown = boot(card()).ask!.preview!;
     const response = await submit(hosted, { preview: shown });
     expect(response.status).toBe(403);
-    expect(await response.json()).toEqual({ error: REVIEW_SESSION_UNAVAILABLE });
+    expect(await response.json()).toEqual({ error: REVIEW_FORGE_UNREACHABLE });
     expect(stored()).toBeUndefined();
     expect(reviewPosts()).toEqual([]);
   });

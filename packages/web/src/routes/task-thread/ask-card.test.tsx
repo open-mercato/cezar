@@ -11,7 +11,7 @@ import { AskCard, AskForm, DONT_POST_ANSWER, latestOpenAskCard, revealAskCard } 
 import { readAskSelections, resetAskSelections } from './ask-selections'
 import { isRereviewingAskId, resetPublishRevise, rereviewRequest, staleReviewHeadLine } from './publish-revise'
 import type { ThreadAsk } from './thread-state'
-import type { ApiRun, ProviderStatusResponse, StepState } from '@open-mercato/cezar-api-client'
+import { REVIEW_DESKTOP_LINK_LOST, type ApiRun, type ProviderStatusResponse, type StepState } from '@open-mercato/cezar-api-client'
 
 const mutateAsync = vi.fn().mockResolvedValue({})
 const continueAsync = vi.fn().mockResolvedValue({})
@@ -1011,6 +1011,34 @@ describe('Post selected on an inline review card (#4009d7)', () => {
       expect.objectContaining({ items: expect.any(Array) }),
     ))
     expect(send).not.toHaveBeenCalled()
+  })
+
+  it('Retry resends exactly the refused selection and names why it was refused', async () => {
+    const reviewSubmit = vi.fn().mockResolvedValueOnce(REVIEW_DESKTOP_LINK_LOST).mockResolvedValue(undefined)
+    queryClient = new QueryClient()
+    render(wrap(
+      <AskForm ask={ask} ownerId="r-resend" delivery={{ mode: 'live', isPending: false, send: vi.fn() }} asker="The agent is asking" reviewSubmit={reviewSubmit} />,
+    ))
+    fireEvent.click(screen.getAllByRole('checkbox', { name: 'Post' })[5]!)
+    fireEvent.click(screen.getByRole('button', { name: 'Post selected' }))
+    expect((await screen.findByRole('alert')).textContent).toBe(REVIEW_DESKTOP_LINK_LOST)
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    await waitFor(() => expect(reviewSubmit).toHaveBeenCalledTimes(2))
+    expect(reviewSubmit.mock.calls[1]![0]).toBe(reviewSubmit.mock.calls[0]![0])
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
+  })
+
+  it('drops Retry once the selection changed, so it never posts an older choice', async () => {
+    const reviewSubmit = vi.fn().mockResolvedValue(REVIEW_DESKTOP_LINK_LOST)
+    queryClient = new QueryClient()
+    render(wrap(
+      <AskForm ask={ask} ownerId="r-resend-changed" delivery={{ mode: 'live', isPending: false, send: vi.fn() }} asker="The agent is asking" reviewSubmit={reviewSubmit} />,
+    ))
+    fireEvent.click(screen.getByRole('button', { name: 'Post selected' }))
+    await screen.findByRole('button', { name: 'Retry' })
+    fireEvent.click(screen.getAllByRole('checkbox', { name: 'Post' })[5]!)
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+    expect(reviewSubmit).toHaveBeenCalledTimes(1)
   })
 
   it('Don’t post hits reviewSubmit, not send', async () => {
