@@ -158,8 +158,31 @@ describe('attention', () => {
   })
 
   it('offers a rerun when the last finished run failed', () => {
-    const routine = automation('a', { runs: [run('queued', 0), run('failed', 1, { why: 'boom' })] })
+    const routine = automation('a', { runs: [run('failed', 1, { why: 'boom' })] })
     expect(attentionOf(routine, [], NOW)).toMatchObject({ tone: 'bad', text: 'boom', fix: { action: 'run-now' } })
+  })
+
+  it.each(['queued', 'running'] as const)('drops the failure once a newer run is %s', (state) => {
+    const routine = automation('a', { runs: [run(state, 0), run('failed', 1, { why: 'boom' })] })
+    expect(attentionOf(routine, [], NOW)).toBeNull()
+  })
+
+  describe('a script-change pause', () => {
+    const why = 'Paused: ~scripts/sample/gate.mts changed since this automation was enabled. Review the new script and enable it again.'
+    const paused = run('failed', 1, { why })
+
+    it('is over once the routine is on again (the script was approved)', () => {
+      expect(attentionOf(automation('a', { on: true, runs: [paused] }), [], NOW)).toBeNull()
+    })
+
+    it('stays in the run history', () => {
+      const routine = automation('a', { on: true, runs: [run('running', 0), paused] })
+      expect(runLog(routine.runs, false).map((entry) => entry.kind === 'run' ? entry.run.id : null)).toContain(paused.id)
+    })
+
+    it('leaves any other failure flagged', () => {
+      expect(attentionOf(automation('a', { runs: [run('failed', 0, { why: 'boom' }), paused] }), [], NOW)).toMatchObject({ text: 'boom' })
+    })
   })
 
   it('warns when more than 35% of a week was cancelled', () => {

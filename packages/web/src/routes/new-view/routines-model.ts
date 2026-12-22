@@ -170,7 +170,17 @@ export interface Overlap {
   goalId: string | null
 }
 
-const lastFinished = (routine: Routine): RoutineRun | undefined => routine.runs.find((run) => run.state !== 'queued' && run.state !== 'running')
+export const lastFinished = (routine: Routine): RoutineRun | undefined => routine.runs.find((run) => run.state !== 'queued' && run.state !== 'running')
+
+/** The server's script-change pause row (`pauseForChange`); once the routine is on again, it was approved. */
+const SCRIPT_PAUSE_RE = /^Paused: .+ (?:changed|is gone) since this automation was enabled\./
+
+/** The last finished run failed, and nothing since has answered it: no newer run, no approval of a paused script. */
+export function openFailure(routine: Routine): RoutineRun | undefined {
+  const last = lastFinished(routine)
+  if (last?.state !== 'failed' || routine.runs[0] !== last) return undefined
+  return routine.on && SCRIPT_PAUSE_RE.test(last.why ?? '') ? undefined : last
+}
 
 export function attentionOf(routine: Routine, overlaps: readonly Overlap[], now = Date.now()): Attention | null {
   if (routine.pending) return { tone: 'ask', short: 'Waiting for your yes', text: 'Off until you turn it on.', fix: { label: 'Turn on', action: 'turn-on' } }
@@ -202,8 +212,8 @@ export function attentionOf(routine: Routine, overlaps: readonly Overlap[], now 
     const hours = Math.floor((now - Date.parse(running.at)) / 3_600_000)
     return { tone: 'bad', short: `Running for ${hours} hours`, text: `This run started ${hours} hours ago. It may be stuck.`, ...(running.dest.to ? { fix: { label: 'Open its task', action: 'open-task' as const } } : {}) }
   }
-  const last = lastFinished(routine)
-  if (last?.state === 'failed') {
+  const last = openFailure(routine)
+  if (last) {
     return { tone: 'bad', short: 'Last run failed', text: last.why ?? 'The last run failed.', fix: routine.canRunNow ? { label: 'Run it again', action: 'run-now' } : last.dest.to ? { label: 'Open its task', action: 'open-task' } : undefined }
   }
   const week = weekOf(routine, now)
