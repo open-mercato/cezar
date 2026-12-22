@@ -23,6 +23,8 @@ export const routineOutcomeSchema = z.enum([
   'failed',
   'running',
   'queued',
+  /** Its task is parked mid-run: its manager has it, or a card asks the user (`waitingOn`). */
+  'waiting',
 ]);
 export type RoutineOutcome = z.infer<typeof routineOutcomeSchema>;
 
@@ -32,8 +34,9 @@ export function routineOutcomeOfTask(run: TaskStateInput): RoutineOutcome {
     case 'queued':
       return 'queued';
     case 'in_progress':
-    case 'waiting_on_you':
       return 'running';
+    case 'waiting_on_you':
+      return 'waiting';
     case 'done':
     case 'closed_after_inactivity':
       return 'done';
@@ -152,6 +155,21 @@ export const routineRunSchema = z.object({
   destination: routineRunDestinationSchema,
   /** Started by Run now rather than its schedule. */
   manual: z.boolean().optional(),
+<<<<<<< HEAD
+=======
+  /** When the run's task finished: the goal thread's run row says how long it took. */
+  finishedAt: z.string().optional(),
+  /** What a finished task run came to, in one line; `summary` is the task's title. */
+  result: z.string().optional(),
+  /** The schedule fire that launched it (`trigger:occurrenceAt`): runs sharing one were one fire. */
+  fire: z.string().optional(),
+  /** Why a queued run's task has not started yet. */
+  queueWaitReason: queueWaitReasonSchema.optional(),
+  /** Tokens the run used, the tasks a job turn started included; absent when none were recorded. */
+  tokensUsed: z.number().int().min(0).optional(),
+  /** A waiting run: `you` only while an open chat card about its task asks the user; else its manager has it (its own ask included). */
+  waitingOn: z.enum(['manager', 'you']).optional(),
+>>>>>>> 3480ae0 (fix(routines): show a parked routine run as with its manager, not running (#3089))
 });
 export type RoutineRun = z.infer<typeof routineRunSchema>;
 
@@ -174,6 +192,7 @@ export const routineWeekStatsSchema = z.object({
   failed: z.number().int().min(0),
   running: z.number().int().min(0),
   queued: z.number().int().min(0),
+  waiting: z.number().int().min(0),
   /** Unique results recorded during the week, including those outside the visible run list. */
   results: z.array(routineResultSchema).optional(),
 });
