@@ -526,6 +526,8 @@ describe('DesignApp', () => {
       />,
     )
     await waitFor(() => expect(screen.getByText('fast box')).toBeTruthy())
+    // The frame registers __cezDesign in an effect after it first paints (the Empty host's stub has no entries()).
+    await waitFor(() => expect(window.__cezDesign?.entries).toBeTypeOf('function'))
     const stale = window.__cezDesign!.set({ component: 'SlowBox', scenario: 'one', theme: 'dark' })
     await window.__cezDesign!.set({ component: 'FastBox', scenario: 'one', theme: 'light' })
     releaseSlow(slow)
