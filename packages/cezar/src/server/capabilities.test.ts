@@ -263,6 +263,7 @@ describe('resolveCapabilities — followups (#471)', () => {
       automations: true, managers: true, managerSystemNotifications: MANAGER_NOTIFY,
       webhooks: false,
       dispatch: true,
+      fileEdit: false,
       tokenMetrics: true,
       tokenUsageMetrics: true,
       costMetrics: true,
@@ -320,6 +321,7 @@ describe('resolveCapabilities — automations (spec 2026-09-14, default-on)', ()
       phonePairing: true,
       singleProject: false,
       dispatch: true,
+      fileEdit: true,
     });
   });
 });
@@ -347,6 +349,7 @@ describe('resolveCapabilities — dispatch (spec 2026-09-10-dispatch)', () => {
   it('does not turn on any other opt-in capability', () => {
     expect(resolveCapabilities({})).toMatchObject({
       dispatch: true,
+      fileEdit: true,
       automations: true, managers: true, managerSystemNotifications: MANAGER_NOTIFY,
       followups: false,
       projectWorkspace: true,
@@ -433,12 +436,21 @@ describe('webhook platform availability', () => {
           localHandoff: true, terminal: true, designMode: true, designPicker: 'mirror',
           followups: false, projectWorkspace: true, phonePairing: true, singleProject: false,
           automations: true, managers: true, managerSystemNotifications: MANAGER_NOTIFY,
-          dispatch: true, tokenMetrics: true, tokenUsageMetrics: true, costMetrics: true,
+          dispatch: true, fileEdit: true, tokenMetrics: true, tokenUsageMetrics: true, costMetrics: true,
           webhooks: supported && flag === '1',
           ...(supported ? {} : { webhooksUnavailableReason: 'unsupported_platform' }),
         });
         if (supported) expect(capabilities).not.toHaveProperty('webhooksUnavailableReason');
       }
     } finally { Object.defineProperty(process, 'platform', original); }
+  });
+});
+
+describe('fileEdit capability (#530)', () => {
+  it('is on for a local cockpit, off under hosted mode, a non-loopback bind and the kill switch', () => {
+    expect(resolveCapabilities({}, undefined).fileEdit).toBe(true);
+    expect(resolveCapabilities({ CEZ_REMOTE: '1' }, undefined).fileEdit).toBe(false);
+    expect(resolveCapabilities({}, '0.0.0.0').fileEdit).toBe(false);
+    expect(resolveCapabilities({ CEZ_NO_FILE_EDIT: '1' }, undefined).fileEdit).toBe(false);
   });
 });

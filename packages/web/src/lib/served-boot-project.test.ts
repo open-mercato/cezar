@@ -25,7 +25,7 @@ const HEALTH: HealthResponse = {
     singleProject: false,
     automations: false,
     webhooks: false,
-    dispatch: false,
+    dispatch: false, fileEdit: false,
   },
 }
 

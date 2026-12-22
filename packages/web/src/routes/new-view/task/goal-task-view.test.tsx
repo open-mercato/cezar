@@ -45,7 +45,7 @@ const HEALTH = {
   forge: { kind: 'github', available: true },
   capabilities: {
     localHandoff: true, terminal: true, designMode: true, tokenMetrics: true, tokenUsageMetrics: true, costMetrics: true,
-    followups: false, phonePairing: false, singleProject: false, automations: false, webhooks: false, dispatch: false,
+    followups: false, phonePairing: false, singleProject: false, automations: false, webhooks: false, dispatch: false, fileEdit: false,
   },
 } as HealthResponse
 

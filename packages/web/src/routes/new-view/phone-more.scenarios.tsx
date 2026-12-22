@@ -33,7 +33,7 @@ const base: Data = { fromWorkspace: true, workspaces: true, workspaceName: 'Widg
 const health = {
   version: '0.0.0-design', runtimeId: '00000000-0000-4000-8000-000000000001', repoRoot: '/repos/acme-widget', repo: null, checks: [], defaultRunner: 'claude', forge: null,
   projects: [], bootProject: 'acme-widget',
-  capabilities: { localHandoff: true, terminal: false, designMode: false, followups: true, phonePairing: false, singleProject: true, automations: false, webhooks: false, dispatch: false, managers: true },
+  capabilities: { localHandoff: true, terminal: false, designMode: false, followups: true, phonePairing: false, singleProject: true, automations: false, webhooks: false, dispatch: false, fileEdit: false, managers: true },
 } as unknown as HealthResponse
 
 const workspaceOf = (data: Data): ManagerSummary => ({

@@ -24,6 +24,8 @@ import type {
   repoResponseSchema,
   repoTreeSchema,
   worktreeEntrySchema,
+  repoFileEntrySchema,
+  putRunFileResponseSchema,
   worktreesResponseSchema,
 } from '@open-mercato/cezar-contract';
 import type { AppType } from './app-type.ts';
@@ -112,6 +114,7 @@ describe('src/contract github + repo schemas match the routes exactly', () => {
 
   // The repository file browser (#1279). `/repo/tree` is plain JSON; `/repo/files` carries the
   // same `?raw=1` bytes branch as `/runs/:id/files` and is excluded on the same terms.
+  type RunFilePut200 = InferResponseType<(typeof client.api.v1.runs)[':id']['files']['$put'], 200>;
   type RepoTree200 = InferResponseType<typeof client.api.v1.repo.tree.$get, 200>;
   type RunTree200 = InferResponseType<(typeof client.api.v1.runs)[':id']['tree']['$get'], 200>;
   type RepoFiles200 = Exclude<
@@ -142,6 +145,7 @@ describe('src/contract github + repo schemas match the routes exactly', () => {
     Assert<Exact<z.infer<typeof repoCommitPayloadSchema>, RepoCommit200>>,
     Assert<Exact<z.infer<typeof repoCommitPayloadSchema>, RunCommit200>>,
     Assert<Exact<z.infer<typeof worktreeEntrySchema>, RunFiles200>>,
+    Assert<Exact<z.infer<typeof putRunFileResponseSchema>, RunFilePut200>>,
     Assert<Exact<z.infer<typeof repoTreeSchema>, RepoTree200>>,
     Assert<Exact<z.infer<typeof repoTreeSchema>, RunTree200>>,
     /**
@@ -150,7 +154,7 @@ describe('src/contract github + repo schemas match the routes exactly', () => {
      * rather than a listing. Comparing against the whole union would be schema-is-wider — the
      * cockpit would narrow a `dir` case this route never sends.
      */
-    Assert<Exact<Extract<z.infer<typeof worktreeEntrySchema>, { type: 'file' }>, RepoFiles200>>,
+    Assert<Exact<z.infer<typeof repoFileEntrySchema>, RepoFiles200>>,
     Assert<Exact<z.infer<typeof worktreesResponseSchema>, Worktrees200>>,
     Assert<Exact<z.infer<typeof reclaimWorktreesResponseSchema>, ReclaimWorktrees200>>,
     Assert<Exact<z.infer<typeof pruneWorktreesResponseSchema>, PruneWorktrees200>>,

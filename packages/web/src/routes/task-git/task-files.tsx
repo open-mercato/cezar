@@ -1,5 +1,5 @@
 import { FolderTreeIcon, TriangleAlertIcon } from 'lucide-react'
-import { useRef } from 'react'
+import { useCallback, useRef } from 'react'
 import { useParams } from 'react-router'
 
 import { ApiError } from '@/api/client'
@@ -57,6 +57,20 @@ export function FilesView({
   const [treeWidth, setTreeWidth] = useTreePaneWidth()
   const treeWidthProps = treePaneWidthProps(treeWidth)
 
+  // Unsaved edits in the preview (#530): a tree click must not discard them silently.
+  const dirtyRef = useRef(false)
+  const markDirty = useCallback((dirty: boolean) => {
+    dirtyRef.current = dirty
+  }, [])
+  const select = useCallback(
+    (next: string | null) => {
+      if (dirtyRef.current && !window.confirm('Discard your unsaved changes?')) return
+      dirtyRef.current = false
+      setSelected(next)
+    },
+    [setSelected],
+  )
+
   const refused = root.isError && root.error instanceof ApiError && root.error.status === 409
 
   return (
@@ -92,7 +106,7 @@ export function FilesView({
               treeWidthProps.className,
             )}
           >
-            <FilesTree runId={run.id} selected={selected} onSelect={setSelected} />
+            <FilesTree runId={run.id} selected={selected} onSelect={select} />
           </aside>
           <TreePaneResizeHandle
             paneRef={treePaneRef}
@@ -112,7 +126,7 @@ export function FilesView({
             {/* Padding on this wrapper, not on the scroller: sticky offsets count from the
                 scroller's padding edge, so padding there would park the stuck header 16px down. */}
             <div className="md:py-4">
-              <FilePreview source={{ kind: 'run', runId: run.id }} path={selected} className="min-w-0" />
+              <FilePreview source={{ kind: 'run', runId: run.id }} path={selected} className="min-w-0" onDirtyChange={markDirty} />
             </div>
           </div>
         </div>

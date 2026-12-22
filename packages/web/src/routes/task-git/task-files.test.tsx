@@ -9,6 +9,7 @@ import type { ApiRun, HealthResponse, WorktreeEntry } from '@open-mercato/cezar-
 import { TaskFilesRoute } from './task-files'
 
 afterEach(() => {
+  fileEdit = true
   cleanup()
   vi.unstubAllGlobals()
 })
@@ -33,7 +34,8 @@ const RUN: ApiRun = {
   ],
 }
 
-const HEALTH: HealthResponse = {
+let fileEdit = true
+const HEALTH = (): HealthResponse => ({
   version: '0.0.0-test',
   runtimeId: '00000000-0000-4000-8000-000000000001',
   projects: [],
@@ -43,8 +45,8 @@ const HEALTH: HealthResponse = {
   checks: [],
   defaultRunner: 'claude',
   forge: { kind: 'github', available: true },
-  capabilities: { localHandoff: true, terminal: false, designMode: false, tokenMetrics: true, tokenUsageMetrics: true, costMetrics: true, followups: false, phonePairing: false, singleProject: false, automations: false, webhooks: false, dispatch: false },
-}
+  capabilities: { localHandoff: true, terminal: false, designMode: false, tokenMetrics: true, tokenUsageMetrics: true, costMetrics: true, followups: false, phonePairing: false, singleProject: false, automations: false, webhooks: false, dispatch: false, fileEdit },
+})
 
 /** The worktree the stub serves: a root with one lazy directory and every preview kind. */
 const ROOT: WorktreeEntry = {
@@ -55,17 +57,19 @@ const ROOT: WorktreeEntry = {
     { name: 'big.txt', type: 'file', size: 900_000 },
     { name: 'blob.dat', type: 'file', size: 4096 },
     { name: 'hello.ts', type: 'file', size: 27 },
+    { name: 'latin.txt', type: 'file', size: 4 },
     { name: 'logo.png', type: 'file', size: 2048 },
   ],
 }
 
 const FILES: Record<string, WorktreeEntry> = {
   src: { type: 'dir', path: 'src', entries: [{ name: 'nested.md', type: 'file', size: 8 }] },
-  'src%2Fnested.md': { type: 'file', path: 'src/nested.md', size: 8, binary: false, tooLarge: false, content: '# hello\n' },
-  'hello.ts': { type: 'file', path: 'hello.ts', size: 27, binary: false, tooLarge: false, content: "export const hi = 'world'\n" },
-  'logo.png': { type: 'file', path: 'logo.png', size: 2048, binary: true, tooLarge: false },
-  'big.txt': { type: 'file', path: 'big.txt', size: 900_000, binary: false, tooLarge: true },
-  'blob.dat': { type: 'file', path: 'blob.dat', size: 4096, binary: true, tooLarge: false },
+  'src%2Fnested.md': { type: 'file', path: 'src/nested.md', size: 8, binary: false, tooLarge: false, content: '# hello\n', editable: false },
+  'hello.ts': { type: 'file', path: 'hello.ts', size: 27, binary: false, tooLarge: false, content: "export const hi = 'world'\n", hash: 'sha256:h1', editable: true },
+  'latin.txt': { type: 'file', path: 'latin.txt', size: 4, binary: false, tooLarge: false, content: 'caf\uFFFD', hash: 'sha256:l1', editable: false, editableReason: 'not valid UTF-8' },
+  'logo.png': { type: 'file', path: 'logo.png', size: 2048, binary: true, tooLarge: false, editable: false },
+  'big.txt': { type: 'file', path: 'big.txt', size: 900_000, binary: false, tooLarge: true, editable: false },
+  'blob.dat': { type: 'file', path: 'blob.dat', size: 4096, binary: true, tooLarge: false, editable: false },
 }
 
 const jsonResponse = (body: unknown, status = 200) =>
@@ -84,7 +88,7 @@ function stubFetch(overrides: Record<string, () => Response> = {}): string[] {
       const override = overrides[`${method} ${path}`]
       if (override) return override()
       if (method === 'GET' && path === '/api/v1/runs/r1') return jsonResponse(RUN)
-      if (method === 'GET' && path === '/api/v1/health') return jsonResponse(HEALTH)
+      if (method === 'GET' && path === '/api/v1/health') return jsonResponse(HEALTH())
       if (method === 'GET' && path === '/api/v1/runs/r1/files?path=') return jsonResponse(ROOT)
       const filesMatch = /^\/api\/v1\/runs\/r1\/files\?path=(.+)$/.exec(path)
       if (method === 'GET' && filesMatch && FILES[filesMatch[1]!]) return jsonResponse(FILES[filesMatch[1]!])
@@ -129,7 +133,7 @@ describe('the Files tab route', () => {
     const rows = [...document.querySelectorAll('[data-slot="files-dir"], [data-slot="files-file"]')].map(
       (el) => (el as HTMLElement).dataset.path,
     )
-    expect(rows).toEqual(['src', 'big.txt', 'blob.dat', 'hello.ts', 'logo.png'])
+    expect(rows).toEqual(['src', 'big.txt', 'blob.dat', 'hello.ts', 'latin.txt', 'logo.png'])
     // The image is listed, after the source files and in the tertiary ink (redesign 2026-11).
     const logo = document.querySelector<HTMLElement>('[data-slot="files-file"][data-path="logo.png"]')!
     expect(logo.dataset.junk).toBe('true')
@@ -302,5 +306,85 @@ describe('the Files tab route', () => {
       expect(screen.getByRole('heading', { level: 2, name: 'Could not load the files' })).toBeTruthy(),
     )
     expect(document.querySelector('[data-slot="centered-state"]')?.getAttribute('data-tone')).toBe('danger')
+  })
+})
+
+// ---- editing (#530) ----------------------------------------------------------------------------
+
+describe('editing a worktree file', () => {
+  const PUT_KEY = 'PUT /api/v1/runs/r1/files?path=hello.ts'
+  const startEdit = async () => {
+    renderFilesRoute()
+    await openFile('hello.ts')
+    await waitFor(() => expect(document.querySelector('[data-slot="file-edit-button"]')).not.toBeNull())
+    fireEvent.click(document.querySelector('[data-slot="file-edit-button"]')!)
+    return (await waitFor(() => {
+      const el = document.querySelector('[data-slot="code-editor-input"]') as HTMLTextAreaElement | null
+      expect(el).not.toBeNull()
+      return el!
+    })) as HTMLTextAreaElement
+  }
+
+  it('saves the typed text with the opened hash as baseHash, then leaves edit mode', async () => {
+    let body: unknown
+    const sent = stubFetch({
+      [PUT_KEY]: () => jsonResponse({ path: 'hello.ts', size: 5, hash: 'sha256:h2' }),
+    })
+    const original = globalThis.fetch
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      if (init.method === 'PUT') body = JSON.parse(String(init.body))
+      return (original as typeof fetch)(input, init)
+    }))
+    const input = await startEdit()
+    const save = screen.getByRole('button', { name: 'Save' }) as HTMLButtonElement
+    expect(save.disabled).toBe(true) // clean
+    fireEvent.change(input, { target: { value: 'export const hi = 1\n' } })
+    expect(save.disabled).toBe(false)
+    fireEvent.click(save)
+    await waitFor(() => expect(document.querySelector('[data-slot="file-edit-pane"]')).toBeNull())
+    expect(body).toEqual({ content: 'export const hi = 1\n', baseHash: 'sha256:h1' })
+    expect(sent).toContain(PUT_KEY)
+  })
+
+  it('a stale-base 409 keeps the typed text and offers Reload / Copy my version', async () => {
+    stubFetch({
+      [PUT_KEY]: () => jsonResponse({ error: 'file changed on disk since it was opened — reload to see the current content' }, 409),
+    })
+    const input = await startEdit()
+    fireEvent.change(input, { target: { value: 'mine\n' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(document.querySelector('[data-slot="file-edit-problem"][data-kind="conflict"]')).not.toBeNull())
+    expect((document.querySelector('[data-slot="code-editor-input"]') as HTMLTextAreaElement).value).toBe('mine\n')
+    expect(screen.getByRole('button', { name: 'Reload' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Copy my version' })).toBeTruthy()
+  })
+
+  it('has no Edit button when the server says not editable, or the cockpit disallows editing', async () => {
+    stubFetch()
+    renderFilesRoute()
+    await openFile('latin.txt')
+    await waitFor(() => expect(document.querySelector('[data-slot="file-preview-code"]')).not.toBeNull())
+    expect(document.querySelector('[data-slot="file-edit-button"]')).toBeNull()
+    cleanup()
+    fileEdit = false
+    stubFetch()
+    renderFilesRoute()
+    await openFile('hello.ts')
+    await waitFor(() => expect(document.querySelector('[data-slot="file-preview-code"]')).not.toBeNull())
+    expect(document.querySelector('[data-slot="file-edit-button"]')).toBeNull()
+  })
+
+  it('asks before a tree click discards unsaved edits', async () => {
+    stubFetch()
+    const input = await startEdit()
+    fireEvent.change(input, { target: { value: 'dirty' } })
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    fireEvent.click(treeButton('files-file', 'latin.txt')!)
+    expect(confirm).toHaveBeenCalled()
+    expect(document.querySelector('[data-slot="file-edit-pane"]')).not.toBeNull()
+    confirm.mockReturnValue(true)
+    fireEvent.click(treeButton('files-file', 'latin.txt')!)
+    await waitFor(() => expect(document.querySelector('[data-slot="file-edit-pane"]')).toBeNull())
+    confirm.mockRestore()
   })
 })

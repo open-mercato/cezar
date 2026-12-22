@@ -14,7 +14,7 @@ import type {
   RepoResponse,
   RepoSync,
   RepoTree,
-  WorktreeEntry,
+  RepoFileEntry,
 } from '@open-mercato/cezar-api-client'
 import { Toaster, onDangerToast, resetToasts } from '@/components/ui/toaster'
 
@@ -53,7 +53,7 @@ const HEALTH: HealthResponse = {
   checks: [],
   defaultRunner: 'claude',
   forge: { kind: 'github', available: true },
-  capabilities: { localHandoff: true, terminal: false, designMode: false, tokenMetrics: true, tokenUsageMetrics: true, costMetrics: true, followups: false, phonePairing: false, singleProject: false, automations: false, webhooks: false, dispatch: false },
+  capabilities: { localHandoff: true, terminal: false, designMode: false, tokenMetrics: true, tokenUsageMetrics: true, costMetrics: true, followups: false, phonePairing: false, singleProject: false, automations: false, webhooks: false, dispatch: false, fileEdit: false },
 }
 
 const CHANGES: ChangesPayload = {
@@ -620,7 +620,7 @@ describe('the repo view Branches segment', () => {
 // ---- files (#1279) -----------------------------------------------------------------------------
 
 /** One file entry from `GET /api/v1/repo/files`. */
-const fileEntry = (path: string, content: string): WorktreeEntry => ({
+const fileEntry = (path: string, content: string): RepoFileEntry => ({
   type: 'file',
   path,
   size: content.length,
