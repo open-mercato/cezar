@@ -412,8 +412,8 @@ starts for a later step (`npm run dev &`) does not survive it — start it in th
 step that uses it. A process that escapes the group into its own session is
 beyond every signal, but the step still fails at the bound. Every non-zero
 exit's failure text names `CEZ_ENV_PASSTHROUGH` (fork-head checks excepted, which it cannot widen); exit 127 points at PATH. **Reusing a pass (opt-in).** A check step with `reuse:` skips re-running when this same task already
-passed the same step on identical inputs (a loop retry, an interrupted-then-resumed round in the same
-cockpit session). Off unless the step carries `reuse`; an agent step is never reused. The key always covers the worktree
+passed the same step on identical inputs (a loop retry in the same
+running session). Off unless the step carries `reuse`; an agent step is never reused. The key always covers the worktree
 tree (tracked, modified and untracked, non-ignored files), the command that would run, `timeoutMs`,
 `secrets:` bindings and the Node/OS runtime; `reuse.inputs` (files or folders inside the worktree),
 `reuse.fingerprint` (a command whose stdout joins the key, e.g. tool versions) and `reuse.env`
