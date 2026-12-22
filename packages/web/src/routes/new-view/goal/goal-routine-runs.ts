@@ -194,6 +194,7 @@ const TASK_OUTCOME: Record<RoutineRun['state'], string> = {
   failed: 'Failed',
   running: 'Working…',
   queued: 'Queued…',
+  waiting: 'Waiting for you',
 }
 
 /**
@@ -201,7 +202,7 @@ const TASK_OUTCOME: Record<RoutineRun['state'], string> = {
  * task's title, so its line is the recorded result, else a word for its state.
  */
 export function runLine(run: RoutineRun): string {
-  if (isLive(run)) return TASK_OUTCOME[run.state]
+  if (isLive(run) || run.state === 'waiting') return TASK_OUTCOME[run.state]
   if (run.result) return run.result
   return runTask(run) ? TASK_OUTCOME[run.state] : run.text
 }

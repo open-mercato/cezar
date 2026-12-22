@@ -47,7 +47,7 @@ import { fallbackEveryMinutes } from '@/lib/schedule-builder'
 // ---- the shape the page reads ------------------------------------------------------------------
 
 /** One run's plain state (prototype `OST`). */
-export type RoutineRunState = 'done' | 'nothing' | 'cancelled' | 'failed' | 'running' | 'queued'
+export type RoutineRunState = 'done' | 'nothing' | 'cancelled' | 'failed' | 'running' | 'queued' | 'waiting'
 
 /** Where a run's result went, and how to open it (prototype `runDest`, scenario `run-dest`). */
 export interface RunDestination {
@@ -279,6 +279,7 @@ const RUN_TEXT: Record<RoutineRunState, string> = {
   failed: 'Failed',
   running: 'Running',
   queued: 'Queued',
+  waiting: 'Waiting for you',
 }
 
 const REPORT: Record<ReadModelRoutine['reportMode'], RoutineReport> = { every: 'every', failure: 'fail', silent: 'silent' }

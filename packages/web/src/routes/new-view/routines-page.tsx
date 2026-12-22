@@ -51,6 +51,7 @@ const RUN_LABEL: Record<RoutineRunState, string> = {
   failed: 'Failed',
   running: 'Running',
   queued: 'Queued',
+  waiting: 'Waiting for you',
 }
 
 const STRIP_CLASS: Record<RoutineRunState, string> = {
@@ -60,6 +61,7 @@ const STRIP_CLASS: Record<RoutineRunState, string> = {
   failed: 'h-3 bg-danger-strong',
   running: 'h-3 bg-violet animate-pulse',
   queued: 'h-1.5 bg-transparent shadow-[inset_0_0_0_1px_var(--color-soft-foreground)]',
+  waiting: 'h-3 bg-pending',
 }
 
 /** The strip of recent runs, oldest first (prototype `rtStrip`). */

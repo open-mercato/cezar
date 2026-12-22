@@ -25,6 +25,8 @@ export const routineOutcomeSchema = z.enum([
   'failed',
   'running',
   'queued',
+  /** Its task is parked waiting on the user: the agent ended its turn without finishing. */
+  'waiting',
 ]);
 export type RoutineOutcome = z.infer<typeof routineOutcomeSchema>;
 
@@ -34,8 +36,9 @@ export function routineOutcomeOfTask(run: TaskStateInput): RoutineOutcome {
     case 'queued':
       return 'queued';
     case 'in_progress':
-    case 'waiting_on_you':
       return 'running';
+    case 'waiting_on_you':
+      return 'waiting';
     case 'done':
     case 'closed_after_inactivity':
       return 'done';
@@ -186,6 +189,7 @@ export const routineWeekStatsSchema = z.object({
   failed: z.number().int().min(0),
   running: z.number().int().min(0),
   queued: z.number().int().min(0),
+  waiting: z.number().int().min(0),
   /** Unique results recorded during the week, including those outside the visible run list. */
   results: z.array(routineResultSchema).optional(),
 });

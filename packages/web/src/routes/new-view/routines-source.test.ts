@@ -19,7 +19,7 @@ vi.mock('@/api/goals', async (importOriginal) => ({ ...(await importOriginal<obj
 
 const workspace = { id: 'm1', name: 'Shop', jobs: [], connectedProjectIds: ['p1'] } as unknown as ManagerSummary
 const names = new Map([['p1', 'Shop']])
-const WEEK = { runs: 0, done: 0, nothing: 0, cancelled: 0, failed: 0, running: 0, queued: 0 }
+const WEEK = { runs: 0, done: 0, nothing: 0, cancelled: 0, failed: 0, running: 0, queued: 0, waiting: 0 }
 
 function jobRoutine(extra: Partial<ReadModelRoutine> = {}): ReadModelRoutine {
   return {

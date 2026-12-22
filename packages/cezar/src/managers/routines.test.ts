@@ -196,6 +196,18 @@ describe('routine read model & goal projections', () => {
     expect(sweep?.runs.find((run) => run.id === 'run:live-run')).not.toHaveProperty('finishedAt');
   });
 
+  it('a run whose task waits on the user reads as waiting, not running, in its row and the week', () => {
+    const now = new Date('2026-12-01T12:00:00.000Z');
+    const store = AutomationStore.open(dataDir, { now: () => now });
+    store.create({ name: 'Sample sweep', kind: 'schedule', enabled: true, schedule: { type: 'daily', hour: 5 }, task: { prompt: 'Sweep' } }, 'sweep');
+    store.appendLog({ automationId: 'sweep', revision: 1, result: 'launched', runId: 'parked-run', reason: 'Started a task' });
+    const runs = [makeRun({ id: 'parked-run', status: 'waiting', title: 'Sample parked task' })];
+    const routines = buildWorkspaceRoutines({ manager: makeManager(), goals: [], messages: [], projects: [{ projectId: 'p1', dataDir, runs }], now });
+    const sweep = routines.find((routine) => routine.id === 'automation:p1:sweep');
+    expect(sweep?.runs.find((run) => run.id === 'run:parked-run')?.outcome).toBe('waiting');
+    expect(sweep?.week).toMatchObject({ runs: 1, running: 0, waiting: 1 });
+  });
+
   it('a finished task run carries its result line and the fire that launched it', () => {
     const now = new Date('2026-12-01T12:00:00.000Z');
     const store = AutomationStore.open(dataDir, { now: () => now });

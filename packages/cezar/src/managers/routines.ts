@@ -254,6 +254,7 @@ function tallyWeek(runs: readonly RoutineRun[], nowMs: number): RoutineWeekStats
     failed: 0,
     running: 0,
     queued: 0,
+    waiting: 0,
   };
   for (const run of runs) {
     const ts = Date.parse(run.at);

@@ -572,7 +572,7 @@ function WorkflowFacts({ workflow }: { workflow: WorkflowCatalogEntry }) {
 }
 
 /** A run is a task: the shared task-state dot (`TaskStateDot`); a quiet check gets `QuietDot`, never a green one. */
-const RUN_STATE: Record<RoutineRun['state'], TaskState> = { done: 'done', nothing: 'done', cancelled: 'cancelled', failed: 'failed', running: 'in_progress', queued: 'queued' }
+const RUN_STATE: Record<RoutineRun['state'], TaskState> = { done: 'done', nothing: 'done', cancelled: 'cancelled', failed: 'failed', running: 'in_progress', queued: 'queued', waiting: 'waiting_on_you' }
 
 /** The strip's muted mark for a check that started nothing. */
 const QuietDot = () => <span className="mx-[3px] inline-block size-1.5 shrink-0 rounded-full bg-soft-foreground/45" aria-hidden="true" />

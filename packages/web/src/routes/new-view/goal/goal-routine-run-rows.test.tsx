@@ -71,6 +71,19 @@ describe('GoalRoutineRunRows', () => {
     expect(screen.getByRole('button', { name: 'Run routine again' })).toBeTruthy()
   })
 
+  it('shows a run whose task waits on the user as waiting, not working, with its task one click away', () => {
+    draw([item({ id: 'a', at: at('09:34'), state: 'waiting', ...pr(46) })])
+    expect(screen.queryByText('Working…')).toBeNull()
+    const row = screen.getByText('Waiting for you').closest('[data-slot="goal-run-row"]') as HTMLElement
+    expect(row.getAttribute('data-live')).toBeNull()
+    expect(row.querySelector('.animate-spin')).toBeNull()
+    fireEvent.click(within(row).getByRole('button', { name: /Show details/ }))
+    const details = document.querySelector('[data-slot="goal-run-details"]') as HTMLElement
+    expect(within(details).queryByText(/still working/)).toBeNull()
+    expect(within(details).getByText(/started .*, waiting for you/)).toBeTruthy()
+    expect(within(details).getByRole('link', { name: 'Open its task →' }).getAttribute('href')).toBe('/task/t1')
+  })
+
   it('keeps a run’s details open when a second run of its fire arrives', () => {
     const first = item({ id: 'a', at: at('10:05'), fire: 'schedule:1', result: 'Reviewed: approved', ...pr(41) })
     const { rerender } = draw([first])

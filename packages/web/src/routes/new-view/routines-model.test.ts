@@ -157,6 +157,13 @@ describe('attention', () => {
     expect(attentionOf(routine, [], NOW)).toMatchObject({ tone: 'bad', short: 'Running for 7 hours', fix: { action: 'open-task' } })
   })
 
+  it('asks the user to answer a run whose task waits on them, never calling it running or stuck', () => {
+    const routine = automation('a', { runs: [run('waiting', 7, { dest: { label: 'task', to: '/p/p1/tasks/r1' } })] })
+    expect(attentionOf(routine, [], NOW)).toMatchObject({ tone: 'ask', short: 'Waiting for you', fix: { label: 'Open its task', action: 'open-task' } })
+    expect(hasLiveRun(routine)).toBe(false)
+    expect(runNowView({ k: 'idle' }, hasLiveRun(routine))).toEqual({ label: 'Run now', disabled: false })
+  })
+
   it('offers a rerun when the last finished run failed', () => {
     const routine = automation('a', { runs: [run('queued', 0), run('failed', 1, { why: 'boom' })] })
     expect(attentionOf(routine, [], NOW)).toMatchObject({ tone: 'bad', text: 'boom', fix: { action: 'run-now' } })
