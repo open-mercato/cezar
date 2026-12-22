@@ -1,36 +1,9 @@
 import { basename } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { Hono } from 'hono';
-<<<<<<< HEAD
 import { PREPARE_TIMEOUT_DEFAULT_SEC, prepareTryInputSchema } from '@open-mercato/cezar-contract';
 import { judgePrepare, prepareEnv, prepareFilesNow, preparePlace, preparePrompt, runPrepareProcess } from '../automations/prepare.ts';
-=======
-import {
-  PREPARE_TIMEOUT_DEFAULT_SEC,
-  automationProposalTryInputSchema,
-  prepareTryInputSchema,
-  PROPOSAL_SCRIPT_CHANGED,
-  unsafePrepareEnvName,
-  type AutomationProposalScriptResponse,
-  type PrepareTryInput,
-  type PrepareTryResponse,
-} from '@open-mercato/cezar-contract';
-import {
-  branchChangedFiles,
-  overlayCommit,
-  commandScriptFiles,
-  judgePrepare,
-  prepareEnv,
-  prepareFilesNow,
-  preparePlace,
-  preparePrompt,
-  resolveCommit,
-  runPrepareProcess,
-} from '../automations/prepare.ts';
-import { AutomationConversionStore } from '../automations/conversion-store.ts';
-import type { AutomationDefinition } from '../automations/types.ts';
 import { scriptOutputPath } from '../automations/task-template.ts';
->>>>>>> ed9b271 (fix(automations): save a prepare script's full output when the prompt gets a shortened copy (#3088))
 import { copyPrepareState, preparePreviewState, type PrepareLifecycle } from '../automations/prepare-lifecycle.ts';
 import type { ProjectContext } from './project-context.ts';
 import { jsonZodValidator } from './validators.ts';

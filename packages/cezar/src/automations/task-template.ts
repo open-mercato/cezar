@@ -304,10 +304,6 @@ export async function launchScheduledRun(options: {
     if (definition.deferredStart) throw new DeferredPrelaunchError(error instanceof Error ? error.message : String(error));
     throw error;
   }
-<<<<<<< HEAD
-  const task = renderScheduleTask(definition, occurrence, { projectName: options.projectName, timeZone: options.timeZone, dispatchEnabled: options.dispatchEnabled });
-  const input = startInput(definition, task, options.dispatchEnabled ?? false);
-=======
   const task = renderScheduleTask(definition, occurrence, {
     projectName: options.projectName, timeZone: options.timeZone, dispatchEnabled: options.dispatchEnabled,
     saveFullOutput: (text) => {
@@ -317,14 +313,7 @@ export async function launchScheduledRun(options: {
       return file;
     },
   });
-  const input = await applyResolvedAgent(
-    startInput(definition, task, options.dispatchEnabled ?? false),
-    definition,
-    workflow,
-    options.root,
-    options.resolveAgent,
-  );
->>>>>>> ed9b271 (fix(automations): save a prepare script's full output when the prompt gets a shortened copy (#3088))
+  const input = startInput(definition, task, options.dispatchEnabled ?? false);
   const provenance = {
     automationId: definition.id,
     automationRevision: definition.revision,
