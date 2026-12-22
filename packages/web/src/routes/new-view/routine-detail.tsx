@@ -230,7 +230,7 @@ function RoutineDetail({ workspace, data, routine, actions, attention, editActio
     ? automationSettingsPath(routine.source.projectId, routine.source.automationId)
     : workspaceChatPath(workspace.id)
   const status = routine.pending ? null : routine.on
-    ? routine.nextRunAt ? `Next run: ${new Date(routine.nextRunAt).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}` : routine.source.kind === 'job' ? `On · ${routine.when.toLowerCase()}` : 'On'
+    ? routine.nextRunAt ? Date.parse(routine.nextRunAt) <= Date.now() ? 'Next run: due now' : `Next run: ${new Date(routine.nextRunAt).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}` : routine.source.kind === 'job' ? `On · ${routine.when.toLowerCase()}` : 'On'
     : 'Paused'
   const lastTask = routine.runs.find((run) => run.dest.to)?.dest.to
   // A run started from here answers the failure at once, before the new run is listed.

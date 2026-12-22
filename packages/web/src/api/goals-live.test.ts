@@ -1,7 +1,9 @@
 import { QueryClient } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { applyGoalChange, goalQueryKeys, noteGoalTaskChanged, noteRoutineTaskChanged } from './goals'
+import type { RoutinesResponse } from '@open-mercato/cezar-api-client'
+
+import { applyGoalChange, goalQueryKeys, isRoutinesQueryKey, noteGoalTaskChanged, noteRoutineTaskChanged, ROUTINE_DUE_SETTLE_MS, ROUTINE_OVERDUE_POLL_MS, routinesRefetchDelay } from './goals'
 
 beforeEach(() => vi.useFakeTimers())
 afterEach(() => vi.useRealTimers())
@@ -145,5 +147,27 @@ describe('routine run live updates', () => {
     noteRoutineTaskChanged(query, 'p1', 'r1', { status: 'failed', autoResumeAt: '2026-12-10T10:00:00.000Z' })
     vi.advanceTimersByTime(400)
     expect(stale(query, goalQueryKeys.routines('m1'))).toBe(false)
+  })
+})
+
+describe('routines read model refresh after a due slot', () => {
+  const at = (iso: string) => Date.parse(iso)
+  const routines = (...rows: { enabled: boolean; nextRunAt?: string }[]) => ({ routines: rows }) as unknown as RoutinesResponse
+
+  it('re-reads just after the earliest enabled slot, so a missed event cannot freeze the card', () => {
+    const data = routines({ enabled: true, nextRunAt: '2026-12-11T13:00:00.000Z' }, { enabled: true, nextRunAt: '2026-12-11T12:00:00.000Z' }, { enabled: false, nextRunAt: '2026-12-11T11:00:00.000Z' })
+    expect(routinesRefetchDelay(data, at('2026-12-11T11:30:00.000Z'))).toBe(30 * 60_000 + ROUTINE_DUE_SETTLE_MS)
+  })
+
+  it('keeps re-reading while a slot still reads as due, and stops with nothing scheduled', () => {
+    expect(routinesRefetchDelay(routines({ enabled: true, nextRunAt: '2026-12-11T12:00:00.000Z' }), at('2026-12-11T12:30:00.000Z'))).toBe(ROUTINE_OVERDUE_POLL_MS)
+    expect(routinesRefetchDelay(routines({ enabled: true }, { enabled: false, nextRunAt: '2026-12-11T12:00:00.000Z' }), at('2026-12-11T12:30:00.000Z'))).toBe(false)
+    expect(routinesRefetchDelay(undefined)).toBe(false)
+  })
+
+  it('matches every cached routines read model and nothing else', () => {
+    expect(isRoutinesQueryKey(goalQueryKeys.routines('m1'))).toBe(true)
+    expect(isRoutinesQueryKey(goalQueryKeys.routines('m2', 'g1'))).toBe(true)
+    expect(isRoutinesQueryKey(goalQueryKeys.list('m1'))).toBe(false)
   })
 })

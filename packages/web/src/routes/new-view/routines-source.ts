@@ -474,7 +474,8 @@ export function useWorkspaceRoutines(workspace: ManagerSummary | undefined): Wor
       // A move still saving wins over any refetch, so the row cannot come back with an open picker.
       return moves.has(routine.id) ? { ...read, goalId: moves.get(routine.id)!, goalMove: { goalId: moves.get(routine.id)! } } : read
     }) : []),
-    [query.data, workspace, names, moves],
+    // dataUpdatedAt: a timed re-read with unchanged data still repaints a slot that came due.
+    [query.data, query.dataUpdatedAt, workspace, names, moves],
   )
   const pastRoutines = useMemo(
     () => (workspace ? (query.data?.pastRoutines ?? []).map((past): PastRoutine => ({

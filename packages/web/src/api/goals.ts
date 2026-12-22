@@ -563,6 +563,32 @@ export function useGoalMessages(managerId: string | undefined, goalId: string | 
   })
 }
 
+/** Every cached routines read model, whatever its workspace or goal. */
+export const isRoutinesQueryKey = (key: QueryKey): boolean =>
+  key[0] === 'workspace' && key[1] === 'managers' && key[3] === 'routines'
+
+/** How long after a slot comes due the read model is re-read: the launch and its log row land by then. */
+export const ROUTINE_DUE_SETTLE_MS = 20_000
+/** While a slot still reads as due after that re-read (a script gate running, a late timer). */
+export const ROUTINE_OVERDUE_POLL_MS = 60_000
+
+/**
+ * When to re-read the routines read model on its own: just after its earliest `nextRunAt`.
+ * The `automation-change` event is the usual refresh; this is the fallback for one the stream
+ * missed, so a fired slot never leaves the card saying it is still coming.
+ */
+export function routinesRefetchDelay(data: RoutinesResponse | undefined, now: number = Date.now()): number | false {
+  let earliest = Infinity
+  for (const routine of data?.routines ?? []) {
+    if (!routine.enabled || !routine.nextRunAt) continue
+    const at = Date.parse(routine.nextRunAt)
+    if (Number.isFinite(at) && at < earliest) earliest = at
+  }
+  if (earliest === Infinity) return false
+  const wait = earliest + ROUTINE_DUE_SETTLE_MS - now
+  return wait > 0 ? Math.min(wait, 2 ** 31 - 1) : ROUTINE_OVERDUE_POLL_MS
+}
+
 export function useWorkspaceRoutines(managerId: string | undefined, goalId?: string) {
   return useQuery({
     queryKey: managerId
@@ -570,6 +596,7 @@ export function useWorkspaceRoutines(managerId: string | undefined, goalId?: str
       : ['workspace', 'managers', 'none', 'routines', 'all'],
     queryFn: ({ signal }) => getWorkspaceRoutines(managerId!, { ...(goalId !== undefined ? { goalId } : {}), signal }),
     enabled: Boolean(managerId),
+    refetchInterval: (query) => routinesRefetchDelay(query.state.data),
   })
 }
 

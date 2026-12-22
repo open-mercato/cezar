@@ -52,6 +52,12 @@ describe('goal routine state and its one action', () => {
     expect(scheduleLine(routine({ on: false }), now)).toBe('Every hour · not scheduled')
     expect(scheduleLine(routine({ pending: true }), now)).toBe('Every hour · after approval')
   })
+
+  it('never shows a slot that already came due as "next"', () => {
+    const now = new Date('2026-12-11T12:30:00')
+    expect(scheduleLine(routine({ nextRunAt: new Date('2026-12-11T12:00:00').toISOString() }), now)).toBe('Every hour · due now')
+    expect(scheduleLine(routine({ nextRunAt: now.toISOString() }), now)).toBe('Every hour · due now')
+  })
 })
 
 describe('shortTime', () => {

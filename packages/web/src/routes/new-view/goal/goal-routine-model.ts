@@ -86,7 +86,11 @@ export function scheduleLine(routine: Pick<Routine, 'when' | 'nextRunAt' | 'pend
   if (routine.pending) return `${routine.when} · after approval`
   if (blockedByInactive(routine, inactive)) return `${routine.when} · not while the workspace is inactive`
   if (!routine.on) return `${routine.when} · not scheduled`
-  return routine.nextRunAt ? `${routine.when} · next ${shortTime(routine.nextRunAt, now)}` : routine.when
+  if (!routine.nextRunAt) return routine.when
+  // A slot that already came due is starting (or its refresh is on the way), never "next" in the past.
+  const due = Date.parse(routine.nextRunAt)
+  if (Number.isFinite(due) && due <= now.getTime()) return `${routine.when} · due now`
+  return `${routine.when} · next ${shortTime(routine.nextRunAt, now)}`
 }
 
 /** A pending `add-job` card filed under this goal (#2761 gave the card its goal). */
