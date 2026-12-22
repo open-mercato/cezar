@@ -1,4 +1,4 @@
-import { BotIcon, ChevronRightIcon, CheckCircle2Icon, CircleMinusIcon, CircleXIcon, ExternalLinkIcon, GitMergeIcon, LoaderCircleIcon, MessageCircleQuestionIcon, XIcon } from 'lucide-react'
+import { BotIcon, ChevronRightIcon, CheckCircle2Icon, CircleMinusIcon, CircleXIcon, ExternalLinkIcon, GitMergeIcon, LoaderCircleIcon, MessageCircleQuestionIcon, PauseCircleIcon, XIcon } from 'lucide-react'
 import { useEffect, useState, type MouseEvent, type ReactNode } from 'react'
 import { Link } from 'react-router'
 
@@ -7,7 +7,7 @@ import { ReferenceChip } from '@/components/reference-chip'
 import { cn } from '@/lib/utils'
 
 import { routinePath } from '../paths'
-import { needsYou } from '../routines-model'
+import { answeredPauseText, answeredPause, needsYou } from '../routines-model'
 import type { PastRoutine, Routine, RoutineActions, RoutineRun } from '../routines-source'
 import { RunNowButton } from '../run-now-button'
 import { useActivityFeeds, type TaskActivityStore } from './goal-working-line'
@@ -50,8 +50,9 @@ export function useToday(): string {
   return today
 }
 
-function RunIcon({ run }: { run: RoutineRun }) {
+function RunIcon({ run, resolved }: { run: RoutineRun; resolved: boolean }) {
   const className = 'size-3.5 shrink-0'
+  if (resolved) return <PauseCircleIcon aria-hidden="true" className={className} />
   if (isLive(run)) return <LoaderCircleIcon aria-hidden="true" className={cn(className, 'animate-spin text-violet motion-reduce:animate-none')} />
   if (needsYou(run)) return <MessageCircleQuestionIcon aria-hidden="true" className={cn(className, 'text-pending-strong')} />
   if (run.state === 'waiting') return <BotIcon aria-hidden="true" className={cn(className, 'text-violet')} />
@@ -164,7 +165,7 @@ function RunDetails({ item, context }: { item: ThreadRun; context: RunRowsContex
           </a>
         ) : null}
         {/* Retrying one item needs its receipt, which only the routine page reads: this runs the routine. */}
-        {run.state === 'failed' && routine?.canRunNow ? <RunNowButton routine={routine} actions={context.actions} idleLabel="Run routine again" /> : null}
+        {run.state === 'failed' && routine?.canRunNow && !answeredPause(routine, run) ? <RunNowButton routine={routine} actions={context.actions} idleLabel="Run routine again" /> : null}
         {past ? null : <Link to={routinePath(context.workspaceId, item.routine.id)} className={LINK}>Routine settings</Link>}
       </p>
     </div>
@@ -173,7 +174,8 @@ function RunDetails({ item, context }: { item: ThreadRun; context: RunRowsContex
 
 function RunRow({ item, context, showTime = true }: { item: ThreadRun; context: RunRowsContext; showTime?: boolean }) {
   const { run } = item
-  const text = runLine(run)
+  const resolved = answeredPause(context.routines.get(item.routine.id), run)
+  const text = resolved ? answeredPauseText(run) : runLine(run)
   const open = context.open.has(run.id)
   return (
     <>
@@ -183,7 +185,7 @@ function RunRow({ item, context, showTime = true }: { item: ThreadRun; context: 
         label={`${clockTime(run.at)}, ${item.routine.title}: ${text}`}
         hint={item.routine.title}
         time={showTime ? clockTime(run.at) : null}
-        icon={<RunIcon run={run} />}
+        icon={<RunIcon run={run} resolved={resolved} />}
         chip={<RunChip run={run} />}
         text={text}
         live={isLive(run)}

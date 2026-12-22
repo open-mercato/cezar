@@ -176,7 +176,30 @@ export const needsYou = (run: Pick<RoutineRun, 'state' | 'waitingOn'>): boolean 
 /** A waiting run's words: who has it now. */
 export const waitingWords = (run: Pick<RoutineRun, 'state' | 'waitingOn'>): string => (needsYou(run) ? 'Needs you' : 'With manager')
 
-const lastFinished = (routine: Routine): RoutineRun | undefined => routine.runs.find((run) => run.state !== 'queued' && run.state !== 'running')
+const lastFinished = (routine: Pick<Routine, 'runs'>): RoutineRun | undefined => routine.runs.find((run) => run.state !== 'queued' && run.state !== 'running')
+
+/** The server's script-change pause row (`pauseForChange`); once the routine is on again, it was approved. */
+const SCRIPT_PAUSE_RE = /^Paused: .+ (?:changed|is gone) since this automation was enabled\./
+
+/**
+ * A script-change pause the user has answered: the routine is on again (enabling approved the
+ * script) or a newer run followed. Its row stays in the log, drawn as resolved, not failed.
+ */
+export function answeredPause(routine: Pick<Routine, 'on' | 'runs'> | undefined, run: RoutineRun): boolean {
+  if (!routine || run.state !== 'failed' || !SCRIPT_PAUSE_RE.test(run.why ?? run.text)) return false
+  return !!routine.on || (routine.runs?.findIndex((other) => other.id === run.id) ?? -1) > 0
+}
+
+/** An answered pause's line, in place of the server's "review it and enable it again". */
+export const answeredPauseText = (run: RoutineRun): string =>
+  / is gone since /.test(run.why ?? run.text) ? 'Paused: script missing · fixed, resumed' : 'Paused: script changed · approved, resumed'
+
+/** The last finished run failed, and nothing since has answered it: no newer run, no approval of a paused script. */
+export function openFailure(routine: Pick<Routine, 'runs' | 'on'>): RoutineRun | undefined {
+  const last = lastFinished(routine)
+  if (last?.state !== 'failed' || routine.runs[0] !== last) return undefined
+  return answeredPause(routine, last) ? undefined : last
+}
 
 export function attentionOf(routine: Routine, overlaps: readonly Overlap[], now = Date.now()): Attention | null {
   if (routine.pending) return { tone: 'ask', short: 'Waiting for your yes', text: 'Off until you turn it on.', fix: { label: 'Turn on', action: 'turn-on' } }
@@ -208,12 +231,13 @@ export function attentionOf(routine: Routine, overlaps: readonly Overlap[], now 
     const hours = Math.floor((now - Date.parse(running.at)) / 3_600_000)
     return { tone: 'bad', short: `Running for ${hours} hours`, text: `This run started ${hours} hours ago. It may be stuck.`, ...(running.dest.to ? { fix: { label: 'Open its task', action: 'open-task' as const } } : {}) }
   }
-  const last = lastFinished(routine)
   // With its manager it needs nothing from the user; only a card put to them does.
-  if (last && needsYou(last)) {
-    return { tone: 'ask', short: 'Needs you', text: 'A question from its task is waiting for your answer.', ...(last.dest.to ? { fix: { label: 'Open its task', action: 'open-task' as const } } : {}) }
+  const parked = lastFinished(routine)
+  if (parked && needsYou(parked)) {
+    return { tone: 'ask', short: 'Needs you', text: 'A question from its task is waiting for your answer.', ...(parked.dest.to ? { fix: { label: 'Open its task', action: 'open-task' as const } } : {}) }
   }
-  if (last?.state === 'failed') {
+  const last = openFailure(routine)
+  if (last) {
     return { tone: 'bad', short: 'Last run failed', text: last.why ?? 'The last run failed.', fix: routine.canRunNow ? { label: 'Run it again', action: 'run-now' } : last.dest.to ? { label: 'Open its task', action: 'open-task' } : undefined }
   }
   const week = weekOf(routine, now)
@@ -242,7 +266,7 @@ export function rowActions(routine: Routine, phone: boolean): RowActions | null 
   if (routine.pending) return null
   const last = lastFinished(routine)
   if (!last) return null
-  const failed = last.state === 'failed'
+  const failed = last.state === 'failed' && !answeredPause(routine, last)
   if (!failed && phone) return null
   const inFlight = routine.runs.some((run) => run.state === 'running' || run.state === 'queued')
   const rerun = routine.canRunNow && !inFlight

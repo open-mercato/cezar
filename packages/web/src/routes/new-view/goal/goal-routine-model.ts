@@ -4,7 +4,7 @@
  */
 import type { ManagerActionRequest, ManagerMessage } from '@open-mercato/cezar-api-client'
 
-import { needsYou } from '../routines-model'
+import { needsYou, openFailure } from '../routines-model'
 import type { Routine, RoutineRun } from '../routines-source'
 
 export type GoalRoutineState = 'pending' | 'running' | 'queued' | 'with-manager' | 'needs-you' | 'paused' | 'inactive' | 'failed' | 'active'
@@ -45,8 +45,9 @@ export function goalRoutineState(routine: StateInput, inactive = false): GoalRou
   if (!routine.on) return 'paused'
   const live = liveRun(routine)
   if (live) return live.state === 'queued' ? 'queued' : 'running'
+  // An approved script-change pause is answered, as in the routine sheet (#3087).
+  if (openFailure(routine)) return 'failed'
   const last = lastFinishedRun(routine)
-  if (last?.state === 'failed') return 'failed'
   // A parked task is its manager's until a card asks the user (#3090).
   if (last?.state === 'waiting') return needsYou(last) ? 'needs-you' : 'with-manager'
   return 'active'

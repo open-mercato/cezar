@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { prepareStartsAgent, prepareVerdict } from '@open-mercato/cezar-contract';
-import { PREPARE_STDOUT_LIMIT, changedPin, createPrepareExecutor, judgePrepare, pinPrepare, prepareFilesNow, preparePlace, runPrepareProcess, sweepPrepareWorktrees } from './prepare.ts';
+import { PREPARE_STDOUT_LIMIT, changedPin, createPrepareExecutor, itemContext, judgePrepare, pinPrepare, prepareFilesNow, preparePlace, runPrepareProcess, sweepPrepareWorktrees } from './prepare.ts';
 import { ownHostedProcessIdentity } from '../runtime/process-identity.ts';
 import { AutomationStore } from './store.ts';
 import { renderScheduleTask } from './task-template.ts';
@@ -310,6 +310,49 @@ describe('the prompt', () => {
     const scriptData = prompt.match(/界/g)?.join('') ?? '';
     expect(scriptData).not.toBe('');
     expect(Buffer.byteLength(scriptData)).toBeLessThanOrEqual(1_024);
+  });
+
+  it('saves a long output whole and tells the agent where, instead of handing it a list cut in the middle', () => {
+    const lines = Array.from({ length: 400 }, (_, i) => `synthetic-repo#${1000 + i} · new · head${i} · start review`);
+    const outcome = judgePrepare({}, proc(lines.join('\n')));
+    const saved: string[] = [];
+    const save = (text: string) => { saved.push(text); return '/data/runs/receipt-1.script-output.txt'; };
+    const at = { at: '2026-09-14T09:00:00.000Z', trigger: 'schedule' as const, prepared: outcome.context };
+    const prompt = renderScheduleTask({ ...definition, task: { prompt: 'Act on each line:\n{{script.output}}' } } as ScheduleAutomationDefinition, at, { projectName: 'ledger', timeZone: 'UTC', saveFullOutput: save });
+    expect(prompt).toContain('lines omitted');
+    expect(prompt).toContain('SHORTENED');
+    expect(prompt).toContain('The full output (400 lines,');
+    expect(prompt).toContain('is in /data/runs/receipt-1.script-output.txt');
+    expect(saved).toHaveLength(1);
+    for (const line of lines) expect(saved[0]).toContain(line);
+    // Without the placeholder the appended copy is shortened the same way, and says so.
+    const appended = renderScheduleTask({ ...definition, task: { prompt: 'Act on each line.' } } as ScheduleAutomationDefinition, at, { projectName: 'ledger', timeZone: 'UTC', saveFullOutput: save });
+    expect(appended).toContain('is in /data/runs/receipt-1.script-output.txt');
+    // A save that fails still says the copy is partial.
+    const unsaved = renderScheduleTask(definition, at, { projectName: 'ledger', timeZone: 'UTC', saveFullOutput: () => { throw new Error('read-only'); } });
+    expect(unsaved).toContain('SHORTENED');
+    expect(unsaved).toContain('could not be saved');
+  });
+
+  it('saves nothing and adds no notice when the output fits', () => {
+    const outcome = judgePrepare({}, proc('one line of work'));
+    let called = false;
+    const prompt = renderScheduleTask({ ...definition, task: { prompt: '{{script.output}}' } } as ScheduleAutomationDefinition, { at: '2026-09-14T09:00:00.000Z', trigger: 'schedule', prepared: outcome.context }, { projectName: 'ledger', timeZone: 'UTC', saveFullOutput: () => { called = true; return '/x'; } });
+    expect(prompt).not.toContain('SHORTENED');
+    expect(called).toBe(false);
+  });
+
+  it('saves a fan-out item that is larger than the budget whole', () => {
+    const outcome = judgePrepare({ output: 'json', maxOutputKb: 1 }, proc(JSON.stringify([{ key: 'a' }])));
+    const item = { key: 'big', notes: Array.from({ length: 200 }, (_, i) => `note ${i}`) };
+    const context = itemContext(outcome.context, item);
+    expect(context.full).toBe(JSON.stringify(item, null, 2));
+    const saved: string[] = [];
+    const prompt = renderScheduleTask({ ...definition, task: { prompt: 'Handle {{item.key}}.' } } as ScheduleAutomationDefinition, { at: '2026-09-14T09:00:00.000Z', trigger: 'schedule', prepared: context }, { projectName: 'ledger', timeZone: 'UTC', saveFullOutput: (text) => { saved.push(text); return '/data/item.txt'; } });
+    expect(prompt).toContain('is in /data/item.txt');
+    expect(JSON.parse(saved[0]!)).toEqual(item);
+    // A small item carries no stale copy of the whole round's output.
+    expect(itemContext({ ...outcome.context, full: 'whole round' }, { key: 'small' }).full).toBeUndefined();
   });
 
   it('accepts script placeholders only on a prepare automation', () => {

@@ -11244,6 +11244,7 @@ export function createAppParts(deps: ServerDeps) {
     report: (input) => managerEngine.reportAutomationRun(input),
     goalOf: (projectId, automationId) => managerEngine.goalServing(projectId, automationId),
     reportGoal: (input) => managerEngine.reportGoalRoutineRun(input),
+    followWait: (managerId, projectId, run) => { managerEngine.followRoutineWait(managerId, projectId, run); },
     unlink: (automationId) => {
       try {
         const automation = project.automationStore.setReport(automationId, undefined);
