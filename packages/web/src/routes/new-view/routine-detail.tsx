@@ -27,13 +27,8 @@ import { ScriptReview, scriptReviewBlocked, scriptReviewOf } from '@/routes/auto
 
 import { useWorkspaceGoals } from './goals-source'
 import { useNewViewPhone } from './new-view-shell'
-<<<<<<< HEAD
-import { ASK_EVERY, REPORT_WORDS, askEvery, distinctRuns, isQuiet, runLog, scheduleOf, schedulesOf, taskEvery, weekLine, type Attention, type When } from './routines-model'
-import { automationSettingsPath, newRoutinePath, routinePath, workflowPath, workspaceChatPath } from './paths'
-=======
 import { answeredPauseText, ASK_EVERY, REPORT_WORDS, answeredPause, askEvery, distinctRuns, isQuiet, openFailure, runLog, scheduleOf, schedulesOf, taskEvery, weekLine, type Attention, type When } from './routines-model'
-import { automationSettingsPath, newRoutinePath, routinePath, workspaceChatPath } from './paths'
->>>>>>> 3792d6f (fix(web): drop a routine's failure banner once a run answers it (#3087))
+import { automationSettingsPath, newRoutinePath, routinePath, workflowPath, workspaceChatPath } from './paths'
 import { PickSelect, RunStrip, cut } from './routines-page'
 import { RunNowButton } from './run-now-button'
 import { RoutinePrepareEditor, useRoutineRunLog, useRoutineScript, useRoutineScriptFiles } from './routine-script'
@@ -262,11 +257,7 @@ function RoutineDetail({ workspace, data, routine, actions, attention, editActio
             }}>{armed === 'delete-originals' ? 'Press again to delete them' : 'Delete the originals'}</Button>
           </p>
         ) : null}
-<<<<<<< HEAD
-        {routine.pausedWithGoal ? <p className="text-meta text-muted-foreground">Paused with its goal. Reopening the goal offers to resume it.</p> : routine.pending || scriptMode && !routine.on ? (
-=======
-        {routine.pausedWithGoal ? <p className="text-meta text-muted-foreground">Paused with its goal. Reopening the goal offers to resume it.</p> : (routine.pending || held) && !approveInCost ? (
->>>>>>> 3792d6f (fix(web): drop a routine's failure banner once a run answers it (#3087))
+        {routine.pausedWithGoal ? <p className="text-meta text-muted-foreground">Paused with its goal. Reopening the goal offers to resume it.</p> : routine.pending || held ? (
           <p className="flex flex-wrap items-center gap-2 text-ui">
             {routine.pending ? 'Off until you say yes.' : 'Paused.'}
             <Button size="sm" variant={armed === 'enable' ? 'contrast' : 'primary'} disabled={actions.busy || !canApprove} onClick={() => {
@@ -302,12 +293,7 @@ function RoutineDetail({ workspace, data, routine, actions, attention, editActio
             </>
           )}
           <span className="flex-1" />
-<<<<<<< HEAD
-          {canRun ? <RunNowButton routine={routine} actions={actions} variant="sheet" /> : null}
-=======
           {canRun ? <RunNowButton routine={routine} actions={actions} variant="sheet" onStarted={rerun} /> : null}
-          <RowMenu label={`More actions for “${routine.title}”`} title={routine.title} items={menuItems} open={menuOpen} onOpenChange={setMenuOpen} reveal={null} triggerSlot="routine-sheet-menu-trigger" />
->>>>>>> 3792d6f (fix(web): drop a routine's failure banner once a run answers it (#3087))
           <Button size="sm" variant={armed === 'delete' ? 'destructive' : 'ghost'} disabled={actions.busy} onClick={() => {
             if (armed !== 'delete') return setArmed('delete')
             setArmed(null)
@@ -595,19 +581,8 @@ function Runs({ routine, workspace, canRun }: { routine: Routine; workspace: Man
             <span className="min-w-[92px] shrink-0 text-xs text-muted-foreground">{when(run.at)}</span>
             {run.manual ? <span data-slot="routine-run-manual" className="shrink-0 rounded-full border border-border px-1.5 text-xs text-muted-foreground">Manual</span> : null}
             <span className={cn('min-w-0 flex-1 truncate', isQuiet(run) && 'text-muted-foreground')}>
-<<<<<<< HEAD
-              {run.said ? words(run.said) : run.text}
-              {isQuiet(run) ? null : <span className="block truncate text-xs text-muted-foreground">{run.dest.reference ? (run.dest.reference.kind === 'PR' ? 'Pull request' : 'Issue') : run.dest.label}</span>}
-=======
               {resolved ? answeredPauseText(run) : run.said ? words(run.said) : run.text}
-              {isQuiet(run) ? null : (
-                <span className="flex min-w-0 text-xs text-muted-foreground">
-                  <span className="truncate">{run.dest.reference ? (run.dest.reference.kind === 'PR' ? 'Pull request' : 'Issue') : run.dest.label}</span>
-                  {/* Its own slot, so a long destination never hides the cost. */}
-                  {run.tokens ? <span data-slot="routine-run-tokens" className="shrink-0 whitespace-pre"> · {formatTokensK(run.tokens)} tokens</span> : null}
-                </span>
-              )}
->>>>>>> 3792d6f (fix(web): drop a routine's failure banner once a run answers it (#3087))
+              {isQuiet(run) ? null : <span className="block truncate text-xs text-muted-foreground">{run.dest.reference ? (run.dest.reference.kind === 'PR' ? 'Pull request' : 'Issue') : run.dest.label}</span>}
             </span>
           </div>
           {run.dest.reference && !mentions(run.said ?? run.text, run.dest.reference.number) ? <span className="relative z-10 inline-flex"><RunReferenceChip reference={run.dest.reference} title={routine.title} /></span> : null}
