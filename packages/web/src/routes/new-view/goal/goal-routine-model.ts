@@ -4,6 +4,7 @@
  */
 import type { ManagerActionRequest, ManagerMessage } from '@open-mercato/cezar-api-client'
 
+import { openFailure } from '../routines-model'
 import type { Routine, RoutineRun } from '../routines-source'
 
 export type GoalRoutineState = 'pending' | 'running' | 'queued' | 'paused' | 'inactive' | 'failed' | 'active'
@@ -42,7 +43,8 @@ export function goalRoutineState(routine: StateInput, inactive = false): GoalRou
   if (!routine.on) return 'paused'
   const live = liveRun(routine)
   if (live) return live.state === 'queued' ? 'queued' : 'running'
-  return lastFinishedRun(routine)?.state === 'failed' ? 'failed' : 'active'
+  // An approved script-change pause is answered, as in the routine sheet (#3087).
+  return openFailure(routine) ? 'failed' : 'active'
 }
 
 /** The one visible button; Pause, Edit schedule, Remove and Open in Routines stay in the ⋯ menu. */

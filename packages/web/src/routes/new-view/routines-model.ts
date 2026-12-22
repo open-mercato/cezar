@@ -170,13 +170,13 @@ export interface Overlap {
   goalId: string | null
 }
 
-export const lastFinished = (routine: Routine): RoutineRun | undefined => routine.runs.find((run) => run.state !== 'queued' && run.state !== 'running')
+const lastFinished = (routine: Pick<Routine, 'runs'>): RoutineRun | undefined => routine.runs.find((run) => run.state !== 'queued' && run.state !== 'running')
 
 /** The server's script-change pause row (`pauseForChange`); once the routine is on again, it was approved. */
 const SCRIPT_PAUSE_RE = /^Paused: .+ (?:changed|is gone) since this automation was enabled\./
 
 /** The last finished run failed, and nothing since has answered it: no newer run, no approval of a paused script. */
-export function openFailure(routine: Routine): RoutineRun | undefined {
+export function openFailure(routine: Pick<Routine, 'runs' | 'on'>): RoutineRun | undefined {
   const last = lastFinished(routine)
   if (last?.state !== 'failed' || routine.runs[0] !== last) return undefined
   return routine.on && SCRIPT_PAUSE_RE.test(last.why ?? '') ? undefined : last
