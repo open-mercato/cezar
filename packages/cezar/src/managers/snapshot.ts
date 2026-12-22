@@ -8,7 +8,7 @@ import type {
   ManagerSnapshotTask,
   ManagerTaskReportState,
 } from '@open-mercato/cezar-contract';
-import { deriveTaskState, questionSummary, taskAskRecordSchema } from '@open-mercato/cezar-contract';
+import { deriveTaskState, questionSummary, taskAskRecordSchema, type TaskAskRecord } from '@open-mercato/cezar-contract';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
@@ -281,14 +281,19 @@ export interface TaskEvent {
  * else the dispatch Guard's. `asks` is read defensively: older records have none.
  */
 export function openTaskAskId(run: RunRecord): string | undefined {
+  const open = openTaskAsk(run);
+  return open ? open.cardId ?? open.requestId : run.dispatch?.pendingAsk?.requestId;
+}
+
+/** The newest open `RunRecord.asks` entry: the question card a waiting task is parked on. */
+export function openTaskAsk(run: RunRecord): TaskAskRecord | undefined {
   const asks = (run as { asks?: unknown }).asks;
-  if (Array.isArray(asks)) {
-    for (let index = asks.length - 1; index >= 0; index -= 1) {
-      const parsed = taskAskRecordSchema.safeParse(asks[index]);
-      if (parsed.success && !parsed.data.closed) return parsed.data.cardId ?? parsed.data.requestId;
-    }
+  if (!Array.isArray(asks)) return undefined;
+  for (let index = asks.length - 1; index >= 0; index -= 1) {
+    const parsed = taskAskRecordSchema.safeParse(asks[index]);
+    if (parsed.success && !parsed.data.closed) return parsed.data;
   }
-  return run.dispatch?.pendingAsk?.requestId;
+  return undefined;
 }
 
 /** Pure, so the live listener, the boot sweep and the watch agree on what one event is. */

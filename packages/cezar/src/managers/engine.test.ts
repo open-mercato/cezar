@@ -8192,11 +8192,16 @@ describe('ManagerEngine', () => {
         await engine.update(id, { followUp: false });
         await engine.createTask(id, { projectId: 'alpha', task: 'Fix the parser', goalId: goal.id });
         const root = run({ id: 'new-run', title: 'Fix the parser' });
-        const child = run({ id: 'child', title: 'Write the tests', status: 'waiting', waitingSince: later(1), dispatch: { parentRunId: 'new-run', rootRunId: 'new-run' } } as Partial<RunRecord> & { id: string });
+        const questions = [{ header: 'Scope', question: 'Cover the edge cases too?', options: [{ label: 'Yes' }, { label: 'No' }] }];
+        const child = run({ id: 'child', title: 'Write the tests', status: 'waiting', askParked: true, waitingSince: later(1), asks: [{ requestId: 'q1', askedAt: later(1), questions }], dispatch: { parentRunId: 'new-run', rootRunId: 'new-run' } } as Partial<RunRecord> & { id: string });
         runs = [root, child];
         engine.taskChanged('alpha', dataDir(), child, (runId) => runs.find((candidate) => candidate.id === runId));
 
-        expect(goalCards(goals, id, goal.id)).toEqual([expect.objectContaining({ taskReport: { projectId: 'alpha', runId: 'child', state: 'needs-you', rootRunId: 'new-run', title: 'Write the tests' } })]);
+        // The child's question is answerable right in the goal chat; the answer goes back to the child.
+        expect(goalCards(goals, id, goal.id)).toEqual([expect.objectContaining({
+          taskReport: { projectId: 'alpha', runId: 'child', state: 'needs-you', rootRunId: 'new-run', title: 'Write the tests' },
+          ask: { about: [{ task: 'alpha/child', ask: 'q1' }], questions },
+        })]);
         expect(cards(id)).toEqual([expect.objectContaining({ taskReport: expect.objectContaining({ runId: 'child', goal: { id: goal.id, title: 'Ship the parser' } }) })]);
       });
 
@@ -8499,7 +8504,8 @@ describe('ManagerEngine', () => {
       engine.taskChanged('alpha', dataDir(), child({ status: 'waiting', waitingSince: later(3) }), () => root);
       expect(cards(id).map((message) => [message.taskReport, message.text])).toEqual([[
         { projectId: 'alpha', runId: 'child', state: 'needs-you', rootRunId: 'new-run' },
-        '[[task:alpha/child]]\n\n**Needs you (dispatched under "Big refactor"): waiting for your reply**',
+        // Follow-ups are off: nobody would act on a quiet line, so the wait stays the user's.
+        '[[task:alpha/child]]\n\n**Needs you (dispatched under "Big refactor"): its turn ended without a question, and its manager won\'t follow up.**',
       ]]);
       engine.taskChanged('alpha', dataDir(), { ...root, status: 'done', finishedAt: later(4) }, () => undefined);
       expect(cards(id).map((message) => message.taskReport?.state)).toEqual(['needs-you', 'done']);
@@ -8657,7 +8663,7 @@ describe('ManagerEngine', () => {
       backend.open[0]?.finish();
       await vi.waitFor(() => expect(backend.specs).toHaveLength(2), { timeout: 5_000 });
       await settled(engine);
-      expect(prompts()[1]).toContain('[[task:alpha/new-run]] "Task new-run": Needs you: waiting for your reply');
+      expect(prompts()[1]).toContain('[[task:alpha/new-run]] "Task new-run": Waiting: its turn ended without a question for you.');
       expect(store.state(id).followups).toEqual([]);
     });
 
