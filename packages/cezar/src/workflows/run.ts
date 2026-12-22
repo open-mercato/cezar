@@ -219,6 +219,11 @@ import { MIN_SECRET_LEN } from '../core/secret-redaction.ts';
 import { track } from '../telemetry.ts';
 import { skillLabel, taskOriginOf, workflowLabel, type TaskOrigin } from '../feature-telemetry.ts';
 import { UiEventSink } from '../runs/ui-event-sink.ts';
+<<<<<<< HEAD
+=======
+import { automationIdOf, finalAssistantText } from '../managers/automation-reports.ts';
+import { isUnmarkedWait, UNMARKED_TURN_NUDGE, unmarkedTurnAsk } from './unmarked-turn.ts';
+>>>>>>> 2d879a9 (fix(tasks): send a routine task's wait to its manager as a question card (#3090))
 import { outsideRelayScope } from '../relay/scope.ts';
 import type { UiEvent } from '../core/ui-events.ts';
 import {
@@ -12441,6 +12446,108 @@ export class RunManager {
     return true;
   }
 
+<<<<<<< HEAD
+=======
+  /**
+   * Whether a manager follows this run right now, so its chat has no reader. Followed means the
+   * server's probe says so (managers on, a follow on the run or its root); `startedByManager`
+   * alone is not enough (an unfollowed task, `CEZ_MANAGERS=0`, a headless run). A dispatched
+   * subtask answers to its parent task, never to the manager.
+   */
+  private isManagedRun(run: RunRecord): boolean {
+    if (run.dispatch?.parentRunId !== undefined || isReadOnlyRun(run)) return false;
+    try {
+      return this.followedProbe?.(run.id) === true;
+    } catch {
+      return false;
+    }
+  }
+
+  private isManagedRunId(runId: string): boolean {
+    const run = this.store.getRun(runId);
+    return run !== undefined && this.isManagedRun(run);
+  }
+
+  /** Server wiring: answers whether any manager follows the run (spec 2026-10-31-managers § Followed tasks). */
+  setFollowedProbe(probe: ((runId: string) => boolean) | undefined): void {
+    this.followedProbe = probe;
+  }
+
+  /**
+   * A managed run's turn would park `waiting` on prose alone. Both turn-end handlers call this
+   * after every marker, the autonomous nudge and the compaction continue had their say: the first
+   * time it nudges the agent to finish or ask (`continued`), the second time it hands back a card
+   * the caller parks on exactly like a `CEZ:ASK`, so the manager hears a question it can relay.
+   *
+   * Inert for a session that takes no messages (one-shot print mode, Cursor): its turn end is its
+   * end, so it settles as before instead of parking on a card. The safety brakes (continue budget,
+   * empty-turn breaker, supervised cap) skip the nudge and go straight to the card.
+   */
+  private settleUnmarkedTurn(runId: string, state: ActiveRun, stepId: string, lastText: string): { continued: boolean; ask: AskRequest | null } {
+    const none = { continued: false, ask: null };
+    const run = this.store.getRun(runId);
+    const session = state.session;
+    if (!run || !session?.open || state.cancelled || session.acceptsMessages === false || state.readOnly) return none;
+    if (!this.isManagedRun(run) && !this.isRoutineRun(run)) return none;
+    if (!state.unmarkedNudged) {
+      state.unmarkedNudged = true;
+      const supervising = this.supervisedChildCount(runId) > 0;
+      const braked = !this.hasContinueBudget(state, supervising) || (state.emptyTurnStreak ?? 0) >= MAX_CONSECUTIVE_EMPTY_TURNS;
+      if (!braked) {
+        // A session that refuses the nudge cannot take the card's answer either.
+        if (!session.sendMessage([{ type: 'text', text: UNMARKED_TURN_NUDGE }])) return none;
+        this.store.appendEvent(runId, {
+          type: 'note',
+          stepId,
+          message: `turn ended without finishing or asking — asked the agent to finish, raise a question card, or keep working (${this.spendContinue(state, supervising)})`,
+        });
+        return { continued: true, ask: null };
+      }
+    }
+    this.store.appendEvent(runId, { type: 'note', stepId, message: 'turn ended without finishing or asking — raised a question for the manager instead of waiting in the chat' });
+    return { continued: false, ask: unmarkedTurnAsk(unmarkedExcerpt(lastText)) };
+  }
+
+  /**
+   * A run a routine launched, answering to no parent task: nobody reads its chat, so its waits go to
+   * the routine's manager (the report or goal link, else the workspace connected to the project) as
+   * a card. With no manager at all the card still shows it as a question rather than a bare wait.
+   */
+  private isRoutineRun(run: RunRecord): boolean {
+    return automationIdOf(run) !== undefined && run.dispatch?.parentRunId === undefined && !isReadOnlyRun(run);
+  }
+
+  /**
+   * Tasks parked on prose before this rule existed (or before a manager followed them): each managed
+   * one gets the same question card a live unmarked turn would, so its manager hears a question it
+   * can relay and the answer resumes it. Idempotent: a wait with a card is no longer unmarked.
+   */
+  surfaceUnmarkedWaits(only?: string): number {
+    if (this.disposed || trialMode()) return 0;
+    let raised = 0;
+    const runs = only === undefined ? this.store.listRuns() : [this.store.getRun(only)].filter((run): run is RunRecord => run !== undefined);
+    for (const run of runs) {
+      if (!isUnmarkedWait(run) || (!this.isManagedRun(run) && !this.isRoutineRun(run))) continue;
+      const state = this.active.get(run.id);
+      const live = state?.session?.open === true && state.session.acceptsMessages !== false && !state.cancelled;
+      // Only a wait an answer can reach: a live session, or an idle park a message reopens.
+      if (!live && !(isIdleParked(run) && !this.active.has(run.id))) continue;
+      const ask = unmarkedTurnAsk(unmarkedExcerpt(finalAssistantText(this.dataDir, run.id) ?? ''));
+      const stepId = live ? state?.currentStepId : undefined;
+      const sink: UiEventSink = live && stepId ? this.makeUiSink(run.id, stepId) : new UiEventSink({
+        persist: (event) => this.store.appendEvent(run.id, event),
+        emitLive: (event) => this.store.emitEphemeral(run.id, event),
+      });
+      const attentionRequest = this.recordAsk(run.id, sink, ask);
+      if (live) state!.askPark = 'waiting';
+      this.store.updateRun(run.id, { attentionRequest, ...(live ? { askParked: true } : {}) });
+      this.store.appendEvent(run.id, { type: 'note', message: 'waiting without a question — raised one for the manager' });
+      raised += 1;
+    }
+    return raised;
+  }
+
+>>>>>>> 2d879a9 (fix(tasks): send a routine task's wait to its manager as a question card (#3090))
   private armIdleTimer(runId: string, state: ActiveRun): void {
     this.clearIdleTimer(state);
     const timeoutMinutes = this.semaphore.idleTimeoutMinutes();
