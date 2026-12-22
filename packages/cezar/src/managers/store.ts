@@ -114,6 +114,8 @@ const stateSchema = z
       notifyTurns: z.array(z.string()).optional(),
       /** Ledgers of waits that asked nothing and got a follow-up turn: the manager handles them, not the user. */
       handedOff: z.array(z.string()).optional(),
+      /** A routine's wait its linked manager took up: only waits post here, its settles arrive as routine reports. */
+      waitsOnly: z.boolean().optional(),
     })).catch({}),
     /** Tasks it created, `<projectId>/<runId>` → when: kept past an unfollow (the Tasks table's manager facet). */
     created: z.record(z.string(), z.string()).catch({}),

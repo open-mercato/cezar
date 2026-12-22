@@ -3640,16 +3640,17 @@ export class ManagerEngine {
   }
 
   /** `at` bounds what it hears: a follow reports what happens after it, never history. */
-  private recordFollow(id: string, projectId: string, runId: string, at: string, created: boolean): void {
+  private recordFollow(id: string, projectId: string, runId: string, at: string, created: boolean, waitsOnly = false): void {
     if (!this.deps.store.get(id)) return;
     this.deps.store.updateState(id, (state) => {
       const key = followKey(projectId, runId);
       const kept = Object.entries(state.follows).filter(([other]) => other !== key)
         .sort(([, a], [, b]) => msOf(a.at) - msOf(b.at)).slice(-(FOLLOW_LIMIT - 1));
-      // Re-following keeps the entry whole: its `turns` bound must not reset.
+      // Re-following keeps the entry whole: its `turns` bound must not reset. A real follow hears everything.
+      const { waitsOnly: _waitsOnly, ...prior } = state.follows[key] ?? { at };
       return {
         ...state,
-        follows: Object.fromEntries([...kept, [key, { ...state.follows[key], at: state.follows[key]?.at ?? at, ...(created ? { created } : {}) }]]),
+        follows: Object.fromEntries([...kept, [key, { ...prior, at: prior.at ?? at, ...(created ? { created } : {}), ...(waitsOnly ? { waitsOnly } : {}) }]]),
         ...(created ? { created: withCreated(state.created, key, at) } : {}),
       };
     });
@@ -3705,6 +3706,32 @@ export class ManagerEngine {
   }
 
   /**
+   * A routine's task waits on someone: the manager it reports to follows it from that wait on, so the
+   * wait reaches the chat with its card and ask id whatever the report mode (unmarked-turn.ts). With no
+   * linked manager, the workspace connected to the project takes it. True when a follow was added.
+   */
+  followRoutineWait(linkedManagerId: string | undefined, projectId: string, run: RunRecord): boolean {
+    if (this.disposed || trialMode()) return false;
+    const linked = linkedManagerId ? this.deps.store.get(linkedManagerId) : undefined;
+    const viaLink = linked !== undefined && connectedTo(linked, projectId);
+    const manager = viaLink ? linked : this.workspaceFor(projectId);
+    if (!manager) return false;
+    if (followsIn(this.deps.store.state(manager.id).follows, projectId, run.id)) return false;
+    const event = taskEventOf(projectId, run);
+    if (event?.state !== 'needs-you') return false;
+    // The linked manager already hears the run's outcome as a routine report, in the mode the user picked.
+    this.recordFollow(manager.id, projectId, run.id, event.at, false, viaLink);
+    return true;
+  }
+
+  /** The workspace a project belongs to: an active one naming it first, then one connected to every project. */
+  private workspaceFor(projectId: string): Manager | undefined {
+    const connected = this.deps.store.list().filter((manager) => connectedTo(manager, projectId));
+    const rank = (manager: Manager) => (this.inactive(manager.id) ? 2 : 0) + (manager.projects === 'all' ? 1 : 0);
+    return [...connected].sort((a, b) => rank(a) - rank(b))[0];
+  }
+
+  /**
    * Whether this task's current wait was handed to a manager: a follow-up turn was queued for that very
    * wait (`handedOff`). Only then is a wait that asks nothing off For you, the badge and push; a wait no
    * turn took stays the user's, whatever the gates say later.
@@ -3753,6 +3780,7 @@ export class ManagerEngine {
           : rootId !== run.id && event.state === 'needs-you' ? followKey(projectId, rootId) : undefined;
         const follow = key ? follows[key] : undefined;
         if (!key || !follow || msOf(event.at) < msOf(follow.at)) continue;
+        if (follow.waitsOnly && event.state !== 'needs-you') continue;
         try {
           this.postTaskEvent(manager, projectId, dataDir, run, event, key, rootId !== run.id ? getRun(rootId) ?? { id: rootId } : undefined);
         } catch (error) {
