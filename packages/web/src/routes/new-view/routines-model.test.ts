@@ -229,6 +229,13 @@ describe('row actions', () => {
     expect(rowActions(automation('a', { runs: [run('running', 0), run('failed', 1)] }), false)).toMatchObject({ failed: true, rerun: false })
   })
 
+  it('treats an answered script-change pause as settled, not failed', () => {
+    const why = 'Paused: ~scripts/sample/gate.mts changed since this automation was enabled. Review the new script and enable it again.'
+    expect(rowActions(automation('a', { on: true, runs: [run('failed', 1, { why })] }), false)).toEqual({ failed: false, rerun: true })
+    expect(rowActions(automation('a', { on: true, runs: [run('failed', 1, { why })] }), true)).toBeNull()
+    expect(rowActions(automation('a', { on: false, runs: [run('failed', 1, { why })] }), false)).toMatchObject({ failed: true })
+  })
+
   it('has nothing before the first finished run or while it waits for a yes', () => {
     expect(rowActions(automation('a'), false)).toBeNull()
     expect(rowActions(automation('a', { pending: true, runs: [run('failed', 1)] }), false)).toBeNull()

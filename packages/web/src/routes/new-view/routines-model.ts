@@ -255,7 +255,7 @@ export function rowActions(routine: Routine, phone: boolean): RowActions | null 
   if (routine.pending) return null
   const last = lastFinished(routine)
   if (!last) return null
-  const failed = last.state === 'failed'
+  const failed = last.state === 'failed' && !answeredPause(routine, last)
   if (!failed && phone) return null
   const inFlight = routine.runs.some((run) => run.state === 'running' || run.state === 'queued')
   const rerun = routine.canRunNow && !inFlight
