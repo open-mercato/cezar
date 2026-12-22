@@ -86,7 +86,24 @@ export function scheduleLine(routine: Pick<Routine, 'when' | 'nextRunAt' | 'pend
   if (routine.pending) return `${routine.when} · after approval`
   if (blockedByInactive(routine, inactive)) return `${routine.when} · not while the workspace is inactive`
   if (!routine.on) return `${routine.when} · not scheduled`
-  return routine.nextRunAt ? `${routine.when} · next ${shortTime(routine.nextRunAt, now)}` : routine.when
+  if (!routine.nextRunAt) return routine.when
+  if (nextRunDue(routine.nextRunAt, now)) return `${routine.when} · due now`
+  return `${routine.when} · next ${shortTime(routine.nextRunAt, now)}`
+}
+
+/** A slot that already came due is starting (or its refresh is on the way), never "next" in the past.
+ *  A malformed date is not due. */
+export function nextRunDue(nextRunAt: string, now: Date = new Date()): boolean {
+  const due = Date.parse(nextRunAt)
+  return Number.isFinite(due) && due <= now.getTime()
+}
+
+/** The routine sheet's status line: "Next run: Tue 14:00", "Next run: due now", or plain "On" for a malformed date. */
+export function nextRunStatus(nextRunAt: string, now: Date = new Date()): string {
+  if (nextRunDue(nextRunAt, now)) return 'Next run: due now'
+  const at = new Date(nextRunAt)
+  if (!Number.isFinite(at.getTime())) return 'On'
+  return `Next run: ${at.toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}`
 }
 
 /** A pending `add-job` card filed under this goal (#2761 gave the card its goal). */

@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import type { ManagerMessage } from '@open-mercato/cezar-api-client'
 
 import type { Routine, RoutineRun } from '../routines-source'
-import { goalJobProposals, goalRoutinePrimary, goalRoutineState, goalRoutineStatus, scheduleLine, shortTime } from './goal-routine-model'
+import { goalJobProposals, goalRoutinePrimary, goalRoutineState, goalRoutineStatus, nextRunDue, nextRunStatus, scheduleLine, shortTime } from './goal-routine-model'
 
 const run = (state: RoutineRun['state'], at = '2026-12-11T08:00:00.000Z'): RoutineRun => ({ id: `${state}-${at}`, at, state, text: state, dest: { label: 'task', to: '/w/tasks/shop/r1' } })
 const routine = (over: Partial<Routine> = {}): Routine => ({
@@ -51,6 +51,21 @@ describe('goal routine state and its one action', () => {
     expect(scheduleLine(routine({ nextRunAt: next.toISOString() }), now)).toBe(`Every hour · next ${next.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`)
     expect(scheduleLine(routine({ on: false }), now)).toBe('Every hour · not scheduled')
     expect(scheduleLine(routine({ pending: true }), now)).toBe('Every hour · after approval')
+  })
+
+  it('never shows a slot that already came due as "next"', () => {
+    const now = new Date('2026-12-11T12:30:00')
+    expect(scheduleLine(routine({ nextRunAt: new Date('2026-12-11T12:00:00').toISOString() }), now)).toBe('Every hour · due now')
+    expect(scheduleLine(routine({ nextRunAt: now.toISOString() }), now)).toBe('Every hour · due now')
+  })
+
+  it('the sheet’s status line shares the due rule, and a malformed date is not due', () => {
+    const now = new Date('2026-12-11T12:30:00')
+    const next = new Date('2026-12-11T14:00:00')
+    expect(nextRunDue('not-a-date', now)).toBe(false)
+    expect(nextRunStatus('not-a-date', now)).toBe('On')
+    expect(nextRunStatus(new Date('2026-12-11T12:00:00').toISOString(), now)).toBe('Next run: due now')
+    expect(nextRunStatus(next.toISOString(), now)).toBe(`Next run: ${next.toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}`)
   })
 })
 

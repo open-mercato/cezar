@@ -35,6 +35,7 @@ import { RowMenu, type RowMenuItem } from './row-menu'
 import { RoutinePrepareEditor, useRoutineRunLog, useRoutineScript, useRoutineScriptFiles } from './routine-script'
 import { RoutineScriptCard } from './routine-scripts-ui'
 import { formatTokensK, RoutineCostSection } from './routine-cost'
+import { nextRunStatus } from './goal/goal-routine-model'
 import { RoutineSteps, stepSkills } from './routine-steps'
 import { editableWhen, everyText, jobSchedule, projectWorkflows, routineKeys, type GoalLinkable, type Routine, type RoutineActions, type RoutineReport, type RoutineRun, type RunReference, type WorkspaceRoutines } from './routines-source'
 
@@ -230,7 +231,7 @@ function RoutineDetail({ workspace, data, routine, actions, attention, editActio
     ? automationSettingsPath(routine.source.projectId, routine.source.automationId)
     : workspaceChatPath(workspace.id)
   const status = routine.pending ? null : routine.on
-    ? routine.nextRunAt ? `Next run: ${new Date(routine.nextRunAt).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}` : routine.source.kind === 'job' ? `On · ${routine.when.toLowerCase()}` : 'On'
+    ? routine.nextRunAt ? nextRunStatus(routine.nextRunAt) : routine.source.kind === 'job' ? `On · ${routine.when.toLowerCase()}` : 'On'
     : 'Paused'
   const lastTask = routine.runs.find((run) => run.dest.to)?.dest.to
   // A run started from here answers the failure at once, before the new run is listed.
@@ -301,7 +302,7 @@ function RoutineDetail({ workspace, data, routine, actions, attention, editActio
               </label>
             ) : null}
           </p>
-        ) : <p className="text-meta text-muted-foreground">{status}</p>}
+        ) : <p data-slot="routine-status" className="text-meta text-muted-foreground">{status}</p>}
         {shownAttention && shownAttention.tone !== 'ask' ? (
           <div data-slot="routine-attention" className={cn('flex items-center gap-2.5 rounded-lg px-3 py-2 text-meta', shownAttention.tone === 'bad' ? 'bg-danger-strong/12' : 'bg-pending/12')}>
             <AlertTriangleIcon className="size-3.5 shrink-0" aria-hidden="true" />
