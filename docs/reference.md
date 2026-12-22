@@ -378,6 +378,7 @@ steps:
     # model: opus                # optional per-step model override
     # runner: codex              # optional per-step backend: claude · codex · junie · opencode · pi
     # allowedTools: [Read, Edit, Write, Grep, Glob, Bash]
+    # timeoutMs: 5400000         # optional time limit for this agent step (90 min of silence; 0 = none)
   - id: verify
     name: Verify
     command: "npm test"          # a check step: exit 0 passes
@@ -488,6 +489,45 @@ back like any other failure. See [browser and mobile e2e as a verification
 step](e2e-verification.md) for the worked chains, including an independent QA
 exploration as the gate.
 
+### Agent step time limit
+
+An agent step that is not the workflow's last step runs under a time limit:
+**30 minutes** without any output unless you say otherwise, on every backend,
+with a hard ceiling of 8x that limit (4 hours at the default) behind it, so a
+step that never stops streaming is still bounded. On the Claude Code and
+OpenCode backends the silence window counts only while a turn is in flight: it
+stops between turns (a step parked on `CEZ:MONITORING` or `CEZ:ASK`) and while
+a question or permission card waits for someone who can answer it, and the
+ceiling keeps running. A step that needs longer (a
+slow test suite, monitoring sub-agents, a skill that does several things in
+one go) does not have to be split - raise its limit instead:
+
+1. `timeoutMs` on the step in the workflow YAML (above) wins;
+2. otherwise `"agentTimeoutMs"` in `.ai/cezar/config.json` applies to every
+   agent step in the repo;
+3. otherwise the built-in 30 minutes.
+
+Both take milliseconds, at most 24 hours (`86400000`); the ceiling is always
+8x the value you set. `0` removes both bounds and leaves the step bounded only
+by the idle timer - which does not run while the agent is actively working or
+monitoring, so `0` does not guarantee an inactivity bound in those states.
+On a check step (`command`) the same field bounds the command instead, and must
+be positive (see above). An agent that is the workflow's final step is
+interactive and never had a time limit: its session stays open for follow-ups
+and the idle timer closes it.
+
+The workspace stall watchdog (`resources.stallTimeoutMinutes` in
+`~/.cezar/config.json`, default 10 minutes, six times that while a tool call is
+open) counts silence separately and restarts a silent agent once. A longer
+`timeoutMs` does not move it: for a step that stays silent longer than that,
+raise the watchdog too.
+
+When the limit fires, the step fails with `... timed out after Nm without any
+output and was killed` (or `... timed out after Nh and was killed` at the
+ceiling). Anything the agent committed before that stays on the task's
+`cez/<id8>` branch in its worktree - `git log <base>..cez/<id8>` lists it, and
+**Continue** resumes the same session from there.
+
 Prefer skills over steps? A workflow can also be written in the portable
 shorthand — an ordered list of skill names, each becoming one agent step:
 
@@ -540,7 +580,7 @@ whose counter never resets within a run, so every run is finite.
 | --- | --- | --- |
 | `start` / `end` | `next` / — (`status: success\|failed`) | — |
 | `loop` (`max`) | `repeat`, `exhausted` | `iteration`, `max` |
-| `agent` (`prompt`, `skill`, `runner`, `model`, `session.continue`, `verdicts`; after a fork also `review`, `budgetUsd`) | `done`, `failed` — or one port per verdict | `summary`, `verdict`, `costUsd` (a fork branch: `runId`, `status`, `summary`) |
+| `agent` (`prompt`, `skill`, `runner`, `model`, `session.continue`, `verdicts`, `timeoutMs`; after a fork also `review`, `budgetUsd`) | `done`, `failed` — or one port per verdict | `summary`, `verdict`, `costUsd` (a fork branch: `runId`, `status`, `summary`) |
 | `check` (`command`, optional `timeoutMs` — default 30 min, then the check and its process group are killed; a background process still holding the output 5 s after bash exits gets the group killed, so no such daemon outlives the node — and `retryOn`, the exit codes a loop retries) | `pass`, `fail` | `exitCode`, `output` |
 | `gate.human` (`message`, `timeoutMs?`) | `approve`, `reject` (+`timeout`) | `comment` (the reply text) |
 | `ask-user` (`question`, `options?`, `timeoutMs?`) | `answered` (+`timeout`) | `answer` |
@@ -1092,6 +1132,7 @@ never blocks startup; configured lifecycle transitions pause on malformed config
                              // Gemini), else no model call: the task keeps its heuristic title
                              // (a branch under `branchNaming` is still named on the default model)
   "baseBranch": "develop",   // branch worktrees fork from + PRs target (also settable in the Git tab)
+  "agentTimeoutMs": 5400000, // time limit per agent step in ms (default 30 min of silence; 0 = none; a step's timeoutMs wins)
   "branchNaming": "your branch naming preferences",
                              // optional: task branches are named from the first prompt under these
                              // instructions (Settings → Instructions); absent = cez/<id8>
