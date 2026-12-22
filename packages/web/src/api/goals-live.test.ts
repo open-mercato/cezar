@@ -1,9 +1,11 @@
-import { QueryClient } from '@tanstack/react-query'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { renderHook } from '@testing-library/react'
+import { createElement } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { RoutinesResponse } from '@open-mercato/cezar-api-client'
 
-import { applyGoalChange, goalQueryKeys, isRoutinesQueryKey, noteGoalTaskChanged, noteRoutineTaskChanged, ROUTINE_DUE_SETTLE_MS, ROUTINE_OVERDUE_POLL_MS, routinesRefetchDelay } from './goals'
+import { applyGoalChange, goalQueryKeys, isRoutinesQueryKey, noteGoalTaskChanged, noteRoutineTaskChanged, ROUTINE_DUE_SETTLE_MS, ROUTINE_OVERDUE_MAX_POLL_MS, ROUTINE_OVERDUE_POLL_MS, routinesRefetchDelay, useWorkspaceRoutines, type RoutinesOverdueBackoff } from './goals'
 
 beforeEach(() => vi.useFakeTimers())
 afterEach(() => vi.useRealTimers())
@@ -159,8 +161,28 @@ describe('routines read model refresh after a due slot', () => {
     expect(routinesRefetchDelay(data, at('2026-12-11T11:30:00.000Z'))).toBe(30 * 60_000 + ROUTINE_DUE_SETTLE_MS)
   })
 
-  it('keeps re-reading while a slot still reads as due, and stops with nothing scheduled', () => {
-    expect(routinesRefetchDelay(routines({ enabled: true, nextRunAt: '2026-12-11T12:00:00.000Z' }), at('2026-12-11T12:30:00.000Z'))).toBe(ROUTINE_OVERDUE_POLL_MS)
+  it('treats a slot at now as overdue: the server clamps an overdue job to its own clock', () => {
+    const now = at('2026-12-11T12:30:00.000Z')
+    expect(routinesRefetchDelay(routines({ enabled: true, nextRunAt: new Date(now).toISOString() }), now)).toBe(ROUTINE_OVERDUE_POLL_MS)
+    expect(routinesRefetchDelay(routines({ enabled: true, nextRunAt: '2026-12-11T12:00:00.000Z' }), now)).toBe(ROUTINE_OVERDUE_POLL_MS)
+  })
+
+  it('backs off while a slot stays due, once per new answer, and resets when it moves on', () => {
+    const now = at('2026-12-11T12:30:00.000Z')
+    const due = routines({ enabled: true, nextRunAt: '2026-12-11T12:00:00.000Z' })
+    const backoff: RoutinesOverdueBackoff = {}
+    expect(routinesRefetchDelay(due, now, backoff, 1)).toBe(ROUTINE_OVERDUE_POLL_MS)
+    // The same answer asked again (a re-render) keeps its wait.
+    expect(routinesRefetchDelay(due, now, backoff, 1)).toBe(ROUTINE_OVERDUE_POLL_MS)
+    expect(routinesRefetchDelay(due, now, backoff, 2)).toBe(2 * ROUTINE_OVERDUE_POLL_MS)
+    for (let answer = 3; answer < 10; answer += 1) routinesRefetchDelay(due, now, backoff, answer)
+    expect(routinesRefetchDelay(due, now, backoff, 10)).toBe(ROUTINE_OVERDUE_MAX_POLL_MS)
+    const later = routines({ enabled: true, nextRunAt: '2026-12-11T14:00:00.000Z' })
+    expect(routinesRefetchDelay(later, now, backoff, 11)).toBe(90 * 60_000 + ROUTINE_DUE_SETTLE_MS)
+    expect(routinesRefetchDelay(due, now, backoff, 12)).toBe(ROUTINE_OVERDUE_POLL_MS)
+  })
+
+  it('stops with nothing scheduled', () => {
     expect(routinesRefetchDelay(routines({ enabled: true }, { enabled: false, nextRunAt: '2026-12-11T12:00:00.000Z' }), at('2026-12-11T12:30:00.000Z'))).toBe(false)
     expect(routinesRefetchDelay(undefined)).toBe(false)
   })
@@ -169,5 +191,22 @@ describe('routines read model refresh after a due slot', () => {
     expect(isRoutinesQueryKey(goalQueryKeys.routines('m1'))).toBe(true)
     expect(isRoutinesQueryKey(goalQueryKeys.routines('m2', 'g1'))).toBe(true)
     expect(isRoutinesQueryKey(goalQueryKeys.list('m1'))).toBe(false)
+  })
+
+  it('the hook re-reads on its own once the slot has come due', async () => {
+    vi.setSystemTime(at('2026-12-11T12:00:00.000Z'))
+    const body = JSON.stringify({ routines: [{ enabled: true, nextRunAt: '2026-12-11T12:00:05.000Z' }] })
+    const fetchRoutines = vi.fn(async () => new Response(body, { headers: { 'content-type': 'application/json' } }))
+    vi.stubGlobal('fetch', fetchRoutines)
+    const query = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const hook = renderHook(() => useWorkspaceRoutines('m1'), { wrapper: ({ children }) => createElement(QueryClientProvider, { client: query }, children) })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(hook.result.current.isSuccess).toBe(true)
+    expect(fetchRoutines).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(5_000 + ROUTINE_DUE_SETTLE_MS + 100)
+    expect(fetchRoutines).toHaveBeenCalledTimes(2)
+    hook.unmount()
+    query.clear()
+    vi.unstubAllGlobals()
   })
 })

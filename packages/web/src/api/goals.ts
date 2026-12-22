@@ -569,25 +569,49 @@ export const isRoutinesQueryKey = (key: QueryKey): boolean =>
 
 /** How long after a slot comes due the read model is re-read: the launch and its log row land by then. */
 export const ROUTINE_DUE_SETTLE_MS = 20_000
-/** While a slot still reads as due after that re-read (a script gate running, a late timer). */
+/** The first re-read while a slot still reads as due (a script gate running, a late timer). */
 export const ROUTINE_OVERDUE_POLL_MS = 60_000
+/** Each further overdue answer doubles the wait up to this: a slot held on purpose stops costing polls. */
+export const ROUTINE_OVERDUE_MAX_POLL_MS = 10 * 60_000
+/** A slot this close counts as due now: the server clamps an overdue job's `nextRunAt` to its own clock. */
+const ROUTINE_DUE_NOW_MS = 1_000
+
+/** The overdue backoff carried between re-reads of one query; it advances once per new answer. */
+export interface RoutinesOverdueBackoff {
+  answeredAt?: number
+  delay?: number
+}
 
 /**
  * When to re-read the routines read model on its own: just after its earliest `nextRunAt`.
  * The `automation-change` event is the usual refresh; this is the fallback for one the stream
  * missed, so a fired slot never leaves the card saying it is still coming.
  */
-export function routinesRefetchDelay(data: RoutinesResponse | undefined, now: number = Date.now()): number | false {
+export function routinesRefetchDelay(
+  data: RoutinesResponse | undefined,
+  now: number = Date.now(),
+  backoff: RoutinesOverdueBackoff = {},
+  answeredAt = 0,
+): number | false {
   let earliest = Infinity
   for (const routine of data?.routines ?? []) {
     if (!routine.enabled || !routine.nextRunAt) continue
     const at = Date.parse(routine.nextRunAt)
     if (Number.isFinite(at) && at < earliest) earliest = at
   }
-  if (earliest === Infinity) return false
-  const wait = earliest + ROUTINE_DUE_SETTLE_MS - now
-  return wait > 0 ? Math.min(wait, 2 ** 31 - 1) : ROUTINE_OVERDUE_POLL_MS
+  if (earliest > now + ROUTINE_DUE_NOW_MS) {
+    backoff.answeredAt = undefined
+    backoff.delay = undefined
+    return earliest === Infinity ? false : Math.min(earliest + ROUTINE_DUE_SETTLE_MS - now, 2 ** 31 - 1)
+  }
+  // Still due: the same answer asked again keeps its wait; a new one doubles it.
+  if (backoff.delay !== undefined && backoff.answeredAt === answeredAt) return backoff.delay
+  backoff.delay = backoff.delay === undefined ? ROUTINE_OVERDUE_POLL_MS : Math.min(backoff.delay * 2, ROUTINE_OVERDUE_MAX_POLL_MS)
+  backoff.answeredAt = answeredAt
+  return backoff.delay
 }
+
+const overdueBackoffs = new WeakMap<object, RoutinesOverdueBackoff>()
 
 export function useWorkspaceRoutines(managerId: string | undefined, goalId?: string) {
   return useQuery({
@@ -596,7 +620,11 @@ export function useWorkspaceRoutines(managerId: string | undefined, goalId?: str
       : ['workspace', 'managers', 'none', 'routines', 'all'],
     queryFn: ({ signal }) => getWorkspaceRoutines(managerId!, { ...(goalId !== undefined ? { goalId } : {}), signal }),
     enabled: Boolean(managerId),
-    refetchInterval: (query) => routinesRefetchDelay(query.state.data),
+    refetchInterval: (query) => {
+      let backoff = overdueBackoffs.get(query)
+      if (!backoff) overdueBackoffs.set(query, backoff = {})
+      return routinesRefetchDelay(query.state.data, Date.now(), backoff, query.state.dataUpdatedAt)
+    },
   })
 }
 

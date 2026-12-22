@@ -130,6 +130,13 @@ function open(routine: Routine, actions = mockActions(), onOpen = vi.fn(), selec
 describe('routine sheet: every chip of the sentence is editable', () => {
   afterEach(cleanup)
 
+  it('says a slot that came due is due now, and never prints a malformed next run', () => {
+    expect(open(brief({ nextRunAt: '2026-01-01T08:00:00.000Z' })).chip('routine-status').textContent).toBe('Next run: due now')
+    cleanup()
+    expect(open(brief({ nextRunAt: 'not-a-date' })).chip('routine-status').textContent).toBe('On')
+    expect(screen.queryByText(/Invalid Date/)).toBeNull()
+  })
+
   it('edits the inline Prompt with several skills and keeps the edit on a failed save', async () => {
     const definition = scriptDefinition({ run: 'echo sample' }, 'Summarise the notes.').automation
     const steps = [{ id: 'sum', name: 'Summarise', skill: 'sample-summary' }, { id: 'test', command: 'npm test' }]
