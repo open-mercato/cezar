@@ -2,6 +2,8 @@ import { useEffect, type ReactNode } from 'react'
 import { useSearchParams } from 'react-router'
 import type { RoutineScriptCommit, RoutineScriptImprovement, RoutineScriptRun, RoutineScriptsResponse } from '@open-mercato/cezar-api-client'
 
+import { workspaceQueryKeys } from '@/api/queries'
+
 import { defineScenarios, type DesignApiRequest } from '../../../design/types'
 
 import { ScriptsPage } from './routine-scripts-ui'
@@ -53,6 +55,7 @@ function api(request: DesignApiRequest): unknown {
   if (request.path === '/routine-scripts/improvements') return { improvements }
   if (request.path === '/routine-scripts/run') return { runId: 'run-new' }
   if (request.path === '/routine-scripts/improve') return { taskId: 'task-sample' }
+  if (request.path.endsWith('/agent')) return { summary: 'Switched' }
   if (request.path.startsWith('/routine-scripts/improve/')) return { ok: true }
   if (request.path === '/routine-scripts') return { ...listing, ...(current ? { git: current } : {}) }
   if (request.path === '/routine-scripts/history') return { commits: history }
@@ -99,6 +102,8 @@ export default defineScenarios({
     { id: 'run-failed', group: 'Run', label: 'Run failed: ask the agent to fix it', render: () => page(listing.git, { open: true, runs: [ran({ result: { verdict: 'failed', agentStarts: false, exitCode: 4, timedOut: false, durationMs: 610, stdout: '', stderr: 'gh: HTTP 401: Bad credentials\n', summary: 'gh: HTTP 401: Bad credentials' } })] }) },
     { id: 'open', group: 'Run', label: 'Open script, never run', render: () => page(listing.git, { open: true }) },
     { id: 'agent-working', group: 'Edit with agent', label: 'Agent working (row)', render: () => page(listing.git, { improvements: [improvement()] }) },
+    { id: 'agent-working-open', group: 'Edit with agent', seed: (client) => client.setQueryData(workspaceQueryKeys.providerStatus, { providers: ['claude', 'codex'].map((provider) => ({ provider, status: 'connected', enabled: true })) }), label: 'Agent working, open: switch its agent', render: () => page(listing.git, { open: true, improvements: [improvement({ agent: { runner: 'claude' } })] }) },
+    { id: 'out-of-limits', group: 'Edit with agent', seed: (client) => client.setQueryData(workspaceQueryKeys.providerStatus, { providers: ['claude', 'codex'].map((provider) => ({ provider, status: 'connected', enabled: true })) }), label: 'Out of limits: resumes later, or switch the agent', render: () => page(listing.git, { open: true, improvements: [improvement({ status: 'waiting', agent: { runner: 'claude' }, limitResetsAt: at(-1.5) })] }) },
     { id: 'change-ready', group: 'Edit with agent', label: 'Change ready · Review (row)', render: () => page(listing.git, { improvements: [improvement({ status: 'ready', draft: DRAFT })] }) },
     { id: 'review', group: 'Edit with agent', label: 'Reviewing the change: diff, new output, Keep / Discard', render: () => page(listing.git, {
       open: true,

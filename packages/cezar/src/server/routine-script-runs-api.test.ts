@@ -7,6 +7,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { PrepareLifecycle } from '../automations/prepare-lifecycle.ts';
 import { readStoreFile, settledPush } from '../automations/script-store.ts';
 import { scriptRunsDir, SCRIPT_RUNS_KEPT } from '../automations/script-runs.ts';
+import { ManagerStore } from '../managers/store.ts';
+import type { Manager } from '@open-mercato/cezar-contract';
 import { RunStore } from '../runs/store.ts';
 import type { RunManager } from '../workflows/run.ts';
 import { apiRequest } from './loopback-request.testkit.ts';
@@ -18,10 +20,11 @@ describe('routine script runs and agent edits API', () => {
   let home: string;
   let store: RunStore;
   let lifecycle: PrepareLifecycle;
-  let started: Array<{ task: string; autonomous?: boolean }>;
+  let started: Array<{ task: string; autonomous?: boolean; runner?: string; agentProfile?: string; model?: string; managerAgent?: any }>;
+  let switched: Array<{ runId: string; input: { runner: string; agentProfile?: string; changedBy: string }; byUser?: boolean }>;
   let finished: string[];
   let cancelled: string[];
-  const saved = { automations: process.env.CEZ_AUTOMATIONS, remote: process.env.CEZ_REMOTE, home: process.env.CEZ_HOME };
+  const saved = { automations: process.env.CEZ_AUTOMATIONS, remote: process.env.CEZ_REMOTE, home: process.env.CEZ_HOME, dryRun: process.env.CEZ_DRY_RUN };
 
   beforeEach(() => {
     root = mkdtempSync(join(tmpdir(), 'cezar-script-runs-'));
@@ -33,6 +36,7 @@ describe('routine script runs and agent edits API', () => {
     store = RunStore.open(join(root, '.ai/cezar'));
     lifecycle = new PrepareLifecycle();
     started = [];
+    switched = [];
     finished = [];
     cancelled = [];
   });
@@ -42,16 +46,20 @@ describe('routine script runs and agent edits API', () => {
     store.flush();
     rmSync(root, { recursive: true, force: true });
     rmSync(home, { recursive: true, force: true });
-    for (const [key, name] of [['automations', 'CEZ_AUTOMATIONS'], ['remote', 'CEZ_REMOTE'], ['home', 'CEZ_HOME']] as const) {
+    for (const [key, name] of [['automations', 'CEZ_AUTOMATIONS'], ['remote', 'CEZ_REMOTE'], ['home', 'CEZ_HOME'], ['dryRun', 'CEZ_DRY_RUN']] as const) {
       if (saved[key] === undefined) delete process.env[name];
       else process.env[name] = saved[key];
     }
   });
 
   const manager = {
-    startRun: (_workflow: unknown, input: { task: string; autonomous?: boolean }) => {
+    startRun: (_workflow: unknown, input: { task: string; autonomous?: boolean; runner?: 'claude'; managerAgent?: unknown }) => {
       started.push(input);
-      return store.createRun({ title: 'Edit', workflow: 'quick-task', task: input.task, steps: [] });
+      return store.createRun({ title: 'Edit', workflow: 'quick-task', task: input.task, steps: [], ...(input.runner ? { runner: input.runner } : {}) });
+    },
+    switchAgent: (runId: string, input: { runner: string; agentProfile?: string; changedBy: string }, _runner: unknown, _handoff: unknown, origin: { byUser?: boolean }) => {
+      switched.push({ runId, input, byUser: origin.byUser });
+      return { summary: `Switched to ${input.runner}` };
     },
     finish: (id: string) => { finished.push(id); return true; },
     cancel: (id: string) => { cancelled.push(id); return true; },
@@ -170,6 +178,68 @@ describe('routine script runs and agent edits API', () => {
     const history = (await read(await apiRequest(server, `/api/v1/routine-scripts/history?path=${encodeURIComponent(path)}`))).commits;
     expect(history[0]).toMatchObject({ message: 'Print two as well', author: { kind: 'you' } });
     expect((await read(await apiRequest(server, '/api/v1/routine-scripts/improvements'))).improvements).toEqual([]);
+  });
+
+  it('starts on the agent the user picked, on its account', async () => {
+    process.env.CEZ_DRY_RUN = '1';
+    const server = app();
+    const { path } = await setup(server, 'echo one\n');
+    const res = await apiRequest(server, '/api/v1/routine-scripts/improve', json({ path, request: 'Print two', agent: { runner: 'claude' } }));
+    expect(res.status).toBe(200);
+    expect(started[0]).toMatchObject({ runner: 'claude', agentProfile: 'default' });
+    expect(started[0]!.model).toBeUndefined();
+    expect(await improvements(server)).toEqual([expect.objectContaining({ status: 'working', agent: { runner: 'claude' } })]);
+  });
+
+  /** A workspace listing two task accounts, each with its own model. */
+  const seedWorkspace = () => new ManagerStore(() => {}).mutate(() => [{
+    id: 'm1', name: 'Sample workspace', instructions: '', avatar: 0, projects: 'all', cronMinutes: 0, mergeProposals: 'chip', jobs: [], runner: 'codex',
+    taskAgents: [{ runner: 'codex', model: 'gpt-5.2' }, { runner: 'claude', model: 'claude-opus-4-5' }],
+    createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+  }] as unknown as Manager[]);
+
+  it('routes an unpinned edit like a workspace task, with the list as its limit fallback', async () => {
+    seedWorkspace();
+    const server = app();
+    const { path } = await setup(server, 'echo one\n');
+    expect((await apiRequest(server, '/api/v1/routine-scripts/improve', json({ path, request: 'Print two' }))).status).toBe(200);
+    expect(started[0]).toMatchObject({ runner: 'codex', model: 'gpt-5.2' });
+    expect(started[0]!.managerAgent.fallback.map((entry: any) => [entry.provider, entry.model])).toEqual([['codex', 'gpt-5.2'], ['claude', 'claude-opus-4-5']]);
+  });
+
+  it('runs a picked account on the model its workspace configured', async () => {
+    process.env.CEZ_DRY_RUN = '1';
+    seedWorkspace();
+    const server = app();
+    const { path } = await setup(server, 'echo one\n');
+    expect((await apiRequest(server, '/api/v1/routine-scripts/improve', json({ path, request: 'Print two', agent: { runner: 'claude' } }))).status).toBe(200);
+    expect(started[0]).toMatchObject({ runner: 'claude', model: 'claude-opus-4-5' });
+    expect(started[0]!.managerAgent).toBeUndefined();
+  });
+
+  it('switches a live round to another agent from the cockpit only', async () => {
+    process.env.CEZ_DRY_RUN = '1';
+    const server = app();
+    const { path } = await setup(server, 'echo one\n');
+    const { taskId } = await read(await apiRequest(server, '/api/v1/routine-scripts/improve', json({ path, request: 'Print two' })));
+    const res = await apiRequest(server, `/api/v1/routine-scripts/improve/${taskId}/agent`, json({ runner: 'codex' }));
+    expect(res.status).toBe(200);
+    expect(await read(res)).toEqual({ summary: 'Switched to codex' });
+    expect(switched).toEqual([{ runId: taskId, input: expect.objectContaining({ runner: 'codex', agentProfile: 'default', changedBy: 'you' }), byUser: true }]);
+    expect((await apiRequest(server, '/api/v1/routine-scripts/improve/unknown/agent', json({ runner: 'codex' }))).status).toBe(404);
+    expect((await apiRequest(server, `/api/v1/routine-scripts/improve/${taskId}/agent`, json({ runner: 'codex' }, 'POST', { 'x-cez-agent': 'task' }))).status).toBe(409);
+    expect(switched).toHaveLength(1);
+  });
+
+  it('shows a round parked on a usage limit as waiting, with its reset, and cancels it on discard', async () => {
+    const server = app();
+    const { path } = await setup(server, 'echo one\n');
+    const { taskId } = await read(await apiRequest(server, '/api/v1/routine-scripts/improve', json({ path, request: 'Print two' })));
+    const resetAt = new Date(Date.now() + 3_600_000).toISOString();
+    store.updateRun(taskId, { status: 'failed', autoResumeAt: resetAt, runner: 'claude', agentProfile: 'work' });
+    expect(await improvements(server)).toEqual([expect.objectContaining({ status: 'waiting', limitResetsAt: resetAt, agent: { runner: 'claude', agentProfile: 'work' } })]);
+    expect((await apiRequest(server, `/api/v1/routine-scripts/improve/${taskId}/discard`, { method: 'POST' })).status).toBe(200);
+    expect(cancelled).toEqual([taskId]);
   });
 
   it('changes it further: the earlier round is set aside, so only the new one stays open', async () => {

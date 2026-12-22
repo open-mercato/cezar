@@ -5,6 +5,7 @@ import type { z } from 'zod';
 import type {
   routineScriptCopiesResponseSchema,
   routineScriptDiscardResponseSchema,
+  routineScriptSwitchAgentResponseSchema,
   routineScriptImproveResponseSchema,
   routineScriptImprovementsResponseSchema,
   routineScriptKeepResponseSchema,
@@ -50,6 +51,7 @@ describe('src/contract routine script schemas match the routes exactly', () => {
   type Improve200 = InferResponseType<typeof scripts.improve.$post, 200>;
   type Keep200 = InferResponseType<(typeof scripts.improve)[':taskId']['keep']['$post'], 200>;
   type Discard200 = InferResponseType<(typeof scripts.improve)[':taskId']['discard']['$post'], 200>;
+  type SwitchAgent200 = InferResponseType<(typeof scripts.improve)[':taskId']['agent']['$post'], 200>;
 
   type _Checks = [
     Assert<Mutual<z.infer<typeof routineScriptsResponseSchema>, List200>>,
@@ -72,6 +74,7 @@ describe('src/contract routine script schemas match the routes exactly', () => {
     Assert<Mutual<z.infer<typeof routineScriptImproveResponseSchema>, Improve200>>,
     Assert<Mutual<z.infer<typeof routineScriptKeepResponseSchema>, Keep200>>,
     Assert<Mutual<z.infer<typeof routineScriptDiscardResponseSchema>, Discard200>>,
+    Assert<Mutual<z.infer<typeof routineScriptSwitchAgentResponseSchema>, SwitchAgent200>>,
   ];
 
   it('is enforced by tsc, not at runtime', () => {

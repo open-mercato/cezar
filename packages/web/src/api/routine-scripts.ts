@@ -1,6 +1,6 @@
 import type {
   RoutineScriptCopiesResponse, RoutineScriptFileResponse, RoutineScriptGitAttachInput, RoutineScriptGitResult,
-  RoutineScriptHistoryResponse, RoutineScriptImprovementsResponse, RoutineScriptImproveInput, RoutineScriptMigrateResponse,
+  RoutineScriptHistoryResponse, RoutineScriptImprovementsResponse, RoutineScriptAgent, RoutineScriptImproveInput, RoutineScriptMigrateResponse,
   RoutineScriptRunInput, RoutineScriptRunsResponse, RoutineScriptsResponse,
 } from '@open-mercato/cezar-api-client'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -149,6 +149,11 @@ export async function improveRoutineScript(projectId: string, input: RoutineScri
 /** `draftSha256` names the reviewed draft: the server refuses a draft that changed since. */
 export async function keepRoutineScriptChange(projectId: string, taskId: string, draftSha256: string, message?: string) {
   return unwrap(await scripts().improve[':taskId'].keep.$post({ param: { projectId, taskId }, json: { draftSha256, ...(message ? { message } : {}) } }), `${PATH}/improve/keep`)
+}
+
+/** Move a live Edit with agent round to another agent; its conversation is handed over. */
+export async function switchRoutineScriptAgent(projectId: string, taskId: string, agent: RoutineScriptAgent): Promise<{ summary: string }> {
+  return unwrap(await scripts().improve[':taskId'].agent.$post({ param: { projectId, taskId }, json: agent }), `${PATH}/improve/agent`)
 }
 
 export async function discardRoutineScriptChange(projectId: string, taskId: string) {

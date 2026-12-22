@@ -2,7 +2,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { ChevronDownIcon, ChevronRightIcon, ExternalLinkIcon, Loader2Icon, PlayIcon, SparkleIcon, SquareIcon, XIcon } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
-import type { RoutineScriptImprovement, RoutineScriptRun } from '@open-mercato/cezar-api-client'
+import type { RoutineScriptAgent, RoutineScriptImprovement, RoutineScriptRun } from '@open-mercato/cezar-api-client'
 
 import {
   discardRoutineScriptChange,
@@ -11,15 +11,21 @@ import {
   runRoutineScript,
   scriptRunKeys,
   stopRoutineScriptRun,
+  switchRoutineScriptAgent,
   useInvalidateRoutineScripts,
   useRoutineScriptRuns,
 } from '@/api/routine-scripts'
+import { useAgentAccounts } from '@/api/agent-accounts'
+import { useProviderStatus } from '@/api/queries'
+import { EnginePills, useResolvedEngine, type EnginePick } from '@/components/engine-pills'
+import { RunnerPill } from '@/components/picker-pill'
 import { SyntaxDiff } from '@/components/syntax-diff'
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
 import { toast } from '@/components/ui/toaster'
 import { langForScript } from '@/lib/lang-for-script'
+import { usableRunners } from '@/lib/provider-status'
 import { cn } from '@/lib/utils'
 
 import { newViewTaskPath } from './paths'
@@ -209,12 +215,52 @@ export function RunButton({ routines, pending, onRun, compact }: {
   return <Button size="sm" variant="outline" data-slot="script-run" disabled={pending} aria-label="Run" onClick={() => onRun(routines[0]?.id)}>{icon}{label}</Button>
 }
 
+/** The agent a pick names, or nothing for Automatic. A model rides only when picked, so the account's configured one applies. */
+export function pickedAgent(pick: EnginePick, resolved: ReturnType<typeof useResolvedEngine>): RoutineScriptAgent | undefined {
+  if (pick.runner === null && pick.account === null) return undefined
+  const model = !resolved.modelsLocked && pick.model !== null && resolved.model ? resolved.model : undefined
+  return { runner: resolved.runner, ...(resolved.account ? { agentProfile: resolved.account } : {}), ...(model ? { model } : {}) }
+}
+
+/** Switch agent on a live round: another runner or account picks up the conversation. */
+function ScriptAgentSwitch({ projectId, improvement }: { projectId: string; improvement: RoutineScriptImprovement }) {
+  const providers = useProviderStatus()
+  const runners = usableRunners(providers.data)
+  const { accounts } = useAgentAccounts()
+  const invalidate = useInvalidateRoutineScripts()
+  const [busy, setBusy] = useState(false)
+  const current = improvement.agent
+  if (!current || runners.length === 0) return null
+  const switchTo = async (runner: RoutineScriptAgent['runner'], account: string | null) => {
+    if (runner === current.runner && (account ?? undefined) === current.agentProfile) return
+    setBusy(true)
+    try {
+      await switchRoutineScriptAgent(projectId, improvement.taskId, { runner, ...(account ? { agentProfile: account } : {}) })
+      toast(`Switched to ${runner}. The agent picks up where it left off.`)
+      await invalidate()
+    } catch (cause) {
+      toast(errorText(cause), { tone: 'danger' })
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <span data-slot="script-improve-agent" className="inline-flex items-center">
+      <RunnerPill runners={runners.includes(current.runner) ? runners : [current.runner, ...runners]} value={current.runner} accounts={accounts}
+        account={current.agentProfile ?? null} disabled={busy} onPick={(runner, account) => void switchTo(runner, account)} />
+    </span>
+  )
+}
+
 /** The one-line "Describe a change…" box Edit with agent opens in place, already focused. */
 export function EditWithAgentBox({ projectId, path, automationId, fromTaskId, initial, onClose, onStarted }: {
   projectId: string; path: string; automationId?: string; fromTaskId?: string; initial?: string; onClose: () => void; onStarted?: (taskId: string) => void
 }) {
   const [request, setRequest] = useState(initial ?? '')
   const [pending, setPending] = useState(false)
+  // Automatic (nothing pinned) routes the task like a workspace task: limits, Main before Backup.
+  const [pick, setPick] = useState<EnginePick>({ runner: null, model: null, account: null })
+  const resolved = useResolvedEngine(pick)
   const input = useRef<HTMLInputElement>(null)
   const invalidate = useInvalidateRoutineScripts()
   useEffect(() => {
@@ -225,7 +271,8 @@ export function EditWithAgentBox({ projectId, path, automationId, fromTaskId, in
     if (!request.trim() || pending) return
     setPending(true)
     try {
-      const { taskId } = await improveRoutineScript(projectId, { path, request: request.trim(), ...(automationId ? { automationId } : {}), ...(fromTaskId ? { fromTaskId } : {}) })
+      const agent = pickedAgent(pick, resolved)
+      const { taskId } = await improveRoutineScript(projectId, { path, request: request.trim(), ...(automationId ? { automationId } : {}), ...(fromTaskId ? { fromTaskId } : {}), ...(agent ? { agent } : {}) })
       toast('The agent is on it. Its change waits here for you.')
       await invalidate()
       onStarted?.(taskId)
@@ -237,11 +284,12 @@ export function EditWithAgentBox({ projectId, path, automationId, fromTaskId, in
     }
   }
   return (
-    <form data-slot="script-edit-agent-box" className="flex items-center gap-2 rounded-lg border border-border bg-card py-1 pl-2.5 pr-1 focus-within:border-ring" onSubmit={(event) => { event.preventDefault(); void submit() }}>
+    <form data-slot="script-edit-agent-box" className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border border-border bg-card py-1 pl-2.5 pr-1 focus-within:border-ring" onSubmit={(event) => { event.preventDefault(); void submit() }}>
       <SparkleIcon className="size-4 shrink-0 text-primary" aria-hidden="true" />
       <Input ref={input} aria-label="Describe a change" placeholder="Describe a change, e.g. “also skip drafts”"
-        className="h-8 min-w-0 flex-1 border-0 bg-transparent px-0 shadow-none focus-visible:ring-0"
+        className="h-8 min-w-[10rem] flex-1 border-0 bg-transparent px-0 shadow-none focus-visible:ring-0"
         value={request} onChange={(event) => setRequest(event.target.value)} onKeyDown={(event) => { if (event.key === 'Escape') onClose() }} />
+      <span data-slot="script-edit-agent-engine" className="flex items-center gap-1"><EnginePills pick={pick} onChange={setPick} accounts allowAutomatic disabled={pending} /></span>
       <Button size="sm" type="submit" disabled={!request.trim() || pending} aria-label="Edit with agent">
         {pending ? <Loader2Icon className="animate-spin" aria-hidden="true" /> : <SparkleIcon className="sm:hidden" aria-hidden="true" />}<span className="max-sm:sr-only">Edit with agent</span>
       </Button>
@@ -282,7 +330,9 @@ export function ScriptImprovePanel({ projectId, improvement, onChangeFurther }: 
     return (
       <section data-slot="script-improve" data-status={improvement.status} className="flex flex-wrap items-center gap-2 rounded-xl border border-border px-3.5 py-2.5 text-meta">
         {improvement.status === 'working' ? <Loader2Icon className="size-3.5 animate-spin text-primary" aria-hidden="true" /> : <span className="size-2 rounded-full bg-warning" aria-hidden="true" />}
-        <span className="min-w-0 flex-1"><span className="font-medium">{improvement.status === 'working' ? 'Agent working' : 'The agent needs you'}</span><span className="text-muted-foreground"> · {improvement.request}</span></span>
+        <span className="min-w-[min(14rem,100%)] flex-1"><span className="font-medium">{improvement.limitResetsAt ? 'Out of limits' : improvement.status === 'working' ? 'Agent working' : 'The agent needs you'}</span>
+          <span className="text-muted-foreground"> · {improvement.limitResetsAt ? `resumes at ${new Date(improvement.limitResetsAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}, or switch the agent` : improvement.request}</span></span>
+        <ScriptAgentSwitch projectId={projectId} improvement={improvement} />
         {task}
         <Button size="sm" variant="ghost" disabled={!!busy} onClick={() => void act('discard')}>Stop and discard</Button>
       </section>
