@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  REVIEW_COCKPIT_ERROR,
+  REVIEW_DESKTOP_CALL_INVALID,
   REVIEW_DESKTOP_LINK_LOST,
   REVIEW_ORIGIN_REFUSED,
   REVIEW_SERVER_UNREACHABLE,
@@ -44,8 +46,21 @@ describe('the desktop review hop', () => {
 
   it('names the lost desktop link when the cockpit also refuses the direct request', async () => {
     const { fetch, direct } = desktop(async () => { throw new Error('IPC failed') })
-    direct.mockResolvedValueOnce(Response.json({ error: 'Open this review in the cockpit to use its publish controls.' }, { status: 403 }))
+    direct.mockResolvedValueOnce(Response.json({ error: REVIEW_COCKPIT_ERROR }, { status: 403 }))
     await expect(fetch(path, post)).rejects.toMatchObject({ status: 403, message: REVIEW_DESKTOP_LINK_LOST })
+  })
+
+  it.each([
+    ['another origin', 'https://elsewhere.invalid/api/v1/x', post],
+    ['a query string', `${path}?again=1`, post],
+    ['a non-POST', path, { method: 'GET' }],
+  ])('refuses a malformed call (%s) without offering a Retry that fails the same way', async (_case, url, init) => {
+    const { fetch, direct } = desktop(async () => ({ status: 200, body: '{}' }))
+    const failure = await fetch(url, init).catch((error: unknown) => error)
+    expect(failure).toMatchObject({ status: 403, message: REVIEW_DESKTOP_CALL_INVALID })
+    expect(reviewReceiptError(failure)).toBe(REVIEW_DESKTOP_CALL_INVALID)
+    expect(reviewRefusalStep(REVIEW_DESKTOP_CALL_INVALID)).toBeUndefined()
+    expect(direct).not.toHaveBeenCalled()
   })
 
   it('reports an unreachable server when the direct request cannot connect', async () => {

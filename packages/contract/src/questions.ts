@@ -288,6 +288,10 @@ export const REVIEW_DESKTOP_LINK_LOST = `The desktop app lost its link to the lo
 export const REVIEW_SERVER_UNREACHABLE = `The local cezar server did not answer. Check that cezar is running, then retry; a retry never posts the review twice. ${KEPT}`;
 export const REVIEW_SIGNED_OUT = `This cockpit’s sign-in expired. Reload the page, then retry. ${KEPT}`;
 export const REVIEW_ORIGIN_REFUSED = `The local cezar server refused this request because it did not come from this cockpit page. Reload the page, then retry. ${KEPT}`;
+// The server's answer to a request that carried no publish authority at all; the desktop hop reads it.
+export const REVIEW_COCKPIT_ERROR = 'Open this review in the cockpit to use its publish controls.';
+// A malformed call the cockpit refuses itself: a resend would fail the same way, so no Retry.
+export const REVIEW_DESKTOP_CALL_INVALID = 'The desktop app could not send this request. Reload the window, then choose again.';
 export type ReviewRefusalStep = 'open-newer' | 'redo' | 'retry' | 'check' | 'resend';
 
 const RESENDABLE: readonly string[] = [

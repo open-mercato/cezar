@@ -2,7 +2,7 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { HttpBindings } from '@hono/node-server';
 import type { Context } from 'hono';
 import {
-  REVIEW_FORGE_UNREACHABLE, REVIEW_NOT_DIRECT, REVIEW_PREVIEW_ONLY, REVIEW_QUEUE_EXPIRED,
+  REVIEW_COCKPIT_ERROR, REVIEW_FORGE_UNREACHABLE, REVIEW_NOT_DIRECT, REVIEW_PREVIEW_ONLY, REVIEW_QUEUE_EXPIRED,
   reviewPublishChoice, type GoalReviewReceiptInput,
 } from '@open-mercato/cezar-contract';
 import { relayApprovalCurrent, relayDeviceId } from '../relay/scope.ts';
@@ -22,7 +22,7 @@ const previewOnlyLease = statusOnly(REVIEW_PREVIEW_ONLY);
 const unreachableForge = statusOnly(REVIEW_FORGE_UNREACHABLE);
 const notDirect = statusOnly(REVIEW_NOT_DIRECT);
 const queueExpired = statusOnly(REVIEW_QUEUE_EXPIRED);
-export const REVIEW_COCKPIT_ERROR = 'Open this review in the cockpit to use its publish controls.';
+export { REVIEW_COCKPIT_ERROR };
 export const FORGE_QUEUED_AT_HEADER = 'x-cezar-forge-queued-at';
 
 function matchesSecret(received: string | undefined, expected: string | undefined) {

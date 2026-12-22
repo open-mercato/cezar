@@ -1,4 +1,6 @@
 import {
+  REVIEW_COCKPIT_ERROR,
+  REVIEW_DESKTOP_CALL_INVALID,
   REVIEW_DESKTOP_LINK_LOST,
   REVIEW_ORIGIN_REFUSED,
   REVIEW_SERVER_UNREACHABLE,
@@ -15,8 +17,6 @@ type ReviewShell = {
 
 // The shell's only error after it may have sent the request (review_approval.rs).
 const NATIVE_SENT = 'The desktop cockpit did not answer'
-// The server's answer to a request that carried no publish authority at all (review-approval.ts).
-const COCKPIT_ONLY = 'Open this review in the cockpit to use its publish controls.'
 
 export function desktopReviewReceiptOptions(input: GoalReviewReceiptInput) {
   if (input.operation === 'check' || input.operation === 'next') return undefined
@@ -31,7 +31,7 @@ export function desktopForgeOptions() {
   const fetch = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const target = new URL(String(url), window.location.origin)
     if (target.origin !== window.location.origin || target.search || init?.method !== 'POST' || typeof init.body !== 'string') {
-      throw new ApiError(403, REVIEW_DESKTOP_LINK_LOST)
+      throw new ApiError(403, REVIEW_DESKTOP_CALL_INVALID)
     }
     try {
       const { status, body } = await invoke(target.pathname, init.body)
@@ -56,7 +56,7 @@ async function directFallback(target: URL, init: RequestInit): Promise<Response>
   }
   if (response.status === 403) {
     const error = await response.clone().json().then((body: { error?: unknown }) => body.error, () => undefined)
-    if (error === COCKPIT_ONLY) throw new ApiError(403, REVIEW_DESKTOP_LINK_LOST)
+    if (error === REVIEW_COCKPIT_ERROR) throw new ApiError(403, REVIEW_DESKTOP_LINK_LOST)
   }
   return response
 }
@@ -64,7 +64,7 @@ async function directFallback(target: URL, init: RequestInit): Promise<Response>
 export function reviewReceiptError(error: unknown) {
   if (error instanceof Error && error.message === FORGE_QUEUED) return FORGE_QUEUED
   if (!(error instanceof ApiError)) return 'The review card could not be updated. Open it again and check its status.'
-  if (error.message === REVIEW_DESKTOP_LINK_LOST || error.message === REVIEW_SESSION_UNAVAILABLE) return error.message
+  if ([REVIEW_DESKTOP_LINK_LOST, REVIEW_DESKTOP_CALL_INVALID, REVIEW_SESSION_UNAVAILABLE].includes(error.message)) return error.message
   if (error.status === 0 || error.status >= 500) return REVIEW_SERVER_UNREACHABLE
   if (error.status === 401) return REVIEW_SIGNED_OUT
   if (error.status === 404) return 'This review card is no longer available. Open the latest card.'
