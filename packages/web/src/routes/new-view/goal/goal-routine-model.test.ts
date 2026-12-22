@@ -22,6 +22,7 @@ describe('goal routine state and its one action', () => {
     ['paused', routine({ on: false, runs: [run('done')] }), 'paused', 'resume'],
     ['paused with its goal', routine({ on: false, pausedWithGoal: true }), 'paused', null],
     ['last run failed', routine({ runs: [run('failed'), run('done')] }), 'failed', 'run-again'],
+    ['approved script-change pause', routine({ runs: [{ ...run('failed'), why: 'Paused: scripts/gate.sh changed since this automation was enabled. Review the new script and enable it again.' }] }), 'active', 'run-now'],
   ] as const)('%s', (_name, input, state, primary) => {
     expect(goalRoutineState(input)).toBe(state)
     expect(goalRoutinePrimary(input)).toBe(primary)

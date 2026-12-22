@@ -27,7 +27,7 @@ import { ScriptReview, scriptReviewBlocked, scriptReviewOf } from '@/routes/auto
 
 import { useWorkspaceGoals } from './goals-source'
 import { useNewViewPhone } from './new-view-shell'
-import { ASK_EVERY, REPORT_WORDS, askEvery, distinctRuns, isQuiet, runLog, scheduleOf, schedulesOf, taskEvery, weekLine, type Attention, type When } from './routines-model'
+import { answeredPauseText, ASK_EVERY, REPORT_WORDS, answeredPause, askEvery, distinctRuns, isQuiet, openFailure, runLog, scheduleOf, schedulesOf, taskEvery, weekLine, type Attention, type When } from './routines-model'
 import { automationSettingsPath, newRoutinePath, routinePath, workflowPath, workspaceChatPath } from './paths'
 import { PickSelect, RunStrip, cut } from './routines-page'
 import { RunNowButton } from './run-now-button'
@@ -124,7 +124,9 @@ function RoutineDetail({ workspace, data, routine, actions, attention, editActio
   const savedScript = script.data?.automation.prepare
   const scriptRevision = script.data?.automation.revision
   const scriptChange = script.data?.state?.scriptChange
-  const review = !!scriptMode && !routine.on && !routine.pausedWithGoal && data.canEditScripts === true
+  // A script-change pause holds until approved, even if the routine still reads as on: never a plain On.
+  const held = !!scriptMode && (!routine.on || !!scriptChange)
+  const review = held && !routine.pausedWithGoal && data.canEditScripts === true
   const files = useRoutineScriptFiles(projectAutomation?.projectId, projectAutomation?.automationId, scriptRevision, scriptChange?.at, review && !!savedScript)
   const canApprove = !scriptMode || review && !!savedScript && !script.isError && !script.isFetching && files.isSuccess && !files.isFetching && !scriptReviewBlocked(files.data?.projects)
   const canRun = routine.canRunNow && (!scriptMode || !!savedScript && !scriptNeedsApproval(savedScript, scriptChange))
@@ -204,6 +206,11 @@ function RoutineDetail({ workspace, data, routine, actions, attention, editActio
     ? routine.nextRunAt ? `Next run: ${new Date(routine.nextRunAt).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}` : routine.source.kind === 'job' ? `On · ${routine.when.toLowerCase()}` : 'On'
     : 'Paused'
   const lastTask = routine.runs.find((run) => run.dest.to)?.dest.to
+  // A run started from here answers the failure at once, before the new run is listed.
+  const [rerunOf, setRerunOf] = useState<string | null>(null)
+  const failure = openFailure(routine)
+  const rerun = () => setRerunOf(failure?.id ?? null)
+  const shownAttention = failure && rerunOf === failure.id ? null : attention
   return (
     <div data-slot="routine-detail" className="flex flex-col">
       <SheetHeader className="px-5 pt-5 pb-0">
@@ -236,7 +243,7 @@ function RoutineDetail({ workspace, data, routine, actions, attention, editActio
         {review && !script.isError && !files.isError && (script.isPending || !!savedScript && !files.data) ? <p className="text-meta text-muted-foreground">Reading the command and repository files…</p> : null}
         {review && script.isSuccess && !savedScript ? <p role="alert" className="text-meta text-danger">This automation has no script to approve. <button type="button" className="underline" onClick={() => void script.refetch()}>Reload script</button></p> : null}
         {review && files.isError ? <p role="alert" className="text-meta text-danger">{files.error.message} <button type="button" className="underline" onClick={() => void files.refetch()}>Reload files</button></p> : null}
-        {scriptMode && !routine.on && !data.canEditScripts ? <p className="text-meta text-muted-foreground">Approve this script in the local cockpit.</p> : null}
+        {held && !data.canEditScripts ? <p className="text-meta text-muted-foreground">Approve this script in the local cockpit.</p> : null}
         {scriptMode && script.isError ? <p role="alert" className="text-meta text-danger">{script.error.message} <button type="button" className="underline" onClick={() => void script.refetch()}>Reload script</button></p> : null}
         {routine.replacedBy ? <p data-slot="routine-replaced" className="text-meta text-muted-foreground">Replaced: Combine folded it into <Link className="text-foreground underline underline-offset-2" to={routineHref ? routineHref(routine.replacedBy) : routinePath(workspace.id, routine.replacedBy)}>one routine across projects</Link>. {routine.on ? 'It was turned back on, so both run.' : 'It stays paused and keeps its history.'}</p> : null}
         {routine.projectIds && routine.projectIds.length > 1 ? <p data-slot="routine-projects" className="text-meta text-muted-foreground">Runs in {routine.what.kind === 'task' ? routine.what.project : routine.projectIds.join(', ')}. The script runs in each; every task starts in its own project and shows in this goal.</p> : null}
@@ -250,7 +257,7 @@ function RoutineDetail({ workspace, data, routine, actions, attention, editActio
             }}>{armed === 'delete-originals' ? 'Press again to delete them' : 'Delete the originals'}</Button>
           </p>
         ) : null}
-        {routine.pausedWithGoal ? <p className="text-meta text-muted-foreground">Paused with its goal. Reopening the goal offers to resume it.</p> : routine.pending || scriptMode && !routine.on ? (
+        {routine.pausedWithGoal ? <p className="text-meta text-muted-foreground">Paused with its goal. Reopening the goal offers to resume it.</p> : routine.pending || held ? (
           <p className="flex flex-wrap items-center gap-2 text-ui">
             {routine.pending ? 'Off until you say yes.' : 'Paused.'}
             <Button size="sm" variant={armed === 'enable' ? 'contrast' : 'primary'} disabled={actions.busy || !canApprove} onClick={() => {
@@ -268,25 +275,25 @@ function RoutineDetail({ workspace, data, routine, actions, attention, editActio
             ) : null}
           </p>
         ) : <p className="text-meta text-muted-foreground">{status}</p>}
-        {attention && attention.tone !== 'ask' ? (
-          <div data-slot="routine-attention" className={cn('flex items-center gap-2.5 rounded-lg px-3 py-2 text-meta', attention.tone === 'bad' ? 'bg-danger-strong/12' : 'bg-pending/12')}>
+        {shownAttention && shownAttention.tone !== 'ask' ? (
+          <div data-slot="routine-attention" className={cn('flex items-center gap-2.5 rounded-lg px-3 py-2 text-meta', shownAttention.tone === 'bad' ? 'bg-danger-strong/12' : 'bg-pending/12')}>
             <AlertTriangleIcon className="size-3.5 shrink-0" aria-hidden="true" />
-            <span className="flex-1">{attention.text}</span>
-            {attention.fix?.action === 'run-now' && canRun ? <Button size="sm" variant="ghost" disabled={actions.busy} onClick={() => void act(() => actions.runNow(routine), (result) => (result?.queued ? 'Queued: it runs when the manager’s current turn ends.' : 'Started a run.'))}>{attention.fix.label}</Button> : null}
-            {attention.fix?.action === 'open-task' && lastTask ? <Button size="sm" variant="ghost" asChild><Link to={lastTask}>{attention.fix.label}</Link></Button> : null}
-            {attention.fix?.action === 'overlap' ? <Button size="sm" variant="ghost" onClick={onShowOverlap}>{attention.fix.label}</Button> : null}
+            <span className="flex-1">{shownAttention.text}</span>
+            {shownAttention.fix?.action === 'run-now' && canRun ? <Button size="sm" variant="ghost" disabled={actions.busy} onClick={() => void act(async () => { const result = await actions.runNow(routine); rerun(); return result }, (result) => (result?.queued ? 'Queued: it runs when the manager’s current turn ends.' : 'Started a run.'))}>{shownAttention.fix.label}</Button> : null}
+            {shownAttention.fix?.action === 'open-task' && lastTask ? <Button size="sm" variant="ghost" asChild><Link to={lastTask}>{shownAttention.fix.label}</Link></Button> : null}
+            {shownAttention.fix?.action === 'overlap' ? <Button size="sm" variant="ghost" onClick={onShowOverlap}>{shownAttention.fix.label}</Button> : null}
           </div>
         ) : null}
         <Sentence editAction={editAction} onCloseAction={onCloseAction} script={script} routine={routine} workspace={workspace} data={data} actions={actions} onMoved={onMoved} />
         <div className="flex items-center gap-2">
-          {routine.pending || scriptMode && !routine.on ? null : (
+          {routine.pending || held ? null : (
             <>
               <Switch checked={routine.on} disabled={actions.busy || !!workspace.inactive && routine.source.kind === 'job'} onCheckedChange={(on) => void act(() => actions.setOn(routine, on))} aria-label="On or paused" />
               <span className="text-meta text-muted-foreground">{routine.on ? 'On' : 'Paused'}</span>
             </>
           )}
           <span className="flex-1" />
-          {canRun ? <RunNowButton routine={routine} actions={actions} variant="sheet" /> : null}
+          {canRun ? <RunNowButton routine={routine} actions={actions} variant="sheet" onStarted={rerun} /> : null}
           <Button size="sm" variant={armed === 'delete' ? 'destructive' : 'ghost'} disabled={actions.busy} onClick={() => {
             if (armed !== 'delete') return setArmed('delete')
             setArmed(null)
@@ -562,17 +569,19 @@ function Runs({ routine, workspace, canRun }: { routine: Routine; workspace: Man
   const row = (run: RoutineRun) => {
     const script = rows.get(run.id)?.script
     const receipt = run.retryReceiptId
+    // An answered script-change pause stays in the log, drawn as resolved rather than failed.
+    const resolved = answeredPause(routine, run)
     return (
       <div key={run.id} className="border-t border-border last:border-b">
         {/* The toggle covers the row from behind, so the summary's chips stay links of their own. */}
         <div className="relative flex items-center gap-2 pr-0.5 hover:bg-muted">
           <button type="button" onClick={() => setOpen(open === run.id ? null : run.id)} aria-expanded={open === run.id} aria-label={`${when(run.at)} · ${run.manual ? 'Manual · ' : ''}${run.text}`} className="absolute inset-0 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50" />
           <div className="pointer-events-none flex min-w-0 flex-1 items-center gap-2.5 px-0.5 py-2 text-left text-ui [&_a]:pointer-events-auto">
-            {isQuiet(run) ? <QuietDot /> : <TaskStateDot state={RUN_STATE[run.state]} />}
+            {isQuiet(run) ? <QuietDot /> : <TaskStateDot state={resolved ? 'cancelled' : RUN_STATE[run.state]} />}
             <span className="min-w-[92px] shrink-0 text-xs text-muted-foreground">{when(run.at)}</span>
             {run.manual ? <span data-slot="routine-run-manual" className="shrink-0 rounded-full border border-border px-1.5 text-xs text-muted-foreground">Manual</span> : null}
             <span className={cn('min-w-0 flex-1 truncate', isQuiet(run) && 'text-muted-foreground')}>
-              {run.said ? words(run.said) : run.text}
+              {resolved ? answeredPauseText(run) : run.said ? words(run.said) : run.text}
               {isQuiet(run) ? null : <span className="block truncate text-xs text-muted-foreground">{run.dest.reference ? (run.dest.reference.kind === 'PR' ? 'Pull request' : 'Issue') : run.dest.label}</span>}
             </span>
           </div>
