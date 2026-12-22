@@ -175,11 +175,24 @@ const lastFinished = (routine: Pick<Routine, 'runs'>): RoutineRun | undefined =>
 /** The server's script-change pause row (`pauseForChange`); once the routine is on again, it was approved. */
 const SCRIPT_PAUSE_RE = /^Paused: .+ (?:changed|is gone) since this automation was enabled\./
 
+/**
+ * A script-change pause the user has answered: the routine is on again (enabling approved the
+ * script) or a newer run followed. Its row stays in the log, drawn as resolved, not failed.
+ */
+export function answeredPause(routine: Pick<Routine, 'on' | 'runs'> | undefined, run: RoutineRun): boolean {
+  if (!routine || run.state !== 'failed' || !SCRIPT_PAUSE_RE.test(run.why ?? run.text)) return false
+  return !!routine.on || (routine.runs?.findIndex((other) => other.id === run.id) ?? -1) > 0
+}
+
+/** An answered pause's line, in place of the server's "review it and enable it again". */
+export const answeredPauseText = (run: RoutineRun): string =>
+  / is gone since /.test(run.why ?? run.text) ? 'Paused: script missing · fixed, resumed' : 'Paused: script changed · approved, resumed'
+
 /** The last finished run failed, and nothing since has answered it: no newer run, no approval of a paused script. */
 export function openFailure(routine: Pick<Routine, 'runs' | 'on'>): RoutineRun | undefined {
   const last = lastFinished(routine)
   if (last?.state !== 'failed' || routine.runs[0] !== last) return undefined
-  return routine.on && SCRIPT_PAUSE_RE.test(last.why ?? '') ? undefined : last
+  return answeredPause(routine, last) ? undefined : last
 }
 
 export function attentionOf(routine: Routine, overlaps: readonly Overlap[], now = Date.now()): Attention | null {

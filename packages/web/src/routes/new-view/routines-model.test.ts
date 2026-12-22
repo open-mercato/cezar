@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it } from 'vitest'
 
 import {
+  answeredPause,
+  answeredPauseText,
   ASK_EVERY,
   achievedLine,
   askEvery,
@@ -178,6 +180,14 @@ describe('attention', () => {
     it('stays in the run history', () => {
       const routine = automation('a', { on: true, runs: [run('running', 0), paused] })
       expect(runLog(routine.runs, false).map((entry) => entry.kind === 'run' ? entry.run.id : null)).toContain(paused.id)
+    })
+
+    it('is answered once the routine is on or a newer run followed, not while it holds', () => {
+      expect(answeredPause(automation('a', { on: true, runs: [paused] }), paused)).toBe(true)
+      expect(answeredPause(automation('a', { on: false, runs: [run('done', 0), paused] }), paused)).toBe(true)
+      expect(answeredPause(automation('a', { on: false, runs: [paused] }), paused)).toBe(false)
+      expect(answeredPause(automation('a', { on: true, runs: [run('failed', 0, { why: 'boom' })] }), run('failed', 0, { why: 'boom' }))).toBe(false)
+      expect(answeredPauseText(paused)).toBe('Paused: script changed · approved, resumed')
     })
 
     it('leaves any other failure flagged', () => {

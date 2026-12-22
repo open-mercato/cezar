@@ -27,7 +27,7 @@ import { ScriptReview, scriptReviewBlocked, scriptReviewOf } from '@/routes/auto
 
 import { useWorkspaceGoals } from './goals-source'
 import { useNewViewPhone } from './new-view-shell'
-import { ASK_EVERY, REPORT_WORDS, askEvery, distinctRuns, isQuiet, openFailure, runLog, scheduleOf, schedulesOf, taskEvery, weekLine, type Attention, type When } from './routines-model'
+import { answeredPauseText, ASK_EVERY, REPORT_WORDS, answeredPause, askEvery, distinctRuns, isQuiet, openFailure, runLog, scheduleOf, schedulesOf, taskEvery, weekLine, type Attention, type When } from './routines-model'
 import { automationSettingsPath, newRoutinePath, routinePath, workspaceChatPath } from './paths'
 import { PickSelect, RunStrip, cut } from './routines-page'
 import { RunNowButton } from './run-now-button'
@@ -606,17 +606,19 @@ function Runs({ routine, workspace, canRun }: { routine: Routine; workspace: Man
   const row = (run: RoutineRun) => {
     const script = rows.get(run.id)?.script
     const receipt = run.retryReceiptId
+    // An answered script-change pause stays in the log, drawn as resolved rather than failed.
+    const resolved = answeredPause(routine, run)
     return (
       <div key={run.id} className="border-t border-border last:border-b">
         {/* The toggle covers the row from behind, so the summary's chips stay links of their own. */}
         <div className="relative flex items-center gap-2 pr-0.5 hover:bg-muted">
           <button type="button" onClick={() => setOpen(open === run.id ? null : run.id)} aria-expanded={open === run.id} aria-label={`${when(run.at)} · ${run.manual ? 'Manual · ' : ''}${run.text}`} className="absolute inset-0 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50" />
           <div className="pointer-events-none flex min-w-0 flex-1 items-center gap-2.5 px-0.5 py-2 text-left text-ui [&_a]:pointer-events-auto">
-            {isQuiet(run) ? <QuietDot /> : <TaskStateDot state={RUN_STATE[run.state]} />}
+            {isQuiet(run) ? <QuietDot /> : <TaskStateDot state={resolved ? 'cancelled' : RUN_STATE[run.state]} />}
             <span className="min-w-[92px] shrink-0 text-xs text-muted-foreground">{when(run.at)}</span>
             {run.manual ? <span data-slot="routine-run-manual" className="shrink-0 rounded-full border border-border px-1.5 text-xs text-muted-foreground">Manual</span> : null}
             <span className={cn('min-w-0 flex-1 truncate', isQuiet(run) && 'text-muted-foreground')}>
-              {run.said ? words(run.said) : run.text}
+              {resolved ? answeredPauseText(run) : run.said ? words(run.said) : run.text}
               {isQuiet(run) ? null : (
                 <span className="flex min-w-0 text-xs text-muted-foreground">
                   <span className="truncate">{run.dest.reference ? (run.dest.reference.kind === 'PR' ? 'Pull request' : 'Issue') : run.dest.label}</span>
