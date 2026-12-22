@@ -171,15 +171,30 @@ describe('routines read model refresh after a due slot', () => {
     const now = at('2026-12-11T12:30:00.000Z')
     const due = routines({ enabled: true, nextRunAt: '2026-12-11T12:00:00.000Z' })
     const backoff: RoutinesOverdueBackoff = {}
-    expect(routinesRefetchDelay(due, now, 1, backoff)).toBe(ROUTINE_OVERDUE_POLL_MS)
-    // The same answer asked again (a re-render) keeps its wait.
-    expect(routinesRefetchDelay(due, now, 1, backoff)).toBe(ROUTINE_OVERDUE_POLL_MS)
-    expect(routinesRefetchDelay(due, now, 2, backoff)).toBe(2 * ROUTINE_OVERDUE_POLL_MS)
-    for (let answer = 3; answer < 10; answer += 1) routinesRefetchDelay(due, now, answer, backoff)
-    expect(routinesRefetchDelay(due, now, 10, backoff)).toBe(ROUTINE_OVERDUE_MAX_POLL_MS)
+    expect(routinesRefetchDelay(due, now, now + 1, backoff)).toBe(ROUTINE_OVERDUE_POLL_MS)
+    // The same answer asked again (a re-render) keeps its wait, and so does a fetch in flight.
+    expect(routinesRefetchDelay(due, now, now + 1, backoff)).toBe(ROUTINE_OVERDUE_POLL_MS)
+    expect(routinesRefetchDelay(due, now, now + 1, backoff, true)).toBe(ROUTINE_OVERDUE_POLL_MS)
+    expect(routinesRefetchDelay(due, now, now + 2, backoff)).toBe(2 * ROUTINE_OVERDUE_POLL_MS)
+    for (let answer = 3; answer < 10; answer += 1) routinesRefetchDelay(due, now, now + answer, backoff)
+    expect(routinesRefetchDelay(due, now, now + 10, backoff)).toBe(ROUTINE_OVERDUE_MAX_POLL_MS)
     const later = routines({ enabled: true, nextRunAt: '2026-12-11T14:00:00.000Z' })
-    expect(routinesRefetchDelay(later, now, 11, backoff)).toBe(90 * 60_000 + ROUTINE_DUE_SETTLE_MS)
-    expect(routinesRefetchDelay(due, now, 12, backoff)).toBe(ROUTINE_OVERDUE_POLL_MS)
+    expect(routinesRefetchDelay(later, now, now + 11, backoff)).toBe(90 * 60_000 + ROUTINE_DUE_SETTLE_MS)
+    expect(routinesRefetchDelay(due, now, now + 12, backoff)).toBe(ROUTINE_OVERDUE_POLL_MS)
+  })
+
+  it('backs off a held slot whose server clock runs ahead of the browser', () => {
+    const skew = 3_000
+    const backoff: RoutinesOverdueBackoff = {}
+    const served = (fetchedAt: number) => routines({ enabled: true, nextRunAt: new Date(fetchedAt + skew).toISOString() })
+    const first = at('2026-12-11T12:30:00.000Z')
+    // Alone, a slot 3 s ahead reads as a future one.
+    expect(routinesRefetchDelay(served(first), first, first, backoff)).toBe(skew + ROUTINE_DUE_SETTLE_MS)
+    // That slot came due and the server names one about now again: held, so the overdue pace and its backoff apply.
+    const second = first + skew + ROUTINE_DUE_SETTLE_MS
+    expect(routinesRefetchDelay(served(second), second, second, backoff)).toBe(ROUTINE_OVERDUE_POLL_MS)
+    const third = second + ROUTINE_OVERDUE_POLL_MS
+    expect(routinesRefetchDelay(served(third), third, third, backoff)).toBe(2 * ROUTINE_OVERDUE_POLL_MS)
   })
 
   it('stops with nothing scheduled', () => {
@@ -211,6 +226,30 @@ describe('routines read model refresh after a due slot', () => {
     expect(fetchRoutines).toHaveBeenCalledTimes(1)
     await vi.advanceTimersByTimeAsync(5_000 + ROUTINE_DUE_SETTLE_MS + 100)
     expect(fetchRoutines).toHaveBeenCalledTimes(2)
+    hook.unmount()
+    query.clear()
+    vi.unstubAllGlobals()
+  })
+
+  it('the hook’s first overdue re-read comes after 60 s, not 120 s', async () => {
+    vi.setSystemTime(at('2026-12-11T12:00:00.000Z'))
+    let calls = 0
+    // The first answer names a slot 5 s ahead; every later one is still due (the server floors it to now).
+    const fetchRoutines = vi.fn(async () => {
+      calls += 1
+      const nextRunAt = calls === 1 ? '2026-12-11T12:00:05.000Z' : new Date(Date.now()).toISOString()
+      return new Response(JSON.stringify({ routines: [{ enabled: true, nextRunAt }] }), { headers: { 'content-type': 'application/json' } })
+    })
+    vi.stubGlobal('fetch', fetchRoutines)
+    const query = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const hook = renderHook(() => useWorkspaceRoutines('m1'), { wrapper: ({ children }) => createElement(QueryClientProvider, { client: query }, children) })
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(5_000 + ROUTINE_DUE_SETTLE_MS + 100)
+    expect(fetchRoutines).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(ROUTINE_OVERDUE_POLL_MS - 1_000)
+    expect(fetchRoutines).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(fetchRoutines).toHaveBeenCalledTimes(3)
     hook.unmount()
     query.clear()
     vi.unstubAllGlobals()
