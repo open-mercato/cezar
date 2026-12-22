@@ -59,6 +59,7 @@ describe('routine script runs and agent edits API', () => {
     },
     switchAgent: (runId: string, input: { runner: string; agentProfile?: string; changedBy: string }, _runner: unknown, _handoff: unknown, origin: { byUser?: boolean }) => {
       switched.push({ runId, input, byUser: origin.byUser });
+      if (input.runner === 'opencode') { store.deleteRun(runId); return { error: 'task not found' }; }
       return { summary: `Switched to ${input.runner}` };
     },
     finish: (id: string) => { finished.push(id); return true; },
@@ -229,6 +230,43 @@ describe('routine script runs and agent edits API', () => {
     expect((await apiRequest(server, '/api/v1/routine-scripts/improve/unknown/agent', json({ runner: 'codex' }))).status).toBe(404);
     expect((await apiRequest(server, `/api/v1/routine-scripts/improve/${taskId}/agent`, json({ runner: 'codex' }, 'POST', { 'x-cez-agent': 'task' }))).status).toBe(409);
     expect(switched).toHaveLength(1);
+  });
+
+  it('refuses to switch a finished round, treats the current account as a no-op, and answers 404 when the round vanishes', async () => {
+    process.env.CEZ_DRY_RUN = '1';
+    const server = app();
+    const { path } = await setup(server, 'echo one\n');
+    const { taskId } = await read(await apiRequest(server, '/api/v1/routine-scripts/improve', json({ path, request: 'Print two' })));
+    store.updateRun(taskId, { runner: 'claude' });
+    const same = await apiRequest(server, `/api/v1/routine-scripts/improve/${taskId}/agent`, json({ runner: 'claude' }));
+    expect(same.status).toBe(200);
+    expect((await read(same)).summary).toMatch(/^Already on claude/);
+    expect(switched).toEqual([]);
+    expect((await apiRequest(server, `/api/v1/routine-scripts/improve/${taskId}/agent`, json({ runner: 'opencode' }))).status).toBe(404);
+    await apiRequest(server, `/api/v1/routine-scripts/improve/${taskId}/discard`, { method: 'POST' });
+    const { taskId: done } = await read(await apiRequest(server, '/api/v1/routine-scripts/improve', json({ path, request: 'Print three' })));
+    store.updateRun(done, { status: 'review' });
+    const finished = await apiRequest(server, `/api/v1/routine-scripts/improve/${done}/agent`, json({ runner: 'codex' }));
+    expect(finished.status).toBe(409);
+    expect((await read(finished)).error).toMatch(/finished/);
+  });
+
+  it('says what Automatic would pick now', async () => {
+    const server = app();
+    await setup(server, 'echo one\n');
+    const choices = await read(await apiRequest(server, '/api/v1/routine-scripts/agents'));
+    expect(choices).toMatchObject({ automatic: { runner: 'claude', agentProfile: 'default' }, limits: [] });
+  });
+
+  it('shows a passing retry as a retry, not as out of limits', async () => {
+    const server = app();
+    const { path } = await setup(server, 'echo one\n');
+    const { taskId } = await read(await apiRequest(server, '/api/v1/routine-scripts/improve', json({ path, request: 'Print two' })));
+    const at = new Date(Date.now() + 60_000).toISOString();
+    store.updateRun(taskId, { status: 'failed', autoResumeAt: at, autoResumeReason: 'transient' });
+    const [row] = await improvements(server);
+    expect(row).toMatchObject({ status: 'waiting', retryAt: at });
+    expect(row.limitResetsAt).toBeUndefined();
   });
 
   it('shows a round parked on a usage limit as waiting, with its reset, and cancels it on discard', async () => {

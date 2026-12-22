@@ -25,6 +25,7 @@ import {
   routineScriptWriteInputSchema,
   type AutomationPrepare,
   type RoutineScriptAgent,
+  type RoutineScriptAgentChoices,
   type RoutineScriptAuthor,
   type RoutineScriptCopy,
   type RoutineScriptRef,
@@ -89,6 +90,8 @@ export interface RoutineScriptsRouteDeps {
   startTask?: (project: ProjectContext, prompt: string, title: string, options: { routine?: AutomationDefinition; agent?: RoutineScriptAgent }) => Promise<{ runId: string }>;
   /** Move a live Edit with agent task to another agent, keeping its conversation. */
   switchTaskAgent?: (project: ProjectContext, runId: string, agent: RoutineScriptAgent) => Promise<{ summary: string } | { error: string }>;
+  /** What Automatic would pick right now, and the accounts out of limits. */
+  agentChoices?: (project: ProjectContext, routine: AutomationDefinition | undefined) => Promise<RoutineScriptAgentChoices>;
   /** The runner a run without its own uses. */
   defaultRunner?: (project: ProjectContext) => Promise<RoutineScriptAgent['runner']>;
   /** Settle a task: Keep finishes it, Discard cancels it. */
@@ -243,6 +246,14 @@ export function routineScriptsRoutes(deps: RoutineScriptsRouteDeps) {
         return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
       }
     })
+    .get('/routine-scripts/agents', queryZodValidator(z.object({ automationId: z.string().min(1).max(200).optional() })), async (c) => {
+      if (!scriptWritesAllowed()) return c.json({ error: SCRIPT_REMOTE_REFUSAL }, 409);
+      const project = c.get('project');
+      const { automationId } = c.req.valid('query');
+      const routine = automationId ? project.automationStore.get(automationId) : undefined;
+      const body: RoutineScriptAgentChoices = deps.agentChoices ? await deps.agentChoices(project, routine) : { limits: [] };
+      return c.json(body, 200);
+    })
     // Switch agent: the round goes on on another account, its conversation handed over.
     .post('/routine-scripts/improve/:taskId/agent', paramZodValidator(z.object({ taskId: z.string().min(1).max(100) })), jsonZodValidator(routineScriptAgentSchema), async (c) => {
       if (!scriptWritesAllowed()) return c.json({ error: SCRIPT_REMOTE_REFUSAL }, 409);
@@ -250,9 +261,15 @@ export function routineScriptsRoutes(deps: RoutineScriptsRouteDeps) {
       if (!deps.switchTaskAgent) return c.json({ error: 'Switching agents is not available here.' }, 409);
       const project = c.get('project');
       const record = listScriptImprovements().find((row) => row.taskId === c.req.valid('param').taskId && row.projectId === project.id);
-      if (!record) return c.json({ error: 'No such agent edit.' }, 404);
+      const run = record && project.store.getRun(record.taskId);
+      if (!record || !run) return c.json({ error: 'No such agent edit.' }, 404);
+      // A settled round waits for Keep or Discard: switching would restart its agent.
+      if (!ACTIVE_TASK.has(run.status) && !(run.status === 'failed' && run.autoResumeAt)) {
+        return c.json({ error: 'This agent edit has finished. Keep or discard it, then ask for a new change.' }, 409);
+      }
       const switched = await deps.switchTaskAgent(project, record.taskId, c.req.valid('json'));
-      return 'error' in switched ? c.json({ error: switched.error }, 409) : c.json({ summary: switched.summary }, 200);
+      if ('error' in switched) return c.json({ error: switched.error }, project.store.getRun(record.taskId) ? 409 : 404);
+      return c.json({ summary: switched.summary }, 200);
     })
     .post('/routine-scripts/improve/:taskId/discard', paramZodValidator(z.object({ taskId: z.string().min(1).max(100) })), async (c) => {
       if (!scriptWritesAllowed()) return c.json({ error: SCRIPT_REMOTE_REFUSAL }, 409);
@@ -495,19 +512,23 @@ export function routineScriptsRoutes(deps: RoutineScriptsRouteDeps) {
   async function improvementOf(project: ProjectContext, record: ScriptImprovementRecord): Promise<RoutineScriptImprovement | undefined> {
     const run: RunRecord | undefined = project.store.getRun(record.taskId);
     if (!run) return undefined;
-    // A usage limit parks the task as failed with a resume booked: it waits, it has not stopped.
-    const limitResetsAt = run.status === 'failed' && run.autoResumeAt ? run.autoResumeAt : undefined;
-    const draft = ACTIVE_TASK.has(run.status) || limitResetsAt ? undefined : await draftOf(project, record);
+    // A booked resume parks the task as failed: it waits, it has not stopped. Only a usage limit is "out of limits".
+    const resumeAt = run.status === 'failed' && run.autoResumeAt ? run.autoResumeAt : undefined;
+    const limitResetsAt = resumeAt && run.autoResumeReason !== 'transient' ? resumeAt : undefined;
+    const retryAt = resumeAt && !limitResetsAt ? resumeAt : undefined;
+    const draft = ACTIVE_TASK.has(run.status) || resumeAt ? undefined : await draftOf(project, record);
     const changed = draft !== undefined && draft !== record.base;
     const runner = run.runner ?? await deps.defaultRunner?.(project);
-    const agent = runner ? { runner, ...(run.agentProfile ? { agentProfile: run.agentProfile } : {}), ...(run.actualModel || run.model ? { model: run.actualModel || run.model } : {}) } : undefined;
-    const status: RoutineScriptImprovement['status'] = run.status === 'waiting' || limitResetsAt ? 'waiting'
+    // The account the session is on: the step that spawned it, like a task's Continue.
+    const account = [...run.steps].reverse().find((step) => step.profileId)?.profileId ?? run.agentProfile;
+    const agent = runner ? { runner, ...(account ? { agentProfile: account } : {}), ...(run.actualModel || run.model ? { model: run.actualModel || run.model } : {}) } : undefined;
+    const status: RoutineScriptImprovement['status'] = run.status === 'waiting' || resumeAt ? 'waiting'
       : ACTIVE_TASK.has(run.status) ? 'working'
       : changed ? 'ready' : run.status === 'failed' || run.status === 'cancelled' ? 'failed' : 'unchanged';
     return {
       taskId: record.taskId, path: record.path, request: record.request, createdAt: record.createdAt, status, taskStatus: run.status, base: record.base,
-      ...(changed ? { draft, draftSha256: sha256(draft) } : {}), ...(run.titleSummary && !ACTIVE_TASK.has(run.status) && !limitResetsAt ? { summary: run.titleSummary } : {}),
-      ...(agent ? { agent } : {}), ...(limitResetsAt ? { limitResetsAt } : {}),
+      ...(changed ? { draft, draftSha256: sha256(draft) } : {}), ...(run.titleSummary && !ACTIVE_TASK.has(run.status) && !resumeAt ? { summary: run.titleSummary } : {}),
+      ...(agent ? { agent } : {}), ...(limitResetsAt ? { limitResetsAt } : {}), ...(retryAt ? { retryAt } : {}),
     };
   }
 

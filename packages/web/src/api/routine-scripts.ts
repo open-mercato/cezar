@@ -1,6 +1,6 @@
 import type {
   RoutineScriptCopiesResponse, RoutineScriptFileResponse, RoutineScriptGitAttachInput, RoutineScriptGitResult,
-  RoutineScriptHistoryResponse, RoutineScriptImprovementsResponse, RoutineScriptAgent, RoutineScriptImproveInput, RoutineScriptMigrateResponse,
+  RoutineScriptHistoryResponse, RoutineScriptImprovementsResponse, RoutineScriptAgent, RoutineScriptAgentChoices, RoutineScriptImproveInput, RoutineScriptMigrateResponse,
   RoutineScriptRunInput, RoutineScriptRunsResponse, RoutineScriptsResponse,
 } from '@open-mercato/cezar-api-client'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -124,6 +124,7 @@ export function useScriptsMutation<A extends unknown[], R>(work: (...args: A) =>
 export const scriptRunKeys = {
   runs: (projectId: string, path: string) => ['routine-scripts', projectId, 'runs', path] as const,
   improvements: (projectId: string) => ['routine-scripts', projectId, 'improvements'] as const,
+  agents: (projectId: string, automationId: string) => ['routine-scripts', projectId, 'agents', automationId] as const,
 }
 
 export async function runRoutineScript(projectId: string, input: RoutineScriptRunInput): Promise<{ runId: string }> {
@@ -149,6 +150,21 @@ export async function improveRoutineScript(projectId: string, input: RoutineScri
 /** `draftSha256` names the reviewed draft: the server refuses a draft that changed since. */
 export async function keepRoutineScriptChange(projectId: string, taskId: string, draftSha256: string, message?: string) {
   return unwrap(await scripts().improve[':taskId'].keep.$post({ param: { projectId, taskId }, json: { draftSha256, ...(message ? { message } : {}) } }), `${PATH}/improve/keep`)
+}
+
+export async function getRoutineScriptAgentChoices(projectId: string, automationId?: string, signal?: AbortSignal): Promise<RoutineScriptAgentChoices> {
+  return unwrap(await scripts().agents.$get({ param: { projectId }, query: automationId ? { automationId } : {} }, { init: { signal } }), `${PATH}/agents`)
+}
+
+/** What Automatic would pick now and which accounts are out of limits; read while a picker shows. */
+export function useRoutineScriptAgentChoices(projectId: string | undefined, automationId?: string, enabled = true) {
+  return useQuery({
+    queryKey: scriptRunKeys.agents(projectId ?? '', automationId ?? ''),
+    queryFn: ({ signal }) => getRoutineScriptAgentChoices(projectId!, automationId, signal),
+    enabled: enabled && !!projectId,
+    networkMode: 'always',
+    staleTime: 30_000,
+  })
 }
 
 /** Move a live Edit with agent round to another agent; its conversation is handed over. */

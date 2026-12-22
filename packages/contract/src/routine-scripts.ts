@@ -242,6 +242,12 @@ export const routineScriptImproveInputSchema = z.object({
 export type RoutineScriptImproveInput = z.infer<typeof routineScriptImproveInputSchema>;
 export const routineScriptImproveResponseSchema = z.object({ taskId: z.string() });
 export const routineScriptSwitchAgentResponseSchema = z.object({ summary: z.string() });
+/** `GET /routine-scripts/agents`: what Automatic would pick now, and the accounts out of limits. */
+export const routineScriptAgentChoicesResponseSchema = z.object({
+  automatic: z.object({ runner: runnerSchema, agentProfile: z.string(), label: z.string(), model: z.string().optional() }).optional(),
+  limits: z.array(z.object({ runner: runnerSchema, agentProfile: z.string(), until: z.string() })),
+});
+export type RoutineScriptAgentChoices = z.infer<typeof routineScriptAgentChoicesResponseSchema>;
 
 /** An Edit with agent round that is still open: working, waiting on you, or a change to review. */
 export const routineScriptImprovementSchema = z.object({
@@ -263,6 +269,8 @@ export const routineScriptImprovementSchema = z.object({
   agent: routineScriptAgentSchema.optional(),
   /** Set while the task waits for its account's usage limit to reset. */
   limitResetsAt: z.string().optional(),
+  /** Set while the task waits to retry after a passing provider failure (not a limit). */
+  retryAt: z.string().optional(),
 });
 export type RoutineScriptImprovement = z.infer<typeof routineScriptImprovementSchema>;
 export const routineScriptImprovementsResponseSchema = z.object({ improvements: z.array(routineScriptImprovementSchema) });

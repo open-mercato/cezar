@@ -10,7 +10,7 @@ import {
   discardRoutineScriptChange, getRoutineScriptImprovements, getRoutineScriptRuns, getRoutineScripts, improveRoutineScript, keepRoutineScriptChange, runRoutineScript, switchRoutineScriptAgent,
 } from '@/api/routine-scripts'
 
-import { pickedAgent, runHeadline, runItems, ScriptImprovePanel, ScriptRunCard } from './routine-script-run'
+import { resetTime, runHeadline, runItems, ScriptImprovePanel, ScriptRunCard } from './routine-script-run'
 import { lastRunLabel, ScriptEditor, ScriptsPage } from './routine-scripts-ui'
 
 // The hooks call their fetchers inside the module, so they are rebuilt here over the mocked fetchers.
@@ -31,6 +31,10 @@ vi.mock('@/api/routine-scripts', async (importOriginal) => {
     keepRoutineScriptChange: vi.fn(async () => ({ ok: true })),
     discardRoutineScriptChange: vi.fn(async () => ({ ok: true })),
     switchRoutineScriptAgent: vi.fn(async () => ({ summary: 'Switched' })),
+    useRoutineScriptAgentChoices: () => useQuery({ queryKey: ['agents'], queryFn: async () => ({
+      automatic: { runner: 'claude', agentProfile: 'default', label: 'default account', model: 'sample-model' },
+      limits: [{ runner: 'claude', agentProfile: 'default', until: new Date(Date.now() + 3_600_000).toISOString() }],
+    }) }),
     useRoutineScriptFile: (projectId: string | undefined, path: string | undefined, _sha?: string, enabled = true) =>
       useQuery({ queryKey: ['file', projectId, path], queryFn: () => getRoutineScriptFile(projectId!, path!), enabled: enabled && !!path }),
     useRoutineScriptRuns: (projectId: string | undefined, path: string | undefined, enabled = true) =>
@@ -171,37 +175,51 @@ describe('Scripts page: Run and Edit with agent', () => {
 })
 
 describe('Edit with agent: which agent runs it', () => {
-  it('sends no agent for Automatic, and only a picked model', () => {
-    const resolved = { runner: 'codex', model: 'gpt-sample', account: null, modelsLocked: false } as never
-    expect(pickedAgent({ runner: null, model: null, account: null }, resolved)).toBeUndefined()
-    expect(pickedAgent({ runner: 'codex', model: null, account: null }, resolved)).toEqual({ runner: 'codex' })
-    expect(pickedAgent({ runner: 'codex', model: 'gpt-sample', account: null }, resolved)).toEqual({ runner: 'codex', model: 'gpt-sample' })
-    expect(pickedAgent({ runner: 'codex', model: null, account: 'work' }, { ...(resolved as object), account: 'work' } as never)).toEqual({ runner: 'codex', agentProfile: 'work' })
+  it('shows a reset time with its day unless it is today', () => {
+    const now = new Date('2026-12-18T09:00:00')
+    expect(resetTime(new Date('2026-12-18T14:30:00').toISOString(), now)).not.toMatch(/Dec/)
+    expect(resetTime(new Date('2026-12-19T14:30:00').toISOString(), now)).toMatch(/Dec/)
   })
 
-  it('starts on the agent picked in the describe-a-change box', async () => {
+  it('labels the agent in the describe-a-change box, says what Automatic picks, and starts on a picked account', async () => {
     vi.mocked(getRoutineScripts).mockResolvedValue(listing)
     render(wrap(<ScriptsPage workspaceId="w1" projects={[{ id: 'demo', name: 'Demo' }]} />, '/?project=demo&script=demo%2Fcheck.sh'))
     fireEvent.click(await screen.findByRole('button', { name: 'Edit with agent' }))
-    const pill = document.querySelector('[data-slot="script-edit-agent-engine"] [data-slot="runner-pill"]')!
-    expect(pill.textContent).toContain('Automatic')
-    fireEvent.pointerDown(pill)
-    fireEvent.click(await screen.findByRole('menuitemradio', { name: /codex/ }))
+    const picker = document.querySelector('[data-slot="script-edit-agent-engine"]')!
+    expect(picker.textContent).toContain('Agent')
+    await waitFor(() => expect(picker.textContent).toContain('Automatic (claude · default) · sample-model'))
+    fireEvent.pointerDown(picker.querySelector('[data-slot="script-agent-pill"]')!)
+    expect((await screen.findByRole('menuitemradio', { name: /^claude · default/ })).textContent).toContain('Out of limits')
+    fireEvent.click(screen.getByRole('menuitemradio', { name: /codex · default/ }))
     const box = screen.getByRole('textbox', { name: 'Describe a change' })
     fireEvent.change(box, { target: { value: 'Skip drafts' } })
     fireEvent.submit(box.closest('form')!)
-    await waitFor(() => expect(improveRoutineScript).toHaveBeenCalledWith('demo', expect.objectContaining({ request: 'Skip drafts', agent: { runner: 'codex' } })))
+    await waitFor(() => expect(improveRoutineScript).toHaveBeenCalledWith('demo', expect.objectContaining({ request: 'Skip drafts', agent: { runner: 'codex', agentProfile: 'default' } })))
   })
 
-  it('says a round is out of limits and switches it to another agent', async () => {
-    const resetsAt = new Date(Date.now() + 3_600_000).toISOString()
+  it('names the account that ran out of limits and switches it to another account', async () => {
     render(wrap(<ScriptImprovePanel projectId="demo" onChangeFurther={() => {}}
-      improvement={improvement({ status: 'waiting', limitResetsAt: resetsAt, agent: { runner: 'claude' } })} />))
-    expect(screen.getByText('Out of limits')).toBeTruthy()
-    const pill = document.querySelector('[data-slot="script-improve-agent"] [data-slot="runner-pill"]')!
-    expect(pill.textContent).toContain('claude')
+      improvement={improvement({ status: 'waiting', limitResetsAt: new Date(Date.now() + 3_600_000).toISOString(), agent: { runner: 'claude', agentProfile: 'default', model: 'sample-model' } })} />))
+    expect(screen.getByText('claude · default is out of limits')).toBeTruthy()
+    const pill = document.querySelector('[data-slot="script-improve-agent"] [data-slot="script-agent-pill"]')!
+    expect(pill.textContent).toContain('claude · default · sample-model')
     fireEvent.pointerDown(pill)
-    fireEvent.click(await screen.findByRole('menuitemradio', { name: /codex/ }))
-    await waitFor(() => expect(switchRoutineScriptAgent).toHaveBeenCalledWith('demo', 'task-1', { runner: 'codex' }))
+    fireEvent.click(await screen.findByRole('menuitemradio', { name: /codex · default/ }))
+    await waitFor(() => expect(switchRoutineScriptAgent).toHaveBeenCalledWith('demo', 'task-1', { runner: 'codex', agentProfile: 'default' }))
+  })
+
+  it('sends no switch for the account the round is already on, even when it names no account', async () => {
+    render(wrap(<ScriptImprovePanel projectId="demo" onChangeFurther={() => {}} improvement={improvement({ agent: { runner: 'claude' } })} />))
+    fireEvent.pointerDown(document.querySelector('[data-slot="script-agent-pill"]')!)
+    fireEvent.click(await screen.findByRole('menuitemradio', { name: /claude · default/ }))
+    await new Promise((done) => setTimeout(done, 20))
+    expect(switchRoutineScriptAgent).not.toHaveBeenCalled()
+  })
+
+  it('shows a passing retry neutrally, not as out of limits', () => {
+    render(wrap(<ScriptImprovePanel projectId="demo" onChangeFurther={() => {}}
+      improvement={improvement({ status: 'waiting', retryAt: new Date(Date.now() + 60_000).toISOString(), agent: { runner: 'claude' } })} />))
+    expect(screen.getByText('Retrying after a provider error')).toBeTruthy()
+    expect(screen.queryByText(/out of limits/)).toBeNull()
   })
 })

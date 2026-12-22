@@ -12502,11 +12502,31 @@ export function createAppParts(deps: ServerDeps) {
         return { runId: run.id };
       },
       switchTaskAgent: async (project, runId, agent) => {
-        if (!project.store.getRun(runId)) return { error: 'not found' };
+        const run = project.store.getRun(runId);
+        if (!run) return { error: 'not found' };
         const picked = await pickedScriptAgent(project, agent);
         if ('error' in picked) return picked;
-        const defaultRunner = project.store.getRun(runId)?.runner ?? (await loadConfig(project.root)).defaultRunner;
+        const defaultRunner = run.runner ?? (await loadConfig(project.root)).defaultRunner;
+        // The account it is already on, with no model asked for, changes nothing: no restart.
+        const onAccount = [...run.steps].reverse().find((step) => step.profileId)?.profileId ?? run.agentProfile ?? DEFAULT_AGENT_ACCOUNT_ID;
+        if (!agent.model && picked.runner === defaultRunner && picked.agentProfile === onAccount) {
+          return { summary: `Already on ${picked.runner} · ${picked.agentProfile}` };
+        }
         return project.manager.switchAgent(runId, { ...picked, changedBy: 'you' }, defaultRunner, undefined, { byUser: true });
+      },
+      agentChoices: async (project, routine) => {
+        const holds = deps.semaphore?.accountHolds() ?? managerEngine.accountHolds();
+        const now = Date.now();
+        const limits = [...(holds.deadlines ?? new Map<string, number>())].filter(([, until]) => until > now).flatMap(([key, until]) => {
+          const at = key.indexOf(':');
+          const runner = key.slice(0, at);
+          return at > 0 && isRunnerId(runner) ? [{ runner, agentProfile: key.slice(at + 1), until: new Date(until).toISOString() }] : [];
+        });
+        const routed = await routeConverter(project, routine, undefined).then((route) => route.routed).catch(() => undefined);
+        const runner = routed?.runner ?? (await loadConfig(project.root)).defaultRunner;
+        const account = await managerAccountLimit(() => holds, runner, routed?.agentProfile, project.root);
+        const model = routed?.model;
+        return { automatic: { runner, agentProfile: account.account, label: account.label, ...(model ? { model } : {}) }, limits };
       },
       defaultRunner: async (project) => (await loadConfig(project.root)).defaultRunner,
       finishTask: (project, runId) => project.manager.finish(runId),
