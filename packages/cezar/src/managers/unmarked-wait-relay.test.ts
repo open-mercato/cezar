@@ -223,6 +223,18 @@ describe('a followed task waiting on prose surfaces as a question', () => {
     expect(engine.followRoutineWait(undefined, 'beta', routineWait('elsewhere'))).toBe(true);
     expect(store.state(workspace.id).follows['beta/elsewhere']).toBeDefined();
     expect(engine.followRoutineWait(undefined, 'alpha', { ...waiting, id: 'running-run', status: 'running' } as RunRecord)).toBe(false);
+
+    // The linked manager hears the outcome as a routine report: its follow carries waits only.
+    // The workspace fallback has no report, so its follow hears the outcome too.
+    expect(store.state(linked.id).follows['alpha/routine-linked']?.waitsOnly).toBe(true);
+    expect(store.state(linked.id).follows['alpha/routine-unlinked']?.waitsOnly).toBeUndefined();
+    const reportsOf = (runId: string) => store.messages(linked.id).filter((message) => message.kind === 'assistant' && message.taskReport?.runId === runId && message.taskReport.state === 'done');
+    for (const runId of ['routine-linked', 'routine-unlinked']) {
+      const done = { ...routineWait(runId), status: 'done', askParked: false, asks: [], attentionRequest: undefined, finishedAt: at(5_000) } as unknown as RunRecord;
+      engine.taskChanged('alpha', join(home, 'no-data'), done, () => done);
+    }
+    expect(reportsOf('routine-linked')).toHaveLength(0);
+    expect(reportsOf('routine-unlinked')).toHaveLength(1);
   });
 
   it('never asks an unfollowed task, nor one in another project', async () => {
