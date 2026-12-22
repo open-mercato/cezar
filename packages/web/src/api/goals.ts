@@ -585,13 +585,15 @@ export interface RoutinesOverdueBackoff {
 /**
  * When to re-read the routines read model on its own: just after its earliest `nextRunAt`.
  * The `automation-change` event is the usual refresh; this is the fallback for one the stream
- * missed, so a fired slot never leaves the card saying it is still coming.
+ * missed, so a fired slot never leaves the card saying it is still coming. `fetchedAt` is when
+ * `data` arrived: the server floors an overdue job's `nextRunAt` to its own clock, so a slot due
+ * by then is overdue, not 20 s away.
  */
 export function routinesRefetchDelay(
   data: RoutinesResponse | undefined,
   now: number = Date.now(),
+  fetchedAt: number = now,
   backoff: RoutinesOverdueBackoff = {},
-  answeredAt = 0,
 ): number | false {
   let earliest = Infinity
   for (const routine of data?.routines ?? []) {
@@ -599,15 +601,15 @@ export function routinesRefetchDelay(
     const at = Date.parse(routine.nextRunAt)
     if (Number.isFinite(at) && at < earliest) earliest = at
   }
-  if (earliest > now + ROUTINE_DUE_NOW_MS) {
+  if (earliest > Math.max(fetchedAt, now + ROUTINE_DUE_NOW_MS)) {
     backoff.answeredAt = undefined
     backoff.delay = undefined
     return earliest === Infinity ? false : Math.min(earliest + ROUTINE_DUE_SETTLE_MS - now, 2 ** 31 - 1)
   }
   // Still due: the same answer asked again keeps its wait; a new one doubles it.
-  if (backoff.delay !== undefined && backoff.answeredAt === answeredAt) return backoff.delay
+  if (backoff.delay !== undefined && backoff.answeredAt === fetchedAt) return backoff.delay
   backoff.delay = backoff.delay === undefined ? ROUTINE_OVERDUE_POLL_MS : Math.min(backoff.delay * 2, ROUTINE_OVERDUE_MAX_POLL_MS)
-  backoff.answeredAt = answeredAt
+  backoff.answeredAt = fetchedAt
   return backoff.delay
 }
 
@@ -623,7 +625,7 @@ export function useWorkspaceRoutines(managerId: string | undefined, goalId?: str
     refetchInterval: (query) => {
       let backoff = overdueBackoffs.get(query)
       if (!backoff) overdueBackoffs.set(query, backoff = {})
-      return routinesRefetchDelay(query.state.data, Date.now(), backoff, query.state.dataUpdatedAt)
+      return routinesRefetchDelay(query.state.data, Date.now(), query.state.dataUpdatedAt, backoff)
     },
   })
 }

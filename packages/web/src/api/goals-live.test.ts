@@ -171,20 +171,26 @@ describe('routines read model refresh after a due slot', () => {
     const now = at('2026-12-11T12:30:00.000Z')
     const due = routines({ enabled: true, nextRunAt: '2026-12-11T12:00:00.000Z' })
     const backoff: RoutinesOverdueBackoff = {}
-    expect(routinesRefetchDelay(due, now, backoff, 1)).toBe(ROUTINE_OVERDUE_POLL_MS)
+    expect(routinesRefetchDelay(due, now, 1, backoff)).toBe(ROUTINE_OVERDUE_POLL_MS)
     // The same answer asked again (a re-render) keeps its wait.
-    expect(routinesRefetchDelay(due, now, backoff, 1)).toBe(ROUTINE_OVERDUE_POLL_MS)
-    expect(routinesRefetchDelay(due, now, backoff, 2)).toBe(2 * ROUTINE_OVERDUE_POLL_MS)
-    for (let answer = 3; answer < 10; answer += 1) routinesRefetchDelay(due, now, backoff, answer)
-    expect(routinesRefetchDelay(due, now, backoff, 10)).toBe(ROUTINE_OVERDUE_MAX_POLL_MS)
+    expect(routinesRefetchDelay(due, now, 1, backoff)).toBe(ROUTINE_OVERDUE_POLL_MS)
+    expect(routinesRefetchDelay(due, now, 2, backoff)).toBe(2 * ROUTINE_OVERDUE_POLL_MS)
+    for (let answer = 3; answer < 10; answer += 1) routinesRefetchDelay(due, now, answer, backoff)
+    expect(routinesRefetchDelay(due, now, 10, backoff)).toBe(ROUTINE_OVERDUE_MAX_POLL_MS)
     const later = routines({ enabled: true, nextRunAt: '2026-12-11T14:00:00.000Z' })
-    expect(routinesRefetchDelay(later, now, backoff, 11)).toBe(90 * 60_000 + ROUTINE_DUE_SETTLE_MS)
-    expect(routinesRefetchDelay(due, now, backoff, 12)).toBe(ROUTINE_OVERDUE_POLL_MS)
+    expect(routinesRefetchDelay(later, now, 11, backoff)).toBe(90 * 60_000 + ROUTINE_DUE_SETTLE_MS)
+    expect(routinesRefetchDelay(due, now, 12, backoff)).toBe(ROUTINE_OVERDUE_POLL_MS)
   })
 
   it('stops with nothing scheduled', () => {
     expect(routinesRefetchDelay(routines({ enabled: true }, { enabled: false, nextRunAt: '2026-12-11T12:00:00.000Z' }), at('2026-12-11T12:30:00.000Z'))).toBe(false)
     expect(routinesRefetchDelay(undefined)).toBe(false)
+  })
+
+  it('polls at the overdue pace when the server floored an overdue slot to the fetch time', () => {
+    const fetchedAt = at('2026-12-11T12:30:00.000Z')
+    const data = routines({ enabled: true, nextRunAt: '2026-12-11T12:30:00.000Z' })
+    expect(routinesRefetchDelay(data, fetchedAt + 1_000, fetchedAt)).toBe(ROUTINE_OVERDUE_POLL_MS)
   })
 
   it('matches every cached routines read model and nothing else', () => {
