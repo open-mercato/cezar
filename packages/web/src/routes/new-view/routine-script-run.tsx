@@ -226,10 +226,10 @@ type AgentChoice = { runner: Runner; account: string }
 const choiceKey = (choice: AgentChoice) => `${choice.runner}:${choice.account}`
 
 /** Runner · account labels and limits for the script agent picker, from the same accounts every runner pill reads. */
-function useScriptAgentRows(projectId: string, automationId: string | undefined, extraRunner?: Runner) {
+function useScriptAgentRows(projectId: string, automationId: string | undefined, { withAutomatic, extraRunner }: { withAutomatic: boolean; extraRunner?: Runner | undefined }) {
   const providers = useProviderStatus()
   const { accounts, repoAccount } = useAgentAccounts()
-  const choices = useRoutineScriptAgentChoices(projectId, automationId)
+  const choices = useRoutineScriptAgentChoices(projectId, automationId, withAutomatic)
   const usable = usableRunners(providers.data)
   const runners = extraRunner && !usable.includes(extraRunner) ? [extraRunner, ...usable] : usable
   const label = (runner: Runner, account: string) =>
@@ -289,7 +289,8 @@ function ScriptAgentPicker({ rows, value, automaticLabel, model, onPick, disable
 /** Switch agent on a live round: another runner or account picks up the conversation. */
 function ScriptAgentSwitch({ projectId, improvement, automationId }: { projectId: string; improvement: RoutineScriptImprovement; automationId?: string }) {
   const current = improvement.agent
-  const agents = useScriptAgentRows(projectId, automationId, current?.runner)
+  // No Automatic row on a live round: only the limits are asked for.
+  const agents = useScriptAgentRows(projectId, automationId, { withAutomatic: false, extraRunner: current?.runner })
   const invalidate = useInvalidateRoutineScripts()
   const [busy, setBusy] = useState(false)
   if (!current || agents.runners.length === 0) return null
@@ -319,7 +320,7 @@ export function EditWithAgentBox({ projectId, path, automationId, fromTaskId, in
   const [pending, setPending] = useState(false)
   // Automatic (null) routes the task like a workspace task: limits, Main before Backup, the account's model.
   const [pick, setPick] = useState<AgentChoice | null>(null)
-  const agents = useScriptAgentRows(projectId, automationId)
+  const agents = useScriptAgentRows(projectId, automationId, { withAutomatic: true })
   const input = useRef<HTMLInputElement>(null)
   const invalidate = useInvalidateRoutineScripts()
   useEffect(() => {

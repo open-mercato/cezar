@@ -12514,7 +12514,7 @@ export function createAppParts(deps: ServerDeps) {
         }
         return project.manager.switchAgent(runId, { ...picked, changedBy: 'you' }, defaultRunner, undefined, { byUser: true });
       },
-      agentChoices: async (project, routine) => {
+      agentChoices: async (project, routine, withAutomatic) => {
         const holds = deps.semaphore?.accountHolds() ?? managerEngine.accountHolds();
         const now = Date.now();
         const limits = [...(holds.deadlines ?? new Map<string, number>())].filter(([, until]) => until > now).flatMap(([key, until]) => {
@@ -12522,6 +12522,7 @@ export function createAppParts(deps: ServerDeps) {
           const runner = key.slice(0, at);
           return at > 0 && isRunnerId(runner) ? [{ runner, agentProfile: key.slice(at + 1), until: new Date(until).toISOString() }] : [];
         });
+        if (!withAutomatic) return { limits };
         const routed = await routeConverter(project, routine, undefined).then((route) => route.routed).catch(() => undefined);
         const runner = routed?.runner ?? (await loadConfig(project.root)).defaultRunner;
         const account = await managerAccountLimit(() => holds, runner, routed?.agentProfile, project.root);

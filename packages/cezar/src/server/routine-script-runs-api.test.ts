@@ -232,7 +232,7 @@ describe('routine script runs and agent edits API', () => {
     expect(switched).toHaveLength(1);
   });
 
-  it('refuses to switch a finished round, treats the current account as a no-op, and answers 404 when the round vanishes', async () => {
+  it('refuses to switch a finished round and treats the current account as a no-op', async () => {
     process.env.CEZ_DRY_RUN = '1';
     const server = app();
     const { path } = await setup(server, 'echo one\n');
@@ -242,7 +242,6 @@ describe('routine script runs and agent edits API', () => {
     expect(same.status).toBe(200);
     expect((await read(same)).summary).toMatch(/^Already on claude/);
     expect(switched).toEqual([]);
-    expect((await apiRequest(server, `/api/v1/routine-scripts/improve/${taskId}/agent`, json({ runner: 'opencode' }))).status).toBe(404);
     await apiRequest(server, `/api/v1/routine-scripts/improve/${taskId}/discard`, { method: 'POST' });
     const { taskId: done } = await read(await apiRequest(server, '/api/v1/routine-scripts/improve', json({ path, request: 'Print three' })));
     store.updateRun(done, { status: 'review' });
@@ -251,11 +250,24 @@ describe('routine script runs and agent edits API', () => {
     expect((await read(finished)).error).toMatch(/finished/);
   });
 
-  it('says what Automatic would pick now', async () => {
+  it('answers 404 when the run disappears mid-switch', async () => {
+    process.env.CEZ_DRY_RUN = '1';
+    const server = app();
+    const { path } = await setup(server, 'echo one\n');
+    const { taskId } = await read(await apiRequest(server, '/api/v1/routine-scripts/improve', json({ path, request: 'Print two' })));
+    // The engine's switch finds the run gone (it deletes it, then fails), past the route's own lookup.
+    const res = await apiRequest(server, `/api/v1/routine-scripts/improve/${taskId}/agent`, json({ runner: 'opencode' }));
+    expect(switched).toEqual([expect.objectContaining({ runId: taskId })]);
+    expect(store.getRun(taskId)).toBeUndefined();
+    expect(res.status).toBe(404);
+  });
+
+  it('says what Automatic would pick now, and skips it when only the limits are asked for', async () => {
     const server = app();
     await setup(server, 'echo one\n');
     const choices = await read(await apiRequest(server, '/api/v1/routine-scripts/agents'));
     expect(choices).toMatchObject({ automatic: { runner: 'claude', agentProfile: 'default' }, limits: [] });
+    expect(await read(await apiRequest(server, '/api/v1/routine-scripts/agents?automatic=0'))).toEqual({ limits: [] });
   });
 
   it('shows a passing retry as a retry, not as out of limits', async () => {

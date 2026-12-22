@@ -124,7 +124,7 @@ export function useScriptsMutation<A extends unknown[], R>(work: (...args: A) =>
 export const scriptRunKeys = {
   runs: (projectId: string, path: string) => ['routine-scripts', projectId, 'runs', path] as const,
   improvements: (projectId: string) => ['routine-scripts', projectId, 'improvements'] as const,
-  agents: (projectId: string, automationId: string) => ['routine-scripts', projectId, 'agents', automationId] as const,
+  agents: (projectId: string, automationId: string, automatic: boolean) => ['routine-scripts', projectId, 'agents', automationId, automatic] as const,
 }
 
 export async function runRoutineScript(projectId: string, input: RoutineScriptRunInput): Promise<{ runId: string }> {
@@ -152,15 +152,16 @@ export async function keepRoutineScriptChange(projectId: string, taskId: string,
   return unwrap(await scripts().improve[':taskId'].keep.$post({ param: { projectId, taskId }, json: { draftSha256, ...(message ? { message } : {}) } }), `${PATH}/improve/keep`)
 }
 
-export async function getRoutineScriptAgentChoices(projectId: string, automationId?: string, signal?: AbortSignal): Promise<RoutineScriptAgentChoices> {
-  return unwrap(await scripts().agents.$get({ param: { projectId }, query: automationId ? { automationId } : {} }, { init: { signal } }), `${PATH}/agents`)
+export async function getRoutineScriptAgentChoices(projectId: string, automationId?: string, automatic = true, signal?: AbortSignal): Promise<RoutineScriptAgentChoices> {
+  const query = { ...(automationId ? { automationId } : {}), ...(automatic ? {} : { automatic: '0' as const }) }
+  return unwrap(await scripts().agents.$get({ param: { projectId }, query }, { init: { signal } }), `${PATH}/agents`)
 }
 
-/** What Automatic would pick now and which accounts are out of limits; read while a picker shows. */
-export function useRoutineScriptAgentChoices(projectId: string | undefined, automationId?: string, enabled = true) {
+/** Which accounts are out of limits and, with `automatic`, what Automatic would pick now; read while a picker shows. */
+export function useRoutineScriptAgentChoices(projectId: string | undefined, automationId?: string, automatic = true, enabled = true) {
   return useQuery({
-    queryKey: scriptRunKeys.agents(projectId ?? '', automationId ?? ''),
-    queryFn: ({ signal }) => getRoutineScriptAgentChoices(projectId!, automationId, signal),
+    queryKey: scriptRunKeys.agents(projectId ?? '', automationId ?? '', automatic),
+    queryFn: ({ signal }) => getRoutineScriptAgentChoices(projectId!, automationId, automatic, signal),
     enabled: enabled && !!projectId,
     networkMode: 'always',
     staleTime: 30_000,

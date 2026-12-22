@@ -91,7 +91,7 @@ export interface RoutineScriptsRouteDeps {
   /** Move a live Edit with agent task to another agent, keeping its conversation. */
   switchTaskAgent?: (project: ProjectContext, runId: string, agent: RoutineScriptAgent) => Promise<{ summary: string } | { error: string }>;
   /** What Automatic would pick right now, and the accounts out of limits. */
-  agentChoices?: (project: ProjectContext, routine: AutomationDefinition | undefined) => Promise<RoutineScriptAgentChoices>;
+  agentChoices?: (project: ProjectContext, routine: AutomationDefinition | undefined, withAutomatic: boolean) => Promise<RoutineScriptAgentChoices>;
   /** The runner a run without its own uses. */
   defaultRunner?: (project: ProjectContext) => Promise<RoutineScriptAgent['runner']>;
   /** Settle a task: Keep finishes it, Discard cancels it. */
@@ -246,12 +246,13 @@ export function routineScriptsRoutes(deps: RoutineScriptsRouteDeps) {
         return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
       }
     })
-    .get('/routine-scripts/agents', queryZodValidator(z.object({ automationId: z.string().min(1).max(200).optional() })), async (c) => {
+    // `automatic=0`: only the limits, for a picker that offers no Automatic row (a live round's switch).
+    .get('/routine-scripts/agents', queryZodValidator(z.object({ automationId: z.string().min(1).max(200).optional(), automatic: z.enum(['0', '1']).optional() })), async (c) => {
       if (!scriptWritesAllowed()) return c.json({ error: SCRIPT_REMOTE_REFUSAL }, 409);
       const project = c.get('project');
-      const { automationId } = c.req.valid('query');
+      const { automationId, automatic } = c.req.valid('query');
       const routine = automationId ? project.automationStore.get(automationId) : undefined;
-      const body: RoutineScriptAgentChoices = deps.agentChoices ? await deps.agentChoices(project, routine) : { limits: [] };
+      const body: RoutineScriptAgentChoices = deps.agentChoices ? await deps.agentChoices(project, routine, automatic !== '0') : { limits: [] };
       return c.json(body, 200);
     })
     // Switch agent: the round goes on on another account, its conversation handed over.

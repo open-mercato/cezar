@@ -8,6 +8,7 @@ import type { RoutineScriptImprovement, RoutineScriptRun, RoutineScriptsResponse
 import { createQueryClient } from '@/api/query-client'
 import {
   discardRoutineScriptChange, getRoutineScriptImprovements, getRoutineScriptRuns, getRoutineScripts, improveRoutineScript, keepRoutineScriptChange, runRoutineScript, switchRoutineScriptAgent,
+  useRoutineScriptAgentChoices,
 } from '@/api/routine-scripts'
 
 import { resetTime, runHeadline, runItems, ScriptImprovePanel, ScriptRunCard } from './routine-script-run'
@@ -31,10 +32,10 @@ vi.mock('@/api/routine-scripts', async (importOriginal) => {
     keepRoutineScriptChange: vi.fn(async () => ({ ok: true })),
     discardRoutineScriptChange: vi.fn(async () => ({ ok: true })),
     switchRoutineScriptAgent: vi.fn(async () => ({ summary: 'Switched' })),
-    useRoutineScriptAgentChoices: () => useQuery({ queryKey: ['agents'], queryFn: async () => ({
+    useRoutineScriptAgentChoices: vi.fn((_project: string, _automationId?: string, automatic = true) => useQuery({ queryKey: ['agents', automatic], queryFn: async () => ({
       automatic: { runner: 'claude', agentProfile: 'default', label: 'default account', model: 'sample-model' },
       limits: [{ runner: 'claude', agentProfile: 'default', until: new Date(Date.now() + 3_600_000).toISOString() }],
-    }) }),
+    }) })),
     useRoutineScriptFile: (projectId: string | undefined, path: string | undefined, _sha?: string, enabled = true) =>
       useQuery({ queryKey: ['file', projectId, path], queryFn: () => getRoutineScriptFile(projectId!, path!), enabled: enabled && !!path }),
     useRoutineScriptRuns: (projectId: string | undefined, path: string | undefined, enabled = true) =>
@@ -201,6 +202,8 @@ describe('Edit with agent: which agent runs it', () => {
     render(wrap(<ScriptImprovePanel projectId="demo" onChangeFurther={() => {}}
       improvement={improvement({ status: 'waiting', limitResetsAt: new Date(Date.now() + 3_600_000).toISOString(), agent: { runner: 'claude', agentProfile: 'default', model: 'sample-model' } })} />))
     expect(screen.getByText('claude · default is out of limits')).toBeTruthy()
+    // A live round's picker has no Automatic row, so it asks only for the limits.
+    expect(vi.mocked(useRoutineScriptAgentChoices).mock.calls.every(([, , automatic]) => automatic === false)).toBe(true)
     const pill = document.querySelector('[data-slot="script-improve-agent"] [data-slot="script-agent-pill"]')!
     expect(pill.textContent).toContain('claude · default · sample-model')
     fireEvent.pointerDown(pill)
