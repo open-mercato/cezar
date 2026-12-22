@@ -52,4 +52,4 @@ The equivalent JSON for `cez automation create --file <file>` is:
 }
 ```
 
-> **Good to know**: Enabling records the hashes of literal repository file arguments in the selected checkout. If one appears, changes or disappears, the automation pauses and the local editor shows what changed. Enable it again to approve the change. Shell expansions and files loaded by the script are outside this check. The default timeout is 300 seconds (maximum 3600). The default output cap is 8 KB (maximum 20 KB).
+> **Good to know**: Enabling records the hashes of literal repository file arguments in the selected checkout. If one appears, changes or disappears, the automation pauses and the local editor shows what changed. Enable it again to approve the change. Shell expansions and files loaded by the script are outside this check. The default timeout is 300 seconds (maximum 3600). The default output cap is 8 KB (maximum 20 KB). Output over the cap reaches the prompt shortened in the middle; the run saves the whole output under `.ai/cezar/runs/` and the prompt tells the agent to read that file.
