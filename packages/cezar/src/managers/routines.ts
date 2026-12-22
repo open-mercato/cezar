@@ -254,6 +254,7 @@ function tallyWeek(runs: readonly RoutineRun[], nowMs: number): RoutineWeekStats
     failed: 0,
     running: 0,
     queued: 0,
+    waiting: 0,
   };
   for (const run of runs) {
     const ts = Date.parse(run.at);
@@ -354,6 +355,19 @@ function prInfoOfRun(run: RunRecord): { number?: number; url?: string } {
   };
 }
 
+/**
+ * `<projectId>/<runId>` of every task an open chat card asks the user about: the card cezar copied from
+ * the task, or one its manager put to the user (`about: [{ task }]`).
+ */
+export function openTaskCardKeys(messages: readonly ManagerMessage[]): Set<string> {
+  const keys = new Set<string>();
+  for (const message of messages) {
+    if (message.kind !== 'assistant' || !message.ask || message.askAnswer !== undefined || message.askClosed) continue;
+    for (const ref of message.ask.about ?? []) if ('task' in ref) keys.add(ref.task);
+  }
+  return keys;
+}
+
 function mapAutomationLogToRoutineRun(
   log: AutomationLogRecord,
   projectId: string,
@@ -361,6 +375,7 @@ function mapAutomationLogToRoutineRun(
   reportMsgByRunId: ReadonlyMap<string, ManagerMessage>,
   managerId: string,
   goalId: string | null,
+  taskCards: () => ReadonlySet<string> = () => new Set(),
 ): RoutineRun | undefined {
   // One classification with Cost (`computeAutomationCost`), so both count the same rounds.
   const kind = logRoundKind(log);
@@ -478,6 +493,8 @@ function mapAutomationLogToRoutineRun(
     ...(run?.automationTrigger ? { fire: `${run.automationTrigger.trigger}:${run.automationTrigger.occurrenceAt}` } : {}),
     ...(outcome === 'queued' && run?.queueWaitReason ? { queueWaitReason: run.queueWaitReason } : {}),
     ...(run?.tokensUsed ? { tokensUsed: run.tokensUsed } : {}),
+    // A routine task's ask goes to its manager (#3090): the run needs the user only once a chat card asks them.
+    ...(outcome === 'waiting' && run ? { waitingOn: taskCards().has(`${projectId}/${run.id}`) ? 'you' as const : 'manager' as const } : {}),
   };
 }
 
@@ -578,8 +595,12 @@ export function buildWorkspaceRoutines(params: {
   onPastRoutine?: (past: PastRoutine) => void;
   /** A goal's own chat: its automation reports name automations that left before goals recorded it. */
   goalMessages?: (goalId: string) => readonly ManagerMessage[];
+  /** Chats whose open cards may ask about a waiting run's task (workspace and goal chats); read only when a run waits. */
+  cardMessages?: () => readonly ManagerMessage[];
 }): Routine[] {
-  const { manager, goals, messages, projects, filterGoalId, latestEnabledOnly, includeAutomation, findAutomationRun, onRuns, onPastRoutine, goalMessages } = params;
+  const { manager, goals, messages, projects, filterGoalId, latestEnabledOnly, includeAutomation, findAutomationRun, onRuns, onPastRoutine, goalMessages, cardMessages } = params;
+  let cardKeys: Set<string> | undefined;
+  const taskCards = () => (cardKeys ??= openTaskCardKeys(cardMessages?.() ?? messages));
   const nowMs = (params.now ?? new Date()).getTime();
 
   // Map routineId → { goalId, pausedWithGoal }
@@ -791,6 +812,7 @@ export function buildWorkspaceRoutines(params: {
         reportMap,
         manager.id,
         goalId,
+        taskCards,
       );
       if (mapped) {
         out.push(mapped);

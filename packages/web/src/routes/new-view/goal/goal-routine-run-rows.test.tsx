@@ -71,6 +71,26 @@ describe('GoalRoutineRunRows', () => {
     expect(screen.getByRole('button', { name: 'Run routine again' })).toBeTruthy()
   })
 
+  it('shows a parked run as with its manager, not working, with its task one click away (#3090)', () => {
+    draw([item({ id: 'a', at: at('09:34'), state: 'waiting', waitingOn: 'manager', ...pr(46) })])
+    expect(screen.queryByText('Working…')).toBeNull()
+    const row = screen.getByText('With manager').closest('[data-slot="goal-run-row"]') as HTMLElement
+    expect(row.getAttribute('data-live')).toBeNull()
+    expect(row.querySelector('.animate-spin')).toBeNull()
+    fireEvent.click(within(row).getByRole('button', { name: /Show details/ }))
+    const details = document.querySelector('[data-slot="goal-run-details"]') as HTMLElement
+    expect(within(details).queryByText(/still working/)).toBeNull()
+    expect(within(details).getByText(/started .*, with the manager/)).toBeTruthy()
+    expect(within(details).getByRole('link', { name: 'Open its task →' }).getAttribute('href')).toBe('/task/t1')
+  })
+
+  it('says a parked run needs the user only when a card asks them', () => {
+    draw([item({ id: 'a', at: at('09:34'), state: 'waiting', waitingOn: 'you', ...pr(46) })])
+    expect(screen.queryByText('With manager')).toBeNull()
+    fireEvent.click(screen.getByText('Needs you'))
+    expect(screen.getByText(/started .*, needs your answer/)).toBeTruthy()
+  })
+
   describe('a script-change pause row', () => {
     const why = 'Paused: scripts/sample-gate.sh changed since this automation was enabled. Review the new script and enable it again.'
     const paused = item({ id: 'p', at: at('08:00'), state: 'failed', text: why, why, dest: { label: 'Nothing posted' } })

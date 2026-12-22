@@ -159,6 +159,16 @@ describe('attention', () => {
     expect(attentionOf(routine, [], NOW)).toMatchObject({ tone: 'bad', short: 'Running for 7 hours', fix: { action: 'open-task' } })
   })
 
+  it('leaves a run with its manager alone and asks the user only when a card waits on them, never calling it running', () => {
+    const dest = { label: 'task', to: '/p/p1/tasks/r1' }
+    const withManager = automation('a', { runs: [run('waiting', 7, { dest, waitingOn: 'manager' })] })
+    expect(attentionOf(withManager, [], NOW)).toBeNull()
+    expect(hasLiveRun(withManager)).toBe(false)
+    expect(runNowView({ k: 'idle' }, hasLiveRun(withManager))).toEqual({ label: 'Run now', disabled: false })
+    const asked = automation('a', { runs: [run('waiting', 7, { dest, waitingOn: 'you' })] })
+    expect(attentionOf(asked, [], NOW)).toMatchObject({ tone: 'ask', short: 'Needs you', fix: { label: 'Open its task', action: 'open-task' } })
+  })
+
   it('offers a rerun when the last finished run failed', () => {
     const routine = automation('a', { runs: [run('failed', 1, { why: 'boom' })] })
     expect(attentionOf(routine, [], NOW)).toMatchObject({ tone: 'bad', text: 'boom', fix: { action: 'run-now' } })

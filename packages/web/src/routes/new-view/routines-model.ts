@@ -170,6 +170,12 @@ export interface Overlap {
   goalId: string | null
 }
 
+/** A waiting run whose task a card puts in front of the user; any other waiting run is its manager's. */
+export const needsYou = (run: Pick<RoutineRun, 'state' | 'waitingOn'>): boolean => run.state === 'waiting' && run.waitingOn === 'you'
+
+/** A waiting run's words: who has it now. */
+export const waitingWords = (run: Pick<RoutineRun, 'state' | 'waitingOn'>): string => (needsYou(run) ? 'Needs you' : 'With manager')
+
 const lastFinished = (routine: Pick<Routine, 'runs'>): RoutineRun | undefined => routine.runs.find((run) => run.state !== 'queued' && run.state !== 'running')
 
 /** The server's script-change pause row (`pauseForChange`); once the routine is on again, it was approved. */
@@ -224,6 +230,11 @@ export function attentionOf(routine: Routine, overlaps: readonly Overlap[], now 
   if (running && now - Date.parse(running.at) > STUCK_MS) {
     const hours = Math.floor((now - Date.parse(running.at)) / 3_600_000)
     return { tone: 'bad', short: `Running for ${hours} hours`, text: `This run started ${hours} hours ago. It may be stuck.`, ...(running.dest.to ? { fix: { label: 'Open its task', action: 'open-task' as const } } : {}) }
+  }
+  // With its manager it needs nothing from the user; only a card put to them does.
+  const parked = lastFinished(routine)
+  if (parked && needsYou(parked)) {
+    return { tone: 'ask', short: 'Needs you', text: 'A question from its task is waiting for your answer.', ...(parked.dest.to ? { fix: { label: 'Open its task', action: 'open-task' as const } } : {}) }
   }
   const last = openFailure(routine)
   if (last) {

@@ -1,4 +1,4 @@
-import { ChevronRightIcon, CheckCircle2Icon, CircleMinusIcon, CircleXIcon, ExternalLinkIcon, GitMergeIcon, LoaderCircleIcon, PauseCircleIcon, XIcon } from 'lucide-react'
+import { BotIcon, ChevronRightIcon, CheckCircle2Icon, CircleMinusIcon, CircleXIcon, ExternalLinkIcon, GitMergeIcon, LoaderCircleIcon, MessageCircleQuestionIcon, PauseCircleIcon, XIcon } from 'lucide-react'
 import { useEffect, useState, type MouseEvent, type ReactNode } from 'react'
 import { Link } from 'react-router'
 
@@ -7,7 +7,7 @@ import { ReferenceChip } from '@/components/reference-chip'
 import { cn } from '@/lib/utils'
 
 import { routinePath } from '../paths'
-import { answeredPauseText, answeredPause } from '../routines-model'
+import { answeredPauseText, answeredPause, needsYou } from '../routines-model'
 import type { PastRoutine, Routine, RoutineActions, RoutineRun } from '../routines-source'
 import { RunNowButton } from '../run-now-button'
 import { useActivityFeeds, type TaskActivityStore } from './goal-working-line'
@@ -54,6 +54,8 @@ function RunIcon({ run, resolved }: { run: RoutineRun; resolved: boolean }) {
   const className = 'size-3.5 shrink-0'
   if (resolved) return <PauseCircleIcon aria-hidden="true" className={className} />
   if (isLive(run)) return <LoaderCircleIcon aria-hidden="true" className={cn(className, 'animate-spin text-violet motion-reduce:animate-none')} />
+  if (needsYou(run)) return <MessageCircleQuestionIcon aria-hidden="true" className={cn(className, 'text-pending-strong')} />
+  if (run.state === 'waiting') return <BotIcon aria-hidden="true" className={cn(className, 'text-violet')} />
   if (run.state === 'failed') return <CircleXIcon aria-hidden="true" className={cn(className, 'text-danger')} />
   if (run.state === 'cancelled') return <XIcon aria-hidden="true" className={className} />
   if (run.state === 'nothing') return <CircleMinusIcon aria-hidden="true" className={className} />
@@ -136,7 +138,8 @@ function RunDetails({ item, context }: { item: ThreadRun; context: RunRowsContex
   const reference = runReference(run)
   const duration = runDuration(run)
   const live = isLive(run)
-  const when = live ? `started ${clockTime(run.at)}, still working` : `ran ${clockTime(run.at)}${duration ? ` for ${duration}` : ''}`
+  const waiting = run.state === 'waiting'
+  const when = live ? `started ${clockTime(run.at)}, still working` : waiting ? `started ${clockTime(run.at)}, ${needsYou(run) ? 'needs your answer' : 'with the manager'}` : `ran ${clockTime(run.at)}${duration ? ` for ${duration}` : ''}`
   // A task run's text is its title; any other run's text is already its row's line.
   const title = runTask(run) ? run.text : undefined
   const line = runLine(run)
@@ -151,7 +154,7 @@ function RunDetails({ item, context }: { item: ThreadRun; context: RunRowsContex
         <>
           {title ? <p className="break-words">{title}</p> : null}
           {run.text && run.text !== line && !title ? <p className="break-words">{run.text}</p> : null}
-          {line ? <p className="break-words">{line}</p> : null}
+          {line && !waiting ? <p className="break-words">{line}</p> : null}
         </>
       )}
       <p className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">

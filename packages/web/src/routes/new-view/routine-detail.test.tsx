@@ -53,7 +53,7 @@ vi.mock('./routines-source', async (importOriginal) => ({
 
 const workspace = { id: 'm1', name: 'Personal', jobs: [{ id: 'j1', name: 'Check', prompt: 'check my PRs', everyMinutes: 240, enabled: true }], connectedProjectIds: ['notes', 'site'] } as unknown as ManagerSummary
 const names = new Map([['notes', 'notes'], ['site', 'site']])
-const WEEK = { runs: 0, done: 0, nothing: 0, cancelled: 0, failed: 0, running: 0, queued: 0 }
+const WEEK = { runs: 0, done: 0, nothing: 0, cancelled: 0, failed: 0, running: 0, queued: 0, waiting: 0 }
 const scriptDefinition = (prepare: NonNullable<AutomationDetailResponse['automation']['prepare']>, prompt = '', enabled = true): AutomationDetailResponse => ({
   automation: { id: 'a1', revision: 1, name: 'Sample audit', kind: 'schedule', enabled, prepare,
     task: { prompt }, schedule: { type: 'daily', hour: 5 }, createdAt: '2026-12-01T04:00:00.000Z', updatedAt: '2026-12-01T04:00:00.000Z' },
