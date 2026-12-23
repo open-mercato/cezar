@@ -35,6 +35,8 @@ describe('a one-run routine finds each item\'s repo', () => {
     expect(prepareItemProject(item({ url: 'https://docs.example/guides/setup' }), repos, 'widget-kit')).toBe('widget-kit');
     expect(prepareItemProject(item({ url: 'https://github.com/acme/gadget-kit/issues/9' }), repos, 'widget-kit')).toBe('gadget-kit');
     expect(prepareItemProject(item({ url: 'https://github.com/other/elsewhere/pull/5' }), repos, 'widget-kit')).toBeUndefined();
+    // A long malformed link stays cheap to read (no regex backtracking) and stays home.
+    expect(prepareItemProject(item({ url: `a://${'./'.repeat(50_000)}${'""'.repeat(50_000)}` }), repos, 'widget-kit')).toBe('widget-kit');
     // A forge host none of the repos lives on still names a repo by its pull path.
     expect(prepareItemProject(item({ url: 'https://forge.example/other/elsewhere/pull/5' }), repos, 'widget-kit')).toBeUndefined();
   });

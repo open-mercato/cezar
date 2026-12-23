@@ -185,12 +185,19 @@ export interface PrepareRepo {
   hosts?: string[];
 }
 
-/** `owner/name` from `owner/name`, `owner/name.git` or a URL's first two path segments. */
+/** `owner/name` from `owner/name`, `owner/name.git` or a URL's first two path segments (split, no regex backtracking). */
 const slugOfPath = (value: string): { host?: string; slug: string; rest: string } | undefined => {
-  const url = /^[a-z][a-z0-9+.-]*:\/\/([^/]+)\/([^/]+)\/([^/#?]+)(.*)$/i.exec(value);
-  if (url) return { host: url[1]!.toLowerCase().replace(/^.*@/, ''), slug: `${url[2]}/${url[3]!.replace(/\.git$/, '')}`.toLowerCase(), rest: url[4] ?? '' };
-  const bare = /^([\w.-]+)\/([\w.-]+)$/.exec(value);
-  return bare ? { slug: `${bare[1]}/${bare[2]!.replace(/\.git$/, '')}`.toLowerCase(), rest: '' } : undefined;
+  const clean = (part: string) => /^[\w.-]+$/.test(part);
+  const scheme = value.indexOf('://');
+  if (scheme > 0 && /^[a-z][a-z0-9+.-]*$/i.test(value.slice(0, scheme))) {
+    const [authority = '', owner = '', name = '', ...rest] = value.slice(scheme + 3).split(/[?#]/, 1)[0]!.split('/');
+    const repo = name.replace(/\.git$/, '');
+    if (!authority || !clean(owner) || !clean(repo)) return undefined;
+    return { host: authority.slice(authority.lastIndexOf('@') + 1).toLowerCase(), slug: `${owner}/${repo}`.toLowerCase(), rest: rest.length ? `/${rest.join('/')}` : '' };
+  }
+  const parts = value.split('/');
+  if (parts.length !== 2 || !clean(parts[0]!) || !clean(parts[1]!)) return undefined;
+  return { slug: `${parts[0]}/${parts[1]!.replace(/\.git$/, '')}`.toLowerCase(), rest: '' };
 };
 
 /**
