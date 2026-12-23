@@ -1,4 +1,4 @@
-import { deriveTaskState, RUN_PR_REF_RANK, type ReferenceStatus, type RunPrRef } from '@open-mercato/cezar-contract';
+import { changeUrlNumber, deriveTaskState, RUN_PR_REF_RANK, type ReferenceStatus, type RunPrRef } from '@open-mercato/cezar-contract';
 import { checkedOutWorktreeBranches } from '../git-worktree.ts';
 import type { RunRecord } from '../runs/store.ts';
 import type { ForgeBranchPr } from '../server/forge/types.ts';
@@ -95,8 +95,8 @@ function storedRefs(run: RunRecord): RunPrRef[] {
   const refs = [...(run.prRefs ?? [])];
   const at = run.createdAt;
   const fromUrl = (url: string | undefined, origin: RunPrRef['origin']) => {
-    const number = Number(/\/(?:pull|merge_requests)\/(\d+)(?:[/?#]|$)/.exec(url ?? '')?.[1]);
-    if (number > 0) refs.push({ number, url: url!, origin, at });
+    const number = changeUrlNumber(url);
+    if (number) refs.push({ number, url: url!, origin, at });
   };
   fromUrl(run.pullRequestUrl, 'created');
   fromUrl(run.referencedPullRequestUrl, 'legacy');

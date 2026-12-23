@@ -1,5 +1,5 @@
 import { cpSync, existsSync } from 'node:fs';
-import { SELF_REVIEW_PREPARE_COMMAND } from '@open-mercato/cezar-contract';
+import { changeUrl, changeUrlNumber, SELF_REVIEW_PREPARE_COMMAND } from '@open-mercato/cezar-contract';
 import type { RunRecord } from '../runs/store.ts';
 import { prepareStatePath } from './prepare-lifecycle.ts';
 import { itemEventId, type AutomationStore } from './store.ts';
@@ -85,8 +85,8 @@ export function routinePrs(runs: readonly RunRecord[], automationId: string): Ar
     if (origin?.automationId !== automationId) continue;
     for (const ref of run.prRefs ?? []) out.set(ref.number, ref.url ?? out.get(ref.number));
     if (run.prNumber !== undefined && !out.has(run.prNumber)) out.set(run.prNumber, undefined);
-    const referenced = /\/pull\/(\d+)(?:[/?#]|$)/.exec(run.referencedPullRequestUrl ?? '');
-    if (referenced) out.set(Number(referenced[1]), out.get(Number(referenced[1])) ?? run.referencedPullRequestUrl);
+    const referenced = changeUrlNumber(run.referencedPullRequestUrl);
+    if (referenced) out.set(referenced, out.get(referenced) ?? run.referencedPullRequestUrl);
   }
   return [...out].map(([number, url]) => ({ number, ...(url ? { url } : {}) }));
 }
@@ -99,7 +99,7 @@ export function seenEventIds(projectId: string, prs: ReadonlyArray<{ number: num
   const out: string[] = [];
   for (const pr of prs) {
     out.push(itemEventId(projectId, `#${pr.number}`));
-    const url = pr.url ?? (repoUrl ? `${repoUrl}/pull/${pr.number}` : undefined);
+    const url = pr.url ?? (repoUrl ? changeUrl(repoUrl, pr.number) : undefined);
     if (url) out.push(itemEventId(projectId, url));
   }
   return out;

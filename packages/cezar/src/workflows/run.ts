@@ -89,7 +89,7 @@ import { continuePromptRefusal, messageText, queuedStackRefusal } from './queued
 // vocabulary the routes validate with is the same one the engine stores and re-reads by, so the
 // wire and the disk can never disagree about what counts as an image (#950).
 import {
-  attachmentExtension,
+  changeUrlNumber, attachmentExtension,
   isImageAttachmentName,
   isImageMediaType,
   PENDING_ASK_MAX_QUESTIONS,
@@ -10015,8 +10015,7 @@ export class RunManager {
       const run = record();
       const ref = run?.prRefs?.find((r) => r.origin === 'created') ?? run?.prRefs?.[0];
       if (ref) return ref.number;
-      const m = run?.pullRequestUrl ? /\/pull\/(\d+)/.exec(run.pullRequestUrl) : null;
-      return m ? Number(m[1]) : undefined;
+      return changeUrlNumber(run?.pullRequestUrl);
     };
 
     switch (node.type) {
@@ -10137,8 +10136,7 @@ export class RunManager {
         // One PR per task: a PR this run already opened (a resumed walk, or a loop back through
         // this node) is reported, never opened twice.
         if (run.pullRequestUrl && !updateExistingPr) {
-          const n = /\/pull\/(\d+)/.exec(run.pullRequestUrl)?.[1];
-          outputs.set(node.id, { url: run.pullRequestUrl, number: n ? Number(n) : '' });
+          outputs.set(node.id, { url: run.pullRequestUrl, number: changeUrlNumber(run.pullRequestUrl) ?? '' });
           note(`PR already open: ${run.pullRequestUrl}`);
           return !readyPr || await markReady(run.pullRequestUrl) ? 'created' : 'failed';
         }
@@ -10166,9 +10164,9 @@ export class RunManager {
           return 'failed';
         }
         this.store.updateRun(runId, { pullRequestUrl: outcome.url });
-        const number = /\/pull\/(\d+)/.exec(outcome.url)?.[1];
-        if (number) this.store.recordPrRef(runId, { number: Number(number), url: outcome.url, origin: 'created' });
-        outputs.set(node.id, { url: outcome.url, number: number ? Number(number) : '' });
+        const number = changeUrlNumber(outcome.url);
+        if (number) this.store.recordPrRef(runId, { number, url: outcome.url, origin: 'created' });
+        outputs.set(node.id, { url: outcome.url, number: number ?? '' });
         // An adopted PR (the agent opened one already) keeps its own draft state until told.
         if (readyPr && outcome.updated && !await markReady(outcome.url)) return 'failed';
         note(`${readyPr ? 'PR (ready for review)' : 'PR'} ${outcome.updated ? 'already open' : 'opened'}: ${outcome.url}`);

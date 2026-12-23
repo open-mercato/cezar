@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { githubReviewPrRef } from '@open-mercato/cezar-contract';
+import { forgeTerms, githubReviewPrRef } from '@open-mercato/cezar-contract';
 import { ghEnv } from '../../core/gh-env.ts';
 import { execFile } from '../../core/process-launch.ts';
 import { fetchPrFilePages, GH_PR_DIFF_FILE_CAP } from './github.ts';
@@ -67,10 +67,13 @@ const toComment = (comment: z.infer<typeof publishedComment>) => ({
 export function createGithubReviewForge(
   request: GithubReviewRequest, retryRead: <T>(run: () => Promise<T>) => Promise<T>,
 ): ReviewForge {
+  const terms = forgeTerms('github');
+  if (!terms) throw new Error('This build has no GitHub wording.');
   const get = async (host: string, endpoint: string): Promise<unknown> =>
     JSON.parse(await retryRead(() => request(host, 'GET', endpoint)));
 
   return {
+    terms,
     reviewUrl: (prUrl, id) => `${prUrl}#pullrequestreview-${id}`,
 
     async pullRequest(target) {

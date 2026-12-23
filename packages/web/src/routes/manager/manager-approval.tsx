@@ -1,3 +1,4 @@
+import { CHANGE_PATH, changeUrl } from '@open-mercato/cezar-api-client'
 import { CircleAlertIcon, CircleCheckIcon, ClockIcon, ExternalLinkIcon, GitMergeIcon, ForwardIcon, PlugIcon, TriangleAlertIcon, ZapIcon, type LucideIcon } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react'
 import { Link } from 'react-router'
@@ -255,9 +256,10 @@ function CardFacts({ action, projectName, origin, observedMerge }: { action: Man
   )
 }
 
+const CHANGE_REPO = new RegExp(String.raw`^(https:\/\/[^/]+\/[^/]+\/[^/]+)${CHANGE_PATH}\d+`)
 /** The compare view between two heads, from the PR's own URL. */
 export function compareUrl(prUrl: string | undefined, from: string, to: string): string | undefined {
-  const repo = prUrl?.match(/^(https:\/\/[^/]+\/[^/]+\/[^/]+)\/pull\/\d+/)?.[1]
+  const repo = prUrl?.match(CHANGE_REPO)?.[1]
   return repo ? `${repo}/compare/${from}...${to}` : undefined
 }
 
@@ -351,7 +353,7 @@ function MergeFacts({ action }: { action: Extract<ManagerActionRequest, { type: 
       <Fact label="Project">{project?.name ?? action.projectId}</Fact>
       <Fact label="Pull request">
         {action.prUrl || project?.repoUrl ? (
-          <a href={action.prUrl ?? `${project?.repoUrl}/pull/${action.number}`} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 underline">
+          <a href={action.prUrl ?? changeUrl(project?.repoUrl ?? '', action.number)} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 underline">
             #{action.number}
             <ExternalLinkIcon aria-hidden="true" className="size-3.5" />
           </a>

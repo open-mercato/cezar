@@ -1,3 +1,4 @@
+import { repoWebUrl } from '@open-mercato/cezar-contract';
 import { parseRemote } from '../../git-remotes.ts';
 import { isGithubHost } from '../../github-hosts.ts';
 import type { RepoInfo } from '../git.ts';
@@ -45,7 +46,7 @@ export function forgeKindOfRemote(remote: string | undefined): ForgeKind | null 
 export function forgeWebRoot(remote: string | undefined): string | null {
   const parsed = remote ? parseRemote(remote) : null;
   if (!parsed || !forgeKindOfHost(parsed.host)) return null;
-  return `https://${parsed.host}/${parsed.owner}/${parsed.repo}`;
+  return repoWebUrl(parsed);
 }
 
 /** Remote host → driver | null. GitLab lands here later as one more case. */

@@ -2,7 +2,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { CheckIcon } from 'lucide-react'
 import { type ReactNode, useCallback, useContext, useEffect, useId, useRef, useState } from 'react'
 
-import { githubReviewPrRef, hasReviewDraftBody, isReviewPreview, parsePreviewKept, parseReviewDraftEdits, parseReviewThreadSelection, previewItemIds, questionKey, REVIEW_DRAFTS_CHANGED, reviewPublishChoice, reviewRefusalStep, splitQuestionText, type ApiRun, type GoalReviewReceiptInput, type QuestionPrEnded, type QuestionAbout, type QuestionAsset, type QuestionPreview, type QuestionReviewState, type TaskReviewPublication } from '@open-mercato/cezar-api-client'
+import { changeUrlNumber, githubReviewPrRef, hasReviewDraftBody, isReviewPreview, parsePreviewKept, parseReviewDraftEdits, parseReviewThreadSelection, previewItemIds, questionKey, REVIEW_DRAFTS_CHANGED, reviewPublishChoice, reviewRefusalStep, splitQuestionText, type ApiRun, type GoalReviewReceiptInput, type QuestionPrEnded, type QuestionAbout, type QuestionAsset, type QuestionPreview, type QuestionReviewState, type TaskReviewPublication } from '@open-mercato/cezar-api-client'
 import { updateTaskReviewReceipt } from '@/api/client'
 import { markAnswering, questionKeys, scheduleDismiss, undoDismiss, usePendingDismissals, useQuestions } from '@/api/questions'
 import { queryKeys, useGithubPrMergeState } from '@/api/queries'
@@ -297,9 +297,9 @@ function PendingAsk({ ask, run, publication }: { ask: ThreadAsk; run: ApiRun; pu
 /** The pull request a publishing card posts to, as the cockpit's PR chip. */
 function publishPrChip(preview: QuestionPreview | undefined, title: string): ReactNode {
   const url = preview?.prUrl
-  const number = url ? /\/pull\/(\d+)/.exec(url)?.[1] : undefined
+  const number = changeUrlNumber(url)
   if (!url || !number) return null
-  return <ReferenceChip reference={{ kind: 'PR', number: Number(number), url }} taskTitle={title} lookupStatus={false} className="h-5" />
+  return <ReferenceChip reference={{ kind: 'PR', number, url }} taskTitle={title} lookupStatus={false} className="h-5" />
 }
 
 /** Every answered question only asked for more information: nothing is decided, so nothing is kept. */

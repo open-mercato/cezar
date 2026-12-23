@@ -1,3 +1,4 @@
+import { changeUrl } from '@open-mercato/cezar-api-client'
 import { useQuery } from '@tanstack/react-query'
 import { ArrowLeftIcon, FileTextIcon, XIcon } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, type RefObject } from 'react'
@@ -101,7 +102,7 @@ function AskPrChangesRow({ number, task }: { number: number; task: AskTaskRef | 
   )
   if (task) return <Link data-slot="ask-asset-row" to={`${taskRoute(task)}/changes`} className={rowClass}>{content}</Link>
   if (!repoBase) return null
-  return <a data-slot="ask-asset-row" href={`${repoBase}/pull/${number}/files`} target="_blank" rel="noreferrer" className={rowClass}>{content}</a>
+  return <a data-slot="ask-asset-row" href={`${changeUrl(repoBase, number)}/files`} target="_blank" rel="noreferrer" className={rowClass}>{content}</a>
 }
 
 // The pane is about 40% of the viewport, clamped (`w-[clamp(360px,40vw,640px)]`, mirrored by the

@@ -1,3 +1,4 @@
+import { parseChangeUrl } from '@open-mercato/cezar-contract';
 import type {
   RunIndexEntry,
   RunsIndexCounts,
@@ -138,8 +139,6 @@ function namesNumberElsewhere(candidates: readonly string[] | undefined, number:
   return (candidates ?? []).some((url) => url.endsWith(`/${number}`) && !url.toLowerCase().startsWith(prefix));
 }
 
-const PR_URL = /^(https?:\/\/[^?#]+?)\/pull\/(\d+)\/?$/i;
-
 const PR_ORIGIN_RANK = { created: 0, marker: 1, legacy: 2, derived: 3 } as const;
 
 /**
@@ -151,10 +150,7 @@ const PR_ORIGIN_RANK = { created: 0, marker: 1, legacy: 2, derived: 3 } as const
  * two projects on the same repository fold one PR into one row.
  */
 export function primaryPr(run: RunIndexEntry, repoBase?: string): { number: number; repo: string } | undefined {
-  const repoOf = (url: string | undefined) => {
-    const match = url ? PR_URL.exec(url) : null;
-    return match ? match[1]!.toLowerCase() : undefined;
-  };
+  const repoOf = (url: string | undefined) => parseChangeUrl(url)?.repoUrl.toLowerCase();
   const fallbackRepo = (repoBase ?? `project:${run.projectId}`).toLowerCase();
   const lastNumber = (url: string) => {
     const last = url.split('/').pop() ?? '';

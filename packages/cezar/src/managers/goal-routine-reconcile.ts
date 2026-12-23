@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import type { Goal, GoalRoutineItem, Manager, ManagerMessage } from '@open-mercato/cezar-contract';
+import { changeUrl, repoWebUrl, type Goal, type GoalRoutineItem, type Manager, type ManagerMessage } from '@open-mercato/cezar-contract';
 import type { ForgeRepoRef } from '../server/forge/types.ts';
 import { FORGE_REF_STATUS_MAX, forgeReadsMocked, forgeStatuses, type ForgePrRef } from '../server/forge/index.ts';
 import { onPrObservation } from '../server/forge/pr-closed.ts';
@@ -98,7 +98,7 @@ export function createGoalRoutineReconciler(deps: Deps) {
         if (!root) return undefined;
         const repo = repos.get(root);
         if (!repo) { watch?.(root); return undefined; }
-        return `https://${repo.host}/${repo.owner}/${repo.repo}/pull/${number}`;
+        return changeUrl(repoWebUrl({ ...repo, host: repo.host ?? 'github.com' }), number);
       },
       checking: (projectId, pr) => {
         const root = context.get(projectId)?.root;
