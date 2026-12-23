@@ -301,6 +301,34 @@ describe('ManagerEngine', () => {
       expect(await engine.update(id, { bashAllow: [] })).not.toHaveProperty('bashAllow');
     });
 
+    it('labels a manager\'s own agent telemetry with the manager and turn only when CEZ_AGENT_OTEL_CONTEXT is on', async () => {
+      try {
+        vi.stubEnv('CEZ_AGENT_OTEL_CONTEXT', '');
+        const engine = makeEngine();
+        const id = await create(engine);
+        engine.send(id, 'hi');
+        await settled(engine);
+        expect(backend.specs[0]!.env?.OTEL_RESOURCE_ATTRIBUTES).toBeUndefined();
+        vi.stubEnv('CEZ_AGENT_OTEL_CONTEXT', '1');
+        engine.send(id, 'again');
+        await settled(engine);
+        engine.check(id);
+        await settled(engine);
+        await engine.update(id, { jobs: [{ name: 'Sweep', prompt: 'p', everyMinutes: 5, enabled: true }] });
+        store.update(id, (manager) => ({ ...manager, jobs: manager.jobs.map((job) => ({ ...job, lastRunAt: '2000-01-01T00:00:00.000Z' })) }));
+        engine.tick();
+        await settled(engine);
+        const jobId = store.get(id)!.jobs[0]!.id;
+        expect(backend.specs.slice(1).map((spec) => spec.env?.OTEL_RESOURCE_ATTRIBUTES)).toEqual([
+          `cezar.manager_id=${id},cezar.turn=chat`,
+          `cezar.manager_id=${id},cezar.turn=watch`,
+          `cezar.manager_id=${id},cezar.job_id=${jobId},cezar.turn=job`,
+        ]);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    });
+
     it('carries the current global instructions into chat, watch and job turns, re-read on every turn', async () => {
       try {
         await mergeWriteWorkspaceConfig((config) => { config.systemPrompt = 'Never run the full test suite.'; });

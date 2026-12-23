@@ -31,6 +31,11 @@ describe('agentOtelContextEnv', () => {
     expect(env.OTEL_RESOURCE_ATTRIBUTES).toBe('deployment.environment=lab,cezar.task_id=inner');
   });
 
+  it('labels a manager\'s own agent, which has no task, by manager, goal, job and turn', () => {
+    const env = agentOtelContextEnv({ managerId: 'm1', goalId: 'g2', jobId: 'j3', turn: 'job' }, { CEZ_AGENT_OTEL_CONTEXT: '1' });
+    expect(env.OTEL_RESOURCE_ATTRIBUTES).toBe('cezar.manager_id=m1,cezar.goal_id=g2,cezar.job_id=j3,cezar.turn=job');
+  });
+
   it('omits absent or invalid numbers and caps long text', () => {
     const env = agentOtelContextEnv({ taskId: 'x'.repeat(500), issue: 0, pr: -2 }, { CEZ_AGENT_OTEL_CONTEXT: '1' });
     expect(env.OTEL_RESOURCE_ATTRIBUTES).toBe(`cezar.task_id=${'x'.repeat(200)}`);

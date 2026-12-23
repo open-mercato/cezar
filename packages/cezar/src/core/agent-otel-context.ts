@@ -37,9 +37,19 @@ function encodeValue(value: string): string {
   return out;
 }
 
-/** The run identifiers cezar already holds when it starts an agent. Absent ones are omitted. */
+/**
+ * The identifiers cezar already holds when it starts an agent. Absent ones are omitted. A task's
+ * agent carries `taskId`; a manager's own agent (chat, watch and routine-job turns, connector
+ * calls) has no task and carries `managerId` instead, so its spend is attributable too.
+ */
 export interface AgentTaskContext {
-  taskId: string;
+  taskId?: string;
+  managerId?: string;
+  goalId?: string;
+  /** A manager routine job the turn runs for. */
+  jobId?: string;
+  /** The manager turn kind (`chat`, `watch`, `job`, …). */
+  turn?: string;
   projectId?: string;
   /** `owner/name` of the GitHub repository the task works on, when cezar knows it. */
   repo?: string;
@@ -52,6 +62,10 @@ export interface AgentTaskContext {
 
 const KEYS: ReadonlyArray<[keyof AgentTaskContext, string]> = [
   ['taskId', 'cezar.task_id'],
+  ['managerId', 'cezar.manager_id'],
+  ['goalId', 'cezar.goal_id'],
+  ['jobId', 'cezar.job_id'],
+  ['turn', 'cezar.turn'],
   ['projectId', 'cezar.project'],
   ['repo', 'cezar.repo'],
   ['issue', 'cezar.issue'],

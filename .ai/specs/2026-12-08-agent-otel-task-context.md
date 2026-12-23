@@ -1,7 +1,8 @@
 # Agent OTel task context — label agents' own telemetry with their cezar task
 
 Status: proposed (2026-12-08). Code: `packages/cezar/src/core/agent-otel-context.ts`, wired in
-`RunManager.agentEnvForStep` (`packages/cezar/src/workflows/run.ts`). Opt-in: `CEZ_AGENT_OTEL_CONTEXT=1`.
+`RunManager.agentEnvForStep` (`packages/cezar/src/workflows/run.ts`) and the manager engine's agent
+launches (`packages/cezar/src/managers/engine.ts`). Opt-in: `CEZ_AGENT_OTEL_CONTEXT=1`.
 
 ## Problem
 
@@ -42,6 +43,13 @@ forward one static host value to every agent, while the label must differ per ta
 - **Every launch path that resolves an agent account**: new steps and Continue (both pass the step
   id), and the task-naming call (no step: its cost belongs to the task too). The auto-land
   commit-message helper does not go through `agentEnvForStep` and is unchanged.
+- **A manager's own agent.** Manager turns (chat, watch, routine job) and the manager's connector
+  probe and approved connector calls have no task. They carry `cezar.manager_id` instead, plus
+  `cezar.goal_id` for a goal thread, `cezar.job_id` for a routine job and `cezar.turn` (the turn
+  kind). A task a manager dispatches is a run like any other and carries `cezar.task_id`.
+- **Next to cezar's own cost accounting, not instead of it.** cezar's usage ledger and Cost views
+  attribute spend inside the cockpit. These labels serve a team that already collects agent
+  telemetry outside cezar (alongside agent use cezar never sees) and wants it split by task.
 
 ## Zero config and exposure
 
@@ -66,7 +74,8 @@ as designed.
 
 `core/agent-otel-context.test.ts` (toggle, encoding, merge, caps) and
 `workflows/agent-profile-wiring.test.ts` (off by default, values from the run record, handed to the
-child by `buildChildEnv`). The zero-config env pin in the same file is unchanged.
+child by `buildChildEnv`), `managers/engine.test.ts` (a manager's chat, watch and job turns carry
+its manager id, job id and turn kind, only with the toggle on). The zero-config env pin in the same file is unchanged.
 
 ## Not in this change
 
