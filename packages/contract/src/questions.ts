@@ -53,6 +53,8 @@ export const questionClosedSchema = z.object({
   at: z.string(),
   /** One line for the Closed row: the agent's reason, "PR #2891 merged", how the task ended. */
   detail: z.string().max(300).optional(),
+  /** This review expired after the forge confirmed that the PR head changed. */
+  prHeadMoved: z.literal(true).optional(),
   /** The newer card's id in the same chat or run (`replaced`). */
   replacedBy: z.string().optional(),
   /** Exact task request that replaced this ask, even when both share a stable card id. */

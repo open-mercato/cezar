@@ -4442,15 +4442,15 @@ export class RunManager {
     const ask = run?.asks?.find((candidate) => candidate.requestId === requestId);
     if (!run || !ask) return { ok: false, status: 404, error: 'question not found' };
     if (ask.closed) return { ok: false, status: 409, error: QUESTION_ALREADY_CLOSED };
-    const parkedOnIt = run.status === 'waiting' && run.attentionRequest?.requestId === requestId;
     const sessionClosed = isIdleParked(run) || run.awaitingAnswerSince !== undefined;
+    const parkedOnIt = run.status === 'waiting' && run.attentionRequest?.requestId === requestId;
     this.store.closeTaskAsks(runId, (candidate) => candidate.requestId === requestId, { reason: 'dismissed', at: new Date().toISOString() });
     const note = askSkippedMessage(ask);
     if (parkedOnIt && !sessionClosed && !options.holdNote && this.deliverMessage(runId, [{ type: 'text', text: note }], false)) {
       this.store.appendEvent(runId, { type: 'note', message: 'question skipped in the Questions inbox — the agent was told' });
       return { ok: true, delivered: 'session' };
     }
-    // A parked session that refused the note (lifecycle blocked, provider unavailable) hears it on the next Continue.
+    // Closed sessions and parked agents that could not receive the note hear it on Continue.
     if (sessionClosed || parkedOnIt) {
       this.store.pushAskNote(runId, note);
       return { ok: true, delivered: 'next-continue' };

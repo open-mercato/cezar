@@ -51,7 +51,7 @@ import { ManagerMessageRow, OptimisticUserMessageRow } from '@/routes/manager/ma
 import { ConnectorRetryGroupsContext, connectorRetryGroups } from '@/routes/manager/connector-call-guidance'
 import { PrTitlesContext, usePrTitles } from '@/routes/manager/manager-reference'
 import { ReplySelection, useReplyQuoteActions } from '@/routes/task-thread/reply-selection'
-import { messageSkipCard, OPENING_BRIEF_ID_PREFIX, reviewCardMatchesGoal, type AttachmentEntry, type DecideGoalCompletionInput, type ManagerMessage, type ManagerSummary } from '@open-mercato/cezar-api-client'
+import { messageSkipCard, OPENING_BRIEF_ID_PREFIX, questionKey, reviewCardMatchesGoal, type AttachmentEntry, type DecideGoalCompletionInput, type ManagerMessage, type ManagerSummary } from '@open-mercato/cezar-api-client'
 
 import { chatNavItems } from '../chat-nav-items'
 import { NewViewPage, useNewViewPhone } from '../new-view-shell'
@@ -1544,6 +1544,10 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
                   }}
                   onAnswerAsk={answerAsk}
                   onSkipAsk={(decision) => skipDecision(decision)}
+                  dismissKey={replying.kind === 'assistant' && replying.ask && replying.askAnswer === undefined && !replying.askClosed
+                    ? questionKey({ kind: 'manager', managerId: manager.id, messageId: replying.id,
+                      ...(goalMessages.some((message) => message.id === replying.id) ? { goalId } : {}) })
+                    : undefined}
                   onSend={(text, attachments) => sendToGoal(text, replying, undefined, attachments)}
                   {...(isGoalCompletion(replying) ? {
                     completion: {

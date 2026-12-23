@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { managerKeys } from '@/api/managers'
 import { workspaceQueryKeys } from '@/api/queries'
-import { resetDismissals } from '@/api/questions'
+import { questionKeys, resetDismissals } from '@/api/questions'
 import { supersededAskIds, type ManagerMessage } from '@open-mercato/cezar-api-client'
 
 import { previewFingerprint, writeRereviewMark } from '@/routes/task-thread/publish-revise'
@@ -285,6 +285,20 @@ describe('ManagerMessageRow', () => {
       expect(closed.textContent).toContain(detail)
       expect(document.querySelector('[data-slot="manager-ask"][data-resolved="false"]')).toBeNull()
     })
+
+    it('keeps the manager card open when a current task question links it despite older closure data', () => {
+      const row = assistantMessage(2, { ask });
+      const manager = { kind: 'manager', managerId: 'global', name: 'Global Manager' };
+      const key = `m:global:${row.id}`;
+      renderMessage(row, vi.fn(), undefined, false, false, (client) => {
+        client.setQueryData(questionKeys.all, {
+          open: [{ key: 'r:paper:press:new', linked: { key, source: manager } }],
+          closed: [{ key, closed: { reason: 'dismissed', at: row.at } }],
+        });
+      });
+      expect(screen.getByRole('button', { name: 'Tauri' })).toBeTruthy();
+      expect(screen.queryByText('Closed: dismissed by you')).toBeNull();
+    });
 
     it('says a card answered in its task, with the answer and a way to the task', () => {
       renderMessage(assistantMessage(2, { ask, askClosed: { reason: 'answered', at: new Date().toISOString(), answeredIn: 'task:alpha/run-1', answer: 'Shell: Tauri' } }))
