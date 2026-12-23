@@ -10121,8 +10121,8 @@ export class RunManager {
           // to this task branch before changing a PR we did not just find by branch.
           if (url === run.pullRequestUrl && process.env.CEZ_DRY_RUN !== '1') {
             const forge = forgeTasks(this.repoRoot);
-            const target = await forge.resolvePrTarget(run);
-            const existing = target && run.worktreePath ? await forge.findBranchPr(run.worktreePath, target) : null;
+            const target = run.worktreePath ? await forge.resolvePrTarget(run) : null;
+            const existing = target ? await forge.findBranchPr(target) : null;
             if (existing?.url !== url) {
               note('could not confirm that the existing PR belongs to this task branch', 'danger');
               return false;
@@ -10154,7 +10154,6 @@ export class RunManager {
         }
         const title = node.title ? render(node.title) : undefined;
         const outcome = await forgeTasks(this.repoRoot).createPR({
-          repoRoot: this.repoRoot,
           run: { ...run, ...(title ? { title } : {}), task: this.store.redactRunText(runId, run.task) },
           handoffText: this.store.readPublishedHandoff(runId),
           ...(readyPr ? { draft: false } : {}),

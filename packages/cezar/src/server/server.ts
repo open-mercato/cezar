@@ -7843,7 +7843,7 @@ export function createAppParts(deps: ServerDeps) {
         const branch = run.branch;
         publish = (async () => {
           const outcome = await withWorktreeMutation(c.get('project'), id, () =>
-            forgeTasks(repoRoot).createPR({ repoRoot, run: { ...run, task: store.redactRunText(id, run.task) }, handoffText: store.readPublishedHandoff(id), draft }),
+            forgeTasks(repoRoot).createPR({ run: { ...run, task: store.redactRunText(id, run.task) }, handoffText: store.readPublishedHandoff(id), draft }),
           );
           if (!outcome.ok) return outcome;
           // A number the cockpit asked about BEFORE the pull request existed is cached as "this
@@ -7887,11 +7887,11 @@ export function createAppParts(deps: ServerDeps) {
       const run = store.getRun(id);
       if (!run) return c.json({ error: 'not found' }, 404);
       if (run.pullRequestUrl) return c.json({ found: true as const, url: run.pullRequestUrl });
-      // A reclaimed task's branch is still in the repo: its remotes and `gh` answer from the root.
-      const worktree = worktreeOf(run) ?? (await reclaimedBranchOf(run, repoRoot) ? repoRoot : null);
+      // A reclaimed task's branch is still in the repo, so its PR can be found without a worktree.
+      const hasBranch = Boolean(worktreeOf(run) ?? (await reclaimedBranchOf(run, repoRoot)));
       const forge = forgeTasks(repoRoot);
-      const target = worktree ? await forge.resolvePrTarget({ ...run, worktreePath: worktree }) : null;
-      const pr = worktree && target ? await forge.findBranchPr(worktree, target) : null;
+      const target = hasBranch ? await forge.resolvePrTarget(run) : null;
+      const pr = target ? await forge.findBranchPr(target) : null;
       if (!pr) return c.json({ found: false as const });
       forgetRefStatus(repoRoot, pr.number);
       // Unlike `POST /pr`, the status stays: the agent's session, not the cockpit, owns the run.

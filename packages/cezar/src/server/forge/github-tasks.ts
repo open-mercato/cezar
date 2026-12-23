@@ -26,11 +26,11 @@ const exec = promisify(execFile);
 export function createGithubTasks(repoRoot: string): ForgeTasks {
   return {
     kind: 'github',
-    createPR: (input) => createDraftPr(input),
+    createPR: (input) => createDraftPr({ ...input, repoRoot }),
     updatePR: (pr, changes) => updatePr(repoRoot, pr, changes),
     comment: (kind, number, body) => (kind === 'pr' ? commentOnPr : commentOnIssue)(repoRoot, number, body),
-    resolvePrTarget: (run) => resolvePrTarget(run),
-    findBranchPr: (worktree, target) => findBranchPr(worktree, target),
+    resolvePrTarget: (run) => resolvePrTarget(repoRoot, run),
+    findBranchPr: (target) => findBranchPr(repoRoot, target),
     branchHasOpenPr: (branch) => branchHasOpenPr(repoRoot, branch),
     repoHandle: () => resolveRepoHandle(repoRoot),
     prEndState: (number) => fetchPrEndState(repoRoot, number),

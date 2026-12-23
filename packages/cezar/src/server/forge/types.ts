@@ -262,7 +262,6 @@ export type DraftPrOutcome =
   | { ok: false; error: string };
 
 export interface DraftPrInput {
-  repoRoot: string;
   run: RunRecord;
   /** The task's handoff.md — becomes the PR body (goal + progress skim). */
   handoffText: string;
@@ -385,9 +384,9 @@ export interface ForgeTasks {
   updatePR(pr: number | string, changes: { ready?: boolean; addLabels?: string[]; reviewers?: string[] }): Promise<ForgeWriteOutcome>;
   comment(kind: 'issue' | 'pr', number: number, body: string): Promise<ForgeWriteOutcome>;
   /** Where the task's PR belongs: the repo, head and base `createPR` uses (#1383). */
-  resolvePrTarget(run: { worktreePath?: string; branch?: string; baseBranch?: string }): Promise<PrTarget | null>;
+  resolvePrTarget(run: { branch?: string; baseBranch?: string }): Promise<PrTarget | null>;
   /** The open PR whose head is this target's branch. */
-  findBranchPr(worktree: string, target: PrTarget): Promise<{ url: string; number: number } | null>;
+  findBranchPr(target: PrTarget): Promise<{ url: string; number: number } | null>;
   /** Asked before a branch is deleted: `null` keeps it. */
   branchHasOpenPr(branch: string): Promise<boolean | null>;
   repoHandle(): Promise<{ owner: string; name: string } | null>;

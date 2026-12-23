@@ -1,10 +1,28 @@
 import { readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
 
+/** A value import of `forge/github.ts`: on one line, wrapped, re-exported or `import()`. */
+const importsDriver = (source: string) =>
+  /^(?:import|export)\s+(?!type\b)(?:[^;'"]*?\bfrom\s*)?['"][^'"]*\/forge\/github\.ts['"]|\bimport\(\s*['"][^'"]*\/forge\/github\.ts['"]/m.test(source);
+
+it.each([
+  ['one line', "import { fetchGithub } from '../server/forge/github.ts';", true],
+  ['wrapped', "import {\n  fetchGithub,\n  type PrTarget,\n} from '../server/forge/github.ts';", true],
+  ['namespace', "import * as github from './forge/github.ts';", true],
+  ['side effect', "import './forge/github.ts';", true],
+  ['re-export', "export {\n  fetchGithub,\n} from './forge/github.ts';", true],
+  ['dynamic', "const { fetchGithub } = await import('./forge/github.ts');", true],
+  ['wrapped dynamic', "const github = await import(\n  './forge/github.ts'\n);", true],
+  ['type only', "import type {\n  PrTarget,\n} from '../server/forge/github.ts';", false],
+  ['another module', "import {\n  forgeTasks,\n} from '../server/forge/index.ts';\nimport type { PrTarget } from '../server/forge/github.ts';", false],
+])('recognizes a GitHub driver import: %s', (_shape, source, expected) => {
+  expect(importsDriver(source)).toBe(expected);
+});
+
 /** A second forge must be able to implement the seam without the GitHub driver. */
 it('the neutral types do not import a GitHub module', () => {
   const source = readFileSync(new URL('./types.ts', import.meta.url), 'utf8');
-  expect(source).not.toMatch(/from '\.\/github[\w-]*\.ts'/);
+  expect(source).not.toMatch(/['"]\.\/github[\w-]*\.ts['"]/);
 });
 
 /** A read called straight from `forge/github.ts` would skip the project's code host. */
@@ -21,5 +39,5 @@ it.each([
   'impact/launch.ts', 'runs/arm-repo-handle.ts', 'runs/archived-cleanup.ts', 'server/server.ts',
 ])('%s does not import forge/github.ts', (file) => {
   const source = readFileSync(new URL(`../../${file}`, import.meta.url), 'utf8');
-  expect(source).not.toMatch(/^import (?!type\b).*\/forge\/github\.ts'/m);
+  expect(importsDriver(source)).toBe(false);
 });
