@@ -30,10 +30,12 @@ Stop Cezar's OpenCode authentication probe from reviving OpenCode 2.x's persiste
 
 ## Progress
 
+PR: #3119
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Invert OpenCode auth probe and validate
 
 - [x] 1.1 Invert OpenCode auth probe order, narrow fallback, memoize 1.x executables, and add unit tests — f1486b2ce
-- [ ] 1.2 Run full validation gate
-- [ ] 1.3 Complete code review and finalize PR
+- [x] 1.2 Run full validation gate — 47f2acff4
+- [x] 1.3 Complete code review and finalize PR — 47f2acff4
