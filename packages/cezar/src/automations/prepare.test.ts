@@ -262,6 +262,28 @@ describe('fan-out legs (spec 2026-12-16 § 5)', () => {
     expect(round.legs.map((leg) => [leg.projectId, keys(leg.outcome?.context.json)])).toEqual([['web', ['w1', 'h1']], ['api', ['a1', 'a2']]]);
     expect(round.skipped?.map((item) => item.key)).toEqual(['x1']);
   });
+
+  it('fails the leg of a repo this cockpit cannot reach, so its baseline waits', async () => {
+    const root = await tempDir();
+    execFileSync('git', ['init', '-q'], { cwd: root });
+    mkdirSync(join(root, 'scripts'), { recursive: true });
+    writeFileSync(join(root, 'scripts/items.sh'), 'echo \'[{"key":"g1","project":"gone"},{"key":"w1"}]\'');
+    execFileSync('git', ['add', '.'], { cwd: root });
+    execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.test', '-c', 'commit.gpgSign=false', 'commit', '-qm', 'Add items'], { cwd: root });
+    const web = { root, dataDir: await tempDir(), baseRef: async () => 'HEAD' };
+    const run = { run: 'bash scripts/items.sh', output: 'json' as const, fanOut: 'items' as const };
+    const pins = (await pinPrepare(run, root, 'HEAD')).pins;
+    const definition = AutomationStore.open(web.dataDir).create({
+      name: 'Items', kind: 'schedule', enabled: true, schedule: { type: 'daily', hour: 5 }, task: { prompt: 'Do {{item.key}}' },
+      prepare: { ...run, pins, runsIn: 'once' }, projects: ['web', 'gone'],
+    }) as ScheduleAutomationDefinition;
+    const execute = createPrepareExecutor({ ...web, projectId: 'web', resolveProject: async () => undefined, repoOf: async () => ({ repo: 'acme/web' }) });
+    const round = await execute(definition, { at: '2026-09-14T05:00:00.000Z', trigger: 'schedule' }, {});
+    expect(round.kind).toBe('items');
+    if (round.kind !== 'items') return;
+    expect(round.legs.map((leg) => [leg.projectId, leg.error ?? (leg.outcome?.context.json as Array<{ key: string }>).map((item) => item.key)]))
+      .toEqual([['web', ['w1']], ['gone', 'This project is not available on this computer.']]);
+  });
 });
 
 describe('downgrade-safe storage', () => {

@@ -819,17 +819,19 @@ export function createPrepareExecutor(options: {
     const projects = definition.projects?.length ? definition.projects : [homeId];
     if (prepare.runsIn === 'once') {
       const repos: PrepareRepo[] = [];
+      const unavailable = new Set<string>();
       for (const projectId of projects) {
         let place: PrepareProjectPlace | undefined;
         try { place = projectId === homeId ? home : await options.resolveProject?.(projectId); }
         catch { place = undefined; }
+        if (!place) unavailable.add(projectId);
         const forge = place ? await options.repoOf?.(place.root).catch(() => undefined) : undefined;
         repos.push({ id: projectId, ...forge });
       }
       // The script sees each repo's id and base `owner/name`; forks and hosts only help routing.
       const listed = repos.map(({ id, repo }) => ({ id, ...(repo ? { repo } : {}) }));
       const round = await runLeg(definition, occurrence, state, home, prepare.pins, homeId, signal, JSON.stringify(listed));
-      return round.kind === 'ran' ? routeItems(round.outcome, homeId, repos) : round;
+      return round.kind === 'ran' ? routeItems(round.outcome, homeId, repos, unavailable) : round;
     }
     const legs: import('./schedule-runner.ts').PrepareLeg[] = [];
     for (const projectId of projects) {
@@ -856,9 +858,10 @@ export function createPrepareExecutor(options: {
 /**
  * A one-run round split into one leg per repo: each gets the items that name it, so the runner starts
  * them there and dedupes them per repo. Items naming no listed repo are `skipped`. A failed run is
- * the storing project's leg alone, so it counts as a failed round once.
+ * the storing project's leg alone, so it counts as a failed round once. An `unavailable` repo's leg
+ * fails, so its "start from now" baseline waits for a round it really took part in.
  */
-export function routeItems(outcome: PrepareOutcome, homeId: string, repos: readonly PrepareRepo[]): Extract<import('./schedule-runner.ts').PrepareRound, { kind: 'items' }> {
+export function routeItems(outcome: PrepareOutcome, homeId: string, repos: readonly PrepareRepo[], unavailable: ReadonlySet<string> = new Set()): Extract<import('./schedule-runner.ts').PrepareRound, { kind: 'items' }> {
   if (outcome.verdict === 'failed') return { kind: 'items', legs: [{ projectId: homeId, outcome }] };
   const byProject = new Map<string, unknown[]>(repos.map((repo) => [repo.id, []]));
   const skipped: PrepareItem[] = [];
@@ -867,7 +870,8 @@ export function routeItems(outcome: PrepareOutcome, homeId: string, repos: reado
     if (projectId) byProject.get(projectId)!.push(item.data);
     else skipped.push(item);
   }
-  const legs = repos.map((repo) => {
+  const legs = repos.map((repo): import('./schedule-runner.ts').PrepareLeg => {
+    if (unavailable.has(repo.id)) return { projectId: repo.id, error: 'This project is not available on this computer.' };
     const json = byProject.get(repo.id)!;
     const verdict = json.length ? 'work' as const : 'nothing' as const;
     return { projectId: repo.id, outcome: { ...outcome, verdict, context: { ...outcome.context, verdict, json } } };
