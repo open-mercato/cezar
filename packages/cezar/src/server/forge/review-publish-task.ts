@@ -343,12 +343,12 @@ export async function reviewRemoteTargets(root: string, number: number): Promise
     });
   });
   const targets = new Map<string, Target>();
-  const own = parseRemote((await getRepoInfo(root))?.remote ?? '');
+  const primaryHost = parseRemote((await getRepoInfo(root))?.remote ?? '')?.host;
   for (const url of urls) {
     const remote = parseRemote(url);
     if (!remote) continue;
-    // The Code host setting speaks for the project's own remote, whose SSH host may not be the web one.
-    const host = isDeepStrictEqual(remote, own) ? githubHostFor(root, remote.host) : isKnownGithubHost(remote.host) ? remote.host : null;
+    // Forks and upstream remotes can share an SSH alias for the same web host.
+    const host = remote.host === primaryHost ? githubHostFor(root, remote.host) : isKnownGithubHost(remote.host) ? remote.host : null;
     if (!host) continue;
     const target = githubReviewPrRef(changeUrl(repoWebUrl({ ...remote, host }), number));
     if (target) targets.set(target.url.toLowerCase(), target);
