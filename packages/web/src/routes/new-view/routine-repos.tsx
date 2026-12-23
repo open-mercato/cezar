@@ -72,7 +72,7 @@ export function RoutineRepos({ routine, workspace, data, actions }: {
   }
 
   const state = (repo: RoutineRepo) => repo.state === 'approval'
-    ? <><span className="text-pending">Waits for script approval</span> · <button type="button" className="text-primary hover:underline" onClick={() => document.querySelector('[data-slot="routine-detail"]')?.scrollIntoView({ block: 'start', behavior: 'smooth' })}>Review</button></>
+    ? <><span className="text-pending-strong">Waits for script approval</span> · <button type="button" className="text-primary hover:underline" onClick={() => document.querySelector('[data-slot="routine-detail"]')?.scrollIntoView({ block: 'start', behavior: 'smooth' })}>Review</button></>
     : repo.state === 'joining' ? <span className="text-muted-foreground">Joins next round · open PRs today count as seen</span>
       : repo.projectId === home ? <span className="text-soft-foreground">{each ? 'Routine lives here' : 'Script runs here'}</span> : null
 
