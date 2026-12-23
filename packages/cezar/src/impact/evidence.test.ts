@@ -1,11 +1,12 @@
-import { renameSync, writeFileSync } from 'node:fs';
+import { realpathSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { citedPaths, collectEvidence, publicSurfaceCandidates, runCommand, type CommandRunner, type EvidenceResult } from './evidence.ts';
 import { fixtureRepo, type FixtureRepo } from './fixture-repo.testkit.ts';
 
 let repo: FixtureRepo | undefined;
 afterEach(() => {
+  vi.unstubAllEnvs();
   repo?.dispose();
   repo = undefined;
 });
@@ -58,6 +59,21 @@ describe('collectEvidence', () => {
     expect(evidence.pr.title).toBe('Example');
     const other = await collectEvidence(repo.root, { mode: 'pr', pr: 'https://github.com/another/project/pull/1' }, run);
     expect(other).toEqual({ ok: false, error: 'PR repository does not match checkout' });
+  });
+
+  it('honors the repository’s None setting when collecting PR evidence from a subfolder', async () => {
+    repo = fixtureRepo();
+    repo.write('src/widget.ts', 'export {}\n');
+    repo.commit('base');
+    vi.stubEnv('CEZ_HOME', join(repo.root, '.test-home'));
+    repo.write('.test-home/config.json', JSON.stringify({
+      projects: [{ root: realpathSync(repo.root), forge: { kind: 'none' } }],
+    }));
+    const run = vi.fn(fakeGh({}));
+    expect(await collectEvidence(join(repo.root, 'src'), { mode: 'pr', pr: '7' }, run)).toEqual({
+      ok: false, error: 'GitHub is disabled by the project’s Code host setting',
+    });
+    expect(run.mock.calls.every(([cmd]) => cmd === 'git')).toBe(true);
   });
 
   it('a PR number skips the identity check; bad gh output and missing commits are reported', async () => {

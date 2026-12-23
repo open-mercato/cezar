@@ -47,10 +47,6 @@ export function isConfiguredGitlabHost(host: string, env: NodeJS.ProcessEnv = pr
   return hosts.has(host);
 }
 
-export function forgetGitlabCliHosts(): void {
-  cached = undefined;
-}
-
 /** A project override or git remote can be edited over the API, so neither grants an env token. */
 export function gitlabEnvTokenAllowed(host: string, env: NodeJS.ProcessEnv = process.env): boolean {
   return namedGitlabHost(env) ? host === gitlabEnvHost(env) : host === GITLAB_COM || isConfiguredGitlabHost(host, env);

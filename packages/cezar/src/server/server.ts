@@ -560,6 +560,7 @@ import { applyKeepAlive } from './keep-alive.ts';
 import { browseDirectory, isInsideBrowseRoot, isLexicallyInsideBrowseRoot, resolveBrowseRoot } from './fs-browse.ts';
 import { detectCodeHost, dryRunForge, FORGE_REF_STATUS_MAX, forgetForgeListCache, forgetForgeProject, ForgePrNotFoundError, forgeReads, forgeReviews, forgeStatuses, forgeTasks, forgeWebRoot, parseRemote, refNumberFromUrl, resolveForge, type ForgeAvailability } from './forge/index.ts';
 import { forgeSettingOf, githubHostFor } from '../workspace/forge-setting.ts';
+import { hostedGithubSettingAllowed } from '../github-hosts.ts';
 import { checkGitlab, clearGitlabChecks, HOSTED_GITLAB_HOST_REFUSAL } from './forge/gitlab/probe.ts';
 import { gitlabLoginNeedsHostConfirmation, hostedGitlabHostAllowed, hostedGitlabSettingAllowed } from '../gitlab-hosts.ts';
 import { createDryRunGitlabLogin, createGitlabLogin, type GitlabLogin } from './forge/gitlab/login.ts';
@@ -4160,9 +4161,15 @@ export function createAppParts(deps: ServerDeps) {
       }
       if (!known) return c.json({ error: `unknown project: ${id}` }, 404);
       // Choosing what cezar detects anyway is not an override: nothing is stored.
-      const { remote, detected } = detectCodeHost(forge && forge.kind !== 'none' ? (await getRepoInfo(known.root, { allowUnborn: true }))?.remote : undefined);
-      if (!isLocallyDeployed() && forge?.kind === 'gitlab' && !hostedGitlabSettingAllowed(forge.host, remote?.host)) {
-        return c.json({ error: HOSTED_GITLAB_HOST_REFUSAL }, 403);
+      const remoteUrl = forge && forge.kind !== 'none' ? (await getRepoInfo(known.root, { allowUnborn: true }))?.remote : undefined;
+      const { remote, detected } = detectCodeHost(remoteUrl);
+      if (!isLocallyDeployed()) {
+        if (forge?.kind === 'gitlab' && !hostedGitlabSettingAllowed(forge.host, remote?.host)) {
+          return c.json({ error: HOSTED_GITLAB_HOST_REFUSAL }, 403);
+        }
+        if (forge?.kind === 'github' && !hostedGithubSettingAllowed(forge.host, parseRemote(remoteUrl ?? '')?.host)) {
+          return c.json({ error: 'This GitHub server is not configured for the hosted cockpit. Sign in with gh on the host computer or set GH_HOST there.' }, 403);
+        }
       }
       const override = forge && forge.kind !== 'none' && forge.kind === detected?.kind && forge.host === detected.host ? null : forge;
 

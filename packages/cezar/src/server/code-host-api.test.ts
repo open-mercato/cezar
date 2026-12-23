@@ -20,7 +20,7 @@ vi.mock('./forge/gitlab/probe.ts', async (importOriginal) => ({
   checkGitlab: vi.fn(async () => ({ ok: true, text: 'Signed in as sam' })),
 }));
 
-const VARS = ['CEZ_HOME', 'CEZ_DRY_RUN', 'CEZ_REMOTE', 'CEZ_SINGLE_PROJECT', 'CEZ_AUTOMATIONS', 'GLAB_CONFIG_DIR',
+const VARS = ['CEZ_HOME', 'CEZ_DRY_RUN', 'CEZ_REMOTE', 'CEZ_SINGLE_PROJECT', 'CEZ_AUTOMATIONS', 'GH_CONFIG_DIR', 'GH_HOST', 'GLAB_CONFIG_DIR',
   'GLAB_TOKEN', 'GITLAB_TOKEN', 'GITLAB_ACCESS_TOKEN', 'OAUTH_TOKEN', 'GLAB_HOST', 'GITLAB_HOST', 'GITLAB_URI', 'GITLAB_URL', 'GL_HOST'] as const;
 const GITLAB = { kind: 'gitlab', host: 'git.example.com' } as const;
 
@@ -39,6 +39,7 @@ describe('the Code host routes', () => {
     process.env.CEZ_HOME = mkdtempSync(join(dir, 'home-'));
     process.env.CEZ_DRY_RUN = '1';
     process.env.GLAB_CONFIG_DIR = dir;
+    process.env.GH_CONFIG_DIR = dir;
     clearProjectProbeCache();
     vi.mocked(checkGitlab).mockClear();
     execFileSync('git', ['init', '-q'], { cwd: root });
@@ -98,6 +99,23 @@ describe('the Code host routes', () => {
     expect((await patch('gitlab.com')).status).toBe(200);
     expect((await check('gitlab.com')).status).toBe(200);
     expect(checkGitlab).toHaveBeenLastCalledWith({ root, host: 'gitlab.com', refresh: undefined, hosted: true });
+  });
+
+  it('only accepts hosted GitHub overrides to GitHub.com, GH_HOST or the configured project remote', async () => {
+    process.env.CEZ_REMOTE = '1';
+    process.env.GH_HOST = 'operator.example.test';
+    writeFileSync(join(dir, 'hosts.yml'), 'enterprise.example.test:\n  user: fixture\n');
+    const app = createApp(deps());
+    const patch = (host: string) => apiRequest(app, `/api/v1/projects/${id}`, json('PATCH', { forge: { kind: 'github', host } }));
+    const useRemote = (host: string) => execFileSync('git', ['remote', 'set-url', 'origin', `https://${host}/acme/widget.git`], { cwd: root });
+    expect((await patch('other.example.test')).status).toBe(403);
+    expect((await patch('enterprise.example.test')).status).toBe(403);
+    useRemote('other.example.test');
+    expect((await patch('other.example.test')).status).toBe(403);
+    expect((await patch('github.com')).status).toBe(200);
+    expect((await patch('operator.example.test')).status).toBe(200);
+    useRemote('enterprise.example.test:8443');
+    expect((await patch('enterprise.example.test')).status).toBe(200);
   });
 
   it('starts, reads and cancels a GitLab sign-in without opening a browser', async () => {

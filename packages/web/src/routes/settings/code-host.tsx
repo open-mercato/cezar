@@ -151,9 +151,12 @@ function CodeHostForm({ project, info, current, host: currentHost, onClose }: {
   const saved: Choice | '' = current ?? (info.setting ? 'none' : '')
   const remoteHost = info.remote?.host ?? GITLAB
   const [pick, setPick] = useState<Choice | ''>(saved)
-  const [address, setAddress] = useState(current === 'gitlab' || info.setting ? (currentHost ?? remoteHost) : remoteHost === GITHUB ? GITLAB : remoteHost)
+  const [editedAddress, setAddress] = useState<string>()
+  const initialAddress = current === 'gitlab' || info.setting ? (currentHost ?? remoteHost) : remoteHost === GITHUB ? GITLAB : remoteHost
+  const address = editedAddress ?? (pick === 'github' ? initialAddress.replace(/:\d+$/, '') : initialAddress)
   const onGithubCom = pick === 'github' && remoteHost === GITHUB
-  const host = onGithubCom ? GITHUB : forgeHostOf(address)
+  const authority = forgeHostOf(address)
+  const host = onGithubCom ? GITHUB : pick === 'github' ? authority.replace(/:\d+$/, '') : authority
   const needsAddress = pick === 'gitlab' || (pick === 'github' && !onGithubCom)
   const dirty = pick !== saved || (needsAddress && host !== currentHost)
   const valid = pick === 'none' || (pick !== '' && isHost(host))
