@@ -1,14 +1,15 @@
 import type { RunRecord } from '../../runs/store.ts';
-import type { GithubAssetResponse, GithubItem, GithubMergeResponse, GithubPrMergeState } from '@open-mercato/cezar-contract';
-import type { GithubChecksData, GithubData, GithubListCursors, GithubRefStatusData } from './github.ts';
+import type { GithubAssetResponse, GithubItem, GithubMergeResponse, GithubPrMergeState, ReferenceStatus } from '@open-mercato/cezar-contract';
 
 /**
  * Forge-driver seam (cockpit-ui redesign spec §"Forge-driver seam"): every
  * code-forge integration (GitHub today, GitLab later) implements `ForgeDriver`.
  * The interface is shaped strictly around what the cockpit already does via
  * `gh` — issue/PR listing for the GitHub tab, draft-PR creation for the review
- * gate, a per-branch PR probe, and web-URL building. Adding a forge = one new
- * driver file behind `resolveForge`, no route or UI changes.
+ * gate, a per-branch PR probe, and web-URL building.
+ *
+ * Adding a forge takes a `ForgeReads` implementation chosen in `forgeReads`, which the read routes
+ * use, and a driver chosen in `resolveForge`. A driver alone leaves the routes reading GitHub.
  */
 
 export type ForgeKind = 'github';
@@ -281,6 +282,50 @@ export interface ForgeRecentCreatedData {
 /** The forge says this pull request does not exist, so a route answers 404 instead of degrading. */
 export class ForgePrNotFoundError extends Error {}
 
+/** The forge tab's list. `/api/github` serves exactly this shape. */
+export interface ForgeListData {
+  available: boolean;
+  /** Human-readable hint when unavailable (`gh` missing, no remote, offline…). */
+  reason?: string;
+  /** owner/name, when known. */
+  repo?: string;
+  syncedAt?: string;
+  issues: ForgeItem[];
+  prs: ForgeItem[];
+  /** Repo-wide map of label name → 6-hex color (no `#`), so the UI can tint chips like GitHub
+   *  does. Additive (BACKWARD_COMPATIBILITY): absent on old payloads, chips fall back to neutral. */
+  labelColors?: Record<string, string>;
+  issuesTotal?: number;
+  prsTotal?: number;
+  issuesNextCursor?: string | null;
+  prsNextCursor?: string | null;
+}
+
+/** Where each side of the list resumes. */
+export type ForgeListCursors = { issuesCursor?: string; prsCursor?: string; issuesDone?: boolean; prsDone?: boolean };
+
+export type ForgeChecksData =
+  | { available: true; checks: Record<number, 'passing' | 'failing' | 'pending' | null> }
+  | { available: false; reason: string };
+
+export type ForgeRefStatusData =
+  | {
+      available: true;
+      prs: Record<number, ReferenceStatus>;
+      issues: Record<number, ReferenceStatus>;
+      /** The OPEN pull requests among them that do not merge into their base — the second axis,
+       *  never folded into a status. Optional on the wire, and absent means "nothing is known"
+       *  rather than "no conflicts"; see `conflicts` in the contract. */
+      conflicts?: number[];
+      /** The OPEN pull requests whose mergeability the forge is still computing. */
+      mergeUnknown?: number[];
+      mergeReady?: Record<number, string>;
+      /** When to ask again, or `null` when nothing here can change. See `recheckAfterMs` in the
+       *  contract for why the SERVER answers this. */
+      recheckAfterMs: number | null;
+    }
+  | { available: false; reason: string; recheckAfterMs: number | null };
+
 /**
  * The cockpit's forge reads, bound to a repo root alone: the forge CLI finds the repository from
  * its remotes, so these work where `resolveForge` has no parseable host. None throws unless noted;
@@ -289,15 +334,15 @@ export class ForgePrNotFoundError extends Error {}
 export interface ForgeReads {
   readonly kind: ForgeKind;
   /** Open issues and pull requests in one payload, for the forge tab. */
-  listItems(opts?: { refresh?: boolean; limit?: number; cursors?: GithubListCursors }): Promise<GithubData>;
+  listItems(opts?: { refresh?: boolean; limit?: number; cursors?: ForgeListCursors }): Promise<ForgeListData>;
   /** Issues/PRs in ANY state (#730): the escape hatch from the open-only list tier. */
   searchItems(kind: 'issue' | 'pr', query: string, opts?: { limit?: number }): Promise<ForgeSearchData>;
   /** An issue or PR conversation with its timeline (#499, #525). */
   comments(kind: 'issue' | 'pr', number: number, opts?: { refresh?: boolean }): Promise<ForgeCommentsData>;
   /** The rolled-up checks glyph of each PR (#664). */
-  prChecks(numbers: number[]): Promise<GithubChecksData>;
+  prChecks(numbers: number[]): Promise<ForgeChecksData>;
   /** Chip status for a batch of refs. `checkedAfter` rejects cached answers read before it. */
-  refStatuses(refs: { prs?: number[]; issues?: number[] }, opts?: { checkedAfter?: number }): Promise<GithubRefStatusData>;
+  refStatuses(refs: { prs?: number[]; issues?: number[] }, opts?: { checkedAfter?: number }): Promise<ForgeRefStatusData>;
   /** Bounded, read-only file changes. Throws `ForgePrNotFoundError` for a missing pull request. */
   prDiff(number: number, opts?: { refresh?: boolean }): Promise<ForgePrDiffResult>;
   /** An attachment image, fetched with the user's forge sign-in. */

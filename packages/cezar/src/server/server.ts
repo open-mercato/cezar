@@ -9155,7 +9155,7 @@ export function createAppParts(deps: ServerDeps) {
     .get(
       '/github',
       // `limit` stays a bare string: the handler's `Number.parseInt`/`Number.isFinite` fallback to
-      // 30 already accepts `?limit=banana`, and a numeric schema would 400 it instead.
+      // 50 already accepts `?limit=banana`, and a numeric schema would 400 it instead.
       queryZodValidator(githubListQuerySchema),
       async (c) => {
         const { root: repoRoot } = c.get('project');

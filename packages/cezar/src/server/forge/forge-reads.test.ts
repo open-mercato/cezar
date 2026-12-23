@@ -10,7 +10,7 @@ vi.mock('node:child_process', async (importOriginal) => ({
   },
 }));
 
-import { fetchGithubPrDiff } from './github.ts';
+import { __clearRefStatusCacheForTests, __seedRefStatusCacheForTests, fetchGithubPrDiff } from './github.ts';
 import { dryRunForge, forgeReads, resolveForge } from './index.ts';
 
 describe('forgeReads', () => {
@@ -42,6 +42,26 @@ describe('forgeReads', () => {
     await forgeReads('/repo/reads-diff').prDiff(7);
     expect(spawns).toEqual(direct);
     expect(direct[0]!.args).toEqual(['pr', 'view', '7', '--json', 'headRefOid']);
+  });
+
+  it('re-reads a cached status only when checkedAfter is newer than it', async () => {
+    const root = '/repo/reads-ref-status';
+    const cached = { available: true, prs: { 7: 'ready' } };
+    const readAt = Date.now();
+    const now = vi.spyOn(Date, 'now').mockReturnValue(readAt);
+    try {
+      __clearRefStatusCacheForTests();
+      __seedRefStatusCacheForTests(root, [[7, { kind: 'pr', status: 'ready' }]]);
+      expect(await forgeReads(root).refStatuses({ prs: [7] }, { checkedAfter: readAt })).toMatchObject(cached);
+      expect(spawns).toEqual([]);
+
+      expect(await forgeReads(root).refStatuses({ prs: [7] }, { checkedAfter: readAt + 1 })).toMatchObject({ available: false });
+      // The project's own repository: `checkedAfter` read as an exact repo would skip this lookup.
+      expect(spawns[0]?.args.slice(0, 2)).toEqual(['repo', 'view']);
+    } finally {
+      now.mockRestore();
+      __clearRefStatusCacheForTests();
+    }
   });
 
   it('keeps the Enterprise host a driver already pinned for the root', async () => {
