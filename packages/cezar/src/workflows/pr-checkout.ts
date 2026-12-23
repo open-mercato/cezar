@@ -6,6 +6,7 @@ import { ghEnv } from '../core/gh-env.ts';
 import { parseRemote } from '../git-remotes.ts';
 import { isSafeGitRef } from '../git-refs.ts';
 import { isGithubHost } from '../github-hosts.ts';
+import { forgeTasks } from '../server/forge/index.ts';
 
 /**
  * The `github.pr-checkout` node: export the PR's head into its own folder beside the task —
@@ -143,7 +144,7 @@ export async function remotePrHead(cwd: string, pr: PrRef, run: Exec = exec): Pr
   const match = await prRemoteMatch(cwd, pr, run);
   if (!match) return undefined;
   const env = await batchSshEnv(cwd, run);
-  const ref = `refs/pull/${pr.number}/head`;
+  const ref = forgeTasks(cwd).prHeadRef(pr.number);
   const res = await run('git', ['ls-remote', match.name, ref], { cwd, timeoutMs: 30_000, ...(env ? { env } : {}) });
   if (!res.ok) return undefined;
   const line = res.stdout.split('\n').find((l) => l.endsWith(`\t${ref}`));
@@ -306,7 +307,7 @@ async function checkoutPrOrThrow(input: PrCheckoutInput): Promise<PrCheckoutResu
     const r = await git(['rev-parse', '--verify', `${into}^{commit}`]);
     return r.ok && r.stdout.trim() ? { sha: r.stdout.trim() } : { error: `could not read it — ${lastLine(r.stderr)}` };
   };
-  const pullRef = `refs/pull/${pr.number}/head`;
+  const pullRef = forgeTasks(cwd).prHeadRef(pr.number);
   try {
     if (input.offline) problems.push('CEZ_DRY_RUN=1: the PR was not fetched or checked out');
     else if (match && !remote) problems.push(`the remote ${match.name} is an SSH alias and GitHub did not confirm the PR's head; the PR was not fetched`);

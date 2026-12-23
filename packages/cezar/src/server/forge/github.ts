@@ -32,6 +32,9 @@ import {
 import type {
   DraftPrInput,
   DraftPrOutcome,
+  HeadChecksVerdict,
+  PrEndState,
+  PrTarget,
   ForgeAvailability,
   ForgeChecksData,
   ForgeComment,
@@ -60,9 +63,8 @@ import type {
 import { ForgePrNotFoundError } from './types.ts';
 
 /**
- * The GitHub forge driver — all `gh`-CLI logic in one place, moved here from
- * `src/server/github.ts` (tab listing) and `src/server/pr.ts` (draft PRs)
- * behind the `ForgeDriver` seam. Those modules remain as thin delegates.
+ * The GitHub forge driver — all `gh`-CLI logic in one place, reached through
+ * `forgeReads`, `forgeTasks` and `resolveForge` (`index.ts`).
  * `/api/github`'s response shape is this driver's serialization and is
  * protected by BACKWARD_COMPATIBILITY.md — additive changes only.
  */
@@ -1605,12 +1607,6 @@ export async function fetchGithubChecks(repoRoot: string, numbers: number[]): Pr
   }
 }
 
-export type HeadChecksVerdict =
-  | { kind: 'unavailable' }
-  | { kind: 'stale'; headOid: string }
-  | { kind: 'conflict' }
-  | { kind: 'checks'; glyph: ChecksGlyph };
-
 /**
  * CI verdict for one exact commit of a PR (#1533), never the 60 s PR-number cache: `stale` while
  * the PR's head is not `sha` yet (a push not landed), `conflict` for a CONFLICTING PR at that head,
@@ -1668,7 +1664,6 @@ const prEndStateSchema = z.object({
   // Passed to `git fetch` as an argument, so only a full sha may pass.
   headRefOid: z.string().regex(/^[0-9a-f]{40}$/i),
 });
-export type PrEndState = z.infer<typeof prEndStateSchema>;
 
 /** A PR's state and head, for the merged-branch refork on Continue. `null` = cannot tell. */
 export async function fetchPrEndState(repoRoot: string, number: number): Promise<PrEndState | null> {
@@ -3395,7 +3390,7 @@ const existingPrSchema = z.array(
 );
 
 /** URL of the open PR whose head is this `gh pr create` head (`branch` or `owner:branch`), if any. */
-async function existingPrUrl(worktree: string, repoArgs: string[]): Promise<string | null> {
+async function existingPrUrl(repoRoot: string, repoArgs: string[]): Promise<string | null> {
   const headAt = repoArgs.indexOf('--head');
   const head = headAt >= 0 ? repoArgs[headAt + 1] : undefined;
   if (!head) return null;
@@ -3407,7 +3402,7 @@ async function existingPrUrl(worktree: string, repoArgs: string[]): Promise<stri
   const branch = colon >= 0 ? head.slice(colon + 1) : head;
   const res = await execTool(
     ['pr', 'list', ...(repo ? ['--repo', repo] : []), '--head', branch, '--state', 'open', '--json', 'url,headRepositoryOwner'],
-    worktree,
+    repoRoot,
     'gh',
   );
   if (!res.ok) return null;
@@ -3425,8 +3420,9 @@ async function existingPrUrl(worktree: string, repoArgs: string[]): Promise<stri
 const nothingToPropose = (branch: string, base: string | undefined) =>
   `nothing to propose — ${branch} has no commits that ${base ?? 'the base branch'} does not already have`;
 
-export async function createDraftPr(input: DraftPrInput): Promise<DraftPrOutcome> {
-  const { run } = input;
+/** Commits and pushes from the task's worktree; the remotes and every `gh` call are the repository's. */
+export async function createDraftPr(input: DraftPrInput & { repoRoot: string }): Promise<DraftPrOutcome> {
+  const { run, repoRoot } = input;
   const worktree = run.worktreePath;
   const branch = run.branch;
   const existing = input.updateExisting ? run.pullRequestUrl : undefined;
@@ -3459,7 +3455,7 @@ export async function createDraftPr(input: DraftPrInput): Promise<DraftPrOutcome
   }
 
   // Push to the push remote, open the PR on the base remote the task forked from (#1383).
-  const remotes = await taskRemotes(worktree);
+  const remotes = await taskRemotes(repoRoot);
   if (!remotes.push || !remotes.base) {
     return { ok: false, error: 'no git remote — add one (git remote add origin <url>) or merge the branch locally' };
   }
@@ -3488,17 +3484,17 @@ export async function createDraftPr(input: DraftPrInput): Promise<DraftPrOutcome
   // develop. `<remote>/x` normalizes to `x`; a raw sha (detached-HEAD fork
   // point) can't be a PR base, so gh falls back to the default branch.
   const baseArgs = prBase && !/^[0-9a-f]{7,40}$/i.test(prBase) ? ['--base', prBase] : [];
-  const repoArgs = await prRepoArgs(worktree, remotes.base, remotes.push, branch);
+  const repoArgs = await prRepoArgs(repoRoot, remotes.base, remotes.push, branch);
   const createArgs = ['pr', 'create', ...(input.draft === false ? [] : ['--draft']), ...repoArgs, ...baseArgs, '--title', run.title, '--body', body];
-  let pr = await execTool(createArgs, worktree, 'gh', PUSH_TIMEOUT_MS);
+  let pr = await execTool(createArgs, repoRoot, 'gh', PUSH_TIMEOUT_MS);
   for (let attempt = 1; !pr.ok && !pr.notFound; attempt++) {
     // The PR may already exist — opened by the agent, an earlier click whose response was
     // lost, or a create GitHub committed before it errored. Publishing is idempotent: adopt it.
-    const existing = await existingPrUrl(worktree, repoArgs);
+    const existing = await existingPrUrl(repoRoot, repoArgs);
     if (existing) return { ok: true, url: existing, dryRun: false, updated: true };
     if (attempt >= PR_CREATE_ATTEMPTS || !TRANSIENT_PR_CREATE_RE.test(pr.stderr)) break;
     await new Promise((r) => setTimeout(r, PR_CREATE_RETRY_MS));
-    pr = await execTool(createArgs, worktree, 'gh', PUSH_TIMEOUT_MS);
+    pr = await execTool(createArgs, repoRoot, 'gh', PUSH_TIMEOUT_MS);
   }
   if (!pr.ok) {
     if (pr.notFound) {
@@ -3526,24 +3522,11 @@ function prBaseBranch(baseBranch: string | undefined, remoteNames: string[]): st
   return branch && !/^[0-9a-f]{7,40}$/i.test(branch) ? branch : undefined;
 }
 
-/** Where a PR from this task belongs — exactly what `createDraftPr` hands `gh pr create` (#1383: a
- *  fork clone targets the canonical repo, not the fork). `findBranchPr` looks the agent's PR up there. */
-export interface PrTarget {
-  /** `host/owner/name` for `--repo`; absent when the base remote's URL cannot be parsed. */
-  repo?: string;
-  /** `--head`: the branch, owner-qualified when it is pushed to a fork. */
-  head: string;
-  /** `--base`; absent for a raw-sha base (gh then uses the repo default). */
-  base?: string;
-  /** The remote to push the branch to. */
-  pushRemote: string;
-}
-
-export async function resolvePrTarget(run: { worktreePath?: string; branch?: string; baseBranch?: string }): Promise<PrTarget | null> {
-  if (!run.worktreePath || !run.branch) return null;
-  const remotes = await taskRemotes(run.worktreePath);
+export async function resolvePrTarget(repoRoot: string, run: { branch?: string; baseBranch?: string }): Promise<PrTarget | null> {
+  if (!run.branch) return null;
+  const remotes = await taskRemotes(repoRoot);
   if (!remotes.push || !remotes.base) return null;
-  const args = await prRepoArgs(run.worktreePath, remotes.base, remotes.push, run.branch);
+  const args = await prRepoArgs(repoRoot, remotes.base, remotes.push, run.branch);
   const flag = (name: string) => {
     const at = args.indexOf(name);
     return at >= 0 ? args[at + 1] : undefined;
@@ -3565,7 +3548,7 @@ const branchPrsSchema = z.array(
 /** The newest OPEN PR whose head is this task's branch, on the repo `resolvePrTarget` names — how the
  *  cockpit records a PR the agent opened even when it never declared `CEZ:PR`. Null on no match
  *  and on any failure (no gh, offline): adoption is best-effort, never an error. */
-export async function findBranchPr(worktree: string, target: PrTarget): Promise<{ url: string; number: number } | null> {
+export async function findBranchPr(repoRoot: string, target: PrTarget): Promise<{ url: string; number: number } | null> {
   // Dry-run has no forge: stand in with the same demo PR `createDraftPr` fakes, so the flow completes.
   if (process.env.CEZ_DRY_RUN === '1') return { url: 'https://github.com/open-mercato/demo/pull/777', number: 777 };
   const [forkOwner, branch] = target.head.includes(':') ? target.head.split(':', 2) : [undefined, target.head];
@@ -3578,7 +3561,7 @@ export async function findBranchPr(worktree: string, target: PrTarget): Promise<
       ...(target.base ? ['--base', target.base] : []),
       '--state', 'open', '--json', 'url,number,state,headRepositoryOwner', '--limit', '10',
     ],
-    worktree,
+    repoRoot,
     'gh',
   );
   if (!res.ok) return null;
@@ -3605,9 +3588,9 @@ export function pickBranchPr(
 }
 
 /** `gh pr create` target: `--repo <base repo>`, head owner-qualified when pushed to a fork. */
-export async function prRepoArgs(worktree: string, baseRemote: string, pushRemote: string, branch: string): Promise<string[]> {
+export async function prRepoArgs(repoRoot: string, baseRemote: string, pushRemote: string, branch: string): Promise<string[]> {
   const url = async (name: string) => {
-    const res = await execTool(['remote', 'get-url', name], worktree, 'git');
+    const res = await execTool(['remote', 'get-url', name], repoRoot, 'git');
     return res.ok ? parseRemote(res.stdout.trim()) : null;
   };
   const target = await url(baseRemote);
@@ -4974,8 +4957,6 @@ export function createGithubDriver(repoRoot: string, repoRef: GithubRepoRef | nu
     listIssues: async (opts) => (await fetchGithub(repoRoot, opts?.refresh, opts?.limit)).issues,
 
     listPRs: async (opts) => (await fetchGithub(repoRoot, opts?.refresh, opts?.limit)).prs,
-
-    createPR: (input) => createDraftPr(input),
 
     // Null covers everything from "no PR yet" to "gh missing" — the callers
     // (Create PR → View PR flip) treat all of it as "nothing to link".
