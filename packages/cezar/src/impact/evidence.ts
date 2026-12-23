@@ -12,7 +12,7 @@ import { execFile } from '../core/process-launch.ts';
 import { realpathSync } from 'node:fs';
 import { isAbsolute, relative, resolve } from 'node:path';
 import { z } from 'zod';
-import { ghEnv } from '../core/gh-env.ts';
+import { ghCommand, ghEnv } from '../core/gh-env.ts';
 
 export interface CommandResult {
   ok: boolean;
@@ -25,9 +25,10 @@ export type CommandRunner = (cmd: 'git' | 'gh', args: string[], cwd: string) => 
 
 export const runCommand: CommandRunner = (cmd, args, cwd) =>
   new Promise((done) => {
+    const [file, argv]: [string, string[]] = cmd === 'gh' ? ghCommand(args) : [cmd, [...args]];
     execFile(
-      cmd,
-      args,
+      file,
+      argv,
       {
         cwd,
         encoding: 'buffer',

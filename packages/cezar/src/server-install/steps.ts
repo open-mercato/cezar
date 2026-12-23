@@ -1,4 +1,5 @@
 import { spawnScript } from '../core/process-launch.ts';
+import { ghCommand } from '../core/gh-env.ts';
 import { randomInt } from 'node:crypto';
 import { isRunnerId } from '../core/agent-runner.ts';
 import { AGENT_RECIPES } from '../core/agent-install.ts';
@@ -352,7 +353,7 @@ export const aptInstallTool: ToolInstaller = async (ctx, name) => {
     await sudoStep(ctx, {
       description: 'Install the GitHub CLI (only needed for PR creation).',
       command: 'apt-get update && apt-get install -y gh',
-      verify: (c) => verifyCommand(c, 'gh', ['--version']),
+      verify: (c) => verifyCommand(c, ...ghCommand(['--version'])),
     });
     return;
   }

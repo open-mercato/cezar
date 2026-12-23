@@ -11,7 +11,7 @@ import { resolveClaudeBin } from './claude-bin.ts';
 import { geminiHasCredentials } from './gemini-credentials.ts';
 import { GEMINI_AUTH_HINT } from './gemini-ui-mapper.ts';
 import { resolveKimiExecutable } from './kimi-runner.ts';
-import { ghEnv } from './gh-env.ts';
+import { ghBin, ghCommand, ghEnv } from './gh-env.ts';
 import { isMacOsQuarantined, macOsQuarantineHint } from './macos-quarantine.ts';
 import { spawnableCommand } from './windows-shim.ts';
 
@@ -466,9 +466,14 @@ async function probeKimi(): Promise<BackendCheck> {
   }
 }
 
-async function probeGh(): Promise<BackendCheck> {
+export async function probeGh(): Promise<BackendCheck> {
   try {
-    const { stdout } = await exec('gh', ['auth', 'token'], { timeout: 10_000, env: ghEnv() });
+    // A wrapper may keep the token to itself; `auth status` answers without printing one (#2842).
+    if (ghBin() !== 'gh') {
+      await exec(...ghCommand(['auth', 'status']), { timeout: 10_000, env: ghEnv() });
+      return { name: 'gh', available: true, version: 'authenticated' };
+    }
+    const { stdout } = await exec(...ghCommand(['auth', 'token']), { timeout: 10_000, env: ghEnv() });
     return { name: 'gh', available: stdout.trim().length > 0, version: 'authenticated' };
   } catch {
     return {
@@ -491,7 +496,7 @@ async function probeGit(): Promise<BackendCheck> {
 /** The host's GitHub token: logged-in `gh` first, `GITHUB_TOKEN` fallback. */
 export async function readHostGithubToken(): Promise<string | null> {
   try {
-    const { stdout } = await exec('gh', ['auth', 'token'], { timeout: 10_000, env: ghEnv() });
+    const { stdout } = await exec(...ghCommand(['auth', 'token']), { timeout: 10_000, env: ghEnv() });
     const token = stdout.trim();
     if (token) return token;
   } catch {

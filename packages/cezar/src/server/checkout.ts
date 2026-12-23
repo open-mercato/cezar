@@ -1,5 +1,5 @@
 import { execFile, spawn } from '../core/process-launch.ts';
-import { ghEnv } from '../core/gh-env.ts';
+import { ghCommand, ghEnv } from '../core/gh-env.ts';
 import { lstat, mkdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { isAbsolutePath } from '../paths.ts';
@@ -223,7 +223,7 @@ async function persistGhCredentialHelper(dir: string): Promise<boolean> {
  */
 export const ghCloneRunner: CloneRunner = (ref, dir, onLine, signal) =>
   new Promise((resolvePromise) => {
-    const child = spawn('gh', ghCloneArgs(ref, dir), {
+    const child = spawn(...ghCommand(ghCloneArgs(ref, dir)), {
       stdio: ['ignore', 'pipe', 'pipe'],
       timeout: CLONE_TIMEOUT_MS,
       // No inherited stdin and `GH_PROMPT_DISABLED`: an unauthenticated `gh`

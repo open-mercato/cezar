@@ -1,6 +1,6 @@
 import { spawn } from '../core/process-launch.ts';
 import { mockGithubSignedOut } from './github-login.ts';
-import { ghEnv } from '../core/gh-env.ts';
+import { ghCommand, ghEnv } from '../core/gh-env.ts';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { GITHUB_REPO_NAME_PATTERN, type GithubOwner, type GithubOwnersResponse } from '@open-mercato/cezar-contract';
@@ -60,7 +60,8 @@ export type CommandRunner = (
 
 export const spawnCommandRunner: CommandRunner = (cmd, args, opts) =>
   new Promise((resolvePromise) => {
-    const child = spawn(cmd, args, {
+    const [file, argv]: [string, string[]] = cmd === 'gh' ? ghCommand(args) : [cmd, [...args]];
+    const child = spawn(file, argv, {
       cwd: opts.cwd,
       stdio: ['ignore', 'pipe', 'pipe'],
       timeout: COMMAND_TIMEOUT_MS,

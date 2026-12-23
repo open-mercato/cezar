@@ -1,7 +1,7 @@
 import { spawn } from '../core/process-launch.ts';
 import type { ChildProcess } from 'node:child_process';
 import type { GithubLoginState } from '@open-mercato/cezar-contract';
-import { ghEnv } from '../core/gh-env.ts';
+import { ghCommand, ghEnv } from '../core/gh-env.ts';
 
 /**
  * `POST/GET/DELETE /api/v1/github/login` (spec 2026-10-26-first-run-onboarding, "Sign in does
@@ -229,7 +229,7 @@ function trackForExit(proc: ChildProcess): void {
 }
 
 function defaultSpawn(args: string[]): ChildProcess {
-  return spawn('gh', args, {
+  return spawn(...ghCommand(args), {
     stdio: ['ignore', 'pipe', 'pipe'],
     // No terminal: `gh` then prints the code and the URL instead of waiting for Enter, and
     // never opens a browser of its own — the cockpit does that, on the machine the user is at.

@@ -1,5 +1,5 @@
 import { execFile } from '../../core/process-launch.ts';
-import { ghEnv } from '../../core/gh-env.ts';
+import { ghCommand, ghEnv } from '../../core/gh-env.ts';
 import { promisify } from 'node:util';
 import { createHash, randomUUID } from 'node:crypto';
 import { link, readFile, rm, stat, writeFile } from 'node:fs/promises';
@@ -383,7 +383,7 @@ async function enterpriseHost(repoRoot: string): Promise<string | null> {
 async function runGh(repoRoot: string, args: string[], timeout = 15_000, stillApproved?: () => boolean) {
   const host = await enterpriseHost(repoRoot);
   if (stillApproved && !stillApproved()) throw new Error('Merge approval expired.');
-  return exec('gh', args, {
+  return exec(...ghCommand(args), {
     cwd: repoRoot,
     encoding: 'utf8',
     timeout,
@@ -3755,10 +3755,11 @@ export async function commentOnPr(
 async function execTool(args: string[], cwd: string, bin: string, timeoutMs = 30_000): Promise<ExecResult> {
   // Same pin as `gh()`: PR create/comment/update must hit the repo's own host, not gh's default.
   const ghHost = bin === 'gh' ? await enterpriseHost(cwd) : null;
+  const [file, argv]: [string, string[]] = bin === 'gh' ? ghCommand(args) : [bin, [...args]];
   return new Promise((resolve) => {
     execFile(
-      bin,
-      args,
+      file,
+      argv,
       {
         cwd,
         timeout: timeoutMs,

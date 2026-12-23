@@ -2,7 +2,7 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { githubReviewPrRef, reviewRunPrPin, routineResultSchema, type RoutineResult } from '@open-mercato/cezar-contract';
 import { z } from 'zod';
-import { ghEnv } from '../core/gh-env.ts';
+import { ghCommand, ghEnv } from '../core/gh-env.ts';
 import { execFile } from '../core/process-launch.ts';
 import { readEventsTail } from '../runs/event-history.ts';
 import type { RunRecord, RunStore } from '../runs/store.ts';
@@ -68,7 +68,7 @@ export async function recordRoutineReviewResult(store: RunStore, run: RunRecord,
   const target = await reviewThreadTarget(root, run);
   if (!target.available || target.target.number !== pin.number) return;
   const result = await verifyRoutineReviewResult(text, target.target, pin.headSha, since, run.finishedAt, async (host, endpoint) => {
-    const { stdout } = await exec('gh', ['api', '--method', 'GET', '--hostname', host, endpoint], {
+    const { stdout } = await exec(...ghCommand(['api', '--method', 'GET', '--hostname', host, endpoint]), {
       cwd: root, env: { ...ghEnv(), GH_PROMPT_DISABLED: '1' }, timeout: 10_000, maxBuffer: 256 * 1024,
     });
     return stdout;
