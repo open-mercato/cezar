@@ -13,6 +13,7 @@ import { GITHUB_COM, isGithubHost } from '../../github-hosts.ts';
 import { LifecycleConflictError, withLifecycleFileLock } from '../../worktree-lifecycle/store.ts';
 import { baseDivergence, rewriteLeaseArg } from '../git-changes.ts';
 import { getRepoInfo } from '../git.ts';
+import { loadGithubAsset } from './github-assets.ts';
 import { fetchIssueMetadata } from './github-issue-metadata.ts';
 import { reportPrClosed, reportPrObservation } from './pr-closed.ts';
 import type { PrWatchView } from '../../pr-watch.ts';
@@ -32,9 +33,12 @@ import type {
   DraftPrInput,
   DraftPrOutcome,
   ForgeAvailability,
+  ForgeChecksData,
   ForgeComment,
   ForgeCommentsData,
   ForgeDriver,
+  ForgeListCursors,
+  ForgeListData,
   ForgeItem,
   ForgeMergeInput,
   ForgeMergeMethod,
@@ -46,11 +50,14 @@ import type {
   ForgePrStatus,
   ForgePrDiffResult,
   ForgeRefKind,
+  ForgeRefStatusData,
   ForgeRecentCreatedData,
   ForgeSearchData,
   ForgeTimelineEvent,
   ForgeTimelineEventKind,
+  ForgeReads,
 } from './types.ts';
+import { ForgePrNotFoundError } from './types.ts';
 
 /**
  * The GitHub forge driver — all `gh`-CLI logic in one place, moved here from
@@ -76,7 +83,7 @@ const ghPrFileSchema = z.object({
 });
 const ghPrHeadSchema = z.object({ headRefOid: z.string().regex(/^[0-9a-f]{40}$/i) });
 
-export class GithubPrNotFoundError extends Error {}
+export class GithubPrNotFoundError extends ForgePrNotFoundError {}
 
 const prDiffCache = new Map<string, { at: number; data: ForgePrDiffResult }>();
 
@@ -197,24 +204,6 @@ function mockGithubPrDiff(number: number): ForgePrDiffResult {
 
 /** One GitHub issue or pull request, flattened for the cockpit's GitHub tab. */
 export type GithubItem = ForgeItem;
-
-export interface GithubData {
-  available: boolean;
-  /** Human-readable hint when unavailable (`gh` missing, no remote, offline…). */
-  reason?: string;
-  /** owner/name, when known. */
-  repo?: string;
-  syncedAt?: string;
-  issues: GithubItem[];
-  prs: GithubItem[];
-  /** Repo-wide map of label name → 6-hex color (no `#`), so the UI can tint chips like GitHub
-   *  does. Additive (BACKWARD_COMPATIBILITY): absent on old payloads, chips fall back to neutral. */
-  labelColors?: Record<string, string>;
-  issuesTotal?: number;
-  prsTotal?: number;
-  issuesNextCursor?: string | null;
-  prsNextCursor?: string | null;
-}
 
 // `gh … --json` output — validated at the boundary, extras stripped.
 const ghAuthor = z.object({ login: z.string() }).nullish();
@@ -494,7 +483,7 @@ export function parseOwnerName(nameWithOwner: string): { owner: string; name: st
    (multi-project workspace, step 2.6): one project's — possibly private —
    issues/PRs must never be served under another project's scope. Bounded like
    `commentsCache` so an unbounded workspace can't grow it without limit. */
-const listCache = new Map<string, { at: number; limit: number; data: GithubData }>();
+const listCache = new Map<string, { at: number; limit: number; data: ForgeListData }>();
 const LIST_CACHE_MAX = 50;
 const CACHE_MS = 60_000;
 
@@ -532,7 +521,6 @@ query ($owner: String!, $name: String!, $issuesLimit: Int!, $prsLimit: Int!, $is
 }`;
 
 type GithubListPage = ReturnType<typeof parseGithubListPage>;
-type GithubListCursors = { issuesCursor?: string; prsCursor?: string; issuesDone?: boolean; prsDone?: boolean };
 
 /** Walks both open connections up to `limit` rows each, at most `GH_GRAPHQL_PAGE_MAX` per request,
  *  keeping each side's cursor exact so the returned next cursors resume where the rows stop. */
@@ -541,7 +529,7 @@ export async function fetchGithubListPages(
   owner: string,
   name: string,
   limit: number,
-  cursors: GithubListCursors = {},
+  cursors: ForgeListCursors = {},
 ): Promise<GithubListPage> {
   let issuesCursor = cursors.issuesCursor;
   let prsCursor = cursors.prsCursor;
@@ -590,8 +578,8 @@ export async function fetchGithub(
   repoRoot: string,
   refresh = false,
   limit = 30,
-  cursors: GithubListCursors = {},
-): Promise<GithubData> {
+  cursors: ForgeListCursors = {},
+): Promise<ForgeListData> {
   if (process.env.CEZ_DRY_RUN === '1') return mockGithubPage(limit, cursors);
   const capped = Math.min(Math.max(limit, 1), GH_MAX_LIMIT);
   const cacheKey = `${repoRoot}\0${cursors.issuesCursor ?? ''}\0${cursors.prsCursor ?? ''}\0${cursors.issuesDone ? 1 : 0}${cursors.prsDone ? 1 : 0}`;
@@ -657,7 +645,7 @@ export async function fetchGithub(
       },
     );
     await hydrateIssueItems(repoRoot, issues, ownerName);
-    const data: GithubData = {
+    const data: ForgeListData = {
       available: true,
       repo: `${ownerName.owner}/${ownerName.name}`,
       syncedAt: new Date().toISOString(),
@@ -942,7 +930,7 @@ export async function searchGithubItems(
 }
 
 /** CEZ_DRY_RUN=1 — a small fixed catalog so the GitHub tab is demoable offline. */
-function mockGithub(): GithubData {
+function mockGithub(): ForgeListData {
   const mk = (over: Partial<GithubItem> & Pick<GithubItem, 'kind' | 'number' | 'title' | 'body'>): GithubItem => ({
     author: 'mock',
     // A HIGHER number is MORE RECENT, because GitHub hands numbers out in creation order. The
@@ -988,7 +976,7 @@ function mockGithub(): GithubData {
   };
 }
 
-function mockGithubPage(limit: number, cursors: GithubListCursors): GithubData {
+function mockGithubPage(limit: number, cursors: ForgeListCursors): ForgeListData {
   const full = mockGithub();
   const issueStart = Number(cursors.issuesCursor ?? 0);
   const prStart = Number(cursors.prsCursor ?? 0);
@@ -1475,10 +1463,6 @@ export async function fetchCommitChecks(
 /** The single enum a PR row's checks glyph renders (never `undefined` on the wire). */
 export type ChecksGlyph = 'passing' | 'failing' | 'pending' | null;
 
-export type GithubChecksData =
-  | { available: true; checks: Record<number, ChecksGlyph> }
-  | { available: false; reason: string };
-
 /** PR numbers per checks query. Aliases resolve independently (a failed chunk costs only its own
  *  glyphs); bounded so an unbounded number list can't blow the query size limit. Also the route's
  *  hard cap on how many PRs one request may ask about. */
@@ -1576,7 +1560,7 @@ export function __seedChecksCacheForTests(repoRoot: string, number: number, glyp
  * reason }` when `gh` or the handle is unavailable — never a throw, never a 5xx (plan rule 7).
  * Numbers are de-duplicated, validated, and capped at `GH_CHECKS_MAX`.
  */
-export async function fetchGithubChecks(repoRoot: string, numbers: number[]): Promise<GithubChecksData> {
+export async function fetchGithubChecks(repoRoot: string, numbers: number[]): Promise<ForgeChecksData> {
   if (process.env.CEZ_DRY_RUN === '1') return mockGithubChecks(numbers);
   const wanted = [...new Set(numbers)].filter((n) => Number.isInteger(n) && n > 0).slice(0, GH_CHECKS_MAX);
   const checks: Record<number, ChecksGlyph> = {};
@@ -1764,7 +1748,7 @@ export function prWatchViewOfGh(pr: z.infer<typeof prWatchSchema>): PrWatchView 
 }
 
 /** CEZ_DRY_RUN=1 — glyphs straight from the mock catalog so the offline demo shows checks. */
-function mockGithubChecks(numbers: number[]): GithubChecksData {
+function mockGithubChecks(numbers: number[]): ForgeChecksData {
   const byNumber = new Map(mockGithub().prs.map((p) => [p.number, (p.checks ?? null) as ChecksGlyph]));
   const checks: Record<number, ChecksGlyph> = {};
   for (const n of numbers) checks[n] = byNumber.get(n) ?? null;
@@ -1794,24 +1778,6 @@ export type ReferenceStatus =
   | 'open'
   | 'completed'
   | 'not-planned';
-
-export type GithubRefStatusData =
-  | {
-      available: true;
-      prs: Record<number, ReferenceStatus>;
-      issues: Record<number, ReferenceStatus>;
-      /** The OPEN pull requests among them that do not merge into their base — the second axis,
-       *  never folded into a status. Optional on the wire, and absent means "nothing is known"
-       *  rather than "no conflicts"; see `conflicts` in the contract. */
-      conflicts?: number[];
-      /** The OPEN pull requests whose mergeability GitHub is still computing (UNKNOWN). */
-      mergeUnknown?: number[];
-      mergeReady?: Record<number, string>;
-      /** When to ask again, or `null` when nothing here can change. See `recheckAfterMs` in the
-       *  contract for why the SERVER answers this. */
-      recheckAfterMs: number | null;
-    }
-  | { available: false; reason: string; recheckAfterMs: number | null };
 
 /** Numbers per kind in one ref-status query — the same bound, and for the same reasons, as
  *  `GH_CHECKS_MAX`: aliases resolve independently, and the query size stays finite. Taken from the
@@ -2771,7 +2737,7 @@ export async function fetchGithubRefStatus(
   /** Serve a cached answer up to this old even past its TTL (still bounded by `checkedAfter`): the
    *  review-card path re-reads once a minute; only chips need the 15 s cadence. */
   acceptAgeMs = 0,
-): Promise<GithubRefStatusData> {
+): Promise<ForgeRefStatusData> {
   const asPrs = sanitizeRefNumbers(input.prs);
   const asIssues = sanitizeRefNumbers(input.issues);
   if (githubReadsMocked()) return exactRepo
@@ -2968,11 +2934,11 @@ function sanitizeRefNumbers(numbers: number[] | undefined): number[] {
 }
 
 /** CEZ_DRY_RUN=1 — statuses derived from the mock catalog so the offline demo paints real chips. */
-function mockGithubRefStatus(prs: number[], issues: number[]): GithubRefStatusData {
+function mockGithubRefStatus(prs: number[], issues: number[]): ForgeRefStatusData {
   const catalog = mockGithub();
   const byPr = new Map(catalog.prs.map((p) => [p.number, p]));
   const byIssue = new Set(catalog.issues.map((i) => i.number));
-  const out: GithubRefStatusData = { available: true, prs: {}, issues: {}, recheckAfterMs: CACHE_MS };
+  const out: ForgeRefStatusData = { available: true, prs: {}, issues: {}, recheckAfterMs: CACHE_MS };
   // Filed under what the number IS, whichever list asked — the real `issueOrPullRequest` does.
   for (const n of new Set([...prs, ...issues])) {
     const pr = byPr.get(n);
@@ -4980,10 +4946,25 @@ const GH_PR_STATES: Record<string, ForgePrStatus['state']> = {
   CLOSED: 'closed',
 };
 
+/** The root-bound reads. Unlike `createGithubDriver` it leaves the remembered host alone: a caller
+ *  that never looked at the remote has nothing to say about it. */
+export function createGithubReads(repoRoot: string): ForgeReads {
+  return {
+    kind: 'github',
+    listItems: (opts) => fetchGithub(repoRoot, opts?.refresh, opts?.limit, opts?.cursors),
+    searchItems: (kind, query, opts) => searchGithubItems(repoRoot, kind, query, opts?.limit),
+    comments: (kind, number, opts) => fetchGithubComments(repoRoot, kind, number, opts?.refresh),
+    prChecks: (numbers) => fetchGithubChecks(repoRoot, numbers),
+    refStatuses: (refs, opts) => fetchGithubRefStatus(repoRoot, refs, undefined, opts?.checkedAfter),
+    prDiff: (number, opts) => fetchGithubPrDiff(repoRoot, number, opts?.refresh),
+    asset: (url) => loadGithubAsset(repoRoot, url),
+  };
+}
+
 export function createGithubDriver(repoRoot: string, repoRef: GithubRepoRef | null, mergeLiveInTrial = false): ForgeDriver {
   rememberHost(repoRoot, repoRef?.host && repoRef.host !== GITHUB_COM ? repoRef.host : null);
   return {
-    kind: 'github',
+    ...createGithubReads(repoRoot),
 
     recentCreated: (kind, sinceDate) => recentGithubCreated(repoRoot, repoRef, kind, sinceDate),
 
@@ -4993,12 +4974,6 @@ export function createGithubDriver(repoRoot: string, repoRef: GithubRepoRef | nu
     listIssues: async (opts) => (await fetchGithub(repoRoot, opts?.refresh, opts?.limit)).issues,
 
     listPRs: async (opts) => (await fetchGithub(repoRoot, opts?.refresh, opts?.limit)).prs,
-
-    // The open-only list tier's escape hatch (#730) — this is the only path that can reach a
-    // closed or merged item.
-    searchItems: (kind, query, opts) => searchGithubItems(repoRoot, kind, query, opts?.limit),
-
-    prDiff: (number, opts) => fetchGithubPrDiff(repoRoot, number, opts?.refresh),
 
     createPR: (input) => createDraftPr(input),
 
