@@ -6,10 +6,10 @@ import { createRepoBranch, putConfig } from '@/api/client'
 import { queryKeys, useGithub, useRepoSync } from '@/api/queries'
 import { BranchTrackingBadge } from './repo-sync-bar'
 import {
-  branchLocationOptions, branchSortOptions, branchStatus, branchTrackingOptions, filterBranches,
-  type BranchLocation, type BranchSort, type BranchStatus,
+  branchLocationOptions, branchSortOptions, branchStatus, branchTrackingOptions,
+  filterBranches, type BranchLocation, type BranchSort, type BranchStatus,
 } from './branch-filters'
-import type { GithubItem, HealthResponse, RepoInfo, RepoResponse } from '@open-mercato/cezar-api-client'
+import type { GithubItem, HealthResponse, RepoBranchRequest, RepoInfo, RepoResponse, RepoSync } from '@open-mercato/cezar-api-client'
 import { Button } from '@/components/ui/button'
 import { IconTooltip } from '@/components/ui/icon-tooltip'
 import { Input } from '@/components/ui/input'
@@ -41,7 +41,7 @@ export function RepoBranchesSection({ repo, info }: { repo: RepoResponse; info: 
   const onError = (error: Error) => toast(error.message, { tone: 'danger' })
 
   const branchAction = useMutation({
-    mutationFn: (name: string) => createRepoBranch({ name }),
+    mutationFn: createRepoBranch,
     onSuccess: async (result) => {
       toast(result.created ? `Created and switched to ${result.branch}` : `Switched to ${result.branch}`)
       // Refresh the rest of both payloads first, then preserve the mutation's authoritative
@@ -77,16 +77,28 @@ export function RepoBranchesSection({ repo, info }: { repo: RepoResponse; info: 
   })
 
   const [newName, setNewName] = useState('')
+  const [remoteCheckout, setRemoteCheckout] = useState<{ ref: string; name: string } | null>(null)
   const [branchQuery, setBranchQuery] = useState('')
   const [sort, setSort] = useState<BranchSort>('name')
   const [location, setLocation] = useState<BranchLocation>('all')
   const [status, setStatus] = useState<BranchStatus>('all')
   const tracking = useMemo(() => new Map(sync.data?.branches.map((branch) => [branch.name, branch])), [sync.data?.branches])
   const details = repo.info ? repo.branchDetails : undefined
-  const filteredBranches = useMemo(
-    () => filterBranches(repo.branches, details, tracking, branchQuery, location, status, sort),
-    [repo.branches, details, tracking, branchQuery, location, status, sort],
+  const localBranches = repo.branches.filter((name) =>
+    details?.[name]?.local ?? (!sync.data || tracking.has(name)),
   )
+  const remoteBranches = sync.data?.remoteBranches ?? []
+  const filteredBranches = location === 'remote'
+    ? []
+    : filterBranches(localBranches, details, tracking, branchQuery, 'all', status, sort)
+  const remoteByLabel = new Map(remoteBranches.map((branch) => [`${branch.remote}/${branch.name}`, branch]))
+  const remoteDetails = Object.fromEntries([...remoteByLabel].map(([label, branch]) => [
+    label, { local: false, remote: true, updatedAt: branch.updatedAt },
+  ]))
+  const filteredRemotes = location === 'local' ? [] : filterBranches(
+    [...remoteByLabel.keys()], remoteDetails, new Map(), branchQuery, 'all', status, sort,
+  ).map((label) => remoteByLabel.get(label)!)
+  const matchingRemote = remoteBranches.some(({ name }) => name === newName.trim())
   const resetFilters = () => {
     setBranchQuery('')
     setLocation('all')
@@ -96,8 +108,8 @@ export function RepoBranchesSection({ repo, info }: { repo: RepoResponse; info: 
   const submitCreate = (event: FormEvent) => {
     event.preventDefault()
     const name = newName.trim()
-    if (!name) return
-    branchAction.mutate(name, { onSuccess: () => setNewName('') })
+    if (!name || matchingRemote || sync.isPending) return
+    branchAction.mutate({ name, create: true }, { onSuccess: () => setNewName('') })
   }
 
   return (
@@ -120,9 +132,9 @@ export function RepoBranchesSection({ repo, info }: { repo: RepoResponse; info: 
           </Button>
         </div>
         <p role="status" className="mt-2 text-label text-muted-foreground">
-          {filteredBranches.length} of {repo.branches.length} branches
+          {filteredBranches.length + filteredRemotes.length} of {localBranches.length + remoteBranches.length} branches
         </p>
-        <ul data-slot="repo-branch-list" className="mt-2 flex max-w-xl flex-col divide-y divide-border">
+        <ul data-slot="repo-branch-list" aria-busy={sync.isPending} className="mt-2 flex max-w-xl flex-col divide-y divide-border">
           {filteredBranches.map((name) => {
             const current = name === info.branch
             // git refuses to check out a branch another worktree holds (telemetry da5ca728).
@@ -157,8 +169,8 @@ export function RepoBranchesSection({ repo, info }: { repo: RepoResponse; info: 
                     size="sm"
                     data-action="switch-branch"
                     className="ml-auto"
-                    disabled={branchAction.isPending}
-                    onClick={() => branchAction.mutate(name)}
+                    disabled={sync.isPending || branchAction.isPending}
+                    onClick={() => branchAction.mutate({ name })}
                   >
                     Switch
                   </Button>
@@ -166,7 +178,7 @@ export function RepoBranchesSection({ repo, info }: { repo: RepoResponse; info: 
               </li>
             )
           })}
-          {filteredBranches.length === 0 ? (
+          {filteredBranches.length === 0 && filteredRemotes.length === 0 ? (
             <li data-slot="branch-empty" className="py-3 text-label text-muted-foreground">
               {repo.branches.length === 0
                 ? 'No branches available.'
@@ -189,13 +201,38 @@ export function RepoBranchesSection({ repo, info }: { repo: RepoResponse; info: 
             variant="outline"
             size="sm"
             data-action="create-branch"
-            disabled={!newName.trim() || branchAction.isPending}
+            disabled={!newName.trim() || matchingRemote || sync.isPending || branchAction.isPending}
           >
             <PlusIcon aria-hidden="true" />
             Create
           </Button>
         </form>
       </div>
+
+      {matchingRemote && (
+        <p className="max-w-xl text-xs text-muted-foreground">
+          A fetched remote branch has this name. Select it under Remote branches to check it out.
+        </p>
+      )}
+
+      {filteredRemotes.length > 0 && (
+        <section className="max-w-xl">
+          <h2 className="eyebrow text-soft-foreground">Remote branches</h2>
+          <ul className="mt-2 divide-y divide-border">
+            {filteredRemotes.map((branch) => (
+              <RemoteBranchRow
+                key={branch.ref}
+                branch={branch}
+                localBranches={localBranches}
+                selection={remoteCheckout?.ref === branch.ref ? remoteCheckout.name : null}
+                select={(name) => setRemoteCheckout(name === null ? null : { ref: branch.ref, name })}
+                checkout={(input) => branchAction.mutate(input, { onSuccess: () => setRemoteCheckout(null) })}
+                busy={branchAction.isPending}
+              />
+            ))}
+          </ul>
+        </section>
+      )}
 
       <div className="max-w-md">
         <label
@@ -251,6 +288,61 @@ function BranchFilter<T extends string>({ label, value, options, onChange }: {
         </SelectContent>
       </Select>
     </div>
+  )
+}
+
+function RemoteBranchRow({
+  branch, localBranches, selection, select, checkout, busy,
+}: {
+  branch: RepoSync['remoteBranches'][number]
+  localBranches: string[]
+  selection: string | null
+  select: (name: string | null) => void
+  checkout: (input: RepoBranchRequest) => void
+  busy: boolean
+}) {
+  const name = selection?.trim() ?? ''
+  const collision = localBranches.includes(branch.name)
+  const label = `${branch.remote}/${branch.name}`
+
+  return (
+    <li className="py-1">
+      <div className="flex flex-wrap items-center justify-between gap-x-2">
+        <span className="min-w-0 break-all font-mono text-xs">{label}</span>
+        {selection === null && (
+          <Button
+            variant="ghost"
+            size="sm"
+            disabled={busy}
+            onClick={() => collision ? select('') : checkout({ name: branch.name, track: branch.ref })}
+          >
+            Check out and track
+          </Button>
+        )}
+      </div>
+      {selection !== null && (
+        <form className="mt-2 flex flex-wrap items-center gap-2" onSubmit={(event) => {
+          event.preventDefault()
+          if (name && !localBranches.includes(name)) checkout({ name, track: branch.ref })
+        }}>
+          <p className="basis-full text-xs text-muted-foreground">
+            This name is already used by a local branch. Choose a different local name to track {label}.
+          </p>
+          <Input
+            aria-label="Local tracking branch name"
+            className="min-w-40 flex-1"
+            value={selection}
+            onChange={(event) => select(event.target.value)}
+          />
+          <Button type="submit" size="sm" disabled={busy || !name || localBranches.includes(name)}>
+            Check out and track
+          </Button>
+          <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => select(null)}>
+            Cancel
+          </Button>
+        </form>
+      )}
+    </li>
   )
 }
 
