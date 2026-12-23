@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { resetGithubHostsCache } from '../../github-hosts.ts';
 import type { RepoInfo } from '../git.ts';
-import type { ForgeSetting } from '@open-mercato/cezar-contract';
+import { forgeHostSchema, type ForgeSetting } from '@open-mercato/cezar-contract';
 import { workspaceConfigPath } from '../../paths.ts';
 import { forgeSettingOf, githubHostFor } from '../../workspace/forge-setting.ts';
 import { detectCodeHost, forgeKindOfRemote, forgeReads, forgeWebRoot, parseRemote, resolveForge } from './index.ts';
@@ -215,6 +215,11 @@ describe('the Code host setting', () => {
     save({ kind: 'none' });
     expect(resolveForge(info(GITHUB))).toBeNull();
     expect(forgeKindOfRemote(GITHUB, { kind: 'none' })).toBeNull();
+  });
+
+  it('takes any server name, with or without a dot, and nothing else', () => {
+    for (const host of ['gitlab', 'ghe', 'git.example.com', 'git.example.com:8443', 'gitlab:8080']) expect(forgeHostSchema.safeParse(host).success, host).toBe(true);
+    for (const host of ['', 'a b', '-git', 'git-', 'git..example', 'git.', 'git/acme', 'https://git', 'git;id']) expect(forgeHostSchema.safeParse(host).success, host).toBe(false);
   });
 
   it('picks up an edit without a restart', () => {

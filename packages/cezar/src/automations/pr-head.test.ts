@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { workspaceConfigPath } from '../paths.ts';
 import { RunStore } from '../runs/store.ts';
 import { RunManager } from '../workflows/run.ts';
 import { SecretStore } from '../workspace/secrets.ts';
@@ -86,6 +87,23 @@ describe('resolvePrHead (spec 2026-10-06-agentic-e2e-checks Phase 3)', () => {
     expect(calls).toContainEqual(['git', 'fetch', '--no-tags', 'origin', '+refs/pull/42/head:refs/cezar/pr/42']);
     // A ref, never a branch: nothing new in the user's branch list.
     expect((await run('git', ['branch', '--list'], { cwd: repo.root })).stdout.trim()).toBe('* main');
+  });
+
+  it('reads it from the host the Code host setting names, when the remote is on another', async () => {
+    const savedHome = process.env.CEZ_HOME;
+    const home = mkdtempSync(join(tmpdir(), 'cez-pr-head-home-'));
+    process.env.CEZ_HOME = home;
+    try {
+      writeFileSync(workspaceConfigPath(), JSON.stringify({ projects: [{ id: 'shop', root: repo.root, forge: { kind: 'github', host: 'github.example.com' } }] }));
+      await run('git', ['remote', 'add', 'origin', `git@ssh.example.com:${REPO}.git`], { cwd: repo.root });
+      const { runner, calls } = fakeGithub(pull(repo.head), { fetchSha: repo.head });
+      expect(await resolve(runner)).toMatchObject({ kind: 'ok' });
+      expect(calls).toContainEqual(['gh', 'api', '--hostname', 'github.example.com', `repos/${REPO}/pulls/42`]);
+    } finally {
+      if (savedHome === undefined) delete process.env.CEZ_HOME;
+      else process.env.CEZ_HOME = savedHome;
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 
   it('reads the pull request from the enterprise host of the matching remote', async () => {

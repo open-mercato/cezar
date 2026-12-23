@@ -557,7 +557,7 @@ import { pickerScript } from './preview/picker-script.ts';
 import { createSocketHub, type SocketHub, type WsUpgradeVerdict } from './ws.ts';
 import { applyKeepAlive } from './keep-alive.ts';
 import { browseDirectory, isInsideBrowseRoot, isLexicallyInsideBrowseRoot, resolveBrowseRoot } from './fs-browse.ts';
-import { detectCodeHost, dryRunForge, FORGE_REF_STATUS_MAX, forgetForgeListCache, ForgePrNotFoundError, forgeReads, forgeReviews, forgeStatuses, forgeTasks, parseRemote, refNumberFromUrl, resolveForge, type ForgeAvailability } from './forge/index.ts';
+import { detectCodeHost, dryRunForge, FORGE_REF_STATUS_MAX, forgetForgeListCache, forgetForgeProject, ForgePrNotFoundError, forgeReads, forgeReviews, forgeStatuses, forgeTasks, parseRemote, refNumberFromUrl, resolveForge, type ForgeAvailability } from './forge/index.ts';
 import { forgeSettingOf, githubHostFor } from '../workspace/forge-setting.ts';
 import { checkGitlab } from './forge/gitlab/probe.ts';
 import { createGoalRoutineReconciler } from '../managers/goal-routine-reconcile.ts';
@@ -4189,6 +4189,7 @@ export function createAppParts(deps: ServerDeps) {
       await deps.semaphore?.refresh();
       if (forge !== undefined) {
         healthCache = undefined; // health names the boot project's code host
+        forgetForgeProject(known.root);
         workspaceEvents.emit('project-updated', { id });
       }
       const body: UpdateProjectResponse = { project: await projectListEntry(updated) };
@@ -8802,7 +8803,7 @@ export function createAppParts(deps: ServerDeps) {
   const projectPrUrl = async (root: string, number: number) => {
     const remote = (await getRepoInfo(root))?.remote;
     const parsed = remote ? parseRemote(remote) : null;
-    return parsed ? changeUrl(repoWebUrl(parsed), number) : undefined;
+    return parsed ? changeUrl(repoWebUrl({ ...parsed, host: githubHostFor(root, parsed.host) ?? parsed.host }), number) : undefined;
   };
   const prChangesParams = z.object({ number: z.coerce.number().int().positive().safe() });
   const prChangesQuery = z.object({ refresh: queryValue.refine((v) => v === undefined || v === '1') });

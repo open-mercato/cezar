@@ -6,7 +6,7 @@ import { openSyncWithRetry, openWithRetry, readFileWithRetry, renameSyncWithRetr
 // Contract VALUES, like `workspaceUiStateSchema` in workspace/migrations.ts: the tag bounds this
 // file must not `.catch` away are the same constants the PATCH route validates against, so they
 // are imported rather than repeated.
-import { DEFAULT_TASK_FINISH, PROJECT_TAGS_MAX, PROJECT_TAG_MAX_LENGTH, forgeSettingSchema, perRunner, taskFinishSchema } from '@open-mercato/cezar-contract';
+import { DEFAULT_TASK_FINISH, PROJECT_TAGS_MAX, PROJECT_TAG_MAX_LENGTH, perRunner, taskFinishSchema } from '@open-mercato/cezar-contract';
 import { PROVIDER_IDS, type ProviderId } from '../core/provider-auth.ts';
 import { assertCezarHomeWriteIsSandboxed, isAbsolutePath, workspaceConfigPath } from '../paths.ts';
 import { RUNS_KEPT_MAX } from '../runs/history-pools.ts';
@@ -68,9 +68,9 @@ const workspaceProjectSchema = z
       .max(PROJECT_TAGS_MAX)
       .optional()
       .catch(undefined),
-    /** The user's code host, when it differs from the detected one. A kind this version does not
-     *  know reads as absent. */
-    forge: forgeSettingSchema.optional().catch(undefined),
+    /** The user's code host, when it differs from the detected one. Checked where it is read
+     *  (`forgeSettingOf`), not here, so a kind a newer cezar wrote survives this one. */
+    forge: z.unknown().optional(),
   })
   .passthrough();
 

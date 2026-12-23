@@ -69,7 +69,7 @@ export function resolveForge(repoInfo: RepoInfo | null, mergeLiveInTrial = false
   const parsed = parseRemote(repoInfo.remote);
   if (!parsed) return null;
   const host = setting?.kind === 'github' ? setting.host : parsed.host;
-  return createGithubDriver(repoInfo.root, { host, owner: parsed.owner, repo: parsed.repo }, mergeLiveInTrial);
+  return createGithubDriver(repoInfo.root, { host, owner: parsed.owner, repo: parsed.repo }, mergeLiveInTrial, host !== parsed.host);
 }
 
 const NO_CODE_HOST = 'This project has no code host. Choose one in its settings.';
@@ -113,8 +113,9 @@ export function dryRunForge(repoRoot: string): ForgeDriver {
   return createGithubDriver(repoRoot, { host: 'github.com', owner: 'mock', repo: 'repo' });
 }
 
+export { changeHeadRef } from './closed.ts';
 export { ForgePrNotFoundError } from './types.ts';
 export {
-  forgetGithubListCache as forgetForgeListCache, GH_REF_STATUS_MAX as FORGE_REF_STATUS_MAX, githubReadsMocked as forgeReadsMocked, refNumberFromUrl,
+  forgetGithubListCache as forgetForgeListCache, forgetGithubProject as forgetForgeProject, GH_REF_STATUS_MAX as FORGE_REF_STATUS_MAX, githubReadsMocked as forgeReadsMocked, refNumberFromUrl,
 } from './github.ts';
 export type { ForgeReads, ForgeTasks, ForgeStatuses, ForgeReviews, ForgePrRef, ForgeDriver, ForgeAvailability, ForgeItem, ForgeKind, ForgePrStatus, ForgeRefKind } from './types.ts';

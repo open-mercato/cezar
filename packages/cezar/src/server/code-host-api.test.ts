@@ -1,0 +1,139 @@
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { CodeHostResponse } from '@open-mercato/cezar-contract';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { WorkspaceAutomationScheduler, type ProjectAutomationHandle } from '../automations/scheduler.ts';
+import { AutomationStore } from '../automations/store.ts';
+import { workspaceConfigPath } from '../paths.ts';
+import { RunStore } from '../runs/store.ts';
+import { clearProjectProbeCache, registerProject } from '../workspace/projects.ts';
+import type { RunManager } from '../workflows/run.ts';
+import { checkGitlab } from './forge/gitlab/probe.ts';
+import { apiRequest } from './loopback-request.testkit.ts';
+import { createApp, startServer, WorkspaceEventBus } from './server.ts';
+
+vi.mock('./forge/gitlab/probe.ts', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./forge/gitlab/probe.ts')>()),
+  checkGitlab: vi.fn(async () => ({ ok: true, text: 'Signed in as sam' })),
+}));
+
+const VARS = ['CEZ_HOME', 'CEZ_DRY_RUN', 'CEZ_REMOTE', 'CEZ_SINGLE_PROJECT', 'CEZ_AUTOMATIONS'] as const;
+const GITLAB = { kind: 'gitlab', host: 'git.example.com' } as const;
+
+/** The Code host setting over HTTP: the two routes, and what saving it sets off. */
+describe('the Code host routes', () => {
+  const saved = Object.fromEntries(VARS.map((name) => [name, process.env[name]]));
+  let dir: string;
+  let root: string;
+  let store: RunStore;
+  let id: string;
+
+  beforeEach(async () => {
+    dir = realpathSync(mkdtempSync(join(tmpdir(), 'cez-code-host-api-')));
+    root = mkdtempSync(join(dir, 'repo-'));
+    for (const name of VARS) delete process.env[name];
+    process.env.CEZ_HOME = mkdtempSync(join(dir, 'home-'));
+    process.env.CEZ_DRY_RUN = '1';
+    clearProjectProbeCache();
+    vi.mocked(checkGitlab).mockClear();
+    execFileSync('git', ['init', '-q'], { cwd: root });
+    execFileSync('git', ['remote', 'add', 'origin', 'git@github.com:acme/widget.git'], { cwd: root });
+    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '--allow-empty', '-m', 'init'], { cwd: root });
+    store = RunStore.open(join(root, '.ai/cezar'));
+    id = (await registerProject(root)).id;
+  });
+  afterEach(() => {
+    store.flush();
+    vi.restoreAllMocks();
+    for (const name of VARS) {
+      if (saved[name] === undefined) delete process.env[name];
+      else process.env[name] = saved[name];
+    }
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const deps = () => ({ repoRoot: root, store, manager: { isActive: () => false } as unknown as RunManager, version: '0.0.0-test', bootProjectId: id });
+  const json = (method: string, body: unknown) => ({ method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+
+  it('GET answers the remote, what was detected and the saved setting', async () => {
+    const app = createApp(deps());
+    const read = async () => (await (await apiRequest(app, '/api/v1/code-host')).json()) as CodeHostResponse;
+    const detected = { remote: { host: 'github.com', path: 'acme/widget' }, detected: { kind: 'github', host: 'github.com', via: 'remote' } };
+    expect(await read()).toEqual({ ...detected, setting: null });
+    expect((await apiRequest(app, `/api/v1/projects/${id}`, json('PATCH', { forge: GITLAB }))).status).toBe(200);
+    expect(await read()).toEqual({ ...detected, setting: GITLAB });
+  });
+
+  it('check refuses what is not a server name, and asks nobody', async () => {
+    const app = createApp(deps());
+    for (const host of ['', 'not a server', 'https://git.example.com', 'git.example.com/acme', '-x', 'git.example.com;id', '$(id)']) {
+      expect((await apiRequest(app, '/api/v1/code-host/check', json('POST', { host }))).status, host).toBe(400);
+    }
+    expect(checkGitlab).not.toHaveBeenCalled();
+    expect((await apiRequest(app, '/api/v1/code-host/check', json('POST', { host: 'gitlab' }))).status).toBe(200);
+  });
+
+  it('check trusts a saved GitLab server only, never the typed one or a GitHub one', async () => {
+    const app = createApp(deps());
+    const trustedAfter = async (forge: unknown) => {
+      await apiRequest(app, `/api/v1/projects/${id}`, json('PATCH', { forge }));
+      await apiRequest(app, '/api/v1/code-host/check', json('POST', { host: 'other.example.org', refresh: true }));
+      return vi.mocked(checkGitlab).mock.lastCall![0];
+    };
+    expect(await trustedAfter(null)).toEqual({ root, host: 'other.example.org', refresh: true, trusted: [] });
+    expect((await trustedAfter({ kind: 'github', host: 'github.example.com' })).trusted).toEqual([]);
+    expect((await trustedAfter({ kind: 'none' })).trusted).toEqual([]);
+    expect((await trustedAfter(GITLAB)).trusted).toEqual(['git.example.com']);
+  });
+
+  it('saving emits project-updated and drops the cached health; another edit does neither', async () => {
+    const workspaceEvents = new WorkspaceEventBus();
+    const events: unknown[] = [];
+    workspaceEvents.on((event, data) => events.push([event, data]));
+    const app = createApp({ ...deps(), workspaceEvents });
+    const health = async () => ((await (await apiRequest(app, '/api/v1/health')).json()) as { forge: { kind: string } | null }).forge?.kind;
+    expect(await health()).toBe('github');
+    await apiRequest(app, `/api/v1/projects/${id}`, json('PATCH', { maxParallel: 2 }));
+    expect(events.filter((entry) => (entry as string[])[0] === 'project-updated')).toEqual([]);
+    await apiRequest(app, `/api/v1/projects/${id}`, json('PATCH', { forge: GITLAB }));
+    expect(events).toContainEqual(['project-updated', { id }]);
+    expect(await health()).toBe('gitlab');
+  });
+
+  it('keeps a kind only a newer cezar knows, through other edits', async () => {
+    const newer = { kind: 'forgejo', host: 'git.example.com' };
+    const config = JSON.parse(readFileSync(workspaceConfigPath(), 'utf8')) as { projects: Record<string, unknown>[] };
+    config.projects[0]!.forge = newer;
+    writeFileSync(workspaceConfigPath(), JSON.stringify(config));
+    const app = createApp(deps());
+    expect((await apiRequest(app, `/api/v1/projects/${id}`, json('PATCH', { maxParallel: 2 }))).status).toBe(200);
+    const [entry] = (JSON.parse(readFileSync(workspaceConfigPath(), 'utf8')) as typeof config).projects;
+    expect(entry).toMatchObject({ maxParallel: 2, forge: newer });
+    expect(((await (await apiRequest(app, '/api/v1/code-host')).json()) as CodeHostResponse).setting).toBeNull();
+  });
+
+  it('moving a project off GitHub takes its GitHub polls away without a restart', async () => {
+    let scheduler: { options: { handle: (id: string, store: AutomationStore) => ProjectAutomationHandle | undefined } } | undefined;
+    const start = WorkspaceAutomationScheduler.prototype.start;
+    vi.spyOn(WorkspaceAutomationScheduler.prototype, 'start').mockImplementation(async function (this: WorkspaceAutomationScheduler) {
+      scheduler = this as unknown as typeof scheduler;
+      await start.call(this);
+    });
+    const automations = AutomationStore.open(join(root, '.ai/cezar'));
+    const github = () => scheduler?.options.handle(id, automations)?.github;
+    const server = startServer(deps(), 0);
+    try {
+      await new Promise<void>((resolve) => server.once('listening', () => resolve()));
+      await vi.waitFor(() => expect(github()).toMatchObject({ owner: 'acme', repo: 'widget' }), { timeout: 4000, interval: 10 });
+      const { port } = server.address() as AddressInfo;
+      const response = await fetch(`http://127.0.0.1:${port}/api/v1/projects/${id}`, json('PATCH', { forge: GITLAB }));
+      expect(response.status).toBe(200);
+      await vi.waitFor(() => expect(github()).toBeUndefined(), { timeout: 4000, interval: 10 });
+    } finally {
+      server.close();
+    }
+  });
+});

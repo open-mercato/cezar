@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { collectSecretValues, redactSecrets } from '../core/secret-redaction.ts';
 import { parseRemote, resolveTaskRemotes } from '../git-remotes.ts';
 import { GITHUB_COM, isSafeHostname } from '../github-hosts.ts';
+import { githubHostFor } from '../workspace/forge-setting.ts';
 import { forgeTasks } from '../server/forge/index.ts';
 
 /**
@@ -126,7 +127,8 @@ export async function resolvePrHead(options: {
   }
 
   const remote = await remoteForRepo(exec, root, repo);
-  const hostArgs = remote.host && isSafeHostname(remote.host) && remote.host !== GITHUB_COM ? ['--hostname', remote.host] : [];
+  const host = remote.host && (githubHostFor(root, remote.host) ?? remote.host);
+  const hostArgs = host && isSafeHostname(host) && host !== GITHUB_COM ? ['--hostname', host] : [];
   const api = await exec('gh', ['api', ...hostArgs, `repos/${repo}/pulls/${number}`], root);
   if (!api.ok) {
     const failed = unavailable('could not read the pull request', api.stderr);

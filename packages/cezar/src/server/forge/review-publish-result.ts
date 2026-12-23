@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { githubReviewPrRef, routineResultSchema, type ReviewPublishReceipt, type RoutineResult } from '@open-mercato/cezar-contract';
 import { ghEnv } from '../../core/gh-env.ts';
 import { execFile } from '../../core/process-launch.ts';
-import { isGithubHost } from '../../github-hosts.ts';
+import { isKnownGithubHost } from '../../workspace/forge-setting.ts';
 import type { RunRecord } from '../../runs/store.ts';
 import { reviewThreadTarget } from './github-review-threads.ts';
 import type { ReviewAttempt } from './types.ts';
@@ -45,7 +45,7 @@ export async function readPublishedReview(
   const [prUrl, fragment, extra] = url.split('#');
   const target = githubReviewPrRef(prUrl);
   const match = fragment && REVIEW_FRAGMENT.exec(fragment);
-  if (!target || !match || match[0] !== fragment || extra !== undefined || !isGithubHost(target.host) || target.number !== receipt.prNumber) return undefined;
+  if (!target || !match || match[0] !== fragment || extra !== undefined || !isKnownGithubHost(target.host) || target.number !== receipt.prNumber) return undefined;
   const reviewId = match[1]!;
   if (!receipt.prUrl || target.url.toLowerCase() !== receipt.prUrl.toLowerCase()) return undefined;
   const raw = await read(target.host, `repos/${target.owner}/${target.repo}/pulls/${target.number}/reviews/${reviewId}`);

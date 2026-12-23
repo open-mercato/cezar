@@ -51,8 +51,8 @@ export function parseChangeUrl(url: string | undefined): { repoUrl: string; numb
   return match ? { repoUrl: match[1]!, number: Number(match[2]) } : undefined;
 }
 
-/** A code host's address: a server name, with a port when it has one. Never a path: GitLab under a subpath is not supported. */
-const FORGE_HOST = /^(?=.{1,253}$)[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+(:\d{1,5})?$/;
+/** A code host's address: a server name (`gitlab` alone is one on an internal network), with a port when it has one. Never a path: GitLab under a subpath is not supported. */
+const FORGE_HOST = /^(?=.{1,253}$)[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*(:\d{1,5})?$/;
 export const forgeHostSchema = z.string().regex(FORGE_HOST);
 
 /** The server in whatever was pasted: a full link, an SSH address or a bare host. May still not be a valid host. */

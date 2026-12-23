@@ -1,5 +1,5 @@
 import { githubReviewPrRef, isReviewPreview, questionKey, reviewRunPrPin, type ManagerMessage, type QuestionClosed, type QuestionPreview, type QuestionPrEnded, type RunRecord, type TaskAskRecord } from '@open-mercato/cezar-contract';
-import { isGithubHost } from '../github-hosts.ts';
+import { isKnownGithubHost } from '../workspace/forge-setting.ts';
 import { openAsk, prRefs, type AskMessage } from '../managers/questions.ts';
 import { isReviewQuestion, readTaskDrafts, taskDraftReference } from '../runs/task-drafts.ts';
 import type { RunStore } from '../runs/store.ts';
@@ -42,7 +42,7 @@ function taskPr(run: RunRecord, preview: QuestionPreview, projectId: string) {
 
 /** GitHub/GHE, including an SSH host alias of that host. Another forge leaves the card as it is. */
 async function matchesRemote(root: string, pr: Pr): Promise<boolean> {
-  return isGithubHost(pr.host) && !!(await prRemoteMatch(root, pr));
+  return isKnownGithubHost(pr.host) && !!(await prRemoteMatch(root, pr));
 }
 
 /** A cached close is re-read before it withdraws a card, since a closed PR can be reopened. */
@@ -132,7 +132,7 @@ export function createReviewQuestionLifecycle(deps: {
     const preview = ask.preview ?? await readTaskDrafts(project.id, project.dataDir, run, ask);
     if (!preview || !isReviewPreview(preview)) return undefined;
     const pr = taskPr(run, preview, project.id);
-    if (!pr || !declaredPrMatches(ask, pr) || !isGithubHost(pr.host)) return undefined;
+    if (!pr || !declaredPrMatches(ask, pr) || !isKnownGithubHost(pr.host)) return undefined;
     return { preview, pr };
   }
 
@@ -199,12 +199,12 @@ export function createReviewQuestionLifecycle(deps: {
       const project = projects.find((entry) => entry.id === projectId);
       const run = project?.runs().find((entry) => entry.id === runId);
       const pr = run && !run.archived && taskPr(run, preview, projectId);
-      if (project && run && pr && declaredPrMatches(message.ask, pr) && isGithubHost(pr.host)) {
+      if (project && run && pr && declaredPrMatches(message.ask, pr) && isKnownGithubHost(pr.host)) {
         return { project, pr, createdAt: run.createdAt };
       }
       return undefined;
     }
-    if (!exact || !declaredPrMatches(message.ask, exact) || !isGithubHost(exact.host)) return undefined;
+    if (!exact || !declaredPrMatches(message.ask, exact) || !isKnownGithubHost(exact.host)) return undefined;
     const pinned = new Set(prRefs(message.text).filter((ref) => ref.number === exact.number).map((ref) => ref.projectId));
     const possible = projects.filter((project) => !pinned.size || pinned.has(project.id));
     const matches = (await Promise.all(possible.map(async (project) => await matchesRemote(project.root, exact) ? project : undefined))).filter(Boolean);

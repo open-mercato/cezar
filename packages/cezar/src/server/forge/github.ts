@@ -9,8 +9,8 @@ import { z } from 'zod';
 import { githubReviewPrRef, REFERENCE_STATUS_MAX, type GithubReviewComment, type GithubReviewCommentsData } from '@open-mercato/cezar-contract';
 import { autosaveCommit, taskRemotes } from '../../git-worktree.ts';
 import { parseRemote, splitRemoteRef } from '../../git-remotes.ts';
-import { GITHUB_COM, isGithubHost } from '../../github-hosts.ts';
-import { githubHostFor } from '../../workspace/forge-setting.ts';
+import { GITHUB_COM } from '../../github-hosts.ts';
+import { githubHostFor, isKnownGithubHost } from '../../workspace/forge-setting.ts';
 import { LifecycleConflictError, withLifecycleFileLock } from '../../worktree-lifecycle/store.ts';
 import { baseDivergence, rewriteLeaseArg } from '../git-changes.ts';
 import { getRepoInfo } from '../git.ts';
@@ -354,11 +354,22 @@ export function rollupToChecks(rollup: z.infer<typeof ghStatusCheckRollup>): Git
  *  the driver was built for. Bounded like `detectCache`: `execTool` sees one key per worktree. */
 const HOST_TTL_MS = 60_000;
 const HOST_CACHE_MAX = 50;
-const enterpriseHostByRoot = new Map<string, { host: string | null; at: number }>();
+interface GhPin {
+  /** GitHub Enterprise server, or null for github.com. */
+  host: string | null;
+  /** `host/owner/repo`, set when the Code host setting names another server than the git remote.
+   *  `gh` finds a repository by its remote's host, so it has to be told this one. */
+  repo?: string;
+}
+const enterpriseHostByRoot = new Map<string, GhPin & { at: number }>();
 
-function rememberHost(repoRoot: string, host: string | null): void {
+function ghPin(repo: GithubRepoRef, elsewhere: boolean): GhPin {
+  return { host: repo.host && repo.host !== GITHUB_COM ? repo.host : null, ...(elsewhere ? { repo: `${repo.host}/${repo.owner}/${repo.repo}` } : {}) };
+}
+
+function rememberHost(repoRoot: string, pin: GhPin): void {
   enterpriseHostByRoot.delete(repoRoot); // re-insert so this key becomes the newest
-  enterpriseHostByRoot.set(repoRoot, { host, at: Date.now() });
+  enterpriseHostByRoot.set(repoRoot, { ...pin, at: Date.now() });
   while (enterpriseHostByRoot.size > HOST_CACHE_MAX) {
     const oldest = enterpriseHostByRoot.keys().next().value;
     if (oldest === undefined) break;
@@ -366,25 +377,37 @@ function rememberHost(repoRoot: string, host: string | null): void {
   }
 }
 
-async function enterpriseHost(repoRoot: string): Promise<string | null> {
+async function resolveGhPin(repoRoot: string): Promise<GhPin> {
   const hit = enterpriseHostByRoot.get(repoRoot);
-  if (hit && Date.now() - hit.at < HOST_TTL_MS) return hit.host;
+  if (hit && Date.now() - hit.at < HOST_TTL_MS) return hit;
   const parsed = parseRemote((await getRepoInfo(repoRoot))?.remote ?? '');
   const github = parsed && githubHostFor(repoRoot, parsed.host);
-  const host = github && github !== GITHUB_COM ? github : null;
-  rememberHost(repoRoot, host);
-  return host;
+  const pin = parsed && github ? ghPin({ ...parsed, host: github }, github !== parsed.host) : { host: null };
+  rememberHost(repoRoot, pin);
+  return pin;
+}
+
+/** Host and repository for a `gh` call in this root, as environment and arguments. An explicit
+ *  `--repo` still wins over `GH_REPO`; `gh repo view` ignores it and takes the name as an argument. */
+export async function ghTarget(repoRoot: string, args: string[]): Promise<{ args: string[]; env: NodeJS.ProcessEnv }> {
+  const { host, repo } = await resolveGhPin(repoRoot);
+  if (!repo) return { args, env: host ? { GH_HOST: host } : {} };
+  const unnamed = args[0] === 'repo' && args[1] === 'view' && (args[2] === undefined || args[2].startsWith('-'));
+  return {
+    args: unnamed ? ['repo', 'view', repo, ...args.slice(2)] : args,
+    env: { GH_HOST: host ?? GITHUB_COM, GH_REPO: repo },
+  };
 }
 
 async function runGh(repoRoot: string, args: string[], timeout = 15_000, stillApproved?: () => boolean) {
-  const host = await enterpriseHost(repoRoot);
+  const target = await ghTarget(repoRoot, args);
   if (stillApproved && !stillApproved()) throw new Error('Merge approval expired.');
-  return exec('gh', args, {
+  return exec('gh', target.args, {
     cwd: repoRoot,
     encoding: 'utf8',
     timeout,
     maxBuffer: 50 * 1024 * 1024,
-    env: { ...ghEnv(), ...(host ? { GH_HOST: host } : {}), ...(stillApproved ? { GH_PROMPT_DISABLED: '1' } : {}) },
+    env: { ...ghEnv(), ...target.env, ...(stillApproved ? { GH_PROMPT_DISABLED: '1' } : {}) },
   });
 }
 
@@ -2627,9 +2650,10 @@ export async function fetchGithubBranchPrs(repoRoot: string, branches: readonly 
         };
         const target = await remote(remotes.base);
         const head = remotes.push === remotes.base ? target : await remote(remotes.push);
-        if (target && head?.host === target.host && isGithubHost(target.host)) {
+        const host = target && githubHostFor(repoRoot, target.host);
+        if (target && host && head?.host === target.host) {
           const repo = { owner: target.owner, name: target.repo };
-          results = await fetchBranchPrs(refStatusGraphql(repoRoot, target.host), repo, `${head.owner}/${head.repo}`, misses);
+          results = await fetchBranchPrs(refStatusGraphql(repoRoot, host), repo, `${head.owner}/${head.repo}`, misses);
         }
       }
     } catch { /* Unknown heads retain the goal's stored PR links. */ }
@@ -2754,7 +2778,7 @@ export async function fetchGithubRefStatus(
     if (!ownerName) {
       return { available: false, reason: 'repository handle unavailable', recheckAfterMs: REF_STATUS_RETRY_MS };
     }
-    const host = exactRepo?.host ?? (await enterpriseHost(repoRoot)) ?? GITHUB_COM;
+    const host = exactRepo?.host ?? (await resolveGhPin(repoRoot)).host ?? GITHUB_COM;
     const repo = { host, owner: ownerName.owner, repo: ownerName.name };
     const uncached = exactRepo ? misses : misses.filter((n) => {
       const known = refStatusCache.get(exactPrStatusKey(repoRoot, repo, n));
@@ -2864,7 +2888,7 @@ export async function resolveGithubProjectRepo(root: string): Promise<GithubRepo
   if (!remote || !githubHostFor(root, remote.host)) return undefined;
   const view = (await gh(root, ['repo', 'view', '--json', 'url', '--jq', '.url'])).trim();
   const repo = githubReviewPrRef(`${view.replace(/\/$/, '')}/pull/1`);
-  return repo && isGithubHost(repo.host) ? { host: repo.host, owner: repo.owner, repo: repo.repo } : undefined;
+  return repo && isKnownGithubHost(repo.host) ? { host: repo.host, owner: repo.owner, repo: repo.repo } : undefined;
 }
 
 // A chip and a background reconciliation can request overlapping aliases at the same time.
@@ -3567,7 +3591,7 @@ export async function prRepoArgs(repoRoot: string, baseRemote: string, pushRemot
   };
   const target = await url(baseRemote);
   if (!target) return ['--head', branch];
-  const repoArgs = ['--repo', `${target.host}/${target.owner}/${target.repo}`];
+  const repoArgs = ['--repo', `${githubHostFor(repoRoot, target.host) ?? target.host}/${target.owner}/${target.repo}`];
   if (pushRemote === baseRemote) return [...repoArgs, '--head', branch];
   const source = await url(pushRemote);
   const sameRepo =
@@ -3675,11 +3699,11 @@ export async function commentOnPr(
 
 async function execTool(args: string[], cwd: string, bin: string, timeoutMs = 30_000): Promise<ExecResult> {
   // Same pin as `gh()`: PR create/comment/update must hit the repo's own host, not gh's default.
-  const ghHost = bin === 'gh' ? await enterpriseHost(cwd) : null;
+  const target = bin === 'gh' ? await ghTarget(cwd, args) : { args, env: {} };
   return new Promise((resolve) => {
     execFile(
       bin,
-      args,
+      target.args,
       {
         cwd,
         timeout: timeoutMs,
@@ -3689,7 +3713,7 @@ async function execTool(args: string[], cwd: string, bin: string, timeoutMs = 30
         // piped stdio is not enough to stop it. Without this a `git push` that
         // cannot authenticate hangs for the whole timeout and surfaces as a
         // blank one-minute stall instead of git's own "could not read Username".
-        env: { ...ghEnv(), GIT_TERMINAL_PROMPT: '0', ...(ghHost ? { GH_HOST: ghHost } : {}) },
+        env: { ...ghEnv(), GIT_TERMINAL_PROMPT: '0', ...target.env },
       },
       (err, stdout, stderr) =>
         resolve({
@@ -4417,6 +4441,15 @@ export function evictGithubProjectCaches(repoRoot: string): void {
   }
 }
 
+/** The project's Code host setting changed: nothing read under the old one may answer for it. */
+export function forgetGithubProject(repoRoot: string): void {
+  evictGithubProjectCaches(repoRoot);
+  forgetGithubListCache();
+  // Keyed by root and by task worktree; what other projects lose is re-read on demand.
+  detectCache.clear();
+  repoHandleCache.clear();
+}
+
 const ghApiErrorBodySchema = z.object({ message: z.string(), status: z.union([z.string(), z.number()]).optional() });
 
 /**
@@ -4913,8 +4946,9 @@ export function createGithubReads(repoRoot: string): ForgeReads {
   };
 }
 
-export function createGithubDriver(repoRoot: string, repoRef: GithubRepoRef | null, mergeLiveInTrial = false): ForgeDriver {
-  rememberHost(repoRoot, repoRef?.host && repoRef.host !== GITHUB_COM ? repoRef.host : null);
+/** `elsewhere`: the Code host setting names another server than the git remote does. */
+export function createGithubDriver(repoRoot: string, repoRef: GithubRepoRef | null, mergeLiveInTrial = false, elsewhere = false): ForgeDriver {
+  rememberHost(repoRoot, repoRef ? ghPin(repoRef, elsewhere) : { host: null });
   return {
     ...createGithubReads(repoRoot),
 

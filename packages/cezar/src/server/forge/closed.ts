@@ -1,5 +1,9 @@
 import type { ForgeKind, ForgeReads, ForgeReviews, ForgeStatuses, ForgeTasks } from './types.ts';
 
+/** The ref a code host keeps a pull or merge request's head under. */
+export const changeHeadRef = (kind: ForgeKind, number: number): string =>
+  (kind === 'gitlab' ? `refs/merge-requests/${number}/head` : `refs/pull/${number}/head`);
+
 /**
  * A forge that cannot be read or written: a project on a code host cezar has no driver for yet, or
  * one the user said has none. Every answer is the seam's own "cannot tell", so nothing spawns `gh`.
@@ -37,7 +41,7 @@ export function closedTasks(kind: ForgeKind, reason: string): ForgeTasks {
     prRoutingInfo: async () => undefined,
     prHeadSha: async () => null,
     peekPrHeadSha: () => undefined,
-    prHeadRef: (number) => (kind === 'gitlab' ? `refs/merge-requests/${number}/head` : `refs/pull/${number}/head`),
+    prHeadRef: (number) => changeHeadRef(kind, number),
   };
 }
 

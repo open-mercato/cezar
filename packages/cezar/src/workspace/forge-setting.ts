@@ -66,6 +66,14 @@ export function forgeSettingOf(root: string): ForgeSetting | undefined {
   }
 }
 
+/** A GitHub server for a link nobody tied to a project yet: a detected one, or one any project's setting names. */
+export function isKnownGithubHost(host: string | undefined): boolean {
+  if (isGithubHost(host)) return true;
+  const wanted = host?.toLowerCase();
+  for (const setting of settings().values()) if (setting.kind === 'github' && setting.host === wanted) return true;
+  return false;
+}
+
 /** The GitHub server this root's `remoteHost` stands for, or null when the project is not on GitHub. */
 export function githubHostFor(root: string, remoteHost: string): string | null {
   const setting = forgeSettingOf(root);

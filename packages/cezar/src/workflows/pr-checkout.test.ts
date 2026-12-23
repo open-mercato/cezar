@@ -3,7 +3,8 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { batchSshEnv, checkoutPr, parsePrUrl, pickPr, prRemote, prRemoteMatch, type Exec } from './pr-checkout.ts';
+import { workspaceConfigPath } from '../paths.ts';
+import { batchSshEnv, checkoutPr, parsePrUrl, pickPr, prRemote, prRemoteMatch, remotePrHead, type Exec } from './pr-checkout.ts';
 
 const GIT_ID = ['-c', 'user.name=test', '-c', 'user.email=test@local'];
 const PR = { host: 'github.com', owner: 'o', repo: 'r', number: 7, url: 'https://github.com/o/r/pull/7' };
@@ -64,6 +65,33 @@ describe('prRemote', () => {
   it("picks none when no remote is the PR's repository", async () => {
     const { exec } = scripted([['git config --get-regexp', { ok: true, stdout: 'remote.origin.url git@github.com:me/r.git' }]]);
     expect(await prRemote('/w', PR, exec)).toBeUndefined();
+  });
+});
+
+describe('a project whose Code host setting differs from the PR', () => {
+  let home: string;
+  beforeEach(() => {
+    home = mkdtempSync(join(tmpdir(), 'cez-pr-code-host-'));
+    vi.stubEnv('CEZ_HOME', home);
+  });
+  afterEach(() => { vi.unstubAllEnvs(); rmSync(home, { recursive: true, force: true }); });
+  const save = (forge: unknown) => writeFileSync(workspaceConfigPath(), JSON.stringify({ projects: [{ id: 'w', root: '/w', forge }] }));
+
+  it("asks a GitHub remote for GitHub's ref while the project is set to GitLab", async () => {
+    save({ kind: 'gitlab', host: 'git.example.com' });
+    const { exec, calls } = scripted([
+      ['git config --get-regexp', { ok: true, stdout: 'remote.origin.url git@github.com:o/r.git' }],
+      ['git ls-remote', { ok: true, stdout: `${'a'.repeat(40)}\trefs/pull/7/head` }],
+    ]);
+    expect(await remotePrHead('/w', PR, exec)).toBe('a'.repeat(40));
+    expect(calls).toContain('git ls-remote origin refs/pull/7/head');
+  });
+
+  it('reads a pull request link on the GitHub server the setting names', () => {
+    const link = 'https://github.example.com/o/r/pull/7';
+    expect(parsePrUrl(link)).toBeUndefined();
+    save({ kind: 'github', host: 'github.example.com' });
+    expect(parsePrUrl(link)).toMatchObject({ host: 'github.example.com', number: 7 });
   });
 });
 

@@ -10,8 +10,9 @@ import {
 } from '@open-mercato/cezar-contract';
 import { execFile } from '../../core/process-launch.ts';
 import { reviewPublishDir } from '../../runs/store.ts';
-import { isGithubHost } from '../../github-hosts.ts';
+import { githubHostFor, isKnownGithubHost } from '../../workspace/forge-setting.ts';
 import { parseRemote } from '../../git-remotes.ts';
+import { getRepoInfo } from '../git.ts';
 import { isReviewRun } from '../../managers/existing-work.ts';
 import { parsePrUrls, prRemoteMatch } from '../../workflows/pr-checkout.ts';
 import type { ApprovedReview, ReviewBinding, ReviewPostingOutcome, ReviewTargetHint } from '../../managers/review-publish-receipts.ts';
@@ -330,7 +331,7 @@ export function matchingReviewers(runs: readonly RunRecord[], target: Target, he
 
 /** Routing only: the project holds this PR's repo, an SSH host alias included. Publishing never asks (item-2d27cf). */
 export async function hasReviewPublishRemote(root: string, target: Target): Promise<boolean> {
-  return isGithubHost(target.host) && !!await prRemoteMatch(root, target);
+  return isKnownGithubHost(target.host) && !!await prRemoteMatch(root, target);
 }
 
 /** A numeric card identifies a repository only when all configured GitHub remotes agree. */
@@ -341,10 +342,14 @@ export async function reviewRemoteTargets(root: string, number: number): Promise
     });
   });
   const targets = new Map<string, Target>();
+  const own = parseRemote((await getRepoInfo(root))?.remote ?? '')?.host;
   for (const url of urls) {
     const remote = parseRemote(url);
-    if (!remote || !isGithubHost(remote.host)) continue;
-    const target = githubReviewPrRef(changeUrl(repoWebUrl(remote), number));
+    if (!remote) continue;
+    // The Code host setting speaks for the project's own remote, whose SSH host may not be the web one.
+    const host = isKnownGithubHost(remote.host) ? remote.host : remote.host === own ? githubHostFor(root, remote.host) : null;
+    if (!host) continue;
+    const target = githubReviewPrRef(changeUrl(repoWebUrl({ ...remote, host }), number));
     if (target) targets.set(target.url.toLowerCase(), target);
   }
   return [...targets.values()];
@@ -374,7 +379,7 @@ export async function resolveReviewPublishTarget(task: ReviewTask, number?: numb
     return { error: 'The review card and task identify different pull requests.' };
   }
   // The PR's own owner/repo addresses every gh call; the task's project remote is not consulted (item-2d27cf).
-  if (!pin) return isGithubHost(target.host) ? { target } : { error: 'The review’s pull request is not on GitHub.' };
+  if (!pin) return isKnownGithubHost(target.host) ? { target } : { error: 'The review’s pull request is not on GitHub.' };
   const exact = await reviewThreadTarget(task.root, run, target.url);
   if (!exact.available) return { error: exact.reason };
   if (!sha.safeParse(pin.headSha).success || !matchesReviewPublishPin(run, exact.target, pin.headSha)) {
@@ -762,7 +767,7 @@ export function createReviewPublishTask(
         if (resolved.headSha && resolved.headSha.toLowerCase() !== headSha.toLowerCase()) {
           return fail('The reviewed commit changed.');
         }
-      } else if (!receipt.projectId || !isGithubHost(target.host)) {
+      } else if (!receipt.projectId || !isKnownGithubHost(target.host)) {
         return fail(`The review’s ${terms.name} pull request could not be verified.`);
       }
       const selection = parseReviewThreadSelection(answer);
