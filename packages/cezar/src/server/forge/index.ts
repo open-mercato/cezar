@@ -7,7 +7,7 @@ import { closedReads, closedReviews, closedStatuses, closedTasks } from './close
 import { createGithubDriver, createGithubReads } from './github.ts';
 import { createGithubTasks } from './github-tasks.ts';
 import { createGithubReviews, createGithubStatuses } from './github-statuses.ts';
-import { createGitlabDriver, GITLAB_NOT_YET } from './gitlab/index.ts';
+import { createGitlabDriver, createGitlabReads, GITLAB_NOT_YET } from './gitlab/index.ts';
 import type { ForgeDriver, ForgeKind, ForgeReads, ForgeReviews, ForgeStatuses, ForgeTasks } from './types.ts';
 
 /**
@@ -64,7 +64,7 @@ export function forgeWebRoot(remote: string | undefined, setting?: ForgeSetting)
  *  belongs to, when that is not the repository's top level. */
 export function resolveForge(repoInfo: RepoInfo | null, mergeLiveInTrial = false, projectRoot = repoInfo?.root): ForgeDriver | null {
   const setting = projectRoot === undefined ? undefined : forgeSettingOf(projectRoot);
-  if (projectRoot !== undefined && setting?.kind === 'gitlab') return createGitlabDriver(projectRoot, setting.host);
+  if (projectRoot !== undefined && setting?.kind === 'gitlab') return createGitlabDriver(projectRoot, setting.host, repoInfo?.remote);
   if (!repoInfo?.remote || forgeKindOfRemote(repoInfo.remote, setting) !== 'github') return null;
   const parsed = parseRemote(repoInfo.remote);
   if (!parsed) return null;
@@ -74,7 +74,7 @@ export function resolveForge(repoInfo: RepoInfo | null, mergeLiveInTrial = false
 
 const NO_CODE_HOST = 'This project has no code host. Choose one in its settings.';
 
-/** Set when the user moved this project off GitHub: everything below then answers without `gh`. */
+/** Set when the user moved this project off GitHub: everything but its reads then answers "not here", without `gh`. */
 function offGithub(repoRoot: string): { kind: ForgeKind; reason: string } | undefined {
   const setting = forgeSettingOf(repoRoot);
   if (setting?.kind === 'gitlab') return { kind: 'gitlab', reason: GITLAB_NOT_YET };
@@ -86,6 +86,8 @@ function offGithub(repoRoot: string): { kind: ForgeKind; reason: string } | unde
  * remote says: `gh` picks the repository itself and explains in the payload why it could not.
  */
 export function forgeReads(repoRoot: string): ForgeReads {
+  const setting = forgeSettingOf(repoRoot);
+  if (setting?.kind === 'gitlab') return createGitlabReads(repoRoot, setting.host);
   const off = offGithub(repoRoot);
   return off ? closedReads(off.kind, off.reason) : createGithubReads(repoRoot);
 }

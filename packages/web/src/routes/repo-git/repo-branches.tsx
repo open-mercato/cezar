@@ -15,7 +15,8 @@ import { IconTooltip } from '@/components/ui/icon-tooltip'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { toast } from '@/components/ui/toaster'
-import { useActiveForge, writableForge } from '@/lib/active-forge'
+import { useActiveForge, useForgeTerms } from '@/lib/active-forge'
+import { itemRef } from '@/lib/forge-item'
 import { cn, isHttpUrl } from '@/lib/utils'
 
 /**
@@ -230,7 +231,7 @@ export function RepoBranchesSection({ repo, info }: { repo: RepoResponse; info: 
         <p className="mt-1 text-label text-muted-foreground">New task worktrees branch from this.</p>
       </div>
 
-      {writableForge(forge)?.available ? <ForgePullRequests /> : null}
+      {forge?.available ? <ForgePullRequests /> : null}
     </section>
   )
 }
@@ -259,11 +260,12 @@ function BranchFilter<T extends string>({ label, value, options, onChange }: {
  *  honestly rather than hidden, since at this point a forge was detected. */
 function ForgePullRequests() {
   const github = useGithub({ limit: 20 })
+  const terms = useForgeTerms()
   return (
     <div data-slot="repo-prs" className="max-w-xl">
-      <h2 className="eyebrow text-soft-foreground">Open pull requests</h2>
+      <h2 className="eyebrow text-soft-foreground">Open {terms.changes}</h2>
       {github.isPending ? (
-        <p className="mt-2 text-label text-soft-foreground">Loading pull requests…</p>
+        <p className="mt-2 text-label text-soft-foreground">Loading {terms.changes}…</p>
       ) : github.isError ? (
         <p className="mt-2 text-label text-muted-foreground">{github.error.message}</p>
       ) : !github.data.available ? (
@@ -271,7 +273,7 @@ function ForgePullRequests() {
           {github.data.reason ?? 'The forge is unreachable right now.'}
         </p>
       ) : github.data.prs.length === 0 ? (
-        <p className="mt-2 text-label text-muted-foreground">No open pull requests.</p>
+        <p className="mt-2 text-label text-muted-foreground">No open {terms.changes}.</p>
       ) : (
         <ul className="mt-2 flex flex-col divide-y divide-border">
           {github.data.prs.map((pr) => (
@@ -287,7 +289,7 @@ function PullRequestRow({ pr }: { pr: GithubItem }) {
   const inner = (
     <>
       <GitPullRequestIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
-      <span className="shrink-0 font-mono text-meta text-muted-foreground">#{pr.number}</span>
+      <span className="shrink-0 font-mono text-meta text-muted-foreground">{itemRef(pr)}</span>
       <span className="min-w-0 flex-1 truncate text-ui">{pr.title}</span>
       {pr.checks ? <ChecksBadge checks={pr.checks} /> : null}
     </>

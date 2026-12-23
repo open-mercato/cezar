@@ -80,6 +80,8 @@ import type {
   CheckoutProjectInput,
   CodeHostCheck,
   CodeHostCheckInput,
+  CodeHostLoginInput,
+  CodeHostLoginState,
   CodeHostResponse,
   CreateProjectInput,
   GithubOwnersResponse,
@@ -2291,6 +2293,28 @@ export async function checkCodeHost(input: CodeHostCheckInput, opts?: ReadOption
   return unwrap(
     await cez.api.v1.p[':projectId']['code-host'].check.$post({ param: { projectId: queryScope() }, json: input }, init(opts)),
     '/code-host/check',
+  )
+}
+
+/** Signs `glab` in to one GitLab server: starts a one-time code, or hands it a pasted token. */
+export async function startCodeHostLogin(input: CodeHostLoginInput): Promise<CodeHostLoginState> {
+  return unwrap(
+    await cez.api.v1.p[':projectId']['code-host'].login.$post({ param: { projectId: queryScope() }, json: input }),
+    '/code-host/login',
+  )
+}
+
+export async function getCodeHostLogin(opts?: ReadOptions): Promise<CodeHostLoginState> {
+  return unwrap(
+    await cez.api.v1.p[':projectId']['code-host'].login.$get({ param: { projectId: queryScope() } }, init(opts)),
+    '/code-host/login',
+  )
+}
+
+export async function cancelCodeHostLogin(): Promise<CodeHostLoginState> {
+  return unwrap(
+    await cez.api.v1.p[':projectId']['code-host'].login.$delete({ param: { projectId: queryScope() } }),
+    '/code-host/login',
   )
 }
 

@@ -326,6 +326,7 @@ export const queryKeys = {
     return [queryScope(), 'worktrees'] as const
   },
   codeHost: () => [queryScope(), 'code-host'] as const,
+  codeHostLogin: (host: string) => [queryScope(), 'code-host-login', host] as const,
   /** Under `codeHost`, so saving a choice also asks the sign-in again. */
   codeHostCheck: (host: string) => [queryScope(), 'code-host', 'check', host] as const,
   /** Every forge read of this project. */

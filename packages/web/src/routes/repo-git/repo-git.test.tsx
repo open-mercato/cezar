@@ -588,15 +588,19 @@ describe('the repo view Branches segment', () => {
     expect(sent.some((r) => r.path.startsWith('/api/v1/github'))).toBe(false)
   })
 
-  it('a signed-in GitLab project shows no pull requests section, since cezar cannot list them yet', async () => {
-    const sent = stubFetch({
+  it('a signed-in GitLab project lists merge requests with their GitLab references', async () => {
+    const url = 'https://gitlab.example.com/acme/demo/-/merge_requests/7'
+    stubFetch({
       'GET /api/v1/health': () => jsonResponse({ ...HEALTH, forge: { kind: 'gitlab', available: true } }),
+      'GET /api/v1/github?limit=20': () => jsonResponse({
+        ...GITHUB, prs: [{ ...GITHUB.prs[0]!, checks: null, url }],
+      }),
     })
     renderAt('/git/branches')
-    await waitFor(() => expect(document.querySelector('[data-slot="repo-branch-list"]')).not.toBeNull())
-    await waitFor(() => expect(sent.some((r) => r.path === '/api/v1/health')).toBe(true))
-    expect(document.querySelector('[data-slot="repo-prs"]')).toBeNull()
-    expect(sent.some((r) => r.path.startsWith('/api/v1/github'))).toBe(false)
+    await screen.findByRole('heading', { name: 'Open merge requests' })
+    const link = await screen.findByRole('link', { name: /!7.*Improve everything/ })
+    expect(link.getAttribute('href')).toBe(url)
+    expect(document.querySelector('[data-slot="pr-checks"]')).toBeNull()
   })
 
   // #1410: health describes the boot folder. A cloned GitHub project served from a non-repo boot

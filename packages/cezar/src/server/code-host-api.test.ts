@@ -89,6 +89,21 @@ describe('the Code host routes', () => {
     expect((await trustedAfter(GITLAB)).trusted).toEqual(['git.example.com']);
   });
 
+  it('starts, reads and cancels a GitLab sign-in without opening a browser', async () => {
+    const openUrl = vi.fn();
+    const app = createApp({ ...deps(), openUrl });
+    const path = '/api/v1/code-host/login';
+    const start = () => apiRequest(app, path, json('POST', { host: GITLAB.host }));
+    expect((await apiRequest(app, path, json('POST', { host: 'https://git.example.com' }))).status).toBe(400);
+    const pending = { status: 'pending', host: GITLAB.host, code: 'DRY1RUN2', url: `https://${GITLAB.host}/oauth/device` };
+    expect(await (await start()).json()).toEqual(pending);
+    const read = await apiRequest(app, path);
+    expect(read.headers.get('Cache-Control')).toBe('no-store');
+    expect(await read.json()).toEqual(pending);
+    expect(await (await apiRequest(app, path, { method: 'DELETE' })).json()).toEqual({ status: 'idle' });
+    expect(openUrl).not.toHaveBeenCalled();
+  });
+
   it('saving emits project-updated and drops the cached health; another edit does neither', async () => {
     const workspaceEvents = new WorkspaceEventBus();
     const events: unknown[] = [];

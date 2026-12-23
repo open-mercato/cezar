@@ -135,7 +135,7 @@ import { askAlreadyClosed, QUESTION_ALREADY_CLOSED, reviewAskIsSuccessor } from 
 import { createQuestionInbox } from '../questions/inbox.ts';
 import { questionsTopic } from '../questions/topic.ts';
 import type { QuestionProvider } from '../questions/types.ts';
-import type { GithubLoginState, InitProjectGitResponse, PublishProjectGithubResponse, RepoSuggestionsResponse } from '@open-mercato/cezar-contract';
+import type { CodeHostLoginState, GithubLoginState, InitProjectGitResponse, PublishProjectGithubResponse, RepoSuggestionsResponse } from '@open-mercato/cezar-contract';
 import { jobConversionId, publishProjectGithubInputSchema } from '@open-mercato/cezar-contract';
 import { automationReportSchema, setAutomationReportInputSchema, automationsExportQuerySchema, automationImportPreviewInputSchema, automationImportInputSchema, configBundleExportQuerySchema, configBundlePreviewInputSchema, configBundleImportInputSchema, type SecretEntry } from '@open-mercato/cezar-contract';
 import { deleteRunLayouts, readRunLayouts, writeRunLayouts } from '../runs/layouts.ts';
@@ -223,6 +223,7 @@ import {
   type WorkspaceConfigResponse,
   workspaceBrandingLogoResponseSchema,
   codeHostCheckInputSchema,
+  codeHostLoginInputSchema,
   githubAssetInputSchema,
   githubReviewReplyInputSchema,
   githubReviewReplyParamsSchema,
@@ -559,7 +560,9 @@ import { applyKeepAlive } from './keep-alive.ts';
 import { browseDirectory, isInsideBrowseRoot, isLexicallyInsideBrowseRoot, resolveBrowseRoot } from './fs-browse.ts';
 import { detectCodeHost, dryRunForge, FORGE_REF_STATUS_MAX, forgetForgeListCache, forgetForgeProject, ForgePrNotFoundError, forgeReads, forgeReviews, forgeStatuses, forgeTasks, parseRemote, refNumberFromUrl, resolveForge, type ForgeAvailability } from './forge/index.ts';
 import { forgeSettingOf, githubHostFor } from '../workspace/forge-setting.ts';
-import { checkGitlab } from './forge/gitlab/probe.ts';
+import { createDryRunGitlabLogin, createGitlabLogin, type GitlabLogin } from './forge/gitlab/login.ts';
+import { checkGitlab, clearGitlabChecks } from './forge/gitlab/probe.ts';
+import { clearGitlabReads } from './forge/gitlab/reads.ts';
 import { createGoalRoutineReconciler } from '../managers/goal-routine-reconcile.ts';
 import { onPrClosed, reportPrClosed, reportPrObservation } from './forge/pr-closed.ts';
 import { stampEndedPr } from './pr-ended-runs.ts';
@@ -734,6 +737,8 @@ export interface ServerDeps {
   /** The GitHub device flow behind `/github/login` (spec 2026-10-26-first-run-onboarding). Tests
    *  inject a fake; `CEZ_DRY_RUN=1` gets one that approves itself. */
   githubLogin?: GithubLogin;
+  /** The `glab` sign-in behind `/code-host/login`. */
+  gitlabLogin?: GitlabLogin;
   /** Hand the device-flow page to the default browser. Injected so the route is testable without
    *  opening a window on the developer's machine. */
   openUrl?: typeof openFileInDefaultApp;
@@ -1832,6 +1837,14 @@ export function createAppParts(deps: ServerDeps) {
   const openFile = deps.openFile ?? openFileInDefaultApp;
   const openApp = deps.openApp ?? openInApp;
   const githubLogin = deps.githubLogin ?? (process.env.CEZ_DRY_RUN === '1' ? createDryRunGithubLogin() : createGithubLogin());
+  const gitlabLogin = deps.gitlabLogin ?? (process.env.CEZ_DRY_RUN === '1' ? createDryRunGitlabLogin() : createGitlabLogin({
+    // Everything read before was read as nobody, or as someone else.
+    onDone: () => {
+      clearGitlabChecks();
+      clearGitlabReads();
+      healthCache = undefined;
+    },
+  }));
   const openUrl = deps.openUrl ?? openFileInDefaultApp;
   const skillsUpdate = deps.skillsUpdate ?? new SkillsUpdateService();
   // No injected updater (tests, embedded callers): a READ-ONLY service over the running entry.
@@ -1999,7 +2012,7 @@ export function createAppParts(deps: ServerDeps) {
       | 'folder browsing'
       | 'initializing git'
       | 'publishing to GitHub'
-      | 'signing in to GitHub',
+      | 'signing in to GitHub' | 'signing in to GitLab',
   ) => ({ error: `single-project mode is enabled; ${action} is disabled` });
   // Inbox live updates (spec 007). Opt-in (#471): no capability, no watcher —
   // and since step 2.3 the per-dataDir watch is created lazily by the first
@@ -9168,6 +9181,14 @@ export function createAppParts(deps: ServerDeps) {
       return c.json(result, 200);
     });
 
+  const codeHostLoginBody = (state: CodeHostLoginState): CodeHostLoginState => state;
+  // Same rule as `/github/login`: it changes a sign-in on the computer cezar runs on.
+  const codeHostLoginRefusal = () =>
+    capabilities().singleProject
+      ? singleProjectRefusal('signing in to GitLab')
+      : !capabilities().localHandoff
+        ? { error: 'Sign in to GitLab on the machine hosting cezar: run glab auth login there.' }
+        : null;
   const codeHostRoutes = new Hono<ProjectApiEnv>()
     .get('/code-host', async (c) => {
       const { root } = c.get('project');
@@ -9179,6 +9200,24 @@ export function createAppParts(deps: ServerDeps) {
       const { host, refresh } = c.req.valid('json');
       const saved = forgeSettingOf(root);
       return c.json(await checkGitlab({ root, host, refresh, trusted: saved?.kind === 'gitlab' ? [saved.host] : [] }));
+    })
+    .post('/code-host/login', jsonZodValidator(codeHostLoginInputSchema), async (c) => {
+      const refusal = codeHostLoginRefusal();
+      if (refusal) return c.json(refusal, 409);
+      const { root } = c.get('project');
+      const { host, token } = c.req.valid('json');
+      const state = await (token === undefined ? gitlabLogin.start(root, host) : gitlabLogin.submitToken(root, host, token));
+      return c.json(codeHostLoginBody(state), 200);
+    })
+    .get('/code-host/login', (c) => {
+      c.header('Cache-Control', 'no-store');
+      return c.json(codeHostLoginBody(gitlabLogin.read()), 200);
+    })
+    .delete('/code-host/login', (c) => {
+      const refusal = codeHostLoginRefusal();
+      if (refusal) return c.json(refusal, 409);
+      gitlabLogin.cancel();
+      return c.json(codeHostLoginBody({ status: 'idle' }), 200);
     });
 
   const githubRoutes = new Hono<ProjectApiEnv>()

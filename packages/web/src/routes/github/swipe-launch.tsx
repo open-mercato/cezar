@@ -9,6 +9,7 @@ import { AgentProviderGate } from '@/components/agent-provider-gate'
 import { engineRunBody, useResolvedEngine, type EnginePick } from '@/components/engine-pills'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { toast } from '@/components/ui/toaster'
+import { itemKindShort, itemRef } from '@/lib/forge-item'
 import { githubRunBody, githubTaskRef } from '@/lib/github-task'
 import { bumpSkillUsage, searchSkills, searchWorkflows } from '@/lib/skills'
 import { trackMessageSent } from '@/lib/telemetry'
@@ -149,7 +150,7 @@ export function SwipeLaunchSheet({
       trackMessageSent('github')
       const run = 'runs' in created ? created.runs[0] : created
       if (run) onQueued(pick.target.url, run.id)
-      toast(`Added to the queue — ${pick.target.kind === 'pr' ? 'PR' : 'issue'} #${pick.target.number}`)
+      toast(`Added to the queue — ${itemKindShort(pick.target)} ${itemRef(pick.target)}`)
       onOpenChange(false)
       setQuery('')
       // Same guard as HandToAgent: the PUT replaces the whole map, so bump only off a known one.
@@ -188,7 +189,7 @@ export function SwipeLaunchSheet({
       >
         <SheetHeader className="pb-2">
           <SheetTitle className="truncate text-base">
-            Run agent on {item ? `${item.kind === 'pr' ? 'PR' : 'issue'} #${item.number}` : '…'}
+            Run agent on {item ? `${itemKindShort(item)} ${itemRef(item)}` : '…'}
           </SheetTitle>
           <SheetDescription className="truncate text-xs">
             {item?.title ?? ''} — tap a workflow or skill to start.

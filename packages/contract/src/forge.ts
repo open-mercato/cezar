@@ -96,3 +96,22 @@ export const codeHostCheckSchema = z.discriminatedUnion('ok', [
   }),
 ]);
 export type CodeHostCheck = z.infer<typeof codeHostCheckSchema>;
+
+/** `POST /code-host/login`: a one-time code, or with `token` a personal access token `glab` then keeps. */
+export const codeHostLoginInputSchema = z.object({
+  host: forgeHostSchema,
+  token: z.string().trim().min(8).max(512).regex(/^\S+$/).optional(),
+});
+export type CodeHostLoginInput = z.infer<typeof codeHostLoginInputSchema>;
+
+/** `POST/GET/DELETE /code-host/login`: signing `glab` in to one GitLab server from the cockpit. */
+export const codeHostLoginStateSchema = z.discriminatedUnion('status', [
+  z.object({ status: z.literal('idle') }),
+  z.object({ status: z.literal('starting'), host: z.string() }),
+  z.object({ status: z.literal('pending'), host: z.string(), code: z.string(), url: z.string() }),
+  /** This server or `glab` has no one-time codes: create a token at `url` and paste it. */
+  z.object({ status: z.literal('token'), host: z.string(), url: z.string(), error: z.string().optional() }),
+  z.object({ status: z.literal('done'), host: z.string(), login: z.string().optional() }),
+  z.object({ status: z.literal('failed'), host: z.string(), error: z.string() }),
+]);
+export type CodeHostLoginState = z.infer<typeof codeHostLoginStateSchema>;

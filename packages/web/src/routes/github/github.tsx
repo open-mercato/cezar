@@ -22,7 +22,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState, type DragEvent
 import { useParams } from 'react-router'
 import { Virtualizer } from 'virtua'
 
-import { useActiveForge } from '@/lib/active-forge'
+import { useActiveForge, useForgeTerms } from '@/lib/active-forge'
 import { Link, Navigate } from '@/lib/project-router'
 
 import { getGithub, getGithubComments, getGithubPrChanges, getGithubPrMergeState, mergeGithubPr, putUiState } from '@/api/client'
@@ -52,6 +52,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
 import { toast } from '@/components/ui/toaster'
+import { capitalized, itemRef, itemTerms } from '@/lib/forge-item'
 import { shortAge } from '@/lib/format'
 import { GithubRelatedTasks } from './related-tasks'
 import { githubTaskPrompt } from '@/lib/github-task'
@@ -190,7 +191,9 @@ export function GithubRoute({
   // says the feature does — otherwise this tab would advertise a page that only says "off".
   // `capabilities?.` because this tab renders against minimal health payloads too; absent is
   // fail-closed, which is the honest answer while the server has not spoken.
-  const automationsAvailable = useHealth().data?.capabilities?.automations === true
+  const terms = useForgeTerms()
+  // Automations poll GitHub; a GitLab project has nothing for them to watch yet.
+  const automationsAvailable = useHealth().data?.capabilities?.automations === true && terms.name === 'GitHub'
   const gh = useMemo<GithubData | undefined>(() => {
     const pages = list.data?.pages
     if (!pages || pages.length === 0) return undefined
@@ -438,7 +441,7 @@ export function GithubRoute({
           <CenteredState
             icon={<TriangleAlertIcon />}
             tone="danger"
-            title="Could not load GitHub"
+            title={`Could not load ${terms.name}`}
             subtitle={list.error.message}
           />
         </div>
@@ -456,9 +459,21 @@ export function GithubRoute({
         <CenteredState
           icon={<GitlabIcon />}
           tone="neutral"
-          title="Merge requests will show here"
-          subtitle={gh.reason}
-          actions={<Button asChild variant="outline"><Link to="/settings">Code host settings</Link></Button>}
+          title="GitLab is unavailable here"
+          subtitle={gh.reason ?? 'unknown reason'}
+          actions={
+            <>
+              <Button
+                variant="outline"
+                data-action="gh-retry"
+                disabled={refresh.isPending}
+                onClick={() => refresh.mutate()}
+              >
+                Try again
+              </Button>
+              <Button asChild variant="outline"><Link to="/settings">Code host settings</Link></Button>
+            </>
+          }
         />
       </div>
     )
@@ -549,6 +564,7 @@ export function GithubRoute({
   // fallback to items[0], which is what the bare /github and /github/prs routes show.
   openThreadRef.current = selected ? { kind: selected.kind, number: selected.number } : null
 
+  const itemsWord = view === 'issues' ? 'issues' : terms.changes
   const listPath = view === 'issues' ? '/github' : '/github/prs'
 
   // The forge was asked and could not answer. Two ways that happens, and only the first used to
@@ -569,15 +585,15 @@ export function GithubRoute({
   // that heading. The search-hits case stays below `searching` in the chain on purpose — while a
   // new query is in flight over stale hits, the spinner is the honest thing to show.
   const emptyState = !filtering ? (
-    <p>No open {view === 'issues' ? 'issues' : 'pull requests'}.</p>
+    <p>No open {itemsWord}.</p>
   ) : searching ? (
     <p className="flex items-center gap-1.5">
       <LoaderCircleIcon aria-hidden="true" className="size-3.5 motion-safe:animate-spin" />
-      Searching GitHub for “{query.trim()}”…
+      Searching {terms.name} for “{query.trim()}”…
     </p>
   ) : searchHits.length > 0 ? null : searchFailed ? (
     <p>
-      No open {view === 'issues' ? 'issues' : 'pull requests'} match your filter, and GitHub could
+      No open {itemsWord} match your filter, and {terms.name} could
       not be searched: {searchFailureReason}.
     </p>
   ) : searchPayload ? (
@@ -586,18 +602,18 @@ export function GithubRoute({
     // requires a non-empty query), so claiming "closed or merged" there would be the same
     // unfounded certainty in a different costume.
     <p>
-      No {view === 'issues' ? 'issues' : 'pull requests'} match your filter — open, closed or
+      No {itemsWord} match your filter — open, closed or
       merged.
     </p>
   ) : (
-    <p>No open {view === 'issues' ? 'issues' : 'pull requests'} match your filter.</p>
+    <p>No open {itemsWord} match your filter.</p>
   )
 
   return (
     <IssueBrowserLayout name="gh" route="github" selected={n !== undefined} list={<>
         <header data-slot="gh-header" className="sticky top-0 z-10 border-b border-border bg-background/95 px-4 pt-3 backdrop-blur">
           <div className="flex min-w-0 items-center gap-2.5">
-            <h1 className="text-lg font-semibold">GitHub</h1>
+            <h1 className="text-lg font-semibold">{terms.name}</h1>
             {gh.repo ? (
               <span data-slot="gh-repo" className="min-w-0 truncate font-mono text-meta text-soft-foreground">
                 {gh.repo}
@@ -615,10 +631,10 @@ export function GithubRoute({
                 height and radius across the header) rather than a hand-rolled pill. The
                 automations link owns the `ml-auto` that pushes this cluster right; with the link
                 gated away the chip inherits it, so the header does not re-flow. */}
-            <IconTooltip label="Refresh from GitHub">
+            <IconTooltip label={`Refresh from ${terms.name}`}>
               <Chip
                 data-slot="gh-refresh"
-                aria-label="Refresh from GitHub"
+                aria-label={`Refresh from ${terms.name}`}
                 disabled={refresh.isPending}
                 onClick={() => refresh.mutate()}
                 icon={
@@ -638,7 +654,7 @@ export function GithubRoute({
               Issues · {countLabel(gh.issuesTotal ?? gh.issues.length)}
             </TabLink>
             <TabLink to="/github/prs" active={view === 'prs'} onClick={() => saveGithubView('prs')}>
-              Pull requests · {countLabel(gh.prsTotal ?? gh.prs.length)}
+              {capitalized(terms.changes)} · {countLabel(gh.prsTotal ?? gh.prs.length)}
             </TabLink>
           </div>
           {/* Wraps rather than squeezes: on a phone the sort control below is ~145px, and with
@@ -654,7 +670,7 @@ export function GithubRoute({
               <input
                 type="search"
                 data-slot="gh-search"
-                aria-label={`Search ${view}`}
+                aria-label={`Search ${view === 'prs' && terms.name === 'GitLab' ? terms.changes : view}`}
                 placeholder="Search #id, title, author…"
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
@@ -772,7 +788,7 @@ export function GithubRoute({
         {searchHits.length > 0 ? (
           <div data-slot="gh-search-hits">
             <p className="px-4 pt-2 pb-1 eyebrow text-soft-foreground">
-              Found on GitHub{searchPayload?.truncated ? ' (first matches)' : ''}
+              Found on {terms.name}{searchPayload?.truncated ? ' (first matches)' : ''}
             </p>
             <ul className="flex flex-col gap-0.5 px-2 pb-2">
               {searchHits.map((item) => (
@@ -833,11 +849,11 @@ export function GithubRoute({
             title={number === null ? 'Nothing selected' : 'Not found'}
             subtitle={
               number === null
-                ? `No open ${view === 'issues' ? 'issues' : 'pull requests'} to show.`
+                ? `No open ${itemsWord} to show.`
                 : // Since #730 a closed or merged item IS reachable — type its number into the
                   // search box and the tab asks GitHub directly — so the honest advice is to
                   // search, not the old "it may be closed" shrug.
-                  `#${number} is not among the open ${view === 'issues' ? 'issues' : 'pull requests'}. Search for ${number} above to look it up on GitHub, closed and merged included.`
+                  `${view === 'issues' ? terms.issueRef : terms.changeRef}${number} is not among the open ${itemsWord}. Search for ${number} above to look it up on ${terms.name}, closed and merged included.`
             }
           />
         )}
@@ -931,7 +947,7 @@ const GithubRow = memo(function GithubRow({
           </span>
         </span>
         <span className="flex items-center gap-2 pl-[22px] font-mono text-micro text-muted-foreground">
-          <span>#{item.number}</span>
+          <span>{itemRef(item)}</span>
           <span className="min-w-0 truncate">{item.author}</span>
           <span>{shortAge(item.createdAt)}</span>
           <CommentCount count={item.comments} />
@@ -1060,7 +1076,9 @@ function GithubDetail({
   /** Resolved checks glyph — the lazily-hydrated value overrides the list's `null` (#664). */
   checks?: GithubItem['checks']
 }) {
-  const kindWord = item.kind === 'pr' ? 'pull request' : 'issue'
+  const terms = itemTerms(item)
+  const onGithub = terms.name === 'GitHub'
+  const kindWord = item.kind === 'pr' ? terms.change : 'issue'
   const detailQuery = useGithubComments(item.kind, item.number)
   const detailBody = detailQuery.data?.detail?.body ?? item.body
   const detailAdditions = detailQuery.data?.detail?.additions ?? item.additions
@@ -1078,7 +1096,7 @@ function GithubDetail({
       </Link>
 
       <p data-slot="gh-meta" className="flex flex-wrap items-center gap-x-1.5 font-mono text-micro text-soft-foreground">
-        <span>#{item.number}</span>·<span>{kindWord}</span>·<span>opened by {item.author}</span>·
+        <span>{itemRef(item)}</span>·<span>{kindWord}</span>·<span>opened by {item.author}</span>·
         <span>{shortAge(item.createdAt)} ago</span>
         {item.comments ? (
           <>
@@ -1104,12 +1122,12 @@ function GithubDetail({
             data-slot="gh-open-link"
             className="inline-flex items-center gap-0.5 text-muted-foreground hover:text-foreground hover:underline"
           >
-            open on GitHub
+            open on {terms.name}
             <ExternalLinkIcon aria-hidden="true" className="size-2.5" />
           </a>
         ) : (
           <span data-slot="gh-open-link" className="text-muted-foreground">
-            open on GitHub
+            open on {terms.name}
           </span>
         )}
       </p>
@@ -1117,7 +1135,7 @@ function GithubDetail({
       <h2 className="mt-2 text-xl leading-snug font-semibold">{item.title}</h2>
 
       {item.kind === 'pr' ? (
-        <nav aria-label="Pull request detail" className="mt-4 flex border-b border-border">
+        <nav aria-label={`${capitalized(terms.change)} detail`} className="mt-4 flex border-b border-border">
           <TabLink to={`/github/prs/${item.number}`} active={!changes}>Conversation</TabLink>
           <TabLink to={`/github/prs/${item.number}/changes`} active={changes}>Changes</TabLink>
         </nav>
@@ -1143,9 +1161,9 @@ function GithubDetail({
 
       <GithubThread item={item} colors={colors} />
 
-      {item.kind === 'pr' ? <PrImpactControl number={item.number} /> : null}
+      {item.kind === 'pr' && onGithub ? <PrImpactControl number={item.number} /> : null}
 
-      {item.kind === 'pr' ? <GithubMergeBox key={`merge:${item.url}`} item={item} retainSelection={retainMergeSelection} /> : null}
+      {item.kind === 'pr' && onGithub ? <GithubMergeBox key={`merge:${item.url}`} item={item} retainSelection={retainMergeSelection} /> : null}
 
       {children}
       </>}
@@ -1391,6 +1409,7 @@ export function GithubMergeBox({ item, retainSelection }: { item: GithubItem; re
 }
 
 function GithubPrChanges({ item }: { item: GithubItem }) {
+  const terms = itemTerms(item)
   const queryClient = useQueryClient()
   const query = useGithubPrChanges(item.number)
   const [filter, setFilter] = useState('')
@@ -1425,7 +1444,7 @@ function GithubPrChanges({ item }: { item: GithubItem }) {
     binary: file.patchUnavailableReason === 'binary',
     patch: file.patch ?? '',
   }))
-  const fallback = isHttpUrl(item.url) ? `${item.url}/files` : null
+  const fallback = isHttpUrl(item.url) ? `${item.url}/${terms.name === 'GitLab' ? 'diffs' : 'files'}` : null
   const active = files.find((file) => file.path === selected)
   return (
     <section data-slot="gh-pr-changes" className="mt-5 min-w-0">
@@ -1438,7 +1457,7 @@ function GithubPrChanges({ item }: { item: GithubItem }) {
         </IconTooltip>
         <Button type="button" variant="outline" size="sm" className="ml-auto min-h-11" onClick={() => void refresh()}>Refresh</Button>
       </div>
-      {data.truncated ? <p role="status" className="mt-3 rounded-md border border-warning/40 bg-warning/10 p-3 text-xs">{data.reason ?? 'This response is incomplete.'} {fallback ? <a href={fallback} target="_blank" rel="noopener noreferrer" className="underline">Open all files on GitHub</a> : null}</p> : null}
+      {data.truncated ? <p role="status" className="mt-3 rounded-md border border-warning/40 bg-warning/10 p-3 text-xs">{data.reason ?? 'This response is incomplete.'} {fallback ? <a href={fallback} target="_blank" rel="noopener noreferrer" className="underline">Open all files on {terms.name}</a> : null}</p> : null}
       <div className="mt-4 grid min-w-0 gap-4 lg:grid-cols-[240px_minmax(0,1fr)]">
         <aside className="min-w-0">
           <input aria-label="Filter changed files" value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Filter files…" className="min-h-11 w-full rounded-md border border-input bg-background px-3 text-sm" />
@@ -1558,7 +1577,7 @@ function GithubThread({ item, colors }: { item: GithubItem; colors: Record<strin
           rel="noopener noreferrer"
           className="inline-flex items-center gap-0.5 text-muted-foreground hover:text-foreground hover:underline"
         >
-          open on GitHub
+          open on {itemTerms(item).name}
           <ExternalLinkIcon aria-hidden="true" className="size-2.5" />
         </a>
       </section>
@@ -1604,7 +1623,7 @@ function GithubThread({ item, colors }: { item: GithubItem; colors: Record<strin
           data-slot="gh-thread-truncated"
           className="mt-4 inline-flex items-center gap-0.5 text-label text-muted-foreground hover:text-foreground hover:underline"
         >
-          thread truncated — open on GitHub
+          thread truncated — open on {itemTerms(item).name}
           <ExternalLinkIcon aria-hidden="true" className="size-2.5" />
         </a>
       ) : null}
@@ -1755,7 +1774,7 @@ function EventRow({ event, colors }: { event: GithubTimelineEvent; colors: Recor
           href={event.url}
           target="_blank"
           rel="noopener noreferrer"
-          aria-label={`open ${event.kind} on GitHub`}
+          aria-label={`open ${event.kind} on ${itemTerms({ url: event.url }).name}`}
           className="ml-auto shrink-0 text-muted-foreground hover:text-foreground"
         >
           <ExternalLinkIcon aria-hidden="true" className="size-2.5" />
@@ -1876,7 +1895,7 @@ function ThreadEntry({ comment }: { comment: GithubComment }) {
           href={comment.url}
           target="_blank"
           rel="noopener noreferrer"
-          aria-label="open comment on GitHub"
+          aria-label={`open comment on ${itemTerms(comment).name}`}
           className="ml-auto shrink-0 text-muted-foreground hover:text-foreground"
         >
           <ExternalLinkIcon aria-hidden="true" className="size-2.5" />

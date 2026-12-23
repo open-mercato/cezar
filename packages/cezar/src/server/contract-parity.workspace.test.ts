@@ -29,6 +29,8 @@ import type {
   repoSuggestionsResponseSchema,
   codeHostCheckInputSchema,
   codeHostCheckSchema,
+  codeHostLoginInputSchema,
+  codeHostLoginStateSchema,
   codeHostResponseSchema,
   projectsResponseSchema,
   registerProjectResponseSchema,
@@ -145,6 +147,10 @@ describe('src/contract projects/workspace schemas match the routes exactly', () 
   type GithubLoginCancel200 = InferResponseType<typeof client.api.v1.github.login.$delete, 200>;
   type CodeHost200 = InferResponseType<(typeof client.api.v1)['code-host']['$get'], 200>;
   type CodeHostCheck200 = InferResponseType<(typeof client.api.v1)['code-host']['check']['$post'], 200>;
+  type CodeHostLoginStart200 = InferResponseType<(typeof client.api.v1)['code-host']['login']['$post'], 200>;
+  type CodeHostLoginRead200 = InferResponseType<(typeof client.api.v1)['code-host']['login']['$get'], 200>;
+  type CodeHostLoginCancel200 = InferResponseType<(typeof client.api.v1)['code-host']['login']['$delete'], 200>;
+  type CodeHostLoginBody = InferRequestType<(typeof client.api.v1)['code-host']['login']['$post']>['json'];
   type CodeHostCheckBody = InferRequestType<(typeof client.api.v1)['code-host']['check']['$post']>['json'];
   type LaunchKey200 = InferResponseType<(typeof client.api.v1)['launch-key']['$get'], 200>;
 
@@ -277,6 +283,10 @@ describe('src/contract projects/workspace schemas match the routes exactly', () 
     Assert<Exact<z.infer<typeof codeHostResponseSchema>, CodeHost200>>,
     Assert<Exact<z.infer<typeof codeHostCheckSchema>, CodeHostCheck200>>,
     Assert<Exact<z.input<typeof codeHostCheckInputSchema>, CodeHostCheckBody>>,
+    Assert<Exact<z.infer<typeof codeHostLoginStateSchema>, CodeHostLoginStart200>>,
+    Assert<Exact<z.infer<typeof codeHostLoginStateSchema>, CodeHostLoginRead200>>,
+    Assert<Exact<z.infer<typeof codeHostLoginStateSchema>, CodeHostLoginCancel200>>,
+    Assert<Exact<z.input<typeof codeHostLoginInputSchema>, CodeHostLoginBody>>,
     // the cross-project task index behind ⌘K
     Assert<Exact<z.infer<typeof runsIndexResponseSchema>, RunsIndex200>>,
     Assert<Exact<z.infer<typeof registerProjectResponseSchema>, RegisterProject200>>,

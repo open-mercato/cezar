@@ -19,6 +19,7 @@ import { IconTooltip } from '@/components/ui/icon-tooltip'
 import { Textarea } from '@/components/ui/textarea'
 import { toast } from '@/components/ui/toaster'
 import { PromptTemplateMenu } from '@/components/prompt-template-menu'
+import { itemKindShort, itemRef } from '@/lib/forge-item'
 import { githubRunBody, githubTaskRef } from '@/lib/github-task'
 import {
   autoApplyText,
@@ -85,7 +86,7 @@ export function HandToAgent({
 }) {
   const queryClient = useQueryClient()
   const uiState = useUiState()
-  const kindLabel = item.kind === 'pr' ? 'PR' : 'issue'
+  const kindLabel = itemKindShort(item)
   // A skill deleted since it was toggled must not reach the server (legacy rule).
   const validSkills = selectedSkills.filter((name) => skills.some((skill) => skill.name === name))
   // The box is PRE-FILLED with the item's reference (#524) rather than starting empty: what you
@@ -180,7 +181,7 @@ export function HandToAgent({
       // confirms itself as a toast, the way every other cockpit action does. Unconditional, not
       // mobile-only: a second confirmation costs nothing on desktop, and a viewport-conditional
       // toast is one more thing to get wrong.
-      toast(`Added to the queue — ${kindLabel} #${item.number}`)
+      toast(`Added to the queue — ${kindLabel} ${itemRef(item)}`)
       // Frequency sort (#408): every hand-off skill counts, mirroring the /new composer.
       // Only bump once the CURRENT map is actually known (`uiState.data` present). The PUT
       // merge is shallow (`uiStateSchema` passthrough, src/server/server.ts), so the client
@@ -290,7 +291,7 @@ export function HandToAgent({
         value={prompt}
         onChange={(event) => setPrompt(event.target.value)}
         onKeyDown={submitShortcut}
-        placeholder={`Instructions for the agent… (#${item.number} and its link are always sent)`}
+        placeholder={`Instructions for the agent… (${itemRef(item)} and its link are always sent)`}
         className="mt-3 min-h-20 text-ui"
       />
 

@@ -1,5 +1,7 @@
 import type { CreateRunInput, GithubItem, WorkflowStepDef } from '@open-mercato/cezar-api-client'
 
+import { itemRef, itemTerms } from './forge-item'
+
 /**
  * The GitHub tab's hand-to-agent contract, ported verbatim from the legacy tab
  * (`web/app.js` `ghTaskPrompt` / `runOnGithub` / `wbSkillStep`) so a run started from the
@@ -21,7 +23,8 @@ export const MAX_CHAIN_STEPS = 8
  * updating those regexes silently costs every run its PR/issue chip and its `#N` title prefix.
  */
 export function githubTaskRef(item: GithubItem): string {
-  return `${item.kind === 'pr' ? 'Address GitHub pull request' : 'Fix GitHub issue'} #${item.number}: ${item.title}\n\n${item.url}`
+  const { name, change } = itemTerms(item)
+  return `${item.kind === 'pr' ? `Address ${name} ${change}` : `Fix ${name} issue`} ${itemRef(item)}: ${item.title}\n\n${item.url}`
 }
 
 /**
@@ -57,7 +60,7 @@ export function applyItemTokens(text: string, item: GithubItem): string {
   // special (`$&`, `` $` ``, `$'`, `$$`, `$1`), and an issue title is arbitrary user text — a
   // title like "Cost $$ doubled" would otherwise substitute as "Cost $ doubled".
   return text
-    .replace(/\{\{\s*number\s*\}\}/gi, () => `#${item.number}`)
+    .replace(/\{\{\s*number\s*\}\}/gi, () => itemRef(item))
     .replace(/\{\{\s*title\s*\}\}/gi, () => item.title)
     .replace(/\{\{\s*url\s*\}\}/gi, () => item.url)
 }
@@ -77,11 +80,12 @@ export function applyItemTokens(text: string, item: GithubItem): string {
  */
 export function mentionsItem(text: string, item: GithubItem): boolean {
   if (text.includes(item.url)) return true
+  const gitlabMr = item.kind === 'pr' && itemTerms(item).name === 'GitLab'
   const worded =
     item.kind === 'pr'
-      ? String.raw`(?:pull\s+request|pr)`
+      ? gitlabMr ? String.raw`(?:merge\s+request|mr)` : String.raw`(?:pull\s+request|pr)`
       : String.raw`issue`
-  return new RegExp(String.raw`\b${worded}\s*#?\s*${item.number}\b`, 'i').test(text)
+  return new RegExp(String.raw`\b${worded}\s*${gitlabMr ? '[#!]?' : '#?'}\s*${item.number}\b`, 'i').test(text)
 }
 
 /**

@@ -5,7 +5,7 @@ import { useEffect, useState } from 'react'
 import { forgeHostOf, forgeHostSchema, forgeTerms } from '@open-mercato/cezar-api-client'
 import type { CodeHostCheck, CodeHostResponse, ForgeKind, ForgeSetting, ProjectListEntry } from '@open-mercato/cezar-api-client'
 import { checkCodeHost, getCodeHost } from '@/api/client'
-import { queryKeys, useUpdateProject } from '@/api/queries'
+import { queryKeys, useHealth, useUpdateProject } from '@/api/queries'
 import { FORGE_ICONS } from '@/components/icons'
 import { LoadingState } from '@/components/loading-state'
 import { StatusDot } from '@/components/status-dot'
@@ -18,6 +18,7 @@ import { toast } from '@/components/ui/toaster'
 import { writeClipboard } from '@/lib/clipboard'
 import { cn } from '@/lib/utils'
 import { FormRow } from './form-row'
+import { GitlabSignIn } from './gitlab-sign-in'
 
 /**
  * General → Code host: one line that says where this project's issues and code reviews live and how
@@ -275,6 +276,7 @@ function SignInCheck({ host, path }: { host: string; path: string | undefined })
     mutationFn: () => checkCodeHost({ host, refresh: true }),
     onSuccess: (data) => queryClient.setQueryData<CodeHostCheck>(queryKeys.codeHostCheck(host), data),
   })
+  const localHandoff = useHealth().data?.capabilities.localHandoff === true
   const failure = again.error ?? check.error
   if (check.isPending || again.isPending) {
     return (
@@ -296,6 +298,26 @@ function SignInCheck({ host, path }: { host: string; path: string | undefined })
     )
   }
   const problem = failure ? null : problemOf(result)
+  // A refused environment token has no command: signing in would not replace it.
+  if (problem?.code === 'signed-out' && problem.command && localHandoff) {
+    return (
+      <div data-slot="code-host-check" data-state={problem.code} className="flex flex-col gap-2 text-ui">
+        <p className="flex items-start gap-2">
+          <span className="flex h-5 items-center"><StatusDot tone="pending" /></span>
+          <span className="min-w-0 break-words text-foreground">{problem.text}</span>
+        </p>
+        <GitlabSignIn
+          host={host}
+          onAgain={() => again.mutate()}
+          onDone={() => {
+            again.mutate()
+            void queryClient.invalidateQueries({ queryKey: queryKeys.health })
+            void queryClient.invalidateQueries({ queryKey: queryKeys.githubAll() })
+          }}
+        />
+      </div>
+    )
+  }
   return (
     <div data-slot="code-host-check" data-state={problem?.code ?? 'error'} className="flex flex-col gap-2 text-ui">
       <div className="flex items-start gap-2">
