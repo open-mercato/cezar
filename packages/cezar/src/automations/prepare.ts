@@ -15,6 +15,8 @@ import {
   PREPARE_OUTPUT_DEFAULT_KB,
   PREPARE_OUTPUT_MAX_KB,
   PREPARE_TIMEOUT_DEFAULT_SEC,
+  prepareItemProject,
+  prepareItems,
   prepareJsonValue,
   prepareStartsAgent,
   prepareVerdict,
@@ -23,6 +25,8 @@ import {
   type AutomationScriptFilesResponse,
   type AutomationScriptSummary,
   type PrepareInput,
+  type PrepareItem,
+  type PrepareRepo,
   type PrepareVerdict,
   type PreparePin,
 } from '@open-mercato/cezar-contract';
@@ -330,6 +334,8 @@ export function prepareEnv(options: {
   replay?: boolean;
   /** Another copy of the store: a test run of a draft or an older version. */
   scriptsDir?: string;
+  /** A one-run routine's repo list (`prepare.runsIn: 'once'`), as JSON. */
+  projects?: string;
 }): NodeJS.ProcessEnv {
   return {
     ...buildCheckEnv(process.env),
@@ -345,6 +351,7 @@ export function prepareEnv(options: {
     ...(options.projectId ? { CEZ_PROJECT_ID: options.projectId } : {}),
     ...(options.apiUrl ? { CEZ_API_URL: options.apiUrl } : {}),
     ...(options.replay ? { CEZ_REPLAY: '1' } : {}),
+    ...(options.projects ? { CEZ_PROJECTS: options.projects } : {}),
   };
 }
 
@@ -758,6 +765,8 @@ export function createPrepareExecutor(options: {
   apiUrl?: () => string | undefined;
   /** Another covered project's place; undefined when it is gone or not registered. */
   resolveProject?: (projectId: string) => Promise<PrepareProjectPlace | undefined>;
+  /** A checkout's forge identity: its base remote's `owner/name` for `CEZ_PROJECTS`, its other remotes and their hosts. */
+  repoOf?: (root: string) => Promise<Omit<PrepareRepo, 'id'> | undefined>;
 }): import('./schedule-runner.ts').PrepareExecutor {
   const runLeg = async (
     definition: Parameters<import('./schedule-runner.ts').PrepareExecutor>[0],
@@ -767,6 +776,7 @@ export function createPrepareExecutor(options: {
     pins: AutomationPrepare['pins'],
     projectId: string | undefined,
     signal: AbortSignal | undefined,
+    projects?: string,
   ): Promise<import('./schedule-runner.ts').PrepareRound> => {
     const prepare = { ...definition.prepare!, pins };
     const placed = await preparePlace(place.root, place.dataDir, prepare.cwd, place.baseRef);
@@ -789,6 +799,7 @@ export function createPrepareExecutor(options: {
           projectDir: place.root,
           stateDir: prepareStateDir(place.dataDir, definition.id),
           ...(projectId ?? options.projectId ? { projectId: projectId ?? options.projectId } : {}),
+          ...(projects ? { projects } : {}),
           ...(options.apiUrl?.() ?? process.env.CEZ_API_URL ? { apiUrl: options.apiUrl?.() ?? process.env.CEZ_API_URL } : {}),
         }),
       });
@@ -806,6 +817,22 @@ export function createPrepareExecutor(options: {
     if (!prepare.fanOut) return runLeg(definition, occurrence, state, home, prepare.pins, options.projectId, signal);
     const homeId = options.projectId ?? definition.projects?.[0] ?? '';
     const projects = definition.projects?.length ? definition.projects : [homeId];
+    if (prepare.runsIn === 'once') {
+      const repos: PrepareRepo[] = [];
+      const unavailable = new Set<string>();
+      for (const projectId of projects) {
+        let place: PrepareProjectPlace | undefined;
+        try { place = projectId === homeId ? home : await options.resolveProject?.(projectId); }
+        catch { place = undefined; }
+        if (!place) unavailable.add(projectId);
+        const forge = place ? await options.repoOf?.(place.root).catch(() => undefined) : undefined;
+        repos.push({ id: projectId, ...forge });
+      }
+      // The script sees each repo's id and base `owner/name`; forks and hosts only help routing.
+      const listed = repos.map(({ id, repo }) => ({ id, ...(repo ? { repo } : {}) }));
+      const round = await runLeg(definition, occurrence, state, home, prepare.pins, homeId, signal, JSON.stringify(listed));
+      return round.kind === 'ran' ? routeItems(round.outcome, homeId, repos, unavailable) : round;
+    }
     const legs: import('./schedule-runner.ts').PrepareLeg[] = [];
     for (const projectId of projects) {
       signal?.throwIfAborted();
@@ -826,6 +853,30 @@ export function createPrepareExecutor(options: {
     }
     return { kind: 'items', legs };
   };
+}
+
+/**
+ * A one-run round split into one leg per repo: each gets the items that name it, so the runner starts
+ * them there and dedupes them per repo. Items naming no listed repo are `skipped`. A failed run is
+ * the storing project's leg alone, so it counts as a failed round once. An `unavailable` repo's leg
+ * fails, so its "start from now" baseline waits for a round it really took part in.
+ */
+export function routeItems(outcome: PrepareOutcome, homeId: string, repos: readonly PrepareRepo[], unavailable: ReadonlySet<string> = new Set()): Extract<import('./schedule-runner.ts').PrepareRound, { kind: 'items' }> {
+  if (outcome.verdict === 'failed') return { kind: 'items', legs: [{ projectId: homeId, outcome }] };
+  const byProject = new Map<string, unknown[]>(repos.map((repo) => [repo.id, []]));
+  const skipped: PrepareItem[] = [];
+  for (const item of outcome.verdict === 'work' ? prepareItems(outcome.context.json) : []) {
+    const projectId = prepareItemProject(item, repos, homeId);
+    if (projectId) byProject.get(projectId)!.push(item.data);
+    else skipped.push(item);
+  }
+  const legs = repos.map((repo): import('./schedule-runner.ts').PrepareLeg => {
+    if (unavailable.has(repo.id)) return { projectId: repo.id, error: 'This project is not available on this computer.' };
+    const json = byProject.get(repo.id)!;
+    const verdict = json.length ? 'work' as const : 'nothing' as const;
+    return { projectId: repo.id, outcome: { ...outcome, verdict, context: { ...outcome.context, verdict, json } } };
+  });
+  return { kind: 'items', legs, ...(skipped.length ? { skipped } : {}) };
 }
 
 /** The ref a `cwd: 'worktree'` script runs at: where a new task would fork from. */
