@@ -191,10 +191,13 @@ committed and posts the commands on the original PR. Never merge the draft as is
 
 Every night at **03:17 UTC**, [`nightly.yml`](../.github/workflows/nightly.yml)
 confirms that `main`'s tip already passed [`ci.yml`](../.github/workflows/ci.yml)
-(polling up to 15 minutes if that commit's CI run is still in flight, and
-skipping cleanly with a summary if it failed, was superseded, or never ran),
-builds and stamps the package, runs the packaged-CLI E2E suite
-(`npm run test:package`), and publishes under the `nightly` dist-tag. The
+(polling up to 15 minutes if that commit's CI run is still in flight), builds
+and stamps the package, runs the packaged-CLI E2E suite (`npm run test:package`),
+and publishes under the `nightly` dist-tag. If `ci.yml` for that commit failed,
+was cancelled/superseded, is missing, or timed out, the workflow fails with a
+"Nightly NOT published" summary and a link to the CI run — the only skip that
+stays green is a run where `main` has had no commits in the last 24 hours
+(without `force`), which still states plainly that nothing was published. The
 calendar-drift trade-off (a previously green commit turning red later) is
 accepted because `test:package` still runs against a fresh build:
 

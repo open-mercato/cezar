@@ -77,16 +77,16 @@ export function canProposeMerge(status: ReferenceStatus | undefined, mergePropos
 }
 
 /**
- * A branch row's Propose merge, beside its PR chip: puts the PR's merge card in the manager chat through
- * `cez manager merge`'s route and shows it. It never merges and needs no signature or task computer;
- * approving the card merges. A waiting card is reused, and Wait for checks still holds it back.
+ * A branch row's Propose merge, beside its PR chip: files the PR's merge card under this goal through
+ * `cez manager merge`'s route, where it docks by the reply box; the page never navigates. It never merges
+ * and needs no signature or task computer; approving the card merges. A waiting card is reused (moved into
+ * this goal), and Wait for checks still holds it back.
  */
-export function GoalBranchProposeMerge({ task, status, workspaceId, goalId, onGoToMessage }: {
+export function GoalBranchProposeMerge({ task, status, workspaceId, goalId }: {
   task: GoalTask
   status?: ReferenceStatus | undefined
   workspaceId: string
   goalId: string
-  onGoToMessage?: ((messageId: string) => void) | undefined
 }) {
   const entry = useReferenceStatus('PR', task.prNumber, task.projectId)
   const goal = useGoalDetail(workspaceId, goalId).data?.goal
@@ -102,9 +102,8 @@ export function GoalBranchProposeMerge({ task, status, workspaceId, goalId, onGo
         toast(`Checks are still running on #${number}: its merge card comes once they finish.`)
         return
       }
-      // The card is the whole outcome: show it in the chat.
-      onGoToMessage?.(result.actionId)
-      toast(`Merge card for #${number} is in the chat.`)
+      // Filed under this goal, the card docks by its reply box: the user stays where they clicked.
+      toast(`Merge card for #${number} is waiting by this goal’s reply box.`)
     } catch (error) {
       toast(`Couldn’t propose merging #${number}: ${(error instanceof Error ? error.message : String(error)).replace(/[.\s]+$/, '')}.`, { tone: 'danger' })
     } finally {
@@ -118,7 +117,7 @@ export function GoalBranchProposeMerge({ task, status, workspaceId, goalId, onGo
       size="sm"
       data-slot="goal-branch-propose-merge"
       disabled={sending}
-      title="Adds a merge card to the chat"
+      title="Adds a merge card to this goal"
       className="h-7 shrink-0 bg-background px-2 text-label"
       onClick={() => void propose()}
     >

@@ -479,6 +479,7 @@ export function computeAutomationCost(input: ComputeAutomationCostInput): Automa
     // No gate round has started the agent yet, but the agent version's own runs are in the history.
     ...(gated && !perRunRows.length && defLogs.some((row) => Boolean(runOf(row)) && !gateRow(row)) ? { agentRunsBeforeScript: true as const } : {}),
     perWeek,
+    runsThisWeek: runsIn7d,
     signal,
     trend: {
       weeks: weekPoints,

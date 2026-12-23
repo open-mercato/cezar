@@ -165,6 +165,21 @@ describe('routine read model & goal projections', () => {
     expect(sweep?.runs.find((run) => run.id === 'run:started-run')).not.toHaveProperty('queueWaitReason');
   });
 
+  it('a run reads its task’s live state, a script-first launch included', () => {
+    const now = new Date('2026-12-01T12:00:00.000Z');
+    const store = AutomationStore.open(dataDir, { now: () => now });
+    store.create({ name: 'Sample sweep', kind: 'schedule', enabled: true, schedule: { type: 'daily', hour: 5 }, task: { prompt: 'Sweep' } }, 'sweep');
+    store.appendLog({ automationId: 'sweep', revision: 1, result: 'launched', runId: 'agent-run', reason: 'Started a task' });
+    store.appendLog({ automationId: 'sweep', revision: 1, result: 'launched', runId: 'script-run', reason: 'Started a task. The script found work.', script: { verdict: 'work', exitCode: 0, durationMs: 40, agentStarted: true } });
+    const build = (status: 'queued' | 'running' | 'done') => buildWorkspaceRoutines({
+      manager: makeManager(), goals: [], messages: [], now,
+      projects: [{ projectId: 'p1', dataDir, runs: [makeRun({ id: 'agent-run', status }), makeRun({ id: 'script-run', status })] }],
+    }).find((routine) => routine.id === 'automation:p1:sweep')?.runs.map((run) => run.outcome);
+    expect(build('queued')).toEqual(['queued', 'queued']);
+    expect(build('running')).toEqual(['running', 'running']);
+    expect(build('done')).toEqual(['done', 'done']);
+  });
+
   it('a finished run carries when its task finished; a running one does not', () => {
     const now = new Date('2026-12-01T12:00:00.000Z');
     const store = AutomationStore.open(dataDir, { now: () => now });
@@ -179,6 +194,39 @@ describe('routine read model & goal projections', () => {
     const sweep = routines.find((routine) => routine.id === 'automation:p1:sweep');
     expect(sweep?.runs.find((run) => run.id === 'run:done-run')).toMatchObject({ finishedAt: '2026-12-01T11:06:00.000Z' });
     expect(sweep?.runs.find((run) => run.id === 'run:live-run')).not.toHaveProperty('finishedAt');
+  });
+
+  it('a parked run is its manager’s, its own Next step ask included, and needs the user only once a chat card asks them (#3090)', () => {
+    const now = new Date('2026-12-01T12:00:00.000Z');
+    const store = AutomationStore.open(dataDir, { now: () => now });
+    store.create({ name: 'Sample sweep', kind: 'schedule', enabled: true, schedule: { type: 'daily', hour: 5 }, task: { prompt: 'Sweep' } }, 'sweep');
+    for (const id of ['with-manager', 'own-card', 'chat-card', 'answered-card']) store.appendLog({ automationId: 'sweep', revision: 1, result: 'launched', runId: id, reason: 'Started a task' });
+    const question = { header: 'Next step', question: 'How should the sample task go on?', options: [{ label: 'A' }, { label: 'B' }] };
+    const nextStep = { requestId: 'q1', cardId: 'cezar-next-step', askedAt: now.toISOString(), questions: [question] };
+    const runs = [
+      makeRun({ id: 'with-manager', status: 'waiting', title: 'Sample parked task' }),
+      // #3090's park: the task's own Next step card, followed by its manager.
+      makeRun({ id: 'own-card', status: 'waiting', askParked: true, asks: [nextStep] } as Partial<RunRecord>),
+      makeRun({ id: 'chat-card', status: 'waiting', askParked: true, asks: [nextStep] } as Partial<RunRecord>),
+      makeRun({ id: 'answered-card', status: 'waiting' }),
+    ];
+    const card = (id: string, runId: string, extra: Partial<ManagerMessage> = {}) => ({
+      id, kind: 'assistant', seq: 1, at: now.toISOString(), text: 'Sample card.', streaming: false, commands: [],
+      // As postTaskEvent copies it: `about` names the task and its ask.
+      ask: { about: [{ task: `p1/${runId}`, ask: 'cezar-next-step' }], questions: [question] }, ...extra,
+    } as ManagerMessage);
+    const routines = buildWorkspaceRoutines({
+      manager: makeManager(), goals: [], messages: [], projects: [{ projectId: 'p1', dataDir, runs }], now,
+      cardMessages: () => [card('c1', 'chat-card'), card('c2', 'answered-card', { askAnswer: 'A' })],
+    });
+    const sweep = routines.find((routine) => routine.id === 'automation:p1:sweep');
+    const of = (id: string) => sweep?.runs.find((run) => run.id === `run:${id}`);
+    expect(of('with-manager')).toMatchObject({ outcome: 'waiting', waitingOn: 'manager' });
+    // The task's own ask (#3090's Next step card) is the manager's until cezar or the manager puts it in the chat.
+    expect(of('own-card')).toMatchObject({ outcome: 'waiting', waitingOn: 'manager' });
+    expect(of('chat-card')).toMatchObject({ outcome: 'waiting', waitingOn: 'you' });
+    expect(of('answered-card')).toMatchObject({ outcome: 'waiting', waitingOn: 'manager' });
+    expect(sweep?.week).toMatchObject({ runs: 4, running: 0, waiting: 4 });
   });
 
   it('a finished task run carries its result line and the fire that launched it', () => {
@@ -255,6 +303,40 @@ describe('routine read model & goal projections', () => {
     expect(wide?.target).toMatchObject({ projectIds: ['p1', 'p2'], prepareRun: 'scripts/ready-prs.sh' });
     expect(wide?.runs[0]?.destination).toMatchObject({ kind: 'task', projectId: 'p2', runId: 'item-run' });
     expect(routines.find((routine) => routine.id === 'automation:p1:old')).toMatchObject({ replacedBy: 'automation:p1:wide' });
+  });
+
+  it('puts an automation task run’s tokens on its run row, and none on a quiet check', () => {
+    const now = new Date('2026-12-01T12:00:00.000Z');
+    const store = AutomationStore.open(dataDir, { now: () => now });
+    store.create({ name: 'Sample audit', kind: 'schedule', enabled: true, schedule: { type: 'daily', hour: 5 }, task: { prompt: 'Audit' } }, 'audit');
+    store.appendLog({ automationId: 'audit', revision: 1, result: 'launched', runId: 'audit-run', reason: 'Started a task' });
+    store.appendLog({ automationId: 'audit', revision: 1, result: 'nothing-to-do', reason: 'Nothing new' });
+    const routines = buildWorkspaceRoutines({
+      manager: makeManager({ projects: ['p1'] }), goals: [], messages: [],
+      projects: [{ projectId: 'p1', dataDir, runs: [makeRun({ id: 'audit-run', title: 'Sample audit run', tokensUsed: 64_000 })] }], now,
+    });
+    const rows = routines.find((routine) => routine.id === 'automation:p1:audit')?.runs ?? [];
+    expect(rows.find((run) => run.id === 'run:audit-run')?.tokensUsed).toBe(64_000);
+    expect(rows.filter((run) => run.id.startsWith('log:')).map((run) => run.tokensUsed)).toEqual([undefined]);
+  });
+
+  it('puts each job turn’s tokens on its run row, the tasks it started included', () => {
+    const now = new Date('2026-12-01T12:00:00.000Z');
+    const turn = (id: string, seq: number, extra: Partial<ManagerMessage>): ManagerMessage => ({
+      id, kind: 'assistant', seq, at: new Date(now.getTime() - seq * 3_600_000).toISOString(), turn: 'job', jobId: 'j1', jobName: 'Check',
+      text: `Sample turn ${id}.`, streaming: false, commands: [], ...extra,
+    } as ManagerMessage);
+    const routines = buildWorkspaceRoutines({
+      manager: makeManager({ projects: ['p1'] }), goals: [],
+      messages: [
+        turn('t1', 1, { tokensUsed: 40_000, jobStartedTasks: [{ projectId: 'p1', runId: 'started' }] }),
+        turn('t2', 2, { tokensUsed: 30_000 }),
+        turn('t3', 3, {}),
+      ],
+      projects: [{ projectId: 'p1', dataDir, runs: [makeRun({ id: 'started', tokensUsed: 150_000 })] }], now,
+    });
+    const job = routines.find((routine) => routine.source.kind === 'manager-job');
+    expect(job?.runs.map((run) => run.tokensUsed)).toEqual([190_000, 30_000, undefined]);
   });
 
   it('counts unique recorded results within the week across both routine sources, beyond the visible history', () => {

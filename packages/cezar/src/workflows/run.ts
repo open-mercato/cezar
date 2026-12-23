@@ -1,5 +1,6 @@
 import type { ApiKeyAccountState, QueueWaitReason, StepToolPolicy, SwitchRunAgentInput } from '@open-mercato/cezar-contract';
 import { readOnlyEnv } from '../core/read-only-env.ts';
+import { runToken } from '../core/run-token.ts';
 import { untrustedCheckEnv } from './untrusted-check-env.ts';
 import { AgentUsageHolds } from '../workspace/agent-usage-holds.ts';
 import { completionReason } from './completion-reason.ts';
@@ -56,12 +57,14 @@ import { isApiKeyAccountFailure, managedApiKeyFromEnv } from '../core/api-key-se
 import { inheritedEndpointEnvFilter, parentOnlyEnv } from '../core/agent-env.ts';
 import { apiKeyAccountState } from '../workspace/agent-api-keys.ts';
 import { isUsageExhaustion, parseUsageLimit } from '../core/usage-limit.ts';
-import { diskFullAgentErrorText } from '../disk-space.ts';
+import { diskFullAgentErrorText, diskReclaimNote, ensureDiskRoom } from '../disk-space.ts';
+import { isLowDiskRetryable, LOW_DISK_RETRY_LIMIT, lowDiskRetryAllowed, resetLowDiskRetriesOnUserTurn } from '../runs/disk-guard.ts';
 import { cloneWorktreeDeps, depsCloneNote } from '../worktree-deps.ts';
 import { accountStateHint, classifyAgentFailure, isOauthRefreshRace, transientRetryCap, transientRetryDelayMs } from '../core/agent-failure-class.ts';
 import { reportAgentError } from '../runs/agent-error-telemetry.ts';
 import { createRunner } from '../core/runner-factory.ts';
 import { GoalsStore } from '../managers/goals-store.ts';
+import { routineManagerEnv, type RoutineManager } from '../managers/routine-env.ts';
 import { isRunnerId, REASONING_EFFORT_UNSUPPORTED_ERROR, runnerSupportsReasoningEffort, type RunnerId } from '../core/agent-runner.ts';
 import { modelConflictsWithRunner, pinSurvivesRunnerSwitch } from '../core/model-presets.ts';
 import { AGENT_MODELS_LOCKED_ERROR, agentModelsLocked } from '../core/agent-model-policy.ts';
@@ -139,7 +142,7 @@ import type { QueuedMessage, RunRecord, RunStatus, RunStore, StepState } from '.
 import { matchesRunAccountBinding, runAccountBinding, selectedApiKeyBinding, switchedWorkflowAgent, taskAgentSelection, workflowAgentSwitch, type RunAccountBinding } from '../runs/agent-selection.ts';
 import { GLOBAL_INSTRUCTIONS_HEADING, LEGACY_GLOBAL_HEADINGS, readGlobalInstructions } from '../core/global-instructions.ts';
 import { instructionsConcernChecks, npmTestRunner, packageScriptReader, resolveCheckCommand, rewritableCheck, type CheckCommandResolution } from './check-instructions.ts';
-import { QUIET_WAIT_NOTES, quietWaitSettle } from '../runs/quiet-waits.ts';
+import { QUIET_WAIT_NOTES, quietWaitSettle, readOnlyRun as isReadOnlyRun } from '../runs/quiet-waits.ts';
 import { artifactsDir, authParkForAccount, FRESH_PROMPT_MAX, isIdleParked, prCheckoutDir, testCommandFile } from '../runs/store.ts';
 import { checkoutPr, existingPrCheckout, parsePrUrls, pickPr, prCheckoutPromptNote, remotePrHead, type PrCheckoutResult, type PrRef } from './pr-checkout.ts';
 import { artifactsPromptPart, scanArtifacts, watchArtifacts } from '../runs/artifacts.ts';
@@ -222,6 +225,8 @@ import { MIN_SECRET_LEN } from '../core/secret-redaction.ts';
 import { track } from '../telemetry.ts';
 import { skillLabel, taskOriginOf, workflowLabel, type TaskOrigin } from '../feature-telemetry.ts';
 import { UiEventSink } from '../runs/ui-event-sink.ts';
+import { automationIdOf, finalAssistantText } from '../managers/automation-reports.ts';
+import { isUnmarkedWait, UNMARKED_TURN_NUDGE, unmarkedTurnAsk } from './unmarked-turn.ts';
 import { outsideRelayScope } from '../relay/scope.ts';
 import type { UiEvent } from '../core/ui-events.ts';
 import {
@@ -494,6 +499,11 @@ export function appendTurnText(current: string, next: string): string {
   if (!next) return current;
   return `${current}\n${next}`;
 }
+/** What the unmarked-turn card quotes: the turn's text without any `CEZ:` protocol or control line,
+ *  read the same way for a live turn end and for the startup sweep's last message. */
+function unmarkedExcerpt(text: string): string {
+  return stripControlLines(stripTaskMarkers(turnEndMarkerText(text)));
+}
 /** Strip a trailing marker from one text event so transcripts stay free of
  *  protocol noise. Delta backends may split the marker across events — then
  *  it stays visible; detection above is unaffected. */
@@ -661,6 +671,10 @@ interface SendMessageOptions {
 interface ContinueRunOptions {
   /** The user's own Continue (the route): it answers `askRequestId`, or flags open cards as replied-in-chat. */
   reply?: { askRequestId?: string };
+  /** A direct turn (cockpit Continue, a question answer) without a manager header, not forwarded by
+   *  a manager or restarted by cezar: a fresh epoch for the low-disk retry cap. Not proof a person
+   *  typed it — a local caller hitting the route directly counts too. */
+  userTurn?: boolean;
   text?: string;
   images?: PastedContent[];
   runner?: RunnerId;
@@ -801,6 +815,11 @@ interface ActiveRun extends AgentOutputTracker {
    *  budget: any turn that ends for another reason resets it, because that turn is the proof
    *  the session is working again. See `tryCompactionContinue`. */
   compactionContinues?: number;
+  /** A managed run's unmarked turn was nudged (`UNMARKED_TURN_NUDGE`); the next one raises a card.
+   *  Reset by a user message and by any turn that ends on a marker. */
+  unmarkedNudged?: boolean;
+  /** The open native ask (codex/opencode `ask.requested`) that the next delivered message answers. */
+  nativeAskId?: string;
   /**
    * A NON-FINAL agent step emitted `CEZ:ASK` or `CEZ:MONITORING`, so the workflow
    * is parked on that step instead of advancing into its next check (#917, #1076).
@@ -1274,6 +1293,9 @@ const AUTO_RESUME_PROMPT =
   'The provider usage limit that interrupted this task has reset. Read the handoff file (CEZ_HANDOFF_FILE) to recover context, then continue the task from where you left off.';
 type AutoResumeReason = NonNullable<RunRecord['autoResumeReason']>;
 const AUTH_RECONNECTED_PROMPT = 'Your sign-in was renewed. Continue where you stopped.';
+const LOW_DISK_RETRY_NOTE = 'the disk has room again — retrying the task that was stopped for low disk space';
+const LOW_DISK_RETRY_PROMPT =
+  'This task was stopped because the disk was almost full; cezar has freed space since. Read the handoff file (CEZ_HANDOFF_FILE) if there is one, then start or continue the task from where it stopped.';
 const TRANSIENT_RETRY_PROMPT =
   'Your previous turn stopped on a temporary provider error (overloaded, unreachable or a login refresh race), not on anything in the task. Read the handoff file (CEZ_HANDOFF_FILE) to recover context, then continue the task from where you left off.';
 
@@ -1439,7 +1461,17 @@ export { GLOBAL_INSTRUCTIONS_HEADING };
 export const PROJECT_INSTRUCTIONS_HEADING =
   '## Project instructions\n\nThese apply to this project unless they conflict with the global instructions above.';
 
-const MANAGER_TASK_SYSTEM_PROMPT = 'A cezar manager started this task. Do not merge pull requests or enable automations: leave that to the user.';
+/** What records written before the unmarked-turn rule carry, so they still peel (`splitTaskRules`). */
+const LEGACY_MANAGER_TASK_SYSTEM_PROMPT = 'A cezar manager started this task. Do not merge pull requests or enable automations: leave that to the user.';
+const MANAGER_TASK_SYSTEM_PROMPT = `${LEGACY_MANAGER_TASK_SYSTEM_PROMPT} Its manager relays your questions to the user, so never end a turn waiting for a reply in this chat. End with CEZ:DONE when finished, CEZ:ASK when you need a decision or feedback (the user sees a question box and the answer comes back to you), or CEZ:MONITORING while your own downstream work runs.`;
+
+/** The manager line for a run's prompt. The relay sentence only when a manager follows the run right
+ *  now (`followed`, the probe behind the nudge and the card); otherwise, and for a dispatched subtask
+ *  (it answers to its parent task, never with Guard asks), the plain line. */
+function managerTaskRule(run: Pick<RunRecord, 'startedByManager'> | undefined, followed: boolean): string | undefined {
+  if (!run?.startedByManager) return undefined;
+  return followed ? MANAGER_TASK_SYSTEM_PROMPT : LEGACY_MANAGER_TASK_SYSTEM_PROMPT;
+}
 
 const PART_DIVIDER = '\n\n---\n\n';
 
@@ -1453,7 +1485,7 @@ function splitTaskRules(text: string): { extra: string; rules: string[] } {
   const matchers: Array<(part: string) => boolean> = [
     (part) => part === READ_ONLY_PROMPT,
     (part) => part.startsWith(LANDING_PROMPT_LEAD),
-    (part) => part === MANAGER_TASK_SYSTEM_PROMPT,
+    (part) => part === MANAGER_TASK_SYSTEM_PROMPT || part === LEGACY_MANAGER_TASK_SYSTEM_PROMPT,
   ];
   let extra = text;
   const rules: string[] = [];
@@ -1939,6 +1971,8 @@ export class RunManager {
    *  from the record rather than losing the wait. Runs here are `failed` and therefore NOT in
    *  `active`, which is why the timer cannot live on an `ActiveRun` like the monitoring one. */
   private readonly autoResumeTimers = new Map<string, NodeJS.Timeout>();
+  /** The low-disk retry attempt already announced per run (`makeDiskRoom`). */
+  private readonly lowDiskRetryNoted = new Map<string, number>();
   /** Hold-expiry wakeups for accounts a fallback moved away from. */
   private readonly holdTimers = new Set<NodeJS.Timeout>();
   private readonly holdDeadlines = new Set<number>();
@@ -1967,6 +2001,9 @@ export class RunManager {
 
   /** `.ai/cezar` — where the per-task handoff files and todos.json live. */
   private readonly dataDir: string;
+  /** Whether a manager follows a run; set by the server once the manager engine is wired. */
+  private followedProbe: ((runId: string) => boolean) | undefined;
+  private routineManagerProbe: ((run: RunRecord) => RoutineManager | undefined) | undefined;
 
   /** Runs currently being paused by the memory guard, with the error they settle with — dedupes
    *  the ~2 s samples so one breach triggers one pause, not a burst. Cleared in dropActive when the
@@ -2314,12 +2351,19 @@ export class RunManager {
    *  write-probed here, on the last common path before a spawn, so an unusable
    *  temp directory throws `AgentTempDirError` at the caller rather than
    *  turning into empty command output inside a running agent. */
-  private agentEnv(runId: string, generateFollowups = true): Record<string, string> {
+  private agentEnv(runId: string, generateFollowups = true, options: { routine?: boolean } = {}): Record<string, string> {
     const dispatch = this.dispatchOf(runId);
     const authorized = this.dispatchAuthorized(runId);
     // Shared transport still serves automations, tracker mediation (restored below), and reports.
     const needsDispatchTransport = this.dispatchReachable() && (authorized || Boolean(dispatch?.parentRunId));
-    const apiUrl = needsDispatchTransport || automationsReachable() ? process.env.CEZ_API_URL : undefined;
+    // Only an agent step answers to the routine's manager: naming and auto-land checks never call it.
+    const routine = options.routine === false ? undefined : this.routineManagerOf(runId);
+    // The routine's token stays out of the transcript, like a tracker capability.
+    if (routine?.token) this.store.registerRunSecrets(runId, [routine.token]);
+    // So is the run's own token (core/run-token.ts), without making the run look like it holds credentials.
+    const ownToken = runToken(runId);
+    this.store.registerRunInternalSecret(runId, ownToken);
+    const apiUrl = needsDispatchTransport || automationsReachable() || routine ? process.env.CEZ_API_URL : undefined;
     // The tree dir is otherwise made on the first child dispatch; `--add-dir` of a missing path
     // kills Claude/Antigravity at spawn (#1485). Best-effort, like the rest of this env.
     const tree = dispatch ? treeDir(this.dataDir, dispatch.rootRunId) : undefined;
@@ -2330,10 +2374,13 @@ export class RunManager {
         /* a read-only data dir degrades to today's behavior */
       }
     }
+    const heavy = heavyShimEnv({ runId });
     return {
       CEZ_HANDOFF_FILE: handoffPath(this.dataDir, runId),
       ...(process.env.CEZ_HANDOFF_SOCKET ? { CEZ_HANDOFF_SOCKET: '' } : {}), // Clear a parent task's writer.
       CEZ_TASK_ID: runId,
+      // Proves this run to the cockpit; `x-cez-run` alone is only a name (core/run-token.ts).
+      CEZ_RUN_TOKEN: ownToken,
       // Who may reap this agent later: this home and this cezar process only (task-processes.ts).
       ...taskProcessTags(process.env, runId),
       CEZ_TODOS_FILE: generateFollowups ? todosPath(this.dataDir) : '',
@@ -2354,8 +2401,26 @@ export class RunManager {
       // The tree directory — brief, notes, inbox — for a run in a dispatch tree only.
       ...(tree ? { CEZ_TREE_DIR: tree } : {}),
       // Installs, builds and test runners an agent starts wait for a machine-wide heavy slot.
-      ...heavyShimEnv({ runId }),
+      ...heavy,
+      // A routine's agent answers to the manager it serves, like that manager's job turn.
+      ...(routine ? routineManagerEnv(routine, heavy.PATH ?? process.env.PATH) : {}),
     };
+  }
+
+  /** The manager a routine run serves (server wiring), or nothing; a failing probe is nothing. */
+  private routineManagerOf(runId: string): RoutineManager | undefined {
+    const run = this.store.getRun(runId);
+    if (!run || !this.routineManagerProbe) return undefined;
+    try {
+      return this.routineManagerProbe(run);
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Server wiring: names the manager a routine run serves, so its agent can call `cez-manager`. */
+  setRoutineManagerProbe(probe: ((run: RunRecord) => RoutineManager | undefined) | undefined): void {
+    this.routineManagerProbe = probe;
   }
 
   private closeHandoffWriter(runId: string): void {
@@ -2556,7 +2621,7 @@ export class RunManager {
     }
     return {
       env: {
-        ...this.agentEnv(runId, options.generateFollowups), ...resolved.env, ...trackerEnv,
+        ...this.agentEnv(runId, options.generateFollowups, { routine: !options.namingOnly }), ...resolved.env, ...trackerEnv,
         ...(publication?.hasManagedCredentials ? { CEZ_HANDOFF_SOCKET: handoffWriter?.address ?? 'unavailable' } : {}),
       },
       ...(trackerContext ? { trackerContext } : {}),
@@ -6137,6 +6202,81 @@ export class RunManager {
     return resumed;
   }
 
+  /**
+   * The disk has room again (the disk guard, runs/disk-guard.ts): retry every run a low-disk
+   * refusal stopped — failed, not archived, within a week — on its own branch, under
+   * `maxParallel`. A run with an agent session is Continued; one refused before its first
+   * session (often before its worktree existed) goes back to the queue whole, as startup
+   * recovery does, so it never runs in the repository root. At most `LOW_DISK_RETRY_LIMIT`
+   * times per run (`lowDiskRetries`, persisted), so a task that fills the disk itself does not
+   * loop; a dispatched child is never retried, since its parent already heard it failed.
+   */
+  async retryLowDiskRefused(now = Date.now()): Promise<number> {
+    if (this.disposed) return 0;
+    this.pruneLowDiskRetryNoted(now);
+    let retried = 0;
+    for (const run of this.store.listRuns()) {
+      if (!isLowDiskRetryable(run, now) || this.active.has(run.id) || this.starting.has(run.id)) continue;
+      // Spent only on a retry that starts: a refused Continue keeps its turn for the next pass.
+      const spend = () => this.store.updateRun(run.id, { lowDiskRetries: (run.lowDiskRetries ?? 0) + 1 });
+      if (!run.steps.some((step) => step.sessionId)) {
+        spend();
+        for (const step of run.steps) {
+          if (step.status !== 'pending' && step.status !== 'done') this.store.updateStep(run.id, step.id, { status: 'pending' });
+        }
+        this.store.updateRun(run.id, { status: 'queued', error: undefined, finishedAt: undefined, startedAt: undefined, currentStepId: undefined });
+        const requeued = this.store.getRun(run.id);
+        if (requeued) await this.reviveQueuedRun(requeued, LOW_DISK_RETRY_NOTE);
+        retried++;
+        continue;
+      }
+      const continued = this.continueRun(run.id, { text: LOW_DISK_RETRY_PROMPT }, true);
+      if (!continued.ok) {
+        this.store.appendEvent(run.id, { type: 'note', message: `automatic retry after freeing disk could not start — ${continued.error ?? 'unknown'}` });
+        continue;
+      }
+      spend();
+      this.store.appendEvent(run.id, { type: 'note', message: LOW_DISK_RETRY_NOTE });
+      retried++;
+    }
+    if (retried > 0) void this.pump();
+    return retried;
+  }
+
+  /** Forget announced retries of runs that are gone, archived, settled otherwise, or past their
+   *  retry window or cap — only a refused run awaiting its retry needs the entry. */
+  private pruneLowDiskRetryNoted(now = Date.now()): void {
+    for (const runId of this.lowDiskRetryNoted.keys()) {
+      const run = this.store.getRun(runId);
+      // A live run may be between its two checks of one refusal: its entry still dedupes the note.
+      if (this.active.has(runId) || this.starting.has(runId)) continue;
+      if (!run || !isLowDiskRetryable(run, now)) this.lowDiskRetryNoted.delete(runId);
+    }
+  }
+
+  /** Below the disk floor, reclaim finished worktrees before this run is refused for it, and say
+   *  so in its history (disk-space.ts `ensureDiskRoom`). Never throws. */
+  private async makeDiskRoom(runId: string, path: string | undefined): Promise<void> {
+    if (!path) return;
+    await ensureDiskRoom(path, {
+      onReclaimed: (reclaim) => this.store.appendEvent(runId, { type: 'note', message: diskReclaimNote(reclaim) }),
+      // About to be refused: say whether it comes back on its own, only when it really will.
+      onStillShort: () => {
+        const run = this.store.getRun(runId);
+        if (!run || !lowDiskRetryAllowed(run)) return;
+        const attempt = (run.lowDiskRetries ?? 0) + 1;
+        // Worktree creation and the step launch both check before one refusal: note it once.
+        if (this.lowDiskRetryNoted.get(runId) === attempt) return;
+        this.pruneLowDiskRetryNoted();
+        this.lowDiskRetryNoted.set(runId, attempt);
+        this.store.appendEvent(runId, {
+          type: 'note',
+          message: `cezar retries this task once the disk has room again (automatic retry ${attempt} of ${LOW_DISK_RETRY_LIMIT})`,
+        });
+      },
+    }).catch(() => undefined);
+  }
+
   /** Retire a pending resume — timer, deadline and counter. The counter goes too because every
    *  caller is a fresh epoch: a human Continue, or a resume that re-stamps its own count. */
   private clearAutoResume(runId: string): void {
@@ -6967,6 +7107,14 @@ export class RunManager {
       if (!options.replyNoted) this.noteAskReply(runId, messageText(content), options.askRequestId);
       const state = this.active.get(runId);
       if (state) {
+        // Whatever reached the session answered the native ask, card or not.
+        if (state.nativeAskId) {
+          const answered = state.nativeAskId;
+          state.nativeAskId = undefined;
+          const answer = messageText(content).trim();
+          this.store.closeTaskAsks(runId, (ask) => ask.requestId === answered && !ask.closed, { reason: 'answered', at: new Date().toISOString(), ...(answer ? { answer } : {}) });
+        }
+        state.unmarkedNudged = false;
         state.monitoringWakeups = 0;
         // A human message is attention: the run gets fresh breaker and supervised allowances,
         // as the empty-turn breaker's park note promises.
@@ -7459,6 +7607,7 @@ export class RunManager {
     internal: { freshSessionAllowed?: boolean } = {},
   ): { ok: boolean; error?: string } {
     const result = this.startContinuation(runId, opts, deferForCapacity, internal);
+    if (result.ok && resetLowDiskRetriesOnUserTurn(this.store, runId, opts.userTurn)) this.lowDiskRetryNoted.delete(runId);
     // Recorded only once accepted (a refused Continue answers nothing), and still before the
     // continuation's opening prompt lists the open cards: that prompt is built after its awaits.
     if (result.ok && opts.reply) this.noteAskReply(runId, opts.text ?? '', opts.reply.askRequestId);
@@ -8178,6 +8327,8 @@ export class RunManager {
         // neither leave a stale streak behind nor hide an empty turn from it.
         const turnWasEmpty = turnText.trim() === '' && !turnHadToolCall;
         state.emptyTurnStreak = turnWasEmpty ? (state.emptyTurnStreak ?? 0) + 1 : 0;
+        const endedText = turnText;
+        if (done || ask || monitoring || dispatchTurn.dispatched) state.unmarkedNudged = false;
         turnText = '';
         turnHadToolCall = false;
         for (const note of askNotes) this.store.appendEvent(runId, { type: 'note', ...note, stepId });
@@ -8214,7 +8365,12 @@ export class RunManager {
           !nudged && compacted && Boolean(sessionOpen)
             ? this.tryCompactionContinue(runId, state, stepId, { markerless, dispatchTurn })
             : false;
-        const autoContinued = nudged || compactionContinued;
+        // A managed run never waits on prose: nudge once, then park on a card the manager relays.
+        const unmarked =
+          sessionOpen && !nudged && !compactionContinued && !ask && !monitoring && !dispatchTurn.overBudget
+            ? this.settleUnmarkedTurn(runId, state, stepId, endedText)
+            : { continued: false, ask: null };
+        const autoContinued = nudged || compactionContinued || unmarked.continued;
         if (sessionOpen) {
           if (!autoContinued) {
             // `CEZ:ASK` → park `waiting` (attention) AND surface the structured
@@ -8222,8 +8378,9 @@ export class RunManager {
             // `running`/`activity:'monitoring'` (#490). Both share the waiting
             // lifecycle (free the slot), while only plain waiting keeps the idle timer. Monitoring is
             // checked before the autonomous nudge, so it remains non-attention.
-            const attentionRequest = ask ? this.recordAsk(runId, sink, ask) : undefined;
-            if (ask) {
+            const parkAsk = ask ?? unmarked.ask;
+            const attentionRequest = parkAsk ? this.recordAsk(runId, sink, parkAsk) : undefined;
+            if (parkAsk) {
               state.askPark = 'waiting';
               state.monitorHandoff = false;
             }
@@ -8236,7 +8393,7 @@ export class RunManager {
               this.clearIdleTimer(state);
               this.armMonitoringWakeTimer(runId, state);
             } else {
-              this.store.updateRun(runId, { status: 'waiting', activity: undefined, askParked: ask ? true : undefined, attentionRequest });
+              this.store.updateRun(runId, { status: 'waiting', activity: undefined, askParked: parkAsk ? true : undefined, attentionRequest });
               this.store.updateStep(runId, stepId, { status: 'waiting' });
               this.leaveMonitoring(runId);
               this.clearMonitoringWakeTimer(state, runId);
@@ -8265,7 +8422,9 @@ export class RunManager {
           `turn complete — status=${
             compactionContinued
               ? 'running (context compacted, continuing)'
-              : autoContinued
+              : unmarked.continued
+                ? 'running (asked to finish or raise a question)'
+                : autoContinued
                 ? 'running (autonomous nudge)'
                 : monitoring
                   ? 'monitoring'
@@ -8470,6 +8629,7 @@ export class RunManager {
     // persisted the user's original text, and the transcript must keep showing that.
     const continueSkills = await this.provisionTaskSkills(state, { slash: leadingSlashSkillName(prompt), text: prompt });
     const recordedPrompt = this.dispatchExtraPrompt(runId, await this.refreshedExtraPrompt(runId, record?.systemPrompt));
+    await this.makeDiskRoom(runId, state.cwd);
     // Preparation awaits can outlive consent or this state's ownership. Revalidate after
     // the last await, before consuming inbox messages or opening a provider session.
     if (this.disposed || state.cancelled || this.active.get(runId) !== state) {
@@ -8784,7 +8944,7 @@ export class RunManager {
       ? original.systemPrompt
       : composeSystemPrompt(
         resolveExtraSystemPrompt(input.systemPrompt, config.systemPrompt, (await loadWorkspaceConfig().catch(() => null))?.systemPrompt),
-        this.store.getRun(runId)?.startedByManager ? MANAGER_TASK_SYSTEM_PROMPT : undefined,
+        managerTaskRule(this.store.getRun(runId), this.isManagedRunId(runId)),
         state.autoLand ? landingPromptPart(state.autoLand.baseLabel, state.autoLand.checks, state.autonomous === true) : undefined,
         state.readOnly ? READ_ONLY_PROMPT : undefined,
       ) || undefined;
@@ -8901,6 +9061,12 @@ export class RunManager {
             emit({ type: 'note', message }),
           ));
         // The wait can last the namer's whole timeout; a Cancel during it must not fork.
+        if (state.cancelled) {
+          this.dropActive(runId, state);
+          return;
+        }
+        await this.makeDiskRoom(runId, this.repoRoot);
+        // The reclaim pass can take a while; a Cancel during it must not fork either.
         if (state.cancelled) {
           this.dropActive(runId, state);
           return;
@@ -10560,11 +10726,11 @@ export class RunManager {
    */
   private async provisionTaskSkills(
     state: ActiveRun,
-    wantedSkills: { stepSkill?: string; slash?: string; text?: string },
+    wantedSkills: { stepSkills?: readonly (string | undefined)[]; slash?: string; text?: string },
   ): Promise<TaskSkillPreparation> {
     const none = NO_TASK_SKILLS;
-    const stepSkill = wantedSkills.stepSkill?.trim() || undefined;
-    const named = [stepSkill, wantedSkills.slash].filter((name): name is string => Boolean(name));
+    const stepSkills = [...new Set((wantedSkills.stepSkills ?? []).map((name) => name?.trim()).filter((name): name is string => Boolean(name)))];
+    const named = [...stepSkills, wantedSkills.slash].filter((name): name is string => Boolean(name));
     const text = wantedSkills.text?.trim() || undefined;
     if (!named.length && !text) return none;
     const requested = requestedOpenMercatoSkills(named, text);
@@ -10614,7 +10780,7 @@ export class RunManager {
       let roots = rootsIn(catalog);
       // An unknown `/name` may be a backend command (`/compact`). An explicitly requested
       // Open Mercato skill is recognizable before its team catalog has loaded.
-      if (!roots.length && !stepSkill && !requested.length) return none;
+      if (!roots.length && !stepSkills.length && !requested.length) return none;
       const inPlace = resolvePath(state.cwd) === resolvePath(this.repoRoot);
       if (!inPlace || !roots.length) {
         // A companion (or the step skill itself) often lives only in the team repo: wait, bounded.
@@ -10633,7 +10799,7 @@ export class RunManager {
       const missingShared = missingFrom(roots, catalog);
       // Only a selected step skill can be missing: a leading `/name` that is no skill is a
       // backend's own command (`/compact`), not a miss.
-      const stepSkillMissing = Boolean(stepSkill) && !catalog.some((s) => s.name === stepSkill);
+      const stepSkillMissing = stepSkills.some((name) => !catalog.some((s) => s.name === name));
       if (!roots.length) {
         if (stepSkillMissing || missingShared.length) track('skills_provisioned', { label: 'root_not_found', value: 0 });
         return { ...none, missingShared };
@@ -10739,7 +10905,7 @@ export class RunManager {
     const rawPrompt = applyTemplate(step.prompt ?? '{{task}}', taskText);
     // Install the selected skill and its companions where the agent's own skill lookup looks.
     const provision = await this.provisionTaskSkills(state, {
-      stepSkill: step.skill,
+      stepSkills: [step.skill, ...(step.skills ?? [])],
       slash: leadingSlashSkillName(rawPrompt),
       text: rawPrompt,
     });
@@ -10749,22 +10915,25 @@ export class RunManager {
       emit({ type: 'note', stepId: step.id, message: `skills installed in the task's workspace: ${installed.join(', ')}` });
     }
     if (missingShared.length) emit(missingSharedSkillsEvent(step.id, missingShared));
-    if (step.skill) {
-      const skill = (state.skills ?? skills).find((s) => s.name === step.skill);
+    // A step may load several skills (`skill`, then `skills`): each gets its own block.
+    const prompts: string[] = [];
+    for (const name of [...new Set([step.skill, ...(step.skills ?? [])].filter((value): value is string => Boolean(value)))]) {
+      const skill = (state.skills ?? skills).find((s) => s.name === name);
       if (skill) {
         // The body alone often does not identify the selected skill. Keep its
         // name and catalog description in the normalized runner payload so a
         // numeric task such as "432" still gives the model enough context to
         // describe the work — and therefore derive a useful title (#432).
-        systemPrompt = skillSystemPrompt(skill, { runner: step.runner ?? taskBackend, args: taskText });
-      } else if (!missingShared.includes(step.skill)) {
+        prompts.push(skillSystemPrompt(skill, { runner: step.runner ?? taskBackend, args: taskText }));
+      } else if (!missingShared.includes(name)) {
         emit({
           type: 'note',
           stepId: step.id,
-          message: `skill "${step.skill}" not found in .ai/cezar/skills, .ai/skills or the team skills repo — running with the plain prompt`,
+          message: `skill "${name}" not found in .ai/cezar/skills, .ai/skills or the team skills repo — running without this skill`,
         });
       }
     }
+    if (prompts.length) systemPrompt = prompts.join('\n\n---\n\n');
 
     let userPrompt = rawPrompt;
     // A fresh run's OPENING prompt is delivered straight to `startSession`, never through
@@ -10982,6 +11151,8 @@ export class RunManager {
           if (this.store.getRun(runId)?.askParked) this.store.updateRun(runId, { askParked: undefined });
         }
         if (graphHooks?.lastTurn) graphHooks.lastTurn.text = turnText;
+        const endedText = turnText;
+        if (done || ask || monitoring || dispatchTurn.dispatched) state.unmarkedNudged = false;
         turnText = '';
         turnHadToolCall = false;
         for (const note of askNotes) emit({ type: 'note', stepId: step.id, ...note });
@@ -11027,7 +11198,12 @@ export class RunManager {
           !autoContinued && compacted && Boolean(sessionOpen)
             ? this.tryCompactionContinue(runId, state, step.id, { markerless, dispatchTurn })
             : false;
-        const continued = autoContinued || compactionContinued;
+        // A managed run never waits on prose — the twin of `runContinuation`'s call.
+        const unmarked =
+          waiting && !autoContinued && !compactionContinued && !ask && !monitoring && !dispatchTurn.overBudget
+            ? this.settleUnmarkedTurn(runId, state, step.id, endedText)
+            : { continued: false, ask: null };
+        const continued = autoContinued || compactionContinued || unmarked.continued;
         if (waiting && !continued) {
           // Turn over, session open. Either the ball is in the user's court
           // (`waiting`) — optionally with a structured `CEZ:ASK` question the
@@ -11037,14 +11213,15 @@ export class RunManager {
           // instead of raising "needs you" (#490). Lifecycle is identical: the
           // run frees its slot; only plain waiting keeps the idle timer. The autonomous nudge
           // above still wins over either.
-          const attentionRequest = ask ? this.recordAsk(runId, sink, ask) : undefined;
+          const parkAsk = ask ?? unmarked.ask;
+          const attentionRequest = parkAsk ? this.recordAsk(runId, sink, parkAsk) : undefined;
           // The final interactive step already parks at `waiting` by its own
           // lifecycle; only a non-final step needs the workflow held back, so
           // `execute` does not mark it done and run the next check (#917).
           // Inside the `!autoContinued` branch on purpose: a nudged autonomous
           // turn did not park, so it must not leave a park behind for `execute`
           // to settle.
-          if (ask) {
+          if (parkAsk) {
             state.askPark = 'waiting';
             state.monitorHandoff = false;
           }
@@ -11063,7 +11240,7 @@ export class RunManager {
               // The durable half of the park, and the only thing a restart can
               // read: without it `recover()` cannot tell this `waiting` from a
               // finished interactive session and settles it as a success.
-              askParked: ask ? true : undefined,
+              askParked: parkAsk ? true : undefined,
               attentionRequest,
             });
             this.store.updateStep(runId, step.id, { status: 'waiting' });
@@ -11114,7 +11291,9 @@ export class RunManager {
           `turn complete — status=${
             compactionContinued
               ? 'running (context compacted, continuing)'
-              : autoContinued
+              : unmarked.continued
+                ? 'running (asked to finish or raise a question)'
+                : autoContinued
                 ? 'running (autonomous nudge)'
                 : monitoring
                   ? 'monitoring'
@@ -11201,6 +11380,7 @@ export class RunManager {
     const runner = createRunner(stepBackend);
     const stepMcp = stepPrivateMcp ? await this.privateMcpForLaunch(stepBackend, onEvent) : [];
     const stepExtraPrompt = this.dispatchExtraPrompt(runId, await this.refreshedExtraPrompt(runId, extraSystemPrompt));
+    await this.makeDiskRoom(runId, state.cwd);
     this.clearTestCommandRecord(runId);
     let session: AgentSession;
     state.currentStepId = step.id;
@@ -11409,9 +11589,29 @@ export class RunManager {
     this.leaveMonitoring(runId);
     this.clearMonitoringWakeTimer(state, runId);
     this.waiting.add(runId);
-    this.store.updateRun(runId, { status: 'waiting', activity: undefined, attentionRequest: this.recordAttention(event.requestId, event.questions) });
+    const attentionRequest = this.recordAttention(event.requestId, event.questions);
+    // A native ask is a question card like `CEZ:ASK`: recorded, so a manager relays it by id and
+    // the Questions inbox lists it. The next delivered message is its answer (`sendMessage`).
+    // A permission prompt is not: a relayed answer could grant "Always allow" with no human.
+    if (event.source !== 'permission') this.recordNativeAsk(runId, state, event, attentionRequest.askedAt);
+    this.store.updateRun(runId, { status: 'waiting', activity: undefined, attentionRequest });
     if (state.currentStepId) this.store.updateStep(runId, state.currentStepId, { status: 'waiting' });
     this.releaseSlot();
+  }
+
+  private recordNativeAsk(runId: string, state: ActiveRun, event: Extract<UiEvent, { type: 'ask.requested' }>, askedAt: string): void {
+    state.nativeAskId = event.requestId;
+    this.store.recordTaskAsk(runId, {
+      requestId: event.requestId,
+      askedAt,
+      questions: event.questions.map((question) => ({
+        ...(question.id ? { id: question.id } : {}),
+        header: question.header,
+        question: question.question,
+        ...(question.multiSelect ? { multiSelect: true } : {}),
+        options: question.options.map((option) => ({ label: option.label, ...(option.description ? { description: option.description } : {}) })),
+      })),
+    });
   }
 
   /** Persist the invocation checkpoint before launching a runner. A throw or
@@ -11938,7 +12138,7 @@ export class RunManager {
       type: 'note',
       message: `auto-land — committing, rebasing${policy.checks.length ? ', running required checks' : ''} and pushing`,
     });
-    const env = { ...process.env, ...this.agentEnv(runId) };
+    const env = { ...process.env, ...this.agentEnv(runId, true, { routine: false }) };
     const outcome = await landInPlace(this.repoRoot, {
       // From the staged change itself: the title names the first request and goes stale.
       describe: async (staged) => {
@@ -11997,7 +12197,7 @@ export class RunManager {
   /** The waiting park of an interactive auto-land run with changes: the session and the
    *  working-tree lease stay, so the user can review, send corrections, or Finish to land. */
   private parkForReview(runId: string, state: ActiveRun, stepId: string | undefined): void {
-    this.store.updateRun(runId, { status: 'waiting', activity: undefined });
+    this.store.updateRun(runId, { status: 'waiting', activity: undefined, reviewParked: true });
     if (stepId) this.store.updateStep(runId, stepId, { status: 'waiting' });
     this.leaveMonitoring(runId);
     this.clearMonitoringWakeTimer(state, runId);
@@ -12663,6 +12863,105 @@ export class RunManager {
       message: `context was compacted mid-task — continuing on the same thread (${state.compactionContinues}/${MAX_COMPACTION_CONTINUES})`,
     });
     return true;
+  }
+
+  /**
+   * Whether a manager follows this run right now, so its chat has no reader. Followed means the
+   * server's probe says so (managers on, a follow on the run or its root); `startedByManager`
+   * alone is not enough (an unfollowed task, `CEZ_MANAGERS=0`, a headless run). A dispatched
+   * subtask answers to its parent task, never to the manager.
+   */
+  private isManagedRun(run: RunRecord): boolean {
+    if (run.dispatch?.parentRunId !== undefined || isReadOnlyRun(run)) return false;
+    try {
+      return this.followedProbe?.(run.id) === true;
+    } catch {
+      return false;
+    }
+  }
+
+  private isManagedRunId(runId: string): boolean {
+    const run = this.store.getRun(runId);
+    return run !== undefined && this.isManagedRun(run);
+  }
+
+  /** Server wiring: answers whether any manager follows the run (spec 2026-10-31-managers § Followed tasks). */
+  setFollowedProbe(probe: ((runId: string) => boolean) | undefined): void {
+    this.followedProbe = probe;
+  }
+
+  /**
+   * A managed run's turn would park `waiting` on prose alone. Both turn-end handlers call this
+   * after every marker, the autonomous nudge and the compaction continue had their say: the first
+   * time it nudges the agent to finish or ask (`continued`), the second time it hands back a card
+   * the caller parks on exactly like a `CEZ:ASK`, so the manager hears a question it can relay.
+   *
+   * Inert for a session that takes no messages (one-shot print mode, Cursor): its turn end is its
+   * end, so it settles as before instead of parking on a card. The safety brakes (continue budget,
+   * empty-turn breaker, supervised cap) skip the nudge and go straight to the card.
+   */
+  private settleUnmarkedTurn(runId: string, state: ActiveRun, stepId: string, lastText: string): { continued: boolean; ask: AskRequest | null } {
+    const none = { continued: false, ask: null };
+    const run = this.store.getRun(runId);
+    const session = state.session;
+    if (!run || !session?.open || state.cancelled || session.acceptsMessages === false || state.readOnly) return none;
+    if (!this.isManagedRun(run) && !this.isRoutineRun(run)) return none;
+    if (!state.unmarkedNudged) {
+      state.unmarkedNudged = true;
+      const supervising = this.supervisedChildCount(runId) > 0;
+      const braked = !this.hasContinueBudget(state, supervising) || (state.emptyTurnStreak ?? 0) >= MAX_CONSECUTIVE_EMPTY_TURNS;
+      if (!braked) {
+        // A session that refuses the nudge cannot take the card's answer either.
+        if (!session.sendMessage([{ type: 'text', text: UNMARKED_TURN_NUDGE }])) return none;
+        this.store.appendEvent(runId, {
+          type: 'note',
+          stepId,
+          message: `turn ended without finishing or asking — asked the agent to finish, raise a question card, or keep working (${this.spendContinue(state, supervising)})`,
+        });
+        return { continued: true, ask: null };
+      }
+    }
+    this.store.appendEvent(runId, { type: 'note', stepId, message: 'turn ended without finishing or asking — raised a question for the manager instead of waiting in the chat' });
+    return { continued: false, ask: unmarkedTurnAsk(unmarkedExcerpt(lastText)) };
+  }
+
+  /**
+   * A run a routine launched, answering to no parent task: nobody reads its chat, so its waits go to
+   * the routine's manager (the report or goal link, else the workspace connected to the project) as
+   * a card. With no manager at all the card still shows it as a question rather than a bare wait.
+   */
+  private isRoutineRun(run: RunRecord): boolean {
+    return automationIdOf(run) !== undefined && run.dispatch?.parentRunId === undefined && !isReadOnlyRun(run);
+  }
+
+  /**
+   * Tasks parked on prose before this rule existed (or before a manager followed them): each managed
+   * one gets the same question card a live unmarked turn would, so its manager hears a question it
+   * can relay and the answer resumes it. Idempotent: a wait with a card is no longer unmarked.
+   */
+  surfaceUnmarkedWaits(only?: string): number {
+    if (this.disposed || trialMode()) return 0;
+    let raised = 0;
+    const runs = only === undefined ? this.store.listRuns() : [this.store.getRun(only)].filter((run): run is RunRecord => run !== undefined);
+    for (const run of runs) {
+      if (!isUnmarkedWait(run) || (!this.isManagedRun(run) && !this.isRoutineRun(run))) continue;
+      const state = this.active.get(run.id);
+      const live = state?.session?.open === true && state.session.acceptsMessages !== false && !state.cancelled;
+      // Only a wait an answer can reach: a live session, or an idle park a message reopens.
+      if (!live && !(isIdleParked(run) && !this.active.has(run.id))) continue;
+      const ask = unmarkedTurnAsk(unmarkedExcerpt(finalAssistantText(this.dataDir, run.id) ?? ''));
+      const stepId = live ? state?.currentStepId : undefined;
+      const sink: UiEventSink = live && stepId ? this.makeUiSink(run.id, stepId) : new UiEventSink({
+        persist: (event) => this.store.appendEvent(run.id, event),
+        emitLive: (event) => this.store.emitEphemeral(run.id, event),
+      });
+      const attentionRequest = this.recordAsk(run.id, sink, ask);
+      if (live) state!.askPark = 'waiting';
+      this.store.updateRun(run.id, { attentionRequest, ...(live ? { askParked: true } : {}) });
+      this.store.appendEvent(run.id, { type: 'note', message: 'waiting without a question — raised one for the manager' });
+      raised += 1;
+    }
+    return raised;
   }
 
   private armIdleTimer(runId: string, state: ActiveRun): void {

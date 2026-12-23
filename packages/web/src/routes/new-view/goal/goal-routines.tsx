@@ -16,7 +16,7 @@ import type { ManagerSummary } from '@open-mercato/cezar-api-client'
 
 import { useNewViewPhone } from '../new-view-shell'
 import { newRoutinePath, routinePath, routinesPath, workspaceChatPath } from '../paths'
-import { attentionOf, findOverlaps, readKeptApart, type When } from '../routines-model'
+import { answeredPause, answeredPauseText, attentionOf, findOverlaps, needsYou, readKeptApart, waitingWords, type When } from '../routines-model'
 import { RowMenu, type RowMenuItem } from '../row-menu'
 import { RunNowButton } from '../run-now-button'
 import { RoutineSheet, RoutineWhen, whenText } from '../routine-detail'
@@ -26,6 +26,7 @@ import { attachSuggestions, combineCandidates, readDismissed, unlinkedRoutines, 
 import { AttachRoutinesDialog, CombineRoutinesDialog, type OutsideProject, type OutsideRoutine } from './goal-routine-dialogs'
 import { goalJobProposals, goalRoutinePrimary, goalRoutineState, lastFinishedRun, liveRun, scheduleLine, shortTime, STATE_WORDS, type GoalRoutineState, type JobProposal } from './goal-routine-model'
 import { queueWaitShort } from '@/lib/queue-wait-label'
+import { RoutineMarker, useHoverLink, useRoutineHover, useRoutineMarks } from './goal-routine-marks'
 
 /** The section's anchor: the header's loop icon scrolls here. */
 export const GOAL_ROUTINES_ID = 'goal-routines'
@@ -34,6 +35,8 @@ const DOT: Record<GoalRoutineState, string> = {
   pending: 'bg-pending',
   running: 'bg-violet animate-pulse',
   queued: 'bg-violet',
+  'with-manager': 'bg-violet',
+  'needs-you': 'bg-pending',
   paused: 'bg-soft-foreground/60',
   inactive: 'bg-soft-foreground/60',
   failed: 'bg-danger',
@@ -44,14 +47,19 @@ const BUTTON = 'inline-flex items-center gap-1 rounded-full border border-border
 
 /** This goal's routines and the jobs proposed for it that still wait for the user. */
 export function useGoalRoutines(manager: ManagerSummary, goalId: string) {
-  const { routines, loading, projects, automationsOff } = useWorkspaceRoutines(manager)
+  const { routines, pastRoutines, loading, projects, automationsOff } = useWorkspaceRoutines(manager)
   const pending = useQuery({
     queryKey: managerKeys.approvals(manager.id),
     queryFn: ({ signal }) => getPendingManagerActions(manager.id, signal),
     enabled: manager.pendingActions > 0,
   })
+  // Stable between renders: the log's markers and focus are keyed off this list.
+  const mine = useMemo(() => routines.filter((routine) => routine.goalId === goalId), [routines, goalId])
+  const past = useMemo(() => (pastRoutines ?? []).filter((routine) => routine.goalId === goalId), [pastRoutines, goalId])
   return {
-    routines: routines.filter((routine) => routine.goalId === goalId),
+    routines: mine,
+    /** Automations that left this goal: their runs stay in its thread. */
+    past,
     /** Routines in no goal: what "Add an existing routine…" offers. */
     unlinked: unlinkedRoutines(routines),
     all: routines,
@@ -358,12 +366,14 @@ function LastRunLine({ routine }: { routine: Routine }) {
   }
   const last = lastFinishedRun(routine)
   if (!last) return <p data-slot="goal-routine-last" className="text-meta text-muted-foreground">{routine.pending ? 'Nothing runs until you approve.' : 'No runs yet.'}</p>
-  const failed = last.state === 'failed'
+  const resolved = answeredPause(routine, last)
+  const failed = last.state === 'failed' && !resolved
+  const waiting = last.state === 'waiting'
   return (
     <p data-slot="goal-routine-last" className="flex min-w-0 flex-wrap gap-x-1.5 text-meta text-muted-foreground">
       <span className="shrink-0">Last run {shortTime(last.at)}:</span>
-      <span className={cn('min-w-0 truncate', failed ? 'text-danger-strong' : 'text-foreground')} title={last.why ?? last.text}>{failed ? (last.why ?? last.text) : last.text}</span>
-      <RunLink run={last} label={failed ? 'Open failed run' : 'Open task'} />
+      <span className={cn('min-w-0 truncate', failed ? 'text-danger-strong' : 'text-foreground')} title={last.why ?? last.text}>{resolved ? answeredPauseText(last) : failed ? (last.why ?? last.text) : waiting ? waitingWords(last) : last.text}</span>
+      <RunLink run={last} label={failed ? 'Open failed run' : waiting ? 'Open its task' : 'Open task'} />
     </p>
   )
 }
@@ -381,7 +391,7 @@ function History({ routine }: { routine: Routine }) {
         <ul data-slot="goal-routine-history" className="mt-1 flex flex-col gap-0.5 border-t border-border pt-1">
           {runs.map((run) => (
             <li key={run.id} className="flex min-w-0 items-center gap-2 text-xs">
-              <span aria-hidden="true" className={cn('inline-block size-1.5 shrink-0 rounded-full', run.state === 'failed' ? 'bg-danger' : run.state === 'done' ? 'bg-success' : run.state === 'running' ? 'bg-violet' : 'bg-soft-foreground/60')} />
+              <span aria-hidden="true" className={cn('inline-block size-1.5 shrink-0 rounded-full', run.state === 'failed' ? 'bg-danger' : run.state === 'done' ? 'bg-success' : run.state === 'running' ? 'bg-violet' : needsYou(run) ? 'bg-pending' : run.state === 'waiting' ? 'bg-violet/60' : 'bg-soft-foreground/60')} />
               <span className="w-24 shrink-0 tabular-nums text-muted-foreground">{shortTime(run.at)}</span>
               <span className="min-w-0 flex-1 truncate" title={run.text}>{run.text}</span>
               <RunLink run={run} label="task" />
@@ -464,10 +474,35 @@ function RoutineCard({ manager, routine, actions }: { manager: ManagerSummary; r
   }
   items.push({ key: 'open', label: 'Open in Routines', icon: PanelRightOpenIcon, slot: 'goal-routine-menu-open', onSelect: () => void navigate(fullPage) })
   items.push({ key: 'remove', label: 'Remove…', icon: Trash2Icon, slot: 'goal-routine-menu-remove', destructive: true, separated: true, onSelect: () => setMode('remove') })
+  const { marks, focus, setFocus } = useRoutineMarks()
+  const marked = marks.has(routine.id)
+  const lit = useRoutineHover(routine.id) === 'lit'
+  const hoverLink = useHoverLink(routine.id, 'card')
   return (
-    <div ref={card} data-slot="goal-panel-routine" data-state={state} className={cn('rounded-xl border px-3 py-2.5', state === 'pending' ? 'border-pending/40 bg-pending/10' : state === 'failed' ? 'border-danger/40' : 'border-border')}>
+    <div
+      ref={card}
+      data-slot="goal-panel-routine"
+      data-state={state}
+      data-focused={focus === routine.id || undefined}
+      {...hoverLink}
+      // A click on the card's body shows only its runs; its links, buttons and menu keep their own.
+      onClick={marked ? (event) => {
+        // React bubbles clicks from portaled menus and sheets, whose targets sit outside the card (row-menu.tsx).
+        if (!(event.target instanceof Element) || !event.currentTarget.contains(event.target)) return
+        if (event.target.closest('a, button, input, select, textarea, label, [role="button"], [role="menu"], [role="dialog"]') || mode !== 'idle') return
+        setFocus(focus === routine.id ? null : routine.id)
+      } : undefined}
+      className={cn(
+        'rounded-xl border px-3 py-2.5 transition-[opacity,border-color,background-color] motion-reduce:transition-none',
+        state === 'pending' ? 'border-pending/40 bg-pending/10' : state === 'failed' ? 'border-danger/40' : 'border-border',
+        marked && 'cursor-pointer hover:bg-card',
+        lit && 'border-foreground/25',
+        focus === routine.id && 'bg-card',
+        focus && focus !== routine.id && 'opacity-50',
+      )}
+    >
       <div className="flex min-w-0 items-center gap-2">
-        <RepeatIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
+        {marked ? <RoutineMarker routineId={routine.id} interactive /> : <RepeatIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />}
         <Link to={open} state={location.state} data-slot="goal-routine-open" className="min-w-0 flex-1 truncate text-ui font-medium hover:underline" title={routine.title}>{routine.title}</Link>
         <RowMenu label={`More for “${routine.title}”`} title={routine.title} items={items} open={menuOpen} onOpenChange={setMenuOpen} reveal="opacity-100" triggerSlot="goal-routine-menu" className="-my-1 size-6 text-soft-foreground" />
       </div>

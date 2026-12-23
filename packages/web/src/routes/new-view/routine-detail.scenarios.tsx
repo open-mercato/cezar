@@ -17,7 +17,7 @@ const GOAL = 'dependencies'
 const PROJECT = 'widget-kit'
 const JOB = { id: 'check-in', name: 'Dependency check-in', prompt: 'Summarise the latest dependency updates.', everyMinutes: 240, enabled: true }
 const WORKSPACE = { id: 'sample', name: 'Sample workspace', jobs: [JOB], connectedProjectIds: [PROJECT], pendingActions: 0 } as ManagerSummary
-const WEEK = { runs: 0, done: 0, nothing: 0, cancelled: 0, failed: 0, running: 0, queued: 0 }
+const WEEK = { runs: 0, done: 0, nothing: 0, cancelled: 0, failed: 0, running: 0, queued: 0, waiting: 0 }
 const task: ReadModelRoutine = {
   id: `automation:${PROJECT}:audit`, managerId: WORKSPACE.id, goalId: GOAL, name: 'Dependency audit', enabled: true,
   pausedWithGoal: false, reportMode: 'failure',
@@ -31,6 +31,14 @@ const job: ReadModelRoutine = {
   source: { kind: 'manager-job', managerId: WORKSPACE.id, jobId: JOB.id },
   trigger: { kind: 'interval', everyMinutes: JOB.everyMinutes, label: 'every 4 hours' },
   target: { kind: 'ask-manager', prompt: JOB.prompt },
+  // Each turn says what it cost, the tasks it started included.
+  runs: [
+    { id: 'turn-2', at: '2026-12-14T08:00:00.000Z', outcome: 'done', summary: 'Two sample updates are waiting; started one task.', tokensUsed: 184_000,
+      destination: { kind: 'message', label: 'Posted in “Keep dependencies current”', managerId: WORKSPACE.id, goalId: GOAL, messageId: 'turn-2' } },
+    { id: 'turn-1', at: '2026-12-14T04:00:00.000Z', outcome: 'done', summary: 'No new sample updates since the last check.', tokensUsed: 36_000,
+      destination: { kind: 'message', label: 'Posted in “Keep dependencies current”', managerId: WORKSPACE.id, goalId: GOAL, messageId: 'turn-1' } },
+  ],
+  week: { ...WEEK, runs: 2, done: 2 },
 }
 const failedAt = '2026-12-14T04:00:03.000Z'
 const quietAt = '2026-12-13T04:00:02.000Z'

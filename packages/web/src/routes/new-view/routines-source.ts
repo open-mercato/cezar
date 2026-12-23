@@ -47,7 +47,7 @@ import { fallbackEveryMinutes } from '@/lib/schedule-builder'
 // ---- the shape the page reads ------------------------------------------------------------------
 
 /** One run's plain state (prototype `OST`). */
-export type RoutineRunState = 'done' | 'nothing' | 'cancelled' | 'failed' | 'running' | 'queued'
+export type RoutineRunState = 'done' | 'nothing' | 'cancelled' | 'failed' | 'running' | 'queued' | 'waiting'
 
 /** Where a run's result went, and how to open it (prototype `runDest`, scenario `run-dest`). */
 export interface RunDestination {
@@ -97,6 +97,10 @@ export interface RoutineRun {
   retryReceiptId?: string
   /** Why a queued run's task has not started yet. */
   queueWaitReason?: QueueWaitReason
+  /** Tokens it used, the tasks a job turn started included. */
+  tokens?: number
+  /** A waiting run: `you` only while a card asks the user about its task; else its manager has it. */
+  waitingOn?: 'manager' | 'you'
 }
 
 /** How a run reports: after every run, only on failure, or never (prototype `JREP`). */
@@ -155,8 +159,23 @@ export interface Routine {
   conversion?: RoutineConversionSummary
 }
 
+/**
+ * An automation that left a goal (deleted, or moved to another project or goal): its runs from
+ * while it served the goal stay in the goal's thread, with the project each one ran in.
+ */
+export interface PastRoutine {
+  id: string
+  title: string
+  goalId: string
+  projectId: string
+  projectName: string
+  runs: RoutineRun[]
+}
+
 export interface WorkspaceRoutines {
   routines: Routine[]
+  /** Automations that left a goal, with their runs there. */
+  pastRoutines?: PastRoutine[]
   loading: boolean
   /** Automations are off on this cockpit: only manager jobs show, and none can be added. */
   automationsOff: boolean
@@ -262,6 +281,7 @@ const RUN_TEXT: Record<RoutineRunState, string> = {
   failed: 'Failed',
   running: 'Running',
   queued: 'Queued',
+  waiting: 'With manager',
 }
 
 const REPORT: Record<ReadModelRoutine['reportMode'], RoutineReport> = { every: 'every', failure: 'fail', silent: 'silent' }
@@ -385,6 +405,8 @@ function runOf(run: ReadModelRoutine['runs'][number], workspaceId: string): Rout
     ...(run.result ? { result: inlineReferenceText(run.result) } : {}),
     ...(run.fire ? { fire: run.fire } : {}),
     ...(state === 'queued' && run.queueWaitReason ? { queueWaitReason: run.queueWaitReason } : {}),
+    ...(run.tokensUsed ? { tokens: run.tokensUsed } : {}),
+    ...(state === 'waiting' ? { waitingOn: run.waitingOn ?? 'manager' } : {}),
   }
 }
 
@@ -420,6 +442,7 @@ export function useGoalMoves(workspaceId: string | undefined): ReadonlyMap<strin
 }
 
 const NO_PROJECTS: readonly string[] = []
+const NO_PAST: PastRoutine[] = []
 
 /** `undefined` while the sidebar has not resolved the workspace yet: reads nothing. */
 export function useWorkspaceRoutines(workspace: ManagerSummary | undefined): WorkspaceRoutines {
@@ -451,10 +474,19 @@ export function useWorkspaceRoutines(workspace: ManagerSummary | undefined): Wor
       // A move still saving wins over any refetch, so the row cannot come back with an open picker.
       return moves.has(routine.id) ? { ...read, goalId: moves.get(routine.id)!, goalMove: { goalId: moves.get(routine.id)! } } : read
     }) : []),
-    [query.data, workspace, names, moves],
+    // dataUpdatedAt: a timed re-read with unchanged data still repaints a slot that came due.
+    [query.data, query.dataUpdatedAt, workspace, names, moves],
+  )
+  const pastRoutines = useMemo(
+    () => (workspace ? (query.data?.pastRoutines ?? []).map((past): PastRoutine => ({
+      id: past.id, title: past.name, goalId: past.goalId, projectId: past.projectId,
+      projectName: names.get(past.projectId) ?? past.projectId, runs: past.runs.map((run) => runOf(run, workspace.id)),
+    })) : NO_PAST),
+    [query.data, workspace, names],
   )
   return {
     routines,
+    pastRoutines,
     loading: !!workspace && query.isPending,
     automationsOff,
     canEditScripts: health.data?.capabilities?.localHandoff === true,
@@ -496,8 +528,12 @@ export interface RoutineChange {
   workflow?: string
   prompt?: string
   prepare?: PrepareInput | null
+  /** The routine's own steps, replacing its workflow. */
+  steps?: RoutineTaskSteps
+  stepsRevision?: number
 }
 
+export type RoutineTaskSteps = NonNullable<AutomationDetailResponse['automation']['task']['steps']>
 /** The Classic editor's draft with `change` applied (exported for tests). */
 export function applyChange(draft: EditorDraft, change: RoutineChange): EditorDraft {
   return {
@@ -505,6 +541,7 @@ export function applyChange(draft: EditorDraft, change: RoutineChange): EditorDr
     // The Builder's list replaces the stored one, with its zone.
     ...(change.when ? whenDraft(change.when) : {}),
     ...(change.workflow !== undefined ? pickSource(change.workflow === 'quick-task' ? null : { source: 'workflow', ref: change.workflow }) : {}),
+    ...(change.steps ? { skill: null, workflow: 'quick-task', customSteps: change.steps } : {}),
     ...(change.prompt !== undefined ? { prompt: change.prompt } : {}),
     ...(change.prepare !== undefined ? { prepare: change.prepare } : {}),
   }
@@ -667,6 +704,9 @@ export function useRoutineActions(workspace: ManagerSummary): RoutineActions {
       } else {
         const { projectId, automationId } = routine.source
         const { automation: definition } = await readRoutineAutomation(projectId, automationId)
+        if (change.stepsRevision !== undefined && change.stepsRevision !== definition.revision) {
+          throw new Error('This routine changed while you were editing. Close the step and reopen it to try again.')
+        }
         // The Classic editor's round trip: what the sheet does not touch is saved as it was.
         const body = toBody(applyChange(fromDefinition(definition), change))
         await unwrap(await cez.api.v1.p[':projectId'].automations[':id'].$put({

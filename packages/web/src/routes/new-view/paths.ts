@@ -52,6 +52,9 @@ export interface NewGoalDraftState {
 }
 export const routinesPath = (workspaceId: string) => `${workspacePath(workspaceId)}/routines`
 export const routinePath = (workspaceId: string, routineId: string) => `${routinesPath(workspaceId)}?routine=${seg(routineId)}`
+/** The Scripts page beside Routines; `script` opens one stored script (`<project>/<file>`). */
+export const routineScriptsPath = (workspaceId: string, script?: { project: string; path: string }) =>
+  `${routinesPath(workspaceId)}/scripts${script ? `?project=${seg(script.project)}&script=${seg(script.path)}` : ''}`
 export const newRoutinePath = (workspaceId: string, goalId: string | null, script = false) =>
   `${routinePath(workspaceId, 'new')}${goalId ? `&goal=${seg(goalId)}` : ''}${script ? '&action=script' : ''}`
 export const workspaceChatPath = (workspaceId: string) => `${workspacePath(workspaceId)}/chat`
@@ -202,6 +205,7 @@ export function backLabel(from: string): string {
   if (path === NEW_VIEW_TASKS) return 'Back to Tasks'
   if (path === NEW_VIEW_NOW) return 'Back to Now'
   if (/^\/ws\/[^/]+\/routines$/.test(path)) return 'Back to Routines'
+  if (/^\/ws\/[^/]+\/routines\/scripts$/.test(path)) return 'Back to Scripts'
   if (/^\/ws\/[^/]+\/done$/.test(path)) return 'Back to Done goals'
   if (/^\/ws\/[^/]+\/goals\/[^/]+$/.test(path)) return 'Back to the goal’s chat'
   if (/^\/ws\/[^/]+(?:\/chat)?$/.test(path)) return 'Back to the workspace'

@@ -50,6 +50,20 @@ const MESSAGES: Record<string, ManagerMessage> = {
     taskReport: { projectId: PROJECT, runId: 'run-cache', state: 'needs-you', title: 'Choose a cache for the gadget API', goal: { id: 'goal-gadget', title: 'Faster gadget API' } },
     text: `[[task:${PROJECT}/run-cache]] needs your answer on which cache to use.`,
   }),
+  taskWaitQuiet: assistant('report-wait', {
+    turn: 'watch',
+    taskReport: { projectId: PROJECT, runId: 'run-cache', state: 'needs-you', title: 'Choose a cache for the gadget API' },
+    text: `[[task:${PROJECT}/run-cache]]\n\n**Waiting: its turn ended without a question for you.**\n\nI'll wait until the sync task pushes, then compare both caches.`,
+  }),
+  taskQuestion: assistant('report-question', {
+    turn: 'watch', important: true, headline: 'Choose a cache for the gadget API: needs you (Which cache should the gadget API use?)',
+    taskReport: { projectId: PROJECT, runId: 'run-cache', state: 'needs-you', title: 'Choose a cache for the gadget API' },
+    text: `[[task:${PROJECT}/run-cache]]\n\n**Needs you: Which cache should the gadget API use?**`,
+    ask: {
+      about: [{ task: `${PROJECT}/run-cache`, ask: 'cache-choice' }],
+      questions: [{ header: 'Cache', question: 'Which cache should the gadget API use?', options: [{ label: 'In-memory LRU', description: 'Per process, no new service.' }, { label: 'Redis', description: 'Shared across instances.' }] }],
+    },
+  }),
   taskReportLong: assistant('report-long', {
     turn: 'watch',
     taskReport: { projectId: PROJECT, runId: 'run-sync', state: 'done' },
@@ -136,6 +150,8 @@ export default defineScenarios({
     { id: 'status-cards', label: 'Reply with task status cards', group: 'Task cards', seed, render: () => row('status') },
     { id: 'task-report', label: 'Task update: ready for review', group: 'Task cards', seed, render: () => row('taskReport') },
     { id: 'task-report-goal', label: 'Task update filed in a goal', group: 'Task cards', seed, render: () => row('taskReportGoal') },
+    { id: 'task-wait-quiet', label: 'Task waiting on its manager, quiet', group: 'Task cards', seed, render: () => row('taskWaitQuiet') },
+    { id: 'task-question', label: 'Task question, answerable here', group: 'Task cards', seed, render: () => row('taskQuestion') },
     { id: 'task-report-long', label: 'Long task update, clamped', group: 'Task cards', seed, render: () => row('taskReportLong') },
     { id: 'task-notify', label: 'Task notify while running', group: 'Task cards', seed, render: () => row('taskNotify') },
     { id: 'task-notify-goal', label: 'Task notify pointing to a goal', group: 'Task cards', seed, render: () => row('taskNotifyGoal') },

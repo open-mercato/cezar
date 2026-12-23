@@ -15,6 +15,7 @@ import { useNewViewPhone } from './new-view-shell'
 import { goalPath } from './paths'
 import { RoutineSheet } from './routine-detail'
 import { RoutineConversionHint, dismissRoutineSuggestion } from './routine-cost'
+import { ScriptsLink } from './routine-scripts-ui'
 import { revertAutomationConversion } from './routines-source'
 import { RunNowButton } from './run-now-button'
 import { RowMenu, useRowMenu, type RowMenuItem } from './row-menu'
@@ -50,6 +51,7 @@ const RUN_LABEL: Record<RoutineRunState, string> = {
   failed: 'Failed',
   running: 'Running',
   queued: 'Queued',
+  waiting: 'With manager',
 }
 
 const STRIP_CLASS: Record<RoutineRunState, string> = {
@@ -59,6 +61,7 @@ const STRIP_CLASS: Record<RoutineRunState, string> = {
   failed: 'h-3 bg-danger-strong',
   running: 'h-3 bg-violet animate-pulse',
   queued: 'h-1.5 bg-transparent shadow-[inset_0_0_0_1px_var(--color-soft-foreground)]',
+  waiting: 'h-3 bg-violet/60',
 }
 
 /** The strip of recent runs, oldest first (prototype `rtStrip`). */
@@ -228,7 +231,11 @@ export function RoutinesPage({ workspace }: { workspace: ManagerSummary }) {
   const needs = needItems(data.routines, attention, overlaps)
   return (
     <div data-slot="new-view-routines" className="mx-auto w-full max-w-[860px]">
-      {phone ? null : <h2 className="mb-1.5 text-xl font-semibold tracking-[-0.02em]">Routines</h2>}
+      <div className="mb-1.5 flex items-baseline gap-3">
+        {phone ? null : <h2 className="text-xl font-semibold tracking-[-0.02em]">Routines</h2>}
+        <span className="flex-1" />
+        {data.canEditScripts && !data.automationsOff && data.projects.length ? <ScriptsLink workspaceId={workspace.id} projectIds={data.projects.map((project) => project.id)} /> : null}
+      </div>
       <Verdict data={data} needs={needs.length} groups={groups.length} />
       {data.routines.length === 0 ? (
         <p className="rounded-xl border border-dashed border-border px-5 py-6 text-meta text-muted-foreground">
