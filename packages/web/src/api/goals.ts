@@ -22,6 +22,8 @@ import {
   type GoalTryVerdictInput,
   type CombineGoalRoutinesInput,
   type CombineGoalRoutinesResponse,
+  type RoutineReposInput,
+  type RoutineReposResponse,
   type LinkGoalRoutineInput,
   type LinkGoalTaskInput,
   type ManagerMemoryResponse,
@@ -305,6 +307,14 @@ export async function combineGoalRoutines(
   return unwrap(
     await managers()[':id'].goals[':goalId'].routines.combine.$post({ param: goalParam(managerId, goalId), json: input }),
     goalPath(managerId, `/goals/${encodeURIComponent(goalId)}/routines/combine`),
+  )
+}
+
+/** Add or remove one repo on a script routine's list. */
+export async function changeRoutineRepos(managerId: string, input: RoutineReposInput): Promise<RoutineReposResponse> {
+  return unwrap(
+    await managers()[':id'].routines.repos.$put({ param: managerParam(managerId), json: input }),
+    goalPath(managerId, '/routines/repos'),
   )
 }
 

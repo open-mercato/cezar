@@ -37,6 +37,7 @@ import { RoutineScriptCard } from './routine-scripts-ui'
 import { formatTokensK, RoutineCostSection } from './routine-cost'
 import { nextRunStatus } from './goal/goal-routine-model'
 import { RoutineSteps, stepSkills } from './routine-steps'
+import { reposChipText, RoutineRepos } from './routine-repos'
 import { editableWhen, everyText, jobSchedule, projectWorkflows, routineKeys, type GoalLinkable, type Routine, type RoutineActions, type RoutineReport, type RoutineRun, type RunReference, type WorkspaceRoutines } from './routines-source'
 
 const NEW_RECURRING_GOAL = '__new_goal__'
@@ -274,7 +275,9 @@ function RoutineDetail({ workspace, data, routine, actions, attention, editActio
         {held && !data.canEditScripts ? <p className="text-meta text-muted-foreground">Approve this script in the local cockpit.</p> : null}
         {scriptMode && script.isError ? <p role="alert" className="text-meta text-danger">{script.error.message} <button type="button" className="underline" onClick={() => void script.refetch()}>Reload script</button></p> : null}
         {routine.replacedBy ? <p data-slot="routine-replaced" className="text-meta text-muted-foreground">Replaced: Combine folded it into <Link className="text-foreground underline underline-offset-2" to={routineHref ? routineHref(routine.replacedBy) : routinePath(workspace.id, routine.replacedBy)}>one routine across projects</Link>. {routine.on ? 'It was turned back on, so both run.' : 'It stays paused and keeps its history.'}</p> : null}
-        {routine.projectIds && routine.projectIds.length > 1 ? <p data-slot="routine-projects" className="text-meta text-muted-foreground">Runs in {routine.what.kind === 'task' ? routine.what.project : routine.projectIds.join(', ')}. The script runs in each; every task starts in its own project and shows in this goal.</p> : null}
+        {routine.projectIds && routine.projectIds.length > 1 ? <p data-slot="routine-projects" className="text-meta text-muted-foreground">{routine.reposRunIn === 'once'
+          ? <>Checks {listNames(routine.what.kind === 'task' ? routine.what.project.split(', ') : routine.projectIds)} in one script run. Each PR’s task starts in its own repo and shows in this goal.</>
+          : <>Runs in {routine.what.kind === 'task' ? routine.what.project : routine.projectIds.join(', ')}. The script runs in each; every task starts in its own project and shows in this goal.</>}</p> : null}
         {canDeleteOriginals ? (
           <p data-slot="routine-delete-originals" className="flex flex-wrap items-center gap-2 text-meta text-muted-foreground">
             <span className="flex-1">It replaced {originals.length === 1 ? '1 routine' : `${originals.length} routines`}, paused and kept.</span>
@@ -400,6 +403,7 @@ function Chip({ children, quiet, empty, on, onClick, slot }: { children: ReactNo
   return onClick ? <button type="button" className={className} onClick={onClick} aria-expanded={!!on} data-slot={slot}>{children}</button> : <span className={className} data-slot={slot}>{children}</span>
 }
 
+const listNames = (names: readonly string[]) => names.length <= 2 ? names.join(' and ') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`
 const REPORT_TEXT: Record<RoutineReport, string> = { every: 'a summary of every run', fail: 'failures only', silent: 'stay silent' }
 const Arrow = () => <span className="text-muted-foreground" aria-hidden="true">→</span>
 const W = ({ children }: { children: ReactNode }) => <span className="text-muted-foreground">{children}</span>
@@ -475,6 +479,9 @@ function Sentence({ routine, workspace, data, actions, onMoved, editAction, onCl
     void save(async () => { await actions.edit(routine, { prompt: prompt.trim() }); selectPart(null) }, 'Saved its instructions.')
   }
   const whenEditable = editableWhen(routine)
+  // A script routine that prints items: the chip opens "Its repos" instead of the project picker.
+  const repoList = !!automation && !!routine.repos?.length
+  const projectNames = new Map(data.projects.map((project) => [project.id, project.name]))
   const promptChip = <Chip quiet={!!what.prompt} empty={!what.prompt} on={part === 'prompt'} onClick={() => toggle('prompt')} slot="routine-chip-prompt">{what.prompt ? `“${cut(what.prompt, what.kind === 'ask' ? 70 : 50)}”` : 'what should it do?'}</Chip>
   return (
     <>
@@ -485,7 +492,7 @@ function Sentence({ routine, workspace, data, actions, onMoved, editAction, onCl
         ) : (
           <>
             <Chip on={part === 'workflow'} onClick={scheduled ? () => toggle('workflow') : undefined} slot="routine-chip-workflow">{scriptMode === 'script' ? 'run a script' : scriptMode === 'script-agent' ? 'run a script → agent' : what.steps ? `run ${what.steps.length === 1 ? 'its step' : `its ${what.steps.length} steps`}` : `run workflow ${what.workflow}`}</Chip>{' '}
-            <W>in</W> <Chip on={part === 'proj'} onClick={automation ? () => toggle('proj') : undefined} slot="routine-chip-project">{what.project}</Chip> {scriptMode === 'script' ? null : promptChip}
+            <W>in</W> <Chip on={part === 'proj'} onClick={automation ? () => toggle('proj') : undefined} slot="routine-chip-project">{repoList ? reposChipText(routine, projectNames) : what.project}</Chip> {scriptMode === 'script' ? null : promptChip}
           </>
         )}{' '}
         <Arrow />{' '}
@@ -494,7 +501,7 @@ function Sentence({ routine, workspace, data, actions, onMoved, editAction, onCl
           <Chip on={part === 'report'} onClick={automation ? () => toggle('report') : undefined} slot="routine-chip-report">{REPORT_TEXT[routine.report]}</Chip>
         </>}
       </p>
-      {part ? (
+      {part && !(part === 'proj' && repoList) ? (
         <div data-slot="routine-part-editor" className="flex flex-col gap-2 rounded-xl border border-border bg-muted/40 p-3">
           {part === 'when' && when ? (
             <RoutineWhen value={when} ask={ask} disabled={actions.busy} onSave={saveWhen} />
@@ -527,6 +534,7 @@ function Sentence({ routine, workspace, data, actions, onMoved, editAction, onCl
           {part !== 'prompt' && part !== 'when' && !(part === 'workflow' && scheduled && (!scriptMode || script.data)) ? <div className="flex justify-end"><Button size="sm" variant="ghost" onClick={() => selectPart(null)}>Done</Button></div> : null}
         </div>
       ) : null}
+      {part === 'proj' && repoList ? <RoutineRepos routine={routine} workspace={workspace} data={data} actions={actions} /> : null}
       {scriptMode && automation ? (
         <RoutineScriptCard workspaceId={workspace.id} projectId={automation.projectId} automationId={automation.automationId} canEdit={data.canEditScripts === true} />
       ) : null}

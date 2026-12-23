@@ -95,6 +95,7 @@ function mockActions(): RoutineActions {
     setReport: vi.fn(async () => {}),
     edit: vi.fn(async () => {}),
     moveToProject: vi.fn(async () => 'automation:site:b9'),
+    changeRepos: vi.fn(async () => ({ projects: ['notes'] })),
   }
 }
 
@@ -231,6 +232,52 @@ describe('routine sheet: every chip of the sentence is editable', () => {
     await pick('Project', 'site')
     expect(actions.moveToProject).toHaveBeenCalledWith(expect.objectContaining({ id: 'automation:notes:a1' }), 'site')
     await waitFor(() => expect(onOpen).toHaveBeenCalledWith('automation:site:b9'))
+  })
+
+  describe('its repos', () => {
+    const across = (repos: Array<{ projectId: string; state?: 'joining' | 'approval' }>) => brief({
+      target: { kind: 'run-task', projectId: 'notes', workflow: 'quick-task', prompt: 'Review {{item.url}}', prepareMode: 'script-agent', prepareJson: true,
+        projectIds: repos.map((repo) => repo.projectId), repos, reposRunIn: 'once' },
+    } as Partial<ReadModelRoutine>)
+
+    it('stays closed until the “in …” chip opens it, and the chip closes it again', () => {
+      const { chip } = open(across([{ projectId: 'notes' }, { projectId: 'site', state: 'joining' }]))
+      expect(chip('routine-chip-project').textContent).toBe('notes, site')
+      expect(chip('routine-repos')).toBeNull()
+      fireEvent.click(chip('routine-chip-project'))
+      expect(chip('routine-repos')).not.toBeNull()
+      expect(chip('routine-part-editor')).toBeNull()
+      expect(screen.getByText('Script runs here')).toBeTruthy()
+      expect(screen.getByText('Joins next round · open PRs today count as seen')).toBeTruthy()
+      fireEvent.click(chip('routine-chip-project'))
+      expect(chip('routine-repos')).toBeNull()
+    })
+
+    it('removes a repo after a confirm, and never offers to remove the home repo', async () => {
+      const { actions, chip } = open(across([{ projectId: 'notes' }, { projectId: 'site' }]))
+      fireEvent.click(chip('routine-chip-project'))
+      expect(screen.queryByRole('button', { name: 'Remove notes' })).toBeNull()
+      fireEvent.click(screen.getByRole('button', { name: 'Remove site' }))
+      expect(screen.getByText(/Stop checking site\?/)).toBeTruthy()
+      fireEvent.click(chip('routine-repo-remove-confirm'))
+      await waitFor(() => expect(actions.changeRepos).toHaveBeenCalledWith(expect.objectContaining({ id: 'automation:notes:a1' }), { remove: 'site' }))
+    })
+
+    it('adds a workspace project from the picker after a confirm', async () => {
+      const { actions, chip } = open(across([{ projectId: 'notes' }]))
+      expect(chip('routine-chip-project').textContent).toBe('notes')
+      fireEvent.click(chip('routine-chip-project'))
+      fireEvent.click(chip('routine-repo-add'))
+      fireEvent.click(document.querySelector('[data-slot="routine-repo-pick"][data-project="site"]') as HTMLElement)
+      expect(screen.getByText(/From the next round the script checks site too/)).toBeTruthy()
+      fireEvent.click(chip('routine-repo-add-confirm'))
+      await waitFor(() => expect(actions.changeRepos).toHaveBeenCalledWith(expect.objectContaining({ id: 'automation:notes:a1' }), { add: 'site' }))
+    })
+
+    it('counts three or more repos on the chip', () => {
+      const { chip } = open(across([{ projectId: 'notes' }, { projectId: 'site' }, { projectId: 'docs' }]))
+      expect(chip('routine-chip-project').textContent).toBe('3 repos')
+    })
   })
 
   it('changes how it reports through the row’s report save', () => {

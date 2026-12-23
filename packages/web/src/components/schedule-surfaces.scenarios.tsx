@@ -43,6 +43,7 @@ const actions: RoutineActions = {
   busy: false, setOn: done, runNow: done, remove: done, setGoal: done, setReport: done, edit: done,
   createJob: async () => 'job:sample', createAutomation: async () => 'automation:sample:new',
   moveToProject: async () => 'automation:sample:new',
+  changeRepos: async () => ({ projects: [] }),
 }
 const automations: AutomationsResponse = {
   available: true, scheduler: { state: 'idle' }, timeZone: 'Europe/Warsaw', automations: [],
