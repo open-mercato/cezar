@@ -123,7 +123,11 @@ const stateSchema = z
     created: z.record(z.string(), z.string()).catch({}),
     /** Followed-task events the follow-up turn has not taken up yet; `ledger` is the event's identity. */
     /** `goalId`: the goal that tracks the task, whose thread takes the turn (#2616 follow-up routing). */
-    followups: z.array(z.object({ ledger: z.string(), line: z.string(), goalId: z.string().optional().catch(undefined) })).catch([]),
+    followups: z.array(z.object({
+      ledger: z.string(), line: z.string(), goalId: z.string().optional().catch(undefined),
+      // A turn-end park this follow-up takes: stamped `parkReportedAt` only once a turn really heard it (#3110).
+      park: z.object({ projectId: z.string(), runId: z.string(), waitingSince: z.string() }).optional().catch(undefined),
+    })).catch([]),
     /** Merges held while their PR's checks run (Merges › Wait for checks); survive a restart. */
     /** Per-entry salvage: one unreadable hold is dropped, the rest survive. */
     checksHolds: z.array(z.unknown()).catch([]).transform((entries) => entries.flatMap((entry) => {

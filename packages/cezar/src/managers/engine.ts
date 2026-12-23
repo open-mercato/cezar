@@ -253,6 +253,8 @@ export interface ManagerEngineDeps {
   github: ManagerGithubFacts;
   /** A followed task waits on prose alone: raise its question card (`RunManager.surfaceUnmarkedWaits`). True when one was raised. */
   surfaceUnmarkedWait?: (projectId: string, runId: string) => boolean;
+  /** A follow-up turn heard this park: stamp `parkReportedAt`, so the task reads off (`isOffPark`). */
+  parkReported?: (projectId: string, runId: string, waitingSince: string) => void;
   workPullRequest?: (root: string, number: number) => Promise<WorkPr | undefined>;
   defaultRunner: () => Promise<RunnerId>;
   /** Why this account cannot be picked, as `POST /runs` would say it. */
@@ -435,7 +437,8 @@ const TASK_STATE_LINE: Record<TaskEvent['state'], string> = {
   done: 'Finished',
   review: 'Finished, ready for review',
   failed: 'Failed',
-  'needs-you': 'Needs you',
+  // The task is off once it reports: the manager answers or relays, or it hands over with the why.
+  'needs-you': 'Stopped, waiting for a reply',
   cancelled: 'Cancelled',
 };
 
@@ -492,6 +495,13 @@ const withoutHeard = (pending: PendingFollowup[], heard: PendingFollowup[]): Pen
 };
 
 const followKey = (projectId: string, runId: string): string => `${projectId}/${runId}`;
+/** A park a manager may take off the user (`parkReportedAt`): a turn end. A budget stop, an auto-land
+ *  review, a dispatch Guard ask, a sign-in or a worktree gate stay the user's (spec 2026-09-10-dispatch). */
+const isTurnEndPark = (run: RunRecord): boolean => run.status === 'waiting' && run.waitingSince !== undefined
+  && run.parked === undefined && run.reviewParked !== true && run.dispatch?.overBudget !== true
+  && run.dispatch?.pendingAsk === undefined && run.worktreeLifecycle?.needsAttention !== true;
+/** How recent an unfollowed goal task's park must be to report: a boot sweep never replays old waits. */
+const GOAL_PARK_REPORT_WINDOW_MS = 10 * 60_000;
 /** The one reading of "a manager follows this task or its dispatch root", for `followsTask` and `deliverFollowed` alike. */
 const followsIn = (follows: Record<string, unknown>, projectId: string, runId: string, rootRunId?: string): boolean =>
   follows[followKey(projectId, runId)] !== undefined
@@ -2544,6 +2554,8 @@ export class ManagerEngine {
   /** Drops exactly what a turn heard: anything that arrived during it stays for the next. */
   private consumeNotes(id: string, notes: string[], followups: PendingFollowup[]): void {
     if (notes.length === 0 && followups.length === 0) return;
+    // The turn heard these parks: the task is off until the manager or the user reopens it.
+    for (const { park } of followups) if (park) this.deps.parkReported?.(park.projectId, park.runId, park.waitingSince);
     this.deps.store.updateState(id, (state) => ({
       ...state,
       notes: state.notes.slice(notes.length),
@@ -3800,8 +3812,26 @@ export class ManagerEngine {
   private deliverFollowed(projectId: string, dataDir: string, runs: RunRecord[], getRun: (runId: string) => RunRecord | undefined, only?: string): void {
     // A trial's tasks are mock runs: their events must not wake a manager (TRY-ON-MY-DATA.md).
     if (this.disposed || trialMode()) return;
-    const followers = this.deps.store.list().flatMap((manager) => {
-      if ((only !== undefined && manager.id !== only) || !connectedTo(manager, projectId)) return [];
+    const managers = this.deps.store.list().filter((manager) => (only === undefined || manager.id === only) && connectedTo(manager, projectId));
+    // A task filed under a goal reports its park to that goal chat even when nobody follows it.
+    const goalHeld = this.deps.goalsStore ? managers.flatMap((manager) => {
+      const held = new Set(this.deps.goalsStore!.list(manager.id).filter((goal) => goal.status !== 'done')
+        .flatMap((goal) => goal.taskRefs.filter((ref) => ref.projectId === projectId).map((ref) => ref.runId)));
+      return held.size > 0 ? [{ manager, held }] : [];
+    }) : [];
+    if (goalHeld.length > 0) {
+      const now = this.now();
+      for (const run of runs) {
+        if (run.dispatch?.parentRunId) continue;
+        const event = taskEventOf(projectId, run);
+        if (event?.state !== 'needs-you' || now - msOf(event.at) > GOAL_PARK_REPORT_WINDOW_MS) continue;
+        for (const { manager, held } of goalHeld) {
+          if (!held.has(run.id) || this.deps.store.state(manager.id).follows[followKey(projectId, run.id)]) continue;
+          this.recordFollow(manager.id, projectId, run.id, event.at, false, true);
+        }
+      }
+    }
+    const followers = managers.flatMap((manager) => {
       const { follows } = this.deps.store.state(manager.id);
       return Object.keys(follows).some((key) => key.startsWith(`${projectId}/`)) ? [{ manager, follows }] : [];
     });
@@ -3924,6 +3954,9 @@ export class ManagerEngine {
       this.addNote(id, `Task update, posted to the chat by cezar (no follow-up turn: this task already had ${FOLLOWUP_TURNS_PER_TASK} follow-ups within the hour): ${line}`);
       return true;
     }
+    // A turn-end park goes off only once a turn really hears it (`consumeNotes`); a failed or dropped turn leaves it the user's (#3110).
+    const park = event.state === 'needs-you' && run.waitingSince !== undefined && isTurnEndPark(run)
+      ? { projectId, runId: run.id, waitingSince: run.waitingSince } : undefined;
     store.updateState(id, (current) => ({
       ...current,
       follows: current.follows[follow] ? { ...current.follows, [follow]: {
@@ -3932,7 +3965,7 @@ export class ManagerEngine {
         // This wait is the manager's now: For you reads it (`managerHandlesWait`).
         ...(plainWait ? { handedOff: [...(current.follows[follow].handedOff ?? []).filter((ledger) => ledger !== event.ledger), event.ledger].slice(-HANDED_OFF_LIMIT) } : {}),
       } } : current.follows,
-      followups: [...current.followups.filter((entry) => entry.ledger !== event.ledger), { ledger: event.ledger, line: followup, ...(goal ? { goalId: goal.id } : {}) }].slice(-PENDING_FOLLOWUP_LIMIT),
+      followups: [...current.followups.filter((entry) => entry.ledger !== event.ledger), { ledger: event.ledger, line: followup, ...(goal ? { goalId: goal.id } : {}), ...(park ? { park } : {}) }].slice(-PENDING_FOLLOWUP_LIMIT),
     }));
     this.scheduleFollowup(id);
     return true;

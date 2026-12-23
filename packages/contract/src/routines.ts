@@ -5,7 +5,7 @@ import { routineConversionSummarySchema } from './automation-conversion.ts';
 import { automationScheduleSchema } from './automation-schedule.ts';
 import { trackerAutomationEventSchema } from './tracker.ts';
 import { goalSummarySchema, goalTaskEntrySchema } from './goals.ts';
-import { deriveTaskState, type TaskStateInput } from './task-state.ts';
+import { deriveTaskState, isOffPark, supersedingPrEnd, type TaskStateInput } from './task-state.ts';
 
 /**
  * Routine read model over existing manager jobs and project automations (no storage rewrite).
@@ -32,7 +32,10 @@ export type RoutineOutcome = z.infer<typeof routineOutcomeSchema>;
 
 /** A launched run's outcome, from its task's state: the read model and the cockpit's live refresh share it. */
 export function routineOutcomeOfTask(run: TaskStateInput): RoutineOutcome {
-  switch (deriveTaskState(run)) {
+  // A turn-end park reads `done` as a task; a routine run keeps showing who has it (`waitingOn`).
+  const state = deriveTaskState(run);
+  if (state === 'done' && isOffPark(run) && !supersedingPrEnd(run)) return 'waiting';
+  switch (state) {
     case 'queued':
       return 'queued';
     case 'in_progress':

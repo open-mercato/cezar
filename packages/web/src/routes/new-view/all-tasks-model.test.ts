@@ -3,6 +3,10 @@ import type { RunIndexEntry } from '@open-mercato/cezar-api-client'
 
 import { agentLine, buildTaskNodes, codeChangeOf, dayLabel, groupByDay, liveTaskNote, mergeStatuses, prStateOf, treeNeedsYou } from './all-tasks-model'
 
+/** A sign-in park: the wait that still needs the user (a turn-end park is off, `isOffPark`). */
+const SIGN_IN = { kind: 'auth' as const, provider: 'claude' as const, profileId: 'main', at: '2026-07-14T05:00:00.000Z' }
+
+
 const run = (id: string, extra: Partial<RunIndexEntry> = {}): RunIndexEntry => ({
   projectId: 'shop', id, title: `Synthetic ${id}`, status: 'done', taskState: 'done', archived: false, workflow: 'quick-task',
   createdAt: '2026-12-11T09:00:00.000Z', lastActivityAt: '2026-12-11T09:00:00.000Z', ...extra,
@@ -79,7 +83,7 @@ describe('review fixes', () => {
   it('lifts a tree whose child waits on the user', () => {
     const [node] = buildTaskNodes([
       run('lead', { status: 'running', taskState: 'in_progress' }),
-      run('kid', { status: 'waiting', taskState: 'waiting_on_you', dispatch: { rootRunId: 'lead', parentRunId: 'lead' } }),
+      run('kid', { status: 'waiting', parked: SIGN_IN, taskState: 'waiting_on_you', dispatch: { rootRunId: 'lead', parentRunId: 'lead' } }),
     ], { tab: 'needs', q: '', projectNames: names })
     expect(treeNeedsYou(node!)).toBe(true)
     expect(node!.childHits.map((child) => child.run.id)).toEqual(['kid'])

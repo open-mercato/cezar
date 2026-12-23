@@ -87,7 +87,8 @@ function taskStateAt(run: RunRecord, state: BriefTaskChange['taskState']): strin
       return run.waitingSince ?? run.awaitingAnswerSince ?? run.parked?.at ?? run.finishedAt ??
         [...run.steps].reverse().find((step) => step.status === 'waiting')?.finishedAt ?? started;
     default:
-      return run.finishedAt ?? started;
+      // A turn-end park reads `done` from when it parked (`isOffPark`).
+      return (run.status === 'waiting' ? run.waitingSince : undefined) ?? run.finishedAt ?? started;
   }
 }
 
