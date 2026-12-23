@@ -386,8 +386,10 @@ export type ManagerStatus = z.infer<typeof managerStatusSchema>;
 /** A manager plus what the sidebar row and the chat header show. */
 export const managerSummarySchema = managerSchema.extend({
   status: managerStatusSchema,
-  /** Goal ids with a manager turn currently running or queued. */
+  /** Goal ids with a manager turn running, or a user message queued; a queued follow-up is not counted. */
   workingGoalIds: z.array(z.string()).optional(),
+  /** Of those, goals whose running turn is only a follow-up to cards the chat already shows. */
+  followUpGoalIds: z.array(z.string()).optional(),
   /** The registered projects `projects` resolves to right now — `all` included. */
   connectedProjectIds: z.array(z.string()),
   lastActivityAt: z.string().optional(),
@@ -701,6 +703,18 @@ export type ManagerActionRequest = z.infer<typeof managerActionRequestSchema>;
 export const managerActionStatusSchema = z.enum(['pending', 'running', 'done', 'rejected', 'failed', 'dismissed']);
 export type ManagerActionStatus = z.infer<typeof managerActionStatusSchema>;
 
+/** Why an approved connector call could not run, as the server judged it: the card shows the fix for it. */
+export const managerConnectorFailureCauseSchema = z.enum(['loading', 'disconnected', 'auth', 'tool']);
+export type ManagerConnectorFailureCause = z.infer<typeof managerConnectorFailureCauseSchema>;
+
+/** A connector-call card's retry state: its last failure's cause, the phase of a running retry, and retries made. */
+export const managerConnectorCallStateSchema = z.object({
+  cause: managerConnectorFailureCauseSchema.optional(),
+  phase: z.enum(['checking', 'retrying']).optional(),
+  retries: z.number().int().min(0).optional(),
+});
+export type ManagerConnectorCallState = z.infer<typeof managerConnectorCallStateSchema>;
+
 /** The questions of a `CEZ:ASK` line, the same shape a task's ask card shows. */
 export const managerAskSchema = z.object({
   /** The card's stable name; re-asking with it replaces the older card (Questions inbox spec). */
@@ -720,6 +734,11 @@ export const managerAskSchema = z.object({
   preview: questionPreviewSchema.optional(),
   /** Read-time only, never stored: the reviewed PR was confirmed merged or closed (#2616). */
   prEnded: questionPrEndedSchema.optional(),
+  /**
+   * Read-time only, never stored: a card about one PR whose drafts lookup gave up (the number
+   * matches PRs in several repositories, or too many reviews) rather than finding none.
+   */
+  draftsLookup: z.literal('ambiguous').optional(),
 });
 export type ManagerAsk = z.infer<typeof managerAskSchema>;
 
@@ -834,6 +853,16 @@ export const managerMessageSchema = z.discriminatedUnion('kind', [
     agent: managerAgentRefSchema.optional(),
     /** A usage limit or a rejected login ended it and a backup took the turn over. */
     cutOff: z.boolean().optional(),
+    /** A quota interruption. Retained after the retry is cleared so it never counts as an answer. */
+    usageLimit: z.object({
+      accounts: z.array(z.object({
+        agent: managerAgentRefSchema,
+        reason: managerAgentSwitchReasonSchema,
+        resetAt: z.string().optional(),
+      })).max(4),
+    }).optional(),
+    /** User messages this successful turn answered, including messages replayed after a limit. */
+    replyTo: z.array(z.string()).optional(),
     /** The manager's own judgement that this should interrupt the user. */
     important: z.boolean().optional(),
     headline: z.string().optional(),
@@ -868,6 +897,8 @@ export const managerMessageSchema = z.discriminatedUnion('kind', [
       automationId: z.string(),
       runId: z.string(),
       outcome: z.enum(['success', 'failure']),
+      /** A success whose last message asks the user something (`runAsksForAction`): it stays a message in the goal thread. */
+      asks: z.boolean().optional(),
     }).optional(),
     /** The workspace chat's "where is…" reply (#uc=palette), written by cezar with no model turn: the goals
      *  and tasks it names, each linked; `text` is its line. Nothing is proposed. */
@@ -963,6 +994,8 @@ export const managerMessageSchema = z.discriminatedUnion('kind', [
     autoMergeHeld: z.literal(true).optional(),
     /** The user's Resolve conflicts on a conflicting merge card: the task doing it and how it went. */
     resolveConflicts: managerResolveConflictsSchema.optional(),
+    /** A connector call that failed for a known cause, and its retries (Retry re-runs the approved call). */
+    connectorCall: managerConnectorCallStateSchema.optional(),
   }),
   /** A quiet system line: "Connected to meblohand", "Merged #12". */
   z.object({
@@ -1089,6 +1122,12 @@ export const managerResolveConflictsResponseSchema = z.object({
   notice: z.string().optional(),
 });
 export type ManagerResolveConflictsResponse = z.infer<typeof managerResolveConflictsResponseSchema>;
+
+/** `POST …/connector-retry`: re-run these failed connector-call cards, exactly as approved, one call each. */
+export const managerConnectorRetryInputSchema = z.strictObject({
+  actionIds: z.array(z.string().min(1).max(64)).min(1).max(20),
+});
+export type ManagerConnectorRetryInput = z.infer<typeof managerConnectorRetryInputSchema>;
 
 export const managerActionDecisionInputSchema = z.object({
   decision: z.enum(['approve', 'reject', 'dismiss']),

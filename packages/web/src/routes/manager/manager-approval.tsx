@@ -22,6 +22,7 @@ import { preselectMergeMethod, useRememberedMergeMethod } from '@/lib/merge-meth
 import type { GithubMergeMethod, ManagerActionDecisionInput, ManagerActionRequest, ManagerActionStatus, ManagerMessage, RunRecord } from '@open-mercato/cezar-api-client'
 
 import { useReferenceRows } from './reference-rows'
+import { ConnectorCallGuidance, connectorCallStatus } from './connector-call-guidance'
 import { DecisionSources } from './decision-sources'
 import { ManagerCard } from './manager-card'
 import { MarkerReference } from './manager-reference'
@@ -66,6 +67,8 @@ const MERGE_STATUS: Partial<Record<ManagerActionStatus, string>> = { running: 'M
 
 const statusOf = (message: ActionMessage) => {
   const base = ACTION_STATUS[message.status]
+  const connector = connectorCallStatus(message)
+  if (connector) return connector
   if (message.action.type === 'merge-pr' && message.mergeOutcome === 'queued') return { tone: 'pending' as const, label: 'Queued to merge' }
   if (message.action.type === 'merge-pr' && message.mergeOutcome === 'already-merged') return { ...base, label: 'Already merged' }
   if (message.action.type === 'merge-pr' && message.status === 'pending' && message.mergeError) {
@@ -571,6 +574,8 @@ export function ActionCard({ origin, message, onDecide }: { origin: ManagerOrigi
   }
 
   const Icon = CARD_ICON[action.type] ?? CircleCheckIcon
+  // A connector call that failed for a known cause shows its fix and Retry instead of the raw error.
+  const guided = action.type === 'connector-call' && ((message.status === 'failed' && message.connectorCall?.cause !== undefined) || (message.status === 'running' && message.connectorCall?.phase !== undefined))
   // One card shape (design, Proposal 10): header row, pinned facts, actions row. Its PR chip reads
   // checks and review state through the same provider the task tables use.
   const references = action.type === 'merge-pr' ? [{ projectId: action.projectId, kind: 'PR' as const, number: action.number }] : NO_REFERENCES
@@ -636,7 +641,7 @@ export function ActionCard({ origin, message, onDecide }: { origin: ManagerOrigi
       ) : null}
       {/* Always mounted, so the outcome replacing the buttons is announced ('Merged #128'). */}
       <div role="status" data-slot="manager-action-outcome" className="empty:hidden">
-        {message.status === 'pending' ? null : (
+        {message.status === 'pending' ? null : guided ? <ConnectorCallGuidance managerId={managerId} message={message} /> : (
           // The header already says the status: drawn only when there is a result sentence.
           <p className={cn('flex items-center gap-1.5 text-xs text-muted-foreground', !message.result && 'sr-only')}>
             {message.result ? <StatusDot tone={status.tone} pulse={message.status === 'running'} className="shrink-0" /> : null}

@@ -187,7 +187,7 @@ export function ReconnectCard({ provider, profileId, place, compact = false, inS
   }
 
   if (view === 'failed') {
-    const reason = startError?.message ?? failureCopy(session?.reason, session?.method, provider, account)
+    const reason = startError?.message ?? failureCopy(session?.reason, session?.method, provider, account, session?.detail)
     return (
       <div data-slot="reconnect-card" data-state="failed" data-provider={provider} role="alert" className={cn(CARD, className)}>
         <div className="flex items-start gap-2.5">

@@ -29,6 +29,7 @@ import { relayForgeOptions } from './queued-forge-actions'
 import { newViewRunKeys } from './new-view-runs'
 import {
   useInfiniteQuery,
+  useIsMutating,
   useMutation,
   useQuery,
   useQueryClient,
@@ -60,7 +61,7 @@ export async function updateManagerReviewReceipt(
 ): Promise<GoalReviewReceiptResponse> {
   const result = await unwrap(
     await managers()[':id']['review-receipts'][':messageId'].$post({
-      param: { ...managerParam(managerId), messageId }, json: input,
+      param: { ...managerParam(managerId), messageId: encodeURIComponent(messageId) }, json: input,
     }, desktopReviewReceiptOptions(input)),
     managerPath(managerId, `/review-receipts/${encodeURIComponent(messageId)}`),
   )
@@ -306,6 +307,14 @@ export async function resolveManagerConflicts(id: string, actionId: string, inpu
       json: input,
     }, input.mergeWhenResolved ? desktopForgeOptions() : undefined),
     managerPath(id, `/actions/${encodeURIComponent(actionId)}/resolve-conflicts`),
+  )
+}
+
+/** Retry on failed connector-call cards: the server re-runs each approved call once; the cards update live. */
+export async function retryManagerConnectorCalls(id: string, actionIds: readonly string[]) {
+  return unwrap(
+    await managers()[':id']['connector-retry'].$post({ param: managerParam(id), json: { actionIds: [...actionIds] } }),
+    managerPath(id, '/connector-retry'),
   )
 }
 
@@ -775,15 +784,22 @@ export function useManagerChat(id: string, enabled = true) {
   return { ...query, messages }
 }
 
+const settingsScope = (id: string) => `manager-settings:${id}`
+
 export function useUpdateManager(id: string) {
   const queryClient = useQueryClient()
   return useMutation({
-    scope: { id: `manager-settings:${id}` },
+    scope: { id: settingsScope(id) },
     mutationFn: (patch: UpdateManagerInput) => updateManager(id, patch),
     onSuccess: (manager) => {
       queryClient.setQueryData<ManagerListResponse>(managerKeys.list, (list) => applyManagerChange(list, id, manager, false))
     },
   })
+}
+
+/** True while any settings PATCH for this manager is in flight: a list edit built before its answer would be stale. */
+export function useManagerUpdatePending(id: string): boolean {
+  return useIsMutating({ predicate: (mutation) => mutation.options.scope?.id === settingsScope(id) }) > 0
 }
 
 /** Deactivate or reactivate any manager; the list row updates from the answer. */

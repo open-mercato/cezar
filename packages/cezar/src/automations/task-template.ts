@@ -1,3 +1,5 @@
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { z } from 'zod';
 import type { RunnerId } from '../core/agent-runner.ts';
 import { validateDeferredBinding, DeferredPrelaunchError } from './deferred-start.ts';
@@ -5,7 +7,8 @@ import type { DispatchIntent } from '@open-mercato/cezar-contract';
 import { dispatchIntentSchema, isPreparePlaceholder, zonedParts } from '@open-mercato/cezar-contract';
 import { preparePrompt } from './prepare.ts';
 import { loadWorkflows } from '../workflows/load.ts';
-import { stepsIssue, type WorkflowDef } from '../workflows/types.ts';
+import type { WorkflowDef } from '../workflows/types.ts';
+import { changedStepPin, expandRoutineSteps } from './step-kinds.ts';
 import type { RunRecord, RunStore } from '../runs/store.ts';
 import { ITEM_EVENT_PREFIX } from './store.ts';
 import { VARIANT_HINTS, type RunManager, type StartRunInput } from '../workflows/run.ts';
@@ -30,6 +33,12 @@ const TRACKER_PLACEHOLDERS = new Set([
   'tracker.event', 'tracker.fromId', 'tracker.toId', 'tracker.labelId', 'tracker.labelName',
   'tracker.provider', 'tracker.key', 'tracker.title', 'tracker.url', 'tracker.status', 'tracker.labels',
 ]);
+/** A prepare script's whole output when the prompt got a shortened copy: beside the run's handoff,
+ *  in the folder every agent may read, keyed by the launch receipt (variants share it). */
+export function scriptOutputPath(dataDir: string, receiptId: string): string {
+  return join(dataDir, 'runs', `${receiptId}.script-output.txt`);
+}
+
 const PLACEHOLDER_RE = /\{\{([^{}]+)\}\}/g;
 
 export function validateAutomationPrompt(prompt: string, kind: AutomationDefinition['kind'] = 'github', options: { prepare?: boolean } = {}): string | null {
@@ -96,7 +105,7 @@ export function renderAutomationTask(definition: GithubAutomationDefinition, can
 export function renderScheduleTask(
   definition: ScheduleAutomationDefinition,
   occurrence: ScheduleOccurrence,
-  context: { projectName: string; timeZone: string; dispatchEnabled?: boolean },
+  context: { projectName: string; timeZone: string; dispatchEnabled?: boolean; saveFullOutput?: (text: string) => string | undefined },
 ): string {
   if (definition.deferredStart) return definition.task.prompt;
   const issue = validateAutomationPrompt(definition.task.prompt, 'schedule', { prepare: Boolean(definition.prepare) });
@@ -112,7 +121,7 @@ export function renderScheduleTask(
     automation: bounded(definition.name, 200),
   };
   const filled = prepared
-    ? preparePrompt(definition.task.prompt, prepared, key => values[key] ?? '')
+    ? preparePrompt(definition.task.prompt, prepared, key => values[key] ?? '', context.saveFullOutput)
     : definition.task.prompt.replace(PLACEHOLDER_RE, (_, key: string) => values[key] ?? '');
   const prompt = withReviewChild(filled, definition.task, context.dispatchEnabled ?? false);
   const trigger = occurrence.trigger === 'manual' ? 'started by hand' : occurrence.trigger === 'catch-up' ? 'a missed occurrence, caught up after a gap' : 'a scheduled occurrence';
@@ -142,9 +151,9 @@ export function renderTrackerTask(definition: TrackerAutomationDefinition, candi
 
 async function resolveWorkflow(root: string, definition: AutomationDefinition): Promise<WorkflowDef> {
   if (definition.task.steps) {
-    const issue = stepsIssue(definition.task.steps);
-    if (issue) throw new Error(issue);
-    return { name: '(planned)', source: 'built-in', steps: definition.task.steps };
+    const change = changedStepPin(definition);
+    if (change) throw new Error(`${change.path} changed since you approved this routine. Review it and save the routine or enable it again.`);
+    return { name: '(planned)', source: 'built-in', steps: await expandRoutineSteps(root, definition.task.steps, undefined, definition.stepPins ?? []) };
   }
   const loaded = await loadWorkflows(root);
   const workflow = loaded.workflows.find((item) => item.name === (definition.task.workflow ?? 'quick-task'));
@@ -325,7 +334,15 @@ export async function launchScheduledRun(options: {
     if (definition.deferredStart) throw new DeferredPrelaunchError(error instanceof Error ? error.message : String(error));
     throw error;
   }
-  const task = renderScheduleTask(definition, occurrence, { projectName: options.projectName, timeZone: options.timeZone, dispatchEnabled: options.dispatchEnabled });
+  const task = renderScheduleTask(definition, occurrence, {
+    projectName: options.projectName, timeZone: options.timeZone, dispatchEnabled: options.dispatchEnabled,
+    saveFullOutput: (text) => {
+      const file = scriptOutputPath(join(options.root, '.ai/cezar'), options.receiptId);
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, text.endsWith('\n') ? text : `${text}\n`, { mode: 0o600 });
+      return file;
+    },
+  });
   const input = await applyResolvedAgent(
     startInput(definition, task, options.dispatchEnabled ?? false),
     definition,

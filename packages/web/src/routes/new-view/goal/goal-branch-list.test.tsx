@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
-import { MemoryRouter } from 'react-router'
+import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { branchesNeedingYou } from '@open-mercato/cezar-api-client'
@@ -80,10 +80,19 @@ beforeEach(() => {
 })
 afterEach(cleanup)
 
+/** Where the router is: Propose merge must leave the user on the goal they clicked from. */
+let routerAt = ''
+function RouterProbe() {
+  const location = useLocation()
+  routerAt = `${location.pathname}${location.search}${location.hash}`
+  return null
+}
 const renderList = (tasks: GoalTask[], open?: string, extra: { onMove?: (task: GoalTask, target: string) => void; onClosed?: () => void; onGoToMessage?: (id: string) => void; prStatuses?: Map<string, 'merged' | 'closed' | 'ready'> } = {}) => render(
   <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
     <MemoryRouter>
       <GoalBranchList tasks={tasks} workspaceId="ws" goalId="g1" prStatuses={extra.prStatuses ?? new Map()} open={open} otherGoals={[{ id: 'g2', title: 'Checkout polish' }]} {...extra} />
+      {/* After the list, so a test's rerender without it keeps the list mounted. */}
+      <RouterProbe />
     </MemoryRouter>
   </QueryClientProvider>,
 )
@@ -682,7 +691,7 @@ describe('Propose merge beside the PR chip', () => {
     expect(canProposeMerge('ready', undefined)).toBe(true)
   })
 
-  it('proposes the row PR through the manager merge path and shows its card in the chat', async () => {
+  it('proposes the row PR under this goal and stays on the goal page', async () => {
     const onGoToMessage = vi.fn()
     renderList([
       task('open', { branch: 'cez/open', status: 'review', taskState: 'waiting_on_you', prNumber: 7, lastActivityAt: at(5) }),
@@ -693,18 +702,18 @@ describe('Propose merge beside the PR chip', () => {
     expect(buttons).toHaveLength(1)
     expect(buttons[0]!.closest('[data-slot="goal-branch-pr"]')!.textContent).toContain('#7')
     fireEvent.click(buttons[0]!)
-    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('Merge card for #7 is in the chat.'))
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('Merge card for #7 is waiting by this goal’s reply box.'))
     expect(mocks.proposeMerge).toHaveBeenCalledWith('ws', { projectId: 'alpha', number: 7, goalId: 'g1' })
-    expect(onGoToMessage).toHaveBeenCalledWith('card-1')
+    // The card docks by the reply box on its own: no jump to a chat message, no navigation.
+    expect(onGoToMessage).not.toHaveBeenCalled()
+    expect(routerAt).toBe('/')
   })
 
   it('a review task row proposes merging its PR, and a refusal speaks of merging', async () => {
-    const onGoToMessage = vi.fn()
-    renderList([task('rev', { branch: 'cez/rev', workflow: 'review', hasBranchChanges: true, status: 'review', taskState: 'waiting_on_you', prNumber: 9 })], undefined, { onGoToMessage, prStatuses: new Map([['alpha#9', 'ready']]) })
+    renderList([task('rev', { branch: 'cez/rev', workflow: 'review', hasBranchChanges: true, status: 'review', taskState: 'waiting_on_you', prNumber: 9 })], undefined, { prStatuses: new Map([['alpha#9', 'ready']]) })
     const button = () => document.querySelector<HTMLButtonElement>('[data-slot="goal-branch-propose-merge"]')!
     fireEvent.click(button())
-    await waitFor(() => expect(onGoToMessage).toHaveBeenCalledWith('card-1'))
-    expect(mocks.proposeMerge).toHaveBeenCalledWith('ws', { projectId: 'alpha', number: 9, goalId: 'g1' })
+    await waitFor(() => expect(mocks.proposeMerge).toHaveBeenCalledWith('ws', { projectId: 'alpha', number: 9, goalId: 'g1' }))
 
     mocks.proposeMerge.mockRejectedValueOnce(new Error('Synthetic refusal.'))
     fireEvent.click(button())

@@ -15,6 +15,7 @@ import { ReferenceChip } from '@/components/reference-chip'
 import { ReferenceStatusProvider } from '@/components/reference-status'
 import { Button } from '@/components/ui/button'
 import { toast } from '@/components/ui/toaster'
+import { useNow } from '@/lib/use-now'
 import { cn } from '@/lib/utils'
 import { PHONE_QUERY, useMediaQuery } from '@/lib/use-media-query'
 import { preselectMergeMethod, useRememberedMergeMethod } from '@/lib/merge-method-memory'
@@ -32,7 +33,7 @@ import { useReviseMark } from '@/routes/task-thread/publish-revise'
 import { newViewTaskPath, workspaceSettingsPath } from '../paths'
 import { GoalScopeContext, taskHref } from './goal-panel'
 import type { GoalTask, SplitAnswer } from './goal-data'
-import { DraftsMissing, arrivedCard, draftingTask, draftsCandidates, knownDraftsCard, publishesBlind, safeQuestions, useDraftsRequest } from './drafts-missing'
+import { DraftsMissing, arrivedCard, draftingTask, draftsCandidates, draftsState, knownDraftsCard, prFramedQuestions, publishesBlind, safeQuestions, useDraftsRequest } from './drafts-missing'
 import { continueExistingPrRun } from '../pr-task-reuse'
 import type { Decision } from './goal-reply'
 import { useNewViewPhone } from '../new-view-shell'
@@ -42,6 +43,11 @@ import { noteQuestionMove, noteQuestionStep, settleQuestionMove, useFoldAnimatio
 import { ReviewPublishReceiptLine } from './review-publish-receipt'
 import { ConflictMergeActions, ConflictsResolvedNote, useConflictPhase } from './goal-merge-conflicts'
 import { GoalCompletionButtons, GoalCompletionEvidence, type GoalCompletionReply } from './goal-completion'
+
+// No drafts exist anywhere for that card's PR: someone has to review it first.
+const REVIEW_REQUEST = 'No review drafts exist for that card\'s pull request. Review it and ask again with the drafts attached as a "preview".'
+// cezar's lookup gave up (the number matches several repositories, or too many reviews): drafts may exist.
+const WHICH_REVIEW_REQUEST = 'cezar could not tell which review\'s drafts that card means: its pull request number matches several repositories or reviews. Ask again naming the review task in "about" (or with its drafts attached as a "preview"); review it only if no drafts exist.'
 
 type Action = Extract<ManagerMessage, { kind: 'action' }>
 type Assistant = Extract<ManagerMessage, { kind: 'assistant' }>
@@ -335,7 +341,6 @@ function BlindAsk({ decision, ask, ownerId, onAnswerAsk: answerAsk, onAskManager
     ], chat.messages, ownerId), decision.at),
     [ask, questionList.data, chat.messages, ownerId, decision.at],
   )
-  const [showKnown, setShowKnown] = useState(false)
   // Answered on the task's own card (it posts); the old card closes with that answer.
   const answerReasked = async (text: string) => {
     if (!reasked || !task) return answerDecision(decision, text)
@@ -350,7 +355,25 @@ function BlindAsk({ decision, ask, ownerId, onAnswerAsk: answerAsk, onAskManager
     isPending: false,
     send: async (text: string) => { try { await answer(text); return undefined } catch (error) { return errorText(error) } },
   })
-  const safe = safeQuestions(ask.questions)
+  const safe = prFramedQuestions(safeQuestions(ask.questions), ask, task?.projectId)
+  // No drafts anywhere and no review task: ask for a review once; past the stall window it can be asked again.
+  const [reviewAskedAt, setReviewAskedAt] = useState<string | undefined>(undefined)
+  const askingReview = useRef(false)
+  const reviewNow = useNow(15_000, reviewAskedAt !== undefined)
+  const reviewPhase = draftsState({ askedAt: reviewAskedAt, run: undefined, arrived: false, now: Math.max(reviewNow, Date.now()) })
+  const askForReview = async () => {
+    if (askingReview.current || reviewPhase === 'pending') return
+    askingReview.current = true
+    setReviewAskedAt(new Date().toISOString())
+    try {
+      await onAskManager(ask.draftsLookup === 'ambiguous' ? WHICH_REVIEW_REQUEST : REVIEW_REQUEST)
+    } catch (error) {
+      setReviewAskedAt(undefined)
+      toast(errorText(error), { tone: 'danger' })
+    } finally {
+      askingReview.current = false
+    }
+  }
   return (
     <>
       {reasked && task ? (
@@ -360,7 +383,7 @@ function BlindAsk({ decision, ask, ownerId, onAnswerAsk: answerAsk, onAskManager
           </p>
           <PublishAsk decision={decision} ownerId={ownerId} card={reasked} task={task} taskCard={reasked} onAnswerAsk={closeRelayed} onAskManager={onAskManager} />
         </div>
-      ) : showKnown && known ? (
+      ) : known ? (
         <div data-slot="drafts-known" className="mb-2.5">
           <PublishAsk
             decision={decision}
@@ -376,7 +399,8 @@ function BlindAsk({ decision, ask, ownerId, onAnswerAsk: answerAsk, onAskManager
         </div>
       ) : (
         <>
-          <DraftsMissing phase={drafts.phase} task={task} error={drafts.error} onRequest={drafts.request} onShow={known ? () => setShowKnown(true) : undefined} />
+          <DraftsMissing phase={task ? drafts.phase : reviewPhase} task={task} error={drafts.error}
+            ambiguous={ask.draftsLookup === 'ambiguous'} onRequest={task ? drafts.request : askForReview} />
           <ManagerAskText ask={ask}>
             {/* The question in full; only what publishes nothing is a pick until the drafts arrive. */}
             {safe.length === 0 ? <p data-slot="goal-blind-question" className="mb-1.5 text-body"><ManagerReferenceText text={ask.questions.map((question) => question.question).join(' ')} /></p> : null}

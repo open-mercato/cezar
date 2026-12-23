@@ -439,6 +439,8 @@ export const runRecordSchema = z.object({
   autoResumeAt: z.string().optional(),
   /** Consecutive automatic resumes since the last human turn, against the safety cap. */
   autoResumeAttempts: z.number().optional(),
+  /** Automatic retries after a low-disk refusal, against their cap. */
+  lowDiskRetries: z.number().optional(),
   /** Accounts this run exhausted before a fallback moved it on; each holds its queue until its reset. */
   usageLimitHolds: z.array(z.object({ account: z.string().min(1), until: z.string().datetime() })).max(20).optional(),
   /** The unattended fallback episode: provider:account keys already tried and the reserved successor step. */

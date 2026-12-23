@@ -764,6 +764,32 @@ describe('ClaudeCliRunner connectors (spec 2026-11-12-manager-connectors)', () =
     expect(events.find((event) => event.type === 'tool-result')).toMatchObject({ isError: false });
   });
 
+  // The connector call and probe rely on it: a later message's init lists connectors that loaded late.
+  it('emits the servers of every message\'s init, not only the first', async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'cez-claude-connector-'));
+    const events: AgentEvent[] = [];
+    try {
+      const session = new ClaudeCliRunner({ bin: mockBin, timeoutMs: 60_000 }).startSession({
+        userPrompt: 'Reply with OK.',
+        cwd,
+        env: { CEZ_HANDOFF_FILE: '', CEZ_MOCK_ARGS_FILE: '', CEZ_TODOS_FILE: '', CEZ_MANAGER_ID: 'm1', CEZ_MOCK_CONNECTOR_LATE: '1' },
+        allowedTools: [],
+      }, (event) => {
+        events.push(event);
+        if (event.type !== 'turn-end') return;
+        if (events.filter((seen) => seen.type === 'turn-end').length === 1) session.sendMessage([{ type: 'text', text: 'Reply with OK.' }]);
+        else session.end();
+      });
+      await session.result;
+    } finally {
+      rmSync(cwd, { force: true, recursive: true });
+    }
+    const inits = events.filter((event) => event.type === 'mcp-servers');
+    expect(inits).toHaveLength(2);
+    expect(inits[0]).toMatchObject({ servers: [] });
+    expect(inits[1]).toMatchObject({ servers: [{ name: 'claude.ai Google Calendar', status: 'connected' }], tools: expect.arrayContaining([tool]) });
+  });
+
   it('denies an input that differs from the approved one', async () => {
     const events = await call({ summary: 'mock:tamper' });
     const result = events.find((event) => event.type === 'tool-result');

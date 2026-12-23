@@ -290,8 +290,8 @@ export interface UiAskRequestedEvent {
   assets?: Array<{ file: string; task?: string; label?: string }>
   /** What the card would publish; absent on an ordinary question. */
   preview?: UiAskPreview
-  /** Who asks: absent = the agent; `'workflow'` = a graph gate or question node. */
-  source?: 'workflow'
+  /** Who asks: absent = the agent; `'workflow'` = a graph gate or question node; `'permission'` = a backend permission prompt. */
+  source?: 'workflow' | 'permission'
 }
 
 /**

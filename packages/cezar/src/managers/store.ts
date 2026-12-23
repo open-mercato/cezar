@@ -112,6 +112,10 @@ const stateSchema = z
       turns: z.array(z.string()).optional(),
       /** When its recent `cez task notify` turns were owed: a separate bound, so notifies never eat a settle's turn. */
       notifyTurns: z.array(z.string()).optional(),
+      /** Ledgers of waits that asked nothing and got a follow-up turn: the manager handles them, not the user. */
+      handedOff: z.array(z.string()).optional(),
+      /** A routine's wait its linked manager took up: only waits post here, its settles arrive as routine reports. */
+      waitsOnly: z.boolean().optional(),
     })).catch({}),
     /** Tasks it created, `<projectId>/<runId>` → when: kept past an unfollow (the Tasks table's manager facet). */
     created: z.record(z.string(), z.string()).catch({}),
@@ -134,6 +138,7 @@ const stateSchema = z
       .object({
         observedAt: z.string(),
         servers: z.array(z.object({ key: z.string(), name: z.string(), status: z.string(), tools: z.array(z.string()) })),
+        claudeAiAbsentAt: z.string().optional().catch(undefined),
       })
       .optional()
       .catch(undefined),
@@ -145,7 +150,8 @@ const stateSchema = z
     held: z
       .array(z.object({ goalId: z.string().optional(), text: z.string(), paths: z.array(z.string()), messageIds: z.array(z.string()) }))
       .catch([]),
-    /** A usage limit's reset: no timed turn runs before it, then the chat it cut off replays. */
+    limitNotified: z.boolean().optional(),
+    /** A usage limit's reset: no timed turn runs before it, then the chats it cut off replay. */
     resume: z
       .object({
         at: z.string(),
@@ -154,6 +160,7 @@ const stateSchema = z
         /** Goal-thread replies showing the hint, with their goal so clearing is a direct lookup. */
         goalMessages: z.array(z.object({ goalId: z.string(), messageId: z.string() })).optional(),
         chat: z.object({ text: z.string(), paths: z.array(z.string()), messageIds: z.array(z.string()) }).optional(),
+        goalChats: z.array(z.object({ goalId: z.string(), text: z.string(), paths: z.array(z.string()), messageIds: z.array(z.string()) })).optional(),
       })
       .optional()
       .catch(undefined),

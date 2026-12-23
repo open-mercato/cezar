@@ -28,7 +28,7 @@ type PrRef = { projectId?: string; number: number };
 type Card = Pick<ManagerAsk, 'id' | 'questions' | 'about' | 'preview'>
   & Partial<Pick<TaskAskRecord, 'cardId' | 'requestId' | 'askedAt'>>;
 export type DraftsRun = Pick<RunRecord, 'id' | 'asks' | 'workflow' | 'graphState' | 'subject' | 'prHead' | 'pullRequestUrl' | 'referencedPullRequestUrl' | 'prRefs' | 'markerRefs'>
-  & Partial<Pick<RunRecord, 'createdAt'>>;
+  & Partial<Pick<RunRecord, 'createdAt' | 'dispatch'>>;
 
 export interface DraftsSource {
   projectId: string;
@@ -49,9 +49,15 @@ function cardText(card: Card): string {
   ]).join('\n');
 }
 
+// Structured refs only: a `[[task:…]]` chip in the text is a reference, never the drafting task.
 function taskRefs(card: Card): Set<string> {
+  return new Set((card.about ?? []).flatMap((ref) => 'task' in ref ? [ref.task] : []));
+}
+
+/** Every task a card names, chips included: drafts on an ask that names another task are not this run's. */
+function mentionedTasks(card: Card): Set<string> {
   const refs = new Set([...cardText(card).matchAll(TASK)].map((match) => match[1]!));
-  for (const ref of card.about ?? []) if ('task' in ref) refs.add(ref.task);
+  for (const ref of taskRefs(card)) refs.add(ref);
   return refs;
 }
 
@@ -451,13 +457,13 @@ export async function readTaskDrafts(projectId: string, dataDir: string, run: Dr
     const successor = asks.filter((ask) => !ask.closed && reviewAskIsSuccessor(asks, askId, ask.requestId, linkedAt)).at(-1);
     const linked = successor ?? [...asks].reverse().find((ask) => ask.requestId === askId || ask.cardId === askId);
     if (!linked || linked.closed) return undefined;
-    if (linked.preview) return match(linked.preview, prRefs(linked), taskRefs(linked), true);
+    if (linked.preview) return match(linked.preview, prRefs(linked), mentionedTasks(linked), true);
     // A linked question may itself be blind. Only its own legacy marker or a report can fill it.
     if (!publishes(linked)) return undefined;
   } else {
     const previews = asks.flatMap((ask) => {
       if (ask.closed || !ask.preview || !publishes(ask)) return [];
-      const preview = match(ask.preview, prRefs(ask), taskRefs(ask));
+      const preview = match(ask.preview, prRefs(ask), mentionedTasks(ask));
       return preview ? [preview] : [];
     });
     if (previews.length) return previews.length === 1 ? previews[0] : undefined;
@@ -521,7 +527,7 @@ export async function readTaskDrafts(projectId: string, dataDir: string, run: Dr
           const record = [...asks].reverse().find((ask) => sameCard(marker, ask));
           if (record?.closed || (asks.length > 0 && !record) || (!record && wasNewer)) return [];
           if (askId && record?.cardId !== askId && record?.requestId !== askId) return [];
-          const preview = match(marker.preview, prRefs(marker), taskRefs(marker));
+          const preview = match(marker.preview, prRefs(marker), mentionedTasks(marker));
           return preview ? [preview] : [];
         });
         return candidates.length === 1 ? candidates[0] : undefined;
@@ -553,10 +559,31 @@ export async function readTaskDrafts(projectId: string, dataDir: string, run: Dr
 }
 
 /** Attach the reviewed commit to the displayed draft before the user can approve it. */
-export function bindReviewDraftHead<P extends QuestionPreview>(preview: P, run: DraftsRun): P {
+export function bindReviewDraftHead<P extends QuestionPreview>(preview: P, run: DraftsRun, root?: DraftsRun): P {
   if (!isReviewPreview(preview) || preview.reviewHeadSha) return preview;
-  const head = reviewRunPrPin(run)?.headSha;
+  // A dispatched child on its root's PR reviewed the root's checkout.
+  const head = (reviewRunPrPin(run) ?? (borrowsRootPin(run, root) ? reviewRunPrPin(root!) : undefined))?.headSha;
   return head && /^[a-f0-9]{40}$/i.test(head) ? { ...preview, reviewHeadSha: head } : preview;
+}
+
+/**
+ * Whether a run without a PR pin reviewed its dispatch root's: it records no PR of its own, or only
+ * the root's. A run on a different PR keeps its own.
+ */
+export function borrowsRootPin(run: DraftsRun, root: DraftsRun | undefined): boolean {
+  if (!root || reviewRunPrPin(run)) return false;
+  const numbers = (candidate: DraftsRun) => new Set([...runPullRequests(candidate).map((url) => url.number),
+    ...(candidate.prRefs ?? []).map((ref) => ref.number), ...(candidate.markerRefs?.pr ? [candidate.markerRefs.pr] : [])]);
+  const rootNumbers = numbers(root);
+  const rootPin = reviewRunPrPin(root)?.number;
+  if (rootPin) rootNumbers.add(rootPin);
+  return [...numbers(run)].every((number) => rootNumbers.has(number));
+}
+
+/** The root run of `run`'s dispatch tree, when it is a dispatched child the source still holds. */
+export function draftsTreeRoot(run: DraftsRun, find: (runId: string) => DraftsRun | undefined): DraftsRun | undefined {
+  const root = run.dispatch?.rootRunId;
+  return root && root !== run.id ? find(root) : undefined;
 }
 
 export function bindReviewAskHead<A extends Card>(ask: A, sources: readonly DraftsSource[]): A {
@@ -567,9 +594,11 @@ export function bindReviewAskHead<A extends Card>(ask: A, sources: readonly Draf
   const report = [...refs][0]!;
   const [projectId, runId] = report.split('/');
   if (!projectId || !runId || `${projectId}/${runId}` !== report) return ask;
-  const run = sources.find((source) => source.projectId === projectId)?.runs().find((candidate) => candidate.id === runId);
+  const runs = sources.find((source) => source.projectId === projectId)?.runs() ?? [];
+  const find = (id: string) => runs.find((candidate) => candidate.id === id);
+  const run = find(runId);
   if (!run) return ask;
-  const preview = bindReviewDraftHead(ask.preview, run);
+  const preview = bindReviewDraftHead(ask.preview, run, draftsTreeRoot(run, find));
   const number = reviewRunPrPin(run)?.number;
   const known = new Map(runPullRequests(run).flatMap(({ value }) => {
     const target = githubReviewPrRef(value);
@@ -614,14 +643,141 @@ function latestTaskReviewAsk(ask: Card, sources: readonly DraftsSource[], askedA
   };
 }
 
+/**
+ * The drafts' `report` as the agent wrote it, when it names a run in the drafting run's dispatch
+ * tree; otherwise the drafting run itself, so the card and its receipt resolve one review.
+ */
+export function draftsReportFrom<P extends QuestionPreview>(preview: P, projectId: string, run: DraftsRun, find: (runId: string) => DraftsRun | undefined): P {
+  const tree = (candidate: DraftsRun) => candidate.dispatch?.rootRunId ?? candidate.id;
+  const [refProject, refRun, extra] = preview.report?.split('/') ?? [];
+  const named = refProject === projectId && refRun && extra === undefined ? find(refRun) : undefined;
+  return named && tree(named) === tree(run) ? preview : { ...preview, report: `${projectId}/${run.id}` };
+}
+
 export async function askWithTaskDrafts<A extends Card>(ask: A, sources: readonly DraftsSource[], askedAt?: string): Promise<A> {
-  const task = taskDraftReference(ask);
-  if (!task) {
-    const latest = latestTaskReviewAsk(ask, sources, askedAt);
-    return bindReviewAskHead(latest ? { ...ask, preview: latest } : ask, sources);
+  // Recomputed on every read: a stored card never keeps an old lookup's verdict.
+  const { draftsLookup: verdict, ...base } = ask as A & Pick<ManagerAsk, 'draftsLookup'>;
+  const plain = verdict === undefined ? ask : base as A;
+  const card = askedAt ? { ...plain, askedAt } : plain;
+  const task = taskDraftReference(plain);
+  if (task) {
+    const source = sources.find((candidate) => candidate.projectId === task.projectId);
+    const root = source?.runs().find((candidate) => candidate.id === task.runId);
+    const found = source && root ? await treeDrafts(source, root, card) : undefined;
+    return found ? { ...plain, preview: found.preview } : plain;
   }
-  const source = sources.find((candidate) => candidate.projectId === task.projectId);
-  const run = source?.runs().find((candidate) => candidate.id === task.runId);
-  const preview = source && run ? await readTaskDrafts(task.projectId, source.dataDir, run, askedAt ? { ...ask, askedAt } : ask) : undefined;
-  return preview && run ? { ...ask, preview: bindReviewDraftHead(preview, run) } : ask;
+  // A card about one PR with no task ref: the review trees whose run names that PR.
+  const pr = prDraftReference(plain);
+  if (pr !== undefined) {
+    const lookup = await prDrafts(pr, sources, card);
+    if (lookup.found) return { ...plain, preview: lookup.found.preview };
+    if (lookup.gaveUp) return { ...plain, draftsLookup: 'ambiguous' };
+  }
+  const latest = latestTaskReviewAsk(plain, sources, askedAt);
+  return bindReviewAskHead(latest ? { ...plain, preview: latest } : plain, sources);
+}
+
+/** The one PR a blind publishing card is about, from `about` alone, when it names no task. */
+export function prDraftReference(card: Card): number | undefined {
+  if (card.preview || taskRefs(card).size || !publishes(card)) return undefined;
+  const prs = new Set((card.about ?? []).flatMap((ref) => 'pr' in ref ? [ref.pr] : []));
+  return prs.size === 1 ? prs.values().next().value : undefined;
+}
+
+type TreeDrafts = { preview: QuestionPreview; at: string };
+
+/**
+ * The newest drafts in a review's dispatch tree (the root and the children it dispatched).
+ * Runs are read newest first by their own metadata, so the first drafts found are the newest.
+ */
+async function treeDrafts(source: DraftsSource, root: DraftsRun, card: Card): Promise<TreeDrafts | undefined> {
+  const runs = source.runs();
+  const find = (id: string) => runs.find((candidate) => candidate.id === id);
+  const tree = [root, ...runs.filter((candidate) => candidate.dispatch?.rootRunId === root.id && candidate.id !== root.id)]
+    .sort((a, b) => draftsAt(b).localeCompare(draftsAt(a))).slice(0, 9);
+  for (const run of tree) {
+    // A dispatched child records no PR of its own: it reviewed its root's.
+    const subject = run === root || runPullRequests(run).length ? run : {
+      ...run, pullRequestUrl: root.pullRequestUrl, referencedPullRequestUrl: root.referencedPullRequestUrl, prRefs: root.prRefs, markerRefs: root.markerRefs,
+    };
+    const preview = await readTaskDrafts(source.projectId, source.dataDir, subject, card);
+    if (!preview) continue;
+    const own = isReviewPreview(preview) ? draftsReportFrom(preview, source.projectId, run, find) : preview;
+    return { preview: bindReviewDraftHead(own, run, draftsTreeRoot(run, find)), at: draftsAt(run) };
+  }
+  return undefined;
+}
+
+const PR_DRAFT_TREES_MAX = 12;
+const PR_DRAFTS_TTL_MS = 30_000;
+const PR_DRAFTS_CACHE_MAX = 64;
+type PrDraftsLookup = { found?: TreeDrafts; gaveUp?: true };
+const prDraftsCache = new Map<string, { at: number; lookup: Promise<PrDraftsLookup> }>();
+
+/** Whether a run's own metadata names PR `number` at all (before any repository check). */
+function recordsPr(run: DraftsRun, number: number): boolean {
+  return runPullRequests(run).some((url) => url.number === number)
+    || (run.prRefs ?? []).some((ref) => ref.number === number)
+    || run.markerRefs?.pr === number || reviewRunPrPin(run)?.number === number;
+}
+
+/**
+ * Drafts for a card that names only its PR: every review tree, in any project, whose run records a
+ * URL for that PR number (its repository may differ from the project's own). A run whose
+ * repository is unknown never matches, and the same number in two repositories gives up.
+ * Memoized per card and candidate set for a short while: every read of a blind card asks again.
+ */
+async function prDrafts(number: number, sources: readonly DraftsSource[], card: Card): Promise<PrDraftsLookup> {
+  const trees = new Map<string, { source: DraftsSource; root: DraftsRun; at: string }>();
+  const repos = new Map<string, string>();
+  for (const source of sources) {
+    const runs = source.runs();
+    for (const run of runs) {
+      if (!recordsPr(run, number)) continue;
+      const rootId = run.dispatch?.rootRunId ?? run.id;
+      const root = rootId === run.id ? run : runs.find((candidate) => candidate.id === rootId) ?? run;
+      // A dispatched child that records no PR URL reviewed its root's.
+      const own = runPullRequests(run);
+      const urls = (own.length || root === run ? own : runPullRequests(root)).filter((url) => url.number === number);
+      if (!urls.length) continue;
+      for (const url of urls) repos.set(url.key, url.value);
+      const key = `${source.projectId}/${root.id}`;
+      const at = draftsAt(run);
+      const known = trees.get(key);
+      if (!known || at > known.at) trees.set(key, { source, root, at });
+    }
+  }
+  if (!trees.size) return {};
+  // The same number in two repositories is two PRs: the card cannot say which.
+  if (repos.size > 1 || trees.size > PR_DRAFT_TREES_MAX) return { gaveUp: true };
+  const [repoKey, repoUrl] = [...repos][0]!;
+  const ordered = [...trees.entries()].sort(([, a], [, b]) => b.at.localeCompare(a.at));
+  const memo = JSON.stringify([card.id, card.cardId, card.askedAt, card.about, repoKey, ordered.map(([key, tree]) => [key, tree.source.dataDir, tree.at])]);
+  const now = Date.now();
+  const cached = prDraftsCache.get(memo);
+  if (cached && now - cached.at < PR_DRAFTS_TTL_MS) return cached.lookup;
+  // Text chips are references: only `about` narrows which PR the drafts must target.
+  const structured = { ...card, questions: [] };
+  const lookup = (async (): Promise<PrDraftsLookup> => {
+    // Trees newest first by their runs' own metadata: the first drafts found are the newest.
+    for (const [, { source, root }] of ordered) {
+      const found = await treeDrafts(source, root, structured);
+      if (!found) continue;
+      const target = reviewDraftPrKey(found.preview.prUrl);
+      if (target && target !== reviewDraftPrKey(repoUrl)) continue;
+      return { found: { ...found, preview: { ...found.preview, prUrl: found.preview.prUrl ?? repoUrl } } };
+    }
+    return {};
+  })();
+  for (const [key, entry] of prDraftsCache) if (now - entry.at >= PR_DRAFTS_TTL_MS) prDraftsCache.delete(key);
+  if (prDraftsCache.size >= PR_DRAFTS_CACHE_MAX) prDraftsCache.delete(prDraftsCache.keys().next().value!);
+  prDraftsCache.set(memo, { at: now, lookup });
+  lookup.catch(() => prDraftsCache.delete(memo));
+  return lookup;
+}
+
+/** When a run's drafts were written: its newest open preview ask, else when the run started. */
+function draftsAt(run: DraftsRun): string {
+  const asked = (run.asks ?? []).filter((ask) => !ask.closed && ask.preview).map((ask) => ask.askedAt).sort().at(-1);
+  return asked ?? run.createdAt ?? '';
 }
