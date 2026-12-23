@@ -2,6 +2,7 @@ import { promisify } from 'node:util';
 import { z } from 'zod';
 import type { CodeHostCheck } from '@open-mercato/cezar-contract';
 import { execFile } from '../../../core/process-launch.ts';
+import { shellQuote } from '../../../core/shell-env.ts';
 import { parseGitlabRemote } from '../../../git-remotes.ts';
 import { isGithubHost } from '../../../github-hosts.ts';
 import { getRepoInfo } from '../../git.ts';
@@ -28,15 +29,19 @@ const failed = (code: Failure['code'], text: string, help: string, command?: str
   ok: false, code, text, help, ...(command ? { command } : {}),
 });
 
-/** The server `glab` would send an environment token to when nobody names one. */
-function envTokenHost(env: NodeJS.ProcessEnv): string {
-  return (env.GITLAB_HOST || env.GL_HOST || 'gitlab.com').trim().replace(/^https?:\/\//i, '').replace(/\/.*$/, '').toLowerCase();
+/** The server the environment names for its token, in `glab`'s own order. Undefined when it names none. */
+function envTokenHost(env: NodeJS.ProcessEnv): string | undefined {
+  const named = env.GITLAB_HOST || env.GITLAB_URI || env.GITLAB_URL || env.GL_HOST;
+  return named?.trim().replace(/^https?:\/\//i, '').replace(/\/.*$/, '').toLowerCase();
 }
 
-/** A token from the environment goes only to a server the user already chose, never to one still being typed. */
-function glabEnv(host: string, trusted: readonly string[]): { env: NodeJS.ProcessEnv; tokenVar?: string } {
+/**
+ * A token from the environment goes to a saved server, or to the one it was set for: the server the
+ * environment names, else the project's own remote. Never to another address still being typed.
+ */
+function glabEnv(host: string, remoteHost: string, trusted: readonly string[]): { env: NodeJS.ProcessEnv; tokenVar?: string } {
   const env: NodeJS.ProcessEnv = { ...process.env, NO_COLOR: '1', NO_PROMPT: '1', GLAB_CHECK_UPDATE: 'false', GIT_TERMINAL_PROMPT: '0' };
-  if (host !== envTokenHost(process.env) && !trusted.includes(host)) {
+  if (!trusted.includes(host) && host !== (envTokenHost(process.env) ?? remoteHost)) {
     for (const name of TOKEN_VARS) delete env[name];
   }
   const tokenVar = TOKEN_VARS.find((name) => env[name]);
@@ -56,14 +61,22 @@ const messageOf = (error: unknown) => {
   return `${stderr ?? ''}\n${stdout ?? ''}\n${message ?? ''}`;
 };
 
+/** One argument of a command the user copies. Its text can come from the remote's URL. */
+const shellWord = (value: string) => (/^[\w@:/.+-]+$/.test(value) && !value.startsWith('-') ? value : shellQuote(value));
+
+async function mainRemoteName(root: string): Promise<string> {
+  const names = await exec('git', ['remote'], { cwd: root, timeout: 5_000 }).then(({ stdout }) => stdout.split('\n').filter(Boolean), (): string[] => []);
+  return names.includes('origin') ? 'origin' : (names[0] ?? 'origin');
+}
+
 async function runCheck(root: string, host: string, remote: string | undefined, trusted: readonly string[]): Promise<CodeHostCheck> {
   const repo = remote ? parseGitlabRemote(remote) : null;
   if (!repo) return failed('no-remote', 'This project has no git remote', 'Add a remote that points at GitLab, then check again.');
   if (isGithubHost(repo.host)) {
     return failed('remote', `This project’s git remote is still on ${repo.host}`, 'Point the remote at GitLab, then check again.',
-      `git remote set-url origin git@${host.replace(/:\d+$/, '')}:${repo.path}.git`);
+      `git remote set-url ${shellWord(await mainRemoteName(root))} ${shellWord(`git@${host.replace(/:\d+$/, '')}:${repo.path}.git`)}`);
   }
-  const { env, tokenVar } = glabEnv(host, [...trusted, repo.host]);
+  const { env, tokenVar } = glabEnv(host, repo.host, trusted);
   const glab = (args: string[]) => exec('glab', args, { cwd: root, env, timeout: CALL_TIMEOUT_MS, maxBuffer: 5 * 1024 * 1024 });
   try {
     const old = glabTooOld((await glab(['--version'])).stdout);
@@ -80,6 +93,9 @@ async function runCheck(root: string, host: string, remote: string | undefined, 
     const message = messageOf(user.reason);
     if (/\b401\b|unauthorized|auth login|not (?:been )?authenticated|no token/i.test(message)) {
       return failed('signed-out', `Not signed in to ${host}`, 'Run this on the computer running cezar.', `glab auth login --hostname ${host}`);
+    }
+    if (/\b403\b|forbidden|insufficient_scope/i.test(message)) {
+      return failed('no-access', `${host} refused the ${tokenVar ? `token in ${tokenVar}` : 'sign-in'}`, 'It can’t use GitLab’s API. Give the token the read_api scope.');
     }
     if (/\b404\b/.test(message)) return failed('not-gitlab', `${host} doesn’t answer like GitLab`, 'Check the address.');
     return failed('unreachable', `cezar can’t reach ${host}`, 'Check the address, or connect to your VPN.');

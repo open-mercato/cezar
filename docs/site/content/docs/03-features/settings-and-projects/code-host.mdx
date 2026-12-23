@@ -23,6 +23,6 @@ Project settings → General → Code host
 3. For GitLab, check the sign-in line. If `glab` is missing or signed out, Cezar shows the command to run. Select **Check again** after you run it.
 4. Save.
 
-Cezar signs in to GitLab through `glab`, GitLab's own command line tool, on the computer that runs Cezar. It never stores a token.
+Cezar signs in to GitLab through `glab`, GitLab's own command line tool, on the computer that runs Cezar. It never stores a token. A `GITLAB_TOKEN` in the environment goes only to the server in `GITLAB_HOST`, or to the project's own server when `GITLAB_HOST` is not set, and to a server you saved.
 
 > **Good to know**: GitLab is a preview. Issues and merge requests are not shown yet, and creating a merge request from Cezar is not available. Commits, diffs and pushing work as in any project.

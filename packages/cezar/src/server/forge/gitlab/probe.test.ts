@@ -15,6 +15,7 @@ const fail = (text) => { process.stderr.write(text); process.exit(1); };
 if (args[0] === '--version') { console.log(env.FAKE_GLAB_VERSION || 'glab 1.55.0 (abc123)'); process.exit(0); }
 if (args[1] === 'user') {
   if (env.FAKE_GLAB_USER === '401') fail('glab: 401 Unauthorized (HTTP 401)');
+  if (env.FAKE_GLAB_USER === '403') fail('glab: 403 Forbidden (HTTP 403)');
   if (env.FAKE_GLAB_USER === '404') fail('glab: 404 Not Found (HTTP 404)');
   if (env.FAKE_GLAB_USER === 'down') fail('dial tcp: lookup git.example.com: no such host');
   if (env.FAKE_GLAB_USER === 'html') { console.log('<html></html>'); process.exit(0); }
@@ -24,7 +25,7 @@ if (env.FAKE_GLAB_PROJECT === '404') fail('glab: 404 Project Not Found (HTTP 404
 console.log(JSON.stringify({ id: 1 }));
 `;
 
-const VARS = ['PATH', 'CEZ_DRY_RUN', 'GITLAB_TOKEN', 'GITLAB_ACCESS_TOKEN', 'OAUTH_TOKEN', 'GITLAB_HOST', 'GL_HOST',
+const VARS = ['PATH', 'CEZ_DRY_RUN', 'GITLAB_TOKEN', 'GITLAB_ACCESS_TOKEN', 'OAUTH_TOKEN', 'GITLAB_HOST', 'GITLAB_URI', 'GITLAB_URL', 'GL_HOST',
   'FAKE_GLAB_LOG', 'FAKE_GLAB_VERSION', 'FAKE_GLAB_USER', 'FAKE_GLAB_PROJECT'] as const;
 const HOST = 'git.example.com';
 
@@ -67,6 +68,7 @@ describe.skipIf(process.platform === 'win32')('checkGitlab', () => {
 
   it.each([
     ['signed-out', { FAKE_GLAB_USER: '401' }, `glab auth login --hostname ${HOST}`],
+    ['no-access', { FAKE_GLAB_USER: '403' }, undefined],
     ['not-gitlab', { FAKE_GLAB_USER: '404' }, undefined],
     ['not-gitlab', { FAKE_GLAB_USER: 'html' }, undefined],
     ['unreachable', { FAKE_GLAB_USER: 'down' }, undefined],
@@ -103,14 +105,46 @@ describe.skipIf(process.platform === 'win32')('checkGitlab', () => {
     expect(await checkGitlab({ root, host: HOST })).toEqual({ ok: true, text: 'Signed in with GITLAB_TOKEN' });
     expect(calls().every((call) => call.token === 'synthetic-token')).toBe(true);
 
-    rmSync(log);
-    await checkGitlab({ root, host: 'other.example.org' });
-    expect(calls().length).toBeGreaterThan(0);
-    expect(calls().every((call) => call.token === null)).toBe(true);
+    // gitlab.com is glab's own default, and still only an address someone typed.
+    for (const host of ['other.example.org', 'gitlab.com']) {
+      rmSync(log);
+      await checkGitlab({ root, host });
+      expect(calls().length).toBeGreaterThan(0);
+      expect(calls().every((call) => call.token === null), host).toBe(true);
+    }
 
     rmSync(log);
     await checkGitlab({ root, host: 'other.example.org', trusted: ['other.example.org'] });
     expect(calls().every((call) => call.token === 'synthetic-token')).toBe(true);
+  });
+
+  it.each(['GITLAB_HOST', 'GL_HOST', 'GITLAB_URI'])('keeps a token set for the server in %s away from the remote’s server', async (name) => {
+    remote(`git@${HOST}:acme/widget.git`);
+    process.env.GITLAB_TOKEN = 'synthetic-token';
+    process.env[name] = 'https://gitlab.corp.example/';
+    const tokens = async (host: string, trusted?: string[]) => {
+      rmSync(log, { force: true });
+      clearGitlabChecks();
+      await checkGitlab({ root, host, ...(trusted ? { trusted } : {}) });
+      return [...new Set(calls().map((call) => call.token))];
+    };
+    expect(await tokens(HOST)).toEqual([null]);
+    expect(await tokens('gitlab.com')).toEqual([null]);
+    expect(await tokens('gitlab.corp.example')).toEqual(['synthetic-token']);
+    expect(await tokens(HOST, [HOST])).toEqual(['synthetic-token']);
+  });
+
+  it('says a refused token needs a scope, not a VPN', async () => {
+    remote(`git@${HOST}:acme/widget.git`);
+    Object.assign(process.env, { FAKE_GLAB_USER: '403', GITLAB_TOKEN: 'synthetic-token' });
+    expect(await checkGitlab({ root, host: HOST })).toMatchObject({ text: `${HOST} refused the token in GITLAB_TOKEN`, help: expect.stringContaining('read_api') });
+  });
+
+  it('suggests a remote command that names the real remote and is safe to paste', async () => {
+    execFileSync('git', ['remote', 'add', 'work', 'git@github.com:acme/widget.git'], { cwd: root });
+    expect(await checkGitlab({ root, host: HOST })).toMatchObject({ command: `git remote set-url work git@${HOST}:acme/widget.git` });
+    execFileSync('git', ['remote', 'set-url', 'work', 'https://github.com/acme/$(id).git'], { cwd: root });
+    expect(await checkGitlab({ root, host: HOST, refresh: true })).toMatchObject({ command: `git remote set-url work 'git@${HOST}:acme/$(id).git'` });
   });
 
   it('caches an answer until asked again', async () => {
