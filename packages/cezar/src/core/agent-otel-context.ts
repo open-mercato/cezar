@@ -21,6 +21,8 @@ export const AGENT_OTEL_CONTEXT_FLAG = 'CEZ_AGENT_OTEL_CONTEXT';
 
 /** Longest value cezar writes; resource attributes are labels, not documents. */
 const MAX_VALUE = 200;
+/** Longest encoded value: non-ASCII text can grow up to 9× once encoded, and the env stays small. */
+const MAX_ENCODED = 400;
 
 /**
  * Percent-encode only what would break the variable apart or is outside the spec's printable
@@ -35,8 +37,10 @@ function encodeValue(value: string): string {
     const code = ch.codePointAt(0)!;
     // A lone surrogate (a broken character in a branch or ref name) would make
     // `encodeURIComponent` throw; a label must never abort a launch.
-    if (code >= 0xd800 && code <= 0xdfff) { out += '%EF%BF%BD'; continue; }
-    out += /[%,;="\\\s]/.test(ch) || ch.codePointAt(0)! < 0x20 || ch.codePointAt(0)! > 0x7e ? encodeURIComponent(ch) : ch;
+    const piece = code >= 0xd800 && code <= 0xdfff ? '%EF%BF%BD'
+      : /[%,;="\\\s]/.test(ch) || code < 0x20 || code > 0x7e ? encodeURIComponent(ch) : ch;
+    if (out.length + piece.length > MAX_ENCODED) break;
+    out += piece;
   }
   return out;
 }
@@ -99,7 +103,8 @@ export function agentOtelContextEnv(
   const inherited = new Map<string, string>();
   for (const raw of [readVar(source, 'OTEL_RESOURCE_ATTRIBUTES') ?? '', launchValue ?? '']) {
     for (const pair of raw.split(',').map((entry) => entry.trim())) {
-      if (pair === '' || pair.toLowerCase().startsWith('cezar.')) continue;
+      // Drop empty, `cezar.*` and malformed (no `key=`) entries: one bad entry can void the variable.
+      if (pair === '' || !/^[^=]+=/.test(pair) || pair.toLowerCase().startsWith('cezar.')) continue;
       const key = pair.split('=', 1)[0]!.trim();
       inherited.delete(key);
       inherited.set(key, pair);

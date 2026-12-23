@@ -43,6 +43,15 @@ describe('agentOtelContextEnv', () => {
     expect(agentOtelContextEnv({ branch: 'x\ud800y' }, on).OTEL_RESOURCE_ATTRIBUTES).toBe('cezar.branch=x%EF%BF%BDy');
   });
 
+  it('bounds the encoded value and drops malformed host entries', () => {
+    const on = { CEZ_AGENT_OTEL_CONTEXT: '1', OTEL_RESOURCE_ATTRIBUTES: 'foo,team=a,=x' };
+    const env = agentOtelContextEnv({ branch: '日'.repeat(200) }, on).OTEL_RESOURCE_ATTRIBUTES!;
+    const [host, branch] = env.split(',');
+    expect(host).toBe('team=a');
+    expect(branch!.length - 'cezar.branch='.length).toBeLessThanOrEqual(400);
+    expect(decodeURIComponent(branch!.slice('cezar.branch='.length))).toBe('日'.repeat(44));
+  });
+
   it('merges an attribute value the launch already sets (an account env) instead of overwriting it', () => {
     const env = agentOtelContextEnv(
       { taskId: 'r1' },

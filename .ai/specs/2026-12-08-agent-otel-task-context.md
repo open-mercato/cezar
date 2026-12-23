@@ -26,7 +26,9 @@ forward one static host value to every agent, while the label must differ per ta
 - **One variable, built by cezar per launch.** With `CEZ_AGENT_OTEL_CONTEXT` on, `agentEnvForStep`
   adds `OTEL_RESOURCE_ATTRIBUTES` to the launch's explicit env (the per-run `extraEnv`, which
   `buildChildEnv` always applies). It is the only `OTEL_*` name cezar writes; the allowlist is not
-  widened and host `OTEL_*` values (endpoint, headers) are still dropped.
+  widened and host `OTEL_*` values (endpoint, headers) are still dropped. With the toggle on, the
+  one exception is the host `OTEL_RESOURCE_ATTRIBUTES` itself, merged in (see below): the
+  operator put it there to label telemetry, so it must not hold a secret.
 - **Keys, all under `cezar.*`:** `task_id` (run id), `project` (registry id), `repo` (`owner/name`
   from the automation item URL or the PR URL; never from running git), `issue`, `pr` (the run's
   `issueNumber`/`prNumber`, else the automation item's number), `workflow`, `step`, `branch`.
@@ -38,7 +40,7 @@ forward one static host value to every agent, while the label must differ per ta
   Codex uses does not decode values, and in a live run `cez/e177f71b` reached the collector as
   `cez%2Fe177f71b`. Ordinary values (`owner/name`, branch names) now arrive verbatim. A consumer
   percent-decodes a value that contains `%` (a literal `%` is sent as `%25`, so decoding is exact).
-  Text is capped at 200 characters, cut by whole character, and a broken character becomes U+FFFD:
+  Text is capped at 200 characters (400 once encoded), cut by whole character, and a broken character becomes U+FFFD:
   a label never makes a launch fail.
 - **Merge, not replace.** A host `OTEL_RESOURCE_ATTRIBUTES` (an operator's
   `deployment.environment=…`) is kept, minus any `cezar.*` entry in it, so a cezar started inside
