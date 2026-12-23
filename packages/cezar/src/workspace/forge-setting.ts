@@ -1,4 +1,4 @@
-import { readFileSync, realpathSync, statSync } from 'node:fs';
+import { closeSync, fstatSync, openSync, readFileSync, realpathSync } from 'node:fs';
 import { sep } from 'node:path';
 import { forgeSettingSchema, type ForgeSetting } from '@open-mercato/cezar-contract';
 import { WORKTREES_DIR } from '../git-worktree.ts';
@@ -8,34 +8,46 @@ import { workspaceConfigPath } from '../paths.ts';
 /**
  * The user's Code host setting for a project root, read synchronously because the forge resolvers
  * are. The registry file is re-parsed only when it changed, so another process's edit counts too.
- * A project without a setting costs one `stat`.
+ * A project without a setting costs one open and `stat`.
  */
 
 let cached: { key: string; byRoot: Map<string, ForgeSetting> } | null = null;
 
 function settings(): Map<string, ForgeSetting> {
   const path = workspaceConfigPath();
-  let key: string;
+  let fd: number;
   try {
-    const stat = statSync(path);
-    key = `${path}\0${stat.ino}\0${stat.mtimeMs}\0${stat.size}`;
+    fd = openSync(path, 'r');
   } catch {
     cached = null;
     return new Map();
   }
-  if (cached?.key === key) return cached.byRoot;
+  // One descriptor for both, so the key always describes the content that was read.
+  try {
+    const stat = fstatSync(fd);
+    const key = `${path}\0${stat.ino}\0${stat.mtimeMs}\0${stat.size}`;
+    if (cached?.key !== key) cached = { key, byRoot: parseSettings(readFileSync(fd, 'utf8')) };
+    return cached.byRoot;
+  } catch {
+    return new Map();
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** An unreadable registry gives no settings: every project keeps what cezar detects. */
+function parseSettings(text: string): Map<string, ForgeSetting> {
   const byRoot = new Map<string, ForgeSetting>();
   try {
-    const projects = (JSON.parse(readFileSync(path, 'utf8')) as { projects?: unknown }).projects;
+    const projects = (JSON.parse(text) as { projects?: unknown }).projects;
     for (const entry of Array.isArray(projects) ? (projects as Array<{ root?: unknown; forge?: unknown } | null>) : []) {
       if (typeof entry?.root !== 'string' || entry.forge === undefined) continue;
       const setting = forgeSettingSchema.safeParse(entry.forge);
       if (setting.success) byRoot.set(entry.root, setting.data);
     }
   } catch {
-    // Unreadable registry: every project keeps what cezar detects.
+    // Not JSON.
   }
-  cached = { key, byRoot };
   return byRoot;
 }
 
