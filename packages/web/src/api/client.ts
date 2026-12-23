@@ -3681,7 +3681,7 @@ export async function updateTaskReviewReceipt(
   id: string, requestId: string, input: GoalReviewReceiptInput, projectId = queryScope(),
 ): Promise<TaskReviewReceiptResponse> {
   return unwrap(await cez.api.v1.p[':projectId'].runs[':id']['review-receipts'][':requestId'].$post({
-    param: { projectId, id, requestId }, json: input,
+    param: { projectId: encodeURIComponent(projectId), id: encodeURIComponent(id), requestId: encodeURIComponent(requestId) }, json: input,
   }, desktopReviewReceiptOptions(input)), `/runs/${id}/review-receipts/${requestId}`)
 }
 

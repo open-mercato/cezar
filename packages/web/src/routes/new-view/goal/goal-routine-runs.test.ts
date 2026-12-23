@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import type { ManagerSummary, Routine as ReadModelRoutine } from '@open-mercato/cezar-api-client'
 
 import { routineFromReadModel, type RoutineRun } from '../routines-source'
-import { dayLabel, msUntilTomorrow, placeRuns, runDuration, runEntries, runLine, threadPlan, threadRuns, trailingRunIds, type ThreadRun } from './goal-routine-runs'
+import { dayLabel, foldedReports, msUntilTomorrow, runReport, placeRuns, runDuration, runEntries, runLine, threadPlan, threadRuns, trailingRunIds, type ThreadRun } from './goal-routine-runs'
 
 const at = (day: number, hhmm: string) => new Date(2026, 4, day, Number(hhmm.slice(0, 2)), Number(hhmm.slice(3, 5))).toISOString()
 const run = (id: string, when: string, over: Partial<RoutineRun> = {}): RoutineRun => ({ id, at: when, state: 'done', text: 'Reviewed', dest: { label: 'Task' }, ...over })
@@ -21,6 +21,13 @@ describe('goal routine run rows', () => {
     expect(list.map((entry) => entry.run.id)).toEqual(['a', 'c', 'b'])
   })
 
+  it('keeps the runs of a routine that left the goal beside the live ones', () => {
+    // A past routine (deleted, or moved to another project) carries no source: its runs stay rows.
+    const removed = { id: 'automation:p0:review', title: 'Self-review PRs', goalId: 'g1', projectId: 'p0', projectName: 'sample-project', runs: [run('old', at(9, '09:00'))] }
+    const list = threadRuns([{ ...review, source: automation, runs: [run('new', at(10, '09:00'))] }, removed])
+    expect(list.map((entry) => [entry.routine.id, entry.run.id])).toEqual([['automation:p0:review', 'old'], ['automation:p1:review', 'new']])
+  })
+
   it('leaves out a run the thread already shows as a message: a job reply or an automation report', () => {
     const list = threadRuns([
       { id: 'job:sweep', title: 'Nightly sweep', source: { kind: 'job' }, runs: [run('job-msg', at(10, '09:00'), { state: 'running', dest: { label: 'Posted', messageId: 'job-msg' } })] },
@@ -34,10 +41,61 @@ describe('goal routine run rows', () => {
     expect(list.map((entry) => entry.run.id)).toEqual(['elsewhere', 'still-live'])
   })
 
+  describe('folded reports', () => {
+    const posted = (id: string, messageId: string, over: Partial<RoutineRun> = {}) => run(id, at(10, '10:00'), { dest: { label: 'Task', extra: [{ label: 'Posted in chat', messageId }] }, ...over })
+    // Shaped as `reportGoalRoutineRun` posts it: the bold name line, the condensed summary, the task card.
+    const report = (id: string, runId: string, summary = 'Reviewed two PRs.', over: Record<string, unknown> = {}) => ({
+      id, kind: 'assistant', at: at(10, '10:01'), jobName: review.title, text: `**${review.title}**\n${summary}\n\n[[task:p1/${runId}]]`,
+      automationReport: { projectId: 'p1', automationId: 'review', runId, outcome: 'success' }, ...over,
+    })
+    const routines = [
+      { id: 'job:sweep', title: 'Nightly sweep', source: { kind: 'job' as const }, runs: [run('job-msg', at(10, '09:00'), { dest: { label: 'Posted', messageId: 'job-msg' } })] },
+      { ...review, source: automation, runs: [posted('plain', 'r-plain'), posted('failed', 'r-failed', { state: 'failed' }), posted('asks', 'r-asks'), posted('live', 'r-live', { state: 'running' })] },
+    ]
+
+    it('folds a plain report into its row; a failed, asking or live one stays a message', () => {
+      const messages = [
+        { id: 'job-msg', kind: 'assistant', at: at(10, '09:00'), text: 'Swept' },
+        report('r-plain', 't-plain'),
+        report('r-failed', 't-failed', 'Failed.', { automationReport: { projectId: 'p1', automationId: 'review', runId: 't-failed', outcome: 'failure' }, important: true }),
+        // A success whose last message asks the user something: the server marks it `asks`.
+        report('r-asks', 't-asks', 'Two PRs need a decision. Please review them.', { automationReport: { projectId: 'p1', automationId: 'review', runId: 't-asks', outcome: 'success', asks: true } }),
+        report('r-live', 't-live'),
+      ]
+      const folded = foldedReports(routines, messages)
+      expect([...folded.texts.keys()]).toEqual(['r-plain'])
+      expect(folded.runs).toEqual([])
+      const shown = new Set(messages.map((message) => message.id).filter((id) => !folded.texts.has(id)))
+      expect(threadRuns(routines, shown, folded.runs).map((entry) => entry.run.id)).toEqual(['plain', 'live'])
+      expect(runReport(posted('plain', 'r-plain'), folded.texts)).toBe('Reviewed two PRs.')
+    })
+
+    it('folds a report whose run its routine no longer lists into a row of its own', () => {
+      const folded = foldedReports(routines, [report('r-old', 't-old', 'Reviewed one PR.'), { ...report('r-gone', 't-gone'), automationReport: { projectId: 'p1', automationId: 'removed', runId: 't-gone', outcome: 'success' } }])
+      expect([...folded.texts.keys()]).toEqual(['r-old'])
+      const rows = threadRuns(routines, new Set(), folded.runs).filter((entry) => entry.run.id === 'r-old')
+      expect(rows.map((entry) => [entry.routine.id, runLine(entry.run), entry.run.dest.task])).toEqual([[review.id, 'Reviewed one PR.', { projectId: 'p1', runId: 't-old' }]])
+      expect(runReport(rows[0]!.run, folded.texts)).toBe('Reviewed one PR.')
+    })
+
+    it('strips the name line by the routine\'s own name, asterisks included', () => {
+      const name = 'Check *all* PRs'
+      const texts = new Map([['m', { name, text: `**${name}**\nAll green.\n\n[[task:p1/t]]` }], ['n', { name, text: '**Heading**\nAgent words.' }]])
+      expect(runReport(posted('a', 'm'), texts)).toBe('All green.')
+      expect(runReport(posted('b', 'n'), texts)).toBe('**Heading**\nAgent words.')
+    })
+  })
+
   it('places runs between thread rows by time', () => {
     const runs = [item(review, run('a', at(10, '09:00'))), item(review, run('b', at(10, '13:00')))]
     const slots = placeRuns([at(10, '12:40'), at(10, '12:41')], runs)
     expect(slots.map((slot) => slot.map((entry) => entry.run.id))).toEqual([['a'], [], ['b']])
+  })
+
+  it('folds nothing-to-do runs only within one routine, so a folded line has one routine', () => {
+    const nothing = (routine: ThreadRun['routine'], id: string, hhmm: string) => item(routine, run(id, at(10, hhmm), { state: 'nothing', text: 'Nothing to do' }))
+    const entries = runEntries([nothing(review, 'a', '09:00'), nothing(review, 'b', '09:15'), nothing(merge, 'c', '09:20'), nothing(merge, 'd', '09:30')])
+    expect(entries.map((entry) => [entry.kind, entry.kind === 'run' ? entry.item.routine.id : entry.items.map((one) => one.run.id).join()])).toEqual([['idle', 'a,b'], ['idle', 'c,d']])
   })
 
   it('folds back-to-back nothing-to-do runs into one line and keeps a lone one as a row', () => {
@@ -71,6 +129,8 @@ describe('goal routine run rows', () => {
     const task = { dest: { label: 'Task', task: { projectId: 'p1', runId: 't1' } } }
     expect(runLine(run('a', at(10, '13:20'), { state: 'running', text: 'Review PR #45: sample title', ...task }))).toBe('Working…')
     expect(runLine(run('a', at(10, '13:20'), { state: 'queued', text: 'Queued' }))).toBe('Queued…')
+    expect(runLine(run('a', at(10, '09:34'), { state: 'waiting', waitingOn: 'manager', text: 'Review PR #46: sample title', result: 'Sample question', ...task }))).toBe('With manager')
+    expect(runLine(run('a', at(10, '09:34'), { state: 'waiting', waitingOn: 'you', text: 'Review PR #46: sample title', ...task }))).toBe('Needs you')
     // A task run's text is its title: the line is its result, else a word for its state.
     expect(runLine(run('a', at(10, '10:05'), { text: 'Review PR #41: sample title', result: 'PR merged', ...task }))).toBe('PR merged')
     expect(runLine(run('a', at(10, '10:05'), { text: 'Review PR #41: sample title', ...task }))).toBe('Finished')
@@ -120,7 +180,7 @@ describe('goal routine run rows', () => {
         { id: 'run:t41', at: at(10, '10:05'), outcome: 'done', summary: 'Review PR #41: sample title', destination: task, finishedAt: at(10, '10:11'), result: 'Review posted', fire: 'schedule:1' },
         { id: 'run:t45', at: at(10, '13:20'), outcome: 'running', summary: 'Review PR #45: sample title', destination: { ...task, runId: 't45' } },
       ],
-      week: { runs: 2, done: 1, nothing: 0, cancelled: 0, failed: 0, running: 1, queued: 0 },
+      week: { runs: 2, done: 1, nothing: 0, cancelled: 0, failed: 0, running: 1, queued: 0, waiting: 0 },
     } as ReadModelRoutine, { id: 'ws', name: 'Sample', jobs: [], connectedProjectIds: ['p1'] } as unknown as ManagerSummary, new Map())
     const [done, live] = threadRuns([routine])
     expect(done!.run.text).toBe('Review PR #41: sample title')

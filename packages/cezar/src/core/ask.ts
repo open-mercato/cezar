@@ -518,6 +518,38 @@ function closeUnbalancedJson(src: string): string | null {
   return text + stack.reverse().join('');
 }
 
+/**
+ * Escape a `"` inside a string value that is not followed by what ends a string (`:`, `}`, `]`,
+ * or `,` then the next value): a weak model closing `„text"` with an ASCII quote. Syntax only; the
+ * caller keeps the result only when the ask schema accepts it.
+ */
+function escapeInnerQuotes(src: string): string | null {
+  let out = '';
+  let inString = false;
+  let changed = false;
+  for (let i = 0; i < src.length; i += 1) {
+    const ch = src[i];
+    if (!inString) {
+      if (ch === '"') inString = true;
+      out += ch;
+    } else if (ch === '\\') {
+      out += ch + (src[i + 1] ?? '');
+      i += 1;
+    } else if (ch === '"') {
+      const m = /^\s*(.?)\s*(.?)/.exec(src.slice(i + 1, i + 40));
+      const n1 = m?.[1] ?? '';
+      const n2 = m?.[2] ?? '';
+      const closes = n1 === '' || n1 === ':' || n1 === '}' || n1 === ']' || (n1 === ',' && (n2 === '"' || n2 === '{' || n2 === '['));
+      if (!closes) {
+        out += '\\';
+        changed = true;
+      } else inString = false;
+      out += ch;
+    } else out += ch;
+  }
+  return changed ? out : null;
+}
+
 function issuesOf(error: z.ZodError): AskParseIssue[] {
   return error.issues.map((issue) => ({
     code: issue.code,
@@ -590,10 +622,28 @@ function parseMarker(turnText: string): { result: AskMarkerParseResult; raw?: un
       raw = JSON.parse(closed);
       repaired = true;
     } catch {
-      return {
-        result: { kind: 'invalid-json', message: error instanceof Error ? error.message : 'invalid JSON' },
-        clipped,
-      };
+      // Trailing junk after the balanced object (a stray `|`) and/or an unescaped inner quote;
+      // kept only when the ask schema accepts the result.
+      const body = /^(\{[\s\S]*\})\s*[^\p{L}\p{N}{}\s]{1,8}$/u.exec(payload)?.[1] ?? payload;
+      for (const attempt of [body, escapeInnerQuotes(body)]) {
+        if (attempt === null || attempt === payload) continue;
+        try {
+          const parsed: unknown = JSON.parse(attempt);
+          if (!isRecord(parsed)) continue;
+          if (!askRequestSchema.safeParse(parsed).success && !askRequestSchema.safeParse(normalizeAskRequest(parsed, [])).success) continue;
+          raw = parsed;
+          repaired = true;
+          break;
+        } catch {
+          // next repair
+        }
+      }
+      if (!repaired) {
+        return {
+          result: { kind: 'invalid-json', message: error instanceof Error ? error.message : 'invalid JSON' },
+          clipped,
+        };
+      }
     }
   }
 

@@ -20,7 +20,7 @@ const HIGHLIGHT_MAX_LINES = 1500
 
 /** Tokens for the whole text through the shared singleton: sync when the grammar is resident,
  *  async-load once otherwise, plaintext for unknown/oversized. Mirrors file-preview's useFileTokens. */
-function useCodeTokens(text: string, lang: string): SynToken[][] {
+export function useCodeTokens(text: string, lang: string): SynToken[][] {
   const plain = useMemo(() => text.split('\n').map((line) => [{ content: line }]), [text])
   const canonical = useMemo(() => canonicalLang(lang), [lang])
   const oversized = plain.length > HIGHLIGHT_MAX_LINES

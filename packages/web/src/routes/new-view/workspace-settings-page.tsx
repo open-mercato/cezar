@@ -211,6 +211,7 @@ export function WorkspaceSettingsPage({ workspace }: { workspace: ManagerSummary
   const [name, setName] = useState(workspace.name)
   const [instructions, setInstructions] = useState(workspace.instructions)
   const [agentDialogOpen, setAgentDialogOpen] = useState(false)
+  const pickAgent = new URLSearchParams(search).get('agent') === 'pick'
   const memoryDialogOpen = new URLSearchParams(search).get('memory') === 'edit'
   const memoryTrigger = useRef<HTMLAnchorElement>(null)
   const [deleteOpen, setDeleteOpen] = useState(false)
@@ -742,12 +743,20 @@ export function WorkspaceSettingsPage({ workspace }: { workspace: ManagerSummary
         </SettingsBlock>
       </div>
 
-      {agentDialogOpen ? (
+      {agentDialogOpen || pickAgent ? (
         <ManagerAgentDialog
           manager={workspace}
           onPatch={(patch) => patchWorkspace(patch)}
-          onClose={() => setAgentDialogOpen(false)}
+          onClose={() => {
+            setAgentDialogOpen(false)
+            if (pickAgent) {
+              const params = new URLSearchParams(search)
+              params.delete('agent')
+              void navigate({ search: params.toString(), hash }, { replace: true, state })
+            }
+          }}
           onCloseAutoFocus={() => {}}
+          focusAccount={pickAgent}
         />
       ) : null}
 

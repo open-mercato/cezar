@@ -69,9 +69,108 @@ export function formatBytes(bytes: number): string {
 const RECLAIM_HINT =
   "free space — Settings → Worktrees → Reclaim now removes finished tasks' worktrees (their branches are kept), and deleting old tasks removes theirs — then Continue";
 
-/** What a run refused at spawn reports. */
-export function lowDiskSpaceMessage(backend: string, path: string, freeBytes: number): string {
-  return `${backend}: cannot start — only ${formatBytes(freeBytes)} free on the disk holding ${path}. Please ${RECLAIM_HINT}.`;
+/** What an automatic low-disk reclaim did: finished worktrees removed (branches kept), bytes freed. */
+export interface DiskReclaim {
+  removed: number;
+  freedBytes: number;
+}
+
+/** The history line a reclaim leaves on the task it made room for. */
+export function diskReclaimNote(reclaim: DiskReclaim): string {
+  const trees = `${reclaim.removed} finished worktree${reclaim.removed === 1 ? '' : 's'}`;
+  return `Freed ${formatBytes(reclaim.freedBytes)} by removing ${trees} (branches kept) — the disk was almost full`;
+}
+
+/** What a run refused at spawn reports. `reclaimed`: the automatic reclaim already ran and fell short. */
+export function lowDiskSpaceMessage(backend: string, path: string, freeBytes: number, reclaimed?: DiskReclaim): string {
+  const head = `${backend}: cannot start — only ${formatBytes(freeBytes)} free on the disk holding ${path}.`;
+  if (!reclaimed) return `${head} Please ${RECLAIM_HINT}.`;
+  const tried = reclaimed.removed > 0
+    ? `cezar removed ${reclaimed.removed} finished worktree${reclaimed.removed === 1 ? '' : 's'} (freed ${formatBytes(reclaimed.freedBytes)}, branches kept) and nothing more could be freed safely`
+    : 'cezar found no finished worktree it could remove safely';
+  return `${head} Automatic reclaim: ${tried}. Please free space outside cezar's worktrees or delete old tasks, then Continue.`;
+}
+
+/** A run's error that is this refusal (the spawn or the worktree guard), whatever its prefix. */
+export function isLowDiskRefusal(text: string | undefined): boolean {
+  return !!text && /cannot start — only .+ free on the disk holding /.test(text);
+}
+
+/** How far above the floor an automatic reclaim aims: room for a checkout, its install and a build. */
+export const RECLAIM_MARGIN_BYTES = 4 * GIB;
+
+/** Free space an automatic reclaim stops at — comfortably above the refusal floor. */
+export function lowDiskReclaimTarget(totalBytes: number): number {
+  return diskFloorBytes(totalBytes) + RECLAIM_MARGIN_BYTES;
+}
+
+/** Reclaims finished worktrees until `targetFreeBytes` are free; `undefined` when automatic
+ *  reclaim is off. Registered by the server's disk guard — this module stays free of git and runs. */
+export type LowDiskReclaimer = (path: string, targetFreeBytes: number) => Promise<DiskReclaim | undefined>;
+let lowDiskReclaimer: LowDiskReclaimer | undefined;
+/** Whether automatic reclaim is on right now; read again on a backoff, where no pass asks it. */
+let lowDiskReclaimEnabled: (() => Promise<boolean>) | undefined;
+
+/** Install the reclaimer; the returned function removes it again (only if still the current one). */
+export function setLowDiskReclaimer(reclaimer: LowDiskReclaimer, enabled?: () => Promise<boolean>): () => void {
+  lowDiskReclaimer = reclaimer;
+  lowDiskReclaimEnabled = enabled;
+  return () => {
+    if (lowDiskReclaimer !== reclaimer) return;
+    lowDiskReclaimer = undefined;
+    lowDiskReclaimEnabled = undefined;
+  };
+}
+
+/** Per volume: the last reclaim that left the disk below the floor, so the refusal right after
+ *  it says so, and a launch moments later does not run the same fruitless pass again. */
+const shortAfterReclaim = new Map<string, { at: number; reclaim: DiskReclaim }>();
+const SHORT_RECLAIM_MEMORY_MS = 10 * 60_000;
+/** A pass that fell short is not repeated on the same volume for this long (every step launch,
+ *  Continue and worktree creation calls `ensureDiskRoom`). */
+export const RECLAIM_BACKOFF_MS = 60_000;
+
+const volumeKeyOf = (path: string): string => volumeOf(path) ?? resolve(path);
+
+/**
+ * Before a refusal for low disk: below the floor, run the registered reclaim (finished worktrees,
+ * oldest first, branches kept) up to `lowDiskReclaimTarget` — at most once per volume per
+ * `RECLAIM_BACKOFF_MS` while it keeps falling short. Never throws and never blocks above the
+ * floor. `onReclaimed` hears a pass that removed something; `onStillShort` hears that automatic
+ * reclaim is on and the disk is still below the floor, so the caller is about to be refused.
+ * The caller then re-checks with `diskFloorRefusal`, which names the attempt.
+ */
+export async function ensureDiskRoom(
+  path: string,
+  opts: {
+    probe?: (path: string) => DiskSpace | undefined;
+    onReclaimed?: (reclaim: DiskReclaim) => void;
+    onStillShort?: (reclaim: DiskReclaim) => void;
+    now?: () => number;
+  } = {},
+): Promise<DiskReclaim | undefined> {
+  const probe = opts.probe ?? probeDiskSpace;
+  const now = opts.now ?? Date.now;
+  const space = probe(path);
+  const reclaimer = lowDiskReclaimer;
+  if (!space || space.freeBytes >= diskFloorBytes(space.totalBytes) || !reclaimer) return undefined;
+  const key = volumeKeyOf(path);
+  const recent = shortAfterReclaim.get(key);
+  if (recent && now() - recent.at < RECLAIM_BACKOFF_MS) {
+    // Switched off since that pass: refuse plainly, promising no retry.
+    if (lowDiskReclaimEnabled && !await lowDiskReclaimEnabled().catch(() => true)) return undefined;
+    opts.onStillShort?.(recent.reclaim);
+    return recent.reclaim;
+  }
+  const reclaim = await reclaimer(path, lowDiskReclaimTarget(space.totalBytes)).catch(() => undefined);
+  if (!reclaim) return undefined;
+  const after = probe(path);
+  const short = !!after && after.freeBytes < diskFloorBytes(after.totalBytes);
+  if (short) shortAfterReclaim.set(key, { at: now(), reclaim });
+  else shortAfterReclaim.delete(key);
+  if (reclaim.removed > 0) opts.onReclaimed?.(reclaim);
+  if (short) opts.onStillShort?.(reclaim);
+  return reclaim;
 }
 
 /** The pre-spawn verdict: an error message below the floor, else `null` (also when the probe
@@ -79,7 +178,9 @@ export function lowDiskSpaceMessage(backend: string, path: string, freeBytes: nu
 export function diskFloorRefusal(backend: string, path: string, probe = probeDiskSpace): string | null {
   const space = probe(path);
   if (!space || space.freeBytes >= diskFloorBytes(space.totalBytes)) return null;
-  return lowDiskSpaceMessage(backend, path, space.freeBytes);
+  const remembered = shortAfterReclaim.get(volumeKeyOf(path));
+  const recent = remembered && Date.now() - remembered.at < SHORT_RECLAIM_MEMORY_MS ? remembered.reclaim : undefined;
+  return lowDiskSpaceMessage(backend, path, space.freeBytes, recent);
 }
 
 /** An agent error that is the disk running out (Node's `ENOSPC` wording or the code itself). */
@@ -221,4 +322,5 @@ export function volumeOf(path: string): string | undefined {
 export function resetDirSizeCacheForTests(): void {
   sizeCache.clear();
   sizeInFlight.clear();
+  shortAfterReclaim.clear();
 }
