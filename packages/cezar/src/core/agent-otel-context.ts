@@ -32,6 +32,10 @@ const MAX_VALUE = 200;
 function encodeValue(value: string): string {
   let out = '';
   for (const ch of value) {
+    const code = ch.codePointAt(0)!;
+    // A lone surrogate (a broken character in a branch or ref name) would make
+    // `encodeURIComponent` throw; a label must never abort a launch.
+    if (code >= 0xd800 && code <= 0xdfff) { out += '%EF%BF%BD'; continue; }
     out += /[%,;="\\\s]/.test(ch) || ch.codePointAt(0)! < 0x20 || ch.codePointAt(0)! > 0x7e ? encodeURIComponent(ch) : ch;
   }
   return out;
@@ -82,19 +86,33 @@ const KEYS: ReadonlyArray<[keyof AgentTaskContext, string]> = [
  * `cezar.*` entry in it, so a cezar started inside another cezar task never reports the outer
  * task. A value containing `,` or `=` is percent-encoded (`encodeValue`), so it cannot split into
  * extra attributes.
+ *
+ * `launchValue` is an `OTEL_RESOURCE_ATTRIBUTES` the launch already sets (an agent account's own
+ * env): it is merged too, after the host value, and wins for a key both set.
  */
-export function agentOtelContextEnv(ctx: AgentTaskContext, source: NodeJS.ProcessEnv = process.env): Record<string, string> {
+export function agentOtelContextEnv(
+  ctx: AgentTaskContext,
+  source: NodeJS.ProcessEnv = process.env,
+  launchValue?: string,
+): Record<string, string> {
   if (!isTruthy(readVar(source, AGENT_OTEL_CONTEXT_FLAG))) return {};
-  const host = (readVar(source, 'OTEL_RESOURCE_ATTRIBUTES') ?? '')
-    .split(',')
-    .map((pair) => pair.trim())
-    .filter((pair) => pair !== '' && !pair.toLowerCase().startsWith('cezar.'));
+  const inherited = new Map<string, string>();
+  for (const raw of [readVar(source, 'OTEL_RESOURCE_ATTRIBUTES') ?? '', launchValue ?? '']) {
+    for (const pair of raw.split(',').map((entry) => entry.trim())) {
+      if (pair === '' || pair.toLowerCase().startsWith('cezar.')) continue;
+      const key = pair.split('=', 1)[0]!.trim();
+      inherited.delete(key);
+      inherited.set(key, pair);
+    }
+  }
+  const host = [...inherited.values()];
   const ours: string[] = [];
   for (const [field, key] of KEYS) {
     const value = ctx[field];
     if (value === undefined || value === null) continue;
     if (typeof value === 'number' && !(Number.isSafeInteger(value) && value > 0)) continue;
-    const text = String(value).trim().slice(0, MAX_VALUE);
+    // By code point, so an emoji at the cut is never split in half.
+    const text = Array.from(String(value).trim()).slice(0, MAX_VALUE).join('');
     if (text) ours.push(`${key}=${encodeValue(text)}`);
   }
   return { OTEL_RESOURCE_ATTRIBUTES: [...host, ...ours].join(',') };

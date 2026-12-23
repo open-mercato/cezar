@@ -319,11 +319,10 @@ describe('ManagerEngine', () => {
         engine.tick();
         await settled(engine);
         const jobId = store.get(id)!.jobs[0]!.id;
-        expect(backend.specs.slice(1).map((spec) => spec.env?.OTEL_RESOURCE_ATTRIBUTES)).toEqual([
-          `cezar.manager_id=${id},cezar.turn=chat`,
-          `cezar.manager_id=${id},cezar.turn=watch`,
-          `cezar.manager_id=${id},cezar.job_id=${jobId},cezar.turn=job`,
-        ]);
+        const labelled = (kind: string) => backend.specs.filter((spec) => spec.env?.CEZ_MANAGER_TURN === kind && spec.env?.OTEL_RESOURCE_ATTRIBUTES);
+        expect(labelled('chat').map((spec) => spec.env?.OTEL_RESOURCE_ATTRIBUTES)).toEqual([`cezar.manager_id=${id},cezar.turn=chat`]);
+        expect(labelled('watch').map((spec) => spec.env?.OTEL_RESOURCE_ATTRIBUTES)).toEqual([`cezar.manager_id=${id},cezar.turn=watch`]);
+        expect(labelled('job').map((spec) => spec.env?.OTEL_RESOURCE_ATTRIBUTES)).toEqual([`cezar.manager_id=${id},cezar.job_id=${jobId},cezar.turn=job`]);
       } finally {
         vi.unstubAllEnvs();
       }
@@ -4174,6 +4173,26 @@ describe('ManagerEngine', () => {
       await engine.decide(id, second, 'approve');
       expect(backend.open.at(-1)).toMatchObject({ interrupted: true, sent: [] });
       expect(store.message(id, second)).toMatchObject({ status: 'failed', result: expect.stringContaining('temporarily unavailable') });
+    });
+
+    it('labels the connector probe and an approved connector call with the manager when CEZ_AGENT_OTEL_CONTEXT is on', async () => {
+      vi.stubEnv('CEZ_AGENT_OTEL_CONTEXT', '1');
+      try {
+        const engine = makeEngine({ connectorLoadWaitMs: 0 });
+        const id = await granted(engine, { [CAL]: { level: 'write' } });
+        backend.scripts.push({ play: init() });
+        await engine.refreshConnectors(id);
+        expect(backend.specs.at(-1)!.allowedTools).toEqual([]);
+        expect(backend.specs.at(-1)!.env?.OTEL_RESOURCE_ATTRIBUTES).toBe(`cezar.manager_id=${id}`);
+        const proposed = await engine.propose(id, { action: { type: 'connector-call', connector: CAL, tool: 'create_event', args: createArgs } });
+        if ('error' in proposed) throw new Error(proposed.error);
+        backend.scripts.push({ play: init('failed'), hold: true });
+        await engine.decide(id, proposed.actionId, 'approve');
+        expect(backend.specs.at(-1)!.allowedTools).toEqual([CREATE]);
+        expect(backend.specs.at(-1)!.env?.OTEL_RESOURCE_ATTRIBUTES).toBe(`cezar.manager_id=${id}`);
+      } finally {
+        vi.unstubAllEnvs();
+      }
     });
 
     it('the probe asks once more when the first init came before the claude.ai connectors', async () => {

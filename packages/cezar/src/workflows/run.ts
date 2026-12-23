@@ -2650,7 +2650,7 @@ export class RunManager {
       env: {
         ...this.agentEnv(runId, options.generateFollowups, { routine: !options.namingOnly }), ...resolved.env, ...trackerEnv,
         ...(publication?.hasManagedCredentials ? { CEZ_HANDOFF_SOCKET: handoffWriter?.address ?? 'unavailable' } : {}),
-        ...agentOtelContextEnv(this.agentTaskContext(runId, options.stepId)),
+        ...agentOtelContextEnv(this.agentTaskContext(runId, options.stepId), process.env, resolved.env?.OTEL_RESOURCE_ATTRIBUTES),
       },
       ...(trackerContext ? { trackerContext } : {}),
       profileId: resolved.profile.id,

@@ -4569,7 +4569,7 @@ export class ManagerEngine {
         ...(shimDir ? { PATH: `${shimDir}${delimiter}${process.env.PATH ?? ''}` } : {}),
         ...(readOnlyWatch ? readOnlyEnv() : {}),
         // Opt-in (`CEZ_AGENT_OTEL_CONTEXT=1`): the manager's own spend is labelled like a task's.
-        ...agentOtelContextEnv({ managerId: id, ...(goalId ? { goalId } : {}), ...(turn.jobId ? { jobId: turn.jobId } : {}), turn: turn.kind }),
+        ...agentOtelContextEnv({ managerId: id, ...(goalId ? { goalId } : {}), ...(turn.jobId ? { jobId: turn.jobId } : {}), turn: turn.kind }, process.env, (profile.env as Record<string, string | undefined>).OTEL_RESOURCE_ATTRIBUTES),
       },
       ...(readOnlyWatch ? { enforceReadOnly: true } : {}),
       ...(noMcpServers ? { noMcpServers: true } : {}),
@@ -5465,7 +5465,7 @@ export class ManagerEngine {
         globalInstructions: false,
         cwd: this.deps.store.workdir(id),
         allowedTools: [],
-        env: { ...profile.env, CEZ_MANAGER_ID: id, ...agentOtelContextEnv({ managerId: id }) },
+        env: { ...profile.env, CEZ_MANAGER_ID: id, ...agentOtelContextEnv({ managerId: id }, process.env, profile.env?.OTEL_RESOURCE_ATTRIBUTES) },
       }, (event) => {
         if (event.type === 'turn-end') {
           // The claude.ai list was still loading: one more init, once it had time to arrive.
@@ -5538,7 +5538,7 @@ export class ManagerEngine {
         globalInstructions: false,
         cwd: store.workdir(id),
         allowedTools: [tool],
-        env: { ...profile.env, CEZ_MANAGER_ID: id, ...agentOtelContextEnv({ managerId: id }) },
+        env: { ...profile.env, CEZ_MANAGER_ID: id, ...agentOtelContextEnv({ managerId: id }, process.env, profile.env?.OTEL_RESOURCE_ATTRIBUTES) },
         claudeSettings: fence.settings,
         ...(manager.model && !agentModelsLocked() ? { model: manager.model } : {}),
       }, (event) => {

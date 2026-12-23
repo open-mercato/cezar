@@ -36,10 +36,14 @@ forward one static host value to every agent, while the label must differ per ta
   printable set are percent-encoded: `%` `,` `;` `=` `"` `\`, whitespace, control and non-ASCII.
   A branch such as `a,b=c` stays one attribute. Not a blanket `encodeURIComponent`: the Rust SDK
   Codex uses does not decode values, and in a live run `cez/e177f71b` reached the collector as
-  `cez%2Fe177f71b`. Ordinary values (`owner/name`, branch names) now arrive verbatim.
+  `cez%2Fe177f71b`. Ordinary values (`owner/name`, branch names) now arrive verbatim. A consumer
+  percent-decodes a value that contains `%` (a literal `%` is sent as `%25`, so decoding is exact).
+  Text is capped at 200 characters, cut by whole character, and a broken character becomes U+FFFD:
+  a label never makes a launch fail.
 - **Merge, not replace.** A host `OTEL_RESOURCE_ATTRIBUTES` (an operator's
   `deployment.environment=…`) is kept, minus any `cezar.*` entry in it, so a cezar started inside
-  another cezar task never reports the outer task.
+  another cezar task never reports the outer task. A value the agent account's own env sets is
+  merged too, after the host one, and wins for a key both set.
 - **Every launch path that resolves an agent account**: new steps and Continue (both pass the step
   id), and the task-naming call (no step: its cost belongs to the task too). The auto-land
   commit-message helper does not go through `agentEnvForStep` and is unchanged.

@@ -36,6 +36,22 @@ describe('agentOtelContextEnv', () => {
     expect(env.OTEL_RESOURCE_ATTRIBUTES).toBe('cezar.manager_id=m1,cezar.goal_id=g2,cezar.job_id=j3,cezar.turn=job');
   });
 
+  it('never splits a character at the cap and never throws on a broken one', () => {
+    const on = { CEZ_AGENT_OTEL_CONTEXT: '1' };
+    const long = agentOtelContextEnv({ branch: `${'b'.repeat(199)}😀tail` }, on).OTEL_RESOURCE_ATTRIBUTES!;
+    expect(long).toBe(`cezar.branch=${'b'.repeat(199)}${encodeURIComponent('😀')}`);
+    expect(agentOtelContextEnv({ branch: 'x\ud800y' }, on).OTEL_RESOURCE_ATTRIBUTES).toBe('cezar.branch=x%EF%BF%BDy');
+  });
+
+  it('merges an attribute value the launch already sets (an account env) instead of overwriting it', () => {
+    const env = agentOtelContextEnv(
+      { taskId: 'r1' },
+      { CEZ_AGENT_OTEL_CONTEXT: '1', OTEL_RESOURCE_ATTRIBUTES: 'deployment.environment=dev,team=a' },
+      'deployment.environment=prod,cezar.task_id=outer',
+    );
+    expect(env.OTEL_RESOURCE_ATTRIBUTES).toBe('team=a,deployment.environment=prod,cezar.task_id=r1');
+  });
+
   it('omits absent or invalid numbers and caps long text', () => {
     const env = agentOtelContextEnv({ taskId: 'x'.repeat(500), issue: 0, pr: -2 }, { CEZ_AGENT_OTEL_CONTEXT: '1' });
     expect(env.OTEL_RESOURCE_ATTRIBUTES).toBe(`cezar.task_id=${'x'.repeat(200)}`);
