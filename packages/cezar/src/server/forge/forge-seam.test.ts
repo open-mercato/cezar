@@ -1,9 +1,11 @@
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 
-/** A value import of `forge/github.ts`: on one line, wrapped, re-exported or `import()`. */
+/** A value import of `forge/github.ts` or a `forge/github-*.ts` beside it: on one line, wrapped, re-exported or `import()`. */
 const importsDriver = (source: string) =>
-  /^(?:import|export)\s+(?!type\b)(?:[^;'"]*?\bfrom\s*)?['"][^'"]*\/forge\/github\.ts['"]|\bimport\(\s*['"][^'"]*\/forge\/github\.ts['"]/m.test(source);
+  /^(?:import|export)\s+(?!type\b)(?:[^;'"]*?\bfrom\s*)?['"][^'"]*\/forge\/github[\w-]*\.ts['"]|\bimport\(\s*['"][^'"]*\/forge\/github[\w-]*\.ts['"]/m.test(source);
 
 it.each([
   ['one line', "import { fetchGithub } from '../server/forge/github.ts';", true],
@@ -13,6 +15,7 @@ it.each([
   ['re-export', "export {\n  fetchGithub,\n} from './forge/github.ts';", true],
   ['dynamic', "const { fetchGithub } = await import('./forge/github.ts');", true],
   ['wrapped dynamic', "const github = await import(\n  './forge/github.ts'\n);", true],
+  ['sibling module', "import { createGithubTasks } from '../server/forge/github-tasks.ts';", true],
   ['type only', "import type {\n  PrTarget,\n} from '../server/forge/github.ts';", false],
   ['another module', "import {\n  forgeTasks,\n} from '../server/forge/index.ts';\nimport type { PrTarget } from '../server/forge/github.ts';", false],
 ])('recognizes a GitHub driver import: %s', (_shape, source, expected) => {
@@ -37,13 +40,15 @@ it('publishing a review reads its threads through forgeReviews', () => {
   expect(readFileSync(new URL('./review-publish-task.ts', import.meta.url), 'utf8')).not.toContain('fetchGithubReviewThreads');
 });
 
-/** Only the modules moved so far; type imports are fine. */
-it.each([
-  'workflows/run.ts', 'workflows/pr-checkout.ts', 'merged-branch-refork.ts', 'automations/pr-head.ts',
-  'impact/launch.ts', 'runs/arm-repo-handle.ts', 'runs/archived-cleanup.ts', 'server/server.ts',
-  'managers/goal-prs.ts', 'managers/goal-routine-checklist.ts', 'managers/goal-routine-reconcile.ts', 'managers/routine-review-result.ts',
-  'server/review-question-lifecycle.ts',
-])('%s does not import forge/github.ts', (file) => {
-  const source = readFileSync(new URL(`../../${file}`, import.meta.url), 'utf8');
-  expect(importsDriver(source)).toBe(false);
+/**
+ * Type imports are fine. The one exception is `server/github.ts`, the barrel from before the seam:
+ * it re-exports GitHub's list caps, which `server.ts` still reads, and types for older tests. It
+ * runs no `gh` call, so a project on another forge never reaches GitHub through it. Add no function.
+ */
+it('nothing outside forge/ imports a GitHub module directly', () => {
+  const src = fileURLToPath(new URL('../../', import.meta.url));
+  const direct = readdirSync(src, { recursive: true, encoding: 'utf8' }).map((file) => file.replaceAll('\\', '/'))
+    .filter((file) => file.endsWith('.ts') && !/\.(?:test|testkit)\.ts$/.test(file) && !file.startsWith('server/forge/'))
+    .filter((file) => importsDriver(readFileSync(join(src, file), 'utf8')));
+  expect(direct).toEqual(['server/github.ts']);
 });

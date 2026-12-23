@@ -1,3 +1,4 @@
+import { CHANGE_PATH } from '@open-mercato/cezar-contract';
 import { execFile } from '../core/process-launch.ts';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
@@ -23,10 +24,12 @@ export interface PrRef {
   url: string;
 }
 
+const CHANGE_LINK = new RegExp(String.raw`https?:\/\/([A-Za-z0-9.-]+)\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)${CHANGE_PATH}(\d+)`, 'g');
+
 /** Every GitHub pull-request URL in `text`, in order. */
 export function parsePrUrls(text: string): PrRef[] {
   const out: PrRef[] = [];
-  for (const m of text.matchAll(/https?:\/\/([A-Za-z0-9.-]+)\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/pull\/(\d+)/g)) {
+  for (const m of text.matchAll(CHANGE_LINK)) {
     const [url, host = '', owner = '', repo = '', n = ''] = m;
     if (isGithubHost(host.toLowerCase())) out.push({ host: host.toLowerCase(), owner, repo: repo.replace(/\.git$/i, ''), number: Number(n), url });
   }

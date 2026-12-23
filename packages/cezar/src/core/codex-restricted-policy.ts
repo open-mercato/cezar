@@ -1,15 +1,13 @@
 import { DEFAULT_ALLOWED_TOOLS, type AgentRunSpec, type BrokeredShell } from './agent-runner.ts';
 import { CodexToolPolicyError } from './codex-tool-policy.ts';
+import { TASK_READ_PREFIXES } from '../server/forge/agent-tools.ts';
 import { tokenizePlainShell } from './plain-shell.ts';
 
 export const CODEX_DISABLED_FEATURES = ['shell_tool', 'view_image', 'hooks', 'multi_agent', 'multi_agent_v2', 'goals', 'unified_exec_tty', 'shell_snapshot', 'remote_plugin', 'remote_control', 'tool_suggest', 'image_generation', 'js_repl', 'code_mode', 'apps', 'plugins', 'browser_use', 'browser_use_external', 'browser_use_full_cdp_access', 'computer_use', 'in_app_browser', 'skill_mcp_dependency_install', 'workspace_dependencies'] as const;
 
 const READ_TOOLS = new Set(['Read', 'Grep', 'Glob', 'Bash']);
 // A prefix here is only a grant selector. Each invocation is validated again below.
-export const CODEX_READ_PREFIXES = [
-  'gh pr view', 'gh pr diff', 'gh pr checks', 'gh pr list', 'gh issue view', 'gh issue list', 'gh repo view',
-  'git status', 'git ls-files', 'git rev-parse', 'git merge-base',
-] as const;
+export const CODEX_READ_PREFIXES = TASK_READ_PREFIXES;
 
 export interface CodexRestrictedPolicy {
   readonly mutation: 'read-only';

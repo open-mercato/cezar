@@ -4,7 +4,7 @@ import { lstat, open, realpath } from 'node:fs/promises';
 import { dirname, join, relative } from 'node:path';
 
 import {
-  githubReviewPrRef,
+  CHANGE_PATH, changeUrl, githubReviewPrRef,
   isReviewPreview,
   reviewAskIsSuccessor,
   reviewDraftPrKey,
@@ -85,13 +85,15 @@ export function isReviewQuestion(card: Card): boolean {
   return isReviewPreview(card.preview) || (!card.preview && publishes(card) && /\breviews?\b/i.test(cardText(card)));
 }
 
+const CHANGE_PATHNAME = new RegExp(String.raw`^\/(.+)${CHANGE_PATH}(\d+)\/?$`);
+const CHANGE_LINK = new RegExp(String.raw`https?:\/\/[^\s)>]+${CHANGE_PATH}\d+`, 'i');
 function prUrl(value: string | undefined) {
   if (!value || !questionPreviewSchema.shape.prUrl.safeParse(value).success) return undefined;
   try {
     const url = new URL(value);
-    const match = /^\/(.+)\/pull\/(\d+)\/?$/.exec(url.pathname);
+    const match = CHANGE_PATHNAME.exec(url.pathname);
     if (!match || url.username || url.password) return undefined;
-    return { value, key: `${url.host}/${match[1]!.toLowerCase()}/pull/${match[2]}`, number: Number(match[2]) };
+    return { value, key: changeUrl(`${url.host}/${match[1]!.toLowerCase()}`, match[2]!), number: Number(match[2]) };
   } catch {
     return undefined;
   }
@@ -445,7 +447,7 @@ export async function readTaskDrafts(projectId: string, dataDir: string, run: Dr
     // Review titles can name their own subject. Mentions inside a comment belong to its body.
     const subject = text.split('\n', 1)[0]?.trim();
     const heading = subject && /^#{1,2}\s+.*\b(?:review|drafts?)\b/i.test(subject) ? subject : '';
-    const url = heading.match(/https?:\/\/[^\s)>]+\/pull\/\d+/i)?.[0];
+    const url = heading.match(CHANGE_LINK)?.[0];
     const preview = parseDraftsMarkdown(text, allowFindings);
     return preview ? match({ ...preview, prUrl: url }, prsIn(heading), [...heading.matchAll(TASK)].map((ref) => ref[1]!)) : undefined;
   };

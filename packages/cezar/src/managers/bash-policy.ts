@@ -8,6 +8,7 @@ import { existsSync } from 'node:fs';
 import { dirname, extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tokenizePlainShell as tokenizeManagerBash } from '../core/plain-shell.ts';
+import { GITHUB_AGENT_TOOLS } from '../server/forge/agent-tools.ts';
 import type { BrokeredShellPlan } from '../core/agent-runner.ts';
 
 export { tokenizeManagerBash };
@@ -15,22 +16,15 @@ export { tokenizeManagerBash };
 export type BashVerdict = { ok: true } | { ok: false; reason: string };
 
 /** `gh <group> <verb>` that only read. Any flag goes but `--web`, which acts on the desktop. */
-const GH_READ: Readonly<Record<string, ReadonlySet<string>>> = {
-  pr: new Set(['view', 'list', 'diff', 'checks', 'status']),
-  issue: new Set(['view', 'list']),
-  run: new Set(['view', 'list']),
-  release: new Set(['view', 'list']),
-  repo: new Set(['view']),
-};
-const GH_SEARCH = new Set(['code', 'commits', 'issues', 'prs', 'repos']);
+const GH_READ: Readonly<Record<string, ReadonlySet<string>>> = Object.fromEntries(
+  Object.entries(GITHUB_AGENT_TOOLS.managerReads).map(([group, verbs]) => [group, new Set<string>(verbs)]),
+);
+const GH_SEARCH: ReadonlySet<string> = new Set(GITHUB_AGENT_TOOLS.managerSearches);
 /** Programs a read may pipe into; each reads only the pipe. */
 export const MANAGER_BASH_FILTERS = ['jq', 'grep', 'head', 'tail', 'wc', 'sort', 'uniq', 'cut'] as const;
 
 /** Writes the manager must leave to a task or a proposal card; a user-allowed pattern never covers one. */
-export const MANAGER_BASH_DENIED = [
-  'gh pr merge', 'gh pr review', 'gh pr comment', 'gh pr edit', 'gh pr close', 'gh pr ready',
-  'gh issue comment', 'gh issue edit', 'gh issue close', 'gh workflow run', 'gh run rerun', 'git push',
-];
+export const MANAGER_BASH_DENIED: string[] = [...GITHUB_AGENT_TOOLS.managerDenied, 'git push'];
 
 export const MANAGER_BASH_ALLOWLIST = [
   'cez-manager',

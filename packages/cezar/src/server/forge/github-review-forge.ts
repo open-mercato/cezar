@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { githubReviewPrRef } from '@open-mercato/cezar-contract';
+import { forgeTerms, githubReviewPrRef } from '@open-mercato/cezar-contract';
 import { ghEnv } from '../../core/gh-env.ts';
 import { execFile } from '../../core/process-launch.ts';
 import { fetchPrFilePages, GH_PR_DIFF_FILE_CAP } from './github.ts';
@@ -71,6 +71,7 @@ export function createGithubReviewForge(
     JSON.parse(await retryRead(() => request(host, 'GET', endpoint)));
 
   return {
+    terms: forgeTerms('github'),
     reviewUrl: (prUrl, id) => `${prUrl}#pullrequestreview-${id}`,
 
     async pullRequest(target) {

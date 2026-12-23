@@ -1,4 +1,4 @@
-import type { ReviewPublishReceipt } from '@open-mercato/cezar-contract';
+import type { ForgeTerms, ReviewPublishReceipt } from '@open-mercato/cezar-contract';
 
 /** One pull request at an exact address, read from its URL. */
 export type ReviewTarget = { host: string; owner: string; repo: string; number: number; url: string };
@@ -43,6 +43,7 @@ export interface PostedComment {
  * claims, journal and retry of writes stay in `review-publish-task.ts`.
  */
 export interface ReviewForge {
+  readonly terms: ForgeTerms;
   reviewUrl(prUrl: string, id: number): string;
   /** `undefined` when the answer is not this exact pull request. */
   pullRequest(target: ReviewTarget): Promise<ReviewPullRequest | undefined>;

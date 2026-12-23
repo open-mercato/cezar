@@ -1,4 +1,4 @@
-import { deriveTaskState, localTimeZone } from '@open-mercato/cezar-contract';
+import { CHANGE_PATH, deriveTaskState, localTimeZone } from '@open-mercato/cezar-contract';
 import { jobIsScheduled, jobScheduleIssue, scheduledJobBase, scheduledJobDueAt, scheduledJobRunsBetween, stampScheduledSince } from './job-schedule.ts';
 import type { ManagerPrWatch, ManagerPrWatchInput, ManagerPrWatchListResponse, ManagerPrWatchRemoveResponse, ManagerPrWatchResponse, PrWatchCondition, TaskNotifyInput, TaskNotifyKind, GithubMergeInput, GithubMergeMethod, GithubMergeOutcome, GithubPrMergeState, GithubPrMergeStateResponse, ManagerResolveConflicts, ManagerResolveConflictsInput, ManagerResolveConflictsResponse, ManagerConnectorFailureCause } from '@open-mercato/cezar-contract';
 import type { ForgeMergeResult } from '../server/forge/types.ts';
@@ -9172,7 +9172,7 @@ async function someAsync<T>(items: T[], test: (item: T) => Promise<boolean>): Pr
 }
 
 // An explicit PR reference: a URL, a `[[pr:…]]` chip, or "PR #N"/"pull request #N" — never a bare "#N".
-const PR_REF = String.raw`(?:\[\[pr:[^\]/\s]+\/(\d+)\]\]|https?:\/\/\S+?\/pull\/(\d+)|\b(?:PR|pull\s+request)\s*#?\s*(\d+)\b)`;
+const PR_REF = String.raw`(?:\[\[pr:[^\]/\s]+\/(\d+)\]\]|https?:\/\/\S+?${CHANGE_PATH}(\d+)|\b(?:PR|pull\s+request)\s*#?\s*(\d+)\b)`;
 // The verb must act ON the PR ("fix findings on PR #12", "rebase PR #12"), not cite it ("fix a bug from PR #12").
 const onPr = (verbs: string) =>
   new RegExp(String.raw`\b(?:${verbs})\b\s+(?:[^\n.;]*?\b(?:on|for|to|of)\s+)?(?:the\s+)?${PR_REF}`, 'i');

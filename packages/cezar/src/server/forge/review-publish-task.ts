@@ -5,7 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import {
-  githubReviewPrRef, hasReviewDraftBody, parseReviewDraftEdits, parseReviewThreadSelection, previewItemIds, reviewPublishChoice, staleCommentsMessage, reviewPublishThreadsSchema, reviewRunPrPin,
+  changeUrl, repoWebUrl, type ForgeTerms, githubReviewPrRef, hasReviewDraftBody, parseReviewDraftEdits, parseReviewThreadSelection, previewItemIds, reviewPublishChoice, staleCommentsMessage, reviewPublishThreadsSchema, reviewRunPrPin,
   type GithubReviewThreads, type ReviewPublishFailure, type RunRecord,
 } from '@open-mercato/cezar-contract';
 import { execFile } from '../../core/process-launch.ts';
@@ -64,20 +64,20 @@ async function writeJournal(path: string, journal: Journal, claim = false) {
   }
 }
 
-function forgeReason(error: unknown) {
+function forgeReason(error: unknown, { name }: ForgeTerms) {
   if (error instanceof ReviewPreflightRefusal) return error.message;
-  if (rateLimit(error)) return 'GitHub is rate limiting requests. Try again shortly.';
-  if (error instanceof ReviewForgeNetworkError) return 'GitHub did not answer. Check your connection.';
+  if (rateLimit(error)) return `${name} is rate limiting requests. Try again shortly.`;
+  if (error instanceof ReviewForgeNetworkError) return `${name} did not answer. Check your connection.`;
   if (error instanceof ReviewForgeHttpError) {
     if (error.forgeReason) return error.forgeReason;
-    if (error.status === 401) return 'GitHub refused access. Check your GitHub CLI credentials.';
-    if (error.status === 403) return 'GitHub refused access. Check the cockpit’s GitHub permissions.';
-    if (error.status === 404 || error.status === 410) return 'GitHub could not find this pull request or review. Check access on GitHub.';
-    if (error.status === 422) return 'GitHub rejected this review. Check the pull request and the selected comments.';
-    if (error.status >= 500) return 'GitHub is temporarily unavailable.';
+    if (error.status === 401) return `${name} refused access. Check your ${name} CLI credentials.`;
+    if (error.status === 403) return `${name} refused access. Check the cockpit’s ${name} permissions.`;
+    if (error.status === 404 || error.status === 410) return `${name} could not find this pull request or review. Check access on ${name}.`;
+    if (error.status === 422) return `${name} rejected this review. Check the pull request and the selected comments.`;
+    if (error.status >= 500) return `${name} is temporarily unavailable.`;
   }
-  if ((error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') return 'Install GitHub CLI on this cockpit, then try again.';
-  return 'GitHub could not complete the request.';
+  if ((error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') return `Install ${name} CLI on this cockpit, then try again.`;
+  return `${name} could not complete the request.`;
 }
 
 const fail = (error: string, failure: ReviewPublishFailure = 'refused', retryable = true) => ({ error, failure, retryable });
@@ -344,7 +344,7 @@ export async function reviewRemoteTargets(root: string, number: number): Promise
   for (const url of urls) {
     const remote = parseRemote(url);
     if (!remote || !isGithubHost(remote.host)) continue;
-    const target = githubReviewPrRef(`https://${remote.host}/${remote.owner}/${remote.repo}/pull/${number}`);
+    const target = githubReviewPrRef(changeUrl(repoWebUrl(remote), number));
     if (target) targets.set(target.url.toLowerCase(), target);
   }
   return [...targets.values()];
@@ -396,10 +396,11 @@ export function createReviewPublishTask(
   const publishingDisabled = () => process.env.CEZ_DRY_RUN === '1' && !allowTrialPublish();
   const retry = withForgeRetry(sleep);
   const forge = createGithubReviewForge(request, (run) => retry(run, true));
+  const { terms } = forge;
 
   async function livePullRequest(target: Target) {
     const live = await forge.pullRequest(target);
-    if (!live) throw new ReviewPreflightRefusal('GitHub did not verify the exact pull request.');
+    if (!live) throw new ReviewPreflightRefusal(`${terms.name} did not verify the exact pull request.`);
     return live;
   }
 
@@ -477,7 +478,7 @@ export function createReviewPublishTask(
     const earliest = Math.floor(Date.parse(receipt.startedAt) / 1000) * 1000;
     const search = (async () => {
       const login = await viewer(target.host);
-      if (!login) throw new ReviewForgeNetworkError('GitHub did not name the signed-in account.');
+      if (!login) throw new ReviewForgeNetworkError(`${terms.name} did not name the signed-in account.`);
       const found = (await forge.reviews(target)).filter((review) => review.author?.toLowerCase() === login.toLowerCase()
         && review.headSha?.toLowerCase() === head && !review.pending && review.submittedAt
         && Date.parse(review.submittedAt) >= earliest);
@@ -540,7 +541,7 @@ export function createReviewPublishTask(
           : await landedReview({ ...receipt, status: 'failed', error: '', retryable: false, failure: 'ambiguous', startedAt: since }, true);
         return found ? { claim: 'posted', outcome: found } : { claim: 'free' };
       } catch (error) {
-        return { claim: 'unknown', reason: forgeReason(error) };
+        return { claim: 'unknown', reason: forgeReason(error, terms) };
       }
     }
     // A different review or comment already settled on this commit; it does not make this one posted.
@@ -562,7 +563,7 @@ export function createReviewPublishTask(
       return { claim: 'posted', outcome: { reviewUrl: forge.reviewUrl(target.url, id), ...(left.submittedAt ? { submittedAt: left.submittedAt } : {}) } };
     } catch (error) {
       if (error instanceof ReviewForgeHttpError && [404, 410].includes(error.status)) return { claim: 'free' };
-      return { claim: 'unknown', reason: forgeReason(error) };
+      return { claim: 'unknown', reason: forgeReason(error, terms) };
     }
   }
 
@@ -609,17 +610,17 @@ export function createReviewPublishTask(
       const read = await readJournal(held);
       // This attempt's own claim: it may have written, so only a readback settles it.
       if (read?.attemptId === receipt.attemptId) {
-        return await reconcile(project, receipt) ?? fail('GitHub has not confirmed this attempt yet. Check status in a minute.', 'ambiguous', false);
+        return await reconcile(project, receipt) ?? fail(`${terms.name} has not confirmed this attempt yet. Check status in a minute.`, 'ambiguous', false);
       }
       const prior = await priorClaim(receipt, held, content);
       if (prior.claim === 'posted') return prior.outcome;
       if (prior.claim === 'busy') return fail(CLAIM_BUSY, 'transient');
       if (prior.claim === 'redone') return fail(REDONE);
       if (prior.claim === 'pending') {
-        return fail('An earlier try left a pending review on this pull request. Submit or delete it on GitHub, then post again.', 'transient');
+        return fail(`An earlier try left a pending review on this pull request. Submit or delete it on ${terms.name}, then post again.`, 'transient');
       }
       if (prior.claim === 'unknown') {
-        return fail(`Could not check GitHub for an earlier try on this commit: ${prior.reason} Nothing was posted. Try again.`, 'transient');
+        return fail(`Could not check ${terms.name} for an earlier try on this commit: ${prior.reason} Nothing was posted. Try again.`, 'transient');
       }
       if (!await releaseClaim(held, read)) {
         return fail('The cockpit could not clear an earlier try on this commit. Check disk access and try again.', 'transient');
@@ -632,7 +633,7 @@ export function createReviewPublishTask(
     const target = githubReviewPrRef(receipt.prUrl);
     if (!target || !content) throw new ReviewForgeNetworkError('The earlier comment could not be identified.');
     const login = await viewer(target.host);
-    if (!login) throw new ReviewForgeNetworkError('GitHub did not name the signed-in account.');
+    if (!login) throw new ReviewForgeNetworkError(`${terms.name} did not name the signed-in account.`);
     const found = await forge.findComment(target, since, (comment) => comment.author?.toLowerCase() === login.toLowerCase()
       && Date.parse(comment.createdAt) >= Date.parse(since) && digest(comment.body) === content);
     return found && { reviewUrl: found.url, submittedAt: found.createdAt };
@@ -667,7 +668,7 @@ export function createReviewPublishTask(
       const live = await livePullRequest(target);
       return { headSha: live.headSha, liveHead: true };
     } catch (error) {
-      return { error: forgeReason(error) };
+      return { error: forgeReason(error, terms) };
     }
   }
 
@@ -720,13 +721,13 @@ export function createReviewPublishTask(
         const own = await readJournal(path);
         const held = own?.kind === 'redo' && own.attemptId === receipt.attemptId ? undefined
           : await takeClaim(task, receipt, directory, path, journal, undefined);
-        if (held) return { error: 'reviewUrl' in held ? 'This review is already on GitHub for this commit. Check status to show it.' : held.error };
+        if (held) return { error: 'reviewUrl' in held ? `This review is already on ${terms.name} for this commit. Check status to show it.` : held.error };
         claimed = true;
         const live = await livePullRequest(target);
         // Comments that no longer resolve are revised at the current head, moved or not.
         const revise = (receipt.staleComments?.length ?? 0) > 0;
         if (prState(live) !== 'open') return { error: `The pull request is ${prState(live)}; there is nothing to revise.` };
-        if (!revise && live.headSha.toLowerCase() === headSha.toLowerCase()) return { error: 'GitHub shows no new commit since the review.' };
+        if (!revise && live.headSha.toLowerCase() === headSha.toLowerCase()) return { error: `${terms.name} shows no new commit since the review.` };
         if (!stillApproved()) return { error: 'This review approval expired. Open the latest card.' };
         sameHead = live.headSha.toLowerCase() === receipt.headSha.toLowerCase();
         continuing = true;
@@ -741,7 +742,7 @@ export function createReviewPublishTask(
         }
         return { headSha: live.headSha };
       } catch (error) {
-        return { error: forgeReason(error) };
+        return { error: forgeReason(error, terms) };
       } finally {
         if (claimed && (!continuing || sameHead)) await rm(path, { force: true }).catch(() => undefined);
       }
@@ -752,7 +753,7 @@ export function createReviewPublishTask(
       const target = githubReviewPrRef(receipt.prUrl);
       const headSha = receipt.headSha;
       if (!target || target.number !== receipt.prNumber || !headSha || !sha.safeParse(headSha).success) {
-        return fail('The review’s GitHub pull request or commit could not be verified.');
+        return fail(`The review’s ${terms.name} pull request or commit could not be verified.`);
       }
       const { run } = project;
       if (run) {
@@ -762,7 +763,7 @@ export function createReviewPublishTask(
           return fail('The reviewed commit changed.');
         }
       } else if (!receipt.projectId || !isGithubHost(target.host)) {
-        return fail('The review’s GitHub pull request could not be verified.');
+        return fail(`The review’s ${terms.name} pull request could not be verified.`);
       }
       const selection = parseReviewThreadSelection(answer);
       if (selection === null || (selection && (!run || selection.report !== receipt.report
@@ -820,7 +821,7 @@ export function createReviewPublishTask(
           if (error instanceof ReviewPreflightRefusal) throw error;
           const failure = rateLimit(error) || error instanceof ReviewForgeNetworkError
             || (error instanceof ReviewForgeHttpError && error.status >= 500) ? 'transient' : 'unverified';
-          throw new ReviewPreflightRefusal(forgeReason(error), failure);
+          throw new ReviewPreflightRefusal(forgeReason(error, terms), failure);
         }
       };
 
@@ -880,7 +881,7 @@ export function createReviewPublishTask(
           }
         }
       } catch (error) {
-        const detail = forgeReason(error);
+        const detail = forgeReason(error, terms);
         // Only a proved preflight failure or explicit HTTP refusal can release a fresh claim.
         // An unknown write result or a known pending review is always readback-only.
         if ((error instanceof ReviewPreflightRefusal || refusedWrite(error)) && !journal.pendingId && !journal.reviewId && !journal.commentId) {
@@ -903,7 +904,7 @@ export function createReviewPublishTask(
           if (unresolved && failure !== 'closed' && failure !== 'merged') {
             const headMoved = live ? moved(live) : false;
             const message = error instanceof StaleCommentsRefusal ? detail
-              : `GitHub could not resolve the line of a selected comment (one of ${unresolved.join(', ')}).${headMoved ? ' The pull request changed since this review.' : ''} Nothing was posted.`;
+              : `${terms.name} could not resolve the line of a selected comment (one of ${unresolved.join(', ')}).${headMoved ? ' The pull request changed since this review.' : ''} Nothing was posted.`;
             return {
               ...fail(message, failure),
               staleComments: unresolved,
@@ -934,7 +935,7 @@ export function createReviewPublishTask(
       if (!verified) {
         const id = journal.commentId ?? journal.reviewId ?? journal.pendingId;
         return {
-          ...fail(`GitHub has not confirmed ${asComment ? 'comment' : 'review'} ${id}. Check its status before posting again.`, 'ambiguous', false),
+          ...fail(`${terms.name} has not confirmed ${asComment ? 'comment' : 'review'} ${id}. Check its status before posting again.`, 'ambiguous', false),
           ...(journal.commentId ? { forgeCommentId: journal.commentId } : id ? { forgeReviewId: id } : {}),
         };
       }

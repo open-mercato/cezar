@@ -1,6 +1,6 @@
 import type { RunRecord } from '../../runs/store.ts';
 import type {
-  GithubAssetResponse, GithubItem, GithubMergeResponse, GithubPrMergeState, GithubReviewComment, GithubReviewCommentsData, GithubReviewThreads, ReferenceStatus, RoutineResult,
+  ForgeKind, GithubAssetResponse, GithubItem, GithubMergeResponse, GithubPrMergeState, GithubReviewComment, GithubReviewCommentsData, GithubReviewThreads, ReferenceStatus, RoutineResult,
 } from '@open-mercato/cezar-contract';
 import type { PrWatchView } from '../../pr-watch.ts';
 
@@ -15,7 +15,7 @@ import type { PrWatchView } from '../../pr-watch.ts';
  * `forgeTasks`, `forgeStatuses` and `forgeReviews`, and a driver chosen in `resolveForge`. A driver alone leaves the rest on GitHub.
  */
 
-export type ForgeKind = 'github';
+export type { ForgeKind };
 
 /** Availability probe result — mirrors the tab's quiet degradation contract:
  *  no CLI, no remote, offline all land on `available:false` + a human hint. */
