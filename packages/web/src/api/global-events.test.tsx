@@ -1008,6 +1008,16 @@ describe('useGlobalEvents — run events', () => {
     expect(options.predicate!({ queryKey: ['workspace', 'dashboard', 'automations'] } as never)).toBe(false)
   })
 
+  it('re-reads the code host, its lists and health when a project was updated, maybe in another tab', () => {
+    const keys = { code: ['p1', 'code-host'], list: ['p1', 'github', 'pages', 50], runs: ['p1', 'runs'] }
+    for (const key of [...Object.values(keys), queryKeys.health]) client.setQueryData(key, {})
+    const { source } = mount()
+    const stale = (key: readonly unknown[]) => client.getQueryState(key)?.isInvalidated
+    source.emit('project-updated', JSON.stringify({ id: 'p1' }))
+    expect([stale(keys.code), stale(keys.list), stale(queryKeys.health)]).toEqual([true, true, true])
+    expect(stale(keys.runs)).toBe(false)
+  })
+
   it('disables retained task links only for a removed project and restores a re-added project', () => {
     const { source } = mount()
     const row = { ...runRecord('retained'), projectId: 'removed-feed-project', lastActivityAt: '2026-01-01T00:00:00.000Z' }

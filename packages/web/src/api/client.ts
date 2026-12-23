@@ -2278,8 +2278,6 @@ export async function openRunInCli(id: string): Promise<OpenInCliResponse> {
   )
 }
 
-/** The local editors / file-manager / terminal this machine can open a worktree in (#open-in).
- *  Empty in hosted mode (CEZ_REMOTE). */
 /** What the project's git remote says about its code host, and the user's own choice. */
 export async function getCodeHost(opts?: ReadOptions): Promise<CodeHostResponse> {
   return unwrap(
@@ -2296,6 +2294,8 @@ export async function checkCodeHost(input: CodeHostCheckInput, opts?: ReadOption
   )
 }
 
+/** The local editors / file-manager / terminal this machine can open a worktree in (#open-in).
+ *  Empty in hosted mode (CEZ_REMOTE). */
 export async function getOpenTargets(opts?: ReadOptions): Promise<OpenTargetsResponse> {
   return unwrap(
     await cez.api.v1.p[':projectId']['open-targets'].$get(

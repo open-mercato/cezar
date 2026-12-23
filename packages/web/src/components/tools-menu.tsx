@@ -112,6 +112,7 @@ export function forgeNote(forge: ForgeInfo | null | undefined): string | null {
   // A cold probe (no `available` yet) is not a failure — say nothing until it has answered.
   if (forge.available === undefined) return null
   const name = forgeTerms(forge.kind)?.name ?? 'GitHub'
+  if (forge.kind === 'gitlab') return `cezar can’t read ${name} — ${forge.reason ?? 'unknown reason'}. The project’s Code host setting shows how to fix it.`
   return `${name} is unreachable — ${forge.reason ?? 'unknown reason'}. The ${name} tab can retry.`
 }
 

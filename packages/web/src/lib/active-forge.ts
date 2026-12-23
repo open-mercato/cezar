@@ -1,7 +1,7 @@
 import { useMemo } from 'react'
 
 import { forgeTerms } from '@open-mercato/cezar-api-client'
-import type { BackendCheck, ForgeInfo, ForgeTerms, HealthResponse, ProjectsResponse } from '@open-mercato/cezar-api-client'
+import type { BackendCheck, ForgeInfo, HealthResponse, ProjectsResponse } from '@open-mercato/cezar-api-client'
 import { useHealth, useProjects } from '@/api/queries'
 import { useActiveProjectId } from '@/lib/project-router'
 
@@ -59,12 +59,6 @@ export function useActiveForge(): ForgeInfo | null | undefined {
   const registry = useProjects().data
   const projectId = useActiveProjectId()
   return useMemo(() => activeForgeOf(health, registry, projectId), [health, registry, projectId])
-}
-
-/** What the active project's code host calls things. GitHub's words until the project is known. */
-export function useForgeTerms(): ForgeTerms {
-  const kind = useActiveForge()?.kind
-  return (kind && forgeTerms(kind)) ?? forgeTerms('github')!
 }
 
 /** The forge a pull request can be opened on. GitLab is read-only for now, so its projects get the

@@ -255,7 +255,7 @@ function AddressCheck({ host, kind, empty, path }: { host: string; kind: ForgeKi
       </p>
     )
   }
-  return kind === 'gitlab' ? <SignInCheck host={settled} path={path} /> : null
+  return kind === 'gitlab' ? <SignInCheck key={settled} host={settled} path={path} /> : null
 }
 
 function useCodeHostCheck(host: string, enabled: boolean) {

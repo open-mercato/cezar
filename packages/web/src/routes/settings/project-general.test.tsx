@@ -24,7 +24,7 @@ const BOOT_ROOT = '/Users/me/code/cezar'
 
 let requests: Array<{ method: string; url: string; body?: unknown }> = []
 let codeHost: CodeHostResponse | undefined
-let codeHostCheck: CodeHostCheck = { ok: true, text: 'Signed in as sam' }
+let codeHostCheck: CodeHostCheck | 'fails' = { ok: true, text: 'Signed in as sam' }
 
 function serve() {
   requests = []
@@ -35,11 +35,11 @@ function serve() {
       const method = init?.method ?? 'GET'
       const body = init?.body ? (JSON.parse(String(init.body)) as unknown) : undefined
       requests.push({ method, url, body })
-      const json = (payload: unknown) =>
-        new Response(JSON.stringify(payload), { status: 200, headers: { 'content-type': 'application/json' } })
+      const json = (payload: unknown, status = 200) =>
+        new Response(JSON.stringify(payload), { status, headers: { 'content-type': 'application/json' } })
       if (url.endsWith('/open-targets')) return json({ targets: [] })
       if (url.endsWith('/code-host') && codeHost) return json(codeHost)
-      if (url.endsWith('/code-host/check')) return json(codeHostCheck)
+      if (url.endsWith('/code-host/check')) return codeHostCheck === 'fails' ? json({ error: 'offline' }, 500) : json(codeHostCheck)
       if (url.startsWith('/api/v1/projects/') && method === 'DELETE') {
         return json({ removed: true, id: url.split('/').pop() })
       }
@@ -382,6 +382,71 @@ describe('the Code host line', () => {
     fireEvent.change(address, { target: { value: 'https://git.example.com/acme/platform/widget' } })
     fireEvent.click(screen.getByRole('button', { name: 'Use GitLab' }))
     await waitFor(() => expect(patches()[0]?.body).toEqual({ forge: { kind: 'gitlab', host: 'git.example.com' } }))
+  })
+
+  it('says what to type when the address is not a server, for each kind', async () => {
+    codeHost = OWN
+    await row()
+    fireEvent.click(change())
+    fireEvent.click(await screen.findByRole('radio', { name: /GitLab/ }))
+    fireEvent.change(screen.getByLabelText('GitLab address'), { target: { value: 'not a server' } })
+    expect((await screen.findByRole('alert')).textContent).toBe('Enter just the server, like gitlab.example.com.')
+    fireEvent.click(screen.getByRole('radio', { name: /GitHub Enterprise/ }))
+    expect((await screen.findByRole('alert')).textContent).toBe('Enter just the server, like github.example.com.')
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Use GitHub' }).disabled).toBe(true)
+  })
+
+  it('saves GitHub Enterprise on its own address, without asking glab', async () => {
+    codeHost = OWN
+    await row()
+    fireEvent.click(change())
+    fireEvent.click(await screen.findByRole('radio', { name: /GitHub Enterprise/ }))
+    fireEvent.change(screen.getByLabelText('GitHub address'), { target: { value: 'github.example.com' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Use GitHub' }))
+    await waitFor(() => expect(patches()[0]?.body).toEqual({ forge: { kind: 'github', host: 'github.example.com' } }))
+    expect(checks()).toEqual([])
+  })
+
+  it('saves None, which github.com does not offer', async () => {
+    codeHost = OWN
+    await row()
+    fireEvent.click(change())
+    fireEvent.click(await screen.findByRole('radio', { name: /None/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Use none' }))
+    await waitFor(() => expect(patches()[0]?.body).toEqual({ forge: { kind: 'none' } }))
+    cleanup()
+
+    codeHost = { remote: { host: 'github.com', path: 'acme/widget' }, detected: { kind: 'github', host: 'github.com', via: 'remote' }, setting: null }
+    await row()
+    fireEvent.click(change())
+    await screen.findByRole('radio', { name: /GitLab/ })
+    expect(screen.queryByRole('radio', { name: /None/ })).toBeNull()
+  })
+
+  it('takes a server name without a dot', async () => {
+    codeHost = { ...OWN, remote: { host: 'gitlab', path: 'team/app' } }
+    await row()
+    fireEvent.click(change())
+    fireEvent.click(await screen.findByRole('radio', { name: /GitLab/ }))
+    await screen.findByText('Signed in as sam')
+    fireEvent.click(screen.getByRole('button', { name: 'Use GitLab' }))
+    await waitFor(() => expect(patches()[0]?.body).toEqual({ forge: { kind: 'gitlab', host: 'gitlab' } }))
+  })
+
+  it('a failed Check again does not stick to the next address', async () => {
+    codeHost = OWN
+    codeHostCheck = { ok: false, code: 'signed-out', text: 'Not signed in to git.example.com', help: 'Run this.' }
+    await row()
+    fireEvent.click(change())
+    fireEvent.click(await screen.findByRole('radio', { name: /GitLab/ }))
+    await screen.findByText('Not signed in to git.example.com')
+    codeHostCheck = 'fails'
+    fireEvent.click(document.querySelector('[data-action="code-host-check"]')!)
+    await screen.findByText(/Couldn.t check the sign-in/)
+    codeHostCheck = { ok: true, text: 'Signed in as sam' }
+    fireEvent.change(screen.getByLabelText('GitLab address'), { target: { value: 'other.example.org' } })
+    await screen.findByText('Signed in as sam')
+    expect(screen.queryByText(/Couldn.t check the sign-in/)).toBeNull()
   })
 
   it('flags a missing glab on the line, with Fix opening the command', async () => {
