@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { collectSecretValues, redactSecrets } from '../core/secret-redaction.ts';
 import { parseRemote, resolveTaskRemotes } from '../git-remotes.ts';
 import { GITHUB_COM, isSafeHostname } from '../github-hosts.ts';
-import { githubHostFor } from '../workspace/forge-setting.ts';
+import { forgeSettingOf, githubEnabledFor, githubHostFor } from '../workspace/forge-setting.ts';
 import { forgeTasks } from '../server/forge/index.ts';
 
 /**
@@ -84,12 +84,13 @@ function unavailable(what: string, stderr: string): PrHeadResolution {
 
 /** The remote whose URL is `repo`, else the base remote, else `origin` (the old default); with the
  *  host of the URL it matched (undefined when it fell back), which `gh api` needs on Enterprise. */
-async function remoteForRepo(exec: CommandRunner, root: string, repo: string): Promise<{ name: string; host?: string }> {
+async function remoteForRepo(exec: CommandRunner, root: string, repo: string): Promise<{ name: string; host?: string; primary?: boolean }> {
   const remotes = await resolveTaskRemotes((args) => exec('git', args, root));
+  const primary = remotes.names.includes('origin') ? 'origin' : [...remotes.names].sort()[0];
   for (const name of remotes.names) {
     const url = await exec('git', ['remote', 'get-url', name], root);
     const parsed = url.ok ? parseRemote(url.stdout.trim()) : null;
-    if (parsed && `${parsed.owner}/${parsed.repo}`.toLowerCase() === repo.toLowerCase()) return { name, host: parsed.host };
+    if (parsed && `${parsed.owner}/${parsed.repo}`.toLowerCase() === repo.toLowerCase()) return { name, host: parsed.host, primary: name === primary };
   }
   return { name: remotes.base ?? 'origin' };
 }
@@ -103,6 +104,7 @@ export async function resolvePrHead(options: {
   env?: NodeJS.ProcessEnv;
 }): Promise<PrHeadResolution> {
   const { root, repo, number } = options;
+  if (!githubEnabledFor(root)) return unavailable('GitHub is disabled by the project’s Code host setting', '');
   const exec = options.run ?? runCommand;
   if (!REPO_RE.test(repo) || !Number.isSafeInteger(number) || number <= 0) {
     return { kind: 'failed', reason: `pr-head-unavailable: invalid pull request ${repo}#${number}` };
@@ -127,8 +129,9 @@ export async function resolvePrHead(options: {
   }
 
   const remote = await remoteForRepo(exec, root, repo);
-  const host = remote.host && (githubHostFor(root, remote.host) ?? remote.host);
-  const hostArgs = host && isSafeHostname(host) && host !== GITHUB_COM ? ['--hostname', host] : [];
+  const host = remote.host && (remote.primary ? githubHostFor(root, remote.host) ?? remote.host : remote.host);
+  const pinSecondary = remote.primary === false && forgeSettingOf(root)?.kind === 'github';
+  const hostArgs = host && isSafeHostname(host) && (host !== GITHUB_COM || pinSecondary) ? ['--hostname', host] : [];
   const api = await exec('gh', ['api', ...hostArgs, `repos/${repo}/pulls/${number}`], root);
   if (!api.ok) {
     const failed = unavailable('could not read the pull request', api.stderr);

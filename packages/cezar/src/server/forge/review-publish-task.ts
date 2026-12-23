@@ -10,7 +10,7 @@ import {
 } from '@open-mercato/cezar-contract';
 import { execFile } from '../../core/process-launch.ts';
 import { reviewPublishDir } from '../../runs/store.ts';
-import { githubHostFor, isKnownGithubHost } from '../../workspace/forge-setting.ts';
+import { githubEnabledFor, githubHostFor, isKnownGithubHost } from '../../workspace/forge-setting.ts';
 import { parseRemote } from '../../git-remotes.ts';
 import { getRepoInfo } from '../git.ts';
 import { isReviewRun } from '../../managers/existing-work.ts';
@@ -331,23 +331,24 @@ export function matchingReviewers(runs: readonly RunRecord[], target: Target, he
 
 /** Routing only: the project holds this PR's repo, an SSH host alias included. Publishing never asks (item-2d27cf). */
 export async function hasReviewPublishRemote(root: string, target: Target): Promise<boolean> {
-  return isKnownGithubHost(target.host) && !!await prRemoteMatch(root, target);
+  return githubEnabledFor(root) && isKnownGithubHost(target.host) && !!await prRemoteMatch(root, target);
 }
 
 /** A numeric card identifies a repository only when all configured GitHub remotes agree. */
 export async function reviewRemoteTargets(root: string, number: number): Promise<Target[]> {
+  if (!githubEnabledFor(root)) return [];
   const urls = await new Promise<string[]>((resolve) => {
     execFile('git', ['config', '--get-regexp', '^remote\\..*\\.url$'], { cwd: root, timeout: 5000 }, (error, stdout) => {
       resolve(error ? [] : stdout.trim().split('\n').map((line) => line.replace(/^\S+\s+/, '')));
     });
   });
   const targets = new Map<string, Target>();
-  const own = parseRemote((await getRepoInfo(root))?.remote ?? '')?.host;
+  const own = parseRemote((await getRepoInfo(root))?.remote ?? '');
   for (const url of urls) {
     const remote = parseRemote(url);
     if (!remote) continue;
     // The Code host setting speaks for the project's own remote, whose SSH host may not be the web one.
-    const host = isKnownGithubHost(remote.host) ? remote.host : remote.host === own ? githubHostFor(root, remote.host) : null;
+    const host = isDeepStrictEqual(remote, own) ? githubHostFor(root, remote.host) : isKnownGithubHost(remote.host) ? remote.host : null;
     if (!host) continue;
     const target = githubReviewPrRef(changeUrl(repoWebUrl({ ...remote, host }), number));
     if (target) targets.set(target.url.toLowerCase(), target);
@@ -360,6 +361,7 @@ export async function resolveReviewPublishTarget(task: ReviewTask, number?: numb
 > {
   const { run } = task;
   if (run.archived) return { error: 'The review task is archived.' };
+  if (!githubEnabledFor(task.root)) return { error: 'GitHub review publishing is disabled for this project by its Code host setting.' };
   const pin = reviewRunPrPin(run);
   const knownNumber = pin?.number ?? run.prNumber;
   const known = recordedReviewUrls(run, knownNumber ?? number).map(githubReviewPrRef);

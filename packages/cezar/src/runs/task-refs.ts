@@ -29,7 +29,7 @@ const MAX_URL_RUN = 512;
 const REPO_LINK = String.raw`(?:https?:\/\/)?[\w-]+(?:\.[\w-]+)+(?::\d+)?\/[\w.-]+\/[\w.-]+`;
 const CHANGE_LINK = new RegExp(String.raw`${REPO_LINK}${CHANGE_PATH}(\d+)`, 'i');
 const ISSUE_LINK = new RegExp(String.raw`${REPO_LINK}${ISSUE_PATH}(\d+)`, 'i');
-const MERGE_REQUEST_WORD = /\b(?:merge\s+request|mr)\s*(?:[#!]\s*)?(\d+)\b/gi;
+const MERGE_REQUEST_WORD = /\b(?:merge\s+request|mr)(?:\s+[#!]?\s*|[#!]\s*)(\d+)\b/gi;
 
 /** GitHub's reference extractor and namer must ignore an MR number even when written as MR #12. */
 export function taskReferenceText(task: string, forge?: ForgeKind): string {
@@ -60,7 +60,7 @@ export function extractTaskRefs(task: string, forge?: ForgeKind): TaskRefs {
   //    ("pr 437", "PR#437", "review pull request 437", "issue #12"), plus GitLab's
   //    "Address GitLab merge request !N" / "MR !N", whose URLs the link patterns do not read.
   if (refs.prNumber === undefined) {
-    const pr = /\b(?:pull\s+request|pr)\s*(?:#\s*)?(\d+)|\b(?:merge\s+request|mr)\s*(?:[#!]\s*)?(\d+)\b/i.exec(text);
+    const pr = /\b(?:pull\s+request|pr)\s*(?:#\s*)?(\d+)|\b(?:merge\s+request|mr)(?:\s+[#!]?\s*|[#!]\s*)(\d+)\b/i.exec(text);
     if (pr) refs.prNumber = num(pr[1] ?? pr[2]);
   }
   if (refs.issueNumber === undefined) {

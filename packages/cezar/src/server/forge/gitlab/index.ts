@@ -1,6 +1,5 @@
 import { parseGitlabRemote } from '../../../git-remotes.ts';
 import { isGithubHost } from '../../../github-hosts.ts';
-import { gitlabTrust } from './cli.ts';
 import type { ForgeAvailability, ForgeDriver } from '../types.ts';
 import { checkGitlab } from './probe.ts';
 import { createGitlabReads } from './reads.ts';
@@ -13,15 +12,15 @@ export const GITLAB_NOT_YET = 'cezar only reads issues and merge requests from G
 const lastKnown = new Map<string, ForgeAvailability>();
 
 /** GitLab's read-only driver. It leaves out `recentCreated`, `prMergeState` and `mergePR`, so callers treat them as unsupported. */
-export function createGitlabDriver(projectRoot: string, host: string, remote: string | undefined): ForgeDriver {
+export function createGitlabDriver(projectRoot: string, host: string, remote: string | undefined, hosted: boolean): ForgeDriver {
   const key = `${projectRoot}\0${host}`;
   const detect = async (): Promise<ForgeAvailability> => {
-    const check = await checkGitlab({ root: projectRoot, host, ...gitlabTrust(projectRoot, host) });
+    const check = await checkGitlab({ root: projectRoot, host, hosted });
     const answer = check.ok ? { available: true } : { available: false, reason: check.text };
     lastKnown.set(key, answer);
     return answer;
   };
-  const reads = createGitlabReads(projectRoot, host);
+  const reads = createGitlabReads(projectRoot, host, hosted);
   return {
     ...reads,
     detect,

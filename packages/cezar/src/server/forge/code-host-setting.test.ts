@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ForgeSetting, RunRecord } from '@open-mercato/cezar-contract';
@@ -29,7 +29,7 @@ import { isKnownGithubHost } from '../../workspace/forge-setting.ts';
 import { prRepoArgs } from './github.ts';
 import { reviewThreadTarget } from './github-review-threads.ts';
 import { forgeReads, forgeReviews, forgeStatuses, forgeTasks, forgetForgeProject, resolveForge } from './index.ts';
-import { reviewRemoteTargets } from './review-publish-task.ts';
+import { resolveReviewPublishTarget, reviewRemoteTargets } from './review-publish-task.ts';
 
 const VARS = ['CEZ_HOME', 'CEZ_DRY_RUN', 'GH_HOST', 'GH_REPO', 'GH_CONFIG_DIR'] as const;
 const PR = { host: 'github.example.com', owner: 'acme', repo: 'widget', number: 7 };
@@ -106,6 +106,8 @@ describe('what gh is asked under the Code host setting', () => {
       expect(await forgeTasks(root).comment('pr', 7, 'hello')).toMatchObject({ ok: false });
       expect(await forgeStatuses(root).projectRepo()).toBeUndefined();
       expect(await forgeReviews(root).threads({ id: 'r1' } as RunRecord)).toMatchObject({ available: false });
+      expect(await reviewRemoteTargets(root, 7)).toEqual([]);
+      expect(await resolveReviewPublishTarget({ root, run: { id: 'r1' } as RunRecord } as never, 7, 'https://github.com/acme/widget/pull/7')).toHaveProperty('error');
       expect(gh.calls).toEqual([]);
 
       // The same calls do reach gh once the setting is gone.
@@ -141,6 +143,22 @@ describe('what gh is asked under the Code host setting', () => {
 
     it('opens the pull request there', async () => {
       expect(await prRepoArgs(root, 'origin', 'origin', 'cez/x')).toEqual(['--repo', SLUG, '--head', 'cez/x']);
+    });
+
+    it('keeps the registered subfolder’s setting after the host cache expires', async () => {
+      const project = join(root, 'component');
+      mkdirSync(project);
+      writeFileSync(workspaceConfigPath(), JSON.stringify({ projects: [{ id: 'widget', root: project, forge: { kind: 'github', host: 'github.example.com' } }] }));
+      const now = vi.spyOn(Date, 'now').mockReturnValue(0);
+      try {
+        const driver = resolveForge({ root, branch: 'main', remote: 'git@ssh.example.com:acme/widget.git' }, false, project)!;
+        await driver.comments('issue', 7);
+        now.mockReturnValue(61_000);
+        await driver.comments('issue', 7, { refresh: true });
+        expect(gh.calls.at(-1)).toMatchObject({ host: 'github.example.com', repo: SLUG });
+      } finally {
+        now.mockRestore();
+      }
     });
 
     it('knows the host though gh does not list it', async () => {

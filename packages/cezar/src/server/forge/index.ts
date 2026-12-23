@@ -27,16 +27,20 @@ export { parseRemote, type ParsedRemote } from '../../git-remotes.ts';
  * the project's own remote.
  */
 export function forgeKindOfRemote(remote: string | undefined, setting?: ForgeSetting): ForgeKind | null {
-  if (setting) return setting.kind === 'none' ? null : setting.kind;
-  const parsed = remote ? parseRemote(remote) : null;
-  return parsed ? forgeHosts.detect(parsed.host)?.kind ?? null : null;
+  if (setting?.kind === 'none') return null;
+  if (setting?.kind === 'gitlab') return 'gitlab';
+  if (setting?.kind === 'github') return remote && parseRemote(remote) ? 'github' : null;
+  return detectCodeHost(remote).detected?.kind ?? null;
 }
 
 /** What Settings shows for a project's code host: its remote, and what cezar makes of it. */
 export function detectCodeHost(remote: string | undefined): Pick<CodeHostResponse, 'remote' | 'detected'> {
   const parsed = remote ? parseGitlabRemote(remote) : null;
-  if (!parsed) return { remote: null, detected: null };
-  return { remote: parsed, detected: forgeHosts.detect(parsed.host) };
+  if (!remote || !parsed) return { remote: null, detected: null };
+  const gitHost = parseRemote(remote)?.host;
+  // GitHub CLI has always identified existing GitHub remotes by hostname, without the git port.
+  const github = gitHost !== parsed.host && isGithubHost(gitHost) && gitHost ? forgeHosts.detect(gitHost) : null;
+  return { remote: parsed, detected: github ?? forgeHosts.detect(parsed.host) };
 }
 
 /**
@@ -48,17 +52,17 @@ export function detectCodeHost(remote: string | undefined): Pick<CodeHostRespons
  */
 export function forgeWebRoot(remote: string | undefined, setting?: ForgeSetting): string | null {
   const parsed = remote ? parseRemote(remote) : null;
-  if (!parsed || forgeKindOfRemote(remote, setting) !== 'github') return null;
-  const host = setting?.kind === 'github' ? setting.host : forgeHosts.detect(parsed.host)?.host ?? parsed.host;
-  return repoWebUrl({ ...parsed, host });
+  if (!parsed) return null;
+  const chosen = setting ?? detectCodeHost(remote).detected;
+  return chosen?.kind === 'github' ? repoWebUrl({ ...parsed, host: chosen.host }) : null;
 }
 
 /** The project's driver, or null without a code host. `projectRoot` is the folder the setting
  *  belongs to, when that is not the repository's top level. */
-export function resolveForge(repoInfo: RepoInfo | null, mergeLiveInTrial = false, projectRoot = repoInfo?.root): ForgeDriver | null {
+export function resolveForge(repoInfo: RepoInfo | null, mergeLiveInTrial = false, projectRoot = repoInfo?.root, hosted = process.env.CEZ_REMOTE === '1'): ForgeDriver | null {
   const setting = projectRoot === undefined ? undefined : forgeSettingOf(projectRoot);
   const chosen = setting ?? detectCodeHost(repoInfo?.remote).detected;
-  if (projectRoot !== undefined && chosen?.kind === 'gitlab') return createGitlabDriver(projectRoot, chosen.host, repoInfo?.remote);
+  if (projectRoot !== undefined && chosen?.kind === 'gitlab') return createGitlabDriver(projectRoot, chosen.host, repoInfo?.remote, hosted);
   if (!repoInfo?.remote || chosen?.kind !== 'github') return null;
   const parsed = parseRemote(repoInfo.remote);
   if (!parsed) return null;
@@ -76,7 +80,8 @@ export function resolveForge(repoInfo: RepoInfo | null, mergeLiveInTrial = false
       viewUrl: () => null,
     };
   }
-  return createGithubDriver(repoInfo.root, { host, owner: parsed.owner, repo: parsed.repo }, mergeLiveInTrial, host !== parsed.host);
+  const driverRoot = setting?.kind === 'github' ? projectRoot ?? repoInfo.root : repoInfo.root;
+  return createGithubDriver(driverRoot, { host, owner: parsed.owner, repo: parsed.repo }, mergeLiveInTrial, host !== parsed.host);
 }
 
 const NO_CODE_HOST = 'This project has no code host. Choose one in its settings.';
@@ -104,17 +109,17 @@ function offGithub(repoRoot: string): { kind: ForgeKind; reason: string } | unde
  * The reads for a project's root. GitHub unless its Code host setting says otherwise, whatever the
  * remote says: `gh` picks the repository itself and explains in the payload why it could not.
  */
-export function forgeReads(repoRoot: string): ForgeReads {
+export function forgeReads(repoRoot: string, hosted = process.env.CEZ_REMOTE === '1'): ForgeReads {
   const chosen = projectForge(repoRoot);
-  if (chosen?.kind === 'gitlab') return createGitlabReads(repoRoot, chosen.host);
+  if (chosen?.kind === 'gitlab') return createGitlabReads(repoRoot, chosen.host, hosted);
   const off = offGithub(repoRoot);
   return off ? closedReads(off.kind, off.reason) : createGithubReads(repoRoot);
 }
 
 /** A direct code-host route can be the first call for a project, ahead of the registry/sidebar. */
-export async function forgeReadsForProject(root: string): Promise<ForgeReads> {
+export async function forgeReadsForProject(root: string, hosted?: boolean): Promise<ForgeReads> {
   if (!forgeSettingOf(root)) await getRepoInfo(root, { allowUnborn: true });
-  return forgeReads(root);
+  return forgeReads(root, hosted);
 }
 
 /** What a task and its watches do with a pull request. Same choice as `forgeReads`. */

@@ -1701,6 +1701,18 @@ describe('the comment thread', () => {
 // ---- forge gating -----------------------------------------------------------------------------
 
 describe('the unavailable forge state', () => {
+  it('shows the GitLab preview empty state with a link to the code host settings', async () => {
+    stubFetch({
+      'GET /api/v1/github?limit=50': () => jsonResponse({ available: false, reason: 'GitLab reads are coming in the preview', issues: [], prs: [] }),
+      'GET /api/v1/health': () => jsonResponse({ ...health(['claude']), forge: { kind: 'gitlab', available: true } }),
+    })
+    renderAt('/github')
+    expect(await screen.findByRole('heading', { name: 'Merge requests will show here' })).toBeTruthy()
+    expect(screen.getByText('GitLab reads are coming in the preview')).toBeTruthy()
+    expect(screen.getByRole('link', { name: 'Code host settings' }).getAttribute('href')).toBe('/settings')
+    expect(screen.queryByText('GitHub is unavailable here')).toBeNull()
+  })
+
   it('renders the server reason and the gh hint, and Try again refetches with refresh=1', async () => {
     const unavailable: GithubData = { available: false, reason: 'gh not installed', issues: [], prs: [] }
     const sent = stubFetch({

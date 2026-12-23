@@ -3,7 +3,8 @@ import { z } from 'zod';
 import { forgeHostOf, type CodeHostLoginState } from '@open-mercato/cezar-contract';
 import { spawn } from '../../../core/process-launch.ts';
 import { createDeviceLogin, type DeviceLogin } from '../../device-login.ts';
-import { GLAB_TOKEN_VARS, glab, glabEnv, glabFailure, notInstalled } from './cli.ts';
+import { GLAB_TOKEN_VARS } from '../../../gitlab-hosts.ts';
+import { glab, glabEnv, glabFailure, notInstalled } from './cli.ts';
 
 /**
  * Signs `glab` in to one GitLab server from the cockpit. The one-time code first; a server or `glab`
@@ -42,7 +43,7 @@ function onHost(url: string, host: string): boolean {
 
 /** No environment token: `glab` would keep using it instead of signing in. */
 const cleanEnv = (host: string): NodeJS.ProcessEnv => {
-  const { env } = glabEnv(host, undefined, []);
+  const { env } = glabEnv(host);
   for (const name of GLAB_TOKEN_VARS) delete env[name];
   return { ...env, GLAB_API_HOST: host, GITLAB_API_HOST: host, GLAB_API_PROTOCOL: 'https', API_PROTOCOL: 'https' };
 };

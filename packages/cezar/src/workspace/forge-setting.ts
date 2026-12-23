@@ -67,6 +67,12 @@ export function forgeSettingOf(root: string): ForgeSetting | undefined {
   }
 }
 
+/** An explicit non-GitHub choice closes GitHub-only paths, including URL-based ones. */
+export function githubEnabledFor(root: string): boolean {
+  const setting = forgeSettingOf(root);
+  return !setting || setting.kind === 'github';
+}
+
 /** A GitHub server for a link nobody tied to a project yet: a detected one, or one any project's setting names. */
 export function isKnownGithubHost(host: string | undefined): boolean {
   if (isGithubHost(host)) return true;

@@ -40,6 +40,7 @@ describe('extractTaskRefs', () => {
       expect(extractTaskRefs(text, 'gitlab')).toMatchObject({ prNumber: 12 });
     }
     expect(extractTaskRefs('Compare MR 12 and PR 34', 'github')).toMatchObject({ prNumber: 34 });
+    expect(extractTaskRefs('See https://github.com/acme/mr12/pull/42', 'github')).toMatchObject({ prNumber: 42 });
   });
 
   it('a bare-number task is ambiguous', () => {

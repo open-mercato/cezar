@@ -1,10 +1,10 @@
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { delimiter, join } from 'node:path';
-import { forgeHostOf, forgeHostSchema, forgeKindSchema, type ForgeKind } from '@open-mercato/cezar-contract';
-import { parse } from 'yaml';
+import { join } from 'node:path';
+import { forgeHostSchema, forgeKindSchema, type ForgeKind } from '@open-mercato/cezar-contract';
 import { z } from 'zod';
 import { GITHUB_COM, isGithubHost, resetGithubHostsCache } from '../github-hosts.ts';
+import { forgetGitlabCliHosts, gitlabEnvHost, isConfiguredGitlabHost } from '../gitlab-hosts.ts';
 import { cezarHomeDir } from '../paths.ts';
 import { atomicWriteJson } from './config.ts';
 
@@ -28,37 +28,9 @@ export function forgeHostCachePath(env: NodeJS.ProcessEnv = process.env): string
   return join(directory, 'forge-hosts.json');
 }
 
-const glabConfigSchema = z.object({ host: z.string().optional(), hosts: z.record(z.string(), z.unknown()).optional() });
-let glabHosts: { path: string; at: number; names: Set<string> } | undefined;
-
 export function forgetForgeCliHosts(): void {
-  glabHosts = undefined;
+  forgetGitlabCliHosts();
   resetGithubHostsCache();
-}
-
-function glabKnows(host: string, env: NodeJS.ProcessEnv): boolean {
-  if ([env.GLAB_HOST, env.GITLAB_HOST, env.GITLAB_URI, env.GITLAB_URL, env.GL_HOST].some((value) => value && forgeHostOf(value) === host)) return true;
-  const legacy = join(homedir(), '.config', 'glab-cli', 'config.yml');
-  const platformHome = process.platform === 'darwin'
-    ? join(homedir(), 'Library', 'Application Support')
-    : process.platform === 'win32' ? env.LOCALAPPDATA : undefined;
-  const xdg = env.XDG_CONFIG_HOME ?? platformHome;
-  const system = (env.XDG_CONFIG_DIRS ?? (process.platform === 'linux' ? '/etc/xdg' : '')).split(delimiter).filter(Boolean);
-  const paths = env.GLAB_CONFIG_DIR ? [join(env.GLAB_CONFIG_DIR, 'config.yml')]
-    : [...new Set([legacy, ...[...(xdg ? [xdg] : []), ...system].map((dir) => join(dir, 'glab-cli', 'config.yml'))])];
-  const path = paths.join('\0');
-  if (glabHosts?.path === path && Date.now() - glabHosts.at < 5_000) return glabHosts.names.has(host);
-  const names = new Set<string>();
-  for (const file of paths) {
-    try {
-      const config = glabConfigSchema.parse(parse(readFileSync(file, 'utf8')));
-      if (config.host) names.add(forgeHostOf(config.host));
-      for (const name of Object.keys(config.hosts ?? {})) names.add(forgeHostOf(name));
-      break;
-    } catch { /* Missing or unreadable config. */ }
-  }
-  glabHosts = { path, at: Date.now(), names };
-  return names.has(host);
 }
 
 /** The one anonymous request. Only headers are needed, so cancel the body and never follow a redirect. */
@@ -120,7 +92,7 @@ export class ForgeHosts {
     if (host === GITHUB_COM || host.endsWith('.ghe.com')) return { kind: 'github', host, via: 'remote' };
     if (isGithubHost(host, this.env)) return { kind: 'github', host, via: 'gh' };
     if (host === 'gitlab.com') return { kind: 'gitlab', host, via: 'remote' };
-    if (glabKnows(host, this.env)) return { kind: 'gitlab', host, via: 'glab' };
+    if (host === gitlabEnvHost(this.env) || isConfiguredGitlabHost(host, this.env)) return { kind: 'gitlab', host, via: 'glab' };
     return null;
   }
 
