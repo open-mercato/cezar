@@ -1,5 +1,7 @@
 import type { RunRecord } from '../../runs/store.ts';
-import type { GithubAssetResponse, GithubItem, GithubMergeResponse, GithubPrMergeState, ReferenceStatus } from '@open-mercato/cezar-contract';
+import type {
+  GithubAssetResponse, GithubItem, GithubMergeResponse, GithubPrMergeState, GithubReviewComment, GithubReviewCommentsData, GithubReviewThreads, ReferenceStatus, RoutineResult,
+} from '@open-mercato/cezar-contract';
 import type { PrWatchView } from '../../pr-watch.ts';
 
 /**
@@ -9,8 +11,8 @@ import type { PrWatchView } from '../../pr-watch.ts';
  * `gh` — issue/PR listing for the GitHub tab, draft-PR creation for the review
  * gate, a per-branch PR probe, and web-URL building.
  *
- * Adding a forge takes an implementation of each root-bound interface, chosen in `forgeReads` and
- * `forgeTasks`, and a driver chosen in `resolveForge`. A driver alone leaves the rest on GitHub.
+ * Adding a forge takes an implementation of each root-bound interface, chosen in `forgeReads`,
+ * `forgeTasks`, `forgeStatuses` and `forgeReviews`, and a driver chosen in `resolveForge`. A driver alone leaves the rest on GitHub.
  */
 
 export type ForgeKind = 'github';
@@ -26,6 +28,12 @@ export interface ForgeAvailability {
 /** One issue or pull request, flattened for the cockpit. `/api/github` serves
  *  exactly this shape (BACKWARD_COMPATIBILITY.md §2 — do not reshape). */
 export type ForgeItem = GithubItem;
+
+/** The rest of the wire shapes the seam answers with. Their contract names predate the seam. */
+export type ForgeAsset = GithubAssetResponse;
+export type ForgeReviewComment = GithubReviewComment;
+export type ForgeReviewCommentsData = GithubReviewCommentsData;
+export type ForgeReviewThreads = GithubReviewThreads;
 
 /** One comment (or PR review summary) in an issue/PR conversation thread (#499). Served by the
  *  new `GET /api/github/comments/:kind/:number` endpoint; additive, no impact on `ForgeItem`. */
@@ -346,7 +354,7 @@ export interface ForgeReads {
   /** Bounded, read-only file changes. Throws `ForgePrNotFoundError` for a missing pull request. */
   prDiff(number: number, opts?: { refresh?: boolean }): Promise<ForgePrDiffResult>;
   /** An attachment image, fetched with the user's forge sign-in. */
-  asset(url: string): Promise<GithubAssetResponse>;
+  asset(url: string): Promise<ForgeAsset>;
 }
 
 export type HeadChecksVerdict =
@@ -406,6 +414,89 @@ export interface ForgeTasks {
   /** The ref the forge keeps for a PR's head on the base repository. */
   prHeadRef(number: number): string;
 }
+
+export interface ForgeRepoRef {
+  host?: string;
+  owner: string;
+  repo: string;
+}
+
+/** What one number turned out to be, and where it stands. `kind` is the forge's answer, not the
+ *  caller's guess. */
+export interface ResolvedReference {
+  kind: 'pr' | 'issue';
+  status: ReferenceStatus;
+  headSha?: string;
+  title?: string;
+  url?: string;
+  /** Where this pull request stands on the OTHER axis, or absent when the question does not
+   *  apply (an issue, a merged or closed PR). Deliberately not folded into `status`; see
+   *  `conflicts` in the contract. `unknown` is kept as a value rather than
+   *  collapsed into "not conflicting", because it is the difference between an answer and a
+   *  question the forge has not finished answering. */
+  mergeable?: 'mergeable' | 'conflicting' | 'unknown';
+  mergeReady?: true;
+  /** A merged or closed PR: when it ended (`mergedAt`, else `closedAt`). */
+  endedAt?: string;
+  approved?: true;
+  supersededBy?: string;
+  /** Cached CI check rollup (`passing` / `failing` / `pending`), when present on the PR head commit. */
+  checks?: 'passing' | 'failing' | 'pending';
+}
+
+/** A pull request found by its head branch. */
+export interface ForgeBranchPr {
+  number: number;
+  url: string;
+  title?: string;
+  status: 'open' | 'draft' | 'merged' | 'closed';
+  updatedAt: string;
+  checkedAt: number;
+  endedAt?: string;
+  headSha?: string;
+  basePr?: { number: number; url: string };
+}
+
+/** One repository's pull request, whatever remotes the project has. */
+export type ForgePrRef = ForgeRepoRef & { number: number };
+
+/**
+ * Pull request states that goals, question cards, chips and the attention list share. The `cached`
+ * reads and `exact` never reach the forge: a missing answer means unknown, not closed.
+ */
+export interface ForgeStatuses {
+  readonly kind: ForgeKind;
+  /** The repository a bare `#N` in this project means. */
+  projectRepo(): Promise<ForgeRepoRef | undefined>;
+  /** Read these PRs of one exact repository into the cache `exact` answers from, at most `FORGE_REF_STATUS_MAX`.
+   *  `acceptAgeMs` serves an answer past its TTL, still bounded by `checkedAfter`. */
+  refreshExact(numbers: number[], repo: ForgeRepoRef, opts?: { checkedAfter?: number; acceptAgeMs?: number }): Promise<ForgeRefStatusData>;
+  exact(pr: ForgePrRef): (ResolvedReference & { checkedAt: number }) | undefined;
+  forgetExact(pr: ForgePrRef): void;
+  /** The PRs of each head branch. An empty list means none; an absent entry means unknown. */
+  branchPrs(branches: readonly string[]): Promise<Map<string, ForgeBranchPr[]>>;
+  cachedBranchPrs(branch: string): ForgeBranchPr[] | undefined;
+  cachedPr(number: number): { status: ReferenceStatus; checkedAt: number; endedAt?: string; title?: string; url?: string } | undefined;
+  cachedRefs(numbers: Iterable<number>): {
+    prs: Record<number, ReferenceStatus>; issues: Record<number, ReferenceStatus>; prChecks?: Record<number, 'passing' | 'failing' | 'pending'>;
+  };
+  cachedPrEnds(numbers: Iterable<number>): Record<number, { state: 'merged' | 'closed'; endedAt?: string }>;
+  /** Called where cezar itself changed the pull request, so the next read is live. */
+  forgetRef(number: number): void;
+}
+
+/** Review conversations on a pull request. Publishing a review goes through `ReviewForge`. */
+export interface ForgeReviews {
+  readonly kind: ForgeKind;
+  comments(number: number, opts?: { refresh?: boolean; head?: string | undefined }): Promise<ForgeReviewCommentsData>;
+  reply(number: number, commentId: number, body: string): Promise<{ ok: true; comment: ForgeReviewComment } | { ok: false; status: 409 | 502; error: string }>;
+  /** Earlier threads of the PR this review task is about. */
+  threads(run: RunRecord, prUrl?: string): Promise<ForgeReviewThreads>;
+  /** The one review this text links that was posted on the attempt's PR, head and time window. */
+  findPosted(run: RunRecord, text: string, attempt: ReviewAttempt): Promise<Extract<RoutineResult, { kind: 'review-posted' }> | undefined>;
+}
+
+export interface ReviewAttempt { number: number; headSha: string; since: string; finishedAt: string }
 
 export interface ForgeDriver extends ForgeReads {
   /** Workspace dashboard's Recent results feed (optional, so the seam stays additive): a

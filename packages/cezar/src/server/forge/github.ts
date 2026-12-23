@@ -35,7 +35,9 @@ import type {
   HeadChecksVerdict,
   PrEndState,
   PrTarget,
+  ResolvedReference,
   ForgeAvailability,
+  ForgeBranchPr,
   ForgeChecksData,
   ForgeComment,
   ForgeCommentsData,
@@ -53,6 +55,7 @@ import type {
   ForgePrStatus,
   ForgePrDiffResult,
   ForgeRefKind,
+  ForgeRepoRef,
   ForgeRefStatusData,
   ForgeRecentCreatedData,
   ForgeSearchData,
@@ -2108,29 +2111,6 @@ export function deriveIssueReferenceStatus(issue: {
   return (issue.stateReason ?? '').toUpperCase() === 'NOT_PLANNED' ? 'not-planned' : 'completed';
 }
 
-/** What one number turned out to be, and where it stands. `kind` is the forge's answer, not the
- *  caller's guess — see `refStatusQuery`. */
-export interface ResolvedReference {
-  kind: 'pr' | 'issue';
-  status: ReferenceStatus;
-  headSha?: string;
-  title?: string;
-  url?: string;
-  /** Where this pull request stands on the OTHER axis, or absent when the question does not
-   *  apply (an issue, a merged or closed PR). Deliberately not folded into `status`; see
-   *  `mergeabilityOf`, and `conflicts` in the contract. `unknown` is kept as a value rather than
-   *  collapsed into "not conflicting", because it is the difference between an answer and a
-   *  question GitHub has not finished answering. */
-  mergeable?: Mergeability;
-  mergeReady?: true;
-  /** A merged or closed PR: when it ended (`mergedAt`, else `closedAt`). */
-  endedAt?: string;
-  approved?: true;
-  supersededBy?: string;
-  /** Cached CI check rollup (`passing` / `failing` / `pending`), when present on the PR head commit. */
-  checks?: 'passing' | 'failing' | 'pending';
-}
-
 function exactSupersession(pr: GhRefStatusPr): string | undefined {
   const event = pr.duplicates?.nodes.at(-1);
   if (pr.state !== 'CLOSED' || event?.__typename !== 'MarkedAsDuplicateEvent') return undefined;
@@ -2547,17 +2527,7 @@ const branchPrNodeSchema = z.object({
 });
 const branchPrPageSchema = z.object({ nodes: z.array(branchPrNodeSchema) });
 
-export interface GithubBranchPr {
-  number: number;
-  url: string;
-  title?: string;
-  status: 'open' | 'draft' | 'merged' | 'closed';
-  updatedAt: string;
-  checkedAt: number;
-  endedAt?: string;
-  headSha?: string;
-  basePr?: { number: number; url: string };
-}
+export type GithubBranchPr = ForgeBranchPr;
 
 function stackBasePr(pr: z.infer<typeof branchPrNodeSchema>, defaultBranch: string | undefined, repo: { owner: string; name: string }): GithubBranchPr['basePr'] {
   const base = pr.baseRef;
@@ -4918,11 +4888,7 @@ async function mergePullRequest(
 }
 
 /** owner/repo parsed out of the origin remote — feeds `viewUrl`. */
-export interface GithubRepoRef {
-  host?: string;
-  owner: string;
-  repo: string;
-}
+export type GithubRepoRef = ForgeRepoRef;
 
 const GH_PR_STATES: Record<string, ForgePrStatus['state']> = {
   MERGED: 'merged',

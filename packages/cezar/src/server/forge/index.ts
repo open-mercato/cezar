@@ -3,7 +3,8 @@ import { isGithubHost } from '../../github-hosts.ts';
 import type { RepoInfo } from '../git.ts';
 import { createGithubDriver, createGithubReads } from './github.ts';
 import { createGithubTasks } from './github-tasks.ts';
-import type { ForgeDriver, ForgeKind, ForgeReads, ForgeTasks } from './types.ts';
+import { createGithubReviews, createGithubStatuses } from './github-statuses.ts';
+import type { ForgeDriver, ForgeKind, ForgeReads, ForgeReviews, ForgeStatuses, ForgeTasks } from './types.ts';
 
 /**
  * Forge resolution (cockpit-ui redesign spec §"Forge-driver seam"): map the
@@ -72,10 +73,23 @@ export function forgeTasks(repoRoot: string): ForgeTasks {
   return createGithubTasks(repoRoot);
 }
 
+/** The pull request states goals and cards share. Same choice as `forgeReads`. */
+export function forgeStatuses(repoRoot: string): ForgeStatuses {
+  return createGithubStatuses(repoRoot);
+}
+
+/** Review threads and comments. Same choice as `forgeReads`. */
+export function forgeReviews(repoRoot: string): ForgeReviews {
+  return createGithubReviews(repoRoot);
+}
+
 /** The dry-run catalog answers without a remote, so its merge panel needs a driver without one. */
 export function dryRunForge(repoRoot: string): ForgeDriver {
   return createGithubDriver(repoRoot, { host: 'github.com', owner: 'mock', repo: 'repo' });
 }
 
 export { ForgePrNotFoundError } from './types.ts';
-export type { ForgeReads, ForgeTasks, ForgeDriver, ForgeAvailability, ForgeItem, ForgeKind, ForgePrStatus, ForgeRefKind } from './types.ts';
+export {
+  forgetGithubListCache as forgetForgeListCache, GH_REF_STATUS_MAX as FORGE_REF_STATUS_MAX, githubReadsMocked as forgeReadsMocked, refNumberFromUrl,
+} from './github.ts';
+export type { ForgeReads, ForgeTasks, ForgeStatuses, ForgeReviews, ForgePrRef, ForgeDriver, ForgeAvailability, ForgeItem, ForgeKind, ForgePrStatus, ForgeRefKind } from './types.ts';

@@ -28,15 +28,21 @@ it('the neutral types do not import a GitHub module', () => {
 /** A read called straight from `forge/github.ts` would skip the project's code host. */
 it('server.ts reaches the forge reads only through the seam', () => {
   const source = readFileSync(new URL('../server.ts', import.meta.url), 'utf8');
-  for (const name of ['fetchGithub', 'searchGithubItems', 'fetchGithubChecks', 'fetchGithubComments', 'fetchGithubRefStatus', 'fetchGithubPrDiff', 'loadGithubAsset', 'createGithubDriver']) {
+  for (const name of ['fetchGithub', 'searchGithubItems', 'fetchGithubChecks', 'fetchGithubComments', 'fetchGithubRefStatus', 'fetchGithubPrDiff', 'loadGithubAsset', 'createGithubDriver', 'fetchGithubReviewThreads', 'fetchGithubReviewComments', 'replyToReviewComment', 'forgetRefStatus', 'readCachedPrEnds', 'readCachedRefStatuses']) {
     expect(source).not.toMatch(new RegExp(`\\b${name}\\b`));
   }
+});
+
+it('publishing a review reads its threads through forgeReviews', () => {
+  expect(readFileSync(new URL('./review-publish-task.ts', import.meta.url), 'utf8')).not.toContain('fetchGithubReviewThreads');
 });
 
 /** Only the modules moved so far; type imports are fine. */
 it.each([
   'workflows/run.ts', 'workflows/pr-checkout.ts', 'merged-branch-refork.ts', 'automations/pr-head.ts',
   'impact/launch.ts', 'runs/arm-repo-handle.ts', 'runs/archived-cleanup.ts', 'server/server.ts',
+  'managers/goal-prs.ts', 'managers/goal-routine-checklist.ts', 'managers/goal-routine-reconcile.ts', 'managers/routine-review-result.ts',
+  'server/review-question-lifecycle.ts',
 ])('%s does not import forge/github.ts', (file) => {
   const source = readFileSync(new URL(`../../${file}`, import.meta.url), 'utf8');
   expect(importsDriver(source)).toBe(false);
