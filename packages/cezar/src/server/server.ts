@@ -4153,8 +4153,8 @@ export function createAppParts(deps: ServerDeps) {
         if (forge?.kind === 'gitlab' && !hostedGitlabSettingAllowed(forge.host, remote?.host)) {
           return c.json({ error: HOSTED_GITLAB_HOST_REFUSAL }, 403);
         }
-        if (forge?.kind === 'github' && !hostedGithubSettingAllowed(forge.host, parseRemote(remoteUrl ?? '')?.host)) {
-          return c.json({ error: 'This GitHub server is not configured for the hosted cockpit. Sign in with gh on the host computer or set GH_HOST there.' }, 403);
+        if (forge?.kind === 'github' && !hostedGithubSettingAllowed(forge.host)) {
+          return c.json({ error: 'A hosted cockpit accepts github.com, the GH_HOST set on its computer, or a server in that computer’s gh hosts.yml.' }, 403);
         }
       }
       const override = forge && forge.kind !== 'none' && forge.kind === detected?.kind && forge.host === detected.host ? null : forge;

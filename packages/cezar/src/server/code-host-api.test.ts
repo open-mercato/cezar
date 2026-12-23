@@ -99,21 +99,26 @@ describe('the Code host routes', () => {
     expect(checkGitlab).toHaveBeenLastCalledWith({ root, host: 'gitlab.com', refresh: undefined, hosted: true });
   });
 
-  it('only accepts hosted GitHub overrides to GitHub.com, GH_HOST or the configured project remote', async () => {
+  it('accepts hosted GitHub overrides to GitHub.com, GH_HOST or a configured web host behind an SSH alias', async () => {
     process.env.CEZ_REMOTE = '1';
     process.env.GH_HOST = 'operator.example.test';
     writeFileSync(join(dir, 'hosts.yml'), 'enterprise.example.test:\n  user: fixture\n');
     const app = createApp(deps());
     const patch = (host: string) => apiRequest(app, `/api/v1/projects/${id}`, json('PATCH', { forge: { kind: 'github', host } }));
-    const useRemote = (host: string) => execFileSync('git', ['remote', 'set-url', 'origin', `https://${host}/acme/widget.git`], { cwd: root });
-    expect((await patch('other.example.test')).status).toBe(403);
-    expect((await patch('enterprise.example.test')).status).toBe(403);
-    useRemote('other.example.test');
+    const useRemote = (url: string) => execFileSync('git', ['remote', 'set-url', 'origin', url], { cwd: root });
+    useRemote('git@enterprise-ssh:acme/widget.git');
+    expect((await patch('enterprise.example.test')).status).toBe(200);
+    expect(await (await apiRequest(app, '/api/v1/code-host')).json()).toMatchObject({
+      remote: { host: 'enterprise-ssh' },
+      setting: { kind: 'github', host: 'enterprise.example.test' },
+    });
+    const refused = await patch('other.example.test');
+    expect(refused.status).toBe(403);
+    expect(await refused.json()).toMatchObject({ error: expect.stringContaining('gh hosts.yml') });
+    useRemote('https://other.example.test/acme/widget.git');
     expect((await patch('other.example.test')).status).toBe(403);
     expect((await patch('github.com')).status).toBe(200);
     expect((await patch('operator.example.test')).status).toBe(200);
-    useRemote('enterprise.example.test:8443');
-    expect((await patch('enterprise.example.test')).status).toBe(200);
   });
 
   it('saving emits project-updated and drops the cached health; another edit does neither', async () => {

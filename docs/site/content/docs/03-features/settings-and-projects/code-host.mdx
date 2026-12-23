@@ -25,4 +25,9 @@ Project settings → General → Code host
 
 Cezar signs in to GitLab through `glab` on the computer that runs Cezar. For an environment token, set `GITLAB_HOST` to the server that issued it. Without a named host, Cezar uses the token only for gitlab.com or a server already configured in `glab`. To authorize a new server, sign in with `glab` or name it in the host environment. The Code host setting chooses a project’s server.
 
+## Hosted cockpits
+
+- **GitHub.** Choose github.com, the server the operator set in `GH_HOST`, or a server listed in the hosted computer’s `gh` configuration (`hosts.yml`). If the remote uses an SSH alias, enter the configured web hostname.
+- **GitLab.** Choose gitlab.com, the server the operator set in `GITLAB_HOST` or a supported `glab` host variable, or the host of the project’s git remote. For the hosted cockpit to check sign-in on a remote host that is neither public nor named in the environment, the operator must also configure that host in `glab`.
+
 > **Good to know**: GitLab is a preview. Issues and merge requests are not shown yet, and creating a merge request from Cezar is not available. Commits, diffs and pushing work as in any project.
