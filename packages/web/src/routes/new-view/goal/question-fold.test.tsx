@@ -1,6 +1,7 @@
 import { QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
+import type { ComponentProps } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { createQueryClient } from '@/api/query-client'
@@ -43,14 +44,14 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-function renderLine(decision: Decision, phone = true, onAnswerAsk = vi.fn((_question: unknown, _text: string) => Promise.resolve())) {
+function renderLine(decision: Decision, phone = true, onAnswerAsk = vi.fn((_question: unknown, _text: string) => Promise.resolve()), actions?: Pick<ComponentProps<typeof GoalReplyLine>, 'dismissKey' | 'onSkipAsk'>) {
   const client = createQueryClient()
   const element = (next: Decision) => (
     <QueryClientProvider client={client}>
       <MemoryRouter>
         <NewViewPhoneProvider value={phone}>
           <GoalScopeContext.Provider value={{ workspaceId: 'ws', goalId: 'g1' }}>
-            <GoalReplyLine key={next.id} decision={next} position={1} total={1} tasks={[]} ownerId="ws" onDecide={vi.fn()} onAnswerSplit={vi.fn()} onAnswerAsk={onAnswerAsk} onSend={vi.fn(() => Promise.resolve())} />
+            <GoalReplyLine key={next.id} decision={next} position={1} total={1} tasks={[]} ownerId="ws" onDecide={vi.fn()} onAnswerSplit={vi.fn()} onAnswerAsk={onAnswerAsk} onSend={vi.fn(() => Promise.resolve())} {...actions} />
           </GoalScopeContext.Provider>
         </NewViewPhoneProvider>
       </MemoryRouter>
@@ -64,6 +65,7 @@ const card = () => document.querySelector<HTMLElement>('[data-slot="goal-reply"]
 const content = () => document.querySelector<HTMLElement>('[data-slot="goal-reply-content"]')!
 const swipe = (target: Element, dy: number) => {
   fireEvent.touchStart(target, { touches: [{ clientX: 100, clientY: 300 }] })
+  fireEvent.touchMove(target, { touches: [{ clientX: 100, clientY: 300 + dy }] })
   fireEvent.touchEnd(target, { changedTouches: [{ clientX: 100, clientY: 300 + dy }] })
 }
 const fold = () => fireEvent.click(screen.getByRole('button', { name: 'Fold the question' }))
@@ -232,7 +234,7 @@ describe('switching questions slides the next card in (item-f1ed48)', () => {
   })
 })
 
-/** A review card that posted: its receipt line offers Next question →. */
+/** A review card that posted, with no other review waiting. */
 const posted = (id: string) => ({
   ...ask(id),
   askAnswer: 'Post selected\nPost items: none · state: approve · body: skip',
@@ -246,6 +248,60 @@ const posted = (id: string) => ({
     reviewUrl: 'https://github.com/fixture-owner/review-fixture/pull/7#pullrequestreview-1',
   },
 }) as unknown as Decision
+
+describe('phone review and merge drags', () => {
+  it('lets scrolled review drafts handle the whole swipe, then folds from the top', () => {
+    const review = posted('review-drag')
+    renderLine({ ...review, reviewPublishReceipt: undefined, askAnswer: undefined } as Decision)
+    const drafts = content()
+    Object.defineProperty(card(), 'offsetHeight', { value: 420 })
+    drafts.scrollTop = 90
+    fireEvent.touchStart(drafts, { touches: [{ clientX: 100, clientY: 300 }] })
+    expect(fireEvent.touchMove(drafts, { touches: [{ clientX: 100, clientY: 345 }] })).toBe(true)
+    drafts.scrollTop = 0
+    fireEvent.touchEnd(drafts, { changedTouches: [{ clientX: 100, clientY: 420 }] })
+    expect(card().dataset.folded).toBeUndefined()
+
+    fireEvent.touchStart(drafts, { touches: [{ clientX: 100, clientY: 300 }] })
+    expect(fireEvent.touchMove(drafts, { touches: [{ clientX: 100, clientY: 370 }] })).toBe(false)
+    expect(card().style.translate).toBe('0 70px')
+    expect(card().dataset.folded).toBeUndefined()
+    fireEvent.touchEnd(drafts, { changedTouches: [{ clientX: 100, clientY: 370 }] })
+    expect(card().dataset.folded).toBe('true')
+    swipe(unfoldBar(), -120)
+    expect(card().dataset.folded).toBeUndefined()
+  })
+
+  it('uses the same drag on the shared merge card and keeps the button available', () => {
+    renderLine({
+      id: 'merge-drag', kind: 'action', seq: 1, at: '2026-12-04T08:00:00.000Z', status: 'pending', reason: 'Reviews approved.',
+      action: { type: 'merge-pr', number: 7, projectId: 'fixture', title: 'Cache widget previews', headSha: 'a'.repeat(40) },
+    } as Decision)
+    const section = card().querySelector<HTMLElement>('[data-slot="merge-card"]')!
+    swipe(section, 120)
+    expect(section.dataset.folded).toBe('true')
+    swipe(section, -120)
+    expect(section.dataset.folded).toBeUndefined()
+    fireEvent.click(screen.getByRole('button', { name: 'Hide the merge card' }))
+    expect(section.dataset.folded).toBe('true')
+  })
+})
+
+it('keeps Discard visible and moves the other phone review actions into More actions', async () => {
+  vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(max-width: 767px)', addEventListener() {}, removeEventListener() {} }))
+  const review = posted('phone-actions')
+  const skip = vi.fn()
+  renderLine({ ...review, reviewPublishReceipt: undefined, askAnswer: undefined } as Decision, true, undefined, { dismissKey: 'fixture-question', onSkipAsk: skip })
+  expect(screen.getByRole('button', { name: 'Discard review (post nothing)' })).toBeTruthy()
+  expect(screen.queryByRole('button', { name: /^Skip$/ })).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Dismiss question' })).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'More actions' }))
+  expect(screen.getByRole('button', { name: 'Re-review at the current PR head' })).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Dismiss question' })).toBeTruthy()
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^Skip$/ })) })
+  expect(skip).toHaveBeenCalledOnce()
+  expect(screen.queryByRole('button', { name: /^Skip$/ })).toBeNull()
+})
 
 describe('Next on a posted review slides only the card it brings (item-f1ed48)', () => {
   let animate: ReturnType<typeof vi.fn>
@@ -282,7 +338,7 @@ describe('Next on a posted review slides only the card it brings (item-f1ed48)',
     return { arrive: (next: Decision) => { shown = next; view.rerender(element()) } }
   }
   const next = async () => {
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Next question →' })) })
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Back to chat' })) })
   }
   const slid = () => animate.mock.calls.some(([frames]) => JSON.stringify(frames).includes('translateX'))
 

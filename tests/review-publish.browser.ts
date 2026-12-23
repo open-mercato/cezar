@@ -458,8 +458,10 @@ async function main() {
     });
 
     if (sample.mode === 'edit') {
-      await receipt.getByRole('button', { name: 'Next question →' }).waitFor();
-      await receipt.getByRole('button', { name: 'Next question →' }).click();
+      const advance = sample.surface === 'goal'
+        ? box.getByRole('button', { name: 'Next review →' })
+        : receipt.getByRole('button', { name: 'Next question →' });
+      await advance.click();
     }
     if (sample.showDrafts) {
       console.log(`Pass Show drafts from ${sample.showDrafts} at ${sample.size.width}x${sample.size.height}: exact source, refusal for unmatched bytes, verified publication`);

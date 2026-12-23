@@ -1,6 +1,6 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { reviewReceiptError } from '@/api/review-receipts'
-import { ArrowRightIcon, ReplyIcon, XIcon } from 'lucide-react'
+import { ArrowRightIcon, ChevronDownIcon, ReplyIcon, XIcon } from 'lucide-react'
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type MutableRefObject, type ReactNode, type RefObject, type TouchEvent } from 'react'
 import { Link } from 'react-router'
 
@@ -12,6 +12,7 @@ import { Composer, type ComposerHandle } from '@/components/composer/composer'
 import type { PendingAttachment } from '@/components/composer/composer-attachments'
 import { carryChatDraft, hasChatDraft, readChatDraft, useChatAttachments, useChatDraft } from '@/components/composer/held-draft'
 import { ReferenceStatusProvider } from '@/components/reference-status'
+import { ReferenceChip } from '@/components/reference-chip'
 import { Button } from '@/components/ui/button'
 import { toast } from '@/components/ui/toaster'
 import { useNow } from '@/lib/use-now'
@@ -19,7 +20,7 @@ import { cn } from '@/lib/utils'
 import { PHONE_QUERY, useMediaQuery } from '@/lib/use-media-query'
 import { actionTitle, handoffQuestion, inlineReferenceText } from '@/lib/managers'
 import type { DecideAction } from '@/routes/manager/manager-approval'
-import { MergeCard } from '@/routes/merge-card/merge-card'
+import { DecisionQueueNav, MergeCard } from '@/routes/merge-card/merge-card'
 import type { MergeCardMessage, StackEntry } from '@/routes/merge-card/merge-card-model'
 import { ManagerAskText, ManagerReferenceText } from '@/routes/manager/manager-reference'
 import { AskForm, otherAnswerText } from '@/routes/task-thread/ask-card'
@@ -27,7 +28,7 @@ import { staleDraftsOf } from '@/routes/task-thread/ask-preview'
 import { AskStatusSlotContext } from '@/routes/task-thread/ask-revision'
 import { forgetAskPicks } from '@/routes/task-thread/ask-selections'
 import { hasPublishDrafts } from '@/routes/task-thread/draft-selection'
-import { newerAskCardId, parseQuestionKey, REVIEW_CHAT_REQUIRED, reviewPublishChoice, type AttachmentEntry, type ManagerMessage, type QuestionItem, type QuestionPreview } from '@open-mercato/cezar-api-client'
+import { changeUrlNumber, isReviewPreview, newerAskCardId, parseQuestionKey, REVIEW_CHAT_REQUIRED, reviewPublishChoice, type AttachmentEntry, type ManagerMessage, type QuestionItem, type QuestionPreview } from '@open-mercato/cezar-api-client'
 import { useReviseMark } from '@/routes/task-thread/publish-revise'
 
 import { newViewTaskPath, workspaceSettingsPath } from '../paths'
@@ -40,7 +41,7 @@ import { useNewViewPhone } from '../new-view-shell'
 import { DismissQuestionButton } from '@/routes/questions/dismiss-question-button'
 import { refreshPhoneQuestions } from '../phone-questions'
 import { QuestionNav, useQuestionKeys, useQuestionSwipe } from './question-nav'
-import { inheritedFold, noteQuestionMove, noteQuestionStep, saveInheritedFold, settleQuestionMove, useFoldAnimation, useFoldSwipe, useQuestionEnter, useQuestionFold } from './question-fold'
+import { inheritedFold, noteQuestionMove, noteQuestionStep, saveInheritedFold, settleQuestionMove, useCardFoldDrag, useCardFoldKey, useFoldAnimation, useFoldSwipe, useQuestionEnter, useQuestionFold } from './question-fold'
 import { ReviewPublishReceiptLine } from './review-publish-receipt'
 import { GoalCompletionButtons, GoalCompletionEvidence, type GoalCompletionReply } from './goal-completion'
 
@@ -390,7 +391,7 @@ type ShownCard = {
  * (the manager when none is named); its re-asked card with the new drafts
  * takes this one's place: answered there, it posts, and the decision closes with that answer.
  */
-function PublishAsk({ decision, ownerId, card, task, taskCard, draftMessageId, reviseAskId, onAnswerAsk, onAskManager, extraActions, staleDrafts }: {
+function PublishAsk({ decision, ownerId, card, task, taskCard, draftMessageId, reviseAskId, onAnswerAsk, onAskManager, extraActions, staleDrafts, publishFooterSlot }: {
   decision: Assistant
   ownerId: string
   /** What is shown until a revision lands: the decision's ask, a borrowed preview or the task's card. */
@@ -406,6 +407,7 @@ function PublishAsk({ decision, ownerId, card, task, taskCard, draftMessageId, r
   /** The stack's Skip, in the card's own action bar. */
   extraActions?: ReactNode
   staleDrafts?: ComponentProps<typeof AskForm>['staleDrafts']
+  publishFooterSlot?: HTMLElement | null | undefined
 }) {
   const queryClient = useQueryClient()
   const scope = useContext(GoalScopeContext)
@@ -542,6 +544,7 @@ function PublishAsk({ decision, ownerId, card, task, taskCard, draftMessageId, r
         newerCardHref={newerCardHref}
         extraActions={extraActions}
         staleDrafts={staleDrafts}
+        publishFooterSlot={publishFooterSlot}
       />
     </ManagerAskText>
   )
@@ -561,11 +564,13 @@ function NextQuestion({ onNext }: { onNext: () => Promise<unknown> }) {
 }
 
 /** Receipts stay actionable in the transcript after Next, including failures that arrive later. */
-export function GoalReviewReceipt({ decision, showNext = false, onSkip }: {
+export function GoalReviewReceipt({ decision, showNext = false, onSkip, publishFooterSlot, nextLabel }: {
   decision: Assistant
   showNext?: boolean
   /** The stack's Skip; it joins the card's own action bar when the card is shown. */
   onSkip?: ((decision: Assistant) => void | Promise<unknown>) | undefined
+  publishFooterSlot?: HTMLElement | null | undefined
+  nextLabel?: string | undefined
 }) {
   const scope = useContext(GoalScopeContext)
   const queryClient = useQueryClient()
@@ -611,17 +616,19 @@ export function GoalReviewReceipt({ decision, showNext = false, onSkip }: {
         ) : null}
         <PublishAsk decision={decision} ownerId={scope.workspaceId} card={{ ...ask, id: decision.id }} task={draftingTask(ask)} onAnswerAsk={reviewOnly} onAskManager={reviewOnly}
           staleDrafts={{ ...staleDraftsOf(receipt), onRevise: revise }}
-          extraActions={moveOn} />
+          extraActions={moveOn} publishFooterSlot={publishFooterSlot} />
       </div>
     )
   }
   return (
     <div className="flex flex-col gap-2">
       <ReviewPublishReceiptLine id={decision.id} managerId={scope.workspaceId} goalId={scope.goalId} receipt={receipt} showNext={showNext}
+        nextSlot={receipt.status === 'posted' || receipt.status === 'discarded' ? publishFooterSlot : undefined}
+        nextLabel={receipt.status === 'posted' || receipt.status === 'discarded' ? nextLabel : undefined}
         onEdit={ask && receipt.status === 'failed' ? () => setEditing(receipt.attemptId) : undefined} />
       {ask && (editActive || (showNext && receipt.status === 'posting')) ? (
         <fieldset disabled={!editActive} className="min-w-0">
-          <PublishAsk decision={decision} ownerId={scope.workspaceId} card={{ ...ask, id: decision.id }} task={draftingTask(ask)} onAnswerAsk={reviewOnly} onAskManager={reviewOnly} />
+          <PublishAsk decision={decision} ownerId={scope.workspaceId} card={{ ...ask, id: decision.id }} task={draftingTask(ask)} onAnswerAsk={reviewOnly} onAskManager={reviewOnly} publishFooterSlot={editActive ? publishFooterSlot : undefined} />
         </fieldset>
       ) : null}
     </div>
@@ -708,9 +715,12 @@ export function GoalReplyLine(props: GoalReplyLineProps) {
   return decision.kind === 'action' && decision.action.type === 'merge-pr' ? <MergeReplyLine {...props} /> : <CardReplyLine {...props} />
 }
 
-function CardReplyLine({ decision, position, total, waiting, movable, tasks, ownerId, onDecide, onAnswerSplit, onAnswerAsk, onSkipAsk, dismissKey, onSend, onPrev, onNext, draftKey, completion }: GoalReplyLineProps) {
+function CardReplyLine({ decision, position, total, waiting, movable, tasks, ownerId, onDecide, onAnswerSplit, onAnswerAsk, onSkipAsk, dismissKey, onSend, onPrev, onNext, onJump, onChat, stack, draftKey, completion }: GoalReplyLineProps) {
   const scope = useContext(GoalScopeContext)
   const receipt = decision.kind === 'assistant' ? decision.reviewPublishReceipt : undefined
+  const preview = decision.kind === 'assistant' ? decision.ask?.preview : undefined
+  const publish = Boolean(receipt) || hasPublishDrafts(preview)
+  const review = Boolean(receipt) || isReviewPreview(preview)
   const label = `${replyLabel(decision)}${waiting !== undefined ? (waiting > 0 ? ` · ${waiting} more waiting` : '') : total > 1 ? ` · ${position} of ${total}` : ''}`
   const box = useRef<HTMLDivElement>(null)
   const canMove = Boolean(onPrev && onNext) && (movable ?? total > 1)
@@ -728,7 +738,12 @@ function CardReplyLine({ decision, position, total, waiting, movable, tasks, own
     setFoldedNow(next)
   }
   const content = useRef<HTMLElement>(null)
-  const foldSwipe = useFoldSwipe(phone, folded, setFolded, () => content.current)
+  const [publishFooterSlot, setPublishFooterSlot] = useState<HTMLDivElement | null>(null)
+  const dismissInActions = phone && !receipt && review && Boolean(dismissKey)
+  // The card has already tracked the finger. Finish with the same snap as the merge card.
+  useCardFoldDrag(box, phone && review, folded, setFoldedNow, content)
+  useCardFoldKey(review, () => setFoldedNow(!folded))
+  const foldSwipe = useFoldSwipe(phone && !review, folded, setFolded, () => content.current)
   const [draftText, setDraftText] = useChatDraft(draftKey)
   const [draftImages, setDraftImages] = useChatAttachments(draftKey)
   const draft = useMemo<Draft>(
@@ -765,7 +780,8 @@ function CardReplyLine({ decision, position, total, waiting, movable, tasks, own
     freeSend = only ? (text, attachments) => send(otherAnswerText(only, text), attachments) : send
     // A card asked before previews existed: never a lock, only its blind picks wait (#2616).
     if (receipt && scope) {
-      buttons = <GoalReviewReceipt decision={decision} showNext onSkip={onSkipAsk} />
+      buttons = <GoalReviewReceipt decision={decision} showNext onSkip={onSkipAsk} publishFooterSlot={publishFooterSlot}
+        nextLabel={canMove ? 'Next review →' : 'Back to chat'} />
       input = null
       freeSend = undefined
     } else if (publishesBlind(ask)) {
@@ -779,7 +795,11 @@ function CardReplyLine({ decision, position, total, waiting, movable, tasks, own
     } else {
       // Skip joins the card's own action bar rather than floating on a line of its own.
       buttons = <PublishAsk decision={decision} ownerId={ownerId} card={{ ...ask, id: decision.id }} task={draftingTask(ask)} onAnswerAsk={onAnswerAsk} onAskManager={onSend}
-        extraActions={onSkipAsk ? <SkipAsk decision={decision} onSkip={onSkipAsk} /> : undefined} />
+        publishFooterSlot={publishFooterSlot}
+        extraActions={onSkipAsk || dismissInActions ? <>
+          {onSkipAsk ? <SkipAsk decision={decision} onSkip={onSkipAsk} /> : null}
+          {dismissInActions && dismissKey ? <DismissQuestionButton questionKey={dismissKey} /> : null}
+        </> : undefined} />
     }
   } else if (decision.kind === 'action') {
     const action = decision.action
@@ -812,10 +832,32 @@ function CardReplyLine({ decision, position, total, waiting, movable, tasks, own
   }
   if (decision.kind === 'action') freeSend = input === null ? undefined : send
   const locked = completion?.busy ?? false
-  const publish = Boolean(receipt) || (decision.kind === 'assistant' && hasPublishDrafts(decision.ask?.preview))
+  const prUrl = receipt?.prUrl ?? preview?.prUrl
+  const prNumber = receipt?.prNumber ?? changeUrlNumber(prUrl)
+  const reviewHeader = review ? (
+    <div data-slot={folded ? 'review-folded' : 'goal-reply-head'} className="flex min-h-12 min-w-0 shrink-0 flex-wrap items-center gap-x-1.5 border-b border-border/60 px-3">
+      {prNumber && prUrl ? <ReferenceChip reference={{ kind: 'PR', number: prNumber, url: prUrl }} taskTitle={inlineReferenceText(decisionQuestion(decision))} className="shrink-0" /> : null}
+      <p data-slot="goal-reply-label" className={cn('min-w-0 truncate text-ui text-muted-foreground', folded && 'flex-1')} aria-live="polite">
+        {folded ? inlineReferenceText(decisionQuestion(decision)) : 'Review'}
+      </p>
+      {canMove ? <DecisionQueueNav question small={folded} currentId={decision.id} queue={{ position, total, onPrev: prev, onNext: next,
+        stack: onJump ? (stack ?? []) : [], onJump: (id) => onJump?.(id) }} /> : null}
+      <div className="ml-auto flex shrink-0 items-center gap-1">
+        {dismissKey && !folded && !dismissInActions && receipt?.status !== 'posting' ? <DismissQuestionButton questionKey={dismissKey} /> : null}
+        <Button type="button" size="icon" variant="ghost" data-slot={folded ? 'goal-reply-unfold' : 'goal-reply-fold'}
+          aria-expanded={!folded} aria-label={folded ? `Show the question: ${inlineReferenceText(decisionQuestion(decision))}` : 'Fold the question'}
+          title={folded ? 'Show the review (F)' : 'Hide the review (F)'}
+          className="text-muted-foreground" onClick={() => setFoldedNow(!folded)}>
+          <ChevronDownIcon aria-hidden="true" className={cn('size-5', folded && 'rotate-180')} />
+        </Button>
+      </div>
+      <div ref={setStatusSlot} hidden={folded} data-slot="goal-reply-status" className="w-full min-w-0 basis-full empty:hidden" />
+    </div>
+  ) : null
   const body = (
-    <div ref={box} {...(phone ? touch : swipe)} data-slot="goal-reply" data-decision={decision.id} data-kind={decision.kind === 'action' ? decision.action.type : 'ask'} data-publish={publish || undefined} data-folded={folded || undefined} className="flex min-h-0 w-full min-w-0 max-md:max-w-[100vw] flex-col overflow-hidden rounded-[14px] border border-[color-mix(in_srgb,var(--foreground)_24%,var(--border))] bg-card">
-      {folded ? (
+    <div ref={box} {...(phone ? touch : swipe)} data-slot="goal-reply" data-decision={decision.id} data-kind={decision.kind === 'action' ? decision.action.type : 'ask'} data-publish={publish || undefined} data-folded={folded || undefined}
+      className={cn('flex min-h-0 w-full min-w-0 max-md:max-w-[100vw] flex-col overflow-hidden rounded-[14px] border border-[color-mix(in_srgb,var(--foreground)_24%,var(--border))] bg-card', review && !folded && 'h-[min(36rem,70dvh)] md:h-[min(38rem,72dvh)]')}>
+      {review ? reviewHeader : folded ? (
         <>
           <FoldedBar decision={decision} label={label} onUnfold={() => setFolded(false)} />
           {/* The reply line stays while folded: words typed here answer the card (item-42de31). */}
@@ -830,24 +872,22 @@ function CardReplyLine({ decision, position, total, waiting, movable, tasks, own
           <span aria-hidden="true" className="h-1 w-9 rounded-full bg-[color-mix(in_srgb,var(--foreground)_28%,transparent)]" />
         </button>
       )}
-      {/* Hidden, not unmounted, while folded: picks and a half-typed answer survive the fold. */}
-      {/* The pager stays put above the one scroller; a soft divider keeps scrolled drafts from bleeding under it. */}
-      <div hidden={folded} data-slot="goal-reply-head" className="flex shrink-0 flex-wrap items-center justify-between gap-x-2.5 gap-y-1 border-b border-border/60 px-4 pb-2.5 pt-1">
+      {!review ? <div hidden={folded} data-slot="goal-reply-head" className="flex shrink-0 flex-wrap items-center justify-between gap-x-2.5 gap-y-1 border-b border-border/60 px-4 pb-2.5 pt-1">
         <div className="flex min-w-0 items-center gap-1">
           <p data-slot="goal-reply-label" aria-live="polite" className="min-w-0 truncate text-label text-soft-foreground">{label}</p>
           {canMove ? <QuestionNav onPrev={prev} onNext={next} /> : null}
         </div>
-        {dismissKey && receipt?.status !== 'posting' ? <DismissQuestionButton questionKey={dismissKey} /> : null}
+        {dismissKey && !dismissInActions && receipt?.status !== 'posting' ? <DismissQuestionButton questionKey={dismissKey} /> : null}
         <div ref={setStatusSlot} data-slot="goal-reply-status" className="w-full min-w-0 basis-full empty:hidden" />
-      </div>
-      {/* The card's one scroll owner; the publish footer scrolls with the drafts so it cannot cover a focused control. */}
+      </div> : null}
+      {/* Keep the drafts mounted across folds so the selection and scroll position survive. */}
       <section
         ref={content}
         hidden={folded}
         data-slot="goal-reply-content"
         aria-label="Decision details"
         tabIndex={0}
-        className="min-h-0 min-w-0 overflow-x-hidden overflow-y-auto overscroll-contain wrap-anywhere px-4 pb-3 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring [&_[data-slot=ask-publish-footer]]:static [&_[data-slot=ask-preview-hunk]]:[overflow-wrap:normal] [&_[data-slot=ask-preview-hunk]]:overflow-x-auto"
+        className={cn('min-h-0 min-w-0 overflow-x-hidden overflow-y-auto overscroll-contain wrap-anywhere px-4 pb-3 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring [&_[data-slot=ask-publish-footer]]:static [&_[data-slot=ask-preview-hunk]]:[overflow-wrap:normal] [&_[data-slot=ask-preview-hunk]]:overflow-x-auto', review && 'flex-1')}
       >
         <div aria-hidden="true" data-slot="goal-reply-fade" className="pointer-events-none sticky top-0 z-10 -mx-4 mb-0.5 h-2.5 bg-gradient-to-b from-card to-transparent" />
         {sub}
@@ -855,7 +895,7 @@ function CardReplyLine({ decision, position, total, waiting, movable, tasks, own
         {decision.kind === 'action' && decision.reason ? <div className="mb-[7px] text-ui leading-normal text-muted-foreground"><ChatMessageBody text={decision.reason} taskCards={false} /></div> : null}
         {evidence ? <div className="mb-2.5 flex flex-wrap gap-x-3.5 gap-y-1.5 text-ui">{evidence}</div> : null}
         <AskStatusSlotContext.Provider value={statusSlot}>
-          {input === null ? buttons : (
+          {review || input === null ? buttons : (
             <>
               <div className="mb-2.5 flex flex-wrap items-center gap-2">{buttons}{decision.kind === 'action' && onSkipAsk ? <SkipAsk decision={decision} onSkip={onSkipAsk} /> : null}</div>
               {folded ? null : <ReplyInput draftKey={draftKey} draft={draft} placeholder={replyPlaceholder(decision)} shortPlaceholder={replyPlaceholder(decision, true)} label={`Answer: ${replyLabel(decision)}`} onSend={send} locked={locked} images={freeImages} />}
@@ -863,9 +903,25 @@ function CardReplyLine({ decision, position, total, waiting, movable, tasks, own
           )}
         </AskStatusSlotContext.Provider>
       </section>
+      {review ? <div hidden={folded} ref={setPublishFooterSlot} data-slot="goal-review-actions" className="max-h-[60%] min-w-0 shrink-0 overflow-y-auto overscroll-contain empty:hidden">
+        {receipt?.status === 'posting' ? <div className="border-t border-border/60 px-4 py-3 max-md:pb-[3.875rem]">
+          <Button size="sm" type="button" disabled aria-busy="true" className="min-h-8 max-md:min-h-11 max-md:w-full">Posting…</Button>
+        </div> : null}
+      </div> : null}
     </div>
   )
-  return body
+  if (!review) return body
+  const sendReviewReply = input === null ? onChat : send
+  return (
+    <div className="flex min-h-0 min-w-0 flex-col gap-2">
+      {body}
+      {sendReviewReply ? <div data-slot="goal-review-composer" className="shrink-0">
+        <ReplyInput draftKey={draftKey} draft={draft} placeholder={input === null ? 'Message the goal…' : replyPlaceholder(decision)}
+          shortPlaceholder={input === null ? 'Message the goal…' : replyPlaceholder(decision, true)}
+          label={input === null ? 'Message the goal' : `Answer: ${replyLabel(decision)}`} onSend={sendReviewReply} locked={locked} images={freeImages} />
+      </div> : null}
+    </div>
+  )
 }
 
 /** Which control the keyboard was on when a card left: the next card's same one, never its merge button. */

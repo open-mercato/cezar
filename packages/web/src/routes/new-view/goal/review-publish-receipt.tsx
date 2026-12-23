@@ -3,6 +3,7 @@ import { reviewReceiptError } from '@/api/review-receipts'
 import type { GoalReviewReceiptInput, ReviewPublishReceipt } from '@open-mercato/cezar-api-client'
 import { ExternalLinkIcon, LoaderCircleIcon } from 'lucide-react'
 import { useEffect, useState } from 'react'
+import { createPortal } from 'react-dom'
 
 import { updateGoalReviewReceipt } from '@/api/goals'
 import { updateManagerReviewReceipt } from '@/api/managers'
@@ -12,10 +13,12 @@ import { noteQuestionMove, settleQuestionMove } from './question-fold'
 const ACTION = { approve: 'Approve', comment: 'Comment', 'request-changes': 'Request changes' }
 const POSTED = { approve: 'Approved', comment: 'Commented', 'request-changes': 'Requested changes' }
 
-export function ReviewPublishReceiptLine({ id, managerId, goalId, receipt, onNext, onEdit, showNext, taskOperation }: {
+export function ReviewPublishReceiptLine({ id, managerId, goalId, receipt, onNext, onEdit, showNext, nextSlot, nextLabel, taskOperation }: {
   id: string
   receipt: ReviewPublishReceipt
   showNext?: boolean
+  nextSlot?: HTMLElement | null | undefined
+  nextLabel?: string | undefined
   onNext?: () => void
   onEdit?: (() => void) | undefined
 } & ({ managerId: string; goalId?: string | undefined; taskOperation?: never }
@@ -88,6 +91,11 @@ export function ReviewPublishReceiptLine({ id, managerId, goalId, receipt, onNex
   const checkedNote = checked && receipt.status === 'failed' && checked.before === JSON.stringify(receipt)
     ? `Checked GitHub at ${new Date(checked.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}: this review is not on the pull request yet. Open the pull request to look, or check again in a minute.`
     : undefined
+  const next = showNext ? (
+    <Button size="sm" variant={receipt.status === 'failed' ? 'ghost' : 'primary'} type="button" disabled={busy} data-slot="receipt-next"
+      className={nextSlot ? 'min-h-8 max-md:min-h-11 max-md:w-full' : undefined}
+      onClick={() => void operation({ operation: 'next' })}>{nextLabel ?? 'Next question →'}</Button>
+  ) : null
 
   return (
     <div id={`decision-${id}`} data-slot="goal-review-receipt" data-message-id={id} data-status={receipt.status} className="flex min-w-0 max-w-full flex-wrap items-center gap-x-3 gap-y-1 overflow-x-hidden wrap-anywhere rounded-xl border bg-card px-3 py-2 text-ui">
@@ -158,8 +166,7 @@ export function ReviewPublishReceiptLine({ id, managerId, goalId, receipt, onNex
         </a>
       ) : null}
       {/* The way on once the review settled; a failure's own fix leads instead. */}
-      {showNext ? <Button size="sm" variant={receipt.status === 'failed' ? 'ghost' : 'primary'} type="button" disabled={busy} data-slot="receipt-next"
-        onClick={() => void operation({ operation: 'next' })}>Next question →</Button> : null}
+      {nextSlot && next ? createPortal(<div className="border-t border-border/60 px-4 py-3 max-md:pb-[3.875rem]">{next}</div>, nextSlot) : next}
       {checkedNote ? <span role="status" data-slot="receipt-checked" className="basis-full text-muted-foreground">{checkedNote}</span> : null}
       {error ? <span role="alert" className="basis-full text-destructive">{error}</span> : null}
     </div>

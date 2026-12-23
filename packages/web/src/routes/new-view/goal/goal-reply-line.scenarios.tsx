@@ -2,6 +2,7 @@ import type { ManagerAsk, QuestionItem } from '@open-mercato/cezar-api-client'
 
 import { questionKeys } from '@/api/questions'
 import { DESIGN_PROJECT, referenceStatusApi, seedReferenceStatuses } from '@/components/reference-chip.scenarios'
+import { PHONE_QUERY, useMediaQuery } from '@/lib/use-media-query'
 
 import { defineScenarios } from '../../../../design/types'
 import { NewViewPhoneProvider } from '../new-view-shell'
@@ -24,7 +25,8 @@ const task = {
   workflow: 'quick-task', lastActivityAt: at, createdAt: at, prNumber: PR, prUrl: `https://example.test/acme/widget/pull/${PR}`,
 } as GoalTask
 
-function Card({ decision, phone = true }: { decision: Decision; phone?: boolean }) {
+function Card({ decision }: { decision: Decision }) {
+  const phone = useMediaQuery(PHONE_QUERY)
   return (
     <NewViewPhoneProvider value={phone}>
       <GoalScopeContext.Provider value={{ workspaceId: 'acme', goalId: 'goal-1' }}>

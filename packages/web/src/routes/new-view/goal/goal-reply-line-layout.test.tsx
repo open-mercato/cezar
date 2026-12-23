@@ -32,7 +32,7 @@ const review: Decision = {
   },
 }
 
-it('keeps the pager outside the keyboard scroll region and the review controls inside it', () => {
+it('keeps the pager and review actions outside the scrolling drafts', () => {
   const next = vi.fn()
   render(
     <QueryClientProvider client={createQueryClient()}>
@@ -60,7 +60,9 @@ it('keeps the pager outside the keyboard scroll region and the review controls i
   expect(details.getByText('Last draft')).toBeTruthy()
   expect(details.getAllByRole('checkbox', { name: 'Post' })).toHaveLength(2)
   expect(details.getByRole('button', { name: 'Redo drafts' })).toBeTruthy()
-  expect(details.getByRole('button', { name: /Request changes with/ })).toBeTruthy()
+  const post = screen.getByRole('button', { name: /Request changes with/ })
+  expect(region.contains(post)).toBe(false)
+  expect(post.closest('[data-slot="goal-review-actions"]')).toBeTruthy()
   const toggle = () => details.getByRole('button', { name: /What would be posted/ })
   fireEvent.click(toggle())
   expect(details.queryByText('Last draft')).toBeNull()
@@ -73,7 +75,7 @@ it('keeps the pager outside the keyboard scroll region and the review controls i
   expect(next).toHaveBeenCalledOnce()
 })
 
-it('has one scroll owner: an uncapped card that scrolls only inside its details (item-937413)', () => {
+it('gives an open review a stable height and lets its drafts scroll independently', () => {
   render(
     <QueryClientProvider client={createQueryClient()}>
       <MemoryRouter>
@@ -82,13 +84,16 @@ it('has one scroll owner: an uncapped card that scrolls only inside its details 
     </QueryClientProvider>,
   )
   const card = document.querySelector('[data-slot="goal-reply"]') as HTMLElement
-  // A viewport cap clipped the card at 60% of a tall window and nested a second scrollbar in it.
-  expect(card.className).not.toMatch(/max-h-/)
+  expect(card.className).toContain('md:h-[min(38rem,72dvh)]')
   expect(card.className).toContain('min-h-0')
   expect(card.className).toContain('overflow-hidden')
   const region = screen.getByRole('region', { name: 'Decision details' })
   expect(region.className).toContain('overflow-y-auto')
   expect(region.className).toContain('min-h-0')
+  fireEvent.click(screen.getByRole('button', { name: 'Fold the question' }))
+  expect(card.className).not.toContain('md:h-[min(38rem,72dvh)]')
+  fireEvent.click(screen.getByRole('button', { name: /^Show the question/ }))
+  expect(card.className).toContain('md:h-[min(38rem,72dvh)]')
 })
 
 it('contains the publish card at phone width: wrap on the card, scroll only inside a hunk (item-bc2f94)', () => {

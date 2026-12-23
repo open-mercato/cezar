@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject, type TouchEvent } from 'react'
 
+import { bindCardFoldDrag } from '@/lib/card-fold-drag'
 import { HEIGHT_EASE, useHeightTransition } from '@/lib/use-height-transition'
 
 // One key per card, so a card that never folded leaves nothing behind (item-f45f3b).
@@ -73,6 +74,32 @@ const FOLD_EASE = HEIGHT_EASE
 export function useFoldAnimation(box: RefObject<HTMLElement | null>, folded: boolean) {
   return useHeightTransition(box, folded, (el, isFolded) =>
     el.querySelector<HTMLElement>(isFolded ? '[data-slot="goal-reply-unfold"]' : '[data-slot="goal-reply-content"]'))
+}
+
+export function useCardFoldDrag(box: RefObject<HTMLElement | null>, enabled: boolean, folded: boolean, setFolded: (next: boolean) => void, scroller?: RefObject<HTMLElement | null>) {
+  const set = useRef(setFolded)
+  useLayoutEffect(() => { set.current = setFolded }, [setFolded])
+  useLayoutEffect(() => {
+    const card = box.current
+    if (!enabled || !card) return
+    return bindCardFoldDrag(card, { folded, onFold: (next) => set.current(next), scroller: () => scroller?.current ?? null })
+  }, [box, enabled, folded, scroller])
+}
+
+export function useCardFoldKey(enabled: boolean, toggle: () => void) {
+  useEffect(() => {
+    if (!enabled) return
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'f' && event.key !== 'F') return
+      if (event.defaultPrevented || event.repeat || event.altKey || event.ctrlKey || event.metaKey) return
+      const target = event.target
+      if (target instanceof HTMLElement && (target.isContentEditable || target.closest('input, textarea, select, [role=dialog], [role=menu], [role=listbox]'))) return
+      event.preventDefault()
+      toggle()
+    }
+    globalThis.addEventListener('keydown', onKey)
+    return () => globalThis.removeEventListener('keydown', onKey)
+  }, [enabled, toggle])
 }
 
 // A pager step (‹ ›, a swipe, Next) arms a slide on the card it leaves, only while the step is under way.

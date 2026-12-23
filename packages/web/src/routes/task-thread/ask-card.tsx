@@ -1,6 +1,7 @@
 import { useQueryClient } from '@tanstack/react-query'
-import { CheckIcon } from 'lucide-react'
+import { CheckIcon, ChevronDownIcon } from 'lucide-react'
 import { type ReactNode, useCallback, useContext, useEffect, useId, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 
 import { changeUrlNumber, githubReviewPrRef, hasReviewDraftBody, isReviewPreview, parsePreviewKept, parseReviewDraftEdits, parseReviewThreadSelection, previewItemIds, questionKey, REVIEW_DRAFTS_CHANGED, reviewPublishChoice, reviewRefusalStep, splitQuestionText, type ApiRun, type GoalReviewReceiptInput, type QuestionPrEnded, type QuestionAbout, type QuestionAsset, type QuestionPreview, type QuestionReviewState, type TaskReviewPublication } from '@open-mercato/cezar-api-client'
 import { updateTaskReviewReceipt } from '@/api/client'
@@ -8,10 +9,11 @@ import { markAnswering, questionKeys, scheduleDismiss, undoDismiss, usePendingDi
 import { queryKeys, useGithubPrMergeState } from '@/api/queries'
 import { reviewReceiptError } from '@/api/review-receipts'
 import { ReviewPublishReceiptLine } from '@/routes/new-view/goal/review-publish-receipt'
-import { useInNewViewShell } from '@/routes/new-view/new-view-shell'
+import { useInNewViewShell, useNewViewPhone } from '@/routes/new-view/new-view-shell'
 import { isNewViewPathname } from '@/routes/new-view/paths'
 import { StatusDot } from '@/components/status-dot'
 import { Button } from '@/components/ui/button'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Textarea } from '@/components/ui/textarea'
 import { ReferenceChip } from '@/components/reference-chip'
 import { deriveAttention } from '@/lib/attention'
@@ -344,6 +346,8 @@ type AskFormProps = {
   newerCardHref?: string | undefined
   /** Quiet actions beside the card's own (a stack's Skip): in the publish action bar, else their own row. */
   extraActions?: ReactNode
+  /** The goal review dock keeps publication controls outside the scrolling drafts. */
+  publishFooterSlot?: HTMLElement | null | undefined
   /** Several questions: show one, and move on to the next as it is answered (the new view). */
   oneAtATime?: boolean
   /**
@@ -422,6 +426,7 @@ function AskFormBody({
   rereviewAskId,
   newerCardHref,
   extraActions,
+  publishFooterSlot,
   oneAtATime = false,
   staleDrafts,
   askingTask,
@@ -442,6 +447,8 @@ function AskFormBody({
   const publish = questions.length === 1 && hasPublishDrafts(ask.preview)
   const preview = publish ? normalizeReviewPreview(ask.preview) : ask.preview
   const review = publish && preview?.kind === 'review'
+  const dockedFooter = review ? publishFooterSlot : null
+  const placeFooter = (footer: ReactNode) => dockedFooter ? createPortal(footer, dockedFooter) : footer
   // The shared rule the poster applies (`reviewDraftPreview`): a recommendation makes these drafts a review.
   const reviewState = publish && (review || isReviewPreview(preview))
   // One-tap only when there is a single single-select question; every other
@@ -732,6 +739,7 @@ function AskFormBody({
   const fixed = publish && preview && !reviewRefusal ? (
     <PublishActions
       review={review}
+      phone={phone}
       reviewState={reviewState}
       state={state}
       onState={setState}
@@ -956,14 +964,15 @@ function AskFormBody({
       {review && !older && !reviewRefusal && earlier.selected.length > 0 ? (
         <div className="mt-3"><SelectedReviewThreads threads={earlier.selected} /></div>
       ) : null}
-      {publish ? (
+      {publish ? placeFooter(
         <div
           data-slot="ask-publish-footer"
           className={cn(
             // Framed (task thread): stick so long drafts never hide Post selected. Inline
             // manager/workspace cards keep the footer in the card — sticky there floats it
             // onto the page chrome (#2616 walk).
-            'mt-3 min-w-0 max-w-full border-t border-border/60 pt-3 pb-3',
+            'min-w-0 max-w-full border-t border-border/60 py-3',
+            dockedFooter ? 'px-4' : 'mt-3',
             framed && 'sticky -bottom-2.5 z-20 bg-[color-mix(in_oklab,var(--info)_5%,var(--background))]',
             !framed && 'bg-card',
           )}
@@ -1248,8 +1257,9 @@ const REVIEW_STATES: ReadonlyArray<{ value: QuestionReviewState; label: string }
   { value: 'request-changes', label: 'Request changes' },
 ]
 
-function PublishActions({ review, reviewState, state, onState, keptCount, body, total, threadCount, disabled, posting, onPost, onDecline, onRereview, onReviseStale, rereviewBusy, rereviewDisabled, extra }: {
+function PublishActions({ review, phone, reviewState, state, onState, keptCount, body, total, threadCount, disabled, posting, onPost, onDecline, onRereview, onReviseStale, rereviewBusy, rereviewDisabled, extra }: {
   review: boolean
+  phone: boolean
   reviewState: boolean
   state: QuestionReviewState
   onState: (state: QuestionReviewState) => void
@@ -1271,6 +1281,8 @@ function PublishActions({ review, reviewState, state, onState, keptCount, body, 
 }) {
   const group = useRef<HTMLDivElement>(null)
   const hintId = useId()
+  const [moreOpen, setMoreOpen] = useState(false)
+  const compactActions = useNewViewPhone() || phone
   const move = (delta: number) => {
     const index = REVIEW_STATES.findIndex((entry) => entry.value === state)
     const next = REVIEW_STATES[(index + delta + REVIEW_STATES.length) % REVIEW_STATES.length]!
@@ -1293,7 +1305,7 @@ function PublishActions({ review, reviewState, state, onState, keptCount, body, 
       className={cn(
         // Never squeezed: its own full row on a phone, its natural width beside the quiet actions on desktop.
         'pointer-coarse:min-h-11 min-w-0 max-w-full shrink-0 max-md:w-full max-md:justify-center disabled:bg-muted disabled:text-muted-foreground disabled:opacity-100 disabled:shadow-[inset_0_0_0_1px_var(--border)]',
-        review && 'h-auto min-h-8 px-3.5 py-1.5 max-md:whitespace-normal max-md:text-center',
+        review && 'h-auto min-h-8 px-3.5 py-1.5 max-md:min-h-11 max-md:whitespace-normal max-md:text-center',
       )}
       onClick={onPost}
     >
@@ -1342,6 +1354,24 @@ function PublishActions({ review, reviewState, state, onState, keptCount, body, 
       Re-review
     </Button>
   ) : null
+  // A stale review's extra controls can include Next question, which needs to stay in reach.
+  const more = compactActions && !onReviseStale && (rereview || extra) ? (
+    <Popover open={moreOpen} onOpenChange={setMoreOpen}>
+      <PopoverTrigger asChild>
+        <Button type="button" variant="outline" className="min-h-11" disabled={posting}>
+          More actions <ChevronDownIcon aria-hidden="true" />
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent aria-label="More review actions" side="top" align="end" className="w-56 p-1.5">
+        <div className="grid gap-0.5 [&_button]:min-h-11 [&_button]:w-full [&_button]:justify-start" onClick={(event) => {
+          if (event.target instanceof Element && event.target.closest('button:not(:disabled)')) setMoreOpen(false)
+        }}>
+          {rereview}
+          {extra}
+        </div>
+      </PopoverContent>
+    </Popover>
+  ) : null
   return (
     <div data-slot="ask-publish-actions" className="flex min-w-0 max-w-full flex-col gap-3">
       {reviewState ? (
@@ -1388,10 +1418,9 @@ function PublishActions({ review, reviewState, state, onState, keptCount, body, 
           <div data-slot="ask-publish-buttons" className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5">
             {reviseStale}
             {primary}
-            <div data-slot="ask-publish-secondary" className="flex min-w-0 flex-wrap items-center gap-1 max-md:w-full max-md:justify-center">
+            <div data-slot="ask-publish-secondary" className={cn('flex min-w-0 flex-wrap items-center gap-1 max-md:w-full', more ? 'justify-between' : 'max-md:justify-center')}>
               {decline}
-              {rereview}
-              {extra}
+              {more ?? <>{rereview}{extra}</>}
             </div>
           </div>
           {postable || onReviseStale ? null : <p id={hintId} className="text-meta text-muted-foreground">Select the review summary or a comment to submit this review.</p>}
