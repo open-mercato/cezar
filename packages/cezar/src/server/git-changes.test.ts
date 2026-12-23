@@ -1100,7 +1100,8 @@ describe('session git API routes', () => {
       // No remote, no target: nothing to look up.
       expect(await (await adopt()).json()).toEqual({ found: false });
 
-      g(worktree, 'remote', 'add', 'origin', 'git@github.com:open-mercato/cezar.git');
+      // A real task worktree shares the project's remotes; this fixture's is its own repo.
+      g(repoRoot, 'remote', 'add', 'origin', 'git@github.com:open-mercato/cezar.git');
       store.updateRun(run.id, { status: 'waiting' });
       const url = 'https://github.com/open-mercato/demo/pull/777';
       expect(await (await adopt()).json()).toEqual({ found: true, url });
