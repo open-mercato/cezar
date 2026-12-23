@@ -101,9 +101,13 @@ process.stdout.write(JSON.stringify({ data: { repository } }));
     vi.unstubAllEnvs();
   });
 
+  function reviewCheckout(url: string, head: string | undefined) {
+    return head ? { graphState: { loops: {}, taken: [], outputs: { checkout: { number: 42, head, reviewedPrUrl: url } } } } : {};
+  }
+
   function task(url = pr, head?: string) {
     const run = store.createRun({ title: 'Review PR', task: 'Review PR', workflow: 'review-pr', steps: [] });
-    store.updateRun(run.id, { status: 'waiting', referencedPullRequestUrl: url, ...(head ? { prHead: { number: 42, headSha: head } } : {}) });
+    store.updateRun(run.id, { status: 'waiting', referencedPullRequestUrl: url, ...reviewCheckout(url, head) });
     store.recordTaskAsk(run.id, { requestId: 'draft', askedAt: at, questions, about: [{ pr: 42 }],
       preview: { ...preview, prUrl: url } } as TaskAskRecord);
     store.flush();
@@ -232,7 +236,7 @@ process.stdout.write(JSON.stringify({ data: { repository } }));
     const coldStore = RunStore.open(dataDir);
     const review = (url = pr, head?: string) => {
       const run = coldStore.createRun({ title: 'Review PR', task: 'Review PR', workflow: 'review-pr', steps: [] });
-      coldStore.updateRun(run.id, { status: 'waiting', referencedPullRequestUrl: url, ...(head ? { prHead: { number: 42, headSha: head } } : {}) });
+      coldStore.updateRun(run.id, { status: 'waiting', referencedPullRequestUrl: url, ...reviewCheckout(url, head) });
       coldStore.recordTaskAsk(run.id, { requestId: 'draft', askedAt: at, questions, preview: { ...preview, prUrl: url } });
       coldStore.flush();
       return { runId: run.id, key: `r:${project.id}:${run.id}:draft` };
