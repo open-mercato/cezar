@@ -286,7 +286,7 @@ function Dots({ stack, currentId, statusOf, onJump }: { stack: readonly StackEnt
 }
 
 /** Past QUEUE_DOTS: "n of N ▾" opens every waiting card, grouped Ready · Needs you · Waiting. */
-function QueueList({ stack, position, currentId, statusOf, onJump }: { stack: readonly StackEntry[]; position: number; currentId: string; statusOf: (entry: StackEntry) => StackStatus; onJump: (id: string) => void }) {
+function QueueList({ stack, position, total, currentId, statusOf, onJump }: { stack: readonly StackEntry[]; position: number; total: number; currentId: string; statusOf: (entry: StackEntry) => StackStatus; onJump: (id: string) => void }) {
   const [open, setOpen] = useState(false)
   const list = useRef<HTMLDivElement>(null)
   const rows = stack.map((entry) => ({ entry, status: statusOf(entry) }))
@@ -295,7 +295,7 @@ function QueueList({ stack, position, currentId, statusOf, onJump }: { stack: re
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
         <button type="button" data-slot="merge-card-queue" aria-label={`All ${stack.length} waiting cards`} className="inline-flex h-7 items-center gap-0.5 rounded-md px-1.5 font-mono text-label text-foreground outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring">
-          {position} of {stack.length}<ChevronDownIcon aria-hidden="true" className="size-3 opacity-70" />
+          {position} of {total}<ChevronDownIcon aria-hidden="true" className="size-3 opacity-70" />
         </button>
       </PopoverTrigger>
       <PopoverContent side="top" align="start" aria-label="Waiting cards" onOpenAutoFocus={(event) => {
@@ -348,7 +348,7 @@ export function DecisionQueueNav({ queue, currentId, small = false, question }: 
   const statusOf = useStackStatuses()
   return <>
     <Stepper position={position} total={total} onPrev={onPrev} onNext={onNext} small={small} question={question}
-      list={stack.length > QUEUE_DOTS ? <QueueList stack={stack} position={position} currentId={currentId} statusOf={statusOf} onJump={onJump} /> : undefined} />
+      list={stack.length > QUEUE_DOTS ? <QueueList stack={stack} position={position} total={total} currentId={currentId} statusOf={statusOf} onJump={onJump} /> : undefined} />
     {!small && stack.length > 1 && stack.length <= QUEUE_DOTS ? <Dots stack={stack} currentId={currentId} statusOf={statusOf} onJump={onJump} /> : null}
   </>
 }

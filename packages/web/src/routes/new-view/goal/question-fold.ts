@@ -76,14 +76,14 @@ export function useFoldAnimation(box: RefObject<HTMLElement | null>, folded: boo
     el.querySelector<HTMLElement>(isFolded ? '[data-slot="goal-reply-unfold"]' : '[data-slot="goal-reply-content"]'))
 }
 
-export function useCardFoldDrag(box: RefObject<HTMLElement | null>, enabled: boolean, folded: boolean, setFolded: (next: boolean) => void, scroller?: RefObject<HTMLElement | null>) {
+export function useCardFoldDrag(box: RefObject<HTMLElement | null>, enabled: boolean, folded: boolean, setFolded: (next: boolean) => void, scrollAreas?: string) {
   const set = useRef(setFolded)
   useLayoutEffect(() => { set.current = setFolded }, [setFolded])
   useLayoutEffect(() => {
     const card = box.current
     if (!enabled || !card) return
-    return bindCardFoldDrag(card, { folded, onFold: (next) => set.current(next), scroller: () => scroller?.current ?? null })
-  }, [box, enabled, folded, scroller])
+    return bindCardFoldDrag(card, { folded, onFold: (next) => set.current(next), scrollAreas })
+  }, [box, enabled, folded, scrollAreas])
 }
 
 export function useCardFoldKey(enabled: boolean, toggle: () => void) {
@@ -105,14 +105,15 @@ export function useCardFoldKey(enabled: boolean, toggle: () => void) {
 // A pager step (‹ ›, a swipe, Next) arms a slide on the card it leaves, only while the step is under way.
 // Only that card unmounting hands it on, and only to the card mounted in the same commit: a failed step
 // or a card arriving later never slides (#2818).
-let armed: { from: string; step: number } | undefined
-let handoff: { step: number } | undefined
+type QuestionMove = { step: number; protectPublication: boolean }
+let armed: (QuestionMove & { from: string }) | undefined
+let handoff: QuestionMove | undefined
 
 const SETTLE_MS = 500
 
 /** Arm a step that waits on a request; `settleQuestionMove` ends it. */
-export function noteQuestionMove(from: string, step: 1 | -1) {
-  armed = { from, step }
+export function noteQuestionMove(from: string, step: 1 | -1, protectPublication = false) {
+  armed = { from, step, protectPublication }
 }
 
 function dropQuestionMove(from: string) {
@@ -139,26 +140,35 @@ export function noteQuestionStep(from: string, step: 1 | -1) {
 
 /** The card a pager step brought in slides and fades in, on transform/opacity only. */
 export function useQuestionEnter(box: RefObject<HTMLElement | null>, id: string) {
+  const [publicationPaused, setPublicationPaused] = useState(false)
+  useEffect(() => {
+    if (!publicationPaused) return
+    const timer = setTimeout(() => setPublicationPaused(false), SETTLE_MS)
+    return () => clearTimeout(timer)
+  }, [publicationPaused])
   // The id it shows now: a revision in the same box changes it without leaving (`key={cursor.key}`).
   const shown = useRef(id)
   useLayoutEffect(() => { shown.current = id }, [id])
   useLayoutEffect(() => {
     const move = handoff
     handoff = undefined
+    // The incoming Post button can appear under the same finger that tapped Next.
+    if (move?.protectPublication) setPublicationPaused(true)
     const el = box.current
     if (move && el && typeof el.animate === 'function' && !globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
       el.animate({ opacity: [0, 1], transform: [`translateX(${move.step * 24}px)`, 'none'] }, { duration: 200, easing: FOLD_EASE })
     }
     // Only a real unmount hands the slide on.
     return () => {
-      const step = armed?.from === shown.current ? armed.step : undefined
-      if (step === undefined) return
+      if (!armed || armed.from !== shown.current) return
+      const { step, protectPublication } = armed
       armed = undefined
       // Unmount cleanups and the next card's layout effects run in one commit; past it the hand-off is spent.
-      handoff = { step }
+      handoff = { step, protectPublication }
       queueMicrotask(() => { handoff = undefined })
     }
   }, [box])
+  return publicationPaused
 }
 
 const FOLD_SWIPE_PX = 48

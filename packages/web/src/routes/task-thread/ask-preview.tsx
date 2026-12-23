@@ -184,7 +184,7 @@ export function AskPreview({ preview, kept, onToggle, onSelectAll, edits, bodyKe
             data-slot="ask-preview-fold"
             aria-expanded={true}
             onClick={toggleFold}
-            className="-mx-1.5 flex items-center gap-2 rounded px-1.5 py-0.5 text-left outline-none hover:bg-muted/50 focus-visible:ring-[3px] focus-visible:ring-ring/50 pointer-coarse:min-h-11"
+            className="flex items-center gap-2 rounded px-1.5 py-0.5 text-left outline-none hover:bg-muted/50 focus-visible:ring-[3px] focus-visible:ring-ring/50 pointer-coarse:min-h-11"
           >
             <ChevronDownIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
             <span className="font-semibold text-foreground">What would be posted</span>

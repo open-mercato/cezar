@@ -854,7 +854,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
   // Persisted with the drafts: a reload or a goal switch must not forget which card holds the chat's words.
   const [borrow, setBorrow] = useChatDraftBorrow(chat.key)
   const carriedCardKey = borrow?.cardKey
-  const replyingAccepts = replying ? cardReplyAccepts(replying, { inGoal: true, completion: isGoalCompletion(replying) }) : 'full'
+  const replyingAccepts = replying ? cardReplyAccepts(replying, { completion: isGoalCompletion(replying) }) : 'full'
   const cardHasDraft = useHasChatDraft(replyingDraftKey)
   const carriedHasDraft = useHasChatDraft(carriedCardKey)
   const composerMode: 'opening' | 'card' | 'normal' = goal?.status === 'done'

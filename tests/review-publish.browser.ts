@@ -459,7 +459,7 @@ async function main() {
 
     if (sample.mode === 'edit') {
       const advance = sample.surface === 'goal'
-        ? box.getByRole('button', { name: 'Next review →' })
+        ? box.getByRole('button', { name: 'Next →' })
         : receipt.getByRole('button', { name: 'Next question →' });
       await advance.click();
     }

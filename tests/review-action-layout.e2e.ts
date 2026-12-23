@@ -154,10 +154,10 @@ test('review actions fit the goal decision card', async ({ app, browser, screen 
     expect(layout.discard.left).toBeGreaterThan(layout.primary.right)
   }
   await screen.getByRole('button', 'Request changes with summary and 4 comments').click()
-  await expect(screen.getByRole('button', 'Next review →')).toBeVisible()
+  await expect(screen.getByRole('button', 'Next →', { exact: true })).toBeVisible()
   const postedHeight = await browser.evaluate(() => document.querySelector('[data-slot="goal-reply"]')!.getBoundingClientRect().height)
   expect(postedHeight).toBe(layout.cardHeight)
-  await screen.getByRole('button', 'Next review →').click()
+  await screen.getByRole('button', 'Next →', { exact: true }).click()
   await expect(screen.getByRole('button', 'Approve, no comments')).toBeVisible()
   expect(await browser.evaluate(() => document.querySelector('[data-slot="goal-reply"]')!.getBoundingClientRect().height)).toBe(postedHeight)
   expect(layout.overflow).toEqual([0, 0, 0, 0])

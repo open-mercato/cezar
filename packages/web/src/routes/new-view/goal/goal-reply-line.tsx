@@ -391,7 +391,7 @@ type ShownCard = {
  * (the manager when none is named); its re-asked card with the new drafts
  * takes this one's place: answered there, it posts, and the decision closes with that answer.
  */
-function PublishAsk({ decision, ownerId, card, task, taskCard, draftMessageId, reviseAskId, onAnswerAsk, onAskManager, extraActions, staleDrafts, publishFooterSlot }: {
+function PublishAsk({ decision, ownerId, card, task, taskCard, draftMessageId, reviseAskId, onAnswerAsk, onAskManager, extraActions, staleDrafts, publishFooterSlot, publicationPaused }: {
   decision: Assistant
   ownerId: string
   /** What is shown until a revision lands: the decision's ask, a borrowed preview or the task's card. */
@@ -408,6 +408,7 @@ function PublishAsk({ decision, ownerId, card, task, taskCard, draftMessageId, r
   extraActions?: ReactNode
   staleDrafts?: ComponentProps<typeof AskForm>['staleDrafts']
   publishFooterSlot?: HTMLElement | null | undefined
+  publicationPaused?: boolean | undefined
 }) {
   const queryClient = useQueryClient()
   const scope = useContext(GoalScopeContext)
@@ -545,6 +546,7 @@ function PublishAsk({ decision, ownerId, card, task, taskCard, draftMessageId, r
         extraActions={extraActions}
         staleDrafts={staleDrafts}
         publishFooterSlot={publishFooterSlot}
+        publicationPaused={publicationPaused}
       />
     </ManagerAskText>
   )
@@ -564,13 +566,14 @@ function NextQuestion({ onNext }: { onNext: () => Promise<unknown> }) {
 }
 
 /** Receipts stay actionable in the transcript after Next, including failures that arrive later. */
-export function GoalReviewReceipt({ decision, showNext = false, onSkip, publishFooterSlot, nextLabel }: {
+export function GoalReviewReceipt({ decision, showNext = false, onSkip, publishFooterSlot, nextLabel, publicationPaused }: {
   decision: Assistant
   showNext?: boolean
   /** The stack's Skip; it joins the card's own action bar when the card is shown. */
   onSkip?: ((decision: Assistant) => void | Promise<unknown>) | undefined
   publishFooterSlot?: HTMLElement | null | undefined
   nextLabel?: string | undefined
+  publicationPaused?: boolean | undefined
 }) {
   const scope = useContext(GoalScopeContext)
   const queryClient = useQueryClient()
@@ -585,7 +588,7 @@ export function GoalReviewReceipt({ decision, showNext = false, onSkip, publishF
     const revise = async () => { await updateGoalReviewReceipt(queryClient, scope.workspaceId, scope.goalId, decision.id, { operation: 'redo', attemptId: receipt.attemptId }) }
     // The stack's way on, as the receipt line offers it in every other state.
     const next = showNext ? <NextQuestion onNext={() => {
-      noteQuestionMove(decision.id, 1)
+      noteQuestionMove(decision.id, 1, true)
       return updateGoalReviewReceipt(queryClient, scope.workspaceId, scope.goalId, decision.id, { operation: 'next' })
         .then((result) => { settleQuestionMove(decision.id, true); return result }, (error: unknown) => { settleQuestionMove(decision.id, false); throw error })
     }} /> : null
@@ -616,7 +619,7 @@ export function GoalReviewReceipt({ decision, showNext = false, onSkip, publishF
         ) : null}
         <PublishAsk decision={decision} ownerId={scope.workspaceId} card={{ ...ask, id: decision.id }} task={draftingTask(ask)} onAnswerAsk={reviewOnly} onAskManager={reviewOnly}
           staleDrafts={{ ...staleDraftsOf(receipt), onRevise: revise }}
-          extraActions={moveOn} publishFooterSlot={publishFooterSlot} />
+          extraActions={moveOn} publishFooterSlot={publishFooterSlot} publicationPaused={publicationPaused} />
       </div>
     )
   }
@@ -628,7 +631,8 @@ export function GoalReviewReceipt({ decision, showNext = false, onSkip, publishF
         onEdit={ask && receipt.status === 'failed' ? () => setEditing(receipt.attemptId) : undefined} />
       {ask && (editActive || (showNext && receipt.status === 'posting')) ? (
         <fieldset disabled={!editActive} className="min-w-0">
-          <PublishAsk decision={decision} ownerId={scope.workspaceId} card={{ ...ask, id: decision.id }} task={draftingTask(ask)} onAnswerAsk={reviewOnly} onAskManager={reviewOnly} publishFooterSlot={editActive ? publishFooterSlot : undefined} />
+          <PublishAsk decision={decision} ownerId={scope.workspaceId} card={{ ...ask, id: decision.id }} task={draftingTask(ask)} onAnswerAsk={reviewOnly} onAskManager={reviewOnly}
+            publishFooterSlot={editActive ? publishFooterSlot : undefined} publicationPaused={publicationPaused} />
         </fieldset>
       ) : null}
     </div>
@@ -661,13 +665,12 @@ function FoldedBar({ decision, label, onUnfold }: { decision: Decision; label: s
  * stacked on it; the stream keeps a quiet "Asked you" marker where it was asked.
  */
 /**
- * What a card's own reply box takes, mirroring `GoalReplyLine`: nothing (an old-style review receipt
- * in a goal, a goal completion without its controls), text only (a blind ask, a goal completion),
- * or text and attachments.
+ * What a card's reply box takes: nothing for a goal completion without controls, text for a blind
+ * ask or a goal completion with controls, and text and attachments for the other composers.
  */
-export function cardReplyAccepts(decision: Decision, { inGoal, completion }: { inGoal: boolean; completion: boolean }): 'none' | 'text' | 'full' {
+export function cardReplyAccepts(decision: Decision, { completion }: { completion: boolean }): 'none' | 'text' | 'full' {
   if (decision.kind === 'assistant' && decision.ask) {
-    if (inGoal && decision.reviewPublishReceipt) return 'none'
+    if (decision.reviewPublishReceipt) return 'full'
     return publishesBlind(decision.ask) ? 'text' : 'full'
   }
   if (decision.kind === 'action' && decision.action.type === 'complete-goal') return completion ? 'text' : 'none'
@@ -723,11 +726,12 @@ function CardReplyLine({ decision, position, total, waiting, movable, tasks, own
   const review = Boolean(receipt) || isReviewPreview(preview)
   const label = `${replyLabel(decision)}${waiting !== undefined ? (waiting > 0 ? ` · ${waiting} more waiting` : '') : total > 1 ? ` · ${position} of ${total}` : ''}`
   const box = useRef<HTMLDivElement>(null)
+  const reviewWrapper = useRef<HTMLDivElement>(null)
   const canMove = Boolean(onPrev && onNext) && (movable ?? total > 1)
   const prev = () => { if (!canMove) return; noteQuestionStep(decision.id, -1); onPrev?.() }
   const next = () => { if (!canMove) return; noteQuestionStep(decision.id, 1); onNext?.() }
-  useQuestionEnter(box, decision.id)
-  useQuestionKeys(box, canMove, prev, next)
+  const publicationPaused = useQuestionEnter(box, decision.id)
+  useQuestionKeys(review ? reviewWrapper : box, canMove, prev, next)
   const swipe = useQuestionSwipe(canMove, prev, next)
   // The card folds to a slim bar so the chat behind it can be read first (item-f45f3b); a phone also swipes it.
   const phone = useNewViewPhone()
@@ -741,7 +745,7 @@ function CardReplyLine({ decision, position, total, waiting, movable, tasks, own
   const [publishFooterSlot, setPublishFooterSlot] = useState<HTMLDivElement | null>(null)
   const dismissInActions = phone && !receipt && review && Boolean(dismissKey)
   // The card has already tracked the finger. Finish with the same snap as the merge card.
-  useCardFoldDrag(box, phone && review, folded, setFoldedNow, content)
+  useCardFoldDrag(box, phone && review, folded, setFoldedNow, '[data-slot="goal-reply-content"], [data-slot="goal-review-actions"]')
   useCardFoldKey(review, () => setFoldedNow(!folded))
   const foldSwipe = useFoldSwipe(phone && !review, folded, setFolded, () => content.current)
   const [draftText, setDraftText] = useChatDraft(draftKey)
@@ -780,8 +784,8 @@ function CardReplyLine({ decision, position, total, waiting, movable, tasks, own
     freeSend = only ? (text, attachments) => send(otherAnswerText(only, text), attachments) : send
     // A card asked before previews existed: never a lock, only its blind picks wait (#2616).
     if (receipt && scope) {
-      buttons = <GoalReviewReceipt decision={decision} showNext onSkip={onSkipAsk} publishFooterSlot={publishFooterSlot}
-        nextLabel={canMove ? 'Next review →' : 'Back to chat'} />
+      buttons = <GoalReviewReceipt decision={decision} showNext onSkip={onSkipAsk} publishFooterSlot={publishFooterSlot} publicationPaused={publicationPaused}
+        nextLabel={canMove ? 'Next →' : 'Back to chat'} />
       input = null
       freeSend = undefined
     } else if (publishesBlind(ask)) {
@@ -795,7 +799,7 @@ function CardReplyLine({ decision, position, total, waiting, movable, tasks, own
     } else {
       // Skip joins the card's own action bar rather than floating on a line of its own.
       buttons = <PublishAsk decision={decision} ownerId={ownerId} card={{ ...ask, id: decision.id }} task={draftingTask(ask)} onAnswerAsk={onAnswerAsk} onAskManager={onSend}
-        publishFooterSlot={publishFooterSlot}
+        publishFooterSlot={publishFooterSlot} publicationPaused={publicationPaused}
         extraActions={onSkipAsk || dismissInActions ? <>
           {onSkipAsk ? <SkipAsk decision={decision} onSkip={onSkipAsk} /> : null}
           {dismissInActions && dismissKey ? <DismissQuestionButton questionKey={dismissKey} /> : null}
@@ -912,15 +916,18 @@ function CardReplyLine({ decision, position, total, waiting, movable, tasks, own
   )
   if (!review) return body
   const sendReviewReply = input === null ? onChat : send
+  const requests = stack?.flatMap((entry) => entry.kind === 'merge' ? [{ projectId: entry.projectId, kind: 'PR' as const, number: entry.number }] : []) ?? []
   return (
-    <div className="flex min-h-0 min-w-0 flex-col gap-2">
-      {body}
-      {sendReviewReply ? <div data-slot="goal-review-composer" className="shrink-0">
-        <ReplyInput draftKey={draftKey} draft={draft} placeholder={input === null ? 'Message the goal…' : replyPlaceholder(decision)}
-          shortPlaceholder={input === null ? 'Message the goal…' : replyPlaceholder(decision, true)}
-          label={input === null ? 'Message the goal' : `Answer: ${replyLabel(decision)}`} onSend={sendReviewReply} locked={locked} images={freeImages} />
-      </div> : null}
-    </div>
+    <ReferenceStatusProvider requests={requests}>
+      <div ref={reviewWrapper} className="flex min-h-0 min-w-0 flex-col gap-2">
+        {body}
+        {sendReviewReply ? <div data-slot="goal-review-composer" className="shrink-0">
+          <ReplyInput draftKey={draftKey} draft={draft} placeholder={input === null ? 'Message the goal…' : replyPlaceholder(decision)}
+            shortPlaceholder={input === null ? 'Message the goal…' : replyPlaceholder(decision, true)}
+            label={input === null ? 'Message the goal' : `Answer: ${replyLabel(decision)}`} onSend={sendReviewReply} locked={locked} images={freeImages} />
+        </div> : null}
+      </div>
+    </ReferenceStatusProvider>
   )
 }
 

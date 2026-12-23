@@ -21,7 +21,7 @@ import { join, resolve } from 'node:path';
 import { serve, type ServerType } from '@hono/node-server';
 import { chromium, type Locator, type Page } from 'playwright-core';
 import { build, preview as servePreview } from 'vite';
-import type { ManagerMessage } from '@open-mercato/cezar-contract';
+import type { Goal, Manager, ManagerMessage } from '@open-mercato/cezar-contract';
 import { RunStore } from '../packages/cezar/src/runs/store.ts';
 import type { RunManager } from '../packages/cezar/src/workflows/run.ts';
 import { createReviewPublishTask, ReviewForgeHttpError } from '../packages/cezar/src/server/forge/review-publish-task.ts';
@@ -42,40 +42,51 @@ const sizes: Size[] = (process.env.WALK_SIZES?.split(',') ?? ['1440x900', '390x8
   return { width: width!, height: height! };
 });
 
-const fixture = JSON.parse(readFileSync(new URL('../packages/cezar/src/server/fixtures/review-publish-real-cards.json', import.meta.url), 'utf8')) as {
-  manager: { id: string } & Record<string, unknown>;
-  goals: Array<{ id: string; taskRefs: unknown[] } & Record<string, unknown>>;
-  reviewGoal: ManagerMessage[];
-  openapiGoal: ManagerMessage[];
-  run: { id: string; asks: unknown[] } & Record<string, unknown>;
+const managerId = 'walk-fixture';
+const GOAL = 'widget-reviews';
+const OWNER = 'fixture-widgets';
+const FIXTURE_AT = '2026-12-04T14:00:00.000Z';
+const taskPageRun = '00000000-0000-4000-8000-000000000001';
+const manager: Manager = {
+  id: managerId, name: 'Widget workspace', instructions: '', avatar: 0, projects: [OWNER],
+  cronMinutes: 0, jobs: [], followUp: false, createdAt: FIXTURE_AT, updatedAt: FIXTURE_AT,
 };
-const managerId = fixture.manager.id;
-const GOAL = 'openapi-pr-reviews';
-const OWNER = 'shopware';
+const goal: Goal = {
+  id: GOAL, managerId, title: 'Review widgets', kind: 'ongoing', status: 'active',
+  taskRefs: [], routineRefs: [], createdAt: FIXTURE_AT, updatedAt: FIXTURE_AT,
+};
 const dir = mkdtempSync(join(tmpdir(), 'cez-walk-'));
 const host = '127.0.0.1';
-const HEAD = 'dd3d755bef1fac35b470ffe7acf5f7a3d5312015';
+const HEAD = 'd'.repeat(40);
 const MOVED = 'e'.repeat(40);
 const MERGE_HEAD = 'a'.repeat(40);
 
 /* ---------------------------------------------------------------- synthetic cards */
 
-const template = fixture.reviewGoal.find((row) => row.id.startsWith('026b8ee3')) as Assistant;
-const plainTemplate = fixture.openapiGoal.find((row) => row.id.startsWith('9b3f8a1c')) as Assistant;
-const ITEMS = template.ask!.preview!.items!.map((item) => item.id!);
-const draftFiles = [...new Set([...fixture.reviewGoal, ...fixture.openapiGoal].flatMap((message) =>
-  message.kind === 'assistant' ? message.ask?.preview?.items ?? [] : []).flatMap((item) => (item.file ? [item.file] : [])))];
+const ITEMS = ['timer', 'label', 'reset', 'batch', 'cache'];
+const draftFiles = ITEMS.map((item) => `src/${item}.ts`);
+const items = ITEMS.map((id, index) => ({ id, file: `src/${id}.ts`, line: 12 + index, side: 'RIGHT' as const, body: `Add a test for the ${id} setting.` }));
+const template = {
+  id: 'fixture-review', seq: 1, at: FIXTURE_AT, kind: 'assistant', turn: 'chat', streaming: false, commands: [],
+  text: 'The widget review is ready.',
+  ask: {
+    questions: [{ header: 'Publish', question: 'Post the review?', options: [{ label: 'Post' }, { label: 'Don’t post' }] }],
+    preview: {
+      kind: 'review', body: 'Please cover these widget settings before merging.',
+      recommendation: { state: 'request-changes', reason: 'Five settings need tests.' }, items,
+    },
+  },
+} satisfies Assistant;
+const plainTemplate = { ...template, ask: { ...template.ask, preview: { items } } } satisfies Assistant;
 const CONTEXT_PATCH = `@@ -1,600 +1,600 @@\n${' line\n'.repeat(600)}`;
 let clock = Date.parse('2026-12-04T15:00:00.000Z');
 const at = () => new Date((clock += 60_000)).toISOString();
 let seq = 100;
 
 function reviewCard(id: string, pr: number, extra: { ask?: Record<string, unknown>; preview?: Record<string, unknown>; text?: string } = {}): Assistant {
-  const { askAnswer: _a, reviewPublishReceipt: _r, reviewPublishAdvanced: _v, ...rest } = template as Assistant & Record<string, unknown>;
-  void _a; void _r; void _v;
-  const ask = template.ask!;
+  const ask = template.ask;
   return {
-    ...rest, id, seq: seq++, at: at(), sourceTasks: [],
+    ...template, id, seq: seq++, at: at(), sourceTasks: [],
     text: extra.text ?? `The review of [[pr:${OWNER}/${pr}]] is ready. Pick what to post.`,
     ask: {
       ...ask, id: `pr-${pr}-post`, about: [{ pr }],
@@ -142,7 +153,7 @@ function resetFakes(prs: Record<number, PrState> = {}) {
 }
 
 const request = async (_host: string, method: 'GET' | 'POST', path: string, body?: Record<string, unknown>) => {
-  const pr = /^repos\/shopware\/shopware\/pulls\/(\d+)(\/.*)?$/.exec(path);
+  const pr = new RegExp(`^repos/${OWNER}/${OWNER}/pulls/(\\d+)(/.*)?$`).exec(path);
   if (!pr) throw new Error(`Unexpected forge ${method} ${path}`);
   const number = Number(pr[1]);
   const rest = pr[2] ?? '';
@@ -204,7 +215,7 @@ const fail = (text) => { process.stderr.write(text + '\\n'); process.exit(1); };
 const numberOf = (value) => Number(String(value).split('/').pop());
 const jsonFields = () => (args[args.indexOf('--json') + 1] || '').split(',');
 const pr = (n) => prs[n] || { state: 'OPEN', head: ${JSON.stringify(HEAD)} };
-const url = (n) => 'https://github.com/shopware/shopware/pull/' + n;
+const url = (n) => 'https://github.com/${OWNER}/${OWNER}/pull/' + n;
 if (args[0] === 'pr' && args[1] === 'view') {
   const n = numberOf(args[2]); const p = pr(n); const fields = jsonFields();
   if (fields.includes('mergeCommit')) out({ number: n, url: url(n), state: p.state, headRefOid: p.head, mergeCommit: p.state === 'MERGED' ? { oid: 'c'.repeat(40) } : null });
@@ -269,7 +280,7 @@ execFileSync('git', ['-c', 'user.name=walk', '-c', 'user.email=walk@example.inva
 const view = process.env.WALK_VIEW === 'classic' ? 'classic' : 'new';
 writeFileSync(join(home, 'config.json'), JSON.stringify({ projects: [{ id: OWNER, root, name: OWNER }], ui: { view } }));
 writeFileSync(join(home, 'ui-state.json'), JSON.stringify({ view }));
-writeFileSync(join(home, 'managers.json'), JSON.stringify({ managers: [fixture.manager] }));
+writeFileSync(join(home, 'managers.json'), JSON.stringify({ managers: [manager] }));
 
 type Seed = { goalChat: ManagerMessage[]; managerChat: ManagerMessage[]; prRuns: number[] };
 const ndjson = (rows: readonly ManagerMessage[]) => rows.map((row) => JSON.stringify(row)).join('\n') + (rows.length ? '\n' : '');
@@ -280,13 +291,9 @@ let seeded: Seed = { goalChat: [], managerChat: [], prRuns: [] };
 
 function writeSeed(seed: Seed) {
   seeded = seed;
-  const goals = fixture.goals.map((goal) => goal.id === GOAL
-    ? { ...goal, taskRefs: seed.prRuns.map((pr) => ({ projectId: OWNER, runId: runIdOf(pr), linkedAt: '2026-12-04T14:00:00.000Z' })) }
-    : goal);
-  writeFileSync(join(home, 'managers', managerId, 'goals.json'), JSON.stringify({ version: 1, goals }));
-  for (const goal of fixture.goals) mkdirSync(join(home, 'managers', managerId, 'goals', goal.id), { recursive: true });
+  const taskRefs = seed.prRuns.map((pr) => ({ projectId: OWNER, runId: runIdOf(pr), linkedAt: FIXTURE_AT }));
+  writeFileSync(join(home, 'managers', managerId, 'goals.json'), JSON.stringify({ version: 1, goals: [{ ...goal, taskRefs }] }));
   writeFileSync(join(home, 'managers', managerId, 'goals', GOAL, 'chat.ndjson'), ndjson(seed.goalChat));
-  writeFileSync(join(home, 'managers', managerId, 'goals', fixture.goals[0]!.id, 'chat.ndjson'), '');
   writeFileSync(join(home, 'managers', managerId, 'chat.ndjson'), ndjson(seed.managerChat));
 }
 
@@ -316,10 +323,9 @@ let threadLines = 0;
 async function startServer() {
   rmSync(join(root, '.ai/cezar/runs.json'), { force: true });
   const store = RunStore.open(join(root, '.ai/cezar'));
-  const { asks, ...run } = fixture.run;
-  const reviewRun = store.createRun({ ...run, steps: [] } as Parameters<RunStore['createRun']>[0]);
-  store.updateRun(reviewRun.id, { ...run, status: 'waiting' } as Parameters<RunStore['updateRun']>[1]);
-  for (const ask of asks as Parameters<RunStore['recordTaskAsk']>[1][]) store.recordTaskAsk(reviewRun.id, ask);
+  const reviewRun = store.createRun({ id: taskPageRun, title: 'Review widget settings', task: 'Review the widget settings.', workflow: 'review-pr', steps: [] });
+  store.updateRun(reviewRun.id, { status: 'waiting' });
+  store.recordTaskAsk(reviewRun.id, { cardId: 'draft', requestId: 'ask', askedAt: FIXTURE_AT, ...template.ask });
   for (let line = 1; line <= threadLines; line++) store.appendEvent(reviewRun.id, { type: 'text', stepId: 'task', text: `Synthetic progress note ${line}: checked one more schema file.` });
   // Every card's PR has its task: a fix task (merges) or the review task that drafted the card.
   for (const pr of new Set([...seeded.prRuns, ...cardPrs(seeded)])) {
@@ -500,9 +506,19 @@ function placeCard(surface: Surface, card: ManagerMessage, extra: ManagerMessage
     : { goalChat: [], managerChat: [card, ...extra], prRuns: [] };
 }
 
-/** "Next question →" on the receipt moves on, and the next open question is what is shown. */
+async function reviewActions(walk: Walk, card: Locator): Promise<Locator> {
+  const more = card.getByRole('button', { name: 'More actions' });
+  if (!await more.isVisible()) return card;
+  await walk.click(more, 'More actions');
+  return walk.page.getByRole('dialog', { name: 'More review actions' });
+}
+
+/** Advance from the goal's action dock or the workspace's inline receipt. */
 async function nextQuestion(walk: Walk, cardId: string, nextId: string) {
-  await walk.click(receiptOf(walk, cardId).getByRole('button', { name: /Next question/ }), 'Next question → on the receipt');
+  const advance = walk.surface === 'goal'
+    ? walk.page.locator(`[data-slot="goal-reply"][data-decision="${cardId}"]`).getByRole('button', { name: /^(Next →|Back to chat)$/ })
+    : receiptOf(walk, cardId).getByRole('button', { name: /Next question/ });
+  await walk.click(advance, 'advance from the receipt');
   if (walk.surface === 'goal') {
     await walk.need(walk.page.locator(`[data-slot="goal-reply"][data-decision="${nextId}"]`), 'the next question in the reply line');
   } else {
@@ -565,7 +581,7 @@ const flows: Flow[] = [
       } finally {
         threadLines = 0;
       }
-      await walk.page.goto(`${front.origin}/p/${OWNER}/tasks/${fixture.run.id}`, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+      await walk.page.goto(`${front.origin}/p/${OWNER}/tasks/${taskPageRun}`, { waitUntil: 'domcontentloaded', timeout: 30_000 });
       await walk.page.waitForLoadState('networkidle', { timeout: 8_000 }).catch(() => undefined);
       await walk.shot('task page');
       await walk.sweep(walk.page.locator('[data-slot="thread-row"]').last(), 'the last thread row');
@@ -697,7 +713,7 @@ const flows: Flow[] = [
       await startServer();
       await open(walk);
       const card = await cardOf(walk, id);
-      await walk.click(card.locator('[data-slot="ask-rereview"]'), 'Re-review');
+      await walk.click((await reviewActions(walk, card)).locator('[data-slot="ask-rereview"]'), 'Re-review');
       await walk.page.waitForTimeout(600);
       const error = card.locator('[data-slot="ask-rereview-error"]');
       if (await error.count()) throw new Error(`Re-review failed on the card: ${await error.innerText()}`);
@@ -789,7 +805,14 @@ const flows: Flow[] = [
       const card = await cardOf(walk, id);
       await walk.need(card.locator('[data-slot="ask-review-stale-head"]'), 'the “head moved” line in the footer');
       await walk.shot('head moved line');
-      await walk.sweep(card.locator('[data-slot="ask-rereview"]'), 'Re-review next to Post');
+      const actions = await reviewActions(walk, card);
+      const rereview = actions.locator('[data-slot="ask-rereview"]');
+      if (actions === card) await walk.sweep(rereview, 'Re-review');
+      else {
+        await walk.need(rereview, 'Re-review in More actions');
+        await walk.page.keyboard.press('Escape');
+        await actions.waitFor({ state: 'hidden' });
+      }
       await walk.click(card.locator('[data-slot="ask-post-selected"]'), 'the post button');
       await walk.need(receiptOf(walk, id), 'the receipt');
       await walk.shot('after post at old head');
@@ -1003,7 +1026,7 @@ async function main() {
 
   const buildDir = join(dir, 'preview');
   await build({ logLevel: 'error', configFile: resolve('packages/web/vite.config.ts'), build: { outDir: buildDir, emptyOutDir: true } });
-  const preview = await servePreview({ logLevel: 'error', configFile: resolve('packages/web/vite.config.ts'), build: { outDir: buildDir }, preview: { host, port: 0 } });
+  const preview = await servePreview({ logLevel: 'error', configFile: resolve('packages/web/vite.config.ts'), build: { outDir: buildDir }, preview: { host, port: 0, open: false } });
   const staticOrigin = `http://${host}:${(preview.httpServer.address() as AddressInfo).port}`;
   const proxy = serve({
     hostname: host, port: 0,

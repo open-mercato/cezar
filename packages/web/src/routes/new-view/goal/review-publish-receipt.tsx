@@ -47,7 +47,7 @@ export function ReviewPublishReceiptLine({ id, managerId, goalId, receipt, onNex
     setBusy(true)
     setError(undefined)
     // Next slides the card it brings in; a refused Next slides nothing.
-    if (input.operation === 'next') noteQuestionMove(id, 1)
+    if (input.operation === 'next') noteQuestionMove(id, 1, Boolean(goalId))
     const checkingStatus = input.operation === 'check' && receipt.status === 'failed'
     if (checkingStatus) {
       setChecking(true)

@@ -348,6 +348,7 @@ type AskFormProps = {
   extraActions?: ReactNode
   /** The goal review dock keeps publication controls outside the scrolling drafts. */
   publishFooterSlot?: HTMLElement | null | undefined
+  publicationPaused?: boolean | undefined
   /** Several questions: show one, and move on to the next as it is answered (the new view). */
   oneAtATime?: boolean
   /**
@@ -427,6 +428,7 @@ function AskFormBody({
   newerCardHref,
   extraActions,
   publishFooterSlot,
+  publicationPaused = false,
   oneAtATime = false,
   staleDrafts,
   askingTask,
@@ -703,7 +705,7 @@ function AskFormBody({
   const selection = preview && publish ? formatDraftSelection(preview, kept, reviewState ? state : undefined, bodyKept ? 'keep' : 'skip', edits, earlier.selection) : undefined
   const postText = selection ? `${questions[0]!.header}: Post selected\n${selection}` : undefined
   const submitPublication = (text: string | undefined) => {
-    if (older || postingLock.current || posting || !text) return
+    if (publicationPaused || older || postingLock.current || posting || !text) return
     if (text.length > 100_000) {
       setPublishError('The selected edits exceed the message limit. Shorten an edit or select fewer comments.')
       return
@@ -749,6 +751,7 @@ function AskFormBody({
       threadCount={earlier.selected.length}
       disabled={posting || (!(reviewSubmit && (review || reviewState)) && (delivery.isPending || blocked)) || Boolean(older)}
       posting={posting}
+      publicationPaused={publicationPaused}
       onPost={() => submitPublication(postText)}
       onDecline={() => submitPublication(declineText)}
       onRereview={review ? () => sendRereview() : undefined}
@@ -1257,7 +1260,7 @@ const REVIEW_STATES: ReadonlyArray<{ value: QuestionReviewState; label: string }
   { value: 'request-changes', label: 'Request changes' },
 ]
 
-function PublishActions({ review, phone, reviewState, state, onState, keptCount, body, total, threadCount, disabled, posting, onPost, onDecline, onRereview, onReviseStale, rereviewBusy, rereviewDisabled, extra }: {
+function PublishActions({ review, phone, reviewState, state, onState, keptCount, body, total, threadCount, disabled, posting, publicationPaused, onPost, onDecline, onRereview, onReviseStale, rereviewBusy, rereviewDisabled, extra }: {
   review: boolean
   phone: boolean
   reviewState: boolean
@@ -1270,6 +1273,7 @@ function PublishActions({ review, phone, reviewState, state, onState, keptCount,
   threadCount: number
   disabled: boolean
   posting: boolean
+  publicationPaused: boolean
   onPost: () => void
   onDecline: () => void
   onRereview?: (() => void) | undefined
@@ -1298,7 +1302,7 @@ function PublishActions({ review, phone, reviewState, state, onState, keptCount,
       type="button"
       size="sm"
       data-slot="ask-post-selected"
-      disabled={disabled || !postable}
+      disabled={disabled || publicationPaused || !postable}
       aria-busy={posting || undefined}
       aria-describedby={review && !postable ? hintId : undefined}
       variant={onReviseStale ? 'outline' : undefined}
@@ -1318,7 +1322,7 @@ function PublishActions({ review, phone, reviewState, state, onState, keptCount,
       size="sm"
       variant={review ? 'ghost' : 'outline'}
       data-slot="ask-dont-post"
-      disabled={disabled}
+      disabled={disabled || publicationPaused}
       aria-label={review ? 'Discard review (post nothing)' : undefined}
       className={cn('pointer-coarse:min-h-11 shrink-0 whitespace-nowrap', review ? 'text-muted-foreground' : 'max-md:w-full')}
       onClick={onDecline}

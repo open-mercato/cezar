@@ -1,10 +1,11 @@
 import { QueryClientProvider } from '@tanstack/react-query'
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import type { ComponentProps } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { createQueryClient } from '@/api/query-client'
+import { DESIGN_PROJECT, seedReferenceStatuses } from '@/components/reference-chip.scenarios'
 import { resetAskSelections } from '@/routes/task-thread/ask-selections'
 
 vi.mock('@/components/ui/toaster', () => ({ toast: vi.fn() }))
@@ -44,8 +45,10 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-function renderLine(decision: Decision, phone = true, onAnswerAsk = vi.fn((_question: unknown, _text: string) => Promise.resolve()), actions?: Pick<ComponentProps<typeof GoalReplyLine>, 'dismissKey' | 'onSkipAsk'>) {
+function renderLine(decision: Decision, phone = true, onAnswerAsk = vi.fn((_question: unknown, _text: string) => Promise.resolve()),
+  actions?: Partial<Pick<ComponentProps<typeof GoalReplyLine>, 'dismissKey' | 'onSkipAsk' | 'onChat' | 'onPrev' | 'onNext' | 'onJump' | 'position' | 'total' | 'stack'>>) {
   const client = createQueryClient()
+  seedReferenceStatuses(client, DESIGN_PROJECT, [20101])
   const element = (next: Decision) => (
     <QueryClientProvider client={client}>
       <MemoryRouter>
@@ -249,6 +252,67 @@ const posted = (id: string) => ({
   },
 }) as unknown as Decision
 
+const pendingReview = (id: string) => ({
+  ...posted(id), askAnswer: undefined, reviewPublishReceipt: undefined,
+  ask: {
+    questions: [{ header: 'Publish', question: 'Approve the widget guide?', options: [{ label: 'Post selected' }] }],
+    preview: { kind: 'review', prUrl: 'https://github.com/example/widgets/pull/42', recommendation: { state: 'approve', reason: 'Examples are clear.' }, items: [] },
+  },
+}) as unknown as Decision
+
+describe('the review dock from the goal queue', () => {
+  it('folds a review with F and leaves the composer alone when typing f', () => {
+    renderLine(pendingReview('review-fold-key'), false)
+    fireEvent.keyDown(document.body, { key: 'f' })
+    expect(card().dataset.folded).toBe('true')
+    fireEvent.keyDown(document.body, { key: 'F' })
+    expect(card().dataset.folded).toBeUndefined()
+    const composer = screen.getByRole('textbox', { name: /^Answer:/ })
+    fireEvent.keyDown(composer, { key: 'f' })
+    fireEvent.change(composer, { target: { value: 'f' } })
+    expect((composer as HTMLTextAreaElement).value).toBe('f')
+    expect(card().dataset.folded).toBeUndefined()
+  })
+
+  it('shows clickable review queue dots for a short stack', () => {
+    const onJump = vi.fn()
+    renderLine(pendingReview('review-dots'), false, undefined, {
+      total: 2, onPrev: vi.fn(), onNext: vi.fn(), onJump,
+      stack: [{ id: 'review-dots', kind: 'other', label: 'Widget guide' }, { id: 'review-next', kind: 'other', label: 'Timer tests' }],
+    })
+    const dots = card().querySelector('[data-slot="merge-card-dots"]') as HTMLElement
+    fireEvent.click(within(dots).getByRole('button', { name: /Timer tests/ }))
+    expect(onJump).toHaveBeenCalledWith('review-next')
+  })
+
+  it('uses the full review queue count and loads statuses for merge proposals without a task', () => {
+    const onJump = vi.fn()
+    renderLine(pendingReview('review-list'), false, undefined, {
+      position: 9, total: 13, onPrev: vi.fn(), onNext: vi.fn(), onJump,
+      stack: [
+        { id: 'merge-only', kind: 'merge', projectId: DESIGN_PROJECT, number: 20101, title: 'Queue widget exports' },
+        { id: 'review-list', kind: 'other', label: 'Widget guide' },
+        ...Array.from({ length: 6 }, (_, index) => ({ id: `review-${index}`, kind: 'other' as const, label: `Widget review ${index}` })),
+      ],
+    })
+    const count = screen.getByRole('button', { name: 'All 8 waiting cards' })
+    expect(count.textContent).toBe('9 of 13')
+    fireEvent.click(count)
+    const ready = screen.getByRole('group', { name: 'Ready to merge' })
+    fireEvent.click(within(ready).getByRole('button', { name: /Queue widget exports/ }))
+    expect(onJump).toHaveBeenCalledWith('merge-only')
+  })
+
+  it('sends from the Message the goal composer after a review receipt', async () => {
+    const onChat = vi.fn(async () => {})
+    renderLine(posted('review-chat'), false, undefined, { onChat })
+    const composer = screen.getByRole('textbox', { name: 'Message the goal' })
+    fireEvent.change(composer, { target: { value: 'Review complete' } })
+    await act(async () => { fireEvent.keyDown(composer, { key: 'Enter' }) })
+    expect(onChat).toHaveBeenCalledWith('Review complete', [])
+  })
+})
+
 describe('phone review and merge drags', () => {
   it('lets scrolled review drafts handle the whole swipe, then folds from the top', () => {
     const review = posted('review-drag')
@@ -319,7 +383,7 @@ describe('Next on a posted review slides only the card it brings (item-f1ed48)',
   })
 
   /** The goal's reply line; `byCursor` keys it the way the page keys a stack cursor, so a revision stays in place. */
-  function renderReply(first: Decision, byCursor = false) {
+  function renderReply(first: Decision, byCursor = false, queued = false) {
     const client = createQueryClient()
     let shown = first
     const element = () => (
@@ -327,7 +391,8 @@ describe('Next on a posted review slides only the card it brings (item-f1ed48)',
         <MemoryRouter>
           <NewViewPhoneProvider value={false}>
             <GoalScopeContext.Provider value={{ workspaceId: 'ws', goalId: 'g1' }}>
-              <GoalReplyLine key={byCursor ? 'cursor' : shown.id} decision={shown} position={1} total={1} tasks={[]} ownerId="ws"
+              <GoalReplyLine key={byCursor ? 'cursor' : shown.id} decision={shown} position={1} total={queued ? 2 : 1} tasks={[]} ownerId="ws"
+                {...(queued ? { onPrev: vi.fn(), onNext: vi.fn() } : {})}
                 onDecide={vi.fn()} onAnswerSplit={vi.fn()} onAnswerAsk={vi.fn(() => Promise.resolve())} onSend={vi.fn(() => Promise.resolve())} />
             </GoalScopeContext.Provider>
           </NewViewPhoneProvider>
@@ -357,6 +422,25 @@ describe('Next on a posted review slides only the card it brings (item-f1ed48)',
     await act(async () => { vi.advanceTimersByTime(300) })
     reply.arrive(ask('q2'))
     expect(slid()).toBe(true)
+  })
+
+  it('ignores a second tap on Post or Discard when the next review arrives', async () => {
+    goalReceipt.mockResolvedValue({ message: {} })
+    const reply = renderReply(posted('r1'), false, true)
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Next →' })) })
+    reply.arrive(pendingReview('r2'))
+    const post = screen.getByRole<HTMLButtonElement>('button', { name: 'Approve, no comments' })
+    const discard = screen.getByRole<HTMLButtonElement>('button', { name: 'Discard review (post nothing)' })
+    expect(post.disabled).toBe(true)
+    expect(discard.disabled).toBe(true)
+    fireEvent.click(post)
+    fireEvent.click(discard)
+    expect(goalReceipt).toHaveBeenCalledTimes(1)
+    await act(async () => { vi.advanceTimersByTime(500) })
+    expect(post.disabled).toBe(false)
+    expect(discard.disabled).toBe(false)
+    await act(async () => { fireEvent.click(post) })
+    expect(goalReceipt).toHaveBeenLastCalledWith(expect.anything(), 'ws', 'g1', 'r2', expect.objectContaining({ operation: 'submit' }))
   })
 
   it('a card arriving after 500 ms does not slide', async () => {

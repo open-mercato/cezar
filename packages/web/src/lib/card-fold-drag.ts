@@ -9,7 +9,6 @@ type Drag = {
   from: Point
   previous: Point
   previousTime: number
-  scroller: HTMLElement | null
   scrollTop: number
   scale: number
   limit: number
@@ -20,19 +19,15 @@ type Drag = {
 }
 
 /** Let the browser scroll unless this drag starts at the edge and moves in the fold direction. */
-export function bindCardFoldDrag(card: HTMLElement, { folded, scroller, onFold, mouse = false }: {
+export function bindCardFoldDrag(card: HTMLElement, { folded, scrollAreas, onFold }: {
   folded: boolean
-  scroller?: (() => HTMLElement | null) | undefined
+  scrollAreas?: string | undefined
   onFold: (next: boolean) => void
-  /** The design page also lets a desktop pointer emulate a finger. */
-  mouse?: boolean
 }) {
   const controller = new AbortController()
   const { signal } = controller
   const direction = folded ? -1 : 1
   let drag: Drag | undefined
-  let mouseDown = false
-  let suppressClick = false
   let settle: Animation | undefined
 
   const motion = () => !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
@@ -44,7 +39,6 @@ export function bindCardFoldDrag(card: HTMLElement, { folded, scroller, onFold, 
   const reset = () => {
     card.style.removeProperty('translate')
     card.style.removeProperty('clip-path')
-    card.style.removeProperty('user-select')
   }
   const finish = (commit: boolean, at: number) => {
     const latest = drag
@@ -60,10 +54,10 @@ export function bindCardFoldDrag(card: HTMLElement, { folded, scroller, onFold, 
     if (!(target instanceof Element) || !card.contains(target)) return
     if (target.closest('input:not([type=checkbox]), textarea, select, [contenteditable], [role=dialog], [role=menu], [role=listbox]')) return
     settle?.cancel()
-    const pane = folded ? null : scroller?.()
+    const pane = !folded && scrollAreas ? target.closest<HTMLElement>(scrollAreas) : null
     const height = card.offsetHeight
-    drag = { from: point, previous: point, previousTime: at, scroller: pane?.contains(target) ? pane : null,
-      scrollTop: pane?.scrollTop ?? 0, scale: card.getBoundingClientRect().width / card.offsetWidth || 1,
+    drag = { from: point, previous: point, previousTime: at,
+      scrollTop: pane && card.contains(pane) ? pane.scrollTop : 0, scale: card.getBoundingClientRect().width / card.offsetWidth || 1,
       limit: folded ? 96 : Math.max(SNAP_DISTANCE, height - 52), mode: 'pending', offset: 0, speed: 0, movedAt: at }
   }
   const move = (point: Point, event: Event) => {
@@ -75,17 +69,8 @@ export function bindCardFoldDrag(card: HTMLElement, { folded, scroller, onFold, 
       if (Math.abs(dy) < Math.abs(dx) * 1.5) { drag = undefined; return }
       drag.mode = dy * direction > 0 && drag.scrollTop <= 1 && event.cancelable ? 'fold' : 'scroll'
     }
-    if (drag.mode === 'scroll') {
-      // Touch keeps native panning and inertia. Only the mouse preview emulates this scroll.
-      if (mouseDown && drag.scroller) {
-        event.preventDefault()
-        drag.scroller.scrollTop = drag.scrollTop - dy / drag.scale
-        suppressClick = true
-      }
-      return
-    }
+    if (drag.mode === 'scroll') return
     event.preventDefault()
-    if (mouseDown) suppressClick = true
     const elapsed = event.timeStamp - drag.previousTime
     if (elapsed > 0 && point.clientY !== drag.previous.clientY) {
       drag.speed = direction * (point.clientY - drag.previous.clientY) / elapsed
@@ -100,7 +85,6 @@ export function bindCardFoldDrag(card: HTMLElement, { folded, scroller, onFold, 
       card.style.translate = style.translate
       card.style.clipPath = style.clipPath
     }
-    if (mouseDown) card.style.userSelect = 'none'
   }
 
   card.addEventListener('touchstart', (event) => {
@@ -120,28 +104,6 @@ export function bindCardFoldDrag(card: HTMLElement, { folded, scroller, onFold, 
     finish(true, event.timeStamp)
   }, { passive: false, signal })
   card.addEventListener('touchcancel', (event) => finish(false, event.timeStamp), { signal })
-
-  if (mouse) {
-    card.addEventListener('mousedown', (event) => {
-      if (event.button !== 0) return
-      suppressClick = false
-      start(event, event.target, event.timeStamp)
-      mouseDown = Boolean(drag)
-    }, { signal })
-    window.addEventListener('mousemove', (event) => { if (mouseDown) move(event, event) }, { signal })
-    window.addEventListener('mouseup', (event) => {
-      if (!mouseDown) return
-      mouseDown = false
-      finish(true, event.timeStamp)
-    }, { signal })
-    window.addEventListener('blur', () => { mouseDown = false; finish(false, 0) }, { signal })
-    card.addEventListener('click', (event) => {
-      if (!suppressClick || !event.detail) return
-      suppressClick = false
-      event.preventDefault()
-      event.stopPropagation()
-    }, { capture: true, signal })
-  }
 
   return () => {
     controller.abort()
