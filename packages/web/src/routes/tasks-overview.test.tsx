@@ -13,6 +13,10 @@ import { ListViewProvider } from '@/components/list-view'
 import { RepoBaseContext, TaskQuickListContainer } from '@/components/task-quick-list'
 import { TasksOverview, TasksOverviewRoute } from '@/routes/tasks-overview'
 
+/** A sign-in park: the wait that still needs the user (a turn-end park is off, `isOffPark`). */
+const SIGN_IN = { kind: 'auth' as const, provider: 'claude' as const, profileId: 'main', at: '2026-07-14T05:00:00.000Z' }
+
+
 const NOW = Date.parse('2026-07-14T12:00:00.000Z')
 const ago = (ms: number) => new Date(NOW - ms).toISOString()
 
@@ -144,7 +148,7 @@ describe('TasksOverview — the table reads in time order', () => {
     run({ id: 'pinned-old', pinned: true, createdAt: ago(9 * 86_400_000), finishedAt: ago(5 * 86_400_000) }),
     run({ id: 'running', status: 'running', createdAt: ago(3 * 3_600_000), startedAt: ago(3 * 3_600_000) }),
     run({ id: 'done-now', createdAt: ago(2 * 86_400_000), finishedAt: ago(60_000) }),
-    run({ id: 'waiting', status: 'waiting', createdAt: ago(30 * 60_000), startedAt: ago(30 * 60_000) }),
+    run({ id: 'waiting', status: 'waiting', parked: SIGN_IN, createdAt: ago(30 * 60_000), startedAt: ago(30 * 60_000) }),
     run({ id: 'failed-old', status: 'failed', createdAt: ago(86_400_000), finishedAt: ago(6 * 3_600_000) }),
   ]
   const ids = () =>
@@ -238,7 +242,7 @@ describe('TasksOverview — the table', () => {
   it('says the run status through the canonical task-state pill', () => {
     renderOverview({
       runs: [
-        run({ id: 'w', status: 'waiting' }),
+        run({ id: 'w', status: 'waiting', parked: SIGN_IN }),
         run({ id: 'v', status: 'review' }),
         run({ id: 'd', status: 'done' }),
         run({ id: 'f', status: 'failed' }),
@@ -314,7 +318,7 @@ describe('TasksOverview — the table', () => {
           createdAt: ago(40 * 60_000),
           startedAt: ago(12 * 60_000),
         }),
-        run({ id: 'bare', title: 'Bare minimum', status: 'waiting', createdAt: ago(26 * 60_000) }),
+        run({ id: 'bare', title: 'Bare minimum', status: 'waiting', parked: SIGN_IN, createdAt: ago(26 * 60_000) }),
       ],
     })
 
@@ -685,7 +689,7 @@ describe('TasksOverview — pinned tasks (#935)', () => {
     const onTogglePin = vi.fn()
     renderOverview({
       runs: [
-        run({ id: 'waiting', status: 'waiting' }),
+        run({ id: 'waiting', status: 'waiting', parked: SIGN_IN }),
         run({ id: 'kept', status: 'done', pinned: true }),
         run({ id: 'running', status: 'running' }),
       ],
@@ -756,7 +760,7 @@ describe('TasksOverview — pinned tasks (#935)', () => {
   it('divides pinned rows from the rest with header rows, in the table and the cards', () => {
     renderOverview({
       runs: [
-        run({ id: 'waiting', status: 'waiting' }),
+        run({ id: 'waiting', status: 'waiting', parked: SIGN_IN }),
         run({ id: 'kept', status: 'done', pinned: true }),
         run({ id: 'running', status: 'running' }),
       ],
@@ -956,7 +960,7 @@ describe('TasksOverview — header', () => {
     unmount()
 
     // Nothing finished → no broom.
-    renderOverview({ runs: [run({ status: 'running' }), run({ status: 'waiting' })] })
+    renderOverview({ runs: [run({ status: 'running' }), run({ status: 'waiting', parked: SIGN_IN })] })
     expect(screen.queryByRole('button', { name: /Archive finished/ })).toBeNull()
     cleanup()
 

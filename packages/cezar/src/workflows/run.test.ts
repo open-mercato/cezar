@@ -1827,9 +1827,10 @@ describe('CEZ:ASK parks as waiting and emits ask.requested (#473)', () => {
     };
 
     internals.armIdleTimer(record.id, state);
-    vi.advanceTimersByTime(14 * 60_000);
+    // Within the 15-minute bound, a parked task's session closes a minute after it parks (it is off).
+    vi.advanceTimersByTime(59_000);
     expect(ended).not.toHaveBeenCalled();
-    vi.advanceTimersByTime(60_000);
+    vi.advanceTimersByTime(1_000);
     expect(ended).toHaveBeenCalledOnce();
     expect((state as { idleClosed?: boolean }).idleClosed).toBe(true);
     // An idle close is housekeeping: the thread keeps ending on its last real message.
@@ -1848,6 +1849,8 @@ describe('CEZ:ASK parks as waiting and emits ask.requested (#473)', () => {
       task: 'configured idle timeout',
       steps: [{ id: 'task', name: 'Task', kind: 'agent' }],
     });
+    // A dispatched child keeps the configured timeout: its parent waits on its report.
+    store.updateRun(record.id, { dispatch: { parentRunId: 'parent', rootRunId: 'parent' } } as never);
     const ended = vi.fn();
     const state = { cancelled: false, session: { open: true, end: ended } } as never;
     const internals = manager as unknown as {

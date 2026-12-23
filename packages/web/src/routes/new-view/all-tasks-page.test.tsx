@@ -40,6 +40,10 @@ vi.mock('@/components/reference-status', () => ({ ReferenceStatusProvider: ({ ch
 
 import { AllTasksPage, rowActionKinds, useRowActions } from './all-tasks-page'
 
+/** A sign-in park: the wait that still needs the user (a turn-end park is off, `isOffPark`). */
+const SIGN_IN = { kind: 'auth' as const, provider: 'claude' as const, profileId: 'main', at: '2026-07-14T05:00:00.000Z' }
+
+
 const counts = (over: Partial<RunsIndexCounts> = {}): RunsIndexCounts => ({ all: 3, needs: 1, running: 1, queued: 0, failed: 0, code: 1, ...over })
 const run = (id: string, extra: Partial<RunIndexEntry> = {}): RunIndexEntry => ({
   projectId: 'shop', id, title: `Synthetic ${id}`, status: 'done', taskState: 'done', archived: false, workflow: 'quick-task',
@@ -74,7 +78,7 @@ const where = () => screen.getByTestId('where').textContent
 
 describe('AllTasksPage', () => {
   it('puts waiting rows in a Needs you strip above the days, with a quiet goal label and server tab counts', () => {
-    const waiting = run('ask', { status: 'waiting', taskState: 'waiting_on_you', goal: { id: 'g1', title: 'Faster checkout' } })
+    const waiting = run('ask', { status: 'waiting', parked: SIGN_IN, taskState: 'waiting_on_you', goal: { id: 'g1', title: 'Faster checkout' } })
     mocks.pages.all = page([run('busy', { status: 'running', taskState: 'in_progress', runner: 'claude', agentProfileName: 'Work', model: 'opus' }), waiting, run('done')])
     mocks.pages.needs = page([waiting])
     open()
@@ -240,7 +244,7 @@ describe('AllTasksPage states and actions', () => {
 
   it('lifts a tree into Needs you when a dispatch child waits, with that child shown', () => {
     const lead = run('lead', { status: 'running', taskState: 'in_progress' })
-    const kid = run('kid', { status: 'waiting', taskState: 'waiting_on_you', dispatch: { rootRunId: 'lead', parentRunId: 'lead' } })
+    const kid = run('kid', { status: 'waiting', parked: SIGN_IN, taskState: 'waiting_on_you', dispatch: { rootRunId: 'lead', parentRunId: 'lead' } })
     mocks.pages.all = page([lead, kid])
     mocks.pages.needs = page([lead, kid])
     open()
@@ -292,7 +296,7 @@ describe('AllTasksPage states and actions', () => {
 
   it('offers "All N that need you" only when the strip does not already show them all', () => {
     const lead = run('lead', { status: 'running', taskState: 'in_progress' })
-    const kids = ['a', 'b', 'c'].map((id) => run(`kid-${id}`, { status: 'waiting', taskState: 'waiting_on_you', dispatch: { rootRunId: 'lead', parentRunId: 'lead' } }))
+    const kids = ['a', 'b', 'c'].map((id) => run(`kid-${id}`, { status: 'waiting', parked: SIGN_IN, taskState: 'waiting_on_you', dispatch: { rootRunId: 'lead', parentRunId: 'lead' } }))
     mocks.pages.all = page([lead, ...kids], { counts: counts({ needs: 3 }) })
     mocks.pages.needs = page([lead, ...kids])
     open()

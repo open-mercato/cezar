@@ -293,14 +293,14 @@ describe('new-view run reads', () => {
     expect(initial.changes).toEqual(expect.arrayContaining([
       expect.objectContaining({ runId: 'active', taskState: 'in_progress', at }),
       expect.objectContaining({ runId: 'landed-and-continued', taskState: 'landed', at }),
-      expect.objectContaining({ runId: 'landed-and-continued', taskState: 'waiting_on_you', at: after }),
+      expect.objectContaining({ runId: 'landed-and-continued', taskState: 'done', at: after }),
     ]));
     const res = await app.request(path, {
       method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ since, tasksSeenThrough, seenFacts: initial.newFacts.map(({ id }) => id) }),
     });
     expect(briefRunsResponseSchema.parse(await res.json()).changes).toEqual([
-      expect.objectContaining({ runId: 'landed-and-continued', taskState: 'waiting_on_you', at: after }),
+      expect.objectContaining({ runId: 'landed-and-continued', taskState: 'done', at: after }),
     ]);
   });
 
