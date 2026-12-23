@@ -1,3 +1,6 @@
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { createServer } from 'node:net';
 import { mkdtempSync, readFileSync, existsSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -226,4 +229,44 @@ describe('OpenCode V1 + V2 runner compatibility', () => {
       cleanup();
     });
   });
+});
+
+describe('V2 fixture logs are bounded', () => {
+  it('drops queries, unknown routes and unknown interrupt ids, and stops at the line cap', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cez-opencode-v2-logs-'));
+    const requests = join(dir, 'requests.log');
+    const tree = join(dir, 'tree.log');
+    const probe = createServer();
+    await new Promise<void>((resolve) => probe.listen(0, '127.0.0.1', resolve));
+    const port = (probe.address() as { port: number }).port;
+    await new Promise((resolve) => probe.close(resolve));
+    const child = spawn(process.execPath, [bin, '--port', String(port)], {
+      env: { ...process.env, OPENCODE_PASSWORD: 'pw', MOCK_REQUESTS_FILE: requests, MOCK_TREE_LOG: tree },
+    });
+    const closed = once(child, 'close');
+    try {
+      await once(child.stdout, 'data', { signal: AbortSignal.timeout(5_000) });
+      const call = async (method: string, path: string) => {
+        const res = await fetch(`http://127.0.0.1:${port}${path}`, {
+          method, headers: { authorization: `Basic ${Buffer.from('opencode:pw').toString('base64')}` },
+          signal: AbortSignal.timeout(5_000),
+        });
+        await res.text();
+      };
+      await call('GET', '/api/session/x?secret=TOKEN123');
+      await call('POST', '/api/session/ATTACKER%0AFORGED/interrupt');
+      await call('GET', `/zzz/${'a'.repeat(2000)}`);
+      await call('POST', '/api/session/ses_child_1/interrupt');
+      for (let i = 0; i < 140; i++) await call('GET', '/api/info');
+      const text = readFileSync(requests, 'utf8') + readFileSync(tree, 'utf8');
+      expect(text).not.toMatch(/TOKEN123|ATTACKER|zzz|aaaa/);
+      expect(readFileSync(tree, 'utf8').trim().split('\n')).toEqual(['ses_child_1']);
+      // One shared 128-line budget across both logs.
+      expect(text.trim().split('\n').length).toBe(128);
+    } finally {
+      child.kill();
+      await closed;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
 });
