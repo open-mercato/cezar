@@ -2,7 +2,7 @@ import { ArrowUpRightIcon, ChevronDownIcon } from 'lucide-react'
 import { Link } from 'react-router'
 
 import { usePendingDismissals, useQuestions } from '@/api/questions'
-import { DismissQuestionButton, closedQuestionKeys } from '@/routes/questions/dismiss-question-button'
+import { DismissQuestionButton, DismissQuestionMenuItem, closedQuestionKeys } from '@/routes/questions/dismiss-question-button'
 import { useGoals } from '@/api/goals'
 import { OpeningButton } from '@/components/open-feedback'
 import { Button } from '@/components/ui/button'
@@ -19,7 +19,7 @@ function actionLink(action: GoalAction, concise: boolean) {
   // A link can't hold the chips' own links, so labels and menu rows read the markers as `#12`.
   const title = inlineReferenceText(action.title)
   const label = `${ACTION_TEXT[action.kind]} ${title}`
-  const text = concise ? ACTION_TEXT[action.kind] : title
+  const text = <span className={concise ? undefined : 'truncate'}>{concise ? ACTION_TEXT[action.kind] : title}</span>
   const { decisionId } = action
   const props = { 'aria-label': label, ...(decisionId ? { onClick: () => unfoldQuestion(decisionId) } : {}) }
   return action.kind === 'merge'
@@ -57,7 +57,12 @@ export function GoalAttentionBar({ workspaceId, goalId, openingId }: {
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="max-w-[min(22rem,calc(100vw-1rem))]">
-              {more.map((action) => <DropdownMenuItem key={action.href} asChild>{actionLink(action, false)}</DropdownMenuItem>)}
+              {more.map((action) => (
+                <div key={action.href} className="flex items-center gap-1">
+                  <DropdownMenuItem asChild className="min-w-0 flex-1">{actionLink(action, false)}</DropdownMenuItem>
+                  {action.questionKey ? <DismissQuestionMenuItem questionKey={action.questionKey} label={inlineReferenceText(action.title)} /> : null}
+                </div>
+              ))}
             </DropdownMenuContent>
           </DropdownMenu>
         ) : null}

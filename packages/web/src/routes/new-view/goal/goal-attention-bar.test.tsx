@@ -90,6 +90,31 @@ describe('GoalAttentionBar', () => {
     expect(writes).toEqual([expect.stringContaining(`/api/v1/workspace/questions/${key}/dismiss`)])
   })
 
+  it('dismisses the selected question from the additional actions menu', async () => {
+    const key = 'm:ws:proof:g1'
+    actions.push(
+      { kind: 'question', title: 'Which stock?', href: '/q/1' },
+      { kind: 'question', title: 'Post the review?', href: '/q/2', questionKey: key },
+    )
+    mount()
+    const writes: string[] = []
+    const at = new Date().toISOString()
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method !== 'POST') return new Promise<never>(() => {})
+      writes.push(decodeURIComponent(String(input)))
+      return Response.json({ ok: true, item: {
+        key, goalId: 'g1', askedAt: at, older: false, closed: { reason: 'dismissed', at },
+        source: { kind: 'manager', managerId: 'ws', name: 'Paper Studio' },
+        questions: [{ header: 'Review', question: 'Post the review?', options: [{ label: 'Post' }, { label: 'Keep drafts' }] }],
+      } })
+    }))
+    fireEvent.keyDown(screen.getByRole('button', { name: '1 more action' }), { key: 'Enter' })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Dismiss question Post the review?' }))
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
+    expect(screen.getByRole('link', { name: 'Open question Which stock?' })).toBeTruthy()
+    expect(writes).toEqual([expect.stringContaining(`/api/v1/workspace/questions/${key}/dismiss`)])
+  })
+
   it('keeps the link for another card', () => {
     actions.push({ kind: 'question', title: 'Post the review?', href: '/q/1', decisionId: 'q1' })
     mount('q2')

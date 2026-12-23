@@ -153,6 +153,24 @@ describe('Questions inbox: relayed pairs', () => {
     ]);
   });
 
+  it('counts a revised review relay once and sends its answer to the replacement request', async () => {
+    const preview = { kind: 'review' as const, body: 'The revised proof looks good.' };
+    const previous = taskItem('p1', 'run1', 'first', {
+      askedMsAgo: 120_000, closed: { reason: 'replaced', at: new Date(Date.now() - 30_000).toISOString(), replacedByRequestId: 'next' },
+    });
+    const latest = { ...taskItem('p1', 'run1', 'next', { askedMsAgo: 30_000 }), preview };
+    const relay = { ...managerItem('a', 'm1', { ...relayOf('first'), askedMsAgo: 60_000 }), preview };
+    const { inbox, task, manager } = setup({ tasks: [previous, latest], managers: [relay] });
+    const list = await inbox.list({ reconcileReviews: true });
+    expect(list.counts.live).toBe(1);
+    expect(list.open).toEqual([expect.objectContaining({ key: latest.key, linked: { key: relay.key, source: relay.source } })]);
+
+    expect(await inbox.answer(relay.key, 'Use matte paper')).toMatchObject({ ok: true, item: { key: latest.key } });
+    expect(task.calls.filter(({ op }) => op === 'answer')).toEqual([{ op: 'answer', key: latest.key, text: 'Use matte paper' }]);
+    expect(manager.items.get(relay.key)?.closed).toMatchObject({ reason: 'answered', answer: 'Use matte paper' });
+    expect((await inbox.counts()).live).toBe(0);
+  });
+
   it('answered on the manager card delivers to the task once and marks where', async () => {
     const { inbox, task, manager } = setup({ tasks: [taskItem('p1', 'run1', 'req1')], managers: [managerItem('a', 'm1', relayOf('req1'))] });
     await manager.answer('m:a:m1', 'Option B');

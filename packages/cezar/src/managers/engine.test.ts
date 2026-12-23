@@ -2840,6 +2840,19 @@ describe('ManagerEngine', () => {
         await settled(engine);
         expect(backend.specs.at(-1)?.userPrompt).toContain('The user dismissed your question «Review» (proof)');
         expect(backend.specs.at(-1)?.userPrompt).toContain('Do not publish or re-ask it unless the user requests it.');
+
+        backend.scripts.push(say('The next proof is ready.'));
+        expect(await engine.sendGoalUserMessage(id, goal.id, 'Show the next proof')).toHaveProperty('message');
+        await settled(engine);
+        expect(backend.specs.at(-1)?.userPrompt).not.toContain('The user dismissed your question');
+
+        backend.scripts.push(say('I will leave the drafts in that goal.'));
+        engine.send(id, 'Check on the print samples');
+        await settled(engine);
+        expect(backend.specs.at(-1)?.userPrompt).toContain('The user dismissed your question «Review» (proof)');
+        expect(backend.specs.at(-1)?.userPrompt).toContain('Print samples');
+        expect(store.state(id).notes).toEqual([]);
+
       });
 
       it('at attach, a card about a task that ended or vanished meanwhile expires', async () => {

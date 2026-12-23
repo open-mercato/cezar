@@ -37,7 +37,7 @@ import { AskForm } from '@/routes/task-thread/ask-card'
 import { isRereviewingAskId, useRereviewTick } from '@/routes/task-thread/publish-revise'
 import { forgetAskSelections } from '@/routes/task-thread/ask-selections'
 import { AskAnswerSummary, askAnswerLines } from '@/routes/task-thread/ask-answer-summary'
-import { DismissQuestionButton } from '@/routes/questions/dismiss-question-button'
+import { DismissQuestionButton, inboxQuestionClosure } from '@/routes/questions/dismiss-question-button'
 import { DismissingNote, QuietClosedAsk, StaleNote } from '@/routes/questions/question-states'
 import {
   newerAskCardId,
@@ -145,7 +145,7 @@ function ManagerQuestions({
   const newerCardHref = newerId ? `#decision-${newerId}` : undefined
   useRereviewTick()
   const key = questionKey({ kind: 'manager', managerId, messageId })
-  const closedInInbox = useQuestions(false).data?.closed.find((item) => item.key === key || item.linked?.key === key)?.closed
+  const closedInInbox = inboxQuestionClosure(useQuestions(false).data, key)
   const closed = closedOnServer ?? closedInInbox ?? (superseded ? { reason: 'replaced' as const, at: '' } : undefined)
   const [isPending, setPending] = useState(false)
   const [error, setError] = useState<string>()

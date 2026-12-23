@@ -209,6 +209,19 @@ describe('task questions in the run manager (Questions inbox)', () => {
     expect(turnEnds(id)).toBe(count);
   }, 40_000);
 
+  it('dismissing a review draft the task is no longer waiting on queues no note', () => {
+    const id = store.createRun({ title: 'Print samples', workflow: 'quick-task', task: 'Print samples', steps: [] }).id;
+    const at = new Date().toISOString();
+    store.updateRun(id, { status: 'waiting', attentionRequest: { requestId: 'other', askedAt: at, questions: [{ question: 'Pick the ink?' }] } });
+    store.recordTaskAsk(id, {
+      requestId: 'proof', askedAt: at, preview: { kind: 'review', body: 'The proof looks good.' },
+      questions: [{ header: 'Review', question: 'Post the review?', options: [{ label: 'Post' }, { label: 'Discard' }] }],
+    });
+    expect(manager.dismissAsk(id, 'proof')).toEqual({ ok: true, delivered: 'none' });
+    expect(store.getRun(id)?.askNotes).toBeUndefined();
+    expect(store.getRun(id)?.attentionRequest?.requestId).toBe('other');
+  });
+
   it('an idle-closed run keeps its question open; a dismiss waits for the next Continue, which also lists open questions', async () => {
     const id = await askAndPark();
     // What the inactivity timer does (`armIdleTimer`).

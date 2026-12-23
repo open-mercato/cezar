@@ -101,9 +101,9 @@ process.stdout.write(JSON.stringify({ data: { repository } }));
     vi.unstubAllEnvs();
   });
 
-  function task(url = pr) {
+  function task(url = pr, head?: string) {
     const run = store.createRun({ title: 'Review PR', task: 'Review PR', workflow: 'review-pr', steps: [] });
-    store.updateRun(run.id, { status: 'waiting', referencedPullRequestUrl: url });
+    store.updateRun(run.id, { status: 'waiting', referencedPullRequestUrl: url, ...(head ? { prHead: { number: 42, headSha: head } } : {}) });
     store.recordTaskAsk(run.id, { requestId: 'draft', askedAt: at, questions, about: [{ pr: 42 }],
       preview: { ...preview, prUrl: url } } as TaskAskRecord);
     store.flush();
@@ -230,9 +230,9 @@ process.stdout.write(JSON.stringify({ data: { repository } }));
     const project = await registerProject(coldRoot);
     const dataDir = join(coldRoot, '.ai/cezar');
     const coldStore = RunStore.open(dataDir);
-    const review = (url = pr) => {
+    const review = (url = pr, head?: string) => {
       const run = coldStore.createRun({ title: 'Review PR', task: 'Review PR', workflow: 'review-pr', steps: [] });
-      coldStore.updateRun(run.id, { status: 'waiting', referencedPullRequestUrl: url });
+      coldStore.updateRun(run.id, { status: 'waiting', referencedPullRequestUrl: url, ...(head ? { prHead: { number: 42, headSha: head } } : {}) });
       coldStore.recordTaskAsk(run.id, { requestId: 'draft', askedAt: at, questions, preview: { ...preview, prUrl: url } });
       coldStore.flush();
       return { runId: run.id, key: `r:${project.id}:${run.id}:draft` };
@@ -342,10 +342,16 @@ process.stdout.write(JSON.stringify({ data: { repository } }));
     assertReadOnly();
   });
 
-  it('withdraws a goal review pinned to a different head of the same PR', async () => {
+  it('withdraws goal and task reviews pinned to a different head of the same PR', async () => {
     const goal = goalsStore.create('manager', { title: 'Review work', projects: ['project'] }, at);
     const old = '1'.repeat(40);
     const head = '2'.repeat(40);
+    const staleTask = task(pr, old);
+    const currentTask = task(pr, head);
+    const cold = await coldProject('unopened');
+    const staleColdTask = cold.review(pr, old);
+    const coldIndex = cold.index();
+
     const review = (sha: string) => ({ about: [{ pr: 42 }], questions, preview: { ...preview, reviewHeadSha: sha } });
     goalsStore.persistMessage('manager', goal.id, message('previous-head', { ask: review(old) }));
     // A separate read with the same head must leave the new question open.
@@ -353,10 +359,13 @@ process.stdout.write(JSON.stringify({ data: { repository } }));
     goalsStore.persistMessage('manager', other.id, message('current-head', { ask: review(head) }));
     answer('OPEN', pr, { head });
     const inbox = await get('/workspace/questions', questionsResponseSchema);
-    expect(inbox.closed).toContainEqual(expect.objectContaining({
-      key: `m:manager:previous-head:${goal.id}`, closed: expect.objectContaining({ reason: 'expired', detail: 'PR #42 moved to a new head' }),
-    }));
-    expect(inbox.open.map(({ key }) => key)).toEqual([`m:manager:current-head:${other.id}`]);
+    const moved = { reason: 'expired', prHeadMoved: true, detail: 'PR #42 moved to a new head' };
+    for (const key of [`m:manager:previous-head:${goal.id}`, `r:project:${staleTask}:draft`, staleColdTask.key]) {
+      expect(inbox.closed).toContainEqual(expect.objectContaining({ key, closed: expect.objectContaining(moved) }));
+    }
+    expect(inbox.open.map(({ key }) => key).sort()).toEqual([`m:manager:current-head:${other.id}`, `r:project:${currentTask}:draft`].sort());
+    expect(store.getRun(staleTask)?.asks?.[0]?.closed).toMatchObject(moved);
+    expect(cold.index()).toBe(coldIndex);
     assertReadOnly();
   });
 

@@ -2623,11 +2623,8 @@ export class ManagerEngine {
     };
     const startedAt = this.now();
     turn.ledgerMessageId = base.id;
-    const dismissed = goalId ? this.askMessages(id, goalId).flatMap((message) =>
-      message.kind === 'assistant' && message.ask && message.askClosed?.reason === 'dismissed' && !message.workRouting
-        ? [askDismissalNote(message.ask)] : [],
-    ).slice(-20) : [];
-    const turnPrompt = dismissed.length ? `${prompt}\n\n${dismissed.join('\n')}` : prompt;
+    const dismissed = goalId ? store.state(id).goalDismissals.filter((note) => note.goalId === goalId) : [];
+    const turnPrompt = dismissed.length ? `${prompt}\n\n${dismissed.map(({ text }) => text).join('\n')}` : prompt;
     const chain = await this.driveChain(id, manager, plan, turnPrompt, turn, (progress) => {
       read = progress;
       if (!throttle) {
@@ -2740,6 +2737,13 @@ export class ManagerEngine {
     // `alert` gates on the Classic chat's read state; a goal thread's seq is its own counter.
     if (body && !goalId) this.alert(id, base, body, judgement.important ? 'message' : 'question');
     const heard = !result.error && !turn.stopped;
+    if (heard && dismissed.length) {
+      const delivered = new Set(dismissed.map((note) => note.messageId));
+      store.updateState(id, (state) => ({
+        ...state,
+        goalDismissals: state.goalDismissals.filter((note) => note.goalId !== goalId || !delivered.has(note.messageId)),
+      }));
+    }
     // A turn that got through proves the limit lifted (or the account changed).
     if (!goalId && heard && kind === 'chat') {
       if (store.state(id).resume?.goalChats?.length) this.liftResume(id);
@@ -2986,16 +2990,24 @@ export class ManagerEngine {
     const { message } = found.card;
     if (!openAsk(message)) return { ok: false, status: 409, error: 'question already closed' };
     if (this.workChat.isAnswering(messageId) || message.reviewPublishReceipt?.status === 'posting') return { ok: false, status: 409, error: 'question is being answered' };
-    const headers = cardHeaders(message.ask);
-    this.publishGoal(id, goalId, { ...message, askClosed: { reason: 'dismissed', at: this.iso(), detail: `You skipped «${headers}»`.slice(0, 300) } }, true);
-    return this.goalRefreshed(id, goalId, messageId);
+    const detail = `You skipped «${cardHeaders(message.ask)}»`.slice(0, 300);
+    return this.closeGoalAsk(id, goalId, messageId, { reason: 'dismissed', at: this.iso(), detail });
   }
 
   closeGoalAsk(id: string, goalId: string, messageId: string, closed: QuestionClosed): ManagerAskResult {
     const found = this.goalAskCard(id, goalId, messageId);
     if (!('card' in found)) return found;
-    if (!openAsk(found.card.message)) return { ok: true, card: found.card };
-    this.publishGoal(id, goalId, { ...found.card.message, askClosed: closed.detail === undefined ? closed : { ...closed, detail: closed.detail.slice(0, 300) } }, true);
+    const { message } = found.card;
+    if (!openAsk(message)) return { ok: true, card: found.card };
+    this.publishGoal(id, goalId, { ...message, askClosed: closed.detail === undefined ? closed : { ...closed, detail: closed.detail.slice(0, 300) } }, true);
+    if (closed.reason === 'dismissed' && !message.workRouting) {
+      const text = askDismissalNote(message.ask);
+      this.deps.store.updateState(id, (state) => ({
+        ...state,
+        notes: [...state.notes, `${text} Goal: «${found.card.goalTitle}».`].slice(-20),
+        goalDismissals: [...state.goalDismissals, { goalId, messageId, text }].slice(-20),
+      }));
+    }
     return this.goalRefreshed(id, goalId, messageId);
   }
 
@@ -3090,7 +3102,7 @@ export class ManagerEngine {
     const goals = (this.deps.goalsStore?.list(id) ?? []).filter((goal) => goal.status !== 'done');
     return [
       ...this.askMessages(id).filter(openAsk).map((message) => ({ message })),
-      ...goals.flatMap((goal) => this.askMessages(id, goal.id).filter(openAsk).map((message) => ({ message, goalId: goal.id }))),
+      ...goals.flatMap((goal) => (this.deps.goalsStore?.openAsks(id, goal.id) ?? []).map((message) => ({ message, goalId: goal.id }))),
     ];
   }
 
