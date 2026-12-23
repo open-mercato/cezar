@@ -47,6 +47,8 @@ it('uses finish dates for outcomes, excludes scheduled retries and preserves cur
     row('idle', { status: 'failed', idleClosedAt: at }),
     row('waiting', { status: 'waiting', parked: SIGN_IN, finishedAt: undefined }),
     row('archived-waiting', { status: 'waiting', parked: SIGN_IN, archived: true }),
+    // A park its manager took is off: not a needs-you.
+    row('taken', { status: 'waiting', parkReportedAt: at, finishedAt: undefined }),
     row('running', { status: 'running', finishedAt: undefined }),
   ];
   const result = buildDashboardOverview(rows, snapshot, dashboardOverviewQuerySchema.parse({}));

@@ -19,6 +19,7 @@ import { scopeTo, useActiveProjectId, useNavigate } from '@/lib/project-router'
 import { useActiveForge } from '@/lib/active-forge'
 import { noteManagerEntry } from '@/lib/manager-telemetry'
 import type { ProjectListEntry, RunIndexEntry, RunRecord } from '@open-mercato/cezar-api-client'
+import { isOffPark } from '@open-mercato/cezar-api-client'
 import { visibleNavItems } from '@/components/nav-items'
 import { StatusDot } from '@/components/status-dot'
 import { NEXT_THEME } from '@/components/theme-toggle'
@@ -201,6 +202,8 @@ export function mergeTasks(
     awaitingAnswerSince: run.awaitingAnswerSince,
     idleClosedAt: run.idleClosedAt,
     parked: run.parked,
+    // The slim row has no `waitingSince`: carry the stamp only while it names the current park.
+    parkReportedAt: isOffPark(run) ? run.parkReportedAt : undefined,
     workflow: run.workflow,
     branch: run.branch,
     startedAt: run.startedAt,

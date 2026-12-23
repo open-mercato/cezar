@@ -33,8 +33,9 @@ export const dashboardOverviewTaskSchema = dashboardTaskRowSchema.pick({
   title: true,
   titleSummary: true,
   status: true,
-  /** A sign-in park still needs you; any other wait is off (`isOffPark`). */
+  /** A sign-in park still needs you; a park its manager took is off (`isOffPark`). */
   parked: true,
+  parkReportedAt: true,
   archived: true,
   createdAt: true,
   startedAt: true,
