@@ -470,6 +470,11 @@ export function MergeCard({ message, managerId, tasks = [], onDecide, onSkip, on
   const title = action.title ?? `Pull request #${action.number}`
   const sub = subLine({ message, phase, error, failed, reason: message.reason, resolveLink, deciding: deciding === 'approve', noMethod: !method && primary.kind.startsWith('merge'), settledLabel: verdict.label })
 
+  // While a resolve runs or waits to merge, the card stores the method its auto-merge will use.
+  const pickMethod = (next: GithubMergeMethod) => {
+    pick(next)
+    if ((phase === 'resolving' || phase === 'resolved-auto') && resolver.autoMerge) resolver.setAutoMerge(true, next, true)
+  }
   const runPrimary = () => {
     switch (primary.kind) {
       case 'merge': case 'merge-anyway': return decide('approve')
@@ -488,7 +493,7 @@ export function MergeCard({ message, managerId, tasks = [], onDecide, onSkip, on
       method={method}
       disabled={Boolean(deciding) || resolver.busy || (primary.kind.startsWith('merge') && (!method || checking))}
       onRun={runPrimary}
-      onPick={pick}
+      onPick={pickMethod}
       confirming={confirming}
       onConfirming={setConfirming}
       waiting={waitingReason(live)}

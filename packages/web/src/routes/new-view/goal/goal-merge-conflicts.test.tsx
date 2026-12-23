@@ -170,6 +170,22 @@ describe('merge card with conflicts (design v-b)', () => {
     await waitFor(() => expect(api.resolve).toHaveBeenCalledWith('ws', 'merge-1', { optionsOnly: true, mergeWhenResolved: true, method: 'squash' }))
   })
 
+  it('stores a method picked while it resolves with Merge when resolved on', async () => {
+    api.live = { mergeable: 'conflicting' }
+    renderCard(resolving({ mergeWhenResolved: true, method: 'squash' }))
+    openMethods()
+    fireEvent.click(await screen.findByRole('menuitemradio', { name: 'Rebase and merge' }))
+    await waitFor(() => expect(api.resolve).toHaveBeenCalledWith('ws', 'merge-1', { optionsOnly: true, mergeWhenResolved: true, method: 'rebase' }))
+  })
+
+  it('stores a method picked while it waits to merge by itself', async () => {
+    api.live = { mergeable: 'mergeable' }
+    renderCard(resolving({ resolvedAt: '2026-12-04T08:20:00.000Z', mergeWhenResolved: true, method: 'squash' }))
+    openMethods()
+    fireEvent.click(await screen.findByRole('menuitemradio', { name: 'Rebase and merge' }))
+    await waitFor(() => expect(api.resolve).toHaveBeenCalledWith('ws', 'merge-1', { optionsOnly: true, mergeWhenResolved: true, method: 'rebase' }))
+  })
+
   it('returns to the merge with a green line once resolved', () => {
     api.live = { mergeable: 'mergeable' }
     renderCard(resolving({ resolvedAt: '2026-12-04T08:20:00.000Z' }))
