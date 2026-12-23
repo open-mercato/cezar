@@ -222,29 +222,35 @@ describe('task questions in the run manager (Questions inbox)', () => {
     expect(store.getRun(id)?.attentionRequest?.requestId).toBe('other');
   });
 
-  it('an idle-closed run keeps its question open; a dismiss waits for the next Continue, which also lists open questions', async () => {
+  it('dismissing a non-current question on an idle-closed run tells the agent on the next Continue', async () => {
     const id = await askAndPark();
     // What the inactivity timer does (`armIdleTimer`).
     const state = (manager as unknown as { active: Map<string, { idleClosed?: boolean; session?: { end(): void } }> }).active.get(id)!;
     state.idleClosed = true;
     state.session!.end();
     await waitFor(id, (r) => (r?.idleClosedAt !== undefined || r?.awaitingAnswerSince !== undefined) && !manager.isActive(id));
+    const currentId = asks(id)[0]!.requestId;
+    expect(store.getRun(id)?.attentionRequest?.requestId).toBe(currentId);
     expect(asks(id)[0]?.closed).toBeUndefined(); // #2286: Continue can still answer it
 
-    // A second card, so the Continue has one open question to list after the dismiss.
-    store.recordTaskAsk(id, { requestId: 'second', askedAt: new Date().toISOString(), cardId: 'deploy-target', questions: [{ header: 'Deploy', question: 'Where?', options: [{ label: 'a' }, { label: 'b' }] }] });
-    expect(manager.dismissAsk(id, asks(id)[0]!.requestId)).toEqual({ ok: true, delivered: 'next-continue' });
+    store.recordTaskAsk(id, {
+      requestId: 'paper', askedAt: new Date().toISOString(), cardId: 'paper-stock',
+      questions: [{ header: 'Paper', question: 'Which stock?', options: [{ label: 'Matte' }, { label: 'Gloss' }] }],
+    });
+    expect(manager.dismissAsk(id, 'paper')).toEqual({ ok: true, delivered: 'next-continue' });
+    expect(asks(id).find((ask) => ask.requestId === 'paper')?.closed?.reason).toBe('dismissed');
+    expect(store.getRun(id)?.attentionRequest?.requestId).toBe(currentId);
     expect(manager.isActive(id)).toBe(false); // queued, not resumed
     expect(store.getRun(id)?.askNotes).toHaveLength(1);
 
     expect(manager.continueRun(id, { text: 'go on', reply: {} })).toEqual({ ok: true });
     await waitFor(id, (r) => r?.status === 'waiting' && turnEnds(id) >= 2 && !r.askNotes);
     const opening = events(id).filter((e) => e.type === 'text').map((e) => String(e.text)).find((text) => text.includes('Okay — looking into') && text.includes('skipped'));
-    expect(opening).toContain('The user skipped your question «Library»');
+    expect(opening).toContain('The user skipped your question «Paper»');
     const prompt = events(id).filter((e) => e.type === 'user-message').map((e) => String(e.text));
     expect(prompt.at(-1)).toBe('go on'); // the transcript keeps the user's own words
     // The Continue was the user's own reply: the card still open is flagged, not closed.
-    expect(asks(id).find((a) => a.requestId === 'second')?.stale?.why).toBe('replied-in-chat');
+    expect(asks(id).find((a) => a.requestId === currentId)?.stale?.why).toBe('replied-in-chat');
   }, 60_000);
 
   it('a Continue that answers the card closes it as answered', async () => {
