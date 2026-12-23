@@ -1,4 +1,7 @@
 import {
+  isReviewPreview,
+  parseQuestionKey,
+  reviewAskIsSuccessor,
   QUESTIONS_CLOSED_MAX,
   QUESTIONS_CLOSED_WINDOW_DAYS,
   QUESTIONS_OLDER_DEFAULT_DAYS,
@@ -68,6 +71,20 @@ function relayMatches(m: QuestionItem, t: QuestionItem): 'exact' | 'card' | unde
 
 const relays = (m: QuestionItem, t: QuestionItem): boolean => relayMatches(m, t) !== undefined;
 
+/** A review relay can keep its own identity when the same task supplies revised drafts. */
+function hasReviewSuccessor(relay: QuestionItem, replaced: QuestionItem, tasks: readonly QuestionItem[]): boolean {
+  if (!isReviewPreview(relay.preview) || replaced.closed?.reason !== 'replaced' || replaced.source.kind !== 'task') return false;
+  const { projectId, runId } = replaced.source;
+  const asks = tasks.flatMap((item) => {
+    const key = parseQuestionKey(item.key);
+    return key?.kind === 'task' && key.projectId === projectId && key.runId === runId
+      ? [{ ...item, requestId: key.requestId }]
+      : [];
+  }).sort((a, b) => a.askedAt.localeCompare(b.askedAt));
+  return taskRefs(relay).some((ref) => ref.projectId === projectId && ref.runId === runId
+    && asks.some((ask) => !ask.closed && reviewAskIsSuccessor(asks, ref.ask, ask.requestId, relay.askedAt)));
+}
+
 export function resolveOlderAfterDays(raw: unknown): number {
   return typeof raw === 'number' && Number.isInteger(raw) && raw >= 0 ? raw : QUESTIONS_OLDER_DEFAULT_DAYS;
 }
@@ -115,7 +132,7 @@ export function createQuestionInbox(deps: QuestionInboxDeps): QuestionInbox {
     // A task can close while its manager copy is offline, or before the relay is written.
     const orphaned = options?.reconcileReviews ? listedManagers.flatMap((m) => {
       const t = pairOf.get(m.key);
-      return !m.closed && t?.closed && t.closed.reason !== 'pr-ended' ? [t] : [];
+      return !m.closed && t?.closed && t.closed.reason !== 'pr-ended' && !hasReviewSuccessor(m, t, tasks) ? [t] : [];
     }) : [];
     await Promise.all(orphaned.map(propagateOnce));
     const managers = orphaned.length ? await providerList(managerOn()) : listedManagers;
@@ -192,8 +209,11 @@ export function createQuestionInbox(deps: QuestionInboxDeps): QuestionInbox {
       if (closed.answeredIn) return;
       const { projectId, runId } = item.source;
       const copies = (await providerList(manager)).filter((m) => !m.closed && relays(m, item));
+      const tasks = closed.reason === 'replaced' && copies.some((m) => isReviewPreview(m.preview))
+        ? await providerList(deps.task) : [];
       const answeredIn = `task:${projectId}/${runId}`;
       for (const m of copies) {
+        if (hasReviewSuccessor(m, item, tasks)) continue;
         const next: QuestionClosed = closed.reason === 'answered'
           ? { reason: 'answered', at: new Date(now()).toISOString(), answeredIn, ...(closed.answer !== undefined ? { answer: closed.answer } : {}) }
           : { reason: closed.reason, at: new Date(now()).toISOString(), ...(closed.detail !== undefined ? { detail: closed.detail } : {}) };
