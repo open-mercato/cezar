@@ -1,6 +1,7 @@
-import { isReviewPreview, MERGE_PROPOSALS_OFF_RESULT, reviewCardMatchesGoal, supersededAskIds, type Goal, type GoalSummary, type GoalTaskEntry, type ManagerMessage, type MergeProposalsMode } from '@open-mercato/cezar-contract';
+import { isReviewPreview, MERGE_PROPOSALS_OFF_RESULT, reviewAskIsSuccessor, reviewCardMatchesGoal, supersededAskIds, type Goal, type GoalSummary, type GoalTaskEntry, type ManagerMessage, type MergeProposalsMode } from '@open-mercato/cezar-contract';
 
 import { openTaskAsks } from '../runs/task-asks.ts';
+import { isReviewQuestion } from '../runs/task-drafts.ts';
 import type { RunRecord } from '../runs/store.ts';
 import { goalRunTaskState, goalTaskPr, ownedGoalPrs, type GoalPrContext, type GoalRunsByProject } from './goal-prs.ts';
 import type { GoalRoutineProjection } from './goal-routine-checklist.ts';
@@ -21,10 +22,11 @@ export function openGoalDecisions(messages: readonly ManagerMessage[], mergeStyl
   });
 }
 
-function relaysOpenTaskAsk(run: RunRecord | undefined, id: string): boolean {
+function relaysOpenTaskAsk(run: RunRecord | undefined, id: string, reviewAskedAt?: string): boolean {
   if (!run) return false;
   const asks = run.asks ?? [];
-  if (openTaskAsks(asks).some((ask) => ask.requestId === id || ask.cardId === id)) return true;
+  if (openTaskAsks(asks).some((ask) => ask.requestId === id || ask.cardId === id
+    || (reviewAskedAt !== undefined && reviewAskIsSuccessor(asks, id, ask.requestId, reviewAskedAt)))) return true;
   // Older dispatch Guard cards may only have a pending ask. A closed record takes precedence.
   const pending = run.dispatch?.pendingAsk;
   return pending?.requestId === id && pending.questions.length > 0 && !asks.some((ask) => ask.requestId === id || ask.cardId === id);
@@ -93,6 +95,7 @@ export function projectGoalAttention(
       attention.pullRequests.push({ projectId, number: pr.number, url: pr.url });
     }
   }
+<<<<<<< HEAD
   for (const item of goal.checklist?.mine ?? []) {
     const goalPr = item.fixedIn?.goalPr;
     if (!goalPr || (projects.size > 0 && !projects.has(goalPr.projectId))) continue;
@@ -104,6 +107,8 @@ export function projectGoalAttention(
     if (message.kind === 'action') attention.decisions.push({ messageId: message.id, kind: 'approval', title: 'Review approval' });
     else if (message.ask.questions[0]) attention.decisions.push({ messageId: message.id, kind: 'question', title: message.ask.questions[0].question });
   }
+=======
+>>>>>>> 2a35eec (fix(questions): dismiss pinned questions and close stale goal cards (#3106))
   // Linked task questions remain navigation targets. Only their live relay in chat counts here.
   const counted = new Set<string>();
   const count = (message: GoalDecision, inGoalChat: boolean) => {
@@ -125,7 +130,8 @@ export function projectGoalAttention(
       const workspaceReview = !inGoalChat && isReviewPreview(message.ask.preview);
       if (workspaceReview && !reviewCardMatchesGoal(message, goalTasks)) return;
       if (relays.length > 0) {
-        if (!relays.some(({ task, ask }) => relaysOpenTaskAsk(goalRuns.get(task), ask))) return;
+        const reviewAskedAt = isReviewQuestion(message.ask) ? message.at : undefined;
+        if (!relays.some(({ task, ask }) => relaysOpenTaskAsk(goalRuns.get(task), ask, reviewAskedAt))) return;
       } else if (!inGoalChat && !workspaceReview && !about.some((ref) => {
         if ('task' in ref) return goalRuns.has(ref.task);
         if (!('pr' in ref)) return false;
@@ -136,6 +142,11 @@ export function projectGoalAttention(
       openCards.questions += 1;
     }
     counted.add(message.id);
+    if (inGoalChat) {
+      attention.decisions.push(message.kind === 'action'
+        ? { messageId: message.id, kind: 'approval', title: 'Review approval' }
+        : { messageId: message.id, kind: 'question', title: message.ask.questions[0]!.question });
+    }
   };
   for (const message of decisions) count(message, true);
   for (const message of workspace?.decisions ?? []) count(message, false);

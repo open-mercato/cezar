@@ -37,7 +37,11 @@ import { useChatAway, useChatMyMessages } from '@/components/my-messages/use-cha
 import { ManagerMessageRow } from '@/routes/manager/manager-message'
 import { PrTitlesContext, usePrTitles } from '@/routes/manager/manager-reference'
 import { ReplySelection, useReplyQuoteActions } from '@/routes/task-thread/reply-selection'
+<<<<<<< HEAD
 import { isQuickTasksGoal, messageSkipCard, OPENING_BRIEF_ID_PREFIX, reviewCardMatchesGoal, type AttachmentEntry, type DecideGoalCompletionInput, type ManagerMessage, type ManagerSummary } from '@open-mercato/cezar-api-client'
+=======
+import { messageSkipCard, OPENING_BRIEF_ID_PREFIX, questionKey, reviewCardMatchesGoal, type AttachmentEntry, type DecideGoalCompletionInput, type ManagerMessage, type ManagerSummary } from '@open-mercato/cezar-api-client'
+>>>>>>> 2a35eec (fix(questions): dismiss pinned questions and close stale goal cards (#3106))
 
 import { chatNavItems } from '../chat-nav-items'
 import { NewViewPage, useNewViewPhone } from '../new-view-shell'
@@ -1372,7 +1376,15 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
                   }}
                   onAnswerAsk={answerAsk}
                   onSkipAsk={(decision) => skipDecision(decision)}
+<<<<<<< HEAD
                   onSend={(text) => sendToGoal(text, replying)}
+=======
+                  dismissKey={replying.kind === 'assistant' && replying.ask && replying.askAnswer === undefined && !replying.askClosed
+                    ? questionKey({ kind: 'manager', managerId: manager.id, messageId: replying.id,
+                      ...(goalMessages.some((message) => message.id === replying.id) ? { goalId } : {}) })
+                    : undefined}
+                  onSend={(text, attachments) => sendToGoal(text, replying, undefined, attachments)}
+>>>>>>> 2a35eec (fix(questions): dismiss pinned questions and close stale goal cards (#3106))
                   {...(isGoalCompletion(replying) ? {
                     completion: {
                       openItems: completionOpenItems,
