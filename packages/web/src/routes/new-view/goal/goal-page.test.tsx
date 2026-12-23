@@ -1116,7 +1116,7 @@ describe('Skip sticks (item-cfec0d)', () => {
     mocks.phone = false
     mocks.decisions = [actionMessage(7, { action: { type: 'merge-pr', projectId: 'alpha', number: 41, headSha: HEAD_A } })]
     const view = render(page(client()))
-    fireEvent.click(screen.getByRole('button', { name: /^Skip$/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Skip for now' }))
     await waitFor(() => expect(mocks.skipped).toEqual([{ key: 'merge:ws:alpha#41', head: HEAD_A }]))
     await waitFor(() => expect(document.querySelector('[data-slot="goal-reply"]')).toBeNull())
     view.unmount()
@@ -1424,7 +1424,7 @@ describe('a typed reply holds an incoming question (user, 3 Dec)', () => {
     }
     mocks.decisions = [mergeCard]
     const view = render(page('g1'))
-    const cardInput = () => screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Answer: Propose merge' })
+    const cardInput = () => screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Message the goal' })
     fireEvent.change(cardInput(), { target: { value: 'also verify the webhook logs' } })
     const file = new File(['png-bytes'], 'evidence.png', { type: 'image/png' })
     const fileInput = document.querySelector<HTMLInputElement>('[data-slot="goal-reply-input"] input[type="file"]')!

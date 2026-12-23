@@ -103,7 +103,10 @@ it('paints an action reason’s references as the chat’s chips', async () => {
   managers = [managerFixture({ id: 'shop', name: 'Shop', pendingActions: 1 })]
   messages = { shop: [actionMessage(2, { reason: 'Green after [[pr:alpha/2897]] landed.' })] }
   renderApprovals('/manager/approvals', true, [{ id: 'alpha', name: 'Alpha', repoUrl: 'https://github.com/o/alpha' }])
-  const reason = await screen.findByText((_, element) => element?.tagName === 'P' && element.textContent === 'Green after #2897 landed.')
+  await waitFor(() => expect(document.querySelector('[data-slot="merge-card-sub"]')?.textContent).toBe('Green after #2897 landed.'))
+  fireEvent.click(document.querySelector<HTMLElement>('[data-slot="merge-card-details"]')!)
+  const layer = await waitFor(() => document.querySelector<HTMLElement>('[data-slot="merge-card-details-layer"]')!)
+  const reason = within(layer).getByText((_, element) => element?.tagName === 'P' && element.textContent === 'Green after #2897 landed.')
   expect(reason.querySelector('[data-slot="pr-chip"]')?.getAttribute('href')).toBe('https://github.com/o/alpha/pull/2897')
 })
 
@@ -226,7 +229,7 @@ it('keeps a running decision and its failed result visible after pending count r
     await waitFor(() => expect(document.querySelector('[data-slot="manager-action"][data-status="running"]')).not.toBeNull())
     expect(screen.queryByRole('heading', { name: 'No pending approvals' })).toBeNull()
   } finally { release() }
-  expect(await screen.findByText('Required checks are failing.')).toBeTruthy()
+  expect(await screen.findAllByText('Required checks are failing.')).not.toHaveLength(0)
   expect(document.querySelector('[data-slot="manager-action"][data-status="failed"]')).not.toBeNull()
   expect(screen.getByText('0 pending approvals across all managers')).toBeTruthy()
   expect(decisions).toHaveLength(1)
@@ -265,7 +268,7 @@ it('leaves focus inside an open merge card when its background stale check answe
   const held = new Promise<void>((resolve) => { release = resolve })
   staleCheck = () => held
   renderApprovals()
-  const approve = await screen.findByRole('button', { name: /^Merge$/ })
+  const approve = await screen.findByRole('button', { name: /and merge$/ })
   await waitFor(() => expect(decisions).toEqual([{ manager: 'shop', action: messages.shop![0]!.id, decision: 'dismiss' }]))
   // The keyboard user tabs into the card while the merge-state check is still in flight.
   approve.focus()
@@ -399,11 +402,11 @@ it('lingers a finished card, with its failure reason, for 30 seconds and then sh
   messages = { shop: [actionMessage(2)] }
   onDecision = () => { messages.shop = [actionMessage(2, { status: 'failed', result: 'Required checks are failing.' })] }
   renderApprovals()
-  fireEvent.click(await screen.findByRole('button', { name: /^Merge$/ }))
-  expect(await screen.findByText('Required checks are failing.')).toBeTruthy()
+  fireEvent.click(await screen.findByRole('button', { name: /and merge$/ }))
+  expect(await screen.findAllByText('Required checks are failing.')).not.toHaveLength(0)
   expect(document.querySelector('[data-slot="manager-action"][data-status="failed"]')).not.toBeNull()
   await act(async () => { vi.advanceTimersByTime(29_000) })
-  expect(screen.getByText('Required checks are failing.')).toBeTruthy()
+  expect(screen.getAllByText('Required checks are failing.')).not.toHaveLength(0)
   expect(screen.queryByRole('heading', { name: 'No pending approvals' })).toBeNull()
   await act(async () => { vi.advanceTimersByTime(1_100) })
   expect(document.querySelector('[data-slot="manager-action"]')).toBeNull()
@@ -417,16 +420,16 @@ it('holds a finished card while the pointer is over the list or the reader just 
   messages = { shop: [actionMessage(2)] }
   onDecision = () => { messages.shop = [actionMessage(2, { status: 'failed', result: 'Required checks are failing.' })] }
   renderApprovals()
-  fireEvent.click(await screen.findByRole('button', { name: /^Merge$/ }))
-  expect(await screen.findByText('Required checks are failing.')).toBeTruthy()
+  fireEvent.click(await screen.findByRole('button', { name: /and merge$/ }))
+  expect(await screen.findAllByText('Required checks are failing.')).not.toHaveLength(0)
   const list = document.querySelector<HTMLElement>('[data-slot="approvals-list"]')!
   fireEvent.pointerEnter(list)
   await act(async () => { await vi.advanceTimersByTimeAsync(40_000) })
-  expect(screen.getByText('Required checks are failing.')).toBeTruthy()
+  expect(screen.getAllByText('Required checks are failing.')).not.toHaveLength(0)
   fireEvent.pointerLeave(list)
   fireEvent.scroll(window)
   await act(async () => { await vi.advanceTimersByTimeAsync(2_500) })
-  expect(screen.getByText('Required checks are failing.')).toBeTruthy()
+  expect(screen.getAllByText('Required checks are failing.')).not.toHaveLength(0)
   await act(async () => { await vi.advanceTimersByTimeAsync(600) })
   expect(document.querySelector('[data-slot="approval-slot"][data-leaving]')).not.toBeNull()
   await act(async () => { await vi.advanceTimersByTimeAsync(400) })

@@ -120,26 +120,34 @@ describe('conflictPhase', () => {
   })
 })
 
-describe('merge card with conflicts (design variant A)', () => {
-  it('makes Resolve conflicts the primary action and hides Approve and merge', async () => {
+const sub = () => document.querySelector('[data-slot="merge-card-sub"]')?.textContent ?? ''
+const baseRow = () => document.querySelector('[data-slot="merge-card-status"] [data-row="base"]')?.textContent ?? ''
+const openMethods = () => fireEvent.pointerDown(document.querySelector('[data-slot="goal-merge-method"]')!, { button: 0, ctrlKey: false })
+const whenResolved = async () => { openMethods(); return screen.findByRole('menuitemcheckbox', { name: 'Merge when resolved' }) }
+
+describe('merge card with conflicts (design v-b)', () => {
+  it('makes an orange Resolve conflicts the primary action in place of the merge', async () => {
     api.live = { mergeable: 'conflicting', pushable: true }
     renderCard(merge)
-    expect(screen.getByText(/Conflicts with/).textContent).toBe('Conflicts with main.')
-    expect(screen.queryByRole('button', { name: 'Approve and merge' })).toBeNull()
-    expect(screen.getByText('Approve and merge comes back once the branch merges cleanly.')).toBeTruthy()
-    const box = screen.getByRole('checkbox', { name: /Merge when resolved/ }) as HTMLInputElement
-    expect(box.checked).toBe(false)
+    expect(baseRow()).toContain('Conflicts')
+    expect(screen.queryByRole('button', { name: 'Squash and merge' })).toBeNull()
+    const resolve = screen.getByRole('button', { name: 'Resolve conflicts' })
+    expect(resolve.getAttribute('data-slot')).toBe('goal-merge-resolve')
+    expect(resolve.className).toContain('bg-conflict')
+    expect((await whenResolved()).getAttribute('aria-checked')).toBe('false')
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
     // Skip sits in the same row as Resolve conflicts.
-    expect(screen.getByRole('button', { name: 'Resolve conflicts' }).parentElement?.textContent).toContain('Skip')
-    fireEvent.click(screen.getByRole('button', { name: 'Resolve conflicts' }))
+    expect(document.querySelector('[data-slot="goal-merge-actions"]')?.textContent).toContain('Skip for now')
+    fireEvent.click(resolve)
     await waitFor(() => expect(api.resolve).toHaveBeenCalledWith('ws', 'merge-1', { mergeWhenResolved: false }))
   })
 
   it('sends Merge when resolved with the card’s method when ticked first', async () => {
     api.live = { mergeable: 'conflicting' }
     renderCard(merge)
-    fireEvent.click(screen.getByRole('checkbox', { name: /Merge when resolved/ }))
+    fireEvent.click(await whenResolved())
     expect(api.resolve).not.toHaveBeenCalled()
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
     fireEvent.click(screen.getByRole('button', { name: 'Resolve conflicts' }))
     await waitFor(() => expect(api.resolve).toHaveBeenCalledWith('ws', 'merge-1', { mergeWhenResolved: true, method: 'squash' }))
   })
@@ -147,50 +155,37 @@ describe('merge card with conflicts (design variant A)', () => {
   it('shows a calm working line with the task while it resolves, and polls GitHub', () => {
     api.live = { mergeable: 'conflicting' }
     renderCard(resolving())
-    expect(document.querySelector('[data-slot="goal-merge-resolving"]')?.textContent).toContain('Resolving conflicts…')
+    expect(sub()).toContain('Resolving conflicts')
     expect(screen.getByRole('link', { name: /the task/ }).getAttribute('href')).toContain('/r1')
+    expect(screen.getByRole('button', { name: 'Resolving…' })).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Resolve conflicts' })).toBeNull()
-    expect(screen.queryByRole('button', { name: 'Approve and merge' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Squash and merge' })).toBeNull()
     expect(api.everyMs).toContain(30_000)
   })
 
-  it('stores a Merge when resolved change made while it resolves', async () => {
-    api.live = { mergeable: 'conflicting' }
-    renderCard(resolving())
-    fireEvent.click(screen.getByRole('checkbox', { name: /Merge when resolved/ }))
-    await waitFor(() => expect(api.resolve).toHaveBeenCalledWith('ws', 'merge-1', { optionsOnly: true, mergeWhenResolved: true, method: 'squash' }))
-  })
-
-  it('returns to the merge row with a green line once resolved', () => {
+  it('returns to the merge with a green line once resolved', () => {
     api.live = { mergeable: 'mergeable' }
     renderCard(resolving({ resolvedAt: '2026-12-04T08:20:00.000Z' }))
-    expect(document.querySelector('[data-slot="goal-merge-resolved"]')?.textContent).toBe('✓Conflicts resolved — the branch merges cleanly.')
-    expect(screen.getByRole('button', { name: 'Approve and merge' })).toBeTruthy()
+    expect(sub()).toBe('Conflicts resolved — the branch merges cleanly.')
+    expect(screen.getByRole('button', { name: 'Squash and merge' })).toBeTruthy()
   })
 
-  it('says it merges by itself when Merge when resolved is on', () => {
-    api.live = { mergeable: 'mergeable' }
-    renderCard(resolving({ resolvedAt: '2026-12-04T08:20:00.000Z', mergeWhenResolved: true }))
-    expect(document.querySelector('[data-slot="goal-merge-resolved"]')?.textContent).toContain('Merges as you once its checks pass.')
-    expect(screen.queryByRole('button', { name: 'Approve and merge' })).toBeNull()
-  })
-
-  it('still offers Don’t merge, Skip and the box while it waits to merge by itself', async () => {
+  it('says it merges by itself when Merge when resolved is on, and offers to cancel it', async () => {
     api.live = { mergeable: 'mergeable' }
     const { onDecide } = renderCard(resolving({ resolvedAt: '2026-12-04T08:20:00.000Z', mergeWhenResolved: true, method: 'squash' }))
-    expect(screen.getAllByRole('button', { name: 'Skip' })).toHaveLength(1)
-    const box = screen.getByRole('checkbox', { name: /Merge when resolved/ }) as HTMLInputElement
-    expect(box.checked).toBe(true)
-    fireEvent.click(box)
+    expect(sub()).toContain('Merges as you once its checks pass.')
+    expect(screen.queryByRole('button', { name: 'Squash and merge' })).toBeNull()
+    expect(screen.getAllByRole('button', { name: 'Skip for now' })).toHaveLength(1)
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel auto-merge' }))
     await waitFor(() => expect(api.resolve).toHaveBeenCalledWith('ws', 'merge-1', { optionsOnly: true, mergeWhenResolved: false }))
     fireEvent.click(screen.getByRole('button', { name: 'Don’t merge' }))
     expect(onDecide).toHaveBeenCalledWith('merge-1', 'reject', undefined)
   })
 
-  it('gives the merge row back when a moved head or a refusal holds the merge', () => {
+  it('gives the merge back when a moved head or a refusal holds the merge', () => {
     api.live = { mergeable: 'mergeable' }
     renderCard({ ...resolving({ resolvedAt: '2026-12-04T08:20:00.000Z', mergeWhenResolved: true }), autoMergeHeld: true } as unknown as Decision)
-    expect(screen.getByRole('button', { name: 'Approve and merge' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Squash and merge' })).toBeTruthy()
     cleanup()
     renderCard({ ...resolving({ resolvedAt: '2026-12-04T08:20:00.000Z' }), mergeError: { reason: 'Blocked by a rule', at: '2026-12-04T08:25:00.000Z' } } as unknown as Decision)
     expect(screen.getByRole('button', { name: 'Retry merge' })).toBeTruthy()
@@ -203,17 +198,16 @@ describe('merge card with conflicts (design variant A)', () => {
     expect(screen.queryByRole('button', { name: 'Retry merge' })).toBeNull()
   })
 
-  it('shows Skip exactly once on an ordinary merge card', () => {
+  it('shows Skip for now exactly once on an ordinary merge card', () => {
     api.live = { mergeable: 'mergeable' }
     renderCard(merge)
-    expect(screen.getAllByRole('button', { name: 'Skip' })).toHaveLength(1)
+    expect(screen.getAllByRole('button', { name: 'Skip for now' })).toHaveLength(1)
   })
 
-  it('shows why it failed with Try again and the task', async () => {
+  it('shows why it failed with Try again', async () => {
     api.live = { mergeable: 'conflicting' }
     renderCard(resolving({ failed: { reason: 'the task failed', at: '2026-12-04T08:30:00.000Z' } }))
-    expect(document.querySelector('[data-slot="goal-merge-resolve-failed"]')?.textContent).toContain('Couldn’t resolve: the task failed.')
-    expect(screen.getByRole('link', { name: 'Open the task' })).toBeTruthy()
+    expect(sub()).toContain('Couldn’t resolve: the task failed')
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
     await waitFor(() => expect(api.resolve).toHaveBeenCalledWith('ws', 'merge-1', { mergeWhenResolved: false }))
   })
@@ -221,28 +215,30 @@ describe('merge card with conflicts (design variant A)', () => {
   it('turns Merge when resolved off on Try again when the user unticks it', async () => {
     api.live = { mergeable: 'conflicting' }
     renderCard(resolving({ mergeWhenResolved: true, method: 'squash', failed: { reason: 'the task failed', at: '2026-12-04T08:30:00.000Z' } }))
-    const box = screen.getByRole('checkbox', { name: /Merge when resolved/ }) as HTMLInputElement
-    expect(box.checked).toBe(true)
+    const box = await whenResolved()
+    expect(box.getAttribute('aria-checked')).toBe('true')
     fireEvent.click(box)
     expect(api.resolve).not.toHaveBeenCalled()
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
     await waitFor(() => expect(api.resolve).toHaveBeenCalledWith('ws', 'merge-1', { mergeWhenResolved: false }))
   })
 
-  it('offers no button for a fork it cannot push to', () => {
+  it('sends a fork it cannot push to to GitHub, with no Resolve conflicts', () => {
     api.live = { mergeable: 'conflicting', pushable: false }
     const { onDecide } = renderCard(merge)
-    expect(document.querySelector('[data-slot="goal-merge-fork-note"]')?.textContent).toContain('its author must resolve them')
+    expect(sub()).toContain('its author must resolve the conflicts')
     expect(screen.queryByRole('button', { name: 'Resolve conflicts' })).toBeNull()
-    expect(screen.queryByRole('button', { name: 'Approve and merge' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Squash and merge' })).toBeNull()
+    expect(document.querySelector('[data-slot="goal-merge-github"]')?.getAttribute('href')).toBe('https://github.com/example-org/demo/pull/42')
     fireEvent.click(screen.getByRole('button', { name: 'Don’t merge' }))
     expect(onDecide).toHaveBeenCalledWith('merge-1', 'reject', undefined)
   })
 
-  it('keeps the ordinary merge row while GitHub has not answered', () => {
+  it('keeps the ordinary merge while GitHub has not answered', () => {
     renderCard(merge)
-    expect(screen.getByRole('button', { name: 'Approve and merge' })).toBeTruthy()
-    expect(document.querySelector('[data-slot="goal-merge-conflicts"]')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Squash and merge' })).toBeTruthy()
+    expect(baseRow()).not.toContain('Conflicts')
   })
 })
 
@@ -279,9 +275,8 @@ describe('merge card follows the PR chip’s live state', () => {
     api.chip = chip('checks-pending', false, 2_000)
     rerender()
     expect(screen.queryByRole('button', { name: 'Resolve conflicts' })).toBeNull()
-    expect(screen.queryByText(/Conflicts with/)).toBeNull()
-    expect(screen.queryByRole('checkbox', { name: /Merge when resolved/ })).toBeNull()
-    const approve = screen.getByRole('button', { name: 'Approve and merge' }) as HTMLButtonElement
+    expect(baseRow()).not.toContain('Conflicts')
+        const approve = screen.getByRole('button', { name: 'Squash and merge' }) as HTMLButtonElement
     // The card's method still preselects, so it can merge at once.
     expect(approve.disabled).toBe(false)
     expect(api.refresh).toHaveBeenCalledTimes(1)
@@ -292,12 +287,12 @@ describe('merge card follows the PR chip’s live state', () => {
     api.live = { mergeable: 'mergeable', pushable: true }
     api.chip = chip('checks-pending', false, 500)
     const { rerender } = renderCard(merge)
-    expect(screen.getByRole('button', { name: 'Approve and merge' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Squash and merge' })).toBeTruthy()
     api.chip = chip('checks-pending', true, 2_000)
     rerender()
-    expect(screen.getByText(/Conflicts with/).textContent).toBe('Conflicts with main.')
+    expect(baseRow()).toContain('Conflicts')
     expect(screen.getByRole('button', { name: 'Resolve conflicts' })).toBeTruthy()
-    expect(screen.queryByRole('button', { name: 'Approve and merge' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Squash and merge' })).toBeNull()
     expect(api.refresh).toHaveBeenCalledTimes(1)
   })
 
@@ -305,11 +300,11 @@ describe('merge card follows the PR chip’s live state', () => {
     api.live = { mergeable: 'mergeable' }
     api.chip = chip('checks-pending', false, 500)
     const { rerender } = renderCard(merge)
-    expect(screen.getByRole('button', { name: 'Approve and merge' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Squash and merge' })).toBeTruthy()
     api.chip = chip('ready', false, 2_000)
     rerender()
-    expect(screen.getByRole('button', { name: 'Approve and merge' })).toBeTruthy()
-    expect(document.querySelector('[data-slot="goal-merge-conflicts"]')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Squash and merge' })).toBeTruthy()
+    expect(baseRow()).not.toContain('Conflicts')
     expect(api.refresh).toHaveBeenCalledTimes(1)
   })
 
@@ -319,7 +314,7 @@ describe('merge card follows the PR chip’s live state', () => {
     const { rerender } = renderCard(merge)
     api.chip = chip('checks-pending', false, 2_000)
     rerender()
-    expect(screen.getByRole('button', { name: 'Approve and merge' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Squash and merge' })).toBeTruthy()
     // The fresh read says the base moved again.
     api.live = { mergeable: 'conflicting', pushable: true }
     api.liveAt = 3_000
@@ -344,8 +339,8 @@ describe('merge card follows the PR chip’s live state', () => {
       api.live = live
       renderCard(merge)
       expect(screen.queryByRole('button', { name: 'Resolve conflicts' })).toBeNull()
-      expect(screen.queryByText(/Conflicts with/)).toBeNull()
-      expect(screen.getByRole('button', { name: 'Approve and merge' })).toBeTruthy()
+      expect(baseRow()).not.toContain('Conflicts')
+      expect(screen.getByRole('button', { name: 'Squash and merge' })).toBeTruthy()
       cleanup()
     }
   })
@@ -355,8 +350,8 @@ describe('merge card follows the PR chip’s live state', () => {
     api.liveAt = Date.parse(resolvedAt) - 60_000
     api.chip = chip('checks-pending', true, Date.parse(resolvedAt) - 1_000)
     renderCard(resolving({ resolvedAt }))
-    expect(document.querySelector('[data-slot="goal-merge-resolved"]')).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'Approve and merge' })).toBeTruthy()
+    expect(sub()).toBe('Conflicts resolved — the branch merges cleanly.')
+    expect(screen.getByRole('button', { name: 'Squash and merge' })).toBeTruthy()
   })
 
   it('asks again when the chip sees a conflict after the resolve', () => {
@@ -371,14 +366,14 @@ describe('merge card follows the PR chip’s live state', () => {
     api.live = { mergeable: 'conflicting' }
     api.chip = chip('checks-failing', true, 500)
     const { rerender } = renderCard(resolving())
-    expect(document.querySelector('[data-slot="goal-merge-resolving"]')).toBeTruthy()
+    expect(sub()).toContain('Resolving conflicts')
     // The chip sees it clear first: still resolving until the merge state confirms.
     api.chip = chip('checks-pending', false, 2_000)
     rerender()
-    expect(document.querySelector('[data-slot="goal-merge-resolving"]')).toBeTruthy()
+    expect(sub()).toContain('Resolving conflicts')
     api.live = { mergeable: 'mergeable' }
     api.liveAt = 3_000
     rerender()
-    expect(document.querySelector('[data-slot="goal-merge-resolved"]')).toBeTruthy()
+    expect(sub()).toBe('Conflicts resolved — the branch merges cleanly.')
   })
 })

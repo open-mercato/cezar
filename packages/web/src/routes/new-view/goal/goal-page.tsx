@@ -6,6 +6,7 @@ import { Link, useLocation, useNavigate, useParams } from 'react-router'
 import { ApiError } from '@/api/client'
 import { goalQueryKeys, useGoals } from '@/api/goals'
 import { managerKeys, sendManagerMessage } from '@/api/managers'
+import { inlineReferenceText } from '@/lib/managers'
 import {
   beginOutboxSend,
   goalThreadKey,
@@ -91,7 +92,8 @@ import { scheduleLine } from './goal-routine-model'
 import { GoalReplyBox, isHandoffDecision, isMergeDecision, MergeLine, useGoalDecisions, type Decision } from './goal-reply'
 import { SkippedCardsLink, skippedRows, useSkippedDecisions, type SkippedRow } from './skipped-cards'
 import { GoalHandoffs, HandedFromLine } from './goal-handoff'
-import { AskedLine, cardReplyAccepts, GoalReplyLine, GoalReviewReceipt } from './goal-reply-line'
+import { AskedLine, cardReplyAccepts, decisionQuestion, GoalReplyLine, GoalReviewReceipt } from './goal-reply-line'
+import type { StackEntry } from '@/routes/merge-card/merge-card-model'
 import { useQuestionCursor } from './question-nav'
 import { chatMessageHash, highlightChatMessage, SEEK_CHAT_MESSAGE, seekChatMessage } from './chat-message-href'
 import { useSeekGoalMessage } from './goal-message-seek'
@@ -142,6 +144,13 @@ export const mergeRunning = (decision: Decision): boolean => decision.kind === '
  * The reply line's pager over the cards on show. A merge being run is shown, not counted (it is no
  * longer a question): its line says how many still wait instead, and ‹ › reach every card on show (#2763).
  */
+/** The open cards as the merge card's dots and grouped list read them. */
+export function stackEntries(shown: readonly Decision[]): StackEntry[] {
+  return shown.map((entry) => (entry.kind === 'action' && entry.action.type === 'merge-pr'
+    ? { id: entry.id, kind: 'merge', projectId: entry.action.projectId, number: entry.action.number, title: entry.action.title }
+    : { id: entry.id, kind: 'other', label: inlineReferenceText(decisionQuestion(entry)) }))
+}
+
 export function replyPager(shown: readonly Decision[], index: number, answered: number) {
   const counted = shown.filter((entry) => !mergeRunning(entry)).length
   const current = shown[index]
@@ -1534,6 +1543,9 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
                   {...(inQuestionStack ? { position: 1, total: 1, movable: false } : replyPager(shown, cursor.index, answered))}
                   onPrev={inQuestionStack ? undefined : cursor.prev}
                   onNext={inQuestionStack ? undefined : cursor.next}
+                  onJump={inQuestionStack ? undefined : cursor.goTo}
+                  stack={inQuestionStack ? undefined : stackEntries(shown)}
+                  onChat={(text, attachments) => sendToGoal(text, undefined, undefined, attachments)}
                   tasks={tasks}
                   ownerId={manager.id}
                   onDecide={decide}
