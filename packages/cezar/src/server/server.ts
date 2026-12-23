@@ -558,8 +558,9 @@ import { pickerScript } from './preview/picker-script.ts';
 import { createSocketHub, type SocketHub, type WsUpgradeVerdict } from './ws.ts';
 import { applyKeepAlive } from './keep-alive.ts';
 import { browseDirectory, isInsideBrowseRoot, isLexicallyInsideBrowseRoot, resolveBrowseRoot } from './fs-browse.ts';
-import { detectCodeHost, dryRunForge, FORGE_REF_STATUS_MAX, forgetForgeListCache, forgetForgeProject, ForgePrNotFoundError, forgeReads, forgeReviews, forgeStatuses, forgeTasks, parseRemote, refNumberFromUrl, resolveForge, type ForgeAvailability } from './forge/index.ts';
+import { detectCodeHost, dryRunForge, FORGE_REF_STATUS_MAX, forgetForgeListCache, forgetForgeProject, ForgePrNotFoundError, forgeReads, forgeReadsForProject, forgeReviews, forgeStatuses, forgeTasks, parseRemote, refNumberFromUrl, resolveForge, type ForgeAvailability } from './forge/index.ts';
 import { forgeSettingOf, githubHostFor } from '../workspace/forge-setting.ts';
+import { forgeHosts } from '../workspace/forge-hosts.ts';
 import { createDryRunGitlabLogin, createGitlabLogin, type GitlabLogin } from './forge/gitlab/login.ts';
 import { checkGitlab, clearGitlabChecks } from './forge/gitlab/probe.ts';
 import { clearGitlabReads } from './forge/gitlab/reads.ts';
@@ -4158,7 +4159,7 @@ export function createAppParts(deps: ServerDeps) {
       }
       if (!known) return c.json({ error: `unknown project: ${id}` }, 404);
       // Choosing what cezar detects anyway is not an override: nothing is stored.
-      const detected = forge && forge.kind !== 'none' ? detectCodeHost((await getRepoInfo(known.root, { allowUnborn: true }))?.remote).detected : null;
+      const { remote, detected } = detectCodeHost(forge ? (await getRepoInfo(known.root, { allowUnborn: true }))?.remote : undefined);
       const override = forge && forge.kind !== 'none' && forge.kind === detected?.kind && forge.host === detected.host ? null : forge;
 
       let updated: WorkspaceProject | undefined;
@@ -4201,6 +4202,7 @@ export function createAppParts(deps: ServerDeps) {
       // `PUT /api/workspace/config` fires for a workspace-cap change.
       await deps.semaphore?.refresh();
       if (forge !== undefined) {
+        if (forge && remote && (!detected || detected.via === 'choice')) await forgeHosts.remember(remote.host, forge);
         healthCache = undefined; // health names the boot project's code host
         forgetForgeProject(known.root);
         workspaceEvents.emit('project-updated', { id });
@@ -9181,6 +9183,29 @@ export function createAppParts(deps: ServerDeps) {
       return c.json(result, 200);
     });
 
+  const pendingHostUpdates = new Set<string>();
+  const projectCodeHost = async ({ root, id }: Pick<ProjectContext, 'root' | 'id'>, refresh = false) => {
+    const info = detectCodeHost((await getRepoInfo(root, { allowUnborn: true }))?.remote);
+    const setting = forgeSettingOf(root) ?? null;
+    if (!info.remote || setting) return { ...info, setting };
+    const { host } = info.remote;
+    const pending = forgeHosts.check(host, refresh);
+    const key = `${id}\0${host}`;
+    if (pending && !pendingHostUpdates.has(key)) {
+      pendingHostUpdates.add(key);
+      void pending.then(() => {
+        const after = forgeHosts.detect(host);
+        if (after?.kind !== info.detected?.kind || after?.host !== info.detected?.host) {
+          healthCache = undefined;
+          forgetForgeProject(root);
+          workspaceEvents.emit('project-updated', { id });
+        }
+      }).finally(() => pendingHostUpdates.delete(key));
+    }
+    const detectedNone = !info.detected && forgeHosts.isNeither(host);
+    const question = capabilities().singleProject ? undefined : forgeHosts.question(host);
+    return { ...info, setting, ...(detectedNone ? { detectedNone: true as const } : {}), ...(question ? { question } : {}) };
+  };
   const codeHostLoginBody = (state: CodeHostLoginState): CodeHostLoginState => state;
   // Same rule as `/github/login`: it changes a sign-in on the computer cezar runs on.
   const codeHostLoginRefusal = () =>
@@ -9190,15 +9215,14 @@ export function createAppParts(deps: ServerDeps) {
         ? { error: 'Sign in to GitLab on the machine hosting cezar: run glab auth login there.' }
         : null;
   const codeHostRoutes = new Hono<ProjectApiEnv>()
-    .get('/code-host', async (c) => {
-      const { root } = c.get('project');
-      return c.json({ ...detectCodeHost((await getRepoInfo(root, { allowUnborn: true }))?.remote), setting: forgeSettingOf(root) ?? null });
-    })
+    .get('/code-host', async (c) => c.json(await projectCodeHost(c.get('project'))))
+    .post('/code-host/detect', async (c) => c.json(await projectCodeHost(c.get('project'), true)))
     // A POST, so the origin guard covers it: it runs `glab` against the server the caller names.
     .post('/code-host/check', jsonZodValidator(codeHostCheckInputSchema), async (c) => {
       const { root } = c.get('project');
       const { host, refresh } = c.req.valid('json');
       const saved = forgeSettingOf(root);
+      if (refresh && !saved) await projectCodeHost(c.get('project'), true);
       return c.json(await checkGitlab({ root, host, refresh, trusted: saved?.kind === 'gitlab' ? [saved.host] : [] }));
     })
     .post('/code-host/login', jsonZodValidator(codeHostLoginInputSchema), async (c) => {
@@ -9226,7 +9250,7 @@ export function createAppParts(deps: ServerDeps) {
     .post('/github/asset', jsonZodValidator(githubAssetInputSchema), async (c) => {
       c.header('Cache-Control', 'no-store');
       c.header('X-Content-Type-Options', 'nosniff');
-      return c.json(await forgeReads(c.get('project').root).asset(c.req.valid('json').url));
+      return c.json(await (await forgeReadsForProject(c.get('project').root)).asset(c.req.valid('json').url));
     })
     .get(
       '/github',
@@ -9237,7 +9261,7 @@ export function createAppParts(deps: ServerDeps) {
         const { root: repoRoot } = c.get('project');
         const query = c.req.valid('query');
         const limit = Number.parseInt(query.limit ?? '', 10);
-        return c.json(await forgeReads(repoRoot).listItems({
+        return c.json(await (await forgeReadsForProject(repoRoot)).listItems({
           refresh: query.refresh === '1',
           limit: Number.isFinite(limit) ? limit : 50,
           cursors: {
@@ -9258,7 +9282,7 @@ export function createAppParts(deps: ServerDeps) {
       });
       if (!parsed.success) return c.json({ error: 'invalid kind or number' }, 400);
       return c.json(
-        await forgeReads(repoRoot).comments(parsed.data.kind, parsed.data.number, { refresh: c.req.valid('query').refresh === '1' }),
+        await (await forgeReadsForProject(repoRoot)).comments(parsed.data.kind, parsed.data.number, { refresh: c.req.valid('query').refresh === '1' }),
       );
     })
 
@@ -9280,7 +9304,7 @@ export function createAppParts(deps: ServerDeps) {
         if (!Number.isInteger(n) || n <= 0 || String(n) !== part) return c.json({ error: 'invalid prs query' }, 400);
         numbers.push(n);
       }
-      return c.json(await forgeReads(repoRoot).prChecks(numbers));
+      return c.json(await (await forgeReadsForProject(repoRoot)).prChecks(numbers));
     })
 
     // Search across ALL states (#730). Additive sibling of `/github`, which lists the OPEN set
@@ -9301,7 +9325,7 @@ export function createAppParts(deps: ServerDeps) {
       async (c) => {
         const { root: repoRoot } = c.get('project');
         const { kind, q, limit } = c.req.valid('query');
-        return c.json(await forgeReads(repoRoot).searchItems(kind, q, { limit }));
+        return c.json(await (await forgeReadsForProject(repoRoot)).searchItems(kind, q, { limit }));
       },
     )
 
@@ -9322,7 +9346,7 @@ export function createAppParts(deps: ServerDeps) {
         if (parsedPrs.length === 0 && parsedIssues.length === 0) {
           return c.json({ error: 'missing prs or issues query' }, 400);
         }
-        return c.json(await forgeReads(repoRoot).refStatuses({ prs: parsedPrs, issues: parsedIssues }));
+        return c.json(await (await forgeReadsForProject(repoRoot)).refStatuses({ prs: parsedPrs, issues: parsedIssues }));
       },
     )
 
@@ -9402,7 +9426,7 @@ export function createAppParts(deps: ServerDeps) {
         const parsed = { data: c.req.valid('param') };
         try {
           return c.json(
-            await forgeReads(repoRoot).prDiff(parsed.data.number, { refresh: c.req.valid('query').refresh === '1' }),
+            await (await forgeReadsForProject(repoRoot)).prDiff(parsed.data.number, { refresh: c.req.valid('query').refresh === '1' }),
           );
         } catch (err) {
           if (err instanceof ForgePrNotFoundError) return c.json({ error: err.message }, 404);
@@ -10971,7 +10995,7 @@ export function createAppParts(deps: ServerDeps) {
     emit: (event, data) => workspaceEvents.emit(event, data),
     projects: workspaceProjectSources,
     github: {
-      list: (root) => forgeReads(root).listItems({ limit: 30 }),
+      list: async (root) => (await forgeReadsForProject(root)).listItems({ limit: 30 }),
       refStatus: (root, prs, checkedAfter) => forgeReads(root).refStatuses({ prs: prs.slice(0, FORGE_REF_STATUS_MAX), issues: [] }, { checkedAfter }),
     },
     workPullRequest: (root, number) => forgeTasks(root).prRoutingInfo(number),

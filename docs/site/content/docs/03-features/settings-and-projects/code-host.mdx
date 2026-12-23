@@ -10,7 +10,7 @@ sources:
   - label: "Implementation"
     path: packages/web/src/routes/settings/code-host.tsx
 ---
-Cezar reads a project's code host from its git remote. Set it yourself only when your server's address does not say what runs on it.
+Cezar detects the code host from the git remote, from your local `gh` and `glab` settings, or by asking the server once in the background. If the answer is unclear, the project's Now page asks what runs on that server. Projects on the same server can reuse your answer.
 
 ## Where to find it
 
@@ -20,9 +20,9 @@ Project settings → General → Code host
 
 1. Select **Change** or **Choose** next to Code host.
 2. Pick GitLab, GitHub Enterprise or None. For your own server, enter its address.
-3. For GitLab, check the sign-in line. If `glab` is missing or signed out, Cezar shows the command to run. Select **Check again** after you run it.
+3. For GitLab, check the sign-in line. If `glab` is missing, Cezar shows the install command. On a local cockpit, **Sign in with glab** starts sign-in. If you sign in on the host computer, select **Check again** afterwards.
 4. Save.
 
 Cezar signs in to GitLab through `glab`, GitLab's own command line tool, on the computer that runs Cezar. It never stores a token. A `GITLAB_TOKEN` in the environment goes only to the server in `GITLAB_HOST`, or to the project's own server when `GITLAB_HOST` is not set, and to a server you saved.
 
-> **Good to know**: GitLab is a preview. Issues and merge requests are not shown yet, and creating a merge request from Cezar is not available. Commits, diffs and pushing work as in any project.
+> **GitLab preview:** Browse issues, merge requests, conversations, and changed files in Cezar. Open GitLab to create or merge a merge request. Commits, diffs and pushing work as in any project.

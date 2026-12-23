@@ -67,6 +67,43 @@ describe('the Code host routes', () => {
     expect(await read()).toEqual({ ...detected, setting: GITLAB });
   });
 
+  it('uses the GitLab read driver for a changed remote and drops an equivalent override', async () => {
+    const app = createApp(deps());
+    execFileSync('git', ['remote', 'set-url', 'origin', 'git@gitlab.com:acme/platform/widget.git'], { cwd: root });
+    const read = async () => (await (await apiRequest(app, '/api/v1/code-host')).json()) as CodeHostResponse;
+    expect(await (await apiRequest(app, '/api/v1/github')).json()).toMatchObject({
+      available: true, prs: expect.arrayContaining([expect.objectContaining({ url: expect.stringContaining('/-/merge_requests/') })]),
+    });
+    expect(await read()).toEqual({
+      remote: { host: 'gitlab.com', path: 'acme/platform/widget' },
+      detected: { kind: 'gitlab', host: 'gitlab.com', via: 'remote' },
+      setting: null,
+    });
+    expect((await apiRequest(app, `/api/v1/projects/${id}`, json('PATCH', { forge: { kind: 'gitlab', host: 'gitlab.com' } }))).status).toBe(200);
+    expect((await read()).setting).toBeNull();
+  });
+
+  it('asks about an unknown remote once and reuses the saved answer for that host', async () => {
+    execFileSync('git', ['remote', 'set-url', 'origin', 'git@unrecognised.example.test:acme/widget.git'], { cwd: root });
+    const app = createApp(deps());
+    const read = async () => (await (await apiRequest(app, '/api/v1/code-host')).json()) as CodeHostResponse;
+    expect((await read()).question).toBe('ask');
+    expect((await apiRequest(app, `/api/v1/projects/${id}`, json('PATCH', { forge: { kind: 'none' } }))).status).toBe(200);
+    expect(await read()).toMatchObject({ setting: { kind: 'none' } });
+    expect((await read()).question).toBeUndefined();
+    const other = mkdtempSync(join(dir, 'other-'));
+    execFileSync('git', ['init', '-q'], { cwd: other });
+    execFileSync('git', ['remote', 'add', 'origin', 'git@unrecognised.example.test:acme/other.git'], { cwd: other });
+    const otherStore = RunStore.open(join(other, '.ai/cezar'));
+    try {
+      const otherApp = createApp({ ...deps(), repoRoot: other, store: otherStore });
+      const info = await (await apiRequest(otherApp, '/api/v1/code-host')).json() as CodeHostResponse;
+      expect(info).toEqual({ remote: { host: 'unrecognised.example.test', path: 'acme/other' }, detected: null, setting: null, detectedNone: true });
+    } finally {
+      otherStore.flush();
+    }
+  });
+
   it('check refuses what is not a server name, and asks nobody', async () => {
     const app = createApp(deps());
     for (const host of ['', 'not a server', 'https://git.example.com', 'git.example.com/acme', '-x', 'git.example.com;id', '$(id)']) {

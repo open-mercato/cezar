@@ -4,6 +4,7 @@ import { forgeSettingSchema, type ForgeSetting } from '@open-mercato/cezar-contr
 import { WORKTREES_DIR } from '../git-worktree.ts';
 import { isGithubHost } from '../github-hosts.ts';
 import { workspaceConfigPath } from '../paths.ts';
+import { forgeHosts } from './forge-hosts.ts';
 
 /**
  * The user's Code host setting for a project root, read synchronously because the forge resolvers
@@ -70,6 +71,7 @@ export function forgeSettingOf(root: string): ForgeSetting | undefined {
 export function isKnownGithubHost(host: string | undefined): boolean {
   if (isGithubHost(host)) return true;
   const wanted = host?.toLowerCase();
+  if (wanted && forgeHosts.detect(wanted)?.kind === 'github') return true;
   for (const setting of settings().values()) if (setting.kind === 'github' && setting.host === wanted) return true;
   return false;
 }
@@ -78,5 +80,6 @@ export function isKnownGithubHost(host: string | undefined): boolean {
 export function githubHostFor(root: string, remoteHost: string): string | null {
   const setting = forgeSettingOf(root);
   if (setting) return setting.kind === 'github' ? setting.host : null;
-  return isGithubHost(remoteHost) ? remoteHost : null;
+  const detected = forgeHosts.detect(remoteHost);
+  return detected?.kind === 'github' ? detected.host : null;
 }

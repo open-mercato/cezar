@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { forgeSettingOf } from '../../../workspace/forge-setting.ts';
 import { getRepoInfo } from '../../git.ts';
 import { boundPrDiff, PR_DIFF_FILE_CAP } from '../pr-diff.ts';
 import { closedReads } from '../closed.ts';
@@ -128,7 +129,8 @@ interface Project {
 async function openProject(root: string, host: string): Promise<Project> {
   const repo = await gitlabProject(root, (await getRepoInfo(root, { allowUnborn: true }))?.remote, host);
   if ('ok' in repo) throw new GitlabUnavailable(repo.text);
-  const { env, tokenVar } = glabEnv(host, repo.host, [host]);
+  const saved = forgeSettingOf(root);
+  const { env, tokenVar } = glabEnv(host, repo.host, saved?.kind === 'gitlab' ? [saved.host] : []);
   return {
     host,
     path: repo.path,

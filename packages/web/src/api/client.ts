@@ -2288,6 +2288,13 @@ export async function getCodeHost(opts?: ReadOptions): Promise<CodeHostResponse>
   )
 }
 
+export async function redetectCodeHost(): Promise<CodeHostResponse> {
+  return unwrap(
+    await cez.api.v1.p[':projectId']['code-host'].detect.$post({ param: { projectId: queryScope() } }),
+    '/code-host/detect',
+  )
+}
+
 /** Can cezar read this project on that GitLab server? Cached by the server unless `refresh`. */
 export async function checkCodeHost(input: CodeHostCheckInput, opts?: ReadOptions): Promise<CodeHostCheck> {
   return unwrap(
