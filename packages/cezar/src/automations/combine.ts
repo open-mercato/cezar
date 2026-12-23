@@ -197,7 +197,7 @@ export async function combineRoutines(routineIds: readonly string[], script: 'te
 }
 
 /** Point an original at the routine that replaced it; one retry on a revision race. */
-function markReplaced(
+export function markReplaced(
   store: AutomationStore,
   id: string,
   replacedBy: { projectId: string; automationId: string },

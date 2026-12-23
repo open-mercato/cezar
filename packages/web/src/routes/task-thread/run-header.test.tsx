@@ -25,6 +25,10 @@ import {
 } from './run-actions'
 import { __resetGitStepFlights } from '../task-git/run-git-step'
 
+/** A sign-in park: the wait that still needs the user (a turn-end park is off, `isOffPark`). */
+const SIGN_IN = { kind: 'auth' as const, provider: 'claude' as const, profileId: 'main', at: '2026-07-14T05:00:00.000Z' }
+
+
 beforeEach(() => {
   // Radix's tooltip arrow measures itself with a ResizeObserver; jsdom has no layout observer.
   vi.stubGlobal(
@@ -2578,7 +2582,7 @@ describe('dispatch lines', () => {
         jsonResponse([
           ...kids('many', 8, 'done'),
           ...kids('many-run', 2), // a different parent: not this run's children, not in the tally
-          run('waiting', { id: 'many-ask', titleSummary: 'Asks', dispatch: { rootRunId: 'many', parentRunId: 'many' } }),
+          run('review', { id: 'many-ask', titleSummary: 'Asks', dispatch: { rootRunId: 'many', parentRunId: 'many' } }),
         ]),
     })
     renderHeader(run('running', { id: 'many', dispatch: { rootRunId: 'many' } }))
@@ -2589,9 +2593,9 @@ describe('dispatch lines', () => {
     expect(childList()).toBeNull()
     const summary = toggle().textContent ?? ''
     expect(summary).toContain('9')
-    // Attention order: the child that stopped to ask is read before the done pile.
-    expect(summary.indexOf('needs you')).toBeGreaterThan(-1)
-    expect(summary.indexOf('needs you')).toBeLessThan(summary.indexOf('done'))
+    // Attention order: the child waiting on a review is read before the done pile.
+    expect(summary.indexOf('needs review')).toBeGreaterThan(-1)
+    expect(summary.indexOf('needs review')).toBeLessThan(summary.indexOf('done'))
     expect(summary).toContain('8')
   })
 

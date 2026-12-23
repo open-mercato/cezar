@@ -259,7 +259,8 @@ export function prepareAutomationRoutes(
         const prepare = automation.prepare;
         const ref = prepare?.cwd === 'worktree' ? await scriptBaseRef(project) : undefined;
         const files = prepare ? await prepareFilesNow(prepare, project.root, ref) : [];
-        const others = prepare ? (automation.projects ?? []).filter((id) => id !== project.id) : [];
+        // A one-run routine's script runs only here: its other repos have no files to review.
+        const others = prepare && prepare.runsIn !== 'once' ? (automation.projects ?? []).filter((id) => id !== project.id) : [];
         if (!others.length) return c.json({ files });
         // Every covered project's files are shown before one approval pins them all.
         const projects = await Promise.all(others.map(async (projectId) => {

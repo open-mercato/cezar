@@ -20,6 +20,9 @@ vi.mock('../core/backend-detect.ts', () => ({ detectEnvironment: async () => [] 
 const DAY = 24 * 60 * 60_000;
 
 // Needs you triage (spec 2026-11-23-needs-you-triage): the override routes, end to end.
+/** A sign-in park: the wait that still needs the user (a turn-end park is off, `isOffPark`). */
+const SIGN_IN = { kind: 'auth' as const, provider: 'claude' as const, profileId: 'main', at: new Date().toISOString() };
+
 describe('attention override routes', () => {
   const savedDry = process.env.CEZ_DRY_RUN;
   let repoRoot: string;
@@ -31,10 +34,10 @@ describe('attention override routes', () => {
     repoRoot = mkdtempSync(join(realpathSync(tmpdir()), 'cez-attention-overrides-'));
     store = RunStore.open(join(repoRoot, '.ai/cezar'));
     const run = store.createRun({ title: 'Fix login', workflow: 'quick-task', task: 't', steps: [] });
-    store.updateRun(run.id, { status: 'waiting', waitingSince: new Date().toISOString() });
+    store.updateRun(run.id, { status: 'waiting', parked: SIGN_IN, waitingSince: new Date().toISOString() });
     // Past the default Older days (7): Probably done.
     quietRunId = store.createRun({ title: 'Old wait', workflow: 'quick-task', task: 't', steps: [] }).id;
-    store.updateRun(quietRunId, { status: 'waiting' });
+    store.updateRun(quietRunId, { status: 'waiting', parked: SIGN_IN });
     // The store stamps the wait's start on the status change; this one began nine days ago.
     store.updateRun(quietRunId, { waitingSince: new Date(Date.now() - 9 * DAY).toISOString() });
   });
@@ -125,7 +128,7 @@ describe('attention override routes', () => {
 
   it('a PR-based Probably done outlives the forge cache, until a fresh read finds the PR open (review 2, finding 1)', async () => {
     const run = store.createRun({ title: 'Paused on #7', workflow: 'quick-task', task: 't', steps: [] });
-    store.updateRun(run.id, { status: 'waiting' });
+    store.updateRun(run.id, { status: 'waiting', parked: SIGN_IN });
     store.recordPrRef(run.id, { number: 7, origin: 'marker' });
     // A fresh memory per boot: each one reads the file back, as a restart does (review of #2443, finding 2).
     const boot = () => createApp({ repoRoot, store, manager: {} as RunManager, version: '0.0.0-test',

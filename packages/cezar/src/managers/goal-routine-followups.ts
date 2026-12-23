@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { deriveTaskState, type GoalRoutineItem, type ManagerMessage, type RoutineFollowUp } from '@open-mercato/cezar-contract';
+import { deriveTaskState, isOffPark, type GoalRoutineItem, type ManagerMessage, type RoutineFollowUp } from '@open-mercato/cezar-contract';
 import { answeredPark } from '../runs/task-asks.ts';
 import type { MatchedRoutineRun } from './goal-routine-checklist.ts';
 
@@ -225,7 +225,8 @@ export function projectRoutineFollowUps(
       });
     }
     const waiting = run.awaitingAnswerSince ?? (run.askParked ? run.waitingSince : undefined);
-    if (waiting && !answeredPark(run) && state === 'waiting_on_you' && !run.archived && !prEnded && !run.asks?.some((ask) => !ask.closed)) {
+    // A routine reply row keeps its own read: a turn-end park reads `done` as a task (`isOffPark`).
+    if (waiting && !answeredPark(run) && (state === 'waiting_on_you' || (state === 'done' && isOffPark(run))) && !run.archived && !prEnded && !run.asks?.some((ask) => !ask.closed)) {
       const id = itemId(routineId, 'task-reply', runKey);
       add(requestedAt, waiting, runKey, { ...origin, id, title: replyTitle(run, subject), state: 'awaiting-you', decision: { kind: 'task-reply' } });
     }

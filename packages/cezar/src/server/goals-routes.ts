@@ -28,6 +28,9 @@ import {
   combineGoalRoutinesInputSchema,
   type CombineGoalRoutinesInput,
   type CombineGoalRoutinesResponse,
+  routineReposInputSchema,
+  type RoutineReposInput,
+  type RoutineReposResponse,
   linkGoalTaskInputSchema,
   managerIdParamSchema,
   managerMessagesQuerySchema,
@@ -123,6 +126,8 @@ export interface GoalsRoutesDeps {
   routineLinked?: (managerId: string, projectId: string, automationId: string) => Promise<void>;
   /** Combine per-project script routines into one routine across projects (spec 2026-12-16-multi-project-automations). */
   combineRoutines?: (managerId: string, goalId: string, input: CombineGoalRoutinesInput) => Promise<CombineGoalRoutinesResponse | { error: string; status: 400 | 403 | 404 | 409 }>;
+  /** Add or remove one repo on a routine's list (one script checks every repo on it). */
+  changeRoutineRepos?: (managerId: string, input: RoutineReposInput) => Promise<RoutineReposResponse | { error: string; status: 400 | 403 | 404 | 409 }>;
   goalWriteRefusal: ManagerEngine['goalWriteRefusal'];
   /** A manager turn created a goal (`cez-manager goal create`): the engine files the user's message under it. */
   goalCreatedByTurn?: ManagerEngine['goalCreatedByTurn'];
@@ -467,6 +472,7 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
     .use('/workspace/for-you/*', deps.requireManagers)
     .use('/workspace/managers/:id/goals/*', deps.requireManagers)
     .use('/workspace/managers/:id/routines', deps.requireManagers)
+    .use('/workspace/managers/:id/routines/*', deps.requireManagers)
     .use('/workspace/goal-items', deps.requireManagers)
     .use('/workspace/goal-items/*', deps.requireManagers)
     // `cez task items` / `cez task item link` before the removal (spec 2026-12-17-goal-checklist-removal).
@@ -1099,6 +1105,21 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         const result = await deps.combineRoutines(id, goalId, c.req.valid('json'));
         if ('error' in result) return c.json({ error: result.error }, result.status);
         const body: CombineGoalRoutinesResponse = result;
+        return c.json(body, 200);
+      },
+    )
+    .put(
+      '/workspace/managers/:id/routines/repos',
+      paramZodValidator(managerIdParamSchema),
+      jsonZodValidator(routineReposInputSchema),
+      async (c) => {
+        const { id } = c.req.valid('param');
+        if (!deps.changeRoutineRepos) return c.json({ error: 'Changing a routine\'s repos is unavailable.' }, 409);
+        const refusal = refuseGoalWrite(c, id);
+        if (refusal) return refusal;
+        const result = await deps.changeRoutineRepos(id, c.req.valid('json'));
+        if ('error' in result) return c.json({ error: result.error }, result.status);
+        const body: RoutineReposResponse = result;
         return c.json(body, 200);
       },
     )

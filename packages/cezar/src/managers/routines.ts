@@ -68,6 +68,20 @@ const PR_TOKEN_RE = /\[\[pr:([^/\]]+)\/(\d+)\]\]/g;
 const TASK_TOKEN_RE = /\[\[task:([^/\]]+)\/([^\]]+)\]\]/g;
 const PR_URL_NUMBER_RE = /\/pull\/(\d+)(?:[/?#]|$)/;
 
+/** A script routine's repo list, home first: who joins next round, who waits for script approval. */
+function routineRepos(def: AutomationDefinition, home: string, baseline: AutomationRuntimeState['itemsBaseline']) {
+  const listed = def.projects?.length ? def.projects : [home];
+  const once = def.prepare?.runsIn === 'once';
+  const each = !once && listed.length > 1;
+  const joining = new Set(Array.isArray(baseline) ? baseline : []);
+  const repos = [home, ...listed.filter((projectId) => projectId !== home)].map((projectId) => {
+    const state = projectId !== home && each && !def.prepare?.pinsByProject?.[projectId] ? 'approval' as const
+      : projectId !== home && joining.has(projectId) ? 'joining' as const : undefined;
+    return { projectId, ...(state ? { state } : {}) };
+  });
+  return { repos, ...(once ? { reposRunIn: 'once' as const } : each ? { reposRunIn: 'each' as const } : {}) };
+}
+
 export interface ProjectRoutineSource {
   projectId: string;
   root?: string;
@@ -928,6 +942,7 @@ export function buildWorkspaceRoutines(params: {
           prompt: def.task.prompt,
           ...(def.prepare ? { prepareMode: def.prepare.agentWhen === 'never' ? 'script' as const : 'script-agent' as const, prepareRun: def.prepare.run, ...(def.prepare.output === 'json' ? { prepareJson: true as const } : {}) } : {}),
           ...(def.projects && def.projects.length > 1 ? { projectIds: [project.projectId, ...def.projects.filter((other) => other !== project.projectId)] } : {}),
+          ...(def.prepare?.fanOut === 'items' ? routineRepos(def, project.projectId, state?.itemsBaseline) : {}),
           ...(scriptNeedsApproval(def.prepare, state?.scriptChange) || (!def.prepare && state?.scriptChange) ? { scriptApprovalRequired: true as const } : {}),
           ...(def.task.runner !== undefined ? { runner: def.task.runner } : {}),
           ...(def.task.model !== undefined ? { model: def.task.model } : {}),
