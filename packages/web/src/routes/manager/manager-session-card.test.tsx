@@ -32,6 +32,23 @@ describe('SessionCard', () => {
     expect(card.textContent).toMatch(/Fix the login bug/)
   })
 
+  it('a task that parked on a question reads idle, never "needs you": it reported to its manager', () => {
+    const client = createQueryClient()
+    client.setQueryData(workspaceQueryKeys.runsIndex, {
+      runs: [{ id: 'run-1', projectId: 'p1', title: 'Pick a cache policy', status: 'waiting', askParked: true, waitingSince: '2026-12-01T10:00:00.000Z' }],
+    })
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <SessionCard projectId="p1" runId="run-1" origin={{ id: 'm1', name: 'Ops Manager' }} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    const card = document.querySelector('[data-slot="session-card"]')!
+    expect(card.textContent).toMatch(/idle/)
+    expect(card.textContent).not.toMatch(/needs you/i)
+  })
+
   it('holds the loaded card\'s two lines with a skeleton while the index loads, never the raw id', () => {
     vi.stubGlobal('fetch', vi.fn(() => new Promise(() => {})))
     render(

@@ -99,7 +99,7 @@ describe('deriveAttention', () => {
   })
 
   it('a task that ended on a question is off: no needs you, no notification, out of Needs you lists', () => {
-    const asked = run({ status: 'waiting', askParked: true, waitingSince: '2026-12-02T10:00:00.000Z' })
+    const asked = run({ status: 'waiting', waitingSince: '2026-12-02T10:00:00.000Z', attentionRequest: { requestId: 'q1', askedAt: '2026-12-02T10:00:00.000Z', questions: [{ question: 'Which way?' }] } })
     expect(deriveAttention(asked)).toEqual({ bucket: 'none', tone: 'neutral', pulse: false, label: 'idle' })
     expect(wantsAttention(asked)).toBe(false)
     expect(isNeedsYouStatus(asked)).toBe(false)

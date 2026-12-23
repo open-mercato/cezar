@@ -2274,7 +2274,7 @@ describe('ManagerEngine', () => {
 
     it('the goal chat prompt lists the goal\'s branches, needs-you first, and the newest-request rule', async () => {
       const { goals, runs, engine, id, goal } = await setup();
-      runs.push({ ...runRecord('waiting'), title: 'Phone row', status: 'waiting', waitingSince: at } as RunRecord);
+      runs.push({ ...runRecord('waiting'), title: 'Phone row', status: 'waiting', waitingSince: at, parked: { kind: 'auth', provider: 'claude', profileId: 'main', at } } as RunRecord);
       goals.linkTask(id, goal.id, { projectId: 'alpha', runId: 'theirs' }, at);
       goals.linkTask(id, goal.id, { projectId: 'alpha', runId: 'waiting' }, at);
       backend.scripts.push(say('ok'));
@@ -8834,7 +8834,7 @@ describe('ManagerEngine', () => {
       }), () => undefined);
       expect(cards(id).map((message) => [message.taskReport?.state, message.important, message.headline])).toEqual([
         ['failed', true, 'Task new-run: failed (Not logged in)'],
-        ['needs-you', true, 'Task new-run: needs you (Which base branch?)'],
+        ['needs-you', true, 'Task new-run: stopped, waiting for a reply (Which base branch?)'],
       ]);
       expect(cards(id)[0]?.text).toBe('[[task:alpha/new-run]]\n\n**Failed: Not logged in**');
       expect(await engine.summary(id)).toMatchObject({ important: 2 });
@@ -8957,7 +8957,7 @@ describe('ManagerEngine', () => {
       expect(cards(id).map((message) => [message.taskReport, message.text])).toEqual([[
         { projectId: 'alpha', runId: 'child', state: 'needs-you', rootRunId: 'new-run' },
         // Follow-ups are off: nobody would act on a quiet line, so the wait stays the user's.
-        '[[task:alpha/child]]\n\n**Needs you (dispatched under "Big refactor"): its turn ended without a question, and its manager won\'t follow up.**',
+        '[[task:alpha/child]]\n\n**Stopped, waiting for a reply (dispatched under "Big refactor"): its turn ended without a question, and its manager won\'t follow up.**',
       ]]);
       engine.taskChanged('alpha', dataDir(), { ...root, status: 'done', finishedAt: later(4) }, () => undefined);
       expect(cards(id).map((message) => message.taskReport?.state)).toEqual(['needs-you', 'done']);

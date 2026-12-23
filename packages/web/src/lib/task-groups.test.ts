@@ -676,7 +676,7 @@ describe('lastActivityAt', () => {
       startedAt: '2026-10-13T17:54:44.000Z',
       steps: [
         { id: 'task', name: 'task', kind: 'agent', status: 'failed', iterations: 1, tokensUsed: 0, startedAt: '2026-10-13T17:54:46.000Z', finishedAt: '2026-10-13T18:12:50.000Z' },
-        { id: 'continue-1', name: 'continue', kind: 'agent', status: 'waiting', parked: SIGN_IN, iterations: 1, tokensUsed: 0, startedAt: '2026-10-13T20:48:02.000Z' },
+        { id: 'continue-1', name: 'continue', kind: 'agent', status: 'waiting', iterations: 1, tokensUsed: 0, startedAt: '2026-10-13T20:48:02.000Z' },
       ],
     })
     expect(lastActivityAt(continued)).toBe('2026-10-13T20:48:02.000Z')
@@ -694,7 +694,7 @@ describe('lastActivityAt', () => {
       id: 'continued',
       status: 'waiting', parked: SIGN_IN,
       createdAt: '2026-10-13T10:00:00.000Z',
-      steps: [{ id: 's', name: 's', kind: 'agent', status: 'waiting', parked: SIGN_IN, iterations: 1, tokensUsed: 0, startedAt: '2026-10-13T20:30:00.000Z' }],
+      steps: [{ id: 's', name: 's', kind: 'agent', status: 'waiting', iterations: 1, tokensUsed: 0, startedAt: '2026-10-13T20:30:00.000Z' }],
     })
     expect(sortRuns([quiet, continued], 'active').map((r) => r.id)).toEqual(['continued', 'quiet'])
   })
