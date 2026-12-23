@@ -222,7 +222,7 @@ function CodeHostForm({ project, info, current, host: currentHost, onClose }: {
           {pick === 'gitlab' ? (
             <>
               <p className="text-meta text-muted-foreground">
-                In this preview cezar reads issues and merge requests. To merge or comment, open them on GitLab.
+                Browse issues and merge requests in cezar. Open GitLab to merge or comment.
               </p>
               <HowCezarSignsIn />
             </>
@@ -368,8 +368,8 @@ function HowCezarSignsIn() {
       </CollapsibleTrigger>
       <CollapsibleContent>
         <p className="pt-1.5 pl-[18px] text-meta text-muted-foreground">
-          It uses the account <code>glab</code> is signed in with, or <code>GITLAB_TOKEN</code> if you set one. cezar never stores a
-          token. A choice that differs from what it detects is kept in <code>~/.cezar/config.json</code>, on this computer only.
+          Sign in with <code>glab</code> on this computer, or set <code>GITLAB_HOST</code> alongside <code>GITLAB_TOKEN</code> for your own server.
+          cezar keeps your Code host choice in <code>~/.cezar/config.json</code>. Credentials stay with <code>glab</code> or in the host environment.
         </p>
       </CollapsibleContent>
     </Collapsible>

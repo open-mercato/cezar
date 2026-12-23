@@ -64,7 +64,12 @@ export function parseRemote(remote: string): ParsedRemote | null {
 /** `parseRemote` for GitLab, whose projects can sit in nested groups: the whole path is kept. */
 export function parseGitlabRemote(remote: string): { host: string; path: string } | null {
   const split = splitRemoteUrl(remote);
-  return split && split.parts.length >= 2 ? { host: split.host, path: split.parts.join('/') } : null;
+  if (!split || split.parts.length < 2) return null;
+  let host = split.host;
+  if (/^https?:\/\//i.test(remote.trim())) {
+    try { host = new URL(remote.trim()).host.toLowerCase(); } catch { return null; }
+  }
+  return { host, path: split.parts.join('/') };
 }
 
 /** `owner/name` of a GitHub repo's fork parent, or null (not a fork, no `gh`, offline). */

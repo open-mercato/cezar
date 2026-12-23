@@ -205,8 +205,8 @@ describe('GitLab items', () => {
   })
 
   it('the run still learns its change and issue numbers, from the URL', () => {
-    expect(extractTaskRefs(githubTaskRef(mr)).prNumber).toBe(28)
-    expect(extractTaskRefs(githubTaskRef(issue)).issueNumber).toBe(42)
+    expect(extractTaskRefs(githubTaskRef(mr), 'gitlab').prNumber).toBe(28)
+    expect(extractTaskRefs(githubTaskRef(issue), 'gitlab').issueNumber).toBe(42)
   })
 
   it('{{number}} becomes `!N` for a merge request', () => {

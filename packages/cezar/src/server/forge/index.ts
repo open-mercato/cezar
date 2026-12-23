@@ -32,8 +32,8 @@ function forgeKindOfHost(host: string): ForgeKind | null {
  * the project's own remote.
  */
 export function forgeKindOfRemote(remote: string | undefined, setting?: ForgeSetting): ForgeKind | null {
-  if (setting) return setting.kind === 'none' ? null : setting.kind;
   const parsed = remote ? parseRemote(remote) : null;
+  if (setting) return setting.kind === 'none' || (setting.kind === 'github' && !parsed) ? null : setting.kind;
   return parsed ? forgeKindOfHost(parsed.host) : null;
 }
 
@@ -41,9 +41,10 @@ export function forgeKindOfRemote(remote: string | undefined, setting?: ForgeSet
 export function detectCodeHost(remote: string | undefined): Pick<CodeHostResponse, 'remote' | 'detected'> {
   const parsed = remote ? parseGitlabRemote(remote) : null;
   if (!parsed) return { remote: null, detected: null };
-  const kind = forgeKindOfHost(parsed.host);
-  const named = parsed.host === GITHUB_COM || parsed.host.endsWith('.ghe.com');
-  return { remote: parsed, detected: kind ? { kind, host: parsed.host, via: named ? 'remote' : 'gh' } : null };
+  const host = parseRemote(remote!)?.host ?? parsed.host;
+  const kind = forgeKindOfHost(host);
+  const named = host === GITHUB_COM || host.endsWith('.ghe.com');
+  return { remote: parsed, detected: kind ? { kind, host, via: named ? 'remote' : 'gh' } : null };
 }
 
 /**
@@ -62,14 +63,15 @@ export function forgeWebRoot(remote: string | undefined, setting?: ForgeSetting)
 
 /** The project's driver, or null without a code host. `projectRoot` is the folder the setting
  *  belongs to, when that is not the repository's top level. */
-export function resolveForge(repoInfo: RepoInfo | null, mergeLiveInTrial = false, projectRoot = repoInfo?.root): ForgeDriver | null {
+export function resolveForge(repoInfo: RepoInfo | null, mergeLiveInTrial = false, projectRoot = repoInfo?.root, hosted = process.env.CEZ_REMOTE === '1'): ForgeDriver | null {
   const setting = projectRoot === undefined ? undefined : forgeSettingOf(projectRoot);
-  if (projectRoot !== undefined && setting?.kind === 'gitlab') return createGitlabDriver(projectRoot, setting.host, repoInfo?.remote);
+  if (projectRoot !== undefined && setting?.kind === 'gitlab') return createGitlabDriver(projectRoot, setting.host, repoInfo?.remote, hosted);
   if (!repoInfo?.remote || forgeKindOfRemote(repoInfo.remote, setting) !== 'github') return null;
   const parsed = parseRemote(repoInfo.remote);
   if (!parsed) return null;
   const host = setting?.kind === 'github' ? setting.host : parsed.host;
-  return createGithubDriver(repoInfo.root, { host, owner: parsed.owner, repo: parsed.repo }, mergeLiveInTrial, host !== parsed.host);
+  const driverRoot = setting?.kind === 'github' ? projectRoot ?? repoInfo.root : repoInfo.root;
+  return createGithubDriver(driverRoot, { host, owner: parsed.owner, repo: parsed.repo }, mergeLiveInTrial, host !== parsed.host);
 }
 
 const NO_CODE_HOST = 'This project has no code host. Choose one in its settings.';
@@ -85,9 +87,9 @@ function offGithub(repoRoot: string): { kind: ForgeKind; reason: string } | unde
  * The reads for a project's root. GitHub unless its Code host setting says otherwise, whatever the
  * remote says: `gh` picks the repository itself and explains in the payload why it could not.
  */
-export function forgeReads(repoRoot: string): ForgeReads {
+export function forgeReads(repoRoot: string, hosted = process.env.CEZ_REMOTE === '1'): ForgeReads {
   const setting = forgeSettingOf(repoRoot);
-  if (setting?.kind === 'gitlab') return createGitlabReads(repoRoot, setting.host);
+  if (setting?.kind === 'gitlab') return createGitlabReads(repoRoot, setting.host, hosted);
   const off = offGithub(repoRoot);
   return off ? closedReads(off.kind, off.reason) : createGithubReads(repoRoot);
 }

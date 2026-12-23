@@ -1,5 +1,7 @@
 import { z } from 'zod';
 import type { CodeHostCheck } from '@open-mercato/cezar-contract';
+import { parseGitlabRemote } from '../../../git-remotes.ts';
+import { gitlabEnvTokenAllowed, hostedGitlabHostAllowed } from '../../../gitlab-hosts.ts';
 import { getRepoInfo } from '../../git.ts';
 import { doesNotStart, failed, glab, glabEnv, glabFailure, glabOutput, gitlabProject, isNotFound, notGitlab, notInstalled, tooOld } from './cli.ts';
 
@@ -10,6 +12,7 @@ import { doesNotStart, failed, glab, glabEnv, glabFailure, glabOutput, gitlabPro
 
 /** `glab api --hostname` and the JSON output cezar reads are settled from here on. */
 const MIN_GLAB = [1, 40] as const;
+export const HOSTED_GITLAB_HOST_REFUSAL = 'This GitLab server is not configured for the hosted cockpit. Sign in with glab on the host computer or set GITLAB_HOST there.';
 const OK_TTL_MS = 5 * 60_000;
 const FAILED_TTL_MS = 60_000;
 const CACHE_MAX = 50;
@@ -23,10 +26,10 @@ function glabTooOld(output: string): string | undefined {
   return major < MIN_GLAB[0] || (major === MIN_GLAB[0] && minor < MIN_GLAB[1]) ? match[0] : undefined;
 }
 
-async function runCheck(root: string, remote: string | undefined, host: string, trusted: readonly string[]): Promise<CodeHostCheck> {
+async function runCheck(root: string, remote: string | undefined, host: string): Promise<CodeHostCheck> {
   const repo = await gitlabProject(root, remote, host);
   if ('ok' in repo) return repo;
-  const { env, tokenVar } = glabEnv(host, repo.host, trusted);
+  const { env, tokenVar } = glabEnv(host);
   try {
     const old = glabTooOld(await glab(root, ['--version'], env));
     if (old) return tooOld(old, MIN_GLAB.join('.'));
@@ -64,22 +67,23 @@ function fresh(hit: { at: number; result: CodeHostCheck } | undefined): boolean 
 export interface GitlabCheckInput {
   root: string;
   host: string;
-  /** Hosts the user has already saved for this project: a `GITLAB_TOKEN` may go there. */
-  trusted?: readonly string[];
+  hosted?: boolean;
   refresh?: boolean;
 }
 
 /** Cached for five minutes when it passes and one minute when it doesn't. Never throws. */
-export async function checkGitlab({ root, host, trusted = [], refresh = false }: GitlabCheckInput): Promise<CodeHostCheck> {
-  if (process.env.CEZ_DRY_RUN === '1') return { ok: true, text: 'Signed in as dry-run' };
+export async function checkGitlab({ root, host, hosted = false, refresh = false }: GitlabCheckInput): Promise<CodeHostCheck> {
   const remote = (await getRepoInfo(root, { allowUnborn: true }))?.remote;
-  // The trust is part of the key: an answer read without the token must not outlive Save.
-  const key = [root, host, remote ?? '', trusted.includes(host) ? 'saved' : ''].join('\0');
+  if (hosted && !hostedGitlabHostAllowed(host, remote ? parseGitlabRemote(remote)?.host : undefined)) {
+    return failed('no-access', HOSTED_GITLAB_HOST_REFUSAL, 'Choose a server configured on the host computer.');
+  }
+  if (process.env.CEZ_DRY_RUN === '1') return { ok: true, text: 'Signed in as dry-run' };
+  const key = [root, host, remote ?? '', gitlabEnvTokenAllowed(host) ? 'trusted' : ''].join('\0');
   const hit = cache.get(key);
   if (!refresh && hit && fresh(hit)) return hit.result;
   const running = inflight.get(key);
   if (running) return running;
-  const check = runCheck(root, remote, host, trusted)
+  const check = runCheck(root, remote, host)
     .then((result) => {
       cache.delete(key);
       cache.set(key, { at: Date.now(), result });

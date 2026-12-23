@@ -1,14 +1,13 @@
 import { promisify } from 'node:util';
 import type { CodeHostCheck } from '@open-mercato/cezar-contract';
 import { execFile } from '../../../core/process-launch.ts';
-import { shellQuote } from '../../../core/shell-env.ts';
 import { parseGitlabRemote } from '../../../git-remotes.ts';
 import { isGithubHost } from '../../../github-hosts.ts';
+import { GLAB_TOKEN_VARS, gitlabEnvTokenAllowed, gitlabRemoteCommand } from '../../../gitlab-hosts.ts';
 
 /** The one way cezar runs `glab`: which token it may see, and what each failure means in words. */
 
 const exec = promisify(execFile);
-export const GLAB_TOKEN_VARS = ['GLAB_TOKEN', 'GITLAB_TOKEN', 'GITLAB_ACCESS_TOKEN', 'OAUTH_TOKEN'] as const;
 const CALL_TIMEOUT_MS = 10_000;
 const MAX_BUFFER = 32 * 1024 * 1024;
 
@@ -17,22 +16,12 @@ export const failed = (code: GlabFailure['code'], text: string, help: string, co
   ok: false, code, text, help, ...(command ? { command } : {}),
 });
 
-/** The server the environment names for its token, in `glab`'s own order. Undefined when it names none. */
-function envTokenHost(env: NodeJS.ProcessEnv): string | undefined {
-  return (env.GLAB_HOST || env.GITLAB_HOST || env.GITLAB_URI || env.GITLAB_URL || env.GL_HOST)
-    ?.trim().replace(/^https?:\/\//i, '').replace(/\/.*$/, '').toLowerCase();
-}
-
-/**
- * A token from the environment goes to a saved server, or to the one it was set for: the server the
- * environment names, else the project's own remote. Never to another address still being typed.
- */
-export function glabEnv(host: string, remoteHost: string | undefined, trusted: readonly string[]): { env: NodeJS.ProcessEnv; tokenVar?: string } {
+export function glabEnv(host: string): { env: NodeJS.ProcessEnv; tokenVar?: string } {
   const env: NodeJS.ProcessEnv = {
     ...process.env, NO_COLOR: '1', GLAB_NO_PROMPT: 'true', GLAB_CHECK_UPDATE: 'false', GLAB_SEND_TELEMETRY: 'false',
     GLAB_ENABLE_CI_AUTOLOGIN: 'false', GIT_TERMINAL_PROMPT: '0',
   };
-  if (!trusted.includes(host) && host !== (envTokenHost(process.env) ?? remoteHost)) {
+  if (!gitlabEnvTokenAllowed(host)) {
     for (const name of GLAB_TOKEN_VARS) delete env[name];
     for (const name of ['GLAB_API_HOST', 'GITLAB_API_HOST']) delete env[name];
   }
@@ -85,9 +74,6 @@ export function glabFailure(error: unknown, host: string, tokenVar?: string): Gl
 
 const graphqlError = (output: string) => /"errors"\s*:/.test(output);
 
-/** One argument of a command the user copies. Its text can come from the remote's URL. */
-const shellWord = (value: string) => (/^[\w@:/.+-]+$/.test(value) && !value.startsWith('-') ? value : shellQuote(value));
-
 async function mainRemoteName(root: string): Promise<string> {
   const names = await exec('git', ['remote'], { cwd: root, timeout: 5_000 }).then(({ stdout }) => stdout.split('\n').filter(Boolean), (): string[] => []);
   return names.includes('origin') ? 'origin' : (names[0] ?? 'origin');
@@ -99,7 +85,7 @@ export async function gitlabProject(root: string, remote: string | undefined, ho
   if (!repo) return failed('no-remote', 'This project has no git remote', 'Add a remote that points at GitLab, then check again.');
   if (isGithubHost(repo.host)) {
     return failed('remote', `This project’s git remote is still on ${repo.host}`, 'Point the remote at GitLab, then check again.',
-      `git remote set-url ${shellWord(await mainRemoteName(root))} ${shellWord(`git@${host.replace(/:\d+$/, '')}:${repo.path}.git`)}`);
+      gitlabRemoteCommand(await mainRemoteName(root), host, repo.path));
   }
   return repo;
 }

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { hostedGitlabHostAllowed } from '../../../gitlab-hosts.ts';
 import { getRepoInfo } from '../../git.ts';
 import { boundPrDiff, PR_DIFF_FILE_CAP } from '../pr-diff.ts';
 import { closedReads } from '../closed.ts';
@@ -9,6 +10,7 @@ import {
 } from '../types.ts';
 import { glab, glabEnv, glabFailure, gitlabProject, isItemNotFound, isNotFound } from './cli.ts';
 import { mockGitlabReads } from './mock.ts';
+import { HOSTED_GITLAB_HOST_REFUSAL } from './probe.ts';
 
 /**
  * A GitLab project's issues and merge requests, read with the user's own `glab` sign-in. Every read
@@ -125,10 +127,11 @@ interface Project {
   api(path: string, opts?: { fields?: string[]; timeout?: number }): Promise<unknown>;
 }
 
-async function openProject(root: string, host: string): Promise<Project> {
+async function openProject(root: string, host: string, hosted: boolean): Promise<Project> {
   const repo = await gitlabProject(root, (await getRepoInfo(root, { allowUnborn: true }))?.remote, host);
   if ('ok' in repo) throw new GitlabUnavailable(repo.text);
-  const { env, tokenVar } = glabEnv(host, repo.host, [host]);
+  if (hosted && !hostedGitlabHostAllowed(host, repo.host)) throw new GitlabUnavailable(HOSTED_GITLAB_HOST_REFUSAL);
+  const { env, tokenVar } = glabEnv(host);
   return {
     host,
     path: repo.path,
@@ -376,7 +379,7 @@ export function clearGitlabReads(): void {
   diffs.clear();
 }
 
-export function createGitlabReads(root: string, host: string): ForgeReads {
+export function createGitlabReads(root: string, host: string, hosted = process.env.CEZ_REMOTE === '1'): ForgeReads {
   if (process.env.CEZ_DRY_RUN === '1') return mockGitlabReads(host);
   const keyOf = (project: Project, ...rest: Array<string | number | boolean>) => [root, host, project.path, ...rest].join('\0');
   return {
@@ -384,7 +387,7 @@ export function createGitlabReads(root: string, host: string): ForgeReads {
     async listItems({ refresh = false, limit = 30, cursors = {} } = {}) {
       const capped = Math.min(Math.max(limit, 1), LIST_MAX);
       try {
-        const project = await openProject(root, host);
+        const project = await openProject(root, host, hosted);
         const key = keyOf(project, cursors.issuesCursor ?? '', cursors.prsCursor ?? '', cursors.issuesDone === true, cursors.prsDone === true);
         const hit = refresh ? undefined : lists.get(key, capped);
         if (hit) return hit;
@@ -399,14 +402,14 @@ export function createGitlabReads(root: string, host: string): ForgeReads {
       const text = query.trim();
       if (text === '') return { available: true, items: [] };
       try {
-        return await readSearch(await openProject(root, host), kind, text, Math.min(Math.max(limit, 1), SEARCH_MAX));
+        return await readSearch(await openProject(root, host, hosted), kind, text, Math.min(Math.max(limit, 1), SEARCH_MAX));
       } catch (error) {
         return { available: false, reason: reasonOf(error), items: [] };
       }
     },
     async comments(kind, number, { refresh = false } = {}) {
       try {
-        const project = await openProject(root, host);
+        const project = await openProject(root, host, hosted);
         const key = keyOf(project, kind, number);
         const hit = refresh ? undefined : threads.get(key);
         if (hit) return hit;
@@ -420,7 +423,7 @@ export function createGitlabReads(root: string, host: string): ForgeReads {
     },
     async prDiff(number, { refresh = false } = {}) {
       try {
-        const project = await openProject(root, host);
+        const project = await openProject(root, host, hosted);
         const data = await readDiff(project, number, (head) => (refresh ? undefined : diffs.get(keyOf(project, number, head))));
         if (data.available) diffs.set(keyOf(project, number, data.headSha), data);
         return data;

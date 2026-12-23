@@ -179,8 +179,9 @@ describe.skipIf(process.platform === 'win32')('createGitlabReads', () => {
     expect(calls()).toEqual([]);
   });
 
-  it('gives the environment’s token to the saved server', async () => {
+  it('gives the environment’s token to the operator-named server', async () => {
     process.env.GITLAB_TOKEN = 'synthetic-token';
+    process.env.GITLAB_HOST = HOST;
     answers(['graphql', { data: { project: { issues: page([]), mergeRequests: page([]) } } }]);
     await reads().listItems();
     expect(calls()[0]!.token).toBe('synthetic-token');

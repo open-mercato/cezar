@@ -211,6 +211,12 @@ describe('the Code host setting', () => {
     expect(forgeWebRoot('git@ssh.example.com:acme/demo.git', forgeSettingOf('/repo'))).toBe('https://github.example.com/acme/demo');
   });
 
+  it('omits a GitHub override from both the registry and health when there is no remote', () => {
+    save({ kind: 'github', host: 'github.example.com' });
+    expect(forgeKindOfRemote(undefined, forgeSettingOf('/repo'))).toBeNull();
+    expect(resolveForge(info())).toBeNull();
+  });
+
   it('None turns a github.com project off', () => {
     save({ kind: 'none' });
     expect(resolveForge(info(GITHUB))).toBeNull();

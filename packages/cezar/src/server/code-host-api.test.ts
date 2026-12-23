@@ -20,7 +20,8 @@ vi.mock('./forge/gitlab/probe.ts', async (importOriginal) => ({
   checkGitlab: vi.fn(async () => ({ ok: true, text: 'Signed in as sam' })),
 }));
 
-const VARS = ['CEZ_HOME', 'CEZ_DRY_RUN', 'CEZ_REMOTE', 'CEZ_SINGLE_PROJECT', 'CEZ_AUTOMATIONS'] as const;
+const VARS = ['CEZ_HOME', 'CEZ_DRY_RUN', 'CEZ_REMOTE', 'CEZ_SINGLE_PROJECT', 'CEZ_AUTOMATIONS', 'GLAB_CONFIG_DIR',
+  'GLAB_TOKEN', 'GITLAB_TOKEN', 'GITLAB_ACCESS_TOKEN', 'OAUTH_TOKEN', 'GLAB_HOST', 'GITLAB_HOST', 'GITLAB_URI', 'GITLAB_URL', 'GL_HOST'] as const;
 const GITLAB = { kind: 'gitlab', host: 'git.example.com' } as const;
 
 /** The Code host setting over HTTP: the two routes, and what saving it sets off. */
@@ -37,6 +38,7 @@ describe('the Code host routes', () => {
     for (const name of VARS) delete process.env[name];
     process.env.CEZ_HOME = mkdtempSync(join(dir, 'home-'));
     process.env.CEZ_DRY_RUN = '1';
+    process.env.GLAB_CONFIG_DIR = dir;
     clearProjectProbeCache();
     vi.mocked(checkGitlab).mockClear();
     execFileSync('git', ['init', '-q'], { cwd: root });
@@ -76,17 +78,26 @@ describe('the Code host routes', () => {
     expect((await apiRequest(app, '/api/v1/code-host/check', json('POST', { host: 'gitlab' }))).status).toBe(200);
   });
 
-  it('check trusts a saved GitLab server only, never the typed one or a GitHub one', async () => {
+  it('a project setting provides no credential trust to a local check', async () => {
     const app = createApp(deps());
-    const trustedAfter = async (forge: unknown) => {
-      await apiRequest(app, `/api/v1/projects/${id}`, json('PATCH', { forge }));
-      await apiRequest(app, '/api/v1/code-host/check', json('POST', { host: 'other.example.org', refresh: true }));
-      return vi.mocked(checkGitlab).mock.lastCall![0];
-    };
-    expect(await trustedAfter(null)).toEqual({ root, host: 'other.example.org', refresh: true, trusted: [] });
-    expect((await trustedAfter({ kind: 'github', host: 'github.example.com' })).trusted).toEqual([]);
-    expect((await trustedAfter({ kind: 'none' })).trusted).toEqual([]);
-    expect((await trustedAfter(GITLAB)).trusted).toEqual(['git.example.com']);
+    await apiRequest(app, `/api/v1/projects/${id}`, json('PATCH', { forge: GITLAB }));
+    await apiRequest(app, '/api/v1/code-host/check', json('POST', { host: GITLAB.host, refresh: true }));
+    expect(checkGitlab).toHaveBeenLastCalledWith({ root, host: GITLAB.host, refresh: true, hosted: false });
+  });
+
+  it('blocks hosted checks of unconfigured hosts and rejects overrides to other servers', async () => {
+    process.env.CEZ_REMOTE = '1';
+    const app = createApp(deps());
+    const patch = (host: string) => apiRequest(app, `/api/v1/projects/${id}`, json('PATCH', { forge: { kind: 'gitlab', host } }));
+    const check = (host: string) => apiRequest(app, '/api/v1/code-host/check', json('POST', { host }));
+    expect((await patch('other.example.test')).status).toBe(403);
+    expect((await check('other.example.test')).status).toBe(403);
+    execFileSync('git', ['remote', 'set-url', 'origin', 'https://127.0.0.1:6379/acme/widget.git'], { cwd: root });
+    expect((await check('127.0.0.1:6379')).status).toBe(403);
+    expect(checkGitlab).not.toHaveBeenCalled();
+    expect((await patch('gitlab.com')).status).toBe(200);
+    expect((await check('gitlab.com')).status).toBe(200);
+    expect(checkGitlab).toHaveBeenLastCalledWith({ root, host: 'gitlab.com', refresh: undefined, hosted: true });
   });
 
   it('starts, reads and cancels a GitLab sign-in without opening a browser', async () => {
@@ -102,6 +113,15 @@ describe('the Code host routes', () => {
     expect(await read.json()).toEqual(pending);
     expect(await (await apiRequest(app, path, { method: 'DELETE' })).json()).toEqual({ status: 'idle' });
     expect(openUrl).not.toHaveBeenCalled();
+  });
+
+  it('requires host-side confirmation before login could add a recipient for an unscoped token', async () => {
+    process.env.GITLAB_TOKEN = 'synthetic-token';
+    const app = createApp(deps());
+    const path = '/api/v1/code-host/login';
+    const response = await apiRequest(app, path, json('POST', { host: 'new.example.test' }));
+    expect(await response.json()).toMatchObject({ status: 'failed', error: expect.stringContaining('Confirm this server on the computer running cezar') });
+    expect(await (await apiRequest(app, path)).json()).toEqual({ status: 'idle' });
   });
 
   it('saving emits project-updated and drops the cached health; another edit does neither', async () => {
