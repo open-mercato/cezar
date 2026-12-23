@@ -237,9 +237,19 @@ describe('a card that names its task only in the text', () => {
     expect(await screen.findByText('Drafts not attached.')).toBeTruthy()
     expect(screen.queryByText('Two findings')).toBeNull()
     expect(screen.getByRole('button', { name: 'Ask for a review' })).toBeTruthy()
-    expect(screen.getByText(/No review drafts exist for pull request 466 yet/)).toBeTruthy()
+    expect(screen.getByText(/No review drafts are attached for pull request 466/)).toBeTruthy()
     expect(screen.queryByText(/#466/)).toBeNull()
-    expect(screen.getByText('PR review')).toBeTruthy()
+    // The card's own header, so the answer "466 POST: Don’t post" matches the card.
+    expect(screen.getByText('466 POST')).toBeTruthy()
+  })
+
+  it('asks which review, not for a new one, when the drafts lookup gave up', async () => {
+    const questions = [{ header: '466 POST', question: 'Post the drafts from [[task:p/r1]]?', options: [{ label: 'Post' }, { label: 'Don’t post' }] }]
+    const { onSend } = renderLine({ ...blind, id: 'm-ambiguous', ask: { about: [{ pr: 466 }], questions, draftsLookup: 'ambiguous' } } as Decision)
+    expect(await screen.findByText(/can’t tell which review’s drafts this card means/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Ask which review' }))
+    await waitFor(() => expect(onSend).toHaveBeenCalledWith(expect.stringContaining('could not tell which review')))
+    expect(onSend).not.toHaveBeenCalledWith(expect.stringContaining('No review drafts exist'))
   })
 
   it('asks for a review once and waits for it', async () => {

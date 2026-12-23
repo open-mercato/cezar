@@ -178,7 +178,7 @@ export async function markGoalDone(
 export async function decideGoalCompletion(managerId: string, goalId: string, actionId: string, input: DecideGoalCompletionInput) {
   return unwrap(
     await managers()[':id'].goals[':goalId']['completion-proposals'][':actionId'].decision.$post({
-      param: { ...goalParam(managerId, goalId), actionId },
+      param: { ...goalParam(managerId, goalId), actionId: encodeURIComponent(actionId) },
       json: input,
     }),
     goalPath(managerId, `/goals/${encodeURIComponent(goalId)}/completion-proposals/${encodeURIComponent(actionId)}/decision`),
@@ -433,7 +433,7 @@ export async function updateGoalReviewReceipt(
 ): Promise<GoalReviewReceiptResponse> {
   const result = await unwrap(
     await managers()[':id'].goals[':goalId']['review-receipts'][':messageId'].$post({
-      param: { ...goalParam(managerId, goalId), messageId }, json: input,
+      param: { ...goalParam(managerId, goalId), messageId: encodeURIComponent(messageId) }, json: input,
     }, desktopReviewReceiptOptions(input)),
     goalPath(managerId, `/goals/${encodeURIComponent(goalId)}/review-receipts/${encodeURIComponent(messageId)}`),
   )
@@ -563,6 +563,80 @@ export function useGoalMessages(managerId: string | undefined, goalId: string | 
   })
 }
 
+/** Every cached routines read model, whatever its workspace or goal. */
+export const isRoutinesQueryKey = (key: QueryKey): boolean =>
+  key[0] === 'workspace' && key[1] === 'managers' && key[3] === 'routines'
+
+/** How long after a slot comes due the read model is re-read: the launch and its log row land by then. */
+export const ROUTINE_DUE_SETTLE_MS = 20_000
+/** The first re-read while a slot still reads as due (a script gate running, a late timer). */
+export const ROUTINE_OVERDUE_POLL_MS = 60_000
+/** Each further overdue answer doubles the wait up to this: a slot held on purpose stops costing polls. */
+export const ROUTINE_OVERDUE_MAX_POLL_MS = 10 * 60_000
+/** A slot this close counts as due now: the server clamps an overdue job's `nextRunAt` to its own clock. */
+const ROUTINE_DUE_NOW_MS = 1_000
+/** How far ahead of the browser a server clock may run before a held slot reads as a future one. */
+const ROUTINE_CLOCK_SKEW_MS = 20_000
+
+/** What one query's re-reads remember between answers: the last answer, its earliest slot, the overdue wait. */
+export interface RoutinesOverdueBackoff {
+  answeredAt?: number
+  earliest?: number
+  delay?: number
+}
+
+/**
+ * When to re-read the routines read model on its own: just after its earliest `nextRunAt`.
+ * The `automation-change` event is the usual refresh; this is the fallback for one the stream
+ * missed, so a fired slot never leaves the card saying it is still coming. `fetchedAt` is when
+ * `data` arrived: the server floors an overdue job's `nextRunAt` to its own clock, so a slot due
+ * by then is overdue, not 20 s away. An answer that arrives still due doubles the wait, up to
+ * `ROUTINE_OVERDUE_MAX_POLL_MS`; a call while a fetch is in flight never advances it.
+ */
+export function routinesRefetchDelay(
+  data: RoutinesResponse | undefined,
+  now: number = Date.now(),
+  fetchedAt: number = now,
+  backoff: RoutinesOverdueBackoff = {},
+  fetching = false,
+): number | false {
+  let earliest = Infinity
+  for (const routine of data?.routines ?? []) {
+    if (!routine.enabled || !routine.nextRunAt) continue
+    const at = Date.parse(routine.nextRunAt)
+    if (Number.isFinite(at) && at < earliest) earliest = at
+  }
+  if (earliest === Infinity) {
+    backoff.answeredAt = backoff.earliest = backoff.delay = undefined
+    return false
+  }
+  if (fetching) return backoff.delay ?? ROUTINE_OVERDUE_POLL_MS
+  if (backoff.answeredAt !== fetchedAt) {
+    // The previous slot came due and the server still names one about now: held there, even
+    // when its clock runs ahead of this browser's.
+    const held = backoff.earliest !== undefined && backoff.earliest <= fetchedAt && earliest <= fetchedAt + ROUTINE_CLOCK_SKEW_MS
+    const due = earliest <= fetchedAt + ROUTINE_DUE_NOW_MS || held
+    backoff.delay = !due ? undefined : backoff.delay === undefined ? ROUTINE_OVERDUE_POLL_MS : Math.min(backoff.delay * 2, ROUTINE_OVERDUE_MAX_POLL_MS)
+    backoff.answeredAt = fetchedAt
+    backoff.earliest = earliest
+  }
+  if (backoff.delay !== undefined) {
+    // A held slot must not mask another routine's slot still ahead: re-read just after that one.
+    let ahead = Infinity
+    for (const routine of data?.routines ?? []) {
+      if (!routine.enabled || !routine.nextRunAt) continue
+      const at = Date.parse(routine.nextRunAt)
+      if (Number.isFinite(at) && at > fetchedAt + ROUTINE_CLOCK_SKEW_MS && at < ahead) ahead = at
+    }
+    const untilAhead = ahead + ROUTINE_DUE_SETTLE_MS - now
+    return untilAhead > 0 ? Math.min(backoff.delay, untilAhead) : backoff.delay
+  }
+  const wait = earliest + ROUTINE_DUE_SETTLE_MS - now
+  return wait > 0 ? Math.min(wait, 2 ** 31 - 1) : ROUTINE_OVERDUE_POLL_MS
+}
+
+const overdueBackoffs = new WeakMap<object, RoutinesOverdueBackoff>()
+
 export function useWorkspaceRoutines(managerId: string | undefined, goalId?: string) {
   return useQuery({
     queryKey: managerId
@@ -570,6 +644,11 @@ export function useWorkspaceRoutines(managerId: string | undefined, goalId?: str
       : ['workspace', 'managers', 'none', 'routines', 'all'],
     queryFn: ({ signal }) => getWorkspaceRoutines(managerId!, { ...(goalId !== undefined ? { goalId } : {}), signal }),
     enabled: Boolean(managerId),
+    refetchInterval: (query) => {
+      let backoff = overdueBackoffs.get(query)
+      if (!backoff) overdueBackoffs.set(query, backoff = {})
+      return routinesRefetchDelay(query.state.data, Date.now(), query.state.dataUpdatedAt, backoff, query.state.fetchStatus === 'fetching')
+    },
   })
 }
 

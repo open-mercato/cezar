@@ -262,6 +262,11 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
       .filter((goal) => goal.routineRefs.length > 0 || (goal.pastRoutineRefs?.length ?? 0) > 0)
       .flatMap((goal) => deps.goalsStore.allMessages(id, goal.id).filter((message) => message.kind === 'assistant' && message.turn === 'job')),
   ];
+  // Where a card can ask the user about a waiting routine run's task: the workspace chat and open goals' chats.
+  const cardMessages = (id: string) => () => [
+    ...deps.managerStore.messages(id),
+    ...deps.goalsStore.list(id).filter((goal) => goal.status !== 'done').flatMap((goal) => deps.goalsStore.allMessages(id, goal.id)),
+  ];
   // The review sweep asks GitHub whether each card's PR ended: it never holds the read (item-845533).
   // A close it writes reaches the page live; an unopened project's `prEnded` overlays the next read.
   const reviewSweeps = new Map<string, Promise<void>>();
@@ -649,6 +654,7 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         manager,
         goals: allGoals,
         messages: routineMessages(id),
+        cardMessages: cardMessages(id),
         projects: sources,
         now: deps.now ? deps.now() : new Date(),
         filterGoalId: goalId,
@@ -1303,6 +1309,7 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
           manager,
           goals: deps.goalsStore.list(id),
           messages: routineMessages(id),
+          cardMessages: cardMessages(id),
           projects: sources,
           now: deps.now ? deps.now() : new Date(),
           ...(goalId !== undefined ? { filterGoalId: goalId } : {}),

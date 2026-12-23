@@ -225,7 +225,7 @@ import { MIN_SECRET_LEN } from '../core/secret-redaction.ts';
 import { track } from '../telemetry.ts';
 import { skillLabel, taskOriginOf, workflowLabel, type TaskOrigin } from '../feature-telemetry.ts';
 import { UiEventSink } from '../runs/ui-event-sink.ts';
-import { finalAssistantText } from '../managers/automation-reports.ts';
+import { automationIdOf, finalAssistantText } from '../managers/automation-reports.ts';
 import { isUnmarkedWait, UNMARKED_TURN_NUDGE, unmarkedTurnAsk } from './unmarked-turn.ts';
 import { outsideRelayScope } from '../relay/scope.ts';
 import type { UiEvent } from '../core/ui-events.ts';
@@ -12892,7 +12892,7 @@ export class RunManager {
     const run = this.store.getRun(runId);
     const session = state.session;
     if (!run || !session?.open || state.cancelled || session.acceptsMessages === false || state.readOnly) return none;
-    if (!this.isManagedRun(run)) return none;
+    if (!this.isManagedRun(run) && !this.isRoutineRun(run)) return none;
     if (!state.unmarkedNudged) {
       state.unmarkedNudged = true;
       const supervising = this.supervisedChildCount(runId) > 0;
@@ -12913,6 +12913,15 @@ export class RunManager {
   }
 
   /**
+   * A run a routine launched, answering to no parent task: nobody reads its chat, so its waits go to
+   * the routine's manager (the report or goal link, else the workspace connected to the project) as
+   * a card. With no manager at all the card still shows it as a question rather than a bare wait.
+   */
+  private isRoutineRun(run: RunRecord): boolean {
+    return automationIdOf(run) !== undefined && run.dispatch?.parentRunId === undefined && !isReadOnlyRun(run);
+  }
+
+  /**
    * Tasks parked on prose before this rule existed (or before a manager followed them): each managed
    * one gets the same question card a live unmarked turn would, so its manager hears a question it
    * can relay and the answer resumes it. Idempotent: a wait with a card is no longer unmarked.
@@ -12922,7 +12931,7 @@ export class RunManager {
     let raised = 0;
     const runs = only === undefined ? this.store.listRuns() : [this.store.getRun(only)].filter((run): run is RunRecord => run !== undefined);
     for (const run of runs) {
-      if (!isUnmarkedWait(run) || !this.isManagedRun(run)) continue;
+      if (!isUnmarkedWait(run) || (!this.isManagedRun(run) && !this.isRoutineRun(run))) continue;
       const state = this.active.get(run.id);
       const live = state?.session?.open === true && state.session.acceptsMessages !== false && !state.cancelled;
       // Only a wait an answer can reach: a live session, or an idle park a message reopens.
