@@ -563,6 +563,7 @@ import { forgeSettingOf, githubHostFor } from '../workspace/forge-setting.ts';
 import { forgetForgeCliHosts, forgeHosts } from '../workspace/forge-hosts.ts';
 import { createDryRunGitlabLogin, createGitlabLogin, type GitlabLogin } from './forge/gitlab/login.ts';
 import { checkGitlab, clearGitlabChecks } from './forge/gitlab/probe.ts';
+import { gitlabTrust } from './forge/gitlab/cli.ts';
 import { clearGitlabReads } from './forge/gitlab/reads.ts';
 import { createGoalRoutineReconciler } from '../managers/goal-routine-reconcile.ts';
 import { onPrClosed, reportPrClosed, reportPrObservation } from './forge/pr-closed.ts';
@@ -9231,7 +9232,7 @@ export function createAppParts(deps: ServerDeps) {
       const { host, refresh } = c.req.valid('json');
       const saved = forgeSettingOf(root);
       if (refresh && !saved) await projectCodeHost(c.get('project'), true);
-      return c.json(await checkGitlab({ root, host, refresh, trusted: saved?.kind === 'gitlab' ? [saved.host] : [] }));
+      return c.json(await checkGitlab({ root, host, refresh, ...gitlabTrust(root, host) }));
     })
     .post('/code-host/login', jsonZodValidator(codeHostLoginInputSchema), async (c) => {
       const refusal = codeHostLoginRefusal();

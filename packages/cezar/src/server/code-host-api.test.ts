@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WorkspaceAutomationScheduler, type ProjectAutomationHandle } from '../automations/scheduler.ts';
 import { AutomationStore } from '../automations/store.ts';
 import { workspaceConfigPath } from '../paths.ts';
+import { forgeHosts } from '../workspace/forge-hosts.ts';
 import { RunStore } from '../runs/store.ts';
 import { clearProjectProbeCache, registerProject } from '../workspace/projects.ts';
 import type { RunManager } from '../workflows/run.ts';
@@ -122,10 +123,23 @@ describe('the Code host routes', () => {
       await apiRequest(app, '/api/v1/code-host/check', json('POST', { host: 'other.example.org', refresh: true }));
       return vi.mocked(checkGitlab).mock.lastCall![0];
     };
-    expect(await trustedAfter(null)).toEqual({ root, host: 'other.example.org', refresh: true, trusted: [] });
+    expect(await trustedAfter(null)).toEqual({ root, host: 'other.example.org', refresh: true, trusted: [], trustRemote: false });
     expect((await trustedAfter({ kind: 'github', host: 'github.example.com' })).trusted).toEqual([]);
     expect((await trustedAfter({ kind: 'none' })).trusted).toEqual([]);
     expect((await trustedAfter(GITLAB)).trusted).toEqual(['git.example.com']);
+  });
+
+  it('checking a GitLab host discovered by the anonymous probe does not trust its remote for an environment token', async () => {
+    const app = createApp(deps());
+    execFileSync('git', ['remote', 'set-url', 'origin', 'git@git.example.test:acme/widget.git'], { cwd: root });
+    const host = 'git.example.test';
+    const detected = vi.spyOn(forgeHosts, 'detect').mockReturnValue({ kind: 'gitlab', host, via: 'server' });
+    try {
+      expect((await apiRequest(app, '/api/v1/code-host/check', json('POST', { host }))).status).toBe(200);
+      expect(checkGitlab).toHaveBeenLastCalledWith({ root, host, refresh: undefined, trusted: [], trustRemote: false });
+    } finally {
+      detected.mockRestore();
+    }
   });
 
   it('starts, reads and cancels a GitLab sign-in without opening a browser', async () => {
