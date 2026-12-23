@@ -359,7 +359,7 @@ export function DecisionQueueNav({ queue, currentId, small = false, question }: 
  * and a status pill, four quiet status lines with Details one step away, and Don't merge and Skip
  * always in sight. A queue steps with ‹ › (←/→), dots, or a grouped list past seven cards.
  */
-export function MergeCard({ message, managerId, tasks = [], onDecide, onSkip, onReply, queue, foldable = true, inheritedFold, hotkeys = false, settingsHref, details, className, ...rest }: {
+export function MergeCard({ message, managerId, tasks = [], onDecide, onSkip, onReply, queue, foldable = true, inheritedFold, hotkeys = false, publicationPaused = false, settingsHref, details, className, ...rest }: {
   message: MergeCardMessage
   managerId: string
   tasks?: readonly GoalTask[]
@@ -374,6 +374,8 @@ export function MergeCard({ message, managerId, tasks = [], onDecide, onSkip, on
   inheritedFold?: boolean | undefined
   /** F folds and unfolds; only for the one card a page docks, never for a chat of cards. */
   hotkeys?: boolean
+  /** While this card takes the place of a review's Next button, ignore a second tap. */
+  publicationPaused?: boolean
   /** Where "Stop proposing merges…" leads. */
   settingsHref?: string | undefined
   /** More for the details layer (where the card came from). */
@@ -413,7 +415,7 @@ export function MergeCard({ message, managerId, tasks = [], onDecide, onSkip, on
   // GitHub's refusal is the server's: it wins over a local error, which only covers what the card never stored (#2763).
   const error = message.mergeError?.reason ?? (failed?.verdict === 'approve' ? failed.reason : undefined)
   const decide = (verdict: 'approve' | 'reject' | 'dismiss') => {
-    if (inFlight.current) return
+    if (publicationPaused || inFlight.current) return
     if (verdict === 'approve' && (!method || checking)) return
     // Only the user's own pick is a preference: a proposal's method or a fallback is not.
     if (verdict === 'approve' && picked && picked !== remembered) remember(picked)
@@ -480,6 +482,7 @@ export function MergeCard({ message, managerId, tasks = [], onDecide, onSkip, on
     if ((phase === 'resolving' || phase === 'resolved-auto') && resolver.autoMerge) resolver.setAutoMerge(true, next, true)
   }
   const runPrimary = () => {
+    if (publicationPaused) return
     switch (primary.kind) {
       case 'merge': case 'merge-anyway': return decide('approve')
       case 'merge-now': return setConfirming(true)
@@ -495,7 +498,7 @@ export function MergeCard({ message, managerId, tasks = [], onDecide, onSkip, on
       compact={compact}
       prUrl={prUrl}
       method={method}
-      disabled={Boolean(deciding) || resolver.busy || (primary.kind.startsWith('merge') && (!method || checking))}
+      disabled={publicationPaused || Boolean(deciding) || resolver.busy || (primary.kind.startsWith('merge') && (!method || checking))}
       onRun={runPrimary}
       onPick={pickMethod}
       confirming={confirming}
@@ -549,7 +552,7 @@ export function MergeCard({ message, managerId, tasks = [], onDecide, onSkip, on
   const hidden = decided || deciding === 'approve' || message.status === 'running'
   const secondary = (
     <>
-      <Button type="button" variant="outline" disabled={Boolean(deciding)} data-slot="goal-merge-reject" onClick={() => decide('reject')}
+      <Button type="button" variant="outline" disabled={publicationPaused || Boolean(deciding)} data-slot="goal-merge-reject" onClick={() => decide('reject')}
         className={cn(PHONE_ACTION, hidden && 'invisible')} aria-hidden={hidden || undefined} tabIndex={hidden ? -1 : undefined}>Don’t merge</Button>
       {onSkip ? (
         <SkipButton onSkip={onSkip} className={cn(PHONE_ACTION, hidden && 'invisible')} hidden={hidden} />

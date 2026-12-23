@@ -722,6 +722,7 @@ function CardReplyLine({ decision, position, total, waiting, movable, tasks, own
   const scope = useContext(GoalScopeContext)
   const receipt = decision.kind === 'assistant' ? decision.reviewPublishReceipt : undefined
   const preview = decision.kind === 'assistant' ? decision.ask?.preview : undefined
+  const task = decision.kind === 'assistant' && decision.ask ? draftingTask(decision.ask) : undefined
   const publish = Boolean(receipt) || hasPublishDrafts(preview)
   const review = Boolean(receipt) || isReviewPreview(preview)
   const label = `${replyLabel(decision)}${waiting !== undefined ? (waiting > 0 ? ` · ${waiting} more waiting` : '') : total > 1 ? ` · ${position} of ${total}` : ''}`
@@ -798,7 +799,7 @@ function CardReplyLine({ decision, position, total, waiting, movable, tasks, own
       }
     } else {
       // Skip joins the card's own action bar rather than floating on a line of its own.
-      buttons = <PublishAsk decision={decision} ownerId={ownerId} card={{ ...ask, id: decision.id }} task={draftingTask(ask)} onAnswerAsk={onAnswerAsk} onAskManager={onSend}
+      buttons = <PublishAsk decision={decision} ownerId={ownerId} card={{ ...ask, id: decision.id }} task={task} onAnswerAsk={onAnswerAsk} onAskManager={onSend}
         publishFooterSlot={publishFooterSlot} publicationPaused={publicationPaused}
         extraActions={onSkipAsk || dismissInActions ? <>
           {onSkipAsk ? <SkipAsk decision={decision} onSkip={onSkipAsk} /> : null}
@@ -840,7 +841,8 @@ function CardReplyLine({ decision, position, total, waiting, movable, tasks, own
   const prNumber = receipt?.prNumber ?? changeUrlNumber(prUrl)
   const reviewHeader = review ? (
     <div data-slot={folded ? 'review-folded' : 'goal-reply-head'} className="flex min-h-12 min-w-0 shrink-0 flex-wrap items-center gap-x-1.5 border-b border-border/60 px-3">
-      {prNumber && prUrl ? <ReferenceChip reference={{ kind: 'PR', number: prNumber, url: prUrl }} taskTitle={inlineReferenceText(decisionQuestion(decision))} className="shrink-0" /> : null}
+      {prNumber && prUrl ? <ReferenceChip reference={{ kind: 'PR', number: prNumber, url: prUrl }} taskTitle={inlineReferenceText(decisionQuestion(decision))}
+        {...(task ? { projectId: task.projectId } : {})} className="shrink-0" /> : null}
       <p data-slot="goal-reply-label" className={cn('min-w-0 truncate text-ui text-muted-foreground', folded && 'flex-1')} aria-live="polite">
         {folded ? inlineReferenceText(decisionQuestion(decision)) : 'Review'}
       </p>
@@ -917,6 +919,7 @@ function CardReplyLine({ decision, position, total, waiting, movable, tasks, own
   if (!review) return body
   const sendReviewReply = input === null ? onChat : send
   const requests = stack?.flatMap((entry) => entry.kind === 'merge' ? [{ projectId: entry.projectId, kind: 'PR' as const, number: entry.number }] : []) ?? []
+  if (task && prNumber && prUrl) requests.push({ projectId: task.projectId, kind: 'PR', number: prNumber })
   return (
     <ReferenceStatusProvider requests={requests}>
       <div ref={reviewWrapper} className="flex min-h-0 min-w-0 flex-col gap-2">
@@ -935,9 +938,9 @@ function CardReplyLine({ decision, position, total, waiting, movable, tasks, own
 type LeftFocus = { slot: string | undefined }
 
 /** One card of the queue. Keyed by its id, while the composer under it stays mounted. */
-function MergeCardSlot({ id, focus, children }: { id: string; focus: MutableRefObject<LeftFocus | undefined>; children: ReactNode }) {
+function MergeCardSlot({ id, focus, children }: { id: string; focus: MutableRefObject<LeftFocus | undefined>; children: (publicationPaused: boolean) => ReactNode }) {
   const box = useRef<HTMLDivElement>(null)
-  useQuestionEnter(box, id)
+  const publicationPaused = useQuestionEnter(box, id)
   useLayoutEffect(() => {
     const el = box.current
     const left = focus.current
@@ -954,7 +957,7 @@ function MergeCardSlot({ id, focus, children }: { id: string; focus: MutableRefO
       focus.current = { slot: slot === 'question-prev' || slot === 'question-next' ? slot : undefined }
     }
   }, [focus])
-  return <div ref={box} className="min-w-0">{children}</div>
+  return <div ref={box} className="min-w-0">{children(publicationPaused)}</div>
 }
 
 /**
@@ -1032,7 +1035,7 @@ function MergeReplyLine({ decision, position, total, movable, onPrev, onNext, on
         {/* Always mounted, so a step or the next card taking the place is heard. */}
         <span role="status" data-slot="merge-card-position" className="sr-only">{canMove ? `Card ${position} of ${total}: #${number}` : ''}</span>
         <MergeCardSlot key={decision.id} id={decision.id} focus={leftFocus}>
-          <MergeCard
+          {(publicationPaused) => <MergeCard
             message={merge}
             managerId={ownerId}
             inheritedFold={inherited}
@@ -1042,8 +1045,9 @@ function MergeReplyLine({ decision, position, total, movable, onPrev, onNext, on
             onReply={onChat ? () => switchReply(true) : undefined}
             queue={canMove ? { stack: entries, position, total, onPrev: prev, onNext: next, onJump: (id) => onJump?.(id) } : undefined}
             hotkeys
+            publicationPaused={publicationPaused}
             settingsHref={settingsHref}
-          />
+          />}
         </MergeCardSlot>
         <div data-slot="merge-card-composer" className="flex min-w-0 flex-col gap-1">
           {replying && onChat ? (
