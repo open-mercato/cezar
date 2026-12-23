@@ -21,8 +21,6 @@ class FakeGlab extends EventEmitter {
     return true;
   }
 }
-const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
-
 describe('createGitlabLogin', () => {
   const spawned: FakeGlab[] = [];
   /** Every spawned `glab` prints `output`, then exits with `code` unless it keeps waiting. */
@@ -54,21 +52,35 @@ describe('createGitlabLogin', () => {
     expect(spawned[0]!.env).not.toHaveProperty('GITLAB_TOKEN');
     spawned[0]!.stderr.emit('data', Buffer.from('Logged in as ada\n'));
     spawned[0]!.emit('exit', 0, null);
-    expect(machine.read()).toEqual({ status: 'done', host: HOST, login: 'ada' });
-    machine.read();
+    expect(machine.read('/repo')).toEqual({ status: 'done', host: HOST, login: 'ada' });
+    machine.read('/repo');
     expect(onDone).toHaveBeenCalledTimes(1);
   });
 
-  it('answers the pending code again, and starts over for another server', async () => {
+  it('treats an explicit default HTTPS port as the same sign-in host', async () => {
     const machine = login(CODE);
-    const first = await machine.start('/repo', HOST);
+    const first = await machine.start('/repo', `${HOST}:443`);
+    expect(first).toMatchObject({ status: 'pending', host: HOST, code: 'ABCD1234' });
     expect(await machine.start('/repo', HOST)).toEqual(first);
     expect(spawned).toHaveLength(1);
-    void machine.start('/repo', 'gitlab.example.org');
-    await tick();
+    machine.cancel('/repo');
+  });
+
+  it('keeps the first project’s code when another project tries to sign in or cancel', async () => {
+    const machine = login(CODE);
+    const first = await machine.start('/repo', HOST);
+    for (const host of [HOST, 'gitlab.example.org']) {
+      expect(await machine.start('/other', host)).toMatchObject({ status: 'failed', error: expect.stringContaining('Another GitLab sign-in is in progress') });
+    }
+    expect(await machine.submitToken('/other', HOST, 'synthetic-new-token')).toMatchObject({ status: 'failed' });
+    expect(machine.read('/other')).toEqual({ status: 'idle' });
+    machine.cancel('/other');
+    expect(machine.read('/repo')).toEqual(first);
+    expect(spawned).toHaveLength(1);
+    expect(spawned[0]!.killed).toBe(false);
+    machine.cancel('/repo');
     expect(spawned[0]!.killed).toBe(true);
-    machine.cancel();
-    expect(machine.read()).toEqual({ status: 'idle' });
+    expect(machine.read('/repo')).toEqual({ status: 'idle' });
   });
 
   it('asks for a token when glab or the server has no codes', async () => {
@@ -105,6 +117,6 @@ describe('createGitlabLogin', () => {
   it('approves itself in a dry run', async () => {
     const machine = createDryRunGitlabLogin(1);
     expect((await machine.start('/repo', HOST)).status).toBe('pending');
-    await vi.waitFor(() => expect(machine.read()).toMatchObject({ status: 'done', host: HOST }));
+    await vi.waitFor(() => expect(machine.read('/repo')).toMatchObject({ status: 'done', host: HOST }));
   });
 });

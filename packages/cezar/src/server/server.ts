@@ -9211,12 +9211,12 @@ export function createAppParts(deps: ServerDeps) {
     })
     .get('/code-host/login', (c) => {
       c.header('Cache-Control', 'no-store');
-      return c.json(codeHostLoginBody(gitlabLogin.read()), 200);
+      return c.json(codeHostLoginBody(gitlabLogin.read(c.get('project').root)), 200);
     })
     .delete('/code-host/login', (c) => {
       const refusal = codeHostLoginRefusal();
       if (refusal) return c.json(refusal, 409);
-      gitlabLogin.cancel();
+      gitlabLogin.cancel(c.get('project').root);
       return c.json(codeHostLoginBody({ status: 'idle' }), 200);
     });
 

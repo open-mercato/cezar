@@ -93,7 +93,7 @@ describe('the Code host routes', () => {
     const openUrl = vi.fn();
     const app = createApp({ ...deps(), openUrl });
     const path = '/api/v1/code-host/login';
-    const start = () => apiRequest(app, path, json('POST', { host: GITLAB.host }));
+    const start = () => apiRequest(app, path, json('POST', { host: `${GITLAB.host}:443` }));
     expect((await apiRequest(app, path, json('POST', { host: 'https://git.example.com' }))).status).toBe(400);
     const pending = { status: 'pending', host: GITLAB.host, code: 'DRY1RUN2', url: `https://${GITLAB.host}/oauth/device` };
     expect(await (await start()).json()).toEqual(pending);

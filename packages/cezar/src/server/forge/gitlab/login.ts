@@ -1,6 +1,6 @@
 import type { ChildProcess } from 'node:child_process';
 import { z } from 'zod';
-import type { CodeHostLoginState } from '@open-mercato/cezar-contract';
+import { forgeHostOf, type CodeHostLoginState } from '@open-mercato/cezar-contract';
 import { spawn } from '../../../core/process-launch.ts';
 import { createDeviceLogin, type DeviceLogin } from '../../device-login.ts';
 import { GLAB_TOKEN_VARS, glab, glabEnv, glabFailure, notInstalled } from './cli.ts';
@@ -24,8 +24,8 @@ export type GlabSpawn = (args: string[], env: NodeJS.ProcessEnv) => ChildProcess
 export interface GitlabLogin {
   start(root: string, host: string): Promise<CodeHostLoginState>;
   submitToken(root: string, host: string, token: string): Promise<CodeHostLoginState>;
-  read(): CodeHostLoginState;
-  cancel(): void;
+  read(root: string): CodeHostLoginState;
+  cancel(root: string): void;
 }
 
 /** GitLab opens this page with the name and the one permission cezar needs filled in. */
@@ -54,11 +54,16 @@ function explain(output: string, exitCode: number | null): string {
 }
 
 interface Session {
+  root: string;
   host: string;
   /** Absent while a pasted token is being checked. */
   machine?: DeviceLogin;
   saving?: ChildProcess;
   settled?: CodeHostLoginState;
+}
+
+function signInBusy(host: string): CodeHostLoginState {
+  return { status: 'failed', host, error: 'Another GitLab sign-in is in progress. Finish or cancel it where it started, then try again.' };
 }
 
 export function createGitlabLogin(opts: { spawn?: GlabSpawn; onDone?: () => void; codeTimeoutMs?: number } = {}): GitlabLogin {
@@ -70,7 +75,7 @@ export function createGitlabLogin(opts: { spawn?: GlabSpawn; onDone?: () => void
     if (state.status === 'done') opts.onDone?.();
     return state;
   };
-  const read = (): CodeHostLoginState => {
+  const readCurrent = (): CodeHostLoginState => {
     if (!current) return { status: 'idle' };
     if (current.settled) return current.settled;
     const { host } = current;
@@ -79,20 +84,27 @@ export function createGitlabLogin(opts: { spawn?: GlabSpawn; onDone?: () => void
     if (state.status === 'failed') return settle(current, { status: 'failed', host, error: state.error });
     return state.status === 'pending' ? { status: 'pending', host, code: state.code, url: state.url } : { status: 'starting', host };
   };
-  const cancel = (): void => {
+  const read = (root: string): CodeHostLoginState => current?.root === root ? readCurrent() : { status: 'idle' };
+  const clear = (): void => {
     const session = current;
     current = null;
     session?.machine?.cancel();
     session?.saving?.kill();
   };
+  const cancel = (root: string): void => {
+    if (current?.root === root) clear();
+  };
 
-  const start = async (root: string, host: string): Promise<CodeHostLoginState> => {
-    const before = read();
-    if (current?.host === host && ['starting', 'pending', 'token'].includes(before.status)) {
+  const start = async (root: string, address: string): Promise<CodeHostLoginState> => {
+    const host = forgeHostOf(address);
+    const before = readCurrent();
+    if (current && (before.status === 'starting' || before.status === 'pending')) {
+      if (current.root !== root || current.host !== host) return signInBusy(host);
       if (before.status === 'starting') await current.machine?.start();
-      return read();
+      return read(root);
     }
-    cancel();
+    if (current?.root === root && current.host === host && before.status === 'token') return before;
+    clear();
     let output = '';
     const machine = createDeviceLogin({
       spawn: () => {
@@ -116,10 +128,10 @@ export function createGitlabLogin(opts: { spawn?: GlabSpawn; onDone?: () => void
       noCode: `${host} did not answer with a code.`,
       ...(opts.codeTimeoutMs !== undefined ? { codeTimeoutMs: opts.codeTimeoutMs } : {}),
     });
-    const session: Session = { host, machine };
+    const session: Session = { root, host, machine };
     current = session;
     const state = await machine.start();
-    if (current !== session) return read();
+    if (current !== session) return read(root);
     if (state.status === 'failed') {
       if (state.notFound) return settle(session, { status: 'failed', host, error: state.error });
       if (OFFLINE.test(output)) return settle(session, { status: 'failed', host, error: `cezar can’t reach ${host}` });
@@ -129,12 +141,15 @@ export function createGitlabLogin(opts: { spawn?: GlabSpawn; onDone?: () => void
       machine.cancel();
       return settle(session, { status: 'token', host, url: gitlabTokenUrl(host) });
     }
-    return read();
+    return read(root);
   };
 
-  const submitToken = async (root: string, host: string, token: string): Promise<CodeHostLoginState> => {
-    cancel();
-    const session: Session = { host };
+  const submitToken = async (root: string, address: string, token: string): Promise<CodeHostLoginState> => {
+    const host = forgeHostOf(address);
+    const before = readCurrent();
+    if (current && (before.status === 'starting' || before.status === 'pending')) return signInBusy(host);
+    clear();
+    const session: Session = { root, host };
     current = session;
     const refused = (error: string) => settle(session, { status: 'token', host, url: gitlabTokenUrl(host), error });
     let login: string;
@@ -142,11 +157,12 @@ export function createGitlabLogin(opts: { spawn?: GlabSpawn; onDone?: () => void
       const user = await glab(root, ['api', 'user', '--hostname', host], { ...cleanEnv(host), GLAB_TOKEN: token, GITLAB_TOKEN: token, GLAB_HOST: host, GITLAB_HOST: host });
       login = userSchema.parse(JSON.parse(user)).username;
     } catch (error) {
+      if (current !== session) return read(root);
       const failure = glabFailure(error, host, 'this token');
       return refused(failure.code === 'signed-out' || failure.code === 'no-access'
         ? `${host} didn’t accept this token. It needs the read_api scope.` : failure.text);
     }
-    if (current !== session) return read();
+    if (current !== session) return read(root);
     const saved = await new Promise<boolean>((resolve) => {
       const child = spawnGlab(['auth', 'login', '--hostname', host, '--stdin'], cleanEnv(host));
       session.saving = child;
@@ -166,7 +182,7 @@ export function createGitlabLogin(opts: { spawn?: GlabSpawn; onDone?: () => void
       child.stdin?.on('error', () => {});
       child.stdin?.end(`${token}\n`);
     });
-    if (current !== session) return read();
+    if (current !== session) return read(root);
     return saved ? settle(session, { status: 'done', host, login }) : refused('glab could not save the token');
   };
 
@@ -176,23 +192,31 @@ export function createGitlabLogin(opts: { spawn?: GlabSpawn; onDone?: () => void
 /** `CEZ_DRY_RUN=1`: a fake code that approves itself, so the dialog can be walked offline. */
 export function createDryRunGitlabLogin(approveAfterMs = 6_000): GitlabLogin {
   let state: CodeHostLoginState = { status: 'idle' };
+  let owner: string | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const done = (host: string) => (state = { status: 'done', host, login: 'dry-run' });
   return {
-    start: async (_root, host) => {
-      if (state.status === 'pending' && state.host === host) return state;
+    start: async (root, address) => {
+      const host = forgeHostOf(address);
+      if (state.status === 'pending') return owner === root && state.host === host ? state : signInBusy(host);
+      owner = root;
       clearTimeout(timer);
       timer = setTimeout(() => done(host), approveAfterMs);
       timer.unref();
       return (state = { status: 'pending', host, code: 'DRY1RUN2', url: `https://${host}/oauth/device` });
     },
-    submitToken: async (_root, host) => {
+    submitToken: async (root, address) => {
+      const host = forgeHostOf(address);
+      if (state.status === 'pending') return signInBusy(host);
+      owner = root;
       clearTimeout(timer);
       return done(host);
     },
-    read: () => state,
-    cancel: () => {
+    read: (root) => owner === root ? state : { status: 'idle' },
+    cancel: (root) => {
+      if (owner !== root) return;
       clearTimeout(timer);
+      owner = undefined;
       state = { status: 'idle' };
     },
   };
