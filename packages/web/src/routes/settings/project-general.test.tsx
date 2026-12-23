@@ -407,6 +407,18 @@ describe('the Code host line', () => {
     expect(checks()).toEqual([])
   })
 
+  it('prefills the GitHub Enterprise hostname without the remote port', async () => {
+    codeHost = { ...OWN, remote: { host: 'enterprise.example.test:8443', path: 'example/widget' } }
+    await row()
+    fireEvent.click(change())
+    fireEvent.click(await screen.findByRole('radio', { name: /GitLab/ }))
+    expect((screen.getByLabelText('GitLab address') as HTMLInputElement).value).toBe('enterprise.example.test:8443')
+    fireEvent.click(screen.getByRole('radio', { name: /GitHub Enterprise/ }))
+    expect((screen.getByLabelText('GitHub address') as HTMLInputElement).value).toBe('enterprise.example.test')
+    fireEvent.click(screen.getByRole('button', { name: 'Use GitHub' }))
+    await waitFor(() => expect(patches()[0]?.body).toEqual({ forge: { kind: 'github', host: 'enterprise.example.test' } }))
+  })
+
   it('saves None, which github.com does not offer', async () => {
     codeHost = OWN
     await row()

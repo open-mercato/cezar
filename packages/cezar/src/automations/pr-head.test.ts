@@ -100,6 +100,12 @@ describe('resolvePrHead (spec 2026-10-06-agentic-e2e-checks Phase 3)', () => {
       expect(await resolve(runner)).toMatchObject({ kind: 'ok' });
       expect(calls).toContainEqual(['gh', 'api', '--hostname', 'github.example.com', `repos/${REPO}/pulls/42`]);
       await run('git', ['remote', 'set-url', 'origin', 'git@ssh.example.com:acme/other.git'], { cwd: repo.root });
+      await run('git', ['remote', 'add', 'upstream', `git@ssh.example.com:${REPO}.git`], { cwd: repo.root });
+      calls.length = 0;
+      expect(await resolve(runner)).toMatchObject({ kind: 'ok' });
+      expect(calls).toContainEqual(['gh', 'api', '--hostname', 'github.example.com', `repos/${REPO}/pulls/42`]);
+      expect(calls).toContainEqual(['git', 'fetch', '--no-tags', 'upstream', '+refs/pull/42/head:refs/cezar/pr/42']);
+      await run('git', ['remote', 'remove', 'upstream'], { cwd: repo.root });
       await run('git', ['remote', 'add', 'public', `git@github.com:${REPO}.git`], { cwd: repo.root });
       calls.length = 0;
       expect(await resolve(runner)).toMatchObject({ kind: 'ok' });

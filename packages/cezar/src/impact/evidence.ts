@@ -181,7 +181,9 @@ async function collect(repo: string, request: EvidenceRequest, run: CommandRunne
   let head: string;
   let spec: ImpactEvidence['spec'];
   if (request.mode === 'pr') {
-    if (!githubEnabledFor(resolve(repo))) throw new EvidenceError('GitHub is disabled by the project’s Code host setting');
+    if (!githubEnabledFor(top) || !githubEnabledFor(resolve(repo))) {
+      throw new EvidenceError('GitHub is disabled by the project’s Code host setting');
+    }
     const url = /^https:\/\/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/pull\/([1-9][0-9]*)\/?$/.exec(request.pr);
     if (!url && !/^[1-9][0-9]*$/.test(request.pr)) throw new EvidenceError('--pr expects a PR number or a github.com PR URL');
     if (url) {
