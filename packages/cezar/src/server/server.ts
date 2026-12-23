@@ -595,10 +595,7 @@ import {
 } from '@open-mercato/cezar-contract';
 import { ProviderRuntimeAuthObserver } from './provider-auth-runtime.ts';
 import { registerAuthResume } from './auth-resume.ts';
-import { onAccountWorked } from '../core/account-reconnected.ts';
-
-/** How often a successful turn may restart what waits on one account. */
-const WORKED_RESUME_COOLDOWN_MS = 10 * 60_000;
+import { accountWorkedGate, onAccountWorked } from '../core/account-reconnected.ts';
 import { MessageReceipts } from './message-receipts.ts';
 import type { MessageResponse } from '@open-mercato/cezar-contract';
 import {
@@ -2873,25 +2870,19 @@ export function createAppParts(deps: ServerDeps) {
     const latched = providerAuth.peekStatus()?.providers.find((row) => row.provider === provider)?.authFailureId;
     if (latched) providerAuth.clearRuntimeAuthFailure(provider, latched);
   };
-  // A long-lived session can still answer on a login new sessions are refused: once per window.
-  const workedResumes = new Map<string, number>();
-  const checkingWorked = new Set<string>();
+  // A long-lived session can still answer on a login new sessions are refused: one resume per
+  // 10 minutes, and at most one check a minute while nothing waits on the account.
+  const workedGate = accountWorkedGate(60_000, 10 * 60_000);
   const onWorked = async (provider: ProviderId, profileId: string): Promise<void> => {
-    const key = `${provider}\u0000${profileId}`;
-    if (checkingWorked.has(key) || Date.now() - (workedResumes.get(key) ?? 0) < WORKED_RESUME_COOLDOWN_MS) return;
-    checkingWorked.add(key);
-    try {
-      if (!(await blockedOnAccount(provider, profileId))) return;
-      workedResumes.set(key, Date.now());
-      if (profileId === DEFAULT_AGENT_ACCOUNT_ID) liftDefaultIncident(provider);
-      else {
-        providerAuth.recheckProfileAuthFailure(provider, profileId);
-        providerAuth.forgetProfileStatus(provider, profileId);
-      }
-      await loginSessions.accountConnected(provider, profileId);
-    } finally {
-      checkingWorked.delete(key);
+    if (!workedGate.take({ provider, profileId })) return;
+    if (!(await blockedOnAccount(provider, profileId))) return;
+    workedGate.resumed({ provider, profileId });
+    if (profileId === DEFAULT_AGENT_ACCOUNT_ID) liftDefaultIncident(provider);
+    else {
+      providerAuth.recheckProfileAuthFailure(provider, profileId);
+      providerAuth.forgetProfileStatus(provider, profileId);
     }
+    await loginSessions.accountConnected(provider, profileId);
   };
   const offWorked = onAccountWorked(({ provider, profileId }) => void onWorked(provider, profileId).catch(() => {}));
   deps.onDispose?.(offWorked);

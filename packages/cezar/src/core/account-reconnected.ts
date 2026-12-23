@@ -51,3 +51,24 @@ export function onAccountWorked(listener: (event: AccountReconnected) => void): 
 export function emitAccountWorked(event: AccountReconnected): void {
   for (const listener of [...workedListeners]) listener(event);
 }
+
+/**
+ * Paces the work a successful turn triggers per account: a turn ends often, and the "is anything
+ * waiting on this login?" check reads every chat and run index (#3125 review).
+ */
+export function accountWorkedGate(checkMs: number, cooldownMs: number, now: () => number = Date.now) {
+  const nextAt = new Map<string, number>();
+  const key = ({ provider, profileId }: AccountReconnected) => `${provider}\u0000${profileId}`;
+  return {
+    /** True when this account may be checked now; the next check then waits `checkMs`. */
+    take(event: AccountReconnected): boolean {
+      if (now() < (nextAt.get(key(event)) ?? 0)) return false;
+      nextAt.set(key(event), now() + checkMs);
+      return true;
+    },
+    /** Something was resumed: no further check for `cooldownMs`. */
+    resumed(event: AccountReconnected): void {
+      nextAt.set(key(event), now() + cooldownMs);
+    },
+  };
+}
