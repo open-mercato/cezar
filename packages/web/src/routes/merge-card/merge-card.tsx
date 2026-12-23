@@ -450,7 +450,7 @@ export function MergeCard({ message, managerId, tasks = [], onDecide, onSkip, on
       default: return undefined
     }
   }
-  const resolveOptions = primary.kind === 'resolve' || primary.kind === 'retry-resolve' || primary.kind === 'cancel-auto'
+  const resolveOptions = primary.kind === 'resolve' || primary.kind === 'retry-resolve' || primary.kind === 'cancel-auto' || phase === 'resolving'
   const primarySlot = (compact: boolean) => (
     <PrimarySplit
       primary={primary}

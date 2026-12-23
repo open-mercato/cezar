@@ -134,7 +134,8 @@ export function primaryOf({ message, phase, live, method, deciding }: { message:
   if (message.status === 'rejected') return { kind: 'result', label: 'Not merged', tone: 'muted', methodable: false }
   if (message.status === 'dismissed') return { kind: 'result', label: 'Dismissed', tone: 'muted', methodable: false }
   if (message.status === 'failed') return { kind: 'result', label: 'Merge failed', tone: 'muted', methodable: false }
-  if (phase === 'resolving') return { kind: 'busy', label: 'Resolving…', tone: 'outline', methodable: false }
+  // Methodable so "Merge when resolved" stays in reach while a task resolves.
+  if (phase === 'resolving') return { kind: 'busy', label: 'Resolving…', tone: 'outline', methodable: true }
   if (phase === 'resolved-auto') return { kind: 'cancel-auto', label: 'Cancel auto-merge', tone: 'outline', methodable: true }
   if (phase === 'fork') return { kind: 'github', label: 'Open on GitHub', tone: 'outline', methodable: false }
   // Orange, not violet: resolving is not merging, and must not look like it.

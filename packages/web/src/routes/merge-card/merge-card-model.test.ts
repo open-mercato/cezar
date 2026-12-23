@@ -38,7 +38,7 @@ describe('merge card model', () => {
     expect(primary({ phase: 'conflict' })).toMatchObject({ kind: 'resolve', label: 'Resolve conflicts', tone: 'conflict' })
     expect(primary({ phase: 'failed' })).toMatchObject({ kind: 'retry-resolve', label: 'Try again' })
     expect(primary({ phase: 'fork' })).toMatchObject({ kind: 'github' })
-    expect(primary({ phase: 'resolving' })).toMatchObject({ kind: 'busy', label: 'Resolving…' })
+    expect(primary({ phase: 'resolving' })).toMatchObject({ kind: 'busy', label: 'Resolving…', methodable: true })
     expect(primary({ phase: 'resolved-auto' })).toMatchObject({ kind: 'cancel-auto' })
     expect(primary({ deciding: true })).toMatchObject({ kind: 'busy', label: 'Merging…' })
     expect(primary({ message: message({ mergeError: { reason: 'r', at: 'x' } }) })).toMatchObject({ kind: 'merge', label: 'Retry merge' })

@@ -163,6 +163,13 @@ describe('merge card with conflicts (design v-b)', () => {
     expect(api.everyMs).toContain(30_000)
   })
 
+  it('stores a Merge when resolved change made while it resolves', async () => {
+    api.live = { mergeable: 'conflicting' }
+    renderCard(resolving())
+    fireEvent.click(await whenResolved())
+    await waitFor(() => expect(api.resolve).toHaveBeenCalledWith('ws', 'merge-1', { optionsOnly: true, mergeWhenResolved: true, method: 'squash' }))
+  })
+
   it('returns to the merge with a green line once resolved', () => {
     api.live = { mergeable: 'mergeable' }
     renderCard(resolving({ resolvedAt: '2026-12-04T08:20:00.000Z' }))
