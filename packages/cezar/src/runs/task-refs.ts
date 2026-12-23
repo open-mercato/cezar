@@ -51,10 +51,11 @@ export function extractTaskRefs(task: string): TaskRefs {
 
   // 2. Worded references — covers the GitHub-tab templates verbatim
   //    ("Address GitHub pull request #N", "Fix GitHub issue #N") and free text
-  //    ("pr 437", "PR#437", "review pull request 437", "issue #12").
+  //    ("pr 437", "PR#437", "review pull request 437", "issue #12"), plus GitLab's
+  //    "Address GitLab merge request !N" / "MR !N", whose URLs the link patterns do not read.
   if (refs.prNumber === undefined) {
-    const pr = /\b(?:pull\s+request|pr)\s*(?:#\s*)?(\d+)/i.exec(text);
-    if (pr) refs.prNumber = num(pr[1]);
+    const pr = /\b(?:pull\s+request|pr)\s*(?:#\s*)?(\d+)|\b(?:merge\s+request|mr)\s*(?:[#!]\s*)?(\d+)/i.exec(text);
+    if (pr) refs.prNumber = num(pr[1] ?? pr[2]);
   }
   if (refs.issueNumber === undefined) {
     const issue = /\bissue\s*(?:#\s*)?(\d+)/i.exec(text);

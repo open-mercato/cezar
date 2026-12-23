@@ -4145,7 +4145,7 @@ export function createAppParts(deps: ServerDeps) {
       const parsed = { data: c.req.valid('json') };
       // `default` is the boot alias the cockpit is allowed to use everywhere else.
       const id = raw === 'default' ? await resolveBootProject() : raw;
-      const { maxParallel, tags, forge } = parsed.data;
+      const { maxParallel, tags, forge, rememberForgeFor } = parsed.data;
 
       // Read-first (mirroring DELETE, server.ts:1252-1258): a well-formed but
       // unknown id must 404 WITHOUT rewriting the config — otherwise it would both
@@ -4161,6 +4161,9 @@ export function createAppParts(deps: ServerDeps) {
       if (!known) return c.json({ error: `unknown project: ${id}` }, 404);
       // Choosing what cezar detects anyway is not an override: nothing is stored.
       const { remote, detected } = detectCodeHost(forge ? (await getRepoInfo(known.root, { allowUnborn: true }))?.remote : undefined);
+      if (rememberForgeFor && rememberForgeFor !== remote?.host) {
+        return c.json({ error: 'The git remote changed. Check the code host again.' }, 409);
+      }
       const override = forge && forge.kind !== 'none' && forge.kind === detected?.kind && forge.host === detected.host ? null : forge;
 
       let updated: WorkspaceProject | undefined;
@@ -4203,7 +4206,7 @@ export function createAppParts(deps: ServerDeps) {
       // `PUT /api/workspace/config` fires for a workspace-cap change.
       await deps.semaphore?.refresh();
       if (forge !== undefined) {
-        if (forge && remote && (!detected || detected.via === 'choice')) await forgeHosts.remember(remote.host, forge);
+        if (forge && rememberForgeFor) await forgeHosts.remember(rememberForgeFor, forge);
         healthCache = undefined; // health names the boot project's code host
         forgetForgeProject(known.root);
         workspaceEvents.emit('project-updated', { id });

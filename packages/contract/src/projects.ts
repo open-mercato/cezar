@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { forgeKindSchema, forgeSettingSchema } from './forge.ts';
+import { forgeHostSchema, forgeKindSchema, forgeSettingSchema } from './forge.ts';
 import { trackerKindSchema } from './tracker.ts';
 
 /**
@@ -162,11 +162,14 @@ export const updateProjectInputSchema = z
       .nullable()
       .optional(),
     forge: forgeSettingSchema.nullable().optional(),
+    /** An answer from the Now page can also be reused by other projects on this remote host. */
+    rememberForgeFor: forgeHostSchema.optional(),
   })
   .refine(
     (body) => body.maxParallel !== undefined || body.tags !== undefined || body.forge !== undefined,
     'specify maxParallel, tags or forge',
-  );
+  )
+  .refine((body) => body.rememberForgeFor === undefined || body.forge != null, 'specify a forge to remember');
 export type UpdateProjectInput = z.infer<typeof updateProjectInputSchema>;
 
 /**

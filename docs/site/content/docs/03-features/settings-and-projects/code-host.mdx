@@ -20,9 +20,11 @@ Project settings → General → Code host
 
 1. Select **Change** or **Choose** next to Code host.
 2. Pick GitLab, GitHub Enterprise or None. For your own server, enter its address.
-3. For GitLab, check the sign-in line. If `glab` is missing, Cezar shows the install command. On a local cockpit, **Sign in with glab** starts sign-in. If you sign in on the host computer, select **Check again** afterwards.
+3. For GitLab, check the sign-in line. If `glab` is missing, Cezar shows the command to install it. If `glab` is signed out on a local cockpit, select **Sign in with glab** and enter the one-time code on GitLab. A server that has no one-time codes asks for a personal access token with the `read_api` scope instead. Select **Check again** after you sign in some other way.
 4. Save.
 
-Cezar signs in to GitLab through `glab`, GitLab's own command line tool, on the computer that runs Cezar. It never stores a token. A `GITLAB_TOKEN` in the environment goes only to the server in `GITLAB_HOST`, or to the project's own server when `GITLAB_HOST` is not set, and to a server you saved.
+Cezar signs in to GitLab through `glab`, GitLab's own command line tool, on the computer that runs Cezar. It never stores a token: a pasted token goes to `glab`, which keeps it. A `GLAB_TOKEN` or `GITLAB_TOKEN` in the environment goes only to the server in `GLAB_HOST` or `GITLAB_HOST`, or to the project's own server when neither is set, and to a server you saved.
 
-> **GitLab preview:** Browse issues, merge requests, conversations, and changed files in Cezar. Open GitLab to create or merge a merge request. Commits, diffs and pushing work as in any project.
+Once a GitLab project is signed in, its tab lists open issues and merge requests, searches them, and opens each one's conversation and changed files.
+
+> **Good to know**: GitLab is a preview and read-only. Merging, pipeline status, review threads and creating a merge request from Cezar are not available yet. Commits, diffs and pushing work as in any project.

@@ -15,7 +15,7 @@ export function CodeHostQuestion({ projectId }: { projectId: string }) {
   })
   if (data?.question !== 'ask' || !data.remote) return null
   const { host } = data.remote
-  const choose = (forge: ForgeSetting) => update.mutate({ id: projectId, forge }, {
+  const choose = (forge: ForgeSetting) => update.mutate({ id: projectId, forge, rememberForgeFor: host }, {
     onSuccess: () => { void client.invalidateQueries({ queryKey: queryKeys.codeHost() }) },
   })
   const disabled = update.isPending || check.isPending

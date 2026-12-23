@@ -88,7 +88,9 @@ describe('the Code host routes', () => {
     const app = createApp(deps());
     const read = async () => (await (await apiRequest(app, '/api/v1/code-host')).json()) as CodeHostResponse;
     expect((await read()).question).toBe('ask');
-    expect((await apiRequest(app, `/api/v1/projects/${id}`, json('PATCH', { forge: { kind: 'none' } }))).status).toBe(200);
+    const answer = { forge: { kind: 'none' }, rememberForgeFor: 'unrecognised.example.test' };
+    expect((await apiRequest(app, `/api/v1/projects/${id}`, json('PATCH', { ...answer, rememberForgeFor: 'previous.example.test' }))).status).toBe(409);
+    expect((await apiRequest(app, `/api/v1/projects/${id}`, json('PATCH', answer))).status).toBe(200);
     expect(await read()).toMatchObject({ setting: { kind: 'none' } });
     expect((await read()).question).toBeUndefined();
     const other = mkdtempSync(join(dir, 'other-'));
