@@ -63,10 +63,24 @@ export function resolveForge(repoInfo: RepoInfo | null, mergeLiveInTrial = false
   const parsed = parseRemote(repoInfo.remote);
   if (!parsed) return null;
   const host = chosen.host;
-  return createGithubDriver(repoInfo.root, { host, owner: parsed.owner, repo: parsed.repo }, mergeLiveInTrial, host !== parsed.host || !isGithubHost(host));
+  if (!setting && !isGithubHost(host)) {
+    const reason = githubSignInRequired(host);
+    const availability = { available: false, reason };
+    return {
+      ...closedReads('github', reason),
+      detect: async () => availability,
+      detectCached: () => availability,
+      listIssues: async () => [],
+      listPRs: async () => [],
+      prStatus: async () => null,
+      viewUrl: () => null,
+    };
+  }
+  return createGithubDriver(repoInfo.root, { host, owner: parsed.owner, repo: parsed.repo }, mergeLiveInTrial, host !== parsed.host);
 }
 
 const NO_CODE_HOST = 'This project has no code host. Choose one in its settings.';
+const githubSignInRequired = (host: string) => `Sign in with gh auth login --hostname ${host}.`;
 
 /** Set when the user moved this project off GitHub: everything but its reads then answers "not here", without `gh`. */
 function projectForge(root: string) {
@@ -79,6 +93,10 @@ function projectForge(root: string) {
 function offGithub(repoRoot: string): { kind: ForgeKind; reason: string } | undefined {
   const chosen = projectForge(repoRoot);
   if (chosen?.kind === 'gitlab') return { kind: 'gitlab', reason: GITLAB_NOT_YET };
+  // An anonymous response identifies the service but cannot authorize sending a gh token there.
+  if (chosen?.kind === 'github' && 'via' in chosen && !isGithubHost(chosen.host)) {
+    return { kind: 'github', reason: githubSignInRequired(chosen.host) };
+  }
   return chosen?.kind === 'none' ? { kind: 'github', reason: NO_CODE_HOST } : undefined;
 }
 

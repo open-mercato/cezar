@@ -560,7 +560,7 @@ import { applyKeepAlive } from './keep-alive.ts';
 import { browseDirectory, isInsideBrowseRoot, isLexicallyInsideBrowseRoot, resolveBrowseRoot } from './fs-browse.ts';
 import { detectCodeHost, dryRunForge, FORGE_REF_STATUS_MAX, forgetForgeListCache, forgetForgeProject, ForgePrNotFoundError, forgeReads, forgeReadsForProject, forgeReviews, forgeStatuses, forgeTasks, parseRemote, refNumberFromUrl, resolveForge, type ForgeAvailability } from './forge/index.ts';
 import { forgeSettingOf, githubHostFor } from '../workspace/forge-setting.ts';
-import { forgeHosts } from '../workspace/forge-hosts.ts';
+import { forgetForgeCliHosts, forgeHosts } from '../workspace/forge-hosts.ts';
 import { createDryRunGitlabLogin, createGitlabLogin, type GitlabLogin } from './forge/gitlab/login.ts';
 import { checkGitlab, clearGitlabChecks } from './forge/gitlab/probe.ts';
 import { clearGitlabReads } from './forge/gitlab/reads.ts';
@@ -1841,6 +1841,7 @@ export function createAppParts(deps: ServerDeps) {
   const gitlabLogin = deps.gitlabLogin ?? (process.env.CEZ_DRY_RUN === '1' ? createDryRunGitlabLogin() : createGitlabLogin({
     // Everything read before was read as nobody, or as someone else.
     onDone: () => {
+      forgetForgeCliHosts();
       clearGitlabChecks();
       clearGitlabReads();
       healthCache = undefined;
@@ -5036,6 +5037,7 @@ export function createAppParts(deps: ServerDeps) {
     .get('/github/login', (c) => {
       const state = githubLogin.read();
       if (state.status === 'done') {
+        forgetForgeCliHosts();
         forgetForgeListCache();
         clearProjectProbeCache();
         invalidateGithubProbe();
@@ -9185,22 +9187,25 @@ export function createAppParts(deps: ServerDeps) {
 
   const pendingHostUpdates = new Set<string>();
   const projectCodeHost = async ({ root, id }: Pick<ProjectContext, 'root' | 'id'>, refresh = false) => {
-    const info = detectCodeHost((await getRepoInfo(root, { allowUnborn: true }))?.remote);
+    const remoteUrl = (await getRepoInfo(root, { allowUnborn: true }))?.remote;
+    const before = detectCodeHost(remoteUrl);
+    if (refresh) forgetForgeCliHosts();
+    const info = refresh ? detectCodeHost(remoteUrl) : before;
     const setting = forgeSettingOf(root) ?? null;
     if (!info.remote || setting) return { ...info, setting };
     const { host } = info.remote;
+    const publishChange = (old: typeof info.detected, updated: typeof info.detected): void => {
+      if (updated?.kind === old?.kind && updated?.host === old?.host) return;
+      healthCache = undefined;
+      forgetForgeProject(root);
+      workspaceEvents.emit('project-updated', { id });
+    };
+    if (refresh) publishChange(before.detected, info.detected);
     const pending = forgeHosts.check(host, refresh);
     const key = `${id}\0${host}`;
     if (pending && !pendingHostUpdates.has(key)) {
       pendingHostUpdates.add(key);
-      void pending.then(() => {
-        const after = forgeHosts.detect(host);
-        if (after?.kind !== info.detected?.kind || after?.host !== info.detected?.host) {
-          healthCache = undefined;
-          forgetForgeProject(root);
-          workspaceEvents.emit('project-updated', { id });
-        }
-      }).finally(() => pendingHostUpdates.delete(key));
+      void pending.then(() => publishChange(info.detected, forgeHosts.detect(host))).finally(() => pendingHostUpdates.delete(key));
     }
     const detectedNone = !info.detected && forgeHosts.isNeither(host);
     const question = capabilities().singleProject ? undefined : forgeHosts.question(host);

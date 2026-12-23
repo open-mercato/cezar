@@ -9,7 +9,7 @@ import { z } from 'zod';
 import { githubReviewPrRef, REFERENCE_STATUS_MAX, type GithubReviewComment, type GithubReviewCommentsData } from '@open-mercato/cezar-contract';
 import { autosaveCommit, taskRemotes } from '../../git-worktree.ts';
 import { parseRemote, splitRemoteRef } from '../../git-remotes.ts';
-import { GITHUB_COM, isGithubHost } from '../../github-hosts.ts';
+import { GITHUB_COM } from '../../github-hosts.ts';
 import { githubHostFor, isKnownGithubHost } from '../../workspace/forge-setting.ts';
 import { LifecycleConflictError, withLifecycleFileLock } from '../../worktree-lifecycle/store.ts';
 import { baseDivergence, rewriteLeaseArg } from '../git-changes.ts';
@@ -342,7 +342,7 @@ async function resolveGhPin(repoRoot: string): Promise<GhPin> {
   if (hit && Date.now() - hit.at < HOST_TTL_MS) return hit;
   const parsed = parseRemote((await getRepoInfo(repoRoot))?.remote ?? '');
   const github = parsed && githubHostFor(repoRoot, parsed.host);
-  const pin = parsed && github ? ghPin({ ...parsed, host: github }, github !== parsed.host || !isGithubHost(github)) : { host: null };
+  const pin = parsed && github ? ghPin({ ...parsed, host: github }, github !== parsed.host) : { host: null };
   rememberHost(repoRoot, pin);
   return pin;
 }

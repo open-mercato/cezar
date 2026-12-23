@@ -4,7 +4,7 @@ import { delimiter, join } from 'node:path';
 import { forgeHostOf, forgeHostSchema, forgeKindSchema, type ForgeKind } from '@open-mercato/cezar-contract';
 import { parse } from 'yaml';
 import { z } from 'zod';
-import { GITHUB_COM, isGithubHost } from '../github-hosts.ts';
+import { GITHUB_COM, isGithubHost, resetGithubHostsCache } from '../github-hosts.ts';
 import { atomicWriteJson } from './config.ts';
 
 const DAY = 24 * 60 * 60_000;
@@ -28,6 +28,11 @@ export function forgeHostCachePath(): string {
 
 const glabConfigSchema = z.object({ host: z.string().optional(), hosts: z.record(z.string(), z.unknown()).optional() });
 let glabHosts: { path: string; at: number; names: Set<string> } | undefined;
+
+export function forgetForgeCliHosts(): void {
+  glabHosts = undefined;
+  resetGithubHostsCache();
+}
 
 function glabKnows(host: string, env: NodeJS.ProcessEnv): boolean {
   if ([env.GLAB_HOST, env.GITLAB_HOST, env.GITLAB_URI, env.GITLAB_URL, env.GL_HOST].some((value) => value && forgeHostOf(value) === host)) return true;

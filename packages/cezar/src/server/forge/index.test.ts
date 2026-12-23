@@ -1,12 +1,13 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resetGithubHostsCache } from '../../github-hosts.ts';
 import type { RepoInfo } from '../git.ts';
 import { forgeHostSchema, type ForgeSetting } from '@open-mercato/cezar-contract';
 import { workspaceConfigPath } from '../../paths.ts';
 import { forgeSettingOf, githubHostFor } from '../../workspace/forge-setting.ts';
+import { forgeHosts } from '../../workspace/forge-hosts.ts';
 import { detectCodeHost, forgeKindOfRemote, forgeReads, forgeWebRoot, parseRemote, resolveForge } from './index.ts';
 
 /** Forge resolution (spec §"Forge-driver seam"): remote host → driver | null. */
@@ -233,5 +234,18 @@ describe('the Code host setting', () => {
     expect(detectCodeHost(OWN)).toEqual({ remote: { host: 'git.example.com', path: 'acme/platform/demo' }, detected: null });
     expect(detectCodeHost(GITHUB).detected).toEqual({ kind: 'github', host: 'github.com', via: 'remote' });
     expect(detectCodeHost(undefined)).toEqual({ remote: null, detected: null });
+  });
+
+  it('identifies GitHub Enterprise from an anonymous probe without authorizing gh calls', async () => {
+    const detected = vi.spyOn(forgeHosts, 'detect').mockReturnValue({ kind: 'github', host: 'git.example.com', via: 'server' });
+    try {
+      expect(forgeKindOfRemote(OWN)).toBe('github');
+      expect(githubHostFor('/repo', 'git.example.com')).toBeNull();
+      const driver = resolveForge(info(OWN));
+      expect(await driver?.detect()).toMatchObject({ available: false, reason: 'Sign in with gh auth login --hostname git.example.com.' });
+      expect(await driver?.listItems()).toMatchObject({ available: false });
+    } finally {
+      detected.mockRestore();
+    }
   });
 });

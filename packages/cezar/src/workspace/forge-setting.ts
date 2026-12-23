@@ -71,7 +71,6 @@ export function forgeSettingOf(root: string): ForgeSetting | undefined {
 export function isKnownGithubHost(host: string | undefined): boolean {
   if (isGithubHost(host)) return true;
   const wanted = host?.toLowerCase();
-  if (wanted && forgeHosts.detect(wanted)?.kind === 'github') return true;
   for (const setting of settings().values()) if (setting.kind === 'github' && setting.host === wanted) return true;
   return false;
 }
@@ -81,5 +80,5 @@ export function githubHostFor(root: string, remoteHost: string): string | null {
   const setting = forgeSettingOf(root);
   if (setting) return setting.kind === 'github' ? setting.host : null;
   const detected = forgeHosts.detect(remoteHost);
-  return detected?.kind === 'github' ? detected.host : null;
+  return detected?.kind === 'github' && isGithubHost(detected.host) ? detected.host : null;
 }
