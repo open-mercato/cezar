@@ -1,8 +1,8 @@
 import { parseRemote } from '../../git-remotes.ts';
 import { isGithubHost } from '../../github-hosts.ts';
 import type { RepoInfo } from '../git.ts';
-import { createGithubDriver } from './github.ts';
-import type { ForgeDriver, ForgeKind } from './types.ts';
+import { createGithubDriver, createGithubReads } from './github.ts';
+import type { ForgeDriver, ForgeKind, ForgeReads } from './types.ts';
 
 /**
  * Forge resolution (cockpit-ui redesign spec §"Forge-driver seam"): map the
@@ -57,4 +57,19 @@ export function resolveForge(repoInfo: RepoInfo | null, mergeLiveInTrial = false
   return null;
 }
 
-export type { ForgeDriver, ForgeAvailability, ForgeItem, ForgeKind, ForgePrStatus, ForgeRefKind } from './types.ts';
+/**
+ * The reads for a project's root. Always GitHub today, whatever the remote says: `gh` picks the
+ * repository itself and explains in the payload why it could not. A project's own code-host
+ * setting will choose here.
+ */
+export function forgeReads(repoRoot: string): ForgeReads {
+  return createGithubReads(repoRoot);
+}
+
+/** The dry-run catalog answers without a remote, so its merge panel needs a driver without one. */
+export function dryRunForge(repoRoot: string): ForgeDriver {
+  return createGithubDriver(repoRoot, { host: 'github.com', owner: 'mock', repo: 'repo' });
+}
+
+export { ForgePrNotFoundError } from './types.ts';
+export type { ForgeReads, ForgeDriver, ForgeAvailability, ForgeItem, ForgeKind, ForgePrStatus, ForgeRefKind } from './types.ts';

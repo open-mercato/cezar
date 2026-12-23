@@ -13,6 +13,7 @@ import { GITHUB_COM, isGithubHost } from '../../github-hosts.ts';
 import { LifecycleConflictError, withLifecycleFileLock } from '../../worktree-lifecycle/store.ts';
 import { baseDivergence, rewriteLeaseArg } from '../git-changes.ts';
 import { getRepoInfo } from '../git.ts';
+import { loadGithubAsset } from './github-assets.ts';
 import { fetchIssueMetadata } from './github-issue-metadata.ts';
 import { reportPrClosed, reportPrObservation } from './pr-closed.ts';
 import type { PrWatchView } from '../../pr-watch.ts';
@@ -50,7 +51,9 @@ import type {
   ForgeSearchData,
   ForgeTimelineEvent,
   ForgeTimelineEventKind,
+  ForgeReads,
 } from './types.ts';
+import { ForgePrNotFoundError } from './types.ts';
 
 /**
  * The GitHub forge driver — all `gh`-CLI logic in one place, moved here from
@@ -76,7 +79,7 @@ const ghPrFileSchema = z.object({
 });
 const ghPrHeadSchema = z.object({ headRefOid: z.string().regex(/^[0-9a-f]{40}$/i) });
 
-export class GithubPrNotFoundError extends Error {}
+export class GithubPrNotFoundError extends ForgePrNotFoundError {}
 
 const prDiffCache = new Map<string, { at: number; data: ForgePrDiffResult }>();
 
@@ -532,7 +535,7 @@ query ($owner: String!, $name: String!, $issuesLimit: Int!, $prsLimit: Int!, $is
 }`;
 
 type GithubListPage = ReturnType<typeof parseGithubListPage>;
-type GithubListCursors = { issuesCursor?: string; prsCursor?: string; issuesDone?: boolean; prsDone?: boolean };
+export type GithubListCursors = { issuesCursor?: string; prsCursor?: string; issuesDone?: boolean; prsDone?: boolean };
 
 /** Walks both open connections up to `limit` rows each, at most `GH_GRAPHQL_PAGE_MAX` per request,
  *  keeping each side's cursor exact so the returned next cursors resume where the rows stop. */
@@ -4980,10 +4983,25 @@ const GH_PR_STATES: Record<string, ForgePrStatus['state']> = {
   CLOSED: 'closed',
 };
 
+/** The root-bound reads. Unlike `createGithubDriver` it leaves the remembered host alone: a caller
+ *  that never looked at the remote has nothing to say about it. */
+export function createGithubReads(repoRoot: string): ForgeReads {
+  return {
+    kind: 'github',
+    listItems: (opts) => fetchGithub(repoRoot, opts?.refresh, opts?.limit, opts?.cursors),
+    searchItems: (kind, query, opts) => searchGithubItems(repoRoot, kind, query, opts?.limit),
+    comments: (kind, number, opts) => fetchGithubComments(repoRoot, kind, number, opts?.refresh),
+    prChecks: (numbers) => fetchGithubChecks(repoRoot, numbers),
+    refStatuses: (refs, opts) => fetchGithubRefStatus(repoRoot, refs, undefined, opts?.checkedAfter),
+    prDiff: (number, opts) => fetchGithubPrDiff(repoRoot, number, opts?.refresh),
+    asset: (url) => loadGithubAsset(repoRoot, url),
+  };
+}
+
 export function createGithubDriver(repoRoot: string, repoRef: GithubRepoRef | null, mergeLiveInTrial = false): ForgeDriver {
   rememberHost(repoRoot, repoRef?.host && repoRef.host !== GITHUB_COM ? repoRef.host : null);
   return {
-    kind: 'github',
+    ...createGithubReads(repoRoot),
 
     recentCreated: (kind, sinceDate) => recentGithubCreated(repoRoot, repoRef, kind, sinceDate),
 
@@ -4993,12 +5011,6 @@ export function createGithubDriver(repoRoot: string, repoRef: GithubRepoRef | nu
     listIssues: async (opts) => (await fetchGithub(repoRoot, opts?.refresh, opts?.limit)).issues,
 
     listPRs: async (opts) => (await fetchGithub(repoRoot, opts?.refresh, opts?.limit)).prs,
-
-    // The open-only list tier's escape hatch (#730) — this is the only path that can reach a
-    // closed or merged item.
-    searchItems: (kind, query, opts) => searchGithubItems(repoRoot, kind, query, opts?.limit),
-
-    prDiff: (number, opts) => fetchGithubPrDiff(repoRoot, number, opts?.refresh),
 
     createPR: (input) => createDraftPr(input),
 

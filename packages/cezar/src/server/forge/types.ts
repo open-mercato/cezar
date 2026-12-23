@@ -1,5 +1,6 @@
 import type { RunRecord } from '../../runs/store.ts';
-import type { GithubItem, GithubMergeResponse, GithubPrMergeState } from '@open-mercato/cezar-contract';
+import type { GithubAssetResponse, GithubItem, GithubMergeResponse, GithubPrMergeState } from '@open-mercato/cezar-contract';
+import type { GithubChecksData, GithubData, GithubListCursors, GithubRefStatusData } from './github.ts';
 
 /**
  * Forge-driver seam (cockpit-ui redesign spec §"Forge-driver seam"): every
@@ -277,9 +278,34 @@ export interface ForgeRecentCreatedData {
   truncated?: boolean;
 }
 
-export interface ForgeDriver {
+/** The forge says this pull request does not exist, so a route answers 404 instead of degrading. */
+export class ForgePrNotFoundError extends Error {}
+
+/**
+ * The cockpit's forge reads, bound to a repo root alone: the forge CLI finds the repository from
+ * its remotes, so these work where `resolveForge` has no parseable host. None throws unless noted;
+ * an unreachable forge answers `available: false`.
+ */
+export interface ForgeReads {
   readonly kind: ForgeKind;
-  /** Workspace dashboard's Recent results feed (optional, same rationale as `searchItems`): a
+  /** Open issues and pull requests in one payload, for the forge tab. */
+  listItems(opts?: { refresh?: boolean; limit?: number; cursors?: GithubListCursors }): Promise<GithubData>;
+  /** Issues/PRs in ANY state (#730): the escape hatch from the open-only list tier. */
+  searchItems(kind: 'issue' | 'pr', query: string, opts?: { limit?: number }): Promise<ForgeSearchData>;
+  /** An issue or PR conversation with its timeline (#499, #525). */
+  comments(kind: 'issue' | 'pr', number: number, opts?: { refresh?: boolean }): Promise<ForgeCommentsData>;
+  /** The rolled-up checks glyph of each PR (#664). */
+  prChecks(numbers: number[]): Promise<GithubChecksData>;
+  /** Chip status for a batch of refs. `checkedAfter` rejects cached answers read before it. */
+  refStatuses(refs: { prs?: number[]; issues?: number[] }, opts?: { checkedAfter?: number }): Promise<GithubRefStatusData>;
+  /** Bounded, read-only file changes. Throws `ForgePrNotFoundError` for a missing pull request. */
+  prDiff(number: number, opts?: { refresh?: boolean }): Promise<ForgePrDiffResult>;
+  /** An attachment image, fetched with the user's forge sign-in. */
+  asset(url: string): Promise<GithubAssetResponse>;
+}
+
+export interface ForgeDriver extends ForgeReads {
+  /** Workspace dashboard's Recent results feed (optional, so the seam stays additive): a
    *  driver without it simply has no creation feed, and callers must go through `resolveForge`
    *  to reach one — never construct a driver directly, or a future forge silently bypasses the
    *  host allowlist that keeps this feed from mistaking a non-GitHub remote for GitHub. */
@@ -291,14 +317,6 @@ export interface ForgeDriver {
   detectCached(): ForgeAvailability | null;
   listIssues(opts?: ForgeListOptions): Promise<ForgeItem[]>;
   listPRs(opts?: ForgeListOptions): Promise<ForgeItem[]>;
-  /** Search the forge for issues/PRs in ANY state (#730) — the escape hatch from the open-only
-   *  list tier. Optional so the seam stays additive: a driver without it simply has no search
-   *  fallback, and the route degrades to `available: false`. Never throws. */
-  searchItems?(
-    kind: 'issue' | 'pr',
-    query: string,
-    opts?: { limit?: number },
-  ): Promise<ForgeSearchData>;
   /** Draft-PR creation for the review gate (spec 009). Never throws. */
   createPR(input: DraftPrInput): Promise<DraftPrOutcome>;
   /** The branch's open/merged PR, or null when none (or the forge is down). */
@@ -307,8 +325,6 @@ export interface ForgeDriver {
   mergePR?(number: number, input: ForgeMergeInput, stillApproved?: () => boolean): Promise<ForgeMergeResult>;
   /** How `to` relates to `from`: new commits on top, or a rewritten branch. Undefined when the forge cannot say. */
   commitsSince?(from: string, to: string): Promise<{ newCommits: number } | { rewritten: true } | undefined>;
-  /** Bounded, read-only file changes for a pull request. */
-  prDiff?(number: number, opts?: { refresh?: boolean }): Promise<ForgePrDiffResult>;
   /** Web URL for a ref on the forge, or null when the remote isn't parseable. */
   viewUrl(kind: ForgeRefKind, ref: string | number): string | null;
 }
