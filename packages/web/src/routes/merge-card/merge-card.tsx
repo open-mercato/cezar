@@ -143,7 +143,7 @@ function DetailsLayer({ open, onOpenChange, focus, message, live, rows, phase, p
   const body = useRef<HTMLDivElement>(null)
   useEffect(() => {
     if (!open || !focus) return
-    const frame = requestAnimationFrame(() => body.current?.querySelector(`[data-section="${focus}"]`)?.scrollIntoView({ block: 'start' }))
+    const frame = requestAnimationFrame(() => body.current?.querySelector(`[data-section="${focus}"]`)?.scrollIntoView?.({ block: 'start' }))
     return () => cancelAnimationFrame(frame)
   }, [open, focus])
   const row = (key: StatusRowKey) => rows.find((entry) => entry.key === key)
