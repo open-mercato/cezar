@@ -40,4 +40,28 @@ describe('a one-run routine finds each item\'s repo', () => {
     // A forge host none of the repos lives on still names a repo by its pull path.
     expect(prepareItemProject(item({ url: 'https://forge.example/other/elsewhere/pull/5' }), repos, 'widget-kit')).toBeUndefined();
   });
+
+  it('gives a listed repo its own items even when another listed repo tracks it as a second remote', () => {
+    // widget-kit is a downstream copy whose second remote is gadget-kit's own repo.
+    const repos: PrepareRepo[] = [
+      { id: 'widget-kit', repo: 'acme/widget-kit', also: ['acme/gadget-kit'], hosts: ['github.com'] },
+      { id: 'gadget-kit', repo: 'acme/gadget-kit', hosts: ['github.com'] },
+    ];
+    expect(prepareItemProject(item({ url: 'https://github.com/acme/gadget-kit/pull/8' }), repos, 'widget-kit')).toBe('gadget-kit');
+    expect(prepareItemProject(item({ repo: 'acme/gadget-kit' }), repos, 'widget-kit')).toBe('gadget-kit');
+    // Without gadget-kit on the list, its PRs still belong to the copy that tracks it.
+    expect(prepareItemProject(item({ url: 'https://github.com/acme/gadget-kit/pull/8' }), repos.slice(0, 1), 'widget-kit')).toBe('widget-kit');
+  });
+
+  it('reads a GitLab nested-group project the way its remote reads', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'cezar-repo-identity-gitlab-'));
+    dirs.push(root);
+    execFileSync('git', ['init', '-q'], { cwd: root });
+    execFileSync('git', ['remote', 'add', 'origin', 'git@gitlab.com:acme/platform/widget-kit.git'], { cwd: root });
+    const identity = await checkoutRepoIdentity(root);
+    expect(identity).toEqual({ repo: 'platform/widget-kit', hosts: ['gitlab.com'] });
+    const repos: PrepareRepo[] = [{ id: 'widget-kit', ...identity }, { id: 'gadget-kit', repo: 'acme/gadget-kit', hosts: ['github.com'] }];
+    expect(prepareItemProject(item({ url: 'https://gitlab.com/acme/platform/widget-kit/-/merge_requests/1' }), repos, 'gadget-kit')).toBe('widget-kit');
+    expect(prepareItemProject(item({ url: 'https://gitlab.com/acme/platform/other/-/issues/2' }), repos, 'gadget-kit')).toBeUndefined();
+  });
 });

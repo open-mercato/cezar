@@ -190,8 +190,14 @@ const slugOfPath = (value: string): { host?: string; slug: string; rest: string 
   const clean = (part: string) => /^[\w.-]+$/.test(part);
   const scheme = value.indexOf('://');
   if (scheme > 0 && /^[a-z][a-z0-9+.-]*$/i.test(value.slice(0, scheme))) {
-    const [authority = '', owner = '', name = '', ...rest] = value.slice(scheme + 3).split(/[?#]/, 1)[0]!.split('/');
-    const repo = name.replace(/\.git$/, '');
+    const [authority = '', ...path] = value.slice(scheme + 3).split(/[?#]/, 1)[0]!.split('/');
+    // GitLab puts `/-/` after the project path, which may be nested (group/sub/proj): its last two
+    // segments are the repo, as `parseRemote` reads a remote. Elsewhere the first two are.
+    const dash = path.indexOf('-');
+    const project = dash > 0 ? path.slice(0, dash) : path.slice(0, 2);
+    const rest = dash > 0 ? path.slice(dash) : path.slice(2);
+    const owner = project.length >= 2 ? project[project.length - 2]! : '';
+    const repo = (project[project.length - 1] ?? '').replace(/\.git$/, '');
     if (!authority || !clean(owner) || !clean(repo)) return undefined;
     return { host: authority.slice(authority.lastIndexOf('@') + 1).toLowerCase(), slug: `${owner}/${repo}`.toLowerCase(), rest: rest.length ? `/${rest.join('/')}` : '' };
   }
@@ -210,7 +216,10 @@ export function prepareItemProject(item: Pick<PrepareItem, 'url' | 'data'>, repo
   const text = (value: unknown) => (typeof value === 'string' ? value.trim() : '');
   const project = text(item.data.project);
   if (project) return repos.find((repo) => repo.id === project)?.id;
-  const owns = (slug: string) => repos.find((candidate) => [candidate.repo, ...(candidate.also ?? [])].some((own) => own?.toLowerCase() === slug))?.id;
+  // A main (PR-target) slug wins over any repo's other remotes: a downstream copy tracking another
+  // listed project as a second remote must not take that project's items.
+  const owns = (slug: string) => repos.find((candidate) => candidate.repo?.toLowerCase() === slug)?.id
+    ?? repos.find((candidate) => candidate.also?.some((own) => own.toLowerCase() === slug))?.id;
   const repo = text(item.data.repo);
   if (repo) {
     const named = slugOfPath(repo);

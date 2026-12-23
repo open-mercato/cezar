@@ -479,7 +479,6 @@ function Sentence({ routine, workspace, data, actions, onMoved, editAction, onCl
     void save(async () => { await actions.edit(routine, { prompt: prompt.trim() }); selectPart(null) }, 'Saved its instructions.')
   }
   const whenEditable = editableWhen(routine)
-  // A script routine that prints items: the chip opens "Its repos" instead of the project picker.
   // Across repos, the chip opens "Its repos"; a single-repo routine keeps its move picker, with a way to add a repo.
   const [addingRepo, setAddingRepo] = useState(false)
   useEffect(() => { if (part !== 'proj') setAddingRepo(false) }, [part])
