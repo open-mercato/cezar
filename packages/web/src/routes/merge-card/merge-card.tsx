@@ -62,7 +62,7 @@ const PRIMARY_CLASS: Record<Primary['tone'], string> = {
   primary: 'bg-primary text-primary-foreground hover:brightness-[0.96]',
   warn: 'border border-danger/45 bg-danger/8 text-danger-strong hover:bg-danger/14',
   pending: 'border border-pending-strong/55 bg-pending-strong/16 text-pending-strong hover:bg-pending-strong/24',
-  conflict: 'bg-conflict text-[#1f1206] hover:brightness-[1.04]',
+  conflict: 'bg-conflict text-contrast-foreground hover:brightness-[1.04]',
   outline: 'border border-border bg-card text-foreground hover:bg-muted',
   merged: 'border border-merged/35 bg-merged/14 text-merged',
   muted: 'border border-border bg-muted text-muted-foreground',
@@ -296,7 +296,7 @@ function QueueList({ stack, position, currentId, statusOf, onJump }: { stack: re
             if (members.length === 0) return null
             return (
               <div key={group.key} role="group" aria-label={group.label}>
-                <p className="sticky top-0 z-10 bg-popover px-2 pt-2 pb-1 text-micro font-semibold tracking-wide text-soft-foreground uppercase">{group.label} <span className="font-normal">{members.length}</span></p>
+                <p className="sticky top-0 z-10 bg-popover px-2 pt-2 pb-1 eyebrow text-soft-foreground">{group.label} <span className="font-normal">{members.length}</span></p>
                 {members.map(({ entry, status }) => (
                   <button key={entry.id} type="button" data-slot="merge-card-queue-row" aria-current={entry.id === currentId || undefined}
                     onClick={() => { onJump(entry.id); setOpen(false) }}
