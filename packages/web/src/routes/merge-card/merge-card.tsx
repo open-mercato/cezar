@@ -347,7 +347,7 @@ export type MergeCardQueue = {
  * and a status pill, four quiet status lines with Details one step away, and Don't merge and Skip
  * always in sight. A queue steps with ‹ › (←/→), dots, or a grouped list past seven cards.
  */
-export function MergeCard({ message, managerId, tasks = [], onDecide, onSkip, onReply, queue, foldable = true, hotkeys = false, settingsHref, details, className, ...rest }: {
+export function MergeCard({ message, managerId, tasks = [], onDecide, onSkip, onReply, queue, foldable = true, inheritedFold, hotkeys = false, settingsHref, details, className, ...rest }: {
   message: MergeCardMessage
   managerId: string
   tasks?: readonly GoalTask[]
@@ -358,6 +358,8 @@ export function MergeCard({ message, managerId, tasks = [], onDecide, onSkip, on
   onReply?: (() => void) | undefined
   queue?: MergeCardQueue | undefined
   foldable?: boolean
+  /** The fold taken over from the card this one replaced; absent, the card's own stored one. */
+  inheritedFold?: boolean | undefined
   /** F folds and unfolds; only for the one card a page docks, never for a chat of cards. */
   hotkeys?: boolean
   /** Where "Stop proposing merges…" leads. */
@@ -434,7 +436,7 @@ export function MergeCard({ message, managerId, tasks = [], onDecide, onSkip, on
   const decided = !pending
   const { verb } = mergeLabel(method)
 
-  const [folded, setFoldedNow] = useQuestionFold(message.id, foldable)
+  const [folded, setFoldedNow] = useQuestionFold(message.id, foldable, inheritedFold)
   // Folding swaps the bar for the card: a focused chevron (or button) hands its focus to the new chevron.
   const refocus = useRef(false)
   const setFolded = (next: boolean) => {

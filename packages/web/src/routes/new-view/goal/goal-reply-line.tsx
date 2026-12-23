@@ -40,7 +40,7 @@ import { useNewViewPhone } from '../new-view-shell'
 import { DismissQuestionButton } from '@/routes/questions/dismiss-question-button'
 import { refreshPhoneQuestions } from '../phone-questions'
 import { QuestionNav, useQuestionKeys, useQuestionSwipe } from './question-nav'
-import { inheritFold, noteQuestionMove, noteQuestionStep, settleQuestionMove, useFoldAnimation, useFoldSwipe, useQuestionEnter, useQuestionFold } from './question-fold'
+import { inheritedFold, noteQuestionMove, noteQuestionStep, saveInheritedFold, settleQuestionMove, useFoldAnimation, useFoldSwipe, useQuestionEnter, useQuestionFold } from './question-fold'
 import { ReviewPublishReceiptLine } from './review-publish-receipt'
 import { GoalCompletionButtons, GoalCompletionEvidence, type GoalCompletionReply } from './goal-completion'
 
@@ -916,11 +916,16 @@ function MergeReplyLine({ decision, position, total, movable, onPrev, onNext, on
   const unsentReply = () => replyDraftKey !== undefined && hasChatDraft(replyDraftKey)
   const [replyMode, setReplyMode] = useState(unsentReply)
   const [shownId, setShownId] = useState(decision.id)
+  // Undefined for the first card: it reads its own stored fold.
+  const [inherited, setInherited] = useState<boolean>()
   if (shownId !== decision.id) {
-    inheritFold(shownId, decision.id)
+    setInherited(inheritedFold(shownId, decision.id))
     setShownId(decision.id)
     setReplyMode(unsentReply())
   }
+  useLayoutEffect(() => {
+    if (inherited !== undefined) saveInheritedFold(decision.id, inherited)
+  }, [decision.id, inherited])
   const shown = useRef(decision.id)
   useEffect(() => { shown.current = decision.id }, [decision.id])
   const open = merge.status === 'pending'
@@ -967,6 +972,7 @@ function MergeReplyLine({ decision, position, total, movable, onPrev, onNext, on
           <MergeCard
             message={merge}
             managerId={ownerId}
+            inheritedFold={inherited}
             tasks={tasks}
             onDecide={onDecide}
             onSkip={onSkipAsk ? () => onSkipAsk(decision) : undefined}

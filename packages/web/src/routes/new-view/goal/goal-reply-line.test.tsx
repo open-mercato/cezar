@@ -1165,6 +1165,8 @@ describe('merge proposal card (#2616 item-168879, design v-b)', () => {
         screen.getByRole('button', { name: 'Next card (→)' }).focus()
         show(second)
         expect(document.querySelector('[data-slot="merge-card-folded"]')?.textContent).toContain('Second change')
+        // Kept for the next visit too.
+        expect(localStorage.getItem('cez-goal-question-folded:merge-2')).toBe('1')
         expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Next card (→)' }))
         screen.getByRole('button', { name: 'Squash and merge' }).focus()
         show(merge)
