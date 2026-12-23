@@ -3,6 +3,7 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { gitlabRemoteCommand } from '../../../gitlab-hosts.ts';
 import { checkGitlab, clearGitlabChecks } from './probe.ts';
 
 /** A fake `glab` on PATH: it logs every call with the token it was handed, then plays a scenario. */
@@ -25,9 +26,15 @@ if (env.FAKE_GLAB_PROJECT === '404') fail('glab: 404 Project Not Found (HTTP 404
 console.log(JSON.stringify({ id: 1 }));
 `;
 
-const VARS = ['PATH', 'CEZ_DRY_RUN', 'GITLAB_TOKEN', 'GITLAB_ACCESS_TOKEN', 'OAUTH_TOKEN', 'GITLAB_HOST', 'GITLAB_URI', 'GITLAB_URL', 'GL_HOST',
+const VARS = ['PATH', 'CEZ_DRY_RUN', 'GITLAB_TOKEN', 'GITLAB_ACCESS_TOKEN', 'OAUTH_TOKEN', 'GITLAB_HOST', 'GITLAB_URI', 'GITLAB_URL', 'GL_HOST', 'GLAB_HOST', 'GLAB_CONFIG_DIR',
   'FAKE_GLAB_LOG', 'FAKE_GLAB_VERSION', 'FAKE_GLAB_USER', 'FAKE_GLAB_PROJECT'] as const;
 const HOST = 'git.example.com';
+
+it('offers a Windows command only when every argument is safe in cmd', () => {
+  expect(gitlabRemoteCommand('origin', HOST, 'acme/widget', 'win32')).toBe(`git remote set-url origin git@${HOST}:acme/widget.git`);
+  expect(gitlabRemoteCommand('origin', HOST, 'acme/widget copy', 'win32')).toBeUndefined();
+  expect(gitlabRemoteCommand('origin', HOST, 'acme/widget copy', 'linux')).toBe(`git remote set-url origin 'git@${HOST}:acme/widget copy.git'`);
+});
 
 describe.skipIf(process.platform === 'win32')('checkGitlab', () => {
   const saved = Object.fromEntries(VARS.map((name) => [name, process.env[name]]));
@@ -49,6 +56,7 @@ describe.skipIf(process.platform === 'win32')('checkGitlab', () => {
     chmodSync(join(bin, 'glab'), 0o755);
     process.env.PATH = `${bin}${delimiter}${saved.PATH}`;
     process.env.FAKE_GLAB_LOG = log;
+    process.env.GLAB_CONFIG_DIR = dir;
     execFileSync('git', ['init', '-q'], { cwd: root });
     clearGitlabChecks();
   });
@@ -99,44 +107,55 @@ describe.skipIf(process.platform === 'win32')('checkGitlab', () => {
     expect(calls()).toEqual([]);
   });
 
-  it('sends GITLAB_TOKEN to the project’s own server, never to another typed address', async () => {
+  it('only forwards an unscoped token to gitlab.com or to a host configured outside cezar', async () => {
     remote(`git@${HOST}:acme/widget.git`);
     process.env.GITLAB_TOKEN = 'synthetic-token';
-    expect(await checkGitlab({ root, host: HOST })).toEqual({ ok: true, text: 'Signed in with GITLAB_TOKEN' });
-    expect(calls().every((call) => call.token === 'synthetic-token')).toBe(true);
+    const tokens = async (host: string) => {
+      rmSync(log, { force: true });
+      await checkGitlab({ root, host, refresh: true });
+      return [...new Set(calls().map((call) => call.token))];
+    };
+    expect(await tokens(HOST)).toEqual([null]);
+    expect(await tokens('other.example.org')).toEqual([null]);
+    expect(await tokens('gitlab.com')).toEqual(['synthetic-token']);
+    execFileSync('git', ['remote', 'set-url', 'origin', 'git@other.example.org:acme/widget.git'], { cwd: root });
+    expect(await tokens('other.example.org')).toEqual([null]);
+  });
 
-    // gitlab.com is glab's own default, and still only an address someone typed.
-    for (const host of ['other.example.org', 'gitlab.com']) {
-      rmSync(log);
-      await checkGitlab({ root, host });
-      expect(calls().length).toBeGreaterThan(0);
-      expect(calls().every((call) => call.token === null), host).toBe(true);
-    }
-
-    rmSync(log);
-    await checkGitlab({ root, host: 'other.example.org', trusted: ['other.example.org'] });
+  it('permits a configured host and port before saving, even with an empty GL_HOST', async () => {
+    const host = `${HOST}:8443`;
+    remote(`https://${host}/acme/widget.git`);
+    writeFileSync(join(dir, 'config.yml'), `hosts:\n  '${host}': {}\n`);
+    Object.assign(process.env, { GL_HOST: '', GITLAB_TOKEN: 'synthetic-token' });
+    expect(await checkGitlab({ root, host, hosted: true })).toMatchObject({ ok: true, text: 'Signed in with GITLAB_TOKEN' });
     expect(calls().every((call) => call.token === 'synthetic-token')).toBe(true);
+    expect(calls().some((call) => call.args.at(-1) === host)).toBe(true);
+  });
+
+  it('does not contact an unconfigured hosted remote', async () => {
+    remote('https://127.0.0.1:6379/acme/widget.git');
+    expect(await checkGitlab({ root, host: '127.0.0.1:6379', hosted: true })).toMatchObject({ ok: false, code: 'no-access' });
+    expect(calls()).toEqual([]);
   });
 
   it.each(['GITLAB_HOST', 'GL_HOST', 'GITLAB_URI'])('keeps a token set for the server in %s away from the remote’s server', async (name) => {
     remote(`git@${HOST}:acme/widget.git`);
     process.env.GITLAB_TOKEN = 'synthetic-token';
     process.env[name] = 'https://gitlab.corp.example/';
-    const tokens = async (host: string, trusted?: string[]) => {
+    const tokens = async (host: string) => {
       rmSync(log, { force: true });
       clearGitlabChecks();
-      await checkGitlab({ root, host, ...(trusted ? { trusted } : {}) });
+      await checkGitlab({ root, host });
       return [...new Set(calls().map((call) => call.token))];
     };
     expect(await tokens(HOST)).toEqual([null]);
     expect(await tokens('gitlab.com')).toEqual([null]);
     expect(await tokens('gitlab.corp.example')).toEqual(['synthetic-token']);
-    expect(await tokens(HOST, [HOST])).toEqual(['synthetic-token']);
   });
 
   it('says a refused token needs a scope, not a VPN', async () => {
     remote(`git@${HOST}:acme/widget.git`);
-    Object.assign(process.env, { FAKE_GLAB_USER: '403', GITLAB_TOKEN: 'synthetic-token' });
+    Object.assign(process.env, { FAKE_GLAB_USER: '403', GITLAB_TOKEN: 'synthetic-token', GITLAB_HOST: HOST });
     expect(await checkGitlab({ root, host: HOST })).toMatchObject({ text: `${HOST} refused the token in GITLAB_TOKEN`, help: expect.stringContaining('read_api') });
   });
 

@@ -7,10 +7,10 @@ export const GITLAB_NOT_YET = 'cezar can’t read GitLab merge requests and issu
 const lastKnown = new Map<string, ForgeAvailability>();
 
 /** Phase 2's GitLab driver: it knows whether you are signed in, and nothing else yet. */
-export function createGitlabDriver(projectRoot: string, host: string): ForgeDriver {
+export function createGitlabDriver(projectRoot: string, host: string, hosted: boolean): ForgeDriver {
   const key = `${projectRoot}\0${host}`;
   const detect = async (): Promise<ForgeAvailability> => {
-    const check = await checkGitlab({ root: projectRoot, host, trusted: [host] });
+    const check = await checkGitlab({ root: projectRoot, host, hosted });
     const answer = check.ok ? { available: true } : { available: false, reason: check.text };
     lastKnown.set(key, answer);
     return answer;

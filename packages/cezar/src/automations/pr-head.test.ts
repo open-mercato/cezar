@@ -99,6 +99,15 @@ describe('resolvePrHead (spec 2026-10-06-agentic-e2e-checks Phase 3)', () => {
       const { runner, calls } = fakeGithub(pull(repo.head), { fetchSha: repo.head });
       expect(await resolve(runner)).toMatchObject({ kind: 'ok' });
       expect(calls).toContainEqual(['gh', 'api', '--hostname', 'github.example.com', `repos/${REPO}/pulls/42`]);
+      await run('git', ['remote', 'set-url', 'origin', 'git@ssh.example.com:acme/other.git'], { cwd: repo.root });
+      await run('git', ['remote', 'add', 'public', `git@github.com:${REPO}.git`], { cwd: repo.root });
+      calls.length = 0;
+      expect(await resolve(runner)).toMatchObject({ kind: 'ok' });
+      expect(calls).toContainEqual(['gh', 'api', '--hostname', 'github.com', `repos/${REPO}/pulls/42`]);
+      writeFileSync(workspaceConfigPath(), JSON.stringify({ projects: [{ id: 'shop', root: repo.root, forge: { kind: 'none' } }] }));
+      calls.length = 0;
+      expect(await resolve(runner)).toMatchObject({ kind: 'failed', reason: expect.stringContaining('Code host') });
+      expect(calls).toEqual([]);
     } finally {
       if (savedHome === undefined) delete process.env.CEZ_HOME;
       else process.env.CEZ_HOME = savedHome;

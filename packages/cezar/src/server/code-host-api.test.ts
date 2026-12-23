@@ -76,17 +76,26 @@ describe('the Code host routes', () => {
     expect((await apiRequest(app, '/api/v1/code-host/check', json('POST', { host: 'gitlab' }))).status).toBe(200);
   });
 
-  it('check trusts a saved GitLab server only, never the typed one or a GitHub one', async () => {
+  it('a project setting provides no credential trust to a local check', async () => {
     const app = createApp(deps());
-    const trustedAfter = async (forge: unknown) => {
-      await apiRequest(app, `/api/v1/projects/${id}`, json('PATCH', { forge }));
-      await apiRequest(app, '/api/v1/code-host/check', json('POST', { host: 'other.example.org', refresh: true }));
-      return vi.mocked(checkGitlab).mock.lastCall![0];
-    };
-    expect(await trustedAfter(null)).toEqual({ root, host: 'other.example.org', refresh: true, trusted: [] });
-    expect((await trustedAfter({ kind: 'github', host: 'github.example.com' })).trusted).toEqual([]);
-    expect((await trustedAfter({ kind: 'none' })).trusted).toEqual([]);
-    expect((await trustedAfter(GITLAB)).trusted).toEqual(['git.example.com']);
+    await apiRequest(app, `/api/v1/projects/${id}`, json('PATCH', { forge: GITLAB }));
+    await apiRequest(app, '/api/v1/code-host/check', json('POST', { host: GITLAB.host, refresh: true }));
+    expect(checkGitlab).toHaveBeenLastCalledWith({ root, host: GITLAB.host, refresh: true, hosted: false });
+  });
+
+  it('blocks hosted checks of unconfigured hosts and rejects overrides to other servers', async () => {
+    process.env.CEZ_REMOTE = '1';
+    const app = createApp(deps());
+    const patch = (host: string) => apiRequest(app, `/api/v1/projects/${id}`, json('PATCH', { forge: { kind: 'gitlab', host } }));
+    const check = (host: string) => apiRequest(app, '/api/v1/code-host/check', json('POST', { host }));
+    expect((await patch('other.example.test')).status).toBe(403);
+    expect((await check('other.example.test')).status).toBe(403);
+    execFileSync('git', ['remote', 'set-url', 'origin', 'https://127.0.0.1:6379/acme/widget.git'], { cwd: root });
+    expect((await check('127.0.0.1:6379')).status).toBe(403);
+    expect(checkGitlab).not.toHaveBeenCalled();
+    expect((await patch('gitlab.com')).status).toBe(200);
+    expect((await check('gitlab.com')).status).toBe(200);
+    expect(checkGitlab).toHaveBeenLastCalledWith({ root, host: 'gitlab.com', refresh: undefined, hosted: true });
   });
 
   it('saving emits project-updated and drops the cached health; another edit does neither', async () => {

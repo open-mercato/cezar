@@ -2,9 +2,9 @@ import { promisify } from 'node:util';
 import { z } from 'zod';
 import type { CodeHostCheck } from '@open-mercato/cezar-contract';
 import { execFile } from '../../../core/process-launch.ts';
-import { shellQuote } from '../../../core/shell-env.ts';
 import { parseGitlabRemote } from '../../../git-remotes.ts';
 import { isGithubHost } from '../../../github-hosts.ts';
+import { GLAB_TOKEN_VARS, gitlabEnvTokenAllowed, gitlabRemoteCommand, hostedGitlabHostAllowed } from '../../../gitlab-hosts.ts';
 import { getRepoInfo } from '../../git.ts';
 
 /**
@@ -16,7 +16,7 @@ const exec = promisify(execFile);
 
 /** `glab api --hostname` and the JSON output cezar reads are settled from here on. */
 const MIN_GLAB = [1, 40] as const;
-const TOKEN_VARS = ['GITLAB_TOKEN', 'GITLAB_ACCESS_TOKEN', 'OAUTH_TOKEN'] as const;
+export const HOSTED_GITLAB_HOST_REFUSAL = 'This GitLab server is not configured for the hosted cockpit. Sign in with glab on the host computer or set GITLAB_HOST there.';
 const CALL_TIMEOUT_MS = 10_000;
 const OK_TTL_MS = 5 * 60_000;
 const FAILED_TTL_MS = 60_000;
@@ -29,22 +29,14 @@ const failed = (code: Failure['code'], text: string, help: string, command?: str
   ok: false, code, text, help, ...(command ? { command } : {}),
 });
 
-/** The server the environment names for its token, in `glab`'s own order. Undefined when it names none. */
-function envTokenHost(env: NodeJS.ProcessEnv): string | undefined {
-  const named = env.GITLAB_HOST || env.GITLAB_URI || env.GITLAB_URL || env.GL_HOST;
-  return named?.trim().replace(/^https?:\/\//i, '').replace(/\/.*$/, '').toLowerCase();
-}
-
-/**
- * A token from the environment goes to a saved server, or to the one it was set for: the server the
- * environment names, else the project's own remote. Never to another address still being typed.
- */
-function glabEnv(host: string, remoteHost: string, trusted: readonly string[]): { env: NodeJS.ProcessEnv; tokenVar?: string } {
-  const env: NodeJS.ProcessEnv = { ...process.env, NO_COLOR: '1', NO_PROMPT: '1', GLAB_CHECK_UPDATE: 'false', GIT_TERMINAL_PROMPT: '0' };
-  if (!trusted.includes(host) && host !== (envTokenHost(process.env) ?? remoteHost)) {
-    for (const name of TOKEN_VARS) delete env[name];
+function glabEnv(host: string): { env: NodeJS.ProcessEnv; tokenVar?: string } {
+  const env: NodeJS.ProcessEnv = { ...process.env, NO_COLOR: '1', NO_PROMPT: '1', GLAB_CHECK_UPDATE: 'false', GLAB_ENABLE_CI_AUTOLOGIN: 'false', GIT_TERMINAL_PROMPT: '0' };
+  if (!gitlabEnvTokenAllowed(host)) {
+    for (const name of GLAB_TOKEN_VARS) delete env[name];
+    delete env.GITLAB_API_HOST;
+    delete env.GLAB_API_HOST;
   }
-  const tokenVar = TOKEN_VARS.find((name) => env[name]);
+  const tokenVar = GLAB_TOKEN_VARS.find((name) => env[name]);
   return { env, ...(tokenVar ? { tokenVar } : {}) };
 }
 
@@ -61,22 +53,19 @@ const messageOf = (error: unknown) => {
   return `${stderr ?? ''}\n${stdout ?? ''}\n${message ?? ''}`;
 };
 
-/** One argument of a command the user copies. Its text can come from the remote's URL. */
-const shellWord = (value: string) => (/^[\w@:/.+-]+$/.test(value) && !value.startsWith('-') ? value : shellQuote(value));
-
 async function mainRemoteName(root: string): Promise<string> {
   const names = await exec('git', ['remote'], { cwd: root, timeout: 5_000 }).then(({ stdout }) => stdout.split('\n').filter(Boolean), (): string[] => []);
   return names.includes('origin') ? 'origin' : (names[0] ?? 'origin');
 }
 
-async function runCheck(root: string, host: string, remote: string | undefined, trusted: readonly string[]): Promise<CodeHostCheck> {
+async function runCheck(root: string, host: string, remote: string | undefined): Promise<CodeHostCheck> {
   const repo = remote ? parseGitlabRemote(remote) : null;
   if (!repo) return failed('no-remote', 'This project has no git remote', 'Add a remote that points at GitLab, then check again.');
   if (isGithubHost(repo.host)) {
     return failed('remote', `This project’s git remote is still on ${repo.host}`, 'Point the remote at GitLab, then check again.',
-      `git remote set-url ${shellWord(await mainRemoteName(root))} ${shellWord(`git@${host.replace(/:\d+$/, '')}:${repo.path}.git`)}`);
+      gitlabRemoteCommand(await mainRemoteName(root), host, repo.path));
   }
-  const { env, tokenVar } = glabEnv(host, repo.host, trusted);
+  const { env, tokenVar } = glabEnv(host);
   const glab = (args: string[]) => exec('glab', args, { cwd: root, env, timeout: CALL_TIMEOUT_MS, maxBuffer: 5 * 1024 * 1024 });
   try {
     const old = glabTooOld((await glab(['--version'])).stdout);
@@ -125,22 +114,23 @@ function fresh(hit: { at: number; result: CodeHostCheck } | undefined): boolean 
 export interface GitlabCheckInput {
   root: string;
   host: string;
-  /** Hosts the user has already saved for this project: a `GITLAB_TOKEN` may go there. */
-  trusted?: readonly string[];
+  hosted?: boolean;
   refresh?: boolean;
 }
 
 /** Cached for five minutes when it passes and one minute when it doesn't. Never throws. */
-export async function checkGitlab({ root, host, trusted = [], refresh = false }: GitlabCheckInput): Promise<CodeHostCheck> {
-  if (process.env.CEZ_DRY_RUN === '1') return { ok: true, text: 'Signed in as dry-run' };
+export async function checkGitlab({ root, host, hosted = false, refresh = false }: GitlabCheckInput): Promise<CodeHostCheck> {
   const remote = (await getRepoInfo(root, { allowUnborn: true }))?.remote;
-  // The trust is part of the key: an answer read without the token must not outlive Save.
-  const key = [root, host, remote ?? '', trusted.includes(host) ? 'saved' : ''].join('\0');
+  if (hosted && !hostedGitlabHostAllowed(host, remote ? parseGitlabRemote(remote)?.host : undefined)) {
+    return failed('no-access', HOSTED_GITLAB_HOST_REFUSAL, 'Choose a server configured on the host computer.');
+  }
+  if (process.env.CEZ_DRY_RUN === '1') return { ok: true, text: 'Signed in as dry-run' };
+  const key = [root, host, remote ?? '', gitlabEnvTokenAllowed(host) ? 'trusted' : ''].join('\0');
   const hit = cache.get(key);
   if (!refresh && hit && fresh(hit)) return hit.result;
   const running = inflight.get(key);
   if (running) return running;
-  const check = runCheck(root, host, remote, trusted)
+  const check = runCheck(root, host, remote)
     .then((result) => {
       cache.delete(key);
       cache.set(key, { at: Date.now(), result });
