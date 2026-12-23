@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { deriveTaskState, type GithubData } from '@open-mercato/cezar-contract';
 import type { AgentRunner, AgentSession, RunnerId } from '../core/agent-runner.ts';
 import type { RunRecord } from '../runs/store.ts';
@@ -23,6 +23,17 @@ const quietRunner = {
   interrupt: async () => undefined,
 } as unknown as AgentRunner;
 
+const failingRunner = {
+  ...quietRunner,
+  startSession: (): AgentSession => ({
+    result: Promise.reject(new Error('synthetic turn failure')),
+    sendMessage: () => false,
+    end: () => undefined,
+    interrupt: () => undefined,
+    open: true,
+  }) as unknown as AgentSession,
+} as unknown as AgentRunner;
+
 /** A task the user filed under a goal, followed by nobody, still reports its park to that goal chat and goes off. */
 describe('an unfollowed goal task that parks reports to its goal chat', () => {
   let home: string;
@@ -33,6 +44,7 @@ describe('an unfollowed goal task that parks reports to its goal chat', () => {
   const at = (offset: number) => new Date(Date.now() + offset).toISOString();
   const base = { id: 'user-run', title: 'Synthetic goal task', status: 'running', workflow: 'quick-task', createdAt: at(-60_000), steps: [], tokensUsed: 0 } as unknown as RunRecord;
   let current: RunRecord = base;
+  let runner: AgentRunner = quietRunner;
   const project: ManagerProjectSource = { id: 'alpha', name: 'alpha', root: '/alpha', available: true, runs: () => [current], automationFailures: () => [] };
 
   const asking = (askedAt: string): RunRecord => ({
@@ -48,6 +60,7 @@ describe('an unfollowed goal task that parks reports to its goal chat', () => {
     home = mkdtempSync(join(tmpdir(), 'cez-goal-park-'));
     process.env.CEZ_HOME = home;
     current = base;
+    runner = quietRunner;
     store = new ManagerStore(() => undefined);
     goals = new GoalsStore(() => undefined);
     engine = new ManagerEngine({
@@ -62,8 +75,9 @@ describe('an unfollowed goal task that parks reports to its goal chat', () => {
       defaultRunner: async (): Promise<RunnerId> => 'claude',
       accountError: async () => null,
       costVisible: () => true,
-      runnerFor: () => quietRunner,
+      runnerFor: () => runner,
       retryDelayMs: 0,
+      followupCoalesceMs: 0,
       request: async () => Response.json({ ok: true }),
       parkReported: (projectId, runId, waitingSince) => {
         if (projectId === 'alpha' && runId === current.id && current.waitingSince === waitingSince) current = { ...current, parkReportedAt: waitingSince };
@@ -101,13 +115,26 @@ describe('an unfollowed goal task that parks reports to its goal chat', () => {
     expect(report?.text).not.toContain('Needs you');
     expect(report?.ask?.about).toEqual([{ task: 'alpha/user-run', ask: 'pick-option' }]);
     expect(store.state(id).followups.map((entry) => entry.line).join('\n')).toContain('alpha/user-run');
-    // Off once the follow-up took it: no needs you on its card, its goal Tasks row or For you.
-    expect(current.parkReportedAt).toBe(current.waitingSince);
+    // Queued is not taken: the park stays the user's until a turn hears it (#3110).
+    expect(current.parkReportedAt).toBeUndefined();
+    // Off once the follow-up turn heard it: no needs you on its card, its goal Tasks row or For you.
+    await vi.waitFor(() => expect(current.parkReportedAt).toBe(current.waitingSince));
     expect(deriveTaskState(current)).toBe('done');
 
     // The same park heard again posts nothing new.
     engine.taskChanged('alpha', join(home, 'data'), current, () => undefined);
     expect(goals.allMessages(id, goalId).filter((message) => message.kind === 'assistant' && message.taskReport)).toHaveLength(1);
+  });
+
+  it('leaves the park the user\'s when the follow-up turn fails (#3110)', async () => {
+    const { id } = await setup();
+    runner = failingRunner;
+    current = asking(at(0));
+    engine.taskChanged('alpha', join(home, 'data'), current, () => undefined);
+    // The failed turn drops the follow-up into notes without stamping the park.
+    await vi.waitFor(() => expect(store.state(id).followups).toHaveLength(0));
+    expect(current.parkReportedAt).toBeUndefined();
+    expect(deriveTaskState(current)).toBe('waiting_on_you');
   });
 
   it('reports a review park but leaves it the user\'s: only a turn end goes off', async () => {

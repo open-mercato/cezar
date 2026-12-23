@@ -253,7 +253,7 @@ export interface ManagerEngineDeps {
   github: ManagerGithubFacts;
   /** A followed task waits on prose alone: raise its question card (`RunManager.surfaceUnmarkedWaits`). True when one was raised. */
   surfaceUnmarkedWait?: (projectId: string, runId: string) => boolean;
-  /** A follow-up turn took this park: stamp `parkReportedAt`, so the task reads off (`isOffPark`). */
+  /** A follow-up turn heard this park: stamp `parkReportedAt`, so the task reads off (`isOffPark`). */
   parkReported?: (projectId: string, runId: string, waitingSince: string) => void;
   workPullRequest?: (root: string, number: number) => Promise<WorkPr | undefined>;
   defaultRunner: () => Promise<RunnerId>;
@@ -2554,6 +2554,8 @@ export class ManagerEngine {
   /** Drops exactly what a turn heard: anything that arrived during it stays for the next. */
   private consumeNotes(id: string, notes: string[], followups: PendingFollowup[]): void {
     if (notes.length === 0 && followups.length === 0) return;
+    // The turn heard these parks: the task is off until the manager or the user reopens it.
+    for (const { park } of followups) if (park) this.deps.parkReported?.(park.projectId, park.runId, park.waitingSince);
     this.deps.store.updateState(id, (state) => ({
       ...state,
       notes: state.notes.slice(notes.length),
@@ -3952,6 +3954,9 @@ export class ManagerEngine {
       this.addNote(id, `Task update, posted to the chat by cezar (no follow-up turn: this task already had ${FOLLOWUP_TURNS_PER_TASK} follow-ups within the hour): ${line}`);
       return true;
     }
+    // A turn-end park goes off only once a turn really hears it (`consumeNotes`); a failed or dropped turn leaves it the user's (#3110).
+    const park = event.state === 'needs-you' && run.waitingSince !== undefined && isTurnEndPark(run)
+      ? { projectId, runId: run.id, waitingSince: run.waitingSince } : undefined;
     store.updateState(id, (current) => ({
       ...current,
       follows: current.follows[follow] ? { ...current.follows, [follow]: {
@@ -3960,12 +3965,8 @@ export class ManagerEngine {
         // This wait is the manager's now: For you reads it (`managerHandlesWait`).
         ...(plainWait ? { handedOff: [...(current.follows[follow].handedOff ?? []).filter((ledger) => ledger !== event.ledger), event.ledger].slice(-HANDED_OFF_LIMIT) } : {}),
       } } : current.follows,
-      followups: [...current.followups.filter((entry) => entry.ledger !== event.ledger), { ledger: event.ledger, line: followup, ...(goal ? { goalId: goal.id } : {}) }].slice(-PENDING_FOLLOWUP_LIMIT),
+      followups: [...current.followups.filter((entry) => entry.ledger !== event.ledger), { ledger: event.ledger, line: followup, ...(goal ? { goalId: goal.id } : {}), ...(park ? { park } : {}) }].slice(-PENDING_FOLLOWUP_LIMIT),
     }));
-    // A turn takes this turn-end park now: the task is off until the manager or the user reopens it.
-    if (event.state === 'needs-you' && run.waitingSince !== undefined && isTurnEndPark(run)) {
-      this.deps.parkReported?.(projectId, run.id, run.waitingSince);
-    }
     this.scheduleFollowup(id);
     return true;
   }
