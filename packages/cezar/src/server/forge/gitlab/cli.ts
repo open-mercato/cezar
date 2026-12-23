@@ -1,5 +1,5 @@
 import { promisify } from 'node:util';
-import type { CodeHostCheck } from '@open-mercato/cezar-contract';
+import { forgeHostOf, type CodeHostCheck } from '@open-mercato/cezar-contract';
 import { execFile } from '../../../core/process-launch.ts';
 import { shellQuote } from '../../../core/shell-env.ts';
 import { parseGitlabRemote } from '../../../git-remotes.ts';
@@ -21,8 +21,8 @@ export const failed = (code: GlabFailure['code'], text: string, help: string, co
 
 /** The server the environment names for its token, in `glab`'s own order. Undefined when it names none. */
 function envTokenHost(env: NodeJS.ProcessEnv): string | undefined {
-  return (env.GLAB_HOST || env.GITLAB_HOST || env.GITLAB_URI || env.GITLAB_URL || env.GL_HOST)
-    ?.trim().replace(/^https?:\/\//i, '').replace(/\/.*$/, '').toLowerCase();
+  const address = env.GLAB_HOST || env.GITLAB_HOST || env.GITLAB_URI || env.GITLAB_URL || env.GL_HOST;
+  return address === undefined ? undefined : forgeHostOf(address);
 }
 
 /**

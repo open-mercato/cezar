@@ -5,6 +5,7 @@ import { forgeHostOf, forgeHostSchema, forgeKindSchema, type ForgeKind } from '@
 import { parse } from 'yaml';
 import { z } from 'zod';
 import { GITHUB_COM, isGithubHost, resetGithubHostsCache } from '../github-hosts.ts';
+import { cezarHomeDir } from '../paths.ts';
 import { atomicWriteJson } from './config.ts';
 
 const DAY = 24 * 60 * 60_000;
@@ -22,8 +23,9 @@ type Entry = z.infer<typeof entrySchema>;
 
 export type ForgeHostDetection = { kind: ForgeKind; host: string; via: 'remote' | 'gh' | 'glab' | 'server' | 'choice' };
 
-export function forgeHostCachePath(): string {
-  return join(homedir(), '.cache', 'cez', 'forge-hosts.json');
+export function forgeHostCachePath(env: NodeJS.ProcessEnv = process.env): string {
+  const directory = env.CEZ_HOME ? join(cezarHomeDir(env), 'cache') : join(homedir(), '.cache', 'cez');
+  return join(directory, 'forge-hosts.json');
 }
 
 const glabConfigSchema = z.object({ host: z.string().optional(), hosts: z.record(z.string(), z.unknown()).optional() });
@@ -77,27 +79,27 @@ export async function probeForgeHost(host: string, fetcher: typeof fetch = fetch
 }
 
 export class ForgeHosts {
-  private entries: Map<string, Entry> | undefined;
+  private cached: { path: string; entries: Map<string, Entry> } | undefined;
   private readonly inFlight = new Map<string, Promise<void>>();
   private pendingWrite = Promise.resolve();
 
   constructor(
-    private readonly path = forgeHostCachePath(),
+    private readonly path?: string,
     private readonly env = process.env,
     private readonly fetcher?: typeof fetch,
     private readonly now = Date.now,
   ) {}
 
   private cache(): Map<string, Entry> {
-    if (this.entries) return this.entries;
+    const path = this.path ?? forgeHostCachePath(this.env);
+    if (this.cached?.path === path) return this.cached.entries;
     const entries = new Map<string, Entry>();
     try {
-      if (!this.env.VITEST || this.fetcher) {
-        const disk = z.record(forgeHostSchema, entrySchema).parse(JSON.parse(readFileSync(this.path, 'utf8')));
-        for (const [host, entry] of Object.entries(disk).slice(-HOST_LIMIT)) entries.set(host, entry);
-      }
+      const disk = z.record(forgeHostSchema, entrySchema).parse(JSON.parse(readFileSync(path, 'utf8')));
+      for (const [host, entry] of Object.entries(disk).slice(-HOST_LIMIT)) entries.set(host, entry);
     } catch { /* A missing cache is an empty cache. */ }
-    return this.entries = entries;
+    this.cached = { path, entries };
+    return entries;
   }
 
   private store(host: string, entry: Entry): Promise<void> {
@@ -105,13 +107,13 @@ export class ForgeHosts {
     cache.delete(host);
     cache.set(host, entry);
     while (cache.size > HOST_LIMIT) cache.delete(cache.keys().next().value!);
-    if (this.env.VITEST && !this.fetcher) return Promise.resolve();
-    this.pendingWrite = this.pendingWrite.then(() => atomicWriteJson(this.path, Object.fromEntries(cache))).catch(() => {});
+    const path = this.path ?? forgeHostCachePath(this.env);
+    this.pendingWrite = this.pendingWrite.then(() => atomicWriteJson(path, Object.fromEntries(cache))).catch(() => {});
     return this.pendingWrite;
   }
 
   private canProbe(): boolean {
-    return this.env.CEZ_FORGE_PROBE !== '0' && this.env.CEZ_DRY_RUN !== '1' && (!this.env.VITEST || !!this.fetcher);
+    return this.env.CEZ_FORGE_PROBE !== '0' && this.env.CEZ_DRY_RUN !== '1';
   }
 
   private configured(host: string): ForgeHostDetection | null {

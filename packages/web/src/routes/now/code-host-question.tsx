@@ -1,6 +1,6 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import type { ForgeSetting } from '@open-mercato/cezar-api-client'
-import { redetectCodeHost } from '@/api/client'
+import { detectCodeHost } from '@/api/client'
 import { useCodeHost } from '@/api/code-host'
 import { queryKeys, useUpdateProject } from '@/api/queries'
 import { Button } from '@/components/ui/button'
@@ -10,7 +10,7 @@ export function CodeHostQuestion({ projectId }: { projectId: string }) {
   const client = useQueryClient()
   const update = useUpdateProject()
   const check = useMutation({
-    mutationFn: redetectCodeHost,
+    mutationFn: () => detectCodeHost(true),
     onSuccess: (info) => client.setQueryData(queryKeys.codeHost(), info),
   })
   if (data?.question !== 'ask' || !data.remote) return null

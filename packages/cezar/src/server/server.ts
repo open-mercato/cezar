@@ -9190,26 +9190,28 @@ export function createAppParts(deps: ServerDeps) {
     });
 
   const pendingHostUpdates = new Set<string>();
-  const projectCodeHost = async ({ root, id }: Pick<ProjectContext, 'root' | 'id'>, refresh = false) => {
+  const projectCodeHost = async ({ root, id }: Pick<ProjectContext, 'root' | 'id'>, probe?: { refresh: boolean }) => {
     const remoteUrl = (await getRepoInfo(root, { allowUnborn: true }))?.remote;
     const before = detectCodeHost(remoteUrl);
-    if (refresh) forgetForgeCliHosts();
-    const info = refresh ? detectCodeHost(remoteUrl) : before;
+    if (probe?.refresh) forgetForgeCliHosts();
+    const info = probe?.refresh ? detectCodeHost(remoteUrl) : before;
     const setting = forgeSettingOf(root) ?? null;
     if (!info.remote || setting) return { ...info, setting };
     const { host } = info.remote;
-    const publishChange = (old: typeof info.detected, updated: typeof info.detected): void => {
-      if (updated?.kind === old?.kind && updated?.host === old?.host) return;
-      healthCache = undefined;
-      forgetForgeProject(root);
-      workspaceEvents.emit('project-updated', { id });
+    const publishDetection = (old: typeof info.detected, updated: typeof info.detected, settled = false): void => {
+      const changed = updated?.kind !== old?.kind || updated?.host !== old?.host;
+      if (changed) {
+        healthCache = undefined;
+        forgetForgeProject(root);
+      }
+      if (changed || settled) workspaceEvents.emit('project-updated', { id });
     };
-    if (refresh) publishChange(before.detected, info.detected);
-    const pending = forgeHosts.check(host, refresh);
+    if (probe?.refresh) publishDetection(before.detected, info.detected);
+    const pending = probe ? forgeHosts.check(host, probe.refresh) : undefined;
     const key = `${id}\0${host}`;
     if (pending && !pendingHostUpdates.has(key)) {
       pendingHostUpdates.add(key);
-      void pending.then(() => publishChange(info.detected, forgeHosts.detect(host))).finally(() => pendingHostUpdates.delete(key));
+      void pending.then(() => publishDetection(info.detected, forgeHosts.detect(host), true)).finally(() => pendingHostUpdates.delete(key));
     }
     const detectedNone = !info.detected && forgeHosts.isNeither(host);
     const question = capabilities().singleProject ? undefined : forgeHosts.question(host);
@@ -9225,13 +9227,14 @@ export function createAppParts(deps: ServerDeps) {
         : null;
   const codeHostRoutes = new Hono<ProjectApiEnv>()
     .get('/code-host', async (c) => c.json(await projectCodeHost(c.get('project'))))
-    .post('/code-host/detect', async (c) => c.json(await projectCodeHost(c.get('project'), true)))
+    .post('/code-host/detect', queryZodValidator(refreshQuery), async (c) =>
+      c.json(await projectCodeHost(c.get('project'), { refresh: c.req.valid('query').refresh === '1' })))
     // A POST, so the origin guard covers it: it runs `glab` against the server the caller names.
     .post('/code-host/check', jsonZodValidator(codeHostCheckInputSchema), async (c) => {
       const { root } = c.get('project');
       const { host, refresh } = c.req.valid('json');
       const saved = forgeSettingOf(root);
-      if (refresh && !saved) await projectCodeHost(c.get('project'), true);
+      if (refresh && !saved) await projectCodeHost(c.get('project'), { refresh: true });
       return c.json(await checkGitlab({ root, host, refresh, ...gitlabTrust(root, host) }));
     })
     .post('/code-host/login', jsonZodValidator(codeHostLoginInputSchema), async (c) => {
@@ -9244,12 +9247,12 @@ export function createAppParts(deps: ServerDeps) {
     })
     .get('/code-host/login', (c) => {
       c.header('Cache-Control', 'no-store');
-      return c.json(codeHostLoginBody(gitlabLogin.read()), 200);
+      return c.json(codeHostLoginBody(gitlabLogin.read(c.get('project').root)), 200);
     })
     .delete('/code-host/login', (c) => {
       const refusal = codeHostLoginRefusal();
       if (refusal) return c.json(refusal, 409);
-      gitlabLogin.cancel();
+      gitlabLogin.cancel(c.get('project').root);
       return c.json(codeHostLoginBody({ status: 'idle' }), 200);
     });
 

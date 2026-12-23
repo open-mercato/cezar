@@ -40,7 +40,7 @@ describe('forge host detection', () => {
 
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), 'cez-forge-hosts-'));
-    env = { VITEST: '1', GH_CONFIG_DIR: dir, GLAB_CONFIG_DIR: dir };
+    env = { GH_CONFIG_DIR: dir, GLAB_CONFIG_DIR: dir };
     time = 0;
     fetcher.mockReset().mockImplementation(async () => gitlab());
   });

@@ -25,13 +25,21 @@ describe('extractTaskRefs', () => {
   });
 
   it('reads the GitLab-tab templates, whose URLs carry `/-/`', () => {
-    expect(extractTaskRefs('Address GitLab merge request !28: apply vouchers\n\nhttps://gitlab.example.com/shop/widget/-/merge_requests/28')).toEqual({
+    expect(extractTaskRefs('Address GitLab merge request !28: apply vouchers\n\nhttps://gitlab.example.com/shop/widget/-/merge_requests/28', 'gitlab')).toEqual({
       prNumber: 28,
     });
     expect(extractTaskRefs('Fix GitLab issue #42: voucher\n\nhttps://gitlab.example.com/shop/widget/-/issues/42')).toEqual({
       issueNumber: 42,
     });
-    expect(extractTaskRefs('rebase MR !7')).toEqual({ prNumber: 7 });
+    expect(extractTaskRefs('rebase MR !7', 'gitlab')).toEqual({ prNumber: 7 });
+  });
+
+  it('only treats worded MR numbers as change references on GitLab projects', () => {
+    for (const text of ['Review MR 12', 'Review MR !12', 'Review merge request #12']) {
+      expect(titleRefNumber(extractTaskRefs(text, 'github'))).toBeUndefined();
+      expect(extractTaskRefs(text, 'gitlab')).toMatchObject({ prNumber: 12 });
+    }
+    expect(extractTaskRefs('Compare MR 12 and PR 34', 'github')).toMatchObject({ prNumber: 34 });
   });
 
   it('a bare-number task is ambiguous', () => {

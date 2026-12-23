@@ -68,6 +68,33 @@ describe('the Code host routes', () => {
     expect(await read()).toEqual({ ...detected, setting: GITLAB });
   });
 
+  it('only starts detection from the guarded POST and emits an update when an unknown probe settles', async () => {
+    const host = 'probe.example.test';
+    execFileSync('git', ['remote', 'set-url', 'origin', `git@${host}:acme/widget.git`], { cwd: root });
+    const workspaceEvents = new WorkspaceEventBus();
+    const events: unknown[] = [];
+    workspaceEvents.on((event, data) => events.push([event, data]));
+    const app = createApp({ ...deps(), workspaceEvents });
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => { finish = resolve; });
+    const check = vi.spyOn(forgeHosts, 'check').mockReturnValue(pending);
+    const question = vi.spyOn(forgeHosts, 'question').mockReturnValue('checking');
+    const foreign = { origin: 'https://other.example.test' };
+    expect((await apiRequest(app, '/api/v1/code-host', { headers: foreign })).status).toBe(200);
+    expect((await apiRequest(app, '/api/v1/code-host/detect', { method: 'POST', headers: foreign })).status).toBe(403);
+    expect(check).not.toHaveBeenCalled();
+
+    const response = await apiRequest(app, '/api/v1/code-host/detect', { method: 'POST' });
+    expect(await response.json()).toMatchObject({ question: 'checking' });
+    expect(check).toHaveBeenCalledExactlyOnceWith(host, false);
+    question.mockReturnValue('ask');
+    finish();
+    await vi.waitFor(() => expect(events).toContainEqual(['project-updated', { id }]));
+    const after = await apiRequest(app, '/api/v1/code-host');
+    expect(await after.json()).toMatchObject({ question: 'ask' });
+    expect(check).toHaveBeenCalledTimes(1);
+  });
+
   it('uses the GitLab read driver for a changed remote and drops an equivalent override', async () => {
     const app = createApp(deps());
     execFileSync('git', ['remote', 'set-url', 'origin', 'git@gitlab.com:acme/platform/widget.git'], { cwd: root });
@@ -146,7 +173,7 @@ describe('the Code host routes', () => {
     const openUrl = vi.fn();
     const app = createApp({ ...deps(), openUrl });
     const path = '/api/v1/code-host/login';
-    const start = () => apiRequest(app, path, json('POST', { host: GITLAB.host }));
+    const start = () => apiRequest(app, path, json('POST', { host: `${GITLAB.host}:443` }));
     expect((await apiRequest(app, path, json('POST', { host: 'https://git.example.com' }))).status).toBe(400);
     const pending = { status: 'pending', host: GITLAB.host, code: 'DRY1RUN2', url: `https://${GITLAB.host}/oauth/device` };
     expect(await (await start()).json()).toEqual(pending);

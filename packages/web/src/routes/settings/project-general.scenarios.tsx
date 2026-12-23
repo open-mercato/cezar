@@ -100,7 +100,7 @@ export default defineScenarios({
   api: ({ method, path, body }, { queryClient }) => {
     const host = queryClient.getQueryData<Host>(HOST_KEY) ?? { info: github, check: signedIn }
     if (path === '/open-targets') return { targets: [] }
-    if (path === '/code-host') return host.info
+    if (path === '/code-host/detect') return host.info
     if (path === '/code-host/check') return host.check
     if (path === '/code-host/login') return { status: 'pending', host: 'git.example.com', code: 'DEMO1234', url: 'https://git.example.com/oauth/device' }
     if (method === 'PATCH' && path === `/projects/${PROJECT}`) {

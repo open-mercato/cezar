@@ -38,7 +38,7 @@ function serve() {
       const json = (payload: unknown, status = 200) =>
         new Response(JSON.stringify(payload), { status, headers: { 'content-type': 'application/json' } })
       if (url.endsWith('/open-targets')) return json({ targets: [] })
-      if (url.endsWith('/code-host') && codeHost) return json(codeHost)
+      if (url.endsWith('/code-host/detect') && codeHost) return json(codeHost)
       if (url.endsWith('/code-host/check')) return codeHostCheck === 'fails' ? json({ error: 'offline' }, 500) : json(codeHostCheck)
       if (url.startsWith('/api/v1/projects/') && method === 'DELETE') {
         return json({ removed: true, id: url.split('/').pop() })

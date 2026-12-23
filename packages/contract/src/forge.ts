@@ -53,12 +53,13 @@ export function parseChangeUrl(url: string | undefined): { repoUrl: string; numb
 
 /** A code host's address: a server name (`gitlab` alone is one on an internal network), with a port when it has one. Never a path: GitLab under a subpath is not supported. */
 const FORGE_HOST = /^(?=.{1,253}$)[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*(:\d{1,5})?$/;
-export const forgeHostSchema = z.string().regex(FORGE_HOST);
+const withoutDefaultPort = (host: string): string => host.replace(/:443$/, '');
+export const forgeHostSchema = z.string().regex(FORGE_HOST).transform(withoutDefaultPort);
 
 /** The server in whatever was pasted: a full link, an SSH address or a bare host. May still not be a valid host. */
 export function forgeHostOf(input: string): string {
   const bare = input.trim().replace(/^[a-z][a-z0-9+.-]*:\/\//i, '').replace(/^[^@/]*@/, '');
-  return (/^[^/:?#]*(?::\d+(?=$|[/?#]))?/.exec(bare)?.[0] ?? '').toLowerCase();
+  return withoutDefaultPort((/^[^/:?#]*(?::\d+(?=$|[/?#]))?/.exec(bare)?.[0] ?? '').toLowerCase());
 }
 
 /** A project's own code host, kept only when it differs from what cezar detects. `none` = it has no code host. */

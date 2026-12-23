@@ -2288,9 +2288,12 @@ export async function getCodeHost(opts?: ReadOptions): Promise<CodeHostResponse>
   )
 }
 
-export async function redetectCodeHost(): Promise<CodeHostResponse> {
+/** Ask the cockpit to check its configured remote, reusing a fresh answer unless requested. */
+export async function detectCodeHost(refresh = false, opts?: ReadOptions): Promise<CodeHostResponse> {
   return unwrap(
-    await cez.api.v1.p[':projectId']['code-host'].detect.$post({ param: { projectId: queryScope() } }),
+    await cez.api.v1.p[':projectId']['code-host'].detect.$post({
+      param: { projectId: queryScope() }, query: refresh ? { refresh: '1' } : {},
+    }, init(opts)),
     '/code-host/detect',
   )
 }
