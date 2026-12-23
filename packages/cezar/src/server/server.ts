@@ -560,7 +560,7 @@ import { applyKeepAlive } from './keep-alive.ts';
 import { browseDirectory, isInsideBrowseRoot, isLexicallyInsideBrowseRoot, resolveBrowseRoot } from './fs-browse.ts';
 import { detectCodeHost, dryRunForge, FORGE_REF_STATUS_MAX, forgetForgeListCache, forgetForgeProject, ForgePrNotFoundError, forgeReads, forgeReviews, forgeStatuses, forgeTasks, forgeWebRoot, parseRemote, refNumberFromUrl, resolveForge, type ForgeAvailability } from './forge/index.ts';
 import { forgeSettingOf, githubHostFor } from '../workspace/forge-setting.ts';
-import { checkGitlab, HOSTED_GITLAB_HOST_REFUSAL } from './forge/gitlab/probe.ts';
+import { checkGitlab, clearGitlabChecks, HOSTED_GITLAB_HOST_REFUSAL } from './forge/gitlab/probe.ts';
 import { gitlabLoginNeedsHostConfirmation, hostedGitlabHostAllowed, hostedGitlabSettingAllowed } from '../gitlab-hosts.ts';
 import { createDryRunGitlabLogin, createGitlabLogin, type GitlabLogin } from './forge/gitlab/login.ts';
 import { clearGitlabReads } from './forge/gitlab/reads.ts';
