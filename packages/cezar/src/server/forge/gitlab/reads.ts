@@ -1,5 +1,4 @@
 import { z } from 'zod';
-import { forgeSettingOf } from '../../../workspace/forge-setting.ts';
 import { getRepoInfo } from '../../git.ts';
 import { boundPrDiff, PR_DIFF_FILE_CAP } from '../pr-diff.ts';
 import { closedReads } from '../closed.ts';
@@ -8,7 +7,7 @@ import {
   type ForgeComment, type ForgeCommentsData, type ForgeItem, type ForgeListCursors, type ForgeListData, type ForgePrChange,
   type ForgePrDiffResult, type ForgeReads, type ForgeSearchData,
 } from '../types.ts';
-import { glab, glabEnv, glabFailure, gitlabProject, isItemNotFound, isNotFound } from './cli.ts';
+import { gitlabTrust, glab, glabEnv, glabFailure, gitlabProject, isItemNotFound, isNotFound } from './cli.ts';
 import { mockGitlabReads } from './mock.ts';
 
 /**
@@ -129,8 +128,8 @@ interface Project {
 async function openProject(root: string, host: string): Promise<Project> {
   const repo = await gitlabProject(root, (await getRepoInfo(root, { allowUnborn: true }))?.remote, host);
   if ('ok' in repo) throw new GitlabUnavailable(repo.text);
-  const saved = forgeSettingOf(root);
-  const { env, tokenVar } = glabEnv(host, repo.host, saved?.kind === 'gitlab' ? [saved.host] : []);
+  const { trusted, trustRemote } = gitlabTrust(root, host);
+  const { env, tokenVar } = glabEnv(host, trustRemote ? repo.host : undefined, trusted);
   return {
     host,
     path: repo.path,

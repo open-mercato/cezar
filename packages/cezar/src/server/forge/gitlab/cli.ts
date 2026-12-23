@@ -4,6 +4,8 @@ import { execFile } from '../../../core/process-launch.ts';
 import { shellQuote } from '../../../core/shell-env.ts';
 import { parseGitlabRemote } from '../../../git-remotes.ts';
 import { isGithubHost } from '../../../github-hosts.ts';
+import { forgeHosts } from '../../../workspace/forge-hosts.ts';
+import { forgeSettingOf } from '../../../workspace/forge-setting.ts';
 
 /** The one way cezar runs `glab`: which token it may see, and what each failure means in words. */
 
@@ -38,6 +40,16 @@ export function glabEnv(host: string, remoteHost: string | undefined, trusted: r
   }
   const tokenVar = GLAB_TOKEN_VARS.find((name) => env[name]);
   return { env, ...(tokenVar ? { tokenVar } : {}) };
+}
+
+/**
+ * Where a background read may send an environment token: a saved GitLab host, and the remote's own
+ * server only when its name, glab's config or that save says GitLab. An anonymous probe answer is not enough.
+ */
+export function gitlabTrust(root: string, host: string): { trusted: string[]; trustRemote: boolean } {
+  const saved = forgeSettingOf(root);
+  const via = forgeHosts.detect(host)?.via;
+  return { trusted: saved?.kind === 'gitlab' ? [saved.host] : [], trustRemote: saved?.kind === 'gitlab' || via === 'remote' || via === 'glab' };
 }
 
 export async function glab(root: string, args: string[], env: NodeJS.ProcessEnv, timeout = CALL_TIMEOUT_MS): Promise<string> {

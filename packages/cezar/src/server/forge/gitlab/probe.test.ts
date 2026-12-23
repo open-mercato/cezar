@@ -118,6 +118,14 @@ describe.skipIf(process.platform === 'win32')('checkGitlab', () => {
     expect(calls().every((call) => call.token === 'synthetic-token')).toBe(true);
   });
 
+  it('keeps GITLAB_TOKEN from the remote’s server when only a background read trusts it', async () => {
+    remote(`git@${HOST}:acme/widget.git`);
+    process.env.GITLAB_TOKEN = 'synthetic-token';
+    await checkGitlab({ root, host: HOST, trustRemote: false });
+    expect(calls().length).toBeGreaterThan(0);
+    expect(calls().every((call) => call.token === null)).toBe(true);
+  });
+
   it.each(['GITLAB_HOST', 'GL_HOST', 'GITLAB_URI'])('keeps a token set for the server in %s away from the remote’s server', async (name) => {
     remote(`git@${HOST}:acme/widget.git`);
     process.env.GITLAB_TOKEN = 'synthetic-token';

@@ -23,10 +23,10 @@ function glabTooOld(output: string): string | undefined {
   return major < MIN_GLAB[0] || (major === MIN_GLAB[0] && minor < MIN_GLAB[1]) ? match[0] : undefined;
 }
 
-async function runCheck(root: string, remote: string | undefined, host: string, trusted: readonly string[]): Promise<CodeHostCheck> {
+async function runCheck(root: string, remote: string | undefined, host: string, trusted: readonly string[], trustRemote: boolean): Promise<CodeHostCheck> {
   const repo = await gitlabProject(root, remote, host);
   if ('ok' in repo) return repo;
-  const { env, tokenVar } = glabEnv(host, repo.host, trusted);
+  const { env, tokenVar } = glabEnv(host, trustRemote ? repo.host : undefined, trusted);
   try {
     const old = glabTooOld(await glab(root, ['--version'], env));
     if (old) return tooOld(old, MIN_GLAB.join('.'));
@@ -66,20 +66,22 @@ export interface GitlabCheckInput {
   host: string;
   /** Hosts the user has already saved for this project: a `GITLAB_TOKEN` may go there. */
   trusted?: readonly string[];
+  /** The user is checking this project's own server, so an env token may go to its remote. */
+  trustRemote?: boolean;
   refresh?: boolean;
 }
 
 /** Cached for five minutes when it passes and one minute when it doesn't. Never throws. */
-export async function checkGitlab({ root, host, trusted = [], refresh = false }: GitlabCheckInput): Promise<CodeHostCheck> {
+export async function checkGitlab({ root, host, trusted = [], trustRemote = true, refresh = false }: GitlabCheckInput): Promise<CodeHostCheck> {
   if (process.env.CEZ_DRY_RUN === '1') return { ok: true, text: 'Signed in as dry-run' };
   const remote = (await getRepoInfo(root, { allowUnborn: true }))?.remote;
   // The trust is part of the key: an answer read without the token must not outlive Save.
-  const key = [root, host, remote ?? '', trusted.includes(host) ? 'saved' : ''].join('\0');
+  const key = [root, host, remote ?? '', trusted.includes(host) ? 'saved' : '', trustRemote ? 'remote' : ''].join('\0');
   const hit = cache.get(key);
   if (!refresh && hit && fresh(hit)) return hit.result;
   const running = inflight.get(key);
   if (running) return running;
-  const check = runCheck(root, remote, host, trusted)
+  const check = runCheck(root, remote, host, trusted, trustRemote)
     .then((result) => {
       cache.delete(key);
       cache.set(key, { at: Date.now(), result });

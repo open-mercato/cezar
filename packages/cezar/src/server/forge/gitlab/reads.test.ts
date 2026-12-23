@@ -2,7 +2,8 @@ import { execFileSync } from 'node:child_process';
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { forgeHosts } from '../../../workspace/forge-hosts.ts';
 import { ForgePrNotFoundError } from '../types.ts';
 import { clearGitlabReads, createGitlabReads } from './reads.ts';
 
@@ -59,6 +60,7 @@ describe.skipIf(process.platform === 'win32')('createGitlabReads', () => {
     clearGitlabReads();
   });
   afterEach(() => {
+    vi.restoreAllMocks();
     for (const name of VARS) {
       if (saved[name] === undefined) delete process.env[name];
       else process.env[name] = saved[name];
@@ -179,10 +181,11 @@ describe.skipIf(process.platform === 'win32')('createGitlabReads', () => {
     expect(calls()).toEqual([]);
   });
 
-  it('gives the environment’s token to the saved server', async () => {
+  it.each([['glab', 'synthetic-token'], ['server', null]] as const)('gives the environment’s token to a server detected via %s: %s', async (via, token) => {
+    vi.spyOn(forgeHosts, 'detect').mockReturnValue({ kind: 'gitlab', host: HOST, via });
     process.env.GITLAB_TOKEN = 'synthetic-token';
     answers(['graphql', { data: { project: { issues: page([]), mergeRequests: page([]) } } }]);
     await reads().listItems();
-    expect(calls()[0]!.token).toBe('synthetic-token');
+    expect(calls()[0]!.token).toBe(token);
   });
 });

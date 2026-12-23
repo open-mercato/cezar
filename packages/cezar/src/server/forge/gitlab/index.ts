@@ -1,6 +1,6 @@
 import { parseGitlabRemote } from '../../../git-remotes.ts';
 import { isGithubHost } from '../../../github-hosts.ts';
-import { forgeSettingOf } from '../../../workspace/forge-setting.ts';
+import { gitlabTrust } from './cli.ts';
 import type { ForgeAvailability, ForgeDriver } from '../types.ts';
 import { checkGitlab } from './probe.ts';
 import { createGitlabReads } from './reads.ts';
@@ -16,8 +16,7 @@ const lastKnown = new Map<string, ForgeAvailability>();
 export function createGitlabDriver(projectRoot: string, host: string, remote: string | undefined): ForgeDriver {
   const key = `${projectRoot}\0${host}`;
   const detect = async (): Promise<ForgeAvailability> => {
-    const saved = forgeSettingOf(projectRoot);
-    const check = await checkGitlab({ root: projectRoot, host, trusted: saved?.kind === 'gitlab' ? [saved.host] : [] });
+    const check = await checkGitlab({ root: projectRoot, host, ...gitlabTrust(projectRoot, host) });
     const answer = check.ok ? { available: true } : { available: false, reason: check.text };
     lastKnown.set(key, answer);
     return answer;
