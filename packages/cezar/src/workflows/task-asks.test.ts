@@ -222,6 +222,27 @@ describe('task questions in the run manager (Questions inbox)', () => {
     expect(store.getRun(id)?.attentionRequest?.requestId).toBe('other');
   });
 
+  it('dismissing the current question on an idle-closed run tells the agent on the next Continue', async () => {
+    const id = await askAndPark();
+    const state = (manager as unknown as { active: Map<string, { idleClosed?: boolean; session?: { end(): void } }> }).active.get(id)!;
+    state.idleClosed = true;
+    state.session!.end();
+    await waitFor(id, (r) => (r?.idleClosedAt !== undefined || r?.awaitingAnswerSince !== undefined) && !manager.isActive(id));
+    const requestId = asks(id)[0]!.requestId;
+    expect(store.getRun(id)?.attentionRequest?.requestId).toBe(requestId);
+
+    expect(manager.dismissAsk(id, requestId)).toEqual({ ok: true, delivered: 'next-continue' });
+    expect(asks(id)[0]?.closed?.reason).toBe('dismissed');
+    const note = 'The user skipped your question «Library»';
+    expect(store.getRun(id)?.askNotes).toEqual([expect.stringContaining(note)]);
+    expect(manager.isActive(id)).toBe(false);
+
+    const before = turnEnds(id);
+    expect(manager.continueRun(id, { text: 'go on', reply: {} })).toEqual({ ok: true });
+    await waitFor(id, (r) => turnEnds(id) > before && !r?.askNotes);
+    expect(events(id).some((e) => e.type === 'text' && String(e.text).includes(note))).toBe(true);
+  }, 60_000);
+
   it('dismissing a non-current question on an idle-closed run tells the agent on the next Continue', async () => {
     const id = await askAndPark();
     // What the inactivity timer does (`armIdleTimer`).
