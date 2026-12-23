@@ -1,5 +1,6 @@
 import type { RunRecord } from '../../runs/store.ts';
 import type { GithubAssetResponse, GithubItem, GithubMergeResponse, GithubPrMergeState, ReferenceStatus } from '@open-mercato/cezar-contract';
+import type { PrWatchView } from '../../pr-watch.ts';
 
 /**
  * Forge-driver seam (cockpit-ui redesign spec §"Forge-driver seam"): every
@@ -8,8 +9,8 @@ import type { GithubAssetResponse, GithubItem, GithubMergeResponse, GithubPrMerg
  * `gh` — issue/PR listing for the GitHub tab, draft-PR creation for the review
  * gate, a per-branch PR probe, and web-URL building.
  *
- * Adding a forge takes a `ForgeReads` implementation chosen in `forgeReads`, which the read routes
- * use, and a driver chosen in `resolveForge`. A driver alone leaves the routes reading GitHub.
+ * Adding a forge takes an implementation of each root-bound interface, chosen in `forgeReads` and
+ * `forgeTasks`, and a driver chosen in `resolveForge`. A driver alone leaves the rest on GitHub.
  */
 
 export type ForgeKind = 'github';
@@ -349,6 +350,64 @@ export interface ForgeReads {
   asset(url: string): Promise<GithubAssetResponse>;
 }
 
+export type HeadChecksVerdict =
+  | { kind: 'unavailable' }
+  | { kind: 'stale'; headOid: string }
+  | { kind: 'conflict' }
+  | { kind: 'checks'; glyph: 'passing' | 'failing' | 'pending' | null };
+
+export interface PrEndState { state: 'OPEN' | 'MERGED' | 'CLOSED'; headRefName: string; headRefOid: string }
+
+/** Where a PR from this task belongs — exactly where `createPR` opens it (#1383: a
+ *  fork clone targets the canonical repo, not the fork). `findBranchPr` looks the agent's PR up there. */
+export interface PrTarget {
+  /** `host/owner/name` for `--repo`; absent when the base remote's URL cannot be parsed. */
+  repo?: string;
+  /** `--head`: the branch, owner-qualified when it is pushed to a fork. */
+  head: string;
+  /** `--base`; absent for a raw-sha base (the forge then uses the repo default). */
+  base?: string;
+  /** The remote to push the branch to. */
+  pushRemote: string;
+}
+
+type ForgeWriteOutcome = { ok: true } | { ok: false; error: string };
+
+/**
+ * What a task and its watches do with a pull request, bound to a repo root like `ForgeReads`.
+ * Nothing here throws: a write answers a one-line error, a read `null`/`undefined` for "cannot
+ * tell", which a caller must never take as a verdict.
+ */
+export interface ForgeTasks {
+  readonly kind: ForgeKind;
+  /** Autosave, push and open the task's PR (spec 009), a draft unless told otherwise. */
+  createPR(input: DraftPrInput): Promise<DraftPrOutcome>;
+  updatePR(pr: number | string, changes: { ready?: boolean; addLabels?: string[]; reviewers?: string[] }): Promise<ForgeWriteOutcome>;
+  comment(kind: 'issue' | 'pr', number: number, body: string): Promise<ForgeWriteOutcome>;
+  /** Where the task's PR belongs: the repo, head and base `createPR` uses (#1383). */
+  resolvePrTarget(run: { worktreePath?: string; branch?: string; baseBranch?: string }): Promise<PrTarget | null>;
+  /** The open PR whose head is this target's branch. */
+  findBranchPr(worktree: string, target: PrTarget): Promise<{ url: string; number: number } | null>;
+  /** Asked before a branch is deleted: `null` keeps it. */
+  branchHasOpenPr(branch: string): Promise<boolean | null>;
+  repoHandle(): Promise<{ owner: string; name: string } | null>;
+  /** State and head, for the merged-branch refork. */
+  prEndState(number: number): Promise<PrEndState | null>;
+  /** The CI verdict for one exact commit (#1533). */
+  prHeadChecks(number: number, sha: string): Promise<HeadChecksVerdict>;
+  /** The PR as `pr-watch.ts` compares it. */
+  prWatchView(number: number): Promise<PrWatchView | null>;
+  /** Everything a parked monitor waits on, as one comparable string (#2040). */
+  prWatchFingerprint(number: number): Promise<string | null>;
+  /** The chat's PR lookup: state and head branch only. */
+  prRoutingInfo(number: number): Promise<{ headRef?: string; state: 'open' | 'closed' | 'merged' } | undefined>;
+  prHeadSha(number: number): Promise<string | null>;
+  /** `prHeadSha` from cache alone; `undefined` when only the forge could tell. */
+  peekPrHeadSha(number: number): string | null | undefined;
+  /** The ref the forge keeps for a PR's head on the base repository. */
+  prHeadRef(number: number): string;
+}
+
 export interface ForgeDriver extends ForgeReads {
   /** Workspace dashboard's Recent results feed (optional, so the seam stays additive): a
    *  driver without it simply has no creation feed, and callers must go through `resolveForge`
@@ -362,8 +421,6 @@ export interface ForgeDriver extends ForgeReads {
   detectCached(): ForgeAvailability | null;
   listIssues(opts?: ForgeListOptions): Promise<ForgeItem[]>;
   listPRs(opts?: ForgeListOptions): Promise<ForgeItem[]>;
-  /** Draft-PR creation for the review gate (spec 009). Never throws. */
-  createPR(input: DraftPrInput): Promise<DraftPrOutcome>;
   /** The branch's open/merged PR, or null when none (or the forge is down). */
   prStatus(branch: string): Promise<ForgePrStatus | null>;
   prMergeState?(number: number, opts?: { refresh?: boolean }): Promise<ForgePrMergeStateResult>;

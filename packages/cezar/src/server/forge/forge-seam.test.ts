@@ -14,3 +14,12 @@ it('server.ts reaches the forge reads only through the seam', () => {
     expect(source).not.toMatch(new RegExp(`\\b${name}\\b`));
   }
 });
+
+/** Only the modules moved so far; type imports are fine. */
+it.each([
+  'workflows/run.ts', 'workflows/pr-checkout.ts', 'merged-branch-refork.ts', 'automations/pr-head.ts',
+  'impact/launch.ts', 'runs/arm-repo-handle.ts', 'runs/archived-cleanup.ts', 'server/server.ts',
+])('%s does not import forge/github.ts', (file) => {
+  const source = readFileSync(new URL(`../../${file}`, import.meta.url), 'utf8');
+  expect(source).not.toMatch(/^import (?!type\b).*\/forge\/github\.ts'/m);
+});

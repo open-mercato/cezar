@@ -2,7 +2,8 @@ import { parseRemote } from '../../git-remotes.ts';
 import { isGithubHost } from '../../github-hosts.ts';
 import type { RepoInfo } from '../git.ts';
 import { createGithubDriver, createGithubReads } from './github.ts';
-import type { ForgeDriver, ForgeKind, ForgeReads } from './types.ts';
+import { createGithubTasks } from './github-tasks.ts';
+import type { ForgeDriver, ForgeKind, ForgeReads, ForgeTasks } from './types.ts';
 
 /**
  * Forge resolution (cockpit-ui redesign spec §"Forge-driver seam"): map the
@@ -66,10 +67,15 @@ export function forgeReads(repoRoot: string): ForgeReads {
   return createGithubReads(repoRoot);
 }
 
+/** What a task and its watches do with a pull request. Same choice as `forgeReads`. */
+export function forgeTasks(repoRoot: string): ForgeTasks {
+  return createGithubTasks(repoRoot);
+}
+
 /** The dry-run catalog answers without a remote, so its merge panel needs a driver without one. */
 export function dryRunForge(repoRoot: string): ForgeDriver {
   return createGithubDriver(repoRoot, { host: 'github.com', owner: 'mock', repo: 'repo' });
 }
 
 export { ForgePrNotFoundError } from './types.ts';
-export type { ForgeReads, ForgeDriver, ForgeAvailability, ForgeItem, ForgeKind, ForgePrStatus, ForgeRefKind } from './types.ts';
+export type { ForgeReads, ForgeTasks, ForgeDriver, ForgeAvailability, ForgeItem, ForgeKind, ForgePrStatus, ForgeRefKind } from './types.ts';

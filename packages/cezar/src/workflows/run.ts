@@ -132,8 +132,7 @@ import {
 import { reforkMergedBranch, reforkPromptNote, type PrEndLookup } from '../merged-branch-refork.ts';
 import { newlyHeld, prWatchKey, PrWatchHub, TASK_WAIT_CONDITIONS, type PrWatchView } from '../pr-watch.ts';
 import { listenPrEvents } from '../pr-watch-events.ts';
-import { commentOnIssue, commentOnPr, fetchPrEndState, fetchPrHeadChecks, fetchPrWatchFingerprint, fetchPrWatchView, findBranchPr, resolvePrTarget, updatePr } from '../server/forge/github.ts';
-import { createDraftPr } from '../server/pr.ts';
+import { forgeTasks } from '../server/forge/index.ts';
 import { baseDivergence, createOrSwitchBranch } from '../server/git-changes.ts';
 import { grantsFileWrites, isReadOnlyWorkflow, readOnlyWorkflowRefusal, workflowSupportsBackend } from './capabilities.ts';
 import { getHeadCommit, getRepoInfo } from '../server/git.ts';
@@ -1044,7 +1043,7 @@ interface MonitoringPrWatch {
   quietChecks: number;
   check?: object;
 }
-/** Reads a PR's watch fingerprint (`fetchPrWatchFingerprint`); `null` when it cannot tell. */
+/** Reads a PR's watch fingerprint (`ForgeTasks.prWatchFingerprint`); `null` when it cannot tell. */
 export type PrWatchProbe = (repoRoot: string, pr: number) => Promise<string | null>;
 /** A parked run's CI wait on its PR: the hub's subscription and the condition keys already seen. */
 interface MonitoringPrEvents {
@@ -1915,7 +1914,7 @@ export class RunManager {
   // Order: "Run First" promotions first (newest first), then arrival — see `enqueue()`.
   private readonly queue: string[] = [];
   /** Reads a PR's state for the merged-branch refork on Continue; replaced in tests. */
-  prEndLookup: PrEndLookup = fetchPrEndState;
+  prEndLookup: PrEndLookup = (cwd, number) => forgeTasks(cwd).prEndState(number);
   private readonly starting = new Set<string>();
   // Runs cancelled inside that window: there is no `ActiveRun` to flag yet, so the starter checks
   // here once it has one to build (`abandonCancelledStart`).
@@ -2120,8 +2119,8 @@ export class RunManager {
     this.hosted = options.hosted ?? (() => false);
     this.parkOnAuth = options.parkOnAuth ?? true;
     this.branchNameWaitMs = options.branchNameWaitMs ?? BRANCH_NAME_WAIT_MS;
-    this.prWatchProbe = options.prWatchProbe ?? fetchPrWatchFingerprint;
-    this.prWatchRead = options.prWatchRead ?? fetchPrWatchView;
+    this.prWatchProbe = options.prWatchProbe ?? ((root, pr) => forgeTasks(root).prWatchFingerprint(pr));
+    this.prWatchRead = options.prWatchRead ?? ((root, pr) => forgeTasks(root).prWatchView(pr));
     this.prWatchHub = options.prWatchHub ?? new PrWatchHub();
     this.projectId = options.projectId;
     this.secrets = options.secrets ?? new SecretStore();
@@ -10121,14 +10120,15 @@ export class RunManager {
           // A stored URL can come from the agent's transcript. Confirm the PR belongs
           // to this task branch before changing a PR we did not just find by branch.
           if (url === run.pullRequestUrl && process.env.CEZ_DRY_RUN !== '1') {
-            const target = await resolvePrTarget(run);
-            const existing = target && run.worktreePath ? await findBranchPr(run.worktreePath, target) : null;
+            const forge = forgeTasks(this.repoRoot);
+            const target = await forge.resolvePrTarget(run);
+            const existing = target && run.worktreePath ? await forge.findBranchPr(run.worktreePath, target) : null;
             if (existing?.url !== url) {
               note('could not confirm that the existing PR belongs to this task branch', 'danger');
               return false;
             }
           }
-          const res = await updatePr(this.repoRoot, url, { ready: true });
+          const res = await forgeTasks(this.repoRoot).updatePR(url, { ready: true });
           note(res.ok ? `PR marked ready for review: ${url}` : `could not mark PR ready — ${res.error}`, res.ok ? undefined : 'danger');
           return res.ok;
         };
@@ -10153,7 +10153,7 @@ export class RunManager {
           return 'nothing';
         }
         const title = node.title ? render(node.title) : undefined;
-        const outcome = await createDraftPr({
+        const outcome = await forgeTasks(this.repoRoot).createPR({
           repoRoot: this.repoRoot,
           run: { ...run, ...(title ? { title } : {}), task: this.store.redactRunText(runId, run.task) },
           handoffText: this.store.readPublishedHandoff(runId),
@@ -10179,7 +10179,7 @@ export class RunManager {
           note('no PR on this task to comment on', 'danger');
           return 'failed';
         }
-        const res = await commentOnPr(this.repoRoot, number, render(node.body));
+        const res = await forgeTasks(this.repoRoot).comment('pr', number, render(node.body));
         if (!res.ok) {
           note(`PR comment failed — ${res.error}`, 'danger');
           return 'failed';
@@ -10301,7 +10301,7 @@ export class RunManager {
           note('no PR on this task to update', 'danger');
           return 'failed';
         }
-        const res = await updatePr(this.repoRoot, number, {
+        const res = await forgeTasks(this.repoRoot).updatePR(number, {
           ...(node.ready ? { ready: true } : {}),
           ...(node.addLabels?.length ? { addLabels: node.addLabels } : {}),
           ...(node.reviewers?.length ? { reviewers: node.reviewers } : {}),
@@ -10321,7 +10321,7 @@ export class RunManager {
           note('no issue on this task to comment on (set one on the node)', 'danger');
           return 'failed';
         }
-        const res = await commentOnIssue(this.repoRoot, issue, render(node.body));
+        const res = await forgeTasks(this.repoRoot).comment('issue', issue, render(node.body));
         if (!res.ok) {
           note(`issue comment failed — ${res.error}`, 'danger');
           return 'failed';
@@ -10393,7 +10393,7 @@ export class RunManager {
           let stopped = false;
           const poll = async () => {
             if (stopped) return;
-            const v = await fetchPrHeadChecks(this.repoRoot, number, headSha);
+            const v = await forgeTasks(this.repoRoot).prHeadChecks(number, headSha);
             if (stopped) return;
             // Unavailable (offline, gh logged out) and stale are not verdicts: keep polling until the timeout.
             if (v.kind === 'conflict') {

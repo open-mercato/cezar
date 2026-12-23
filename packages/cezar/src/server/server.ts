@@ -554,7 +554,7 @@ import { pickerScript } from './preview/picker-script.ts';
 import { createSocketHub, type SocketHub, type WsUpgradeVerdict } from './ws.ts';
 import { applyKeepAlive } from './keep-alive.ts';
 import { browseDirectory, isInsideBrowseRoot, isLexicallyInsideBrowseRoot, resolveBrowseRoot } from './fs-browse.ts';
-import { dryRunForge, ForgePrNotFoundError, forgeReads, parseRemote, resolveForge, type ForgeAvailability } from './forge/index.ts';
+import { dryRunForge, ForgePrNotFoundError, forgeReads, forgeTasks, parseRemote, resolveForge, type ForgeAvailability } from './forge/index.ts';
 import { isGithubHost } from '../github-hosts.ts';
 import { createGoalRoutineReconciler } from '../managers/goal-routine-reconcile.ts';
 import { onPrClosed, reportPrClosed, reportPrObservation } from './forge/pr-closed.ts';
@@ -572,8 +572,7 @@ import {
   openInApp,
   withResolvedClaudeBin,
 } from './open-in-app.ts';
-import { createDraftPr, type DraftPrOutcome } from './pr.ts';
-import { fetchPrRoutingInfo, findBranchPr, peekPrHeadSha, resolvePrTarget } from './forge/github.ts';
+import type { DraftPrOutcome } from './forge/types.ts';
 import {
   DEFAULT_TELEMETRY_URL,
   TELEMETRY_POLICY_VERSION,
@@ -7626,7 +7625,7 @@ export function createAppParts(deps: ServerDeps) {
     .get('/assets', async (c) => {
       const { root: repoRoot, dataDir, store } = c.get('project');
       const listing = await listProjectAssets(dataDir, store.listRuns(), (subject) =>
-        subjectStale(repoRoot, subject, { prHeadSha: async (root, number) => peekPrHeadSha(root, number) ?? null }),
+        subjectStale(repoRoot, subject, { prHeadSha: async (root, number) => forgeTasks(root).peekPrHeadSha(number) ?? null }),
       );
       return c.json(listing);
     })
@@ -7844,7 +7843,7 @@ export function createAppParts(deps: ServerDeps) {
         const branch = run.branch;
         publish = (async () => {
           const outcome = await withWorktreeMutation(c.get('project'), id, () =>
-            createDraftPr({ repoRoot, run: { ...run, task: store.redactRunText(id, run.task) }, handoffText: store.readPublishedHandoff(id), draft }),
+            forgeTasks(repoRoot).createPR({ repoRoot, run: { ...run, task: store.redactRunText(id, run.task) }, handoffText: store.readPublishedHandoff(id), draft }),
           );
           if (!outcome.ok) return outcome;
           // A number the cockpit asked about BEFORE the pull request existed is cached as "this
@@ -7890,8 +7889,9 @@ export function createAppParts(deps: ServerDeps) {
       if (run.pullRequestUrl) return c.json({ found: true as const, url: run.pullRequestUrl });
       // A reclaimed task's branch is still in the repo: its remotes and `gh` answer from the root.
       const worktree = worktreeOf(run) ?? (await reclaimedBranchOf(run, repoRoot) ? repoRoot : null);
-      const target = worktree ? await resolvePrTarget({ ...run, worktreePath: worktree }) : null;
-      const pr = worktree && target ? await findBranchPr(worktree, target) : null;
+      const forge = forgeTasks(repoRoot);
+      const target = worktree ? await forge.resolvePrTarget({ ...run, worktreePath: worktree }) : null;
+      const pr = worktree && target ? await forge.findBranchPr(worktree, target) : null;
       if (!pr) return c.json({ found: false as const });
       forgetRefStatus(repoRoot, pr.number);
       // Unlike `POST /pr`, the status stays: the agent's session, not the cockpit, owns the run.
@@ -10891,7 +10891,7 @@ export function createAppParts(deps: ServerDeps) {
       list: (root) => forgeReads(root).listItems({ limit: 30 }),
       refStatus: (root, prs, checkedAfter) => forgeReads(root).refStatuses({ prs: prs.slice(0, GH_REF_STATUS_MAX), issues: [] }, { checkedAfter }),
     },
-    workPullRequest: fetchPrRoutingInfo,
+    workPullRequest: (root, number) => forgeTasks(root).prRoutingInfo(number),
     defaultRunner: async () => (await loadConfig(bootRoot)).defaultRunner,
     accountError: async (runner, agentProfile) => {
       const account = await resolveWorkspaceProfile(runner, agentProfile);

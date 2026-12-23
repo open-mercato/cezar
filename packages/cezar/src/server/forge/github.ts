@@ -32,6 +32,9 @@ import {
 import type {
   DraftPrInput,
   DraftPrOutcome,
+  HeadChecksVerdict,
+  PrEndState,
+  PrTarget,
   ForgeAvailability,
   ForgeChecksData,
   ForgeComment,
@@ -60,9 +63,8 @@ import type {
 import { ForgePrNotFoundError } from './types.ts';
 
 /**
- * The GitHub forge driver — all `gh`-CLI logic in one place, moved here from
- * `src/server/github.ts` (tab listing) and `src/server/pr.ts` (draft PRs)
- * behind the `ForgeDriver` seam. Those modules remain as thin delegates.
+ * The GitHub forge driver — all `gh`-CLI logic in one place, reached through
+ * `forgeReads`, `forgeTasks` and `resolveForge` (`index.ts`).
  * `/api/github`'s response shape is this driver's serialization and is
  * protected by BACKWARD_COMPATIBILITY.md — additive changes only.
  */
@@ -1605,12 +1607,6 @@ export async function fetchGithubChecks(repoRoot: string, numbers: number[]): Pr
   }
 }
 
-export type HeadChecksVerdict =
-  | { kind: 'unavailable' }
-  | { kind: 'stale'; headOid: string }
-  | { kind: 'conflict' }
-  | { kind: 'checks'; glyph: ChecksGlyph };
-
 /**
  * CI verdict for one exact commit of a PR (#1533), never the 60 s PR-number cache: `stale` while
  * the PR's head is not `sha` yet (a push not landed), `conflict` for a CONFLICTING PR at that head,
@@ -1668,7 +1664,6 @@ const prEndStateSchema = z.object({
   // Passed to `git fetch` as an argument, so only a full sha may pass.
   headRefOid: z.string().regex(/^[0-9a-f]{40}$/i),
 });
-export type PrEndState = z.infer<typeof prEndStateSchema>;
 
 /** A PR's state and head, for the merged-branch refork on Continue. `null` = cannot tell. */
 export async function fetchPrEndState(repoRoot: string, number: number): Promise<PrEndState | null> {
@@ -3526,19 +3521,6 @@ function prBaseBranch(baseBranch: string | undefined, remoteNames: string[]): st
   return branch && !/^[0-9a-f]{7,40}$/i.test(branch) ? branch : undefined;
 }
 
-/** Where a PR from this task belongs — exactly what `createDraftPr` hands `gh pr create` (#1383: a
- *  fork clone targets the canonical repo, not the fork). `findBranchPr` looks the agent's PR up there. */
-export interface PrTarget {
-  /** `host/owner/name` for `--repo`; absent when the base remote's URL cannot be parsed. */
-  repo?: string;
-  /** `--head`: the branch, owner-qualified when it is pushed to a fork. */
-  head: string;
-  /** `--base`; absent for a raw-sha base (gh then uses the repo default). */
-  base?: string;
-  /** The remote to push the branch to. */
-  pushRemote: string;
-}
-
 export async function resolvePrTarget(run: { worktreePath?: string; branch?: string; baseBranch?: string }): Promise<PrTarget | null> {
   if (!run.worktreePath || !run.branch) return null;
   const remotes = await taskRemotes(run.worktreePath);
@@ -4974,8 +4956,6 @@ export function createGithubDriver(repoRoot: string, repoRef: GithubRepoRef | nu
     listIssues: async (opts) => (await fetchGithub(repoRoot, opts?.refresh, opts?.limit)).issues,
 
     listPRs: async (opts) => (await fetchGithub(repoRoot, opts?.refresh, opts?.limit)).prs,
-
-    createPR: (input) => createDraftPr(input),
 
     // Null covers everything from "no PR yet" to "gh missing" — the callers
     // (Create PR → View PR flip) treat all of it as "nothing to link".
