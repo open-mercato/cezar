@@ -388,6 +388,8 @@ const CANCEL_GRACE_MS = 1_000;
 export const MONITORING_LIVENESS_MS = 4 * DEFAULT_IDLE_TIMEOUT_MINUTES * 60_000;
 /** How long a settled task's agent CLI gets to exit on its own before its leftovers are reaped (#1411). */
 const LEFTOVER_SETTLE_GRACE_MS = 5_000;
+/** How long a parked session stays live before it closes: a quick `task say` still reaches the warm session. */
+const PARK_CLOSE_MS = 60_000;
 /** How long a live session may sit with no turn running before its dev servers, watchers and
  *  browsers are stopped. A monitoring park waits longer and loses only those (it may be watching
  *  a long command it started); a run waiting on the user also loses what left the session's tree. */
@@ -12955,7 +12957,10 @@ export class RunManager {
     this.clearIdleTimer(state);
     const timeoutMinutes = this.semaphore.idleTimeoutMinutes();
     if (timeoutMinutes === null || timeoutMinutes === 0) return;
-    const timeoutMs = timeoutMinutes * 60_000;
+    // A parked task reported to its manager and is off: its process goes soon after, and a message
+    // or Continue reopens it. A dispatched child keeps the full timeout: its parent waits on it.
+    const child = this.store.getRun(runId)?.dispatch?.parentRunId !== undefined;
+    const timeoutMs = child ? timeoutMinutes * 60_000 : Math.min(timeoutMinutes * 60_000, PARK_CLOSE_MS);
     state.idleTimer = setTimeout(() => {
       if (state.session?.open && !state.cancelled) {
         if (state.skillMessageDelivery) {
@@ -12965,7 +12970,7 @@ export class RunManager {
         state.idleClosed = true;
         // No transcript notice: the thread ends on its last real message (idle park). A child's
         // settle still records why it stopped.
-        if (this.store.getRun(runId)?.dispatch?.parentRunId !== undefined) {
+        if (child) {
           this.store.appendEvent(runId, {
             type: 'lifecycle',
             message: `session closed after ${Math.round(timeoutMs / 60_000)}m of inactivity`,

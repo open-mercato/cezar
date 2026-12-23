@@ -435,7 +435,8 @@ const TASK_STATE_LINE: Record<TaskEvent['state'], string> = {
   done: 'Finished',
   review: 'Finished, ready for review',
   failed: 'Failed',
-  'needs-you': 'Needs you',
+  // The task is off once it reports: the manager answers or relays, or it hands over with the why.
+  'needs-you': 'Stopped, waiting for a reply',
   cancelled: 'Cancelled',
 };
 
@@ -492,6 +493,8 @@ const withoutHeard = (pending: PendingFollowup[], heard: PendingFollowup[]): Pen
 };
 
 const followKey = (projectId: string, runId: string): string => `${projectId}/${runId}`;
+/** How recent an unfollowed goal task's park must be to report: a boot sweep never replays old waits. */
+const GOAL_PARK_REPORT_WINDOW_MS = 10 * 60_000;
 /** The one reading of "a manager follows this task or its dispatch root", for `followsTask` and `deliverFollowed` alike. */
 const followsIn = (follows: Record<string, unknown>, projectId: string, runId: string, rootRunId?: string): boolean =>
   follows[followKey(projectId, runId)] !== undefined
@@ -3800,8 +3803,26 @@ export class ManagerEngine {
   private deliverFollowed(projectId: string, dataDir: string, runs: RunRecord[], getRun: (runId: string) => RunRecord | undefined, only?: string): void {
     // A trial's tasks are mock runs: their events must not wake a manager (TRY-ON-MY-DATA.md).
     if (this.disposed || trialMode()) return;
-    const followers = this.deps.store.list().flatMap((manager) => {
-      if ((only !== undefined && manager.id !== only) || !connectedTo(manager, projectId)) return [];
+    const managers = this.deps.store.list().filter((manager) => (only === undefined || manager.id === only) && connectedTo(manager, projectId));
+    // A task filed under a goal reports its park to that goal chat even when nobody follows it.
+    const goalHeld = this.deps.goalsStore ? managers.flatMap((manager) => {
+      const held = new Set(this.deps.goalsStore!.list(manager.id).filter((goal) => goal.status !== 'done')
+        .flatMap((goal) => goal.taskRefs.filter((ref) => ref.projectId === projectId).map((ref) => ref.runId)));
+      return held.size > 0 ? [{ manager, held }] : [];
+    }) : [];
+    if (goalHeld.length > 0) {
+      const now = this.now();
+      for (const run of runs) {
+        if (run.dispatch?.parentRunId) continue;
+        const event = taskEventOf(projectId, run);
+        if (event?.state !== 'needs-you' || now - msOf(event.at) > GOAL_PARK_REPORT_WINDOW_MS) continue;
+        for (const { manager, held } of goalHeld) {
+          if (!held.has(run.id) || this.deps.store.state(manager.id).follows[followKey(projectId, run.id)]) continue;
+          this.recordFollow(manager.id, projectId, run.id, event.at, false, true);
+        }
+      }
+    }
+    const followers = managers.flatMap((manager) => {
       const { follows } = this.deps.store.state(manager.id);
       return Object.keys(follows).some((key) => key.startsWith(`${projectId}/`)) ? [{ manager, follows }] : [];
     });

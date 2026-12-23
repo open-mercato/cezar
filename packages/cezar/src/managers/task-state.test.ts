@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { deriveTaskState, supersedingPrEnd, taskStateText, TASK_STATES, TASK_STATE_META } from '@open-mercato/cezar-contract';
+import { deriveTaskState, isOffPark, supersedingPrEnd, taskStateText, TASK_STATES, TASK_STATE_META } from '@open-mercato/cezar-contract';
 
 describe('deriveTaskState', () => {
   it('exposes metadata for all 7 canonical task states', () => {
@@ -23,7 +23,10 @@ describe('deriveTaskState', () => {
     expect(deriveTaskState({ status: 'running' })).toBe('in_progress');
     expect(deriveTaskState({ status: 'running', activity: 'monitoring' })).toBe('in_progress');
     expect(deriveTaskState({ status: 'review' })).toBe('waiting_on_you');
-    expect(deriveTaskState({ status: 'waiting' })).toBe('waiting_on_you');
+    // A turn-end park reported to its manager: off, whatever it asked.
+    expect(deriveTaskState({ status: 'waiting' })).toBe('done');
+    expect(isOffPark({ status: 'waiting' })).toBe(true);
+    expect(isOffPark({ status: 'waiting', parked: { kind: 'auth' } })).toBe(false);
     expect(deriveTaskState({ status: 'done' })).toBe('done');
     expect(deriveTaskState({ status: 'failed' })).toBe('failed');
     expect(deriveTaskState({ status: 'cancelled' })).toBe('cancelled');
@@ -35,20 +38,20 @@ describe('deriveTaskState', () => {
     expect(deriveTaskState({ status: 'failed', idleClosedAt: at })).toBe('closed_after_inactivity');
   });
 
-  it('keeps a reaped wait waiting on you until it has been quiet for 7 days (prototype idle-close)', () => {
+  it('shows a reaped wait as done (off) until it has been quiet for 7 days (prototype idle-close)', () => {
     const now = Date.parse('2026-12-02T12:00:00Z');
     const run = (days: number) => ({ status: 'waiting' as const, waitingSince: new Date(now - days * 86_400_000).toISOString(), idleClosedAt: new Date(now - days * 86_400_000 + 900_000).toISOString() });
-    expect(deriveTaskState(run(1), { now })).toBe('waiting_on_you');
-    expect(deriveTaskState(run(6.9), { now })).toBe('waiting_on_you');
+    expect(deriveTaskState(run(1), { now })).toBe('done');
+    expect(deriveTaskState(run(6.9), { now })).toBe('done');
     expect(deriveTaskState(run(7), { now })).toBe('closed_after_inactivity');
     expect(taskStateText('closed_after_inactivity', run(8))).toBe('Closed after 7 days · write to reopen it');
   });
 
-  it('surfaces unanswered questions and auth sign-in as waiting_on_you', () => {
+  it('surfaces legacy closed questions and auth sign-in as waiting_on_you, never a turn-end park', () => {
     const at = '2026-11-20T10:00:00.000Z';
     expect(deriveTaskState({ status: 'failed', awaitingAnswerSince: at })).toBe('waiting_on_you');
     expect(deriveTaskState({ status: 'failed', awaitingAnswerSince: at, idleClosedAt: at })).toBe('waiting_on_you');
-    expect(deriveTaskState({ status: 'waiting', idleClosedAt: at }, { hasOpenQuestion: true })).toBe('waiting_on_you');
+    expect(deriveTaskState({ status: 'waiting', idleClosedAt: at }, { hasOpenQuestion: true })).toBe('done');
     expect(deriveTaskState({ status: 'done' }, { hasOpenQuestion: true })).toBe('waiting_on_you');
     expect(deriveTaskState({ status: 'waiting', idleClosedAt: at, parked: { kind: 'auth' } })).toBe('waiting_on_you');
     expect(deriveTaskState({ status: 'failed', parked: { kind: 'auth' } })).toBe('waiting_on_you');
@@ -86,11 +89,11 @@ describe('deriveTaskState', () => {
 
     it('leaves a wait that began after the PR ended, and working or cancelled runs, alone', () => {
       const later = '2026-12-02T10:00:00.000Z';
-      expect(deriveTaskState({ status: 'waiting', waitingSince: later, prEnded: merged })).toBe('waiting_on_you');
+      expect(deriveTaskState({ status: 'waiting', waitingSince: later, prEnded: merged, parked: { kind: 'auth' } })).toBe('waiting_on_you');
       expect(deriveTaskState({ status: 'running', prEnded: merged })).toBe('in_progress');
       expect(deriveTaskState({ status: 'queued', prEnded: merged })).toBe('queued');
       expect(deriveTaskState({ status: 'cancelled', prEnded: merged })).toBe('cancelled');
-      expect(deriveTaskState({ status: 'waiting', waitingSince: asked })).toBe('waiting_on_you');
+      expect(deriveTaskState({ status: 'waiting', waitingSince: asked, parked: { kind: 'auth' } })).toBe('waiting_on_you');
     });
   });
 });

@@ -11074,7 +11074,6 @@ export function createAppParts(deps: ServerDeps) {
         };
       })(),
       failureCalls: calls,
-      managerHandles: (projectId, run) => managersOn && managerEngine.managerHandlesWait(projectId, run),
       prState: (projectId, number) => {
         const root = roots.get(projectId);
         return root ? ends.lookup(root, number) : undefined;

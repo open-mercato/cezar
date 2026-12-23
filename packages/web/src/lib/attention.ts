@@ -1,4 +1,4 @@
-import { supersedingPrEnd, type RunRecord, type StepState } from '@open-mercato/cezar-api-client'
+import { isOffPark, supersedingPrEnd, type RunRecord, type StepState } from '@open-mercato/cezar-api-client'
 
 /**
  * The one canonical attention function (spec, "Design system" → status grammar).
@@ -162,11 +162,12 @@ export function signInAccountKey(run: Pick<RunRecord, 'status' | 'parked'>): str
   return run.status === 'waiting' && run.parked?.kind === 'auth' ? `${run.parked.provider}:${run.parked.profileId}` : undefined
 }
 
-/** The runs a "needs you" list keeps: waiting, in review, or awaiting an answer. */
-export function isNeedsYouStatus(run: Pick<RunRecord, 'status' | 'awaitingAnswerSince' | 'worktreeLifecycle'> & PrEndInput): boolean {
+/** The runs a "needs you" list keeps: a sign-in park, in review, or awaiting an answer. A turn-end
+ *  park reported to its manager and is off (`isOffPark`), so it is not one. */
+export function isNeedsYouStatus(run: Pick<RunRecord, 'status' | 'awaitingAnswerSince' | 'worktreeLifecycle'> & Partial<Pick<RunRecord, 'parked'>> & PrEndInput): boolean {
   if (run.worktreeLifecycle?.needsAttention) return true
   if (supersedingPrEnd(run)) return false
-  return run.status === 'waiting' || run.status === 'review' || isAwaitingAnswer(run)
+  return (run.status === 'waiting' && !isOffPark(run)) || run.status === 'review' || isAwaitingAnswer(run)
 }
 
 /**
@@ -222,13 +223,16 @@ export function deriveAttention(run: AttentionInput): Attention {
   if (run.status === 'waiting' && run.parked?.kind === 'auth') {
     return { bucket: 'waiting', tone: 'pending', pulse: false, label: 'sign-in needed' }
   }
+  if (run.status === 'waiting' && budgetStop(run)?.ceiling !== undefined) {
+    return { bucket: 'waiting', tone: 'info', pulse: true, label: 'budget reached' }
+  }
+  // A turn end — a question, a reply it waits for, prose — reported to its manager and the task is
+  // off until the manager or the user reopens it: quiet, never "needs you".
+  if (isOffPark(run)) {
+    return { bucket: 'none', tone: 'neutral', pulse: false, label: 'idle' }
+  }
   if (run.status === 'waiting') {
-    return {
-      bucket: 'waiting',
-      tone: 'info',
-      pulse: true,
-      label: budgetStop(run)?.ceiling !== undefined ? 'budget reached' : 'needs you',
-    }
+    return { bucket: 'waiting', tone: 'info', pulse: true, label: 'needs you' }
   }
   if (run.status === 'review') {
     return { bucket: 'waiting', tone: 'info', pulse: true, label: 'needs review' }
