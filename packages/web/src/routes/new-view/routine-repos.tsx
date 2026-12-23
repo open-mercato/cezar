@@ -176,6 +176,7 @@ export function RoutineRepos({ routine, workspace, data, actions, startAdding = 
           <p>{each ? 'The script runs in each repo, and also gets the whole list:' : `The script runs once, in ${home ? nameOf(home) : 'its repo'}, and gets this list:`}</p>
           <pre className="overflow-auto rounded-md bg-muted px-2 py-1 font-mono text-xs text-foreground">CEZ_PROJECTS={projectsJson}</pre>
           <p>Each item names its repo: <span className="font-mono">project</span>, <span className="font-mono">repo</span> or a PR <span className="font-mono">url</span>. Its task starts in that repo’s checkout. An item from any other repo is skipped and logged, never run elsewhere.</p>
+          <p>A GitLab project in nested groups is listed by its last two path segments (<span className="font-mono">group/sub/project</span> → <span className="font-mono">sub/project</span>), the way cezar reads its remote. Pass the full path to tools like <span className="font-mono">glab -R</span> yourself.</p>
         </div>
       </details>
     </div>

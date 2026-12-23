@@ -63,5 +63,7 @@ describe('a one-run routine finds each item\'s repo', () => {
     const repos: PrepareRepo[] = [{ id: 'widget-kit', ...identity }, { id: 'gadget-kit', repo: 'acme/gadget-kit', hosts: ['github.com'] }];
     expect(prepareItemProject(item({ url: 'https://gitlab.com/acme/platform/widget-kit/-/merge_requests/1' }), repos, 'gadget-kit')).toBe('widget-kit');
     expect(prepareItemProject(item({ url: 'https://gitlab.com/acme/platform/other/-/issues/2' }), repos, 'gadget-kit')).toBeUndefined();
+    // A plain `-` segment on GitHub is a path, not GitLab's separator: the link still names its repo.
+    expect(prepareItemProject(item({ url: 'https://github.com/acme/gadget-kit/blob/main/-/notes.md' }), repos, 'widget-kit')).toBe('gadget-kit');
   });
 });

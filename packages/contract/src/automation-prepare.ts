@@ -186,6 +186,9 @@ export interface PrepareRepo {
 }
 
 /** `owner/name` from `owner/name`, `owner/name.git` or a URL's first two path segments (split, no regex backtracking). */
+/** GitLab routes that follow its `/-/` separator; a bare `-` segment elsewhere is just a path. */
+const GITLAB_ROUTES = new Set(['merge_requests', 'issues', 'tree', 'blob', 'commit', 'commits', 'pipelines', 'jobs', 'tags', 'releases', 'wikis', 'compare', 'raw', 'work_items', 'milestones', 'snippets']);
+
 const slugOfPath = (value: string): { host?: string; slug: string; rest: string } | undefined => {
   const clean = (part: string) => /^[\w.-]+$/.test(part);
   const scheme = value.indexOf('://');
@@ -193,7 +196,7 @@ const slugOfPath = (value: string): { host?: string; slug: string; rest: string 
     const [authority = '', ...path] = value.slice(scheme + 3).split(/[?#]/, 1)[0]!.split('/');
     // GitLab puts `/-/` after the project path, which may be nested (group/sub/proj): its last two
     // segments are the repo, as `parseRemote` reads a remote. Elsewhere the first two are.
-    const dash = path.indexOf('-');
+    const dash = path.findIndex((part, index) => part === '-' && GITLAB_ROUTES.has(path[index + 1] ?? ''));
     const project = dash > 0 ? path.slice(0, dash) : path.slice(0, 2);
     const rest = dash > 0 ? path.slice(dash) : path.slice(2);
     const owner = project.length >= 2 ? project[project.length - 2]! : '';
