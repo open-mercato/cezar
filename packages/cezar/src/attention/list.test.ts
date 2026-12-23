@@ -55,18 +55,20 @@ describe('buildAttentionList', () => {
     expect(items.find((item) => item.questionKey === 'm:mgr:note')?.preview).toBeUndefined();
   });
 
-  it('keeps every task parked at a turn end off For you, managed or not: only a sign-in park is a row', () => {
+  it('leaves a park its manager took off For you: an untaken park and a sign-in park stay rows', () => {
     const asked = { requestId: 'q1', askedAt: ago(5), questions: [{ header: 'Next', question: 'Which way?', options: [] }] };
     const list = buildAttentionList(sources({
       projects: [{ id: 'app', runs: [
-        run('managed', { status: 'waiting', waitingSince: ago(5) }),
-        run('asking', { status: 'waiting', askParked: true, waitingSince: ago(5), asks: [asked] } as Partial<RunRecord>),
+        run('managed', { status: 'waiting', waitingSince: ago(5), parkReportedAt: ago(5) }),
+        run('managed-asking', { status: 'waiting', askParked: true, waitingSince: ago(5), parkReportedAt: ago(5), asks: [asked] } as Partial<RunRecord>),
+        // A stamp from an earlier park does not take this one.
+        run('reparked', { status: 'waiting', waitingSince: ago(2), parkReportedAt: ago(9) }),
         run('mine', { status: 'waiting', waitingSince: ago(5) }),
-        run('sign-in', { status: 'waiting', waitingSince: ago(5), parked: { kind: 'auth', provider: 'claude', profileId: 'main', at: ago(5) } } as Partial<RunRecord>),
+        run('sign-in', { status: 'waiting', waitingSince: ago(5), parkReportedAt: ago(5), parked: SIGN_IN } as Partial<RunRecord>),
       ] }],
     }));
-    expect(list.items.filter((item) => item.kind === 'task').map((item) => item.runId)).toEqual(['sign-in']);
-    expect(list.counts.task).toBe(1);
+    expect(list.items.filter((item) => item.kind === 'task').map((item) => item.runId).sort()).toEqual(['mine', 'reparked', 'sign-in']);
+    expect(list.counts.task).toBe(3);
   });
 
   it('drops a parked task whose question was answered after the park began, before and after a restart (item-226b11)', () => {
@@ -218,17 +220,18 @@ describe('buildAttentionList', () => {
     expect(list.items[0]).toMatchObject({ projectId: 'app', runId: 'wait' });
   });
 
-  it('leaves out every wait without a sign-in: an idle close, a reap and a live park are all off', () => {
+  it('leaves out a wait its session closed on for inactivity: housekeeping, not news (user, 2026-12-02)', () => {
     const list = buildAttentionList(sources({
       projects: [{ id: 'app', runs: [
         run('idle', { status: 'waiting', waitingSince: ago(8 * 24 * 60), idleClosedAt: ago(8 * 24 * 60 - 15) }),
+        // Reaped 15 minutes in, but not yet quiet for 7 days: still a wait.
         run('reaped', { status: 'waiting', waitingSince: ago(30), idleClosedAt: ago(15) }),
         run('asked', { status: 'waiting', waitingSince: ago(30), idleClosedAt: ago(15), awaitingAnswerSince: ago(30) }),
         run('live', { status: 'waiting', waitingSince: ago(3) }),
       ] }],
     }));
-    expect(list.items).toEqual([]);
-    expect(list.counts.task).toBe(0);
+    expect(list.items.map((item) => item.runId).sort()).toEqual(['asked', 'live', 'reaped']);
+    expect(list.counts.task).toBe(3);
   });
 
   it('titles a question with its one-line summary, without the text below its --- line (#2477)', () => {

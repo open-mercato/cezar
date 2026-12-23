@@ -7,9 +7,9 @@ import type { RunActivity, RunStatus } from './runs.ts';
  * Maps a cezar run to the 7 user-facing task states used by both server responses and the web app:
  * - `queued`: not started yet
  * - `in_progress`: agent working, monitoring CI/subtasks, restoring worktree, or auto-resuming
- * - `waiting_on_you`: needs review, merge, account sign-in or a worktree fix
- * - `done`: finished, nothing left for the user; also a run parked at a turn end, which reported to
- *   its manager and is off until the manager or the user reopens it ({@link isOffPark})
+ * - `waiting_on_you`: needs user answer, review, merge, account sign-in or a worktree fix
+ * - `done`: finished, nothing left for the user; also a run parked at a turn end whose report its
+ *   manager took, off until the manager or the user reopens it ({@link isOffPark})
  * - `failed`: stopped on an error
  * - `cancelled`: stopped by the user or replaced by a newer run
  * - `closed_after_inactivity`: closed after inactivity; NOT a failure
@@ -115,6 +115,8 @@ export interface TaskStateInput {
   prEnded?: { number: number; state: 'merged' | 'closed'; at: string } | undefined;
   autoResumeAt?: string | undefined;
   parked?: { kind?: string } | undefined;
+  /** The park a manager took (`RunRecord.parkReportedAt`). */
+  parkReportedAt?: string | undefined;
   worktreeLifecycle?: {
     phase?: string;
     operation?: string;
@@ -150,13 +152,14 @@ export function waitBeganAfter(run: Pick<TaskStateInput, 'waitingSince' | 'await
 }
 
 /**
- * A run parked at the end of a turn — a question, a reply it waits for, prose — whatever it asked.
- * Its last message and open question went to its manager as a status card, so it asks nothing of
- * the user: it is off until the manager (`task say`) or the user (Continue) reopens it. An account
- * sign-in park and a worktree gate are not turn ends and still need the user.
+ * A run parked at the end of a turn whose report a manager took (`parkReportedAt`, stamped when the
+ * follow-up turn is queued): it asks nothing of the user and is off until the manager (`task say`)
+ * or the user (Continue) reopens it. A park no manager took — no manager, follow-ups off, the turn
+ * budget spent — stays the user's. An account sign-in park and a worktree gate always need the user.
  */
-export function isOffPark(run: Pick<TaskStateInput, 'status' | 'parked' | 'worktreeLifecycle'>): boolean {
-  return run.status === 'waiting' && run.parked === undefined && run.worktreeLifecycle?.needsAttention !== true;
+export function isOffPark(run: Pick<TaskStateInput, 'status' | 'parked' | 'worktreeLifecycle' | 'parkReportedAt' | 'waitingSince'>): boolean {
+  return run.status === 'waiting' && run.parked === undefined && run.worktreeLifecycle?.needsAttention !== true
+    && run.parkReportedAt !== undefined && (run.waitingSince === undefined || run.parkReportedAt === run.waitingSince);
 }
 
 function isWorktreeRestoring(lifecycle: TaskStateInput['worktreeLifecycle']): boolean {
@@ -172,8 +175,8 @@ function isWorktreeRestoring(lifecycle: TaskStateInput['worktreeLifecycle']): bo
  * - A run parked on a usage limit with an appointment (`autoResumeAt`) is `in_progress`, not `failed`.
  * - Closed after inactivity (`idleClosedAt` on `waiting` quiet for {@link TASK_CLOSE_AFTER_DAYS} days, or
  *   legacy `failed`, without an open question or pending auth sign-in) is `closed_after_inactivity`, never `failed`.
- * - A turn-end park ({@link isOffPark}) is `done`, whatever it asked: it reported to its manager.
- *   An auth sign-in (`parked`) or a legacy closed question (`failed` + `awaitingAnswerSince`) is `waiting_on_you`.
+ * - A turn-end park a manager took ({@link isOffPark}) is `done`, whatever it asked. Any other
+ *   wait, an auth sign-in (`parked`) or a legacy closed question (`failed` + `awaitingAnswerSince`) is `waiting_on_you`.
  * - A worktree setup or cleanup that needs attention is `waiting_on_you` whatever the status, as the
  *   Classic lists show it (`deriveAttention`): a done task whose cleanup failed is not plain Done.
  * - The task's own PR merged or closed after its wait began ({@link supersedingPrEnd}) is `done`:
@@ -200,7 +203,7 @@ export function deriveTaskState(run: TaskStateInput, options?: TaskStateOptions)
         && (options?.now ?? Date.now()) - quietSince(run) >= CLOSE_AFTER_MS) {
         return 'closed_after_inactivity';
       }
-      return 'done';
+      return isOffPark(run) ? 'done' : 'waiting_on_you';
     }
     case 'failed': {
       if (run.awaitingAnswerSince !== undefined) return 'waiting_on_you';

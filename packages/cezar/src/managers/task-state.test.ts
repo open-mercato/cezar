@@ -23,10 +23,14 @@ describe('deriveTaskState', () => {
     expect(deriveTaskState({ status: 'running' })).toBe('in_progress');
     expect(deriveTaskState({ status: 'running', activity: 'monitoring' })).toBe('in_progress');
     expect(deriveTaskState({ status: 'review' })).toBe('waiting_on_you');
-    // A turn-end park reported to its manager: off, whatever it asked.
-    expect(deriveTaskState({ status: 'waiting' })).toBe('done');
-    expect(isOffPark({ status: 'waiting' })).toBe(true);
-    expect(isOffPark({ status: 'waiting', parked: { kind: 'auth' } })).toBe(false);
+    expect(deriveTaskState({ status: 'waiting' })).toBe('waiting_on_you');
+    // A turn-end park its manager took is off, whatever it asked; a stamp from an earlier park is not.
+    const since = '2026-12-02T10:00:00.000Z';
+    expect(deriveTaskState({ status: 'waiting', waitingSince: since, parkReportedAt: since })).toBe('done');
+    expect(isOffPark({ status: 'waiting', waitingSince: since, parkReportedAt: since })).toBe(true);
+    expect(isOffPark({ status: 'waiting', waitingSince: since, parkReportedAt: '2026-12-01T10:00:00.000Z' })).toBe(false);
+    expect(isOffPark({ status: 'waiting' })).toBe(false);
+    expect(isOffPark({ status: 'waiting', waitingSince: since, parkReportedAt: since, parked: { kind: 'auth' } })).toBe(false);
     expect(deriveTaskState({ status: 'done' })).toBe('done');
     expect(deriveTaskState({ status: 'failed' })).toBe('failed');
     expect(deriveTaskState({ status: 'cancelled' })).toBe('cancelled');
@@ -38,20 +42,20 @@ describe('deriveTaskState', () => {
     expect(deriveTaskState({ status: 'failed', idleClosedAt: at })).toBe('closed_after_inactivity');
   });
 
-  it('shows a reaped wait as done (off) until it has been quiet for 7 days (prototype idle-close)', () => {
+  it('keeps a reaped wait waiting on you until it has been quiet for 7 days (prototype idle-close)', () => {
     const now = Date.parse('2026-12-02T12:00:00Z');
     const run = (days: number) => ({ status: 'waiting' as const, waitingSince: new Date(now - days * 86_400_000).toISOString(), idleClosedAt: new Date(now - days * 86_400_000 + 900_000).toISOString() });
-    expect(deriveTaskState(run(1), { now })).toBe('done');
-    expect(deriveTaskState(run(6.9), { now })).toBe('done');
+    expect(deriveTaskState(run(1), { now })).toBe('waiting_on_you');
+    expect(deriveTaskState(run(6.9), { now })).toBe('waiting_on_you');
     expect(deriveTaskState(run(7), { now })).toBe('closed_after_inactivity');
     expect(taskStateText('closed_after_inactivity', run(8))).toBe('Closed after 7 days · write to reopen it');
   });
 
-  it('surfaces legacy closed questions and auth sign-in as waiting_on_you, never a turn-end park', () => {
+  it('surfaces unanswered questions and auth sign-in as waiting_on_you', () => {
     const at = '2026-11-20T10:00:00.000Z';
     expect(deriveTaskState({ status: 'failed', awaitingAnswerSince: at })).toBe('waiting_on_you');
     expect(deriveTaskState({ status: 'failed', awaitingAnswerSince: at, idleClosedAt: at })).toBe('waiting_on_you');
-    expect(deriveTaskState({ status: 'waiting', idleClosedAt: at }, { hasOpenQuestion: true })).toBe('done');
+    expect(deriveTaskState({ status: 'waiting', idleClosedAt: at }, { hasOpenQuestion: true })).toBe('waiting_on_you');
     expect(deriveTaskState({ status: 'done' }, { hasOpenQuestion: true })).toBe('waiting_on_you');
     expect(deriveTaskState({ status: 'waiting', idleClosedAt: at, parked: { kind: 'auth' } })).toBe('waiting_on_you');
     expect(deriveTaskState({ status: 'failed', parked: { kind: 'auth' } })).toBe('waiting_on_you');

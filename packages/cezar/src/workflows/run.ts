@@ -12957,10 +12957,13 @@ export class RunManager {
     this.clearIdleTimer(state);
     const timeoutMinutes = this.semaphore.idleTimeoutMinutes();
     if (timeoutMinutes === null || timeoutMinutes === 0) return;
-    // A parked task reported to its manager and is off: its process goes soon after, and a message
-    // or Continue reopens it. A dispatched child keeps the full timeout: its parent waits on it.
-    const child = this.store.getRun(runId)?.dispatch?.parentRunId !== undefined;
-    const timeoutMs = child ? timeoutMinutes * 60_000 : Math.min(timeoutMinutes * 60_000, PARK_CLOSE_MS);
+    // A followed task reports its park to its manager and is off: its process goes soon after, and a
+    // message or Continue reopens it. An unfollowed park is the user's, and a dispatched child's parent
+    // waits on it: both keep the full timeout.
+    const parked = this.store.getRun(runId);
+    const child = parked?.dispatch?.parentRunId !== undefined;
+    const reports = parked !== undefined && this.isManagedRun(parked);
+    const timeoutMs = reports ? Math.min(timeoutMinutes * 60_000, PARK_CLOSE_MS) : timeoutMinutes * 60_000;
     state.idleTimer = setTimeout(() => {
       if (state.session?.open && !state.cancelled) {
         if (state.skillMessageDelivery) {

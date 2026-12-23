@@ -70,8 +70,7 @@ function groupRow(buckets: QuickListBucket[], index = 0) {
 
 describe('bucketOf', () => {
   const cases: ReadonlyArray<[RunStatus, string]> = [
-    // A turn-end park reported to its manager: off, so it sits with the finished work.
-    ['waiting', 'Recent'],
+    ['waiting', 'Needs you'],
     ['review', 'Needs you'],
     ['running', 'Working'],
     ['queued', 'Working'],
@@ -88,7 +87,9 @@ describe('bucketOf', () => {
     expect(bucketOf(run({ status, archived: true }), 'archived')).toBe('Archived')
   })
 
-  it('a sign-in park is still Needs you', () => {
+  it('a park its manager took sits with the finished work; a sign-in park is still Needs you', () => {
+    const since = '2026-07-14T05:00:00.000Z'
+    expect(bucketOf(run({ status: 'waiting', waitingSince: since, parkReportedAt: since }), 'active')).toBe('Recent')
     expect(bucketOf(run({ status: 'waiting', parked: SIGN_IN }), 'active')).toBe('Needs you')
   })
 

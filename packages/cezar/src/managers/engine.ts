@@ -253,6 +253,8 @@ export interface ManagerEngineDeps {
   github: ManagerGithubFacts;
   /** A followed task waits on prose alone: raise its question card (`RunManager.surfaceUnmarkedWaits`). True when one was raised. */
   surfaceUnmarkedWait?: (projectId: string, runId: string) => boolean;
+  /** A follow-up turn took this park: stamp `parkReportedAt`, so the task reads off (`isOffPark`). */
+  parkReported?: (projectId: string, runId: string, waitingSince: string) => void;
   workPullRequest?: (root: string, number: number) => Promise<WorkPr | undefined>;
   defaultRunner: () => Promise<RunnerId>;
   /** Why this account cannot be picked, as `POST /runs` would say it. */
@@ -3955,6 +3957,10 @@ export class ManagerEngine {
       } } : current.follows,
       followups: [...current.followups.filter((entry) => entry.ledger !== event.ledger), { ledger: event.ledger, line: followup, ...(goal ? { goalId: goal.id } : {}) }].slice(-PENDING_FOLLOWUP_LIMIT),
     }));
+    // A turn takes this park now: the task is off until the manager or the user reopens it.
+    if (event.state === 'needs-you' && run.waitingSince !== undefined && run.parked === undefined) {
+      this.deps.parkReported?.(projectId, run.id, run.waitingSince);
+    }
     this.scheduleFollowup(id);
     return true;
   }

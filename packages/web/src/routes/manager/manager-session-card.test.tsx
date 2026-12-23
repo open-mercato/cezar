@@ -32,10 +32,10 @@ describe('SessionCard', () => {
     expect(card.textContent).toMatch(/Fix the login bug/)
   })
 
-  it('a task that parked on a question reads idle, never "needs you": it reported to its manager', () => {
+  it('a task whose park its manager took reads idle, never "needs you"', () => {
     const client = createQueryClient()
     client.setQueryData(workspaceQueryKeys.runsIndex, {
-      runs: [{ id: 'run-1', projectId: 'p1', title: 'Pick a cache policy', status: 'waiting', askParked: true, waitingSince: '2026-12-01T10:00:00.000Z' }],
+      runs: [{ id: 'run-1', projectId: 'p1', title: 'Pick a cache policy', status: 'waiting', askParked: true, waitingSince: '2026-12-01T10:00:00.000Z', parkReportedAt: '2026-12-01T10:00:00.000Z' }],
     })
     render(
       <QueryClientProvider client={client}>

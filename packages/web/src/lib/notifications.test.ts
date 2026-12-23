@@ -57,13 +57,11 @@ describe('normalizeNotifications (the ui-state `notifications` key)', () => {
 describe('diffRunTransitions (attention → notify mapping)', () => {
   const seen = (entries: Array<[string, RunStatus]>) => new Map<string, RunStatus>(entries)
 
-  it('a run ENTERING review/failed notifies — the spec set, via wantsAttention', () => {
-    for (const status of ['review', 'failed'] as const) {
+  it('a run ENTERING waiting/review/failed notifies — the spec set, via wantsAttention', () => {
+    for (const status of ['waiting', 'review', 'failed'] as const) {
       const { entering } = diffRunTransitions(seen([['r1', 'running']]), [run({ status })])
       expect(entering.map((r) => r.id)).toEqual(['r1'])
     }
-    // A turn-end park reported to its manager: it is off, and notifies nothing.
-    expect(diffRunTransitions(seen([['r1', 'running']]), [run({ status: 'waiting' })]).entering).toEqual([])
   })
 
   it('the entering set IS wantsAttention — never a second status list', () => {
@@ -167,9 +165,9 @@ describe('notificationSupport', () => {
 
 describe('describeRunNotification', () => {
   it('titles with the display title (#389: titleSummary ?? title) and bodies with the attention label', () => {
-    expect(describeRunNotification(run({ status: 'review' }))).toEqual({
+    expect(describeRunNotification(run({ status: 'waiting' }))).toEqual({
       title: 'Normalize the agent-event protocol',
-      body: 'Task needs review',
+      body: 'Task needs you',
       tag: 'cezar-run-r1',
       path: '/p/default/tasks/r1',
     })

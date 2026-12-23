@@ -65,6 +65,9 @@ describe('an unfollowed goal task that parks reports to its goal chat', () => {
       runnerFor: () => quietRunner,
       retryDelayMs: 0,
       request: async () => Response.json({ ok: true }),
+      parkReported: (projectId, runId, waitingSince) => {
+        if (projectId === 'alpha' && runId === current.id && current.waitingSince === waitingSince) current = { ...current, parkReportedAt: waitingSince };
+      },
     });
   });
 
@@ -86,6 +89,8 @@ describe('an unfollowed goal task that parks reports to its goal chat', () => {
   it('posts its question with the ask id in the goal chat, queues the follow-up, and the task reads off', async () => {
     const { id, goalId } = await setup();
     current = asking(at(0));
+    // Before a manager takes it, the park is the user's.
+    expect(deriveTaskState(current)).toBe('waiting_on_you');
     engine.taskChanged('alpha', join(home, 'data'), current, () => undefined);
 
     const reports = goals.allMessages(id, goalId).filter((message) => message.kind === 'assistant' && message.taskReport);
@@ -96,7 +101,8 @@ describe('an unfollowed goal task that parks reports to its goal chat', () => {
     expect(report?.text).not.toContain('Needs you');
     expect(report?.ask?.about).toEqual([{ task: 'alpha/user-run', ask: 'pick-option' }]);
     expect(store.state(id).followups.map((entry) => entry.line).join('\n')).toContain('alpha/user-run');
-    // Off: no needs you on its card, its goal Tasks row or For you.
+    // Off once the follow-up took it: no needs you on its card, its goal Tasks row or For you.
+    expect(current.parkReportedAt).toBe(current.waitingSince);
     expect(deriveTaskState(current)).toBe('done');
 
     // The same park heard again posts nothing new.

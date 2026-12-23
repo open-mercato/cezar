@@ -2062,28 +2062,33 @@ describe('CEZ:ASK parks as waiting and emits ask.requested (#473)', () => {
     vi.useRealTimers();
   });
 
-  it('closes a parked task\'s session a minute after it parks, but leaves a dispatched child the full timeout', () => {
+  it('closes a followed task\'s parked session a minute after it parks; an unfollowed task and a dispatched child keep the full timeout', () => {
     manager.dispose();
     manager = new RunManager(store, repoRoot, {
       semaphore: new WorkspaceSemaphore({ initial: { idleTimeoutMinutes: 15 } }),
     });
     const make = (title: string) => store.createRun({ title, workflow: 'quick-task', task: title, steps: [{ id: 'task', name: 'Task', kind: 'agent' }] });
-    const parked = make('parked task');
+    const followed = make('followed task');
+    const mine = make('unfollowed task');
     const child = make('dispatched child');
-    store.updateRun(child.id, { dispatch: { parentRunId: parked.id, rootRunId: parked.id } } as never);
+    store.updateRun(child.id, { dispatch: { parentRunId: followed.id, rootRunId: followed.id } } as never);
+    manager.setFollowedProbe((runId) => runId === followed.id || runId === child.id);
     const internals = manager as unknown as { armIdleTimer: (runId: string, state: never) => void };
-    const ends = { parked: vi.fn(), child: vi.fn() };
+    const ends = { followed: vi.fn(), mine: vi.fn(), child: vi.fn() };
     vi.useFakeTimers();
     try {
-      internals.armIdleTimer(parked.id, { cancelled: false, session: { open: true, end: ends.parked } } as never);
+      internals.armIdleTimer(followed.id, { cancelled: false, session: { open: true, end: ends.followed } } as never);
+      internals.armIdleTimer(mine.id, { cancelled: false, session: { open: true, end: ends.mine } } as never);
       internals.armIdleTimer(child.id, { cancelled: false, session: { open: true, end: ends.child } } as never);
       vi.advanceTimersByTime(59_000);
-      expect(ends.parked).not.toHaveBeenCalled();
+      expect(ends.followed).not.toHaveBeenCalled();
       vi.advanceTimersByTime(1_000);
       // Off: it reported to its manager, so the process goes; a message or Continue reopens it.
-      expect(ends.parked).toHaveBeenCalledTimes(1);
+      expect(ends.followed).toHaveBeenCalledTimes(1);
+      expect(ends.mine).not.toHaveBeenCalled();
       expect(ends.child).not.toHaveBeenCalled();
       vi.advanceTimersByTime(14 * 60_000);
+      expect(ends.mine).toHaveBeenCalledTimes(1);
       expect(ends.child).toHaveBeenCalledTimes(1);
     } finally {
       vi.useRealTimers();

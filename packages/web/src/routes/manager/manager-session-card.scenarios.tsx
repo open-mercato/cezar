@@ -11,7 +11,8 @@ const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOSt
 
 const RUNS = [
   { id: 'run-running', title: 'Add retries to widget sync', status: 'running', minutes: 3, diffStat: { adds: 128, dels: 14, files: 6 } },
-  { id: 'run-waiting', title: 'Choose a cache for the gadget API', status: 'waiting', minutes: 12 },
+  { id: 'run-waiting', title: 'Choose a cache for the gadget API', status: 'waiting', minutes: 12, parkReportedAt: ago(12) },
+  { id: 'run-asking', title: 'Pick a retry policy for gizmo uploads', status: 'waiting', minutes: 5 },
   { id: 'run-sign-in', title: 'Sync the sprocket catalog', status: 'waiting', minutes: 8, parked: { kind: 'auth', provider: 'claude', profileId: 'main', at: ago(8) } },
   { id: 'run-review', title: 'Fix badge spacing on the order summary', status: 'review', minutes: 40, diffStat: { adds: 9, dels: 3, files: 1 } },
   { id: 'run-done', title: 'Upgrade the test runner', status: 'done', minutes: 180, diffStat: { adds: 42, dels: 61, files: 8 } },
@@ -43,10 +44,11 @@ export default defineScenarios({
     { id: 'running', label: 'Running, with its diff', group: 'Working', seed, render: () => card('run-running') },
     { id: 'queued', label: 'Queued', group: 'Working', seed, render: () => card('run-queued') },
     { id: 'long-title', label: 'Long title, large diff', group: 'Working', seed, render: () => card('run-long') },
+    { id: 'asking', label: 'Needs your answer', group: 'Needs you', seed, render: () => card('run-asking') },
     { id: 'sign-in', label: 'Needs an account sign-in', group: 'Needs you', seed, render: () => card('run-sign-in') },
     { id: 'review', label: 'Ready for review', group: 'Needs you', seed, render: () => card('run-review') },
     { id: 'done', label: 'Done', group: 'Settled', seed, render: () => card('run-done') },
-    { id: 'waiting', label: 'Parked: reported to its manager, off', group: 'Settled', seed, render: () => card('run-waiting') },
+    { id: 'waiting', label: 'Parked: its manager took it, off', group: 'Settled', seed, render: () => card('run-waiting') },
     { id: 'failed', label: 'Failed', group: 'Settled', seed, render: () => card('run-failed') },
     { id: 'cancelled', label: 'Cancelled', group: 'Settled', seed, render: () => card('run-cancelled') },
     { id: 'every-state', label: 'A stack of cards, one per state', group: 'Overview', seed, render: () => <div>{RUNS.map((run) => <div key={run.id}>{card(run.id)}</div>)}</div> },

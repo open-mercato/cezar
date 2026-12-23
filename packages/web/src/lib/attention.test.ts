@@ -61,16 +61,15 @@ describe('a task whose own PR merged or closed after its wait began', () => {
     }
   })
 
-  it('a sign-in wait that began after the end still needs you', () => {
-    const fresh = run({ status: 'waiting', waitingSince: '2026-12-02T10:00:00.000Z', prEnded, parked: { kind: 'auth', provider: 'claude', profileId: 'main', at: '2026-12-02T10:00:00.000Z' } })
-    expect(deriveAttention(fresh)).toMatchObject({ bucket: 'waiting', label: 'sign-in needed' })
+  it('a wait that began after the end still needs you', () => {
+    const fresh = run({ status: 'waiting', waitingSince: '2026-12-02T10:00:00.000Z', prEnded })
+    expect(deriveAttention(fresh)).toMatchObject({ bucket: 'waiting', label: 'needs you' })
   })
 })
 
 describe('deriveAttention', () => {
   const cases: ReadonlyArray<[RunStatus, Attention]> = [
-    // A turn-end park reported to its manager: off, never "needs you".
-    ['waiting', { bucket: 'none', tone: 'neutral', pulse: false, label: 'idle' }],
+    ['waiting', { bucket: 'waiting', tone: 'info', pulse: true, label: 'needs you' }],
     ['review', { bucket: 'waiting', tone: 'info', pulse: true, label: 'needs review' }],
     ['running', { bucket: 'running', tone: 'violet', pulse: true, label: 'running' }],
     ['queued', { bucket: 'none', tone: 'neutral', pulse: false, label: 'queued' }],
@@ -98,13 +97,18 @@ describe('deriveAttention', () => {
     expect(wantsAttention(stopped)).toBe(true)
   })
 
-  it('a task that ended on a question is off: no needs you, no notification, out of Needs you lists', () => {
-    const asked = run({ status: 'waiting', waitingSince: '2026-12-02T10:00:00.000Z', attentionRequest: { requestId: 'q1', askedAt: '2026-12-02T10:00:00.000Z', questions: [{ question: 'Which way?' }] } })
-    expect(deriveAttention(asked)).toEqual({ bucket: 'none', tone: 'neutral', pulse: false, label: 'idle' })
-    expect(wantsAttention(asked)).toBe(false)
-    expect(isNeedsYouStatus(asked)).toBe(false)
-    // A sign-in park is not a turn end: it still needs the user.
-    const signIn = run({ status: 'waiting', parked: { kind: 'auth', provider: 'claude', profileId: 'main', at: '2026-12-02T10:00:00.000Z' } })
+  it('a park its manager took is off: no needs you, no notification, out of Needs you lists', () => {
+    const since = '2026-12-02T10:00:00.000Z'
+    const taken = run({ status: 'waiting', waitingSince: since, parkReportedAt: since })
+    expect(deriveAttention(taken)).toEqual({ bucket: 'none', tone: 'neutral', pulse: false, label: 'idle' })
+    expect(wantsAttention(taken)).toBe(false)
+    expect(isNeedsYouStatus(taken)).toBe(false)
+    // A newer park than the one the manager took, and a park nobody took, are the user's.
+    const reparked = run({ status: 'waiting', waitingSince: '2026-12-02T11:00:00.000Z', parkReportedAt: since })
+    expect(deriveAttention(reparked)).toMatchObject({ bucket: 'waiting', label: 'needs you' })
+    expect(isNeedsYouStatus(run({ status: 'waiting', waitingSince: since }))).toBe(true)
+    // A sign-in park always needs the user.
+    const signIn = run({ status: 'waiting', waitingSince: since, parkReportedAt: since, parked: { kind: 'auth', provider: 'claude', profileId: 'main', at: since } })
     expect(deriveAttention(signIn).bucket).toBe('waiting')
     expect(isNeedsYouStatus(signIn)).toBe(true)
   })
@@ -113,7 +117,7 @@ describe('deriveAttention', () => {
     // The spec's "pulsing while transitioning": something is happening, or something is waiting
     // on you. A finished or parked run is still — a list where everything pulses says nothing.
     const pulsing = ALL_STATUSES.filter((status) => deriveAttention(run({ status })).pulse)
-    expect(pulsing).toEqual(['running', 'review'])
+    expect(pulsing).toEqual(['running', 'waiting', 'review'])
   })
 
   describe('permutations', () => {
@@ -252,13 +256,13 @@ describe('a run the inactivity timer closed (spec 2026-11-04-idle-closed-attenti
     expect(isIdleClosed(idle)).toBe(true)
   })
 
-  it('a waiting run the timer closed reads like any turn-end park: off, never "needs you"', () => {
+  it('a waiting run the timer closed stays plain "needs you" — no idle special case', () => {
     const parked = run({ status: 'waiting', idleClosedAt: AT })
     expect(deriveAttention(parked)).toEqual(deriveAttention(run({ status: 'waiting' })))
-    expect(deriveAttention(parked)).toMatchObject({ bucket: 'none', label: 'idle' })
+    expect(deriveAttention(parked)).toMatchObject({ bucket: 'waiting', label: 'needs you' })
     expect(isIdleClosed(parked)).toBe(false)
     expect(runClosure(parked)).toBeUndefined()
-    expect(isNeedsYouStatus(parked)).toBe(false)
+    expect(isNeedsYouStatus(parked)).toBe(true)
   })
 
   it('an unanswered question stays yellow "needs you"', () => {
@@ -328,8 +332,8 @@ describe('closingStepId — the step that closed the run (#2022, #2025)', () => 
 
 describe('wantsAttention', () => {
   it.each(ALL_STATUSES)('%s', (status) => {
-    // The spec's notification trigger (Phase R6): "review/failed"; a turn-end park reported to its manager.
-    const expected = status === 'review' || status === 'failed'
+    // The spec's notification trigger (Phase R6): "waiting/review/failed".
+    const expected = status === 'waiting' || status === 'review' || status === 'failed'
     expect(wantsAttention(run({ status }))).toBe(expected)
   })
 })
@@ -373,8 +377,9 @@ describe('tone vocabulary', () => {
 
   it('paints every state that waits on a person blue, and never violet', () => {
     // The grammar's one hard rule: violet means cezar is working, blue means it is your turn.
-    expect(deriveAttention(run({ status: 'review' })).tone).toBe('info')
-    expect(deriveAttention(run({ status: 'waiting', dispatch: { rootRunId: 'root', budgetUsd: 1, overBudget: true } })).tone).toBe('info')
+    for (const status of ['waiting', 'review'] as const) {
+      expect(deriveAttention(run({ status })).tone).toBe('info')
+    }
     expect(deriveAttention(run({ status: 'failed', awaitingAnswerSince: '2026-01-01T00:00:00.000Z' })).tone).toBe('info')
     expect(deriveAttention(run({ status: 'running' })).tone).toBe('violet')
   })
