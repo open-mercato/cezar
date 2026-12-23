@@ -1168,7 +1168,30 @@ export function authParkForAccount(run: Pick<RunRecord, 'status' | 'archived' | 
  * paths that never recover, and the index reader, which has no manager at all — live-looking runs
  * are marked failed so no ghost stays behind.
  */
-export function reconcileLoadedRun(run: RunRecord, opts?: { keepLive?: boolean }): RunRecord {
+type ReconciledClearableKey =
+  | 'activity'
+  | 'monitoringWakeAt'
+  | 'autoResumeAt'
+  | 'awaitingAnswerSince'
+  | 'idleClosedAt'
+  | 'quietSettledAt'
+  | 'parked'
+  | 'waitingSince'
+  | 'monitoringWakeCapReached'
+  | 'askParked'
+  | 'reviewParked'
+  | 'promotedAt'
+  | 'attentionRequest'
+  | 'completionReason';
+
+function clearReconciledField(run: RunRecord, key: ReconciledClearableKey): boolean {
+  if (run[key] === undefined) return false;
+  run[key] = undefined;
+  return true;
+}
+
+function reconcileLoadedRunInPlace(run: RunRecord, opts?: { keepLive?: boolean }): boolean {
+  let changed = false;
   // A run that was live when the previous process exited can never finish —
   // surface that instead of a forever-"running" ghost. `review` survives
   // restarts on purpose: the gate is pure data (worktree + branch + record)
@@ -1195,34 +1218,39 @@ export function reconcileLoadedRun(run: RunRecord, opts?: { keepLive?: boolean }
     for (const step of run.steps) {
       if (step.status === 'running' || step.status === 'waiting') step.status = 'failed';
     }
+    changed = true;
   }
   if (!['running', 'waiting', 'queued'].includes(run.status)) {
-    run.activity = undefined;
-    run.monitoringWakeAt = undefined;
+    if (clearReconciledField(run, 'activity')) changed = true;
+    if (clearReconciledField(run, 'monitoringWakeAt')) changed = true;
   }
   // A pending usage-limit resume survives the restart on purpose (the wait can be
   // hours) — `RunManager.recover()` re-arms it from this field. It can only mean
   // anything on a `failed` run, so anywhere else it is stale bookkeeping.
-  if (run.status !== 'failed') run.autoResumeAt = undefined;
-  // Likewise an unanswered question only means anything on the `failed` run it stopped.
-  if (run.status !== 'failed') run.awaitingAnswerSince = undefined;
-  if (run.status !== 'failed' && run.status !== 'waiting') run.idleClosedAt = undefined;
-  if (run.status !== 'done') run.quietSettledAt = undefined;
-  if (run.status !== 'waiting') run.parked = undefined;
-  if (run.status !== 'waiting' && run.awaitingAnswerSince === undefined) run.waitingSince = undefined;
+  if (run.status !== 'failed') {
+    if (clearReconciledField(run, 'autoResumeAt')) changed = true;
+    // Likewise an unanswered question only means anything on the `failed` run it stopped.
+    if (clearReconciledField(run, 'awaitingAnswerSince')) changed = true;
+  }
+  if (run.status !== 'failed' && run.status !== 'waiting' && clearReconciledField(run, 'idleClosedAt')) changed = true;
+  if (run.status !== 'done' && clearReconciledField(run, 'quietSettledAt')) changed = true;
+  if (run.status !== 'waiting' && clearReconciledField(run, 'parked')) changed = true;
+  if (run.status !== 'waiting' && run.awaitingAnswerSince === undefined && clearReconciledField(run, 'waitingSince')) changed = true;
   // The wake counter is intentionally process-local, so a restarted process
   // starts a fresh epoch instead of displaying a stale cap.
-  run.monitoringWakeCapReached = undefined;
+  if (clearReconciledField(run, 'monitoringWakeCapReached')) changed = true;
   // A mid-workflow ask park (#917) means nothing off a `waiting` run — including
   // the `failed` written just above for readers that do not recover.
-  if (run.status !== 'waiting') run.askParked = undefined;
-  if (run.status !== 'waiting') run.reviewParked = undefined;
+  if (run.status !== 'waiting') {
+    if (clearReconciledField(run, 'askParked')) changed = true;
+    if (clearReconciledField(run, 'reviewParked')) changed = true;
+  }
   // A "Run First" place is a place in the QUEUE — the `failed` written above for readers that do
   // not recover gives it up, exactly as `updateRun` retires it on any other status. Left behind,
   // a later Continue would re-queue the run carrying a mark the user never renewed.
-  if (run.status !== 'queued') run.promotedAt = undefined;
-  if (run.status !== 'waiting') run.attentionRequest = undefined;
-  if (run.status !== 'done') run.completionReason = undefined;
+  if (run.status !== 'queued' && clearReconciledField(run, 'promotedAt')) changed = true;
+  if (run.status !== 'waiting' && clearReconciledField(run, 'attentionRequest')) changed = true;
+  if (run.status !== 'done' && clearReconciledField(run, 'completionReason')) changed = true;
   // Heal a record written before `referencedPrDeclaration` existed: a task that re-declared
   // `CEZ:PR` with the PR it had just CREATED cleared the PR it was ABOUT, because no candidate
   // could match the created number. The evidence is all still on the record — only the
@@ -1236,11 +1264,15 @@ export function reconcileLoadedRun(run: RunRecord, opts?: { keepLive?: boolean }
     run.markerRefs?.pr !== undefined &&
     referencedPrDeclaration(run) === undefined
   ) {
-    run.referencedPullRequestUrl = resolveReferencedRef(
+    const resolved = resolveReferencedRef(
       run.referencedPrCandidates ?? [],
       run.task,
       undefined,
     );
+    if (resolved !== undefined) {
+      run.referencedPullRequestUrl = resolved;
+      changed = true;
+    }
   }
   // Deliberately UNSCOPED by repo (#945), unlike every other `resolveReferencedRef` call. Neither
   // caller has a handle to pass: `RunStore.open` is synchronous and the handle costs a `gh` spawn
@@ -1249,6 +1281,11 @@ export function reconcileLoadedRun(run: RunRecord, opts?: { keepLive?: boolean }
   // no-handle path the guard is specified to take. The foreign-URL heal runs in `setRepoHandle`'s
   // sweep the moment the handle lands, and the index reader picks the healed values up from
   // `runs.json` on its next read.
+  return changed;
+}
+
+export function reconcileLoadedRun(run: RunRecord, opts?: { keepLive?: boolean }): RunRecord {
+  reconcileLoadedRunInPlace(run, opts);
   return run;
 }
 
@@ -1470,6 +1507,8 @@ export class RunStore extends EventEmitter {
   private prOverflow = new Map<string, Set<string>>();
   /** Local snapshot at open/last successful save, for merging only our subsequent changes. */
   private persisted = new Map<string, string>();
+  /** Ids created or mutated locally since the last successful index save. */
+  private readonly dirtyIds = new Set<string>();
   /** The index exactly as this process last wrote it (rows serialized, file identity stamped).
    *  While runs.json is still that write, a save skips re-reading and re-validating it. */
   private lastWrite: { stamp: string; rows: Map<string, IndexRow> } | undefined;
@@ -1530,7 +1569,9 @@ export class RunStore extends EventEmitter {
               // A readable copy wins over an unreadable one of the same id, whichever came first.
               store.salvaged.delete(parsed.data.id);
               store.persisted.set(parsed.data.id, JSON.stringify(parsed.data));
-              store.runs.set(parsed.data.id, reconcileLoadedRun(parsed.data, opts));
+              const reconciled = reconcileLoadedRunInPlace(parsed.data, opts);
+              store.runs.set(parsed.data.id, parsed.data);
+              if (reconciled) store.dirtyIds.add(parsed.data.id);
               continue;
             }
             const header = salvageHeaderSchema.safeParse(entry);
@@ -2235,6 +2276,7 @@ export class RunStore extends EventEmitter {
       done.push(rest);
       return rest;
     });
+    this.dirtyIds.add(run.id);
     this.scheduleSave();
     this.emit('asks', { runId, closed: [] });
     this.emit('run', run);
@@ -2694,6 +2736,7 @@ export class RunStore extends EventEmitter {
     } catch (error) {
       if (this.runs.get(run.id) === run) {
         this.runs.delete(run.id);
+        this.dirtyIds.delete(run.id);
         this.seqs.delete(run.id);
         this.emit('deleted', run.id);
       }
@@ -2713,7 +2756,10 @@ export class RunStore extends EventEmitter {
     // touches nothing else, so scheduling here would rewrite the whole index once a second for a
     // run whose transcript never changed; `rehydrateSeq` recovers the tail from disk on its own.
     const run = this.runs.get(runId);
-    if (run) run.lastSeq = next;
+    if (run) {
+      run.lastSeq = next;
+      this.dirtyIds.add(runId);
+    }
     return next;
   }
 
@@ -2806,6 +2852,7 @@ export class RunStore extends EventEmitter {
   }
 
   private touch(run: RunRecord): void {
+    this.dirtyIds.add(run.id);
     // Every status and archive write passes here, so no settle path can forget to end a question.
     this.endTaskAsks(run);
     this.observeLifecycle(run.id, run);
@@ -2840,6 +2887,7 @@ export class RunStore extends EventEmitter {
     this.sessionBackends.delete(id);
     this.prOverflow.delete(id);
     this.persisted.delete(id);
+    this.dirtyIds.delete(id);
     const existed = this.runs.delete(id);
     if (existed) this.emit('deleted', id);
     return existed;
@@ -2973,18 +3021,24 @@ export class RunStore extends EventEmitter {
         return json;
       };
       let rows: Map<string, IndexRow> | undefined;
+      let persistedIds: Iterable<string>;
       if (pretty) {
         writeFileSync(tmpPath, JSON.stringify(this.mergeWithIndexOnDisk(indexPath), null, 2), 'utf8');
-      } else {
+        persistedIds = this.dirtyOrUnpersistedIds();
+      } else if (this.lastWrite && indexStamp(indexPath) === this.lastWrite.stamp) {
         // runs.json unchanged since our own write: merge against what we wrote, not a re-read
         // (an 11 MB index made every per-turn checkpoint parse and validate it all, #perf).
-        rows = this.lastWrite && indexStamp(indexPath) === this.lastWrite.stamp
-          ? this.mergeWithOwnWrite(this.lastWrite.rows, ownJson)
-          : new Map(this.mergeWithIndexOnDisk(indexPath).map((value) => {
-            const row = value as { id: string; createdAt: string };
-            const json = this.runs.get(row.id) === value ? ownJson(value as RunRecord) : JSON.stringify(value);
-            return [row.id, { createdAt: row.createdAt, json }];
-          }));
+        const merged = this.mergeWithOwnWrite(this.lastWrite.rows, ownJson);
+        rows = merged.rows;
+        persistedIds = merged.touchedIds;
+        writeFileSync(tmpPath, serializeIndexRows(rows), 'utf8');
+      } else {
+        rows = new Map(this.mergeWithIndexOnDisk(indexPath).map((value) => {
+          const row = value as { id: string; createdAt: string };
+          const json = this.runs.get(row.id) === value ? ownJson(value as RunRecord) : JSON.stringify(value);
+          return [row.id, { createdAt: row.createdAt, json }];
+        }));
+        persistedIds = this.dirtyOrUnpersistedIds();
         writeFileSync(tmpPath, serializeIndexRows(rows), 'utf8');
       }
       renameSyncWithRetry(tmpPath, indexPath);
@@ -2992,7 +3046,11 @@ export class RunStore extends EventEmitter {
       this.lastWrite = rows && stamp ? { stamp, rows } : undefined;
       // Do not reconcile/adopt foreign state into live manager-owned records. Remember our
       // local snapshot so future unchanged fields still defer to the latest persisted value.
-      for (const [id, run] of this.runs) this.persisted.set(id, ownJson(run));
+      for (const id of persistedIds) {
+        const run = this.runs.get(id);
+        if (run) this.persisted.set(id, ownJson(run));
+      }
+      this.dirtyIds.clear();
     } catch (err) {
       this.lastWrite = undefined;
       if (throwOnError) throw new Error('Could not persist automation run provenance; the launch was not confirmed.');
@@ -3007,22 +3065,39 @@ export class RunStore extends EventEmitter {
     }
   }
 
-  /** `mergeWithIndexOnDisk` when the disk still holds our last write (`rows`): a run with no local
-   *  change keeps its written row; a changed one merges against that row as it would against the
-   *  re-read file. */
-  private mergeWithOwnWrite(written: Map<string, IndexRow>, ownJson: (run: RunRecord) => string): Map<string, IndexRow> {
+  private dirtyOrUnpersistedIds(): Set<string> {
+    const ids = new Set<string>(this.dirtyIds);
+    for (const id of this.runs.keys()) {
+      if (!this.persisted.has(id)) ids.add(id);
+    }
+    return ids;
+  }
+
+  /** `mergeWithIndexOnDisk` when the disk still holds our last write (`rows`): untouched runs
+   *  keep their written row without re-serializing; dirty runs (and any missing from `written`)
+   *  merge against that row as they would against the re-read file. */
+  private mergeWithOwnWrite(
+    written: Map<string, IndexRow>,
+    ownJson: (run: RunRecord) => string,
+  ): { rows: Map<string, IndexRow>; touchedIds: Set<string> } {
     const rows = new Map<string, IndexRow>();
     for (const [id, row] of written) if (!this.forgotten.has(id)) rows.set(id, row);
-    for (const mine of this.runs.values()) {
+    const touchedIds = new Set<string>(this.dirtyIds);
+    for (const id of this.runs.keys()) {
+      if (!rows.has(id)) touchedIds.add(id);
+    }
+    for (const id of touchedIds) {
+      const mine = this.runs.get(id);
+      if (!mine) continue;
       const json = ownJson(mine);
-      const before = this.persisted.get(mine.id);
-      const row = rows.get(mine.id);
+      const before = this.persisted.get(id);
+      const row = rows.get(id);
       if (row && before === json) continue;
       const disk = row && before ? JSON.parse(row.json) as RunRecord : undefined;
       const value = disk && disk.createdAt === mine.createdAt ? this.mergeLocalChanges(mine, before!, disk) : mine;
-      rows.set(mine.id, { createdAt: mine.createdAt, json: value === mine ? json : JSON.stringify(value) });
+      rows.set(id, { createdAt: mine.createdAt, json: value === mine ? json : JSON.stringify(value) });
     }
-    return rows;
+    return { rows, touchedIds };
   }
 
   /** Apply only the fields this process changed since `before` onto the `disk` record. */
