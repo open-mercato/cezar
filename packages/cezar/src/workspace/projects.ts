@@ -263,16 +263,33 @@ interface RootProbe {
   branch?: string;
   forge?: ForgeKind;
   repoUrl?: string;
+  tracker?: TrackerKind;
 }
 
-/** Probe TTL — long enough to coalesce a burst of sidebar renders, short
- *  enough that a deleted repo shows as `missing` on the next real look. */
-const PROBE_TTL_MS = 5_000;
+/** Probe TTL — long enough to coalesce sidebar renders without repeatedly
+ *  shelling git or decrypting tracker records; expired entries serve stale
+ *  immediately while refreshing once in the background. */
+const PROBE_TTL_MS = 30_000;
 const probeCache = new Map<string, { at: number; probe: RootProbe }>();
+const probeInFlight = new Map<string, Promise<RootProbe>>();
+let probeGeneration = 0;
 
-/** Test hook: drop cached probes so status changes are visible immediately. */
+/** Test hook and mutation invalidator: drop cached probes and detach any
+ *  in-flight refreshes so pre-clear results cannot repopulate the cache. */
 export function clearProjectProbeCache(): void {
+  probeGeneration += 1;
   probeCache.clear();
+  probeInFlight.clear();
+}
+
+async function detectTracker(root: string): Promise<TrackerKind | undefined> {
+  const association = await readTrackerAssociation(join(root, '.ai/cezar'));
+  const connection = association && process.env.CEZ_DRY_RUN !== '1'
+    ? await new TrackerConnections().read(root) : null;
+  const connected = process.env.CEZ_DRY_RUN === '1' || (connection
+    && connection.credentials.kind === association?.kind
+    && (!association.connectionId || association.connectionId === connection.id));
+  return connected ? association?.kind : undefined;
 }
 
 async function computeProbe(root: string): Promise<RootProbe> {
@@ -281,16 +298,25 @@ async function computeProbe(root: string): Promise<RootProbe> {
   } catch {
     return { status: 'missing' };
   }
+  const trackerPromise = detectTracker(root);
+  let isGit = true;
   try {
     // `.git` may be a dir (normal clone) or a file (worktree/submodule) —
     // a bare stat covers both without shelling out.
     await stat(join(root, '.git'));
   } catch {
-    return { status: 'not-git' };
+    isGit = false;
+  }
+  if (!isGit) {
+    const tracker = await trackerPromise;
+    return {
+      status: 'not-git',
+      ...(tracker === undefined ? {} : { tracker }),
+    };
   }
   // Branch and forge are best-effort garnish: getRepoInfo never throws (null
   // on e.g. an unborn HEAD), and a repo without either is still status ok.
-  const info = await getRepoInfo(root);
+  const [info, tracker] = await Promise.all([getRepoInfo(root), trackerPromise]);
   const forge = forgeKindOfRemote(info?.remote);
   // Free: `getRepoInfo` already ran for the branch, and the remote is already parsed for `forge`.
   const repoUrl = forgeWebRoot(info?.remote);
@@ -299,26 +325,37 @@ async function computeProbe(root: string): Promise<RootProbe> {
     ...(info?.branch ? { branch: info.branch } : {}),
     ...(forge ? { forge } : {}),
     ...(repoUrl ? { repoUrl } : {}),
+    ...(tracker === undefined ? {} : { tracker }),
   };
 }
 
-async function probeRoot(root: string): Promise<RootProbe & { tracker?: TrackerKind }> {
+function refreshProbe(root: string): Promise<RootProbe> {
+  const existing = probeInFlight.get(root);
+  if (existing) return existing;
+  const generation = probeGeneration;
+  const run = computeProbe(root)
+    .then((probe) => {
+      if (generation === probeGeneration) {
+        probeCache.set(root, { at: Date.now(), probe });
+      }
+      return probe;
+    })
+    .finally(() => {
+      if (probeInFlight.get(root) === run) probeInFlight.delete(root);
+    });
+  probeInFlight.set(root, run);
+  return run;
+}
+
+async function probeRoot(root: string): Promise<RootProbe> {
   const cached = probeCache.get(root);
-  let probe: RootProbe;
-  if (cached && Date.now() - cached.at < PROBE_TTL_MS) {
-    probe = cached.probe;
-  } else {
-    probe = await computeProbe(root);
-    probeCache.set(root, { at: Date.now(), probe });
+  if (cached) {
+    if (Date.now() - cached.at >= PROBE_TTL_MS) {
+      void refreshProbe(root).catch(() => {});
+    }
+    return cached.probe;
   }
-  const association = await readTrackerAssociation(join(root, '.ai/cezar'));
-  const connection = association && process.env.CEZ_DRY_RUN !== '1'
-    ? await new TrackerConnections().read(root) : null;
-  const connected = process.env.CEZ_DRY_RUN === '1' || (connection
-    && connection.credentials.kind === association?.kind
-    && (!association.connectionId || association.connectionId === connection.id));
-  const tracker = connected ? association?.kind : undefined;
-  return { ...probe, ...(tracker === undefined ? {} : { tracker }) };
+  return refreshProbe(root);
 }
 
 /**

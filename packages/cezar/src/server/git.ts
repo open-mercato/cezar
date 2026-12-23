@@ -26,17 +26,27 @@ export interface LogEntry {
   when: string;
 }
 
+/** Default ceiling for lightweight metadata probes (`getRepoInfo`, `getHeadCommit`,
+ *  `isNonRepositoryDirectory`) so slow disk/CPU load cannot stall HTTP routes indefinitely. */
+export const GIT_PROBE_TIMEOUT_MS = 5_000;
+
 async function git(
   root: string,
   args: string[],
-  options: { env?: NodeJS.ProcessEnv } = {},
+  options: { env?: NodeJS.ProcessEnv; timeout?: number; bypassSingleFlight?: boolean } = {},
 ): Promise<string> {
-  const { stdout } = await gitSingleFlight(root, args, options.env !== undefined, () =>
-    exec('git', args, {
-      cwd: root,
-      maxBuffer: 10 * 1024 * 1024,
-      env: options.env,
-    }));
+  const { stdout } = await gitSingleFlight(
+    root,
+    args,
+    options.env !== undefined || options.bypassSingleFlight === true,
+    () =>
+      exec('git', args, {
+        cwd: root,
+        maxBuffer: 10 * 1024 * 1024,
+        env: options.env,
+        ...(options.timeout !== undefined ? { timeout: options.timeout } : {}),
+      }),
+  );
   return stdout;
 }
 
@@ -45,29 +55,40 @@ async function git(
  * remote read (including successful discovery of an empty remote list). */
 export async function getRepoInfo(
   dir: string,
-  options: { requireRemoteRead?: boolean; allowUnborn?: boolean } = {},
+  options: { requireRemoteRead?: boolean; allowUnborn?: boolean; timeout?: number } = {},
 ): Promise<RepoInfo | null> {
+  const budgetMs = options.timeout ?? GIT_PROBE_TIMEOUT_MS;
+  const bypassSingleFlight = options.timeout !== undefined;
+  const startedAt = process.hrtime.bigint();
+  const remainingTimeout = (): number => {
+    const elapsedMs = Number(process.hrtime.bigint() - startedAt) / 1_000_000;
+    const left = Math.floor(budgetMs - elapsedMs);
+    if (left <= 0) throw new Error('git probe timed out');
+    return left;
+  };
+  const probe = (cwd: string, args: string[]): Promise<string> =>
+    git(cwd, args, { timeout: remainingTimeout(), bypassSingleFlight });
   try {
-    const root = (await git(dir, ['rev-parse', '--show-toplevel'])).trim();
+    const root = (await probe(dir, ['rev-parse', '--show-toplevel'])).trim();
     // Identity-only callers may inspect unborn repositories. Default callers (including
     // task isolation) still require a commit and use their existing null fallback.
-    const branch = (await git(root, ['rev-parse', '--abbrev-ref', 'HEAD'])
+    const branch = (await probe(root, ['rev-parse', '--abbrev-ref', 'HEAD'])
       .catch((error: unknown) => {
         if (!options.allowUnborn) throw error;
-        return git(root, ['symbolic-ref', '--short', 'HEAD']);
+        return probe(root, ['symbolic-ref', '--short', 'HEAD']);
       })).trim();
     let remote: string | undefined;
     try {
-      remote = (await git(root, ['remote', 'get-url', 'origin'])).trim() || undefined;
+      remote = (await probe(root, ['remote', 'get-url', 'origin'])).trim() || undefined;
     } catch {
       // No remote named `origin` — fall back to the first configured remote,
       // so repos whose only remote is named e.g. `github` or `upstream` still
       // get forge detection. An empty list confirms a remote-less repo; a failed
       // command cannot establish that the remote was removed.
       try {
-        const names = (await git(root, ['remote'])).split('\n').map((n) => n.trim()).filter(Boolean);
+        const names = (await probe(root, ['remote'])).split('\n').map((n) => n.trim()).filter(Boolean);
         if (names[0]) {
-          remote = (await git(root, ['remote', 'get-url', names[0]])).trim() || undefined;
+          remote = (await probe(root, ['remote', 'get-url', names[0]])).trim() || undefined;
         }
       } catch {
         if (options.requireRemoteRead) return null;
@@ -82,10 +103,17 @@ export async function getRepoInfo(
 /** Confirm ordinary non-Git directories separately from missing/unreadable roots,
  * broken Git metadata and failed commands. Never interpret an arbitrary null probe
  * as a removed remote: dashboard callers must retain their last known identity. */
-export async function isNonRepositoryDirectory(dir: string): Promise<boolean> {
+export async function isNonRepositoryDirectory(
+  dir: string,
+  options: { timeout?: number } = {},
+): Promise<boolean> {
   let stoppedAtFilesystemBoundary = false;
   try {
-    await git(dir, ['rev-parse', '--show-toplevel'], { env: { ...process.env, LC_ALL: 'C' } });
+    await git(dir, ['rev-parse', '--show-toplevel'], {
+      env: { ...process.env, LC_ALL: 'C' },
+      timeout: options.timeout ?? GIT_PROBE_TIMEOUT_MS,
+      bypassSingleFlight: options.timeout !== undefined,
+    });
     return false;
   } catch (error) {
     const failure = error as { code?: unknown; stderr?: unknown };
@@ -123,9 +151,15 @@ export async function isNonRepositoryDirectory(dir: string): Promise<boolean> {
 }
 
 /** The current commit, pinned as a full SHA. Null outside a repository or before its first commit. */
-export async function getHeadCommit(root: string): Promise<string | null> {
+export async function getHeadCommit(
+  root: string,
+  options: { timeout?: number } = {},
+): Promise<string | null> {
   try {
-    return (await git(root, ['rev-parse', '--verify', 'HEAD^{commit}'])).trim() || null;
+    return (await git(root, ['rev-parse', '--verify', 'HEAD^{commit}'], {
+      timeout: options.timeout ?? GIT_PROBE_TIMEOUT_MS,
+      bypassSingleFlight: options.timeout !== undefined,
+    })).trim() || null;
   } catch {
     return null;
   }

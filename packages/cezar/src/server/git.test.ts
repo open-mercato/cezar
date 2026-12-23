@@ -1,9 +1,16 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { getBranches, getHeadCommit, getLog, getRepoInfo } from './git.ts';
+import {
+  GIT_PROBE_TIMEOUT_MS,
+  getBranches,
+  getHeadCommit,
+  getLog,
+  getRepoInfo,
+  isNonRepositoryDirectory,
+} from './git.ts';
 
 /**
  * getRepoInfo remote discovery: the forge seam (and so the GitHub tab) hangs
@@ -129,4 +136,49 @@ it('reads an unborn repository with allowUnborn and logs an empty history', asyn
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+describe('git metadata probe timeouts', () => {
+  it('defaults lightweight probes to a bounded 5 s ceiling and honors a zero budget', async () => {
+    expect(GIT_PROBE_TIMEOUT_MS).toBe(5_000);
+    const dir = mkdtempSync(join(tmpdir(), 'cez-git-zero-timeout-'));
+    try {
+      g(dir, 'init', '-q', '-b', 'main');
+      g(dir, '-c', 'user.email=t@test', '-c', 'user.name=t', 'commit', '--allow-empty', '-q', '-m', 'init');
+      expect(await getRepoInfo(dir, { timeout: 0 })).toBeNull();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(process.platform === 'win32')('aborts hung git metadata probes once timeout elapses', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cez-git-hang-'));
+    const binDir = mkdtempSync(join(tmpdir(), 'cez-git-bin-'));
+    const savedPath = process.env.PATH;
+    try {
+      const fakeGit = join(binDir, 'git');
+      writeFileSync(fakeGit, '#!/bin/sh\nexec sleep 5\n', 'utf8');
+      chmodSync(fakeGit, 0o755);
+      process.env.PATH = `${binDir}${delimiter}${savedPath ?? ''}`;
+
+      const startedAt = Date.now();
+      const [info, head, nonRepo] = await Promise.all([
+        getRepoInfo(dir, { timeout: 100 }),
+        getHeadCommit(dir, { timeout: 100 }),
+        isNonRepositoryDirectory(dir, { timeout: 100 }),
+      ]);
+      const elapsedMs = Date.now() - startedAt;
+
+      expect(info).toBeNull();
+      expect(head).toBeNull();
+      // Fails closed: a timed-out probe must never misclassify a repo as non-git.
+      expect(nonRepo).toBe(false);
+      expect(elapsedMs).toBeLessThan(2_000);
+    } finally {
+      if (savedPath === undefined) delete process.env.PATH;
+      else process.env.PATH = savedPath;
+      rmSync(dir, { recursive: true, force: true });
+      rmSync(binDir, { recursive: true, force: true });
+    }
+  });
 });

@@ -2,11 +2,30 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PROJECT_TAGS_MAX, PROJECT_TAG_MAX_LENGTH } from '@open-mercato/cezar-contract';
+import type { RepoInfo } from '../server/git.ts';
 import { loadWorkspaceConfig, mergeWriteWorkspaceConfig } from './config.ts';
 import { TrackerConnections } from '../server/tracker/connections.ts';
 import { writeTrackerAssociation } from '../tracker-association.ts';
+
+const gitHook = vi.hoisted(() => ({
+  override: undefined as ((dir: string) => Promise<RepoInfo | null>) | undefined,
+  calls: 0,
+}));
+
+vi.mock('../server/git.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../server/git.ts')>();
+  return {
+    ...actual,
+    getRepoInfo: async (dir: string, options?: Parameters<typeof actual.getRepoInfo>[1]) => {
+      gitHook.calls += 1;
+      if (gitHook.override) return gitHook.override(dir);
+      return actual.getRepoInfo(dir, options);
+    },
+  };
+});
+
 import {
   allocateProjectSlug,
   clearProjectProbeCache,
@@ -35,10 +54,16 @@ describe('workspace projects', () => {
     home = mkdtempSync(join(realpathSync(tmpdir()), 'cez-workspace-'));
     repos = mkdtempSync(join(realpathSync(tmpdir()), 'cez-repos-'));
     process.env.CEZ_HOME = home; // paths.ts sends all workspace paths here
+    gitHook.override = undefined;
+    gitHook.calls = 0;
     clearProjectProbeCache();
   });
 
   afterEach(() => {
+    vi.useRealTimers();
+    gitHook.override = undefined;
+    gitHook.calls = 0;
+    clearProjectProbeCache();
     if (originalHome === undefined) delete process.env.CEZ_HOME;
     else process.env.CEZ_HOME = originalHome;
     rmSync(home, { recursive: true, force: true });
@@ -237,7 +262,7 @@ describe('workspace projects', () => {
       expect((await listProjects())[0]?.status).toBe('missing');
     });
 
-    it('hides a disconnected tracker even while its saved scope remains', async () => {
+    it('hides a disconnected tracker even while its saved scope remains (after cache clear)', async () => {
       const root = makeDir('disconnected');
       const store = new TrackerConnections();
       const record = await store.write(root, { kind: 'linear', key: 'test-key' });
@@ -247,10 +272,13 @@ describe('workspace projects', () => {
       });
       expect((await probeProjectStatus(root)).tracker).toBe('linear');
       await store.remove(root);
+      // Cached inside the per-root probe TTL until invalidated or revalidated.
+      expect((await probeProjectStatus(root)).tracker).toBe('linear');
+      clearProjectProbeCache();
       expect((await probeProjectStatus(root)).tracker).toBeUndefined();
     });
 
-    it('classifies each saved tracker locally and does not cache association changes', async () => {
+    it('classifies each saved tracker locally and caches it within the probe TTL', async () => {
       const jiraRoot = makeDir('jira-project');
       const linearRoot = makeDir('linear-project');
       const plainRoot = makeDir('plain-project');
@@ -287,7 +315,82 @@ describe('workspace projects', () => {
         externalName: 'Other',
       });
       await connections.write(jiraRoot, { kind: 'linear', key: 'replacement-key' });
+      // Within TTL, listProjects avoids re-reading/decrypting tracker files on every request.
+      expect((await listProjects())[0]?.tracker).toBe('jira');
+      clearProjectProbeCache();
       expect((await listProjects())[0]?.tracker).toBe('linear');
+    });
+
+    it('coalesces concurrent cold probes via single-flight', async () => {
+      const root = makeRepo('single-flight');
+      let resolveProbe!: (info: RepoInfo | null) => void;
+      gitHook.override = () => new Promise<RepoInfo | null>((resolve) => { resolveProbe = resolve; });
+
+      const first = probeProjectStatus(root);
+      const second = probeProjectStatus(root);
+      await vi.waitFor(() => expect(gitHook.calls).toBe(1));
+
+      resolveProbe({ root, branch: 'feat/coalesced' });
+      const [a, b] = await Promise.all([first, second]);
+      expect(gitHook.calls).toBe(1);
+      expect(a).toEqual({ status: 'ok', branch: 'feat/coalesced' });
+      expect(b).toEqual({ status: 'ok', branch: 'feat/coalesced' });
+    });
+
+    it('serves stale-while-revalidate after the 30 s TTL and dedupes background refreshes', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      const baseTime = 1_700_000_000_000;
+      vi.setSystemTime(baseTime);
+
+      const root = makeRepo('swr-repo');
+      gitHook.override = async () => ({ root, branch: 'main' });
+
+      expect(await probeProjectStatus(root)).toMatchObject({ status: 'ok', branch: 'main' });
+      expect(gitHook.calls).toBe(1);
+
+      // Still fresh inside the 30 s TTL — no background refresh starts.
+      vi.setSystemTime(baseTime + 20_000);
+      expect(await probeProjectStatus(root)).toMatchObject({ status: 'ok', branch: 'main' });
+      expect(gitHook.calls).toBe(1);
+
+      // Past the 30 s TTL — returns stale immediately while refreshing once in background.
+      let resolveRefresh!: (info: RepoInfo | null) => void;
+      gitHook.override = () => new Promise<RepoInfo | null>((resolve) => { resolveRefresh = resolve; });
+      vi.setSystemTime(baseTime + 31_000);
+
+      const stale1 = await probeProjectStatus(root);
+      const stale2 = await probeProjectStatus(root);
+      expect(stale1).toMatchObject({ status: 'ok', branch: 'main' });
+      expect(stale2).toMatchObject({ status: 'ok', branch: 'main' });
+      await vi.waitFor(() => expect(gitHook.calls).toBe(2));
+
+      resolveRefresh({ root, branch: 'feat/refreshed' });
+      await vi.waitFor(async () => {
+        expect((await probeProjectStatus(root)).branch).toBe('feat/refreshed');
+      });
+      expect(gitHook.calls).toBe(2);
+    });
+
+    it('detaches in-flight refreshes on clearProjectProbeCache so stale results never repopulate', async () => {
+      const root = makeRepo('detached-clear');
+      let resolveOld!: (info: RepoInfo | null) => void;
+      gitHook.override = () => new Promise<RepoInfo | null>((resolve) => { resolveOld = resolve; });
+
+      const oldPromise = probeProjectStatus(root);
+      await vi.waitFor(() => expect(gitHook.calls).toBe(1));
+
+      // Clear while the first probe is still running, then serve fresh data.
+      clearProjectProbeCache();
+      gitHook.override = async () => ({ root, branch: 'fresh' });
+
+      expect(await probeProjectStatus(root)).toMatchObject({ status: 'ok', branch: 'fresh' });
+      expect(gitHook.calls).toBe(2);
+
+      // Old probe settles afterward and must NOT overwrite the newer cache entry.
+      resolveOld({ root, branch: 'stale-before-clear' });
+      expect(await oldPromise).toMatchObject({ status: 'ok', branch: 'stale-before-clear' });
+      expect(await probeProjectStatus(root)).toMatchObject({ status: 'ok', branch: 'fresh' });
+      expect(gitHook.calls).toBe(2);
     });
 
     it('includes tracker classification in the shared one-project probe helper', async () => {
