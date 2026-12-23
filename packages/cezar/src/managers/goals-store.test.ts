@@ -286,6 +286,24 @@ describe('GoalsStore', () => {
     }
   });
 
+  it('updates the cached open ask index when cards open, close or are restored', () => {
+    const at = '2026-12-01T10:00:00Z';
+    const goal = store.create('m1', { title: 'Print samples' }, at);
+    const card = {
+      id: 'proof', seq: 1, at, kind: 'assistant' as const, text: '', commands: [], turn: 'chat' as const, streaming: false,
+      ask: { questions: [{ header: 'Paper', question: 'Choose a stock?', options: [{ label: 'Matte' }, { label: 'Gloss' }] }] },
+    };
+    store.persistMessage('m1', goal.id, card);
+    expect(store.openAsks('m1', goal.id)).toEqual([card]);
+    store.setLiveMessage('m1', goal.id, { ...card, askAnswer: 'Matte' });
+    expect(store.openAsks('m1', goal.id)).toEqual([]);
+    store.persistMessage('m1', goal.id, { ...card, askClosed: { reason: 'dismissed', at } });
+    expect(store.openAsks('m1', goal.id)).toEqual([]);
+    store.restoreGoalFiles('m1', goal.id, { chat: `${JSON.stringify(card)}
+` });
+    expect(store.openAsks('m1', goal.id)).toEqual([card]);
+  });
+
   it('rereads a chat restored in place, even one that grew past a line end it kept', () => {
     const g = store.create('m1', { title: 'Restored chat' }, '2026-12-01T10:00:00Z');
     store.appendUserMessage('m1', g.id, 'First note', '2026-12-01T10:01:00Z');

@@ -2172,7 +2172,7 @@ export class RunStore extends EventEmitter {
       ...(closed.detail ? { detail: this.redactText(closed.detail, runId).slice(0, 300) } : {}),
       ...(closed.answer ? { answer: this.redactText(closed.answer, runId).slice(0, 4000) } : {}),
     };
-    const keepPreview = bounded.reason === 'pr-ended' || bounded.detail === REREVIEW_PARK_DETAIL;
+    const keepPreview = bounded.reason === 'pr-ended' || bounded.prHeadMoved === true || bounded.detail === REREVIEW_PARK_DETAIL;
     const silent = options?.emitEvent === false;
     const done: TaskAskRecord[] = [];
     run.asks = run.asks.map((ask) => {

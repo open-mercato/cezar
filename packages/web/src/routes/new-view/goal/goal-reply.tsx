@@ -3,15 +3,16 @@ import { CheckCircle2Icon, ExternalLinkIcon, GitMergeIcon, XIcon } from 'lucide-
 import { useContext, useEffect, useMemo, useRef, type ReactNode, type Ref } from 'react'
 
 import { getPendingManagerActions, managerKeys, useManagerChat } from '@/api/managers'
-import { markAnswering, useQuestions } from '@/api/questions'
+import { markAnswering, usePendingDismissals, useQuestions } from '@/api/questions'
 import { Composer, type ComposerHandle } from '@/components/composer/composer'
 import type { ChatComposerBinding } from '@/components/composer/held-draft'
 import { ReferenceChip } from '@/components/reference-chip'
 import { ReferenceStatusProvider } from '@/components/reference-status'
+import { closedQuestionKeys } from '@/routes/questions/dismiss-question-button'
 import { Button } from '@/components/ui/button'
 import { toast } from '@/components/ui/toaster'
 import { DismissWhenPrCloses, type DecideAction } from '@/routes/manager/manager-approval'
-import { MERGE_PROPOSALS_OFF_RESULT, askReplaces, isReviewPreview, newerAskCardId, reviewCardMatchesGoal, supersededAskIds, type AttachmentEntry, type GoalChecklist, type ManagerMessage, type ManagerSummary } from '@open-mercato/cezar-api-client'
+import { MERGE_PROPOSALS_OFF_RESULT, askReplaces, isReviewPreview, newerAskCardId, questionKey, reviewCardMatchesGoal, supersededAskIds, type AttachmentEntry, type GoalChecklist, type ManagerMessage, type ManagerSummary } from '@open-mercato/cezar-api-client'
 import { Link } from 'react-router'
 
 import { isRereviewingAskId, rereviewingQuestionKeys, syncRereviewAgainstOpen, useRereviewTick } from '@/routes/task-thread/publish-revise'
@@ -140,7 +141,9 @@ export function useGoalDecisions(manager: ManagerSummary, tasks: readonly GoalTa
   // A Show drafts mark held or released a card: the stack re-reads.
   const draftsAsked = useDraftsAskedVersion()
   const rereviewTick = useRereviewTick()
-  const openQuestions = useQuestions().data?.open
+  const questionList = useQuestions().data
+  const openQuestions = questionList?.open
+  const pendingDismissals = usePendingDismissals()
   useEffect(() => {
     const before = rereviewingQuestionKeys()
     syncRereviewAgainstOpen(openQuestions ?? [])
@@ -157,11 +160,18 @@ export function useGoalDecisions(manager: ManagerSummary, tasks: readonly GoalTa
       if (message.kind === 'assistant' && message.reviewPublishReceipt?.status === 'posting') settling.current.add(message.id)
     }
     const withdrawn = new Set(workspace.flatMap((message) => (isMergeAction(message) && message.result === MERGE_PROPOSALS_OFF_RESULT ? [message.id] : [])))
+    const hidden = closedQuestionKeys(questionList, pendingDismissals)
+    const goalIds = new Set(goalMessages.map((message) => message.id))
     const decisions = selectGoalDecisions(tasks, goalMessages, workspace, mergeStyle, goalId, settling.current, checklist)
-      .filter((decision) => decision.kind !== 'assistant' || !isRereviewingAskId(decision.ask?.id ?? decision.id, decision.ask?.preview))
+      .filter((decision) => {
+        if (decision.kind !== 'assistant') return true
+        const key = questionKey({ kind: 'manager', managerId: manager.id, messageId: decision.id, ...(goalId && goalIds.has(decision.id) ? { goalId } : {}) })
+        return (!hidden.has(key) || heldReview(decision, settling.current) && decision.reviewPublishReceipt?.status !== 'failed')
+          && !isRereviewingAskId(decision.ask?.id ?? decision.id, decision.ask?.preview)
+      })
     const successor = (id: string) => decisionSuccessor(goalMessages, workspace, decisions, id)
     return { decisions, merges: selectGoalMerges(tasks, workspace, goalId, checklist), withdrawn, successor }
-  }, [tasks, goalMessages, chat.messages, pending.data, manager.pendingActions, mergeStyle, goalId, checklist, draftsAsked, rereviewTick])
+  }, [tasks, goalMessages, chat.messages, pending.data, manager.pendingActions, mergeStyle, goalId, checklist, draftsAsked, rereviewTick, manager.id, questionList, pendingDismissals])
   const { isPending, isFetching, isFetchedAfterMount, refetch } = chat
   // The workspace chat may hold a goal's card: a page opening one waits for this read too (item-845533).
   const workspaceChat = useMemo(() => ({ isPending, isFetching, isFetchedAfterMount, refetch }), [isPending, isFetching, isFetchedAfterMount, refetch])

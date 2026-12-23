@@ -20,6 +20,7 @@ import { Link, useActiveProjectId } from '@/lib/project-router'
 import { cn } from '@/lib/utils'
 import { PHONE_QUERY, useMediaQuery } from '@/lib/use-media-query'
 
+import { DismissQuestionButton } from '@/routes/questions/dismiss-question-button'
 import { DismissingNote, QuestionDetails, QuietClosedAsk, StaleNote } from '@/routes/questions/question-states'
 
 import { useAskAnswer, type AskAnswerDelivery } from './ask-answer'
@@ -208,6 +209,7 @@ function PendingAsk({ ask, run, publication }: { ask: ThreadAsk; run: ApiRun; pu
   const projectId = useActiveProjectId()
   const questions = useQuestions(isReviewPreview(ask.preview) || (!ask.preview && /\breview\b/i.test(`${run.workflow} ${run.titleSummary ?? run.title}`))).data
   const listed = key ? questions?.open.find((item) => item.key === key || item.linked?.key === key) : undefined
+  const closed = key ? questions?.closed.find((item) => item.key === key)?.closed : undefined
   const preview = ask.preview ?? listed?.preview
   const [submitted, setSubmitted] = useState<TaskReviewPublication>()
   const [editing, setEditing] = useState<string>()
@@ -234,6 +236,7 @@ function PendingAsk({ ask, run, publication }: { ask: ThreadAsk; run: ApiRun; pu
   // The card's own id survives a re-ask, so a revised card is the next version of this one.
   const cardId = run.asks?.find((record) => record.requestId === ask.id)?.cardId ?? ask.id
   if (key && dismissing) return <DismissingNote label={dismissing.label} onUndo={() => undoDismiss(key)} />
+  if (closed?.reason === 'dismissed') return <QuietClosedAsk closed={closed} questions={ask.questions} asker="agent" />
   const draft = saved?.preview ?? (preview && withTaskReport(preview, projectId, run))
   const canEdit = receipt?.status === 'failed' && receipt.retryable && !ask.closed
   // Nothing posted, the comments went stale: the card itself says so and offers Revise (#2818).
@@ -259,6 +262,7 @@ function PendingAsk({ ask, run, publication }: { ask: ThreadAsk; run: ApiRun; pu
         taskStatus={run.status}
         rereviewAskId={cardId}
         staleDrafts={staleReceipt ? staleDraftsOf(staleReceipt) : undefined}
+        extraActions={key && !ask.closed && !stale ? <DismissQuestionButton questionKey={key} disabled={delivery.isPending} /> : undefined}
       /> : null}
     </>
   )
