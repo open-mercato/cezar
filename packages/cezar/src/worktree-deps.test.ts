@@ -524,6 +524,21 @@ describe('staging and the sweep', { timeout: 30_000 }, () => {
     expect(await sweepStaleDepsStaging({ cacheDir: join(cacheDir, 'missing') })).toEqual([]);
   });
 
+  it('yields to the event loop while walking many trees for legacy temps (#3086)', async () => {
+    const cacheDir = temp('cez-deps-yield-cache-');
+    const parent = temp('cez-deps-yield-trees-');
+    for (let i = 0; i < 20; i++) {
+      mkdirSync(join(parent, `t${i}`, 'packages/app'), { recursive: true });
+      writeFileSync(join(parent, `t${i}`, 'packages/app/package.json'), '{}');
+    }
+    let ticks = 0; let running = true;
+    const tick = () => { if (!running) return; ticks += 1; setImmediate(tick); };
+    setImmediate(tick);
+    await sweepStaleDepsStaging({ cacheDir, worktreesParent: parent, isAlive: () => true });
+    running = false;
+    expect(ticks).toBeGreaterThan(0);
+  });
+
   it('walks a tree for legacy temps once per process, unless a live owner still holds one', async () => {
     const cacheDir = temp('cez-deps-memo-cache-');
     const parent = temp('cez-deps-memo-trees-');

@@ -63,7 +63,11 @@ export async function atomicLifecycleWrite(path: string, value: unknown): Promis
  *  Assumes one copy of this module per process (never `src` and `dist` side by side). */
 const heldOwners = new Set<string>();
 
-export async function withLifecycleFileLock<T>(path: string, action: () => Promise<T>, options: { wait?: boolean } = {}): Promise<T> {
+/** Default wait for a held lock before a caller sees a conflict (250 × 20 ms, as before). */
+export const LIFECYCLE_LOCK_WAIT_MS = 5_000;
+
+export async function withLifecycleFileLock<T>(path: string, action: () => Promise<T>, options: { wait?: boolean; timeoutMs?: number } = {}): Promise<T> {
+  const waitUntil = Date.now() + (options.timeoutMs ?? LIFECYCLE_LOCK_WAIT_MS);
   await fs.mkdir(dirname(path), { recursive: true, mode: 0o700 });
   const ownerName = `${process.pid}-${randomUUID()}`;
   const owner = join(path, ownerName);
@@ -100,7 +104,7 @@ export async function withLifecycleFileLock<T>(path: string, action: () => Promi
       } else if (owners.length === 0 && Date.now() - stat.mtimeMs > 60_000) {
         try { await fs.rmdir(path); continue; } catch { /* another owner won the lease */ }
       }
-      if (options.wait === false || attempt >= 250) throw new LifecycleConflictError('Worktree lifecycle is busy in another operation');
+      if (options.wait === false || Date.now() >= waitUntil) throw new LifecycleConflictError('Worktree lifecycle is busy in another operation');
       await new Promise(resolve => setTimeout(resolve, 20));
     }
   }

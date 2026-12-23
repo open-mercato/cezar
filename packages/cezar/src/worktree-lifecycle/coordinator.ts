@@ -34,6 +34,9 @@ export const lifecycleBusy = (gate: RunRecord['worktreeLifecycle']): boolean =>
   !!gate?.activeOperationId && !!gate.state && !terminal.has(gate.state);
 const now = () => new Date().toISOString();
 const bodyHash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+/** A commit holds the config lock across the slow `rm` of a checkout (#3086): a competing commit waits for it instead of failing after 5 s. */
+const COMMIT_LOCK_WAIT = { timeoutMs: 30 * 60_000 };
+
 export class LifecycleConflict extends Error {}
 export class LifecycleNotFound extends Error {}
 
@@ -283,7 +286,7 @@ export class WorktreeLifecycleCoordinator {
             catch { return true; }
           }).map(entry => entry.id);
         } catch { operation.decision.skippedEntryIds = operation.executions.filter(entry => entry.state !== 'succeeded').map(entry => entry.entryId); }
-        await withLifecycleConfigLock(this.root, () => this.commit(record, operation));
+        await withLifecycleConfigLock(this.root, () => this.commit(record, operation), COMMIT_LOCK_WAIT);
         return;
       }
       let changes = 0; let revision: string | null | undefined;
@@ -300,7 +303,7 @@ export class WorktreeLifecycleCoordinator {
             const latest = await readLifecycleConfig(this.root);
             if (latest.revision !== revision) return false;
             await this.commit(record, operation); return true;
-          });
+          }, COMMIT_LOCK_WAIT);
           if (committed) return;
           continue;
         }
