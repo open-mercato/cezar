@@ -16,6 +16,8 @@ export interface RoutineReposDeps {
   inScope: (projectId: string) => boolean;
   project: (projectId: string) => Promise<CombineProject | undefined>;
   pause: (project: CombineProject, automationId: string) => boolean;
+  /** Turns a folded-in routine back on when the change it was paused for did not save. */
+  resume: (project: CombineProject, automationId: string) => Promise<boolean>;
   editable: (definition: AutomationDefinition) => Omit<AutomationDefinition, 'id' | 'revision' | 'createdAt' | 'updatedAt'>;
   changed: (project: CombineProject, automationId: string, revision: number) => void;
   /** The goal drops a routine folded into this one. */
@@ -87,8 +89,13 @@ export async function changeRoutineRepos(change: RoutineReposChange, deps: Routi
     if (original.kind !== 'schedule' || !original.prepare || original.replacedBy || (original.projects?.length ?? 0) > 1) {
       return { error: `“${original.name}” cannot be folded in: it is not a single-repo scheduled routine with a script.`, status: 400 };
     }
+    // Paused first, so the two routines never review the same PRs; turned back on if the add fails.
     if (original.enabled && !deps.pause(target, original.id)) return { error: `Could not pause “${original.name}” in ${add}; nothing changed.`, status: 409 };
   }
+  const undoFold = async (): Promise<string> => {
+    if (!original?.enabled) return '';
+    return await deps.resume(target, original.id).catch(() => false) ? '' : ` “${original.name}” in ${add} stayed paused: turn it back on from the routine.`;
+  };
 
   // Combine's routines run the script once per repo, so a new repo needs its own approved script:
   // the routine pauses until it is approved. A one-run routine just passes the new repo to its script.
@@ -109,7 +116,7 @@ export async function changeRoutineRepos(change: RoutineReposChange, deps: Routi
         itemsBaseline: state.itemsBaseline === 'pending' ? 'pending' : [...new Set([...(state.itemsBaseline ?? []), add])],
       }));
     });
-  } catch (error) { return { error: error instanceof Error ? error.message : String(error), status: 409 }; }
+  } catch (error) { return { error: `${error instanceof Error ? error.message : String(error)}${await undoFold()}`, status: 409 }; }
 
   let seen = 0;
   const warnings: string[] = [];

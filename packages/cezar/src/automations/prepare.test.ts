@@ -252,7 +252,7 @@ describe('fan-out legs (spec 2026-12-16 § 5)', () => {
     }) as ScheduleAutomationDefinition;
     const execute = createPrepareExecutor({
       ...web, projectId: 'web', resolveProject: async (id) => (id === 'api' ? api : undefined),
-      repoOf: async (where) => (where === api.root ? 'acme/api' : 'acme/web'),
+      repoOf: async (where) => ({ repo: where === api.root ? 'acme/api' : 'acme/web', hosts: ['github.com'] }),
     });
     const round = await execute(definition, { at: '2026-09-14T05:00:00.000Z', trigger: 'schedule' }, {});
     expect(round.kind).toBe('items');

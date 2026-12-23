@@ -174,31 +174,45 @@ export function prepareItems(json: unknown): PrepareItem[] {
   return out;
 }
 
-/** One repo of a routine's list, as `CEZ_PROJECTS` gives it to the script. */
+/** One repo of a routine's list, as `CEZ_PROJECTS` gives it to the script (`id` and `repo` only). */
 export interface PrepareRepo {
   id: string;
-  /** `owner/name` on its forge, when the project has a remote. */
+  /** `owner/name` of the PR-target (base) remote, when the project has one. */
   repo?: string;
+  /** Its other remotes' `owner/name` (a fork clone's own fork): items naming them belong here too. */
+  also?: string[];
+  /** The forge hosts its remotes live on: a URL on one of them names a repo. */
+  hosts?: string[];
 }
+
+/** `owner/name` from `owner/name`, `owner/name.git` or a URL's first two path segments. */
+const slugOfPath = (value: string): { host?: string; slug: string; rest: string } | undefined => {
+  const url = /^[a-z][a-z0-9+.-]*:\/\/([^/]+)\/([^/]+)\/([^/#?]+)(.*)$/i.exec(value);
+  if (url) return { host: url[1]!.toLowerCase().replace(/^.*@/, ''), slug: `${url[2]}/${url[3]!.replace(/\.git$/, '')}`.toLowerCase(), rest: url[4] ?? '' };
+  const bare = /^([\w.-]+)\/([\w.-]+)$/.exec(value);
+  return bare ? { slug: `${bare[1]}/${bare[2]!.replace(/\.git$/, '')}`.toLowerCase(), rest: '' } : undefined;
+};
 
 /**
  * The project an item names: its `project` id, else its `repo` (`owner/name` or a repo URL), else the
- * `owner/name` in its `url`. An item naming no repo at all belongs to `fallback` (where the script
- * ran); one naming a repo outside `repos` is undefined: skipped, never started in another project.
+ * `owner/name` in its `url` when that is a forge link (a host one of `repos` lives on, or a pull or
+ * issue path). An item naming no repo (a tracker or docs link included) belongs to `fallback`, where
+ * the script ran; one naming a repo outside `repos` is undefined: skipped, never started elsewhere.
  */
 export function prepareItemProject(item: Pick<PrepareItem, 'url' | 'data'>, repos: readonly PrepareRepo[], fallback?: string): string | undefined {
   const text = (value: unknown) => (typeof value === 'string' ? value.trim() : '');
   const project = text(item.data.project);
   if (project) return repos.find((repo) => repo.id === project)?.id;
-  const slug = (value: string) => {
-    const path = /^[a-z][a-z0-9+.-]*:\/\/[^/]+\/([^/]+)\/([^/#?]+)/i.exec(value) ?? /^([\w.-]+)\/([\w.-]+)$/.exec(value);
-    return path ? `${path[1]}/${path[2]!.replace(/\.git$/, '')}`.toLowerCase() : undefined;
-  };
+  const owns = (slug: string) => repos.find((candidate) => [candidate.repo, ...(candidate.also ?? [])].some((own) => own?.toLowerCase() === slug))?.id;
   const repo = text(item.data.repo);
-  if (repo && !slug(repo)) return repos.find((candidate) => candidate.id === repo)?.id;
-  const named = slug(repo) ?? slug(text(item.url));
-  if (!named) return fallback;
-  return repos.find((candidate) => candidate.repo?.toLowerCase() === named)?.id;
+  if (repo) {
+    const named = slugOfPath(repo);
+    return named ? owns(named.slug) : repos.find((candidate) => candidate.id === repo)?.id;
+  }
+  const link = slugOfPath(text(item.url));
+  const hosts = new Set(repos.flatMap((candidate) => candidate.hosts ?? []).map((host) => host.toLowerCase()));
+  const forge = link?.host && (hosts.has(link.host) || /^\/(?:pull|pulls|issues|merge_requests)\/\d+/.test(link.rest) || /^\/-\/(?:merge_requests|issues)\/\d+/.test(link.rest));
+  return forge ? owns(link.slug) : fallback;
 }
 
 /**

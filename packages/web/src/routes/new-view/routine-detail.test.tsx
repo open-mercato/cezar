@@ -263,11 +263,14 @@ describe('routine sheet: every chip of the sentence is editable', () => {
       await waitFor(() => expect(actions.changeRepos).toHaveBeenCalledWith(expect.objectContaining({ id: 'automation:notes:a1' }), { remove: 'site' }))
     })
 
-    it('adds a workspace project from the picker after a confirm', async () => {
+    it('keeps a single-repo routine\'s move picker, and adds a repo from it after a confirm', async () => {
       const { actions, chip } = open(across([{ projectId: 'notes' }]))
       expect(chip('routine-chip-project').textContent).toBe('notes')
       fireEvent.click(chip('routine-chip-project'))
-      fireEvent.click(chip('routine-repo-add'))
+      expect(screen.getByLabelText('Project')).toBeTruthy()
+      expect(chip('routine-repos')).toBeNull()
+      fireEvent.click(chip('routine-repo-start'))
+      expect(chip('routine-repos')).not.toBeNull()
       fireEvent.click(document.querySelector('[data-slot="routine-repo-pick"][data-project="site"]') as HTMLElement)
       expect(screen.getByText(/From the next round the script checks site too/)).toBeTruthy()
       fireEvent.click(chip('routine-repo-add-confirm'))

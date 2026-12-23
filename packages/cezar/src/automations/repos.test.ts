@@ -27,6 +27,7 @@ async function workspace(runs: Record<string, RunRecord[]> = {}) {
     inScope: (id) => id !== 'docs',
     project: async (id) => projects.find((project) => project.projectId === id),
     pause,
+    resume: async (project, id) => { const current = project.store.get(id)!; project.store.update(id, current.revision, { ...current, enabled: true }); return true; },
     editable: ({ id: _id, revision: _revision, createdAt: _createdAt, updatedAt: _updatedAt, ...rest }: AutomationDefinition) => rest,
     changed: (project, id) => { changed.push(`${project.projectId}:${id}`); },
     unlink: (projectId, id) => { unlinked.push(`${projectId}:${id}`); },
@@ -90,5 +91,16 @@ describe('changeRoutineRepos', () => {
     expect(store('api').get('own')).toMatchObject({ enabled: false, replacedBy: { projectId: 'web', automationId: 'review' } });
     expect(store('web').receiptFor('review', itemEventId('api', 'https://example.test/acme/api/pull/4'))).toBeDefined();
     expect(unlinked).toEqual(['api:own']);
+  });
+  it('turns the folded-in routine back on when the routine changed meanwhile and the add did not save', async () => {
+    const { store, deps } = await workspace();
+    scriptRoutine(store('web'));
+    scriptRoutine(store('api'), 'own');
+    const home = store('web');
+    home.update = () => { throw new Error('automation revision conflict'); };
+    const result = await changeRoutineRepos({ projectId: 'web', automationId: 'review', add: 'api', foldIn: 'own' }, deps);
+    expect(result).toMatchObject({ status: 409, error: 'automation revision conflict' });
+    expect(store('api').get('own')).toMatchObject({ enabled: true });
+    expect(store('api').get('own')?.replacedBy).toBeUndefined();
   });
 });

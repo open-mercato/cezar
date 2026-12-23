@@ -164,6 +164,7 @@ import { changedPin, createPrepareExecutor, pinPrepare, prepareBaseRef, prepareF
 import { PrepareLifecycle, samePrepareRun, sweepPreparePreviews } from '../automations/prepare-lifecycle.ts';
 import { combineRoutines } from '../automations/combine.ts';
 import { changeRoutineRepos } from '../automations/repos.ts';
+import { checkoutRepoIdentity } from '../automations/repo-identity.ts';
 import { routineIdOf, type CombineGoalRoutinesInput, type CombineGoalRoutinesResponse, type RoutineReposInput, type RoutineReposResponse } from '@open-mercato/cezar-contract';
 import { AGENT_HEADER, createPrepareTrier, fromAgent, prepareAutomationRoutes, SCRIPT_REMOTE_REFUSAL } from './prepare-automation-routes.ts';
 import { routineScriptsRoutes, scriptAuthor, type RoutineScriptsRoutes } from './routine-scripts-routes.ts';
@@ -940,11 +941,8 @@ function automationScriptNeedsApproval(definition: AutomationDefinition, store: 
   return scriptNeedsApproval(definition.prepare, change) || Boolean(change && stepsRunCommands(definition.task.steps));
 }
 
-/** A checkout's `owner/name` on its forge, for a one-run routine's `CEZ_PROJECTS`. */
-async function repoSlugOf(root: string): Promise<string | undefined> {
-  const remote = parseRemote((await getRepoInfo(root))?.remote ?? '');
-  return remote ? `${remote.owner}/${remote.repo}` : undefined;
-}
+/** A checkout's forge identity for a one-run routine's `CEZ_PROJECTS` and item routing. */
+const repoSlugOf = checkoutRepoIdentity;
 
 function editableAutomation(definition: AutomationDefinition) {
   return {
@@ -11759,6 +11757,7 @@ export function createAppParts(deps: ServerDeps) {
         };
       },
       pause: (project, id) => { const ctx = contextsById.get(project.projectId); return !!ctx && !('error' in pauseAutomation(ctx, id)); },
+      resume: async (project, id) => { const ctx = contextsById.get(project.projectId); return !!ctx && !('error' in await enableAutomation(ctx, id, { resume: true })); },
       editable: editableAutomation,
       changed: (project, id, revision) => { const ctx = contextsById.get(project.projectId); if (ctx) emitAutomationChange(ctx, id, revision); },
       unlink: (projectId, automationId) => {

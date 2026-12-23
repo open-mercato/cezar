@@ -480,7 +480,10 @@ function Sentence({ routine, workspace, data, actions, onMoved, editAction, onCl
   }
   const whenEditable = editableWhen(routine)
   // A script routine that prints items: the chip opens "Its repos" instead of the project picker.
-  const repoList = !!automation && !!routine.repos?.length
+  // Across repos, the chip opens "Its repos"; a single-repo routine keeps its move picker, with a way to add a repo.
+  const [addingRepo, setAddingRepo] = useState(false)
+  useEffect(() => { if (part !== 'proj') setAddingRepo(false) }, [part])
+  const repoList = !!automation && !!routine.repos?.length && (routine.repos.length > 1 || addingRepo)
   const projectNames = new Map(data.projects.map((project) => [project.id, project.name]))
   const promptChip = <Chip quiet={!!what.prompt} empty={!what.prompt} on={part === 'prompt'} onClick={() => toggle('prompt')} slot="routine-chip-prompt">{what.prompt ? `“${cut(what.prompt, what.kind === 'ask' ? 70 : 50)}”` : 'what should it do?'}</Chip>
   return (
@@ -517,6 +520,9 @@ function Sentence({ routine, workspace, data, actions, onMoved, editAction, onCl
             <>
               <ProjectPicker projects={data.projects} value={automation.projectId} disabled={actions.busy} onChange={saveProject} />
               <p className="text-meta text-muted-foreground">It moves with its settings and goal. Past runs stay in the old project.{scriptMode ? ' Approve the script in the new project before it runs.' : ''}</p>
+              {routine.repos?.length === 1 ? (
+                <p className="text-meta text-muted-foreground">Or keep it here and let its script check more repos: <button type="button" data-slot="routine-repo-start" className="text-primary hover:underline" onClick={() => setAddingRepo(true)}>Add a repo</button></p>
+              ) : null}
             </>
           ) : part === 'prompt' ? (
             <>
@@ -534,7 +540,7 @@ function Sentence({ routine, workspace, data, actions, onMoved, editAction, onCl
           {part !== 'prompt' && part !== 'when' && !(part === 'workflow' && scheduled && (!scriptMode || script.data)) ? <div className="flex justify-end"><Button size="sm" variant="ghost" onClick={() => selectPart(null)}>Done</Button></div> : null}
         </div>
       ) : null}
-      {part === 'proj' && repoList ? <RoutineRepos routine={routine} workspace={workspace} data={data} actions={actions} /> : null}
+      {part === 'proj' && repoList ? <RoutineRepos routine={routine} workspace={workspace} data={data} actions={actions} startAdding={addingRepo} /> : null}
       {scriptMode && automation ? (
         <RoutineScriptCard workspaceId={workspace.id} projectId={automation.projectId} automationId={automation.automationId} canEdit={data.canEditScripts === true} />
       ) : null}

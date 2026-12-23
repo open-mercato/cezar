@@ -31,8 +31,10 @@ export function foldCandidate(routine: Routine, projectId: string, routines: rea
  * "Its repos", the twin of "Its steps": the repos one script checks, each with its state, × to stop
  * checking one, and "Add a repo". The sentence's "in …" chip opens and closes it.
  */
-export function RoutineRepos({ routine, workspace, data, actions }: {
+export function RoutineRepos({ routine, workspace, data, actions, startAdding = false }: {
   routine: Routine
+  /** Opened from a single-repo routine's "Add a repo": the picker shows at once. */
+  startAdding?: boolean
   workspace: ManagerSummary
   data: WorkspaceRoutines
   actions: RoutineActions
@@ -45,7 +47,7 @@ export function RoutineRepos({ routine, workspace, data, actions }: {
   const home = repos[0]?.projectId
   const each = routine.reposRunIn === 'each'
   const [removing, setRemoving] = useState<string | null>(null)
-  const [adding, setAdding] = useState(false)
+  const [adding, setAdding] = useState(startAdding)
   const [picked, setPicked] = useState<string | null>(null)
   const [fold, setFold] = useState(true)
   const busy = actions.busy

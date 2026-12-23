@@ -96,6 +96,7 @@ const acrossRepos = (repos: NonNullable<Extract<ReadModelRoutine['target'], { ki
   const base = review('ready', PROJECT, GOAL)
   return { ...base, name: 'Review my ready PRs', target: { ...base.target, prepareJson: true, projectIds: repos.map((repo) => repo.projectId), repos, reposRunIn: runIn } as ReadModelRoutine['target'] }
 }
+const oneRepo = (() => { const base = review('ready', PROJECT, GOAL); return { ...base, name: 'Review my ready PRs', target: { ...base.target, prepareJson: true, repos: [{ projectId: PROJECT }] } as ReadModelRoutine['target'] } })()
 const twoRepos = acrossRepos([{ projectId: PROJECT }, { projectId: OTHER }])
 const threeRepos = acrossRepos([{ projectId: PROJECT }, { projectId: OTHER }, { projectId: DOCS, state: 'joining' }])
 const approvalRepos = { ...acrossRepos([{ projectId: PROJECT }, { projectId: OTHER }, { projectId: DOCS, state: 'approval' }], 'each'), enabled: false }
@@ -215,6 +216,10 @@ export default defineScenarios({
       client.setQueryData(goalQueryKeys.routines(WORKSPACE.id), { routines: [twoRepos, ownDocsRoutine] })
       client.setQueryData(queryKeys.health, { capabilities: { localHandoff: true, automations: true } })
     }, render: () => <Preview selected={twoRepos.id} demo="repos-add" routines={[twoRepos, ownDocsRoutine]} goal={READY_GOAL} /> },
+    { id: 'repos-single', label: 'A single-repo routine keeps its move picker', group: 'Repos', seed: client => {
+      client.setQueryData(goalQueryKeys.routines(WORKSPACE.id), { routines: [oneRepo] })
+      client.setQueryData(queryKeys.health, { capabilities: { localHandoff: true, automations: true } })
+    }, render: () => <Preview selected={oneRepo.id} demo="repos" routines={[oneRepo]} goal={READY_GOAL} /> },
     { id: 'repos-approval', label: 'A repo waits for script approval', group: 'Repos', seed: client => {
       client.setQueryData(goalQueryKeys.routines(WORKSPACE.id), { routines: [approvalRepos] })
       client.setQueryData(queryKeys.health, { capabilities: { localHandoff: true, automations: true } })

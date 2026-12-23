@@ -765,8 +765,8 @@ export function createPrepareExecutor(options: {
   apiUrl?: () => string | undefined;
   /** Another covered project's place; undefined when it is gone or not registered. */
   resolveProject?: (projectId: string) => Promise<PrepareProjectPlace | undefined>;
-  /** A checkout's `owner/name` on its forge, for `CEZ_PROJECTS`; undefined without a remote. */
-  repoOf?: (root: string) => Promise<string | undefined>;
+  /** A checkout's forge identity: its base remote's `owner/name` for `CEZ_PROJECTS`, its other remotes and their hosts. */
+  repoOf?: (root: string) => Promise<Omit<PrepareRepo, 'id'> | undefined>;
 }): import('./schedule-runner.ts').PrepareExecutor {
   const runLeg = async (
     definition: Parameters<import('./schedule-runner.ts').PrepareExecutor>[0],
@@ -823,10 +823,12 @@ export function createPrepareExecutor(options: {
         let place: PrepareProjectPlace | undefined;
         try { place = projectId === homeId ? home : await options.resolveProject?.(projectId); }
         catch { place = undefined; }
-        const repo = place ? await options.repoOf?.(place.root).catch(() => undefined) : undefined;
-        repos.push({ id: projectId, ...(repo ? { repo } : {}) });
+        const forge = place ? await options.repoOf?.(place.root).catch(() => undefined) : undefined;
+        repos.push({ id: projectId, ...forge });
       }
-      const round = await runLeg(definition, occurrence, state, home, prepare.pins, homeId, signal, JSON.stringify(repos));
+      // The script sees each repo's id and base `owner/name`; forks and hosts only help routing.
+      const listed = repos.map(({ id, repo }) => ({ id, ...(repo ? { repo } : {}) }));
+      const round = await runLeg(definition, occurrence, state, home, prepare.pins, homeId, signal, JSON.stringify(listed));
       return round.kind === 'ran' ? routeItems(round.outcome, homeId, repos) : round;
     }
     const legs: import('./schedule-runner.ts').PrepareLeg[] = [];
