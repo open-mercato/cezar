@@ -115,6 +115,11 @@ export const routineTargetSchema = z.discriminatedUnion('kind', [
     /** Its script prints JSON: only then can Combine keep it (spec § 6.1). */
     prepareJson: z.literal(true).optional(),
     scriptApprovalRequired: z.literal(true).optional(),
+    /** A script that prints items: the repos it checks, `projectId` first. `joining`: added since
+     *  its last round, its open items count as seen; `approval`: waits for the script's approval there. */
+    repos: z.array(z.object({ projectId: z.string(), state: z.enum(['joining', 'approval']).optional() })).optional(),
+    /** `once`: one script run checks every repo; `each`: it runs in each repo (a routine Combine made). */
+    reposRunIn: z.enum(['once', 'each']).optional(),
     runner: z.string().optional(),
     model: z.string().optional(),
   }),
@@ -279,3 +284,26 @@ export const combineGoalRoutinesResponseSchema = z.object({
   warnings: z.array(z.string()).optional(),
 });
 export type CombineGoalRoutinesResponse = z.infer<typeof combineGoalRoutinesResponseSchema>;
+
+/** `PUT /workspace/managers/:id/routines/repos`: add a repo to a routine's list, or remove one. */
+export const routineReposInputSchema = z.object({
+  /** The routine's own project and automation. */
+  projectId: z.string().min(1).max(200),
+  automationId: z.string().min(1).max(100),
+  add: z.string().min(1).max(200).optional(),
+  remove: z.string().min(1).max(200).optional(),
+  /** With `add`: that project's own routine for the same work, paused and replaced, its handled PRs kept. */
+  foldIn: z.string().min(1).max(100).optional(),
+}).refine((input) => (input.add === undefined) !== (input.remove === undefined), 'name one repo to add or remove')
+  .refine((input) => input.foldIn === undefined || input.add !== undefined, 'only an added repo has a routine to fold in');
+export type RoutineReposInput = z.infer<typeof routineReposInputSchema>;
+
+export const routineReposResponseSchema = z.object({
+  projects: z.array(z.string()),
+  /** The routine paused until its script is approved in the added repo. */
+  paused: z.literal(true).optional(),
+  /** PRs the folded-in routine already started a task for: never started again. */
+  seen: z.number().optional(),
+  warnings: z.array(z.string()).optional(),
+});
+export type RoutineReposResponse = z.infer<typeof routineReposResponseSchema>;

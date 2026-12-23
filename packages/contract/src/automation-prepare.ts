@@ -85,6 +85,9 @@ export const automationPrepareSchema = prepareInputObject.extend({
   pins: z.array(preparePinSchema).max(20).optional(),
   /** A routine across projects: the pins of every covered project but the one that stores it. */
   pinsByProject: z.record(z.string().min(1).max(200), z.array(preparePinSchema).max(20)).optional(),
+  /** Server-owned, set by the repo list: `once` runs the script once, in the storing project, with
+   *  `CEZ_PROJECTS`, and starts each item in the project it names. Absent: once in each project. */
+  runsIn: z.enum(['once']).optional(),
 });
 export type AutomationPrepare = z.infer<typeof automationPrepareSchema>;
 /** An empty pins array also records approval for a command without named repository files. */
@@ -169,6 +172,33 @@ export function prepareItems(json: unknown): PrepareItem[] {
     out.push({ key, ...(title ? { title: title.slice(0, 300) } : {}), ...(url ? { url } : {}), ...(pr !== undefined ? { pr } : {}), data });
   }
   return out;
+}
+
+/** One repo of a routine's list, as `CEZ_PROJECTS` gives it to the script. */
+export interface PrepareRepo {
+  id: string;
+  /** `owner/name` on its forge, when the project has a remote. */
+  repo?: string;
+}
+
+/**
+ * The project an item names: its `project` id, else its `repo` (`owner/name` or a repo URL), else the
+ * `owner/name` in its `url`. An item naming no repo at all belongs to `fallback` (where the script
+ * ran); one naming a repo outside `repos` is undefined: skipped, never started in another project.
+ */
+export function prepareItemProject(item: Pick<PrepareItem, 'url' | 'data'>, repos: readonly PrepareRepo[], fallback?: string): string | undefined {
+  const text = (value: unknown) => (typeof value === 'string' ? value.trim() : '');
+  const project = text(item.data.project);
+  if (project) return repos.find((repo) => repo.id === project)?.id;
+  const slug = (value: string) => {
+    const path = /^[a-z][a-z0-9+.-]*:\/\/[^/]+\/([^/]+)\/([^/#?]+)/i.exec(value) ?? /^([\w.-]+)\/([\w.-]+)$/.exec(value);
+    return path ? `${path[1]}/${path[2]!.replace(/\.git$/, '')}`.toLowerCase() : undefined;
+  };
+  const repo = text(item.data.repo);
+  if (repo && !slug(repo)) return repos.find((candidate) => candidate.id === repo)?.id;
+  const named = slug(repo) ?? slug(text(item.url));
+  if (!named) return fallback;
+  return repos.find((candidate) => candidate.repo?.toLowerCase() === named)?.id;
 }
 
 /**
