@@ -816,6 +816,18 @@ export function createReviewPublishTask(
 
   return {
     bindLiveHead,
+    /** Whether this process's own GitHub credentials can read the exact pull request (the hosted fallback).
+     * Write permission is left to GitHub: its refusal reaches the card like any other forge error. */
+    async canRead(url: string | undefined): Promise<boolean> {
+      const target = githubReviewPrRef(url);
+      if (!target || publishingDisabled()) return false;
+      try {
+        await livePullRequest(target);
+        return true;
+      } catch {
+        return false;
+      }
+    },
     async bindTask(task: ReviewTask, hint: ReviewTargetHint): Promise<ReviewBinding | { error: string }> {
       const resolved = await resolveReviewPublishTarget(task, hint.number, hint.url);
       if ('error' in resolved) return resolved;

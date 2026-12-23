@@ -212,7 +212,7 @@ function BranchRow({ row, busy, workspaceId, goalId, prStatuses, open, otherGoal
             compact
             className="bg-background text-label"
           />
-          <GoalBranchProposeMerge task={task} status={status} workspaceId={workspaceId} goalId={goalId} onGoToMessage={onGoToMessage} />
+          <GoalBranchProposeMerge task={task} status={status} workspaceId={workspaceId} goalId={goalId} />
           <GoalBranchAction task={task} status={status} />
           {working ? progress : null}
           {earlier}

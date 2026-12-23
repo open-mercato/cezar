@@ -688,6 +688,16 @@ describe('the managers routes', () => {
     expect(((await off.json()) as { resolveConflicts: { mergeWhenResolved?: boolean } }).resolveConflicts.mergeWhenResolved).toBeUndefined();
   });
 
+  it('POST …/connector-retry is the user’s alone: a manager turn token is refused', async () => {
+    const { id, connectedProjectIds } = await createManager();
+    const card = ((await (await request(`${BASE}/${id}/actions`, { method: 'POST', body: { action: { type: 'merge-pr', projectId: connectedProjectIds[0], number: 141 } } })).json()) as { actionId: string }).actionId;
+    const body = JSON.stringify({ actionIds: [card] });
+    const asAgent = await app.request(`${BASE}/${id}/connector-retry`, { method: 'POST', headers: { ...JSON_HEADERS, [MANAGER_TURN_TOKEN_HEADER]: 'fixture-agent' }, body });
+    expect(asAgent.status).toBe(403);
+    // The user reaches the engine, which finds no failed connector call behind that id.
+    expect((await request(`${BASE}/${id}/connector-retry`, { method: 'POST', body: { actionIds: [card] } })).status).toBe(404);
+  });
+
   it('logs a decision made from For you, and none without its context (#2924 review)', async () => {
     const { id, connectedProjectIds } = await createManager();
     const [projectId] = connectedProjectIds;

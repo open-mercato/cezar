@@ -179,6 +179,8 @@ Then the manager takes one turn of its own to act on the result. It summarizes w
 
 A dispatched task tree reports once, when its root settles, plus any subtask that waits on you. Tasks you start yourself report nothing unless the manager follows them. Ask it to keep an eye on one, and it runs `cez-manager task follow <run>`, or `task unfollow` to stop.
 
+A task the manager follows never waits for a reply in its own chat. When it ends a turn without finishing, asking a question or saying it is still working, cezar asks it once to do one of those. If it stops the same way again, cezar raises a **Next step** question card for it (**Continue with the next step** or **Finish the task now**), and the manager relays that card to you. Your answer goes back to the task, which resumes. A question the agent asks through its own tool, such as Codex asking for input, becomes a question card the same way; a permission prompt is never relayed and waits for you in the task. Subtasks, read-only tasks and one-shot agents keep their usual ending. A followed task whose session already closed while it waited this way gets the card when the manager next hears about it, unless cezar settled it first: a restart ends a live wait, and a read-only task or one whose pull request ended settles as finished.
+
 A task that is still running can tell the manager something at once with `cez task notify --kind ready-for-merge|conflict-free|ci-green|needs-decision --pr <number> --head <sha>`. Cezar posts a *Task update* with the kind, the pull request and its head, then starts one follow-up turn within a minute. Notifies that arrive together share one turn. The head lets the manager spot a stale report after new commits. When the manager promises to act as soon as a running task reports something, it asks that task to send the matching notify. If no task can report it, the manager says it cannot watch for it.
 
 The manager can also watch a pull request on GitHub itself, with `cez-manager watch add --project <id> --pr <number> --on ci-green,mergeable`. The conditions are `ci-green`, `ci-failed`, `mergeable`, `conflicting`, `review-submitted` and `merged-or-closed`. Cezar reads the pull request about every 30 seconds, and when a condition starts to hold it posts a *PR watch* card in the goal's chat (or the main chat) and starts one follow-up turn, usually within a minute (with many watched pull requests the reads slow down, up to about 90 seconds with 30). Each condition fires once per head: new commits can fire it again. A condition that already holds when the watch is added does not fire; the manager acts on it at once instead. A watch ends when the pull request merges or closes, after seven days, or with `cez-manager watch remove <id>`; `cez-manager watch list` shows the rest. When the manager promises to act on a pull request's state, such as "I'll put up the merge card once CI is green", it creates the matching watch, or tells you it cannot watch for it.
@@ -198,6 +200,8 @@ The new automation still starts paused, and you enable it from its approval card
 From the command line, `cez automation add … --report-to-manager --manager <id> [--report-mode post-result|failure-only|none]` links a new automation, and `cez automation report <id> --mode <mode>` or `--unlink` changes an existing one. `cez automation show <id>` and `cez automation list --json` include the link. A manager links what it creates to itself unless it passes `--no-report`.
 
 > **Good to know**: Automations that don't report to a manager behave as before. When you delete a manager, its automations drop the link on their next run.
+
+> **Good to know**: A goal keeps the record of its routines' runs. Editing a routine keeps all its earlier runs in the goal's chat. Moving it to another project, moving it to another goal, or deleting it does too. Each earlier row keeps the project it ran in, and its details say so. New runs follow the new settings.
 
 ## Deactivate a manager
 
@@ -280,7 +284,8 @@ A write produces an approval card, like a merge. The card shows the connector, t
 > - Only Claude managers can use connectors. Other agents have their own MCP configuration.
 > - Watch checks never get connector tools, because they read text anyone can write.
 > - A manager with no connector granted does not load any, so their tool lists never take up its context. The Connectors dialog looks them up when you open it.
-> - Connectors disconnect and reconnect on their own. When one is down, the manager tells you it is temporarily unavailable, and a write card for it fails with the same message.
+> - Connectors disconnect and reconnect on their own. When one is down, the manager tells you it is temporarily unavailable.
+> - When an approved call cannot reach its connector, the card says why: the connector was still starting, is disconnected, needs you to sign in again, or no longer offers the tool. It links to the fix and offers **Retry**, which runs the same approved call once more without a new approval. When several calls in one turn failed the same way, the last card offers **Retry all**. A tool's own error has no Retry, and neither does a call cut off by a restart: check it before trying again.
 > - Cezar does not pass connector grants to tasks the manager starts.
 
 ## Memory and sessions

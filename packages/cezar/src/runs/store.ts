@@ -41,6 +41,7 @@ import { reportAgentError } from './agent-error-telemetry.ts';
 import { MAX_REF } from './task-refs.ts';
 import { ASK_ENDING_STATUSES, asksReplacedBy, asksPartlyReasked, capTaskAsks, isOpenAsk, isParkedRereview, mergeTaskAskRecords, REREVIEW_PARK_DETAIL, redactPreview, withoutPreview } from './task-asks.ts';
 import { askClosedEvent } from '../core/ui-events.ts';
+import { forgetRunToken } from '../core/run-token.ts';
 // Type-only module (zod + nothing else), so this cannot cycle back into the store.
 import { workflowDefSchema } from '../workflows/types.ts';
 // A contract VALUE, like `workspaceUiStateSchema` in `workspace/migrations.ts`: the persisted
@@ -383,6 +384,9 @@ export const runRecordSchema = z.object({
    *  parked. Invariant: only a `waiting` run carries it — `updateRun` and
    *  `reconcileLoadedRun` retire it on any other status, so no caller has to. */
   askParked: z.boolean().optional(),
+  /** An interactive auto-land run said `CEZ:DONE` and waits for review (`parkForReview`): finished, not
+   *  stopped on prose (unmarked-turn.ts). Only a `waiting` run carries it. */
+  reviewParked: z.literal(true).optional().catch(undefined),
   /**
    * When the run's session ended — the inactivity timer, a crash, a cezar restart — while a
    * `CEZ:ASK` question was still unanswered. The run is `failed` on the record (no process, no
@@ -454,6 +458,9 @@ export const runRecordSchema = z.object({
   /** Consecutive automatic resumes since the last human turn — the safety cap's counter.
    *  Persisted so a restart cannot reset a loop back to zero. */
   autoResumeAttempts: z.number().int().min(0).optional().catch(undefined),
+  /** Automatic retries after a low-disk refusal (runs/disk-guard.ts `LOW_DISK_RETRY_LIMIT`).
+   *  Persisted so a restart cannot reset the cap. */
+  lowDiskRetries: z.number().int().min(0).optional().catch(undefined),
   /** Accounts this run exhausted before a fallback moved it on (spec 2026-10-20-agent-usage-limit-fallback):
    *  known reset times also persist in the workspace hold store, independently of this run. */
   usageLimitHolds: z.array(z.object({ account: z.string().min(1), until: z.string().datetime() })).max(20).optional().catch(undefined),
@@ -1207,6 +1214,7 @@ export function reconcileLoadedRun(run: RunRecord, opts?: { keepLive?: boolean }
   // A mid-workflow ask park (#917) means nothing off a `waiting` run — including
   // the `failed` written just above for readers that do not recover.
   if (run.status !== 'waiting') run.askParked = undefined;
+  if (run.status !== 'waiting') run.reviewParked = undefined;
   // A "Run First" place is a place in the QUEUE — the `failed` written above for readers that do
   // not recover gives it up, exactly as `updateRun` retires it on any other status. Left behind,
   // a later Continue would re-queue the run carrying a mark the user never renewed.
@@ -1723,6 +1731,7 @@ export class RunStore extends EventEmitter {
     // enforcing the invariant here spares every one of those callers the bookkeeping.
     if (normalized.status && normalized.status !== 'waiting') {
       normalized.askParked = undefined;
+      normalized.reviewParked = undefined;
     }
     // "Run First" (brief 2026-09-23-queued-task-run-next) is a place in the QUEUE, so any run
     // leaving it — starting, cancelled, failed — gives the place up. A run that later comes back
@@ -1782,7 +1791,10 @@ export class RunStore extends EventEmitter {
     this.touch(run);
     // A run joins its retention pool when it settles (provenance is written by then).
     // Spared this pass: the settle path still writes to it.
-    if (wasLive && !LIVE_STATUSES.has(run.status)) this.pruneOldRuns(id);
+    if (wasLive && !LIVE_STATUSES.has(run.status)) {
+      forgetRunToken(id);
+      this.pruneOldRuns(id);
+    }
     return run;
   }
 
@@ -2582,6 +2594,11 @@ export class RunStore extends EventEmitter {
     if (values.length > 0) this.managedPublicationForRun(runId).registerAmbient(values);
   }
 
+  /** cezar's own per-run secret (the run token): redacted, while the run still has no registered credentials. */
+  registerRunInternalSecret(runId: string, value: string): void {
+    if (value) this.managedPublicationForRun(runId).registerInternal([value]);
+  }
+
   registerManagedRunSecret(runId: string, key: string): void {
     const publication = this.managedPublicationForRun(runId);
     publication.register([key]);
@@ -2642,9 +2659,10 @@ export class RunStore extends EventEmitter {
   deleteRun(id: string): boolean {
     // A record this version cannot read is still the user's to delete, prompt text included.
     const root = this.runs.get(id)?.dispatch?.rootRunId;
+    const receiptId = this.runs.get(id)?.automationTrigger?.receiptId;
     const existed = this.forget(id) || this.salvaged.delete(id);
     if (existed) {
-      this.deleteRunFiles(id, root);
+      this.deleteRunFiles(id, root, receiptId);
       this.seqs.delete(id);
       this.scheduleSave();
     }
@@ -2865,9 +2883,10 @@ export class RunStore extends EventEmitter {
     ].filter((r) => !pinned.has(r.id));
     for (const stale of stalePool) {
       const root = this.runs.get(stale.id)?.dispatch?.rootRunId;
+      const receiptId = this.runs.get(stale.id)?.automationTrigger?.receiptId;
       this.forget(stale.id);
       this.salvaged.delete(stale.id);
-      this.deleteRunFiles(stale.id, root);
+      this.deleteRunFiles(stale.id, root, receiptId);
     }
   }
 
@@ -2896,8 +2915,12 @@ export class RunStore extends EventEmitter {
   }
 
   /** Per-run files die on EVERY path a task leaves the store by: deletion and retention. */
-  private deleteRunFiles(id: string, root?: string): void {
+  private deleteRunFiles(id: string, root?: string, receiptId?: string): void {
     try {
+      // A prepare script's full output (`scriptOutputPath`), once no variant of the launch is left.
+      if (receiptId && /^[\w-]+$/.test(receiptId) && ![...this.runs.values()].some((run) => run.automationTrigger?.receiptId === receiptId)) {
+        rmSync(join(this.dataDir, 'runs', `${receiptId}.script-output.txt`), { force: true });
+      }
       // A dispatch tree outlives its root while a member remains (they share CEZ_TREE_DIR).
       const tree = root ?? id;
       if (![...this.runs.values()].some((run) => run.id === tree || run.dispatch?.rootRunId === tree)) {

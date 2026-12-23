@@ -298,7 +298,7 @@ export function createTaskQuestionProvider(deps: TaskQuestionDeps): QuestionProv
 
     owns: (key) => parseQuestionKey(key)?.kind === 'task',
 
-    async answer(key, text) {
+    async answer(key, text, options) {
       const found = await resolve(key);
       if ('ok' in found) return found;
       if (found.ask.closed) return alreadyClosed;
@@ -317,7 +317,7 @@ export function createTaskQuestionProvider(deps: TaskQuestionDeps): QuestionProv
       // The composer's ladder (live session → between sessions), then the Continue an awaiting-answer run needs.
       const delivered = ctx.manager.sendMessage(runId, content, { askRequestId: requestId })
         || ctx.manager.deferMessage(runId, content, { askRequestId: requestId })
-        || ctx.manager.continueRun(runId, { text, reply: { askRequestId: requestId } }).ok;
+        || ctx.manager.continueRun(runId, { text, reply: { askRequestId: requestId }, ...(options?.userTurn ? { userTurn: true } : {}) }).ok;
       if (!delivered) return { ok: false, status: 409, error: 'the task cannot take an answer now' };
       return current(ctx, runId, requestId);
     },

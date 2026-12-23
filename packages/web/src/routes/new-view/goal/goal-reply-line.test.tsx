@@ -24,6 +24,7 @@ const api = vi.hoisted(() => ({
 }))
 vi.mock('../pr-task-reuse', () => ({ continueExistingPrRun: api.continueRun }))
 vi.mock('@/components/ui/toaster', () => ({ toast: vi.fn() }))
+const { toast } = await import('@/components/ui/toaster')
 vi.mock('@/api/new-view-runs', async (load) => ({
   ...(await load<object>()),
   useRunReference: (projectId?: string, runId?: string) => ({
@@ -202,7 +203,7 @@ describe('a card asked without its drafts (#2616)', () => {
 })
 
 describe('drafts cezar already has', () => {
-  it('Show drafts shows an earlier card’s drafts at once, every item tickable, with no round trip', async () => {
+  it('shows an earlier card’s drafts at once, every item tickable, with no click or round trip', async () => {
     // Asked before this card: not the re-asked answer, but the same task's drafts.
     api.open = [{
       key: 'r:p:r1:q1',
@@ -213,14 +214,66 @@ describe('drafts cezar already has', () => {
       preview: { summary: 'Two findings', items: [{ file: 'a.ts', line: 3, body: 'Check the null case', severity: 'nit' }, { body: 'Second' }] },
     }]
     const { onAnswerAsk } = renderLine()
-    expect(screen.getByText('Drafts not attached.')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: 'Show drafts' }))
     expect(await screen.findByText('Two findings')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Show drafts' })).toBeNull()
     expect(api.continueRun).not.toHaveBeenCalled()
     expect(screen.queryByText('Drafts not attached.')).toBeNull()
     expect(screen.getAllByRole('checkbox')).toHaveLength(2)
     fireEvent.click(screen.getByRole('button', { name: 'Post selected' }))
     await waitFor(() => expect(onAnswerAsk).toHaveBeenCalledWith(blind, expect.stringContaining('Post items: 1, 2')))
+  })
+})
+
+describe('a card that names its task only in the text', () => {
+  it('borrows no task’s drafts and frames the fallback around the PR, never as an issue', async () => {
+    const questions = [{ header: '466 POST', question: 'Post the drafts from [[task:p/r1]]?', options: [{ label: 'Post' }, { label: 'Don’t post' }] }]
+    const textOnly = { ...blind, id: 'm-text', ask: { about: [{ pr: 466 }], questions } } as Decision
+    api.open = [{
+      key: 'r:p:r1:q1', source: { kind: 'task', projectId: 'p', runId: 'r1', title: 'Review', status: 'waiting' },
+      askedAt: '2026-12-03T07:00:00.000Z', older: false, questions,
+      preview: { summary: 'Two findings', items: [{ body: 'First' }] },
+    }]
+    renderLine(textOnly)
+    expect(await screen.findByText('Drafts not attached.')).toBeTruthy()
+    expect(screen.queryByText('Two findings')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Ask for a review' })).toBeTruthy()
+    expect(screen.getByText(/No review drafts are attached for pull request 466/)).toBeTruthy()
+    expect(screen.queryByText(/#466/)).toBeNull()
+    // The card's own header, so the answer "466 POST: Don’t post" matches the card.
+    expect(screen.getByText('466 POST')).toBeTruthy()
+  })
+
+  it('asks which review, not for a new one, when the drafts lookup gave up', async () => {
+    const questions = [{ header: '466 POST', question: 'Post the drafts from [[task:p/r1]]?', options: [{ label: 'Post' }, { label: 'Don’t post' }] }]
+    const { onSend } = renderLine({ ...blind, id: 'm-ambiguous', ask: { about: [{ pr: 466 }], questions, draftsLookup: 'ambiguous' } } as Decision)
+    expect(await screen.findByText(/can’t tell which review’s drafts this card means/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Ask which review' }))
+    await waitFor(() => expect(onSend).toHaveBeenCalledWith(expect.stringContaining('could not tell which review')))
+    expect(onSend).not.toHaveBeenCalledWith(expect.stringContaining('No review drafts exist'))
+  })
+
+  it('asks for a review once and waits for it', async () => {
+    const questions = [{ header: '466 POST', question: 'Post the drafts from [[task:p/r1]]?', options: [{ label: 'Post' }, { label: 'Don’t post' }] }]
+    let finish: (() => void) | undefined
+    const { onSend } = renderLine({ ...blind, id: 'm-ask', ask: { about: [{ pr: 466 }], questions } } as Decision)
+    onSend.mockImplementation(() => new Promise<void>((resolve) => { finish = resolve }))
+    const button = await screen.findByRole('button', { name: 'Ask for a review' })
+    fireEvent.click(button)
+    fireEvent.click(button)
+    expect(onSend).toHaveBeenCalledOnce()
+    expect(await screen.findByText(/Waiting for drafts from the manager/)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Ask for a review' })).toBeNull()
+    finish?.()
+  })
+
+  it('gives the button back and shows the error when asking for a review fails', async () => {
+    const questions = [{ header: '466 POST', question: 'Post the drafts from [[task:p/r1]]?', options: [{ label: 'Post' }, { label: 'Don’t post' }] }]
+    const { onSend } = renderLine({ ...blind, id: 'm-fail', ask: { about: [{ pr: 466 }], questions } } as Decision)
+    onSend.mockImplementation(() => Promise.reject(new Error('The manager is offline.')))
+    fireEvent.click(await screen.findByRole('button', { name: 'Ask for a review' }))
+    await waitFor(() => expect(vi.mocked(toast)).toHaveBeenCalledWith('The manager is offline.', { tone: 'danger' }))
+    expect(await screen.findByRole('button', { name: 'Ask for a review' })).toBeTruthy()
+    expect(screen.queryByText(/Waiting for drafts from the manager/)).toBeNull()
   })
 })
 
@@ -248,12 +301,11 @@ describe('resending and displaying drafts', () => {
   const current = (decision: Decision) => selectGoalDecisions([], [decision, other], [], 'card')[0]!
   const marker = 'cez:drafts-asked:publish-widget'
 
-  it('Show drafts displays a known preview on the same card without sending or answering', async () => {
+  it('displays a known preview on the same card at once, without sending or answering', async () => {
     api.open = [originalDraft()]
     const { onAnswerAsk, onSkipAsk, onSend, view } = renderLine(current(card))
-    expect(screen.queryByText('Widget review draft')).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: 'Show drafts' }))
     expect(await screen.findByText('Widget review draft')).toBeTruthy()
+    expect(screen.queryByText('Drafts not attached.')).toBeNull()
     expect(view.container.querySelector('[data-slot="goal-reply"]')?.getAttribute('data-decision')).toBe(card.id)
     expect(screen.queryByRole('button', { name: 'Ask the task to resend' })).toBeNull()
     expect(localStorage.getItem(marker)).toBeNull()
@@ -528,7 +580,6 @@ describe('a borrowed publish card is the same publish card (the 466 card)', () =
     localStorage.removeItem('cez:drafts-asked:m1')
     api.open = [{ ...reasked, key: 'r:p:r1:q1', askedAt: '2026-12-03T07:00:00.000Z' }]
     renderLine()
-    fireEvent.click(screen.getByRole('button', { name: 'Show drafts' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Revise item 3' }))
     fireEvent.change(screen.getByRole('textbox', { name: 'What should change in item 3' }), { target: { value: 'Drop it.' } })
     fireEvent.click(screen.getByRole('button', { name: 'Ask for a revision' }))
@@ -963,6 +1014,18 @@ describe('merge proposal card (#2616 item-168879)', () => {
     const tasks = [{ projectId: 'p', runId: 'r1', prNumber: 42 }] as unknown as Parameters<typeof selectGoalDecisions>[0]
     expect(selectGoalDecisions(tasks, [], [{ ...merge, status: 'running' } as never], 'card').map((decision) => decision.id)).toEqual(['merge-1'])
     expect(selectGoalDecisions(tasks, [], [{ ...merge, status: 'done' } as never], 'card')).toEqual([])
+  })
+
+  it('docks a merge card filed under this goal by Propose merge, and leaves one filed under another goal', () => {
+    // A PR none of this goal's tasks own: only the card's goal decides where it docks.
+    const filed = { ...merge, action: { ...(merge as { action: object }).action, goalId: 'g-here' } }
+    const docked = selectGoalDecisions([], [], [filed as never], 'card', 'g-here')
+    expect(docked.map((decision) => decision.id)).toEqual(['merge-1'])
+    expect(selectGoalDecisions([], [], [filed as never], 'card', 'g-elsewhere')).toEqual([])
+    // What docks is the reply line's merge box, with its own Merge / Don't merge.
+    renderLine(docked[0]!)
+    expect(screen.getByRole('button', { name: 'Approve and merge' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Don’t merge' })).toBeTruthy()
   })
 })
 

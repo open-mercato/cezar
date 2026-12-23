@@ -2,6 +2,7 @@ import type { GoalTaskEntry } from '@open-mercato/cezar-api-client'
 import { useEffect, useRef, useState } from 'react'
 
 import { defineScenarios } from '../../../../design/types'
+import { RoutineMarksProvider } from './goal-routine-marks'
 import { GoalWorkingLine, type TaskActivityFeed, type TaskActivityStore } from './goal-working-line'
 
 // Synthetic goal tasks and activity only.
@@ -42,12 +43,19 @@ function useStaticStore(steps: Steps): TaskActivityStore {
   return store
 }
 
+/** Synthetic routines that started the tasks above: names lead once the goal has several. */
+const ROUTINES = [{ id: 'automation:widget:speed', title: 'Keep the widget parser fast' }, { id: 'automation:widget:bench', title: 'Refresh widget benchmarks' }, { id: 'automation:widget:docs', title: 'Keep widget docs current' }]
+const TASK_ROUTINES = new Map([[`${PROJECT}/widget-parser`, ROUTINES[0]!], [`${PROJECT}/tokenizer-bench`, ROUTINES[1]!], [`${PROJECT}/widget-docs`, ROUTINES[2]!]])
+
 function Line({
-  active = [], queued = [], managerWorking = false, hasAssistantReply = true, steps = STEPS, expanded = false,
+  active = [], queued = [], managerWorking = false, managerFollowUp = false, hasAssistantReply = true, steps = STEPS, expanded = false, routines = [],
 }: {
+  /** The goal's routines; with two or more the line names the running one. */
+  routines?: Array<{ id: string; title: string }>
   active?: GoalTaskEntry[]
   queued?: GoalTaskEntry[]
   managerWorking?: boolean
+  managerFollowUp?: boolean
   hasAssistantReply?: boolean
   steps?: Steps
   expanded?: boolean
@@ -58,9 +66,12 @@ function Line({
     if (expanded) ref.current?.querySelector<HTMLButtonElement>('[data-slot="goal-working-expand"]')?.click()
   }, [expanded])
   return (
+    <RoutineMarksProvider routines={routines} goalId="goal-1">
     <div ref={ref} className="max-w-[860px] p-4">
       <GoalWorkingLine
+        taskRoutines={TASK_ROUTINES}
         managerWorking={managerWorking}
+        managerFollowUp={managerFollowUp}
         hasAssistantReply={hasAssistantReply}
         activeTasks={active}
         queuedTasks={queued}
@@ -70,6 +81,7 @@ function Line({
       />
       <div className="h-12 rounded-xl border border-border bg-card" aria-hidden="true" />
     </div>
+    </RoutineMarksProvider>
   )
 }
 
@@ -86,7 +98,11 @@ export default defineScenarios({
     { id: 'expanded', label: 'Every running job, expanded', group: 'Tasks working', render: () => <Line active={[PARSER, BENCH]} queued={[DOCS]} expanded /> },
     { id: 'quiet', label: 'Quiet for minutes', group: 'Tasks working', render: () => <Line active={[PARSER]} steps={QUIET} /> },
     { id: 'starting', label: 'Started, no steps yet', group: 'Tasks working', render: () => <Line active={[PARSER]} steps={{}} expanded /> },
+    { id: 'routine', label: 'Several routines, one running', group: 'Routines', render: () => <Line active={[PARSER]} routines={ROUTINES} /> },
+    { id: 'routines-expanded', label: 'Several routines, expanded', group: 'Routines', render: () => <Line active={[PARSER, BENCH]} queued={[DOCS]} routines={ROUTINES} expanded /> },
+    { id: 'one-routine', label: 'One routine: as before', group: 'Routines', render: () => <Line active={[PARSER]} routines={ROUTINES.slice(0, 1)} /> },
     { id: 'manager', label: 'Manager is working', group: 'Manager', render: () => <Line managerWorking active={[PARSER]} /> },
+    { id: 'follow-up', label: 'Reading a finished task\'s update', group: 'Manager', render: () => <Line managerWorking managerFollowUp /> },
     { id: 'planning', label: 'Planning the first step', group: 'Manager', render: () => <Line managerWorking hasAssistantReply={false} /> },
     { id: 'queued', label: 'Only queued tasks', group: 'Queued', render: () => <Line queued={[DOCS]} /> },
     { id: 'queued-expanded', label: 'Queued, why and Start now', group: 'Queued', render: () => <Line queued={[DOCS]} expanded /> },

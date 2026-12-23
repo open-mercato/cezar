@@ -5,6 +5,7 @@ import { routineConversionSummarySchema } from './automation-conversion.ts';
 import { automationScheduleSchema } from './automation-schedule.ts';
 import { trackerAutomationEventSchema } from './tracker.ts';
 import { goalSummarySchema, goalTaskEntrySchema } from './goals.ts';
+import { deriveTaskState, type TaskStateInput } from './task-state.ts';
 
 /**
  * Routine read model over existing manager jobs and project automations (no storage rewrite).
@@ -24,8 +25,29 @@ export const routineOutcomeSchema = z.enum([
   'failed',
   'running',
   'queued',
+  /** Its task is parked mid-run: its manager has it, or a card asks the user (`waitingOn`). */
+  'waiting',
 ]);
 export type RoutineOutcome = z.infer<typeof routineOutcomeSchema>;
+
+/** A launched run's outcome, from its task's state: the read model and the cockpit's live refresh share it. */
+export function routineOutcomeOfTask(run: TaskStateInput): RoutineOutcome {
+  switch (deriveTaskState(run)) {
+    case 'queued':
+      return 'queued';
+    case 'in_progress':
+      return 'running';
+    case 'waiting_on_you':
+      return 'waiting';
+    case 'done':
+    case 'closed_after_inactivity':
+      return 'done';
+    case 'failed':
+      return 'failed';
+    case 'cancelled':
+      return 'cancelled';
+  }
+}
 
 export const routineReportModeSchema = z.enum(['every', 'failure', 'silent']);
 export type RoutineReportMode = z.infer<typeof routineReportModeSchema>;
@@ -83,7 +105,7 @@ export const routineTargetSchema = z.discriminatedUnion('kind', [
     projectId: z.string(),
     workflow: z.string(),
     /** Inline steps the automation runs instead of `workflow` (which then reads `quick-task`). */
-    steps: z.array(z.object({ id: z.string(), name: z.string().optional(), skill: z.string().optional(), check: z.literal(true).optional() })).optional(),
+    steps: z.array(z.object({ id: z.string(), name: z.string().optional(), skill: z.string().optional(), check: z.literal(true).optional(), skills: z.array(z.string()).optional(), script: z.string().optional(), workflow: z.string().optional() })).optional(),
     prompt: z.string(),
     prepareMode: z.enum(['script', 'script-agent']).optional(),
     /** A routine across projects: every project it covers, `projectId` first. */
@@ -143,6 +165,10 @@ export const routineRunSchema = z.object({
   fire: z.string().optional(),
   /** Why a queued run's task has not started yet. */
   queueWaitReason: queueWaitReasonSchema.optional(),
+  /** Tokens the run used, the tasks a job turn started included; absent when none were recorded. */
+  tokensUsed: z.number().int().min(0).optional(),
+  /** A waiting run: `you` only while an open chat card about its task asks the user; else its manager has it (its own ask included). */
+  waitingOn: z.enum(['manager', 'you']).optional(),
 });
 export type RoutineRun = z.infer<typeof routineRunSchema>;
 
@@ -165,6 +191,7 @@ export const routineWeekStatsSchema = z.object({
   failed: z.number().int().min(0),
   running: z.number().int().min(0),
   queued: z.number().int().min(0),
+  waiting: z.number().int().min(0),
   /** Unique results recorded during the week, including those outside the visible run list. */
   results: z.array(routineResultSchema).optional(),
 });
@@ -202,8 +229,25 @@ export const routinesQuerySchema = z.object({
 });
 export type RoutinesQuery = z.infer<typeof routinesQuerySchema>;
 
+/**
+ * An automation that left a goal (deleted, or moved to another project or goal) and the runs it
+ * made while it served it: the goal's thread keeps them as rows, with the project each ran in.
+ */
+export const pastRoutineSchema = z.object({
+  /** Its read-model id when it was live: `automation:<projectId>:<automationId>`. */
+  id: z.string(),
+  goalId: z.string(),
+  name: z.string(),
+  projectId: z.string(),
+  automationId: z.string(),
+  runs: z.array(routineRunSchema),
+});
+export type PastRoutine = z.infer<typeof pastRoutineSchema>;
+
 export const routinesResponseSchema = z.object({
   routines: z.array(routineSchema),
+  /** Present only when a goal has one. */
+  pastRoutines: z.array(pastRoutineSchema).optional(),
 });
 export type RoutinesResponse = z.infer<typeof routinesResponseSchema>;
 

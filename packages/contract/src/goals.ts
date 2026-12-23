@@ -166,6 +166,22 @@ export const goalRoutineRefSchema = z.discriminatedUnion('kind', [
 ]);
 export type GoalRoutineRef = z.infer<typeof goalRoutineRefSchema>;
 
+/**
+ * A project automation that once served this goal and left it (deleted, moved to another project
+ * or another goal). Its runs up to `unlinkedAt` stay in the goal's thread: history is never hidden.
+ */
+export const goalPastRoutineRefSchema = z.object({
+  kind: z.literal('automation'),
+  projectId: boundedId,
+  automationId: boundedId,
+  /** Its name when it left, for the rows once the automation itself is gone. */
+  name: z.string().max(200).optional(),
+  linkedAt: z.string().optional(),
+  unlinkedAt: z.string(),
+});
+export type GoalPastRoutineRef = z.infer<typeof goalPastRoutineRefSchema>;
+export const GOAL_PAST_ROUTINE_REFS_MAX = 100;
+
 /** Stable composite routine id used across routine read model and unlink routes. */
 export function routineIdOf(ref: { kind: 'manager-job'; jobId: string } | { kind: 'automation'; projectId: string; automationId: string }): string {
   return ref.kind === 'manager-job' ? `job:${ref.jobId}` : `automation:${ref.projectId}:${ref.automationId}`;
@@ -345,6 +361,8 @@ export const goalSchema = z.object({
   checklistCarryRepairedAt: z.string().optional(),
   taskRefs: z.array(goalTaskRefSchema).max(2000),
   routineRefs: z.array(goalRoutineRefSchema).max(500),
+  /** Automations that left this goal, newest last; an unreadable list is dropped, never the goal. */
+  pastRoutineRefs: z.array(goalPastRoutineRefSchema).max(GOAL_PAST_ROUTINE_REFS_MAX).optional().catch(undefined),
   /** Fixes this goal handed to another workspace; shown as handed off until their task finishes. */
   handoffs: z.array(goalHandoffSchema).max(50).optional(),
   handedFrom: goalHandedFromSchema.optional(),
@@ -354,7 +372,7 @@ export const goalSchema = z.object({
 export type Goal =z.infer<typeof goalSchema>;
 
 /** A goal plus derived counts and effective settings for lists and headers. */
-export const goalSummarySchema = goalSchema.omit({ checklist: true, checklistOrder: true, routineChecklistHistory: true }).extend({
+export const goalSummarySchema = goalSchema.omit({ checklist: true, checklistOrder: true, routineChecklistHistory: true, pastRoutineRefs: true }).extend({
   taskCount: z.number().int().min(0),
   activeTaskCount: z.number().int().min(0),
   waitingTaskCount: z.number().int().min(0),

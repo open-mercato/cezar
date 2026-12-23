@@ -4,9 +4,10 @@
 // (typecheck + test:unit + full `npm test`) that grew past the 30-minute timeout.
 //
 // Polls with a bounded wait when `ci.yml` is still queued/running for `GITHUB_SHA`.
-// Exits 0 with `ok=false` when CI failed, timed out, or never ran for the commit so
-// nightly.yml can skip publishing cleanly with a clear step summary. Exits non-zero
-// only on unexpected API/configuration failures (e.g. missing `actions: read`).
+// Always writes outputs (`ok`, `reason`, `conclusion`, `run_url`, `waited_minutes`)
+// to `$GITHUB_OUTPUT` so the workflow summary can explain what happened, then exits
+// non-zero whenever `ok=false` (failed, cancelled/superseded, missing, different
+// commit, or timed out) so a skipped publish never shows a green check.
 
 import { appendFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -280,8 +281,61 @@ export function formatGithubOutput(result) {
   ].join('\n') + '\n';
 }
 
-function parseSecondsEnv(name, fallbackMs) {
-  const raw = process.env[name];
+export function formatFailureMessage(result, { sha, workflow = DEFAULT_WORKFLOW, branch = DEFAULT_BRANCH }) {
+  const shortSha = String(sha ?? '').slice(0, 12);
+  const runSuffix = result.runUrl ? ` (${result.runUrl})` : '';
+  switch (result.reason) {
+    case 'failed':
+      return `Nightly NOT published: ${workflow} for ${branch} at ${shortSha} finished with "${result.conclusion}"${runSuffix}`;
+    case 'superseded':
+      return `Nightly NOT published: ${workflow} for ${branch} at ${shortSha} was cancelled (superseded by a newer push)${runSuffix}`;
+    case 'timed_out':
+      return `Nightly NOT published: ${workflow} for ${branch} at ${shortSha} was still "${result.conclusion}" after waiting ${result.waitedMinutes ?? 0} minute(s)${runSuffix}`;
+    case 'no_run':
+      return `Nightly NOT published: no ${workflow} push run was found for ${branch} at ${shortSha} (missing or only ran for a different commit)`;
+    default:
+      return `Nightly NOT published: ${workflow} for ${branch} at ${shortSha} is not green (${result.reason})${runSuffix}`;
+  }
+}
+
+export async function runCli({
+  env = process.env,
+  writeOutput = (file, content) => appendFileSync(file, content, 'utf8'),
+  logError = (msg) => console.error(msg),
+  waitForCi = waitForGreenMainCi,
+} = {}) {
+  const repo = env.GITHUB_REPOSITORY ?? '';
+  const sha = env.GITHUB_SHA ?? '';
+  if (!repo || !sha) {
+    logError('nightly-ci-gate: GITHUB_REPOSITORY and GITHUB_SHA are required.');
+    return 1;
+  }
+  const workflow = env.CI_WORKFLOW || DEFAULT_WORKFLOW;
+  const branch = env.CI_BRANCH || DEFAULT_BRANCH;
+  const result = await waitForCi({
+    repo,
+    sha,
+    token: env.GITHUB_TOKEN ?? '',
+    workflow,
+    branch,
+    maxWaitMs: parseSecondsEnv('CI_MAX_WAIT_SECONDS', DEFAULT_MAX_WAIT_MS, env),
+    pollIntervalMs: parseSecondsEnv('CI_POLL_INTERVAL_SECONDS', DEFAULT_POLL_INTERVAL_MS, env),
+    noRunGraceMs: parseSecondsEnv('CI_NO_RUN_GRACE_SECONDS', DEFAULT_NO_RUN_GRACE_MS, env),
+    apiBase: env.GITHUB_API_URL || DEFAULT_API_BASE,
+    serverUrl: env.GITHUB_SERVER_URL || DEFAULT_SERVER_URL,
+  });
+  if (env.GITHUB_OUTPUT) {
+    writeOutput(env.GITHUB_OUTPUT, formatGithubOutput(result));
+  }
+  if (!result.ok) {
+    logError(`::error::${formatFailureMessage(result, { sha, workflow, branch })}`);
+    return 1;
+  }
+  return 0;
+}
+
+function parseSecondsEnv(name, fallbackMs, env = process.env) {
+  const raw = env[name];
   if (raw === undefined || raw === '') return fallbackMs;
   const parsed = Number(raw);
   if (!Number.isFinite(parsed) || parsed < 0) {
@@ -291,25 +345,8 @@ function parseSecondsEnv(name, fallbackMs) {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const repo = process.env.GITHUB_REPOSITORY ?? '';
-  const sha = process.env.GITHUB_SHA ?? '';
-  if (!repo || !sha) {
-    console.error('nightly-ci-gate: GITHUB_REPOSITORY and GITHUB_SHA are required.');
-    process.exit(1);
-  }
-  const result = await waitForGreenMainCi({
-    repo,
-    sha,
-    token: process.env.GITHUB_TOKEN ?? '',
-    workflow: process.env.CI_WORKFLOW || DEFAULT_WORKFLOW,
-    branch: process.env.CI_BRANCH || DEFAULT_BRANCH,
-    maxWaitMs: parseSecondsEnv('CI_MAX_WAIT_SECONDS', DEFAULT_MAX_WAIT_MS),
-    pollIntervalMs: parseSecondsEnv('CI_POLL_INTERVAL_SECONDS', DEFAULT_POLL_INTERVAL_MS),
-    noRunGraceMs: parseSecondsEnv('CI_NO_RUN_GRACE_SECONDS', DEFAULT_NO_RUN_GRACE_MS),
-    apiBase: process.env.GITHUB_API_URL || DEFAULT_API_BASE,
-    serverUrl: process.env.GITHUB_SERVER_URL || DEFAULT_SERVER_URL,
-  });
-  if (process.env.GITHUB_OUTPUT) {
-    appendFileSync(process.env.GITHUB_OUTPUT, formatGithubOutput(result), 'utf8');
+  const exitCode = await runCli();
+  if (exitCode !== 0) {
+    process.exit(exitCode);
   }
 }

@@ -4,12 +4,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { describe, expect, it, vi } from 'vitest';
+import { dirSizeForBackground, knownDirSize } from '../disk-space.ts';
 import { createWorktree, localBranchExists } from '../git-worktree.ts';
 import { RunStore, type RunRecord, type RunStatus } from './store.ts';
 import {
   DiskGuard,
   diskGuardWarning,
   freeFloorBytes,
+  isLowDiskRetryable,
   nextGuardCandidate,
   runDiskGuard,
   type DiskGuardDeps,
@@ -56,6 +58,7 @@ function world(opts: {
     probe: () => ({ freeBytes: free, totalBytes: opts.totalBytes ?? 100 * GIB }),
     volume: () => 'vol',
     size: async (dir) => sizeOf(dir),
+    treeSize: (path) => sizeOf(path),
     reclaim: async (_project, ids) => {
       const out: string[] = [];
       for (const id of ids) {
@@ -80,6 +83,30 @@ describe('freeFloorBytes', () => {
     expect(freeFloorBytes(20 * GIB, DEFAULTS)).toBe(2 * GIB);
     expect(freeFloorBytes(100 * GIB, { ...DEFAULTS, minFreeGb: 0 })).toBe(10 * GIB);
     expect(freeFloorBytes(100 * GIB, { ...DEFAULTS, minFreePercent: 0, minFreeGb: 0 })).toBeUndefined();
+  });
+});
+
+describe('freeFloorBytes with automatic low-disk reclaim', () => {
+  it('raises an enabled free-space floor to the refusal floor plus the margin, and keeps 0 = off', () => {
+    // 1 GiB refusal floor + 4 GiB margin on a large disk.
+    expect(freeFloorBytes(100 * GIB, { ...DEFAULTS, minFreeGb: 2, lowDiskFloor: true })).toBe(5 * GIB);
+    // Both free thresholds at 0 still mean the free-space trigger is off.
+    expect(freeFloorBytes(100 * GIB, { minFreePercent: 0, minFreeGb: 0, maxWorktreesGb: 0, lowDiskFloor: true })).toBeUndefined();
+    expect(freeFloorBytes(100 * GIB, { ...DEFAULTS, minFreeGb: 20, lowDiskFloor: true })).toBe(10 * GIB);
+  });
+});
+
+describe('isLowDiskRetryable', () => {
+  const now = Date.parse('2026-11-19T12:00:00Z');
+  const refused = 'step "task" failed: claude: cannot start — only 700 MB free on the disk holding /repo. Please free space';
+  it('picks a recent failed, unarchived run a low-disk refusal stopped', () => {
+    expect(isLowDiskRetryable(run('a', 'failed', '', { error: refused, finishedAt: '2026-11-19T10:00:00Z' }), now)).toBe(true);
+  });
+  it('leaves other failures, archived, old and non-failed runs alone', () => {
+    expect(isLowDiskRetryable(run('a', 'failed', '', { error: 'boom', finishedAt: '2026-11-19T10:00:00Z' }), now)).toBe(false);
+    expect(isLowDiskRetryable(run('a', 'failed', '', { error: refused, archived: true, finishedAt: '2026-11-19T10:00:00Z' }), now)).toBe(false);
+    expect(isLowDiskRetryable(run('a', 'failed', '', { error: refused, finishedAt: '2026-11-01T10:00:00Z' }), now)).toBe(false);
+    expect(isLowDiskRetryable(run('a', 'waiting', '', { error: refused, finishedAt: '2026-11-19T10:00:00Z' }), now)).toBe(false);
   });
 });
 
@@ -127,6 +154,80 @@ describe('runDiskGuard', () => {
     expect(pass.reclaimed.map((r) => r.runId)).toEqual(['oldest', 'middle']);
     expect(pass.status.warning).toBeUndefined();
     expect(pass.status.lastAction).toEqual({ at: '2026-11-19T12:00:00.000Z', reclaimed: 2, freedBytes: 4 * GIB });
+  });
+
+  it('sizes only worktrees folders: a candidate tree it is about to remove never gets a du', async () => {
+    const w = world({
+      runs: [run('a', 'done', '2026-01-01T00:00:00Z'), run('b', 'done', '2026-02-01T00:00:00Z')],
+      sizes: { a: 2 * GIB, b: 2 * GIB },
+      freeBytes: GIB,
+    });
+    const size = vi.fn(w.deps.size!);
+    const pass = await runDiskGuard({ ...w.deps, size });
+    expect(pass.reclaimed.map((r) => r.runId)).toEqual(['a', 'b']);
+    expect(size.mock.calls.map(([dir]) => dir)).toEqual([join('/repo', '.ai/cezar/worktrees')]);
+  });
+
+  it('measures a tree its folder scan does not know, once, before removing it', async () => {
+    const w = world({
+      runs: [run('a', 'done', '2026-01-01T00:00:00Z'), run('b', 'done', '2026-02-01T00:00:00Z'), run('c', 'done', '2026-03-01T00:00:00Z')],
+      sizes: { a: 2 * GIB, b: 2 * GIB, c: 18 * GIB },
+      freeBytes: 500 * GIB,
+      totalBytes: 1000 * GIB,
+    });
+    const size = vi.fn(w.deps.size!);
+    const pass = await runDiskGuard({ ...w.deps, size, treeSize: () => undefined });
+    expect(size.mock.calls.map(([dir]) => dir)).toEqual([join('/repo', '.ai/cezar/worktrees'), '/repo/.ai/cezar/worktrees/a']);
+    expect(pass.reclaimed.map((r) => r.runId)).toEqual(['a']);
+    expect(pass.status.worktreesBytes).toBe(20 * GIB);
+    expect(pass.status.lastAction?.freedBytes).toBe(2 * GIB);
+  });
+
+  it('an unmeasurable tree drops the folder\'s cached total so the next pass rescans, and the warning says it reclaimed', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'cez-guard-'));
+    try {
+      const folder = join(root, '.ai/cezar/worktrees');
+      mkdirSync(folder, { recursive: true });
+      const tree = join(folder, 'a');
+      mkdirSync(tree);
+      const sizer = async (dir: string) => (dir === folder ? 30 * GIB : null);
+      await dirSizeForBackground(folder, sizer);
+      expect(knownDirSize(folder)).toBe(30 * GIB);
+      const runs = [run('a', 'done', '2026-01-01T00:00:00Z', { worktreePath: tree })];
+      const store = { listRuns: () => runs, updateRun: () => {} };
+      const pass = await runDiskGuard({
+        roots: async () => [{ id: 'p', root }],
+        open: async () => ({ id: 'p', root, store, isLive: () => false }),
+        thresholds: async () => DEFAULTS,
+        probe: () => ({ freeBytes: GIB, totalBytes: 100 * GIB }), // still short after the reclaim
+        volume: () => 'vol',
+        size: (dir) => dirSizeForBackground(dir, sizer),
+        treeSize: () => undefined,
+        reclaim: async (_project, ids) => [...ids],
+        now: () => Date.parse('2026-11-19T12:00:00Z'),
+      });
+      expect(pass.reclaimed.map((r) => r.runId)).toEqual(['a']);
+      expect(knownDirSize(folder)).toBeUndefined();
+      expect(pass.status.warning).toBe('Disk almost full — still short after reclaiming 1 task worktree');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('an unmeasurable tree makes the total unknown: no freedBytes, and the total stops driving removals', async () => {
+    const w = world({
+      runs: [run('a', 'done', '2026-01-01T00:00:00Z'), run('b', 'done', '2026-02-01T00:00:00Z'), run('c', 'done', '2026-03-01T00:00:00Z')],
+      sizes: { a: 2 * GIB, b: 2 * GIB, c: 18 * GIB },
+      freeBytes: 500 * GIB, // plenty free: only maxWorktreesGb is over
+      totalBytes: 1000 * GIB,
+    });
+    const folder = join('/repo', '.ai/cezar/worktrees');
+    const size = async (dir: string) => (dir === folder ? w.deps.size!(dir) : undefined);
+    const pass = await runDiskGuard({ ...w.deps, size, treeSize: () => undefined });
+    // Without the stop, the stale 22 GB total would remove every candidate.
+    expect(pass.reclaimed.map((r) => r.runId)).toEqual(['a']);
+    expect(pass.status.lastAction).toEqual({ at: '2026-11-19T12:00:00.000Z', reclaimed: 1 });
+    expect(pass.status.worktreesBytes).toBeUndefined();
   });
 
   it('reclaims for the worktrees total, subtracting cached sizes', async () => {
@@ -182,6 +283,82 @@ describe('runDiskGuard', () => {
 });
 
 describe('DiskGuard', () => {
+  it('reclaimFor re-reads the switch after waiting for a pass in flight', async () => {
+    const w = world({ runs: [run('a', 'done', '2026-01-01T00:00:00Z')], sizes: { a: 2 * GIB }, freeBytes: 0.5 * GIB, thresholds: { minFreePercent: 0, minFreeGb: 0, maxWorktreesGb: 0 } });
+    let on = true;
+    const guard = new DiskGuard({ ...w.deps, autoReclaim: async () => on }, 60_000);
+    const tick = guard.runOnce();
+    const onDemand = guard.reclaimFor('/repo', 5 * GIB);
+    on = false; // switched off while the periodic pass runs
+    await tick;
+    expect(await onDemand).toBeUndefined();
+    expect(w.reclaimCalls).toEqual([]);
+  });
+
+  it('reclaimFor removes the oldest finished trees until the target is free, skipping a run about to be retried, and reports what it freed', async () => {
+    const error = 'worktree: cannot start — only 1 MB free on the disk holding /repo';
+    // A recent refusal is about to be retried and keeps its tree; one past the retry window does not.
+    const refused = run('refused', 'failed', '2026-01-01T00:00:00Z', { error, finishedAt: '2026-11-19T10:00:00Z' });
+    const stale = run('stale', 'failed', '2026-01-15T00:00:00Z', { error, finishedAt: '2026-01-20T00:00:00Z' });
+    const w = world({
+      runs: [refused, stale, run('old', 'done', '2026-02-01T00:00:00Z'), run('mid', 'done', '2026-03-01T00:00:00Z'), run('new', 'done', '2026-04-01T00:00:00Z'), run('live', 'running', '2026-01-01T00:00:00Z')],
+      sizes: { refused: 9 * GIB, stale: 2 * GIB, old: 2 * GIB, mid: 2 * GIB, new: 2 * GIB, live: 9 * GIB },
+      freeBytes: 0.5 * GIB,
+      thresholds: { minFreePercent: 0, minFreeGb: 0, maxWorktreesGb: 0 },
+    });
+    const size = vi.fn(w.deps.size!);
+    const guard = new DiskGuard({ ...w.deps, size }, 60_000);
+    const result = await guard.reclaimFor('/repo', 3 * GIB);
+    expect(w.reclaimCalls).toEqual(['stale', 'old']);
+    expect(result).toEqual({ removed: 2, freedBytes: 4 * GIB });
+    expect(size).not.toHaveBeenCalled();
+    expect(guard.status().lastAction?.reclaimed).toBe(2);
+  });
+
+  it('a periodic tick during an on-demand pass still runs after it: status refresh and retries', async () => {
+    const w = world({ runs: [run('a', 'done', '2026-01-01T00:00:00Z')], sizes: { a: 6 * GIB }, freeBytes: 0.5 * GIB });
+    const retry = vi.fn(() => 1);
+    const project = { ...(await w.deps.open('p'))!, retryLowDiskRefused: retry };
+    const guard = new DiskGuard({ ...w.deps, open: async () => project }, 60_000);
+    const onDemand = guard.reclaimFor('/repo', 5 * GIB);
+    const tick = guard.runOnce();
+    await onDemand;
+    await tick;
+    expect(retry).toHaveBeenCalledTimes(1);
+    expect(guard.status().checkedAt).toBeDefined();
+    expect(guard.status().thresholds).toEqual(DEFAULTS);
+  });
+
+  it('automatic reclaim off: no reclaim before a refusal and no retries, but the configured thresholds still reclaim', async () => {
+    const w = world({ runs: [run('a', 'done', '2026-01-01T00:00:00Z')], sizes: { a: 2 * GIB }, freeBytes: 0.5 * GIB });
+    const retry = vi.fn(() => 0);
+    const guard = new DiskGuard({ ...w.deps, autoReclaim: async () => false, open: async () => ({ ...(await w.deps.open('p'))!, retryLowDiskRefused: retry }) }, 60_000);
+    expect(await guard.reclaimFor('/repo', 5 * GIB)).toBeUndefined();
+    expect(w.reclaimCalls).toEqual([]);
+    await guard.runOnce();
+    // The pre-existing guard (minFreeGb/minFreePercent) is not this switch's to turn off.
+    expect(w.reclaimCalls).toEqual(['a']);
+    expect(retry).not.toHaveBeenCalled();
+  });
+
+  it('automatic reclaim off: the threshold pass also reclaims a refused run, since nothing will retry it', async () => {
+    const error = 'worktree: cannot start — only 1 MB free on the disk holding /repo';
+    const w = world({ runs: [run('refused', 'failed', '2026-01-01T00:00:00Z', { error, finishedAt: '2026-11-18T12:00:00Z' })], sizes: { refused: 2 * GIB }, freeBytes: 0.5 * GIB });
+    await new DiskGuard({ ...w.deps, autoReclaim: async () => false }, 60_000).runOnce();
+    expect(w.reclaimCalls).toEqual(['refused']);
+  });
+
+  it('retries refused tasks after a periodic pass leaves room above the floor, not before', async () => {
+    const w = world({ runs: [run('a', 'done', '2026-01-01T00:00:00Z')], sizes: { a: 6 * GIB }, freeBytes: 0.5 * GIB });
+    const retry = vi.fn(() => 1);
+    const project = { ...(await w.deps.open('p'))!, retryLowDiskRefused: retry };
+    const guard = new DiskGuard({ ...w.deps, open: async () => project }, 60_000);
+    await guard.reclaimFor('/repo', 5 * GIB);
+    expect(retry).not.toHaveBeenCalled();
+    await guard.runOnce();
+    expect(retry).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps the last action across passes that reclaim nothing, and stops its timer', async () => {
     const w = world({ runs: [run('a', 'done', '2026-01-01T00:00:00Z')], sizes: { a: GIB }, freeBytes: 4.5 * GIB });
     const guard = new DiskGuard(w.deps, 60_000);
@@ -196,6 +373,8 @@ describe('DiskGuard', () => {
 
   it('words the warning without a size when none is known', () => {
     expect(diskGuardWarning(undefined)).toBe('Disk almost full — task worktrees could not be reclaimed');
+    expect(diskGuardWarning(undefined, 1)).toBe('Disk almost full — still short after reclaiming 1 task worktree');
+    expect(diskGuardWarning(undefined, 3)).toBe('Disk almost full — still short after reclaiming 3 task worktrees');
   });
 
   it('never rounds a small worktrees total up to a gigabyte it does not hold', () => {

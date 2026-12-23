@@ -421,8 +421,9 @@ export interface UiAskRequestedEvent {
   /** What the card would publish; absent on an ordinary question. */
   preview?: UiAskPreview;
   /** Who asks: absent = the agent (a `CEZ:ASK` marker); `'workflow'` = a graph gate or
-   *  question node (spec 2026-09-30-workflow-node-editor) — the card says so. */
-  source?: 'workflow';
+   *  question node (spec 2026-09-30-workflow-node-editor) — the card says so; `'permission'` = a
+   *  backend's own permission prompt, which only the user answers (never relayed to a manager). */
+  source?: 'workflow' | 'permission';
 }
 
 /**

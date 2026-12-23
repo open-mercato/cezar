@@ -1,11 +1,12 @@
 import { deriveTaskState, localTimeZone } from '@open-mercato/cezar-contract';
 import { jobIsScheduled, jobScheduleIssue, scheduledJobBase, scheduledJobDueAt, scheduledJobRunsBetween, stampScheduledSince } from './job-schedule.ts';
-import type { ManagerPrWatch, ManagerPrWatchInput, ManagerPrWatchListResponse, ManagerPrWatchRemoveResponse, ManagerPrWatchResponse, PrWatchCondition, TaskNotifyInput, TaskNotifyKind, GithubMergeInput, GithubMergeMethod, GithubMergeOutcome, GithubPrMergeState, GithubPrMergeStateResponse, ManagerResolveConflicts, ManagerResolveConflictsInput, ManagerResolveConflictsResponse } from '@open-mercato/cezar-contract';
+import type { ManagerPrWatch, ManagerPrWatchInput, ManagerPrWatchListResponse, ManagerPrWatchRemoveResponse, ManagerPrWatchResponse, PrWatchCondition, TaskNotifyInput, TaskNotifyKind, GithubMergeInput, GithubMergeMethod, GithubMergeOutcome, GithubPrMergeState, GithubPrMergeStateResponse, ManagerResolveConflicts, ManagerResolveConflictsInput, ManagerResolveConflictsResponse, ManagerConnectorFailureCause } from '@open-mercato/cezar-contract';
 import type { ForgeMergeResult } from '../server/forge/types.ts';
 import { PR_WATCH_CONDITIONS } from '@open-mercato/cezar-contract';
 import { newlyHeld, prWatchKey, prWatchViewOf, PrWatchHub, type PrWatchView } from '../pr-watch.ts';
 import { listenPrEvents } from '../pr-watch-events.ts';
 import type { StoredPrWatch } from './store.ts';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
 import { chmodSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, writeFileSync } from 'node:fs';
 import { delimiter, join, resolve } from 'node:path';
@@ -151,10 +152,13 @@ import {
   MANAGER_SHELL_DESCRIPTION,
   MANAGER_BASH_FILTERS,
 } from './bash-policy.ts';
-import { classifyManagerFailure, failureCause, managerFailureMessage, retryPlan, type ManagerFailureKind } from './failure.ts';
+import { blockedBeforeRetry, connectorFailureCause } from './connector-failure.ts';
+import { classifyManagerFailure, failureCause, managerFailureMessage, providerLimitReply, retryPlan, type ManagerFailureKind } from './failure.ts';
 import { placeholderIn, placeholderRefusal, withForwarded, withRecoveredDraftMapping } from './forward.ts';
 import {
   canonicalJson,
+  claudeAiConnectorsLoaded,
+  claudeAiRecentlyAbsent,
   CONNECTOR_UNAVAILABLE,
   connectorAllowRules,
   connectorCallFence,
@@ -164,6 +168,7 @@ import {
   connectorPromptSection,
   connectorToolName,
   hasConnectorGrant,
+  isClaudeAiConnector,
   observeConnectors,
   type ObservedConnectors,
 } from './connectors.ts';
@@ -185,8 +190,9 @@ import { ExistingWorkChat } from './existing-work-chat.ts';
 import { cachedGoalPrContext, loadGoalPrContext } from './goal-prs.ts';
 import { effectiveMergeProposals, goalRunRefs, resolveGoalTasks } from './routines.ts';
 import { claudeAutoMemory, memoryCompaction, memoryResponse, persistMemoryResult, readMemory, removeMemoryEntry, renderMemory, setMemoryEntry, writeMemory, type MemoryFile } from './memory.ts';
-import { buildSnapshot, findRun, gateAttention, settledKey, openTaskAskId, prTie, runPrNumber, taskDetailRows, taskEventOf, type ManagerGithubFacts, type ManagerProjectSource, type TaskEvent } from './snapshot.ts';
-import { askWithTaskDrafts, isReviewQuestion, taskDraftReference, type DraftsSource } from '../runs/task-drafts.ts';
+import { buildSnapshot, findRun, gateAttention, settledKey, openTaskAsk, openTaskAskId, prTie, runPrNumber, taskDetailRows, taskEventOf, type ManagerGithubFacts, type ManagerProjectSource, type TaskEvent } from './snapshot.ts';
+import { isUnmarkedWait } from '../workflows/unmarked-turn.ts';
+import { askWithTaskDrafts, isReviewQuestion, prDraftReference, taskDraftReference, type DraftsSource } from '../runs/task-drafts.ts';
 import {
   ageLabel,
   cardHeaders,
@@ -244,6 +250,8 @@ export interface ManagerEngineDeps {
   /** Every project this cockpit can see, read without building contexts. */
   projects: () => Promise<ManagerProjectSource[]>;
   github: ManagerGithubFacts;
+  /** A followed task waits on prose alone: raise its question card (`RunManager.surfaceUnmarkedWaits`). True when one was raised. */
+  surfaceUnmarkedWait?: (projectId: string, runId: string) => boolean;
   workPullRequest?: (root: string, number: number) => Promise<WorkPr | undefined>;
   defaultRunner: () => Promise<RunnerId>;
   /** Why this account cannot be picked, as `POST /runs` would say it. */
@@ -265,6 +273,8 @@ export interface ManagerEngineDeps {
    *  settings filter on (spec 2026-11-20-phone-notifications-inbox); no text reaches a push. */
   pushSignal?: (managerId: string, kind: AttentionKind) => void;
   runnerFor?: (runner: RunnerId) => AgentRunner;
+  /** Pause before asking again while claude.ai connectors load; tests shorten it. */
+  connectorLoadWaitMs?: number;
   /** Usage telemetry (docs/telemetry.md); absent sends nothing. Consent is the sender's to check. */
   telemetry?: ManagerTelemetry;
   now?: () => number;
@@ -301,7 +311,10 @@ interface ChainOutcome {
   ref?: ManagerAgentRef;
   /** Every row is out of usage limits: the turn waits until the first of them resets. */
   exhaustedUntil?: Date;
+  usageLimit?: ManagerUsageLimit;
 }
+
+type ManagerUsageLimit = NonNullable<Extract<ManagerMessage, { kind: 'assistant' }>['usageLimit']>;
 
 /** A row's identity for holds and the chat; resolved once per turn. */
 interface RowInfo {
@@ -380,6 +393,8 @@ const NOTE_MARK = '\nIts note:\n';
 const followupHeadline = (entry: string): string => entry.split(FINAL_MESSAGE_MARK)[0]!.split(NOTE_MARK)[0] ?? entry;
 /** At most this many events owed a follow-up turn per followed task per window; past it, cards and notes only. */
 const FOLLOWUP_TURNS_PER_TASK = 5;
+/** Waits per follow whose follow-up turn was queued: a task holds one wait at a time. */
+const HANDED_OFF_LIMIT = 10;
 const FOLLOWUP_TURN_WINDOW_MS = 60 * 60_000;
 /** At most this many `cez task notify` cards (and turns) per followed task per window; past it they are dropped. */
 const NOTIFY_TURNS_PER_TASK = 12;
@@ -445,6 +460,8 @@ type MergeAttempt = {
   baseRef?: string;
   headSha?: string;
   conflicting?: boolean;
+  /** A connector call that could not run, and why: the card offers the fix and a Retry. */
+  connectorCause?: ManagerConnectorFailureCause;
 };
 type PendingSiblingRecheck = {
   key: string;
@@ -474,6 +491,10 @@ const withoutHeard = (pending: PendingFollowup[], heard: PendingFollowup[]): Pen
 };
 
 const followKey = (projectId: string, runId: string): string => `${projectId}/${runId}`;
+/** The one reading of "a manager follows this task or its dispatch root", for `followsTask` and `deliverFollowed` alike. */
+const followsIn = (follows: Record<string, unknown>, projectId: string, runId: string, rootRunId?: string): boolean =>
+  follows[followKey(projectId, runId)] !== undefined
+  || (rootRunId !== undefined && follows[followKey(projectId, rootRunId)] !== undefined);
 const prWatchHubKey = (projectId: string, pr: number): string => `${projectId}#${pr}`;
 
 /** A `cez task notify` card's bold line, per kind. */
@@ -562,7 +583,7 @@ function goalContextOf(goal: Goal, tasks?: readonly GoalTaskEntry[]): NonNullabl
 const plural = (count: number, one: string, many = `${one}s`): string => `${count} ${count === 1 ? one : many}`;
 
 type QueueItem =
-  | { kind: 'chat'; goalId?: string; text: string; images: ContentBlock[]; paths: string[]; messageIds: string[]; held?: true; seeded?: true }
+  | { kind: 'chat'; goalId?: string; text: string; images: ContentBlock[]; paths: string[]; messageIds: string[]; held?: true; seeded?: true; replay?: true; probeEstimatedHold?: true }
   | { kind: 'watch'; forced: boolean }
   /** `manual`: queued by Run now, so its reply reads as a by-hand run. */
   | { kind: 'job'; jobId: string; manual?: boolean }
@@ -574,6 +595,10 @@ type QueueItem =
 interface ActiveTurn {
   /** A held chat replayed after a usage limit: automatic, like a follow-up or a job. */
   replay?: boolean;
+  /** A new user message may try one account whose reset time was only estimated. */
+  probeEstimatedHold?: true;
+  /** A follow-up to cards the chat already shows: its goal line reads quietly (`followUpGoalIds`). */
+  followUp?: boolean;
   sourceTasks?: ReturnType<typeof taskSources>;
   jobStartedTasks?: ReturnType<typeof taskSources>;
   /** Tasks filed under `goalId` during this turn: attached to the assistant reply as live chips. */
@@ -723,8 +748,14 @@ const CONNECTORS_CLAUDE_ONLY = 'Only a Claude Code manager can use connectors: C
 /** A probe needs only Claude's `system/init`; an approved call gets one tool call's worth of time. */
 const CONNECTOR_PROBE_LIMIT_MS = 60_000;
 const CONNECTOR_CALL_LIMIT_MS = 5 * 60_000;
+/** claude.ai connectors arrived 2–9 s after a session started (Claude Code 2.1.353). */
+const CONNECTOR_LOAD_WAIT_MS = 5_000;
+const CONNECTOR_LOAD_RETRIES = 2;
+const PROBE_PROMPT = 'Reply with OK.';
 
 type ConnectorCall = Extract<ManagerActionRequest, { type: 'connector-call' }>;
+type ConnectorCard = Extract<ManagerMessage, { kind: 'action' }> & { action: ConnectorCall };
+const connectorUnavailableText = (name: string): string => `${name} is temporarily unavailable. Try again when it reconnects.`;
 type SplitAction = Extract<ManagerActionRequest, { type: 'split' }>;
 type GoalProposalAction = Extract<ManagerActionRequest, { type: 'goal-proposal' }>;
 type HandoffAction = Extract<ManagerActionRequest, { type: 'handoff' }>;
@@ -734,6 +765,7 @@ const SPLIT_TASK_WINDOW_MS = 7 * 24 * 60 * 60_000;
 const SPLIT_TASKS_CHECKED = 5;
 const JOB_RUN_FROM_TURN = 'a job or watch turn cannot run a job: jobs triggering jobs would spend tokens with nobody watching. Say it is worth running and let the user click Run now.';
 const TURN_ENDED = 'this manager turn has ended: a call from it no longer acts.';
+const JOB_RUN_FROM_ROUTINE = 'a routine\'s task cannot run a job: jobs triggering jobs would spend tokens with nobody watching. Say it is worth running and let the user click Run now.';
 const WATCH_IN_PROGRESS = 'a watch check is running: try again in a moment';
 const RUN_DURING_JOB = 'another job is running: try again in a moment';
 const WATCH_REFUSAL = 'A watch check is read-only: it may ask the user to act, it may not act. Say what you would do and let the user ask for it.';
@@ -833,7 +865,7 @@ function chatAskCards(messages: readonly ManagerMessage[], base: Omit<ManagerAsk
 }
 
 /** Claude prints its limit as the reply and exits 1: only a short, tool-free reply is read as one. */
-const LIMIT_REPLY_MAX = 500;
+const stripProviderLimit = (text: string): string => providerLimitReply(text) ? '' : text;
 
 type TurnOutcome = 'heard' | 'failed' | 'limited';
 
@@ -954,6 +986,11 @@ function lastAssistantText(root: string, runId: string): string | undefined {
 
 export class ManagerEngine {
   private readonly runtimes = new Map<string, Runtime>();
+  /** Routine tasks' tokens (`routineToken`): token → its manager and whether its run is still live. */
+  private readonly routineTokens = new Map<string, { managerId: string; live: () => boolean }>();
+  private readonly routineTokenOfRun = new Map<string, string>();
+  /** The turn token of the HTTP call being served (`withRequestToken`), for checks deep in a tool. */
+  private readonly requestToken = new AsyncLocalStorage<{ token: string | undefined; served: boolean }>();
   private readonly leases = new Map<string, () => void>();
   private readonly settling = new Set<Promise<unknown>>();
   private timer?: NodeJS.Timeout;
@@ -1143,7 +1180,9 @@ export class ManagerEngine {
         this.publish(id, { ...message, status: 'pending', mergeError: { reason, at: this.iso() } }, true);
         this.mergeLine(id, message, `Couldn’t confirm the merge of #${message.action.number}: ${reason}`);
       } else if (message.kind === 'action' && message.status === 'running') {
-        this.publish(id, { ...message, status: 'failed', result: 'cezar restarted before this finished. Check it before trying again.' }, true);
+        // A connector retry cut off mid-call may have run: no one-click Retry, the user checks first.
+        const { connectorCall: _retry, ...settled } = message;
+        this.publish(id, { ...settled, status: 'failed', result: 'cezar restarted before this finished. Check it before trying again.' }, true);
       }
     }
     if (!answering && messages.at(-1)?.kind === 'user') this.addNotice(id, 'cezar restarted before answering this. Send it again if you still need it.');
@@ -1279,14 +1318,21 @@ export class ManagerEngine {
     const newestFirst = [...messages].reverse();
     const lastTalk = newestFirst.find((message) => message.kind !== 'action' && (message.kind !== 'assistant' || message.text));
     const lastAssistant = newestFirst.find((message) => message.kind === 'assistant');
-    const working = runtime?.active?.started === true || (runtime?.queue.length ?? 0) > 0;
+    // A queued follow-up is not work yet: a restart gate or another thread's turn can hold it for minutes,
+    // and its card is already in the chat. It counts once it runs.
+    const queued = (runtime?.queue ?? []).filter((item) => item.kind !== 'followup');
+    const working = runtime?.active?.started === true || queued.length > 0;
     const workingGoalIds = new Set<string>();
-    if (runtime?.active?.goalId && (runtime.active.started || runtime.active.kind === 'chat')) {
-      workingGoalIds.add(runtime.active.goalId);
+    const followUpGoalIds = new Set<string>();
+    const active = runtime?.active;
+    if (active?.goalId && (active.started || active.kind === 'chat')) {
+      workingGoalIds.add(active.goalId);
+      if (active.followUp) followUpGoalIds.add(active.goalId);
     }
-    for (const item of runtime?.queue ?? []) {
-      if ((item.kind === 'chat' || item.kind === 'followup') && item.goalId) {
+    for (const item of queued) {
+      if (item.kind === 'chat' && item.goalId) {
         workingGoalIds.add(item.goalId);
+        followUpGoalIds.delete(item.goalId);
       }
     }
     const preview = lastTalk && 'text' in lastTalk
@@ -1301,6 +1347,7 @@ export class ManagerEngine {
       ...manager,
       status: working ? 'working' : lastAssistant?.kind === 'assistant' && lastAssistant.error ? 'error' : 'idle',
       ...(workingGoalIds.size > 0 ? { workingGoalIds: [...workingGoalIds] } : {}),
+      ...(followUpGoalIds.size > 0 ? { followUpGoalIds: [...followUpGoalIds] } : {}),
       connectedProjectIds: (await this.sources(manager, projects)).map((source) => source.id),
       ...(last ? { lastActivityAt: last.at } : {}),
       ...(preview ? { preview } : {}),
@@ -1586,7 +1633,22 @@ export class ManagerEngine {
     if (!updated) return { error: 'manager not found', status: 404 };
     if (input.clearBashDenials) this.deps.store.updateState(id, (state) => ({ ...state, bashDenials: [] }));
     // Editing the chain, or "Switch back now", answers with #1 from the next turn.
-    if (input.switchToPrimary || chainChanged(current, updated)) this.resetChain(id, updated, input.switchToPrimary === true);
+    if (input.switchToPrimary || chainChanged(current, updated)) {
+      this.resetChain(id, updated, input.switchToPrimary === true);
+      // Older single-account holds have no row entry. Keep the old account held when adding a backup.
+      const resume = this.deps.store.state(id).resume;
+      if (!hasChain(current) && hasChain(updated) && resume && msOf(resume.at) > this.now()) {
+        const info = await this.rowInfo(chainOf(current)[0]!);
+        this.updateChain(id, (chain) => ({
+          ...chain,
+          holds: { ...chain.holds, [info.key]: { reason: 'usage-limit', until: resume.at, accountKey: info.accountKey } },
+        }));
+      }
+      if ((resume?.chat || resume?.goalChats?.length) && (hasChain(updated) || current.runner !== updated.runner || current.agentProfile !== updated.agentProfile)) {
+        const infos = await Promise.all(chainOf(updated).map((row) => this.rowInfo(row)));
+        if (infos.some((info) => !this.rowHold(id, info, this.now()))) this.liftResume(id);
+      }
+    }
     if (input.active !== undefined && this.applyActivity(id, input.active, input.catchUp === true)) updated = this.deps.store.get(id) ?? updated;
     // "Use another account" (spec 2026-11-18-inline-account-reconnect): the chat turn the old login
     // failed re-runs on the new one, in a fresh session (the session key follows the account).
@@ -1643,6 +1705,11 @@ export class ManagerEngine {
         ...state,
         notes: [...state.notes, ...state.followups.map((entry) => followupHeadline(entry.line))].slice(-20),
         followups: [],
+      }));
+      // An inactive manager handles no wait: each goes back to For you, and reactivating does not hide it again.
+      store.updateState(id, (state) => (Object.values(state.follows).every((follow) => !follow.handedOff) ? state : {
+        ...state,
+        follows: Object.fromEntries(Object.entries(state.follows).map(([key, { handedOff: _handedOff, ...follow }]) => [key, follow])),
       }));
       this.pushedAttention.delete(id);
       this.addActivityNotice(id, 'Deactivated by you', { change: 'deactivated' });
@@ -1893,15 +1960,7 @@ export class ManagerEngine {
     const images: ContentBlock[] = attachments.flatMap((attachment) => (isImageMediaType(attachment.mediaType)
       ? [{ type: 'image' as const, source: { type: 'base64' as const, media_type: attachment.mediaType, data: attachment.data } }]
       : []));
-    const item: QueueItem = { kind: 'chat', text: opts.reviewResultInstruction ? `${opts.reviewResultInstruction}\n\n${turnText}` : turnText, images, paths: files.map((file) => file.path), messageIds: [messageId], ...(opts.hold ? { held: true as const } : {}) };
-    // A message typed while a limit holds carries the one waiting for it, and runs now.
-    const pending = this.deps.store.state(id).resume?.chat;
-    if (pending) {
-      this.clearResume(id, true, true);
-      item.text = [pending.text, opts.reviewResultInstruction ? item.text : turnText].filter(Boolean).join('\n\n');
-      item.paths = [...pending.paths, ...item.paths];
-      item.messageIds = [...pending.messageIds, ...item.messageIds];
-    }
+    const item: QueueItem = { kind: 'chat', text: opts.reviewResultInstruction ? `${opts.reviewResultInstruction}\n\n${turnText}` : turnText, images, paths: files.map((file) => file.path), messageIds: [messageId], probeEstimatedHold: true, ...(opts.hold ? { held: true as const } : {}) };
     this.enqueue(id, item);
     return true;
   }
@@ -1954,7 +2013,7 @@ export class ManagerEngine {
       ? [{ type: 'image' as const, source: { type: 'base64' as const, media_type: attachment.mediaType, data: attachment.data } }]
       : []));
     const turnText = [reviewResultInstruction, text, taskDefaultsNote(taskDefaults)].filter(Boolean).join('\n\n');
-    this.enqueue(id, { kind: 'chat', goalId, text: turnText, images, paths: files.map((file) => file.path), messageIds: [messageId], ...(hold ? { held: true as const } : {}), ...(seeded ? { seeded: true as const } : {}) });
+    this.enqueue(id, { kind: 'chat', goalId, text: turnText, images, paths: files.map((file) => file.path), messageIds: [messageId], ...(hold ? { held: true as const } : {}), ...(seeded ? { seeded: true as const } : { probeEstimatedHold: true as const }) });
     return written;
   }
 
@@ -2061,28 +2120,26 @@ export class ManagerEngine {
     const resume = store.state(id).resume;
     if (!resume) return;
     const goalMessages = resume.goalMessages ?? [];
-    const kept = keepGoalHints && goalMessages.length > 0 ? { goalMessages } : {};
+    const kept = keepGoalHints ? { goalMessages, goalChats: resume.goalChats } : {};
     store.updateState(id, (state) => ({ ...state, resume: keepWindow ? { at: resume.at, messageIds: [], ...kept } : undefined }));
     for (const message of store.messages(id)) {
       if (message.kind !== 'assistant' || !resume.messageIds.includes(message.id) || !message.resumeAt) continue;
       const { resumeAt: _resumeAt, ...rest } = message;
-      this.publish(id, rest, true);
+      this.publish(id, { ...rest, text: stripProviderLimit(rest.text), usageLimit: rest.usageLimit ?? { accounts: [] } }, true);
     }
     if (keepGoalHints) return;
     for (const { goalId, messageId } of goalMessages) {
       const message = this.deps.goalsStore?.message(id, goalId, messageId);
       if (message?.kind !== 'assistant' || !message.resumeAt) continue;
       const { resumeAt: _resumeAt, ...rest } = message;
-      this.publishGoal(id, goalId, rest, true);
+      this.publishGoal(id, goalId, { ...rest, text: stripProviderLimit(rest.text), usageLimit: rest.usageLimit ?? { accounts: [] } }, true);
     }
   }
 
   /** The reset of a usage limit that ended this turn, when the provider named one (spec 2026-08-03-auto-resume-after-usage-limit). */
   private usageLimit(result: DriveResult, turn: ActiveTurn): Date | undefined {
-    if (!result.error || turn.stopped || turn.timedOut || this.deps.autoResume?.() === false) return undefined;
-    const now = this.now();
-    const quiet = result.commands.length === 0 && result.text.length <= LIMIT_REPLY_MAX;
-    return (parseUsageLimit(result.error, now) ?? (quiet ? parseUsageLimit(result.text, now) : null))?.resetAt;
+    if (turn.stopped || turn.timedOut || this.deps.autoResume?.() === false) return undefined;
+    return parseUsageLimit(result.error, this.now())?.resetAt;
   }
 
   /**
@@ -2111,13 +2168,17 @@ export class ManagerEngine {
     this.deps.store.updateState(id, (state) => {
       const prior = state.resume;
       const at = prior && msOf(prior.at) > resetAt.getTime() ? prior.at : resetAt.toISOString();
+      const goalChats = prior?.goalChats ?? [];
+      const pending = goalId ? goalChats.find((entry) => entry.goalId === goalId) : prior?.chat;
       const merged = chat
         ? {
-            text: [prior?.chat?.text, chat.text].filter(Boolean).join('\n\n'),
-            paths: [...(prior?.chat?.paths ?? []), ...chat.paths],
-            messageIds: [...(prior?.chat?.messageIds ?? []), ...chat.messageIds],
+            text: [pending?.text, chat.text].filter(Boolean).join('\n\n'),
+            paths: [...(pending?.paths ?? []), ...chat.paths],
+            messageIds: [...(pending?.messageIds ?? []), ...chat.messageIds],
           }
-        : prior?.chat;
+        : pending;
+      const nextGoalChats = goalId && merged ? [...goalChats.filter((entry) => entry.goalId !== goalId), { ...merged, goalId }] : goalChats;
+      const mainChat = goalId ? prior?.chat : merged;
       const goalMessages = [...(prior?.goalMessages ?? []).filter((entry) => entry.messageId !== messageId), ...(goalId ? [{ goalId, messageId }] : [])];
       return {
         ...state,
@@ -2125,7 +2186,8 @@ export class ManagerEngine {
           at,
           messageIds: goalId ? prior?.messageIds ?? [] : [...new Set([...(prior?.messageIds ?? []), messageId])],
           ...(goalMessages.length > 0 ? { goalMessages } : {}),
-          ...(merged ? { chat: merged } : {}),
+          ...(mainChat ? { chat: mainChat } : {}),
+          ...(nextGoalChats.length ? { goalChats: nextGoalChats } : {}),
         },
       };
     });
@@ -2216,6 +2278,8 @@ export class ManagerEngine {
         images: chats.flatMap((item) => item.images),
         paths: chats.flatMap((item) => item.paths),
         messageIds: chats.flatMap((item) => item.messageIds),
+        ...(chats.every((item) => item.replay) ? { replay: true as const } : {}),
+        ...(chats.some((item) => item.probeEstimatedHold) ? { probeEstimatedHold: true as const } : {}),
         ...(seeded ? { seeded: true as const } : {}),
       };
     }
@@ -2273,6 +2337,7 @@ export class ManagerEngine {
     const turn: ActiveTurn = {
       // A follow-up acts like a chat turn, in the chat's session: it may start and steer tasks.
       kind: item.kind === 'resume' || item.kind === 'followup' ? 'chat' : item.kind,
+      ...(item.kind === 'followup' ? { followUp: true } : {}),
       ...((item.kind === 'chat' || item.kind === 'followup') && item.goalId ? { goalId: item.goalId } : {}),
       ...(item.kind === 'job' ? { jobId: item.jobId, ...(item.manual ? { manual: true } : {}) } : {}),
       token: randomUUID(),
@@ -2340,11 +2405,12 @@ export class ManagerEngine {
       const resume = store.state(id).resume;
       if (!resume || msOf(resume.at) > this.now()) return;
       this.clearResume(id, false);
-      if (!resume.chat) return;
       // Pasted images are not kept as blocks; their saved paths still reach the prompt.
-      item = { kind: 'chat', ...resume.chat, images: [] };
-      turn.messageIds = item.messageIds;
-      turn.replay = true;
+      const chats = [...(resume.chat ? [resume.chat] : []), ...(resume.goalChats ?? []).filter(({ goalId }) => this.deps.goalsStore?.get(id, goalId))];
+      const [first, ...rest] = chats;
+      if (!first) return;
+      for (const chat of rest) this.enqueue(id, { kind: 'chat', ...chat, images: [], replay: true });
+      item = { kind: 'chat', ...first, images: [], replay: true };
     }
     if (item.kind === 'watch') {
       // Stamped first: a snapshot that throws must wait for the next tick, not retry in a loop.
@@ -2372,6 +2438,27 @@ export class ManagerEngine {
       return;
     }
     if (item.kind === 'chat') {
+      turn.replay = item.replay;
+      turn.probeEstimatedHold = item.probeEstimatedHold;
+      const resume = store.state(id).resume;
+      const goalId = item.goalId;
+      const pending = goalId ? resume?.goalChats?.find((entry) => entry.goalId === goalId) : resume?.chat;
+      if (pending) {
+        if (goalId) {
+          store.updateState(id, (state) => state.resume ? {
+            ...state, resume: { ...state.resume, goalChats: state.resume.goalChats?.filter((entry) => entry.goalId !== goalId) },
+          } : state);
+        } else {
+          this.clearResume(id, true, true);
+        }
+        item = {
+          ...item,
+          text: [pending.text, item.text].filter(Boolean).join('\n\n'),
+          paths: [...pending.paths, ...item.paths],
+          messageIds: [...pending.messageIds, ...item.messageIds],
+        };
+      }
+      turn.messageIds = item.messageIds;
       if (item.goalId) {
         const goal = this.deps.goalsStore?.get(id, item.goalId);
         if (!goal) return;
@@ -2511,7 +2598,7 @@ export class ManagerEngine {
         const { output: _output, ...rest } = command;
         return rest;
       });
-      const text = judged(turn.publication.redactText(latest.text)).text.replace(STREAMING_ASK, '').trim();
+      const text = judged(stripProviderLimit(turn.publication.redactText(latest.text))).text.replace(STREAMING_ASK, '').trim();
       // Diffed after redaction: a secret completing mid-stream rewrites the prefix, a full frame.
       const live = setLiveTurnMessage({ ...base, text, commands, streaming: true });
       if (live.kind !== 'assistant' || sent.kind !== 'assistant') return;
@@ -2608,11 +2695,14 @@ export class ManagerEngine {
       ...(routine?.followUps.length && !result.error && !turn.stopped ? { routineFollowUps: routine.followUps } : {}),
       ...(turn.timedOut ? { error: TURN_LIMIT_ERROR } : turn.stopped ? { stopped: true } : {}),
       ...(resetAt ? { resumeAt: resetAt.toISOString() } : failed ? { error: failed } : {}),
+      ...(chain.usageLimit ? { usageLimit: chain.usageLimit } : {}),
+      ...(!result.error && !turn.stopped && turn.messageIds?.length ? { replyTo: turn.messageIds } : {}),
       ...(authFailure ? { authFailure } : {}),
       ...(this.deps.costVisible() && result.costUsd > 0 ? { costUsd: result.costUsd } : {}),
     }, true);
     turn.replied = true;
     turn.replyMessage = undefined;
+    this.notifyUsageLimit(id, final, chain);
     const limitOnly = resetAt && result.commands.length === 0
       ? { messageId: final.id, ...(goalId ? { goalId } : {}), ...(chat ? { chat: chat.messageIds } : {}) }
       : undefined;
@@ -2633,7 +2723,7 @@ export class ManagerEngine {
       this.closeMarked(id, judgement.closes, final.id, goalId);
       // The limit is the manager's, not the thread's: hold follow-ups, watches and jobs until the reset.
       if (resetAt) {
-        this.armResume(id, resetAt, base.id, undefined, goalId);
+        this.armResume(id, resetAt, base.id, chat, goalId);
         return 'limited';
       }
       // A goal turn that got through proves the limit lifted: replay what the main chat was holding now.
@@ -2644,7 +2734,10 @@ export class ManagerEngine {
     if (body && !goalId) this.alert(id, base, body, judgement.important ? 'message' : 'question');
     const heard = !result.error && !turn.stopped;
     // A turn that got through proves the limit lifted (or the account changed).
-    if (!goalId && heard && kind === 'chat') this.clearResume(id, false);
+    if (!goalId && heard && kind === 'chat') {
+      if (store.state(id).resume?.goalChats?.length) this.liftResume(id);
+      else this.clearResume(id, false);
+    }
     return heard ? 'heard' : 'failed';
   }
 
@@ -2667,7 +2760,8 @@ export class ManagerEngine {
     const text = input.outcome === 'success'
       ? `${input.text?.trim() || `**${input.automationName}** finished without a final message.`}\n\n${card}`
       : `${failure}\n\n${card}`;
-    const headline = input.outcome === 'failure' ? `${input.automationName} failed${reason ? `: ${reason}` : ''}`.slice(0, HEADLINE_LIMIT) : undefined;
+    // The reason is already one capped line; cutting it again at HEADLINE_LIMIT broke it mid-ref.
+    const headline = input.outcome === 'failure' ? `${input.automationName} failed${reason ? `: ${reason}` : ''}` : undefined;
     this.postDirect(id, {
       messageId,
       turn: 'job',
@@ -2710,13 +2804,14 @@ export class ManagerEngine {
     const name = `**${input.automationName}**`;
     const reason = input.reason?.split('\n').find((line) => line.trim())?.trim().slice(0, REPORT_REASON_LIMIT);
     const summary = condenseRunText(input.text);
+    const asks = input.outcome === 'success' && runAsksForAction(input.text);
     const body = input.outcome === 'success'
       ? (summary ? `${name}\n${summary}` : `${name} finished without a final message.`)
       : input.outcome === 'cancelled'
         ? `${name} was cancelled.`
         : `${name} failed${reason ? `: ${reason}` : '.'}${input.resumesAt ? `\nIt resumes on its own at ${input.resumesAt}.` : ''}`;
     const headline = input.outcome === 'success' ? undefined
-      : `${input.automationName} ${input.outcome === 'cancelled' ? 'was cancelled' : `failed${reason ? `: ${reason}` : ''}`}`.slice(0, HEADLINE_LIMIT);
+      : `${input.automationName} ${input.outcome === 'cancelled' ? 'was cancelled' : `failed${reason ? `: ${reason}` : ''}`}`;
     this.publishGoal(id, goal.id, {
       id: messageId,
       seq: goalsStore.nextSeq(id, goal.id),
@@ -2724,7 +2819,7 @@ export class ManagerEngine {
       kind: 'assistant',
       turn: 'job',
       jobName: input.automationName,
-      automationReport: { projectId: input.projectId, automationId: input.automationId, runId: input.runId, outcome: input.outcome === 'success' ? 'success' : 'failure' },
+      automationReport: { projectId: input.projectId, automationId: input.automationId, runId: input.runId, outcome: input.outcome === 'success' ? 'success' : 'failure', ...(asks ? { asks: true } : {}) },
       text: `${body}\n\n${card}`,
       streaming: false,
       commands: [],
@@ -2734,12 +2829,13 @@ export class ManagerEngine {
     this.emitChange(id);
     // The task follow-up's brakes (#2616 review): a cancel is the user's doing, an auto-resume reports again,
     // followUp off or an inactive manager buys no turn, and one routine gets at most FOLLOWUP_TURNS_PER_TASK an hour.
-    const wantsTurn = input.outcome === 'failure' ? !input.resumesAt : input.outcome === 'success' && runAsksForAction(input.text);
+    const wantsTurn = input.outcome === 'failure' ? !input.resumesAt : asks;
     if (wantsTurn && manager.followUp !== false && !this.inactive(id) && this.takeGoalRoutineTurn(`${id}/${goal.id}/${input.projectId}/${input.automationId}`)) {
       const what = input.outcome === 'success' ? 'finished and asks for something' : input.outcome === 'cancelled' ? 'was cancelled' : 'failed';
       const detail = input.outcome === 'failure' && reason ? `\nReason: ${reason}` : '';
       const last = input.text ? `\nIts final message:\n${input.text.slice(0, FOLLOWUP_EXCERPT_LIMIT)}` : '';
-      // No message ids: the user typed nothing, cezar posted the summary above already.
+      // No message ids: the user typed nothing. The report above stays a full message (a failure, or `asks`),
+      // never folded into its run's row, so the thread shows what this turn answers.
       this.enqueue(id, {
         kind: 'chat',
         goalId: goal.id,
@@ -3038,9 +3134,11 @@ export class ManagerEngine {
         ask = original;
       }
     }
-    if (!isReviewPreview(ask.preview) && !taskDraftReference(ask)) return ask;
+    if (!isReviewPreview(ask.preview) && !taskDraftReference(ask) && prDraftReference(ask) === undefined) return ask;
     try {
-      return await askWithTaskDrafts(ask, draftsSources(await this.sources(manager)));
+      // Stored: the lookup's verdict is read-time only.
+      const { draftsLookup: _verdict, ...stored } = await askWithTaskDrafts(ask, draftsSources(await this.sources(manager)));
+      return stored;
     } catch {
       return ask;
     }
@@ -3054,7 +3152,7 @@ export class ManagerEngine {
       && message.askClosed?.reason === 'expired' && /^Task finished(?:, ready for review)?$/.test(message.askClosed.detail ?? '')
       && !message.ask.about?.some((ref) => 'task' in ref && ref.ask);
     const needsDrafts = (message: ManagerMessage): message is AskMessage =>
-      (openAsk(message) && !message.streaming && !message.reviewPublishReceipt && (taskDraftReference(message.ask) !== undefined
+      (openAsk(message) && !message.streaming && !message.reviewPublishReceipt && (taskDraftReference(message.ask) !== undefined || prDraftReference(message.ask) !== undefined
         || isReviewPreview(message.ask.preview))) || expiredReport(message);
     if (!manager || !messages.some(needsDrafts)) return [...messages];
     try {
@@ -3542,16 +3640,17 @@ export class ManagerEngine {
   }
 
   /** `at` bounds what it hears: a follow reports what happens after it, never history. */
-  private recordFollow(id: string, projectId: string, runId: string, at: string, created: boolean): void {
+  private recordFollow(id: string, projectId: string, runId: string, at: string, created: boolean, waitsOnly = false): void {
     if (!this.deps.store.get(id)) return;
     this.deps.store.updateState(id, (state) => {
       const key = followKey(projectId, runId);
       const kept = Object.entries(state.follows).filter(([other]) => other !== key)
         .sort(([, a], [, b]) => msOf(a.at) - msOf(b.at)).slice(-(FOLLOW_LIMIT - 1));
-      // Re-following keeps the entry whole: its `turns` bound must not reset.
+      // Re-following keeps the entry whole: its `turns` bound must not reset. A real follow hears everything.
+      const { waitsOnly: _waitsOnly, ...prior } = state.follows[key] ?? { at };
       return {
         ...state,
-        follows: Object.fromEntries([...kept, [key, { ...state.follows[key], at: state.follows[key]?.at ?? at, ...(created ? { created } : {}) }]]),
+        follows: Object.fromEntries([...kept, [key, { ...prior, at: prior.at ?? at, ...(created ? { created } : {}), ...(waitsOnly ? { waitsOnly } : {}) }]]),
         ...(created ? { created: withCreated(state.created, key, at) } : {}),
       };
     });
@@ -3596,6 +3695,67 @@ export class ManagerEngine {
     }
   }
 
+  /** Whether a manager follows the task or its dispatch root: the run manager then never parks it on prose. */
+  followsTask(projectId: string, runId: string, rootRunId?: string): boolean {
+    if (this.disposed || trialMode()) return false;
+    return this.deps.store.list().some((manager) => {
+      if (!connectedTo(manager, projectId)) return false;
+      const { follows } = this.deps.store.state(manager.id);
+      return followsIn(follows, projectId, runId, rootRunId);
+    });
+  }
+
+  /**
+   * A routine's task waits on someone: the manager it reports to follows it from that wait on, so the
+   * wait reaches the chat with its card and ask id whatever the report mode (unmarked-turn.ts). With no
+   * linked manager, the workspace connected to the project takes it. True when a follow was added.
+   */
+  followRoutineWait(linkedManagerId: string | undefined, projectId: string, run: RunRecord): boolean {
+    if (this.disposed || trialMode()) return false;
+    const linked = linkedManagerId ? this.deps.store.get(linkedManagerId) : undefined;
+    const viaLink = linked !== undefined && connectedTo(linked, projectId);
+    const manager = viaLink ? linked : this.workspaceFor(projectId);
+    if (!manager) return false;
+    if (followsIn(this.deps.store.state(manager.id).follows, projectId, run.id)) return false;
+    const event = taskEventOf(projectId, run);
+    if (event?.state !== 'needs-you') return false;
+    // The linked manager already hears the run's outcome as a routine report, in the mode the user picked.
+    this.recordFollow(manager.id, projectId, run.id, event.at, false, viaLink);
+    return true;
+  }
+
+  /** The workspace a project belongs to: an active one naming it first, then one connected to every project. */
+  private workspaceFor(projectId: string): Manager | undefined {
+    const connected = this.deps.store.list().filter((manager) => connectedTo(manager, projectId));
+    const rank = (manager: Manager) => (this.inactive(manager.id) ? 2 : 0) + (manager.projects === 'all' ? 1 : 0);
+    return [...connected].sort((a, b) => rank(a) - rank(b))[0];
+  }
+
+  /**
+   * Whether this task's current wait was handed to a manager: a follow-up turn was queued for that very
+   * wait (`handedOff`). Only then is a wait that asks nothing off For you, the badge and push; a wait no
+   * turn took stays the user's, whatever the gates say later.
+   */
+  managerHandlesWait(projectId: string, run: RunRecord): boolean {
+    if (this.disposed || trialMode()) return false;
+    const event = taskEventOf(projectId, run);
+    if (event?.state !== 'needs-you') return false;
+    const rootId = run.dispatch?.parentRunId ? run.dispatch.rootRunId : run.id;
+    return this.deps.store.list().some((manager) => {
+      if (!connectedTo(manager, projectId)) return false;
+      const { follows } = this.deps.store.state(manager.id);
+      return [followKey(projectId, run.id), followKey(projectId, rootId)].some((key) => follows[key]?.handedOff?.includes(event.ledger) === true);
+    });
+  }
+
+  /** The gates `postTaskEvent` applies before it queues a follow-up turn (cancel and auto-resume aside). */
+  private followUpOpen(manager: Manager, follow: string): boolean {
+    if (manager.followUp === false || this.inactive(manager.id)) return false;
+    const now = this.now();
+    const recent = (this.deps.store.state(manager.id).follows[follow]?.turns ?? []).filter((at) => now - msOf(at) < FOLLOWUP_TURN_WINDOW_MS);
+    return recent.length < FOLLOWUP_TURNS_PER_TASK;
+  }
+
   /** A dispatched child reaches its root's followers only when it needs the user; a follow of the child itself hears all of it. */
   private deliverFollowed(projectId: string, dataDir: string, runs: RunRecord[], getRun: (runId: string) => RunRecord | undefined, only?: string): void {
     // A trial's tasks are mock runs: their events must not wake a manager (TRY-ON-MY-DATA.md).
@@ -3610,12 +3770,17 @@ export class ManagerEngine {
       const event = taskEventOf(projectId, run);
       if (!event) continue;
       const rootId = run.dispatch?.parentRunId ? run.dispatch.rootRunId : run.id;
+      // A wait on prose has nothing to relay: the task raises a card first, and that change reports
+      // (with the ask id) through this same path. Older waits than the follow surface too.
+      const followed = followers.some(({ follows }) => followsIn(follows, projectId, run.id, rootId));
+      if (followed && isUnmarkedWait(run) && this.deps.surfaceUnmarkedWait?.(projectId, run.id)) continue;
       for (const { manager, follows } of followers) {
-        const key = follows[followKey(projectId, run.id)]
+        const key = followsIn(follows, projectId, run.id)
           ? followKey(projectId, run.id)
           : rootId !== run.id && event.state === 'needs-you' ? followKey(projectId, rootId) : undefined;
         const follow = key ? follows[key] : undefined;
         if (!key || !follow || msOf(event.at) < msOf(follow.at)) continue;
+        if (follow.waitsOnly && event.state !== 'needs-you') continue;
         try {
           this.postTaskEvent(manager, projectId, dataDir, run, event, key, rootId !== run.id ? getRun(rootId) ?? { id: rootId } : undefined);
         } catch (error) {
@@ -3654,21 +3819,31 @@ export class ManagerEngine {
     const detail = firstLine(event.detail, REPORT_REASON_LIMIT);
     const resumes = event.state === 'failed' && run.autoResumeAt ? resumeLabel(run.autoResumeAt, undefined) : undefined;
     const under = root ? ` (dispatched under "${root.titleSummary ?? root.title ?? root.id}")` : '';
-    // A wait with no question is a turn that ended: its last message is what the user answers.
-    const why = detail ?? (event.state === 'needs-you' ? 'waiting for your reply' : undefined);
-    const state = `${TASK_STATE_LINE[event.state]}${under}${why ? `: ${why}` : '.'}${resumes ? ` It resumes on its own at ${resumes}.` : ''}`;
+    // A turn that ended asking nothing is the manager's to settle: a quiet line, never "needs you".
+    // Only when a follow-up turn will really run: otherwise nobody would act on it, and the user must hear.
+    const plainWait = event.state === 'needs-you' && isUnmarkedWait(run) && this.followUpOpen(manager, follow);
+    // A wait asking nothing that no follow-up turn will take: the user hears it, with the reason.
+    const why = detail ?? (event.state === 'needs-you' && !plainWait && isUnmarkedWait(run) ? 'its turn ended without a question, and its manager won\'t follow up.' : undefined);
+    const state = plainWait
+      ? `Waiting${under}: its turn ended without a question for you.`
+      : `${TASK_STATE_LINE[event.state]}${under}${why ? `: ${why}` : '.'}${resumes ? ` It resumes on its own at ${resumes}.` : ''}`;
     const final = event.state === 'done' || event.state === 'review' || event.state === 'needs-you' ? finalAssistantText(dataDir, run.id) : undefined;
     const clipped = final && final.length > TASK_REPORT_TEXT_LIMIT ? `${final.slice(0, TASK_REPORT_TEXT_LIMIT)}…` : final;
-    const important = event.state === 'failed' || event.state === 'needs-you';
+    const important = event.state === 'failed' || (event.state === 'needs-you' && !plainWait);
     const switched = run.agentSwitch?.summary;
     const text = `${card}\n\n**${state}**${switched ? `\n\n${switched}` : ''}${clipped ? `\n\n${clipped}` : ''}`;
     const headline = important ? `${title}: ${TASK_STATE_LINE[event.state].toLowerCase()}${detail ? ` (${detail})` : ''}`.slice(0, HEADLINE_LIMIT) : undefined;
     const taskReport = { projectId, runId: run.id, state: event.state, ...(root ? { rootRunId: root.id } : {}), ...(goal && title ? { title: title.slice(0, 200) } : {}) };
+    // The task's own question card, copied here so the user answers it in this chat; `about.ask` sends the answer back.
+    const asked = event.state === 'needs-you' ? openTaskAsk(run) : undefined;
+    const ask = asked && asked.questions.length > 0
+      ? { about: [{ task: `${projectId}/${run.id}`, ask: asked.cardId ?? asked.requestId }], questions: asked.questions }
+      : undefined;
     if (goal && this.deps.goalsStore) {
       // A goal's task reports in that goal's chat; the main chat gets a pointer only when it needs the user (item-f3b833).
       this.publishGoal(id, goal.id, {
         id: messageId, seq: this.deps.goalsStore.nextSeq(id, goal.id), at: this.iso(), kind: 'assistant', turn: 'watch', text,
-        streaming: false, commands: [], taskReport, ...(headline ? { important: true, headline } : {}),
+        streaming: false, commands: [], taskReport, ...(ask ? { ask } : {}), ...(headline ? { important: true, headline } : {}),
       }, true);
       if (headline) {
         this.postDirect(id, {
@@ -3684,11 +3859,14 @@ export class ManagerEngine {
         this.emitChange(id);
       }
     } else {
-      this.postDirect(id, { messageId, turn: 'watch', text, ...(headline ? { headline } : {}), fields: { taskReport }, attentionKeys: event.attentionKeys });
+      const written = this.postDirect(id, { messageId, turn: 'watch', text, ...(headline ? { headline } : {}), fields: { taskReport, ...(ask ? { ask } : {}) }, attentionKeys: event.attentionKeys });
+      if (ask && written.kind === 'assistant') this.askChanged(id, written, false);
     }
     const askId = event.state === 'needs-you' ? openTaskAskId(run) : undefined;
     // The id a relayed card names, so the inbox shows one question, not two (Questions inbox spec).
-    const relay = askId ? ` Its open question's id is "${askId}": a card that asks it for the task declares "about":[{"task":"${projectId}/${run.id}","ask":"${askId}"}].` : '';
+    const relay = ask
+      ? ' cezar already put its open question to the user as a card in this chat, and the answer goes back to the task: do not relay it again.'
+      : askId ? ` Its open question's id is "${askId}": a card that asks it for the task declares "about":[{"task":"${projectId}/${run.id}","ask":"${askId}"}].` : '';
     const line = `${card} "${title}": ${state}${clipped ? ' Its final message is on the card; `cez-manager task` reads the rest.' : ''}${relay}`;
     // The follow-up acts on what the task said, so it gets the words, not just the state.
     const excerpt = final ? (final.length > FOLLOWUP_EXCERPT_LIMIT ? `${final.slice(0, FOLLOWUP_EXCERPT_LIMIT)}…` : final) : undefined;
@@ -3708,7 +3886,12 @@ export class ManagerEngine {
     }
     store.updateState(id, (current) => ({
       ...current,
-      follows: current.follows[follow] ? { ...current.follows, [follow]: { ...current.follows[follow], turns: [...recent, this.iso()] } } : current.follows,
+      follows: current.follows[follow] ? { ...current.follows, [follow]: {
+        ...current.follows[follow],
+        turns: [...recent, this.iso()],
+        // This wait is the manager's now: For you reads it (`managerHandlesWait`).
+        ...(plainWait ? { handedOff: [...(current.follows[follow].handedOff ?? []).filter((ledger) => ledger !== event.ledger), event.ledger].slice(-HANDED_OFF_LIMIT) } : {}),
+      } } : current.follows,
       followups: [...current.followups.filter((entry) => entry.ledger !== event.ledger), { ledger: event.ledger, line: followup, ...(goal ? { goalId: goal.id } : {}) }].slice(-PENDING_FOLLOWUP_LIMIT),
     }));
     this.scheduleFollowup(id);
@@ -4024,20 +4207,28 @@ export class ManagerEngine {
   }
 
   /** Delayed, then skipped if the chat was read meanwhile: an open tab needs no interruption. */
-  private alert(id: string, message: { id: string; seq: number }, body: string, kind: AttentionKind): void {
+  private alert(id: string, message: { id: string; seq: number }, body: string, kind: AttentionKind, evenIfRead = false): void {
     const { notifySystem, pushSignal, store } = this.deps;
     // An inactive manager raises nothing: its tasks' own surfaces (Questions, Now) still show them.
     if ((!notifySystem && !pushSignal) || this.inactive(id)) return;
     const timer = outsideRelayScope(() => setTimeout(() => {
       this.alerts.delete(timer);
       const manager = store.get(id);
-      if (!manager || manager.notify === false || manager.inactive || !unseen(store.state(id), message)) return;
+      if (!manager || manager.notify === false || manager.inactive || (!evenIfRead && !unseen(store.state(id), message))) return;
       // The OS shows this verbatim: no control line, ever (item-c466d0).
       notifySystem?.(manager.name, controlFreePreview(body) || 'New message', managerNotifyTarget(id));
       pushSignal?.(id, kind);
     }, SYSTEM_NOTIFY_DELAY_MS));
     timer.unref?.();
     this.alerts.add(timer);
+  }
+
+  private notifyUsageLimit(id: string, message: ManagerMessage, chain: ChainOutcome): void {
+    const { store } = this.deps;
+    if (!chain.usageLimit || store.state(id).limitNotified) return;
+    store.updateState(id, (state) => ({ ...state, limitNotified: true }));
+    const allLimited = chain.usageLimit.accounts.every(({ reason }) => reason === 'usage-limit' || reason === 'held');
+    this.alert(id, message, allLimited ? 'All manager agent accounts are out of limits.' : 'No configured manager agent account can take this turn.', 'message', true);
   }
 
   /** A task newly waiting on the user wakes the phone before the model is asked, whatever it says. */
@@ -4081,7 +4272,7 @@ export class ManagerEngine {
       // Not a failure: no backoff, and its keys stay fresh for the check after the reset.
       const repeat = lastMessage?.kind === 'assistant' && lastMessage.turn === 'watch' && lastMessage.resumeAt ? lastMessage : undefined;
       const messageId = repeat?.id ?? randomUUID();
-      this.publish(id, {
+      const limited = this.publish(id, {
         id: messageId,
         seq: repeat?.seq ?? store.nextSeq(id),
         at: this.iso(),
@@ -4092,7 +4283,9 @@ export class ManagerEngine {
         commands: [],
         ...agent,
         resumeAt: resetAt.toISOString(),
+        ...(chain.usageLimit ? { usageLimit: chain.usageLimit } : {}),
       }, true);
+      this.notifyUsageLimit(id, limited, chain);
       this.armResume(id, resetAt, messageId);
       return;
     }
@@ -4248,6 +4441,7 @@ export class ManagerEngine {
     prompt: string,
     turn: ActiveTurn,
     onProgress: (progress: Progress) => void,
+    allowRetry = true,
   ): Promise<DriveResult> {
     const { store, goalsStore } = this.deps;
     const goalId = turn.goalId;
@@ -4393,7 +4587,7 @@ export class ManagerEngine {
     const origin: TurnOrigin = { startedAt: this.now(), ...(resumeId && priorMeta ? { prior: priorMeta } : {}) };
     const first = await this.session(id, base, sessionKey, runner, resumeId, turn, onProgress, origin);
     // A turn that ran a command may have acted: running it twice could act twice.
-    if (!first.error || turn.stopped || turn.timedOut || first.commands.length > 0) return { ...first, runner };
+    if (!allowRetry || !first.error || turn.stopped || turn.timedOut || first.commands.length > 0) return { ...first, runner };
     const plan = retryPlan(classifyManagerFailure(failureCause(first.error, first.text)), resumable);
     if (plan === 'none') return { ...first, runner };
     if (plan === 'again') {
@@ -4426,6 +4620,7 @@ export class ManagerEngine {
     let costUsd = 0;
     let tokensUsed = 0;
     let error: string | undefined;
+    let resultText: string | undefined;
     let saved = false;
     let savedId: string | undefined;
     let resumeHandle: string | undefined;
@@ -4533,9 +4728,17 @@ export class ManagerEngine {
       const session = runner.startSession(spec, (event) => { planUsage?.event(event); onEvent(event); }, options);
       turn.session = session;
       if (turn.stopped) session.interrupt();
-      await session.result;
+      resultText = (await session.result).text;
     } catch (cause) {
       error ??= cause instanceof Error ? cause.message : String(cause);
+    }
+    const reply = turn.publication.redactText(committed || draft || resultText || '');
+    const now = this.now();
+    const limitReply = providerLimitReply(resultText?.trim() || reply);
+    // Keep an explicit runner failure. Infer a limit from a complete provider reply when the
+    // runner only gave a generic error, or when it exited successfully without acting.
+    if (limitReply && (error ? classifyManagerFailure(error) === 'unknown' && !parseUsageLimit(error, now) : commands.length === 0)) {
+      error = limitReply;
     }
     const sessionTurn = (priorSession?.turns ?? 0) + 1;
     const stats = turnStats.stats({
@@ -4579,7 +4782,9 @@ export class ManagerEngine {
         };
       });
     }
-    return { text: turn.publication.redactText(committed || draft), commands, costUsd, ...(tokensUsed > 0 ? { tokensUsed } : {}), ...(error ? { error } : {}) };
+    const visible = stripProviderLimit(reply);
+    const textIsLimit = error && visible.trim() === error.trim() && (classifyManagerFailure(error) === 'usage-limit' || parseUsageLimit(error, this.now()));
+    return { text: textIsLimit ? '' : visible, commands, costUsd, ...(tokensUsed > 0 ? { tokensUsed } : {}), ...(error ? { error } : {}) };
   }
 
   // ---- the timer ---------------------------------------------------------------------------
@@ -4817,7 +5022,7 @@ export class ManagerEngine {
     const active = Math.min(state.chain?.active?.slot ?? 0, rows.length - 1);
     const preferred = manager.failback === 'manual' ? active : 0;
     const { row, skipped } = pickRow(rows, preferred, (candidate) => this.rowHold(id, infos[candidate.slot]!, now));
-    // Every row held: the preferred row is tried as today, but nothing switched, so no notice.
+    // Every row held: keep the current row until driveChain can confirm what blocks the turn.
     if (row.slot !== active && skipped.length < rows.length) {
       if (row.slot === 0) {
         this.chainNotice(id, manager, infos[active]!, infos[0]!, 'back');
@@ -4846,10 +5051,48 @@ export class ManagerEngine {
     onProgress: (progress: Progress) => void,
     hooks: { cutOff?: (partial: DriveResult, ref: ManagerAgentRef) => void; resumed?: () => void } = {},
   ): Promise<ChainOutcome> {
-    if (!plan) return { result: await this.drive(id, manager, prompt, turn, onProgress), ran: manager };
+    if (!plan) {
+      const result = await this.drive(id, manager, prompt, turn, onProgress);
+      if (!result.error && !turn.stopped) this.clearLimitNotification(id);
+      const resetAt = parseUsageLimit(result.error, this.now())?.resetAt;
+      if (!turn.stopped && !turn.timedOut && result.error && (resetAt || classifyManagerFailure(result.error) === 'usage-limit')) {
+        const { ref } = await this.rowInfo(chainOf(manager)[0]!);
+        return {
+          result, ran: manager,
+          usageLimit: { accounts: [{ agent: ref, reason: 'usage-limit', ...(resetAt ? { resetAt: resetAt.toISOString() } : {}) }] },
+        };
+      }
+      return { result, ran: manager };
+    }
     const { rows, infos } = plan;
+    const holds = () => infos.map((info) => this.rowHold(id, info, this.now()));
+    const usageLimitOf = (blocked: ReturnType<typeof holds>): ManagerUsageLimit => ({
+      accounts: infos.flatMap(({ ref }, index) => {
+        const hold = blocked[index];
+        if (!hold) return [];
+        return [{ agent: ref, reason: hold.reason, ...(!hold.guessed && (hold.reason === 'usage-limit' || hold.reason === 'held') ? { resetAt: hold.until } : {}) }];
+      }),
+    });
+    const blocked = holds();
+    const probe = turn.probeEstimatedHold && !turn.stopped && blocked.every(Boolean)
+      ? [...rows.slice(plan.row.slot), ...rows.slice(0, plan.row.slot)].find(({ slot }) => {
+          const hold = blocked[slot];
+          const workspaceUntil = infos[slot]!.workspaceUntil;
+          // The workspace also sees this manager's own estimate. A distinct workspace hold still applies.
+          return hold?.guessed && (workspaceUntil === undefined || workspaceUntil <= this.now() || workspaceUntil === msOf(hold.until));
+        })
+      : undefined;
+    if (!probe && !turn.stopped && this.deps.autoResume?.() !== false && blocked.every((hold) => hold?.reason === 'usage-limit' || hold?.reason === 'held')) {
+      const release = earliestRelease(blocked);
+      if (release !== undefined) return {
+        result: { text: '', commands: [], costUsd: 0, error: 'Usage limit reached.' },
+        ran: withRow(manager, plan.row),
+        usageLimit: usageLimitOf(blocked),
+        exhaustedUntil: new Date(release),
+      };
+    }
     const attempted = new Set<number>();
-    let row = plan.row;
+    let row = probe ?? plan.row;
     let current = prompt;
     let spent = 0;
     let spentTokens = 0;
@@ -4857,16 +5100,17 @@ export class ManagerEngine {
       attempted.add(row.slot);
       const info = infos[row.slot]!;
       const ran = withRow(manager, row);
-      const attempt = await this.drive(id, ran, current, turn, onProgress);
+      const attempt = await this.drive(id, ran, current, turn, onProgress, row !== probe);
       spent += attempt.costUsd;
       spentTokens += attempt.tokensUsed ?? 0;
       const result = { ...attempt, costUsd: spent, ...(spentTokens > 0 ? { tokensUsed: spentTokens } : {}) };
       if (!this.deps.store.get(id)) return { result, ran, ref: info.ref };
       const now = this.now();
-      const resetAt = this.usageLimit(result, turn);
+      const resetAt = parseUsageLimit(result.error, now)?.resetAt;
       const cause = result.error ? failureCause(result.error, result.text) : undefined;
       const reason = cause && !turn.stopped && !turn.timedOut ? failoverReason(classifyManagerFailure(cause), resetAt !== undefined) : undefined;
       if (!reason) {
+        if (!result.error && !turn.stopped) this.clearLimitNotification(id);
         // A turn that got through proves the row works again.
         if (!result.error && !turn.stopped && this.deps.store.state(id).chain?.holds[info.key]) {
           this.updateChain(id, (chain) => ({ ...chain, holds: Object.fromEntries(Object.entries(chain.holds).filter(([key]) => key !== info.key)) }));
@@ -4883,10 +5127,18 @@ export class ManagerEngine {
       const next = nextRow(rows, row.slot, attempted, (candidate) => this.rowHold(id, infos[candidate.slot]!, now));
       if (!next) {
         // Every row is out: wait for the first reset, as a manager without backups waits for its own.
+        const blocked = holds();
+        const quota = blocked.map((hold) => (hold?.reason === 'usage-limit' || hold?.reason === 'held' ? hold : undefined));
+        const quotaBlocked = quota.some(Boolean);
+        // A login or billing failure on this row keeps its reconnect card; only quota holds set the wait.
         const release = reason === 'usage-limit' && this.deps.autoResume?.() !== false
-          ? earliestRelease(infos.map((candidate) => this.rowHold(id, candidate, now)))
+          ? earliestRelease(quota)
           : undefined;
-        return { result, ran, ref: info.ref, ...(release !== undefined ? { exhaustedUntil: new Date(release) } : {}) };
+        return {
+          result, ran, ref: info.ref,
+          ...(quotaBlocked ? { usageLimit: usageLimitOf(blocked) } : {}),
+          ...(release !== undefined ? { exhaustedUntil: new Date(release) } : {}),
+        };
       }
       hooks.cutOff?.(result, info.ref);
       this.chainNotice(id, manager, info, infos[next.slot]!, reason, reason === 'usage-limit' ? hold.until : undefined);
@@ -4894,6 +5146,13 @@ export class ManagerEngine {
       hooks.resumed?.();
       current = `${cutOffNote(refName(info.ref), result.commands)}${prompt}`;
       row = next;
+    }
+  }
+
+  private clearLimitNotification(id: string): void {
+    const { store } = this.deps;
+    if (store.get(id) && store.state(id).limitNotified) {
+      store.updateState(id, (state) => ({ ...state, limitNotified: undefined }));
     }
   }
 
@@ -4990,13 +5249,54 @@ export class ManagerEngine {
    * Resolve the caller from the token `cez-manager` sends (`MANAGER_TURN_TOKEN_HEADER`). A missing token
    * leaves the caller unattributed, and a token that doesn't match the running turn is treated as ended (#2616).
    */
-  callerTurn(id: string, token: string | undefined): ManagerTurnKind | 'ended' | undefined {
+  callerTurn(id: string, token: string | undefined): ManagerTurnKind | 'routine' | 'ended' | undefined {
     if (token === undefined) return undefined;
+    // A routine's task (spec § Routine tasks): its own token, live while its run is.
+    const routine = this.routineTokens.get(token);
+    if (routine) return routine.managerId === id && routine.live() ? 'routine' : 'ended';
     const active = this.runtimes.get(id)?.active;
     return active && active.token === token ? active.kind : 'ended';
   }
 
-  /** Goal writes accept chat and job turns. During a watch, an unattributed caller also has to wait. */
+  /**
+   * The token a routine's task sends as its turn token, one per run, so the server tells it from the user
+   * (spec 2026-10-31-managers § Routine tasks). `live` ends it with the run; dead ones are dropped here.
+   */
+  routineToken(managerId: string, runId: string, live: () => boolean): string {
+    for (const [token, entry] of this.routineTokens) {
+      if (entry.live()) continue;
+      this.routineTokens.delete(token);
+      for (const [run, held] of this.routineTokenOfRun) if (held === token) this.routineTokenOfRun.delete(run);
+    }
+    // Keyed by the run alone (a run id is unique), so a boot project id that resolves late is still one run.
+    const held = this.routineTokenOfRun.get(runId);
+    if (held && this.routineTokens.get(held)?.managerId === managerId) return held;
+    // A goal relinked to another manager mid-run: the old manager's token goes with the new one's minting.
+    if (held) this.routineTokens.delete(held);
+    const token = `routine-${randomUUID()}`;
+    this.routineTokens.set(token, { managerId, live });
+    this.routineTokenOfRun.set(runId, token);
+    return token;
+  }
+
+  /** Serves one manager route with its caller's turn token in scope (server `requireManagers`). */
+  async withRequestToken<T>(token: string | undefined, serve: () => T | Promise<T>): Promise<T> {
+    const scope = { token, served: false };
+    try {
+      return await this.requestToken.run(scope, serve);
+    } finally {
+      // Timers, pollers and turns started while serving inherit this scope: once served, it names no caller.
+      scope.served = true;
+    }
+  }
+
+  /** The caller's token while its own request is being served; never in work it left behind. */
+  private requestCaller(): string | undefined {
+    const scope = this.requestToken.getStore();
+    return scope && !scope.served ? scope.token : undefined;
+  }
+
+  /** Goal writes accept chat and job turns and routine tasks. During a watch, an unattributed caller also has to wait. */
   goalWriteRefusal(id: string, token: string | undefined): { error: string; status: 403 | 409 } | undefined {
     const caller = this.callerTurn(id, token);
     if (caller === 'ended') return { error: TURN_ENDED, status: 403 };
@@ -5114,9 +5414,14 @@ export class ManagerEngine {
   }
 
   /** Every Claude session's init, chat, watch, job, probe and call alike: the status churns. */
-  private observeConnectors(id: string, event: Extract<AgentEvent, { type: 'mcp-servers' }>): ObservedConnectors | undefined {
+  private observeConnectors(id: string, event: Extract<AgentEvent, { type: 'mcp-servers' }>, settled = false): ObservedConnectors | undefined {
     if (!this.deps.store.get(id)) return undefined;
-    return this.deps.store.updateState(id, (state) => ({ ...state, connectors: observeConnectors(event, state.connectors, this.iso()) })).connectors;
+    return this.deps.store.updateState(id, (state) => ({ ...state, connectors: observeConnectors(event, state.connectors, this.iso(), settled) })).connectors;
+  }
+
+  /** Whether an init without claude.ai connectors may only have come before they loaded. */
+  private claudeAiMayBeLoading(id: string, event: Extract<AgentEvent, { type: 'mcp-servers' }>): boolean {
+    return !claudeAiConnectorsLoaded(event) && !claudeAiRecentlyAbsent(this.deps.store.state(id).connectors, Date.parse(this.iso()));
   }
 
   private connectorsOf(manager: Manager, runner: RunnerId): ManagerConnectorsResponse {
@@ -5130,7 +5435,10 @@ export class ManagerEngine {
     return manager ? this.connectorsOf(manager, await this.runnerOf(manager)) : undefined;
   }
 
-  /** A Claude session with no tools, ended as soon as its init reports the servers: no model turn is needed. */
+  /**
+   * A Claude session with no tools, ended as soon as its init reports the servers. When that init
+   * lists no claude.ai connector, it lets one turn run and asks again after the load wait.
+   */
   async refreshConnectors(id: string): Promise<ManagerConnectorsResponse | ManagerRefusal | undefined> {
     const manager = this.deps.store.get(id);
     if (!manager) return undefined;
@@ -5140,6 +5448,8 @@ export class ManagerEngine {
     const profile = await resolveProfileEnvForRoot(undefined, runner, manager.agentProfile);
     let session: AgentSession | undefined;
     let seen = false;
+    let retried = false;
+    let again: NodeJS.Timeout | undefined;
     const stop = () => {
       if (!session) return;
       if (session.hardStop) session.hardStop();
@@ -5147,23 +5457,37 @@ export class ManagerEngine {
     };
     try {
       session = (this.deps.runnerFor ?? createRunner)(runner).startSession({
-        userPrompt: 'Reply with OK.',
+        userPrompt: PROBE_PROMPT,
         // A connector probe: it answers nothing the user reads, so nothing can steer it.
         globalInstructions: false,
         cwd: this.deps.store.workdir(id),
         allowedTools: [],
         env: { ...profile.env, CEZ_MANAGER_ID: id },
       }, (event) => {
+        if (event.type === 'turn-end') {
+          // The claude.ai list was still loading: one more init, once it had time to arrive.
+          if (!seen && !retried) {
+            retried = true;
+            again = setTimeout(() => { if (!session?.sendMessage([{ type: 'text', text: PROBE_PROMPT }])) stop(); }, this.deps.connectorLoadWaitMs ?? CONNECTOR_LOAD_WAIT_MS);
+            again.unref?.();
+          } else stop();
+          return;
+        }
         if (event.type !== 'mcp-servers') return;
-        this.observeConnectors(id, event);
+        // A person asked (Refresh, or a first open): a confirmed absence must not hide a connector added since.
+        if (!retried && !claudeAiConnectorsLoaded(event)) {
+          this.observeConnectors(id, event);
+          return;
+        }
+        this.observeConnectors(id, event, retried);
         seen = true;
         stop();
-      }, { autoEndAfterFirstTurn: true });
+      });
       // An init that arrived before `session` was assigned could not stop it.
       if (seen) stop();
       const limit = setTimeout(stop, CONNECTOR_PROBE_LIMIT_MS);
       limit.unref?.();
-      await session.result.catch(() => undefined).finally(() => clearTimeout(limit));
+      await session.result.catch(() => undefined).finally(() => { clearTimeout(limit); clearTimeout(again); });
     } catch (error) {
       console.warn(`[cezar] manager ${id} connector probe: ${error instanceof Error ? error.message : String(error)}`);
     }
@@ -5175,7 +5499,7 @@ export class ManagerEngine {
    * One approved call, and nothing else: a one-shot session whose only allowed tool is that one,
    * fenced by a `PreToolUse` hook that denies any input but the approved one.
    */
-  private async callConnector(id: string, action: ConnectorCall): Promise<{ ok: boolean; result: string }> {
+  private async callConnector(id: string, action: ConnectorCall): Promise<{ ok: boolean; result: string; connectorCause?: ManagerConnectorFailureCause }> {
     const { store } = this.deps;
     const manager = store.get(id);
     if (!manager) return { ok: false, result: 'manager not found' };
@@ -5191,6 +5515,9 @@ export class ManagerEngine {
     const inputs = new Map<string, unknown>();
     const results: Array<{ input: unknown; result: string; isError: boolean }> = [];
     let gone = false;
+    let loading = false;
+    let retries = 0;
+    let again: NodeJS.Timeout | undefined;
     let text = '';
     let error: string | undefined;
     let session: AgentSession | undefined;
@@ -5199,10 +5526,11 @@ export class ManagerEngine {
       if (session.hardStop) session.hardStop();
       else session.interrupt();
     };
+    const prompt = connectorCallPrompt(tool, action.args);
     try {
       session = (this.deps.runnerFor ?? createRunner)(runner).startSession({
         systemPrompt: 'You run one tool call the user approved in cezar, exactly as approved, and nothing else.',
-        userPrompt: connectorCallPrompt(tool, action.args),
+        userPrompt: prompt,
         // The user approved this exact call; instructions must not rewrite it after the fact.
         globalInstructions: false,
         cwd: store.workdir(id),
@@ -5213,14 +5541,29 @@ export class ManagerEngine {
       }, (event) => {
         switch (event.type) {
           case 'mcp-servers': {
-            const server = this.observeConnectors(id, event)?.servers.find((candidate) => candidate.key === action.connector);
-            // `pending` may still connect within the session; anything else will not.
-            if (!server || (server.status !== 'pending' && (server.status !== 'connected' || !event.tools.includes(tool)))) {
+            const mayLoad = isClaudeAiConnector(action.connector) && this.claudeAiMayBeLoading(id, event);
+            const server = this.observeConnectors(id, event, retries >= CONNECTOR_LOAD_RETRIES)?.servers.find((candidate) => candidate.key === action.connector);
+            const ready = server?.status === 'connected' && event.tools.includes(tool);
+            // `pending`, or a claude.ai list not loaded yet, may still connect; anything else will not.
+            // A local server reported `pending` is still starting too, so it gets the same retries.
+            loading = !ready && (server?.status === 'pending' || mayLoad);
+            if (!ready && !loading) {
               gone = true;
               stop();
             }
             break;
           }
+          case 'turn-end':
+            // Ask again once the connector had time to load; the fence still allows only one call.
+            if (loading && results.length === 0 && retries < CONNECTOR_LOAD_RETRIES) {
+              retries += 1;
+              again = setTimeout(() => {
+                text = '';
+                if (!session?.sendMessage([{ type: 'text', text: prompt }])) stop();
+              }, this.deps.connectorLoadWaitMs ?? CONNECTOR_LOAD_WAIT_MS);
+              again.unref?.();
+            } else session?.end();
+            break;
           case 'tool-call':
             if (event.tool === tool) inputs.set(event.id, event.input);
             break;
@@ -5236,13 +5579,13 @@ export class ManagerEngine {
           default:
             break;
         }
-      }, { autoEndAfterFirstTurn: true });
+      });
       if (gone) stop();
       const limit = setTimeout(stop, CONNECTOR_CALL_LIMIT_MS);
       limit.unref?.();
       await session.result.catch((cause) => {
         error ??= cause instanceof Error ? cause.message : String(cause);
-      }).finally(() => clearTimeout(limit));
+      }).finally(() => { clearTimeout(limit); clearTimeout(again); });
     } finally {
       fence.cleanup();
     }
@@ -5255,7 +5598,7 @@ export class ManagerEngine {
       const raw = clipResult(done.result);
       return { ok: true, result: [summary, raw].filter(Boolean).join('\n') || `Called ${action.tool}.` };
     }
-    if (gone || text.includes(CONNECTOR_UNAVAILABLE)) return unavailable;
+    if (gone || text.includes(CONNECTOR_UNAVAILABLE)) return { ...unavailable, connectorCause: connectorFailureCause(store.state(id).connectors, action.connector, action.tool, error) };
     const failed = results.at(-1);
     if (failed) return { ok: false, result: clipResult(`The call failed: ${failed.result}`) };
     return { ok: false, result: error ? clipResult(`The call did not run: ${error}`) : 'The call did not run.' };
@@ -5266,7 +5609,10 @@ export class ManagerEngine {
   private async toolScope(id: string, projectId: string | undefined, write: boolean): Promise<{ manager: Manager; source?: ManagerProjectSource } | ManagerRefusal> {
     const manager = this.deps.store.get(id);
     if (!manager) return { error: 'manager not found', status: 404 };
-    if (write && this.runtimes.get(id)?.active?.kind === 'watch') return { error: WATCH_REFUSAL, status: 409 };
+    if (write && this.runtimes.get(id)?.active?.kind === 'watch') {
+      // A routine's task runs beside the watch: it writes as a job turn would (spec § Routine tasks).
+      if (this.callerTurn(id, this.requestCaller()) !== 'routine') return { error: WATCH_REFUSAL, status: 409 };
+    }
     if (projectId === undefined) return { manager };
     const source = (await this.sources(manager)).find((candidate) => candidate.id === projectId);
     if (!source) return { error: `this manager is not connected to project ${projectId}`, status: 403 };
@@ -5478,7 +5824,10 @@ export class ManagerEngine {
     const jobTurn = caller === 'job' ? this.runtimes.get(id)?.active : undefined;
     const scope = await this.toolScope(id, input.projectId, true);
     if ('error' in scope) return scope;
-    const picked = fileInGoal === true ? this.taskGoal(id, input) : input.goalId === undefined ? undefined : this.goalFor(id, input);
+    // A routine's task files only where it says (its own goal, via CEZ_GOAL_ID), never under whatever turn runs now.
+    const picked = caller === 'routine'
+      ? (input.goalId === undefined || input.noGoal ? undefined : this.goalFor(id, { goalId: input.goalId }))
+      : fileInGoal === true ? this.taskGoal(id, input) : input.goalId === undefined ? undefined : this.goalFor(id, input);
     if (picked && picked !== NEW_SMALL_GOAL && 'error' in picked) return picked;
     let goal: Goal | undefined = picked === NEW_SMALL_GOAL ? undefined : picked;
     /** The small goal unfiled chat work gets (item-a7bf0f), made at most once and only after every check. */
@@ -6881,9 +7230,23 @@ export class ManagerEngine {
         const card = this.deps.store.messages(id).find((message) => message.kind === 'action' && message.status === 'pending'
           && (actionKey(message.action) === actionKey(action)
             || (cardSubject(message.action) === cardSubject(action) && message.resolveConflicts !== undefined && !message.resolveConflicts.failed)));
-        if (card) return { actionId: card.id, status: 'pending' };
+        // Clicked from a goal: the card (or hold) moves into that goal, so it docks where the user is. Only the goal changes.
+        const goalId = action.type === 'merge-pr' ? action.goalId : undefined;
+        if (card?.kind === 'action') {
+          if (goalId && card.action.type === 'merge-pr' && card.action.goalId !== goalId) {
+            this.publish(id, { ...card, action: { ...card.action, goalId } }, true);
+            this.emitChange(id);
+          }
+          return { actionId: card.id, status: 'pending' };
+        }
         const held = this.deps.store.state(id).checksHolds.find((other) => sameHoldPr(other.action, action));
-        if (held) return { actionId: held.id, status: 'pending', waitingOnChecks: true };
+        if (held) {
+          if (goalId && held.action.type === 'merge-pr' && held.action.goalId !== goalId) {
+            this.deps.store.updateState(id, (state) => ({ ...state, checksHolds: state.checksHolds.map((other) =>
+              other.id === held.id && other.action.type === 'merge-pr' ? { ...other, action: { ...other.action, goalId } } : other) }));
+          }
+          return { actionId: held.id, status: 'pending', waitingOnChecks: true };
+        }
       }
       const hold = mode === 'auto' ? options?.holdAutoMerge : undefined;
       clickHeld = hold !== undefined;
@@ -6923,7 +7286,7 @@ export class ManagerEngine {
       if (pending.kind === 'action' && action.type === 'merge-pr' && pending.action.type === 'merge-pr') {
         // A user turn re-homes the card and moves it to the bottom of the goal thread (`at`).
         // A job or routine reuses it in place, even across goals. `proposedAt` is the first proposal time.
-        const userTurn = this.userAskedToSurfaceMerge(id, turnToken);
+        const userTurn = this.userAskedThisTurn(id, turnToken);
         if (!userTurn) {
           // A repeat merge is still a judgement of the head, so a held card may merge on the next watch; a click never is.
           if (pending.autoMergeHeld && !clickHeld) {
@@ -7103,7 +7466,7 @@ export class ManagerEngine {
    * The user's own chat turn (`CEZ_TURN_TRIGGER=user`: a chat turn that answers their message).
    * A follow-up, job, watch or a call with no live turn token does not count.
    */
-  private userAskedToSurfaceMerge(id: string, token: string | undefined): boolean {
+  private userAskedThisTurn(id: string, token: string | undefined): boolean {
     if (!token) return false;
     const active = this.runtimes.get(id)?.active;
     if (!active || active.token !== token) return false;
@@ -7502,8 +7865,89 @@ export class ManagerEngine {
     if (message.action.type === 'merge-pr') return this.mergeDecided(id, message, outcome, mergeMethod);
     const stamped = outcome.action;
     if (stamped) this.settleAction(id, { ...message, action: stamped }, outcome.ok ? 'done' : 'failed', outcome.result);
-    else this.settleAction(id, { ...message, ...(outcome.mergeOutcome ? { mergeOutcome: outcome.mergeOutcome } : {}) }, outcome.dismissed ? 'dismissed' : outcome.ok ? 'done' : 'failed', outcome.result);
+    else this.settleAction(id, { ...message, ...(outcome.mergeOutcome ? { mergeOutcome: outcome.mergeOutcome } : {}), ...(outcome.connectorCause ? { connectorCall: { cause: outcome.connectorCause } } : {}) }, outcome.dismissed ? 'dismissed' : outcome.ok ? 'done' : 'failed', outcome.result);
     return { ok: true as const };
+  }
+
+  /**
+   * Retry on failed connector-call cards: the same approved call again, one call per card, with no
+   * new approval. The cards turn `running` before this answers, so a second click is refused. A card
+   * that no longer qualifies (another tab retried it) is skipped; only a batch with none left is refused.
+   */
+  retryConnectorCalls(id: string, actionIds: readonly string[]): { ok: true } | ManagerRefusal {
+    const manager = this.deps.store.get(id);
+    if (!manager) return { error: 'manager not found', status: 404 };
+    if (manager.inactive) return { error: MANAGER_INACTIVE, status: 409 };
+    const cards: ConnectorCard[] = [];
+    let found = false;
+    let running = false;
+    for (const actionId of new Set(actionIds)) {
+      const card = this.deps.store.message(id, actionId);
+      if (card?.kind !== 'action' || card.action.type !== 'connector-call') continue;
+      found = true;
+      running ||= card.status === 'running';
+      // Only a call that never reached its connector: a tool's own error or a refusal is not retried blindly.
+      if (card.status === 'failed' && card.connectorCall?.cause) cards.push({ ...card, action: card.action });
+    }
+    if (!found) return { error: 'connector call not found', status: 404 };
+    if (cards.length === 0) {
+      return { error: running ? 'This call is already running.' : 'Only a connector call that could not reach its connector can be retried.', status: 409 };
+    }
+    for (const card of cards) this.publish(id, { ...card, status: 'running', connectorCall: { ...card.connectorCall, phase: 'checking' } }, true);
+    this.emitChange(id);
+    void this.runConnectorRetries(id, cards.map((card) => card.id)).catch((error) => {
+      const reason = error instanceof Error ? error.message : String(error);
+      console.warn(`[cezar] manager ${id} connector retry: ${reason}`);
+      // Never strand a card in a retry phase. One cut off mid-call may have run, so it loses Retry.
+      try {
+        for (const card of cards) {
+          const current = this.deps.store.message(id, card.id);
+          if (current?.kind !== 'action' || current.status !== 'running' || !current.connectorCall?.phase) continue;
+          const { phase, cause, ...rest } = current.connectorCall;
+          const keep = phase === 'checking' && cause ? { cause } : {};
+          this.settleAction(id, { ...current, connectorCall: { ...rest, ...keep } }, 'failed', `The retry stopped: ${reason}. Check it before trying again.`);
+        }
+      } catch {
+        // A restart settles whatever is left.
+      }
+    });
+    return { ok: true as const };
+  }
+
+  /** One probe for the batch, then each card's call in turn; a card the probe already rules out makes none. */
+  private async runConnectorRetries(id: string, actionIds: readonly string[]): Promise<void> {
+    try {
+      await this.refreshConnectors(id);
+    } catch {
+      // The call's own session reports the connector too.
+    }
+    const observed = this.deps.store.state(id).connectors;
+    for (const actionId of actionIds) {
+      const card = this.deps.store.message(id, actionId);
+      if (card?.kind !== 'action' || card.action.type !== 'connector-call' || card.status !== 'running') continue;
+      const manager = this.deps.store.get(id);
+      if (!manager) return;
+      const action = card.action;
+      const previous = card.connectorCall ?? {};
+      const name = action.connectorName ?? connectorDisplayName(action.connector, observed);
+      const refused = accessRefusal(manager, action);
+      const blocked = refused || manager.inactive ? undefined : blockedBeforeRetry(observed, action.connector, action.tool);
+      let outcome: { ok: boolean; result: string; connectorCause?: ManagerConnectorFailureCause };
+      if (refused) outcome = { ok: false, result: refused };
+      // Deactivated meanwhile: the card keeps its Retry for after reactivation.
+      else if (manager.inactive) outcome = { ok: false, result: 'This manager is inactive: reactivate it to run the call.', ...(previous.cause ? { connectorCause: previous.cause } : {}) };
+      else if (blocked) outcome = { ok: false, result: connectorUnavailableText(name), connectorCause: blocked };
+      else {
+        this.publish(id, { ...card, connectorCall: { ...previous, phase: 'retrying' } }, true);
+        try {
+          outcome = await this.callConnector(id, action);
+        } catch (cause) {
+          outcome = { ok: false, result: cause instanceof Error ? cause.message : String(cause) };
+        }
+      }
+      const retries = (previous.retries ?? 0) + 1;
+      this.settleAction(id, { ...card, connectorCall: { retries, ...(!outcome.ok && outcome.connectorCause ? { cause: outcome.connectorCause } : {}) } }, outcome.ok ? 'done' : 'failed', outcome.result);
+    }
   }
 
   /**
@@ -8497,6 +8941,8 @@ export class ManagerEngine {
     const caller = this.callerTurn(id, from.token);
     if (caller === 'ended') return { error: TURN_ENDED, status: 403 };
     if (caller === 'job') return { error: JOB_RUN_FROM_TURN, status: 403 };
+    // A routine's prompt can carry outside text: it never starts a job, paused or not.
+    if (caller === 'routine') return { error: JOB_RUN_FROM_ROUTINE, status: 403 };
     // The agent's call is a write, refused during a watch with the agent's wording; the user's below.
     const scope = await this.toolScope(id, undefined, caller !== undefined);
     if ('error' in scope) return scope;
@@ -8517,7 +8963,12 @@ export class ManagerEngine {
     return { ok: true as const, queued: runtime.active?.jobId !== jobId };
   }
 
-  async removeJob(id: string, jobId: string): Promise<{ ok: true } | ManagerRefusal> {
+  /** The user, or a chat turn they asked (`cez manager job remove`); a job, watch or routine's task never. */
+  async removeJob(id: string, jobId: string, token?: string): Promise<{ ok: true } | ManagerRefusal> {
+    const caller = this.callerTurn(id, token);
+    if (caller === 'ended') return { error: TURN_ENDED, status: 403 };
+    // A follow-up is a chat turn too, but unattended and fed a task's output: only one answering the user's message counts.
+    if (caller !== undefined && !this.userAskedThisTurn(id, token)) return { error: 'only the user, or a chat turn they asked, removes a job', status: 403 };
     const scope = await this.toolScope(id, undefined, true);
     if ('error' in scope) return scope;
     if (!scope.manager.jobs.some((job) => job.id === jobId)) return { error: 'job not found', status: 404 };

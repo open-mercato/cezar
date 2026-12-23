@@ -326,6 +326,10 @@ describe('createTaskQuestionProvider', () => {
     const result = await provider().answer(key, 'A');
     expect(manager.sendMessage).toHaveBeenCalledWith(runId, [{ type: 'text', text: 'A' }], { askRequestId: 'r1' });
     expect(manager.continueRun).toHaveBeenCalledWith(runId, { text: 'A', reply: { askRequestId: 'r1' } });
+    // A user answer (no manager header at the route) reaches the Continue as a user turn.
+    ctx.store.recordTaskAsk(runId, ask('r2'));
+    await provider().answer(questionKey({ kind: 'task', projectId: 'alpha', runId, requestId: 'r2' }), 'A', { userTurn: true });
+    expect(manager.continueRun).toHaveBeenLastCalledWith(runId, { text: 'A', reply: { askRequestId: 'r2' }, userTurn: true });
     expect(result).toMatchObject({ ok: true, item: { closed: { reason: 'answered', answer: 'A' } } });
     expect(await provider().answer(key, 'B')).toMatchObject({ ok: false, status: 409 });
     expect(await provider().answer(questionKey({ kind: 'task', projectId: 'alpha', runId, requestId: 'nope' }), 'A')).toMatchObject({ ok: false, status: 404 });
