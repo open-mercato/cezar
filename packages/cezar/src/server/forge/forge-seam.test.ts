@@ -33,6 +33,10 @@ it('server.ts reaches the forge reads only through the seam', () => {
   }
 });
 
+it('publishing a review reads its threads through forgeReviews', () => {
+  expect(readFileSync(new URL('./review-publish-task.ts', import.meta.url), 'utf8')).not.toContain('fetchGithubReviewThreads');
+});
+
 /** Only the modules moved so far; type imports are fine. */
 it.each([
   'workflows/run.ts', 'workflows/pr-checkout.ts', 'merged-branch-refork.ts', 'automations/pr-head.ts',

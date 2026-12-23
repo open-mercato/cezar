@@ -29,6 +29,12 @@ export interface ForgeAvailability {
  *  exactly this shape (BACKWARD_COMPATIBILITY.md §2 — do not reshape). */
 export type ForgeItem = GithubItem;
 
+/** The rest of the wire shapes the seam answers with. Their contract names predate the seam. */
+export type ForgeAsset = GithubAssetResponse;
+export type ForgeReviewComment = GithubReviewComment;
+export type ForgeReviewCommentsData = GithubReviewCommentsData;
+export type ForgeReviewThreads = GithubReviewThreads;
+
 /** One comment (or PR review summary) in an issue/PR conversation thread (#499). Served by the
  *  new `GET /api/github/comments/:kind/:number` endpoint; additive, no impact on `ForgeItem`. */
 export interface ForgeComment {
@@ -348,7 +354,7 @@ export interface ForgeReads {
   /** Bounded, read-only file changes. Throws `ForgePrNotFoundError` for a missing pull request. */
   prDiff(number: number, opts?: { refresh?: boolean }): Promise<ForgePrDiffResult>;
   /** An attachment image, fetched with the user's forge sign-in. */
-  asset(url: string): Promise<GithubAssetResponse>;
+  asset(url: string): Promise<ForgeAsset>;
 }
 
 export type HeadChecksVerdict =
@@ -482,10 +488,10 @@ export interface ForgeStatuses {
 /** Review conversations on a pull request. Publishing a review goes through `ReviewForge`. */
 export interface ForgeReviews {
   readonly kind: ForgeKind;
-  comments(number: number, opts?: { refresh?: boolean; head?: string | undefined }): Promise<GithubReviewCommentsData>;
-  reply(number: number, commentId: number, body: string): Promise<{ ok: true; comment: GithubReviewComment } | { ok: false; status: 409 | 502; error: string }>;
+  comments(number: number, opts?: { refresh?: boolean; head?: string | undefined }): Promise<ForgeReviewCommentsData>;
+  reply(number: number, commentId: number, body: string): Promise<{ ok: true; comment: ForgeReviewComment } | { ok: false; status: 409 | 502; error: string }>;
   /** Earlier threads of the PR this review task is about. */
-  threads(run: RunRecord, prUrl?: string): Promise<GithubReviewThreads>;
+  threads(run: RunRecord, prUrl?: string): Promise<ForgeReviewThreads>;
   /** The one review this text links that was posted on the attempt's PR, head and time window. */
   findPosted(run: RunRecord, text: string, attempt: ReviewAttempt): Promise<Extract<RoutineResult, { kind: 'review-posted' }> | undefined>;
 }

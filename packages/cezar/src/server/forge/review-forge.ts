@@ -1,6 +1,7 @@
-import type { githubReviewPrRef, ReviewPublishReceipt } from '@open-mercato/cezar-contract';
+import type { ReviewPublishReceipt } from '@open-mercato/cezar-contract';
 
-export type ReviewTarget = NonNullable<ReturnType<typeof githubReviewPrRef>>;
+/** One pull request at an exact address, read from its URL. */
+export type ReviewTarget = { host: string; owner: string; repo: string; number: number; url: string };
 export type ReviewAction = 'approve' | 'comment' | 'request-changes';
 export type ReviewLineComment = { path: string; line: number; side: 'LEFT' | 'RIGHT'; body: string };
 

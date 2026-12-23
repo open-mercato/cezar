@@ -15,9 +15,11 @@ import { parseRemote } from '../../git-remotes.ts';
 import { isReviewRun } from '../../managers/existing-work.ts';
 import { parsePrUrls, prRemoteMatch } from '../../workflows/pr-checkout.ts';
 import type { ApprovedReview, ReviewBinding, ReviewPostingOutcome, ReviewTargetHint } from '../../managers/review-publish-receipts.ts';
-import { fetchGithubReviewThreads, reviewThreadTarget } from './github-review-threads.ts';
+import { reviewThreadTarget } from './github-review-threads.ts';
 import { createGithubReviewForge, githubReviewRequest, type GithubReviewRequest } from './github-review-forge.ts';
+import { forgeReviews } from './index.ts';
 import { ReviewForgeHttpError, ReviewForgeNetworkError, type ReviewPullRequest } from './review-forge.ts';
+import type { ForgeReviews } from './types.ts';
 
 type Receipt = ApprovedReview['receipt'];
 type Failed = Extract<Receipt, { status: 'failed' }>;
@@ -384,7 +386,9 @@ export async function resolveReviewPublishTarget(task: ReviewTask, number?: numb
 /** User-authorized continuation of the review task. Only the approved review and selected thread
  * resolutions can reach the forge. The drafting workflow never receives a write capability. */
 export function createReviewPublishTask(
-  request: GithubReviewRequest = githubReviewRequest, threads = fetchGithubReviewThreads, sleep: (ms: number) => Promise<unknown> = delay,
+  request: GithubReviewRequest = githubReviewRequest,
+  threads = (root: string, ...args: Parameters<ForgeReviews['threads']>) => forgeReviews(root).threads(...args),
+  sleep: (ms: number) => Promise<unknown> = delay,
   allowTrialPublish = () => false,
 ) {
   // The local trial permits an explicit publication and its readback. A dry-run
