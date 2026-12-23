@@ -99,6 +99,16 @@ It checks when Cezar starts and every 10 minutes. It reclaims the oldest idle wo
 
 Set the thresholds in Settings → Behaviour. Set a threshold to `0` to turn that trigger off.
 
+## Automatic reclaim on low disk
+
+A task, routine run or manager-started task is refused when the disk has less than **1 GB** free (or 2% of a small disk). Before refusing, Cezar runs the same reclaim as the disk guard: it removes the worktrees of finished tasks, oldest first, until **4 GB** above that floor is free. Branches are kept. Running, queued and waiting tasks, pinned tasks and worktrees with uncommitted or unpushed work are never removed. The task's history gets one line, for example **Freed 4.2 GB by removing 12 finished worktrees**. If the disk is still short, the task fails with a message that says what was reclaimed and that nothing more could be freed safely. A pass that fell short is not repeated on the same disk for a minute.
+
+While the guard's minimum-free-space trigger is on, its regular check also keeps that much free, so a task rarely meets the floor. With both free-space thresholds at `0`, that trigger stays off.
+
+A task that failed for low disk in the last 7 days is retried automatically once there is room again, at most twice per task. The count is kept on the task, so a restart does not reset it. The task keeps its branch and waits in the queue like any other task. Its history says, at the refusal, whether it will be retried. A task dispatched by another task is never retried, because its parent already got its failed report.
+
+Turn it off in Settings → Behaviour → Worktrees → **Reclaim automatically when the disk runs low**, next to the disk guard thresholds. The switch applies to every project. With it off, tasks are refused as before and nothing is retried. The disk guard still reclaims at its own thresholds, without the extra 4 GB margin.
+
 ## Task files and old versions
 
 - Deleting a task also deletes its `artifacts` and `dispatch` folders. The same happens when old runs are pruned past the run-count cap. A sweep at startup removes folders whose task no longer exists. The `attachments` library holds your own files and is never deleted; remove files from it yourself.

@@ -2,7 +2,7 @@ import { worktreeLifecycleInvalidationSchema } from '@open-mercato/cezar-api-cli
 import { lifecycleQueryKeys } from './worktree-lifecycle'
 import { applyAccountReconnectedEvent, applyAgentLoginEvent } from './agent-login'
 import { newViewRunKeys } from './new-view-runs'
-import { applyGoalChange, noteGoalTaskChanged } from './goals'
+import { applyGoalChange, isRoutinesQueryKey, noteGoalTaskChanged, noteRoutineTaskChanged } from './goals'
 import { applyManagerEvent, managerKeys, MANAGER_EVENT_NAMES, refreshManagerApprovalLists, refreshManagerChats } from './managers'
 import { dashboardProjectTransition, dashboardTransition } from './dashboard-truth'
 import { dashboardWorkspaceUsageSchema } from '@open-mercato/cezar-api-client'
@@ -545,6 +545,8 @@ async function reconcile(queryClient: QueryClient): Promise<void> {
       // Only each chat's newest page: invalidating the infinite query re-reads every loaded one.
       refreshManagerChats(queryClient),
       refreshManagerApprovalLists(queryClient),
+      // Routine cards: a scheduled fire missed while away left "next" in the past (Last run stale).
+      queryClient.invalidateQueries({ predicate: (query) => isRoutinesQueryKey(query.queryKey) }),
       ...cachedProjectScopes(queryClient)
         .filter((scope) => scope !== activeScope)
         .flatMap((scope) => eventQueryKeys(scope).map((queryKey) =>
@@ -865,7 +867,15 @@ export function useGlobalEvents(usage: UsageStore, url: string = SSE_URL): void 
           runsIndexRefresher.onEvent(parsed.event, parsed.project ?? undefined)
           if (parsed.event.type === 'run' || parsed.event.type === 'run-deleted') {
             // Goal task details and relayed cards span projects too.
-            if (parsed.project) noteGoalTaskChanged(queryClient, parsed.project, parsed.event.type === 'run-deleted' ? parsed.event.id : parsed.event.run.id)
+            if (parsed.project) {
+              if (parsed.event.type === 'run-deleted') {
+                noteGoalTaskChanged(queryClient, parsed.project, parsed.event.id)
+                noteRoutineTaskChanged(queryClient, parsed.project, parsed.event.id, undefined)
+              } else {
+                noteGoalTaskChanged(queryClient, parsed.project, parsed.event.run.id, [parsed.event.run.dispatch?.parentRunId, parsed.event.run.dispatch?.rootRunId])
+                noteRoutineTaskChanged(queryClient, parsed.project, parsed.event.run.id, parsed.event.run)
+              }
+            }
             noteQuestionsMaybeChanged(queryClient)
             noteAttentionMaybeChanged(queryClient)
             stageDashboardRefresh()

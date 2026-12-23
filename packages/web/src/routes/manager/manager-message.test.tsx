@@ -747,6 +747,27 @@ describe('ManagerMessageRow', () => {
     expect(String(fetchMock.mock.calls.at(-1)![0])).toMatch(/\/workspace\/managers\/global\/stop$/)
   })
 
+  it('lists every exhausted account and links straight to the account picker', () => {
+    const first = '2026-11-10T15:11:00.000Z'
+    const second = '2026-11-10T16:41:00.000Z'
+    renderMessage(assistantMessage(2, {
+      text: '',
+      resumeAt: first,
+      usageLimit: {
+        accounts: [
+          { agent: { slot: 0, runner: 'claude', profileId: 'one', label: 'First account' }, reason: 'usage-limit', resetAt: first },
+          { agent: { slot: 1, runner: 'codex', profileId: 'two', label: 'Second account' }, reason: 'usage-limit', resetAt: second },
+        ],
+      },
+    }))
+    const notice = screen.getByRole('complementary', { name: 'Manager agent usage limit' })
+    expect(notice.textContent).toContain('All manager agent accounts are out of limits.')
+    expect(notice.textContent).toContain('Your message is queued.')
+    expect(notice.textContent).toContain('codex · Second account')
+    expect(Array.from(notice.querySelectorAll('time'), (time) => time.dateTime)).toEqual([first, first, second])
+    expect(screen.getByRole('link', { name: 'Choose an agent account' }).getAttribute('href')).toContain('/settings?agent=pick#agent')
+  })
+
   it('says a stopped or failed chat turn as a line', () => {
     renderMessage(assistantMessage(2, { text: '', stopped: true, error: 'Boom' }))
     expect(screen.getByText('Response stopped.')).toBeTruthy()
@@ -874,12 +895,12 @@ describe('CommandsRow', () => {
 })
 
 describe('a reply with no words yet', () => {
-  it('says it is thinking with the checklist shimmer and no dot loader, and stops once text streams in', () => {
+  it('says it is thinking with the working shimmer and no dot loader, and stops once text streams in', () => {
     renderMessage(assistantMessage(1, { text: '', streaming: true }))
     const thinking = document.querySelector('[data-slot="manager-thinking"]')!
     expect(thinking.textContent).toBe('Thinking…')
     expect(thinking.closest('[role="status"],[role="log"],[aria-live]')).toBeNull()
-    const shimmer = thinking.querySelector('.shimmer.checklist-shimmer')
+    const shimmer = thinking.querySelector('.shimmer.working-shimmer')
     expect(shimmer?.textContent).toBe('Thinking')
     expect(thinking.querySelectorAll('.animate-pulse')).toHaveLength(0)
     cleanup()

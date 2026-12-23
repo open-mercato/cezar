@@ -5,6 +5,13 @@ import { expect, it, vi } from 'vitest';
 import { RunStore } from '../runs/store.ts';
 import { WorkspaceSemaphore } from '../workspace/semaphore.ts';
 import { RunManager } from './run.ts';
+import { resolveAccountId } from '../workspace/agent-profiles.ts';
+
+// Pass-through spy: a run's account lookup is the per-run cost the queue-reason pass must not pay.
+vi.mock('../workspace/agent-profiles.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../workspace/agent-profiles.ts')>();
+  return { ...actual, resolveAccountId: vi.fn(actual.resolveAccountId) };
+});
 it('publishes queue reasons when a different project acquires, resumes and clears an account hold', () => {
   const root = mkdtempSync(join(tmpdir(), 'deferred-queue-'));
   const semaphore = new WorkspaceSemaphore();
@@ -117,4 +124,35 @@ it('releases the account-resume hold once the resumed run observes the window op
     store.updateRun(holder.id, { status: 'failed', autoResumeAt: until });
     expect(store.getRun(queued.id)?.queueWaitReason).toMatchObject({ kind: 'usage-reset', until });
   } finally { manager.dispose(); store.flush(); rmSync(root, { recursive: true, force: true }); }
+});
+
+it('a hold change re-keys only queued runs and runs with a reason, once per runner, never the settled rest', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'deferred-settled-'));
+  const semaphore = new WorkspaceSemaphore();
+  const a = RunStore.open(join(root, 'a'));
+  const b = RunStore.open(join(root, 'b'));
+  const managers = [new RunManager(a, root, { semaphore }), new RunManager(b, root, { semaphore })];
+  const resolve = vi.mocked(resolveAccountId);
+  resolve.mockClear();
+  try {
+    const queued = a.createRun({ title: 'Waiting', steps: [], task: 'Waiting', workflow: 'quick-task', runner: 'claude' });
+    a.createRun({ title: 'Also waiting', steps: [], task: 'Also waiting', workflow: 'quick-task', runner: 'claude' });
+    // Settled runs on another runner: keying any of them would resolve that runner too.
+    for (let i = 0; i < 5; i += 1) {
+      const run = a.createRun({ title: `Old ${i}`, steps: [], task: 'Old', workflow: 'quick-task', runner: 'codex' });
+      a.updateRun(run.id, { status: 'done' });
+    }
+    // A named account keys itself: the holder needs no lookup.
+    const holder = b.createRun({ title: 'Blocked', steps: [], task: 'Blocked', workflow: 'quick-task', runner: 'claude', agentProfile: 'work' });
+    b.updateRun(holder.id, { status: 'failed', autoResumeAt: new Date(Date.now() + 60_000).toISOString() });
+    // The hold loads the accounts file; only then are absent profiles resolved.
+    await vi.waitFor(() => expect(resolve).toHaveBeenCalled());
+    resolve.mockClear();
+    semaphore.notifyAccountHoldsChanged();
+    expect(resolve.mock.calls.map(([, input]) => input.provider)).toEqual(['claude']);
+    // Cancelled while it waited: a run that carries a reason is still re-keyed, so it can lose it.
+    a.updateRun(queued.id, { queueWaitReason: { kind: 'account-resume' } });
+    a.updateRun(queued.id, { status: 'cancelled' });
+    expect(a.getRun(queued.id)?.queueWaitReason).toBeUndefined();
+  } finally { for (const manager of managers) manager.dispose(); a.flush(); b.flush(); rmSync(root, { recursive: true, force: true }); }
 });

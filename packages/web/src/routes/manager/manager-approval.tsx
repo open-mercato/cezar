@@ -2,7 +2,7 @@ import { CircleAlertIcon, CircleCheckIcon, ClockIcon, ExternalLinkIcon, GitMerge
 import { useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react'
 import { Link } from 'react-router'
 
-import { useMergeCardHead, useProjects, useWorkspaceUiState, type ReferenceStatusRequest } from '@/api/queries'
+import { useMergeCardHead, useMergeCardState, useProjects, useWorkspaceUiState, type ReferenceStatusRequest } from '@/api/queries'
 import { ChatMessageBody } from '@/components/chat/chat-message-body'
 import { ChatOriginContext } from '@/components/chat/chat-reference-scope'
 import { chipClass } from '@/components/chip'
@@ -15,12 +15,14 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { toast } from '@/components/ui/toaster'
 import { useManagers } from '@/api/managers'
 import { deriveAttention } from '@/lib/attention'
-import { actionConfirms, actionTitle, managerConfirmOf, type ManagerOrigin } from '@/lib/managers'
+import { actionConfirms, actionTitle, jobCadenceLabel, managerConfirmOf, type ManagerOrigin } from '@/lib/managers'
 import { runTitle } from '@/lib/task-groups'
 import { cn } from '@/lib/utils'
+import { preselectMergeMethod, useRememberedMergeMethod } from '@/lib/merge-method-memory'
 import type { GithubMergeMethod, ManagerActionDecisionInput, ManagerActionRequest, ManagerActionStatus, ManagerMessage, RunRecord } from '@open-mercato/cezar-api-client'
 
 import { useReferenceRows } from './reference-rows'
+import { ConnectorCallGuidance, connectorCallStatus } from './connector-call-guidance'
 import { DecisionSources } from './decision-sources'
 import { ManagerCard } from './manager-card'
 import { MarkerReference } from './manager-reference'
@@ -65,9 +67,15 @@ const MERGE_STATUS: Partial<Record<ManagerActionStatus, string>> = { running: 'M
 
 const statusOf = (message: ActionMessage) => {
   const base = ACTION_STATUS[message.status]
+  const connector = connectorCallStatus(message)
+  if (connector) return connector
   if (message.action.type === 'merge-pr' && message.mergeOutcome === 'queued') return { tone: 'pending' as const, label: 'Queued to merge' }
   if (message.action.type === 'merge-pr' && message.mergeOutcome === 'already-merged') return { ...base, label: 'Already merged' }
-  if (message.action.type === 'merge-pr' && message.status === 'pending' && message.mergeError) return { tone: 'danger' as const, label: 'Not merged' }
+  if (message.action.type === 'merge-pr' && message.status === 'pending' && message.mergeError) {
+    // A card waiting to re-arm after conflicts, whether a sibling merge or GitHub's refusal put it there.
+    const blockedConflicts = message.conflictRearm !== undefined || /^blocked:\s*conflicts\b/i.test(message.mergeError.reason)
+    return { tone: 'danger' as const, label: blockedConflicts ? 'Blocked: conflicts' : 'Not merged' }
+  }
   const merge = message.action.type === 'merge-pr' ? MERGE_STATUS[message.status] : undefined
   return merge ? { ...base, label: merge } : base
 }
@@ -85,17 +93,17 @@ const CLEANUP_GOALS_COPY: Record<'merge' | 'merge-and-delete' | 'delete', { titl
   merge: {
     title: 'Merge these goals?',
     confirm: 'Merge goals',
-    effect: 'Moves tasks, routines and checklist items into the target goal. The duplicate goals stay as Done with their chat, memory and files; nothing is deleted.',
+    effect: 'Moves tasks and routines into the target goal. The duplicate goals stay as Done with their chat, memory and files; nothing is deleted.',
   },
   'merge-and-delete': {
     title: 'Merge and delete these goals?',
     confirm: 'Merge and delete',
-    effect: 'Moves tasks, routines, checklist items, chat history, memory and files into the target goal, then permanently deletes the duplicate goal folders.',
+    effect: 'Moves tasks, routines, chat history, memory and files into the target goal, then permanently deletes the duplicate goal folders.',
   },
   delete: {
     title: 'Delete empty goals?',
     confirm: 'Delete empty goals',
-    effect: 'Permanently deletes these empty goals and their folders. Only goals with no tasks, routines, checklist items, memory, files or chat conversation can be deleted.',
+    effect: 'Permanently deletes these empty goals and their folders. Only goals with no tasks, routines, memory, files or chat conversation can be deleted.',
   },
 }
 
@@ -195,7 +203,7 @@ function CardFacts({ action, projectName, origin, observedMerge }: { action: Man
     return (
       <>
         <Fact label="Name">{action.name}</Fact>
-        <Fact label="Interval">Every {action.everyMinutes} min</Fact>
+        <Fact label={action.schedules?.length ? 'Schedule' : 'Interval'}>{action.schedules?.length ? capitalizeFirst(jobCadenceLabel(action)) : `Every ${action.everyMinutes} min`}</Fact>
       </>
     )
   }
@@ -359,6 +367,8 @@ function MergeFacts({ action }: { action: Extract<ManagerActionRequest, { type: 
 }
 
 /** What the user reads before approving: the pinned facts, by type (mobile spec, Approval cards). */
+const capitalizeFirst = (text: string) => text.charAt(0).toUpperCase() + text.slice(1)
+
 function ActionFacts({ action }: { action: ManagerActionRequest }) {
   switch (action.type) {
     case 'merge-pr': return <MergeFacts action={action} />
@@ -366,7 +376,7 @@ function ActionFacts({ action }: { action: ManagerActionRequest }) {
       return (
         <>
           <Fact label="Name">{action.name}</Fact>
-          <Fact label="Interval">Every {action.everyMinutes} min</Fact>
+          <Fact label={action.schedules?.length ? 'Schedule' : 'Interval'}>{action.schedules?.length ? capitalizeFirst(jobCadenceLabel(action)) : `Every ${action.everyMinutes} min`}</Fact>
         </>
       )
     case 'enable-automation':
@@ -497,7 +507,18 @@ export function ActionCard({ origin, message, onDecide }: { origin: ManagerOrigi
   const detail = actionPreview(action)
   const isMerge = action.type === 'merge-pr'
   const [mergeMethod, setMergeMethod] = useState<GithubMergeMethod>()
-  const selectedMethod = mergeMethod ?? (isMerge ? action.method : undefined)
+  const [remembered, remember] = useRememberedMergeMethod()
+  // Read only to check a remembered method against the repository's allowed ones.
+  const needsAllowed = isMerge && message.status === 'pending' && !action.method && remembered !== undefined
+  const mergeQuery = useMergeCardState(isMerge ? action.projectId : '', isMerge ? action.number : 0, false, needsAllowed)
+  const open = mergeQuery.data?.available && mergeQuery.data.mergeState.state === 'open' ? mergeQuery.data.mergeState : undefined
+  const selectedMethod = mergeMethod ?? (isMerge ? preselectMergeMethod({ proposed: action.method, remembered, allowed: open?.methods, defaultMethod: open?.defaultMethod }) : undefined)
+  // A remembered method waits for the allowed ones (or their failure) before it can merge.
+  const checking = !mergeMethod && needsAllowed && mergeQuery.isPending
+  const pickMethod = (method: GithubMergeMethod) => {
+    setMergeMethod(method)
+    remember(method)
+  }
   const own = useManagers().data?.managers.find((entry) => entry.id === managerId)?.confirm
   const setting = managerConfirmOf(own, useWorkspaceUiState().data?.managerConfirm)
   const projectId = 'projectId' in action ? action.projectId : undefined
@@ -528,12 +549,14 @@ export function ActionCard({ origin, message, onDecide }: { origin: ManagerOrigi
 
   const decide = async (decision: 'approve' | 'reject' | 'dismiss') => {
     if (inFlight.current) return
-    if (isMerge && decision === 'approve' && !selectedMethod) return
+    if (isMerge && decision === 'approve' && (!selectedMethod || checking)) return
     inFlight.current = true
     setDeciding(decision)
     setRefusal(undefined)
     try {
       if (isMerge && decision === 'approve' && selectedMethod) {
+        // Only the user's own pick is a preference: a proposal's method or a fallback is not.
+        if (mergeMethod && mergeMethod !== remembered) remember(mergeMethod)
         await onDecide(message.id, decision, mergeChoice(action, selectedMethod))
       } else {
         await onDecide(message.id, decision)
@@ -551,6 +574,8 @@ export function ActionCard({ origin, message, onDecide }: { origin: ManagerOrigi
   }
 
   const Icon = CARD_ICON[action.type] ?? CircleCheckIcon
+  // A connector call that failed for a known cause shows its fix and Retry instead of the raw error.
+  const guided = action.type === 'connector-call' && ((message.status === 'failed' && message.connectorCall?.cause !== undefined) || (message.status === 'running' && message.connectorCall?.phase !== undefined))
   // One card shape (design, Proposal 10): header row, pinned facts, actions row. Its PR chip reads
   // checks and review state through the same provider the task tables use.
   const references = action.type === 'merge-pr' ? [{ projectId: action.projectId, kind: 'PR' as const, number: action.number }] : NO_REFERENCES
@@ -569,12 +594,12 @@ export function ActionCard({ origin, message, onDecide }: { origin: ManagerOrigi
       className="min-w-0 max-md:max-w-[100vw]"
       actions={message.status === 'pending' ? (
         <div data-slot="manager-action-buttons" className="flex min-w-0 w-full flex-col gap-2">
-          {isMerge ? <MergeMethodSelect method={selectedMethod} onChange={setMergeMethod} disabled={Boolean(deciding)} className="max-md:w-full" /> : null}
+          {isMerge ? <MergeMethodSelect method={selectedMethod} onChange={pickMethod} disabled={Boolean(deciding)} className="max-md:w-full" /> : null}
           <div className="flex min-w-0 flex-wrap items-center gap-2 max-md:flex-col max-md:items-stretch">
             <Button
               ref={approveButton}
               className="max-md:h-10 max-md:w-full max-md:justify-start"
-              disabled={Boolean(deciding) || (isMerge && !selectedMethod)}
+              disabled={Boolean(deciding) || (isMerge && (!selectedMethod || checking))}
               onClick={() => (!isMerge && actionConfirms(setting, action.type) ? openSheet() : void decide('approve'))}
             >
               {isMerge ? (deciding === 'approve' ? 'Merging…' : message.mergeError ? 'Retry merge' : 'Merge') : 'Approve'}
@@ -616,7 +641,7 @@ export function ActionCard({ origin, message, onDecide }: { origin: ManagerOrigi
       ) : null}
       {/* Always mounted, so the outcome replacing the buttons is announced ('Merged #128'). */}
       <div role="status" data-slot="manager-action-outcome" className="empty:hidden">
-        {message.status === 'pending' ? null : (
+        {message.status === 'pending' ? null : guided ? <ConnectorCallGuidance managerId={managerId} message={message} /> : (
           // The header already says the status: drawn only when there is a result sentence.
           <p className={cn('flex items-center gap-1.5 text-xs text-muted-foreground', !message.result && 'sr-only')}>
             {message.result ? <StatusDot tone={status.tone} pulse={message.status === 'running'} className="shrink-0" /> : null}

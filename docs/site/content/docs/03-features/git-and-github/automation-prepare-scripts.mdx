@@ -1,0 +1,61 @@
+---
+title: "Automation prepare scripts"
+description: "Run a script before a scheduled automation's agent, hand it the output, and skip the agent when there is nothing to do."
+related:
+  links:
+    - features/workflows-and-skills/scheduled-automations
+sources:
+  - label: "Implementation"
+    path: packages/cezar/src/automations/prepare.ts
+    line: 1
+    commit: f1b898c17
+  - label: "Specification"
+    path: .ai/specs/2026-12-15-automation-prepare-scripts.md
+    commit: f1b898c17
+---
+A scheduled automation can run a script first. The script does the cheap part, such as fetching CI logs or running an audit, and the agent gets its output. When the script prints nothing, no agent starts and the log says **nothing to do**.
+
+## Where to find it
+
+In the experimental view, open the goal’s **More** menu and choose **Add routine**. Tap the action in the schedule sentence and choose **Run a script**. When editing a scheduled project routine, the same action opens **Agent only**, **Script only**, and **Script → agent**. Use **Try it** to preview the script in its selected project. Review the saved command and its repository files before approving the script. Expand a round in **Runs** to see its output. **Retry** is available on the latest eligible attempt for an approved routine.
+
+A manager job sends a saved prompt to the manager. To use a script for the same goal, add a scheduled project routine. Script-only rounds keep their output in **Runs**. Script setup, previews and approval are available in the local cockpit.
+
+In Classic, use Automations → New automation → On a schedule → **What runs**.
+
+## How to use it
+
+1. Pick **Script → agent** and enter a command such as `bash scripts/audit.sh`. Print the findings for the agent to work on. An empty result skips the agent, and a non-zero exit counts as a failure.
+2. Choose when the agent starts. **When it prints something or fails** also starts it on a failure and includes the exit code and stderr tail. Put `{{script.output}}` where the output belongs in the prompt, or leave it to be appended.
+3. Use **Try it** to run the script and preview the prompt without starting an agent. Enable the automation to approve the command for scheduled runs, Run now, and Retry.
+
+**Script only** runs the script and logs the result without an agent. The log shows each round's output and exit code, and the **This week** strip counts the agent runs that were avoided.
+
+In **Details**, choose JSON output to skip empty arrays, objects and `null`. Use a placeholder such as `{{script.json.findings.0.title}}` to include a field.
+
+Run these commands from the terminal.
+
+```bash title="Terminal"
+cez automation add --name "Nightly audit" --cron "0 4 * * *" --run "bash scripts/audit.sh" --prompt "Fix these: {{script.output}}"
+cez automation try <id>
+```
+
+The equivalent JSON for `cez automation create --file <file>` is:
+
+```json
+{
+  "name": "Nightly audit",
+  "kind": "schedule",
+  "schedule": { "type": "daily", "hour": 4, "minute": 0 },
+  "prepare": { "run": "bash scripts/audit.sh" },
+  "task": { "prompt": "Fix these: {{script.output}}" }
+}
+```
+
+A script also receives `CEZ_API_URL` and `CEZ_PROJECT_ID`, so it can read a goal's tasks with `node "$CEZ_BIN" goal tasks <goalId> --since "$CEZ_LAST_RUN_AT" --json`. During a proposal replay `CEZ_REPLAY=1` is set: a script that changes anything should print what it would do and change nothing.
+
+## Make an agent routine cheaper
+
+The routine sheet's **Cost** section shows this week's tokens, tokens per run and how often runs found nothing to do, for project routines and manager jobs alike. It counts runs the way the **Runs** list does. For a routine whose script runs before the agent, it shows tokens **per agent run** instead: its quiet checks start no agent and cost nothing, so they count as finding nothing to do, and the routine is not offered a cheaper version for its weekly total. When a pattern suggests a cheaper version would help (runs that often find nothing, the same data collected every run, the same change every run, or a high token bill), it offers **Optimize automation…** inline. **Optimize usage** in the routine's **⋯** menu starts the same flow at any time. It starts a converter task, which reads the last runs and proposes one of four options: a script, a script gate in front of the agent, a trimmed prompt, or keeping the routine as it is. It prefers a cron schedule with a script that finds the work, so an event or poll routine (for example one that starts on every opened pull request) may be offered a move onto a schedule; the proposal shows the old trigger beside the new schedule. Nothing changes until you review the proposal and choose **Apply**. On the local cockpit the proposal shows every file its command names and the files those source or run, read from the project, or from the converter's branch for the files the branch itself changed since it forked. **Run script…** opens a modal with the exact command, the folder it runs in and its environment; after you click **Run script** it runs once the way the routine would, in a temporary checkout of the base branch with the converter's changes on top when they have not landed, and shows whether the agent would start, the exit code, the time it took, stdout (formatted when it is JSON) and stderr. No agent starts and nothing is applied. A script proposal is saved paused, so you still approve its command before it runs. **Revert to agent version** restores the previous prompt, model, script and trigger. For a manager job, which cannot run a script, the manager is asked in its chat to propose a project routine on a schedule with a script check, or a slimmer prompt.
+
+> **Good to know**: Enabling records the hashes of literal repository file arguments in the selected checkout. If one appears, changes or disappears, the automation pauses and the local editor shows what changed. Enable it again to approve the change. Shell expansions and files loaded by the script are outside this check. The default timeout is 300 seconds (maximum 3600). The default output cap is 8 KB (maximum 20 KB). Output over the cap reaches the prompt shortened in the middle; the run saves the whole output under `.ai/cezar/runs/` and the prompt tells the agent to read that file.

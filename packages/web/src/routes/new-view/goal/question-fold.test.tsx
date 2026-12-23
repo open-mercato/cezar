@@ -100,6 +100,9 @@ describe('folding the phone question card (item-f45f3b)', () => {
     renderLine(ask('q1'))
     const pick = () => screen.getByRole('button', { name: /Command palette/ })
     fireEvent.click(pick())
+    // One question at a time: the pick moved on to the next one.
+    expect(screen.getByText('Should N open the composer?')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }))
     expect(pick().getAttribute('aria-pressed')).toBe('true')
     fold()
     fireEvent.click(unfoldBar())
@@ -205,7 +208,7 @@ describe('switching questions slides the next card in (item-f1ed48)', () => {
   it('a pager step slides the card it brings from that side; a plain mount does not', () => {
     const stack = renderStack((show) => show(ask('q2')))
     expect(animate).not.toHaveBeenCalled()
-    fireEvent.click(screen.getByRole('button', { name: /next/i }))
+    fireEvent.click(screen.getByRole('button', { name: 'Next question' }))
     stack.rerender()
     expect(animate).toHaveBeenCalledWith({ opacity: [0, 1], transform: ['translateX(24px)', 'none'] }, expect.objectContaining({ duration: 200 }))
   })
@@ -213,15 +216,15 @@ describe('switching questions slides the next card in (item-f1ed48)', () => {
   it('reduced motion swaps the card without the slide', () => {
     vi.stubGlobal('matchMedia', (query: string) => ({ matches: query.includes('reduced-motion'), addEventListener: () => {}, removeEventListener: () => {} }))
     const stack = renderStack((show) => show(ask('q2')))
-    fireEvent.click(screen.getByRole('button', { name: /next/i }))
+    fireEvent.click(screen.getByRole('button', { name: 'Next question' }))
     stack.rerender()
-    expect(screen.getByRole('button', { name: /next/i })).not.toBeNull()
+    expect(screen.getByRole('button', { name: 'Next question' })).not.toBeNull()
     expect(animate).not.toHaveBeenCalled()
   })
 
   it('a step that brought nothing never slides a card arriving later', async () => {
     const stack = renderStack(() => undefined)
-    fireEvent.click(screen.getByRole('button', { name: /next/i }))
+    fireEvent.click(screen.getByRole('button', { name: 'Next question' }))
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 5)) })
     stack.show(ask('q3'))
     stack.rerender()
@@ -337,8 +340,24 @@ describe('the folded card keeps its reply line (item-42de31)', () => {
     expect(screen.getAllByRole('textbox', { name: 'Answer: Needs your answer' })).toHaveLength(1)
     fireEvent.change(foldedBox(), { target: { value: 'Neither,\n a sheet' } })
     await act(async () => fireEvent.keyDown(foldedBox(), { key: 'Enter' }))
-    expect(answer).toHaveBeenCalledWith(expect.objectContaining({ id: 'q1' }), 'Variant: Neither, a sheet')
+    expect(answer).toHaveBeenCalledWith(expect.objectContaining({ id: 'q1' }), 'Variant: Neither, a sheet', [])
     expect(foldedBox().value).toBe('')
+  })
+
+  it('an image pasted into the answer goes with it to the question (#2924 review)', async () => {
+    // No staging server here: the image goes inline, as it does when an upload cannot start.
+    vi.stubGlobal('fetch', vi.fn(() => Promise.reject(new Error('offline'))))
+    const answer = vi.fn((_question: unknown, _text: string, _attachments?: unknown[]) => Promise.resolve())
+    renderLine(single('q1'), true, answer)
+    fold()
+    const file = new File([new Uint8Array([1, 2, 3])], 'mockup.png', { type: 'image/png' })
+    fireEvent.paste(foldedBox(), { clipboardData: { items: [{ kind: 'file', type: file.type, getAsFile: () => file }] } })
+    await vi.waitFor(() => expect(document.querySelector('[data-slot="goal-reply-folded-input"] img')).not.toBeNull())
+    fireEvent.change(foldedBox(), { target: { value: 'Like this' } })
+    await act(async () => fireEvent.keyDown(foldedBox(), { key: 'Enter' }))
+    await vi.waitFor(() => expect(answer).toHaveBeenCalledTimes(1))
+    expect(answer.mock.calls[0]![1]).toBe('Variant: Like this')
+    expect(answer.mock.calls[0]![2]).toEqual([expect.objectContaining({ mediaType: 'image/png' })])
   })
 
   it('a card of several questions takes the words as they are', async () => {
@@ -347,7 +366,7 @@ describe('the folded card keeps its reply line (item-42de31)', () => {
     fold()
     fireEvent.change(foldedBox(), { target: { value: 'Build both, no shortcut' } })
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Send' })))
-    expect(answer).toHaveBeenCalledWith(expect.objectContaining({ id: 'q1' }), 'Build both, no shortcut')
+    expect(answer).toHaveBeenCalledWith(expect.objectContaining({ id: 'q1' }), 'Build both, no shortcut', [])
   })
 
   it('half-typed words move with the box between the bar and the open card', () => {
@@ -370,6 +389,8 @@ describe('picks survive a reload (item-42de31)', () => {
     fireEvent.click(pick())
     reload(first.view)
     renderLine(ask('q1'), phone)
+    // It reopens on the first unanswered question.
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }))
     expect(pick().getAttribute('aria-pressed')).toBe('true')
     expect(screen.getByRole('button', { name: /Centered modal/ }).getAttribute('aria-pressed')).toBe('false')
   })
@@ -381,6 +402,7 @@ describe('picks survive a reload (item-42de31)', () => {
     reload(first.view)
     renderLine(ask('q1'))
     fireEvent.click(unfoldBar())
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }))
     expect(pick().getAttribute('aria-pressed')).toBe('true')
   })
 
@@ -404,5 +426,19 @@ describe('picks survive a reload (item-42de31)', () => {
     reload(first.view)
     renderLine(ask('q1'), false)
     expect(pick().getAttribute('aria-pressed')).toBe('false')
+  })
+})
+
+describe('one question at a time (new view)', () => {
+  it('shows one question, moves on with each pick, and sends once all are answered', () => {
+    renderLine(ask('q1'), false)
+    expect(screen.getByText('Question 1 of 2')).toBeTruthy()
+    expect(screen.queryByText('Should N open the composer?')).toBeNull()
+    expect(screen.queryByRole('button', { name: /Send answer/ })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: /Command palette/ }))
+    expect(screen.getByText('Question 2 of 2')).toBeTruthy()
+    expect(screen.queryByText('Which desktop Say something variant should be built?')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: /No shortcut/ }))
+    expect((screen.getByRole('button', { name: /Send answer/ }) as HTMLButtonElement).disabled).toBe(false)
   })
 })

@@ -1,25 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import type { Goal, Manager } from '@open-mercato/cezar-contract';
-import { isQuickTasksGoal, routineIdOf } from '@open-mercato/cezar-contract';
+import { ROUTINE_GOAL_FIT_MIN, routineGoalFitScore, routineIdOf } from '@open-mercato/cezar-contract';
 import type { GoalsStore } from './goals-store.ts';
 import type { ManagerStore } from './store.ts';
-
-const ROUTINE_STOP = new Set([
-  'a', 'an', 'and', 'are', 'as', 'at', 'be', 'by', 'check', 'checks', 'do', 'does', 'each',
-  'every', 'for', 'from', 'get', 'has', 'have', 'hour', 'hours', 'in', 'into', 'is', 'it', 'its',
-  'keep', 'make', 'my', 'new', 'of', 'on', 'only', 'or', 'our', 'out', 'run', 'runs', 'should',
-  'that', 'the', 'their', 'them', 'this', 'time', 'to', 'up', 'watch', 'what', 'when', 'with', 'your',
-]);
-
-function routineTerms(text: string): Set<string> {
-  const out = new Set<string>();
-  for (const raw of text.toLowerCase().replace(/[^a-z0-9]+/g, ' ').split(/\s+/)) {
-    if (raw.length < 2 || /^\d+$/.test(raw) || ROUTINE_STOP.has(raw)) continue;
-    const stemmed = raw.length > 4 && raw.endsWith('s') && !raw.endsWith('ss') ? raw.slice(0, -1) : raw;
-    if (!ROUTINE_STOP.has(stemmed)) out.add(stemmed);
-  }
-  return out;
-}
 
 export interface AttachedRoutineEntry {
   jobId: string;
@@ -41,23 +24,10 @@ export function findFittingGoalForRoutine(
 ): Goal | undefined {
   const active = goals.filter((goal) => goal.status !== 'done');
   if (active.length === 0) return undefined;
-  const routineWords = routineTerms(`${routineName} ${routinePrompt}`);
-  const normRoutine = `${routineName} ${routinePrompt}`.toLowerCase();
   let best: { goal: Goal; score: number } | undefined;
-
   for (const goal of active) {
-    const titleWords = routineTerms(goal.title);
-    const purposeWords = routineTerms(goal.purpose ?? '');
-    let score = 0;
-    for (const w of routineWords) {
-      if (titleWords.has(w)) score += 3;
-      else if (purposeWords.has(w)) score += 1;
-    }
-    const normTitle = goal.title.trim().toLowerCase();
-    if (normTitle.length >= 4 && normRoutine.includes(normTitle)) score += 5;
-    if (score >= 5 && (!best || score > best.score)) {
-      best = { goal, score };
-    }
+    const score = routineGoalFitScore(goal, routineName, routinePrompt);
+    if (score >= ROUTINE_GOAL_FIT_MIN && (!best || score > best.score)) best = { goal, score };
   }
   return best?.goal;
 }
@@ -163,7 +133,7 @@ export function linkLooseJobsToRoutineGoals(
   const goals = goalsStore.list(managerId);
   const linked = new Set(goals.flatMap((goal) => goal.routineRefs.map((ref) => routineIdOf(ref))));
   let candidates = goals.filter((goal) =>
-    goal.kind === 'ongoing' && goal.status === 'active' && goal.routineRefs.length === 0 && !isQuickTasksGoal(goal));
+    goal.kind === 'ongoing' && goal.status === 'active' && goal.routineRefs.length === 0);
   const out: Array<{ jobId: string; goalId: string }> = [];
   for (const job of manager.jobs) {
     if (candidates.length === 0) break;

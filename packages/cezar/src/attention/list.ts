@@ -1,9 +1,11 @@
 import { createHash } from 'node:crypto';
 import {
   questionSummary,
+  reviewDraftPreview,
   RUN_PR_REF_RANK,
   type AttentionCounts,
   type AttentionItem,
+  type AttentionReviewPreview,
   type AttentionKind,
   type AttentionOverride,
   type AttentionResponse,
@@ -26,6 +28,7 @@ import type { GoalPrContext } from '../managers/goal-prs.ts';
 import { taskAttention } from '../managers/snapshot.ts';
 import { activeOverrides } from './overrides.ts';
 import { answeredPark } from '../runs/task-asks.ts';
+import { isUnmarkedWait } from '../workflows/unmarked-turn.ts';
 import type { RunRecord } from '../runs/store.ts';
 import { attentionDecisionGoals } from './decision-goals.ts';
 import { failureCallFor, type FailureCallRecord } from './failure-calls.ts';
@@ -54,6 +57,8 @@ export interface AttentionSources {
   /** Any PR in a project, as the forge cache already knows it: a question card's declared or mentioned PR. */
   prState?: (projectId: string, number: number) => PrEnd | undefined;
   overrides?: readonly AttentionOverride[];
+  /** Whether a manager took this wait on nothing (a follow-up turn was queued for it): then it is not a row. */
+  managerHandles?: (projectId: string, run: RunRecord) => boolean;
   /** Managers' calls on failed tasks (spec 2026-12-10-for-you): each lands only on the failure it was made on. */
   failureCalls?: readonly FailureCallRecord[];
   /** Skipped cards (item-cfec0d): out of the list and every count, listed apart for Reopen. */
@@ -131,10 +136,27 @@ const quiet = (since: string, now: number): AttentionSettled => {
 
 const TASK_KIND: Partial<Record<string, AttentionKind>> = { 'task-needs-you': 'task', 'task-review': 'review', 'task-failed': 'failed' };
 
+/** Only what marks and names a review draft: its comments are read from the Questions route when opened. */
+function attentionReviewPreview(preview: QuestionItem['preview']): AttentionReviewPreview | undefined {
+  const review = reviewDraftPreview(preview);
+  if (!review) return undefined;
+  const { summary, recommendation, body, prUrl, reviewHeadSha, report } = review;
+  return {
+    kind: 'review',
+    ...(summary !== undefined ? { summary } : {}),
+    ...(recommendation !== undefined ? { recommendation } : {}),
+    ...(body !== undefined ? { body } : {}),
+    ...(prUrl !== undefined ? { prUrl } : {}),
+    ...(reviewHeadSha !== undefined ? { reviewHeadSha } : {}),
+    ...(report !== undefined ? { report } : {}),
+  };
+}
+
 function questionItem(item: QuestionItem, muted: (managerId: string) => boolean, settled: AttentionSettled | undefined, goalId: string | undefined): AttentionItem {
   const first = item.questions[0];
   const only = item.questions.length === 1 && first && !first.multiSelect && first.options.length > 0 ? first : undefined;
   const source = item.source;
+  const review = attentionReviewPreview(item.preview);
   return {
     key: `question:${item.key}`,
     kind: 'question',
@@ -149,6 +171,7 @@ function questionItem(item: QuestionItem, muted: (managerId: string) => boolean,
     ...(goalId ? { goalId } : {}),
     ...(goalId && item.goalId === goalId && item.goalTitle ? { goalTitle: item.goalTitle } : {}),
     ...(only ? { options: only.options.map((option) => option.label), header: only.header } : {}),
+    ...(review ? { preview: review } : {}),
     ...(settled ? { settled } : {}),
   };
 }
@@ -229,10 +252,12 @@ export function buildAttentionList(sources: AttentionSources): AttentionResponse
     const prDone = new Set(project.runs.filter((run) => supersedingPrEnd(run) !== undefined).map((run) => run.id));
     // Its question was answered after the park began: nothing waits on the user (item-226b11).
     const answeredRuns = new Set(project.runs.filter(answeredPark).map((run) => run.id));
+    // A managed task that ended its turn asking nothing: its manager decides, the user is not asked.
+    const managerWaits = new Set(project.runs.filter((run) => isUnmarkedWait(run) && sources.managerHandles?.(project.id, run) === true).map((run) => run.id));
     for (const row of taskAttention(project.id, [...project.runs], sources.now)) {
       const kind = TASK_KIND[row.kind];
       if (!kind || !row.runId) continue;
-      if (kind === 'task' && (idleClosed.has(row.runId) || answeredRuns.has(row.runId))) continue;
+      if (kind === 'task' && (idleClosed.has(row.runId) || answeredRuns.has(row.runId) || managerWaits.has(row.runId))) continue;
       if (prDone.has(row.runId)) continue;
       // Its question is already a row of its own.
       if (kind === 'task' && asked.has(`${project.id}/${row.runId}`)) continue;

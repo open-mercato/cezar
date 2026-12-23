@@ -25,7 +25,10 @@ vi.mock('@/api/queries', async (importOriginal) => ({
   useProjects: () => ({ data: { bootProject: 'cezar', projects: [] } }),
 }))
 
-vi.mock('@/routes/manager/manager-agent-dialog', () => ({ ManagerAgentDialog: () => null }))
+vi.mock('@/routes/manager/manager-agent-dialog', () => ({
+  ManagerAgentDialog: ({ focusAccount, onClose }: { focusAccount?: boolean; onClose: () => void }) =>
+    <button onClick={onClose}>{focusAccount ? 'Close focused account picker' : 'Close agent dialog'}</button>,
+}))
 vi.mock('@/routes/manager/manager-memory', () => ({ MemoryDialog: () => null }))
 vi.mock('./use-workspace-workflows', () => ({
   useWorkspaceWorkflows: () => ({ groups: [], loading: false }),
@@ -35,6 +38,21 @@ vi.mock('./use-workspace-workflows', () => ({
 afterEach(() => {
   cleanup()
   vi.clearAllMocks()
+})
+
+it('opens the focused account picker directly from the usage-limit notice link', () => {
+  const workspace = managerFixture({ id: 'ws1', name: 'Delivery' })
+  const qc = new QueryClient()
+  render(
+    <QueryClientProvider client={qc}>
+      <MemoryRouter initialEntries={['/ws/ws1/settings?agent=pick#agent']}>
+        <WorkspaceSettingsPage workspace={workspace} />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  )
+
+  fireEvent.click(screen.getByRole('button', { name: 'Close focused account picker' }))
+  expect(screen.queryByRole('button', { name: 'Close focused account picker' })).toBeNull()
 })
 
 describe('WorkspaceSettingsPage (no Checks row guard)', () => {
@@ -112,6 +130,20 @@ describe('WorkspaceSettingsPage Merges', () => {
     expect(box.checked).toBe(false)
     fireEvent.click(box)
     expect(updateMutate).toHaveBeenCalledWith({ mergeWithoutReview: true }, expect.anything())
+  })
+
+  it('offers waiting for checks under Ask first and Merge automatically, off by default', () => {
+    renderWith('off')
+    expect(document.querySelector('[data-slot="merge-wait-for-checks"]')).toBeNull()
+    cleanup()
+    renderWith('card')
+    const box = screen.getByRole('checkbox', { name: /Wait for checks to finish/ }) as HTMLInputElement
+    expect(box.checked).toBe(false)
+    fireEvent.click(box)
+    expect(updateMutate).toHaveBeenCalledWith({ mergeWaitForChecks: true }, expect.anything())
+    cleanup()
+    renderWith('auto')
+    expect(screen.getByRole('checkbox', { name: /Wait for checks to finish/ })).toBeTruthy()
   })
 
   it.each([['chip', 'card'], ['auto', 'auto'], ['off', 'off']] as const)('shows a stored %s as %s', (stored, shown) => {

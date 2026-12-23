@@ -1,5 +1,6 @@
 import { loadGithubAsset } from './forge/github-assets.ts';
 import { createWebhookRoutes } from './webhooks.ts';
+import { builtProjectContext, surfaceUnmarkedWaitIn, wireUnmarkedWaits } from './unmarked-waits-wiring.ts';
 import { WebhookCoordinator } from '../webhooks/coordinator.ts';
 import { webhooksEnabled } from '../webhooks/service.ts';
 import { listServerInstances } from '../server-install/state.ts';
@@ -7,7 +8,7 @@ import { resolveDeferredReset, deferredHoldUntil } from '../automations/deferred
 import { deferredStartOptions, previewDeferredStart, digest, validateDeferredBinding } from '../automations/deferred-start.ts';
 import { deferredOptionsInputSchema, deferredPreviewInputSchema, deferredCreateInputSchema, deferredMutationQuerySchema } from '@open-mercato/cezar-contract';
 import { answerQuestionInputSchema, messageInputSchema, parseQuestionKey, questionKeyParamSchema } from '@open-mercato/cezar-contract';
-import { DEFAULT_PHONE_PUSH_PREFS, attentionOverrideClearInputSchema, attentionOverrideInputSchema, attentionSkipClearInputSchema, attentionSkipInputSchema, phonePushPrefsSchema, phonePushSettingsSchema, type AttentionResponse, type GitStatusResponse, type ManagerMessage } from '@open-mercato/cezar-contract';
+import { DEFAULT_PHONE_PUSH_PREFS, attentionOverrideClearInputSchema, attentionOverrideInputSchema, attentionSkipClearInputSchema, attentionSkipInputSchema, phonePushPrefsSchema, phonePushSettingsSchema, type AttentionResponse, type AutomationScriptNotMoved, type GitStatusResponse, type ManagerMessage } from '@open-mercato/cezar-contract';
 import { buildAttentionList, currentTaskPr, managerNeedsYou, phoneBadgeCount } from '../attention/list.ts';
 import { createAttentionOverrideStore, nextOverrideWake, type AttentionOverrideStore } from '../attention/overrides.ts';
 import { createAttentionSkipStore, skippedCard, type AttentionSkipStore } from '../attention/skips.ts';
@@ -44,6 +45,8 @@ import {
 import {
   createManagerInputSchema,
   managerActionDecisionInputSchema,
+  managerResolveConflictsInputSchema,
+  managerConnectorRetryInputSchema,
   managerActionParamSchema,
   managerCreateTaskInputSchema,
   managerIdParamSchema,
@@ -67,11 +70,15 @@ import {
   managerMessagesQuerySchema,
   managerProposeActionInputSchema,
   managerTaskDetailQuerySchema,
+  managerTaskLogQuerySchema,
   managerTaskMessageInputSchema,
   managerFollowTaskInputSchema,
+  managerPrWatchInputSchema,
+  managerPrWatchParamSchema,
   managerGoalTaskInputSchema,
   managerCancelTaskInputSchema,
   managerFailureCallInputSchema,
+  type ManagerActionDecisionResponse,
   type ManagerFailureCallResponse,
   managerRetryTaskInputSchema,
   managerSwitchTaskInputSchema,
@@ -88,22 +95,27 @@ import {
   undoMergeWorkspaceInputSchema,
   type MergeWorkspaceResponse,
   type UndoMergeWorkspaceResponse,
+  workspaceActivityQuerySchema,
   workspaceEventsQuerySchema,
   workspaceLayoutsResponseSchema,
   workspaceLayoutsSchema,
 } from '@open-mercato/cezar-contract';
-import { describeAction, ManagerEngine, MANAGER_INACTIVE, type ManagerEngineDeps } from '../managers/engine.ts';
+import { describeAction, ensureManagerShim, ManagerEngine, MANAGER_INACTIVE, managerTaskRouting, taskAgentsOf, type ManagerEngineDeps } from '../managers/engine.ts';
+import { wireRoutineManager } from './routine-manager-wiring.ts';
+import { answerDecision, forYouActionLine, ForYouActionLog } from '../managers/for-you-history.ts';
 import { cachedColdRunsReader, type ManagerProjectSource } from '../managers/snapshot.ts';
 import { ManagerStore } from '../managers/store.ts';
 import { GoalsStore } from '../managers/goals-store.ts';
+import { isReviewRun } from '../managers/existing-work.ts';
+import { REVIEW_WORKFLOW } from '../managers/pr-review.ts';
 import { routeSay } from '../managers/say-route.ts';
 import { cachedGoalPrContext } from '../managers/goal-prs.ts';
-import { goalRunRefs, resolveGoalTasks } from '../managers/routines.ts';
-import { createReviewApproval, FORGE_QUEUED_AT_HEADER, proveDesktopReviewListener, reviewApprovalError, REVIEW_COCKPIT_ERROR } from './review-approval.ts';
-import { createReviewPublishReceipts, unconfirmedReviewReceiptIds, type ApprovedReview, type ReviewReceiptScope } from '../managers/review-publish-receipts.ts';
+import { goalRunRefs, managerJobCostOf, managerJobTurns, readProjectAutomationsFromDisk, resolveGoalTasks } from '../managers/routines.ts';
+import { createReviewApproval, FORGE_QUEUED_AT_HEADER, proveDesktopReviewListener, reviewActionTarget, reviewApprovalError, REVIEW_COCKPIT_ERROR, type ReviewTarget } from './review-approval.ts';
+import { createReviewPublishReceipts, unconfirmedReviewReceiptIds, type ApprovedReview, type ReviewReceiptScope, type ReviseCard, type RevisionStart } from '../managers/review-publish-receipts.ts';
 import {
   createReviewPublishTask, hasReviewPublishRemote, matchingReviewers, matchesReviewPublishState,
-  resolveReviewPublishTarget, reviewRemoteTargets, reviseStaleCommentsRequest, type PrepareReviewWrite,
+  resolveReviewPublishTarget, reviewRemoteTargets, reviewDraftsAskRequest, reviewRunsForPr, reviseStaleCommentsRequest, type PrepareReviewWrite, type ReviseDraft,
 } from './forge/review-publish-task.ts';
 import { createTaskReviewReceipts } from './forge/task-review-receipts.ts';
 import { fetchGithubReviewThreads } from './forge/github-review-threads.ts';
@@ -113,21 +125,20 @@ import { WorkspaceReorg } from '../managers/reorg.ts';
 import { attachWorkspaceRoutinesToGoals } from '../managers/routine-goal-attach.ts';
 import { bootRepairLooseJobs } from '../managers/routine-job-repair-boot.ts';
 import { goalsRoutinesRoutes } from './goals-routes.ts';
-import { mayCancelGoalItemRun } from '../managers/goal-item-removal.ts';
 import { readSetupRecord } from '../managers/new-view-setup.ts';
 import { newViewRunRoutes } from './new-view-run-routes.ts';
 import { newViewSetupRoutes } from './new-view-setup-routes.ts';
 import { watchAutomationReports } from '../managers/automation-reports.ts';
 import { watchTaskReports } from '../managers/task-reports.ts';
 import { createManagerQuestionProvider, openAsk } from '../managers/questions.ts';
-import { isReviewQuestion, readTaskDrafts } from '../runs/task-drafts.ts';
+import { bindReviewDraftHead, isReviewQuestion, readTaskDrafts, borrowsRootPin } from '../runs/task-drafts.ts';
 import { createTaskQuestionProvider } from '../runs/questions.ts';
 import { askAlreadyClosed, QUESTION_ALREADY_CLOSED, reviewAskIsSuccessor } from '../runs/task-asks.ts';
 import { createQuestionInbox } from '../questions/inbox.ts';
 import { questionsTopic } from '../questions/topic.ts';
 import type { QuestionProvider } from '../questions/types.ts';
 import type { GithubLoginState, InitProjectGitResponse, PublishProjectGithubResponse, RepoSuggestionsResponse } from '@open-mercato/cezar-contract';
-import { publishProjectGithubInputSchema } from '@open-mercato/cezar-contract';
+import { jobConversionId, publishProjectGithubInputSchema } from '@open-mercato/cezar-contract';
 import { automationReportSchema, setAutomationReportInputSchema, automationsExportQuerySchema, automationImportPreviewInputSchema, automationImportInputSchema, configBundleExportQuerySchema, configBundlePreviewInputSchema, configBundleImportInputSchema, type SecretEntry } from '@open-mercato/cezar-contract';
 import { deleteRunLayouts, readRunLayouts, writeRunLayouts } from '../runs/layouts.ts';
 import { discoverCommands, installCommand } from './terminal/commands.ts';
@@ -145,12 +156,24 @@ import { TrackerPoller } from '../automations/tracker-poller.ts';
 import { ProjectAutomationScheduler, ProjectTrackerAutomationScheduler, WorkspaceAutomationScheduler, type ProjectAutomationHandle } from '../automations/scheduler.ts';
 import { ScheduleRunner } from '../automations/schedule-runner.ts';
 import { automationStats } from '../automations/stats.ts';
-import { automationWork, hasUnstartedAutomationRun, pauseHoldsDispatch, queuedToCancel } from '../automations/paused-work.ts';
+import { automationInFlightRun, automationWork, pauseHoldsDispatch, queuedToCancel } from '../automations/paused-work.ts';
 import { automationTemplatesOf } from '../automations/templates.ts';
-import { exportAutomations, planAutomationImport } from '../transfer/automations-file.ts';
+import { canonicalJson, exportAutomations, planAutomationImport } from '../transfer/automations-file.ts';
+import { fanOutHandles } from './fan-out-handles.ts';
+import { changedPin, createPrepareExecutor, pinPrepare, prepareBaseRef, prepareFilesNow, sweepPrepareWorktrees } from '../automations/prepare.ts';
+import { PrepareLifecycle, samePrepareRun, sweepPreparePreviews } from '../automations/prepare-lifecycle.ts';
+import { combineRoutines } from '../automations/combine.ts';
+import { routineIdOf, type CombineGoalRoutinesInput, type CombineGoalRoutinesResponse } from '@open-mercato/cezar-contract';
+import { AGENT_HEADER, createPrepareTrier, fromAgent, prepareAutomationRoutes, SCRIPT_REMOTE_REFUSAL } from './prepare-automation-routes.ts';
+import { routineScriptsRoutes, scriptAuthor, type RoutineScriptsRoutes } from './routine-scripts-routes.ts';
+import { STORE_PIN_PREFIX, adoptPrepareScripts, runsProjectScript } from '../automations/script-store.ts';
+import type { ConverterRunContext } from '../automations/conversion-prompt.ts';
+import { automationConversionRoutes, type AutomationConversionApp, CONVERTER_WRITE_REFUSAL, isConverterRequest, RUN_HEADER } from './automation-conversion-routes.ts';
+import { AutomationConversionStore, JobConversionHosts } from '../automations/conversion-store.ts';
 import { applyConfigBundle, buildConfigBundle, planConfigBundle, projectRemote, type BundleEnv } from '../transfer/config-bundle.ts';
-import { automationEditableSchema, automationInputIssue, automationKindIssue, oncePassedIssue, type AutomationEditableBody } from '../automations/validate-input.ts';
-import { AutomationLaunchOutcome, launchAutomationRun, launchScheduledRun, launchTrackerAutomationRun, rebaselineIdleAutomations, reconcileAutomationReceipts, validateAutomationPrompt } from '../automations/task-template.ts';
+import { changedStepPin, pinStepScripts, routineStepsIssue, stepScriptFiles, stepsRunCommands, stepsRunKey } from '../automations/step-kinds.ts';
+import { automationEditableSchema, automationInputIssue, automationKindIssue, oncePassedIssue, prepareIssue, type AutomationEditableBody } from '../automations/validate-input.ts';
+import { AutomationLaunchOutcome, launchAutomationRun, launchScheduledRun, launchTrackerAutomationRun, rebaselineIdleAutomations, reconcileAutomationReceipts, validateAutomationPrompt, type ResolveAutomationAgent } from '../automations/task-template.ts';
 import {
   automationEventSchema,
   automationLogResultSchema,
@@ -160,7 +183,7 @@ import {
   type AutomationDefinition,
   type AutomationRuntimeState,
 } from '../automations/types.ts';
-import { trackerAutomationOptionsSchema, trackerAutomationOptionsQuerySchema, schedulesOf, nextScheduleOccurrence, localTimeZone } from '@open-mercato/cezar-contract';
+import { automationEnableInputSchema, trackerAutomationOptionsSchema, trackerAutomationOptionsQuerySchema, schedulesOf, nextScheduleOccurrence, localTimeZone, scheduleZoneOf, scriptNeedsApproval, type AutomationEnableInput } from '@open-mercato/cezar-contract';
 import type { IncomingMessage } from 'node:http';
 import { access, constants as fsConstants, lstat, mkdir, readFile, realpath, stat, unlink, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
@@ -168,7 +191,7 @@ import { basename, dirname, join, posix, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Hono, type Context } from 'hono';
 import type { HonoBase } from 'hono/hono-base';
-import type { BlankEnv, MergeSchemaPath, Next, Schema } from 'hono/types';
+import type { BlankEnv, MergeSchemaPath, Next, Schema, TypedResponse } from 'hono/types';
 import { serve, type ServerType } from '@hono/node-server';
 import { bodyLimit } from 'hono/body-limit';
 import { HTTPException } from 'hono/http-exception';
@@ -176,7 +199,8 @@ import { streamSSE } from 'hono/streaming';
 import { jsonZodValidator, multipartZodValidator, paramZodValidator, queryZodValidator } from './validators.ts';
 import { getAgentFallbackPolicyQuerySchema, putAgentFallbackPolicySchema } from '@open-mercato/cezar-contract';
 import { providerConnectSchema, loginSessionStartSchema, loginSessionInputSchema, type LoginSession } from '@open-mercato/cezar-contract';
-import { LoginSessionManager, phoneSafeSession, type LoginSessionResult } from '../core/login-session.ts';
+import { LoginSessionManager, loginConfirmation, phoneSafeSession, type LoginSessionResult } from '../core/login-session.ts';
+import { RUN_TOKEN_HEADER, runTokenMatches } from '../core/run-token.ts';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { z } from 'zod';
 import {
@@ -218,6 +242,7 @@ import {
   continueInputSchema,
   switchRunAgentInputSchema,
   cancelRunInputSchema,
+  GOAL_CHECKLIST_REMOVED,
   createRunInputSchema,
   type ContinueResponse,
   deleteUploadResponseSchema,
@@ -234,15 +259,15 @@ import {
   registerProjectInputSchema,
   updateProjectInputSchema,
 } from '@open-mercato/cezar-contract';
-import { dispatchInputSchema, dispatchReportSchema } from '@open-mercato/cezar-contract';
-import { dispatchCredentialRefusal } from '../dispatch/engine.ts';
+import { dispatchInputSchema, dispatchReportSchema, taskNotifyInputSchema } from '@open-mercato/cezar-contract';
+import { childrenOf, dispatchCredentialRefusal } from '../dispatch/engine.ts';
 import { phoneDeviceParamSchema, phonePairingParamSchema, renamePhoneInputSchema, setComputerNameInputSchema, setPhonePushGrantInputSchema, setRelayAccountInputSchema, setRelayAddressInputSchema, setRelayKeepAwakeInputSchema, testRelayAddressInputSchema, type PhonePairingEvent, type PhonePushState, type PhoneSignalEvent, type RelayAccountError } from '@open-mercato/cezar-contract';
-import { detectEnvironment } from '../core/backend-detect.ts';
+import { detectEnvironment, invalidateGithubProbe } from '../core/backend-detect.ts';
 import { LatestVersions } from '../core/agent-cli-versions.ts';
 import { resolveCursorAgentBin } from '../core/cursor-bin.ts';
 import { resolveAntigravityBin } from '../core/antigravity-runner.ts';
 import { hostUsageSampler, type HostSampler } from '../core/host-usage.ts';
-import { RUNNER_IDS, type RunnerId } from '../core/agent-runner.ts';
+import { isRunnerId, RUNNER_IDS, type RunnerId } from '../core/agent-runner.ts';
 import type { ContentBlock } from '../core/agent-runner.ts';
 import { AGENT_MODELS_LOCKED_ERROR, agentModelsLocked } from '../core/agent-model-policy.ts';
 import { canEnforceReadOnly } from '../core/runner-factory.ts';
@@ -250,7 +275,12 @@ import { discoverClaudeModels } from '../core/claude-model-catalog.ts';
 import { discoverCodexModels } from '../core/codex-model-catalog.ts';
 import { discoverCursorModels } from '../core/cursor-model-catalog.ts';
 import { discoverAntigravityModels } from '../core/antigravity-model-catalog.ts';
-import { discoverOpencodeModels } from '../core/opencode-model-catalog.ts';
+import { discoverOpencodeModels, resolveOpencodeExecutable } from '../core/opencode-model-catalog.ts';
+import { resolveClaudeExecutable } from '../core/claude-cli-runner.ts';
+import { resolveCodexExecutable } from '../core/codex-app-server-transport.ts';
+import { resolveJunieExecutable } from '../core/junie-acp-transport.ts';
+import { resolveKimiExecutable } from '../core/kimi-runner.ts';
+import { isMacOsQuarantined, macOsQuarantineHint, macOsQuarantinedIdentity, noteMacOsExecutableRan } from '../core/macos-quarantine.ts';
 import { discoverJunieModels } from '../core/junie-model-catalog.ts';
 import { discoverKimiModels } from '../core/kimi-model-catalog.ts';
 import {
@@ -331,12 +361,13 @@ import { appendHandoffHeartbeat, handoffProgressExcerpt } from '../handoff.ts';
 import { markStarted, onTodosChanged, readTodos, removeTodo, todoTaskText, type TodoItem } from '../todos.ts';
 import { publicRunRecord, type RunEvent, type RunRecord, type RunStatus, type RunStore } from '../runs/store.ts';
 import { runAccountBinding } from '../runs/agent-selection.ts';
-import { artifactsDir, authParkForAccount, isIdleParked } from '../runs/store.ts';
+import { artifactsDir, authParkForAccount, isIdleParked, listPersistedRunsIn } from '../runs/store.ts';
 import { artifactsCdnEnabled, existingVersionDir, findArtifact, scanArtifacts } from '../runs/artifacts.ts';
 import {
   appendToStream,
   artifactHeaders,
   artifactPickerOrigins,
+  artifactFocusTag,
   artifactPickerTag,
   artifactsBaseUrl,
   artifactsFrame,
@@ -361,6 +392,7 @@ import { byLastActivityDesc, compareIsoDesc, lastActivityAt, readRunIndexDiagnos
 import { buildTaskPlaceLookup, isPagedRunsIndexQuery, queryRunsIndex, runsIndexCountsShare, sumRunsIndexCounts, type GoalPlaceSource, type RunsIndexCountsShare, type TaskPlaceLookup } from '../runs/runs-index-query.ts';
 import { isV2WireEventType } from '../runs/ui-event-sink.ts';
 import { onRunDeleted, onRunEvent } from './sse-subscriptions.ts';
+import { followActivity, parseActivityRuns } from './workspace-activity.ts';
 import {
   countRunDraftImages,
   deleteRunDraftImage,
@@ -388,7 +420,7 @@ import {
   repoFileQuerySchema,
   type DeleteDraftResponse,
 } from '@open-mercato/cezar-contract';
-import { setFallbackProviderCheck, toPastedContent, type PastedContent, type RunManager } from '../workflows/run.ts';
+import { setFallbackProviderCheck, toPastedContent, type PastedContent, type RunManager, type StartRunInput } from '../workflows/run.ts';
 import {
   foldedLength,
   imageChars,
@@ -401,9 +433,10 @@ import {
 import { checkoutGitStatus } from '../workflows/landing.ts';
 import { deleteUpload, readUpload, writeUpload } from '../uploads.ts';
 import { diskHealth } from './disk-health.ts';
+import { cachedChildSizes, setLowDiskReclaimer } from '../disk-space.ts';
 import { DiskGuard, type DiskGuardStatus } from '../runs/disk-guard.ts';
 import { workspaceDiskGuardDeps } from '../runs/disk-guard-workspace.ts';
-import { branchDiff, branchesCheckedOutElsewhere, localBranchExists, pruneOrphans, removeWorktree, resolveBaseRef, worktreeDiff, worktreeDiffStat, worktreeSizeBytes } from '../git-worktree.ts';
+import { branchDiff, branchesCheckedOutElsewhere, localBranchExists, folderSizeBytes, pruneOrphans, removeWorktree, resolveBaseRef, worktreeDiff, worktreeDiffStat, WORKTREES_DIR } from '../git-worktree.ts';
 import { enforceWorktreeRetention, isIdleReclaimable, previewConfiguredReclaim, previewReclaim, reclaimSelectedWorktrees, selectManualReclaim, storeActivity, worktreesInUse } from '../runs/retention.ts';
 import { inUseRefusal, worktreeInUse, worktreeInUseAfterStop } from '../worktree-in-use.ts';
 import { worktreeLifecycleRoutes, lifecycleError } from './worktree-lifecycle.ts';
@@ -432,7 +465,7 @@ import {
   readWorktreePath,
   repoIndexContains,
 } from './git-changes.ts';
-import { gatedSkillsRepos, loadConfig, resolveArchivedTaskDeleteDays, resolveWorktreeIdleDays, resolveWorktreeRetention, type CezConfig } from '../config.ts';
+import { gatedSkillsRepos, loadConfig, resolveArchivedTaskDeleteDays, resolveTaskFinish, resolveWorktreeIdleDays, resolveWorktreeRetention, type CezConfig } from '../config.ts';
 import { DEFAULT_RESPONSE_STYLE, DEFAULT_WORK_STYLE } from '../core/global-instructions.ts';
 import { BYPASS_PERMISSIONS_HOSTED, bypassPermissionsBlocked } from '../bypass-permissions.ts';
 import { findConfigFile } from '../agent-config/catalog.ts';
@@ -587,6 +620,7 @@ import {
 } from './static-ui.ts';
 
 export interface ServerDeps {
+  apiUrl?: () => string | undefined;
   /** Register app-owned cleanup for the hosting server lifecycle. */
   onDispose?: (cleanup: () => void) => void;
   repoRoot: string;
@@ -625,6 +659,7 @@ export interface ServerDeps {
    *  coordinator-owned instance so HTTP routes and the scheduler never cache
    *  separate views of the same project files. */
   automationStore?: AutomationStore;
+  prepareLifecycle?: PrepareLifecycle;
   /** Workspace-wide parallel-cap semaphore + cached resource config (spec
    *  2026-07-20, step 2.5): the ONE instance boot created, refreshed, and gave
    *  the boot manager — threaded into the default `ProjectContexts` so every
@@ -640,7 +675,7 @@ export interface ServerDeps {
   workspaceEvents?: WorkspaceEventBus;
   /** Hands `startServer` the engine `createApp` built, which arms its timer and drains it. */
   onManagerEngine?: (engine: ManagerEngine) => void;
-  /** Starts the checklist backfill after the listener is available. */
+  /** Starts the routine steps' reconciler after the listener is available. */
   onRoutineChecklistReady?: (start: () => void) => void;
   /** Hands `startServer` the disk guard `createApp` built (spec 2026-11-19-worktree-disk-usage),
    *  which arms its timer; a bare app only reads it. */
@@ -858,7 +893,12 @@ const providerRetrySchema = z.object({
 }).strict();
 
 const automationCreateSchema = automationEditableSchema.extend({ enable: z.boolean().optional(), report: automationReportSchema.optional() });
-const automationUpdateSchema = automationEditableSchema.extend({ expectedRevision: z.number().int().positive() });
+const automationUpdateSchema = automationEditableSchema.extend({ expectedRevision: z.number().int().positive(), startFromNow: z.boolean().optional() });
+// Keep the full schema-derived inputs named in Hono's emitted route table (TS7056).
+interface AutomationCreateBody extends z.input<typeof automationCreateSchema> {}
+interface AutomationUpdateBody extends z.input<typeof automationUpdateSchema> {}
+const automationCreateBodySchema: z.ZodType<z.output<typeof automationCreateSchema>, AutomationCreateBody> = automationCreateSchema;
+const automationUpdateBodySchema: z.ZodType<z.output<typeof automationUpdateSchema>, AutomationUpdateBody> = automationUpdateSchema;
 const automationCheckRequestSchema = z.object({ mode: z.enum(['preview', 'execute']) }).strict();
 const automationLogQuerySchema = z.object({
   automationId: z.string().optional(),
@@ -887,6 +927,18 @@ function launchFailedMessage(outcome: { reason?: string }): string {
   return outcome.reason ? `the launch failed: ${outcome.reason}` : 'the launch failed — see the execution log';
 }
 
+const SCRIPT_AGENT_REFUSAL = 'An agent cannot enable an automation that runs a script: it stays paused until you enable it in the cockpit.';
+const SCRIPT_APPROVAL_REQUIRED = 'Enable this automation in the local cockpit to approve its script before running it.';
+const withoutPins = <T extends { pins?: unknown; pinsByProject?: unknown }>(prepare: T): Omit<T, 'pins' | 'pinsByProject'> => { const { pins: _pins, pinsByProject: _byProject, ...rest } = prepare; return rest; };
+function clearScriptChange(store: ProjectContext['automationStore'], id: string): void {
+  if (store.state(id)?.scriptChange) store.setState(id, (state) => ({ ...state, scriptChange: undefined }));
+}
+
+function automationScriptNeedsApproval(definition: AutomationDefinition, store: AutomationStore): boolean {
+  const change = store.state(definition.id)?.scriptChange;
+  return scriptNeedsApproval(definition.prepare, change) || Boolean(change && stepsRunCommands(definition.task.steps));
+}
+
 function editableAutomation(definition: AutomationDefinition) {
   return {
     name: definition.name,
@@ -899,8 +951,21 @@ function editableAutomation(definition: AutomationDefinition) {
     trackerTrigger: definition.trackerTrigger,
     schedule: definition.schedule,
     ...(definition.schedules ? { schedules: definition.schedules } : {}),
+    // A schedule edit without a zone unpins it (store.update), so every rewrite must carry it.
+    ...(definition.timeZone ? { timeZone: definition.timeZone } : {}),
     task: definition.task,
+    // Explicit, so a pause or an enable keeps the script: `store.update` merges over the stored row.
+    prepare: definition.prepare,
   };
+}
+
+type ScriptNotMoved = AutomationScriptNotMoved;
+type AutomationWriteBody = { automation: AutomationDefinition; scriptsNotMoved?: ScriptNotMoved[] };
+
+/** Reuse the body name across write routes to keep AppType's declaration bounded. */
+function automationWriteReply<Status extends 200 | 201>(c: Context, automation: AutomationDefinition, status: Status, scriptsNotMoved: readonly ScriptNotMoved[] = []): Response & TypedResponse<AutomationWriteBody, Status, 'json'> {
+  const body: AutomationWriteBody = { automation, ...(scriptsNotMoved.length ? { scriptsNotMoved: [...scriptsNotMoved] } : {}) };
+  return c.json(body, status);
 }
 
 /** One row of the mirrored project-route table. */
@@ -1104,6 +1169,12 @@ type GraphBodyMatches = [WorkflowGraphBody, z.input<typeof workflowGraphSchema>]
 const graphBodyMatches: GraphBodyMatches = true;
 void graphBodyMatches;
 const validateGraphSchema = z.object({ graph: graphBodySchema });
+// Named for the same reason: the inlined action union is the managers family's largest body (TS7056).
+interface ManagerProposeActionBody extends z.input<typeof managerProposeActionInputSchema> {}
+const managerProposeActionBodySchema = managerProposeActionInputSchema as unknown as z.ZodType<z.output<typeof managerProposeActionInputSchema>, ManagerProposeActionBody>;
+type ProposeBodyMatches = [ManagerProposeActionBody, z.input<typeof managerProposeActionInputSchema>] extends [z.input<typeof managerProposeActionInputSchema>, ManagerProposeActionBody] ? true : false;
+const proposeBodyMatches: ProposeBodyMatches = true;
+void proposeBodyMatches;
 const saveGraphSchema = z.object({
   name: z.string().trim().min(1).max(80),
   description: z.string().max(2_000, 'must be at most 2000 characters').optional(),
@@ -1549,6 +1620,7 @@ function withPromptTemplatesLock<T>(fn: () => Promise<T>): Promise<T> {
 const queryValue = z.union([z.string(), z.array(z.string()).transform((v) => v[0] as string)]).optional();
 
 const refreshQuery = z.object({ refresh: queryValue });
+const reviewCommentsQuery = z.object({ refresh: queryValue, head: z.string().min(1).max(255).optional() });
 const modelsRefreshQuery = queryValue.refine((v) => v === undefined || v === '1' || v === 'true');
 const waitQuery = z.object({ wait: queryValue });
 
@@ -1652,6 +1724,7 @@ async function probeWritableDir(dir: string, create: boolean): Promise<string | 
 // Built separately from `createApp` so TypeScript serializes `v1` once instead of twice
 // (scoped + unscoped) when emitting declarations (`TS7056`), while `AppType` stays exact.
 export function createAppParts(deps: ServerDeps) {
+  const prepareLifecycle = deps.prepareLifecycle ?? new PrepareLifecycle();
   const { version, update, bindHost, bootProjectId } = deps;
   const runtimeId = deps.runtimeId ?? randomUUID();
   // Boot singletons keep DELIBERATELY distinct names (`boot*`): every
@@ -1669,15 +1742,20 @@ export function createAppParts(deps: ServerDeps) {
   };
   const bootRootIdentity = projectFilesystemIdentity(bootRoot);
   const bootDataDir = join(bootRoot, '.ai/cezar');
+  // Page loads request catalogs unasked, so they get the probes' quarantine guard (#2801).
+  const quarantineBlock = (executable: () => string) => (): string | null => {
+    const bin = executable();
+    return isMacOsQuarantined(bin) ? macOsQuarantineHint(bin) : null;
+  };
   const modelCatalog = deps.modelCatalog ?? new RunnerModelCatalog({
     adapters: {
-      claude: { discover: () => discoverClaudeModels({ cwd: bootRoot }) },
-      codex: { discover: () => discoverCodexModels({ cwd: bootRoot }) },
-      opencode: { discover: () => discoverOpencodeModels({ cwd: bootRoot }) },
-      junie: { discover: () => discoverJunieModels({ cwd: bootRoot }) },
-      cursor: { discover: () => discoverCursorModels() },
-      antigravity: { discover: () => discoverAntigravityModels() },
-      kimi: { discover: () => discoverKimiModels() },
+      claude: { discover: () => discoverClaudeModels({ cwd: bootRoot }), blocked: quarantineBlock(() => resolveClaudeExecutable()) },
+      codex: { discover: () => discoverCodexModels({ cwd: bootRoot }), blocked: quarantineBlock(() => resolveCodexExecutable()) },
+      opencode: { discover: () => discoverOpencodeModels({ cwd: bootRoot }), blocked: quarantineBlock(() => resolveOpencodeExecutable()) },
+      junie: { discover: () => discoverJunieModels({ cwd: bootRoot }), blocked: quarantineBlock(() => resolveJunieExecutable()) },
+      cursor: { discover: () => discoverCursorModels(), blocked: quarantineBlock(() => resolveCursorAgentBin()) },
+      antigravity: { discover: () => discoverAntigravityModels(), blocked: quarantineBlock(() => resolveAntigravityBin()) },
+      kimi: { discover: () => discoverKimiModels(), blocked: quarantineBlock(() => resolveKimiExecutable()) },
     },
   });
   // Bookkeeping calls pick their cheap model from the same discovery (#2012).
@@ -1847,6 +1925,33 @@ export function createAppParts(deps: ServerDeps) {
   const trackerWatches = new TrackerWatches(trackers, deps.socketHub);
   // The one place a relay request narrows (spec 2026-11-01-relay-qr-pairing § One new principal).
   const capabilities = () => narrowForRelay(resolveCapabilities(process.env, bindHost));
+  /** Writing or enabling a prepare script: the local cockpit only, never a hosted one or a phone. */
+  const scriptWritesAllowed = () => capabilities().localHandoff && !inRelayScope();
+  const scriptBaseRef = async (project: ProjectContext) => prepareBaseRef(project.root, (await loadConfig(project.root)).baseBranch);
+  const approveScript = async (project: ProjectContext, prepare: Parameters<typeof pinPrepare>[0]) =>
+    pinPrepare(prepare, project.root, prepare.cwd === 'worktree' ? await scriptBaseRef(project) : undefined);
+  /** The project's folder in the routine scripts store: its registry id, the boot project's real one. */
+  const scriptProjectKey = async (project: ProjectContext) => (project === bootContext ? await resolveBootProject() : project.id);
+  /** A routine never runs a script from a checkout's `.ai/cezar/` or a task worktree: it moves into the store. */
+  const adoptScripts = async <P extends Parameters<typeof pinPrepare>[0]>(project: ProjectContext, prepare: P, agentHeader: string | undefined, from?: () => { runId?: string; branches?: readonly string[] } | undefined, strict = false, notMoved?: ScriptNotMoved[]): Promise<P> => {
+    if (!runsProjectScript(prepare.run, project.root)) return prepare;
+    // Only a command that runs a project script reads the caller's run: an inline command never does.
+    const own = from?.();
+    const adopted = await adoptPrepareScripts(prepare, { root: project.root, project: await scriptProjectKey(project), author: scriptAuthor(agentHeader), ...(own ? { from: own } : {}), strict });
+    notMoved?.push(...adopted.notMoved);
+    return { ...prepare, run: adopted.prepare.run };
+  };
+  /**
+   * An agent's own copy comes first: the run its request names, proven by its run token. No token
+   * (an older `cez`) reads the disk only. A wrong one is refused, and so is a token from before a
+   * server restart: the new process never issued it.
+   */
+  const agentScriptFrom = (project: ProjectContext, agentHeader: string | undefined, runHeader: string | undefined, tokenHeader: string | undefined) => {
+    if (!fromAgent(agentHeader) || !runHeader || !tokenHeader?.trim()) return undefined;
+    if (!runTokenMatches(runHeader, tokenHeader)) throw new Error('This request names a task run that is not the caller’s own.');
+    const run = project.store.getRun(runHeader);
+    return run ? { runId: run.id, branches: run.branch ? [run.branch] : [] } : undefined;
+  };
   // Account management needs the machine; a phone gets only the managed subset below.
   // One read of the boundary for both closures below (relay/authorization.test.ts counts them).
   const accountsAllowed = () => agentAccountsEnabled(process.env, bindHost);
@@ -1915,26 +2020,34 @@ export function createAppParts(deps: ServerDeps) {
   // Workspace-level, shared by the managers family and the automation report link.
   const managerStore = new ManagerStore();
   // A manager task's fallback follows the manager's list as it is now (deleted or Automatic = withdrawn).
-  setManagerTaskAccountsLookup((managerId) => {
-    const manager = managerStore.get(managerId);
-    if (!manager?.taskAgents) return null;
-    return {
-      agents: manager.taskAgents,
-      ...(manager.taskLimitSwitch ? { limitSwitch: manager.taskLimitSwitch } : {}),
-      ...(manager.taskBusyAt !== undefined ? { maxRunning: manager.taskBusyAt } : {}),
-    };
-  });
+  setManagerTaskAccountsLookup((managerId) => managerTaskRouting(managerStore.get(managerId)));
+  // Last-known project roots, so a fan-out item receipt can be checked against a project not open yet.
+  const knownRoots = new Map<string, string>();
   const contextProjects = async () => {
     const selector = capabilities().singleProject
       ? { projectId: await resolveBootProject() }
       : undefined;
-    return listProjects(selector);
+    const listed = await listProjects(selector);
+    for (const entry of listed) if (entry.status !== 'missing') knownRoots.set(entry.id, entry.root);
+    return listed;
+  };
+  /** Reads the registry itself, so a retry before any context list still reaches unopened projects. */
+  const learnProjectRoots = async () => {
+    for (const entry of await listProjects().catch(() => [])) if (entry.status !== 'missing') knownRoots.set(entry.id, entry.root);
   };
   const contexts = deps.contexts ?? new ProjectContexts({
     listProjects: contextProjects,
+    itemRuns: (id) => (id === bootContext.id ? bootContext.store.listPersistedRuns() : undefined),
     semaphore: deps.semaphore,
     hosted: () => !capabilities().localHandoff,
   });
+  /** An open project's runs, for reconciling a fan-out item receipt stored in another project. */
+  const itemRunsOf = (id: string) => {
+    const open = (id === bootContext.id ? bootContext : contexts.peek(id))?.store.listPersistedRuns();
+    if (open) return open;
+    const root = knownRoots.get(id);
+    return root ? listPersistedRunsIn(join(root, '.ai/cezar')) : undefined;
+  };
   // The disk guard (spec 2026-11-19-worktree-disk-usage, decision 3): health and its status route
   // read it here; `startServer` arms its timer. Every registered project, since the disk is shared.
   const diskGuard = new DiskGuard(
@@ -2061,6 +2174,7 @@ export function createAppParts(deps: ServerDeps) {
     previewSecret: deps.devReviewSecret,
     previewOnly: isLocalReviewTrial,
     hosted: () => !isLocallyDeployed(),
+    hostedForge: (prUrl) => reviewPostingTask.canRead(prUrl),
   });
 
   const readForgeProjectRegistration = (id: string) => {
@@ -2170,6 +2284,9 @@ export function createAppParts(deps: ServerDeps) {
   const resolveProjectScope = async (c: Context<ProjectApiEnv>, next: Next): Promise<Response | void> => {
     const raw = c.req.param('projectId');
     if (raw === undefined) {
+      // The unscoped `/api/v1/*` resolver also matches `/api/v1/p/:projectId/…`; the prepare
+      // family mounts after both, so keep the scoped mount's project instead of rebinding boot.
+      if (c.get('project')) return next();
       c.set('project', bootContext);
       return next();
     }
@@ -2721,12 +2838,16 @@ export function createAppParts(deps: ServerDeps) {
         if (latched) providerAuth.clearRuntimeAuthFailure(provider, latched);
         const row = (await providerStatus({ refresh: true })).providers.find((candidate) => candidate.provider === provider);
         if (row) workspaceEvents.emit('provider-status', row);
-        return row?.status === 'connected';
+        return loginConfirmation(row);
       }
       // No `provider-status` here: that event carries default-login rows only.
       providerAuth.recheckProfileAuthFailure(provider, profile.id);
       providerAuth.forgetProfileStatus(provider, profile.id);
-      return (await providerAuth.profileStatus(provider, { id: profile.id, configDir: profile.path })).status === 'connected';
+      return loginConfirmation(await providerAuth.profileStatus(provider, { id: profile.id, configDir: profile.path }));
+    },
+    watchExecutable: (executable, env) => {
+      const started = macOsQuarantinedIdentity(executable, { env });
+      return started ? () => noteMacOsExecutableRan(started) : undefined;
     },
     // Consulted only off a phone, where it is exactly the Connect gate.
     remoteAccountsEnabled: accountsEnabled,
@@ -4565,10 +4686,12 @@ export function createAppParts(deps: ServerDeps) {
       stallTimeoutMinutes: config.resources.stallTimeoutMinutes,
       monitoringWakeIntervalMinutes: config.resources.monitoringWakeIntervalMinutes,
       autoResumeOnUsageLimit: config.resources.autoResumeOnUsageLimit,
+      autoReclaimOnLowDisk: config.resources.autoReclaimOnLowDisk,
       memoryLimitMb: config.resources.memoryLimitMb,
       worktreeRetentionDefault: config.resources.worktreeRetentionDefault,
       worktreeIdleDaysDefault: config.resources.worktreeIdleDaysDefault,
       archivedTaskDeleteDaysDefault: config.resources.archivedTaskDeleteDaysDefault,
+      taskFinishDefault: config.resources.taskFinishDefault,
       ...effectiveHistoryPools(config.resources),
       worktreeRemoveGraceHours: config.resources.worktreeRemoveGraceHours,
       diskGuard: {
@@ -4700,6 +4823,9 @@ export function createAppParts(deps: ServerDeps) {
           if (resources?.autoResumeOnUsageLimit !== undefined) {
             config.resources.autoResumeOnUsageLimit = resources.autoResumeOnUsageLimit;
           }
+          if (resources?.autoReclaimOnLowDisk !== undefined) {
+            config.resources.autoReclaimOnLowDisk = resources.autoReclaimOnLowDisk;
+          }
           if (resources?.memoryLimitMb !== undefined) config.resources.memoryLimitMb = resources.memoryLimitMb;
           if (resources?.worktreeRetentionDefault !== undefined) {
             config.resources.worktreeRetentionDefault = resources.worktreeRetentionDefault;
@@ -4710,6 +4836,7 @@ export function createAppParts(deps: ServerDeps) {
           if (resources?.archivedTaskDeleteDaysDefault !== undefined) {
             config.resources.archivedTaskDeleteDaysDefault = resources.archivedTaskDeleteDaysDefault;
           }
+          if (resources?.taskFinishDefault !== undefined) config.resources.taskFinishDefault = resources.taskFinishDefault;
           if (resources?.runsKept !== undefined) config.resources.runsKept = resources.runsKept;
           if (resources?.automationRunsKept !== undefined) {
             config.resources.automationRunsKept = resources.automationRunsKept;
@@ -4880,6 +5007,7 @@ export function createAppParts(deps: ServerDeps) {
       if (state.status === 'done') {
         forgetGithubListCache();
         clearProjectProbeCache();
+        invalidateGithubProbe();
       }
       return c.json(loginBody(state), 200);
     })
@@ -5240,7 +5368,7 @@ export function createAppParts(deps: ServerDeps) {
   const armAutomation = (store: AutomationStore, automation: AutomationDefinition): void => {
     const now = Date.now();
     if (isScheduleAutomation(automation)) {
-      const next = nextScheduleOccurrence(automation, now, localTimeZone());
+      const next = nextScheduleOccurrence(automation, now, scheduleZoneOf(automation, localTimeZone()));
       store.setState(automation.id, (current) => ({
         ...current,
         revision: automation.revision,
@@ -5262,23 +5390,90 @@ export function createAppParts(deps: ServerDeps) {
 
   type AutomationToggle = { automation: AutomationDefinition } | { error: string; status: 400 | 404 | 409 };
   /** The one enable path: the enable route and goal resume both arm, re-check and re-time it. */
-  const enableAutomation = async (project: ProjectContext, id: string): Promise<AutomationToggle> => {
+  const enableAutomation = async (project: ProjectContext, id: string, options: AutomationEnableInput & { agent?: boolean; resume?: boolean } = {}): Promise<AutomationToggle> => {
     const store = project.automationStore;
     const current = store.get(id);
     if (!current) return { error: 'not found', status: 404 };
     if (current.deferredStart) return { error: 'Use the scheduled task actions in Tasks.', status: 409 };
+    const review = options.scriptReview;
+    const reviewConflict = 'The script or its repository files changed. Review the current script before approving it again.';
+    if (review && (!current.prepare || review.revision !== current.revision)) return { error: reviewConflict, status: 409 };
+    if (options.expectedRevision !== undefined && options.expectedRevision !== current.revision) {
+      return { error: 'The automation changed. Reload it before enabling.', status: 409 };
+    }
+    if (current.prepare) {
+      // The cockpit approves reviewed bytes; CLI and manager approval pin the current files.
+      if (!scriptWritesAllowed()) return { error: SCRIPT_REMOTE_REFUSAL, status: 409 };
+      if (options.agent) return { error: SCRIPT_AGENT_REFUSAL, status: 409 };
+      if (options.resume) {
+        const prepare = current.prepare;
+        if (!prepare.pins || store.state(id)?.scriptChange) return { error: SCRIPT_APPROVAL_REQUIRED, status: 409 };
+        try {
+          const changeIn = async (target: ProjectContext, leg: typeof prepare) => leg.cwd === 'worktree'
+            ? (await prepareFilesNow(leg, target.root, await scriptBaseRef(target))).find(file => file.changed)
+            : changedPin(leg, target.root);
+          let change = await changeIn(project, prepare);
+          // A routine across projects re-checks every covered project's pins before it runs again.
+          for (const other of (current.projects ?? []).filter(other => other !== project.id)) {
+            if (change) break;
+            const target = await automationContextById(other);
+            const pins = prepare.pinsByProject?.[other];
+            if (!target || !pins) return { error: SCRIPT_APPROVAL_REQUIRED, status: 409 };
+            const found = await changeIn(target, { ...prepare, pins });
+            if (found) change = { ...found, path: `${other}: ${found.path}` };
+          }
+          if (store.get(id)?.revision !== current.revision) return { error: 'The automation changed while checking its script.', status: 409 };
+          if (change) {
+            const { path, approvedSha256 } = change;
+            const currentSha256 = 'sha256' in change ? change.sha256 : 'currentSha256' in change ? change.currentSha256 : undefined;
+            store.setState(id, state => ({ ...state, scriptChange: { path, approvedSha256, currentSha256, at: new Date().toISOString() } }));
+            emitAutomationChange(project, id, current.revision);
+            return { error: SCRIPT_APPROVAL_REQUIRED, status: 409 };
+          }
+        } catch {
+          return { error: 'Could not verify the approved script for this automation.', status: 409 };
+        }
+      }
+    }
+    if (stepsRunCommands(current.task.steps)) {
+      const pending = Boolean(store.state(id)?.scriptChange) || Boolean(changedStepPin(current));
+      if (options.agent && pending) return { error: SCRIPT_AGENT_REFUSAL, status: 409 };
+      if (options.resume && pending) return { error: SCRIPT_APPROVAL_REQUIRED, status: 409 };
+      if (!options.resume && !options.agent && stepScriptFiles(current.task.steps).length && !scriptWritesAllowed()) return { error: SCRIPT_REMOTE_REFUSAL, status: 409 };
+    }
     if (current.kind === 'tracker') {
       const issue = await trackerTriggerIssue(project, current.trackerTrigger);
       if (issue) return { error: issue, status: 400 };
     }
-    const passedIssue = oncePassedIssue(current.schedule, true);
+    const passedIssue = oncePassedIssue(current.schedule, true, Date.now(), scheduleZoneOf(current, localTimeZone()));
     if (passedIssue) return { error: passedIssue, status: 409 };
     let automation: AutomationDefinition;
     try {
+      const prepare = current.prepare && !options.resume ? await approveScriptAcross(project, current.prepare, current.projects) : undefined;
+      if (review) {
+        const samePins = (approved: readonly { path: string; sha256: string }[] | undefined, reviewed: readonly { path: string; sha256: string }[] | undefined) => {
+          if (!approved || !reviewed) return false;
+          const seen = new Map(reviewed.map(pin => [pin.path, pin.sha256]));
+          return seen.size === reviewed.length && approved.length === seen.size && approved.every(pin => seen.get(pin.path) === pin.sha256);
+        };
+        // A routine across projects: every other project's files must be the ones the user saw (spec 2026-12-16 § 5).
+        const others = (current.projects ?? []).filter(other => other !== project.id);
+        if (store.get(id)?.revision !== review.revision || !samePins(prepare?.pins, review.pins)
+          || others.some(other => !samePins(prepare?.pinsByProject?.[other], review.pinsByProject?.[other]))) {
+          return { error: reviewConflict, status: 409 };
+        }
+      }
+      // Your own enable approves the stored scripts the steps run, as they are now.
+      const stepPins = options.agent || options.resume ? undefined : pinStepScripts(current.task.steps);
       automation = store.update(
         current.id, current.revision,
-        { ...editableAutomation(current), enabled: true },
-        definition => armAutomation(store, definition),
+        { ...editableAutomation(current), enabled: true, ...(prepare ? { prepare } : {}), ...(stepPins ? { stepPins } : {}) },
+        definition => {
+          armAutomation(store, definition);
+          if (!options.agent && !options.resume) clearScriptChange(store, definition.id);
+          // "Start from now" (spec 2026-12-16 § 5): turning on never launches the backlog the script already sees.
+          if (definition.prepare?.fanOut && !options.resume && options.startFromNow !== false) store.setState(definition.id, state => ({ ...state, itemsBaseline: 'pending' }));
+        },
       );
     }
     catch (error) { return { error: error instanceof Error ? error.message : String(error), status: 409 }; }
@@ -5294,13 +5489,48 @@ export function createAppParts(deps: ServerDeps) {
     let automation: AutomationDefinition;
     try { automation = store.update(current.id, current.revision, { ...editableAutomation(current), enabled: false }); }
     catch (error) { return { error: error instanceof Error ? error.message : String(error), status: 409 }; }
+    prepareLifecycle.abort(store.dataDir, id);
     emitAutomationChange(project, automation.id, automation.revision);
     automationsChanged();
     return { automation };
   };
 
+  /** Approve a script in every project the routine covers: the storing project's pins, and each other's. */
+  const approveScriptAcross = async (project: ProjectContext, prepare: Parameters<typeof pinPrepare>[0], projects: readonly string[] | undefined) => {
+    const pinned = await approveScript(project, prepare);
+    const others = (projects ?? []).filter((id) => id !== project.id);
+    if (!others.length) return pinned;
+    const pinsByProject: Record<string, NonNullable<typeof pinned.pins>> = {};
+    for (const id of others) {
+      const target = await automationContextById(id);
+      if (!target) throw new Error(`Project ${id} is not available to approve the script there.`);
+      pinsByProject[id] = (await approveScript(target, prepare)).pins ?? [];
+    }
+    return { ...pinned, pinsByProject };
+  };
+  /** Another project of the workspace, for a routine across projects (spec 2026-12-16-multi-project-automations). */
+  const automationContextById = async (projectId: string): Promise<ProjectContext | undefined> => {
+    const bootId = await resolveBootProject();
+    return projectId === bootId ? bootContext : await contexts.context(projectId).catch(() => undefined);
+  };
+  /** Workspace-level agent/account routing for unpinned workspace-linked automations. */
+  const resolveAutomationAgent = (project: { id: string }): ResolveAutomationAgent =>
+    async ({ definition, workflow, root }) => {
+      if (!capabilities().managers) return undefined;
+      const projectId = project === bootContext ? await resolveBootProject() : project.id;
+      return managerEngine.resolveAutomationAgent({ projectId, root, definition, workflow });
+    };
   /** The schedule runner's view of a project: the store, the zone, and a launcher onto its RunManager. */
-  const scheduleHandle = (project: Parameters<typeof emitAutomationChange>[0]) => ({
+  const scheduleHandle = (project: Parameters<typeof emitAutomationChange>[0]) => {
+    const resolveAgent = resolveAutomationAgent(project);
+    const fanOut = fanOutHandles({
+      project: async (projectId) => projectId === project.id ? project : await automationContextById(projectId),
+      root: async (projectId) => (projectId === project.id ? project : await automationContextById(projectId))?.root,
+      timeZone: localTimeZone,
+      dispatchEnabled: () => capabilities().dispatch,
+      resolveAgent,
+    });
+    return {
     deferredHoldUntil,
     validateDeferred: (definition: Parameters<typeof validateDeferredBinding>[1]) => validateDeferredBinding(project.root, definition),
     deferredRunIds: async (id: string, ids: string[]) => project.store.listPersistedRuns().filter(r => ids.includes(r.id) && r.automationTrigger?.automationId === id).map(r => r.id),
@@ -5308,15 +5538,26 @@ export function createAppParts(deps: ServerDeps) {
     store: project.automationStore,
     timeZone: localTimeZone(),
     launch: (definition: Parameters<typeof launchScheduledRun>[0]['definition'], occurrence: Parameters<typeof launchScheduledRun>[0]['occurrence'], receiptId: string) =>
-      launchScheduledRun({ root: project.root, manager: project.manager, store: project.store, definition, occurrence, receiptId, projectName: basename(project.root), timeZone: localTimeZone(), dispatchEnabled: capabilities().dispatch }),
+      launchScheduledRun({ root: project.root, manager: project.manager, store: project.store, definition, occurrence, receiptId, projectName: basename(project.root), timeZone: scheduleZoneOf(definition, localTimeZone()), dispatchEnabled: capabilities().dispatch, resolveAgent }),
     onChange: (automationId: string, revision: number) => emitAutomationChange(project, automationId, revision),
-    hasUnstartedRun: (automationId: string) => hasUnstartedAutomationRun(project.store.listRuns(), automationId),
-  });
+    inFlightRun: (automationId: string) => automationInFlightRun(project.store.listRuns(), automationId),
+    // A fan-out item's task starts in the project whose script printed it, with that project's skills.
+    launchItem: fanOut.launchItem,
+    itemRunStatus: fanOut.itemRunStatus,
+    prepare: createPrepareExecutor({
+      root: project.root, dataDir: project.automationStore.dataDir, baseRef: () => scriptBaseRef(project), projectId: project.id,
+      apiUrl: () => deps.apiUrl?.() ?? process.env.CEZ_API_URL,
+      resolveProject: fanOut.resolveProject,
+    }),
+    prepareLifecycle,
+  };
+  };
 
   /** The runs the log rows name, with their dispatch children (spec 2026-09-14 § API). */
-  const logRunsOf = (runStore: RunStore, records: ReadonlyArray<{ runId?: string }>) => {
+  const logRunsOf = (runStore: RunStore, records: ReadonlyArray<{ runId?: string; overlapRunId?: string }>) => {
     const runs: Record<string, { title: string; status: RunRecord['status']; costUsd?: number; children: Array<{ runId: string; kind?: NonNullable<RunRecord['dispatch']>['kind']; title: string; status: RunRecord['status']; costUsd?: number }> }> = {};
-    const wanted = new Set(records.map((row) => row.runId).filter((id): id is string => typeof id === 'string'));
+    // An overlap skip names the run it waited behind; its row labels the link by that run's state.
+    const wanted = new Set(records.flatMap((row) => [row.runId, row.overlapRunId]).filter((id): id is string => typeof id === 'string'));
     if (!wanted.size) return runs;
     const all = runStore.listRuns();
     const showCost = capabilities().costMetrics;
@@ -5372,6 +5613,27 @@ export function createAppParts(deps: ServerDeps) {
   const automationsRoutes = new Hono<ProjectApiEnv>()
     .use('/automations', requireAutomations)
     .use('/automations/*', requireAutomations)
+    // The routine scripts store (`routine-scripts-routes.ts`) is mounted after this table.
+    .use('/routine-scripts', requireAutomations)
+    .use('/routine-scripts/*', requireAutomations)
+    .use('/automations', async (c, next) => {
+      if (c.req.method !== 'GET' && c.req.method !== 'HEAD') {
+        if (isConverterRequest(c.get('project'), c.req.header(RUN_HEADER))) {
+          return c.json({ error: CONVERTER_WRITE_REFUSAL }, 409);
+        }
+      }
+      await next();
+    })
+    .use('/automations/*', async (c, next) => {
+      const isProposalPut = c.req.method === 'PUT' && c.req.path.endsWith('/proposal');
+      const isProgress = c.req.method === 'POST' && c.req.path.endsWith('/proposal/progress');
+      if (c.req.method !== 'GET' && c.req.method !== 'HEAD' && !isProposalPut && !isProgress) {
+        if (isConverterRequest(c.get('project'), c.req.header(RUN_HEADER))) {
+          return c.json({ error: CONVERTER_WRITE_REFUSAL }, 409);
+        }
+      }
+      await next();
+    })
     .use('/automation-log', requireAutomations)
     .use('/automation-log/*', requireAutomations)
     .post('/deferred-start/options', jsonZodValidator(deferredOptionsInputSchema), async (c) => {
@@ -5430,14 +5692,18 @@ export function createAppParts(deps: ServerDeps) {
         ? forge.detectCached() ?? (await forge.detect())
         : { available: false, reason: 'No GitHub remote is configured' };
       const definitions = automationStore.list();
-      const logsById = new Map(definitions.map((definition) => [definition.id, automationStore.logs({ automationId: definition.id, limit: 100 })] as const));
+      const now = Date.now();
+      const { latestById: logsById, statsRows } = automationStore.listLogRows(
+        definitions.map(definition => definition.id), new Date(now - 8 * 86_400_000).toISOString(),
+      );
       const timeZone = localTimeZone();
       // Derived, never stored (spec 2026-09-14 § Proposed Solution 4).
       const stats = automationStats({
         definitions,
-        logs: [...logsById.values()].flat(),
+        // The newest 100 per automation name the last run; the week's rows, uncapped, feed the counts.
+        logs: statsRows,
         runs: c.get('project').store.listRuns(),
-        now: Date.now(),
+        now,
         timeZone,
         costMetrics: capabilities().costMetrics,
       });
@@ -5464,6 +5730,7 @@ export function createAppParts(deps: ServerDeps) {
           ...(row?.lastRun ? { lastRun: row.lastRun } : {}),
           runs7d: row?.runs7d ?? 0,
           ...(row?.costUsd7d !== undefined ? { costUsd7d: row.costUsd7d } : {}),
+          ...(row?.checks7d !== undefined ? { checks7d: row.checks7d } : {}),
         };
       });
       const nextDue = automations.map((item) => item.nextRunAt).filter(Boolean).sort()[0];
@@ -5523,7 +5790,7 @@ export function createAppParts(deps: ServerDeps) {
       }, 201);
     })
 
-    .post('/automations', jsonZodValidator(() => automationCreateSchema), async (c) => {
+    .post('/automations', jsonZodValidator(automationCreateBodySchema), async (c) => {
       const { automationStore } = c.get('project');
       const parsed = { data: c.req.valid('json') };
       const kind = parsed.data.kind ?? 'github';
@@ -5531,16 +5798,34 @@ export function createAppParts(deps: ServerDeps) {
       if (issue) return c.json({ error: issue }, 400);
       const { enable, ...input } = parsed.data;
       if (input.report && !managerStore.get(input.report.managerId)) return c.json({ error: `manager not found: ${input.report.managerId}` }, 400);
+      if (input.prepare) {
+        if (!scriptWritesAllowed()) return c.json({ error: SCRIPT_REMOTE_REFUSAL }, 409);
+        if (enable && fromAgent(c.req.header(AGENT_HEADER))) return c.json({ error: SCRIPT_AGENT_REFUSAL }, 409);
+      }
+      const stepIssue = await routineStepsIssue(c.get('project').root, input.task.steps);
+      if (stepIssue) return c.json({ error: stepIssue }, 400);
+      // Script and command steps are approved like a script: by the user's own save, never an agent's.
+      const agentCreate = fromAgent(c.req.header(AGENT_HEADER));
+      if (stepScriptFiles(input.task.steps).length && !scriptWritesAllowed()) return c.json({ error: SCRIPT_REMOTE_REFUSAL }, 409);
+      const needsStepApproval = agentCreate && stepsRunCommands(input.task.steps);
+      if (enable && needsStepApproval) return c.json({ error: SCRIPT_AGENT_REFUSAL }, 409);
       try {
+        const notMoved: ScriptNotMoved[] = [];
+        const adopted = input.prepare ? await adoptScripts(c.get('project'), input.prepare, c.req.header(AGENT_HEADER), () => agentScriptFrom(c.get('project'), c.req.header(AGENT_HEADER), c.req.header(RUN_HEADER), c.req.header(RUN_TOKEN_HEADER)), false, notMoved) : undefined;
+        const prepare = adopted && enable ? await approveScript(c.get('project'), adopted) : adopted;
+        const stepPins = agentCreate ? undefined : pinStepScripts(input.task.steps);
         const automation = automationStore.create(
-          { ...input, kind, enabled: enable === true },
+          { ...input, ...(prepare ? { prepare } : {}), ...(stepPins ? { stepPins } : {}), kind, enabled: enable === true },
           undefined,
-          enable ? definition => armAutomation(automationStore, definition) : undefined,
+          enable ? definition => armAutomation(automationStore, definition)
+            : needsStepApproval ? definition => automationStore.setState(definition.id, state => ({
+              ...state, scriptChange: { path: 'steps', at: new Date().toISOString() },
+            })) : undefined,
         );
         emitAutomationChange(c.get('project'), automation.id, automation.revision);
         automationsChanged();
         track('automation_created', { label: automationLabel(automation) }, { sid: deviceSid(c.req.header('x-cezar-sid')) });
-        return c.json({ automation }, 201);
+        return automationWriteReply(c, automation, 201, notMoved);
       } catch (error) {
         return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
       }
@@ -5559,7 +5844,7 @@ export function createAppParts(deps: ServerDeps) {
       });
     })
 
-    .put('/automations/:id', jsonZodValidator(() => automationUpdateSchema), async (c) => {
+    .put('/automations/:id', jsonZodValidator(automationUpdateBodySchema), async (c) => {
       const { automationStore } = c.get('project');
       const parsed = { data: c.req.valid('json') };
       const current = automationStore.get(c.req.param('id'));
@@ -5586,7 +5871,7 @@ export function createAppParts(deps: ServerDeps) {
             deferredStart: { ...fresh.deferredStart, reason: 'at', notBefore: resolved.preview.notBefore, timeZone: resolved.preview.timeZone, status: 'pending', failureKind: undefined, error: undefined, holdUntil: undefined, manualRequested: undefined } });
           emitAutomationChange(c.get('project'), automation.id, automation.revision);
           automationsChanged();
-          return c.json({ automation });
+          return automationWriteReply(c, automation, 200);
         } catch (error) { return c.json({ error: error instanceof Error ? error.message : String(error) }, 409); }
         finally { lease.release(); }
       }
@@ -5598,14 +5883,57 @@ export function createAppParts(deps: ServerDeps) {
         const issue = await trackerTriggerIssue(c.get('project'), parsed.data.trackerTrigger);
         if (issue) return c.json({ error: issue }, 400);
       }
-      const passedIssue = oncePassedIssue(schedulesOf(parsed.data)[0], parsed.data.enabled === true);
+      const passedIssue = oncePassedIssue(schedulesOf(parsed.data)[0], parsed.data.enabled === true, Date.now(), scheduleZoneOf(parsed.data, localTimeZone()));
       if (passedIssue) return c.json({ error: passedIssue }, 400);
-      const promptIssue = validateAutomationPrompt(parsed.data.task.prompt, kind);
+      const prepareProblem = prepareIssue(parsed.data, kind);
+      if (prepareProblem) return c.json({ error: prepareProblem }, 400);
+      const promptIssue = validateAutomationPrompt(parsed.data.task.prompt, kind, { prepare: Boolean(parsed.data.prepare) });
       if (promptIssue) return c.json({ error: promptIssue }, 400);
       const accountIssue = await automationAccountIssue(c.get('project').root, parsed.data.task);
       if (accountIssue) return c.json({ error: accountIssue }, 400);
-      const { expectedRevision, ...input } = parsed.data;
+      const stepIssue = await routineStepsIssue(c.get('project').root, parsed.data.task.steps);
+      if (stepIssue) return c.json({ error: stepIssue }, 400);
+      const { expectedRevision, startFromNow, ...sent } = parsed.data;
+      // A routine across projects keeps its per-item tasks through an editor that does not know them (spec 2026-12-16).
+      const fanOut = current.prepare?.fanOut;
+      const kept = sent.prepare && fanOut && sent.prepare.fanOut === undefined
+        ? { ...sent, prepare: { ...sent.prepare, fanOut, output: 'json' as const, ...(current.prepare?.maxItemsPerRound ? { maxItemsPerRound: current.prepare.maxItemsPerRound } : {}) } }
+        : sent;
+      // Prepare scripts (spec 2026-12-15-automation-prepare-scripts § Safety): only the local cockpit
+      // writes one; enabling or changing an enabled one approves it as it is now, pinning its files.
+      // Judged on what was SENT: moving a script into the store is never a change or an approval.
+      const prepareChanged = canonicalJson(kept.prepare ?? null) !== canonicalJson(current.prepare ? withoutPins(current.prepare) : null);
+      let body = kept;
+      const notMoved: ScriptNotMoved[] = [];
+      if (kept.prepare && prepareChanged && scriptWritesAllowed()) {
+        try { body = { ...kept, prepare: await adoptScripts(c.get('project'), kept.prepare, c.req.header(AGENT_HEADER), () => agentScriptFrom(c.get('project'), c.req.header(AGENT_HEADER), c.req.header(RUN_HEADER), c.req.header(RUN_TOKEN_HEADER)), false, notMoved) }; }
+        catch (error) { return c.json({ error: error instanceof Error ? error.message : String(error) }, 400); }
+      }
+      if (prepareChanged && !scriptWritesAllowed()) return c.json({ error: SCRIPT_REMOTE_REFUSAL }, 409);
+      const agent = fromAgent(c.req.header(AGENT_HEADER));
+      const enabling = body.enabled === true && !current.enabled;
+      if (body.prepare && enabling && agent) return c.json({ error: SCRIPT_AGENT_REFUSAL }, 409);
+      if (body.prepare && enabling && !scriptWritesAllowed()) return c.json({ error: SCRIPT_REMOTE_REFUSAL }, 409);
+      // Script and command steps follow the same rule: an agent's change waits for the user's approval.
+      const stepsChanged = stepsRunKey(body.task.steps) !== stepsRunKey(current.task.steps);
+      const nextStepFiles = new Set(stepScriptFiles(body.task.steps).map(path => STORE_PIN_PREFIX + path));
+      if ((stepsChanged || enabling) && nextStepFiles.size && !scriptWritesAllowed()) return c.json({ error: SCRIPT_REMOTE_REFUSAL }, 409);
+      if (agent && enabling && !stepsChanged && stepsRunCommands(body.task.steps) && automationStore.state(current.id)?.scriptChange) return c.json({ error: SCRIPT_AGENT_REFUSAL }, 409);
+      const stepsChangedByAgent = agent && stepsChanged && stepsRunCommands(body.task.steps);
+      // An agent changing an enabled script pauses it: the new script waits for the user's approval.
+      const pausedByAgent = (Boolean(body.prepare) && agent && prepareChanged && body.enabled === true) || (stepsChangedByAgent && body.enabled === true);
+      const enabledAfter = pausedByAgent ? false : body.enabled ?? false;
+      const approving = Boolean(body.prepare) && enabledAfter && (enabling || prepareChanged);
       try {
+        const prepare = !body.prepare ? undefined
+          : approving ? await approveScriptAcross(c.get('project'), body.prepare, current.projects)
+            : !prepareChanged && current.prepare?.pins ? { ...body.prepare, pins: current.prepare.pins, ...(current.prepare.pinsByProject ? { pinsByProject: current.prepare.pinsByProject } : {}) }
+              : body.prepare;
+        const retainedStepPins = current.stepPins?.filter(pin => nextStepFiles.has(pin.path));
+        const stepPins = agent || !(stepsChanged || enabling)
+          ? retainedStepPins
+          : pinStepScripts(body.task.steps, enabling ? undefined : current);
+        const input = { ...body, prepare, stepPins, enabled: enabledAfter };
         // Match the scanner's checkpoint identity: association and effective event selection.
         // Prompt and eligibility-filter edits keep progress so events since the last poll survive.
         const trackerScanIdentity = (trigger: AutomationEditableBody['trackerTrigger']) => JSON.stringify([
@@ -5621,8 +5949,15 @@ export function createAppParts(deps: ServerDeps) {
           && !(Date.now() - lastSuccess <= (current.filters?.lookbackDays ?? 7) * 86_400_000);
         const automation = automationStore.update(
           c.req.param('id'), expectedRevision,
-          { ...input, kind, enabled: input.enabled ?? false },
+          { ...input, kind, enabled: input.enabled },
           definition => {
+            if (approving || prepareChanged) clearScriptChange(automationStore, definition.id);
+            // The user's own save approves the steps; an agent's change waits for that approval.
+            if (stepsChangedByAgent) automationStore.setState(definition.id, state => ({ ...state, scriptChange: { path: 'steps', at: new Date().toISOString() } }));
+            // Your own enable re-pins every step script, as `/enable` does, so it approves the hold too.
+            else if (!agent && !definition.prepare && ((stepsChanged && !changedStepPin(definition)) || (enabling && definition.enabled))) clearScriptChange(automationStore, definition.id);
+            // "Start from now" (spec 2026-12-16 § 5) on every path that turns a routine across projects on.
+            if (definition.prepare?.fanOut && definition.enabled && !current.enabled && startFromNow !== false) automationStore.setState(definition.id, state => ({ ...state, itemsBaseline: 'pending' }));
             // Publish the new baseline and definition under the same mutation lease.
             if (kind === 'tracker' && definition.enabled && (!current.enabled || trackerSourceChanged || staleMigration)) armAutomation(automationStore, definition);
             else if (trackerSourceChanged) {
@@ -5648,12 +5983,14 @@ export function createAppParts(deps: ServerDeps) {
           }
         }
         if (kind !== 'tracker' && automation.enabled && !current.enabled) armAutomation(automationStore, automation);
+        if (!samePrepareRun(current, automation)) prepareLifecycle.abort(automationStore.dataDir, automation.id);
+        if (pausedByAgent) automationStore.appendLog({ automationId: automation.id, revision: automation.revision, result: 'skipped', reason: stepsChangedByAgent && !prepareChanged ? 'Paused: an agent changed a step\'s script or command. Review it and enable it again in the cockpit.' : 'Paused: an agent changed the script. Review it and enable it again in the cockpit.' });
         if (automation.enabled !== current.enabled) {
           track('automation_toggled', { label: automation.enabled ? 'enabled' : 'paused' }, { sid: deviceSid(c.req.header('x-cezar-sid')) });
         }
         emitAutomationChange(c.get('project'), automation.id, automation.revision);
         automationsChanged();
-        return c.json({ automation });
+        return automationWriteReply(c, automation, 200, notMoved);
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         return c.json({ error: message }, message.includes('conflict') ? 409 : 400);
@@ -5671,7 +6008,7 @@ export function createAppParts(deps: ServerDeps) {
       catch (error) { return c.json({ error: error instanceof Error ? error.message : String(error) }, 409); }
       emitAutomationChange(project, automation.id, automation.revision);
       automationsChanged();
-      return c.json({ automation });
+      return automationWriteReply(c, automation, 200);
     })
 
     .delete('/automations/:id', queryZodValidator(deferredMutationQuerySchema), (c) => {
@@ -5705,18 +6042,22 @@ export function createAppParts(deps: ServerDeps) {
       const creation = !current ? store.creationFor(id) : undefined;
       if (creation?.outcome === 'launched') return conflict('This scheduled task already started.', creation.runIds);
       if (!current || !store.delete(id)) return c.json({ error: 'not found' }, 404);
+      new AutomationConversionStore(store.dataDir).deleteForAutomation(id);
+      prepareLifecycle.abort(store.dataDir, id);
       emitAutomationChange(c.get('project'), id, current.revision, true);
       automationsChanged();
       track('automation_deleted', { label: automationLabel(current) }, { sid: deviceSid(c.req.header('x-cezar-sid')) });
       return c.body(null, 204);
     })
 
-    .post('/automations/:id/enable', async (c) => {
+    .post('/automations/:id/enable', jsonZodValidator(automationEnableInputSchema, { absent: {}, malformed: null }), async (c) => {
       const wasEnabled = c.get('project').automationStore.get(c.req.param('id'))?.enabled;
-      const result = await enableAutomation(c.get('project'), c.req.param('id'));
+      const result = await enableAutomation(c.get('project'), c.req.param('id'), {
+        ...c.req.valid('json'), agent: fromAgent(c.req.header(AGENT_HEADER)),
+      });
       if ('error' in result) return c.json({ error: result.error }, result.status);
       if (wasEnabled === false) track('automation_toggled', { label: 'enabled' }, { sid: deviceSid(c.req.header('x-cezar-sid')) });
-      return c.json({ automation: result.automation });
+      return automationWriteReply(c, result.automation, 200);
     })
 
     .post('/automations/:id/pause', (c) => {
@@ -5724,7 +6065,7 @@ export function createAppParts(deps: ServerDeps) {
       const result = pauseAutomation(c.get('project'), c.req.param('id'));
       if ('error' in result) return c.json({ error: result.error }, result.status);
       if (wasEnabled === true) track('automation_toggled', { label: 'paused' }, { sid: deviceSid(c.req.header('x-cezar-sid')) });
-      return c.json({ automation: result.automation });
+      return automationWriteReply(c, result.automation, 200);
     })
 
     // What a pause leaves running (#1980): the queued and active tasks of its trees.
@@ -5755,6 +6096,7 @@ export function createAppParts(deps: ServerDeps) {
       if (!automation) return c.json({ error: 'not found' }, 404);
       if (!isGithubAutomation(automation) && !isTrackerAutomation(automation)) return c.json({ error: 'Choose an event to preview, or use run for a schedule' }, 409);
       const parsed = { data: c.req.valid('json') };
+      if (parsed.data.mode === 'execute' && automationScriptNeedsApproval(automation, store)) return c.json({ error: SCRIPT_APPROVAL_REQUIRED }, 409);
       // `string`, not `randomUUID`'s template-literal type: the wire carries an opaque id, and
       // leaking `${string}-${string}-…` into the route type would make the contract describe the
       // generator rather than the answer.
@@ -5768,7 +6110,7 @@ export function createAppParts(deps: ServerDeps) {
           if (isTrackerAutomation(automation)) {
             const scheduler = new ProjectTrackerAutomationScheduler({ projectId: project.id, store, timeZone: localTimeZone(),
               tracker: { getDriver: () => trackers.driver(project.root, project.dataDir), poller: new TrackerPoller() },
-              launchTracker: (definition, candidate, receiptId) => launchTrackerAutomationRun({ root: project.root, manager: project.manager, store: project.store, definition, candidate, receiptId, dispatchEnabled: capabilities().dispatch }),
+              launchTracker: (definition, candidate, receiptId) => launchTrackerAutomationRun({ root: project.root, manager: project.manager, store: project.store, definition, candidate, receiptId, dispatchEnabled: capabilities().dispatch, resolveAgent: resolveAutomationAgent(project) }),
               onChange: (id, revision) => emitAutomationChange(project, id, revision),
             });
             const result = await scheduler.check(automation, parsed.data.mode);
@@ -5787,7 +6129,7 @@ export function createAppParts(deps: ServerDeps) {
               onPullRequestObserved: ({ url, timestamp }) => reportPrObservation(project.root, url, { at: timestamp }),
             },
             launch: parsed.data.mode === 'execute'
-              ? (definition, candidate, receiptId) => launchAutomationRun({ root: project.root, manager: project.manager, store: project.store, definition, candidate, receiptId, dispatchEnabled: capabilities().dispatch })
+              ? (definition, candidate, receiptId) => launchAutomationRun({ root: project.root, manager: project.manager, store: project.store, definition, candidate, receiptId, dispatchEnabled: capabilities().dispatch, resolveAgent: resolveAutomationAgent(project) })
               : undefined,
             onChange: (automationId, revision) => emitAutomationChange(project, automationId, revision),
           });
@@ -5809,8 +6151,16 @@ export function createAppParts(deps: ServerDeps) {
       if (!automation) return c.json({ error: 'not found' }, 404);
       if (automation.deferredStart && automation.revision !== c.req.valid('query').expectedRevision) return c.json({ error: 'The task changed. Refresh before running it.' }, 409);
       if (!isScheduleAutomation(automation)) return c.json({ error: 'a GitHub automation is run through check with mode execute' }, 409);
+      if (automationScriptNeedsApproval(automation, store)) return c.json({ error: SCRIPT_APPROVAL_REQUIRED }, 409);
       const runner = new ScheduleRunner(scheduleHandle(project));
       const outcome = await runner.runNow(automation);
+      if (outcome.result === 'already-running') return c.json({ error: outcome.reason }, 409);
+      if (outcome.result === 'preparing') {
+        // The script runs on; its log row (and the task, if it starts one) arrive by event.
+        void outcome.done.then(() => automationsChanged());
+        automationsChanged();
+        return c.json({ preparing: true as const }, 202);
+      }
       if (outcome.result === 'lease-held') return c.json({ error: 'automation polling lease is held by another process' }, 409);
       if (outcome.result === 'duplicate') return c.json({ error: 'this instant was already launched' }, 409);
       if (!('runId' in outcome)) {
@@ -5825,14 +6175,34 @@ export function createAppParts(deps: ServerDeps) {
 
     .get('/automation-log', queryZodValidator(automationLogQuerySchema), (c) => {
       const project = c.get('project');
-      const records = project.automationStore.logs(c.req.valid('query'));
-      return c.json({ records, runs: logRunsOf(project.store, records) });
+      const store = project.automationStore;
+      const records = store.logs(c.req.valid('query'));
+      const candidates = new Set(records.flatMap(row =>
+        !row.runId && row.receiptId && (row.result === 'skipped' || row.result === 'failed') ? [row.receiptId] : []));
+      let retryableReceiptIds: string[] | undefined;
+      if (candidates.size) {
+        try {
+          const definitions = new Map(store.list().map(definition => [definition.id, definition]));
+          const approvalRequired = new Map<string, boolean>();
+          retryableReceiptIds = [...store.latestReceipts().values()].flatMap(receipt => {
+            if (receipt.status !== 'launch-error' || receipt.runId || !candidates.has(receipt.receiptId)) return [];
+            const definition = definitions.get(receipt.automationId);
+            if (!definition || definition.deferredStart) return [];
+            if (definition.prepare && !approvalRequired.has(definition.id)) {
+              approvalRequired.set(definition.id, scriptNeedsApproval(definition.prepare, store.state(definition.id)?.scriptChange));
+            }
+            return approvalRequired.get(definition.id) ? [] : [receipt.receiptId];
+          });
+        } catch { retryableReceiptIds = []; /* Unreadable receipts must not hide the log. */ }
+      }
+      return c.json({ records, runs: logRunsOf(project.store, records), ...(retryableReceiptIds ? { retryableReceiptIds } : {}) });
     })
 
     .post('/automation-log/:receiptId/retry', async (c) => {
       const project = c.get('project');
       const store = project.automationStore;
-      try { reconcileAutomationReceipts(store, project.store, { strict: true }); }
+      await learnProjectRoots();
+      try { reconcileAutomationReceipts(store, project.store, { strict: true, projectId: project.id, itemRuns: itemRunsOf }); }
       catch { return c.json({ error: 'Cannot safely reconcile automation receipts; try again.' }, 409); }
       const receipt = [...store.latestReceipts().values()].find((row) => row.receiptId === c.req.param('receiptId'));
       if (!receipt) return c.json({ error: 'not found' }, 404);
@@ -5840,11 +6210,17 @@ export function createAppParts(deps: ServerDeps) {
       const definition = store.get(receipt.automationId);
       if (!definition) return c.json({ error: 'automation not found' }, 404);
       if (definition.deferredStart) return c.json({ error: 'Use Retry in Tasks with the current revision.' }, 409);
+      if (automationScriptNeedsApproval(definition, store)) return c.json({ error: SCRIPT_APPROVAL_REQUIRED }, 409);
       // A schedule receipt retries as a by-hand launch of the same occurrence, under the same
       // receipt (spec 2026-09-14 § API).
       if (isScheduleAutomation(definition)) {
         const outcome = await new ScheduleRunner(scheduleHandle(project)).retry(definition, receipt);
+        if (outcome.result === 'already-running') return c.json({ error: outcome.reason }, 409);
         if (outcome.result === 'lease-held') return c.json({ error: 'automation polling lease is held by another process' }, 409);
+        if (outcome.result === 'preparing') {
+          void outcome.done.then(() => automationsChanged());
+          return c.json({ receiptId: receipt.receiptId, preparing: true as const }, 202);
+        }
         if (!('runId' in outcome)) return c.json({ error: launchFailedMessage(outcome) }, 409);
         return c.json({ receiptId: receipt.receiptId, runId: outcome.runId }, 202);
       }
@@ -5860,11 +6236,11 @@ export function createAppParts(deps: ServerDeps) {
         if (!mutation) { lease.release(); return c.json({ error: 'automation mutation conflict' }, 409); }
         try {
           if (store.get(definition.id)?.revision !== definition.revision) return c.json({ error: 'automation revision conflict' }, 409);
-          try { reconcileAutomationReceipts(store, project.store, { strict: true }); }
+          try { reconcileAutomationReceipts(store, project.store, { strict: true, projectId: project.id, itemRuns: itemRunsOf }); }
           catch { return c.json({ error: 'Cannot safely reconcile automation receipts; try again.' }, 409); }
           if (!store.reserveRetry(receipt.receiptId)) return c.json({ error: 'receipt is not retryable' }, 409);
           const launched = await launchTrackerAutomationRun({ root: project.root, manager: project.manager, store: project.store, definition,
-            candidate: { ...candidate, association: candidate.association, event: candidate.event, issueId: candidate.issueId, change: candidate.change }, receiptId: receipt.receiptId, dispatchEnabled: capabilities().dispatch });
+            candidate: { ...candidate, association: candidate.association, event: candidate.event, issueId: candidate.issueId, change: candidate.change }, receiptId: receipt.receiptId, dispatchEnabled: capabilities().dispatch, resolveAgent: resolveAutomationAgent(project) });
           store.appendReceipt({ ...receipt, status: 'launched', runId: launched.runId, updatedAt: new Date().toISOString() });
           return c.json({ receiptId: receipt.receiptId, runId: launched.runId }, 202);
         } catch (error) {
@@ -5878,7 +6254,7 @@ export function createAppParts(deps: ServerDeps) {
       if (!lease) return c.json({ error: 'automation polling lease is held by another process' }, 409);
       const mutation = store.acquireMutationLease();
       if (!mutation) { lease.release(); return c.json({ error: 'automation mutation conflict' }, 409); }
-      try { reconcileAutomationReceipts(store, project.store, { strict: true }); }
+      try { reconcileAutomationReceipts(store, project.store, { strict: true, projectId: project.id, itemRuns: itemRunsOf }); }
       catch {
         mutation.release();
         lease.release();
@@ -5887,7 +6263,7 @@ export function createAppParts(deps: ServerDeps) {
       const reserved = store.reserveRetry(receipt.receiptId);
       if (!reserved) { mutation.release(); lease.release(); return c.json({ error: 'receipt is not retryable' }, 409); }
       try {
-        const launched = await launchAutomationRun({ root: project.root, manager: project.manager, store: project.store, definition, candidate: receipt.candidate, receiptId: receipt.receiptId, dispatchEnabled: capabilities().dispatch });
+        const launched = await launchAutomationRun({ root: project.root, manager: project.manager, store: project.store, definition, candidate: receipt.candidate, receiptId: receipt.receiptId, dispatchEnabled: capabilities().dispatch, resolveAgent: resolveAutomationAgent(project) });
         store.appendReceipt({ ...reserved, status: 'launched', runId: launched.runId, updatedAt: new Date().toISOString() });
         emitAutomationChange(project, definition.id, definition.revision);
         return c.json({ receiptId: receipt.receiptId, runId: launched.runId }, 202);
@@ -5949,6 +6325,7 @@ export function createAppParts(deps: ServerDeps) {
   const dispatchRoutes = new Hono<ProjectApiEnv>()
     .use('/runs/:id/dispatch', requireDispatch)
     .use('/runs/:id/report', requireDispatch)
+    .use('/runs/:id/notify', requireDispatch)
 
     /** Create ONE child of run `:id`. Refusals (cap, budget, settled parent) are 409 with the
      *  reason — the same text the parent's transcript notes. */
@@ -5997,6 +6374,13 @@ export function createAppParts(deps: ServerDeps) {
       const recorded = manager.recordReport(c.req.param('id'), c.req.valid('json'));
       if (!recorded) return c.json({ error: 'run is not accepting a dispatch report' }, 404);
       return c.json({ ok: true as const });
+    })
+
+    /** Run `:id`, still running, wakes the manager that follows it (`cez task notify`). 404 for an unknown run. */
+    .post('/runs/:id/notify', jsonZodValidator(taskNotifyInputSchema), (c) => {
+      const { store } = c.get('project');
+      if (!store.notifyManager(c.req.param('id'), c.req.valid('json'))) return c.json({ error: 'no such run' }, 404);
+      return c.json({ ok: true as const });
     });
 
   // ---- runs ----------------------------------------------------------------
@@ -6031,7 +6415,7 @@ export function createAppParts(deps: ServerDeps) {
   };
 
   /** Both artifact-file routes: `name` is a listed name, flat or `<folder>/<file>`. */
-  const serveArtifact = async (c: Context<ProjectApiEnv>, id: string, name: string, v: string | undefined, picker?: '1', parent?: string) => {
+  const serveArtifact = async (c: Context<ProjectApiEnv>, id: string, name: string, v: string | undefined, picker?: '1', parent?: string, focus?: string) => {
     const { dataDir, store } = c.get('project');
     if (!store.getRun(id)) return c.json({ error: 'not found' }, 404);
     const runDir = artifactsDir(dataDir, id);
@@ -6042,21 +6426,59 @@ export function createAppParts(deps: ServerDeps) {
     if (!artifact || !stream) return c.json({ error: 'artifact not found' }, 404);
     // `?picker=1`: the Assets view's element picker, appended to HTML only; headers unchanged.
     const origins = picker === '1' && artifact.kind === 'html' ? artifactPickerOrigins(c.req.url, parent) : undefined;
-    const body = origins ? appendToStream(stream, artifactPickerTag(origins)) : stream;
+    // `?focus=<id>`: a question card's View scrolls the page to that option's element and outlines it.
+    const tail = `${origins ? artifactPickerTag(origins) : ''}${focus && artifact.kind === 'html' ? artifactFocusTag(focus) : ''}`;
+    const body = tail ? appendToStream(stream, tail) : stream;
     return c.body(body, 200, artifactHeaders(artifact, artifactsCdnEnabled(), artifactsBaseUrl(c.req.url)));
   };
 
-  /** Archive one run (the single route's `archived: true` path, and bulk archive's). */
+  /** Archive one run and any unarchived dispatched descendants (the single route's `archived: true` path, and bulk archive's). */
   const archiveRun = (project: ProjectContext, id: string): RunRecord | undefined => {
     const { store, manager } = project;
-    // Archiving also retires any pending usage-limit resume, but that rule belongs to `setArchived`.
-    const retiresQuestion = store.getRun(id)?.awaitingAnswerSince !== undefined;
-    const run = store.setArchived(id, true);
-    if (!run) return undefined;
-    stopTaskProcesses(id);
-    manager.reclaimWorktreesOf([id]);
-    if (retiresQuestion) manager.notifyQuestionRetired?.(id);
-    return run;
+    if (!store.getRun(id)) return undefined;
+
+    // Collect unarchived descendants deepest-first with a cycle guard before mutating,
+    // so archiving a parent never leaves orphaned subtasks to pop up as top-level rows.
+    const runs = store.listRuns();
+    const descendantIds: string[] = [];
+    const seen = new Set<string>([id]);
+    const collectDescendants = (parentId: string) => {
+      for (const child of childrenOf(runs, parentId)) {
+        if (seen.has(child.id)) continue;
+        seen.add(child.id);
+        collectDescendants(child.id);
+        if (!child.archived) descendantIds.push(child.id);
+      }
+    };
+    collectDescendants(id);
+
+    const archiveOne = (targetId: string): { run: RunRecord; retiredQuestion: boolean } | undefined => {
+      // Archiving also retires any pending usage-limit resume, but that rule belongs to `setArchived`.
+      const retiredQuestion = store.getRun(targetId)?.awaitingAnswerSince !== undefined;
+      const run = store.setArchived(targetId, true);
+      if (!run) return undefined;
+      stopTaskProcesses(targetId);
+      return { run, retiredQuestion };
+    };
+
+    const reclaimedIds: string[] = [];
+    const retiredQuestionIds: string[] = [];
+    for (const childId of descendantIds) {
+      if (manager.isActive?.(childId)) manager.cancel?.(childId);
+      const outcome = archiveOne(childId);
+      if (!outcome) continue;
+      reclaimedIds.push(childId);
+      if (outcome.retiredQuestion) retiredQuestionIds.push(childId);
+    }
+
+    const rootOutcome = archiveOne(id);
+    if (!rootOutcome) return undefined;
+    reclaimedIds.unshift(id);
+    if (rootOutcome.retiredQuestion) retiredQuestionIds.unshift(id);
+
+    manager.reclaimWorktreesOf(reclaimedIds);
+    for (const qId of retiredQuestionIds) manager.notifyQuestionRetired?.(qId);
+    return rootOutcome.run;
   };
 
   /** `DELETE /runs/:id` without the HTTP: refuses an active or unknown run; throws a lifecycle error. */
@@ -6387,14 +6809,20 @@ export function createAppParts(deps: ServerDeps) {
           return c.json({ error: blocked }, 409);
         }
       }
+      // Honored only with `startedByManager`, like `managerAgent`. Recorded now, so a second request
+      // for the same PR finds this task before the agent declares it.
+      const managerPr = parsed.data.startedByManager ? parsed.data.pr : undefined;
       if (variants > 1) {
         const runs = manager.startVariants(workflow, input, variants);
         // The entry points at the first variant — the thread the composer navigates to.
         const first = runs[0];
+        // One variant carries the PR, so a later fix continues a fixed task, not whichever ran last.
+        if (managerPr !== undefined && first) store.applyMarkerRefs(first.id, { pr: managerPr });
         if (parsed.data.todoId && first) await noteTodoStarted(dataDir, parsed.data.todoId, first.id);
         return c.json({ runs: runs.map(publicRunRecord) }, 201);
       }
       const run = manager.startRun(workflow, input);
+      if (managerPr !== undefined) store.applyMarkerRefs(run.id, { pr: managerPr });
       if (parsed.data.todoId) await noteTodoStarted(dataDir, parsed.data.todoId, run.id);
       return c.json(publicRunRecord(store.getRun(run.id) ?? run), 201);
     })
@@ -6404,12 +6832,15 @@ export function createAppParts(deps: ServerDeps) {
       const { store } = project;
       const run = store.getRun(c.req.param('id'));
       if (!run) return c.json({ error: 'not found' }, 404);
+      // Never waits on GitHub (#perf-instant-branch, as the goal read, item-845533): a merged or
+      // closed review's withdrawal lands a moment later on the run's own stream.
       if (run.asks?.some((ask) => !ask.closed && isReviewQuestion(ask))) {
-        const scope = project === bootContext ? { ...project, id: await resolveBootProject() } : project;
-        await reviewQuestions.task(scope, run);
+        void (async () => {
+          const scope = project === bootContext ? { ...project, id: await resolveBootProject() } : project;
+          await reviewQuestions.task(scope, run);
+        })().catch(() => undefined);
       }
-      const current = store.getRun(run.id);
-      return current ? c.json(withUsage(current)) : c.json({ error: 'not found' }, 404);
+      return c.json(withUsage(run));
     })
 
     .get(
@@ -6504,20 +6935,14 @@ export function createAppParts(deps: ServerDeps) {
     })
 
     .post('/runs/:id/cancel', jsonZodValidator(cancelRunInputSchema, { absent: ({}) }), (c) => {
-      const { id: projectId, store, manager } = c.get('project');
+      const { store, manager } = c.get('project');
       const id = c.req.param('id');
       const run = store.getRun(id);
       if (!run) return c.json({ error: 'not found' }, 404);
       const { reason, cancelledBy, onlyRun } = c.req.valid('json');
-      if (onlyRun) {
-        if (!managerAgentTokenMatches(c.req.header(MANAGER_AGENT_HEADER))) {
-          return c.json({ error: 'Single-run cancellation is only available to the goal manager’s removal tool.' }, 403);
-        }
-        if (!mayCancelGoalItemRun(projectId, run)) {
-          return c.json({ error: 'The checklist item or its authorization changed.' }, 409);
-        }
-      }
-      const cancelled = onlyRun ? manager.cancel(id, { onlyRun }) : manager.cancel(id);
+      // The checklist item-removal tool's scoped cancel went with the checklist (spec 2026-12-17).
+      if (onlyRun) return c.json({ error: GOAL_CHECKLIST_REMOVED }, 410);
+      const cancelled = manager.cancel(id);
       // Kept only on a stop that happened: a settled run's outcome is not rewritten.
       if (cancelled && (reason || cancelledBy)) {
         store.updateRun(id, { ...(reason ? { cancelReason: reason } : {}), ...(cancelledBy ? { cancelledBy } : {}) });
@@ -6549,9 +6974,25 @@ export function createAppParts(deps: ServerDeps) {
     })
 
     .post('/runs/:id/review-receipts/:requestId', paramZodValidator(taskReviewReceiptParamSchema), jsonZodValidator(goalReviewReceiptInputSchema), async (c) => {
-      const authorize = await reviewApproval.authority(c);
-      if (!authorize) return c.json({ error: REVIEW_COCKPIT_ERROR }, 403);
       const input = c.req.valid('json');
+      const { id: runId, requestId: askId } = c.req.valid('param');
+      // A hosted check reads the card's own stored PR, never a URL from the request body.
+      const storedAsk = () => {
+        const run = c.get('project').store.getRun(runId);
+        const ask = run?.asks?.find((row) => row.requestId === askId);
+        return run && ask ? { run, ask } : undefined;
+      };
+      const authorize = await reviewApproval.authority(c, reviewActionTarget(input, {
+        receiptPrUrl: () => storedAsk()?.ask.reviewPublication?.receipt.prUrl,
+        cardPrUrl: async () => {
+          const stored = storedAsk();
+          if (!stored) return undefined;
+          const project = c.get('project');
+          const projectId = project === bootContext ? await resolveBootProject() : project.id;
+          return (stored.ask.preview ?? await readTaskDrafts(projectId, project.dataDir, stored.run, stored.ask))?.prUrl;
+        },
+      }));
+      if (!authorize) return c.json({ error: REVIEW_COCKPIT_ERROR }, 403);
       const refusal = reviewApprovalError(authorize, input);
       if (refusal) return c.json({ error: refusal }, 403);
       const project = c.get('project');
@@ -6728,7 +7169,7 @@ export function createAppParts(deps: ServerDeps) {
         ...input,
         agentProfile: account.profile.id,
         ...runAccountBinding(account.profile),
-      }, defaultRunner);
+      }, defaultRunner, undefined, { byUser: true });
       return 'error' in switched ? c.json({ error: switched.error }, 409) : c.json(switched);
     })
 
@@ -6799,6 +7240,10 @@ export function createAppParts(deps: ServerDeps) {
           ...(parsed.data.freshContext ? { freshContext: true } : {}),
           // The user's own Continue: answers its card, or flags open cards as replied in chat.
           reply: parsed.data.askRequestId ? { askRequestId: parsed.data.askRequestId } : {},
+          // Typed in the cockpit, not forwarded by a manager (resets the low-disk retry cap). "User
+          // turn" means "no manager header": a local caller hitting the route directly counts too,
+          // so it is no proof a person typed it.
+          ...(!isManagerRequest(c) ? { userTurn: true } : {}),
         });
         if (!result.ok) return c.json({ error: result.error }, 409);
         // The user picked the agent by hand: the queue keeps it there through a usage limit.
@@ -7110,15 +7555,15 @@ export function createAppParts(deps: ServerDeps) {
     // `?v=<n>` serves kept revision n (spec R4) from `.versions/<n>/`, same guard, same headers.
     .get('/runs/:id/artifacts/:name', paramZodValidator(artifactNameParamSchema), queryZodValidator(artifactFileQuerySchema), async (c) => {
       const { id, name } = c.req.valid('param');
-      const { v, picker, parent } = c.req.valid('query');
-      return serveArtifact(c, id, name, v, picker, parent);
+      const { v, picker, parent, focus } = c.req.valid('query');
+      return serveArtifact(c, id, name, v, picker, parent, focus);
     })
 
     // A file one folder down, at the URL a page's relative `<img src="shots/a.png">` resolves to.
     .get('/runs/:id/artifacts/:dir/:name', paramZodValidator(artifactNestedParamSchema), queryZodValidator(artifactFileQuerySchema), async (c) => {
       const { id, dir, name } = c.req.valid('param');
-      const { v, picker, parent } = c.req.valid('query');
-      return serveArtifact(c, id, `${dir}/${name}`, v, picker, parent);
+      const { v, picker, parent, focus } = c.req.valid('query');
+      return serveArtifact(c, id, `${dir}/${name}`, v, picker, parent, focus);
     })
 
     // Assess Impact (spec 2026-10-22-html-artifacts-and-impact § Serving): the server resolves and
@@ -7848,26 +8293,25 @@ export function createAppParts(deps: ServerDeps) {
       const activity = storeActivity(store);
       const runs = store.listRuns().filter((r) => r.worktreePath && existsSync(r.worktreePath));
       const inUse = await worktreesInUse(runs);
-      const worktrees = await Promise.all(
-        runs.map(async (r) => ({
-          runId: r.id,
-          title: r.title ?? r.id,
-          status: r.status,
-          branch: r.branch ?? null,
-          // POSIX `du` — degrades to null (Windows / du missing / error); never blocks.
-          sizeBytes: await worktreeSizeBytes(r.worktreePath as string),
-          finishedAt: r.finishedAt ?? null,
-          lastActivityAt: activity(r),
-          reclaimable: isIdleReclaimable(r) && !manager.isActive(r.id) && !inUse.has(r.id),
-          // Spread, not `key: undefined` — the contract types it as optional on the wire.
-          ...(inUse.has(r.id) ? { inUse: inUse.get(r.id)! } : {}),
-        })),
-      );
+      // One background `du` of the worktrees folder sizes every worktree: null until it answers.
+      const sized = cachedChildSizes(join(repoRoot, WORKTREES_DIR), runs.map((r) => r.worktreePath as string), folderSizeBytes);
+      const worktrees = runs.map((r, i) => ({
+        runId: r.id,
+        title: r.title ?? r.id,
+        status: r.status,
+        branch: r.branch ?? null,
+        sizeBytes: sized.sizes[i] ?? null,
+        finishedAt: r.finishedAt ?? null,
+        lastActivityAt: activity(r),
+        reclaimable: isIdleReclaimable(r) && !manager.isActive(r.id) && !inUse.has(r.id),
+        // Spread, not `key: undefined` — the contract types it as optional on the wire.
+        ...(inUse.has(r.id) ? { inUse: inUse.get(r.id)! } : {}),
+      }));
       // Total is null when any size degraded, so the panel never shows a wrong sum.
       const totalBytes = worktrees.some((w) => w.sizeBytes === null)
         ? null
         : worktrees.reduce((sum, w) => sum + (w.sizeBytes ?? 0), 0);
-      return c.json({ worktrees, totalBytes, keep, idleDays });
+      return c.json({ worktrees, totalBytes, keep, idleDays, ...(sized.pending ? { sizesPending: true as const } : {}) });
     })
 
     .post('/worktrees/reclaim', jsonZodValidator(reclaimWorktreesInputSchema, { absent: ({}), message: 'invalid body' }), async (c) => {
@@ -8284,6 +8728,26 @@ export function createAppParts(deps: ServerDeps) {
           await stream.sleep(15_000);
         }
       });
+    })
+    // Several running tasks' steps on one connection (the goal's working line): see workspace-activity.ts.
+    .get('/workspace/activity', queryZodValidator(workspaceActivityQuerySchema), async (c) => {
+      const keys = parseActivityRuns(c.req.valid('query').runs);
+      const bootId = await resolveBootProject();
+      // Live stores only: a running task's project is already built, and a read must never build one.
+      const resolve = (projectId: string) => {
+        const ctx = projectId === bootId || projectId === 'default' ? bootContext : contexts.peek(projectId);
+        return ctx ? { store: ctx.store, dataDir: ctx.dataDir } : undefined;
+      };
+      return streamSSENoBuffer(c, async (stream) => {
+        let off: (() => void) | undefined;
+        stream.onAbort(() => off?.());
+        off = await followActivity(keys, resolve, (frame) => void stream.writeSSE({ event: 'activity', data: JSON.stringify(frame) }));
+        if (stream.aborted) off();
+        while (!stream.aborted) {
+          await stream.writeSSE({ event: 'ping', data: '' });
+          await stream.sleep(15_000);
+        }
+      });
     });
 
   // ---- chained family: GitHub (project-scoped) ----
@@ -8312,7 +8776,14 @@ export function createAppParts(deps: ServerDeps) {
     return resolveForge(await getRepoInfo(root), liveInTrial)
       ?? (process.env.CEZ_DRY_RUN === '1' && !liveInTrial ? createGithubDriver(root, { host: 'github.com', owner: 'mock', repo: 'repo' }) : null);
   };
-  const canWriteForge = (c: Context) => reviewApproval.canWrite(c);
+  const canWriteForge = (c: Context, prUrl?: ReviewTarget) => reviewApproval.canWrite(c, prUrl);
+  // The merge panel's PR, from the project's own remote: a hosted check never reads a client-chosen URL.
+  // Same remote `mergeForge` merges through; move both together if the merge route adopts resolveTaskRemotes.
+  const projectPrUrl = async (root: string, number: number) => {
+    const remote = (await getRepoInfo(root))?.remote;
+    const parsed = remote ? parseRemote(remote) : null;
+    return parsed ? `https://${parsed.host}/${parsed.owner}/${parsed.repo}/pull/${number}` : undefined;
+  };
   const prChangesParams = z.object({ number: z.coerce.number().int().positive().safe() });
   const prChangesQuery = z.object({ refresh: queryValue.refine((v) => v === undefined || v === '1') });
   // Serialize validation and persistence per project: a slow Connect cannot resurrect a
@@ -8801,7 +9272,7 @@ export function createAppParts(deps: ServerDeps) {
       paramZodValidator(mergeNumberParams, { message: 'invalid pull request number' }),
       jsonZodValidator(githubMergeInputSchema, { message: 'invalid merge request' }),
       async (c) => {
-        if (!await canWriteForge(c)) return c.json({ error: 'Your computer is unavailable to merge this pull request.' }, 403);
+        if (!await canWriteForge(c, () => projectPrUrl(c.get('project').root, c.req.valid('param').number))) return c.json({ error: 'Your computer is unavailable to merge this pull request.' }, 403);
         if (isLocalReviewTrial() && !trialMerge()) return c.json({ error: 'Merging is unavailable in this preview.' }, 409);
         const project = c.get('project');
         const repoRoot = project.root;
@@ -8811,14 +9282,23 @@ export function createAppParts(deps: ServerDeps) {
         const projectStillMatches = forgeProjectApproval(projectId, repoRoot);
         const forge = await mergeForge(repoRoot);
         if (!forge?.mergePR) return c.json({ error: 'GitHub merge is unavailable' }, 409);
-        const result = await forge.mergePR(parsedNumber.data.number, body.data,
+        // One merge per base branch at a time, shared with the managers' merges (#2971).
+        const known = capabilities().managers !== false
+          ? await forge.prMergeState?.(parsedNumber.data.number, { refresh: false }).catch(() => undefined)
+          : undefined;
+        const mergeBase = known?.available ? known.mergeState.baseRef : undefined;
+        const merge = () => forge.mergePR!(parsedNumber.data.number, body.data,
           () => relayApprovalCurrent() && projectStillMatches());
+        const result = mergeBase ? await managerEngine.withBaseMergeLock(projectId, mergeBase, merge) : await merge();
         if (result.merged) {
           // We just changed this pull request, so what the ref-status cache holds about it is now
           // known-stale — and its TTL would keep every chip showing the PRE-merge status for up to
           // a minute after the user watched this server merge it. Forget it; the next reader asks
           // the forge, gets `merged`, and then stops polling it at all.
           forgetRefStatus(repoRoot, parsedNumber.data.number);
+          if ('outcome' in result && result.outcome === 'merged' && capabilities().managers !== false) {
+            managerEngine.pullRequestMerged(projectId, parsedNumber.data.number, mergeBase);
+          }
         }
         if ('outcome' in result) return c.json(result);
         return c.json(
@@ -8859,12 +9339,12 @@ export function createAppParts(deps: ServerDeps) {
     .get(
       '/github/prs/:number/review-comments',
       paramZodValidator(prChangesParams, { message: 'invalid pull request number' }),
-      queryZodValidator(refreshQuery),
+      queryZodValidator(reviewCommentsQuery),
       async (c) => {
         const { root: repoRoot } = c.get('project');
-        return c.json(
-          await fetchGithubReviewComments(repoRoot, c.req.valid('param').number, c.req.valid('query').refresh === '1'),
-        );
+        const { refresh, head } = c.req.valid('query');
+        // `head`: a PR the task only declared; its comments are fetched only when that is its head.
+        return c.json(await fetchGithubReviewComments(repoRoot, c.req.valid('param').number, refresh === '1', head));
       },
     )
     // A reply in one of those threads, typed in the Changes tab and posted with the user's own `gh`.
@@ -9176,6 +9656,8 @@ export function createAppParts(deps: ServerDeps) {
       worktreeIdleDaysOwn: config.worktreeIdleDays !== undefined,
       archivedTaskDeleteDays: await resolveArchivedTaskDeleteDays(repoRoot),
       archivedTaskDeleteDaysOwn: config.archivedTaskDeleteDays !== undefined,
+      taskFinish: await resolveTaskFinish(repoRoot),
+      taskFinishOwn: config.taskFinish !== undefined,
       ...(lifecycle.configured ? { worktreeLifecycle: lifecycle.config, worktreeLifecycleRevision: lifecycle.revision! } : {}),
       // Live title updates (task auto-naming spec): tri-state — null means "no
       // config key, the CEZ_TITLE_UPDATES env default (ON) decides".
@@ -9282,6 +9764,10 @@ export function createAppParts(deps: ServerDeps) {
           if (parsed.data.archivedTaskDeleteDays !== undefined) {
             if (parsed.data.archivedTaskDeleteDays === null) delete raw.archivedTaskDeleteDays;
             else raw.archivedTaskDeleteDays = parsed.data.archivedTaskDeleteDays;
+          }
+          if (parsed.data.taskFinish !== undefined) {
+            if (parsed.data.taskFinish === null) delete raw.taskFinish;
+            else raw.taskFinish = parsed.data.taskFinish;
           }
           if (parsed.data.liveTitleUpdates !== undefined) {
             if (parsed.data.liveTitleUpdates === null) delete raw.liveTitleUpdates;
@@ -9499,8 +9985,9 @@ export function createAppParts(deps: ServerDeps) {
     const refusal = terminalPolicyRefusal(capabilities());
     if (refusal) return terminalStateSchema.parse({ available: false, reason: refusal, sessions: [] });
     const binding = await loadPty();
-    // One `ps` reading names every tab and answers "is anything running" for all of them.
-    terminalSessions.observe(await processSnapshot());
+    // One `ps` reading names every tab and answers "is anything running" for all of them. An owner
+    // with no live shell has nothing to name: the branch list polls every row, most of them shell-less.
+    if (terminalSessions.listFor(owner).some((session) => session.exitCode === null)) terminalSessions.observe(await processSnapshot());
     return terminalStateSchema.parse({
       available: binding.available,
       ...(binding.available ? {} : { reason: binding.reason }),
@@ -9526,6 +10013,16 @@ export function createAppParts(deps: ServerDeps) {
    * should ride one.
    */
   const terminalRoutes = new Hono<ProjectApiEnv>()
+    // The branch list's dots in one read: one `ps` for every task, none when no task here has a live shell.
+    .get('/terminals/busy', async (c) => {
+      const refusal = terminalPolicyRefusal(capabilities());
+      if (refusal) return c.json({ error: refusal }, 409);
+      const { store } = c.get('project');
+      const mine = () => terminalSessions.list().filter((session) => session.exitCode === null && store.getRun(session.runId));
+      if (mine().length > 0) terminalSessions.observe(await processSnapshot());
+      const runIds = [...new Set(mine().filter((session) => session.busy === true).map((session) => session.runId))];
+      return c.json({ runIds });
+    })
     .get('/runs/:id/terminal', async (c) => {
       const { store } = c.get('project');
       const run = store.getRun(c.req.param('id'));
@@ -10330,7 +10827,14 @@ export function createAppParts(deps: ServerDeps) {
   deps.onDispose?.(() => phonePairing.dispose());
   // A goal's tasks, routines or settings changed: open goal pages and the sidebar re-read it.
   const goalsStore = new GoalsStore(undefined, (managerId) => workspaceEvents.emit('goal-change', { managerId }));
-  // A linked run settling, landing or its PR ending ticks checklist items at read time: announce it.
+  // A routine leaving a goal by any path keeps its name for its past rows (#3033).
+  goalsStore.nameAutomationsWith((projectId, automationId) => {
+    const open = projectId === bootContext.id ? bootContext : contexts.peek(projectId);
+    if (open) return open.automationStore.get(automationId)?.name;
+    const root = knownRoots.get(projectId);
+    return root ? readProjectAutomationsFromDisk(join(root, '.ai/cezar')).definitions.find((definition) => definition.id === automationId)?.name : undefined;
+  });
+  // A linked run settling, landing or its PR ending changes its branch state at read time: announce it.
   const goalRunWatch = createGoalRunWatch({
     managerIds: (projectId) => managerStore.list()
       .filter((manager) => manager.projects === 'all' || manager.projects.includes(projectId))
@@ -10358,7 +10862,12 @@ export function createAppParts(deps: ServerDeps) {
   const attentionSkips = deps.attentionSkips ?? createAttentionSkipStore();
   // The goal summaries read skips synchronously: load them once at boot, every list refreshes them.
   void attentionSkips.list().catch(() => {});
+  /** The built context of a project as manager cards name it, without building one. */
+  const builtContext = (projectId: string): ProjectContext | undefined =>
+    builtProjectContext(projectId, { bootId: () => bootProjectCache ?? bootProjectFallback, boot: bootContext, peek: (id) => contexts.peek(id) });
   const managerEngine = new ManagerEngine({
+    // A followed wait in a project not opened yet loads it, and the card reports once it is up.
+    surfaceUnmarkedWait: (projectId, runId) => surfaceUnmarkedWaitIn({ built: builtContext, load: (id) => contexts.context(id) }, projectId, runId),
     merge: async (projectId, number, input, stillApproved) => {
       const project = (await workspaceProjectSources()).find((entry) => entry.id === projectId && entry.available);
       if (!project || (capabilities().singleProject && projectId !== await resolveBootProject())) {
@@ -10379,7 +10888,7 @@ export function createAppParts(deps: ServerDeps) {
     projects: workspaceProjectSources,
     github: {
       list: (root) => fetchGithub(root, false, 30),
-      refStatus: (root, prs) => fetchGithubRefStatus(root, { prs: prs.slice(0, GH_REF_STATUS_MAX), issues: [] }),
+      refStatus: (root, prs, checkedAfter) => fetchGithubRefStatus(root, { prs: prs.slice(0, GH_REF_STATUS_MAX), issues: [] }, undefined, checkedAfter),
     },
     workPullRequest: fetchPrRoutingInfo,
     defaultRunner: async () => (await loadConfig(bootRoot)).defaultRunner,
@@ -10434,7 +10943,6 @@ export function createAppParts(deps: ServerDeps) {
       // No cronMinutes rewrite: watchTimerEnabled already skips the timer in the new view, and Classic keeps its cadence.
       for (const m of managerStore.list()) {
         attachWorkspaceRoutinesToGoals(managerStore, goalsStore, m.id, at);
-        goalsStore.ensureQuickTasks(m.id, at);
         managerEngine.jobsChanged(m.id);
       }
     }
@@ -10566,6 +11074,7 @@ export function createAppParts(deps: ServerDeps) {
         };
       })(),
       failureCalls: calls,
+      managerHandles: (projectId, run) => managersOn && managerEngine.managerHandlesWait(projectId, run),
       prState: (projectId, number) => {
         const root = roots.get(projectId);
         return root ? ends.lookup(root, number) : undefined;
@@ -10589,6 +11098,9 @@ export function createAppParts(deps: ServerDeps) {
     announce: () => workspaceEvents.emit('attention-change', {}),
   });
   const attentionChanged = () => announcer.changed();
+  // For you history (spec 2026-12-18-for-you-history): the action routes append, the history reads.
+  const forYouLog = new ForYouActionLog();
+  const forYouWorkspace = (id: string | undefined) => (id && managerStore.get(id) ? id : undefined);
   // A snooze end or a dismissal's TTL has no event of its own: one timer for the soonest, so the
   // badge and a phone hear it.
   let snoozeTimer: ReturnType<typeof setTimeout> | undefined;
@@ -10678,14 +11190,26 @@ export function createAppParts(deps: ServerDeps) {
   const questionsRoutes = new Hono()
     .get('/workspace/questions', async (c) => c.json(await questionInbox.list({ reconcileReviews: true })))
     .post('/workspace/questions/:key/answer', paramZodValidator(questionKeyParamSchema), jsonZodValidator(answerQuestionInputSchema), async (c) => {
-      const { text, reactivate } = c.req.valid('json');
+      const { text, reactivate, forYou } = c.req.valid('json');
       const key = c.req.valid('param').key;
-      if (reviewPublishChoice(text)) {
-        const card = (await questionInbox.list()).open.find((item) => item.key === key || item.linked?.key === key);
-        if (reviewChoiceNeedsChat(text, card?.preview)) return c.json({ error: REVIEW_CHAT_REQUIRED }, 409);
+      const card = reviewPublishChoice(text) || forYou ? (await questionInbox.list()).open.find((item) => item.key === key || item.linked?.key === key) : undefined;
+      if (reviewPublishChoice(text) && reviewChoiceNeedsChat(text, card?.preview)) return c.json({ error: REVIEW_CHAT_REQUIRED }, 409);
+      const at = new Date().toISOString();
+      // `userTurn` = no manager header (see the Continue route): not proof a person typed it.
+      const result = await questionInbox.answer(c.req.valid('param').key, text, { reactivate: reactivate === true, ...(!isManagerRequest(c) ? { userTurn: true } : {}) });
+      if (!result.ok) return c.json({ error: result.error }, result.status);
+      let actionId: string | undefined;
+      if (forYou) {
+        const { kind, decision } = answerDecision(text, card);
+        // The goal-chat message that carried the answer: tasks its turn starts cite it.
+        const said = forYou.workspace && forYou.goal && managerStore.get(forYou.workspace.id)
+          ? goalsStore.allMessages(forYou.workspace.id, forYou.goal.id).filter((message) => message.kind === 'user' && message.at >= at).at(-1)
+          : undefined;
+        const line = forYouActionLine(forYou, kind, { ...decision, ...(said ? { messageId: said.id } : {}) }, at);
+        forYouLog.append(forYouWorkspace(line.workspace?.id), [line]);
+        actionId = line.id;
       }
-      const result = await questionInbox.answer(c.req.valid('param').key, text, { reactivate: reactivate === true });
-      return result.ok ? c.json({ ok: true as const, item: result.item }) : c.json({ error: result.error }, result.status);
+      return c.json({ ok: true as const, item: result.item, ...(actionId ? { actionId } : {}) });
     })
     .post('/workspace/questions/:key/dismiss', paramZodValidator(questionKeyParamSchema), async (c) => {
       const result = await questionInbox.dismiss(c.req.valid('param').key);
@@ -10698,9 +11222,12 @@ export function createAppParts(deps: ServerDeps) {
     // by remote (a fork clone's number may be another repo's), so it stamps nothing.
     if (!verify) {
       const built = [bootContext, ...contexts.ids().flatMap((id) => contexts.peek(id) ?? [])];
-      const stamped = stampEndedPr([...new Map(built.map((ctx) => [ctx.store, ctx])).values()], root, number, state);
+      const projects = [...new Map(built.map((ctx) => [ctx.store, ctx])).values()];
+      const stamped = stampEndedPr(projects, root, number, state);
       // Workspace cards about those tasks expire as for any ended task.
       for (const { projectId, run } of stamped) managerEngine.taskEnded(projectId, run.id, run);
+      // An idle park on that PR now waits on nobody: it settles `done` (runs/quiet-waits.ts).
+      if (stamped.length > 0) for (const project of projects) project.manager.settleQuietWaits();
     }
     void managerEngine.pullRequestClosed(root, number, state, verify).catch(() => {});
     // A paused task or a card on that PR moves to Probably done.
@@ -10717,6 +11244,7 @@ export function createAppParts(deps: ServerDeps) {
     report: (input) => managerEngine.reportAutomationRun(input),
     goalOf: (projectId, automationId) => managerEngine.goalServing(projectId, automationId),
     reportGoal: (input) => managerEngine.reportGoalRoutineRun(input),
+    followWait: (managerId, projectId, run) => { managerEngine.followRoutineWait(managerId, projectId, run); },
     unlink: (automationId) => {
       try {
         const automation = project.automationStore.setReport(automationId, undefined);
@@ -10729,13 +11257,36 @@ export function createAppParts(deps: ServerDeps) {
     timeZone: localTimeZone(),
   });
   // A task a manager started or follows reports to it the moment it settles (spec § Followed tasks).
-  const watchTasks = (project: ProjectContext) => watchTaskReports({
-    projectId: () => (project === bootContext ? resolveBootProject() : project.id),
-    dataDir: project.dataDir,
-    store: project.store,
-    engine: managerEngine,
-    enabled: () => capabilities().managers !== false,
-  });
+  const watchTasks = (project: ProjectContext) => {
+    // A followed task's chat has no reader either: it never parks on prose (unmarked-turn.ts).
+    const offUnmarked = wireUnmarkedWaits(project, {
+      cardId: () => (project === bootContext ? bootProjectCache ?? bootProjectFallback ?? project.id : project.id),
+      managersOn: () => capabilities().managers !== false,
+      trial: trialMode,
+      followsTask: (projectId, runId, rootRunId) => managerEngine.followsTask(projectId, runId, rootRunId),
+    });
+    // A routine's agent reaches the manager it serves through `cez-manager`, like that manager's job turn.
+    const offRoutine = wireRoutineManager(project, {
+      managersOn: () => capabilities().managers !== false,
+      projectId: () => (project === bootContext ? bootProjectCache ?? bootProjectFallback ?? project.id : project.id),
+      goalServing: (projectId, automationId) => managerEngine.goalServing(projectId, automationId),
+      managerExists: (managerId) => managerStore.get(managerId) !== undefined,
+      ensureShim: ensureManagerShim,
+      token: (managerId, runId, live) => managerEngine.routineToken(managerId, runId, live),
+    });
+    const off = watchTaskReports({
+      projectId: () => (project === bootContext ? resolveBootProject() : project.id),
+      dataDir: project.dataDir,
+      store: project.store,
+      engine: managerEngine,
+      enabled: () => capabilities().managers !== false,
+    });
+    return () => {
+      offUnmarked();
+      offRoutine();
+      off();
+    };
+  };
   const watchProject = (project: ProjectContext) => [watchReports(project), watchTasks(project)];
   const offReports = watchProject(bootContext);
   for (const id of contexts.ids()) {
@@ -10747,14 +11298,33 @@ export function createAppParts(deps: ServerDeps) {
 
   const requireManagers = async (c: Context, next: Next) => {
     if (!capabilities().managers) return c.json({ error: MANAGERS_OFF }, 409);
-    await next();
+    // The caller's turn token stays in scope, so a tool can tell a routine's task from the user.
+    await managerEngine.withRequestToken(c.req.header(MANAGER_TURN_TOKEN_HEADER), () => next());
   };
   const MANAGER_NOT_FOUND = { error: 'manager not found' } as const;
+  /** A deleted job's conversion state lives in its host project only; drop it with the host claim. */
+  const forgetJobConversions = async (managerId: string, jobIds: readonly string[]): Promise<void> => {
+    const hosts = new JobConversionHosts();
+    for (const jobId of jobIds) {
+      const id = jobConversionId(managerId, jobId);
+      const host = hosts.get(id);
+      if (!host) continue;
+      const ctx = host === bootContext.id ? bootContext : await automationContextById(host).catch(() => undefined);
+      if (ctx) new AutomationConversionStore(ctx.automationStore.dataDir).deleteForAutomation(id);
+      hosts.release(id);
+    }
+  };
+  const removeManagerWithJobs = async (id: string, opts?: Parameters<typeof managerEngine.remove>[1]) => {
+    const jobIds = managerStore.get(id)?.jobs.map((job) => job.id) ?? [];
+    const removed = await managerEngine.remove(id, opts);
+    if (removed) await forgetJobConversions(id, jobIds).catch(() => {});
+    return removed;
+  };
 
   const workspaceReorg = new WorkspaceReorg({
     managerStore,
     goalsStore,
-    removeManager: (id) => managerEngine.remove(id),
+    removeManager: (id) => removeManagerWithJobs(id),
     connectedProjectIds: async (manager) => {
       const all = await workspaceProjectSources();
       return (manager.projects === 'all' ? all : all.filter((s) => manager.projects.includes(s.id)))
@@ -10830,7 +11400,7 @@ export function createAppParts(deps: ServerDeps) {
       return c.json(body);
     })
     .delete('/workspace/managers/:id', paramZodValidator(managerIdParamSchema), async (c) =>
-      (await managerEngine.remove(c.req.valid('param').id, { sid: deviceSid(c.req.header('x-cezar-sid')) })) ? c.json({ ok: true as const }) : c.json(MANAGER_NOT_FOUND, 404))
+      (await removeManagerWithJobs(c.req.valid('param').id, { sid: deviceSid(c.req.header('x-cezar-sid')) })) ? c.json({ ok: true as const }) : c.json(MANAGER_NOT_FOUND, 404))
     .get('/workspace/managers/:id/messages', paramZodValidator(managerIdParamSchema), queryZodValidator(managerMessagesQuerySchema), async (c) => {
       const { id } = c.req.valid('param');
       if (!managerStore.get(id)) return c.json(MANAGER_NOT_FOUND, 404);
@@ -10849,12 +11419,18 @@ export function createAppParts(deps: ServerDeps) {
     })
     .post('/workspace/managers/:id/review-receipts/:messageId', paramZodValidator(managerReviewReceiptParamSchema), jsonZodValidator(goalReviewReceiptInputSchema), async (c) => {
       const { id, messageId } = c.req.valid('param');
-      const authorize = await reviewApproval.authority(c);
+      const input = c.req.valid('json');
+      const stored = managerStore.message(id, messageId);
+      // A hosted check reads the card's own stored PR, never a URL from the request body.
+      const authorize = await reviewApproval.authority(c, reviewActionTarget(input, {
+        receiptPrUrl: () => stored?.kind === 'assistant' ? stored.reviewPublishReceipt?.prUrl : undefined,
+        cardPrUrl: async () => stored?.kind === 'assistant'
+          ? (await managerEngine.withStoredDrafts(id, [stored]))[0]?.ask?.preview?.prUrl : undefined,
+      }));
       if (!authorize) {
         return c.json({ error: REVIEW_COCKPIT_ERROR }, 403);
       }
       if (!managerStore.get(id)) return c.json(MANAGER_NOT_FOUND, 404);
-      const input = c.req.valid('json');
       const refusal = reviewApprovalError(authorize, input);
       if (refusal) return c.json({ error: refusal }, 403);
       const result = await reviewReceipts.mutate({ managerId: id, messageId }, input, authorize);
@@ -10887,9 +11463,10 @@ export function createAppParts(deps: ServerDeps) {
         if (reactivate === true && managerStore.get(id)?.inactive) await managerEngine.update(id, { active: true });
         const fromAgent = c.req.header(MANAGER_TURN_TOKEN_HEADER) !== undefined || managerAgentTokenMatches(c.req.header(MANAGER_AGENT_HEADER));
         let messageId = undefined as string | undefined;
-        const routed = await managerEngine.sendUserMessage(id, text, attachments, askId, { propose: propose === true, routeOnly: routeOnly === true, fromAgent, hold: hold === true && !fromAgent, ...(taskDefaults ? { taskDefaults } : {}), ...(decide ? { decide } : {}), onSent: (sent) => { messageId = sent; } });
+        let sentMessage = undefined as ManagerMessage | undefined;
+        const routed = await managerEngine.sendUserMessage(id, text, attachments, askId, { propose: propose === true, routeOnly: routeOnly === true, fromAgent, hold: hold === true && !fromAgent, ...(taskDefaults ? { taskDefaults } : {}), ...(decide ? { decide } : {}), ...(idempotencyKey ? { clientId: idempotencyKey } : {}), onSent: (sent) => { messageId = sent; }, onMessage: (saved) => { sentMessage = saved; } });
         if (routed && 'status' in routed) return c.json({ error: routed.error }, routed.status);
-        return c.json((answered = { ok: true as const, attachments: attachments.length, ...(routed !== undefined ? { routing: routed } : {}), ...(messageId !== undefined ? { messageId } : {}) }));
+        return c.json((answered = { ok: true as const, attachments: attachments.length, ...(routed !== undefined ? { routing: routed } : {}), ...(messageId !== undefined ? { messageId } : {}), ...(sentMessage !== undefined ? { message: sentMessage } : {}) }));
       } finally {
         if (receipt) receipt.settle(answered);
       }
@@ -10945,10 +11522,12 @@ export function createAppParts(deps: ServerDeps) {
     // The one route that performs a proposal. The agent's tools below can only create them.
     .post('/workspace/managers/:id/actions/:actionId/decision', paramZodValidator(managerActionParamSchema), jsonZodValidator(managerActionDecisionInputSchema), async (c) => {
       const { id, actionId } = c.req.valid('param');
-      const { decision, onlyIfStale, choice, proposalChoice, mergeMethod, mergeHeadSha, mergePrUrl } = c.req.valid('json');
+      // A decision is the user's: an agent that keeps its turn or routine token cannot approve its own card.
+      if (c.req.header(MANAGER_TURN_TOKEN_HEADER) !== undefined) return c.json({ error: 'Only the user can decide a card.' }, 403);
+      const { decision, onlyIfStale, choice, proposalChoice, mergeMethod, mergeHeadSha, mergePrUrl, forYou } = c.req.valid('json');
       const message = managerStore.message(id, actionId);
       if (message?.kind === 'action' && message.action.type === 'merge-pr' && decision === 'approve') {
-        if (!await canWriteForge(c)) return c.json({ error: 'Your computer is unavailable to merge this pull request.' }, 403);
+        if (!await canWriteForge(c, message.action.prUrl)) return c.json({ error: 'Your computer is unavailable to merge this pull request.' }, 403);
         if (isLocalReviewTrial() && !trialMerge()) return c.json({ error: 'Merging is unavailable in this preview.' }, 409);
         if (!mergeMethod) return c.json({ error: 'Choose a merge method.' }, 400);
         if ((mergeHeadSha !== undefined && message.action.headSha !== mergeHeadSha)
@@ -10957,7 +11536,29 @@ export function createAppParts(deps: ServerDeps) {
           return c.json({ error: 'The merge proposal changed. Open the latest card.' }, 409);
         }
       }
+      const decidedAt = new Date().toISOString();
       const outcome = await managerEngine.decide(id, actionId, decision, { sid: deviceSid(c.req.header('x-cezar-sid')) }, onlyIfStale === true, choice, proposalChoice, mergeMethod);
+      if ('error' in outcome) return c.json({ error: outcome.error }, outcome.status);
+      const line = forYou ? forYouActionLine(forYou, 'approve', { decision }, decidedAt) : undefined;
+      if (line) forYouLog.append(forYouWorkspace(line.workspace?.id), [line]);
+      const body: ManagerActionDecisionResponse = { ...outcome, ...(line ? { actionId: line.id } : {}) };
+      return c.json(body);
+    })
+    // A merge card's Resolve conflicts: continues the PR's task or starts one; the user's click only.
+    .post('/workspace/managers/:id/actions/:actionId/resolve-conflicts', paramZodValidator(managerActionParamSchema), jsonZodValidator(managerResolveConflictsInputSchema), async (c) => {
+      const { id, actionId } = c.req.valid('param');
+      const input = c.req.valid('json');
+      // A start or Try again that leaves the field out keeps the card's earlier choice: gate on the effective one.
+      const card = managerStore.message(id, actionId);
+      const merges = input.mergeWhenResolved ?? (card?.kind === 'action' && card.resolveConflicts?.mergeWhenResolved === true);
+      if (merges && !await canWriteForge(c, card?.kind === 'action' && card.action.type === 'merge-pr' ? card.action.prUrl : undefined)) return c.json({ error: 'Your computer is unavailable to merge this pull request.' }, 403);
+      const outcome = await managerEngine.resolveConflicts(id, actionId, input);
+      return 'error' in outcome ? c.json({ error: outcome.error }, outcome.status) : c.json(outcome);
+    })
+    // Retry on failed connector-call cards: re-runs the calls the user already approved, one each.
+    .post('/workspace/managers/:id/connector-retry', paramZodValidator(managerIdParamSchema), jsonZodValidator(managerConnectorRetryInputSchema), (c) => {
+      if (c.req.header(MANAGER_TURN_TOKEN_HEADER) !== undefined) return c.json({ error: 'Only the user can retry a call.' }, 403);
+      const outcome = managerEngine.retryConnectorCalls(c.req.valid('param').id, c.req.valid('json').actionIds);
       return 'error' in outcome ? c.json({ error: outcome.error }, outcome.status) : c.json(outcome);
     })
     // The agent's tools (`cez manager`): scope and the watch refusal live in the engine.
@@ -10969,6 +11570,16 @@ export function createAppParts(deps: ServerDeps) {
       const { projectId, runId } = c.req.valid('query');
       const detail = await managerEngine.taskDetail(c.req.valid('param').id, projectId, runId);
       return 'error' in detail ? c.json({ error: detail.error }, detail.status) : c.json(detail);
+    })
+    .get('/workspace/managers/:id/task-files', paramZodValidator(managerIdParamSchema), queryZodValidator(managerTaskDetailQuerySchema), async (c) => {
+      const { projectId, runId } = c.req.valid('query');
+      const files = await managerEngine.taskFiles(c.req.valid('param').id, projectId, runId);
+      return 'error' in files ? c.json({ error: files.error }, files.status) : c.json(files);
+    })
+    .get('/workspace/managers/:id/task-log', paramZodValidator(managerIdParamSchema), queryZodValidator(managerTaskLogQuerySchema), async (c) => {
+      const { projectId, runId, limit, grep } = c.req.valid('query');
+      const log = await managerEngine.taskLog(c.req.valid('param').id, projectId, runId, { ...(limit ? { limit } : {}), ...(grep ? { grep } : {}) });
+      return 'error' in log ? c.json({ error: log.error }, log.status) : c.json(log);
     })
     .post('/workspace/managers/:id/tasks', paramZodValidator(managerIdParamSchema), jsonZodValidator(managerCreateTaskInputSchema), async (c) => {
       const token = c.req.header(MANAGER_TURN_TOKEN_HEADER);
@@ -10982,6 +11593,20 @@ export function createAppParts(deps: ServerDeps) {
     .post('/workspace/managers/:id/follows', paramZodValidator(managerIdParamSchema), jsonZodValidator(managerFollowTaskInputSchema), async (c) => {
       const followed = await managerEngine.followTask(c.req.valid('param').id, c.req.valid('json'));
       return 'error' in followed ? c.json({ error: followed.error }, followed.status) : c.json(followed);
+    })
+    // `cez-manager watch`: PR watches that wake the manager when GitHub reports a condition.
+    .get('/workspace/managers/:id/pr-watches', paramZodValidator(managerIdParamSchema), (c) => {
+      const listed = managerEngine.listPrWatches(c.req.valid('param').id);
+      return 'error' in listed ? c.json({ error: listed.error }, listed.status) : c.json(listed);
+    })
+    .post('/workspace/managers/:id/pr-watches', paramZodValidator(managerIdParamSchema), jsonZodValidator(managerPrWatchInputSchema), async (c) => {
+      const added = await managerEngine.addPrWatch(c.req.valid('param').id, c.req.valid('json'));
+      return 'error' in added ? c.json({ error: added.error }, added.status) : c.json(added, 201);
+    })
+    .delete('/workspace/managers/:id/pr-watches/:watchId', paramZodValidator(managerPrWatchParamSchema), async (c) => {
+      const { id, watchId } = c.req.valid('param');
+      const removed = await managerEngine.removePrWatch(id, watchId);
+      return 'error' in removed ? c.json({ error: removed.error }, removed.status) : c.json(removed);
     })
     .post('/workspace/managers/:id/goal-task', paramZodValidator(managerIdParamSchema), jsonZodValidator(managerGoalTaskInputSchema), async (c) => {
       const filed = await managerEngine.goalTask(c.req.valid('param').id, c.req.valid('json'), c.req.header(MANAGER_TURN_TOKEN_HEADER));
@@ -11012,8 +11637,15 @@ export function createAppParts(deps: ServerDeps) {
       const created = await managerEngine.retryTask(c.req.valid('param').id, c.req.valid('json'));
       return 'error' in created ? c.json({ error: created.error }, created.status) : c.json(created, 201);
     })
-    .post('/workspace/managers/:id/actions', paramZodValidator(managerIdParamSchema), jsonZodValidator(managerProposeActionInputSchema), async (c) => {
-      const proposed = await managerEngine.propose(c.req.valid('param').id, c.req.valid('json'), c.req.header(MANAGER_TURN_TOKEN_HEADER));
+    .post('/workspace/managers/:id/actions', paramZodValidator(managerIdParamSchema), jsonZodValidator(managerProposeActionBodySchema), async (c) => {
+      const { id } = c.req.valid('param');
+      const input = c.req.valid('json');
+      const turnToken = c.req.header(MANAGER_TURN_TOKEN_HEADER);
+      // Only the manager's own running turn may merge on proposing; anything else (a cockpit Propose merge, a terminal
+      // call, a stale token, a routine's task) puts the card in the chat, held for the user's approval, which runs the device check.
+      const turn = managerEngine.callerTurn(id, turnToken);
+      const holdAutoMerge = input.action.type === 'merge-pr' && (turn === undefined || turn === 'ended' || turn === 'routine') ? 'Approve this merge in the cockpit' : undefined;
+      const proposed = await managerEngine.propose(id, input, turnToken, holdAutoMerge ? { holdAutoMerge } : undefined);
       return 'error' in proposed ? c.json({ error: proposed.error }, proposed.status) : c.json(proposed, 201);
     })
     .post('/workspace/managers/:id/jobs/:jobId/run', paramZodValidator(managerJobParamSchema), async (c) => {
@@ -11024,7 +11656,8 @@ export function createAppParts(deps: ServerDeps) {
     })
     .delete('/workspace/managers/:id/jobs/:jobId', paramZodValidator(managerJobParamSchema), async (c) => {
       const { id, jobId } = c.req.valid('param');
-      const removed = await managerEngine.removeJob(id, jobId);
+      const removed = await managerEngine.removeJob(id, jobId, c.req.header(MANAGER_TURN_TOKEN_HEADER));
+      if (!('error' in removed)) await forgetJobConversions(id, [jobId]).catch(() => {});
       return 'error' in removed ? c.json({ error: removed.error }, removed.status) : c.json(removed);
     });
 
@@ -11035,8 +11668,59 @@ export function createAppParts(deps: ServerDeps) {
     const current = ctx.automationStore.get(automationId);
     if (!current || current.deferredStart || current.enabled === enabled) return false;
     // The automation routes' own paths: enabling arms a poll's baseline, so a resume never launches a backlog.
-    const result = enabled ? await enableAutomation(ctx, automationId) : pauseAutomation(ctx, automationId);
+    const result = enabled ? await enableAutomation(ctx, automationId, { resume: true }) : pauseAutomation(ctx, automationId);
     return !('error' in result);
+  };
+
+  /** Filing a routine under a goal makes the goal's chat its report target, unless it already has one (spec § 3.4). */
+  const reportRoutineToGoal = async (managerId: string, projectId: string, automationId: string): Promise<void> => {
+    const ctx = await automationContextById(projectId);
+    const definition = ctx?.automationStore.get(automationId);
+    if (!ctx || !definition || definition.report) return;
+    try {
+      const updated = ctx.automationStore.setReport(automationId, { managerId, mode: 'notify-on-failure' });
+      emitAutomationChange(ctx, updated.id, updated.revision);
+      automationsChanged();
+    } catch { /* The link stands; the report stays as it was. */ }
+  };
+
+  /** Combine (spec 2026-12-16-multi-project-automations § 6): one routine for the goal, the originals paused, never deleted. */
+  const combineGoalRoutines = async (managerId: string, goalId: string, input: CombineGoalRoutinesInput): Promise<CombineGoalRoutinesResponse | { error: string; status: 400 | 403 | 404 | 409 }> => {
+    const manager = managerStore.get(managerId);
+    if (!manager) return { error: 'manager not found', status: 404 };
+    const goal = goalsStore.get(managerId, goalId);
+    if (!goal) return { error: 'goal not found', status: 404 };
+    if (!scriptWritesAllowed()) return { error: SCRIPT_REMOTE_REFUSAL, status: 409 };
+    const contextsById = new Map<string, ProjectContext>();
+    const result = await combineRoutines(input.routineIds, input.script, {
+      refs: goal.routineRefs.flatMap((ref) => ref.kind === 'automation' ? [{ routineId: routineIdOf(ref), projectId: ref.projectId, automationId: ref.automationId }] : []),
+      // Combine pauses and rewrites automations: like every manager write, it needs write access there.
+      inScope: (projectId) => (manager.projects === 'all' || manager.projects.includes(projectId)) && managerAccessOf(manager, projectId) === 'write',
+      project: async (projectId) => {
+        const ctx = await automationContextById(projectId);
+        if (!ctx) return undefined;
+        contextsById.set(projectId, ctx);
+        return {
+          projectId, dataDir: ctx.dataDir, store: ctx.automationStore,
+          runs: () => ctx.store.listPersistedRuns(),
+          repoUrl: async () => {
+            const remote = parseRemote((await getRepoInfo(ctx.root))?.remote ?? '');
+            return remote ? `https://${remote.host}/${remote.owner}/${remote.repo}` : undefined;
+          },
+        };
+      },
+      pause: (project, id) => { const ctx = contextsById.get(project.projectId); return !!ctx && !('error' in pauseAutomation(ctx, id)); },
+      resume: async (project, id) => { const ctx = contextsById.get(project.projectId); return !!ctx && !('error' in await enableAutomation(ctx, id, { resume: true })); },
+      editable: editableAutomation,
+      unlink: (routineId) => { goalsStore.unlinkRoutine(managerId, goalId, routineId, new Date().toISOString()); },
+      link: (ref) => { goalsStore.linkRoutine(managerId, goalId, { kind: 'automation', ...ref }, new Date().toISOString()); },
+      changed: (project, id, revision) => { const ctx = contextsById.get(project.projectId); if (ctx) emitAutomationChange(ctx, id, revision); },
+    });
+    if (!('error' in result)) {
+      automationsChanged();
+      await reportRoutineToGoal(managerId, result.projectId, result.automationId);
+    }
+    return result;
   };
 
   const reviewTaskQuestions = deps.questionProviders?.task ?? taskQuestions;
@@ -11105,6 +11789,57 @@ export function createAppParts(deps: ServerDeps) {
       };
     } };
   };
+  // A revision's task asking or settling refreshes its card at once (item-c419f8).
+  const revisionWatches = new Map<string, () => void>();
+  const revisionNudged = new Set<string>();
+  const watchRevision = (scope: ReviewReceiptScope, ctx: ProjectContext, runId: string) => {
+    const key = JSON.stringify([scope.managerId, scope.goalId, scope.messageId]);
+    if (revisionWatches.has(key)) return;
+    let timer: NodeJS.Timeout | undefined;
+    const stop = () => { ctx.store.off('run', onRun); if (timer) clearTimeout(timer); revisionWatches.delete(key); };
+    const onRun = (run: RunRecord) => {
+      if (run.id !== runId || timer) return;
+      timer = setTimeout(() => {
+        timer = undefined;
+        void reviewReceipts.refresh(scope).then((reply) => {
+          const receipt = 'message' in reply && reply.message.kind === 'assistant' ? reply.message.reviewPublishReceipt : undefined;
+          if (!(receipt?.status === 'failed' && receipt.revising)) stop();
+        }, () => undefined);
+      }, 250);
+    };
+    ctx.store.on('run', onRun);
+    revisionWatches.set(key, stop);
+  };
+  deps.onDispose?.(() => { for (const stop of [...revisionWatches.values()]) stop(); });
+  const startRevisionReview = async (
+    scope: ReviewReceiptScope, receipt: { headSha?: string | undefined; projectId?: string | undefined; staleComments?: string[] | undefined },
+    target: NonNullable<ReturnType<typeof githubReviewPrRef>>,
+    card: ReviseCard, drafts: ReviseDraft[],
+  ): Promise<RevisionStart> => {
+    const sources = (await workspaceProjectSources()).filter((source) => source.available
+      && (card.projectIds.length ? card.projectIds.includes(source.id) : true) && reviewScopeAccess(scope, source.id));
+    const holders = (await Promise.all(sources.map(async (source) => await hasReviewPublishRemote(source.root, target) ? source : undefined)))
+      .filter((source) => source !== undefined);
+    const home = holders.find((source) => source.id === receipt.projectId) ?? holders[0]
+      ?? sources.find((source) => source.id === receipt.projectId) ?? (sources.length === 1 ? sources[0] : undefined);
+    if (!home) return { error: 'No writable project in this chat holds this pull request, so a new review cannot start. Open the pull request.' };
+    const live = await reviewPostingTask.bindLiveHead(target);
+    if ('error' in live) return live;
+    const fromHeadSha = receipt.headSha && receipt.headSha.toLowerCase() !== live.headSha.toLowerCase() ? receipt.headSha : undefined;
+    const created = await managerEngine.createTask(scope.managerId, {
+      projectId: home.id,
+      title: `Revise review of PR ${target.number}`,
+      workflow: REVIEW_WORKFLOW,
+      task: [target.url, '', reviseStaleCommentsRequest({
+        prUrl: target.url, headSha: live.headSha, fromHeadSha, staleComments: receipt.staleComments, cardId: card.cardId, drafts, workflowAsks: true,
+      })].join('\n'),
+      ...(scope.goalId ? { goalId: scope.goalId } : {}),
+    }, undefined, scope.goalId ? 'explicit' : false);
+    if ('error' in created) return { error: `A new review could not start: ${created.error}`.slice(0, 600) };
+    const ctx = created.projectId === (bootProjectCache ?? bootProjectFallback) ? bootContext : contexts.peek(created.projectId);
+    if (ctx) watchRevision(scope, ctx, created.runId);
+    return { task: `${created.projectId}/${created.runId}`, headSha: live.headSha, started: true };
+  };
   const reviewReceipts = createReviewPublishReceipts({
     goalMessage: ({ managerId, goalId, messageId }) => goalsStore.message(managerId, goalId, messageId),
     workspaceMessage: ({ managerId, messageId }) => managerStore.message(managerId, messageId),
@@ -11152,11 +11887,20 @@ export function createAppParts(deps: ServerDeps) {
       managerEngine.closeAsk(managerId, messageId, { reason: 'answered', at: new Date().toISOString() });
     },
     closeTask: closeReviewTaskQuestion,
+    reviewTree: async (ref) => {
+      const [projectId, runId] = ref.split('/');
+      const run = (await workspaceProjectSources()).find((project) => project.id === projectId)?.runs().find((candidate) => candidate.id === runId);
+      return run ? `${projectId}/${run.dispatch?.rootRunId ?? run.id}` : undefined;
+    },
     pin: async (scope, report, hint) => {
       const task = await reviewTask(scope.managerId, report);
       if (!task) return { error: 'The review task is unavailable.', missingTask: true };
       if (!reviewScopeAccess(scope, task.projectId)) return { error: 'The review’s project is unavailable or read-only.' };
-      return reviewPostingTask.bindTask(task, hint);
+      // The run's own PR wins; a dispatched child that records none reviewed its tree root's.
+      const rootId = task.run.dispatch?.rootRunId;
+      const tree = rootId && rootId !== task.run.id ? await reviewTask(scope.managerId, `${task.projectId}/${rootId}`) : undefined;
+      const root = tree && borrowsRootPin(task.run, tree.run) ? tree : undefined;
+      return reviewPostingTask.bindTask(root ?? task, hint);
     },
     locate: async (scope, hint, projectHint) => {
       let target = githubReviewPrRef(hint.url);
@@ -11219,37 +11963,96 @@ export function createAppParts(deps: ServerDeps) {
           && reviewScopeAccess(scope, projectId);
       });
     },
-    redo: async (scope, receipt, exactApproval) => {
-      const task = await reviewTask(scope.managerId, receipt.report ?? receipt.reviewer);
-      if (!task || !exactApproval() || !reviewScopeAccess(scope, task.projectId)) {
-        return { error: 'The review task is unavailable. Open the pull request to review the new commit.' };
+    redo: async (scope, receipt, exactApproval, card) => {
+      // Revise (item-c419f8): the card's own review task, else the newest review of this PR, else a new review.
+      const target = githubReviewPrRef(receipt.prUrl);
+      if (!target) return { error: 'This card does not name a GitHub pull request to revise.' };
+      const drafts = (card.preview.items ?? []).map(({ id, file, line, body }) => ({ id, file, line, body }));
+      const named = (await Promise.all(card.candidates.map((ref) => reviewTask(scope.managerId, ref)))).filter((task) => task !== undefined);
+      // Only a review of this same PR: a card can quote other tasks too.
+      let task = named.find((candidate) => reviewRunsForPr([candidate.run], target).length > 0);
+      if (!task) {
+        const sources = (await workspaceProjectSources()).filter((source) => source.available && card.projectIds.includes(source.id));
+        const found = sources.flatMap((source) => reviewRunsForPr(source.runs(), target).slice(0, 1).map((run) => ({ source, run })))
+          .sort((a, b) => b.run.createdAt.localeCompare(a.run.createdAt))[0];
+        task = found ? await reviewTask(scope.managerId, `${found.source.id}/${found.run.id}`) : undefined;
       }
-      const guard = prepareReviewWrite(scope, task, receipt, exactApproval);
-      if ('error' in guard) return guard;
+      if (!exactApproval()) return { error: 'This card changed. Open the latest card.' };
+      if (!task) return startRevisionReview(scope, receipt, target, card, drafts);
+      if (!reviewScopeAccess(scope, task.projectId)) return { error: 'The review task’s project is unavailable or read-only in this chat.' };
       const bootId = await resolveBootProject();
       if (capabilities().singleProject && task.projectId !== bootId) return { error: 'The review’s project is unavailable in this cockpit.' };
       const project = task.projectId === bootId ? bootContext : await contexts.context(task.projectId).catch(() => undefined);
       const live = project?.store.getRun(task.run.id);
+      // A task that cannot continue (gone from this cockpit, its agent signed out, no session) hands over to a new review.
       if (!project || !live || project.root !== task.root || project.dataDir !== task.dataDir || live.createdAt !== task.run.createdAt) {
-        return { error: 'The review task is unavailable. Open the pull request to review the new commit.' };
+        return startRevisionReview(scope, receipt, target, card, drafts);
       }
       const blocked = await providerActionError([providerForExistingRun(live)], {
         repoRoot: project.root,
         profileFor: (runner) => recordedProfileFor(live, runner),
       });
-      if (blocked) return { error: 'The review agent is unavailable. Check its account in Settings.' };
-      return reviewPostingTask.redo(task, receipt, guard.prepareWrite, ({ prUrl, headSha, staleComments }) => {
-        const cardId = live.asks?.find((row) => row.requestId === guard.requestId)?.cardId ?? guard.requestId;
-        const result = project.manager.continueRun(task.run.id, {
-          text: staleComments ? reviseStaleCommentsRequest({ prUrl, headSha, staleComments, cardId }) : [
-            `Redo the review of ${prUrl} for the current PR head ${headSha}.`,
-            'Use the refreshed pull request checkout. Recheck the original findings and put the new findings in a fresh review preview.',
-            'Keep the review read-only and ask before publishing.',
-          ].join('\n'),
-          ...(guard.requestId ? { reply: { askRequestId: guard.requestId } } : {}),
+      if (blocked) return startRevisionReview(scope, receipt, target, card, drafts);
+      const key = receipt.taskQuestionKey ? parseQuestionKey(receipt.taskQuestionKey) : undefined;
+      const requestId = key?.kind === 'task' && `${key.projectId}/${key.runId}` === `${task.projectId}/${task.run.id}` ? key.requestId : undefined;
+      const owned = task;
+      const prepareWrite: PrepareReviewWrite = async () => exactApproval()
+        ? () => exactApproval() && reviewScopeAccess(scope, owned.projectId) : undefined;
+      let restartFailed = false;
+      const started = await reviewPostingTask.redo(task, receipt, prepareWrite, ({ prUrl, headSha, fromHeadSha, staleComments }) => {
+        const cardId = live.asks?.find((row) => row.requestId === requestId)?.cardId ?? requestId ?? card.cardId;
+        const result = project.manager.continueRun(owned.run.id, {
+          text: reviseStaleCommentsRequest({ prUrl, headSha, fromHeadSha, staleComments, cardId, drafts }),
+          ...(requestId ? { reply: { askRequestId: requestId } } : {}),
         });
-        return result.ok ? undefined : { error: 'The review task could not restart. Open the task to check its status.' };
+        restartFailed = !result.ok;
+        return result.ok ? undefined : { error: `The review task could not restart: ${result.error ?? 'unknown reason'}.`.slice(0, 600) };
       });
+      if ('error' in started) return restartFailed && exactApproval() ? startRevisionReview(scope, receipt, target, card, drafts) : started;
+      watchRevision(scope, project, owned.run.id);
+      return { task: `${owned.projectId}/${owned.run.id}`, headSha: started.headSha };
+    },
+    revision: async (scope, receipt) => {
+      const { task: ref, since } = receipt.revising;
+      const task = await reviewTask(scope.managerId, ref, false);
+      if (!task) return { error: 'The review task doing the revision is gone. Revise again to start a new review.' };
+      const views = task.currentRuns();
+      const run = views[1] ?? views[0] ?? task.run;
+      const asked = (run.asks ?? []).filter((row) => !row.closed && row.preview?.kind === 'review'
+        && Date.parse(row.askedAt) >= Date.parse(since)).at(-1);
+      if (asked?.preview) return { preview: asked.preview, requestId: asked.requestId };
+      if (['queued', 'running', 'pending'].includes(run.status)) {
+        const ctx = task.projectId === (bootProjectCache ?? bootProjectFallback) ? bootContext : contexts.peek(task.projectId);
+        if (ctx) watchRevision(scope, ctx, run.id);
+        return undefined;
+      }
+      // A review Revise started writes its drafts in the judge's report; only a new task's report is this revision's.
+      if (receipt.revising.started && ['review', 'done', 'waiting'].includes(run.status)) {
+        const target = githubReviewPrRef(receipt.prUrl);
+        const drafts = await readTaskDrafts(task.projectId, task.dataDir, run, {
+          questions: [], about: target ? [{ pr: target.number }] : [],
+        }).catch(() => undefined);
+        if (drafts?.kind === 'review' && (drafts.items?.length || drafts.body)) return { preview: bindReviewDraftHead(drafts, run) };
+        // Its verdict did not ask and its report did not parse: one turn puts the drafts on the card.
+        const nudge = `${ref}@${since}`;
+        const ctx = task.projectId === (bootProjectCache ?? bootProjectFallback) ? bootContext : contexts.peek(task.projectId);
+        if (!revisionNudged.has(nudge) && ctx && receipt.prUrl) {
+          revisionNudged.add(nudge);
+          const message = scope.goalId ? goalsStore.message(scope.managerId, scope.goalId, scope.messageId) : managerStore.message(scope.managerId, scope.messageId);
+          const cardId = message?.kind === 'assistant' ? message.ask?.id : undefined;
+          const result = ctx.manager.continueRun(run.id, { text: reviewDraftsAskRequest({ prUrl: receipt.prUrl, headSha: receipt.revising.headSha, cardId }) });
+          if (result.ok) {
+            watchRevision(scope, ctx, run.id);
+            return undefined;
+          }
+        }
+      }
+      if (run.status === 'failed') return { error: `The review task failed${run.error ? `: ${run.error}` : ''}. Revise again to retry.`.slice(0, 600) };
+      if (run.status === 'cancelled') return { error: 'The review task was stopped before it finished. Revise again to retry.' };
+      if (Date.parse(run.finishedAt ?? '') >= Date.parse(since) || (run.status === 'waiting' && Date.parse(run.waitingSince ?? '') >= Date.parse(since))) {
+        return { error: 'The review task finished without new comments for this card. Revise again, or post the current comments.' };
+      }
+      return undefined;
     },
     reconcile: async (scope, receipt) => {
       const project = receipt.projectId ? await reviewProject(scope, receipt.projectId, false)
@@ -11311,12 +12114,15 @@ export function createAppParts(deps: ServerDeps) {
     routineChecklist.schedule(data.managerId);
   }));
   const goalsRoutes = goalsRoutinesRoutes({
-    ...(deps.onDispose ? { onDispose: deps.onDispose } : {}),
     attentionSkips,
+    forYouLog,
+    onForYouChanged: (workspaceId) => {
+      attentionChanged();
+      workspaceEvents.emit('goal-change', workspaceId ? { managerId: workspaceId } : {});
+    },
+    readAttention: () => attention.list(),
     withStoredDrafts: (managerId, messages) => managerEngine.withStoredDrafts(managerId, messages),
     reconcileReviewAsks: (managerId, goalId, messages) => reviewQuestions.messages({ managerId, goalId }, messages),
-    requestItemRemoval: (id, goalId, itemId, retry) => managerEngine.requestGoalItemRemoval(id, goalId, itemId, retry),
-    completeItemRemoval: (id, goalId, requestId, token) => managerEngine.completeGoalItemRemoval(id, goalId, requestId, token),
     reviewReceipts,
     isManagerAgent: (c) => c.req.header(MANAGER_AGENT_HEADER) !== undefined,
     reviewApproval,
@@ -11324,15 +12130,17 @@ export function createAppParts(deps: ServerDeps) {
     managerStore,
     goalsStore,
     reorg: workspaceReorg,
-    sendGoalMessage: (managerId, goalId, text, askId, attachments, fromAgent, hold, taskDefaults, aboutItem) => managerEngine.sendGoalUserMessage(managerId, goalId, text, askId, attachments, fromAgent, hold, taskDefaults, aboutItem),
+    sendGoalMessage: (managerId, goalId, text, askId, attachments, fromAgent, hold, taskDefaults, clientId) => managerEngine.sendGoalUserMessage(managerId, goalId, text, askId, attachments, fromAgent, hold, taskDefaults, clientId),
     readAttachments,
     withdrawMergeProposals: (managerId) => { managerEngine.withdrawMergeProposals(managerId); },
     projectSources: goalProjectSources,
     routineChecklist,
     setAutomationEnabled: setGoalAutomationEnabled,
+    combineRoutines: combineGoalRoutines,
+    routineLinked: reportRoutineToGoal,
     onManagerJobsChanged: (managerId) => managerEngine.jobsChanged(managerId),
     goalWriteRefusal: (managerId, token) => managerEngine.goalWriteRefusal(managerId, token),
-    goalCreatedByTurn: (managerId, goal, token, fromMessage) => managerEngine.goalCreatedByTurn(managerId, goal, token, fromMessage),
+    goalCreatedByTurn: (managerId, goal, token, fromMessage, opening) => managerEngine.goalCreatedByTurn(managerId, goal, token, fromMessage, opening),
     memoryInstructions: (manager, goal) => managerEngine.memoryInstructions(manager, goal),
     proposeGoalCompletion: (managerId, goalId, evidence, token) => managerEngine.proposeGoalCompletion(managerId, goalId, evidence, token),
     settleGoalCompletion: (managerId, goalId, message, status, result) => managerEngine.settleGoalCompletion(managerId, goalId, message, status, result),
@@ -11607,16 +12415,246 @@ export function createAppParts(deps: ServerDeps) {
   // Scoped first, then the unscoped alias bound to the boot project. The paths are disjoint (no
   // route starts with `/p/`), so order between the two never decides a match — but the SPA
   // catch-all below must still come last. `route()` re-registers the sub-app's routes under
-  // each prefix, handlers shared, internal order preserved.
+  // each prefix, handlers shared, internal order preserved. The scope resolvers are NOT
+  // disjoint: the unscoped `use('*')` also matches `/p/…`, so a family mounted after both
+  // (prepareV1) relies on `resolveProjectScope` keeping an already-bound project.
   //
   // Workspace families mount LAST and that is load-bearing: mounting the project table also
   // mounts its `use('*')` scope resolver over the whole prefix, and Hono runs matched middleware
   // in registration order. `/health` in particular answers for the workspace, has no project to
   // resolve, and is the CORS-open discovery route — it must not sit behind the resolver.
+  // One job's converter history by its newest turn: the Cost poll re-reads nothing until a new turn lands.
+  const jobHistoryCache = new Map<string, { at: number; cost: ReturnType<typeof managerJobCostOf>; costAt: (atMs: number) => ReturnType<typeof managerJobCostOf>; turns: ConverterRunContext[]; recentAnswers: Array<{ at: string; text: string }> }>();
+  /** A picked agent for an Edit with agent task, admitted like the switch-agent route; without a model,
+   *  the one a workspace configured for that account (Manager settings), else the project's default. */
+  type PickedScriptAgent = { runner: RunnerId; agentProfile: string; model?: string; agentProfileAddedAt?: string; agentProfileIncarnation?: string };
+  const pickedScriptAgent = async (project: ProjectContext, agent: { runner: RunnerId; agentProfile?: string; model?: string }): Promise<PickedScriptAgent | { error: string }> => {
+    const account = await taskAdmissionProfile(project.root, agent.runner, agent.agentProfile);
+    if ('error' in account) return { error: account.error };
+    const blocked = await providerActionError([agent.runner], { repoRoot: project.root, profileFor: () => account.profile.id });
+    if (blocked) return { error: blocked };
+    const projectId = project === bootContext ? await resolveBootProject() : project.id;
+    const serving = managerStore.list().sort((a, b) => Number(b.projects === 'all' || b.projects.includes(projectId)) - Number(a.projects === 'all' || a.projects.includes(projectId)));
+    const configured = agentModelsLocked(project.root) ? undefined : serving.map((m) => taskAgentsOf(m)
+      ?.find((row) => row.runner === agent.runner && (row.agentProfile ?? DEFAULT_AGENT_ACCOUNT_ID) === account.profile.id)?.model).find(Boolean);
+    const model = agent.model ?? configured;
+    return { runner: agent.runner, agentProfile: account.profile.id, ...runAccountBinding(account.profile), ...(model ? { model } : {}) };
+  };
+  /** The Cost converter's workflow, goal and agent: routed like a workspace task (`resolveAutomationAgent`) on
+   *  the workspace that owns the routine, else one that lists its project, else any workspace — never one
+   *  pinned account while a workspace lists several. */
+  const routeConverter = async (project: ProjectContext, automation: Pick<AutomationDefinition, 'id' | 'report'> | undefined, job?: { managerId: string; goalId?: string }) => {
+    const { workflows } = await loadWorkflows(project.root);
+    const workflow = workflows.find((w) => w.name === 'quick-task') ?? workflows[0];
+    if (!workflow) throw new Error('No workflow available to run the converter task.');
+    const projectId = project === bootContext ? await resolveBootProject() : project.id;
+    // Goals name the boot project by its real id, never the `default` alias.
+    const rid = automation ? routineIdOf({ kind: 'automation', projectId, automationId: automation.id }) : undefined;
+    const managers = managerStore.list();
+    const jobManager = job ? managerStore.get(job.managerId) : undefined;
+    let goalLink: { managerId: string; goalId: string } | undefined = job?.goalId && jobManager ? { managerId: job.managerId, goalId: job.goalId } : undefined;
+    for (const m of goalLink || jobManager || !rid ? [] : managers) {
+      const g = goalsStore.list(m.id).find((goal) => goal.routineRefs.some((ref) => routineIdOf(ref) === rid));
+      if (g) {
+        goalLink = { managerId: m.id, goalId: g.id };
+        break;
+      }
+    }
+    const candidates = [...new Set([
+      jobManager?.id, goalLink?.managerId, automation?.report?.managerId,
+      ...managers.filter((m) => m.projects === 'all' || m.projects.includes(projectId) || m.projects.includes(project.id)).map((m) => m.id),
+      ...managers.map((m) => m.id),
+    ].filter((id): id is string => Boolean(id)))];
+    let routed: Awaited<ReturnType<typeof managerEngine.resolveAutomationAgent>>;
+    for (const managerId of capabilities().managers ? candidates : []) {
+      routed = await managerEngine.resolveAutomationAgent({ projectId, root: project.root, definition: { id: automation?.id ?? '', task: {} }, workflow, managerId })
+        .catch(() => undefined);
+      if (routed) break;
+    }
+    return { workflow, goalLink, routed };
+  };
   return {
     app,
     v1,
     workspaceV1,
+    prepareV1: prepareAutomationRoutes(scriptWritesAllowed, scriptBaseRef, prepareLifecycle, automationContextById, () => deps.apiUrl?.() ?? process.env.CEZ_API_URL),
+    // Typed by name: inlining this family pushes createAppParts past TS7056.
+    scriptsV1: routineScriptsRoutes({
+      scriptWritesAllowed, lifecycle: prepareLifecycle, otherProject: automationContextById,
+      projectIds: async () => (await listProjects()).filter((entry) => entry.status !== 'missing').map((entry) => entry.id),
+      projectKey: scriptProjectKey,
+      onChanged: (project, automationId, revision) => { emitAutomationChange(project, automationId, revision); automationsChanged(); },
+      tryPrepare: createPrepareTrier(scriptBaseRef, prepareLifecycle, () => deps.apiUrl?.() ?? process.env.CEZ_API_URL),
+      // Routed like a workspace task (limits, Main before Backup, the account's model), unless the user picked the agent.
+      startTask: async (project, prompt, title, { routine, agent }) => {
+        let selection: Partial<StartRunInput> = {};
+        if (agent) {
+          const picked = await pickedScriptAgent(project, agent);
+          if ('error' in picked) throw new Error(picked.error);
+          selection = picked;
+        }
+        const { workflows } = await loadWorkflows(project.root);
+        const workflow = workflows.find((w) => w.name === 'quick-task') ?? workflows[0];
+        if (!workflow) throw new Error('No workflow available to run the agent.');
+        if (!agent) selection = (await routeConverter(project, routine, undefined)).routed ?? {};
+        const run = project.manager.startRun(workflow, { task: prompt, autonomous: true, ...selection });
+        project.store.updateRun(run.id, { title });
+        return { runId: run.id };
+      },
+      switchTaskAgent: async (project, runId, agent) => {
+        const run = project.store.getRun(runId);
+        if (!run) return { error: 'not found' };
+        const picked = await pickedScriptAgent(project, agent);
+        if ('error' in picked) return picked;
+        const defaultRunner = run.runner ?? (await loadConfig(project.root)).defaultRunner;
+        // The account it is already on, with no model asked for, changes nothing: no restart.
+        const onAccount = [...run.steps].reverse().find((step) => step.profileId)?.profileId ?? run.agentProfile ?? DEFAULT_AGENT_ACCOUNT_ID;
+        if (!agent.model && picked.runner === defaultRunner && picked.agentProfile === onAccount) {
+          return { summary: `Already on ${picked.runner} · ${picked.agentProfile}` };
+        }
+        return project.manager.switchAgent(runId, { ...picked, changedBy: 'you' }, defaultRunner, undefined, { byUser: true });
+      },
+      agentChoices: async (project, routine, withAutomatic) => {
+        const holds = deps.semaphore?.accountHolds() ?? managerEngine.accountHolds();
+        const now = Date.now();
+        const limits = [...(holds.deadlines ?? new Map<string, number>())].filter(([, until]) => until > now).flatMap(([key, until]) => {
+          const at = key.indexOf(':');
+          const runner = key.slice(0, at);
+          return at > 0 && isRunnerId(runner) ? [{ runner, agentProfile: key.slice(at + 1), until: new Date(until).toISOString() }] : [];
+        });
+        if (!withAutomatic) return { limits };
+        const routed = await routeConverter(project, routine, undefined).then((route) => route.routed).catch(() => undefined);
+        const runner = routed?.runner ?? (await loadConfig(project.root)).defaultRunner;
+        const account = await managerAccountLimit(() => holds, runner, routed?.agentProfile, project.root);
+        const model = routed?.model;
+        return { automatic: { runner, agentProfile: account.account, label: account.label, ...(model ? { model } : {}) }, limits };
+      },
+      defaultRunner: async (project) => (await loadConfig(project.root)).defaultRunner,
+      finishTask: (project, runId) => project.manager.finish(runId),
+      cancelTask: (project, runId) => project.manager.cancel(runId),
+    }) as RoutineScriptsRoutes,
+    conversionV1: automationConversionRoutes({
+      // Applying a conversion is an explicit move: a script that must stay is refused, with its reason.
+      adoptScripts: (project, prepare, by, from) => adoptScripts(project, prepare, by, from ? () => from : undefined, true),
+      scriptWritesAllowed,
+      timeZone: localTimeZone,
+      otherProject: automationContextById,
+      onAutomationChanged: (project, automationId, revision) => {
+        emitAutomationChange(project, automationId, revision);
+        automationsChanged();
+      },
+      startConverterRun: async (project, automation, prompt, title, job) => {
+        const { workflow, goalLink, routed } = await routeConverter(project, automation, job);
+        const run = project.manager.startRun(workflow, {
+          task: prompt,
+          ...(routed ?? {
+            ...(automation.task.runner ? { runner: automation.task.runner } : {}),
+            ...(automation.task.model ? { model: automation.task.model } : {}),
+            ...(automation.task.agentProfile ? { agentProfile: automation.task.agentProfile } : {}),
+          }),
+        });
+        project.store.updateRun(run.id, { title });
+        if (goalLink) {
+          goalsStore.linkTask(goalLink.managerId, goalLink.goalId, { projectId: project.id, runId: run.id }, new Date().toISOString());
+        }
+        return { runId: run.id, ...(run.branch ? { branch: run.branch } : {}) };
+      },
+      rerouteConverterRun: async (project, automation, runId, job) => {
+        const { routed } = await routeConverter(project, automation, job);
+        return routed ? project.manager.rerouteQueued(runId, routed) : false;
+      },
+      resumeManagerJob: async (managerId, jobId) => {
+        managerStore.update(managerId, (mgr) => ({
+          ...mgr,
+          jobs: mgr.jobs.map((j) => (j.id === jobId ? { ...j, enabled: true } : j)),
+        }));
+        workspaceEvents.emit('goal-change', { managerId });
+      },
+      pauseManagerJob: async (managerId, jobId) => {
+        managerStore.update(managerId, (mgr) => ({
+          ...mgr,
+          jobs: mgr.jobs.map((j) => (j.id === jobId ? { ...j, enabled: false } : j)),
+        }));
+        workspaceEvents.emit('goal-change', { managerId });
+      },
+      setManagerJobPrompt: async (managerId, jobId, prompt) => {
+        managerStore.update(managerId, (mgr) => ({
+          ...mgr,
+          jobs: mgr.jobs.map((j) => (j.id === jobId ? { ...j, prompt } : j)),
+        }));
+        workspaceEvents.emit('goal-change', { managerId });
+      },
+      linkRoutineToGoal: (managerId, goalId, projectId, automationId) => {
+        goalsStore.linkRoutine(managerId, goalId, { kind: 'automation', projectId, automationId }, new Date().toISOString());
+        workspaceEvents.emit('goal-change', { managerId });
+      },
+      unlinkRoutineFromGoal: (managerId, projectId, automationId) => {
+        const rid = routineIdOf({ kind: 'automation', projectId, automationId });
+        for (const goal of goalsStore.list(managerId)) {
+          if (goal.routineRefs.some((ref) => routineIdOf(ref) === rid)) goalsStore.unlinkRoutine(managerId, goal.id, rid, new Date().toISOString());
+        }
+        workspaceEvents.emit('goal-change', { managerId });
+      },
+      managerJob: async (managerId, jobId) => {
+        const manager = managerStore.get(managerId);
+        const job = manager?.jobs.find((j) => j.id === jobId);
+        if (!manager || !job) return undefined;
+        const rid = routineIdOf({ kind: 'manager-job', jobId });
+        const goals = goalsStore.list(managerId);
+        const goal = goals.find((g) => g.routineRefs.some((ref) => routineIdOf(ref) === rid));
+        const messages = [
+          ...managerStore.messages(managerId),
+          ...goals.filter((g) => g.routineRefs.length > 0)
+            .flatMap((g) => goalsStore.allMessages(managerId, g.id).filter((m) => m.kind === 'assistant' && m.turn === 'job')),
+        ];
+        const turns = managerJobTurns(messages, job).sort((a, b) => b.at.localeCompare(a.at));
+        // The Cost poll asks every 3 s while a converter works: the history only changes with a new turn.
+        const historyKey = `${managerId}/${jobId}/${turns.length}/${turns[0]?.id ?? ''}/${turns[0]?.streaming ? 's' : ''}`;
+        let history = jobHistoryCache.get(historyKey);
+        if (!history || Date.now() - history.at > 60_000) {
+          // Only the projects its turns started tasks in, not every project of the manager.
+          const taskProjects = new Set(turns.flatMap((turn) => (turn.jobStartedTasks ?? []).map((ref) => ref.projectId)));
+          const sources = taskProjects.size ? await goalProjectSources(manager, taskProjects) : [];
+          const taskRun = (projectId: string, runId: string) => sources.find((src) => src.projectId === projectId)?.runs.find((run) => run.id === runId);
+          const sampled = turns.filter((turn) => !turn.streaming).slice(0, 10);
+          history = {
+            at: Date.now(),
+            cost: managerJobCostOf(turns, taskRun, Date.now()),
+            costAt: (atMs) => managerJobCostOf(turns.filter((turn) => Date.parse(turn.at) <= atMs), taskRun, atMs),
+            turns: sampled.map((turn) => {
+              const started = (turn.jobStartedTasks ?? []).map((ref) => taskRun(ref.projectId, ref.runId)).filter((run) => run !== undefined);
+              return {
+                occurrenceAt: turn.at,
+                result: turn.error ? 'failed' as const : 'launched' as const,
+                ...(turn.tokensUsed !== undefined ? { tokensUsed: turn.tokensUsed + started.reduce((sum, run) => sum + run.tokensUsed, 0) } : {}),
+                finalMessage: turn.error ?? turn.text,
+                commands: (turn.commands ?? []).map((cmd) => `${cmd.tool}: ${cmd.summary.split('\n')[0]!.slice(0, 200)}`),
+                ...(started.length ? { diffStat: `started ${started.length} task${started.length === 1 ? '' : 's'}` } : {}),
+              };
+            }),
+            recentAnswers: sampled.slice(0, 5).map((turn) => ({ at: turn.at, text: turn.text })),
+          };
+          for (const key of jobHistoryCache.keys()) if (key.startsWith(`${managerId}/${jobId}/`)) jobHistoryCache.delete(key);
+          jobHistoryCache.set(historyKey, history);
+        }
+        return {
+          managerId,
+          jobId,
+          goalId: goal?.id ?? null,
+          name: job.name,
+          prompt: job.prompt,
+          enabled: job.enabled,
+          ...(job.schedules?.length ? { schedules: job.schedules } : {}),
+          ...(job.timeZone ? { timeZone: job.timeZone } : {}),
+          everyMinutes: job.everyMinutes,
+          connectedProjects: manager.projects,
+          cost: history.cost,
+          costAt: history.costAt,
+          turns: history.turns,
+          recentAnswers: history.recentAnswers,
+        };
+      },
+    }) as AutomationConversionApp,
     finish(routed: { get: (path: string, handler: (c: Context) => Response | Promise<Response>) => unknown; request: (path: string, init?: RequestInit) => Response | Promise<Response>; fetch: (request: Request) => Response | Promise<Response> }) {
       // ---- SPA catch-all -------------------------------------------------------
       // Last, so every route above still wins. Any other GET gets the cockpit shell:
@@ -11641,6 +12679,9 @@ type PrefixSchema<S, P extends string> = S extends Schema ? MergeSchemaPath<S, P
 type AppParts = ReturnType<typeof createAppParts>;
 type ProjectV1Schema = SchemaOf<AppParts['v1']>;
 type WorkspaceV1Schema = SchemaOf<AppParts['workspaceV1']>;
+type PrepareV1Schema = SchemaOf<ReturnType<typeof prepareAutomationRoutes>>;
+type ConversionV1Schema = SchemaOf<ReturnType<typeof automationConversionRoutes>>;
+type ScriptsV1Schema = SchemaOf<RoutineScriptsRoutes>;
 
 /**
  * The mounted HTTP app type: `v1` under both `/api/v1/p/:projectId` and `/api/v1`, plus
@@ -11651,15 +12692,27 @@ export type ServerApp = Hono<
   BlankEnv,
   | PrefixSchema<ProjectV1Schema, typeof V1_SCOPED_PREFIX>
   | PrefixSchema<ProjectV1Schema, typeof V1_PREFIX>
+  | PrefixSchema<PrepareV1Schema, typeof V1_SCOPED_PREFIX>
+  | PrefixSchema<PrepareV1Schema, typeof V1_PREFIX>
+  | PrefixSchema<ConversionV1Schema, typeof V1_SCOPED_PREFIX>
+  | PrefixSchema<ConversionV1Schema, typeof V1_PREFIX>
+  | PrefixSchema<ScriptsV1Schema, typeof V1_SCOPED_PREFIX>
+  | PrefixSchema<ScriptsV1Schema, typeof V1_PREFIX>
   | PrefixSchema<WorkspaceV1Schema, typeof V1_PREFIX>,
   '/'
 >;
 
 export function createApp(deps: ServerDeps): ServerApp {
-  const { app, v1, workspaceV1, finish } = createAppParts(deps);
+  const { app, v1, workspaceV1, prepareV1, conversionV1, scriptsV1, finish } = createAppParts(deps);
   const routed = app
     .route(V1_SCOPED_PREFIX, v1)
     .route(V1_PREFIX, v1)
+    .route(V1_SCOPED_PREFIX, prepareV1)
+    .route(V1_PREFIX, prepareV1)
+    .route(V1_SCOPED_PREFIX, conversionV1)
+    .route(V1_PREFIX, conversionV1)
+    .route(V1_SCOPED_PREFIX, scriptsV1)
+    .route(V1_PREFIX, scriptsV1)
     .route(V1_PREFIX, workspaceV1);
   finish(routed);
   return routed as unknown as ServerApp;
@@ -11680,6 +12733,7 @@ function diskGuardStatusBody(status: DiskGuardStatus, thresholds: { minFreePerce
 
 export function startServer(deps: ServerDeps, port: number): ServerType & { shutdownLifecycle(): Promise<void> } {
   let shutdownPromise: Promise<void> | undefined;
+  const prepareLifecycle = deps.prepareLifecycle ?? new PrepareLifecycle();
   const workspaceEvents = deps.workspaceEvents ?? new WorkspaceEventBus();
   const skillsUpdate = deps.skillsUpdate ?? new SkillsUpdateService({ invalidateCatalog: refreshTeamSkills });
   // The subscription hub rides the same HTTP server (one port, zero config):
@@ -11718,9 +12772,13 @@ export function startServer(deps: ServerDeps, port: number): ServerType & { shut
   let managerEngine: ManagerEngine | undefined;
   let startRoutineChecklist: (() => void) | undefined;
   let diskGuard: DiskGuard | undefined;
+  let offLowDiskReclaimer: (() => void) | undefined;
   const relay = deps.relay ?? new RelayService();
+  let listeningApiUrl: string | undefined;
   const app = createApp({
+    apiUrl: () => listeningApiUrl ?? process.env.CEZ_API_URL,
     ...deps,
+    prepareLifecycle,
     relay,
     onManagerEngine: (engine) => { managerEngine = engine; deps.onManagerEngine?.(engine); },
     onRoutineChecklistReady: (start) => { startRoutineChecklist = start; deps.onRoutineChecklistReady?.(start); },
@@ -11770,13 +12828,32 @@ export function startServer(deps: ServerDeps, port: number): ServerType & { shut
     handle: (projectId, store): ProjectAutomationHandle | undefined => {
       const project = automationProjects.get(projectId);
       if (!project) return undefined;
-      const contextOf = async () => {
+      const sharedContextOf = async (id: string) => {
         const bootId = deps.bootProjectId ?? 'default';
-        return projectId === bootId
+        return id === bootId
           ? { root: deps.repoRoot, manager: deps.manager, store: deps.store }
-          : await sharedContexts.context(projectId);
+          : await sharedContexts.context(id);
       };
-      const dispatchEnabled = resolveCapabilities(process.env, deps.bindHost).dispatch;
+      const contextOf = () => sharedContextOf(projectId);
+      // One boundary read per handle (relay/authorization.test.ts source walk): both flags are process-level.
+      const { dispatch: dispatchEnabled, managers: managersEnabled } = resolveCapabilities(process.env, deps.bindHost);
+      const resolveAgent: ResolveAutomationAgent = async ({ definition, workflow, root }) => {
+        if (!managersEnabled || !managerEngine) return undefined;
+        const bootId = deps.bootProjectId ?? 'default';
+        let resolvedProjectId = projectId;
+        if (projectId === bootId) {
+          const projects = await listProjects().catch(() => []);
+          resolvedProjectId = projects.find((entry) => entry.root === deps.repoRoot)?.id ?? projectId;
+        }
+        return managerEngine.resolveAutomationAgent({ projectId: resolvedProjectId, root, definition, workflow });
+      };
+      const fanOut = fanOutHandles({
+        project: sharedContextOf,
+        root: async (id) => id === (deps.bootProjectId ?? 'default') ? deps.repoRoot : automationCoordinator.root(id),
+        timeZone: localTimeZone,
+        dispatchEnabled: () => dispatchEnabled,
+        resolveAgent,
+      });
       return {
         projectId,
         store,
@@ -11799,18 +12876,27 @@ export function startServer(deps: ServerDeps, port: number): ServerType & { shut
           workspaceEvents.emit('automation-change', { project: projectId, automationId, revision }),
         launch: async (definition, candidate, receiptId) => {
           const context = await contextOf();
-          return launchAutomationRun({ root: context.root, manager: context.manager, store: context.store, definition, candidate, receiptId, dispatchEnabled });
+          return launchAutomationRun({ root: context.root, manager: context.manager, store: context.store, definition, candidate, receiptId, dispatchEnabled, resolveAgent });
         },
         deferredHoldUntil,
         validateDeferred: async definition => validateDeferredBinding(project.root, definition),
         deferredRunIds: async (id, ids) => (await contextOf()).store.listPersistedRuns().filter(r => ids.includes(r.id) && r.automationTrigger?.automationId === id).map(r => r.id),
+        inFlightRun: async (automationId) => automationInFlightRun((await contextOf()).store.listRuns(), automationId),
         launchSchedule: async (definition, occurrence, receiptId) => {
           const context = await contextOf();
-          return launchScheduledRun({ root: context.root, manager: context.manager, store: context.store, definition, occurrence, receiptId, projectName: basename(context.root), timeZone: localTimeZone(), dispatchEnabled });
+          return launchScheduledRun({ root: context.root, manager: context.manager, store: context.store, definition, occurrence, receiptId, projectName: basename(context.root), timeZone: scheduleZoneOf(definition, localTimeZone()), dispatchEnabled, resolveAgent });
         },
+        launchScheduleItem: fanOut.launchItem,
+        itemRunStatus: fanOut.itemRunStatus,
+        prepareSchedule: createPrepareExecutor({
+          root: project.root, dataDir: join(project.root, '.ai/cezar'), baseRef: async () => prepareBaseRef(project.root, (await loadConfig(project.root)).baseBranch), projectId,
+          apiUrl: () => listeningApiUrl ?? process.env.CEZ_API_URL,
+          resolveProject: fanOut.resolveProject,
+        }),
+        prepareLifecycle,
         launchTracker: async (definition, candidate, receiptId) => {
           const context = await contextOf();
-          return launchTrackerAutomationRun({ root: context.root, manager: context.manager, store: context.store, definition, candidate, receiptId, dispatchEnabled });
+          return launchTrackerAutomationRun({ root: context.root, manager: context.manager, store: context.store, definition, candidate, receiptId, dispatchEnabled, resolveAgent });
         },
       };
     },
@@ -11840,11 +12926,20 @@ export function startServer(deps: ServerDeps, port: number): ServerType & { shut
     }
   });
   server.once('listening', () => {
+    const addr = server.address();
+    if (typeof addr === 'object' && addr && addr.port) {
+      listeningApiUrl = `http://127.0.0.1:${addr.port}`;
+    }
     startRoutineChecklist?.();
     void relay.start();
     // Boot already ran the retention sweep (src/index.ts), so the guard's first pass follows it.
     // A trial copy runs no background deletion sweep and never arms the automation scheduler.
-    if (!trialMode()) diskGuard?.start();
+    if (!trialMode() && diskGuard) {
+      const guard = diskGuard;
+      diskGuard.start();
+      // A task about to be refused for low disk reclaims through the guard first (disk-space.ts).
+      offLowDiskReclaimer = setLowDiskReclaimer((path, target) => guard.reclaimFor(path, target), () => guard.autoReclaimEnabled());
+    }
     void listProjects().then((projects) => {
       if (shutdownPromise) return;
       // Spec 2026-10-31-managers: arms for a manager that exists, and only behind the flag.
@@ -11852,22 +12947,35 @@ export function startServer(deps: ServerDeps, port: number): ServerType & { shut
       const all = projects.some((project) => project.root === deps.repoRoot)
         ? projects : [{ id: deps.bootProjectId ?? 'default', root: deps.repoRoot, status: 'ok' as const }, ...projects];
       coordinator.start(all);
+      if (trialMode()) return;
+      const sweptPrepareScratch = Promise.all(all.flatMap(project => {
+        const dataDir = project.root === deps.repoRoot ? bootAutomationStore.dataDir : join(project.root, '.ai/cezar');
+        return [sweepPrepareWorktrees(project.root, dataDir), sweepPreparePreviews(dataDir)];
+      }));
       // #801: with automations off there is nothing to warm — no remote to resolve, no receipts
       // to reconcile, and above all no scheduler to start. The skills-update coordinator above is
       // a separate feature and starts either way.
-      if (!automationsEnabled() || trialMode()) return;
-      void Promise.all(all.map(async (project) => {
+      if (!automationsEnabled()) return;
+      void sweptPrepareScratch.then(() => Promise.all(all.map(async (project) => {
         await registerAutomationProject(project.id, project.root);
         const automationStore = automationCoordinator.store(project.id, project.root);
         const runStore = project.id === (deps.bootProjectId ?? 'default')
           ? deps.store
           : sharedContexts.peek(project.id)?.store;
-        if (automationStore && runStore) reconcileAutomationReceipts(automationStore, runStore);
+        if (automationStore && runStore) {
+          // Unopened projects are read from disk: a reserved item receipt is never mistaken for seen.
+          reconcileAutomationReceipts(automationStore, runStore, { projectId: project.id, itemRuns: (id) => {
+            const open = (id === (deps.bootProjectId ?? 'default') ? deps.store : sharedContexts.peek(id)?.store)?.listPersistedRuns();
+            if (open) return open;
+            const root = all.find((entry) => entry.id === id)?.root;
+            return root ? listPersistedRunsIn(join(root, '.ai/cezar')) : undefined;
+          } });
+        }
         if (automationStore) rebaselineIdleAutomations(automationStore, (automationId, revision) => workspaceEvents.emit('automation-change', { project: project.id, automationId, revision }));
-      })).then(() => { if (!shutdownPromise) automationScheduler.start(); }).catch(() => undefined);
+      }))).then(() => { if (!shutdownPromise) automationScheduler.start(); }).catch(() => undefined);
     }).catch(() => undefined);
   });
-  server.once('close', () => { for (const cleanup of appCleanups) cleanup(); unsubscribe(); coordinator.stop(); automationScheduler.stop(); diskGuard?.stop(); });
+  server.once('close', () => { void prepareLifecycle.shutdown(); for (const cleanup of appCleanups) cleanup(); unsubscribe(); coordinator.stop(); automationScheduler.stop(); diskGuard?.stop(); offLowDiskReclaimer?.(); });
   socketHub.attach(server, (req) => verifyWsUpgrade(req, deps.bindHost));
   return Object.assign(server, {
     shutdownLifecycle(): Promise<void> {
@@ -11877,8 +12985,9 @@ export function startServer(deps: ServerDeps, port: number): ServerType & { shut
       coordinator.stop();
       automationScheduler.stop();
       diskGuard?.stop();
+      offLowDiskReclaimer?.();
       shutdownPromise = (async () => {
-        const results = await Promise.allSettled([managerEngine?.shutdown(), deps.manager.lifecycle.shutdown(), sharedContexts.shutdownAll()]);
+        const results = await Promise.allSettled([prepareLifecycle.shutdown(), managerEngine?.shutdown(), deps.manager.lifecycle.shutdown(), sharedContexts.shutdownAll()]);
         deps.manager.dispose();
         deps.store.flush({throwOnError: true});
         const failure = results.find(result => result.status === 'rejected');

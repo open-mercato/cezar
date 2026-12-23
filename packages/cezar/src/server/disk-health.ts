@@ -2,7 +2,7 @@
 // worktrees size is a cached background `du`, asked for only once the disk is short.
 import { join } from 'node:path';
 import { cachedDirSize, diskLevel, probeDiskSpace, type DiskLevel, type DiskSpace } from '../disk-space.ts';
-import { WORKTREES_DIR, worktreeSizeBytes } from '../git-worktree.ts';
+import { folderSizeBytes, WORKTREES_DIR } from '../git-worktree.ts';
 
 const MIB = 1024 ** 2;
 
@@ -25,7 +25,7 @@ export interface DiskGuardHealth {
 export function diskHealth(
   repoRoot: string,
   probe: (path: string) => DiskSpace | undefined = probeDiskSpace,
-  sizer: (path: string) => Promise<number | null> = worktreeSizeBytes,
+  sizer: (path: string) => Promise<number | null> = folderSizeBytes,
   guard: DiskGuardHealth = {},
 ): DiskHealth {
   const worktrees = join(repoRoot, WORKTREES_DIR);

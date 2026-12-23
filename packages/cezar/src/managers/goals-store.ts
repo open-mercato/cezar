@@ -1,45 +1,38 @@
 import { isDeepStrictEqual } from 'node:util';
-import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, closeSync, cpSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { z } from 'zod';
 import {
-  GOAL_CHECKLIST_ORDER_MAX,
-  isAutomaticDoneBy,
-  isQuickTasksGoal,
-  QUICK_TASKS_GOAL,
   goalSchema,
   managerMessageSchema,
   routineIdOf,
-  type AddGoalChecklistItemInput,
   type CreateGoalInput,
   type Goal,
-  type GoalChecklist,
-  type GoalChecklistFinalRole,
-  type GoalChecklistPlacement,
-  type GoalChecklistUserItem,
-  type GoalChecklistTryVerdict,
   type GoalHandedFrom,
   type GoalHandoff,
   type GoalRoutineRef,
-  type GoalRoutineItem,
+  type GoalPastRoutineRef,
+  GOAL_PAST_ROUTINE_REFS_MAX,
   type GoalTaskRef,
+  type GoalTryItInput,
+  type GoalTryVerdict,
+  type GoalPreviewReady,
+  type GoalHandedBack,
   type LinkGoalRoutineInput,
   type LinkGoalTaskInput,
   type ManagerMemoryResponse,
   type ManagerMessage,
   type ManagerMessagesResponse,
-  type MoveGoalChecklistPlacement,
   type PutManagerMemoryInput,
-  type UpdateGoalChecklistItemInput,
   type UpdateGoalInput,
+  OPENING_BRIEF_ID_PREFIX,
 } from '@open-mercato/cezar-contract';
 import { collectSecretValues, redactDeep } from '../core/secret-redaction.ts';
 import { assertCezarHomeWriteIsSandboxed, managersDir } from '../paths.ts';
 import { atomicWriteJsonSync } from '../workspace/config.ts';
-import { dedupeGoalChecklist } from './goal-items.ts';
-import type { GoalRunsByProject } from './goal-prs.ts';
-import { observedTickChecks, readRoutinePrEnds, recordTickHistory, savedTickChecks, withRoutineChecklistIds, type RoutinePrCheck } from './goal-tick-history.ts';
+import { carryOverChecklist, GOAL_TASK_FROM_MESSAGES_MAX, repairChecklistCarry } from './goal-checklist-carry.ts';
+import { readRoutinePrEnds, recordTickHistory, type RoutinePrCheck } from './goal-tick-history.ts';
 import {
   memoryCompaction,
   memoryResponse,
@@ -71,9 +64,23 @@ const goalsFileSchema = z
   })
   .passthrough();
 
+/** Set on every write once Quick tasks is retired, so a later goal of that name is never touched. */
+const QUICK_TASKS_RETIRED_KEY = 'quickTasksRetired';
+
+/** The old pinned catch-all (item-3ce5f2): its pinned id, or its title from before the id was pinned. */
+const isRetiredQuickTasks = (goal: Goal) => goal.id === 'quick-tasks' || goal.title.trim() === 'Quick tasks';
+
 interface GoalRow {
   raw: Record<string, unknown>;
   goal?: Goal;
+}
+
+function deepFreeze<T>(value: T): T {
+  if (value && typeof value === 'object' && !Object.isFrozen(value)) {
+    Object.freeze(value);
+    for (const child of Object.values(value)) deepFreeze(child);
+  }
+  return value;
 }
 
 function mergeGoalRow(row: GoalRow): Record<string, unknown> {
@@ -142,19 +149,6 @@ function archivedCopy(message: ManagerMessage, id: string, seq: number, at: stri
   return { ...rest, id, seq, streaming: false, ...(openAsk ? { askClosed: { reason: 'ended' as const, at, detail: 'Goal merged' } } : {}) };
 }
 
-/** The source's ticks and dismissals merged under the target's: the target's own answer for a row wins. */
-function carriedChecklistMarks(from: GoalChecklist | undefined, into: GoalChecklist | undefined): Pick<GoalChecklist, 'ticked' | 'tickedAt' | 'dismissed'> {
-  const out: Pick<GoalChecklist, 'ticked' | 'tickedAt' | 'dismissed'> = {};
-  const targetItems = new Set((into?.mine ?? []).map((item) => item.id));
-  for (const key of ['ticked', 'tickedAt', 'dismissed'] as const) {
-    // A source key equal to one of the target's own item ids names the target's row, never the source's.
-    const fromMarks = Object.fromEntries(Object.entries(from?.[key] ?? {}).filter(([row]) => !targetItems.has(row)));
-    const merged = { ...fromMarks, ...(into?.[key] ?? {}) };
-    if (Object.keys(merged).length > 0) Object.assign(out, { [key]: merged });
-  }
-  return out;
-}
-
 /** The source's memory as it would land in the target: one planner for the dry run and the merge, so they cannot drift. */
 function planMemoryCarry(
   target: MemoryFile,
@@ -198,92 +192,50 @@ function planMemoryCarry(
 
 /** The schema caps (`goalSchema`): a write past them would make the goal unreadable. */
 /** Id of a goal's server-seeded opening brief (Variant A, #2779). */
-export const openingBriefId = (): string => `opening-brief:${randomUUID()}`;
-export const isOpeningBriefId = (id: string): boolean => id.startsWith('opening-brief:');
+export const openingBriefId = (): string => `${OPENING_BRIEF_ID_PREFIX}${randomUUID()}`;
+export const isOpeningBriefId = (id: string): boolean => id.startsWith(OPENING_BRIEF_ID_PREFIX);
 
 export const GOAL_TASK_REFS_MAX = 2000;
 export const GOAL_ROUTINE_REFS_MAX = 500;
 export const GOAL_LINKS_FULL = { error: 'goal link limit reached', status: 409 } as const;
-type ChecklistPlacementError = { error: string; status: 400 | 409 };
-type OpenChecklistRows = (goal: Goal) => ReadonlySet<string>;
 
-/** Replace the submitted rows' ranks and keep slots for rows that are currently absent. */
-function saveChecklistOrder(goal: Goal, order: readonly string[], open: ReadonlySet<string>, at: string): Goal {
-  const submitted = new Set(order);
-  const ranked = [...new Set([...(goal.checklistOrder ?? []), ...order])];
-  // Old derived ids can accumulate on a long-lived goal. Keep current open ranks if space runs out.
-  const excess = ranked.length - GOAL_CHECKLIST_ORDER_MAX;
-  const retired = excess > 0 ? new Set(ranked.filter((id) => !open.has(id)).slice(0, excess)) : undefined;
-  let index = 0;
-  const next = ranked.filter((id) => !retired?.has(id)).map((id) => submitted.has(id) ? order[index++]! : id);
-  if (isDeepStrictEqual(next, goal.checklistOrder)) return goal;
-  return { ...goal, checklistOrder: next, updatedAt: at };
+/** The goal's past automations after `ref` leaves it: newest last, oldest dropped past the cap. */
+function pastRefsAfter(goal: Goal, ref: GoalRoutineRef, at: string, name?: string): Pick<Goal, 'pastRoutineRefs'> {
+  if (ref.kind !== 'automation') return goal.pastRoutineRefs ? { pastRoutineRefs: goal.pastRoutineRefs } : {};
+  const rid = routineIdOf(ref);
+  const earlier = (goal.pastRoutineRefs ?? []).filter((past) => routineIdOf(past) !== rid);
+  const past: GoalPastRoutineRef = {
+    kind: 'automation', projectId: ref.projectId, automationId: ref.automationId,
+    ...(name ? { name: name.slice(0, 200) } : {}), linkedAt: ref.linkedAt, unlinkedAt: at,
+  };
+  return { pastRoutineRefs: [...earlier, past].slice(-GOAL_PAST_ROUTINE_REFS_MAX) };
 }
-
-function placeChecklistRow(goal: Goal, id: string, placement: MoveGoalChecklistPlacement, openRows: OpenChecklistRows, at: string): Goal | ChecklistPlacementError {
-  const open = new Set(openRows(goal));
-  if (!open.delete(id)) return { error: `no open checklist item ${id} in this goal`, status: 400 };
-  const order = [...open];
-  let index = 0;
-  if ('before' in placement || 'after' in placement) {
-    const anchor = 'before' in placement ? placement.before : placement.after;
-    if (anchor === id) return { error: 'a checklist item cannot be its own placement anchor', status: 400 };
-    index = order.indexOf(anchor);
-    if (index === -1) return { error: `no open checklist anchor ${anchor} in this goal`, status: 400 };
-    if ('after' in placement) index += 1;
-  } else if ('position' in placement) {
-    index = placement.position - 1;
-    if (index < 0 || index > order.length) return { error: `checklist position must be from 1 to ${order.length + 1}`, status: 400 };
-  } else if ('bottom' in placement) {
-    index = order.length;
-  }
-  order.splice(index, 0, id);
-  open.add(id);
-  return saveChecklistOrder(goal, order, open, at);
-}
+export { GOAL_TASK_FROM_MESSAGES_MAX };
 
 /** Equal but for `updatedAt`: a write that changes nothing else is a no-op. */
 function sameGoal(a: Goal, b: Goal): boolean {
   return a === b || isDeepStrictEqual({ ...a, updatedAt: '' }, { ...b, updatedAt: '' });
 }
 
-/** A goal-level checklist patch: `mine` omitted keeps the stored items; a derived `landed` tick reads open again. */
-function updateChecklist(next: Omit<GoalChecklist, 'tickedAt'>, stored: GoalChecklist | undefined, at: string): GoalChecklist {
-  const { mine, ...patch } = next;
-  const ticks = Object.entries(patch.ticked ?? {}).flatMap(([id, ticked]) => {
-    if (!ticked) return [];
-    const tickAt = stored?.ticked?.[id] === true ? stored.tickedAt?.[id] : at;
-    return tickAt ? [[id, tickAt] as const] : [];
-  });
-  const rest = { ...patch, ...(ticks.length ? { tickedAt: Object.fromEntries(ticks) } : {}) };
-  if (mine === undefined) return stored?.mine ? { ...rest, mine: stored.mine } : rest;
-  const previous = new Map(stored?.mine?.map((item) => [item.id, item]));
-  return {
-    ...rest,
-    mine: mine.map(({ fixedIn: _incoming, ...item }) => {
-      // Landing evidence is server-written and only survives while the worker is the same.
-      const saved = previous.get(item.id);
-      const sameWorker = item.task && saved?.task?.projectId === item.task.projectId && saved.task.runId === item.task.runId;
-      const fixedIn = sameWorker && !item.reopened && saved.fixedIn;
-      const proof = fixedIn ? { fixedIn } : {};
-      if (!isAutomaticDoneBy(item.doneBy)) return { ...item, ...proof };
-      const { doneAt: _doneAt, doneBy: _doneBy, ...open } = item;
-      return { ...open, ...proof, done: false };
-    }),
-  };
+/** A goal still holding old checklist items the carry-over has not seen. */
+function needsChecklistCarry(goal: Goal): boolean {
+  if ((goal.checklist?.mine?.length ?? 0) === 0) return false;
+  return goal.checklistCarriedAt === undefined || goal.checklistCarryRepairedAt === undefined;
 }
 
-function makeGoalId(title: string, existingIds: ReadonlySet<string>): string {
+/** `onDisk` also refuses an id whose directory is still on disk, so no new goal inherits an old chat. */
+function makeGoalId(title: string, existingIds: ReadonlySet<string>, onDisk: (id: string) => boolean = () => false): string {
+  const free = (id: string) => !existingIds.has(id) && !onDisk(id);
   const base = title
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, 48)
     .replace(/-+$/, '') || 'goal';
-  if (!existingIds.has(base)) return base;
+  if (free(base)) return base;
   for (let i = 0; i < 16; i += 1) {
     const candidate = `${base.slice(0, 55)}-${randomBytes(3).toString('hex')}`;
-    if (!existingIds.has(candidate)) return candidate;
+    if (free(candidate)) return candidate;
   }
   return `goal-${randomBytes(6).toString('hex')}`;
 }
@@ -317,6 +269,19 @@ export class GoalsStore {
      *  server turns it into a `goal-change` workspace event so open goal pages refresh. */
     private readonly onChange?: (managerId: string) => void,
   ) {}
+
+  private automationName?: (projectId: string, automationId: string) => string | undefined;
+
+  /** How a routine leaving a goal by any path (cockpit, CLI, manager) gets its name recorded. */
+  nameAutomationsWith(resolve: (projectId: string, automationId: string) => string | undefined): void {
+    this.automationName = resolve;
+  }
+
+  /** The name a leaving automation keeps on its past rows: the caller's, else the resolver's. */
+  private leavingName(ref: GoalRoutineRef, name?: string): string | undefined {
+    if (name || ref.kind !== 'automation') return name;
+    try { return this.automationName?.(ref.projectId, ref.automationId); } catch { return undefined; }
+  }
 
   private liveKey(managerId: string, goalId: string, messageId: string): string {
     return `${managerId}\0${goalId}\0${messageId}`;
@@ -362,42 +327,146 @@ export class GoalsStore {
     }
   }
 
+  /** Parsed goals.json per workspace, reused while the file is unchanged: a goal page, the goal
+   *  list and every followed task's change read it many times a second. Writes replace the file
+   *  (tmp + rename), so its identity changes with every save. Callers never mutate a goal in place
+   *  (`mutate` and `sameGoal` already rely on that); tests freeze the cached rows to keep it so. */
+  private readonly rowsCache = new Map<string, { signature: string; read: { file: Record<string, unknown>; rows: GoalRow[]; corrupt: false } }>();
+
   private readRows(managerId: string): { file: Record<string, unknown>; rows: GoalRow[]; corrupt: boolean } {
     const path = this.goalsPath(managerId);
-    if (!existsSync(path)) return { file: { version: 1 }, rows: [], corrupt: false };
+    // One descriptor for the signature and the content, so both describe the same file.
+    let fd: number;
+    try {
+      fd = openSync(path, 'r');
+    } catch (error) {
+      this.rowsCache.delete(path);
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { file: { version: 1 }, rows: [], corrupt: false };
+      this.warnOnce(`[cezar] ${path} is unreadable; goals start empty`);
+      return { file: { version: 1 }, rows: [], corrupt: true };
+    }
+    let signature: string;
     let parsed: z.infer<typeof goalsFileSchema>;
     try {
-      parsed = goalsFileSchema.parse(JSON.parse(readFileSync(path, 'utf8')));
+      const stat = fstatSync(fd);
+      signature = `${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
+      const hit = this.rowsCache.get(path);
+      if (hit?.signature === signature) return hit.read;
+      this.rowsCache.delete(path);
+      parsed = goalsFileSchema.parse(JSON.parse(readFileSync(fd, 'utf8')));
     } catch {
       this.warnOnce(`[cezar] ${path} is unreadable; goals start empty`);
       return { file: { version: 1 }, rows: [], corrupt: true };
+    } finally {
+      closeSync(fd);
     }
     const { goals, ...file } = parsed;
     const rows = goals.flatMap((entry): GoalRow[] => {
       if (typeof entry !== 'object' || entry === null) return [];
       const result = goalSchema.safeParse(entry);
       if (!result.success) this.warnOnce(`[cezar] ${path}: skipped an invalid goal entry`);
-      return [{ raw: entry as Record<string, unknown>, ...(result.success ? { goal: dedupeGoalChecklist(result.data) } : {}) }];
+      return [{ raw: entry as Record<string, unknown>, ...(result.success ? { goal: result.data } : {}) }];
     });
-    return { file: { version: 1, ...file }, rows, corrupt: false };
+    const read = { file: { version: 1, ...file }, rows, corrupt: false as const };
+    this.rowsCache.set(path, { signature, read: process.env.VITEST ? deepFreeze(read) : read });
+    return read;
   }
 
   list(managerId: string): Goal[] {
-    return this.readRows(managerId).rows.flatMap((row) => (row.goal ? [row.goal] : []));
+    const { file, rows } = this.readRows(managerId);
+    let goals = rows.flatMap((row) => (row.goal ? [row.goal] : []));
+    // A read retires the old Quick tasks goal too; `mutate` does the work, as on every write.
+    if (file[QUICK_TASKS_RETIRED_KEY] !== true && goals.some(isRetiredQuickTasks) && !this.retireFailed.has(managerId) && !this.retireReadFailed.has(managerId)) {
+      try {
+        goals = this.mutate(managerId, (current) => current);
+      } catch {
+        // goals.json could not be written (a read-only home): reads stop retrying, the next real write tries again.
+        this.retireReadFailed.add(managerId);
+        this.warnOnce(`[cezar] Could not retire the Quick tasks goal of workspace ${managerId}`);
+      }
+    }
+    return goals.some(needsChecklistCarry) ? this.carryOverChecklists(managerId, goals) : goals;
+  }
+
+  /**
+   * The one-time removal of the Quick tasks goal, run by every write until it succeeds: its tasks and
+   * routines stay, unfiled, and its chat moves aside to `<id>.retired-<ms>` FIRST, so the file is
+   * stamped retired only once no goal directory of that id is left. A failed move keeps the goal.
+   */
+  private retireQuickTasks(managerId: string, file: Record<string, unknown>, goals: Goal[]): { goals: Goal[]; retired: boolean } {
+    if (file[QUICK_TASKS_RETIRED_KEY] === true) return { goals, retired: true };
+    const retiring = goals.filter(isRetiredQuickTasks);
+    if (!retiring.length) return { goals, retired: true };
+    if (this.retireFailed.has(managerId)) return { goals, retired: false };
+    try {
+      for (const { id: goalId } of retiring) {
+        const dir = this.goalDir(managerId, goalId);
+        if (existsSync(dir)) {
+          assertCezarHomeWriteIsSandboxed(dir);
+          renameSync(dir, `${dir}.retired-${Date.now()}`);
+        }
+        const prefix = this.livePrefix(managerId, goalId);
+        for (const key of this.live.keys()) if (key.startsWith(prefix)) this.live.delete(key);
+        this.chatCache.delete(this.chatPath(managerId, goalId));
+      }
+    } catch {
+      this.retireFailed.add(managerId);
+      this.warnOnce(`[cezar] Could not retire the Quick tasks goal of workspace ${managerId}`);
+      return { goals, retired: false };
+    }
+    const ids = new Set(retiring.map((goal) => goal.id));
+    return { goals: goals.filter((goal) => !ids.has(goal.id)), retired: true };
+  }
+
+  private readonly retireFailed = new Set<string>();
+  /** Workspaces whose read-path retirement could not write goals.json; only a write retries them. */
+  private readonly retireReadFailed = new Set<string>();
+
+  private readonly carrying = new Set<string>();
+  /** A workspace whose carry-over failed (a read-only home) is not retried on every read. */
+  private readonly carryFailed = new Set<string>();
+
+  /**
+   * The one-time checklist carry-over (spec 2026-12-17-goal-checklist-removal § Migration), lazily on
+   * the first read after upgrade. Additive and idempotent; a failure leaves the goals as they read.
+   */
+  private carryOverChecklists(managerId: string, goals: Goal[]): Goal[] {
+    if (this.carrying.has(managerId) || this.carryFailed.has(managerId)) return goals;
+    this.carrying.add(managerId);
+    try {
+      const at = new Date().toISOString();
+      const notes = new Map<string, string[]>();
+      const next = this.mutate(managerId, (current) => current.map((goal) => {
+        if (!needsChecklistCarry(goal)) return goal;
+        if (goal.checklistCarriedAt !== undefined) return repairChecklistCarry(goal, at);
+        const carried = carryOverChecklist(goal, at);
+        // A done goal still migrates, but gets no notice in its finished chat.
+        if (carried.notStarted.length && goal.status !== 'done') notes.set(goal.id, carried.notStarted);
+        return carried.goal;
+      }));
+      for (const [goalId, titles] of notes) {
+        const id = `checklist-carry:${goalId}`;
+        if (this.allMessages(managerId, goalId).some((message) => message.id === id)) continue;
+        this.persistMessage(managerId, goalId, {
+          id,
+          seq: this.nextSeq(managerId, goalId),
+          at,
+          kind: 'notice',
+          text: ['Carried over from the old checklist, not started yet:', ...titles.map((title) => `- ${title}`)].join('\n'),
+        });
+      }
+      return next;
+    } catch {
+      this.carryFailed.add(managerId);
+      this.warnOnce(`[cezar] Could not carry over the old goal checklists of workspace ${managerId}`);
+      return goals;
+    } finally {
+      this.carrying.delete(managerId);
+    }
   }
 
   get(managerId: string, goalId: string): Goal | undefined {
     return this.list(managerId).find((goal) => goal.id === goalId);
-  }
-
-  private recordTickHistory(managerId: string, goal: Goal, checks: Parameters<typeof recordTickHistory>[2]): void {
-    const dir = this.goalDir(managerId, goal.id);
-    const path = join(dir, 'tick-history.json');
-    try {
-      recordTickHistory(path, goal, checks, () => this.ensureDir(dir));
-    } catch {
-      this.warnOnce(`[cezar] Could not record checklist tick history in ${path}`);
-    }
   }
 
   /**
@@ -444,47 +513,9 @@ export class GoalsStore {
     const dir = this.goalDir(managerId, goalId);
     const path = join(dir, 'tick-history.json');
     try {
-      recordTickHistory(path, goal, [], () => this.ensureDir(dir), checks, aliases);
+      recordTickHistory(path, goal, () => this.ensureDir(dir), checks, aliases);
     } catch {
       this.warnOnce(`[cezar] Could not record checklist tick history in ${path}`);
-    }
-    const migrated = aliases.size ? withRoutineChecklistIds(goal, aliases) : goal;
-    if (migrated !== goal) this.mutate(managerId, (goals) => goals.map((entry) =>
-      entry.id === goalId ? withRoutineChecklistIds(entry, aliases) : entry));
-  }
-
-  migrateRoutineChecklist(goal: Goal, legacy: readonly GoalRoutineItem[], at: string): Goal {
-    if (goal.routineChecklistHistory) return goal;
-    const { managerId, id } = goal;
-    const archived = new Map(legacy.map((item) => [item.id, item]));
-    return this.mutate(managerId, (goals) => goals.map((entry) => {
-      if (entry.id !== id || entry.routineChecklistHistory ||
-        !isDeepStrictEqual(entry.taskRefs, goal.taskRefs) || !isDeepStrictEqual(entry.routineRefs, goal.routineRefs)) return entry;
-      const checklist = entry.checklist;
-      const mine = checklist?.mine?.map((item) => {
-        const row = archived.get(item.id);
-        if (!row?.task || !item.task || row.task.runId !== item.task.runId || row.task.projectId !== item.task.projectId) return item;
-        // A person can give a linked row its own identity, origin or completion. Keep that item as entered.
-        archived.delete(item.id);
-        if (item.addedBy || item.fromMessageId || item.doneBy === 'user' || item.doneBy === 'manager' || item.reopened || item.done) return item;
-        return { ...item, done: true, doneAt: item.doneAt ?? row.doneAt ?? at };
-      });
-      return {
-        ...entry,
-        ...(mine ? { checklist: { ...checklist, mine } } : {}),
-        routineChecklistHistory: {
-          version: 1,
-          items: [...archived.values()].map((item) => ({
-            ...item, doneAt: entry.checklist?.tickedAt?.[item.id] ?? item.doneAt ?? at,
-          })),
-        },
-      };
-    })).find((entry) => entry.id === id) ?? goal;
-  }
-
-  observeChecklistTicks(managerId: string, goal: Goal, visible: Goal, runs: GoalRunsByProject, at: string): void {
-    if (visible.checklist?.mine?.length) {
-      this.recordTickHistory(managerId, goal, observedTickChecks(goal, visible, runs, at));
     }
   }
 
@@ -494,22 +525,21 @@ export class GoalsStore {
     if (corrupt && existsSync(path)) renameSync(path, `${path}.corrupt-${Date.now()}`);
     const invalid = rows.filter((row) => !row.goal);
     const byId = new Map(rows.flatMap((row) => (row.goal ? [[row.goal.id, row] as const] : [])));
-    const current = rows.flatMap((row) => (row.goal ? [row.goal] : []));
+    const stored = rows.flatMap((row) => (row.goal ? [row.goal] : []));
+    const retirement = this.retireQuickTasks(managerId, file, stored);
+    const current = retirement.goals;
     const next = change(current);
     // A refused or no-op change returns the same goals: no rewrite, no change event (#2616 review).
-    if (!corrupt && next.length === current.length && next.every((goal, index) => sameGoal(goal, current[index]!))) return current;
+    const unchanged = next.length === current.length && next.every((goal, index) => sameGoal(goal, current[index]!));
+    // Nothing retired either: the stamp waits for the next real write.
+    if (!corrupt && unchanged && current.length === stored.length) return current;
     this.ensureDir(this.managerDir(managerId));
     atomicWriteJsonSync(path, {
       ...file,
       version: 1,
+      ...(retirement.retired ? { [QUICK_TASKS_RETIRED_KEY]: true } : {}),
       goals: [...next.map((goal) => mergeGoalRow({ raw: byId.get(goal.id)?.raw ?? {}, goal })), ...invalid.map(mergeGoalRow)],
     });
-    for (const goal of next) {
-      const before = byId.get(goal.id)?.goal;
-      if (!isDeepStrictEqual(before?.checklist?.mine, goal.checklist?.mine)) {
-        this.recordTickHistory(managerId, goal, savedTickChecks(before, goal));
-      }
-    }
     this.onChange?.(managerId);
     return next;
   }
@@ -518,7 +548,7 @@ export class GoalsStore {
     let created!: Goal;
     this.mutate(managerId, (goals) => {
       const existingIds = new Set(goals.map((g) => g.id));
-      const id = makeGoalId(input.title, existingIds);
+      const id = makeGoalId(input.title, existingIds, (candidate) => existsSync(this.goalDir(managerId, candidate)));
       created = {
         id,
         managerId,
@@ -530,7 +560,6 @@ export class GoalsStore {
         ...(input.settings ? { settings: input.settings } : {}),
         taskRefs: [],
         routineRefs: [],
-        routineChecklistHistory: { version: 1, items: [] },
         createdAt: at,
         updatedAt: at,
       };
@@ -539,49 +568,12 @@ export class GoalsStore {
     return created;
   }
 
-  /**
-   * The workspace's pinned Quick tasks goal, created when missing and reopened when done or paused
-   * (item-3ce5f2). A goal already titled `Quick tasks` is reused whatever its id; an active one is no write.
-   */
-  ensureQuickTasks(managerId: string, at: string): Goal {
-    let found!: Goal;
-    this.mutate(managerId, (goals) => {
-      const match = goals.find((goal) => goal.id === QUICK_TASKS_GOAL.id)
-        ?? goals.find((goal) => isQuickTasksGoal(goal) && goal.status === 'active')
-        ?? goals.find((goal) => isQuickTasksGoal(goal));
-      if (match?.status === 'active') {
-        found = match;
-        return goals;
-      }
-      if (match) {
-        const { doneAt: _d, pausedAt: _p, ...base } = match;
-        found = { ...base, status: 'active', updatedAt: at };
-        return goals.map((goal) => (goal.id === match.id ? found : goal));
-      }
-      found = {
-        id: QUICK_TASKS_GOAL.id,
-        managerId,
-        title: QUICK_TASKS_GOAL.title,
-        purpose: QUICK_TASKS_GOAL.purpose,
-        kind: 'ongoing',
-        status: 'active',
-        taskRefs: [],
-        routineRefs: [],
-        routineChecklistHistory: { version: 1, items: [] },
-        createdAt: at,
-        updatedAt: at,
-      };
-      return [...goals, found];
-    });
-    return found;
-  }
-
   update(managerId: string, goalId: string, input: UpdateGoalInput, at: string): Goal | undefined {
     let updated: Goal | undefined;
     this.mutate(managerId, (goals) =>
       goals.map((goal) => {
         if (goal.id !== goalId) return goal;
-        const { purpose: _prevPurpose, projects: _prevProjects, settings: _prevSettings, checklist: _prevChecklist, color: _prevColor, ...base } = goal;
+        const { purpose: _prevPurpose, projects: _prevProjects, settings: _prevSettings, color: _prevColor, ...base } = goal;
         const nextColor = input.color === null ? undefined : input.color ?? goal.color;
         const nextPurpose =
           input.purpose === null
@@ -599,13 +591,6 @@ export class GoalsStore {
               : goal.projects;
         const mergedSettings =
           input.settings !== undefined ? { ...(goal.settings ?? {}), ...input.settings } : goal.settings;
-        // A patch without `mine` keeps the stored items (item routes own them); a derived `landed` tick is never stored.
-        const nextChecklist =
-          input.checklist === null
-            ? undefined
-            : input.checklist !== undefined
-              ? updateChecklist(input.checklist, goal.checklist, at)
-              : goal.checklist;
         updated = {
           ...base,
           ...(input.title !== undefined ? { title: input.title.trim() } : {}),
@@ -613,55 +598,12 @@ export class GoalsStore {
           ...(input.kind !== undefined ? { kind: input.kind } : {}),
           ...(nextProjects !== undefined ? { projects: nextProjects } : {}),
           ...(mergedSettings && Object.keys(mergedSettings).length > 0 ? { settings: mergedSettings } : {}),
-          ...(nextChecklist ? { checklist: nextChecklist } : {}),
           ...(nextColor ? { color: nextColor } : {}),
           updatedAt: at,
         };
         return updated;
       }),
     );
-    return updated;
-  }
-
-  /** Replace the submitted open rows' ranks, retaining slots for rows omitted from the request. */
-  reorderChecklist(
-    managerId: string,
-    goalId: string,
-    order: readonly string[],
-    openIdsOf: OpenChecklistRows,
-    at: string,
-  ): Goal | 'done' | undefined {
-    let updated: Goal | 'done' | undefined;
-    this.mutate(managerId, (goals) => goals.map((goal) => {
-      if (goal.id !== goalId) return goal;
-      if (goal.status === 'done') {
-        updated = 'done';
-        return goal;
-      }
-      const open = openIdsOf(goal);
-      const requested = order.filter((id) => open.has(id));
-      if (requested.length < 2) {
-        updated = goal;
-        return goal;
-      }
-      updated = saveChecklistOrder(goal, requested, open, at);
-      return updated;
-    }));
-    return updated;
-  }
-
-  /** Resolve the target and its anchor inside the same mutation that saves the new ranks. */
-  moveChecklistItem(managerId: string, goalId: string, id: string, placement: MoveGoalChecklistPlacement, openRows: OpenChecklistRows, at: string): Goal | ChecklistPlacementError | 'done' | undefined {
-    let updated: Goal | ChecklistPlacementError | 'done' | undefined;
-    this.mutate(managerId, (goals) => goals.map((goal) => {
-      if (goal.id !== goalId) return goal;
-      if (goal.status === 'done') {
-        updated = 'done';
-        return goal;
-      }
-      updated = placeChecklistRow(goal, id, placement, openRows, at);
-      return 'error' in updated ? goal : updated;
-    }));
     return updated;
   }
 
@@ -672,7 +614,6 @@ export class GoalsStore {
     const reasons: string[] = [];
     if (goal.taskRefs.length > 0) reasons.push('tasks');
     if (goal.routineRefs.length > 0) reasons.push('routines');
-    if ((goal.checklist?.mine ?? []).length > 0) reasons.push('checklist items');
     if (this.memory(managerId, goalId).entries.length > 0) reasons.push('memory');
     if (extraGoalFiles(this.goalDir(managerId, goalId)).length > 0) reasons.push('files');
     // A handoff links this goal to another workspace's goal; deleting it would leave that link dangling.
@@ -716,7 +657,7 @@ export class GoalsStore {
     return { ok: true };
   }
 
-  /** Merge `fromGoalId` into `targetGoalId`: move tasks, routines and checklist items, mark `fromGoalId` done, and note both chats. */
+  /** Merge `fromGoalId` into `targetGoalId`: move tasks and routines, mark `fromGoalId` done, and note both chats. */
   merge(
     managerId: string,
     fromGoalId: string,
@@ -728,7 +669,6 @@ export class GoalsStore {
     target: Goal;
     movedTasks: number;
     movedRoutines: number;
-    movedChecklistItems: number;
     movedMemory: number;
     unmovedMemory: number;
     movedMessages: number;
@@ -815,7 +755,6 @@ export class GoalsStore {
     let target: Goal | undefined;
     let movedTasks = 0;
     let movedRoutines = 0;
-    let movedChecklistItems = 0;
     this.mutate(managerId, (goals) => {
       const from = goals.find((g) => g.id === fromGoalId);
       const into = goals.find((g) => g.id === targetGoalId);
@@ -845,44 +784,21 @@ export class GoalsStore {
           movedRoutines += 1;
         } else leftRoutines.push(ref);
       }
-      const intoItems = into.checklist?.mine ?? [];
-      const fromItems = from.checklist?.mine ?? [];
-      const existingChecklist = new Set(intoItems.map((item) => item.id));
-      const nextChecklist = [...intoItems];
-      for (const item of fromItems) {
-        let nextId = item.id;
-        while (existingChecklist.has(nextId)) nextId = `item-${randomUUID().slice(0, 6)}`;
-        existingChecklist.add(nextId);
-        nextChecklist.push(nextId === item.id ? item : { ...item, id: nextId });
-        movedChecklistItems += 1;
-      }
       const nextProjects = [...new Set([...(into.projects ?? []), ...(from.projects ?? [])])];
-      // Merge-and-delete deletes the source, so its ticks and dismissals on the moved rows come along (target's own win).
-      const carriedMarks = opts.carryContents ? carriedChecklistMarks(from.checklist, into.checklist) : {};
-      const targetChecklist = { ...into.checklist, ...carriedMarks, ...(nextChecklist.length > 0 ? { mine: nextChecklist } : {}) };
       target = {
         ...into,
         ...(nextProjects.length > 0 ? { projects: nextProjects } : {}),
-        ...(Object.keys(targetChecklist).length > 0 ? { checklist: targetChecklist } : {}),
         taskRefs: nextTasks,
         routineRefs: nextRoutines,
         updatedAt: at,
       };
       const { pausedAt: _pausedAt, ...fromBase } = from;
-      let nextFromChecklist: GoalChecklist | undefined;
-      if (from.checklist) {
-        const { mine: _oldMine, ...restChecklist } = from.checklist;
-        const rebuilt: GoalChecklist = restChecklist;
-        if (Object.keys(rebuilt).length > 0) nextFromChecklist = rebuilt;
-      }
-      const { checklist: _discardChecklist, ...fromWithoutChecklist } = fromBase;
       merged = {
-        ...fromWithoutChecklist,
+        ...fromBase,
         status: 'done',
         doneAt: at,
         taskRefs: leftTasks,
         routineRefs: leftRoutines,
-        ...(nextFromChecklist ? { checklist: nextFromChecklist } : {}),
         updatedAt: at,
       };
       return goals.map((g) => (g.id === fromGoalId ? merged! : g.id === targetGoalId ? target! : g));
@@ -893,7 +809,6 @@ export class GoalsStore {
     const movedParts = [
       `${movedTasks} ${movedTasks === 1 ? 'task' : 'tasks'}`,
       ...(movedRoutines ? [`${movedRoutines} ${movedRoutines === 1 ? 'routine' : 'routines'}`] : []),
-      ...(movedChecklistItems ? [`${movedChecklistItems} checklist ${movedChecklistItems === 1 ? 'item' : 'items'}`] : []),
       ...(movedMemory ? [`${movedMemory} memory ${movedMemory === 1 ? 'entry' : 'entries'}`] : []),
       ...(movedMessages ? [`${movedMessages} chat ${movedMessages === 1 ? 'message' : 'messages'}`] : []),
       ...(movedFiles ? [`${movedFiles} ${movedFiles === 1 ? 'file' : 'files'}`] : []),
@@ -904,7 +819,7 @@ export class GoalsStore {
       `“${merged.title}” merged in: ${movedParts.join(', ')} moved here.`,
       at,
     );
-    return { merged, target, movedTasks, movedRoutines, movedChecklistItems, movedMemory, unmovedMemory, movedMessages, movedFiles };
+    return { merged, target, movedTasks, movedRoutines, movedMemory, unmovedMemory, movedMessages, movedFiles };
   }
 
   remove(managerId: string, goalId: string): boolean {
@@ -945,6 +860,15 @@ export class GoalsStore {
         full = true;
         return goals;
       }
+      // A move keeps what the task's link knew: the message that started it (its chip) and its Try it.
+      const previous = goals.flatMap((candidate) => candidate.id === goalId ? [] : candidate.taskRefs)
+        .find((ref) => ref.projectId === input.projectId && ref.runId === input.runId);
+      const carried = previous ? {
+        ...(previous.fromMessageIds ? { fromMessageIds: previous.fromMessageIds } : {}),
+        ...(previous.tryIt ? { tryIt: previous.tryIt } : {}),
+        ...(previous.tryVerdict ? { tryVerdict: previous.tryVerdict } : {}),
+        ...(previous.previewReady ? { previewReady: previous.previewReady } : {}),
+      } : {};
       return goals.map((goal) => {
         const filtered = goal.taskRefs.filter(
           (ref) => !(ref.projectId === input.projectId && ref.runId === input.runId),
@@ -959,7 +883,7 @@ export class GoalsStore {
           ? (job && (!existing.job || existing.job.requestedAt <= job.requestedAt)
             ? goal.taskRefs.map((ref) => ref === existing ? { ...ref, job } : ref)
             : goal.taskRefs)
-          : [...filtered, { projectId: input.projectId, runId: input.runId, linkedAt: at, ...(job ? { job } : {}) }];
+          : [...filtered, { projectId: input.projectId, runId: input.runId, linkedAt: at, ...carried, ...(job ? { job } : {}) }];
         target = { ...goal, taskRefs, updatedAt: at };
         return target;
       });
@@ -967,191 +891,113 @@ export class GoalsStore {
     return full ? GOAL_LINKS_FULL : target;
   }
 
-  /** Adds a checklist item (`checklist.mine`), the user's or the manager's. A goal holds any number of items. */
-  addChecklistItem(
+  /** Updates one task ref in place; `null` when the goal does not link that task. */
+  private updateTaskRef(
     managerId: string,
     goalId: string,
-    input: Omit<AddGoalChecklistItemInput, 'placement'>,
+    projectId: string,
+    runId: string,
+    change: (ref: GoalTaskRef) => GoalTaskRef,
     at: string,
-    options?: { finalRole?: GoalChecklistFinalRole; placement?: { key: string; target: GoalChecklistPlacement; openRows: OpenChecklistRows } },
-  ): { goal: Goal; item: GoalChecklistUserItem } | ChecklistPlacementError | undefined {
-    let result: { goal: Goal; item: GoalChecklistUserItem } | ChecklistPlacementError | undefined;
-    this.mutate(managerId, (goals) =>
-      goals.map((goal) => {
-        if (goal.id !== goalId) return goal;
-        const mine = goal.checklist?.mine ?? [];
-        const placement = options?.placement;
-        const prior = placement && mine.find((item) => item.placementKey === placement.key);
-        if (prior) {
-          result = { goal, item: prior };
-          return goal;
-        }
-        if (placement && goal.status === 'done') {
-          result = { error: 'a done goal has no open checklist to reorder', status: 409 };
-          return goal;
-        }
-        const taken = new Set(mine.map((item) => item.id));
-        let id = `item-${randomBytes(3).toString('hex')}`;
-        while (taken.has(id)) id = `item-${randomBytes(3).toString('hex')}`;
-        const item: GoalChecklistUserItem = {
-          id,
-          title: input.title.trim(),
-          done: false,
-          ...(input.task ? { task: { projectId: input.task.projectId, runId: input.task.runId } } : {}),
-          ...(input.fromMessageId ? { fromMessageId: input.fromMessageId } : {}),
-          addedBy: input.addedBy ?? 'user',
-          addedAt: at,
-          ...(options?.finalRole ? { finalRole: options.finalRole } : {}),
-          ...(placement ? { placementKey: placement.key } : {}),
-        };
-        const next = { ...goal, checklist: { ...goal.checklist, mine: [...mine, item] }, updatedAt: at };
-        const placed = placement ? placeChecklistRow(next, item.id, placement.target, placement.openRows, at) : next;
-        if ('error' in placed) {
-          result = placed;
-          return goal;
-        }
-        result = { goal: placed, item };
-        return placed;
-      }),
-    );
+  ): { goal: Goal; ref: GoalTaskRef } | null | undefined {
+    let result: { goal: Goal; ref: GoalTaskRef } | null | undefined;
+    this.mutate(managerId, (goals) => goals.map((goal) => {
+      if (goal.id !== goalId) return goal;
+      const current = goal.taskRefs.find((ref) => ref.projectId === projectId && ref.runId === runId);
+      if (!current) {
+        result = null;
+        return goal;
+      }
+      const ref = change(current);
+      if (isDeepStrictEqual(ref, current)) {
+        result = { goal, ref };
+        return goal;
+      }
+      const next = { ...goal, taskRefs: goal.taskRefs.map((entry) => (entry === current ? ref : entry)), updatedAt: at };
+      result = { goal: next, ref };
+      return next;
+    }));
     return result;
   }
 
-  /** Ticks, unticks, renames or (un)links one item; `null` when the goal has no such item. */
-  updateChecklistItem(
+  /** R1: the goal-chat user messages whose turn started this task (merged, deduped, newest kept). */
+  stampTaskMessages(managerId: string, goalId: string, projectId: string, runId: string, messageIds: readonly string[], at: string): boolean {
+    if (!messageIds.length) return false;
+    const result = this.updateTaskRef(managerId, goalId, projectId, runId, (ref) => {
+      const merged = [...new Set([...(ref.fromMessageIds ?? []), ...messageIds])].slice(-GOAL_TASK_FROM_MESSAGES_MAX);
+      return isDeepStrictEqual(merged, ref.fromMessageIds) ? ref : { ...ref, fromMessageIds: merged };
+    }, at);
+    return Boolean(result);
+  }
+
+  /** R3: `cez manager goal task try`: sets "ready to try" (a new one asks again); `null` clears both. A Try it ends "preview ready". */
+  setTaskTryIt(managerId: string, goalId: string, projectId: string, runId: string, tryIt: GoalTryItInput | null, at: string): { goal: Goal; ref: GoalTaskRef } | null | undefined {
+    return this.updateTaskRef(managerId, goalId, projectId, runId, ({ tryIt: _old, tryVerdict: _verdict, previewReady: _preview, ...ref }) =>
+      tryIt ? { ...ref, tryIt: { ...tryIt, at } } : ref, at);
+  }
+
+  /** `cez manager goal task preview-ready`: the preview was rebuilt and wants a Restart; `null` clears it. */
+  setTaskPreviewReady(
     managerId: string,
     goalId: string,
-    itemId: string,
-    input: UpdateGoalChecklistItemInput,
+    projectId: string,
+    runId: string,
+    previewReady: Omit<GoalPreviewReady, 'at' | 'restartRequestedAt'> | null,
     at: string,
-    /** The item read ticked automatically (`withLandedChecklist`: landed or in the goal PR); only then does an untick reopen it. */
-    readLanded = false,
-  ): { goal: Goal; item: GoalChecklistUserItem } | null | undefined {
-    let result: { goal: Goal; item: GoalChecklistUserItem } | null | undefined;
-    this.mutate(managerId, (goals) =>
-      goals.map((goal) => {
-        if (goal.id !== goalId) return goal;
-        const mine = goal.checklist?.mine ?? [];
-        const current = mine.find((item) => item.id === itemId);
-        if (!current) {
-          result = null;
-          return goal;
-        }
-        const { task: _task, doneAt: _doneAt, doneBy: _doneBy, reopened: _reopened, fixedIn, tryIt: oldTry, tryVerdict: oldVerdict, ...base } = current;
-        // A new or cleared Try it asks again: the old verdict answered the old one (item-a18b49).
-        const tryIt = input.tryIt === undefined ? oldTry : input.tryIt === null ? undefined : { ...input.tryIt, at };
-        const tryVerdict = input.tryIt === undefined ? oldVerdict : undefined;
-        // A relink or an untick starts the work over; a rename keeps where it landed.
-        const keepFixed = fixedIn && input.task === undefined && input.done !== false;
-        const done = input.done ?? current.done;
-        const task = input.task === null ? undefined : input.task ?? current.task;
-        const item: GoalChecklistUserItem = {
-          ...base,
-          ...(input.title !== undefined ? { title: input.title.trim() } : {}),
-          done,
-          ...(task ? { task } : {}),
-          ...(keepFixed ? { fixedIn } : {}),
-          ...(tryIt ? { tryIt } : {}),
-          ...(tryVerdict ? { tryVerdict } : {}),
-          ...(done
-            ? input.done === true && (!current.done || isAutomaticDoneBy(current.doneBy))
-              ? { doneAt: at, doneBy: input.by ?? 'user' }
-              : { ...(current.doneAt ? { doneAt: current.doneAt } : {}), ...(current.doneBy ? { doneBy: current.doneBy } : {}) }
-            : {}),
-          // Unticking an item its task's landed work ticked keeps it open; a new task starts over.
-          ...(!done && ((input.done === false && (readLanded || Boolean(fixedIn) || isAutomaticDoneBy(current.doneBy))) || (current.reopened && input.task === undefined)) ? { reopened: true as const } : {}),
-        };
-        const next = { ...goal, checklist: { ...goal.checklist, mine: mine.map((entry) => (entry.id === itemId ? item : entry)) }, updatedAt: at };
-        result = { goal: next, item };
-        return next;
-      }),
-    );
-    return result;
+  ): { goal: Goal; ref: GoalTaskRef } | null | undefined {
+    return this.updateTaskRef(managerId, goalId, projectId, runId, ({ previewReady: _old, ...ref }) =>
+      previewReady ? { ...ref, previewReady: { ...previewReady, at } } : ref, at);
   }
 
-  /** The user's Looks good / Not yet on an item's Try it (item-a18b49). Never ticks it; `'no-try'` when nothing is to try. */
-  setTryVerdict(
+  /** The user pressed Restart preview. `'no-preview'` when nothing is waiting for one. */
+  requestPreviewRestart(managerId: string, goalId: string, projectId: string, runId: string, at: string): { goal: Goal; ref: GoalTaskRef } | 'no-preview' | null | undefined {
+    const current = this.get(managerId, goalId)?.taskRefs.find((ref) => ref.projectId === projectId && ref.runId === runId);
+    if (current && !current.previewReady) return 'no-preview';
+    return this.updateTaskRef(managerId, goalId, projectId, runId, (ref) => ref.previewReady
+      ? { ...ref, previewReady: { ...ref.previewReady, restartRequestedAt: at } }
+      : ref, at);
+  }
+
+  /** For you's hand-back: the manager has this task's need; newer task activity asks the user again. */
+  setTaskHandedBack(managerId: string, goalId: string, projectId: string, runId: string, need: GoalHandedBack['need'], at: string): { goal: Goal; ref: GoalTaskRef } | null | undefined {
+    return this.updateTaskRef(managerId, goalId, projectId, runId, (ref) => ({ ...ref, handedBack: { need, at } }), at);
+  }
+
+  /** For you history's Reopen (spec 2026-12-18-for-you-history): the verdict or hand-back is undone, so the item asks again. */
+  clearTaskDecision(managerId: string, goalId: string, projectId: string, runId: string, field: 'tryVerdict' | 'handedBack', at: string): { goal: Goal; ref: GoalTaskRef } | null | undefined {
+    return this.updateTaskRef(managerId, goalId, projectId, runId, (ref) => {
+      if (!ref[field]) return ref;
+      const { [field]: _gone, ...rest } = ref;
+      return rest;
+    }, at);
+  }
+
+  /** History's Keep after a Reopen: puts the earlier verdict or hand-back back, with its own time. */
+  restoreTaskDecision(
     managerId: string,
     goalId: string,
-    itemId: string,
-    verdict: Omit<GoalChecklistTryVerdict, 'at'>,
+    projectId: string,
+    runId: string,
+    restore: { tryVerdict: GoalTryVerdict } | { handedBack: GoalHandedBack },
     at: string,
-  ): { goal: Goal; item: GoalChecklistUserItem } | 'no-try' | null | undefined {
-    let result: { goal: Goal; item: GoalChecklistUserItem } | 'no-try' | null | undefined;
-    this.mutate(managerId, (goals) =>
-      goals.map((goal) => {
-        if (goal.id !== goalId) return goal;
-        const mine = goal.checklist?.mine ?? [];
-        const current = mine.find((item) => item.id === itemId);
-        if (!current || !current.tryIt) {
-          result = current ? 'no-try' : null;
-          return goal;
-        }
-        const item: GoalChecklistUserItem = { ...current, tryVerdict: { verdict: verdict.verdict, ...(verdict.note ? { note: verdict.note } : {}), at } };
-        const next = { ...goal, checklist: { ...goal.checklist, mine: mine.map((entry) => (entry.id === itemId ? item : entry)) }, updatedAt: at };
-        result = { goal: next, item };
-        return next;
-      }),
-    );
-    return result;
+  ): { goal: Goal; ref: GoalTaskRef } | null | undefined {
+    return this.updateTaskRef(managerId, goalId, projectId, runId, (ref) => ('tryVerdict' in restore && !ref.tryIt ? ref : { ...ref, ...restore }), at);
   }
 
-  /**
-   * Records that an item's dispatched child landed in its parent's branch (`goal-items.ts`).
-   * Idempotent; skipped once the item was reopened, relinked or already carries a `fixedIn`.
-   */
-  markItemFixed(managerId: string, goalId: string, itemId: string, fixedIn: NonNullable<GoalChecklistUserItem['fixedIn']>, runId: string, updatedAt = fixedIn.at): boolean {
-    let marked = false;
-    this.mutate(managerId, (goals) =>
-      goals.map((goal) => {
-        if (goal.id !== goalId) return goal;
-        const mine = goal.checklist?.mine ?? [];
-        const current = mine.find((item) => item.id === itemId);
-        if (!current || current.done || current.fixedIn || current.reopened || current.task?.runId !== runId) return goal;
-        marked = true;
-        const item: GoalChecklistUserItem = { ...current, fixedIn: { ...(fixedIn.sha ? { sha: fixedIn.sha } : {}), at: fixedIn.at, ...(fixedIn.goalPr ? { goalPr: fixedIn.goalPr } : {}) } };
-        return { ...goal, checklist: { ...goal.checklist, mine: mine.map((entry) => (entry.id === itemId ? item : entry)) }, updatedAt };
-      }),
-    );
-    return marked;
-  }
-
-  /**
-   * Drops an in-goal-PR `fixedIn` stamp that no longer has item-specific proof (item-1ff524). The
-   * item stays open but not `reopened`, so real proof (a `Goal-Item:` trailer, a merged child) can tick it.
-   */
-  clearItemFixed(managerId: string, goalId: string, itemId: string, runId: string, updatedAt: string): boolean {
-    let cleared = false;
-    this.mutate(managerId, (goals) =>
-      goals.map((goal) => {
-        if (goal.id !== goalId) return goal;
-        const mine = goal.checklist?.mine ?? [];
-        const current = mine.find((item) => item.id === itemId);
-        if (!current?.fixedIn?.goalPr || current.done || current.task?.runId !== runId) return goal;
-        cleared = true;
-        const { fixedIn: _wrong, ...item } = current;
-        return { ...goal, checklist: { ...goal.checklist, mine: mine.map((entry) => (entry.id === itemId ? item : entry)) }, updatedAt };
-      }),
-    );
-    return cleared;
-  }
-
-  /** Drops one item; `null` when the goal has no such item. */
-  removeChecklistItem(managerId: string, goalId: string, itemId: string, at: string): Goal | null | undefined {
-    let result: Goal | null | undefined;
-    this.mutate(managerId, (goals) =>
-      goals.map((goal) => {
-        if (goal.id !== goalId) return goal;
-        const mine = goal.checklist?.mine ?? [];
-        if (!mine.some((item) => item.id === itemId)) {
-          result = null;
-          return goal;
-        }
-        result = { ...goal, checklist: { ...goal.checklist, mine: mine.filter((item) => item.id !== itemId) }, updatedAt: at };
-        return result;
-      }),
-    );
-    return result;
+  /** The user's Looks good / Not yet on a task's Try it. `'no-try'` when nothing is to try. */
+  setTaskTryVerdict(
+    managerId: string,
+    goalId: string,
+    projectId: string,
+    runId: string,
+    verdict: Omit<GoalTryVerdict, 'at'>,
+    at: string,
+  ): { goal: Goal; ref: GoalTaskRef } | 'no-try' | null | undefined {
+    const current = this.get(managerId, goalId)?.taskRefs.find((ref) => ref.projectId === projectId && ref.runId === runId);
+    if (current && !current.tryIt) return 'no-try';
+    return this.updateTaskRef(managerId, goalId, projectId, runId, (ref) => ref.tryIt
+      ? { ...ref, tryVerdict: { verdict: verdict.verdict, ...(verdict.note ? { note: verdict.note } : {}), at } }
+      : ref, at);
   }
 
   /** An approved handoff's two ends (#uc=handoff): `handoffs` on the asking goal, `handedFrom` on the new one. */
@@ -1198,14 +1044,25 @@ export class GoalsStore {
       return goals.map((goal) => {
         const filtered = goal.routineRefs.filter((ref) => routineIdOf(ref) !== rid);
         if (goal.id !== goalId) {
-          return filtered.length === goal.routineRefs.length ? goal : { ...goal, routineRefs: filtered, updatedAt: at };
+          if (filtered.length === goal.routineRefs.length) return goal;
+          // Its runs while it served that goal stay in that goal's thread.
+          const left = goal.routineRefs.find((ref) => routineIdOf(ref) === rid)!;
+          return { ...goal, routineRefs: filtered, ...pastRefsAfter(goal, left, at, this.leavingName(left)), updatedAt: at };
+        }
+        // Back in this goal: its live link shows every run again.
+        if (goal.pastRoutineRefs?.some((past) => routineIdOf(past) === rid)) {
+          goal = { ...goal, pastRoutineRefs: goal.pastRoutineRefs.filter((past) => routineIdOf(past) !== rid) };
         }
         const existing = goal.routineRefs.find((ref) => routineIdOf(ref) === rid);
         const newRef: GoalRoutineRef =
           input.kind === 'manager-job'
             ? { kind: 'manager-job', jobId: input.jobId, linkedAt: at }
-            : { kind: 'automation', projectId: input.projectId, automationId: input.automationId, linkedAt: at };
-        const routineRefs = existing ? goal.routineRefs : [...filtered, newRef];
+            : { kind: 'automation', projectId: input.projectId, automationId: input.automationId, ...(input.projectIds?.length ? { projectIds: input.projectIds } : {}), linkedAt: at };
+        // Re-linking a routine that now covers more projects refreshes the projects its tasks start in.
+        const refreshed = existing && newRef.kind === 'automation' && newRef.projectIds
+          ? goal.routineRefs.map((ref) => (routineIdOf(ref) === rid ? { ...ref, projectIds: newRef.projectIds } : ref))
+          : undefined;
+        const routineRefs = refreshed ?? (existing ? goal.routineRefs : [...filtered, newRef]);
         target = { ...goal, routineRefs, updatedAt: at };
         return target;
       });
@@ -1213,13 +1070,16 @@ export class GoalsStore {
     return full ? GOAL_LINKS_FULL : target;
   }
 
-  unlinkRoutine(managerId: string, goalId: string, routineId: string, at: string): Goal | undefined {
+  /** `name` is the automation's name as it leaves, kept for its past rows once it is deleted. */
+  unlinkRoutine(managerId: string, goalId: string, routineId: string, at: string, name?: string): Goal | undefined {
     let target: Goal | undefined;
     this.mutate(managerId, (goals) =>
       goals.map((goal) => {
         if (goal.id !== goalId) return goal;
         const routineRefs = goal.routineRefs.filter((ref) => routineIdOf(ref) !== routineId);
-        target = { ...goal, routineRefs, updatedAt: at };
+        const left = goal.routineRefs.find((ref) => routineIdOf(ref) === routineId);
+        // Unlinking (before a delete or a move to another project) never hides the runs it had.
+        target = { ...goal, routineRefs, ...(left ? pastRefsAfter(goal, left, at, this.leavingName(left, name)) : {}), updatedAt: at };
         return target;
       }),
     );
@@ -1339,29 +1199,61 @@ export class GoalsStore {
   // ---- goal chat (append-only NDJSON of ManagerMessage + in-memory live overlay) ------------
 
   allMessages(managerId: string, goalId: string): ManagerMessage[] {
-    const byId = new Map<string, ManagerMessage>();
-    const path = this.chatPath(managerId, goalId);
-    if (existsSync(path)) {
-      try {
-        const lines = readFileSync(path, 'utf8').split('\n');
-        for (const line of lines) {
-          if (!line.trim()) continue;
-          try {
-            const parsed = managerMessageSchema.safeParse(JSON.parse(line));
-            if (parsed.success) byId.set(parsed.data.id, parsed.data);
-          } catch {
-            // skip unreadable line
-          }
-        }
-      } catch {
-        // return live messages if disk read fails
-      }
-    }
+    const byId = new Map(this.diskMessages(this.chatPath(managerId, goalId)));
     const prefix = this.livePrefix(managerId, goalId);
     for (const [key, live] of this.live) {
       if (key.startsWith(prefix)) byId.set(live.id, live);
     }
     return [...byId.values()].sort((a, b) => a.seq - b.seq);
+  }
+
+  /** Parsed chat lines per file, reused while the file is unchanged and extended by its appended
+   *  tail: attention builds read every open goal's chat many times a minute. */
+  private readonly chatCache = new Map<string, { ino: number; size: number; mtimeMs: number; byId: Map<string, ManagerMessage> }>();
+
+  private diskMessages(path: string): Map<string, ManagerMessage> {
+    // Identity and contents come from one descriptor, so they describe the same file.
+    let fd: number;
+    try { fd = openSync(path, 'r'); } catch { this.chatCache.delete(path); return new Map(); }
+    const hit = this.chatCache.get(path);
+    let stat;
+    let text: string | undefined;
+    let complete = true;
+    let byId = new Map<string, ManagerMessage>();
+    try {
+      stat = fstatSync(fd);
+      if (hit && hit.ino === stat.ino && hit.size === stat.size && hit.mtimeMs === stat.mtimeMs) return hit.byId;
+      if (hit && hit.ino === stat.ino && stat.size > hit.size && hit.size > 0) {
+        // The cached part must still end where it did: a rewrite in place reads whole.
+        const buf = Buffer.alloc(stat.size - hit.size + 1);
+        const read = readSync(fd, buf, 0, buf.length, hit.size - 1);
+        if (read === buf.length && buf[0] === 0x0a) { text = buf.subarray(1).toString('utf8'); byId = new Map(hit.byId); }
+      }
+      if (text === undefined) {
+        const whole = Buffer.alloc(stat.size);
+        const read = readSync(fd, whole, 0, whole.length, 0);
+        text = whole.subarray(0, read).toString('utf8');
+        complete = read === whole.length;
+      }
+    } catch {
+      this.chatCache.delete(path);
+      return new Map(); // live messages only when the disk read fails
+    } finally {
+      closeSync(fd);
+    }
+    for (const line of text.split('\n')) {
+      if (!line.trim()) continue;
+      try {
+        const parsed = managerMessageSchema.safeParse(JSON.parse(line));
+        if (parsed.success) byId.set(parsed.data.id, parsed.data);
+      } catch {
+        // skip unreadable line
+      }
+    }
+    // Only a file ending on a line boundary is safe to extend from its size later.
+    if (complete && (text.endsWith('\n') || text.length === 0)) this.chatCache.set(path, { ino: stat.ino, size: stat.size, mtimeMs: stat.mtimeMs, byId });
+    else this.chatCache.delete(path);
+    return byId;
   }
 
   message(managerId: string, goalId: string, messageId: string): ManagerMessage | undefined {
@@ -1416,7 +1308,11 @@ export class GoalsStore {
     return safe;
   }
 
-  appendUserMessage(managerId: string, goalId: string, text: string, at: string): ManagerMessage {
+  appendUserMessage(managerId: string, goalId: string, text: string, at: string, clientId?: string): ManagerMessage {
+    if (clientId) {
+      const existing = this.allMessages(managerId, goalId).find((m) => m.kind === 'user' && m.clientId === clientId);
+      if (existing) return existing;
+    }
     const seq = this.nextSeq(managerId, goalId);
     return this.persistMessage(managerId, goalId, {
       id: randomUUID(),
@@ -1424,6 +1320,7 @@ export class GoalsStore {
       at,
       kind: 'user' as const,
       text,
+      ...(clientId ? { clientId } : {}),
     });
   }
 
@@ -1451,6 +1348,7 @@ export class GoalsStore {
 
   /** Restore raw goal chat & memory files on disk (used on move & undo). */
   restoreGoalFiles(managerId: string, goalId: string, files: { chat?: string; memory?: string }): void {
+    this.chatCache.delete(this.chatPath(managerId, goalId));
     const prefix = this.livePrefix(managerId, goalId);
     for (const key of this.live.keys()) {
       if (key.startsWith(prefix)) this.live.delete(key);
@@ -1510,7 +1408,7 @@ export class GoalsStore {
         ? desired
         : candidateFrom && !existingIds.has(candidateFrom)
           ? candidateFrom
-          : makeGoalId(originalGoal.title, existingIds);
+          : makeGoalId(originalGoal.title, existingIds, (candidate) => existsSync(this.goalDir(toManagerId, candidate)));
       const routineRefs = opts.routineJobIdRemap?.size
         ? originalGoal.routineRefs.map((ref) =>
             ref.kind === 'manager-job' && opts.routineJobIdRemap!.has(ref.jobId)

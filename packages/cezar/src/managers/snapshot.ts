@@ -8,7 +8,7 @@ import type {
   ManagerSnapshotTask,
   ManagerTaskReportState,
 } from '@open-mercato/cezar-contract';
-import { deriveTaskState, questionSummary, taskAskRecordSchema } from '@open-mercato/cezar-contract';
+import { deriveTaskState, questionSummary, taskAskRecordSchema, type TaskAskRecord } from '@open-mercato/cezar-contract';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
@@ -89,7 +89,8 @@ export function cachedColdRunsReader(): (dataDir: string) => RunRecord[] {
 
 export interface ManagerGithubFacts {
   list(root: string): Promise<GithubData>;
-  refStatus(root: string, prs: number[]): Promise<GithubRefStatusData>;
+  /** `checkedAfter`: ignore cached answers older than this (ms epoch). */
+  refStatus(root: string, prs: number[], checkedAfter?: number): Promise<GithubRefStatusData>;
 }
 
 const TASK_LIMIT = 50;
@@ -253,7 +254,7 @@ export function taskAttention(projectId: string, runs: RunRecord[], now: number)
       items.push({ ...base, key: settledKey('task-failed', projectId, run), kind: 'task-failed', since: finished });
     } else if (run.status === 'review' && unseenSince(run, finished)) {
       items.push({ ...base, key: settledKey('task-review', projectId, run), kind: 'task-review', since: finished });
-    } else if (run.status === 'done' && unseenSince(run, finished) && now - Date.parse(finished ?? '') < RECENT_FAILURE_MS) {
+    } else if (run.status === 'done' && run.quietSettledAt === undefined && unseenSince(run, finished) && now - Date.parse(finished ?? '') < RECENT_FAILURE_MS) {
       items.push({ ...base, key: settledKey('task-finished', projectId, run), kind: 'task-finished', since: finished });
     } else if (run.status === 'running' && now - Date.parse(lastActivityAt(run)) > STALLED_MS) {
       const since = lastActivityAt(run);
@@ -281,14 +282,19 @@ export interface TaskEvent {
  * else the dispatch Guard's. `asks` is read defensively: older records have none.
  */
 export function openTaskAskId(run: RunRecord): string | undefined {
+  const open = openTaskAsk(run);
+  return open ? open.cardId ?? open.requestId : run.dispatch?.pendingAsk?.requestId;
+}
+
+/** The newest open `RunRecord.asks` entry: the question card a waiting task is parked on. */
+export function openTaskAsk(run: RunRecord): TaskAskRecord | undefined {
   const asks = (run as { asks?: unknown }).asks;
-  if (Array.isArray(asks)) {
-    for (let index = asks.length - 1; index >= 0; index -= 1) {
-      const parsed = taskAskRecordSchema.safeParse(asks[index]);
-      if (parsed.success && !parsed.data.closed) return parsed.data.cardId ?? parsed.data.requestId;
-    }
+  if (!Array.isArray(asks)) return undefined;
+  for (let index = asks.length - 1; index >= 0; index -= 1) {
+    const parsed = taskAskRecordSchema.safeParse(asks[index]);
+    if (parsed.success && !parsed.data.closed) return parsed.data;
   }
-  return run.dispatch?.pendingAsk?.requestId;
+  return undefined;
 }
 
 /** Pure, so the live listener, the boot sweep and the watch agree on what one event is. */
@@ -307,7 +313,8 @@ export function taskEventOf(projectId: string, run: RunRecord): TaskEvent | unde
   // `review → done` keeps `finishedAt`: one success, reported once.
   const success = [settledKey('task-review', projectId, run), settledKey('task-finished', projectId, run)];
   if (run.status === 'review') return event('review', 'success', success);
-  if (run.status === 'done') return event('done', 'success', success);
+  // cezar settling a wait nobody answered is housekeeping, as an idle close is: no card, no turn.
+  if (run.status === 'done') return run.quietSettledAt !== undefined ? undefined : event('done', 'success', success);
   if (run.status === 'failed') return idleClosedFailure(run) ? undefined : event('failed', 'failed', [settledKey('task-failed', projectId, run)]);
   if (run.status === 'cancelled') return event('cancelled', 'cancelled', []);
   return undefined;

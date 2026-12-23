@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path';
 import { agentAccountsPath } from '../paths.ts';
 import type { Hono } from 'hono';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { resetLowDiskRetriesOnUserTurn } from '../runs/disk-guard.ts';
 import { RunStore } from '../runs/store.ts';
 import type { RunManager } from '../workflows/run.ts';
 import { apiRequest } from './loopback-request.testkit.ts';
@@ -13,6 +14,7 @@ import {
   ATTACHMENT_UPLOAD_MISSING,
   MAX_ATTACHMENTS_PER_MESSAGE,
   MAX_ATTACHMENTS_TOTAL_BASE64,
+  MANAGER_TURN_TOKEN_HEADER,
 } from '@open-mercato/cezar-contract';
 
 /**
@@ -34,6 +36,7 @@ describe('POST /api/v1/runs/:id/continue override', () => {
     reasoningEffort?: string;
     agentProfile?: string;
     freshContext?: boolean;
+    userTurn?: boolean;
   };
   let captured: { id: string; opts: ContinueOpts } | undefined;
   let calls: number;
@@ -64,6 +67,9 @@ describe('POST /api/v1/runs/:id/continue override', () => {
         calls += 1;
         if (refuse) return { ok: false, error: refuse };
         captured = { id, opts };
+        // RunManager's own rule for the low-disk retry cap, applied to the run the route continued.
+        // These route tests only prove the flag is set; RunManager acting on it is in low-disk-retry.test.ts.
+        resetLowDiskRetriesOnUserTurn(store, id, opts.userTurn);
         return { ok: true };
       },
     } as unknown as RunManager;
@@ -77,6 +83,34 @@ describe('POST /api/v1/runs/:id/continue override', () => {
     else process.env.CEZ_DRY_RUN = savedDryRun;
     if (savedHome === undefined) delete process.env.CEZ_HOME;
     else process.env.CEZ_HOME = savedHome;
+  });
+
+  describe('low-disk retry cap (userTurn)', () => {
+    const continueWith = (headers: Record<string, string>) =>
+      apiRequest(app, `/api/v1/runs/${runId}/continue`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', ...headers },
+        body: JSON.stringify({ text: 'carry on' }),
+      });
+
+    it.each([
+      ['the manager turn token', { [MANAGER_TURN_TOKEN_HEADER]: 'turn-token' }],
+      ['the manager-agent header', { 'x-cezar-manager-agent': 'agent-token' }],
+    ])('a Continue with %s keeps lowDiskRetries', async (_name, headers) => {
+      store.updateRun(runId, { lowDiskRetries: 1 });
+      const res = await continueWith(headers);
+      expect(res.status).toBe(200);
+      expect(captured?.opts.userTurn).toBeUndefined();
+      expect(store.getRun(runId)?.lowDiskRetries).toBe(1);
+    });
+
+    it('a Continue without a manager header resets lowDiskRetries', async () => {
+      store.updateRun(runId, { lowDiskRetries: 1 });
+      const res = await continueWith({});
+      expect(res.status).toBe(200);
+      expect(captured?.opts.userTurn).toBe(true);
+      expect(store.getRun(runId)?.lowDiskRetries).toBeUndefined();
+    });
   });
 
   /** One stored Claude login beside the discovered account. */

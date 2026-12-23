@@ -91,6 +91,8 @@ describe('automations gate (#801, default-on since spec 2026-09-14)', () => {
       ['POST /automations/:id/pause', `/api/v1/automations/${id}/pause`, json({ revision: 1 })],
       ['POST /automations/:id/check', `/api/v1/automations/${id}/check`, json({ mode: 'preview' })],
       ['GET /automations/:id/work', `/api/v1/automations/${id}/work`],
+      ['GET /automations/:id/script', `/api/v1/automations/${id}/script`],
+      ['POST /automations/prepare/try', '/api/v1/automations/prepare/try', json({ prepare: { run: 'true' } })],
       ['POST /automations/:id/cancel-queued', `/api/v1/automations/${id}/cancel-queued`, { method: 'POST' }],
       ['GET /automation-log', '/api/v1/automation-log'],
       ['POST /automation-log/:receiptId/retry', '/api/v1/automation-log/no-such-receipt/retry', { method: 'POST' }],
@@ -123,6 +125,18 @@ describe('automations gate (#801, default-on since spec 2026-09-14)', () => {
       const res = await apiRequest(app(), '/api/v1/p/default/automations');
       expect(res.status).toBe(409);
       expect(((await res.json()) as { error: string }).error).toContain('CEZ_AUTOMATIONS');
+    });
+
+    it('gates both scoped prepare routes before validation or lookup', async () => {
+      const server = app();
+      const prefix = '/api/v1/p/default/automations';
+      for (const response of [
+        await apiRequest(server, `${prefix}/prepare/try`, json({})),
+        await apiRequest(server, `${prefix}/missing/script`),
+      ]) {
+        expect(response.status).toBe(409);
+        expect(await response.json()).toMatchObject({ error: expect.stringContaining('CEZ_AUTOMATIONS') });
+      }
     });
 
     it('hides definitions without destroying them — flipping the flag brings them back', async () => {

@@ -1,4 +1,4 @@
-import { isQuickTasksGoal, QUICK_TASKS_GOAL, type GoalSummary, type ManagerMessage } from '@open-mercato/cezar-api-client'
+import type { GoalSummary, ManagerMessage } from '@open-mercato/cezar-api-client'
 
 import { landingText } from './landing'
 
@@ -42,11 +42,14 @@ export function outcomesOf(message: Extract<ManagerMessage, { kind: 'user' }>, m
   const cards = messages
     .filter((candidate): candidate is GoalProposalCard => isGoalProposal(candidate) && candidate.action.sourceMessageId === message.id)
     .sort((a, b) => (a.action.segment ?? 0) - (b.action.segment ?? 0))
-  const next = messages.find((candidate) => candidate.seq > message.seq && (candidate.kind === 'user' || candidate.kind === 'assistant'))
+  const explicitReply = messages.some((candidate) => candidate.kind === 'assistant' && candidate.replyTo?.includes(message.id))
+  const next = messages.find((candidate) => candidate.seq > message.seq && (
+    candidate.kind === 'user' || (candidate.kind === 'assistant' && !candidate.resumeAt && !candidate.usageLimit && !candidate.cutOff)
+  ))
   // The manager's turn filed the work (item-a7bf0f): say where, linked, as an approved proposal does.
   const answered = message.landed
     ? [{ state: 'done' as const, text: landingText(message.landed), goalId: message.landed.goalId, ...(message.landed.task ? { task: message.landed.task } : {}) }]
-    : next?.kind === 'assistant' && !next.streaming
+    : explicitReply || (next?.kind === 'assistant' && !next.streaming && !next.error && !next.stopped && !next.replyTo)
       ? [{ state: 'done' as const, text: 'Answered', ...(message.aboutGoalId ? { goalId: message.aboutGoalId } : {}) }]
       : []
   if (cards.length === 0) return answered
@@ -65,21 +68,17 @@ export function movedOutcome(outcome: Outcome, goals: readonly MoveGoal[] | unde
   const { projectId, runId } = outcome.task
   const now = goals.find((goal) => goal.taskRefs.some((ref) => ref.projectId === projectId && ref.runId === runId))
   if (!now || now.id === outcome.goalId) return outcome
-  return { ...outcome, text: isQuickTasksGoal(now) ? 'Moved to Quick tasks' : `Moved to “${now.title}”`, goalId: now.id }
+  return { ...outcome, text: `Moved to “${now.title}”`, goalId: now.id }
 }
 
-/** One place Move can send a task: another open goal of the workspace, Quick tasks, or a new goal. */
-export type MoveTarget = { kind: 'goal'; goalId: string; title: string } | { kind: 'quick-tasks'; goalId: string } | { kind: 'new-goal' }
+/** One place Move can send a task: another open goal of the workspace, or a new goal. */
+export type MoveTarget = { kind: 'goal'; goalId: string; title: string } | { kind: 'new-goal' }
 
-/** The Move menu: the workspace's other open goals, then Quick tasks unless it is there, then a new goal. */
+/** The Move menu: the workspace's other open goals, then a new goal. */
 export function moveTargets(goals: readonly MoveGoal[], currentGoalId: string | undefined): MoveTarget[] {
   const open = goals.filter((goal) => goal.status !== 'done' && goal.id !== currentGoalId)
-  const inQuick = goals.some((goal) => goal.id === currentGoalId && isQuickTasksGoal(goal))
-  // An older Quick tasks keeps its own id; none yet, the server makes the pinned one on the move.
-  const quick = goals.find((goal) => isQuickTasksGoal(goal) && goal.status !== 'done') ?? goals.find(isQuickTasksGoal)
   return [
-    ...open.filter((goal) => !isQuickTasksGoal(goal)).map((goal) => ({ kind: 'goal' as const, goalId: goal.id, title: goal.title })),
-    ...(inQuick ? [] : [{ kind: 'quick-tasks' as const, goalId: quick?.id ?? QUICK_TASKS_GOAL.id }]),
+    ...open.map((goal) => ({ kind: 'goal' as const, goalId: goal.id, title: goal.title })),
     { kind: 'new-goal' },
   ]
 }

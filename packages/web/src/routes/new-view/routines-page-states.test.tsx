@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { MemoryRouter } from 'react-router'
+import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { ManagerSummary } from '@open-mercato/cezar-api-client'
@@ -70,6 +70,17 @@ describe('routines page states', () => {
     const picker = screen.getByRole('combobox', { name: 'How “Daily notes brief” reports' })
     expect(open.contains(picker)).toBe(false)
     expect(picker.closest('[role="button"]')).toBeNull()
+  })
+
+  it('clears the previous action when opening a different routine sheet', () => {
+    function Search() { return <output>{useLocation().search}</output> }
+    page.data = { ...base, routines: [routine] }
+    render(<MemoryRouter initialEntries={['/ws/m1/routines?routine=new&goal=sample&action=script&other=keep']}>
+      <RoutinesPage workspace={workspace} /><Search />
+    </MemoryRouter>)
+    fireEvent.click(screen.getByRole('button', { name: 'Open “Daily notes brief”' }))
+    const params = new URLSearchParams(screen.getByRole('status').textContent ?? '')
+    expect([...params.entries()]).toEqual([['routine', routine.id], ['other', 'keep']])
   })
 
   it('summarizes results by goal and links each result once alongside the run and error totals', () => {
