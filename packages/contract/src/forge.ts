@@ -9,7 +9,8 @@ const FORGES = {
 export type ForgeKind = keyof typeof FORGES;
 export type ForgeTerms = (typeof FORGES)[ForgeKind]['terms'];
 
-export function forgeTerms(kind: ForgeKind): ForgeTerms {
+/** `undefined` for a kind this build does not know, which a newer server can still send. */
+export function forgeTerms(kind: ForgeKind): ForgeTerms | undefined {
   return FORGES[kind]?.terms;
 }
 
@@ -17,7 +18,10 @@ export function forgeTerms(kind: ForgeKind): ForgeTerms {
 export const CHANGE_PATH = String.raw`\/${FORGES.github.change}\/`;
 export const ISSUE_PATH = String.raw`\/${FORGES.github.issue}\/`;
 
-/** Regex source of a link on the public host. Groups: repository URL, path word (`isChangePathWord`), number. */
+/**
+ * Regex source of a link on the public host. Groups: repository URL, path word (`isChangePathWord`), number.
+ * TODO(GitLab phase 3): chat chips must accept the project's own host (GitHub Enterprise, GitLab), not github.com alone.
+ */
 export const FORGE_LINK = String.raw`(https:\/\/${FORGES.github.host.replace('.', String.raw`\.`)}\/[^\s/]+\/[^\s/]+)\/(${FORGES.github.change}|${FORGES.github.issue})\/(\d+)`;
 export const isChangePathWord = (word: string | undefined): boolean => word === FORGES.github.change;
 

@@ -1,6 +1,6 @@
 import type { WorkflowCapabilities } from '@open-mercato/cezar-contract';
 import type { AgentBackend } from '../core/agent-runner.ts';
-import { TASK_READ_PREFIXES } from '../server/forge/agent-tools.ts';
+import { TASK_READ_PREFIXES } from '../core/agent-tools.ts';
 import type { GraphNode } from './graph.ts';
 import { DEFAULT_ALLOWED_TOOLS, stepKind, type WorkflowDef, type WorkflowStepDef } from './types.ts';
 

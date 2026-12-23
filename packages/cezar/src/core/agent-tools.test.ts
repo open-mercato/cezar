@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
-import { CODEX_READ_PREFIXES } from '../../core/codex-restricted-policy.ts';
-import { MANAGER_BASH_ALLOWLIST, MANAGER_BASH_DENIED } from '../../managers/bash-policy.ts';
-import { READ_ONLY_BASH_PREFIXES } from '../../workflows/capabilities.ts';
+import { CODEX_READ_PREFIXES } from './codex-restricted-policy.ts';
+import { MANAGER_BASH_ALLOWLIST, MANAGER_BASH_DENIED } from '../managers/bash-policy.ts';
+import { READ_ONLY_BASH_PREFIXES } from '../workflows/capabilities.ts';
 
 /** A widened grant is a security change, so the lists are pinned word for word. */
 it('grants a read-only task step exactly these prefixes, on Claude and Codex alike', () => {

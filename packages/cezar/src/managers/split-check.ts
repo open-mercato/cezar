@@ -1,8 +1,8 @@
-import { CHANGE_PATH } from '@open-mercato/cezar-contract';
 /**
  * The cheap first pass before a goal manager suggests a split (AI-SORTING.md §3): topic words, no
  * model call. Only when it flags something does the goal turn hear the split guidance.
  */
+import { CHANGE_PATH } from '@open-mercato/cezar-contract';
 
 /** Words that say nothing about a topic: filler, and activity words (review, fix, test, QA, retry, rebase, merge, findings…). */
 const STOP = new Set([
@@ -26,7 +26,7 @@ const STOP = new Set([
 const SEPARATE_LEAD = /^\s*(also|separately|and also|btw|by the way|another thing|unrelated)\b/i;
 
 const CHANGE_IN_TEXT = new RegExp(String.raw`${CHANGE_PATH}(\d+)`, 'i');
-const CHANGES_IN_TEXT = new RegExp(CHANGE_IN_TEXT.source, 'gi');
+const CHANGES_IN_TEXT = new RegExp(String.raw`${CHANGE_PATH}\d+`, 'gi');
 
 /** Pull request number referenced in text (`[[pr:p/123]]`, `/pull/123`, `PR #123`, `#123`, or leading `123:`). */
 export function extractPrNumber(text: string): number | undefined {

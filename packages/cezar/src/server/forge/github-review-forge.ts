@@ -67,11 +67,13 @@ const toComment = (comment: z.infer<typeof publishedComment>) => ({
 export function createGithubReviewForge(
   request: GithubReviewRequest, retryRead: <T>(run: () => Promise<T>) => Promise<T>,
 ): ReviewForge {
+  const terms = forgeTerms('github');
+  if (!terms) throw new Error('This build has no GitHub wording.');
   const get = async (host: string, endpoint: string): Promise<unknown> =>
     JSON.parse(await retryRead(() => request(host, 'GET', endpoint)));
 
   return {
-    terms: forgeTerms('github'),
+    terms,
     reviewUrl: (prUrl, id) => `${prUrl}#pullrequestreview-${id}`,
 
     async pullRequest(target) {

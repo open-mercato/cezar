@@ -7,8 +7,8 @@
 import { existsSync } from 'node:fs';
 import { dirname, extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { GITHUB_AGENT_TOOLS } from '../core/agent-tools.ts';
 import { tokenizePlainShell as tokenizeManagerBash } from '../core/plain-shell.ts';
-import { GITHUB_AGENT_TOOLS } from '../server/forge/agent-tools.ts';
 import type { BrokeredShellPlan } from '../core/agent-runner.ts';
 
 export { tokenizeManagerBash };

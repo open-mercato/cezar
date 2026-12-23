@@ -19,6 +19,7 @@ it.each([
   [`${repo}/pull/12`, 12], [`${repo}/pull/12/files`, 12], [`${repo}/pull/12#discussion_r1`, 12], [`${repo}/pull/12?w=1`, 12],
   ['https://gitlab.example/acme/demo/-/merge_requests/7', 7],
   [`${repo}/issues/12`, undefined], [`${repo}/pull/12abc`, undefined], [`${repo}/pull/0`, undefined], [undefined, undefined],
+  [`${repo}/pull/${'1'.repeat(20)}`, undefined], [`${repo}/pull/`, undefined], [`${repo}/pull`, undefined],
 ])('reads the number of %s', (url, number) => {
   expect(changeUrlNumber(url)).toBe(number);
 });

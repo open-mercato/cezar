@@ -1,4 +1,3 @@
-import { CHANGE_PATH, ISSUE_PATH } from '@open-mercato/cezar-contract';
 /**
  * PR/issue-number extraction from a task prompt (spec 2026-07-17-task-auto-naming,
  * step 0): the always-available programmatic layer under the LLM namer. Pure and
@@ -6,6 +5,7 @@ import { CHANGE_PATH, ISSUE_PATH } from '@open-mercato/cezar-contract';
  * heuristic title and cross-checks the namer's structured output (the regex wins
  * every disagreement).
  */
+import { CHANGE_PATH, ISSUE_PATH } from '@open-mercato/cezar-contract';
 
 export interface TaskRefs {
   prNumber?: number;
