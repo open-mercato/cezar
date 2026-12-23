@@ -55,9 +55,10 @@ export function prFramedQuestions<Q extends ManagerAsk['questions'][number]>(que
     .find((match) => Number(match[2]) === number)?.[1]
   const project = projectId ?? chipProject
   const pr = project ? `[[pr:${project}/${number}]]` : `pull request ${number}`
-  // Only the first question carries the PR sentence; the others keep their own words.
+  // Only the first question carries the PR sentence; the others keep their own words. Every header
+  // stays the card's own: the answer reads back as `Header: pick`, and it must match the card.
   return questions.map((question, index) => index === 0
-    ? { ...question, header: 'PR review', question: `No review drafts exist for ${pr} yet. What should happen with its review?` }
+    ? { ...question, question: `No review drafts are attached for ${pr}. What should happen with its review?` }
     : question)
 }
 
@@ -308,10 +309,12 @@ export function useDraftsRequest({ decisionId, askedSince, ask }: {
 /**
  * Show stored drafts or offer an explicit resend and report its progress.
  */
-export function DraftsMissing({ phase, task, error, onRequest }: {
+export function DraftsMissing({ phase, task, error, ambiguous = false, onRequest }: {
   phase: DraftsState
   task: TaskRef | undefined
   error?: string | undefined
+  /** The server's lookup gave up (the PR number matches several repositories, or too many reviews). */
+  ambiguous?: boolean
   onRequest: () => unknown
 }) {
   const [busy, setBusy] = useState(false)
@@ -325,7 +328,11 @@ export function DraftsMissing({ phase, task, error, onRequest }: {
         ? <>{chip} stopped without sending them.</>
         : phase === 'stalled'
           ? <>No drafts came back yet.</>
-          : <>No review drafts exist yet, so nothing can be posted.</>
+          : task
+            ? <>This card doesn’t carry {chip}’s drafts, so nothing can be posted yet.</>
+            : ambiguous
+              ? <>cezar can’t tell which review’s drafts this card means: its PR number matches several repositories or reviews.</>
+              : <>No review drafts exist for this card’s PR yet, so nothing can be posted.</>
   return (
     <div data-slot="drafts-missing" data-state={error !== undefined ? 'failed' : phase} className="mb-2.5 flex flex-wrap items-start gap-x-2 gap-y-1.5 text-ui text-muted-foreground" aria-live="polite">
       {pending
@@ -344,7 +351,7 @@ export function DraftsMissing({ phase, task, error, onRequest }: {
             void Promise.resolve(onRequest()).finally(() => setBusy(false))
           }}
         >
-          {busy ? 'Asking…' : task ? 'Ask the task to resend' : 'Ask for a review'}
+          {busy ? 'Asking…' : task ? 'Ask the task to resend' : ambiguous ? 'Ask which review' : 'Ask for a review'}
         </Button>
       )}
     </div>

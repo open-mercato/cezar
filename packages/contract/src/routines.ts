@@ -25,6 +25,8 @@ export const routineOutcomeSchema = z.enum([
   'failed',
   'running',
   'queued',
+  /** Its task is parked mid-run: its manager has it, or a card asks the user (`waitingOn`). */
+  'waiting',
 ]);
 export type RoutineOutcome = z.infer<typeof routineOutcomeSchema>;
 
@@ -34,8 +36,9 @@ export function routineOutcomeOfTask(run: TaskStateInput): RoutineOutcome {
     case 'queued':
       return 'queued';
     case 'in_progress':
-    case 'waiting_on_you':
       return 'running';
+    case 'waiting_on_you':
+      return 'waiting';
     case 'done':
     case 'closed_after_inactivity':
       return 'done';
@@ -164,6 +167,8 @@ export const routineRunSchema = z.object({
   queueWaitReason: queueWaitReasonSchema.optional(),
   /** Tokens the run used, the tasks a job turn started included; absent when none were recorded. */
   tokensUsed: z.number().int().min(0).optional(),
+  /** A waiting run: `you` only while an open chat card about its task asks the user; else its manager has it (its own ask included). */
+  waitingOn: z.enum(['manager', 'you']).optional(),
 });
 export type RoutineRun = z.infer<typeof routineRunSchema>;
 
@@ -186,6 +191,7 @@ export const routineWeekStatsSchema = z.object({
   failed: z.number().int().min(0),
   running: z.number().int().min(0),
   queued: z.number().int().min(0),
+  waiting: z.number().int().min(0),
   /** Unique results recorded during the week, including those outside the visible run list. */
   results: z.array(routineResultSchema).optional(),
 });

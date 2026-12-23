@@ -1,7 +1,10 @@
 import { createHmac } from 'node:crypto';
 import { Hono } from 'hono';
 import { describe, expect, it, vi } from 'vitest';
-import { MANAGER_TURN_TOKEN_HEADER, goalReviewReceiptInputSchema, type GoalReviewReceiptInput } from '@open-mercato/cezar-contract';
+import {
+  MANAGER_TURN_TOKEN_HEADER, REVIEW_FORGE_UNREACHABLE, REVIEW_NOT_DIRECT, REVIEW_PREVIEW_ONLY, REVIEW_QUEUE_EXPIRED,
+  goalReviewReceiptInputSchema, type GoalReviewReceiptInput,
+} from '@open-mercato/cezar-contract';
 import type { ApprovedReview } from '../managers/review-publish-receipts.ts';
 import { runInRelayScope } from '../relay/scope.ts';
 import { createReviewApproval, FORGE_QUEUED_AT_HEADER, proveDesktopReviewListener, reviewActionTarget, reviewApprovalError } from './review-approval.ts';
@@ -22,7 +25,7 @@ const hostedOrigin = 'https://cockpit.fixture.invalid';
 const desktopSecret = 'a'.repeat(64);
 const ingressSecret = 'b'.repeat(64);
 const previewSecret = 'e'.repeat(64);
-const unverified = 'Your computer is unavailable to publish this review. Your selection is still on this card.';
+const unverified = REVIEW_FORGE_UNREACHABLE;
 const browserHeaders = (origin: string) => ({ origin, 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors' });
 const managerHeaders = [MANAGER_TURN_TOKEN_HEADER, 'x-cezar-manager-agent'];
 const submit = { operation: 'submit', answer: approved.answer } as const;
@@ -88,12 +91,15 @@ describe('review approval principal', () => {
     expect(post).not.toHaveBeenCalled();
   });
 
-  it.each([localOrigin, hostedOrigin])('refuses browser metadata without an eligible transport at %s', async (origin) => {
+  it.each([
+    [localOrigin, REVIEW_NOT_DIRECT],
+    [hostedOrigin, REVIEW_FORGE_UNREACHABLE],
+  ])('refuses browser metadata without an eligible transport at %s, naming why', async (origin, reason) => {
     const { post, mutate, read, confirm } = fixture(origin);
     expect((await read()).headers.get('set-cookie')).toBeNull();
     const response = await confirm(browserHeaders(origin));
     expect(response.status).toBe(403);
-    expect(await response.json()).toEqual({ error: unverified });
+    expect(await response.json()).toEqual({ error: reason });
     expect(response.headers.get('set-cookie')).toBeNull();
     expect((await confirm(browserHeaders(origin), { operation: 'retry', attemptId: approved.receipt.attemptId })).status).toBe(403);
     expect(mutate).not.toHaveBeenCalled();
@@ -165,6 +171,27 @@ describe('review approval principal', () => {
     expect((await confirm({ ...attested, [MANAGER_TURN_TOKEN_HEADER]: 'fixture-agent' }, submit, socket)).status).toBe(403);
     expect((await confirm(attested, submit, socket)).status).toBe(200);
     expect(post).toHaveBeenCalledExactlyOnceWith(approved);
+  });
+
+  it('accepts a desktop signature over an encoded task card id and hands the route the decoded id', async () => {
+    // A card made from a task's question: its id carries `/` and `:`, so the cockpit percent-encodes it.
+    const cardId = 'task-report:project-a/run-1:asked:2026-01-01T00:00:00.000Z';
+    const path = `/api/v1/workspace/managers/manager-1/goals/goal-1/review-receipts/${encodeURIComponent(cardId)}`;
+    expect(path).toContain('%2F');
+    expect(path).toContain('%3A');
+    const approval = createReviewApproval(() => false, (_c, value) => value === localOrigin, { desktopSecret });
+    const seen: { path: string; messageId: string; authorized: boolean }[] = [];
+    const app = new Hono().post('/api/v1/workspace/managers/:id/goals/:goalId/review-receipts/:messageId', async (c) => {
+      const lease = await approval.authority(c);
+      seen.push({ path: c.req.path, messageId: c.req.param('messageId'), authorized: lease !== undefined && !reviewApprovalError(lease, submit) });
+      return c.json({ ok: true });
+    });
+    const body = JSON.stringify(submit);
+    // The shell signs the pathname the cockpit hands it (review_approval.rs), unchanged.
+    const signature = createHmac('sha256', desktopSecret).update(`review-receipt\n${path}\n${body}`).digest('hex');
+    const response = await app.request(path, { method: 'POST', body, headers: { origin: localOrigin, 'x-cezar-desktop-review': signature } });
+    expect(response.status).toBe(200);
+    expect(seen).toEqual([{ path, messageId: cardId, authorized: true }]);
   });
 
   it('keeps hosted and forwarded requests from using loopback browser authority', async () => {
@@ -266,6 +293,18 @@ describe('hosted cockpit acting with its own GitHub credentials', () => {
     const refused = fixture(hostedOrigin, { hostedForge: reaches(false) });
     expect(await (await paired(() => refused.confirm({}, shown))).json()).toEqual({ error: unverified });
     expect(refused.post).not.toHaveBeenCalled();
+  });
+
+  it('names the refusal: a local trial, and a hosted queued approval that expired', async () => {
+    const localSocket = { localAddress: '127.0.0.1', remoteAddress: '127.0.0.1', localPort: 5050 };
+    const trial = fixture(localOrigin, { previewSecret, previewOnly: () => true });
+    const response = await trial.confirm({ ...browserHeaders(localOrigin), host: '127.0.0.1:5050' }, shown, localSocket);
+    expect(await response.json()).toEqual({ error: REVIEW_PREVIEW_ONLY });
+    const hosted = fixture(hostedOrigin, { hostedForge: reaches(true) });
+    const stale = { [FORGE_QUEUED_AT_HEADER]: String(Date.now() - 3_600_000) };
+    expect(await (await paired(() => hosted.confirm(stale, shown))).json()).toEqual({ error: REVIEW_QUEUE_EXPIRED });
+    expect(trial.post).not.toHaveBeenCalled();
+    expect(hosted.post).not.toHaveBeenCalled();
   });
 
   it('still refuses cross-site, mismatched-origin and manager requests on a hosted cockpit', async () => {

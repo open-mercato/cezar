@@ -47,7 +47,7 @@ import { fallbackEveryMinutes } from '@/lib/schedule-builder'
 // ---- the shape the page reads ------------------------------------------------------------------
 
 /** One run's plain state (prototype `OST`). */
-export type RoutineRunState = 'done' | 'nothing' | 'cancelled' | 'failed' | 'running' | 'queued'
+export type RoutineRunState = 'done' | 'nothing' | 'cancelled' | 'failed' | 'running' | 'queued' | 'waiting'
 
 /** Where a run's result went, and how to open it (prototype `runDest`, scenario `run-dest`). */
 export interface RunDestination {
@@ -99,6 +99,8 @@ export interface RoutineRun {
   queueWaitReason?: QueueWaitReason
   /** Tokens it used, the tasks a job turn started included. */
   tokens?: number
+  /** A waiting run: `you` only while a card asks the user about its task; else its manager has it. */
+  waitingOn?: 'manager' | 'you'
 }
 
 /** How a run reports: after every run, only on failure, or never (prototype `JREP`). */
@@ -279,6 +281,7 @@ const RUN_TEXT: Record<RoutineRunState, string> = {
   failed: 'Failed',
   running: 'Running',
   queued: 'Queued',
+  waiting: 'With manager',
 }
 
 const REPORT: Record<ReadModelRoutine['reportMode'], RoutineReport> = { every: 'every', failure: 'fail', silent: 'silent' }
@@ -403,6 +406,7 @@ function runOf(run: ReadModelRoutine['runs'][number], workspaceId: string): Rout
     ...(run.fire ? { fire: run.fire } : {}),
     ...(state === 'queued' && run.queueWaitReason ? { queueWaitReason: run.queueWaitReason } : {}),
     ...(run.tokensUsed ? { tokens: run.tokensUsed } : {}),
+    ...(state === 'waiting' ? { waitingOn: run.waitingOn ?? 'manager' } : {}),
   }
 }
 
@@ -470,7 +474,8 @@ export function useWorkspaceRoutines(workspace: ManagerSummary | undefined): Wor
       // A move still saving wins over any refetch, so the row cannot come back with an open picker.
       return moves.has(routine.id) ? { ...read, goalId: moves.get(routine.id)!, goalMove: { goalId: moves.get(routine.id)! } } : read
     }) : []),
-    [query.data, workspace, names, moves],
+    // dataUpdatedAt: a timed re-read with unchanged data still repaints a slot that came due.
+    [query.data, query.dataUpdatedAt, workspace, names, moves],
   )
   const pastRoutines = useMemo(
     () => (workspace ? (query.data?.pastRoutines ?? []).map((past): PastRoutine => ({

@@ -7,10 +7,11 @@ import type { RoutineScriptImprovement, RoutineScriptRun, RoutineScriptsResponse
 
 import { createQueryClient } from '@/api/query-client'
 import {
-  discardRoutineScriptChange, getRoutineScriptImprovements, getRoutineScriptRuns, getRoutineScripts, improveRoutineScript, keepRoutineScriptChange, runRoutineScript,
+  discardRoutineScriptChange, getRoutineScriptImprovements, getRoutineScriptRuns, getRoutineScripts, improveRoutineScript, keepRoutineScriptChange, runRoutineScript, switchRoutineScriptAgent,
+  useRoutineScriptAgentChoices,
 } from '@/api/routine-scripts'
 
-import { runHeadline, runItems, ScriptRunCard } from './routine-script-run'
+import { resetTime, runHeadline, runItems, ScriptImprovePanel, ScriptRunCard } from './routine-script-run'
 import { lastRunLabel, ScriptEditor, ScriptsPage } from './routine-scripts-ui'
 
 // The hooks call their fetchers inside the module, so they are rebuilt here over the mocked fetchers.
@@ -30,6 +31,11 @@ vi.mock('@/api/routine-scripts', async (importOriginal) => {
     improveRoutineScript: vi.fn(async () => ({ taskId: 'task-1' })),
     keepRoutineScriptChange: vi.fn(async () => ({ ok: true })),
     discardRoutineScriptChange: vi.fn(async () => ({ ok: true })),
+    switchRoutineScriptAgent: vi.fn(async () => ({ summary: 'Switched' })),
+    useRoutineScriptAgentChoices: vi.fn((_project: string, _automationId?: string, automatic = true) => useQuery({ queryKey: ['agents', automatic], queryFn: async () => ({
+      automatic: { runner: 'claude', agentProfile: 'default', label: 'default account', model: 'sample-model' },
+      limits: [{ runner: 'claude', agentProfile: 'default', until: new Date(Date.now() + 3_600_000).toISOString() }],
+    }) })),
     useRoutineScriptFile: (projectId: string | undefined, path: string | undefined, _sha?: string, enabled = true) =>
       useQuery({ queryKey: ['file', projectId, path], queryFn: () => getRoutineScriptFile(projectId!, path!), enabled: enabled && !!path }),
     useRoutineScriptRuns: (projectId: string | undefined, path: string | undefined, enabled = true) =>
@@ -38,6 +44,12 @@ vi.mock('@/api/routine-scripts', async (importOriginal) => {
       useQuery({ queryKey: actual.scriptRunKeys.improvements(projectId ?? ''), queryFn: () => getRoutineScriptImprovements(), enabled }),
   }
 })
+// Two connected agents, so the agent pickers offer a choice.
+vi.mock('@/lib/provider-status', async (importOriginal) => ({ ...(await importOriginal<object>()), usableRunners: () => ['claude', 'codex'] }))
+vi.mock('@/api/queries', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  useProviderStatus: () => ({ data: { providers: [] }, isSuccess: true, isPending: false, isError: false }),
+}))
 vi.mock('@/components/ui/toaster', async (importOriginal) => ({ ...(await importOriginal<object>()), toast: vi.fn() }))
 
 beforeEach(() => {
@@ -160,5 +172,57 @@ describe('Scripts page: Run and Edit with agent', () => {
     fireEvent.change(editor, { target: { value: 'echo changed\n' } })
     fireEvent.click(screen.getByRole('button', { name: /Test run/ }))
     await waitFor(() => expect(runRoutineScript).toHaveBeenCalledWith('demo', { path: 'demo/check.sh', content: 'echo changed\n' }))
+  })
+})
+
+describe('Edit with agent: which agent runs it', () => {
+  it('shows a reset time with its day unless it is today', () => {
+    const now = new Date('2026-12-18T09:00:00')
+    expect(resetTime(new Date('2026-12-18T14:30:00').toISOString(), now)).not.toMatch(/Dec/)
+    expect(resetTime(new Date('2026-12-19T14:30:00').toISOString(), now)).toMatch(/Dec/)
+  })
+
+  it('labels the agent in the describe-a-change box, says what Automatic picks, and starts on a picked account', async () => {
+    vi.mocked(getRoutineScripts).mockResolvedValue(listing)
+    render(wrap(<ScriptsPage workspaceId="w1" projects={[{ id: 'demo', name: 'Demo' }]} />, '/?project=demo&script=demo%2Fcheck.sh'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit with agent' }))
+    const picker = document.querySelector('[data-slot="script-edit-agent-engine"]')!
+    expect(picker.textContent).toContain('Agent')
+    await waitFor(() => expect(picker.textContent).toContain('Automatic (claude · default) · sample-model'))
+    fireEvent.pointerDown(picker.querySelector('[data-slot="script-agent-pill"]')!)
+    expect((await screen.findByRole('menuitemradio', { name: /^claude · default/ })).textContent).toContain('Out of limits')
+    fireEvent.click(screen.getByRole('menuitemradio', { name: /codex · default/ }))
+    const box = screen.getByRole('textbox', { name: 'Describe a change' })
+    fireEvent.change(box, { target: { value: 'Skip drafts' } })
+    fireEvent.submit(box.closest('form')!)
+    await waitFor(() => expect(improveRoutineScript).toHaveBeenCalledWith('demo', expect.objectContaining({ request: 'Skip drafts', agent: { runner: 'codex', agentProfile: 'default' } })))
+  })
+
+  it('names the account that ran out of limits and switches it to another account', async () => {
+    render(wrap(<ScriptImprovePanel projectId="demo" onChangeFurther={() => {}}
+      improvement={improvement({ status: 'waiting', limitResetsAt: new Date(Date.now() + 3_600_000).toISOString(), agent: { runner: 'claude', agentProfile: 'default', model: 'sample-model' } })} />))
+    expect(screen.getByText('claude · default is out of limits')).toBeTruthy()
+    // A live round's picker has no Automatic row, so it asks only for the limits.
+    expect(vi.mocked(useRoutineScriptAgentChoices).mock.calls.every(([, , automatic]) => automatic === false)).toBe(true)
+    const pill = document.querySelector('[data-slot="script-improve-agent"] [data-slot="script-agent-pill"]')!
+    expect(pill.textContent).toContain('claude · default · sample-model')
+    fireEvent.pointerDown(pill)
+    fireEvent.click(await screen.findByRole('menuitemradio', { name: /codex · default/ }))
+    await waitFor(() => expect(switchRoutineScriptAgent).toHaveBeenCalledWith('demo', 'task-1', { runner: 'codex', agentProfile: 'default' }))
+  })
+
+  it('sends no switch for the account the round is already on, even when it names no account', async () => {
+    render(wrap(<ScriptImprovePanel projectId="demo" onChangeFurther={() => {}} improvement={improvement({ agent: { runner: 'claude' } })} />))
+    fireEvent.pointerDown(document.querySelector('[data-slot="script-agent-pill"]')!)
+    fireEvent.click(await screen.findByRole('menuitemradio', { name: /claude · default/ }))
+    await new Promise((done) => setTimeout(done, 20))
+    expect(switchRoutineScriptAgent).not.toHaveBeenCalled()
+  })
+
+  it('shows a passing retry neutrally, not as out of limits', () => {
+    render(wrap(<ScriptImprovePanel projectId="demo" onChangeFurther={() => {}}
+      improvement={improvement({ status: 'waiting', retryAt: new Date(Date.now() + 60_000).toISOString(), agent: { runner: 'claude' } })} />))
+    expect(screen.getByText('Retrying after a provider error')).toBeTruthy()
+    expect(screen.queryByText(/out of limits/)).toBeNull()
   })
 })

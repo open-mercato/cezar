@@ -100,7 +100,7 @@ import {
   workspaceLayoutsResponseSchema,
   workspaceLayoutsSchema,
 } from '@open-mercato/cezar-contract';
-import { describeAction, ensureManagerShim, ManagerEngine, MANAGER_INACTIVE, managerTaskRouting, type ManagerEngineDeps } from '../managers/engine.ts';
+import { describeAction, ensureManagerShim, ManagerEngine, MANAGER_INACTIVE, managerTaskRouting, taskAgentsOf, type ManagerEngineDeps } from '../managers/engine.ts';
 import { wireRoutineManager } from './routine-manager-wiring.ts';
 import { answerDecision, forYouActionLine, ForYouActionLog } from '../managers/for-you-history.ts';
 import { cachedColdRunsReader, type ManagerProjectSource } from '../managers/snapshot.ts';
@@ -420,7 +420,7 @@ import {
   repoFileQuerySchema,
   type DeleteDraftResponse,
 } from '@open-mercato/cezar-contract';
-import { setFallbackProviderCheck, toPastedContent, type PastedContent, type RunManager } from '../workflows/run.ts';
+import { setFallbackProviderCheck, toPastedContent, type PastedContent, type RunManager, type StartRunInput } from '../workflows/run.ts';
 import {
   foldedLength,
   imageChars,
@@ -11244,6 +11244,7 @@ export function createAppParts(deps: ServerDeps) {
     report: (input) => managerEngine.reportAutomationRun(input),
     goalOf: (projectId, automationId) => managerEngine.goalServing(projectId, automationId),
     reportGoal: (input) => managerEngine.reportGoalRoutineRun(input),
+    followWait: (managerId, projectId, run) => { managerEngine.followRoutineWait(managerId, projectId, run); },
     unlink: (automationId) => {
       try {
         const automation = project.automationStore.setReport(automationId, undefined);
@@ -12424,20 +12425,35 @@ export function createAppParts(deps: ServerDeps) {
   // resolve, and is the CORS-open discovery route — it must not sit behind the resolver.
   // One job's converter history by its newest turn: the Cost poll re-reads nothing until a new turn lands.
   const jobHistoryCache = new Map<string, { at: number; cost: ReturnType<typeof managerJobCostOf>; costAt: (atMs: number) => ReturnType<typeof managerJobCostOf>; turns: ConverterRunContext[]; recentAnswers: Array<{ at: string; text: string }> }>();
+  /** A picked agent for an Edit with agent task, admitted like the switch-agent route; without a model,
+   *  the one a workspace configured for that account (Manager settings), else the project's default. */
+  type PickedScriptAgent = { runner: RunnerId; agentProfile: string; model?: string; agentProfileAddedAt?: string; agentProfileIncarnation?: string };
+  const pickedScriptAgent = async (project: ProjectContext, agent: { runner: RunnerId; agentProfile?: string; model?: string }): Promise<PickedScriptAgent | { error: string }> => {
+    const account = await taskAdmissionProfile(project.root, agent.runner, agent.agentProfile);
+    if ('error' in account) return { error: account.error };
+    const blocked = await providerActionError([agent.runner], { repoRoot: project.root, profileFor: () => account.profile.id });
+    if (blocked) return { error: blocked };
+    const projectId = project === bootContext ? await resolveBootProject() : project.id;
+    const serving = managerStore.list().sort((a, b) => Number(b.projects === 'all' || b.projects.includes(projectId)) - Number(a.projects === 'all' || a.projects.includes(projectId)));
+    const configured = agentModelsLocked(project.root) ? undefined : serving.map((m) => taskAgentsOf(m)
+      ?.find((row) => row.runner === agent.runner && (row.agentProfile ?? DEFAULT_AGENT_ACCOUNT_ID) === account.profile.id)?.model).find(Boolean);
+    const model = agent.model ?? configured;
+    return { runner: agent.runner, agentProfile: account.profile.id, ...runAccountBinding(account.profile), ...(model ? { model } : {}) };
+  };
   /** The Cost converter's workflow, goal and agent: routed like a workspace task (`resolveAutomationAgent`) on
    *  the workspace that owns the routine, else one that lists its project, else any workspace — never one
    *  pinned account while a workspace lists several. */
-  const routeConverter = async (project: ProjectContext, automation: AutomationDefinition, job?: { managerId: string; goalId?: string }) => {
+  const routeConverter = async (project: ProjectContext, automation: Pick<AutomationDefinition, 'id' | 'report'> | undefined, job?: { managerId: string; goalId?: string }) => {
     const { workflows } = await loadWorkflows(project.root);
     const workflow = workflows.find((w) => w.name === 'quick-task') ?? workflows[0];
     if (!workflow) throw new Error('No workflow available to run the converter task.');
     const projectId = project === bootContext ? await resolveBootProject() : project.id;
     // Goals name the boot project by its real id, never the `default` alias.
-    const rid = routineIdOf({ kind: 'automation', projectId, automationId: automation.id });
+    const rid = automation ? routineIdOf({ kind: 'automation', projectId, automationId: automation.id }) : undefined;
     const managers = managerStore.list();
     const jobManager = job ? managerStore.get(job.managerId) : undefined;
     let goalLink: { managerId: string; goalId: string } | undefined = job?.goalId && jobManager ? { managerId: job.managerId, goalId: job.goalId } : undefined;
-    for (const m of goalLink || jobManager ? [] : managers) {
+    for (const m of goalLink || jobManager || !rid ? [] : managers) {
       const g = goalsStore.list(m.id).find((goal) => goal.routineRefs.some((ref) => routineIdOf(ref) === rid));
       if (g) {
         goalLink = { managerId: m.id, goalId: g.id };
@@ -12445,13 +12461,13 @@ export function createAppParts(deps: ServerDeps) {
       }
     }
     const candidates = [...new Set([
-      jobManager?.id, goalLink?.managerId, automation.report?.managerId,
+      jobManager?.id, goalLink?.managerId, automation?.report?.managerId,
       ...managers.filter((m) => m.projects === 'all' || m.projects.includes(projectId) || m.projects.includes(project.id)).map((m) => m.id),
       ...managers.map((m) => m.id),
     ].filter((id): id is string => Boolean(id)))];
     let routed: Awaited<ReturnType<typeof managerEngine.resolveAutomationAgent>>;
     for (const managerId of capabilities().managers ? candidates : []) {
-      routed = await managerEngine.resolveAutomationAgent({ projectId, root: project.root, definition: { id: automation.id, task: {} }, workflow, managerId })
+      routed = await managerEngine.resolveAutomationAgent({ projectId, root: project.root, definition: { id: automation?.id ?? '', task: {} }, workflow, managerId })
         .catch(() => undefined);
       if (routed) break;
     }
@@ -12469,14 +12485,51 @@ export function createAppParts(deps: ServerDeps) {
       projectKey: scriptProjectKey,
       onChanged: (project, automationId, revision) => { emitAutomationChange(project, automationId, revision); automationsChanged(); },
       tryPrepare: createPrepareTrier(scriptBaseRef, prepareLifecycle, () => deps.apiUrl?.() ?? process.env.CEZ_API_URL),
-      startTask: async (project, prompt, title) => {
+      // Routed like a workspace task (limits, Main before Backup, the account's model), unless the user picked the agent.
+      startTask: async (project, prompt, title, { routine, agent }) => {
+        let selection: Partial<StartRunInput> = {};
+        if (agent) {
+          const picked = await pickedScriptAgent(project, agent);
+          if ('error' in picked) throw new Error(picked.error);
+          selection = picked;
+        }
         const { workflows } = await loadWorkflows(project.root);
         const workflow = workflows.find((w) => w.name === 'quick-task') ?? workflows[0];
         if (!workflow) throw new Error('No workflow available to run the agent.');
-        const run = project.manager.startRun(workflow, { task: prompt, autonomous: true });
+        if (!agent) selection = (await routeConverter(project, routine, undefined)).routed ?? {};
+        const run = project.manager.startRun(workflow, { task: prompt, autonomous: true, ...selection });
         project.store.updateRun(run.id, { title });
         return { runId: run.id };
       },
+      switchTaskAgent: async (project, runId, agent) => {
+        const run = project.store.getRun(runId);
+        if (!run) return { error: 'not found' };
+        const picked = await pickedScriptAgent(project, agent);
+        if ('error' in picked) return picked;
+        const defaultRunner = run.runner ?? (await loadConfig(project.root)).defaultRunner;
+        // The account it is already on, with no model asked for, changes nothing: no restart.
+        const onAccount = [...run.steps].reverse().find((step) => step.profileId)?.profileId ?? run.agentProfile ?? DEFAULT_AGENT_ACCOUNT_ID;
+        if (!agent.model && picked.runner === defaultRunner && picked.agentProfile === onAccount) {
+          return { summary: `Already on ${picked.runner} · ${picked.agentProfile}` };
+        }
+        return project.manager.switchAgent(runId, { ...picked, changedBy: 'you' }, defaultRunner, undefined, { byUser: true });
+      },
+      agentChoices: async (project, routine, withAutomatic) => {
+        const holds = deps.semaphore?.accountHolds() ?? managerEngine.accountHolds();
+        const now = Date.now();
+        const limits = [...(holds.deadlines ?? new Map<string, number>())].filter(([, until]) => until > now).flatMap(([key, until]) => {
+          const at = key.indexOf(':');
+          const runner = key.slice(0, at);
+          return at > 0 && isRunnerId(runner) ? [{ runner, agentProfile: key.slice(at + 1), until: new Date(until).toISOString() }] : [];
+        });
+        if (!withAutomatic) return { limits };
+        const routed = await routeConverter(project, routine, undefined).then((route) => route.routed).catch(() => undefined);
+        const runner = routed?.runner ?? (await loadConfig(project.root)).defaultRunner;
+        const account = await managerAccountLimit(() => holds, runner, routed?.agentProfile, project.root);
+        const model = routed?.model;
+        return { automatic: { runner, agentProfile: account.account, label: account.label, ...(model ? { model } : {}) }, limits };
+      },
+      defaultRunner: async (project) => (await loadConfig(project.root)).defaultRunner,
       finishTask: (project, runId) => project.manager.finish(runId),
       cancelTask: (project, runId) => project.manager.cancel(runId),
     }) as RoutineScriptsRoutes,
