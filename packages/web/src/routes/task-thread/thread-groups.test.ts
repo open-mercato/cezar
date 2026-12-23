@@ -306,7 +306,8 @@ describe('groupThreadItems — provider authorization recovery', () => {
         kind: 'provider-auth-required',
         id: 'v1:2',
         provider: 'opencode',
-        authFailureId: 'incident-3',
+        at: '2026-07-22T12:00:00.000Z',
+          authFailureId: 'incident-3',
       } }),
       expect.objectContaining({ kind: 'entry', id: 'v1:3' }),
     ])

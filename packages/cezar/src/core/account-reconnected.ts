@@ -36,3 +36,18 @@ export async function emitAccountReconnected(event: AccountReconnected): Promise
   }
   return merged;
 }
+
+/**
+ * An agent turn on this account just succeeded. A login done anywhere (a terminal included) shows
+ * up this way, so the server can clear what still waits on it.
+ */
+const workedListeners = new Set<(event: AccountReconnected) => void>();
+
+export function onAccountWorked(listener: (event: AccountReconnected) => void): () => void {
+  workedListeners.add(listener);
+  return () => workedListeners.delete(listener);
+}
+
+export function emitAccountWorked(event: AccountReconnected): void {
+  for (const listener of [...workedListeners]) listener(event);
+}
