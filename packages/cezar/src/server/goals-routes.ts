@@ -2,11 +2,6 @@ import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { Hono, type Context, type Next } from 'hono';
 import { withStackedAsksAll } from '../managers/stacked-asks.ts';
-<<<<<<< HEAD
-import { overlayPrEnded } from './review-question-lifecycle.ts';
-=======
-import { buildGoalBranchSessions } from '../managers/goal-branch-sessions.ts';
->>>>>>> 2a35eec (fix(questions): dismiss pinned questions and close stale goal cards (#3106))
 import {
   isAutomaticDoneBy,
   QUICK_TASKS_GOAL,

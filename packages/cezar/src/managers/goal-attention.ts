@@ -95,7 +95,6 @@ export function projectGoalAttention(
       attention.pullRequests.push({ projectId, number: pr.number, url: pr.url });
     }
   }
-<<<<<<< HEAD
   for (const item of goal.checklist?.mine ?? []) {
     const goalPr = item.fixedIn?.goalPr;
     if (!goalPr || (projects.size > 0 && !projects.has(goalPr.projectId))) continue;
@@ -103,12 +102,6 @@ export function projectGoalAttention(
     owners.add(goalPr.projectId);
     prProjects.set(goalPr.number, owners);
   }
-  for (const message of decisions) {
-    if (message.kind === 'action') attention.decisions.push({ messageId: message.id, kind: 'approval', title: 'Review approval' });
-    else if (message.ask.questions[0]) attention.decisions.push({ messageId: message.id, kind: 'question', title: message.ask.questions[0].question });
-  }
-=======
->>>>>>> 2a35eec (fix(questions): dismiss pinned questions and close stale goal cards (#3106))
   // Linked task questions remain navigation targets. Only their live relay in chat counts here.
   const counted = new Set<string>();
   const count = (message: GoalDecision, inGoalChat: boolean) => {

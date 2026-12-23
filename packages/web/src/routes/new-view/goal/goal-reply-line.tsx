@@ -704,25 +704,7 @@ function FoldedBar({ decision, label, onUnfold }: { decision: Decision; label: s
  * question and the manager's reason, its choices, and your own words in its input. Nothing is
  * stacked on it; the stream keeps a quiet "Asked you" marker where it was asked.
  */
-<<<<<<< HEAD
-export function GoalReplyLine({ decision, position, total, waiting, movable, tasks, ownerId, onDecide, onAnswerSplit, onAnswerAsk, onSkipAsk, onSend, onPrev, onNext, draftKey, completion }: {
-=======
-/**
- * What a card's own reply box takes, mirroring `GoalReplyLine`: nothing (an old-style review receipt
- * in a goal, a goal completion without its controls), text only (a blind ask, a goal completion),
- * or text and attachments.
- */
-export function cardReplyAccepts(decision: Decision, { inGoal, completion }: { inGoal: boolean; completion: boolean }): 'none' | 'text' | 'full' {
-  if (decision.kind === 'assistant' && decision.ask) {
-    if (inGoal && decision.reviewPublishReceipt) return 'none'
-    return publishesBlind(decision.ask) ? 'text' : 'full'
-  }
-  if (decision.kind === 'action' && decision.action.type === 'complete-goal') return completion ? 'text' : 'none'
-  return 'full'
-}
-
 export function GoalReplyLine({ decision, position, total, waiting, movable, tasks, ownerId, onDecide, onAnswerSplit, onAnswerAsk, onSkipAsk, dismissKey, onSend, onPrev, onNext, draftKey, completion }: {
->>>>>>> 2a35eec (fix(questions): dismiss pinned questions and close stale goal cards (#3106))
   decision: Decision
   position: number
   total: number

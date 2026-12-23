@@ -38,15 +38,10 @@ import {
 import { collectSecretValues, redactDeep } from '../core/secret-redaction.ts';
 import { assertCezarHomeWriteIsSandboxed, managersDir } from '../paths.ts';
 import { atomicWriteJsonSync } from '../workspace/config.ts';
-<<<<<<< HEAD
+import { openAsk, type AskMessage } from './questions.ts';
 import { dedupeGoalChecklist } from './goal-items.ts';
 import type { GoalRunsByProject } from './goal-prs.ts';
 import { observedTickChecks, readRoutinePrEnds, recordTickHistory, savedTickChecks, withRoutineChecklistIds, type RoutinePrCheck } from './goal-tick-history.ts';
-=======
-import { openAsk, type AskMessage } from './questions.ts';
-import { carryOverChecklist, GOAL_TASK_FROM_MESSAGES_MAX, repairChecklistCarry } from './goal-checklist-carry.ts';
-import { readRoutinePrEnds, recordTickHistory, type RoutinePrCheck } from './goal-tick-history.ts';
->>>>>>> 2a35eec (fix(questions): dismiss pinned questions and close stale goal cards (#3106))
 import {
   memoryCompaction,
   memoryResponse,

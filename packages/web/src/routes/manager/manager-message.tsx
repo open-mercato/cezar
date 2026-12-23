@@ -6,13 +6,7 @@ import { Link } from 'react-router'
 import { useQueryClient } from '@tanstack/react-query'
 
 import { checkManager, managerAttachmentUrl, sendManagerMessage, stopManager, updateManagerReviewReceipt, useManagerChat } from '@/api/managers'
-<<<<<<< HEAD
-import { scheduleDismiss, undoDismiss, usePendingDismissals } from '@/api/questions'
-=======
-import { dismissOutboxMessage, type OutboxEntry } from '@/api/manager-outbox'
 import { scheduleDismiss, undoDismiss, usePendingDismissals, useQuestions } from '@/api/questions'
-import { ChatBranchChips } from '@/components/chat/chat-branch-chips'
->>>>>>> 2a35eec (fix(questions): dismiss pinned questions and close stale goal cards (#3106))
 import { ChatMessageBody } from '@/components/chat/chat-message-body'
 import { ChatOriginContext, ManagerProjectsContext } from '@/components/chat/chat-reference-scope'
 import { ChatAttachments } from '@/components/chat/chat-attachments'
