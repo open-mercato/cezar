@@ -167,7 +167,9 @@ describe('a parked monitor always has an exit', () => {
     expect(stateOf(id)?.idleTimer).toBeDefined();
     expect(notes(id)).toContain(`monitoring with no activity for ${4 * idleTimeoutMinutes}m; parked for your reply`);
 
-    vi.advanceTimersByTime(timeoutMs - 1_000);
+    // The park reported to its manager and is off: its session closes a minute later.
+    const closeMs = Math.min(timeoutMs, 60_000);
+    vi.advanceTimersByTime(closeMs - 1_000);
     expect(store.getRun(id)?.status).toBe('waiting');
     expect(stateOf(id)?.session?.open).toBe(true);
     vi.advanceTimersByTime(1_000);

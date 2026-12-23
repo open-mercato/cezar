@@ -200,6 +200,7 @@ export function mergeTasks(
     autoResumeAt: run.autoResumeAt,
     awaitingAnswerSince: run.awaitingAnswerSince,
     idleClosedAt: run.idleClosedAt,
+    parked: run.parked,
     workflow: run.workflow,
     branch: run.branch,
     startedAt: run.startedAt,
