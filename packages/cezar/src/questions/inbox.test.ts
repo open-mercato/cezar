@@ -124,6 +124,35 @@ describe('Questions inbox: relayed pairs', () => {
     expect(list.closed[0]!.linked?.key).toBe('m:a:m1');
   });
 
+  it('reconciles an answer the task recorded before the inbox saw its relay', async () => {
+    const { inbox, manager } = setup({
+      tasks: [taskItem('p1', 'run1', 'req1', { closed: { reason: 'answered', at: new Date().toISOString(), answer: 'Use matte paper' } })],
+      managers: [managerItem('a', 'm1', relayOf('req1'))],
+    });
+    const list = await inbox.list({ reconcileReviews: true });
+    expect(list.open).toEqual([]);
+    expect(manager.items.get('m:a:m1')!.closed).toMatchObject({ reason: 'answered', answeredIn: 'task:p1/run1' });
+  });
+
+  it('closes the old relay and keeps a relay of the replacement with the same stable id open', async () => {
+    const { inbox } = setup({
+      tasks: [
+        taskItem('p1', 'run1', 'first', { cardId: 'scope', askedMsAgo: 120_000,
+          closed: { reason: 'replaced', at: new Date(Date.now() - 30_000).toISOString() } }),
+        taskItem('p1', 'run1', 'next', { cardId: 'scope', askedMsAgo: 30_000 }),
+      ],
+      managers: [
+        managerItem('a', 'old', { ...relayOf('scope'), askedMsAgo: 60_000 }),
+        managerItem('a', 'new', { ...relayOf('scope'), askedMsAgo: 15_000 }),
+      ],
+    });
+    const list = await inbox.list({ reconcileReviews: true });
+    expect(list.closed[0]?.linked?.key).toBe('m:a:old');
+    expect(list.open.map(({ key, linked }) => ({ key, relay: linked?.key }))).toEqual([
+      { key: 'r:p1:run1:next', relay: 'm:a:new' },
+    ]);
+  });
+
   it('answered on the manager card delivers to the task once and marks where', async () => {
     const { inbox, task, manager } = setup({ tasks: [taskItem('p1', 'run1', 'req1')], managers: [managerItem('a', 'm1', relayOf('req1'))] });
     await manager.answer('m:a:m1', 'Option B');

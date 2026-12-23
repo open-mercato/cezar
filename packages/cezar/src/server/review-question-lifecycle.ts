@@ -7,8 +7,7 @@ import { prRemoteMatch } from '../workflows/pr-checkout.ts';
 import { fetchGithubRefStatus, GH_REF_STATUS_MAX, githubReadsMocked, readExactPrStatus } from './forge/github.ts';
 
 type Pr = NonNullable<ReturnType<typeof githubReviewPrRef>>;
-/** `dataDir` is set only for a resident project (boot or a built context): only those persist a close. */
-type Project = { id: string; root: string; dataDir?: string; runs: () => readonly RunRecord[] };
+type Project = { id: string; root: string; runs: () => readonly RunRecord[] };
 type Scope = { managerId: string; goalId?: string };
 type TaskProject = { id: string; root: string; dataDir: string };
 type Card = Pick<AskMessage['ask'], 'about' | 'preview'>;
@@ -64,22 +63,25 @@ function checkedAfterOf(root: string, pr: Pr, askedAt: string, now: number): num
   return Math.max(asked, now - (status === 'closed' ? CLOSED_CONFIRM_MS : OPEN_CONFIRM_MS));
 }
 
-/** Accept a fresh answer for the exact URL. A cached close can be invalidated by a reopen. */
-async function confirmedEnd(root: string, pr: Pr, askedAt: string): Promise<Ended | undefined> {
+/** Check the exact repository and require a fresh read before withdrawing a card. */
+async function confirmedStatus(root: string, pr: Pr, askedAt: string) {
   const checkedAfter = checkedAfterOf(root, pr, askedAt, Date.now());
   if (checkedAfter === undefined) return undefined;
   const result = await fetchGithubRefStatus(root, { prs: [pr.number] }, pr, checkedAfter, OPEN_CONFIRM_MS);
   const observed = readExactPrStatus(root, pr);
-  if (!result.available || !observed || observed.checkedAt < checkedAfter
-      || result.prs[pr.number] !== observed.status || prKey(githubReviewPrRef(observed.url)) !== prKey(pr)
-      || (observed.status !== 'merged' && observed.status !== 'closed')) return undefined;
+  return result.available && observed && observed.checkedAt >= checkedAfter
+    && result.prs[pr.number] === observed.status && prKey(githubReviewPrRef(observed.url)) === prKey(pr) ? observed : undefined;
+}
+
+function prEnd(pr: Pr, status: string | undefined): Ended | undefined {
+  if (status !== 'merged' && status !== 'closed') return undefined;
   return {
-    closed: { reason: 'pr-ended', at: new Date().toISOString(), detail: `PR #${pr.number} ${observed.status}` },
-    prEnded: { state: observed.status },
+    closed: { reason: 'pr-ended', at: new Date().toISOString(), detail: `PR #${pr.number} ${status}` },
+    prEnded: { state: status },
   };
 }
 
-/** One read-only GraphQL round-trip per repo, chunked at GH_REF_STATUS_MAX; `confirmedEnd` then reads the cache. */
+/** One read-only GraphQL round-trip per repo, chunked at GH_REF_STATUS_MAX; `confirmedStatus` then reads the cache. */
 async function prefetchStatuses(targets: ReadonlyArray<{ root: string; pr: Pr; askedAt: string }>): Promise<void> {
   const now = Date.now();
   const groups = new Map<string, { root: string; pr: Pr; checkedAfter: number; numbers: Set<number> }>();
@@ -101,21 +103,6 @@ async function prefetchStatuses(targets: ReadonlyArray<{ root: string; pr: Pr; a
         .catch(() => undefined);
     }
   }));
-}
-
-/** Annotate a listing row; the stored message is untouched. */
-export function withPrEnded<M extends ManagerMessage>(message: M, prEnded: QuestionPrEnded | undefined): M {
-  if (!prEnded || message.kind !== 'assistant' || !message.ask || message.askClosed || message.askAnswer !== undefined) return message;
-  return { ...message, ask: { ...message.ask, prEnded } };
-}
-
-/** Carry each read-time `prEnded` from `updated` onto the page rows. */
-export function overlayPrEnded<M extends ManagerMessage>(messages: readonly M[], updated: ReadonlyMap<string, ManagerMessage> | undefined): M[] {
-  if (!updated?.size) return [...messages];
-  return messages.map((message) => {
-    const current = updated.get(message.id);
-    return withPrEnded(message, current?.kind === 'assistant' ? current.ask?.prEnded : undefined);
-  });
 }
 
 function openReview(message: ManagerMessage): message is AskMessage {
@@ -153,7 +140,8 @@ export function createReviewQuestionLifecycle(deps: {
     const targets = resolved.filter((entry): entry is NonNullable<typeof entry> => entry !== undefined);
     await prefetchStatuses(targets.map((entry) => ({ root: project.root, pr: entry.pr, askedAt: entry.ask.askedAt })));
     const ended = await Promise.all(targets.map(async (entry) => {
-      const end = await confirmedEnd(project.root, entry.pr, entry.ask.askedAt).catch(() => undefined);
+      const status = await confirmedStatus(project.root, entry.pr, entry.ask.askedAt).catch(() => undefined);
+      const end = prEnd(entry.pr, status?.status);
       return end && !taskReceiptPending(project, entry.run, entry.ask) ? { ...entry, ...end } : undefined;
     }));
     return ended.filter((entry): entry is NonNullable<typeof entry> => entry !== undefined);
@@ -210,7 +198,7 @@ export function createReviewQuestionLifecycle(deps: {
     return owner ? { project: owner, pr: exact, createdAt: undefined } : undefined;
   }
 
-  /** Closed (resident project) or `prEnded`-annotated (unopened project) rows, by message id. */
+  /** Manager chat owns its cards even when the reviewed project has no live run store. */
   async function messages(scope: Scope, rows: readonly ManagerMessage[]): Promise<Map<string, ManagerMessage>> {
     const updated = new Map<string, ManagerMessage>();
     const candidates = rows.filter(openReview);
@@ -225,19 +213,21 @@ export function createReviewQuestionLifecycle(deps: {
       const ready = resolved.filter((entry): entry is NonNullable<typeof entry> => entry !== undefined);
       await prefetchStatuses(ready.map((entry) => ({ root: entry.found.project.root, pr: entry.found.pr, askedAt: entry.message.at })));
       await Promise.allSettled(ready.map(async ({ message, draft, found }) => {
-        const ended = await confirmedEnd(found.project.root, found.pr, message.at);
-        if (!ended) return;
+        const observed = await confirmedStatus(found.project.root, found.pr, message.at);
+        if (!observed) return;
+        const reviewedHead = draft.ask.preview?.reviewHeadSha;
+        const closed: QuestionClosed | undefined = prEnd(found.pr, observed.status)?.closed
+          ?? (reviewedHead && observed.headSha && reviewedHead.toLowerCase() !== observed.headSha
+            ? { reason: 'expired', at: new Date().toISOString(), detail: `PR #${found.pr.number} moved to a new head` }
+            : undefined);
+        if (!closed) return;
         const latest = await target(await deps.projects(scope), message, draft);
         if (!latest || latest.project.id !== found.project.id || latest.project.root !== found.project.root
             || latest.createdAt !== found.createdAt || prKey(latest.pr) !== prKey(found.pr)) return;
         const current = deps.currentMessage(scope, message.id);
         if (!current || !openReview(current) || JSON.stringify(current.ask) !== JSON.stringify(message.ask)
             || current.at !== message.at || current.seq !== message.seq) return;
-        if (latest.project.dataDir === undefined) {
-          updated.set(message.id, withPrEnded(draft, ended.prEnded));
-          return;
-        }
-        const written = deps.closeMessage(scope, message.id, ended.closed);
+        const written = deps.closeMessage(scope, message.id, closed);
         if (written) updated.set(message.id, written);
       }));
     } catch { /* An unverified target leaves the question open. */ }

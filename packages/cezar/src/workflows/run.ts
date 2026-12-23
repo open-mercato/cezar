@@ -4451,7 +4451,7 @@ export class RunManager {
       return { ok: true, delivered: 'session' };
     }
     // A parked session that refused the note (lifecycle blocked, provider unavailable) hears it on the next Continue.
-    if (sessionClosed || parkedOnIt) {
+    if (sessionClosed || parkedOnIt || ask.preview) {
       this.store.pushAskNote(runId, note);
       return { ok: true, delivered: 'next-continue' };
     }

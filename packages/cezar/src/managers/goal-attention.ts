@@ -93,10 +93,6 @@ export function projectGoalAttention(
       attention.pullRequests.push({ projectId, number: pr.number, url: pr.url });
     }
   }
-  for (const message of decisions) {
-    if (message.kind === 'action') attention.decisions.push({ messageId: message.id, kind: 'approval', title: 'Review approval' });
-    else if (message.ask.questions[0]) attention.decisions.push({ messageId: message.id, kind: 'question', title: message.ask.questions[0].question });
-  }
   // Linked task questions remain navigation targets. Only their live relay in chat counts here.
   const counted = new Set<string>();
   const count = (message: GoalDecision, inGoalChat: boolean) => {
@@ -129,6 +125,11 @@ export function projectGoalAttention(
       openCards.questions += 1;
     }
     counted.add(message.id);
+    if (inGoalChat) {
+      attention.decisions.push(message.kind === 'action'
+        ? { messageId: message.id, kind: 'approval', title: 'Review approval' }
+        : { messageId: message.id, kind: 'question', title: message.ask.questions[0]!.question });
+    }
   };
   for (const message of decisions) count(message, true);
   for (const message of workspace?.decisions ?? []) count(message, false);

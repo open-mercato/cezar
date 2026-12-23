@@ -1,8 +1,9 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { questionKeys } from '@/api/questions'
 import { workspaceQueryKeys } from '@/api/queries'
 
 import type { GoalAction } from '../goal-attention'
@@ -11,7 +12,7 @@ import { useQuestionFold } from './question-fold'
 import { renderHook } from '@testing-library/react'
 
 const actions: GoalAction[] = []
-vi.mock('@/api/goals', () => ({ useGoals: () => ({ data: { goals: [] } }) }))
+vi.mock('@/api/goals', async (load) => ({ ...(await load<object>()), useGoals: () => ({ data: { goals: [] } }) }))
 vi.mock('../goal-attention', () => ({ useWorkspaceGoalActions: () => new Map([['g1', actions]]) }))
 
 beforeEach(() => {
@@ -26,7 +27,9 @@ afterEach(() => {
 function mount(openingId?: string) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
   client.setQueryData(workspaceQueryKeys.projects, { projects: [{ id: 'alpha', name: 'Alpha', repoUrl: 'https://github.com/o/alpha' }], bootProject: null, projectsDir: '' })
-  return render(<QueryClientProvider client={client}><MemoryRouter><GoalAttentionBar workspaceId="ws" goalId="g1" openingId={openingId} /></MemoryRouter></QueryClientProvider>)
+  client.setQueryData(questionKeys.all, { open: [], closed: [], counts: { live: 0, older: 0 }, olderAfterDays: 0 })
+  const view = render(<QueryClientProvider client={client}><MemoryRouter><GoalAttentionBar workspaceId="ws" goalId="g1" openingId={openingId} /></MemoryRouter></QueryClientProvider>)
+  return { ...view, client }
 }
 
 describe('GoalAttentionBar', () => {
@@ -63,6 +66,28 @@ describe('GoalAttentionBar', () => {
     expect(busy.hasAttribute('disabled')).toBe(true)
     expect(busy.getAttribute('aria-busy')).toBe('true')
     expect(screen.queryByRole('link', { name: /Open question/ })).toBeNull()
+  })
+
+  it('dismisses a pinned review through Questions and removes it while the goal summary is stale', async () => {
+    const key = 'm:ws:proof:g1'
+    actions.push({ kind: 'question', title: 'Post the review?', href: '/q/1', decisionId: 'proof', questionKey: key })
+    const { client } = mount()
+    const item = {
+      key, goalId: 'g1', askedAt: new Date().toISOString(), older: false,
+      source: { kind: 'manager', managerId: 'ws', name: 'Paper Studio' },
+      questions: [{ header: 'Review', question: 'Post the review?', options: [{ label: 'Post' }, { label: 'Keep drafts' }] }],
+    }
+    const writes: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method !== 'POST') return new Promise<never>(() => {})
+      writes.push(decodeURIComponent(String(input)))
+      return Response.json({ ok: true, item: { ...item, closed: { reason: 'dismissed', at: item.askedAt } } })
+    }))
+    client.setQueryData(questionKeys.all, { open: [{ ...item, preview: { kind: 'review', body: 'The print proof looks good.' } }], closed: [], counts: { live: 1, older: 0 }, olderAfterDays: 0 })
+    const banner = screen.getByRole('region', { name: 'Goal attention' })
+    fireEvent.click(within(banner).getByRole('button', { name: 'Dismiss question' }))
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Goal attention' })).toBeNull())
+    expect(writes).toEqual([expect.stringContaining(`/api/v1/workspace/questions/${key}/dismiss`)])
   })
 
   it('keeps the link for another card', () => {

@@ -1,6 +1,8 @@
 import { ArrowUpRightIcon, ChevronDownIcon } from 'lucide-react'
 import { Link } from 'react-router'
 
+import { usePendingDismissals, useQuestions } from '@/api/questions'
+import { DismissQuestionButton, closedQuestionKeys } from '@/routes/questions/dismiss-question-button'
 import { useGoals } from '@/api/goals'
 import { OpeningButton } from '@/components/open-feedback'
 import { Button } from '@/components/ui/button'
@@ -33,7 +35,10 @@ export function GoalAttentionBar({ workspaceId, goalId, openingId }: {
   openingId?: string | undefined
 }) {
   const goals = useGoals(workspaceId).data?.goals
-  const [first, ...more] = useWorkspaceGoalActions(workspaceId, goals).get(goalId) ?? []
+  const actions = useWorkspaceGoalActions(workspaceId, goals).get(goalId) ?? []
+  const questions = useQuestions(actions.some((action) => action.kind === 'question')).data
+  const hidden = closedQuestionKeys(questions, usePendingDismissals())
+  const [first, ...more] = actions.filter((action) => !action.questionKey || !hidden.has(action.questionKey))
   if (!first) return null
   return (
     // `min-h-11` + the border is TOOL_BAND (layout-bands.ts): an open branch's tool row ends on this line.
@@ -43,6 +48,7 @@ export function GoalAttentionBar({ workspaceId, goalId, openingId }: {
         {openingId !== undefined && first.decisionId === openingId
           ? <OpeningButton className="pointer-coarse:min-h-11" />
           : <Button asChild size="sm" variant="outline" className="shrink-0 pointer-coarse:min-h-11">{actionLink(first, true)}</Button>}
+        {first.questionKey ? <DismissQuestionButton questionKey={first.questionKey} compact /> : null}
         {more.length > 0 ? (
           <DropdownMenu>
             <DropdownMenuTrigger asChild>

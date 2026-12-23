@@ -2794,6 +2794,54 @@ describe('ManagerEngine', () => {
         expect(byId(id, 'mention')?.askStale).toMatchObject({ why: 'mentioned-work-ended' });
       });
 
+      it('closes goal cards when their declared task ends or their PR closes', async () => {
+        const goalsStore = new GoalsStore(() => {});
+        const engine = makeEngine({ goalsStore });
+        const id = await create(engine, 0);
+        const at = new Date().toISOString();
+        const goal = goalsStore.create(id, { title: 'Print samples', projects: ['alpha'] }, at);
+        for (const [seq, ref] of [{ task: 'alpha/finished' }, { task: 'alpha/cancelled' }, { pr: 7 }, { pr: 8 }].entries()) {
+          goalsStore.persistMessage(id, goal.id, {
+            id: `question-${seq}`, seq, at, kind: 'assistant', turn: 'chat', streaming: false, text: '', commands: [],
+            ask: ask(`Question ${seq}`, { about: [ref] }),
+          });
+        }
+        const closed = (seq: number) => goalsStore.message(id, goal.id, `question-${seq}`);
+        engine.taskEnded('alpha', 'finished', { status: 'done' } as RunRecord);
+        engine.taskEnded('alpha', 'cancelled', { status: 'cancelled' } as RunRecord);
+        await engine.pullRequestClosed('/alpha', 7, 'closed');
+        expect(closed(0)).toMatchObject({ askClosed: { reason: 'expired', detail: 'Task finished' } });
+        expect(closed(1)).toMatchObject({ askClosed: { reason: 'expired', detail: 'Task was cancelled' } });
+        expect(closed(2)).toMatchObject({ askClosed: { reason: 'expired', detail: 'PR #7 closed' } });
+        expect(closed(3)).not.toHaveProperty('askClosed');
+      });
+
+      it('persists goal card replacement and tells the next goal turn when the review was dismissed', async () => {
+        const goalsStore = new GoalsStore(() => {});
+        const engine = makeEngine({ goalsStore });
+        const id = await create(engine, 0);
+        const at = new Date().toISOString();
+        const goal = goalsStore.create(id, { title: 'Print samples' }, at);
+        const review = ask('Review', { id: 'proof', preview: { kind: 'review', body: 'The proof looks good.' } });
+        goalsStore.persistMessage(id, goal.id, {
+          id: 'old-proof', seq: 1, at, kind: 'assistant', turn: 'chat', streaming: false, text: '', commands: [], ask: review,
+        });
+        backend.scripts.push(say(marker(review)));
+        expect(await engine.sendGoalUserMessage(id, goal.id, 'Show the revised proof')).toHaveProperty('message');
+        await settled(engine);
+        const next = goalsStore.allMessages(id, goal.id).find((message) => message.kind === 'assistant' && message.id !== 'old-proof' && message.ask);
+        expect(next).toBeDefined();
+        expect(goalsStore.message(id, goal.id, 'old-proof')).toMatchObject({ askClosed: { reason: 'replaced', replacedBy: next!.id } });
+
+        expect(engine.dismissGoalAsk(id, goal.id, next!.id)).toMatchObject({ ok: true, card: { message: { askClosed: { reason: 'dismissed' } } } });
+        expect(backend.specs).toHaveLength(1);
+        backend.scripts.push(say('I will leave the review unpublished.'));
+        expect(await engine.sendGoalUserMessage(id, goal.id, 'What is next?')).toHaveProperty('message');
+        await settled(engine);
+        expect(backend.specs.at(-1)?.userPrompt).toContain('The user dismissed your question «Review» (proof)');
+        expect(backend.specs.at(-1)?.userPrompt).toContain('Do not publish or re-ask it unless the user requests it.');
+      });
+
       it('at attach, a card about a task that ended or vanished meanwhile expires', async () => {
         const engine = makeEngine();
         const id = await create(engine, 0);

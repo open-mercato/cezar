@@ -54,18 +54,19 @@ function taskRefs(item: QuestionItem): Array<{ projectId: string; runId: string;
   return refs;
 }
 
-/** The request id at the end of an `r:<p>:<r>:<requestId>` key. */
-function requestIdOf(item: QuestionItem): string | undefined {
-  return item.key.startsWith('r:') ? item.key.split(':')[3] : undefined;
+/** An explicit request id names that version; a stable card id names the version visible when relayed. */
+function relayMatches(m: QuestionItem, t: QuestionItem): 'exact' | 'card' | undefined {
+  if (m.source.kind !== 'manager' || t.source.kind !== 'task') return undefined;
+  const { projectId, runId } = t.source;
+  const refs = taskRefs(m).filter((ref) => ref.projectId === projectId && ref.runId === runId);
+  if (refs.some((ref) => ref.ask === t.key.split(':')[3])) return 'exact';
+  if (!refs.some((ref) => ref.ask === t.cardId)) return undefined;
+  const relayedAt = Date.parse(m.askedAt);
+  return Date.parse(t.askedAt) > relayedAt
+    || (t.closed?.reason === 'replaced' && relayedAt >= Date.parse(t.closed.at)) ? undefined : 'card';
 }
 
-/** True when manager item `m` relays task item `t` (spec § answered elsewhere). */
-function relays(m: QuestionItem, t: QuestionItem): boolean {
-  if (m.source.kind !== 'manager' || t.source.kind !== 'task') return false;
-  const { projectId, runId } = t.source;
-  const requestId = requestIdOf(t);
-  return taskRefs(m).some((ref) => ref.projectId === projectId && ref.runId === runId && (ref.ask === t.cardId || ref.ask === requestId));
-}
+const relays = (m: QuestionItem, t: QuestionItem): boolean => relayMatches(m, t) !== undefined;
 
 export function resolveOlderAfterDays(raw: unknown): number {
   return typeof raw === 'number' && Number.isInteger(raw) && raw >= 0 ? raw : QUESTIONS_OLDER_DEFAULT_DAYS;
@@ -98,14 +99,26 @@ export function createQuestionInbox(deps: QuestionInboxDeps): QuestionInbox {
     const pairOf = new Map<string, QuestionItem>(); // manager key → task item
     for (const m of managers) {
       if (m.source.kind !== 'manager') continue;
-      const t = tasks.find((task) => relays(m, task));
-      if (t) pairOf.set(m.key, t);
+      let match: QuestionItem | undefined;
+      for (const task of tasks) {
+        const kind = relayMatches(m, task);
+        if (kind === 'exact') { match = task; break; }
+        if (kind === 'card' && (!match || task.askedAt > match.askedAt)) match = task;
+      }
+      if (match) pairOf.set(m.key, match);
     }
     return { tasks, managers, pairOf };
   };
 
   const build = async (options?: { reconcileReviews?: boolean }): Promise<QuestionsResponse> => {
-    const [{ tasks, managers, pairOf }, olderAfterDays] = await Promise.all([load(options), olderDays()]);
+    const [{ tasks, managers: listedManagers, pairOf }, olderAfterDays] = await Promise.all([load(options), olderDays()]);
+    // A task can close while its manager copy is offline, or before the relay is written.
+    const orphaned = options?.reconcileReviews ? listedManagers.flatMap((m) => {
+      const t = pairOf.get(m.key);
+      return !m.closed && t?.closed && t.closed.reason !== 'pr-ended' ? [t] : [];
+    }) : [];
+    await Promise.all(orphaned.map(propagateOnce));
+    const managers = orphaned.length ? await providerList(managerOn()) : listedManagers;
     const t0 = now();
     const olderCut = olderAfterDays > 0 ? t0 - olderAfterDays * DAY_MS : undefined;
     const closedCut = t0 - QUESTIONS_CLOSED_WINDOW_DAYS * DAY_MS;

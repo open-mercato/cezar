@@ -7,7 +7,7 @@ import { useQueryClient } from '@tanstack/react-query'
 
 import { checkManager, managerAttachmentUrl, sendManagerMessage, stopManager, updateManagerReviewReceipt, useManagerChat } from '@/api/managers'
 import { dismissOutboxMessage, type OutboxEntry } from '@/api/manager-outbox'
-import { scheduleDismiss, undoDismiss, usePendingDismissals } from '@/api/questions'
+import { scheduleDismiss, undoDismiss, usePendingDismissals, useQuestions } from '@/api/questions'
 import { ChatBranchChips } from '@/components/chat/chat-branch-chips'
 import { ChatMessageBody } from '@/components/chat/chat-message-body'
 import { ChatOriginContext, ManagerProjectsContext } from '@/components/chat/chat-reference-scope'
@@ -37,6 +37,7 @@ import { AskForm } from '@/routes/task-thread/ask-card'
 import { isRereviewingAskId, useRereviewTick } from '@/routes/task-thread/publish-revise'
 import { forgetAskSelections } from '@/routes/task-thread/ask-selections'
 import { AskAnswerSummary, askAnswerLines } from '@/routes/task-thread/ask-answer-summary'
+import { DismissQuestionButton } from '@/routes/questions/dismiss-question-button'
 import { DismissingNote, QuietClosedAsk, StaleNote } from '@/routes/questions/question-states'
 import {
   newerAskCardId,
@@ -143,7 +144,9 @@ function ManagerQuestions({
   const newerId = newerAskCardId(chat.messages, messageId)
   const newerCardHref = newerId ? `#decision-${newerId}` : undefined
   useRereviewTick()
-  const closed = closedOnServer ?? (superseded ? { reason: 'replaced' as const, at: '' } : undefined)
+  const key = questionKey({ kind: 'manager', managerId, messageId })
+  const closedInInbox = useQuestions(false).data?.closed.find((item) => item.key === key || item.linked?.key === key)?.closed
+  const closed = closedOnServer ?? closedInInbox ?? (superseded ? { reason: 'replaced' as const, at: '' } : undefined)
   const [isPending, setPending] = useState(false)
   const [error, setError] = useState<string>()
   const [editing, setEditing] = useState<string>()
@@ -170,7 +173,6 @@ function ManagerQuestions({
     if (!active || active === document.body || !active.isConnected) answered.current?.focus({ preventScroll: true })
   }, [effectiveAnswer, card, managerId, receipt])
   const queryClient = useQueryClient()
-  const key = questionKey({ kind: 'manager', managerId, messageId })
   const dismissing = usePendingDismissals().find((entry) => entry.key === key && !entry.error)
   const lines = effectiveAnswer !== undefined && effectiveAnswerOnCard ? askAnswerLines(ask, effectiveAnswer) : null
   if (effectiveAnswer === undefined && closed) {
@@ -338,6 +340,7 @@ function ManagerQuestions({
           // A re-ask is a new message on the same card id: key versions by the id, as the goal does.
           {...(ask.id ? { versionKey: `${managerId}:${ask.id}` } : {})}
           newerCardHref={newerCardHref}
+          extraActions={stale ? undefined : <DismissQuestionButton questionKey={key} disabled={isPending} />}
         />
       </ManagerAskText>
     </ManagerCard>

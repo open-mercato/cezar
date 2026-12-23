@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  githubReviewPrRef, githubReviewThreadsSchema, managerMessagesResponseSchema, questionsResponseSchema,
+  githubReviewPrRef, githubReviewThreadsSchema, managerMessagesResponseSchema, questionMutationResponseSchema, questionsResponseSchema,
   runRecordSchema, type ManagerMessage, type TaskAskRecord,
 } from '@open-mercato/cezar-contract';
 import { GoalsStore } from '../managers/goals-store.ts';
@@ -33,7 +33,7 @@ describe('review proposals on normal reads', () => {
   let manager: RunManager;
   let disposals: Array<() => void>;
 
-  function answer(state: string, url: string | null = pr, extra: { fail?: string; states?: Record<number, string> } = {}) {
+  function answer(state: string, url: string | null = pr, extra: { fail?: string; states?: Record<number, string>; head?: string } = {}) {
     writeFileSync(join(root, 'forge.json'), JSON.stringify({ state, ...(url ? { url } : {}), ...extra }));
   }
 
@@ -66,7 +66,7 @@ const vars = Object.fromEntries(args.filter(arg => /^(owner|name)=/.test(arg)).m
 if (reply.fail && vars.name === reply.fail) process.exit(1);
 const repository = {};
 for (const [, alias, number] of query.matchAll(/(r\\d+): issueOrPullRequest\\(number: (\\d+)\\)/g)) {
-  repository[alias] = { __typename: 'PullRequest', state: reply.states?.[number] ?? reply.state, mergeable: 'MERGEABLE',
+  repository[alias] = { __typename: 'PullRequest', state: reply.states?.[number] ?? reply.state, mergeable: 'MERGEABLE', headRefOid: reply.head,
     url: reply.url ?? \`https://github.com/\${vars.owner}/\${vars.name}/pull/\${number}\` };
 }
 process.stdout.write(JSON.stringify({ data: { repository } }));
@@ -317,7 +317,7 @@ process.stdout.write(JSON.stringify({ data: { repository } }));
     assertReadOnly();
   });
 
-  it('keeps a goal and chat card about an unopened project’s merged task open with ask.prEnded', async () => {
+  it.each([['MERGED', 'merged'], ['CLOSED', 'closed']] as const)('withdraws a goal and chat card about an unopened project’s %s PR', async (state, ended) => {
     managerStore.mutate((list) => list.map((entry) => ({ ...entry, projects: 'all' as const })));
     const cold = await coldProject('secondary');
     const { runId } = cold.review();
@@ -326,26 +326,55 @@ process.stdout.write(JSON.stringify({ data: { repository } }));
     const goal = goalsStore.create('manager', { title: 'Review work', projects: [cold.project.id] }, at);
     goalsStore.persistMessage('manager', goal.id, card);
     managerStore.persistMessage('manager', card);
-    answer('MERGED', null);
+    answer(state, null);
+    const closure = { reason: 'pr-ended', detail: `PR #42 ${ended}` };
     const goalRead = async () => (await get(`/workspace/managers/manager/goals/${goal.id}/messages`, managerMessagesResponseSchema)).messages[0];
-    // The first goal read answers at once and starts the sweep; a later read carries its `prEnded`.
-    expect(await goalRead()).not.toHaveProperty('ask.prEnded');
-    const goalRow = await vi.waitFor(async () => {
-      const row = await goalRead();
-      expect(row).toMatchObject({ ask: { prEnded: { state: 'merged' } } });
-      return row;
-    });
-    expect(goalRow).not.toHaveProperty('askClosed');
+    await vi.waitFor(async () => expect(await goalRead()).toMatchObject({ askClosed: closure }));
     const chatRow = (await get('/workspace/managers/manager/messages', managerMessagesResponseSchema)).messages[0];
-    expect(chatRow).toMatchObject({ ask: { prEnded: { state: 'merged' } } });
-    expect(chatRow).not.toHaveProperty('askClosed');
+    expect(chatRow).toMatchObject({ askClosed: closure });
     const inbox = await get('/workspace/questions', questionsResponseSchema);
-    expect(inbox.open).toContainEqual(expect.objectContaining({ key: 'm:manager:review', prEnded: { state: 'merged' } }));
-    // Read-time only: nothing stored.
-    expect(goalsStore.message('manager', goal.id, 'review')).not.toHaveProperty('askClosed');
-    expect(JSON.stringify(goalsStore.message('manager', goal.id, 'review'))).not.toContain('prEnded');
-    expect(JSON.stringify(managerStore.message('manager', 'review'))).not.toContain('prEnded');
+    expect(inbox.open.filter(({ source }) => source.kind === 'manager')).toEqual([]);
+    expect(inbox.closed).toEqual(expect.arrayContaining([
+      expect.objectContaining({ key: 'm:manager:review', closed: expect.objectContaining(closure) }),
+      expect.objectContaining({ key: `m:manager:review:${goal.id}`, closed: expect.objectContaining(closure) }),
+    ]));
+    expect(goalsStore.message('manager', goal.id, 'review')).toMatchObject({ askClosed: closure });
     assertReadOnly();
+  });
+
+  it('withdraws a goal review pinned to a different head of the same PR', async () => {
+    const goal = goalsStore.create('manager', { title: 'Review work', projects: ['project'] }, at);
+    const old = '1'.repeat(40);
+    const head = '2'.repeat(40);
+    const review = (sha: string) => ({ about: [{ pr: 42 }], questions, preview: { ...preview, reviewHeadSha: sha } });
+    goalsStore.persistMessage('manager', goal.id, message('previous-head', { ask: review(old) }));
+    // A separate read with the same head must leave the new question open.
+    const other = goalsStore.create('manager', { title: 'Review latest proof', projects: ['project'] }, at);
+    goalsStore.persistMessage('manager', other.id, message('current-head', { ask: review(head) }));
+    answer('OPEN', pr, { head });
+    const inbox = await get('/workspace/questions', questionsResponseSchema);
+    expect(inbox.closed).toContainEqual(expect.objectContaining({
+      key: `m:manager:previous-head:${goal.id}`, closed: expect.objectContaining({ reason: 'expired', detail: 'PR #42 moved to a new head' }),
+    }));
+    expect(inbox.open.map(({ key }) => key)).toEqual([`m:manager:current-head:${other.id}`]);
+    assertReadOnly();
+  });
+
+  it('dismisses the goal review through Questions without calling GitHub or starting a task', async () => {
+    const goal = goalsStore.create('manager', { title: 'Review work', projects: ['project'] }, at);
+    goalsStore.persistMessage('manager', goal.id, message('review'));
+    const key = `m:manager:review:${goal.id}`;
+    const response = await apiRequest(app, `/api/v1/workspace/questions/${encodeURIComponent(key)}/dismiss`, { method: 'POST' });
+    expect(response.status).toBe(200);
+    expect(questionMutationResponseSchema.parse(await response.json())).toMatchObject({
+      item: { key, closed: { reason: 'dismissed' } },
+    });
+    expect(goalsStore.message('manager', goal.id, 'review')).toMatchObject({
+      askClosed: { reason: 'dismissed' }, ask: { preview },
+    });
+    expect(existsSync(join(root, 'gh.log'))).toBe(false);
+    expect(manager.sendMessage).not.toHaveBeenCalled();
+    expect(manager.continueRun).not.toHaveBeenCalled();
   });
 
   it('auto-closes a merged PR review using stored PR identity even when the project remote is a different repo', async () => {
@@ -360,7 +389,7 @@ process.stdout.write(JSON.stringify({ data: { repository } }));
     answer('MERGED', null);
     const inbox = await get('/workspace/questions', questionsResponseSchema);
     expect(inbox.open).toContainEqual(expect.objectContaining({ key, prEnded: { state: 'merged' } }));
-    expect(inbox.open).toContainEqual(expect.objectContaining({ key: 'm:manager:review-other', prEnded: { state: 'merged' } }));
+    expect(inbox.closed).toContainEqual(expect.objectContaining({ key: 'm:manager:review-other', closed: expect.objectContaining(closed) }));
     assertReadOnly();
   });
 });
