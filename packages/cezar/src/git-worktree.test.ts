@@ -15,6 +15,7 @@ import {
   uniqueBranchName,
   worktreeChangedPaths,
   worktreeShortstat,
+  DU_TIMEOUT_MS,
   folderSizeBytes,
 } from './git-worktree.ts';
 
@@ -104,6 +105,10 @@ describe('folderSizeBytes (#483)', () => {
 
   it('degrades to null for a path that does not exist (du errors)', async () => {
     expect(await folderSizeBytes(join(tmpdir(), 'cez-du-nope-does-not-exist-12345'))).toBeNull();
+  });
+
+  it('caps du timeout at 2 minutes so a wedged scan cannot thrash disk I/O', () => {
+    expect(DU_TIMEOUT_MS).toBe(2 * 60_000);
   });
 });
 

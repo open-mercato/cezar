@@ -138,7 +138,8 @@ export interface DiskGuardDeps {
   size?: (dir: string) => Promise<number | undefined>;
   /** A candidate tree's size as already known (its folder's scan), never starting a `du`: the tree
    *  is about to be removed, and a stale entry used to spawn one `du` per candidate, unbounded.
-   *  Unknown: `size` measures that one tree, awaited. */
+   *  Unknown: stays undefined — free space is re-probed after removal and the folder's cached
+   *  total is dropped so the next pass rescans it once. */
   treeSize?: (path: string) => number | undefined;
   /** Reclaim these runs' trees; returns the ids reclaimed. Defaults to `reclaimSelectedWorktrees`.
    *  `diskShort`: the candidate's volume is below its floor (not merely over `maxWorktreesGb`). */
@@ -249,8 +250,9 @@ export async function runDiskGuard(deps: DiskGuardDeps): Promise<DiskGuardPass> 
       remaining = remaining.filter((candidate) => candidate !== picked);
       const project = opened.get(picked.projectId)!;
       const path = project.store.listRuns().find((run) => run.id === picked.runId)?.worktreePath;
-      // A tree newer than the folder's last scan is measured alone (one awaited `du`) before it goes.
-      const bytes = path ? treeSize(path) ?? await size(path).catch(() => undefined) : undefined;
+      // Never spawn a single-worktree `du` for a tree about to be removed: free space is re-probed
+      // below, and an unknown size drops the folder total so the next pass rescans it once.
+      const bytes = path ? treeSize(path) : undefined;
       const diskShort = picked.volume !== undefined && guardTriggers(state(), thresholds).shortVolumes.has(picked.volume);
       const done = await reclaim(project, [picked.runId], { diskShort }).catch(() => [] as string[]);
       if (!done.includes(picked.runId)) continue;

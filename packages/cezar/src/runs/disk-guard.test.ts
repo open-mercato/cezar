@@ -168,7 +168,7 @@ describe('runDiskGuard', () => {
     expect(size.mock.calls.map(([dir]) => dir)).toEqual([join('/repo', '.ai/cezar/worktrees')]);
   });
 
-  it('measures a tree its folder scan does not know, once, before removing it', async () => {
+  it('never spawns a single-worktree du when a candidate tree is missing from the folder cache', async () => {
     const w = world({
       runs: [run('a', 'done', '2026-01-01T00:00:00Z'), run('b', 'done', '2026-02-01T00:00:00Z'), run('c', 'done', '2026-03-01T00:00:00Z')],
       sizes: { a: 2 * GIB, b: 2 * GIB, c: 18 * GIB },
@@ -176,11 +176,13 @@ describe('runDiskGuard', () => {
       totalBytes: 1000 * GIB,
     });
     const size = vi.fn(w.deps.size!);
-    const pass = await runDiskGuard({ ...w.deps, size, treeSize: () => undefined });
-    expect(size.mock.calls.map(([dir]) => dir)).toEqual([join('/repo', '.ai/cezar/worktrees'), '/repo/.ai/cezar/worktrees/a']);
+    const reclaimed = vi.fn();
+    const pass = await runDiskGuard({ ...w.deps, size, treeSize: () => undefined, reclaimed });
+    expect(size.mock.calls.map(([dir]) => dir)).toEqual([join('/repo', '.ai/cezar/worktrees')]);
     expect(pass.reclaimed.map((r) => r.runId)).toEqual(['a']);
-    expect(pass.status.worktreesBytes).toBe(20 * GIB);
-    expect(pass.status.lastAction?.freedBytes).toBe(2 * GIB);
+    expect(reclaimed).toHaveBeenCalledWith(join('/repo', '.ai/cezar/worktrees'), '/repo/.ai/cezar/worktrees/a', undefined);
+    expect(pass.status.worktreesBytes).toBeUndefined();
+    expect(pass.status.lastAction).toEqual({ at: '2026-11-19T12:00:00.000Z', reclaimed: 1 });
   });
 
   it('an unmeasurable tree drops the folder\'s cached total so the next pass rescans, and the warning says it reclaimed', async () => {
@@ -190,7 +192,7 @@ describe('runDiskGuard', () => {
       mkdirSync(folder, { recursive: true });
       const tree = join(folder, 'a');
       mkdirSync(tree);
-      const sizer = async (dir: string) => (dir === folder ? 30 * GIB : null);
+      const sizer = vi.fn(async (dir: string) => (dir === folder ? 30 * GIB : null));
       await dirSizeForBackground(folder, sizer);
       expect(knownDirSize(folder)).toBe(30 * GIB);
       const runs = [run('a', 'done', '2026-01-01T00:00:00Z', { worktreePath: tree })];
@@ -207,6 +209,8 @@ describe('runDiskGuard', () => {
         now: () => Date.parse('2026-11-19T12:00:00Z'),
       });
       expect(pass.reclaimed.map((r) => r.runId)).toEqual(['a']);
+      expect(sizer).toHaveBeenCalledTimes(1);
+      expect(sizer).toHaveBeenCalledWith(folder, expect.any(Function));
       expect(knownDirSize(folder)).toBeUndefined();
       expect(pass.status.warning).toBe('Disk almost full — still short after reclaiming 1 task worktree');
     } finally {

@@ -209,27 +209,74 @@ const SCAN_IDLE_FACTOR = 10;
 /** `onChild` receives each direct child's size from the same scan (`folderSizeBytes`). */
 type Sizer = (path: string, onChild?: (child: string, bytes: number) => void) => Promise<number | null>;
 const sizeCache = new Map<string, { at: number; bytes: number | null; sizer?: Sizer; tookMs?: number }>();
-/** In-flight `du` per dir and per sizer: one scan per dir at a time. */
+/** In-flight `du` per dir and per sizer: deduplicates overlapping requests for the same scan. */
 const sizeInFlight = new Map<string, Map<Sizer, Promise<number | null>>>();
+/** Process-wide single-concurrency queue: at most one `du` runs at a time across all directories. */
+let sizeActive = false;
+const sizeWaiters: Array<() => void> = [];
+let sizeQueueEpoch = 0;
+
+function runQueuedDirSize(epoch: number, run: () => Promise<number | null>): Promise<number | null> {
+  const execute = (): Promise<number | null> => {
+    if (epoch !== sizeQueueEpoch) return Promise.resolve(null);
+    sizeActive = true;
+    return run().finally(() => {
+      if (epoch !== sizeQueueEpoch) return;
+      sizeActive = false;
+      const next = sizeWaiters.shift();
+      if (next) next();
+    });
+  };
+  if (!sizeActive) return execute();
+  return new Promise<number | null>((resolvePromise) => {
+    sizeWaiters.push(() => {
+      void execute().then(resolvePromise);
+    });
+  });
+}
 
 function refreshDirSize(dir: string, sizer: Sizer): Promise<number | null> {
   dir = resolve(dir);
   const runs = sizeInFlight.get(dir) ?? new Map<Sizer, Promise<number | null>>();
   const running = runs.get(sizer);
   if (running) return running;
-  const started = Date.now();
-  const next = sizer(dir, (child, bytes) => sizeCache.set(resolve(child), { at: Date.now(), bytes, sizer }))
-    .catch(() => null)
-    .then((bytes) => {
-      const at = Date.now();
-      // A failed or timed-out scan keeps the plain TTL: its duration says nothing about a retry.
-      sizeCache.set(dir, { at, bytes, sizer, ...(bytes !== null ? { tookMs: Math.max(0, at - started) } : {}) });
-      return bytes;
-    })
-    .finally(() => {
-      runs.delete(sizer);
-      if (runs.size === 0 && sizeInFlight.get(dir) === runs) sizeInFlight.delete(dir);
-    });
+  const epoch = sizeQueueEpoch;
+  const next = runQueuedDirSize(epoch, () => {
+    const started = Date.now();
+    const children: Array<{ path: string; bytes: number }> = [];
+    const onChild = (child: string, bytes: number) => {
+      const resolvedChild = resolve(child);
+      children.push({ path: resolvedChild, bytes });
+      if (epoch === sizeQueueEpoch) {
+        sizeCache.set(resolvedChild, { at: Date.now(), bytes, sizer, tookMs: Math.max(0, Date.now() - started) });
+      }
+    };
+    let call: Promise<number | null>;
+    try {
+      call = Promise.resolve(sizer(dir, onChild));
+    } catch {
+      call = Promise.resolve(null);
+    }
+    return call
+      .catch(() => null)
+      .then((bytes) => {
+        if (epoch !== sizeQueueEpoch) return bytes;
+        const at = Date.now();
+        const tookMs = Math.max(0, at - started);
+        // Failed and timed-out scans record `tookMs` too so a slow timeout backs off by
+        // `SCAN_IDLE_FACTOR` instead of retrying on the plain TTL in a tight I/O loop.
+        for (const child of children) {
+          sizeCache.set(child.path, { at, bytes: child.bytes, sizer, tookMs });
+        }
+        sizeCache.set(dir, { at, bytes, sizer, tookMs });
+        return bytes;
+      })
+      .finally(() => {
+        if (epoch !== sizeQueueEpoch) return;
+        runs.delete(sizer);
+        if (runs.size === 0 && sizeInFlight.get(dir) === runs) sizeInFlight.delete(dir);
+      });
+  });
   runs.set(sizer, next);
   sizeInFlight.set(dir, runs);
   return next;
@@ -323,4 +370,7 @@ export function resetDirSizeCacheForTests(): void {
   sizeCache.clear();
   sizeInFlight.clear();
   shortAfterReclaim.clear();
+  sizeActive = false;
+  sizeQueueEpoch += 1;
+  for (const wake of sizeWaiters.splice(0)) wake();
 }

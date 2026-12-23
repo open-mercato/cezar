@@ -444,7 +444,7 @@ async function materializeWorktree(
   return {...worktreeInfo(absolutePath, branch, base), materialized: true};
 }
 
-export const DU_TIMEOUT_MS = 15 * 60_000;
+export const DU_TIMEOUT_MS = 2 * 60_000;
 const liveDu = new Set<ChildProcess>();
 let duExitHook = false;
 
