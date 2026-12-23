@@ -23,8 +23,18 @@ function writeFolded(decisionId: string, folded: boolean) {
   }
 }
 
+// The card last unfolded on purpose: stepping onto it must not fold it again.
+let unfoldedOnPurpose: string | undefined
+
+/** The merge card taking another's place keeps its fold, so a queue steps at one height. */
+export function inheritFold(from: string, to: string) {
+  if (unfoldedOnPurpose !== to) writeFolded(to, readFolded(from))
+  unfoldedOnPurpose = undefined
+}
+
 /** Unfold a card from elsewhere (the top bar's "Open question"), mounted or not. */
 export function unfoldQuestion(decisionId: string) {
+  unfoldedOnPurpose = decisionId
   writeFolded(decisionId, false)
   globalThis.dispatchEvent?.(new CustomEvent(UNFOLD_EVENT, { detail: decisionId }))
 }

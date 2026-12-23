@@ -140,6 +140,28 @@ const NO_SUCCESSOR = (): string | undefined => undefined
 /** A merge being run: shown in the reply line, never counted in its pager (#2763). */
 export const mergeRunning = (decision: Decision): boolean => decision.kind === 'action' && decision.action.type === 'merge-pr' && decision.status === 'running'
 
+/** The draft slot (and mount) every merge card of a goal shares for its free composer. */
+const MERGE_CHAT_DRAFT = 'merge-chat'
+const OUTCOME_MS = 1200
+
+/** The merge card that just settled on show, kept for a moment with its outcome; any step ends it. */
+export function useMergeOutcome(current: Decision | undefined, merges: readonly Decision[]): Decision | undefined {
+  const [seen, setSeen] = useState<{ id: string | undefined; outcome: Decision | undefined }>({ id: current?.id, outcome: undefined })
+  let state = seen
+  if (seen.id !== current?.id) {
+    const outcome = merges.find((merge) => merge.id === seen.id && merge.kind === 'action' && (merge.status === 'done' || merge.status === 'rejected'))
+    state = { id: current?.id, outcome }
+    setSeen(state)
+  }
+  const { outcome } = state
+  useEffect(() => {
+    if (!outcome) return
+    const timer = setTimeout(() => setSeen((prev) => (prev.outcome === outcome ? { ...prev, outcome: undefined } : prev)), OUTCOME_MS)
+    return () => clearTimeout(timer)
+  }, [outcome])
+  return outcome
+}
+
 /** The open cards as the merge card's dots and grouped list read them. */
 export function stackEntries(shown: readonly Decision[]): StackEntry[] {
   return shown.map((entry) => (entry.kind === 'action' && entry.action.type === 'merge-pr'
@@ -807,7 +829,9 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
       .then(() => navigate(decisionHref(manager.id, goalId, row.id)))
       .catch((error: unknown) => toast(errorText(error), { tone: 'danger' }))
   }
-  const replying = inQuestionStack ? exact : cursor.current
+  // A card just merged or declined says so for a moment, then the next one takes its place (design v-b).
+  const settled = useMergeOutcome(inQuestionStack ? undefined : cursor.current, merges)
+  const replying = inQuestionStack ? exact : settled ?? cursor.current
   // A linked card not read yet: the reply line holds its skeleton until it arrives (item-845533).
   // A cached history may predate the card: wait for the read this page started, not for later polls.
   const reading = (query: { isPending: boolean; isFetching: boolean; isFetchedAfterMount: boolean } | undefined) =>
@@ -818,10 +842,15 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
   const { refetch: refetchMessages } = messages
   const refetchWorkspaceChat = workspaceChat?.refetch
   const retryOpening = useCallback(() => Promise.allSettled([refetchMessages(), refetchWorkspaceChat?.()]), [refetchMessages, refetchWorkspaceChat])
+  const pager = replyPager(shown, cursor.index, answered)
   const { hold } = chat
   const held = hold.held && !exact
   const replyingCardId = replying ? (inQuestionStack ? replying.id : cursor.key ?? replying.id) : undefined
-  const replyingDraftKey = replyingCardId ? chatDraftKey.goalQuestion(chat.key, replyingCardId) : undefined
+  const replyingMerge = replying !== undefined && replying.kind === 'action' && replying.action.type === 'merge-pr'
+  const cardDraftKey = replyingCardId ? chatDraftKey.goalQuestion(chat.key, replyingCardId) : undefined
+  // The composer under a merge card talks to the goal: one draft for the whole queue. Reply mode keeps its own per card.
+  const replyingDraftKey = replyingMerge ? chatDraftKey.goalQuestion(chat.key, MERGE_CHAT_DRAFT) : cardDraftKey
+  const mergeReplyKey = replyingMerge ? cardDraftKey : undefined
   // Persisted with the drafts: a reload or a goal switch must not forget which card holds the chat's words.
   const [borrow, setBorrow] = useChatDraftBorrow(chat.key)
   const carriedCardKey = borrow?.cardKey
@@ -840,6 +869,8 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
     mode: 'opening' | 'card' | 'normal'
     cardId: string | undefined
     cardDraftKey: string | undefined
+    /** Words kept for a merge in Reply mode. */
+    replyKey?: string | undefined
   } | null>(null)
   // Carry unsent text and attachments across card-answer <-> normal composer mode switches within
   // the same goal so resolving a merge/decision card or toggling modes never discards user input.
@@ -851,6 +882,10 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
     const stillOpen = (cardId: string | undefined) => cardId !== undefined
       && shown.some((decision) => decision.id === cardId || decision.id === successor(cardId))
     if (prev && prev.goalKey === chat.key) {
+      // A merge that went away while you wrote a reply about it: the words stay in the composer on show.
+      if (prev.replyKey && prev.replyKey !== mergeReplyKey && !stillOpen(prev.cardId)) {
+        carryChatDraft(prev.replyKey, replyingMerge && composerMode === 'card' && replyingDraftKey ? replyingDraftKey : chat.key)
+      }
       if (prev.mode === 'card' && composerMode === 'normal') {
         if (prev.cardDraftKey && (prev.cardDraftKey === carriedCardKey || !stillOpen(prev.cardId))) {
           carryChatDraft(prev.cardDraftKey, chat.key)
@@ -883,8 +918,9 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
           mode: composerMode,
           cardId: replying?.id,
           cardDraftKey: replyingDraftKey,
+          replyKey: mergeReplyKey,
         }
-  }, [carriedCardKey, chat.key, composerMode, replying?.id, replyingDraftKey, replyingAccepts, setBorrow, shown, successor])
+  }, [carriedCardKey, chat.key, composerMode, mergeReplyKey, replying?.id, replyingDraftKey, replyingAccepts, replyingMerge, setBorrow, shown, successor])
   // A borrowing card that resolved or vanished, here or on another device, hands the words back.
   useEffect(() => {
     if (!borrow || historyLoading || composerMode === 'opening') return
@@ -1537,10 +1573,12 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
               ) : !done && replying && !held ? (
                 <GoalReplyLine
                   // One mount across a card's revisions: the same review, at the same scroll (item-cefad9).
-                  key={replyingCardId}
+                  // One mount for a queue of merges too, so the composer keeps its focus and words.
+                  key={replyingMerge ? MERGE_CHAT_DRAFT : replyingCardId}
                   draftKey={replyingDraftKey}
+                  replyDraftKey={mergeReplyKey}
                   decision={replying}
-                  {...(inQuestionStack ? { position: 1, total: 1, movable: false } : replyPager(shown, cursor.index, answered))}
+                  {...(inQuestionStack ? { position: 1, total: 1, movable: false } : settled ? { ...pager, position: Math.max(1, pager.position - 1) } : pager)}
                   onPrev={inQuestionStack ? undefined : cursor.prev}
                   onNext={inQuestionStack ? undefined : cursor.next}
                   onJump={inQuestionStack ? undefined : cursor.goTo}

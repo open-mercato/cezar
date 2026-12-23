@@ -1,5 +1,5 @@
 import { CheckIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, ClockIcon, EllipsisIcon, ExternalLinkIcon, FileTextIcon, GitMergeIcon, GitPullRequestIcon, LoaderCircleIcon, ReplyIcon, SettingsIcon, TriangleAlertIcon, XIcon } from 'lucide-react'
-import { useContext, useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import type { GithubMergeMethod, GithubPrCheck, GithubPrMergeState } from '@open-mercato/cezar-api-client'
 
@@ -99,17 +99,19 @@ function StatusList({ rows, onDetails }: { rows: readonly StatusRow[]; onDetails
       {rows.map((row) => (
         <div key={row.key} data-slot="merge-card-row" data-row={row.key} data-tone={row.tone} className="flex h-5 min-w-0 items-center gap-2 text-label">
           <RowIcon row={row} />
-          <span className="w-[6.75rem] shrink-0 truncate text-soft-foreground">{row.label}</span>
-          <span className={cn('min-w-0 truncate', row.tone === 'success' || row.tone === 'neutral' ? 'text-muted-foreground' : cn('font-semibold', TONE_TEXT[row.tone]))}>{row.value}</span>
+          <span className="w-[6.75rem] shrink-0 truncate text-soft-foreground" title={row.label}>{row.label}</span>
+          <span className={cn('min-w-0 truncate', row.tone === 'success' || row.tone === 'neutral' ? 'text-muted-foreground' : cn('font-semibold', TONE_TEXT[row.tone]))} title={row.value}>{row.value}</span>
         </div>
       ))}
       <button type="button" data-slot="merge-card-details" onClick={() => onDetails(first?.key)}
-        className="absolute top-0 right-0 inline-flex h-7 items-center gap-0.5 rounded-md px-2 text-label text-soft-foreground outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:h-9">
+        className="absolute -top-1 right-0 inline-flex h-7 items-center gap-0.5 rounded-md px-2 text-label text-soft-foreground outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:-top-2 pointer-coarse:h-9">
         Details<ChevronRightIcon aria-hidden="true" className="size-3.5" />
       </button>
     </div>
   )
 }
+
+const CHECK_WORD: Record<GithubPrCheck['state'], string> = { passing: '', failing: 'failing', pending: 'running', unknown: 'unknown' }
 
 function CheckLine({ check }: { check: GithubPrCheck }) {
   const icon = check.state === 'passing' ? <CheckIcon aria-hidden="true" className="size-3.5 shrink-0 text-success-strong" />
@@ -120,16 +122,18 @@ function CheckLine({ check }: { check: GithubPrCheck }) {
   return (
     <li data-slot="merge-card-check" data-state={check.state} className="flex min-h-7 items-center gap-2 text-ui">
       {icon}{name}
-      <span className="ml-auto shrink-0 text-label text-soft-foreground">{check.state === 'pending' ? 'running' : check.state === 'failing' ? 'failing' : check.state === 'passing' ? '' : 'unknown'}{check.required ? ' · required' : ''}</span>
+      <span className="ml-auto shrink-0 text-label text-soft-foreground">{[CHECK_WORD[check.state], check.required ? 'required' : ''].filter(Boolean).join(' · ')}</span>
     </li>
   )
 }
 
 /** Everything one step away: the check list, review, base, new commits, the reason and the tasks. Over the chat, so the card never grows. */
-function DetailsLayer({ open, onOpenChange, focus, message, live, rows, phase, prUrl, changesHref, resolveLink, extra }: {
+function DetailsLayer({ open, onOpenChange, focus, problem, message, live, rows, phase, prUrl, changesHref, resolveLink, extra }: {
   open: boolean
   onOpenChange: (open: boolean) => void
   focus: StatusRowKey | undefined
+  /** What the card's one line cuts short: GitHub's refusal, or why a decision failed. */
+  problem: string | undefined
   message: MergeCardMessage
   live: GithubPrMergeState | undefined
   rows: readonly StatusRow[]
@@ -162,14 +166,15 @@ function DetailsLayer({ open, onOpenChange, focus, message, live, rows, phase, p
   const counts = live ? checkCounts(live.checks) : undefined
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <SheetContent data-slot="merge-card-details-layer">
-        <DialogHeader className="text-left">
-          <DialogTitle className="truncate">{action.title ?? `Pull request #${action.number}`}</DialogTitle>
+      <SheetContent data-slot="merge-card-details-layer" showCloseButton>
+        <DialogHeader className="pr-8 text-left">
+          <DialogTitle className="line-clamp-3 wrap-anywhere">{action.title ?? `Pull request #${action.number}`}</DialogTitle>
           <DialogDescription>#{action.number}{live?.headRef ? ` · ${live.headRef} → ${live.baseRef}` : ''}</DialogDescription>
         </DialogHeader>
         <div ref={body} className="min-h-0 overflow-y-auto overscroll-contain">
+          {problem ? <p data-slot="merge-card-problem" className="border-b border-border/60 pb-3 text-ui wrap-anywhere text-danger-strong">{problem}</p> : null}
           {section('checks', live && (live.checks ?? []).length > 0 ? (
-            <ul className="flex flex-col">{[...live.checks].sort((a, b) => order(a) - order(b)).map((check) => <CheckLine key={check.name} check={check} />)}</ul>
+            <ul className="flex flex-col">{[...live.checks].sort((a, b) => order(a) - order(b)).map((check, index) => <CheckLine key={`${check.name}:${index}`} check={check} />)}</ul>
           ) : <p className="text-ui text-muted-foreground">{live?.checksReason ?? (counts ? 'No checks reported for this pull request.' : 'Reading the checks from GitHub…')}</p>)}
           {section('review', <p className="text-ui text-muted-foreground">{reviewSentence(live)}</p>)}
           {section('base', (
@@ -231,7 +236,7 @@ function Stepper({ position, total, onPrev, onNext, list, small = false }: { pos
   return (
     <span data-slot="merge-card-stepper" className="inline-flex shrink-0 items-center">
       <Button type="button" variant="ghost" size={small ? 'icon-xs' : 'icon-sm'} data-slot="question-prev" aria-label="Previous card (←)" title="Previous (←)" onClick={onPrev}><ChevronLeftIcon aria-hidden="true" /></Button>
-      {list ?? <span aria-live="polite" className="min-w-[3.25rem] text-center text-soft-foreground">{count}</span>}
+      {list ?? <span className="inline-flex min-w-[3.25rem] items-center justify-center text-soft-foreground">{count}</span>}
       <Button type="button" variant="ghost" size={small ? 'icon-xs' : 'icon-sm'} data-slot="question-next" aria-label="Next card (→)" title="Next (→)" onClick={onNext}><ChevronRightIcon aria-hidden="true" /></Button>
     </span>
   )
@@ -247,18 +252,21 @@ function useStackStatuses(stack: readonly StackEntry[]): (entry: StackEntry) => 
     const conflicting = read.conflicting === true
     const group = queueGroupOf(read.status, conflicting)
     const tone: MergeTone = conflicting ? 'conflict' : read.status === 'ready' ? 'success' : read.status === 'checks-failing' || read.status === 'changes-requested' ? 'danger'
-      : read.status === 'checks-pending' ? 'pending' : read.status === 'review-required' ? 'info' : 'neutral'
+      : read.status === 'checks-pending' || read.status === 'review-required' ? 'pending' : read.status === 'merged' ? 'merged' : 'neutral'
     return { tone, group, label: conflicting ? 'Conflicts' : read.status ? STATUS_WORD[read.status] ?? read.status : 'Checking…' }
   }
 }
 
-const STATUS_WORD: Record<string, string> = { ready: 'Ready to merge', 'checks-failing': 'Checks failing', 'checks-pending': 'CI running', 'review-required': 'Needs review', 'changes-requested': 'Changes requested', draft: 'Draft', merged: 'Merged', closed: 'Closed' }
+const STATUS_WORD: Record<string, string> = { ready: 'Ready to merge', 'checks-failing': 'Checks failing', 'checks-pending': 'CI running', 'review-required': 'Review required', 'changes-requested': 'Changes requested', draft: 'Draft', merged: 'Merged', closed: 'Closed' }
 const GROUPS: { key: QueueGroup; label: string }[] = [{ key: 'ready', label: 'Ready to merge' }, { key: 'needs-you', label: 'Needs you' }, { key: 'waiting', label: 'Waiting' }, { key: 'other', label: 'Other questions' }]
 
 /** Up to QUEUE_DOTS cards: one dot per card in its status colour; click to jump. */
 function Dots({ stack, currentId, statusOf, onJump }: { stack: readonly StackEntry[]; currentId: string; statusOf: (entry: StackEntry) => StackStatus; onJump: (id: string) => void }) {
   return (
-    <span data-slot="merge-card-dots" className="inline-flex shrink-0 items-center max-md:hidden">
+    <span data-slot="merge-card-dots" className={cn('inline-flex h-6 min-w-0 flex-wrap overflow-hidden', stack.length > 3 && 'max-md:hidden')}>
+      {/* On a narrow phone the whole row wraps out of sight, never some of its dots. */}
+      <span aria-hidden="true" className="h-6 w-px" />
+      <span className="inline-flex shrink-0 items-center">
       {stack.map((entry) => {
         const status = statusOf(entry)
         const current = entry.id === currentId
@@ -270,6 +278,7 @@ function Dots({ stack, currentId, statusOf, onJump }: { stack: readonly StackEnt
           </button>
         )
       })}
+      </span>
     </span>
   )
 }
@@ -277,6 +286,7 @@ function Dots({ stack, currentId, statusOf, onJump }: { stack: readonly StackEnt
 /** Past QUEUE_DOTS: "n of N ▾" opens every waiting card, grouped Ready · Needs you · Waiting. */
 function QueueList({ stack, position, currentId, statusOf, onJump }: { stack: readonly StackEntry[]; position: number; currentId: string; statusOf: (entry: StackEntry) => StackStatus; onJump: (id: string) => void }) {
   const [open, setOpen] = useState(false)
+  const list = useRef<HTMLDivElement>(null)
   const rows = stack.map((entry) => ({ entry, status: statusOf(entry) }))
   const counts = Object.fromEntries(GROUPS.map((group) => [group.key, rows.filter((row) => row.status.group === group.key).length])) as Record<QueueGroup, number>
   return (
@@ -286,11 +296,18 @@ function QueueList({ stack, position, currentId, statusOf, onJump }: { stack: re
           {position} of {stack.length}<ChevronDownIcon aria-hidden="true" className="size-3 opacity-70" />
         </button>
       </PopoverTrigger>
-      <PopoverContent side="top" align="start" className="flex max-h-[min(26rem,70dvh)] w-[min(28rem,calc(100vw-1.5rem))] flex-col p-0">
+      <PopoverContent side="top" align="start" aria-label="Waiting cards" onOpenAutoFocus={(event) => {
+        // Open on the shown card, not at the top of fifty.
+        const current = list.current?.querySelector<HTMLElement>('[aria-current]')
+        if (!current) return
+        event.preventDefault()
+        current.focus({ preventScroll: true })
+        current.scrollIntoView?.({ block: 'center' })
+      }} className="flex max-h-[min(26rem,70dvh)] w-[min(28rem,calc(100vw-1.5rem))] flex-col p-0">
         <p className="shrink-0 border-b px-3 py-2.5 text-label text-muted-foreground">
           {stack.length} waiting · <b className="text-success-strong">{counts.ready}</b> ready · {counts['needs-you']} need you · {counts.waiting} waiting
         </p>
-        <div data-slot="merge-card-queue-list" className="min-h-0 overflow-y-auto p-1">
+        <div ref={list} data-slot="merge-card-queue-list" className="min-h-0 overflow-y-auto p-1">
           {GROUPS.map((group) => {
             const members = rows.filter((row) => row.status.group === group.key)
             if (members.length === 0) return null
@@ -301,7 +318,7 @@ function QueueList({ stack, position, currentId, statusOf, onJump }: { stack: re
                   <button key={entry.id} type="button" data-slot="merge-card-queue-row" aria-current={entry.id === currentId || undefined}
                     onClick={() => { onJump(entry.id); setOpen(false) }}
                     className={cn('flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left text-ui outline-none hover:bg-muted focus-visible:bg-muted', entry.id === currentId && 'bg-violet/12')}>
-                    {entry.kind === 'merge' ? <span className="shrink-0 font-mono text-label">#{entry.number}</span> : <span aria-hidden="true" className={cn('size-1.5 shrink-0 rounded-full', TONE_DOT[status.tone])} />}
+                    {entry.kind === 'merge' ? <ReferenceChip reference={{ kind: 'PR', number: entry.number, url: '' }} taskTitle={entry.title ?? ''} projectId={entry.projectId} className="shrink-0" /> : <span aria-hidden="true" className={cn('size-1.5 shrink-0 rounded-full', TONE_DOT[status.tone])} />}
                     <span className="min-w-0 flex-1 truncate">{entry.kind === 'merge' ? entry.title ?? `Pull request #${entry.number}` : entry.label}</span>
                     {group.key !== 'ready' && entry.kind === 'merge' ? <span className={cn('shrink-0 text-label max-md:hidden', TONE_TEXT[status.tone])}>{status.label}</span> : null}
                   </button>
@@ -411,22 +428,34 @@ export function MergeCard({ message, managerId, tasks = [], onDecide, onSkip, on
   const headMove: HeadMove | undefined = !pinned ? undefined : head?.available !== true || head.mergeState.state !== 'open' ? undefined
     : head.mergeState.headSha.toLowerCase() === pinned.toLowerCase() ? { moved: false } : { moved: true, newCommits: head.newCommits, rewritten: head.rewritten }
   const rows = statusRows({ live, phase, head: headMove, pinned: pinned !== undefined })
-  const verdict = verdictOf({ message, phase, live, chip: chip.status })
-  const primary = primaryOf({ message, phase, live, method, deciding: deciding === 'approve' })
+  const verdict = verdictOf({ message, phase, live, chip: chip.status, head: headMove })
+  const primary = primaryOf({ message, phase, live, chip: chip.status, method, deciding: deciding === 'approve' })
   const pending = message.status === 'pending'
   const decided = !pending
   const { verb } = mergeLabel(method)
 
-  const [folded, setFolded] = useQuestionFold(message.id, foldable)
+  const [folded, setFoldedNow] = useQuestionFold(message.id, foldable)
+  // Folding swaps the bar for the card: a focused chevron (or button) hands its focus to the new chevron.
+  const refocus = useRef(false)
+  const setFolded = (next: boolean) => {
+    refocus.current = card.current?.contains(document.activeElement) === true
+    setFoldedNow(next)
+  }
+  useLayoutEffect(() => {
+    if (!refocus.current) return
+    refocus.current = false
+    card.current?.querySelector<HTMLElement>('[data-fold-toggle]')?.focus({ preventScroll: true })
+  }, [folded])
   const [detailsOpen, setDetailsOpen] = useState(false)
   const [focus, setFocus] = useState<StatusRowKey>()
   const openDetails = (at?: StatusRowKey) => { setFocus(at); setDetailsOpen(true) }
   const [confirming, setConfirming] = useState(false)
   useEffect(() => {
     if (!hotkeys || !foldable) return
+    // Re-bound each render: it reads this render's fold.
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== 'f' && event.key !== 'F') return
-      if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return
+      if (event.defaultPrevented || event.repeat || event.altKey || event.ctrlKey || event.metaKey) return
       const target = event.target
       if (target instanceof HTMLElement && (target.isContentEditable || target.closest('input, textarea, select, [role=dialog], [role=menu], [role=listbox]'))) return
       event.preventDefault()
@@ -434,7 +463,7 @@ export function MergeCard({ message, managerId, tasks = [], onDecide, onSkip, on
     }
     globalThis.addEventListener('keydown', onKey)
     return () => globalThis.removeEventListener('keydown', onKey)
-  }, [hotkeys, foldable, folded, setFolded])
+  })
 
   const resolveLink = message.resolveConflicts ? <ResolveTaskLink resolve={message.resolveConflicts} tasks={tasks} scope={scope} /> : null
   const changesHref = task ? taskHref(task, scope) : undefined
@@ -478,7 +507,7 @@ export function MergeCard({ message, managerId, tasks = [], onDecide, onSkip, on
       list={stack.stack.length > QUEUE_DOTS ? <QueueList stack={stack.stack} position={stack.position} currentId={message.id} statusOf={statusOf} onJump={stack.onJump} /> : undefined} />
   ) : null
   const toggle = foldable ? (
-    <Button type="button" variant="ghost" size="icon" data-slot={folded ? 'goal-reply-unfold' : 'goal-reply-fold'} aria-expanded={!folded}
+    <Button type="button" variant="ghost" size="icon" data-slot={folded ? 'goal-reply-unfold' : 'goal-reply-fold'} data-fold-toggle="" aria-expanded={!folded}
       aria-label={folded ? 'Show the merge card' : 'Hide the merge card'} title={`${folded ? 'Show' : 'Hide'}${hotkeys ? ' (F)' : ''}`}
       onClick={() => setFolded(!folded)} className="shrink-0 text-muted-foreground">
       <ChevronDownIcon aria-hidden="true" className={cn('size-5 transition-transform', folded && 'rotate-180')} />
@@ -488,7 +517,7 @@ export function MergeCard({ message, managerId, tasks = [], onDecide, onSkip, on
   const menu = (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button type="button" variant="ghost" size="icon-sm" data-slot="merge-card-more" aria-label="More for this merge"><EllipsisIcon aria-hidden="true" /></Button>
+        <Button type="button" variant="ghost" size="icon-sm" data-slot="merge-card-more" aria-label="More for this merge" className="max-md:h-11 max-md:w-10"><EllipsisIcon aria-hidden="true" /></Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="min-w-56">
         <DropdownMenuItem onSelect={() => openDetails()}><FileTextIcon aria-hidden="true" />Details and checks</DropdownMenuItem>
@@ -514,9 +543,9 @@ export function MergeCard({ message, managerId, tasks = [], onDecide, onSkip, on
   const secondary = (
     <>
       <Button type="button" variant="outline" disabled={Boolean(deciding)} data-slot="goal-merge-reject" onClick={() => decide('reject')}
-        className={cn('max-md:h-11 max-md:flex-1', hidden && 'invisible')} aria-hidden={hidden || undefined} tabIndex={hidden ? -1 : undefined}>Don’t merge</Button>
+        className={cn(PHONE_ACTION, hidden && 'invisible')} aria-hidden={hidden || undefined} tabIndex={hidden ? -1 : undefined}>Don’t merge</Button>
       {onSkip ? (
-        <SkipButton onSkip={onSkip} className={cn('max-md:h-11 max-md:flex-1', decided && 'invisible')} hidden={decided} />
+        <SkipButton onSkip={onSkip} className={cn(PHONE_ACTION, hidden && 'invisible')} hidden={hidden} />
       ) : null}
     </>
   )
@@ -538,24 +567,25 @@ export function MergeCard({ message, managerId, tasks = [], onDecide, onSkip, on
       <span role="status" data-slot="merge-card-outcome" className="sr-only">{sub.status ? (typeof sub.node === 'string' ? sub.node : 'Resolving conflicts') : ''}</span>
       {folded ? (
         <div data-slot="merge-card-folded" className="flex h-[52px] min-w-0 items-center gap-2.5 pr-2 pl-3.5">
-          <GitMergeIcon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+          <GitMergeIcon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground max-md:hidden" />
           {chipNode}
-          {stepper(true)}
+          <span className="contents max-md:hidden">{stepper(true)}</span>
           <span className="min-w-0 flex-1 truncate text-ui font-semibold" title={title}>{title}</span>
-          <span className="max-md:hidden"><Pill {...verdict} /></span>
-          {decided ? null : <span className="shrink-0 max-md:hidden">{primarySlot(true)}</span>}
+          <span className={cn('inline-flex shrink-0', !decided && 'max-md:hidden')}><Pill {...verdict} /></span>
+          {decided ? null : <span className="w-[12.5rem] shrink-0 max-md:w-[6.5rem]">{primarySlot(true)}</span>}
           {toggle}
         </div>
       ) : (
         <>
-          <div data-slot="merge-card-head" className="flex h-12 min-w-0 items-center gap-2.5 pr-2 pl-3.5">
-            <GitMergeIcon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+          <div data-slot="merge-card-head" className="flex h-12 min-w-0 items-center gap-2.5 pr-2 pl-3.5 max-md:gap-1.5">
+            {/* A queue's stepper needs the icon's room on a phone. */}
+            <GitMergeIcon aria-hidden="true" className={cn('size-4 shrink-0 text-muted-foreground', stack && 'max-md:hidden')} />
             <span className="shrink-0 text-ui text-muted-foreground max-md:hidden">Merge</span>
             {chipNode}
             {stepper(false)}
             {stack && stack.stack.length > 1 && stack.stack.length <= QUEUE_DOTS ? <Dots stack={stack.stack} currentId={message.id} statusOf={statusOf} onJump={stack.onJump} /> : null}
             <span className="ml-auto flex min-w-0 items-center gap-1.5">
-              <span className="min-w-0 max-md:hidden"><Pill {...verdict} /></span>
+              <span className="inline-flex min-w-0 max-md:hidden"><Pill {...verdict} /></span>
               {toggle}
             </span>
           </div>
@@ -571,12 +601,12 @@ export function MergeCard({ message, managerId, tasks = [], onDecide, onSkip, on
             <div data-slot="goal-merge-actions" className="flex min-w-0 items-center gap-2 max-md:flex-wrap">
               <div className="w-[13.25rem] shrink-0 max-md:w-full">{primarySlot(false)}</div>
               {/* One row on a phone: Don't merge, Skip for now, Reply and ⋯. */}
-              <div className="contents max-md:flex max-md:w-full max-md:min-w-0 max-md:items-center max-md:gap-2">
+              <div className="contents max-md:flex max-md:w-full max-md:min-w-0 max-md:items-center max-md:gap-1.5">
               {secondary}
-              <span className="ml-auto flex shrink-0 items-center gap-1 max-md:ml-0">
+              <span className="ml-auto flex shrink-0 items-center gap-1 max-md:ml-0 max-md:gap-0">
                 {onReply ? (
                   <Button type="button" variant="ghost" data-slot="merge-card-reply" onClick={onReply} title="Reply about this merge in the composer"
-                    className={cn('max-md:size-11 max-md:px-0', decided && 'invisible')} aria-hidden={decided || undefined} tabIndex={decided ? -1 : undefined}>
+                    className={cn('max-md:h-11 max-md:w-10 max-md:px-0', hidden && 'invisible')} aria-hidden={hidden || undefined} tabIndex={hidden ? -1 : undefined}>
                     <ReplyIcon aria-hidden="true" /><span className="max-md:sr-only">Reply</span>
                   </Button>
                 ) : null}
@@ -587,10 +617,13 @@ export function MergeCard({ message, managerId, tasks = [], onDecide, onSkip, on
           </div>
         </>
       )}
-      <DetailsLayer open={detailsOpen} onOpenChange={setDetailsOpen} focus={focus} message={message} live={live} rows={rows} phase={phase} prUrl={prUrl} changesHref={changesHref} resolveLink={resolveLink} extra={details} />
+      <DetailsLayer open={detailsOpen} onOpenChange={setDetailsOpen} focus={focus} problem={sub.alert ? sub.title : undefined} message={message} live={live} rows={rows} phase={phase} prUrl={prUrl} changesHref={changesHref} resolveLink={resolveLink} extra={details} />
     </section>
   )
 }
+
+// On a phone the two answers share one row with Reply and ⋯, and shrink before they push it out.
+const PHONE_ACTION = 'max-md:h-11 max-md:min-w-0 max-md:flex-1 max-md:px-2'
 
 function SkipButton({ onSkip, className, hidden }: { onSkip: () => void | Promise<unknown>; className?: string; hidden?: boolean }) {
   const [busy, setBusy] = useState(false)
@@ -637,22 +670,27 @@ function PrimarySplit({ primary, compact, prUrl, method, disabled, onRun, onPick
 }) {
   const confirmId = useId()
   const height = compact ? 'h-[30px] text-label' : 'h-9 text-ui max-md:h-11'
-  const base = cn('inline-flex min-w-0 flex-1 items-center justify-center gap-[7px] rounded-l-md px-3 font-semibold whitespace-nowrap outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:opacity-60', height, PRIMARY_CLASS[primary.tone], !primary.methodable && 'rounded-r-md')
+  const base = cn('inline-flex min-w-0 flex-1 items-center justify-center gap-[7px] rounded-l-md px-3 font-semibold whitespace-nowrap outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:opacity-60', height, PRIMARY_CLASS[primary.tone], !primary.methodable ? 'rounded-r-md' : compact && 'max-md:rounded-r-md', compact && 'max-md:px-2')
   const icon = primary.kind === 'busy' ? <Running className="size-4" />
     : primary.kind === 'resolve' || primary.kind === 'retry-resolve' ? <TriangleAlertIcon aria-hidden="true" className="size-4 shrink-0" />
       : primary.kind === 'github' ? <ExternalLinkIcon aria-hidden="true" className="size-4 shrink-0" />
         : primary.kind === 'cancel-auto' ? <XIcon aria-hidden="true" className="size-4 shrink-0" />
           : <GitMergeIcon aria-hidden="true" className="size-4 shrink-0" />
-  const label = <span className="min-w-0 truncate">{primary.label}</span>
+  const label = compact && primary.short
+    ? <><span className="min-w-0 truncate max-md:hidden">{primary.label}</span><span aria-hidden="true" className="min-w-0 truncate md:hidden">{primary.short}</span></>
+    : <span className="min-w-0 truncate">{primary.label}</span>
+  const named = compact && primary.short ? { 'aria-label': primary.label } : {}
   const slot = PRIMARY_SLOT[primary.kind]
   const button = primary.kind === 'github' && prUrl ? (
-    <a href={prUrl} target="_blank" rel="noreferrer" data-slot={slot} className={base}>{icon}{label}</a>
+    <a href={prUrl} target="_blank" rel="noreferrer" data-slot={slot} {...named} className={base}>{icon}{label}</a>
+  ) : primary.kind === 'result' ? (
+    <span data-slot={slot} className={base}>{icon}{label}</span>
   ) : primary.kind === 'merge-now' ? (
     <Popover open={confirming} onOpenChange={onConfirming}>
       <PopoverTrigger asChild>
         <button type="button" data-slot={slot} data-primary="merge-now" disabled={disabled} aria-haspopup="dialog" aria-controls={confirming ? confirmId : undefined} className={base}>{icon}{label}</button>
       </PopoverTrigger>
-      <PopoverContent id={confirmId} side="top" align="start" className="w-[min(20rem,calc(100vw-1.5rem))] p-1.5" data-slot="merge-card-confirm">
+      <PopoverContent id={confirmId} side="top" align="start" aria-label={`#${number} isn’t ready yet`} className="w-[min(20rem,calc(100vw-1.5rem))] p-1.5" data-slot="merge-card-confirm">
         <div className="flex items-start gap-2.5 border-b px-2.5 pt-1.5 pb-2.5">
           <TriangleAlertIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-pending-strong" />
           <span className="flex min-w-0 flex-col gap-0.5 text-ui">
@@ -677,8 +715,8 @@ function PrimarySplit({ primary, compact, prUrl, method, disabled, onRun, onPick
       </PopoverContent>
     </Popover>
   ) : (
-    <button type="button" data-slot={slot} disabled={disabled || primary.kind === 'busy' || primary.kind === 'result'} aria-disabled={primary.kind === 'result' || undefined}
-      onClick={onRun} className={cn(base, primary.kind === 'result' && 'cursor-default disabled:opacity-100', primary.kind === 'busy' && 'disabled:opacity-100')}>{icon}{label}</button>
+    <button type="button" data-slot={slot} disabled={disabled || primary.kind === 'busy' || primary.kind === 'github'} {...named}
+      onClick={onRun} className={cn(base, primary.kind === 'busy' && 'disabled:opacity-100')}>{icon}{label}</button>
   )
   if (!primary.methodable) return <span className="flex w-full min-w-0">{button}</span>
   return (
@@ -687,7 +725,9 @@ function PrimarySplit({ primary, compact, prUrl, method, disabled, onRun, onPick
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <button type="button" data-slot="goal-merge-method" aria-label={`Merge method: ${method ?? 'not chosen'}`} title="Merge method" disabled={disabled}
-            className={cn('inline-flex shrink-0 items-center justify-center rounded-r-md border-l border-black/15 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:opacity-60', compact ? 'h-[30px] w-7' : 'h-9 w-8 max-md:h-11 max-md:w-11', PRIMARY_CLASS[primary.tone])}>
+            className={cn('inline-flex shrink-0 items-center justify-center rounded-r-md border-l border-black/15 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:opacity-60', compact ? 'h-[30px] w-7 max-md:hidden' : 'h-9 w-8 max-md:h-11 max-md:w-11', PRIMARY_CLASS[primary.tone],
+              // An outlined button already draws the line between the two.
+              (primary.tone === 'warn' || primary.tone === 'pending' || primary.tone === 'outline') && 'border-l-0')}>
             <ChevronDownIcon aria-hidden="true" className="size-4" />
           </button>
         </DropdownMenuTrigger>
@@ -728,7 +768,7 @@ function subLine({ message, phase, error, failed, reason, resolveLink, deciding,
   if (message.status !== 'pending') return { node: message.result ?? settledLabel, title: message.result ?? settledLabel, status: true }
   if (error) return { node: `Not merged: ${error}`, title: error, tone: 'danger', alert: true }
   if (failed?.verdict === 'reject') return { node: `Couldn’t close the card: ${failed.reason}`, title: failed.reason, tone: 'danger', alert: true }
-  if (phase === 'failed') return { node: `Couldn’t resolve: ${message.resolveConflicts?.failed?.reason ?? 'the task stopped'}`, tone: 'danger', alert: true }
+  if (phase === 'failed') return { node: `Couldn’t resolve: ${message.resolveConflicts?.failed?.reason ?? 'the task stopped'}`, title: message.resolveConflicts?.failed?.reason ?? 'the task stopped', tone: 'danger', alert: true }
   if (phase === 'resolving') return { node: <>Resolving conflicts{resolveLink ? <> · {resolveLink}</> : '…'}</>, tone: 'pending', running: true, status: true }
   if (phase === 'resolved-auto') return { node: 'Conflicts resolved. Merges as you once its checks pass.', tone: 'success', status: true }
   if (phase === 'resolved') return { node: 'Conflicts resolved — the branch merges cleanly.', tone: 'success' }

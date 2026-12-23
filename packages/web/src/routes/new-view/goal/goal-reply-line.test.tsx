@@ -1118,6 +1118,72 @@ describe('merge proposal card (#2616 item-168879, design v-b)', () => {
       expect(onChat).not.toHaveBeenCalled()
       await waitFor(() => expect(document.querySelector('[data-slot="merge-card-replying"]')).toBeNull())
     })
+
+    describe('across a queue', () => {
+      const second = { ...merge, id: 'merge-2', action: { ...(merge as { action: object }).action, number: 43, title: 'Second change' } } as unknown as Decision
+      const stack = [merge, second].map((entry, index) => ({ id: entry.id, kind: 'merge' as const, projectId: 'p', number: 42 + index, title: 'x' }))
+      const line = (decision: Decision) => (
+        <GoalReplyLine decision={decision} position={decision.id === 'merge-1' ? 1 : 2} total={2} stack={stack} tasks={[]} ownerId="ws" onDecide={vi.fn()} onAnswerSplit={vi.fn()} onAnswerAsk={vi.fn()} onSend={vi.fn()} onChat={vi.fn()}
+          onPrev={vi.fn()} onNext={vi.fn()} onJump={vi.fn()} draftKey="queue-chat" replyDraftKey={`queue-reply:${decision.id}`} />
+      )
+      const renderQueue = () => {
+        const client = createQueryClient()
+        const tree = (decision: Decision) => <QueryClientProvider client={client}><MemoryRouter><GoalScopeContext.Provider value={{ workspaceId: 'ws', goalId: 'g1' }}>{line(decision)}</GoalScopeContext.Provider></MemoryRouter></QueryClientProvider>
+        const { rerender } = render(tree(merge))
+        return (decision: Decision) => rerender(tree(decision))
+      }
+      beforeEach(() => localStorage.clear())
+
+      it('keeps the composer, its words and its focus when the next card takes the place', () => {
+        const show = renderQueue()
+        const box = screen.getByRole<HTMLTextAreaElement>('textbox')
+        box.focus()
+        fireEvent.change(box, { target: { value: 'something else' } })
+        show(second)
+        expect(screen.getByRole('textbox')).toBe(box)
+        expect(box.value).toBe('something else')
+        expect(document.activeElement).toBe(box)
+        expect(document.querySelector('[data-slot="merge-card-position"]')?.textContent).toBe('Card 2 of 2: #43')
+      })
+
+      it('never carries Reply mode, or its words, onto another merge', () => {
+        const show = renderQueue()
+        fireEvent.click(screen.getByRole('button', { name: 'Reply' }))
+        fireEvent.change(screen.getByRole('textbox', { name: 'Reply about #42' }), { target: { value: 'rename it' } })
+        show(second)
+        expect(screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Message the goal' }).value).toBe('')
+        show(merge)
+        expect(screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Reply about #42' }).value).toBe('rename it')
+      })
+
+      it('steps folded at one height, and hands the keyboard to the same arrow, never to Merge', () => {
+        const show = renderQueue()
+        const chevron = screen.getByRole('button', { name: 'Hide the merge card' })
+        chevron.focus()
+        fireEvent.click(chevron)
+        expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Show the merge card' }))
+        screen.getByRole('button', { name: 'Next card (→)' }).focus()
+        show(second)
+        expect(document.querySelector('[data-slot="merge-card-folded"]')?.textContent).toContain('Second change')
+        expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Next card (→)' }))
+        screen.getByRole('button', { name: 'Squash and merge' }).focus()
+        show(merge)
+        expect((document.activeElement as HTMLElement).dataset.decision).toBe('merge-1')
+      })
+    })
+
+    it('takes the words typed as a message along into the reply', () => {
+      render(
+        <QueryClientProvider client={createQueryClient()}><MemoryRouter><GoalScopeContext.Provider value={{ workspaceId: 'ws', goalId: 'g1' }}>
+          <GoalReplyLine decision={merge} position={1} total={1} tasks={[]} ownerId="ws" onDecide={vi.fn()} onAnswerSplit={vi.fn()} onAnswerAsk={vi.fn()} onSend={vi.fn()} onChat={vi.fn()} draftKey="carry-chat" replyDraftKey="carry-reply" />
+        </GoalScopeContext.Provider></MemoryRouter></QueryClientProvider>,
+      )
+      fireEvent.change(screen.getByRole('textbox'), { target: { value: 'split the last commit' } })
+      fireEvent.click(document.querySelector<HTMLElement>('[data-slot="merge-card-reply-link"]')!)
+      const box = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Reply about #42' })
+      expect(box.value).toBe('split the last commit')
+      expect(document.activeElement).toBe(box)
+    })
   })
 
   it('a running merge keeps its card in the reply line', () => {

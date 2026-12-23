@@ -1,16 +1,16 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { reviewReceiptError } from '@/api/review-receipts'
 import { ArrowRightIcon, ReplyIcon, XIcon } from 'lucide-react'
-import { useContext, useEffect, useMemo, useRef, useState, type ComponentProps, type MutableRefObject, type ReactNode, type TouchEvent } from 'react'
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type MutableRefObject, type ReactNode, type RefObject, type TouchEvent } from 'react'
 import { Link } from 'react-router'
 
 import { updateManagerReviewReceipt, useManagerChat } from '@/api/managers'
 import { updateGoalReviewReceipt, useGoalMessages } from '@/api/goals'
 import { answerQuestion, settleQuestion, useQuestions } from '@/api/questions'
 import { ChatMessageBody } from '@/components/chat/chat-message-body'
-import { Composer } from '@/components/composer/composer'
+import { Composer, type ComposerHandle } from '@/components/composer/composer'
 import type { PendingAttachment } from '@/components/composer/composer-attachments'
-import { useChatAttachments, useChatDraft } from '@/components/composer/held-draft'
+import { carryChatDraft, hasChatDraft, readChatDraft, useChatAttachments, useChatDraft } from '@/components/composer/held-draft'
 import { ReferenceStatusProvider } from '@/components/reference-status'
 import { Button } from '@/components/ui/button'
 import { toast } from '@/components/ui/toaster'
@@ -40,7 +40,7 @@ import { useNewViewPhone } from '../new-view-shell'
 import { DismissQuestionButton } from '@/routes/questions/dismiss-question-button'
 import { refreshPhoneQuestions } from '../phone-questions'
 import { QuestionNav, useQuestionKeys, useQuestionSwipe } from './question-nav'
-import { noteQuestionMove, noteQuestionStep, settleQuestionMove, useFoldAnimation, useFoldSwipe, useQuestionEnter, useQuestionFold } from './question-fold'
+import { inheritFold, noteQuestionMove, noteQuestionStep, settleQuestionMove, useFoldAnimation, useFoldSwipe, useQuestionEnter, useQuestionFold } from './question-fold'
 import { ReviewPublishReceiptLine } from './review-publish-receipt'
 import { GoalCompletionButtons, GoalCompletionEvidence, type GoalCompletionReply } from './goal-completion'
 
@@ -120,7 +120,7 @@ type Draft = {
 }
 
 /** The card's own-words box: the chat's composer, so a pasted or dropped image goes with the answer. */
-function ReplyInput({ placeholder, shortPlaceholder, label, onSend, draftKey, draft, locked = false, images = true }: {
+function ReplyInput({ placeholder, shortPlaceholder, label, onSend, draftKey, draft, locked = false, images = true, composerRef }: {
   placeholder: string
   /** A phone's one-line input shows this instead. */
   shortPlaceholder?: string | undefined
@@ -132,6 +132,7 @@ function ReplyInput({ placeholder, shortPlaceholder, label, onSend, draftKey, dr
   locked?: boolean
   /** Off where the answer goes somewhere that cannot carry images. */
   images?: boolean
+  composerRef?: RefObject<ComposerHandle | null>
 }) {
   const [ownText, setOwnText] = useChatDraft(draft ? undefined : draftKey)
   const [ownImages, setOwnImages] = useChatAttachments(draft ? undefined : draftKey)
@@ -143,6 +144,7 @@ function ReplyInput({ placeholder, shortPlaceholder, label, onSend, draftKey, dr
   return (
     <div data-slot="goal-reply-input">
       <Composer
+        {...(composerRef ? { ref: composerRef } : {})}
         compact
         oneRow
         dictation={false}
@@ -689,6 +691,8 @@ type GoalReplyLineProps = {
   /** Free words for an approval: the goal's chat (a merge reply also sends it back). */
   onSend: (text: string, attachments?: AttachmentEntry[]) => Promise<unknown>
   draftKey?: string
+  /** Where Reply mode keeps its words, per merge card; `draftKey` then holds the free composer's. */
+  replyDraftKey?: string | undefined
   completion?: GoalCompletionReply
   /** Every open card in the stack, for the merge card's dots and grouped list. */
   stack?: readonly StackEntry[] | undefined
@@ -864,38 +868,90 @@ function CardReplyLine({ decision, position, total, waiting, movable, tasks, own
   return body
 }
 
+/** Which control the keyboard was on when a card left: the next card's same one, never its merge button. */
+type LeftFocus = { slot: string | undefined }
+
+/** One card of the queue. Keyed by its id, while the composer under it stays mounted. */
+function MergeCardSlot({ id, focus, children }: { id: string; focus: MutableRefObject<LeftFocus | undefined>; children: ReactNode }) {
+  const box = useRef<HTMLDivElement>(null)
+  useQuestionEnter(box, id)
+  useLayoutEffect(() => {
+    const el = box.current
+    const left = focus.current
+    focus.current = undefined
+    if (left && el) {
+      const same = left.slot === undefined ? null : el.querySelector<HTMLElement>(`[data-slot="${left.slot}"]`)
+      ;(same ?? el.querySelector<HTMLElement>('[data-decision]'))?.focus({ preventScroll: true })
+    }
+    // Runs before the old card leaves the document, so its focus is still readable.
+    return () => {
+      const active = document.activeElement
+      if (!(active instanceof HTMLElement) || !el?.contains(active)) return
+      const slot = active.dataset.slot
+      focus.current = { slot: slot === 'question-prev' || slot === 'question-next' ? slot : undefined }
+    }
+  }, [focus])
+  return <div ref={box} className="min-w-0">{children}</div>
+}
+
 /**
  * The merge card docked over the goal's composer (design v-b). The composer under it stays free:
  * words go to the goal's chat and the card stays as it is. Reply (or the hint's link) switches it to
  * a reply about this merge, which sends the card back to its task with your note; Esc or × leaves it.
+ * One mount for the whole queue: the next card takes the frame while you keep typing.
  */
-function MergeReplyLine({ decision, position, total, movable, onPrev, onNext, onJump, stack, tasks, ownerId, onDecide, onSkipAsk, onSend, onChat, draftKey }: GoalReplyLineProps) {
+function MergeReplyLine({ decision, position, total, movable, onPrev, onNext, onJump, stack, tasks, ownerId, onDecide, onSkipAsk, onSend, onChat, draftKey, replyDraftKey }: GoalReplyLineProps) {
   const merge = decision as MergeCardMessage
   const { number } = merge.action
   const scope = useContext(GoalScopeContext)
   const box = useRef<HTMLDivElement>(null)
+  const composer = useRef<ComposerHandle>(null)
+  const leftFocus = useRef<LeftFocus>(undefined)
   const canMove = Boolean(onPrev && onNext) && (movable ?? total > 1)
   const prev = () => { if (!canMove) return; noteQuestionStep(decision.id, -1); onPrev?.() }
   const next = () => { if (!canMove) return; noteQuestionStep(decision.id, 1); onNext?.() }
-  useQuestionEnter(box, decision.id)
   useQuestionKeys(box, canMove, prev, next)
   const swipe = useQuestionSwipe(canMove, prev, next)
-  const [draftText, setDraftText] = useChatDraft(draftKey)
-  const [draftImages, setDraftImages] = useChatAttachments(draftKey)
+  // Words left half-written as a reply reopen as one.
+  const unsentReply = () => replyDraftKey !== undefined && hasChatDraft(replyDraftKey)
+  const [replyMode, setReplyMode] = useState(unsentReply)
+  const [shownId, setShownId] = useState(decision.id)
+  if (shownId !== decision.id) {
+    inheritFold(shownId, decision.id)
+    setShownId(decision.id)
+    setReplyMode(unsentReply())
+  }
+  const shown = useRef(decision.id)
+  useEffect(() => { shown.current = decision.id }, [decision.id])
+  const open = merge.status === 'pending'
+  // Without a chat route every word is a reply, as before.
+  const replying = onChat ? replyMode && open : true
+  const activeKey = replying && onChat && replyDraftKey ? replyDraftKey : draftKey
+  const [draftText, setDraftText] = useChatDraft(activeKey)
+  const [draftImages, setDraftImages] = useChatAttachments(activeKey)
   const draft = useMemo<Draft>(
     () => ({ text: draftText, setText: setDraftText, images: draftImages, setImages: setDraftImages }),
     [draftText, setDraftText, draftImages, setDraftImages],
   )
-  // Without a chat route every word is a reply, as before.
-  const [replyMode, setReplyMode] = useState(false)
-  const replying = replyMode || !onChat
+  // The words on screen follow the switch, unless the other side already holds some.
+  const switchReply = (on: boolean) => {
+    if (on !== replyMode && draftKey && replyDraftKey) {
+      const [from, to] = on ? [draftKey, replyDraftKey] : [replyDraftKey, draftKey]
+      if (!hasChatDraft(to)) carryChatDraft(from, to)
+    }
+    setReplyMode(on)
+    composer.current?.focusAt(readChatDraft((on ? replyDraftKey : draftKey) ?? '').length)
+  }
   const entries = stack && stack.length > 0 ? stack : [{ id: decision.id, kind: 'merge' as const, projectId: merge.action.projectId, number, title: merge.action.title }]
   const requests = entries.flatMap((entry) => (entry.kind === 'merge' ? [{ projectId: entry.projectId, kind: 'PR' as const, number: entry.number }] : []))
+  // A merged card shows its outcome a moment longer than it is open: its chip still reads.
+  if (!entries.some((entry) => entry.id === decision.id)) requests.push({ projectId: merge.action.projectId, kind: 'PR', number })
   const settingsHref = scope ? `${workspaceSettingsPath(scope.workspaceId)}#merges` : undefined
   const send = async (text: string, attachments: AttachmentEntry[]) => {
     if (replying) {
+      const about = decision.id
       await onSend(text, attachments)
-      setReplyMode(false)
+      if (shown.current === about) setReplyMode(false)
       return
     }
     await onChat?.(text, attachments)
@@ -903,29 +959,34 @@ function MergeReplyLine({ decision, position, total, movable, onPrev, onNext, on
   return (
     <ReferenceStatusProvider requests={requests}>
       <div ref={box} {...swipe} data-slot="goal-reply" data-decision={decision.id} data-kind="merge-pr" data-replying={replying || undefined}
-        onKeyDown={(event) => { if (event.key === 'Escape' && replyMode) { event.preventDefault(); setReplyMode(false) } }}
+        onKeyDown={(event) => { if (event.key === 'Escape' && replyMode && !event.defaultPrevented) { event.preventDefault(); switchReply(false) } }}
         className="flex min-h-0 w-full min-w-0 flex-col gap-2 max-md:max-w-[100vw]">
-        <MergeCard
-          message={merge}
-          managerId={ownerId}
-          tasks={tasks}
-          onDecide={onDecide}
-          onSkip={onSkipAsk ? () => onSkipAsk(decision) : undefined}
-          onReply={onChat ? () => setReplyMode(true) : undefined}
-          queue={canMove ? { stack: entries, position, total, onPrev: prev, onNext: next, onJump: (id) => onJump?.(id) } : undefined}
-          hotkeys
-          settingsHref={settingsHref}
-        />
+        {/* Always mounted, so a step or the next card taking the place is heard. */}
+        <span role="status" data-slot="merge-card-position" className="sr-only">{canMove ? `Card ${position} of ${total}: #${number}` : ''}</span>
+        <MergeCardSlot key={decision.id} id={decision.id} focus={leftFocus}>
+          <MergeCard
+            message={merge}
+            managerId={ownerId}
+            tasks={tasks}
+            onDecide={onDecide}
+            onSkip={onSkipAsk ? () => onSkipAsk(decision) : undefined}
+            onReply={onChat ? () => switchReply(true) : undefined}
+            queue={canMove ? { stack: entries, position, total, onPrev: prev, onNext: next, onJump: (id) => onJump?.(id) } : undefined}
+            hotkeys
+            settingsHref={settingsHref}
+          />
+        </MergeCardSlot>
         <div data-slot="merge-card-composer" className="flex min-w-0 flex-col gap-1">
           {replying && onChat ? (
             <p data-slot="merge-card-replying" className="flex min-w-0 items-center gap-2 rounded-lg border border-violet/30 bg-violet/8 py-1 pr-1 pl-3 text-label text-muted-foreground">
               <ReplyIcon aria-hidden="true" className="size-3.5 shrink-0 text-violet" />
               <span className="min-w-0 flex-1 truncate">Replying about <b className="font-semibold text-foreground">#{number}</b> — it goes back to its task with your note</span>
-              <Button type="button" variant="ghost" size="icon-xs" aria-label="Stop replying (Esc)" title="Stop replying (Esc)" onClick={() => setReplyMode(false)}><XIcon aria-hidden="true" /></Button>
+              <Button type="button" variant="ghost" size="icon-xs" className="pointer-coarse:size-9" aria-label="Stop replying (Esc)" title="Stop replying (Esc)" onClick={() => switchReply(false)}><XIcon aria-hidden="true" /></Button>
             </p>
           ) : null}
           <ReplyInput
-            draftKey={draftKey}
+            composerRef={composer}
+            draftKey={activeKey}
             draft={draft}
             placeholder={replying ? `Reply about #${number}: what should change first…` : 'Message the goal…'}
             shortPlaceholder={replying ? 'What should change first…' : 'Message the goal…'}
@@ -935,13 +996,17 @@ function MergeReplyLine({ decision, position, total, movable, onPrev, onNext, on
           {onChat ? (
             <p data-slot="merge-card-route" className="flex min-w-0 items-center gap-1.5 px-1 text-meta text-soft-foreground">
               {replying ? (
-                <><ReplyIcon aria-hidden="true" className="size-3 shrink-0" /><span className="truncate">To #{number} only · Esc goes back to the chat</span></>
+                <><ReplyIcon aria-hidden="true" className="size-3 shrink-0" /><span className="truncate">To #{number} only<span className="pointer-coarse:hidden"> · Esc goes back to the chat</span></span></>
               ) : (
                 <>
                   <ArrowRightIcon aria-hidden="true" className="size-3 shrink-0" />
-                  <span className="min-w-0 truncate">To the goal chat<span className="max-md:hidden"> — not about #{number}; the card stays as it is</span></span>
-                  <span aria-hidden="true">·</span>
-                  <button type="button" data-slot="merge-card-reply-link" onClick={() => setReplyMode(true)} className="shrink-0 underline underline-offset-2 hover:text-foreground">Reply about #{number} instead</button>
+                  <span className="min-w-0 truncate">To the goal chat{open ? <span className="max-md:hidden"> — not about #{number}; the card stays as it is</span> : null}</span>
+                  {open ? (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <button type="button" data-slot="merge-card-reply-link" onClick={() => switchReply(true)} className="shrink-0 underline underline-offset-2 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">Reply about #{number} instead</button>
+                    </>
+                  ) : null}
                 </>
               )}
             </p>

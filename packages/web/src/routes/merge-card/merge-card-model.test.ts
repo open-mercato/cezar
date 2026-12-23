@@ -79,4 +79,31 @@ describe('merge card model', () => {
     expect(queueGroupOf('checks-failing', false)).toBe('needs-you')
     expect(queueGroupOf('checks-pending', false)).toBe('waiting')
   })
+
+  it('never calls a check with no result passed', () => {
+    const unknown = { name: 'c-unknown', state: 'unknown', required: true }
+    const [checks] = statusRows({ live: live({ checks: [check('passing'), unknown] as never }), phase: 'normal', head: undefined, pinned: false })
+    expect([checks!.value, checks!.tone]).toEqual(['1 of 2 passed', 'neutral'])
+  })
+
+  it('says Draft on the last row, unless new commits need it', () => {
+    const last = (head?: { moved: true; newCommits: number }) => statusRows({ live: live({ isDraft: true }), phase: 'normal', head, pinned: true })[3]!
+    expect([last().label, last().value]).toEqual(['Pull request', 'Draft'])
+    expect(last({ moved: true, newCommits: 1 }).value).toBe('1 new commit')
+  })
+
+  it('holds back Ready to merge for new commits and an unsettled merge state', () => {
+    const pill = (patch: Partial<Parameters<typeof verdictOf>[0]>) => verdictOf({ message: message(), phase: 'normal', live: live(), chip: undefined, ...patch }).label
+    expect(pill({ head: { moved: true, newCommits: 3 } })).toBe('3 new commits')
+    expect(pill({ head: { moved: false } })).toBe('Ready to merge')
+    expect(pill({ live: live({ mergeable: 'unknown' }) })).toBe('Checking…')
+  })
+
+  it('reads the PR chip until the merge state lands, so an early click still asks', () => {
+    expect(primary({ live: undefined, chip: 'checks-pending' })).toMatchObject({ kind: 'merge-now' })
+    expect(primary({ live: undefined, chip: 'checks-failing' })).toMatchObject({ kind: 'merge-anyway' })
+    expect(primary({ live: undefined, chip: 'draft' })).toMatchObject({ kind: 'github' })
+    expect(primary({ chip: 'checks-pending' })).toMatchObject({ kind: 'merge' })
+    expect(primary({ live: live({ reviewDecision: 'changes-requested' }) })).toMatchObject({ kind: 'merge-anyway' })
+  })
 })

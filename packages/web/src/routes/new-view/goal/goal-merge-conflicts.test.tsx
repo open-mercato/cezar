@@ -347,7 +347,8 @@ describe('merge card follows the PR chip’s live state', () => {
       renderCard(merge)
       expect(screen.queryByRole('button', { name: 'Resolve conflicts' })).toBeNull()
       expect(baseRow()).not.toContain('Conflicts')
-      expect(screen.getByRole('button', { name: 'Squash and merge' })).toBeTruthy()
+      // Only the chip answered, and it says checks still run: merging now asks first.
+      expect(screen.getByRole('button', { name: 'Squash now' })).toBeTruthy()
       cleanup()
     }
   })
