@@ -117,7 +117,6 @@ import {
   resolveReviewPublishTarget, reviewRemoteTargets, reviewDraftsAskRequest, reviewRunsForPr, reviseStaleCommentsRequest, type PrepareReviewWrite, type ReviseDraft,
 } from './forge/review-publish-task.ts';
 import { createTaskReviewReceipts } from './forge/task-review-receipts.ts';
-import { fetchGithubReviewThreads } from './forge/github-review-threads.ts';
 import { createReviewQuestionLifecycle } from './review-question-lifecycle.ts';
 import { createGoalRunWatch } from '../managers/goal-run-watch.ts';
 import { WorkspaceReorg } from '../managers/reorg.ts';
@@ -556,12 +555,12 @@ import { pickerScript } from './preview/picker-script.ts';
 import { createSocketHub, type SocketHub, type WsUpgradeVerdict } from './ws.ts';
 import { applyKeepAlive } from './keep-alive.ts';
 import { browseDirectory, isInsideBrowseRoot, isLexicallyInsideBrowseRoot, resolveBrowseRoot } from './fs-browse.ts';
-import { dryRunForge, ForgePrNotFoundError, forgeReads, forgeTasks, parseRemote, resolveForge, type ForgeAvailability } from './forge/index.ts';
+import { dryRunForge, forgetForgeListCache, ForgePrNotFoundError, forgeReads, forgeReviews, forgeStatuses, forgeTasks, parseRemote, refNumberFromUrl, resolveForge, type ForgeAvailability } from './forge/index.ts';
 import { isGithubHost } from '../github-hosts.ts';
 import { createGoalRoutineReconciler } from '../managers/goal-routine-reconcile.ts';
 import { onPrClosed, reportPrClosed, reportPrObservation } from './forge/pr-closed.ts';
 import { stampEndedPr } from './pr-ended-runs.ts';
-import { fetchGithubReviewComments, replyToReviewComment, forgetRefStatus, readCachedPrEnds, readCachedRefStatuses, refNumberFromUrl, GH_CHECKS_MAX, GH_SEARCH_MAX, GH_REF_STATUS_MAX, forgetGithubListCache } from './github.ts';
+import { GH_CHECKS_MAX, GH_SEARCH_MAX, GH_REF_STATUS_MAX } from './github.ts';
 import { ensureLaunchKey } from './launch-key.ts';
 import { openInTerminal } from './open-in-terminal.ts';
 import { AGENT_SETUP_OWNER, agentSetupRoutes, withoutHostPaths } from './agent-setup-routes.ts';
@@ -5007,7 +5006,7 @@ export function createAppParts(deps: ServerDeps) {
     .get('/github/login', (c) => {
       const state = githubLogin.read();
       if (state.status === 'done') {
-        forgetGithubListCache();
+        forgetForgeListCache();
         clearProjectProbeCache();
         invalidateGithubProbe();
       }
@@ -7776,7 +7775,7 @@ export function createAppParts(deps: ServerDeps) {
       // per number, so without this the cockpit would keep showing the pre-push answer (up to a
       // minute of "Ready to merge" for a branch that has just been rewritten) about a push the
       // user watched this server make.
-      for (const number of runPrNumbers(run)) forgetRefStatus(repoRoot, number);
+      for (const number of runPrNumbers(run)) forgeStatuses(repoRoot).forgetRef(number);
       return c.json({
         pushed: true,
         branch: result.branch,
@@ -7859,7 +7858,7 @@ export function createAppParts(deps: ServerDeps) {
           // repository has no such number" — which is exactly what a `CEZ:PR=901` marker declared
           // ahead of the push looks like. It exists now.
           const createdNumber = refNumberFromUrl(outcome.url);
-          if (createdNumber !== null) forgetRefStatus(repoRoot, createdNumber);
+          if (createdNumber !== null) forgeStatuses(repoRoot).forgetRef(createdNumber);
           track('pr_opened', { label: draft ? 'draft' : 'ready' }, { sid });
           store.updateRun(id, {
             pullRequestUrl: outcome.url,
@@ -7902,7 +7901,7 @@ export function createAppParts(deps: ServerDeps) {
       const target = hasBranch ? await forge.resolvePrTarget(run) : null;
       const pr = target ? await forge.findBranchPr(target) : null;
       if (!pr) return c.json({ found: false as const });
-      forgetRefStatus(repoRoot, pr.number);
+      forgeStatuses(repoRoot).forgetRef(pr.number);
       // Unlike `POST /pr`, the status stays: the agent's session, not the cockpit, owns the run.
       store.updateRun(id, { pullRequestUrl: pr.url });
       store.appendEvent(id, { type: 'note', message: `PR opened by the agent: ${pr.url}` });
@@ -8013,7 +8012,7 @@ export function createAppParts(deps: ServerDeps) {
         const { root, store } = c.get('project');
         const run = store.getRun(c.req.valid('param').id);
         if (!run) return c.json({ error: 'not found' }, 404);
-        return c.json(await fetchGithubReviewThreads(root, run, c.req.valid('query').prUrl));
+        return c.json(await forgeReviews(root).threads(run, c.req.valid('query').prUrl));
       },
     )
 
@@ -9305,7 +9304,7 @@ export function createAppParts(deps: ServerDeps) {
           // known-stale — and its TTL would keep every chip showing the PRE-merge status for up to
           // a minute after the user watched this server merge it. Forget it; the next reader asks
           // the forge, gets `merged`, and then stops polling it at all.
-          forgetRefStatus(repoRoot, parsedNumber.data.number);
+          forgeStatuses(repoRoot).forgetRef(parsedNumber.data.number);
           if ('outcome' in result && result.outcome === 'merged' && capabilities().managers !== false) {
             managerEngine.pullRequestMerged(projectId, parsedNumber.data.number, mergeBase);
           }
@@ -9354,7 +9353,7 @@ export function createAppParts(deps: ServerDeps) {
         const { root: repoRoot } = c.get('project');
         const { refresh, head } = c.req.valid('query');
         // `head`: a PR the task only declared; its comments are fetched only when that is its head.
-        return c.json(await fetchGithubReviewComments(repoRoot, c.req.valid('param').number, refresh === '1', head));
+        return c.json(await forgeReviews(repoRoot).comments(c.req.valid('param').number, { refresh: refresh === '1', head }));
       },
     )
     // A reply in one of those threads, typed in the Changes tab and posted with the user's own `gh`.
@@ -9365,7 +9364,7 @@ export function createAppParts(deps: ServerDeps) {
       jsonZodValidator(githubReviewReplyInputSchema, { message: 'invalid reply' }),
       async (c) => {
         const { number, commentId } = c.req.valid('param');
-        const result = await replyToReviewComment(c.get('project').root, number, commentId, c.req.valid('json').body);
+        const result = await forgeReviews(c.get('project').root).reply(number, commentId, c.req.valid('json').body);
         if (!result.ok) return c.json({ error: result.error }, result.status);
         return c.json({ comment: result.comment }, 200);
       },
@@ -10663,7 +10662,7 @@ export function createAppParts(deps: ServerDeps) {
       for (const [projectId, mentioned] of mentionedByProject) {
         const root = roots.get(projectId);
         if (!root) continue;
-        const { prs, issues, prChecks } = readCachedRefStatuses(root, mentioned);
+        const { prs, issues, prChecks } = forgeStatuses(root).cachedRefs(mentioned);
         // A project key appears only when something about it is warm: a status, or (paged mode
         // only) a CI rollup. Absent still means nothing is known; `prs`/`issues` may then be
         // empty beside a `prChecks` that is not. The unfiltered ⌘K answer never carries `prChecks`.
@@ -10894,7 +10893,7 @@ export function createAppParts(deps: ServerDeps) {
       if (!forge?.mergePR) return { merged: false, status: 409, error: 'GitHub merge is unavailable.' };
       const result = await forge.mergePR(number, input,
         () => stillApproved() && relayApprovalCurrent() && projectStillMatches());
-      if (result.merged) forgetRefStatus(project.root, number);
+      if (result.merged) forgeStatuses(project.root).forgetRef(number);
       return result;
     },
     store: managerStore,
@@ -11064,9 +11063,9 @@ export function createAppParts(deps: ServerDeps) {
     armSnoozeWake(overrides);
     // Fresh forge answers first; what the cache has forgotten, from what cezar saw end (review 2, finding 1).
     const ends = prEndLookup(await prEnds.load().catch(() => new Map()), {
-      end: (root, number) => readCachedPrEnds(root, [number])[number],
+      end: (root, number) => forgeStatuses(root).cachedPrEnds([number])[number],
       isOpen: (root, number) => {
-        const status = readCachedRefStatuses(root, [number]).prs[number];
+        const status = forgeStatuses(root).cachedRefs([number]).prs[number];
         return status !== undefined && status !== 'merged' && status !== 'closed';
       },
     });

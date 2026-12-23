@@ -1,7 +1,8 @@
 import { deriveTaskState, RUN_PR_REF_RANK, type ReferenceStatus, type RunPrRef } from '@open-mercato/cezar-contract';
 import { checkedOutWorktreeBranches } from '../git-worktree.ts';
 import type { RunRecord } from '../runs/store.ts';
-import { fetchGithubBranchPrs, readCachedGithubBranchPrs, readCachedPrStatus, type GithubBranchPr } from '../server/forge/github.ts';
+import type { ForgeBranchPr } from '../server/forge/types.ts';
+import { forgeStatuses } from '../server/forge/index.ts';
 
 export type GoalRunsByProject = ReadonlyMap<string, ReadonlyMap<string, RunRecord>>;
 type ProjectRoots = ReadonlyMap<string, string>;
@@ -10,8 +11,8 @@ export interface GoalProjectPrs {
   branches?: ReadonlyMap<string, string>;
   /** Worktree paths whose live checkout status was verified on this read. */
   checkedWorktrees?: ReadonlySet<string>;
-  prs?: ReadonlyMap<string, GithubBranchPr[]>;
-  byNumber?: ReadonlyMap<number, GithubBranchPr>;
+  prs?: ReadonlyMap<string, ForgeBranchPr[]>;
+  byNumber?: ReadonlyMap<number, ForgeBranchPr>;
 }
 export type GoalPrContext = ReadonlyMap<string, GoalProjectPrs>;
 
@@ -22,7 +23,7 @@ export interface GoalRunPr {
   status?: ReferenceStatus;
   endedAt?: string;
   headSha?: string;
-  basePr?: GithubBranchPr['basePr'];
+  basePr?: ForgeBranchPr['basePr'];
 }
 
 // Reuse the checkout inventory on writes and in manager context after a goal read warmed it.
@@ -78,7 +79,7 @@ export async function loadGoalPrContext(
       const branch = goalRunBranch(run, source);
       return branch && !run.prHead ? [branch] : [];
     }));
-    const prs = heads.size ? await fetchGithubBranchPrs(root, [...heads]) : undefined;
+    const prs = heads.size ? await forgeStatuses(root).branchPrs([...heads]) : undefined;
     const byNumber = prs && new Map([...prs.values()].flat().map((pr) => [pr.number, pr]));
     return [projectId, { ...source, ...(prs && byNumber ? { prs, byNumber } : {}) }] as const;
   }));
@@ -105,10 +106,10 @@ function storedRefs(run: RunRecord): RunPrRef[] {
   return refs.sort((a, b) => RUN_PR_REF_RANK[a.origin] - RUN_PR_REF_RANK[b.origin] || (b.at ?? '').localeCompare(a.at ?? ''));
 }
 
-function withPrStatus(run: RunRecord, source: GoalProjectPrs | undefined, reference: GoalRunPr | GithubBranchPr): GoalRunPr {
+function withPrStatus(run: RunRecord, source: GoalProjectPrs | undefined, reference: GoalRunPr | ForgeBranchPr): GoalRunPr {
   const seen = source?.byNumber?.get(reference.number);
   const pr = 'checkedAt' in reference || !seen || (reference.url && reference.url !== seen.url) ? reference : seen;
-  const cached = source && readCachedPrStatus(source.root, pr.number);
+  const cached = source && forgeStatuses(source.root).cachedPr(pr.number);
   const title = pr.title ?? (cached?.url === pr.url ? cached?.title : undefined);
   const storedEnd = run.prEnded?.number === pr.number ? run.prEnded : undefined;
   const isCachedOpen = cached && !['merged', 'closed', 'draft'].includes(cached.status);
@@ -145,10 +146,10 @@ function storedPrs(run: RunRecord, source: GoalProjectPrs | undefined, onlyCreat
 }
 
 /** The PRs on the actual head, or recorded creation evidence when head ownership is unknown. */
-function verifiedBranchPrs(run: RunRecord, source?: GoalProjectPrs): GithubBranchPr[] | undefined {
+function verifiedBranchPrs(run: RunRecord, source?: GoalProjectPrs): ForgeBranchPr[] | undefined {
   const branch = goalRunBranch(run, source);
   return source && branch && !run.prHead
-    ? source.prs?.get(branch) ?? readCachedGithubBranchPrs(source.root, branch)
+    ? source.prs?.get(branch) ?? forgeStatuses(source.root).cachedBranchPrs(branch)
     : undefined;
 }
 

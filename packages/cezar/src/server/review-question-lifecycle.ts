@@ -4,7 +4,7 @@ import { openAsk, prRefs, type AskMessage } from '../managers/questions.ts';
 import { isReviewQuestion, readTaskDrafts, taskDraftReference } from '../runs/task-drafts.ts';
 import type { RunStore } from '../runs/store.ts';
 import { prRemoteMatch } from '../workflows/pr-checkout.ts';
-import { fetchGithubRefStatus, GH_REF_STATUS_MAX, githubReadsMocked, readExactPrStatus } from './forge/github.ts';
+import { FORGE_REF_STATUS_MAX, forgeReadsMocked, forgeStatuses } from './forge/index.ts';
 
 type Pr = NonNullable<ReturnType<typeof githubReviewPrRef>>;
 type Project = { id: string; root: string; runs: () => readonly RunRecord[] };
@@ -59,7 +59,7 @@ const OPEN_CONFIRM_MS = 60_000;
 function checkedAfterOf(root: string, pr: Pr, askedAt: string, now: number): number | undefined {
   const asked = Date.parse(askedAt);
   if (!Number.isFinite(asked) || asked > now) return undefined;
-  const status = readExactPrStatus(root, pr)?.status;
+  const status = forgeStatuses(root).exact(pr)?.status;
   if (status === 'merged') return asked;
   return Math.max(asked, now - (status === 'closed' ? CLOSED_CONFIRM_MS : OPEN_CONFIRM_MS));
 }
@@ -68,8 +68,8 @@ function checkedAfterOf(root: string, pr: Pr, askedAt: string, now: number): num
 async function confirmedStatus(root: string, pr: Pr, askedAt: string) {
   const checkedAfter = checkedAfterOf(root, pr, askedAt, Date.now());
   if (checkedAfter === undefined) return undefined;
-  const result = await fetchGithubRefStatus(root, { prs: [pr.number] }, pr, checkedAfter, OPEN_CONFIRM_MS);
-  const observed = readExactPrStatus(root, pr);
+  const result = await forgeStatuses(root).refreshExact([pr.number], pr, { checkedAfter, acceptAgeMs: OPEN_CONFIRM_MS });
+  const observed = forgeStatuses(root).exact(pr);
   return result.available && observed && observed.checkedAt >= checkedAfter
     && result.prs[pr.number] === observed.status && prKey(githubReviewPrRef(observed.url)) === prKey(pr) ? observed : undefined;
 }
@@ -90,7 +90,7 @@ function withdrawal(pr: Pr, observed: Awaited<ReturnType<typeof confirmedStatus>
 const reviewedTaskHead = (run: RunRecord, preview: QuestionPreview) => preview.reviewHeadSha ?? reviewRunPrPin(run)?.headSha;
 const openTaskReview = (ask: TaskAskRecord) => !ask.closed && ask.reviewPublication?.receipt.status !== 'posting';
 
-/** One read-only GraphQL round-trip per repo, chunked at GH_REF_STATUS_MAX; `confirmedStatus` then reads the cache. */
+/** One read-only GraphQL round-trip per repo, chunked at FORGE_REF_STATUS_MAX; `confirmedStatus` then reads the cache. */
 async function prefetchStatuses(targets: ReadonlyArray<{ root: string; pr: Pr; askedAt: string }>): Promise<void> {
   const now = Date.now();
   const groups = new Map<string, { root: string; pr: Pr; checkedAfter: number; numbers: Set<number> }>();
@@ -98,7 +98,7 @@ async function prefetchStatuses(targets: ReadonlyArray<{ root: string; pr: Pr; a
     const checkedAfter = checkedAfterOf(target.root, target.pr, target.askedAt, now);
     if (checkedAfter === undefined) continue;
     // Already fresh enough for this ask: the group's newest bound must not drag it along (a merged PR).
-    if ((readExactPrStatus(target.root, target.pr)?.checkedAt ?? -Infinity) >= checkedAfter) continue;
+    if ((forgeStatuses(target.root).exact(target.pr)?.checkedAt ?? -Infinity) >= checkedAfter) continue;
     const key = repoKey(target.root, target.pr);
     const group = groups.get(key) ?? { root: target.root, pr: target.pr, checkedAfter, numbers: new Set<number>() };
     group.checkedAfter = Math.max(group.checkedAfter, checkedAfter);
@@ -107,8 +107,8 @@ async function prefetchStatuses(targets: ReadonlyArray<{ root: string; pr: Pr; a
   }
   await Promise.allSettled([...groups.values()].map(async (group) => {
     const numbers = [...group.numbers];
-    for (let start = 0; start < numbers.length; start += GH_REF_STATUS_MAX) {
-      await fetchGithubRefStatus(group.root, { prs: numbers.slice(start, start + GH_REF_STATUS_MAX) }, group.pr, group.checkedAfter, OPEN_CONFIRM_MS)
+    for (let start = 0; start < numbers.length; start += FORGE_REF_STATUS_MAX) {
+      await forgeStatuses(group.root).refreshExact(numbers.slice(start, start + FORGE_REF_STATUS_MAX), group.pr, { checkedAfter: group.checkedAfter, acceptAgeMs: OPEN_CONFIRM_MS })
         .catch(() => undefined);
     }
   }));
@@ -138,7 +138,7 @@ export function createReviewQuestionLifecycle(deps: {
 
   /** Task asks whose PR ended or moved past the reviewed head, read in batches by repo. */
   async function staleAsks(project: TaskProject, runs: readonly RunRecord[]) {
-    if (githubReadsMocked()) return [];
+    if (forgeReadsMocked()) return [];
     const open = runs.flatMap((run) => run.archived ? [] : (run.asks ?? [])
       .filter((ask) => openTaskReview(ask) && isReviewQuestion(ask)).map((ask) => ({ run, ask })));
     if (!open.length) return [];
@@ -216,7 +216,7 @@ export function createReviewQuestionLifecycle(deps: {
   async function messages(scope: Scope, rows: readonly ManagerMessage[]): Promise<Map<string, ManagerMessage>> {
     const updated = new Map<string, ManagerMessage>();
     const candidates = rows.filter(openReview);
-    if (!candidates.length || githubReadsMocked()) return updated;
+    if (!candidates.length || forgeReadsMocked()) return updated;
     try {
       const [projects, decorated] = await Promise.all([deps.projects(scope), deps.decorate(scope.managerId, candidates)]);
       const resolved = await Promise.all(candidates.map(async (message, index) => {
