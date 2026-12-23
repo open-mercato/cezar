@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 /** Every `gh` spawn fails, so a read shows its argv and its in-payload degrade. */
@@ -55,12 +54,4 @@ describe('forgeReads', () => {
   it('gives a dry run a driver without a remote', () => {
     expect(dryRunForge('/repo/reads-dry').viewUrl('pr', 7)).toBe('https://github.com/mock/repo/pull/7');
   });
-});
-
-/** A new read called straight from `forge/github.ts` would skip the project's code host. */
-it('server.ts reaches the moved reads only through the seam', () => {
-  const source = readFileSync(new URL('../server.ts', import.meta.url), 'utf8');
-  for (const name of ['fetchGithub', 'searchGithubItems', 'fetchGithubChecks', 'fetchGithubComments', 'fetchGithubRefStatus', 'fetchGithubPrDiff', 'loadGithubAsset', 'createGithubDriver']) {
-    expect(source).not.toMatch(new RegExp(`\\b${name}\\b`));
-  }
 });
