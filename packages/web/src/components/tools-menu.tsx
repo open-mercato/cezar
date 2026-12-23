@@ -1,6 +1,7 @@
 import { ChevronDownIcon, SettingsIcon } from 'lucide-react'
 import { Link as RouterLink } from 'react-router'
 
+import { forgeTerms } from '@open-mercato/cezar-api-client'
 import type { BackendCheck, ForgeInfo, HealthResponse, Runner } from '@open-mercato/cezar-api-client'
 import { StatusDot } from '@/components/status-dot'
 import { formatMem } from '@/lib/tasks-table'
@@ -110,7 +111,8 @@ export function forgeNote(forge: ForgeInfo | null | undefined): string | null {
   }
   // A cold probe (no `available` yet) is not a failure — say nothing until it has answered.
   if (forge.available === undefined) return null
-  return `GitHub is unreachable — ${forge.reason ?? 'unknown reason'}. The GitHub tab can retry.`
+  const name = forgeTerms(forge.kind)?.name ?? 'GitHub'
+  return `${name} is unreachable — ${forge.reason ?? 'unknown reason'}. The ${name} tab can retry.`
 }
 
 /** The aggregate: green when cez can actually work (an agent CLI is present and the default

@@ -12,10 +12,11 @@ import {
   TicketIcon,
 } from 'lucide-react'
 import type { ComponentType, SVGProps } from 'react'
-import type { TrackerKind } from '@open-mercato/cezar-api-client'
+import { forgeTerms } from '@open-mercato/cezar-api-client'
+import type { ForgeKind, TrackerKind } from '@open-mercato/cezar-api-client'
 
 import { TRACKER_PROVIDERS } from '@/lib/tracker-providers'
-import { GithubIcon } from '@/components/icons'
+import { FORGE_ICONS, GithubIcon } from '@/components/icons'
 
 export type NavItem = {
   /** Where the item navigates. Also its identity — `activeNavPath` returns this. */
@@ -74,6 +75,8 @@ export const NAV_ITEMS: NavItem[] = [
 export type NavAvailability = {
   /** `forge` non-null — a recognized remote (spec §"GitHub tab (forge tab)", #1412). */
   forge?: boolean
+  /** Which one: it names the item. The address stays `/github` for every code host. */
+  forgeKind?: ForgeKind
   /** `capabilities.followups` — the opt-in global inbox (#471). */
   inbox?: boolean
   /** `capabilities.automations` — automations, default-on (spec 2026-09-14), `CEZ_AUTOMATIONS=0` off. */
@@ -101,6 +104,7 @@ export type NavAvailability = {
  */
 export function visibleNavItems({
   forge = false,
+  forgeKind,
   inbox = false,
   automations = false,
   tracker,
@@ -112,7 +116,14 @@ export function visibleNavItems({
     && (item.automations ? automations : true)
     && (item.terminal ? terminal : true)
     && (item.tracker ? tracker !== undefined : true))
-    .map((item) => item.tracker ? { ...item, label: tracker ? TRACKER_PROVIDERS[tracker].label : item.label } : item)
+    .map((item) => namedNavItem(item, { forgeKind, tracker }))
+}
+
+/** The Tracker and code host items carry their provider's own name. */
+export function namedNavItem<T extends NavItem>(item: T, { forgeKind, tracker }: Pick<NavAvailability, 'forgeKind' | 'tracker'>): T {
+  if (item.tracker && tracker) return { ...item, label: TRACKER_PROVIDERS[tracker].label }
+  const terms = item.forge && forgeKind ? forgeTerms(forgeKind) : undefined
+  return terms && forgeKind ? { ...item, label: terms.name, icon: FORGE_ICONS[forgeKind] } : item
 }
 
 /** Does `pathname` sit inside the area rooted at `prefix`?

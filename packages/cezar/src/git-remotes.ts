@@ -31,13 +31,9 @@ export interface ParsedRemote {
   repo: string;
 }
 
-/**
- * Parse a git remote URL into host/owner/repo. Handles the scheme forms
- * (`https://`, `ssh://`, `git://`, with optional credentials and port) and the
- * scp-like form (`git@host:owner/repo.git`). Null for local paths and anything
- * else that doesn't look like a forge remote.
- */
-export function parseRemote(remote: string): ParsedRemote | null {
+/** Host and path of a git remote URL: the scheme forms (`https://`, `ssh://`, `git://`, with optional
+ *  credentials and port) and the scp-like form (`git@host:owner/repo.git`). Null for local paths. */
+function splitRemoteUrl(remote: string): { host: string; parts: string[] } | null {
   const r = remote.trim().replace(/\/+$/, '');
   let host: string | undefined;
   let path: string | undefined;
@@ -52,11 +48,23 @@ export function parseRemote(remote: string): ParsedRemote | null {
     [, host, path] = scp;
   }
   if (!host || !path) return null;
-  const parts = path.replace(/\.git$/i, '').split('/').filter(Boolean);
-  const owner = parts[parts.length - 2];
-  const repo = parts[parts.length - 1];
-  if (!owner || !repo) return null;
-  return { host: host.toLowerCase(), owner, repo };
+  return { host: host.toLowerCase(), parts: path.replace(/\.git$/i, '').split('/').filter(Boolean) };
+}
+
+/** A git remote URL as host/owner/repo — the last two path segments, which is all GitHub has. Null
+ *  for anything that doesn't look like a forge remote. */
+export function parseRemote(remote: string): ParsedRemote | null {
+  const split = splitRemoteUrl(remote);
+  const owner = split?.parts[split.parts.length - 2];
+  const repo = split?.parts[split.parts.length - 1];
+  if (!split || !owner || !repo) return null;
+  return { host: split.host, owner, repo };
+}
+
+/** `parseRemote` for GitLab, whose projects can sit in nested groups: the whole path is kept. */
+export function parseGitlabRemote(remote: string): { host: string; path: string } | null {
+  const split = splitRemoteUrl(remote);
+  return split && split.parts.length >= 2 ? { host: split.host, path: split.parts.join('/') } : null;
 }
 
 /** `owner/name` of a GitHub repo's fork parent, or null (not a fork, no `gh`, offline). */

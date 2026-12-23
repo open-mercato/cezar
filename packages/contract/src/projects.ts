@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { forgeKindSchema, forgeSettingSchema } from './forge.ts';
 import { trackerKindSchema } from './tracker.ts';
 
 /**
@@ -33,13 +34,14 @@ export const projectListEntrySchema = z.object({
   status: z.enum(['ok', 'missing', 'not-git']),
   /** Current branch when cheaply available (omitted e.g. on an unborn HEAD). */
   branch: z.string().optional(),
-  /** Which forge this project's remote belongs to (#698) — classified server-side from the
-   *  remote URL alone. Gates the project group's GitHub nav item; omitted = no forge remote. */
-  forge: z.literal('github').optional(),
+  /** Which forge this project is on (#698): the user's Code host setting, else classified
+   *  server-side from the remote URL alone. Gates and labels the project's forge nav item;
+   *  omitted = no code host. */
+  forge: forgeKindSchema.optional(),
   /**
    * The remote's web root, `https://github.com/owner/repo`. Rebuilt server-side from the parsed
    * remote rather than passed through, so a remote carrying credentials cannot leak into the
-   * cockpit. Omitted when the project has no forge remote.
+   * cockpit. Omitted when the project has no GitHub remote.
    *
    * It exists for the cross-project surfaces: a run often knows a PR or issue only by NUMBER, and
    * the global Tasks page has one row per project, so it cannot use any single repo's base the
@@ -130,8 +132,8 @@ export const PROJECT_TAG_MAX_LENGTH = 32;
 export const PROJECT_TAGS_MAX = 20;
 
 /**
- * `PATCH /api/v1/projects/:projectId` body — the two per-project registry fields the cockpit
- * edits. Each key is optional and a body may carry either or both: a PATCH names the fields it
+ * `PATCH /api/v1/projects/:projectId` body — the per-project registry fields the cockpit
+ * edits. Each key is optional and a body may carry any of them: a PATCH names the fields it
  * changes, and an absent key must stay distinguishable from one set to `null` (which CLEARS). A
  * `{ maxParallel }`-only body — every pre-tags client sends exactly that — therefore still means
  * what it always did. An EMPTY body is still refused, as it was before tags existed: a request
@@ -145,6 +147,8 @@ export const PROJECT_TAGS_MAX = 20;
  * - `tags`: the whole list, replaced wholesale — there is no add-one/remove-one spelling,
  *   because the editor always knows the full set and a merge protocol would only add a way for
  *   two tabs to disagree. `null` and `[]` both clear it; the server normalizes before storing.
+ * - `forge`: the project's code host when it differs from the detected one. `null` goes back to
+ *   detection, and so does naming the detected value: the server then stores nothing.
  *
  * Deliberately NOT where the agent-account selection lives — that is
  * `PUT /api/v1/workspace/agent-profiles/selection`, stored beside the accounts it names.
@@ -157,10 +161,11 @@ export const updateProjectInputSchema = z
       .max(PROJECT_TAGS_MAX)
       .nullable()
       .optional(),
+    forge: forgeSettingSchema.nullable().optional(),
   })
   .refine(
-    (body) => body.maxParallel !== undefined || body.tags !== undefined,
-    'specify maxParallel or tags',
+    (body) => body.maxParallel !== undefined || body.tags !== undefined || body.forge !== undefined,
+    'specify maxParallel, tags or forge',
   );
 export type UpdateProjectInput = z.infer<typeof updateProjectInputSchema>;
 

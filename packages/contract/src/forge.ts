@@ -1,12 +1,20 @@
+import { z } from 'zod';
+
+export const forgeKindSchema = z.enum(['github', 'gitlab']);
+export type ForgeKind = z.infer<typeof forgeKindSchema>;
+
 /** What the cockpit calls things on a code host, and how that host spells its links. */
 const FORGES = {
   github: {
     host: 'github.com', change: 'pull', issue: 'issues',
     terms: { name: 'GitHub', cli: 'gh', change: 'pull request', changes: 'pull requests', changeShort: 'PR', changeRef: '#', issueRef: '#' },
   },
-} as const;
+  gitlab: {
+    host: 'gitlab.com', change: 'merge_requests', issue: 'issues',
+    terms: { name: 'GitLab', cli: 'glab', change: 'merge request', changes: 'merge requests', changeShort: 'MR', changeRef: '!', issueRef: '#' },
+  },
+} as const satisfies Record<ForgeKind, unknown>;
 
-export type ForgeKind = keyof typeof FORGES;
 export type ForgeTerms = (typeof FORGES)[ForgeKind]['terms'];
 
 /** `undefined` for a kind this build does not know, which a newer server can still send. */
@@ -42,3 +50,49 @@ export function parseChangeUrl(url: string | undefined): { repoUrl: string; numb
   const match = CHANGE_URL.exec(url ?? '');
   return match ? { repoUrl: match[1]!, number: Number(match[2]) } : undefined;
 }
+
+/** A code host's address: a server name, with a port when it has one. Never a path: GitLab under a subpath is not supported. */
+const FORGE_HOST = /^(?=.{1,253}$)[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+(:\d{1,5})?$/;
+export const forgeHostSchema = z.string().regex(FORGE_HOST);
+
+/** The server in whatever was pasted: a full link, an SSH address or a bare host. May still not be a valid host. */
+export function forgeHostOf(input: string): string {
+  const bare = input.trim().replace(/^[a-z][a-z0-9+.-]*:\/\//i, '').replace(/^[^@/]*@/, '');
+  return (/^[^/:?#]*(?::\d+(?=$|[/?#]))?/.exec(bare)?.[0] ?? '').toLowerCase();
+}
+
+/** A project's own code host, kept only when it differs from what cezar detects. `none` = it has no code host. */
+export const forgeSettingSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('github'), host: forgeHostSchema }),
+  z.object({ kind: z.literal('gitlab'), host: forgeHostSchema }),
+  z.object({ kind: z.literal('none') }),
+]);
+export type ForgeSetting = z.infer<typeof forgeSettingSchema>;
+
+/** `GET /code-host`: what a project's git remote says, and what the user chose instead. */
+export const codeHostResponseSchema = z.object({
+  /** `null` without a remote cezar can read a server from. `path` keeps every GitLab subgroup. */
+  remote: z.object({ host: z.string(), path: z.string() }).nullable(),
+  /** `remote`: the server's name says it. `gh`: this computer's `gh` is set up for that server. */
+  detected: z.object({ kind: forgeKindSchema, host: z.string(), via: z.enum(['remote', 'gh']) }).nullable(),
+  setting: forgeSettingSchema.nullable(),
+});
+export type CodeHostResponse = z.infer<typeof codeHostResponseSchema>;
+
+/** `POST /code-host/check` — a POST because it runs `glab` against the named server. */
+export const codeHostCheckInputSchema = z.object({ host: forgeHostSchema, refresh: z.boolean().optional() });
+export type CodeHostCheckInput = z.infer<typeof codeHostCheckInputSchema>;
+
+/** Whether cezar can read this project on that GitLab server. `text` is one finished line. */
+export const codeHostCheckSchema = z.discriminatedUnion('ok', [
+  z.object({ ok: z.literal(true), text: z.string() }),
+  z.object({
+    ok: z.literal(false),
+    code: z.enum(['no-remote', 'remote', 'missing', 'outdated', 'signed-out', 'no-access', 'not-gitlab', 'unreachable']),
+    text: z.string(),
+    help: z.string(),
+    /** What to run on the computer cezar runs on. */
+    command: z.string().optional(),
+  }),
+]);
+export type CodeHostCheck = z.infer<typeof codeHostCheckSchema>;

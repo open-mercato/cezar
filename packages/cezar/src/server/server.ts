@@ -222,6 +222,7 @@ import {
   previewHeartbeatRequestSchema,
   type WorkspaceConfigResponse,
   workspaceBrandingLogoResponseSchema,
+  codeHostCheckInputSchema,
   githubAssetInputSchema,
   githubReviewReplyInputSchema,
   githubReviewReplyParamsSchema,
@@ -514,6 +515,7 @@ import {
   listProjects,
   normalizeProjectTags,
   probeProjectStatus,
+  projectListEntry,
   registerProject,
   removeProject,
   shouldRegisterProject,
@@ -555,8 +557,9 @@ import { pickerScript } from './preview/picker-script.ts';
 import { createSocketHub, type SocketHub, type WsUpgradeVerdict } from './ws.ts';
 import { applyKeepAlive } from './keep-alive.ts';
 import { browseDirectory, isInsideBrowseRoot, isLexicallyInsideBrowseRoot, resolveBrowseRoot } from './fs-browse.ts';
-import { dryRunForge, FORGE_REF_STATUS_MAX, forgetForgeListCache, ForgePrNotFoundError, forgeReads, forgeReviews, forgeStatuses, forgeTasks, parseRemote, refNumberFromUrl, resolveForge, type ForgeAvailability } from './forge/index.ts';
-import { isGithubHost } from '../github-hosts.ts';
+import { detectCodeHost, dryRunForge, FORGE_REF_STATUS_MAX, forgetForgeListCache, ForgePrNotFoundError, forgeReads, forgeReviews, forgeStatuses, forgeTasks, parseRemote, refNumberFromUrl, resolveForge, type ForgeAvailability } from './forge/index.ts';
+import { forgeSettingOf, githubHostFor } from '../workspace/forge-setting.ts';
+import { checkGitlab } from './forge/gitlab/probe.ts';
 import { createGoalRoutineReconciler } from '../managers/goal-routine-reconcile.ts';
 import { onPrClosed, reportPrClosed, reportPrObservation } from './forge/pr-closed.ts';
 import { stampEndedPr } from './pr-ended-runs.ts';
@@ -1082,6 +1085,8 @@ function loginSessionReply(c: Context, result: LoginSessionResult, phone: boolea
 export type WorkspaceEventName =
   | 'project-added'
   | 'project-removed'
+  /** A project's Code host changed: payload `{ id }`, re-read the registry. */
+  | 'project-updated'
   | 'checkout-progress'
   | 'provider-status'
   | 'agent-login'
@@ -1874,9 +1879,9 @@ export function createAppParts(deps: ServerDeps) {
   // quietly serve the boot folder under a sidebar row pointing somewhere else.
   let bootProjectCache = bootProjectId;
   let bootProjectFallback: string | undefined;
-  const resolveBootProject = async (projects?: readonly WorkspaceProject[]): Promise<string> => {
+  const resolveBootProject = async (projects?: readonly { id: string; root: string }[]): Promise<string> => {
     if (bootProjectCache) return bootProjectCache;
-    let registry = projects ?? [];
+    let registry: readonly { id: string; root: string }[] = projects ?? [];
     try {
       registry = projects ?? (await loadWorkspaceConfig()).projects;
       const real = await realpath(bootRoot).catch(() => bootRoot);
@@ -2458,7 +2463,7 @@ export function createAppParts(deps: ServerDeps) {
     ]);
     // Additive fields only below — the pre-forge shape is the most
     // externally-depended-on JSON in the app (BACKWARD_COMPATIBILITY.md §2).
-    const forge = resolveForge(repo);
+    const forge = resolveForge(repo, false, bootRoot);
     return {
       version,
       runtimeId,
@@ -4125,20 +4130,23 @@ export function createAppParts(deps: ServerDeps) {
       const parsed = { data: c.req.valid('json') };
       // `default` is the boot alias the cockpit is allowed to use everywhere else.
       const id = raw === 'default' ? await resolveBootProject() : raw;
-      const { maxParallel, tags } = parsed.data;
+      const { maxParallel, tags, forge } = parsed.data;
 
       // Read-first (mirroring DELETE, server.ts:1252-1258): a well-formed but
       // unknown id must 404 WITHOUT rewriting the config — otherwise it would both
       // do a needless full-config tmp+rename and, on a read-only home, surface the
       // write failure as a 500 where the honest answer is 404.
-      let known = false;
+      let known: WorkspaceProject | undefined;
       try {
-        known = (await loadWorkspaceConfig()).projects.some((p) => p.id === id);
+        known = (await loadWorkspaceConfig()).projects.find((p) => p.id === id);
       } catch {
         // unreadable workspace — treat as unknown; the read-only case answers 404,
         // not a 500 the caller cannot act on (same reasoning as DELETE).
       }
       if (!known) return c.json({ error: `unknown project: ${id}` }, 404);
+      // Choosing what cezar detects anyway is not an override: nothing is stored.
+      const detected = forge && forge.kind !== 'none' ? detectCodeHost((await getRepoInfo(known.root, { allowUnborn: true }))?.remote).detected : null;
+      const override = forge && forge.kind !== 'none' && forge.kind === detected?.kind && forge.host === detected.host ? null : forge;
 
       let updated: WorkspaceProject | undefined;
       try {
@@ -4162,6 +4170,10 @@ export function createAppParts(deps: ServerDeps) {
             if (normalized === undefined) delete entry.tags;
             else entry.tags = normalized;
           }
+          if (override !== undefined) {
+            if (override === null) delete entry.forge;
+            else entry.forge = override;
+          }
           updated = entry;
         });
       } catch (err) {
@@ -4175,9 +4187,11 @@ export function createAppParts(deps: ServerDeps) {
       // semaphore's snapshot and pump every manager — the same live-apply hook
       // `PUT /api/workspace/config` fires for a workspace-cap change.
       await deps.semaphore?.refresh();
-      const body: UpdateProjectResponse = {
-        project: { ...updated, ...(await probeProjectStatus(updated.root)) },
-      };
+      if (forge !== undefined) {
+        healthCache = undefined; // health names the boot project's code host
+        workspaceEvents.emit('project-updated', { id });
+      }
+      const body: UpdateProjectResponse = { project: await projectListEntry(updated) };
       return c.json(body);
     })
 
@@ -4380,7 +4394,7 @@ export function createAppParts(deps: ServerDeps) {
     let project: ProjectListEntry;
     try {
       const entry = await registerProject(requested, source, reserved);
-      project = { ...entry, ...(await probeProjectStatus(entry.root)) };
+      project = await projectListEntry(entry);
     } catch (err) {
       // e.g. a read-only home — nothing was persisted (atomic tmp+rename).
       return {
@@ -5684,14 +5698,14 @@ export function createAppParts(deps: ServerDeps) {
     })
     .get('/automations', async (c) => {
       const { root, automationStore } = c.get('project');
-      const forge = resolveForge(await getRepoInfo(root));
+      const forge = resolveForge(await getRepoInfo(root), false, root);
       // Annotated, so the two branches are ONE shape rather than a union of two: the fallback
       // literal always carries `reason`, the cached answer only sometimes does, and the route
       // type is what `contract/src/automations.ts` has to describe.
       // A cold cache (first read after boot) waits for the probe instead of answering "still being
       // checked": nothing re-reads this page when the background probe lands, so that answer
       // would lock the editor's GitHub trigger off. Only `/api/health` has a latency budget.
-      const availability: ForgeAvailability = forge
+      const availability: ForgeAvailability = forge?.kind === 'github'
         ? forge.detectCached() ?? (await forge.detect())
         : { available: false, reason: 'No GitHub remote is configured' };
       const definitions = automationStore.list();
@@ -6123,13 +6137,14 @@ export function createAppParts(deps: ServerDeps) {
             return;
           }
           const remote = parseRemote((await getRepoInfo(project.root))?.remote ?? '');
-          if (!remote || !isGithubHost(remote.host)) throw new Error('No GitHub remote is configured');
+          const host = remote && githubHostFor(project.root, remote.host);
+          if (!remote || !host) throw new Error('No GitHub remote is configured');
           const scheduler = new ProjectAutomationScheduler({
             projectId: project.id,
             timeZone: localTimeZone(),
             store,
             github: {
-              owner: remote.owner, repo: remote.repo, poller: new GithubPoller({ host: remote.host }),
+              owner: remote.owner, repo: remote.repo, poller: new GithubPoller({ host }),
               onPullRequestClosed: (number, state) => reportPrClosed(project.root, number, state, { verify: true }),
               onPullRequestObserved: ({ url, timestamp }) => reportPrObservation(project.root, url, { at: timestamp }),
             },
@@ -8778,8 +8793,8 @@ export function createAppParts(deps: ServerDeps) {
   const trialMerge = () => isLocalReviewTrial() && deps.devMergeEnabled === true && /^[a-f0-9]{64}$/.test(deps.devReviewSecret ?? '');
   const mergeForge = async (root: string) => {
     const liveInTrial = trialMerge();
-    return resolveForge(await getRepoInfo(root), liveInTrial)
-      ?? (process.env.CEZ_DRY_RUN === '1' && !liveInTrial ? dryRunForge(root) : null);
+    return resolveForge(await getRepoInfo(root), liveInTrial, root)
+      ?? (process.env.CEZ_DRY_RUN === '1' && !liveInTrial && !forgeSettingOf(root) ? dryRunForge(root) : null);
   };
   const canWriteForge = (c: Context, prUrl?: ReviewTarget) => reviewApproval.canWrite(c, prUrl);
   // The merge panel's PR, from the project's own remote: a hosted check never reads a client-chosen URL.
@@ -9150,6 +9165,19 @@ export function createAppParts(deps: ServerDeps) {
       const result = await driver.getItem(c.req.valid('param').id);
       if (!result.available && result.code === 'not_found') return c.json({ error: result.reason }, 404);
       return c.json(result, 200);
+    });
+
+  const codeHostRoutes = new Hono<ProjectApiEnv>()
+    .get('/code-host', async (c) => {
+      const { root } = c.get('project');
+      return c.json({ ...detectCodeHost((await getRepoInfo(root, { allowUnborn: true }))?.remote), setting: forgeSettingOf(root) ?? null });
+    })
+    // A POST, so the origin guard covers it: it runs `glab` against the server the caller names.
+    .post('/code-host/check', jsonZodValidator(codeHostCheckInputSchema), async (c) => {
+      const { root } = c.get('project');
+      const { host, refresh } = c.req.valid('json');
+      const saved = forgeSettingOf(root);
+      return c.json(await checkGitlab({ root, host, refresh, trusted: saved?.kind === 'gitlab' ? [saved.host] : [] }));
     });
 
   const githubRoutes = new Hono<ProjectApiEnv>()
@@ -10303,6 +10331,7 @@ export function createAppParts(deps: ServerDeps) {
     .route('/', worktreeLifecycleRoutes({ stopTaskProcesses }))
     .route('/', todosRoutes)
     .route('/', sseRoutes)
+    .route('/', codeHostRoutes)
     .route('/', githubRoutes)
     .route('/', trackerRoutes)
     .route('/', secretsRoutes)
@@ -12876,7 +12905,8 @@ export function startServer(deps: ServerDeps, port: number): ServerType & { shut
   const automationTrackers = createTrackerService();
   const registerAutomationProject = async (id: string, root: string): Promise<void> => {
     const parsed = parseRemote((await getRepoInfo(root))?.remote ?? '');
-    automationProjects.set(id, { root, ...(parsed && isGithubHost(parsed.host) ? { github: { owner: parsed.owner, repo: parsed.repo, host: parsed.host } } : {}) });
+    const host = parsed && githubHostFor(root, parsed.host);
+    automationProjects.set(id, { root, ...(parsed && host ? { github: { owner: parsed.owner, repo: parsed.repo, host } } : {}) });
   };
   const automationScheduler = new WorkspaceAutomationScheduler({
     coordinator: automationCoordinator,
@@ -12978,6 +13008,10 @@ export function startServer(deps: ServerDeps, port: number): ServerType & { shut
         coordinator.add(project.id, project.root);
         void registerAutomationProject(project.id, project.root).then(() => rescheduleAutomations());
       }
+    } else if (event === 'project-updated') {
+      const { id } = data as { id?: unknown };
+      const known = typeof id === 'string' ? automationProjects.get(id) : undefined;
+      if (typeof id === 'string' && known) void registerAutomationProject(id, known.root).then(() => rescheduleAutomations());
     } else if (event === 'project-removed') {
       const id = (data as { id?: unknown }).id;
       if (typeof id === 'string') coordinator.remove(id);

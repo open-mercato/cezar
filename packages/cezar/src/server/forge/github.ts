@@ -10,6 +10,7 @@ import { githubReviewPrRef, REFERENCE_STATUS_MAX, type GithubReviewComment, type
 import { autosaveCommit, taskRemotes } from '../../git-worktree.ts';
 import { parseRemote, splitRemoteRef } from '../../git-remotes.ts';
 import { GITHUB_COM, isGithubHost } from '../../github-hosts.ts';
+import { githubHostFor } from '../../workspace/forge-setting.ts';
 import { LifecycleConflictError, withLifecycleFileLock } from '../../worktree-lifecycle/store.ts';
 import { baseDivergence, rewriteLeaseArg } from '../git-changes.ts';
 import { getRepoInfo } from '../git.ts';
@@ -369,7 +370,8 @@ async function enterpriseHost(repoRoot: string): Promise<string | null> {
   const hit = enterpriseHostByRoot.get(repoRoot);
   if (hit && Date.now() - hit.at < HOST_TTL_MS) return hit.host;
   const parsed = parseRemote((await getRepoInfo(repoRoot))?.remote ?? '');
-  const host = parsed && parsed.host !== GITHUB_COM && isGithubHost(parsed.host) ? parsed.host : null;
+  const github = parsed && githubHostFor(repoRoot, parsed.host);
+  const host = github && github !== GITHUB_COM ? github : null;
   rememberHost(repoRoot, host);
   return host;
 }
@@ -2859,7 +2861,7 @@ export function forgetExactPrStatus(root: string, pr: GithubRepoRef & { number: 
 export async function resolveGithubProjectRepo(root: string): Promise<GithubRepoRef | undefined> {
   if (githubReadsMocked()) return undefined;
   const remote = parseRemote((await getRepoInfo(root))?.remote ?? '');
-  if (!remote || !isGithubHost(remote.host)) return undefined;
+  if (!remote || !githubHostFor(root, remote.host)) return undefined;
   const view = (await gh(root, ['repo', 'view', '--json', 'url', '--jq', '.url'])).trim();
   const repo = githubReviewPrRef(`${view.replace(/\/$/, '')}/pull/1`);
   return repo && isGithubHost(repo.host) ? { host: repo.host, owner: repo.owner, repo: repo.repo } : undefined;
@@ -4360,9 +4362,10 @@ export async function fetchPrRoutingInfo(repoRoot: string, number: number): Prom
     return { headRef, state };
   }
   const remote = parseRemote((await getRepoInfo(repoRoot))?.remote ?? '');
-  if (!remote || !isGithubHost(remote.host)) return undefined;
+  const host = remote && githubHostFor(repoRoot, remote.host);
+  if (!remote || !host) return undefined;
   try {
-    const repo = `${remote.host}/${remote.owner}/${remote.repo}`;
+    const repo = `${host}/${remote.owner}/${remote.repo}`;
     const result = await gh(repoRoot, ['pr', 'view', String(number), '--repo', repo, '--json', 'headRefName,state'], 5000);
     const pr = routingPrSchema.parse(JSON.parse(result));
     return { headRef: pr.headRefName, state: pr.state === 'OPEN' ? 'open' : pr.state === 'CLOSED' ? 'closed' : 'merged' };

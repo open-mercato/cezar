@@ -78,6 +78,9 @@ import type {
   StartImpactInput,
   StartImpactResponse,
   CheckoutProjectInput,
+  CodeHostCheck,
+  CodeHostCheckInput,
+  CodeHostResponse,
   CreateProjectInput,
   GithubOwnersResponse,
   ConfigResponse,
@@ -2277,6 +2280,22 @@ export async function openRunInCli(id: string): Promise<OpenInCliResponse> {
 
 /** The local editors / file-manager / terminal this machine can open a worktree in (#open-in).
  *  Empty in hosted mode (CEZ_REMOTE). */
+/** What the project's git remote says about its code host, and the user's own choice. */
+export async function getCodeHost(opts?: ReadOptions): Promise<CodeHostResponse> {
+  return unwrap(
+    await cez.api.v1.p[':projectId']['code-host'].$get({ param: { projectId: queryScope() } }, init(opts)),
+    '/code-host',
+  )
+}
+
+/** Can cezar read this project on that GitLab server? Cached by the server unless `refresh`. */
+export async function checkCodeHost(input: CodeHostCheckInput, opts?: ReadOptions): Promise<CodeHostCheck> {
+  return unwrap(
+    await cez.api.v1.p[':projectId']['code-host'].check.$post({ param: { projectId: queryScope() }, json: input }, init(opts)),
+    '/code-host/check',
+  )
+}
+
 export async function getOpenTargets(opts?: ReadOptions): Promise<OpenTargetsResponse> {
   return unwrap(
     await cez.api.v1.p[':projectId']['open-targets'].$get(
