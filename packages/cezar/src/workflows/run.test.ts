@@ -2071,15 +2071,18 @@ describe('CEZ:ASK parks as waiting and emits ask.requested (#473)', () => {
     const followed = make('followed task');
     const mine = make('unfollowed task');
     const child = make('dispatched child');
+    const review = make('review park');
     store.updateRun(child.id, { dispatch: { parentRunId: followed.id, rootRunId: followed.id } } as never);
-    manager.setFollowedProbe((runId) => runId === followed.id || runId === child.id);
+    store.updateRun(review.id, { reviewParked: true } as never);
+    manager.setFollowedProbe((runId) => runId === followed.id || runId === child.id || runId === review.id);
     const internals = manager as unknown as { armIdleTimer: (runId: string, state: never) => void };
-    const ends = { followed: vi.fn(), mine: vi.fn(), child: vi.fn() };
+    const ends = { followed: vi.fn(), mine: vi.fn(), child: vi.fn(), review: vi.fn() };
     vi.useFakeTimers();
     try {
       internals.armIdleTimer(followed.id, { cancelled: false, session: { open: true, end: ends.followed } } as never);
       internals.armIdleTimer(mine.id, { cancelled: false, session: { open: true, end: ends.mine } } as never);
       internals.armIdleTimer(child.id, { cancelled: false, session: { open: true, end: ends.child } } as never);
+      internals.armIdleTimer(review.id, { cancelled: false, session: { open: true, end: ends.review } } as never);
       vi.advanceTimersByTime(59_000);
       expect(ends.followed).not.toHaveBeenCalled();
       vi.advanceTimersByTime(1_000);
@@ -2087,6 +2090,7 @@ describe('CEZ:ASK parks as waiting and emits ask.requested (#473)', () => {
       expect(ends.followed).toHaveBeenCalledTimes(1);
       expect(ends.mine).not.toHaveBeenCalled();
       expect(ends.child).not.toHaveBeenCalled();
+      expect(ends.review).not.toHaveBeenCalled();
       vi.advanceTimersByTime(14 * 60_000);
       expect(ends.mine).toHaveBeenCalledTimes(1);
       expect(ends.child).toHaveBeenCalledTimes(1);

@@ -12962,7 +12962,9 @@ export class RunManager {
     // waits on it: both keep the full timeout.
     const parked = this.store.getRun(runId);
     const child = parked?.dispatch?.parentRunId !== undefined;
-    const reports = parked !== undefined && this.isManagedRun(parked);
+    // A review park keeps its session (`parkForReview`), and a budget or Guard stop is the user's.
+    const reports = parked !== undefined && this.isManagedRun(parked) && parked.reviewParked !== true
+      && parked.dispatch?.overBudget !== true && parked.dispatch?.pendingAsk === undefined;
     const timeoutMs = reports ? Math.min(timeoutMinutes * 60_000, PARK_CLOSE_MS) : timeoutMinutes * 60_000;
     state.idleTimer = setTimeout(() => {
       if (state.session?.open && !state.cancelled) {

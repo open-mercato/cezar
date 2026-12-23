@@ -495,6 +495,11 @@ const withoutHeard = (pending: PendingFollowup[], heard: PendingFollowup[]): Pen
 };
 
 const followKey = (projectId: string, runId: string): string => `${projectId}/${runId}`;
+/** A park a manager may take off the user (`parkReportedAt`): a turn end. A budget stop, an auto-land
+ *  review, a dispatch Guard ask, a sign-in or a worktree gate stay the user's (spec 2026-09-10-dispatch). */
+const isTurnEndPark = (run: RunRecord): boolean => run.status === 'waiting' && run.waitingSince !== undefined
+  && run.parked === undefined && run.reviewParked !== true && run.dispatch?.overBudget !== true
+  && run.dispatch?.pendingAsk === undefined && run.worktreeLifecycle?.needsAttention !== true;
 /** How recent an unfollowed goal task's park must be to report: a boot sweep never replays old waits. */
 const GOAL_PARK_REPORT_WINDOW_MS = 10 * 60_000;
 /** The one reading of "a manager follows this task or its dispatch root", for `followsTask` and `deliverFollowed` alike. */
@@ -3957,8 +3962,8 @@ export class ManagerEngine {
       } } : current.follows,
       followups: [...current.followups.filter((entry) => entry.ledger !== event.ledger), { ledger: event.ledger, line: followup, ...(goal ? { goalId: goal.id } : {}) }].slice(-PENDING_FOLLOWUP_LIMIT),
     }));
-    // A turn takes this park now: the task is off until the manager or the user reopens it.
-    if (event.state === 'needs-you' && run.waitingSince !== undefined && run.parked === undefined) {
+    // A turn takes this turn-end park now: the task is off until the manager or the user reopens it.
+    if (event.state === 'needs-you' && run.waitingSince !== undefined && isTurnEndPark(run)) {
       this.deps.parkReported?.(projectId, run.id, run.waitingSince);
     }
     this.scheduleFollowup(id);

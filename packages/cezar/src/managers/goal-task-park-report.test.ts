@@ -110,6 +110,14 @@ describe('an unfollowed goal task that parks reports to its goal chat', () => {
     expect(goals.allMessages(id, goalId).filter((message) => message.kind === 'assistant' && message.taskReport)).toHaveLength(1);
   });
 
+  it('reports a review park but leaves it the user\'s: only a turn end goes off', async () => {
+    await setup();
+    current = { ...asking(at(0)), reviewParked: true } as RunRecord;
+    engine.taskChanged('alpha', join(home, 'data'), current, () => undefined);
+    expect(current.parkReportedAt).toBeUndefined();
+    expect(deriveTaskState(current)).toBe('waiting_on_you');
+  });
+
   it('never replays an old park: a boot sweep finds it already settled', async () => {
     const { id, goalId } = await setup();
     current = asking(at(-60 * 60_000));
