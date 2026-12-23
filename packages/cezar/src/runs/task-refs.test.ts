@@ -24,6 +24,16 @@ describe('extractTaskRefs', () => {
     expect(extractTaskRefs('triage issue #471 today')).toEqual({ issueNumber: 471 });
   });
 
+  it('reads the GitLab-tab templates, whose URLs carry `/-/`', () => {
+    expect(extractTaskRefs('Address GitLab merge request !28: apply vouchers\n\nhttps://gitlab.example.com/shop/widget/-/merge_requests/28')).toEqual({
+      prNumber: 28,
+    });
+    expect(extractTaskRefs('Fix GitLab issue #42: voucher\n\nhttps://gitlab.example.com/shop/widget/-/issues/42')).toEqual({
+      issueNumber: 42,
+    });
+    expect(extractTaskRefs('rebase MR !7')).toEqual({ prNumber: 7 });
+  });
+
   it('a bare-number task is ambiguous', () => {
     expect(extractTaskRefs('469')).toEqual({ ambiguousNumber: 469 });
     expect(extractTaskRefs('  #469  ')).toEqual({ ambiguousNumber: 469 });
