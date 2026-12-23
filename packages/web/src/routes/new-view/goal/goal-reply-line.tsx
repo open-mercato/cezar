@@ -185,15 +185,20 @@ function ApprovalButtons({ decision, onDecide }: { decision: Action; onDecide: D
   )
 }
 
-function SplitButtons({ decision, onAnswer }: { decision: Action & { action: Extract<Action['action'], { type: 'split' }> }; onAnswer: (actionId: string, answer: SplitAnswer) => Promise<unknown> }) {
+function SplitButtons({ decision, onAnswer, publicationPaused }: {
+  decision: Action & { action: Extract<Action['action'], { type: 'split' }> }
+  onAnswer: (actionId: string, answer: SplitAnswer) => Promise<unknown>
+  publicationPaused: boolean
+}) {
   const [busy, setBusy] = useState(false)
   const answer = (choice: SplitAnswer) => {
+    if (choice === 'own-goal' && publicationPaused) return
     setBusy(true)
     void onAnswer(decision.id, choice).catch((error: unknown) => toast(errorText(error), { tone: 'danger' })).finally(() => setBusy(false))
   }
   return (
     <>
-      <Button size="sm" disabled={busy} data-slot="goal-split-own" onClick={() => answer('own-goal')}>Make it its own goal</Button>
+      <Button size="sm" disabled={busy || publicationPaused} data-slot="goal-split-own" onClick={() => answer('own-goal')}>Make it its own goal</Button>
       {decision.action.targetTitle ? <Button size="sm" variant="outline" disabled={busy} data-slot="goal-split-move" onClick={() => answer('move')}>Move to “{decision.action.targetTitle}”</Button> : null}
       <Button size="sm" variant="ghost" disabled={busy} data-slot="goal-split-keep" onClick={() => answer('keep')}>Keep it here</Button>
     </>
@@ -201,15 +206,16 @@ function SplitButtons({ decision, onAnswer }: { decision: Action & { action: Ext
 }
 
 /** A handoff only proposes: nothing starts in the other workspace until "Hand it over" (#uc=handoff). */
-function HandoffButtons({ decision, onDecide }: { decision: Action; onDecide: DecideAction }) {
+function HandoffButtons({ decision, onDecide, publicationPaused }: { decision: Action; onDecide: DecideAction; publicationPaused: boolean }) {
   const [busy, setBusy] = useState(false)
   const decide = (verdict: 'approve' | 'reject') => {
+    if (verdict === 'approve' && publicationPaused) return
     setBusy(true)
     void onDecide(decision.id, verdict).catch((error: unknown) => toast(errorText(error), { tone: 'danger' })).finally(() => setBusy(false))
   }
   return (
     <>
-      <Button size="sm" disabled={busy} data-slot="goal-handoff-approve" onClick={() => decide('approve')}>Hand it over</Button>
+      <Button size="sm" disabled={busy || publicationPaused} data-slot="goal-handoff-approve" onClick={() => decide('approve')}>Hand it over</Button>
       <Button size="sm" variant="outline" disabled={busy} data-slot="goal-handoff-reject" onClick={() => decide('reject')}>Not now</Button>
     </>
   )
@@ -811,7 +817,7 @@ function CardReplyLine({ decision, position, total, waiting, movable, tasks, own
     if (action.type === 'split') {
       const split = decision as Action & { action: typeof action }
       question = splitQuestion(action)
-      buttons = <SplitButtons decision={split} onAnswer={onAnswerSplit} />
+      buttons = <SplitButtons decision={split} onAnswer={onAnswerSplit} publicationPaused={publicationPaused} />
     } else if (action.type === 'handoff') {
       question = handoffQuestion(action)
       const found = action.evidence
@@ -819,7 +825,7 @@ function CardReplyLine({ decision, position, total, waiting, movable, tasks, own
       evidence = found
         ? <Link to={foundTask ? taskHref(foundTask, scope) : newViewTaskPath(found.projectId, found.runId)} data-slot="goal-handoff-evidence" className="underline underline-offset-2 hover:text-foreground">See what I found</Link>
         : null
-      buttons = <HandoffButtons decision={decision} onDecide={onDecide} />
+      buttons = <HandoffButtons decision={decision} onDecide={onDecide} publicationPaused={publicationPaused} />
     } else if (action.type === 'complete-goal') {
       question = actionTitle(action)
       evidence = <GoalCompletionEvidence text={action.evidence} />

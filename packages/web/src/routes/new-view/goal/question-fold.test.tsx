@@ -400,6 +400,7 @@ describe('Next on a posted review slides only the card it brings (item-f1ed48)',
   function renderReply(first: Decision, byCursor = false, queued = false) {
     const client = createQueryClient()
     const onDecide = vi.fn(async () => {})
+    const onAnswerSplit = vi.fn(async () => {})
     let shown = first
     const element = () => (
       <QueryClientProvider client={client}>
@@ -408,14 +409,14 @@ describe('Next on a posted review slides only the card it brings (item-f1ed48)',
             <GoalScopeContext.Provider value={{ workspaceId: 'ws', goalId: 'g1' }}>
               <GoalReplyLine key={byCursor ? 'cursor' : shown.id} decision={shown} position={1} total={queued ? 2 : 1} tasks={[]} ownerId="ws"
                 {...(queued ? { onPrev: vi.fn(), onNext: vi.fn() } : {})}
-                onDecide={onDecide} onAnswerSplit={vi.fn()} onAnswerAsk={vi.fn(() => Promise.resolve())} onSend={vi.fn(() => Promise.resolve())} />
+                onDecide={onDecide} onAnswerSplit={onAnswerSplit} onAnswerAsk={vi.fn(() => Promise.resolve())} onSend={vi.fn(() => Promise.resolve())} />
             </GoalScopeContext.Provider>
           </NewViewPhoneProvider>
         </MemoryRouter>
       </QueryClientProvider>
     )
     const view = render(element())
-    return { onDecide, arrive: (next: Decision) => { shown = next; view.rerender(element()) } }
+    return { onDecide, onAnswerSplit, arrive: (next: Decision) => { shown = next; view.rerender(element()) } }
   }
   const next = async () => {
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Back to chat' })) })
@@ -478,6 +479,36 @@ describe('Next on a posted review slides only the card it brings (item-f1ed48)',
     expect(reject.disabled).toBe(false)
     await act(async () => { fireEvent.click(merge) })
     expect(reply.onDecide).toHaveBeenCalledWith('merge-r2', 'approve', expect.anything())
+  })
+
+  it.each([
+    {
+      button: 'Hand it over',
+      action: { type: 'handoff', goalId: 'g1', projectId: 'fixture', workspaceName: 'Widgets', title: 'Update widget labels', text: 'Clarify the widget labels.' },
+      callback: 'onDecide',
+      answer: 'approve',
+    },
+    {
+      button: 'Make it its own goal',
+      action: { type: 'split', goalId: 'g1', title: 'Update widget labels', text: 'Clarify the widget labels.' },
+      callback: 'onAnswerSplit',
+      answer: 'own-goal',
+    },
+  ] as const)('ignores a second tap on $button when the next card arrives', async ({ button, action, callback, answer }) => {
+    goalReceipt.mockResolvedValue({ message: {} })
+    const reply = renderReply(posted('r1'), false, true)
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Next →' })) })
+    reply.arrive({
+      id: 'action-r2', kind: 'action', seq: 2, at: '2026-12-04T08:01:00Z', status: 'pending', reason: 'Follow-up work.', action,
+    })
+    const primary = screen.getByRole<HTMLButtonElement>('button', { name: button })
+    expect(primary.disabled).toBe(true)
+    fireEvent.click(primary)
+    expect(reply[callback]).not.toHaveBeenCalled()
+    await act(async () => { vi.advanceTimersByTime(500) })
+    expect(primary.disabled).toBe(false)
+    await act(async () => { fireEvent.click(primary) })
+    expect(reply[callback]).toHaveBeenCalledExactlyOnceWith('action-r2', answer)
   })
 
   it('a card arriving after 500 ms does not slide', async () => {

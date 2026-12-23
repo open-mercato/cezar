@@ -152,7 +152,7 @@ export function useQuestionEnter(box: RefObject<HTMLElement | null>, id: string)
   useLayoutEffect(() => {
     const move = handoff
     handoff = undefined
-    // The next card's publish or merge action can appear under the finger that tapped Next.
+    // An action on the next card can appear under the finger that tapped Next.
     if (move?.protectPublication) setPublicationPaused(true)
     const el = box.current
     if (move && el && typeof el.animate === 'function' && !globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
