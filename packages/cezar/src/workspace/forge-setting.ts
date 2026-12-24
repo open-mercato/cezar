@@ -2,7 +2,7 @@ import { closeSync, fstatSync, openSync, readFileSync, realpathSync } from 'node
 import { sep } from 'node:path';
 import { forgeSettingSchema, type ForgeSetting } from '@open-mercato/cezar-contract';
 import { WORKTREES_DIR } from '../git-worktree.ts';
-import { HOSTED_GITHUB_HOST_REFUSAL, hostedGithubSettingAllowed, hostedGithubTokenAllowed, isGithubHost, isHostedGithub } from '../github-hosts.ts';
+import { HOSTED_GITHUB_HOST_REFUSAL, hostedGithubSettingAllowed, isGithubHost, isHostedGithub } from '../github-hosts.ts';
 import { workspaceConfigPath } from '../paths.ts';
 
 /**
@@ -81,7 +81,7 @@ export function githubOverrideRefusal(setting: ForgeSetting | undefined, hosted 
 /** A GitHub server for a link nobody tied to a project yet: a detected one, or one any project's setting names. */
 export function isKnownGithubHost(host: string | undefined): boolean {
   const wanted = host?.toLowerCase();
-  if (!wanted || (isHostedGithub() && !hostedGithubTokenAllowed(wanted))) return false;
+  if (!wanted) return false;
   if (isGithubHost(wanted)) return true;
   for (const setting of settings().values()) {
     if (setting.kind === 'github' && setting.host === wanted && !githubOverrideRefusal(setting)) return true;

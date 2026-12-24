@@ -6,7 +6,10 @@ import type { ForgeSetting, RunRecord } from '@open-mercato/cezar-contract';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 /** Real git, fake `gh`: every `gh` start is recorded with what it was pointed at, then answered with `gh.answer`. */
-const gh = vi.hoisted(() => ({ calls: [] as { args: string[]; host?: string; repo?: string }[], answer: '' }));
+const gh = vi.hoisted(() => ({
+  calls: [] as { args: string[]; host?: string; repo?: string }[],
+  answer: '' as string | ((args: string[]) => string),
+}));
 vi.mock('node:child_process', async (importOriginal) => {
   const real = await importOriginal<typeof import('node:child_process')>();
   const { promisify } = await import('node:util');
@@ -14,7 +17,7 @@ vi.mock('node:child_process', async (importOriginal) => {
   const execFile = (file: string, args: string[], opts: { env?: NodeJS.ProcessEnv }, done: Done) => {
     if (file !== 'gh') return real.execFile(file, args, opts as never, done as never);
     gh.calls.push({ args, host: opts.env?.GH_HOST, repo: opts.env?.GH_REPO });
-    return done(null, gh.answer, '');
+    return done(null, typeof gh.answer === 'string' ? gh.answer : gh.answer(args), '');
   };
   Object.assign(execFile, {
     [promisify.custom]: (file: string, args: string[], opts: never) =>
@@ -24,13 +27,18 @@ vi.mock('node:child_process', async (importOriginal) => {
 });
 
 import { resetGithubHostsCache } from '../../github-hosts.ts';
+import type { ApprovedReview } from '../../managers/review-publish-receipts.ts';
 import { workspaceConfigPath } from '../../paths.ts';
+import { RunStore } from '../../runs/store.ts';
 import { isKnownGithubHost } from '../../workspace/forge-setting.ts';
-import { checkoutPr, parsePrUrl } from '../../workflows/pr-checkout.ts';
+import { checkoutPr, parsePrUrl, type Exec } from '../../workflows/pr-checkout.ts';
+import type { RunManager } from '../../workflows/run.ts';
+import { apiRequest } from '../loopback-request.testkit.ts';
+import { createApp } from '../server.ts';
 import { ghTarget, prRepoArgs } from './github.ts';
 import { reviewThreadTarget } from './github-review-threads.ts';
 import { forgeReads, forgeReviews, forgeStatuses, forgeTasks, forgetForgeProject, resolveForge } from './index.ts';
-import { resolveReviewPublishTarget, reviewRemoteTargets } from './review-publish-task.ts';
+import { createReviewPublishTask, resolveReviewPublishTarget, reviewRemoteTargets } from './review-publish-task.ts';
 
 const VARS = ['CEZ_HOME', 'CEZ_DRY_RUN', 'CEZ_REMOTE', 'GH_HOST', 'GH_REPO', 'GH_CONFIG_DIR',
   'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN', 'GH_TOKEN', 'GITHUB_TOKEN'] as const;
@@ -117,6 +125,75 @@ describe('what gh is asked under the Code host setting', () => {
       await forgeTasks(root).repoHandle();
       expect(gh.calls).toEqual([{ args: ['repo', 'view', '--json', 'nameWithOwner', '--jq', '.nameWithOwner'], host: undefined, repo: undefined }]);
     });
+
+  it.each([
+    ['enterprise.example.test', 'GH_ENTERPRISE_TOKEN'],
+    ['enterprise.example.test', 'GITHUB_ENTERPRISE_TOKEN'],
+    ['fixture.ghe.com', 'GH_TOKEN'],
+    ['fixture.ghe.com', 'GITHUB_TOKEN'],
+  ])('keeps hosted GitHub flows on detected %s with %s and no override or GH_HOST', async (host, token) => {
+    process.env.CEZ_REMOTE = '1';
+    process.env[token] = 'synthetic-token';
+    const remote = `https://${host}/acme/widget.git`;
+    git('remote', 'add', 'origin', remote);
+    if (!host.endsWith('.ghe.com')) writeFileSync(join(process.env.GH_CONFIG_DIR!, 'hosts.yml'), `${host}:\n  user: fixture\n`);
+
+    const empty = { totalCount: 0, nodes: [], pageInfo: { hasNextPage: false, endCursor: null } };
+    gh.answer = (args) => args[0] === 'api'
+      ? JSON.stringify({ data: { repository: { issues: empty, pullRequests: empty } } })
+      : 'acme/widget';
+    const dataDir = join(root, '.ai/cezar');
+    const store = RunStore.open(dataDir);
+    try {
+      const app = createApp({ repoRoot: root, store, manager: { isActive: () => false } as unknown as RunManager, version: '0.0.0-test' });
+      expect(await (await apiRequest(app, '/api/v1/github')).json()).toMatchObject({ available: true, prs: [] });
+      expect(gh.calls.map((call) => call.host)).toEqual([host, host]);
+
+      const prUrl = `https://${host}/acme/widget/pull/7`;
+      const head = 'a'.repeat(40);
+      const pr = parsePrUrl(prUrl);
+      expect(pr).toMatchObject({ host, number: 7 });
+      const runCheckout = vi.fn<Exec>(async (bin, args) => {
+        let stdout = '';
+        if (bin === 'gh') stdout = args[1] === 'view' ? JSON.stringify({ url: prUrl, headRefOid: head }) : 'Fixture diff';
+        else if (args[0] === 'config' && args[1] === '--get-regexp') stdout = `remote.origin.url ${remote}`;
+        else if (args[0] === 'rev-parse' && args[1] === '--verify') stdout = head;
+        return { ok: true, stdout, stderr: '' };
+      });
+      expect(await checkoutPr({ cwd: root, dir: join(dir, 'checkout'), pr: pr!, refPrefix: 'refs/cezar/pr-checkouts/fixture', exec: runCheckout }))
+        .toMatchObject({ checkedOut: true, head });
+      expect(runCheckout).toHaveBeenCalledWith('gh', expect.arrayContaining(['--repo', `${host}/acme/widget`]), expect.any(Object));
+
+      const run = { id: 'fixture-review', prNumber: 7, referencedPullRequestUrl: prUrl } as RunRecord;
+      expect(await reviewThreadTarget(root, run)).toMatchObject({ available: true, target: { host, url: prUrl } });
+      const reviewUrl = `${prUrl}#pullrequestreview-88`;
+      const submittedAt = '2026-01-02T10:00:00.000Z';
+      const endpoint = 'repos/acme/widget/pulls/7';
+      const request = vi.fn(async (_host: string, method: 'GET' | 'POST', path: string, _body?: object) => {
+        if (method === 'GET' && path === endpoint) return JSON.stringify({ html_url: prUrl, state: 'open', head: { sha: head } });
+        if (method === 'POST' && path === `${endpoint}/reviews`) return JSON.stringify({ id: 88 });
+        if (path === `${endpoint}/reviews/88`) return JSON.stringify({
+          id: 88, state: 'APPROVED', commit_id: head, body: null, submitted_at: submittedAt, html_url: reviewUrl,
+        });
+        if (path === `${endpoint}/reviews/88/comments?per_page=100`) return '[]';
+        throw new Error(`Unexpected fixture request ${method} ${path}`);
+      });
+      const approval: ApprovedReview = {
+        receipt: {
+          status: 'posting', action: 'approve', projectId: 'fixture', attemptId: '4c51df71-3ec9-4bb3-8151-de693518763e',
+          startedAt: submittedAt, prNumber: 7, prUrl, headSha: head, liveHead: true, commentCount: 0, includesBody: false,
+        },
+        preview: { kind: 'review', prUrl },
+        answer: 'Publish: Post selected\nPost items: none · state: approve · body: skip',
+      };
+      const posting = createReviewPublishTask(request);
+      expect(await posting.run({ root, dataDir, projectId: 'fixture', run }, approval, async () => () => true))
+        .toEqual({ reviewUrl, submittedAt });
+      expect(request).toHaveBeenCalledWith(host, 'POST', `${endpoint}/reviews`, { commit_id: head, event: 'APPROVE' });
+    } finally {
+      store.flush();
+    }
+  });
 
   describe('GitHub on another host than the git remote', () => {
     const SLUG = 'github.example.com/acme/widget';
