@@ -247,8 +247,12 @@ export function toBackendModel(backend: AgentBackend, id: ModelIdentity): string
 export function normalizeModelForBackend(
   backend: AgentBackend,
   raw: string | undefined,
-  options: { configuredProvider?: string } = {},
+  options: { configuredProvider?: string; apiKeyAccount?: boolean } = {},
 ): { backendModel: string; identity: ModelIdentity } | undefined {
+  if (options.apiKeyAccount) {
+    const model = raw?.trim();
+    return model ? { backendModel: model, identity: parseModelIdentity(model) ?? { provider: 'api-key', model } } : undefined;
+  }
   const identity = resolveModelIdentity(backend, raw, options);
   if (!identity) return undefined;
   return { backendModel: toBackendModel(backend, identity), identity };

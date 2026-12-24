@@ -12,6 +12,8 @@ import {
   XIcon,
 } from 'lucide-react'
 import * as React from 'react'
+import { useOptionalTaskTags } from '@/api/task-tags'
+import { groupTagsByName, NO_TASK_TAG, tagSwatchClass } from '@/lib/task-tags'
 import { Link, useLocation, useNavigationType, useSearchParams } from 'react-router'
 
 import { archiveProjectRun, setProjectRunRead } from '@/api/client'
@@ -26,12 +28,13 @@ import {
 } from '@/api/queries'
 import type { ManagerSummary, ProjectListEntry, RunIndexEntry, RunsIndexResponse } from '@open-mercato/cezar-api-client'
 import { dispatchKindLabel, subtaskLabel, taskTreeRows, type TaskTreeInput } from '@/lib/task-tree'
+import { runModelLine, titleWithModel } from '@/lib/actual-model'
 import { CenteredState } from '@/components/centered-state'
 import { FacetFilter, SegmentedControl, ToggleChip } from '@/components/facet-filter'
 import { Segmented } from '@/components/segmented'
 import { useListView } from '@/components/list-view'
 import { Pill } from '@/components/pill'
-import { StatusDescription, StatusMark } from '@/components/status-mark'
+import { TaskStateDescription, TaskStateDot, TaskStateLegendButton } from '@/components/task-state-dot'
 import { ReferenceChip } from '@/components/reference-chip'
 import { ReferenceOverflow } from '@/components/reference-overflow'
 import { ResolveConflictsForRun } from '@/components/reference-conflict-action'
@@ -41,7 +44,8 @@ import { Button } from '@/components/ui/button'
 import { toast } from '@/components/ui/toaster'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { UnreadMarker } from '@/components/unread-marker'
-import { deriveAttention, isIdleClosed, type Attention } from '@/lib/attention'
+import { isIdleClosed } from '@/lib/attention'
+import { taskState, taskStateMeta } from '@/lib/task-state'
 import {
   formatCost,
   taskReferences,
@@ -68,6 +72,7 @@ import {
   SORT_OPTIONS,
   hasActiveFilters,
   tagValuesOf,
+  taskTagValuesOf,
   tasksExcludingFacet,
   resetCount,
   tasksScroll,
@@ -385,9 +390,10 @@ export function GlobalTasksRoute() {
     if (indexedStatuses) rememberReferenceStatuses(indexedStatuses)
   }, [indexedStatuses])
   const registry = React.useMemo(() => projects.data?.projects ?? [], [projects.data])
+  const taskTagRegistry = useOptionalTaskTags()
   const allTasks = React.useMemo(
-    () => toGlobalTasks(index.data?.runs ?? [], registry, managerList),
-    [index.data, registry, managerList],
+    () => toGlobalTasks(index.data?.runs ?? [], registry, managerList, taskTagRegistry),
+    [index.data, registry, managerList, taskTagRegistry],
   )
   // Who started each row (a person, or an automation) — the remembered origin split narrows the
   // list before any facet does, so the facet counts are counts of the list actually on screen.
@@ -508,7 +514,10 @@ export function GlobalTasksRoute() {
         data-slot="global-tasks-header"
         className="sticky top-0 z-10 flex h-12 shrink-0 items-center gap-3 border-b border-border bg-background px-3 md:h-14 md:px-5"
       >
-        <h1 className="hidden text-base font-semibold md:block">All tasks</h1>
+        <div className="flex items-center gap-1">
+          <h1 className="hidden text-base font-semibold md:block">All tasks</h1>
+          <TaskStateLegendButton />
+        </div>
         {/* These re-slice one list in place, they do not switch panels — the shared segmented
             control's `aria-pressed` is the honest reading, the same as the per-project table. */}
         <Segmented<ListView>
@@ -686,6 +695,12 @@ function FilterBar({
   originCounts: Record<TaskOrigin, number>
 }) {
   const tags = React.useMemo(() => allProjectTags(projects), [projects])
+  const taskTagRegistry = useOptionalTaskTags()
+  // One chip per case-folded name across projects (spec 2026-11-23-task-tags § 7.5).
+  const taskTagGroups = React.useMemo(() => {
+    const used = new Map((taskTagRegistry?.tags ?? []).map((tag) => [tag.id, tag.lastUsedAt]))
+    return groupTagsByName(tasks.flatMap((task) => task.taskTags.map((tag) => ({ ...tag, lastUsedAt: used.get(tag.id) }))))
+  }, [tasks, taskTagRegistry])
 
   // One `tasksExcludingFacet` per facet: the counts a facet shows must not already assume that
   // facet's own ticks, or unticking a value would promise fewer rows than it delivers.
@@ -694,6 +709,7 @@ function FilterBar({
       facetCounts(tasksExcludingFacet(tasks, filters, view, facet), valueOf)
     return {
       tags: per('tags', tagValuesOf),
+      taskTags: per('taskTags', taskTagValuesOf),
       statuses: per('statuses', (task) => [task.run.status]),
       workflows: per('workflows', (task) => [task.run.workflow]),
       managers: per('managers', (task) => task.managers),
@@ -800,7 +816,7 @@ function FilterBar({
 
       {tags.length > 0 ? (
         <div data-slot="tag-filters" className="flex flex-wrap items-center gap-1.5">
-          <span className="text-meta font-medium text-soft-foreground">Tags</span>
+          <span className="text-meta font-medium text-soft-foreground">Project tags</span>
           {tags.map((tag) => (
             <ToggleChip
               key={tag}
@@ -834,6 +850,29 @@ function FilterBar({
           to group their tasks together here.
         </p>
       )}
+      {taskTagGroups.length > 0 ? (
+        <div data-slot="task-tag-filters" className="flex flex-wrap items-center gap-1.5">
+          <span className="text-meta font-medium text-soft-foreground">Task tags</span>
+          {taskTagGroups.map((group) => (
+            <ToggleChip
+              key={group.key}
+              slot="task-tag-filter"
+              label={group.name}
+              icon={<span aria-hidden="true" className={cn('size-2 shrink-0 rounded-full', tagSwatchClass(group.color))} />}
+              count={counts.taskTags.get(group.key) ?? 0}
+              selected={filters.taskTags.includes(group.key)}
+              onToggle={() => onToggle('taskTags', group.key)}
+            />
+          ))}
+          <ToggleChip
+            slot="task-tag-filter"
+            label="No tag"
+            count={counts.taskTags.get(NO_TASK_TAG) ?? 0}
+            selected={filters.taskTags.includes(NO_TASK_TAG)}
+            onToggle={() => onToggle('taskTags', NO_TASK_TAG)}
+          />
+        </div>
+      ) : null}
     </div>
   )
 }
@@ -975,12 +1014,12 @@ function isQuietStatus(run: RunIndexEntry): boolean {
   return run.archived || run.status === 'done' || run.status === 'cancelled' || isIdleClosed(run)
 }
 
-/** A shape per outcome, not a colour alone (WCAG 1.4.1); the Archived view also prints the word. */
-function QuietStatus({ attention, archived }: { attention: Attention; archived: boolean }) {
+/** One canonical dot rule across both views; the Archived view also prints the word. */
+function QuietStatus({ run, archived }: { run: RunIndexEntry; archived: boolean }) {
   return (
     // `px-2.5` is the pill's own padding, so the mark sits on one vertical line down the column.
     <span data-slot="status-quiet" className="inline-flex h-5 items-center px-2.5">
-      <StatusMark attention={attention} showLabel={archived} />
+      <TaskStateDot run={run} showLabel={archived} />
     </span>
   )
 }
@@ -1025,7 +1064,7 @@ const TaskRow = React.memo(function TaskRow({
   showCost,
 }: TaskRowProps) {
   const { run } = task
-  const attention = deriveAttention(run)
+  const state = taskState(run)
   const to = scopeTo(run.projectId, `/tasks/${run.id}`)
   const linkState = React.useContext(RowLinkStateContext)
   const unread = isUnread(run)
@@ -1058,10 +1097,10 @@ const TaskRow = React.memo(function TaskRow({
     >
       <td className={TD_BASE}>
         {quiet ? (
-          <QuietStatus attention={attention} archived={Boolean(run.archived)} />
+          <QuietStatus run={run} archived={Boolean(run.archived)} />
         ) : (
-          <Pill dot={attention.tone} pulse={attention.pulse}>
-            {attention.label}
+          <Pill leading={<TaskStateDot state={state} decorative />}>
+            {taskStateMeta(state).label}
           </Pill>
         )}
       </td>
@@ -1086,7 +1125,7 @@ const TaskRow = React.memo(function TaskRow({
           <Link
             to={to}
             state={linkState}
-            title={runTitle(run)}
+            title={titleWithModel(runTitle(run), run)}
             aria-describedby={quiet ? statusId : undefined}
             className={cn(
               'min-w-0 truncate text-ui',
@@ -1099,7 +1138,7 @@ const TaskRow = React.memo(function TaskRow({
             )}
           >
             {runTitle(run)}
-            {quiet ? <StatusDescription id={statusId} attention={attention} /> : null}
+            {quiet ? <TaskStateDescription id={statusId} state={state} /> : null}
             {unread ? <UnreadMarker /> : null}
           </Link>
           {/* What a DISPATCHED row is for — `review` or `implement`. Null on every root. */}
@@ -1152,6 +1191,7 @@ const TaskRow = React.memo(function TaskRow({
       </td>
       {showCost ? (
         <td
+          title={runModelLine(run)}
           className={cn(
             TD_BASE,
             'hidden text-right font-mono text-xs text-muted-foreground tabular-nums lg:table-cell',
@@ -1280,7 +1320,7 @@ function ArchiveToggle({
           <Icon className="size-3.5" aria-hidden="true" />
         </button>
       </TooltipTrigger>
-      <TooltipContent side="left">{archived ? 'Restore' : 'Archive'}</TooltipContent>
+      <TooltipContent side="left">{archived ? 'Restore' : 'Archive and free its worktree (branch kept)'}</TooltipContent>
     </Tooltip>
   )
 }

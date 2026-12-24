@@ -1,16 +1,16 @@
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentEvent } from './agent-runner.ts';
 import type { UiEvent } from './ui-events.ts';
 import { parseUsageLimit } from './usage-limit.ts';
-import { agentTmpDir } from '../runs/agent-tmpdir.ts';
+import { agentTmpDir, agentTmpEnv } from '../runs/agent-tmpdir.ts';
 import { provisionSkills } from '../skills-provision.ts';
 import {
   KILL_GRACE_MS,
@@ -39,6 +39,19 @@ vi.mock('node:child_process', async (importOriginal) => {
       spawnHook.override ? spawnHook.override(...args) : actual.spawn(...args),
   };
 });
+
+// The fake children below carry made-up pids, and the runner signals a server's process GROUP for
+// real (`process.kill(-pid)`): any unrelated group with that id on the machine was SIGKILLed.
+const FAKE_PIDS = new Set([5150, 5151]);
+const realKill = process.kill.bind(process);
+let killGuard: { mockRestore(): void } | undefined;
+beforeEach(() => {
+  killGuard = vi.spyOn(process, 'kill').mockImplementation(((pid: number, signal?: string | number) => {
+    if (FAKE_PIDS.has(Math.abs(pid))) throw Object.assign(new Error('kill ESRCH'), { code: 'ESRCH' });
+    return realKill(pid, signal);
+  }) as typeof process.kill);
+});
+afterEach(() => killGuard?.mockRestore());
 
 const httpHook = vi.hoisted(() => ({ override: null as null | (() => Promise<never>) }));
 
@@ -630,7 +643,10 @@ describe('#897 a turn that outlives its prompt POST', () => {
   }, 30_000);
 
   // The random port is in the OS ephemeral range, so it can already be taken (release 0.16.1 CI).
-  it('respawns on a fresh port when the random one is already taken', async () => {
+  // Contract: the first spawn hits the taken port, later ones avoid it, and the attempts stay
+  // within SERVER_PORT_ATTEMPTS. The exact count is not guaranteed: the respawn's own random
+  // pick can collide too (#2454).
+  async function respawnsAroundTakenPort(collideAgain: boolean): Promise<void> {
     const blocker = createServer();
     let taken = 0;
     for (let p = 40000 + Math.floor(Math.random() * 19000); !taken; p += 1) {
@@ -640,7 +656,9 @@ describe('#897 a turn that outlives its prompt POST', () => {
       });
     }
     try {
-      vi.spyOn(Math, 'random').mockReturnValueOnce((taken - 40000 + 0.5) / 20000);
+      const pick = (taken - 40000 + 0.5) / 20000;
+      const random = vi.spyOn(Math, 'random').mockReturnValueOnce(pick);
+      if (collideAgain) random.mockReturnValueOnce(pick);
       const ports: string[] = [];
       spawnHook.override = (file, args, options) => {
         ports.push(String((args as string[]).at(-1)));
@@ -653,9 +671,11 @@ describe('#897 a turn that outlives its prompt POST', () => {
       });
       await session.result;
 
-      expect(ports).toHaveLength(2);
       expect(ports[0]).toBe(String(taken));
-      expect(ports[1]).not.toBe(String(taken));
+      if (collideAgain) expect(ports[1]).toBe(String(taken));
+      expect(ports.length).toBeGreaterThanOrEqual(2);
+      expect(ports.length).toBeLessThanOrEqual(SERVER_PORT_ATTEMPTS);
+      expect(ports.at(-1)).not.toBe(String(taken));
       expect(notes(events)).toEqual([]);
       expect(errors(events)).toEqual([]);
       expect(types(events)).toContain('turn-end');
@@ -663,7 +683,11 @@ describe('#897 a turn that outlives its prompt POST', () => {
       spawnHook.override = null;
       await new Promise((resolve) => blocker.close(resolve));
     }
-  }, 30_000);
+  }
+
+  it('respawns on a fresh port when the random one is already taken', () => respawnsAroundTakenPort(false), 30_000);
+
+  it('still recovers when the respawn picks the taken port too', () => respawnsAroundTakenPort(true), 30_000);
 
   /**
    * The transitions OUT of the state this fix introduces. `session.idle` is now
@@ -807,6 +831,37 @@ describe('#897 a turn that outlives its prompt POST', () => {
   }, 30_000);
 });
 
+describe('#2488 a reopened OpenCode 1.x session', () => {
+  const mockBin = join(dirname(fileURLToPath(import.meta.url)), '__fixtures__', 'opencode', 'mock-opencode-serve.mjs');
+
+  it('reopens the saved session and hears the current system prompt before the continuation', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cez-opencode-prompts-'));
+    const prompts = join(dir, 'prompts.ndjson');
+    const requests = join(dir, 'requests.log');
+    try {
+      const runner = new OpencodeServerRunner({ bin: mockBin, timeoutMs: 60_000 });
+      const session = runner.startSession(
+        {
+          userPrompt: 'continue the existing task', systemPrompt: 'Never run the full suite.', cwd: process.cwd(),
+          sessionId: 'ses_mock_1', resume: true, env: { MOCK_PROMPTS_FILE: prompts, MOCK_REQUESTS_FILE: requests },
+        },
+        () => undefined,
+        { autoEndAfterFirstTurn: true },
+      );
+      expect((await session.result).sessionId).toBe('ses_mock_1');
+      const sent = readFileSync(requests, 'utf8').trim().split('\n');
+      // The mock hands a NEW session the same id, so only the requests prove it was a reopen.
+      expect(sent).toContain('GET /session/ses_mock_1');
+      expect(sent).not.toContain('POST /session');
+      const [prompt] = readFileSync(prompts, 'utf8').trim().split('\n').map((line) => JSON.parse(line) as string);
+      expect(prompt?.split('Never run the full suite.')).toHaveLength(2);
+      expect(prompt?.indexOf('Never run the full suite.')).toBeLessThan(prompt!.indexOf('continue the existing task'));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
+});
+
 describe('permission prompts outside the worktree (c3d30076 hung 21 h on one)', () => {
   const mockBin = join(dirname(fileURLToPath(import.meta.url)), '__fixtures__', 'opencode', 'mock-opencode-serve.mjs');
   const runs = '/repo/.ai/cezar/runs';
@@ -882,6 +937,32 @@ describe('permission prompts outside the worktree (c3d30076 hung 21 h on one)', 
     const legacy = '/repo/.ai/cezar/tmp/r1';
     expect(opencodePermissionReply(ask(`${legacy}/x`), { ...env, TMPDIR: legacy })).toBe('reject');
     expect(opencodePermissionReply(ask('/tmp/x'), { ...env, TMPDIR: '/tmp' })).toBe('reject');
+  });
+
+  // #1936: agentTmpEnv falls past an unusable preferred root; the check must follow it.
+  it('grants the scratch dir agentTmpEnv fell back to when the preferred root is unusable', () => {
+    const data = mkdtempSync(join(tmpdir(), 'cez-oc-fb-'));
+    const home = mkdtempSync(join(tmpdir(), 'cez-oc-fbh-'));
+    const cezEnv = { CEZ_HOME: join(home, 'h'.repeat(60), '.cezar') };
+    const dataDir = join(data, '.ai/cezar');
+    let minted: string | undefined;
+    try {
+      const preferred = agentTmpDir(dataDir, 'r1', cezEnv);
+      const ns = dirname(preferred);
+      mkdirSync(dirname(ns), { recursive: true });
+      writeFileSync(ns, 'x'); // the preferred root cannot mint a directory
+      const dir = agentTmpEnv(dataDir, 'r1', cezEnv).TMPDIR as string;
+      minted = dir;
+      expect(dir).not.toBe(preferred);
+      const e = { CEZ_HANDOFF_FILE: `${dataDir}/runs/r1.handoff.md`, CEZ_TASK_ID: 'r1', TMPDIR: dir };
+      expect(opencodePermissionReply(ask(`${dir}/x/out.log`), e)).toBe('once');
+      expect(opencodePermissionReply(ask(`${dirname(dir)}/other/x`), e)).toBe('reject');
+    } finally {
+      if (minted) rmSync(dirname(minted), { recursive: true, force: true });
+      rmSync(dirname(agentTmpDir(dataDir, 'r1', cezEnv)), { force: true });
+      rmSync(data, { recursive: true, force: true });
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 
   it('compares paths after following symlinks', () => {
@@ -1134,6 +1215,82 @@ describe('#1652 a native question.asked', () => {
     );
     const result = await session.result;
     expect(result.text).toContain('question rejected');
+  }, 30_000);
+});
+
+/** Telemetry 2cdce9ae, #2296: the no-output window must not run while the session waits on purpose. */
+describe('the inactivity deadline while nothing is expected from the agent', () => {
+  const mockBin = join(dirname(fileURLToPath(import.meta.url)), '__fixtures__', 'opencode', 'mock-opencode-serve.mjs');
+  const WINDOW_MS = 1_500;
+  const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+  async function waitOn(
+    prompt: string,
+    canAsk: boolean,
+    reachedBy: 'ask.requested' | 'turn-end',
+  ): Promise<{ errors: string[]; openAfterWait: boolean; text: string }> {
+    const events: AgentEvent[] = [];
+    let reached!: () => void;
+    const waiting = new Promise<void>((resolve) => {
+      reached = resolve;
+    });
+    const session = new OpencodeServerRunner({ bin: mockBin, timeoutMs: WINDOW_MS }).startSession(
+      { userPrompt: prompt, cwd: process.cwd() },
+      (e) => {
+        events.push(e);
+        if (e.type === reachedBy) reached();
+      },
+      {
+        canAskPermission: () => canAsk,
+        onUiEvent: (e) => {
+          if (e.type === reachedBy) reached();
+        },
+      },
+    );
+    try {
+      await Promise.race([waiting, session.result]);
+      await Promise.race([sleep(WINDOW_MS * 2.5), session.result]);
+      const openAfterWait = session.open;
+      if (openAfterWait && reachedBy === 'ask.requested') {
+        const before = events.filter((e) => e.type === 'turn-end').length;
+        session.sendMessage([{ type: 'text', text: 'Approach: Approach B' }]);
+        while (session.open && events.filter((e) => e.type === 'turn-end').length === before) await sleep(25);
+      }
+      session.end();
+      const result = await session.result;
+      return {
+        errors: events.flatMap((e) => (e.type === 'error' ? [e.message] : [])),
+        openAfterWait,
+        text: result.text,
+      };
+    } finally {
+      session.interrupt();
+    }
+  }
+
+  it('does not kill a question waiting for the user, and delivers the late answer', async () => {
+    const got = await waitOn('pick one #question', true, 'ask.requested');
+    expect(got.errors).toEqual([]);
+    expect(got.openAfterWait).toBe(true);
+    expect(got.text).toContain('question answered {"answers":[["Approach B"]]}');
+  }, 30_000);
+
+  it('does not kill a permission card waiting for the user', async () => {
+    const got = await waitOn('write it #permission /somewhere/else/file.txt', true, 'ask.requested');
+    expect(got.errors).toEqual([]);
+    expect(got.openAfterWait).toBe(true);
+  }, 30_000);
+
+  it('still kills a question nobody can answer (autonomous, headless)', async () => {
+    const got = await waitOn('pick one #question', false, 'ask.requested');
+    expect(got.openAfterWait).toBe(false);
+    expect(got.errors).toEqual(['opencode timed out after 2s without any output and was killed — Continue picks the task up again']);
+  }, 30_000);
+
+  it('does not kill a session held open between turns', async () => {
+    const got = await waitOn('do it', false, 'turn-end');
+    expect(got.errors).toEqual([]);
+    expect(got.openAfterWait).toBe(true);
   }, 30_000);
 });
 

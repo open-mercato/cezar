@@ -1,0 +1,133 @@
+import { test } from '@e2e-dev/web'
+import type { GoalDetailResponse, HealthResponse, ManagerMessage, ManagerSummary, ProjectsResponse } from '@open-mercato/cezar-contract'
+import { expect } from 'e2e'
+
+const at = '2026-12-01T10:00:00.000Z'
+const project = { id: 'sample', name: 'Sample' }
+const manager = {
+  id: 'workspace', name: 'Sample workspace', instructions: '', avatar: 0, projects: [project.id],
+  cronMinutes: 0, jobs: [], createdAt: at, updatedAt: at, status: 'idle',
+  connectedProjectIds: [project.id], unread: 0, important: 0, pendingActions: 0,
+  pendingQuestions: 1, costUsd: 0, followedTasks: [],
+} satisfies ManagerSummary
+const health = {
+  version: '0.0.0-fixture', runtimeId: '00000000-0000-4000-8000-000000000001', repoRoot: '/tmp/sample',
+  repo: null, checks: [], defaultRunner: 'codex', forge: null, projects: [project], bootProject: project.id,
+  capabilities: {
+    localHandoff: false, terminal: false, designMode: false, followups: false, phonePairing: false,
+    singleProject: false, automations: false, managers: true, webhooks: false, dispatch: false,
+    tokenMetrics: false, tokenUsageMetrics: false, costMetrics: false,
+  },
+} satisfies HealthResponse
+const projects = {
+  projects: [{ ...project, root: '/tmp/sample', addedAt: at, lastOpenedAt: at, source: 'local', status: 'ok' }],
+  bootProject: project.id, projectsDir: '/tmp',
+} satisfies ProjectsResponse
+const detail = {
+  goal: {
+    id: 'review-layout', managerId: manager.id, title: 'Review requests', kind: 'ongoing', status: 'active',
+    taskRefs: [], routineRefs: [], createdAt: at, updatedAt: at, taskCount: 0, activeTaskCount: 0,
+    waitingTaskCount: 0, routineCount: 0, memoryCount: 0, effectiveMergeProposals: 'card',
+  },
+  tasks: [], routines: [], checklistPriorities: [],
+} satisfies GoalDetailResponse
+const decision = {
+  id: 'review-actions', seq: 1, at, kind: 'assistant', turn: 'chat', streaming: false, text: '', commands: [],
+  ask: {
+    questions: [{ header: 'Publish', question: 'Publish the review drafts?', options: [{ label: 'Post selected' }] }],
+    preview: {
+      kind: 'review',
+      recommendation: { state: 'request-changes', reason: 'Four findings need attention.' },
+      body: 'Please fix these issues before we merge.',
+      items: [
+        { id: 'redirect', file: 'src/auth/session-redirect.ts', line: 42, body: 'Keep the callback URL after signing in.' },
+        { id: 'expired', file: 'src/auth/session-cache.ts', line: 76, body: 'Clear the cached session when it expires.' },
+        { id: 'loading', file: 'src/settings/account-access.ts', line: 85, body: 'Keep the loading state visible until access is confirmed.' },
+        { id: 'test', file: 'src/auth/session-redirect.test.ts', line: 95, body: 'Cover the redirect when sign-in finishes in another tab.' },
+      ],
+    },
+  },
+} satisfies ManagerMessage
+
+test('review actions fit the goal decision card', async ({ app, browser, screen }) => {
+  const managerApi = `/workspace/managers/${manager.id}`
+  const goalApi = `${managerApi}/goals/${detail.goal.id}`
+  const origin = new URL(app.baseUrl!).origin
+  const responses: Record<string, unknown> = {
+    '/health': health,
+    '/projects': projects,
+    '/workflows': { workflows: [] },
+    '/workspace/managers': { managers: [manager] },
+    [managerApi]: manager,
+    [`${managerApi}/goals`]: { goals: [detail.goal] },
+    [goalApi]: detail,
+    [`${goalApi}/messages`]: { messages: [decision], hasMore: false },
+    [`${managerApi}/messages`]: { messages: [], hasMore: false },
+    '/telemetry/consent': { enabled: false, asked: true, state: 'disabled', policyVersion: 1 },
+  }
+  await browser.route(/^https?:\/\//, async (route) => {
+    const url = new URL(route.request.url)
+    if (url.origin !== origin || route.request.method !== 'GET') return route.abort()
+    if (!url.pathname.startsWith('/api/')) return route.continue()
+    if (route.request.headers.accept?.includes('text/event-stream')) {
+      return route.fulfill({ contentType: 'text/event-stream', body: 'retry: 60000\n: fixture\n\n' })
+    }
+    const path = url.pathname.replace(/^\/api\/v1(?:\/p\/[^/]+)?/, '')
+    return route.fulfill({ json: responses[path] ?? {} })
+  })
+
+  await app.open(`/ws/${manager.id}/goals/${detail.goal.id}#decision-${decision.id}`)
+  const details = screen.getByRole('region', 'Decision details')
+  await expect(details.getByRole('checkbox', 'Post')).toHaveCount(4)
+  await expect(details.getByRole('button', 'Request changes with summary and 4 comments')).toBeVisible()
+  await expect(details.getByRole('button', 'Discard review (post nothing)')).toBeVisible()
+
+  const layout = await browser.evaluate(async () => {
+    await document.fonts.ready
+    const card = document.querySelector<HTMLElement>('[data-slot="goal-reply"]')!
+    const pane = card.querySelector<HTMLElement>('[data-slot="goal-reply-content"]')!
+    const ask = pane.querySelector<HTMLElement>('[data-slot="ask-card"]')!
+    const primary = ask.querySelector<HTMLButtonElement>('[data-slot="ask-post-selected"]')!
+    const discard = ask.querySelector<HTMLButtonElement>('[data-slot="ask-dont-post"]')!
+    const row = ask.querySelector<HTMLElement>('[data-slot="ask-publish-actions"] > div:last-of-type')!
+    pane.scrollTo(0, pane.scrollHeight)
+    const bounds = (element: HTMLElement) => {
+      const { left, right, top, bottom } = element.getBoundingClientRect()
+      return { left, right, top, bottom }
+    }
+    const labelBounds = (button: HTMLButtonElement) => {
+      const range = document.createRange()
+      range.selectNodeContents(button)
+      const { left, right, top, bottom } = range.getBoundingClientRect()
+      return { left, right, top, bottom }
+    }
+    return {
+      viewport: window.innerWidth,
+      overflow: [card, pane, ask, row].map((element) => element.scrollWidth - element.clientWidth),
+      primary: bounds(primary), primaryLabel: labelBounds(primary),
+      discard: bounds(discard), discardLabel: labelBounds(discard), discardText: discard.textContent,
+      pane: bounds(pane),
+    }
+  })
+
+  await app.screenshot(`review-actions-${layout.viewport}`)
+  expect(layout.overflow).toEqual([0, 0, 0, 0])
+  expect(layout.discardText).toBe('Discard')
+  for (const [button, label] of [[layout.primary, layout.primaryLabel], [layout.discard, layout.discardLabel]] as const) {
+    expect(button.left).toBeGreaterThanOrEqual(layout.pane.left)
+    expect(button.right).toBeLessThanOrEqual(layout.pane.right)
+    expect(button.top).toBeGreaterThanOrEqual(layout.pane.top)
+    expect(button.bottom).toBeLessThanOrEqual(layout.pane.bottom)
+    expect(label.left).toBeGreaterThanOrEqual(button.left)
+    expect(label.right).toBeLessThanOrEqual(button.right)
+    expect(label.top).toBeGreaterThanOrEqual(button.top)
+    expect(label.bottom).toBeLessThanOrEqual(button.bottom)
+  }
+  if (layout.viewport === 390) {
+    expect(layout.discard.top).toBeGreaterThanOrEqual(layout.primary.bottom)
+    expect(layout.discard.left).toBe(layout.primary.left)
+  } else {
+    expect(layout.discard.top).toBe(layout.primary.top)
+    expect(layout.discard.left).toBeGreaterThan(layout.primary.right)
+  }
+})

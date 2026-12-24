@@ -11,17 +11,18 @@
  * `<id>` is the version string, plus `+local` for a build installed from a checkout so it never
  * collides with the registry release it was cut from.
  *
- * A LINKED checkout (`cezar link`, source `link`) is the development variant: instead of a copy,
- * `versions/<version>+<branch>/node_modules/@open-mercato/cezar` is a symlink (a junction on
- * Windows) to a worktree's `packages/cezar`. Node runs the entry through its realpath, so the
- * checkout's own `node_modules` resolve, and every rebuild of that worktree is live on the next
- * restart. Anything that reads `current` — the launchers, the desktop shell — runs it unchanged.
- * Removing a link removes the link, never the checkout. Everything is under `cezarHomeDir()` so
+ * A LINKED checkout (`cezar link`, source `link`) is the development variant: a worktree's
+ * `packages/cezar`, packed and installed into `versions/<version>+<branch>` like any local build
+ * (`installCheckout` in installer.ts). It used to be a symlink into the worktree, which made the
+ * installed server load its code and native modules from a task worktree that retention may
+ * reclaim; a copy keeps every install self-contained. The manifest still names the checkout, so
+ * discovery shows it as linked and switching to it again re-installs the newer build. Removing a
+ * link removes the copy, never the checkout. Everything is under `cezarHomeDir()` so
  * `CEZ_HOME` keeps tests off the real home. Delete the whole directory and `cezar install`
  * rebuilds it — state, never configuration.
  */
 
-import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import { z } from 'zod';
 
@@ -204,19 +205,19 @@ export function linkId(version: string, branch: string): string {
   return assertSafeId(`${version}+${slug}`);
 }
 
-export interface LinkResult {
-  id: string;
+export interface LinkPlan {
+  /** The checkout's package root, by real path. */
+  root: string;
   version: string;
-  entry: string;
+  id: string;
 }
 
 /**
- * Register a built checkout's package root (the directory holding `@open-mercato/cezar`'s
- * package.json and `dist/index.js`) as a version: a link, not a copy. Re-linking the same
- * checkout replaces its previous entry (the version or branch may have moved since); a
- * DIFFERENT checkout that would get the same id gets a path-derived suffix instead.
+ * Validate a built checkout's package root (the directory holding `@open-mercato/cezar`'s
+ * package.json and `dist/index.js`) and pick the id it installs under. The same checkout keeps
+ * its id; a DIFFERENT checkout that would get the same id gets a path-derived suffix instead.
  */
-export function linkCheckout(packageRoot: string, branch: string, env: NodeJS.ProcessEnv = process.env, preferredId?: string): LinkResult {
+export function planLink(packageRoot: string, branch: string, env: NodeJS.ProcessEnv = process.env, preferredId?: string): LinkPlan {
   let root = resolve(packageRoot);
   try {
     root = realpathSync(root);
@@ -233,10 +234,6 @@ export function linkCheckout(packageRoot: string, branch: string, env: NodeJS.Pr
   if (!existsSync(join(root, 'dist', 'index.js'))) throw new Error(`${root} is not built — run \`npm run build\` in the checkout first`);
   const version = pkg.version;
 
-  const installed = listLinks(env);
-  for (const entry of installed) {
-    if (entry.checkout === root && entry.id !== activeId(env)) removeInstalled(entry.id, env);
-  }
   // Discovery may already have told this checkout apart from a sibling on the same slug
   // (`preferredId`, the suffixed form): link it under the id the picker showed.
   const base = linkId(version, branch);
@@ -244,18 +241,30 @@ export function linkCheckout(packageRoot: string, branch: string, env: NodeJS.Pr
   let id = preferredId === suffixed ? suffixed : base;
   const clash = readManifest(id, env);
   if (clash && clash.checkout !== root) id = suffixed;
-
-  const scopeDir = join(versionDir(id, env), 'node_modules', ...PACKAGE_NAME.split('/').slice(0, -1));
-  const link = join(scopeDir, PACKAGE_NAME.split('/').pop()!);
-  mkdirSync(scopeDir, { recursive: true });
-  removeLink(link);
-  symlinkSync(root, link, process.platform === 'win32' ? 'junction' : 'dir');
-  writeManifest(id, { version, source: 'link', installedAt: new Date().toISOString(), checkout: root, branch }, env);
-  return { id, version, entry: versionEntry(id, env) };
+  return { root, version, id };
 }
 
-/** Every linked checkout, dangling ones included (a worktree that was removed) — `listInstalled`
- *  hides those, but they still need finding to be pruned or replaced. */
+/** After `keepId` installed: drop this checkout's older entries (its version or branch moved),
+ *  never the active one. */
+export function removeOtherLinks(root: string, keepId: string, env: NodeJS.ProcessEnv = process.env): void {
+  const active = activeId(env);
+  for (const entry of listLinks(env)) {
+    if (entry.checkout === root && entry.id !== keepId && entry.id !== active) removeInstalled(entry.id, env);
+  }
+}
+
+/** Whether an installed version's package is a symlink into a checkout — a link made before
+ *  links became copies. Its code, native modules included, lives in that checkout. */
+export function isSymlinkedInstall(id: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  try {
+    return lstatSync(join(versionDir(id, env), 'node_modules', ...PACKAGE_NAME.split('/'))).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+/** Every linked checkout, including legacy symlinked ones whose worktree is gone (which
+ *  `listInstalled` hides) — they still need finding to be pruned or replaced. */
 export function listLinks(env: NodeJS.ProcessEnv = process.env): InstalledEntry[] {
   const dir = versionsDir(env);
   if (!existsSync(dir)) return [];
@@ -299,8 +308,8 @@ export function detectInstallKind(entry: string, env: NodeJS.ProcessEnv = proces
   return 'unknown';
 }
 
-/** Whether `entry` runs a source checkout's code — through its realpath, so a checkout linked
- *  into `versions/` (which `detectInstallKind` calls `managed`) still counts. */
+/** Whether `entry` runs a source checkout's code — through its realpath, so a legacy symlinked
+ *  link still counts, and through the manifest, so a linked checkout's installed copy does too. */
 export function runsFromCheckout(entry: string, env: NodeJS.ProcessEnv = process.env): boolean {
   let real = entry;
   try {
@@ -308,7 +317,20 @@ export function runsFromCheckout(entry: string, env: NodeJS.ProcessEnv = process
   } catch {
     // A missing entry keeps its own path.
   }
-  return detectInstallKind(real, env) === 'checkout';
+  if (detectInstallKind(real, env) === 'checkout') return true;
+  let root = resolve(versionsDir(env));
+  try {
+    root = realpathSync(root);
+  } catch {
+    return false;
+  }
+  if (!resolve(real).startsWith(root + sep)) return false;
+  const id = resolve(real).slice(root.length + 1).split(sep)[0] ?? '';
+  try {
+    return readManifest(id, env)?.source === 'link';
+  } catch {
+    return false; // an id that is not a safe directory name
+  }
 }
 
 /** The package root (the directory holding package.json) for a running entry file. */

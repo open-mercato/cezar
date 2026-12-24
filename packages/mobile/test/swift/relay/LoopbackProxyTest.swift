@@ -536,15 +536,16 @@ func loopbackProxyTests() {
         expect(plain.hasPrefix("HTTP/1.1 502") && !plain.contains("x-cezar-unreachable"), "502, no reason without a source: \(plain)")
         w.proxy.setUnreachable { (.peerOffline, "Studio Mac ✓") }
         let client = try w.connect()
-        client.send(w.gated("GET", "/api/v1/health", ""))
+        client.send(w.gated("POST", "/api/v1/github/prs/42/merge", "Content-Length: 0\r\n"))
         let head = client.readHead()
         expect(head.hasPrefix("HTTP/1.1 502"), "502")
         expect(head.contains("x-cezar-unreachable: peer-offline\r\n"), "reason")
+        expect(head.contains("x-cezar-forge-not-delivered: 1\r\n"), "request never opened a stream")
         expect(head.contains("x-cezar-computer: Studio%20Mac%20%E2%9C%93\r\n"), "percent-encoded name: \(head)")
     }
 
     run("a lost session before head carries the reason; cezar's own reset does not") { w in
-        w.proxy.setUnreachable { (.relayUnreachable, nil) }
+        w.proxy.setUnreachable { (.peerOffline, nil) }
         let waiting = try w.connect()
         waiting.send(w.gated("GET", "/a", ""))
         _ = w.peer.opened.poll(timeoutMs: 2000)
@@ -556,7 +557,8 @@ func loopbackProxyTests() {
         expect(reset.hasPrefix("HTTP/1.1 502") && !reset.contains("x-cezar-unreachable"), "cezar answered: no reason")
         w.session.end()
         let lost = waiting.readHead()
-        expect(lost.hasPrefix("HTTP/1.1 502") && lost.contains("x-cezar-unreachable: relay-unreachable\r\n"), "reason: \(lost)")
+        expect(lost.hasPrefix("HTTP/1.1 502") && lost.contains("x-cezar-unreachable: peer-offline\r\n"), "reason: \(lost)")
+        expect(!lost.contains("x-cezar-forge-not-delivered"), "an opened stream cannot be queued")
         expect(!lost.contains("x-cezar-computer"), "no name, no header")
     }
 

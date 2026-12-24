@@ -80,7 +80,7 @@ const NO_WORKTREE_REASON = 'no worktree — this task ran directly in the repo w
 /** No agent to ask: the server runs the step itself, and refuses while the engine owns the run. */
 const byServer = (state: GitActionState): boolean => state.agentBlocked !== undefined
 
-function commitAction(state: GitActionState): GitAction {
+export function commitAction(state: GitActionState): GitAction {
   const disabled = (reason: string): GitAction => ({ id: 'commit', label: 'Commit', enabled: false, reason })
   if (!state.hasWorktree) return disabled(`Commit unavailable — ${NO_WORKTREE_REASON}`)
   if (byServer(state) && state.status === 'running') {
@@ -97,7 +97,7 @@ function commitAction(state: GitActionState): GitAction {
  * to plain Commit only when a push could not follow (no remote, no branch), so the work can still
  * be saved locally. Its availability is the commit's: the push is the part that can wait.
  */
-function commitAndPushAction(state: GitActionState): GitAction {
+export function commitAndPushAction(state: GitActionState): GitAction {
   const commit = commitAction(state)
   // Could a push follow at all? Asked of the remote and branch only — the commit has not
   // produced the commits yet, so neither `unpushed` nor the run's status should decide it.
@@ -124,7 +124,7 @@ function pushAction(state: GitActionState): GitAction {
   return { id: 'push', label: state.prUrl ? 'Push update' : 'Push', enabled: true }
 }
 
-function createPrAction(state: GitActionState): GitAction {
+export function createPrAction(state: GitActionState): GitAction {
   const disabled = (reason: string): GitAction => ({
     id: 'create-pr',
     label: 'Create PR',
@@ -224,6 +224,33 @@ export function gitActionPolicy(state: GitActionState): GitAction | null {
   if (update) return update
   if (state.prStatus === 'checks-failing') return agentStep(state, 'fix-checks', 'Fix errors')
   return null
+}
+
+/**
+ * A task with its own worktree in an auto-land project (a dispatch root, a task started before the
+ * project went trunk-based): its work still belongs on the base, so the step is **Commit to <base>**,
+ * done by the agent (the server lands only in-place tasks). The branch policy's steps ride under the
+ * chevron; a task that already opened a PR keeps its PR steps.
+ */
+export function trunkBranchGitActionPolicy(state: GitActionState, base: string): GitAction | null {
+  const branchAction = gitActionPolicy(state)
+  if (state.prUrl || state.assessment || !state.hasWorktree) return branchAction
+  // Status unknown (loading, or the request failed): the branch's own step, as `gitActionPolicy`.
+  if (state.uncommitted === undefined) return branchAction
+  // Landed is measured against the base (`ahead`), never `unpushed`: that counts the branch's own
+  // upstream, which a `HEAD:<base>` push leaves behind. Landed means nothing left — not the branch's
+  // Push or Update branch, which would only re-publish work already on the base.
+  if (state.uncommitted === 0 && state.ahead === 0) return null
+  // An unknown base (`ahead` null) lands nothing it cannot see: a clean tree keeps the branch's step.
+  if (state.uncommitted === 0 && (state.ahead === null || state.ahead === undefined)) return branchAction
+  const label = `Commit to ${base}`
+  const alternatives = branchAction
+    ? [{ ...branchAction, alternatives: undefined }, ...(branchAction.alternatives ?? [])]
+    : []
+  if (state.status === 'running' || state.status === 'queued') {
+    return { id: 'land', label, enabled: false, reason: `${label} unavailable — the agent is still working`, alternatives }
+  }
+  return { ...agentStep(state, 'land', label), alternatives }
 }
 
 /** An in-place task in an auto-land project (spec 2026-10-20-trunk-based-projects). */

@@ -11,6 +11,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import lockfile from 'proper-lockfile';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { agentAccountsPath, workspaceConfigPath } from '../paths.ts';
 import { loadWorkspaceConfig, mergeWriteWorkspaceConfig } from './config.ts';
@@ -257,8 +258,36 @@ describe('agent accounts store', () => {
         }),
       ]);
       const store = await loadAgentAccounts();
-      // Last-writer-wins only inside the read→rename window; neither write is lost outright.
-      expect(store.accounts.length + Object.keys(store.selections).length).toBeGreaterThanOrEqual(2);
+      expect(store.accounts.map(({ id }) => id).sort()).toEqual(['client', 'work']);
+      expect(store.selections).toEqual({ '/a': { claude: 'work' } });
+    });
+
+    it('re-reads the registry after a writer holding the shared lock finishes', async () => {
+      write({ accounts: [account('old')] });
+      const unlock = await lockfile.lock(agentAccountsPath(), { realpath: false });
+      const pending = mergeWriteAgentAccounts((store) => { store.accounts.push(account('new')); });
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        write({ accounts: [account('external')] });
+      } finally {
+        await unlock();
+      }
+      expect((await pending).accounts.map(({ id }) => id)).toEqual(['external', 'new']);
+      expect((await loadAgentAccounts()).accounts.map(({ id }) => id)).toEqual(['external', 'new']);
+    });
+
+    it('does not overwrite a registry created while a legacy import waits for the shared lock', async () => {
+      writeFileSync(workspaceConfigPath(), JSON.stringify({ agentProfiles: [account('legacy')] }));
+      const unlock = await lockfile.lock(agentAccountsPath(), { realpath: false });
+      const pending = loadAgentAccounts();
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        write({ accounts: [account('external')] });
+      } finally {
+        await unlock();
+      }
+      expect((await pending).accounts.map(({ id }) => id)).toEqual(['external']);
+      expect((await loadAgentAccounts()).accounts.map(({ id }) => id)).toEqual(['external']);
     });
   });
 

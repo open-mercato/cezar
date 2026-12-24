@@ -14,6 +14,7 @@ import { AppearanceProvider } from './components/appearance-provider'
 import { ListViewProvider } from './components/list-view'
 import { ThemeProvider } from './components/theme-provider'
 import { LAST_LOCATION_STORAGE_KEY } from './lib/last-location'
+import { NOW_SCOPE_KEY } from './routes/now/now-attention-model'
 import { AppRoutes, pageTitleContext, preloadManagerRoutes } from './routes'
 import { resetDraft } from './routes/new-task-draft'
 
@@ -111,7 +112,7 @@ function ProjectNavigationProbe() {
  *  replacing the shared harness. The remembered location is NOT seeded here — it is per-browser
  *  now, so `rememberLocation` writes it to localStorage instead. */
 function renderAt(
-  entry: string,
+  entry: string | { pathname: string; state: unknown },
   {
     seed = true,
     health = HEALTH,
@@ -196,6 +197,8 @@ describe('pageTitleContext', () => {
     ['/manager/m-1', 'Manager'],
     ['/manager/new', 'New manager'],
     ['/manager/approvals', 'Approvals'],
+    ['/manager/questions', 'Questions'],
+    ['/questions', 'Questions'],
   ])('labels %s as %s', (pathname, pageLabel) => {
     expect(pageTitleContext(pathname)).toEqual({ pageLabel, taskId: null })
   })
@@ -261,25 +264,33 @@ const ROUTE_CASES: Array<[url: string, route: string, title: string]> = [
 ]
 
 describe('scoped route map (/p/:projectId)', () => {
+  beforeAll(async () => {
+    await Promise.all([
+      import('./routes/now/now'),
+      import('./routes/new-task'),
+      import('./routes/tasks-overview'),
+    ])
+  }, 30_000)
+
   for (const [url, route, title] of ROUTE_CASES) {
-    it(`/p/${BOOT}${url} → ${route}`, () => {
+    it(`/p/${BOOT}${url} → ${route}`, async () => {
       renderAt(`/p/${BOOT}${url}`)
-      expect(routeName()).toBe(route)
+      await waitFor(() => expect(routeName()).toBe(route))
       expect(screen.getByRole('heading', { level: 1 }).textContent).toBe(title)
     })
   }
 
   // Not in ROUTE_CASES: the flat `/tasks` is the GLOBAL page and must not redirect, while the
   // scoped spelling is the project's own table (moved off the root by the Now view).
-  it(`/p/${BOOT}/tasks → the project tasks table`, () => {
+  it(`/p/${BOOT}/tasks → the project tasks table`, async () => {
     renderAt(`/p/${BOOT}/tasks`)
-    expect(routeName()).toBe('tasks')
+    await waitFor(() => expect(routeName()).toBe('tasks'))
     expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Tasks')
   })
 
-  it('/tasks?q= opens the table with the search filled in', () => {
+  it('/tasks?q= opens the table with the search filled in', async () => {
     renderAt(`/p/${BOOT}/tasks?q=webhook`)
-    expect(routeName()).toBe('tasks')
+    await waitFor(() => expect(routeName()).toBe('tasks'))
     expect((screen.getByRole('textbox', { name: 'Search tasks' }) as HTMLInputElement).value).toBe('webhook')
   })
 
@@ -755,6 +766,20 @@ describe('legacy flat URLs redirect to the boot project', () => {
     expect(currentPathname()).toBe(`/p/${BOOT}/definitely-not-a-route`)
   })
 
+  it('carries navigation state through the hop into the boot project (the bottom bar\'s Now scope)', async () => {
+    renderAt({ pathname: '/', state: { nowScope: 'all' } })
+    expect(currentPathname()).toBe(`/p/${BOOT}/`)
+    await waitFor(() => expect(localStorage.getItem(NOW_SCOPE_KEY)).toBe('all'))
+  })
+
+  it('a Now scope handoff to / opens Now, not the remembered last page', async () => {
+    rememberLocation({ projectId: 'other', pathname: '/p/other/tasks/run-1/changes' })
+    renderAt({ pathname: '/', state: { nowScope: 'all' } })
+    await waitFor(() => expect(routeName()).toBe('now'))
+    expect(currentPathname()).toMatch(/^\/p\/[^/]+\/$/)
+    await waitFor(() => expect(localStorage.getItem(NOW_SCOPE_KEY)).toBe('all'))
+  })
+
   it('a bare /p names no project and lands on the boot project home', () => {
     renderAt('/p')
     expect(routeName()).toBe('now')
@@ -950,6 +975,35 @@ describe('a fresh load of / on a phone (spec 2026-10-31-managers, Phones)', () =
   })
 })
 
+describe('the new view preference on a fresh / (spec 2026-11-26-manager-workspace)', () => {
+  const MANAGER_HEALTH = { ...HEALTH, capabilities: { ...HEALTH.capabilities, managers: true } } as typeof HEALTH
+  const load = (entry: string, view: string | null, options: Parameters<typeof renderAt>[1] = {}) => {
+    rememberLocation({ projectId: 'other', pathname: '/p/other/git' })
+    if (view !== null) localStorage.setItem('cez-view', view)
+    return renderAt(entry, { health: MANAGER_HEALTH, managers: [], ...options })
+  }
+
+  it('opens the new view when it was picked last', () => {
+    load('/', 'new')
+    expect(currentPathname()).toBe('/w')
+  })
+
+  it.each([['classic'], ['bogus'], [null]])('keeps the restore when the stored view is %s', (view) => {
+    load('/', view)
+    expect(currentPathname()).toBe('/p/other/git')
+  })
+
+  it('keeps a deep link even with the new view picked', () => {
+    load('/p/other/git/commits', 'new')
+    expect(currentPathname()).toBe('/p/other/git/commits')
+  })
+
+  it('falls back to Classic without looping when managers are off', () => {
+    load('/', 'new', { health: HEALTH })
+    expect(currentPathname()).toBe('/p/other/git')
+  })
+})
+
 describe('the Manager routes', () => {
   const MANAGERS_ON = { ...HEALTH, capabilities: { ...HEALTH.capabilities, managers: true } }
 
@@ -985,6 +1039,29 @@ describe('the Manager routes', () => {
     renderAt('/settings/global/manager', { health: off })
     expect(currentPathname()).toMatch(/^\/settings\/global\/(?!manager)/)
     expect(routeName()).not.toBe('not-found')
+  })
+})
+
+describe('the Questions routes (spec 2026-11-17-questions-inbox)', () => {
+  const MANAGERS_ON = { ...HEALTH, capabilities: { ...HEALTH.capabilities, managers: true } }
+  const MANAGERS_OFF = { ...HEALTH, capabilities: { ...HEALTH.capabilities, managers: false } }
+
+  it('lives at /manager/questions with managers on; /questions follows it there', async () => {
+    renderAt('/manager/questions', { health: MANAGERS_ON, managers: [] })
+    expect(await screen.findByRole('heading', { name: 'Questions', level: 1 })).toBeTruthy()
+    expect(currentPathname()).toBe('/manager/questions')
+    cleanup()
+    renderAt('/questions', { health: MANAGERS_ON, managers: [] })
+    await waitFor(() => expect(currentPathname()).toBe('/manager/questions'))
+  })
+
+  it('lives at /questions with managers off; /manager/questions follows it there', async () => {
+    renderAt('/questions', { health: MANAGERS_OFF })
+    expect(await screen.findByRole('heading', { name: 'Questions', level: 1 })).toBeTruthy()
+    expect(currentPathname()).toBe('/questions')
+    cleanup()
+    renderAt('/manager/questions', { health: MANAGERS_OFF })
+    await waitFor(() => expect(currentPathname()).toBe('/questions'))
   })
 })
 

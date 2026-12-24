@@ -1,3 +1,4 @@
+import { posix } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { withResolvedClaudeBin } from './open-in-app.ts';
 
@@ -37,6 +38,11 @@ describe('withResolvedClaudeBin', () => {
   it('quotes a path containing spaces so the shell runs it as one word', () => {
     expect(withResolvedClaudeBin('claude', 'claude', 'linux', '/home/Jane Doe/.local/bin/claude'))
       .toBe("'/home/Jane Doe/.local/bin/claude'");
+  });
+
+  it('pins a relative executable override to the cockpit cwd before launching in the worktree', () => {
+    expect(withResolvedClaudeBin('claude --resume ses_01ABC', 'claude', 'linux', './test-bin/claude'))
+      .toBe(`'${posix.resolve('test-bin/claude')}' --resume ses_01ABC`);
   });
 
   it('uses cmd.exe quoting on win32 rather than POSIX single quotes', () => {

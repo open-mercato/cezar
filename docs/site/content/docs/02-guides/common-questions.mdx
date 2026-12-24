@@ -98,7 +98,7 @@ Yes. Run the task in Autonomous mode and leave the computer or server on. If the
 
 1. Choose a task, skill, or workflow and enable Autonomous.
 2. Make sure the computer or VPS stays running.
-3. Check Auto-resume after a usage limit in Settings → Resources.
+3. Check Auto-resume after a usage limit in Settings → Behaviour → Resources.
 
 > **Good to know**: Autonomous mode skips the review gate. Resuming after a usage limit requires a reset time from the provider. Other errors do not trigger this mechanism.
 
@@ -120,7 +120,7 @@ Learn more: [Switch agent accounts](/docs/features/agents-and-models/profiles), 
 
 Yes, if the provider gives a reset time. Cezar schedules a resume 30 seconds after that time. The task still waits for its turn in the queue.
 
-1. Check Settings → Resources → Auto-resume after a usage limit.
+1. Check Settings → Behaviour → Resources → Auto-resume after a usage limit.
 2. Open the task to see its resume time.
 3. Choose Don’t resume if you do not want this task to restart.
 
@@ -168,7 +168,7 @@ Learn more: [Compare several solutions](/docs/features/tasks-and-sessions/varian
 
 Set a memory limit per task and the number of tasks that can run at the same time.
 
-1. Open Settings → Resources.
+1. Open Settings → Behaviour → Resources.
 2. Set Per-task memory limit and Max parallel tasks.
 3. If needed, also limit concurrency for a specific project.
 
@@ -247,6 +247,16 @@ Add repositories to the workspace, then use All tasks and project tags.
 > **Good to know**: All tasks appears after you add a second project. It shows tasks from projects registered in Cezar.
 
 Learn more: [See tasks across projects](/docs/features/settings-and-projects/projects), [Clone a GitHub repository](/docs/features/settings-and-projects/clone-project), [Add a project from disk](/docs/features/settings-and-projects/local-project), [Limit parallel tasks in a project](/docs/features/settings-and-projects/project-concurrency).
+
+## Why does Cezar say another cezar already serves this project's tasks?
+
+Only one Cezar server works on a project's tasks at a time. A second server refuses to start on that project, and a project another server already serves answers with an "in use" error instead of opening.
+
+1. Open the project in the cockpit that already serves it.
+2. Or stop that server (the message names its process ID), then start Cezar again.
+3. If the message says the owner can't be verified and that process is gone, delete the `owner.lock` file it names.
+
+> **Good to know**: Browser tabs, phones and launching Cezar again still reach the one running server. A server that crashed releases the project automatically. A project the running cockpit hasn't opened since it started holds no lock yet.
 
 ## How do I run Cezar without a browser?
 

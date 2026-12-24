@@ -15,6 +15,7 @@ import {
 } from './composer-attachments'
 import { resetStaging } from './attachment-staging'
 import { Composer, type ComposerProps } from './composer'
+import { decodeTextPreview, TEXT_PREVIEW_LIMIT } from './attachment-preview'
 
 beforeAll(() => {
   // cmdk scrolls the selected item into view; jsdom has no scrollIntoView.
@@ -49,7 +50,7 @@ const SKILLS: Skill[] = [
 /** The composer fetches `/api/v1/skills` (only once `/` has been typed) and `/api/v1/ui-state`
  *  (#519: the autocomplete's usage order + bump). `uiState: null` answers the GET with a 404
  *  (the "ui-state unavailable" case); PUT bodies are recorded in `uiStatePuts`. */
-function stubSkillsFetch(uiState: Record<string, unknown> | null = {}) {
+function stubSkillsFetch(uiState: Record<string, unknown> | null = {}, skills = SKILLS) {
   const uiStatePuts: unknown[] = []
   const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input)
@@ -61,7 +62,7 @@ function stubSkillsFetch(uiState: Record<string, unknown> | null = {}) {
         new Response(body, { status, headers: { 'content-type': 'application/json' } }),
       )
     }
-    const body = url.includes('/api/v1/skills') ? JSON.stringify(SKILLS) : '[]'
+    const body = url.includes('/api/v1/skills') ? JSON.stringify(skills) : '[]'
     return Promise.resolve(
       new Response(body, { status: 200, headers: { 'content-type': 'application/json' } }),
     )
@@ -73,8 +74,9 @@ function stubSkillsFetch(uiState: Record<string, unknown> | null = {}) {
 function renderComposer(
   props: Partial<ComposerProps> = {},
   uiState: Record<string, unknown> | null = {},
+  skills = SKILLS,
 ) {
-  const { fetchMock, uiStatePuts } = stubSkillsFetch(uiState)
+  const { fetchMock, uiStatePuts } = stubSkillsFetch(uiState, skills)
   const onSubmit = vi.fn(() => Promise.resolve({}))
   render(
     <QueryClientProvider client={createQueryClient()}>
@@ -118,6 +120,27 @@ describe('submit shortcuts', () => {
     expect(classes).toContain('md:min-h-[54px]')
     expect(classes).toContain('text-base')
     expect(classes).toContain('md:text-sm')
+  })
+
+  it('oneRow keeps a compact phone input on one row with an icon-only Send, at 16px', () => {
+    const { textarea } = renderComposer({ compact: true, oneRow: true })
+    type(textarea, 'draft')
+    const send = screen.getByLabelText('Send')
+    const row = document.querySelector('[data-slot="composer-compact-row"]')!.className.split(/\s+/)
+    const field = textarea.className.split(/\s+/)
+
+    expect(row).toContain('flex-nowrap')
+    expect(field).toEqual(expect.arrayContaining(['max-md:flex-1', 'max-md:order-none', 'text-base']))
+    expect(field).not.toContain('max-md:text-ui')
+    expect(send.className.split(/\s+/)).toContain('max-md:w-10')
+    expect(send.textContent).toBe('')
+  })
+
+  it('a compact composer without oneRow still wraps and labels its phone Send', () => {
+    const { textarea } = renderComposer({ compact: true })
+    type(textarea, 'draft')
+    expect(document.querySelector('[data-slot="composer-compact-row"]')!.className.split(/\s+/)).not.toContain('flex-nowrap')
+    expect(screen.getByLabelText('Send').textContent).toBe('Send')
   })
 
   it('autosizing while typing keeps the surrounding scroller where it was', () => {
@@ -274,6 +297,92 @@ describe('focus never falls to the page', () => {
     expect(document.activeElement).toBe(screen.getByLabelText('Remove b.png'))
     fireEvent.click(screen.getByLabelText('Remove b.png'))
     expect(document.activeElement).toBe(textarea)
+  })
+
+  it('clicking a thumbnail opens its preview and keeps the attachment', async () => {
+    const { textarea } = renderComposer()
+    fireEvent.drop(textarea, { dataTransfer: { files: [pngFile('a.png')] } })
+    fireEvent.click(await screen.findByLabelText('Preview a.png'))
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog.querySelector('img[alt="a.png"]')).toBeTruthy()
+    expect(screen.getByLabelText('Remove a.png')).toBeTruthy()
+  })
+
+  it('ignores a file dropped onto an open preview', async () => {
+    const { textarea } = renderComposer()
+    fireEvent.drop(textarea, { dataTransfer: { files: [pngFile('a.png')] } })
+    fireEvent.click(await screen.findByLabelText('Preview a.png'))
+    const dialog = await screen.findByRole('dialog')
+    const root = document.querySelector<HTMLElement>('[data-slot="composer"]')!
+    fireEvent.dragEnter(dialog, { dataTransfer: { files: [pngFile('b.png')], types: ['Files'] } })
+    expect(root.dataset.dragging).toBeUndefined()
+    fireEvent.drop(dialog, { dataTransfer: { files: [pngFile('b.png')] } })
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(screen.queryByLabelText('Remove b.png')).toBeNull()
+    expect(screen.getAllByLabelText(/^Remove /)).toHaveLength(1)
+  })
+
+  it('closing the preview returns focus to the field, so Esc-and-keep-typing works', async () => {
+    const { textarea } = renderComposer()
+    fireEvent.drop(textarea, { dataTransfer: { files: [pngFile('a.png')] } })
+    textarea.focus()
+    fireEvent.click(await screen.findByLabelText('Preview a.png'))
+    fireEvent.keyDown(await screen.findByRole('dialog'), { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(document.activeElement).toBe(textarea)
+  })
+
+  it('on a touch screen, closing the preview returns focus to the thumbnail, not the keyboard-raising field', async () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      media: query,
+      matches: query === '(pointer: coarse) and (hover: none)',
+      addEventListener() {},
+      removeEventListener() {},
+    }))
+    const { textarea } = renderComposer()
+    fireEvent.drop(textarea, { dataTransfer: { files: [pngFile('a.png')] } })
+    fireEvent.click(await screen.findByLabelText('Preview a.png'))
+    fireEvent.keyDown(await screen.findByRole('dialog'), { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(document.activeElement).toBe(screen.getByLabelText('Preview a.png'))
+  })
+
+  it('releases the previewed attachment once the close animation has run', async () => {
+    const { textarea } = renderComposer()
+    paste(textarea, [textFile('notes.md', 'text/markdown', '# synthetic release check')])
+    fireEvent.click(await screen.findByLabelText('Preview notes.md'))
+    expect((await screen.findByRole('dialog')).textContent).toContain('# synthetic release check')
+    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' })
+    await waitFor(() => expect(document.querySelector('[data-slot="attachment-preview"]')).toBeNull())
+    expect(document.body.textContent).not.toContain('# synthetic release check')
+    // The attachment itself stays staged: closing the preview is not removing it.
+    expect(screen.getByLabelText('Remove notes.md')).toBeTruthy()
+  })
+
+  it('says a binary file has no preview', async () => {
+    const { textarea } = renderComposer()
+    paste(textarea, [textFile('report.pdf', 'application/pdf', '%PDF')])
+    fireEvent.click(await screen.findByLabelText('Preview report.pdf'))
+    expect((await screen.findByRole('dialog')).textContent).toContain('No preview for this file type')
+  })
+
+  it('cuts a long text preview at 20 KB and says so', async () => {
+    const { textarea } = renderComposer()
+    paste(textarea, [textFile('build.log', 'text/plain', 'x'.repeat(TEXT_PREVIEW_LIMIT + 500))])
+    fireEvent.click(await screen.findByLabelText('Preview build.log'))
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog.querySelector('pre')!.textContent).toHaveLength(TEXT_PREVIEW_LIMIT)
+    expect(dialog.querySelector('[data-slot="attachment-preview-truncated"]')).toBeTruthy()
+  })
+
+  it('previews a text attachment\'s contents', async () => {
+    const { textarea } = renderComposer()
+    paste(textarea, [textFile('notes.md', 'text/markdown', '# synthetic heading')])
+    fireEvent.click(await screen.findByLabelText('Preview notes.md'))
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog.textContent).toContain('# synthetic heading')
+    expect(dialog.querySelector('[data-slot="attachment-preview-truncated"]')).toBeNull()
+    expect(screen.getByLabelText('Remove notes.md')).toBeTruthy()
   })
 
   it('removing a thumbnail while typing keeps focus in the field', async () => {
@@ -523,7 +632,8 @@ describe('attachments — attach, paste, thumbnails, caps (legacy parity)', () =
   it('a pasted markdown file becomes a named chip and rides the submit', async () => {
     const { onSubmit, textarea } = renderComposer()
     paste(textarea, [textFile('brief.md', 'text/markdown', '# hi')])
-    const chip = await screen.findByLabelText('Remove brief.md')
+    await screen.findByLabelText('Remove brief.md')
+    const chip = screen.getByLabelText('Preview brief.md')
     // A chip, not a thumbnail: there is nothing to look at.
     expect(chip.querySelector('img')).toBeNull()
     expect(chip.textContent).toContain('brief.md')
@@ -701,13 +811,25 @@ describe('/ skills autocomplete (#380)', () => {
     expect(rendered[2]!.textContent).toContain('global-deploy')
   })
 
+  it('labels missing shared skills and still lets users complete the skill name in their draft', async () => {
+    const missing: Skill = { name: 'om-auto-review-pr', body: '', path: '/p/om-auto-review-pr.md', source: 'ai', missingShared: true }
+    const { onSubmit, textarea } = renderComposer({}, {}, [...SKILLS, missing])
+    type(textarea, '/om-auto')
+
+    await screen.findByRole('option', { name: /om-auto-review-pr\s*Shared skill missing/ })
+    fireEvent.keyDown(textarea, { key: 'Enter' })
+
+    expect(textarea.value).toBe('/om-auto-review-pr ')
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
   it('the menu is clamped to the popper available height (mobile keyboard, #mobile-kb)', async () => {
     const { textarea } = renderComposer()
     type(textarea, '/')
     await screen.findByText('om-fix')
     const menu = document.querySelector('[data-slot="composer-menu"]')!
-    // The clamp keeps the list inside the visual viewport once PopoverContent's
-    // keyboard-aware collisionPadding has shrunk the popper's available space.
+    // The clamp keeps the list inside the room Radix measures within the visual viewport,
+    // which the open keyboard shrinks.
     expect(menu.className).toContain('--radix-popover-content-available-height')
   })
 
@@ -1119,5 +1241,25 @@ describe('host seams (R4: the /new hero)', () => {
   it('without autoFocus the composer never steals focus', () => {
     const { textarea } = renderComposer()
     expect(document.activeElement).not.toBe(textarea)
+  })
+})
+
+describe('decodeTextPreview', () => {
+  const b64 = (text: string) => btoa(String.fromCharCode(...new TextEncoder().encode(text)))
+
+  it('drops a multibyte character cut at the limit instead of mangling it', () => {
+    // 'é' is two bytes; one byte short of the limit puts its second byte past the cut.
+    const preview = decodeTextPreview({ mediaType: 'text/plain', data: b64('a'.repeat(TEXT_PREVIEW_LIMIT - 1) + 'é' + 'tail') })!
+    expect(preview.truncated).toBe(true)
+    expect(preview.text).toBe('a'.repeat(TEXT_PREVIEW_LIMIT - 1))
+    expect(preview.text).not.toContain('\uFFFD')
+  })
+
+  it('keeps a short file whole', () => {
+    expect(decodeTextPreview({ mediaType: 'text/plain', data: b64('héllo') })).toEqual({ text: 'héllo', truncated: false })
+  })
+
+  it('has no text preview for a binary type', () => {
+    expect(decodeTextPreview({ mediaType: 'application/pdf', data: b64('%PDF') })).toBeNull()
   })
 })

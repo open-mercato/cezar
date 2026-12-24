@@ -2,11 +2,13 @@ import { CheckIcon, ChevronDownIcon } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 
 import { useAgentProfiles, useHealth, useProjects, useProviderStatus, useRunnerModels } from '@/api/queries'
+import { useAddAccount } from '@/components/add-account/add-account-host'
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from '@/components/ui/command'
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuCheckboxItem,
+  DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
@@ -17,6 +19,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { accessLabel, cronLabel, effortLabel, projectsLabel } from '@/lib/managers'
 import { usableRunners } from '@/lib/provider-status'
 import { cn } from '@/lib/utils'
+import { ApiKeyModelDialog, useApiKeyModels } from './api-key-model'
 import { modelsForRunner } from '@/routes/new-task-form'
 import {
   DEFAULT_AGENT_ACCOUNT_ID,
@@ -35,7 +38,7 @@ import {
 /** What a picker edits. `null` clears, as in the update route; the setup screen maps it to absent. */
 export type ManagerPatch = Pick<
   UpdateManagerInput,
-  'projects' | 'access' | 'projectAccess' | 'runner' | 'taskRunner' | 'taskAgents' | 'model' | 'effort' | 'agentProfile' | 'cronMinutes'
+  'projects' | 'access' | 'projectAccess' | 'runner' | 'taskRunner' | 'taskAgents' | 'model' | 'effort' | 'agentProfile' | 'cronMinutes' | 'backups' | 'failback' | 'taskBusyAt' | 'taskLimitSwitch'
 >
 
 export const PICKER_TRIGGER =
@@ -224,11 +227,16 @@ export function ModelPicker({
   const runner = useManagerRunner(pinnedRunner)
   const runners = useManagerRunners()
   const catalog = useRunnerModels(runner)
-  const models = modelsForRunner(runner, catalog.data, [model])
+  const endpointModels = useApiKeyModels(runner, agentProfile)
+  const [custom, setCustom] = useState(false)
+  const models = endpointModels
+    ? ['', ...new Set([...endpointModels, ...(model ? [model] : [])])].map((id) => ({ id, label: id || 'auto' }))
+    : modelsForRunner(runner, catalog.data, [model])
   const label = models.find((entry) => entry.id === (model ?? ''))?.label ?? model ?? 'auto'
   // `--effort` is a Claude flag (spec, Tools); elsewhere the control would promise nothing.
   const effortApplies = runner === 'claude'
   return (
+    <>
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <button
@@ -270,6 +278,7 @@ export function ModelPicker({
             <DropdownMenuRadioItem key={entry.id} value={entry.id}>{entry.label}</DropdownMenuRadioItem>
           ))}
         </DropdownMenuRadioGroup>
+        {endpointModels ? <DropdownMenuItem onSelect={() => setCustom(true)}>Enter model ID…</DropdownMenuItem> : null}
         {effortApplies ? (
           <>
             <DropdownMenuSeparator />
@@ -287,6 +296,8 @@ export function ModelPicker({
         ) : null}
       </DropdownMenuContent>
     </DropdownMenu>
+    {endpointModels ? <ApiKeyModelDialog model={model} open={custom} onOpenChange={setCustom} onSave={(id) => onChange({ model: id })} /> : null}
+    </>
   )
 }
 
@@ -321,17 +332,34 @@ export function AccountPicker({
 
 function AccountOptions({ runner, agentProfile, onChange }: { runner: Runner; agentProfile?: string; onChange: (patch: ManagerPatch) => void }) {
   const profiles = useAgentProfiles().data
-  const accounts = profiles?.profiles.filter((account) => account.provider === runner) ?? []
+  const accounts = profiles?.profiles.filter((account) => account.provider === runner && !account.pending) ?? []
+  const addAccount = useAddAccount()
   const defaultId = profiles?.defaults?.[runner] ?? DEFAULT_AGENT_ACCOUNT_ID
   const defaultLabel = accounts.find((account) => account.id === defaultId)?.label ?? 'Default'
+  const pick = (next: string) => {
+    const current = accounts.find((account) => account.id === (agentProfile ?? defaultId))
+    const target = accounts.find((account) => account.id === (next || defaultId))
+    onChange({ agentProfile: next || null, ...(current?.id !== target?.id && (current?.apiKey || target?.apiKey) ? { model: null } : {}) })
+  }
   return (
-    <DropdownMenuRadioGroup value={agentProfile ?? ''} onValueChange={(next) => onChange({ agentProfile: next === '' ? null : next })}>
-      <DropdownMenuRadioItem value=""><span className="min-w-0 break-words whitespace-normal">Use workspace default ({defaultLabel})</span></DropdownMenuRadioItem>
-      <DropdownMenuRadioItem value={DEFAULT_AGENT_ACCOUNT_ID}>Default</DropdownMenuRadioItem>
-      {accounts.filter((account) => account.id !== DEFAULT_AGENT_ACCOUNT_ID).map((account) => (
-        <DropdownMenuRadioItem key={account.id} value={account.id}><span className="min-w-0 break-words whitespace-normal">{account.label}</span></DropdownMenuRadioItem>
-      ))}
-    </DropdownMenuRadioGroup>
+    <>
+      <DropdownMenuRadioGroup value={agentProfile ?? ''} onValueChange={pick}>
+        <DropdownMenuRadioItem value=""><span className="min-w-0 break-words whitespace-normal">Use workspace default ({defaultLabel})</span></DropdownMenuRadioItem>
+        <DropdownMenuRadioItem value={DEFAULT_AGENT_ACCOUNT_ID}>Default</DropdownMenuRadioItem>
+        {accounts.filter((account) => account.id !== DEFAULT_AGENT_ACCOUNT_ID).map((account) => (
+          <DropdownMenuRadioItem key={account.id} value={account.id}><span className="min-w-0 break-words whitespace-normal">{account.label}{account.apiKey ? ' · Pay per token' : ''}</span></DropdownMenuRadioItem>
+        ))}
+      </DropdownMenuRadioGroup>
+      {addAccount?.capable.includes(runner) ? (
+        <DropdownMenuItem
+          data-action="manager-add-account"
+          className="border-t border-border"
+          onSelect={() => addAccount.open({ provider: runner, onAdded: (profile) => onChange({ agentProfile: profile.id, ...(profile.apiKey ? { model: null } : {}) }) })}
+        >
+          Add account…
+        </DropdownMenuItem>
+      ) : null}
+    </>
   )
 }
 
@@ -342,7 +370,7 @@ export function TaskRunnerPicker({ taskRunner, taskAgents, onChange, className }
   className?: string
 }) {
   const status = useProviderStatus().data
-  const profiles = useAgentProfiles().data?.profiles ?? []
+  const profiles = (useAgentProfiles().data?.profiles ?? []).filter((profile) => !profile.pending)
   const selected = taskAgents ?? (taskRunner ? [{ runner: taskRunner }] : [])
   const [open, setOpen] = useState(false)
   const [draft, setDraft] = useState<ManagerTaskAgent[]>(selected)

@@ -50,6 +50,26 @@ describe('PickerPill catalog status', () => {
     expect(screen.getByText('Using cached Codex model list').closest('[data-disabled]')).not.toBeNull()
   })
 
+  it('renders a disabled action that cannot be selected', async () => {
+    const onSelect = vi.fn()
+    render(
+      <PickerPill
+        slot="model-pill"
+        ariaLabel="Model"
+        label="auto"
+        value=""
+        onPick={() => {}}
+        options={[{ value: '', label: 'auto' }]}
+        action={{ label: 'Refreshing models…', slot: 'model-pill-refresh', disabled: true, onSelect }}
+      />,
+    )
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'Model' }))
+    const item = await screen.findByText('Refreshing models…')
+    expect(item.closest('[data-action="model-pill-refresh"]')?.hasAttribute('data-disabled')).toBe(true)
+    fireEvent.click(item)
+    expect(onSelect).not.toHaveBeenCalled()
+  })
+
   it('moves from a filtered search into the options for keyboard selection', async () => {
     const onPick = vi.fn()
     render(
@@ -114,6 +134,29 @@ describe('PickerPill catalog status', () => {
     fireEvent.keyDown(search, { key: 'Enter' })
     expect(onPick).toHaveBeenCalledWith('anthropic/claude-opus')
     await waitFor(() => expect(screen.queryByRole('searchbox')).toBeNull())
+  })
+
+  it('keeps disabled radio options visible with their reason and unselectable', async () => {
+    const onPick = vi.fn()
+    render(
+      <PickerPill
+        slot="sort-account-pill"
+        ariaLabel="Account"
+        label="Claude · Default"
+        value="claude:default"
+        onPick={onPick}
+        options={[
+          { value: 'claude:blocked', label: 'Claude · Klaudiusz US', desc: 'Main · Out of credits until Jan 1', disabled: true },
+          { value: 'claude:default', label: 'Claude · Default', desc: 'Main' },
+        ]}
+      />,
+    )
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'Account' }))
+    const blocked = await screen.findByRole('menuitemradio', { name: /Claude · Klaudiusz US/ })
+    expect(blocked.hasAttribute('data-disabled')).toBe(true)
+    expect(blocked.textContent).toContain('Out of credits until Jan 1')
+    fireEvent.click(blocked)
+    expect(onPick).not.toHaveBeenCalled()
   })
 
   it('windows a long branch list instead of mounting every row', async () => {

@@ -5,6 +5,7 @@ import { classifyManagerFailure, failureCause, managerFailureMessage, retryPlan,
 const OBSERVED: Array<[string, ManagerFailureKind]> = [
   ['Failed to authenticate: OAuth session expired and could not be refreshed', 'auth'],
   ['You’ve hit your session limit · resets 6:10am (Europe/Warsaw)', 'usage-limit'],
+  ["You're out of usage credits · resets Dec 1 at 1am (Europe/Warsaw)", 'usage-limit'],
   ["API Error: Can't reach the API server — check your internet or DNS (ENOTFOUND)", 'network'],
   ["Prompt is too long · automatic compaction failed: API Error: Can't reach the API server (ENOTFOUND)", 'session'],
   ['No conversation found with session ID: 0d35a1be', 'session'],
@@ -37,6 +38,13 @@ describe('manager failures', () => {
     expect(failureCause(exit, 'Failed to authenticate: OAuth session expired')).toBe('Failed to authenticate: OAuth session expired');
     expect(failureCause(exit, 'Half done')).toBe(exit);
     expect(failureCause('Credit balance is too low', 'Failed to authenticate')).toBe('Credit balance is too low');
+  });
+
+  it('only reads a usage-limit echo from the whole reply after a bare exit', () => {
+    const exit = 'claude CLI exited with code 1';
+    const reply = "You've hit your 5-hour limit · resets 3:25pm (Etc/UTC)";
+    expect(failureCause(exit, reply)).toBe(reply);
+    expect(failureCause(exit, `Example output:\n${reply}`)).toBe(exit);
   });
 
   it('retries only what a retry can fix', () => {

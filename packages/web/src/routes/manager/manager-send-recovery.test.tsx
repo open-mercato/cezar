@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { MANAGER_SEND_INTERRUPTED, MANAGER_SEND_TIMEOUT_MS, resetManagerSendKeys, sendManagerMessage } from '@/api/managers'
+import { pendingOutboxFor } from '@/api/manager-outbox'
 import { createQueryClient } from '@/api/query-client'
 import { Composer } from '@/components/composer/composer'
 import { resetToasts, Toaster } from '@/components/ui/toaster'
@@ -85,6 +86,21 @@ describe('resending a message the server may already have', () => {
     const [a, b] = sentKeys(fetchMock)
     expect(a).toMatch(/^[0-9a-f-]{36}$/)
     expect(b).toBe(a)
+  })
+
+  it('keeps the interrupted send\'s outbox key when the resend comes with a fresh one', async () => {
+    // The echo reconciled the failed outbox entry, so the composer's resend minted a new clientId.
+    const fetchMock = stubFetch(new Set([1]))
+    const first = sendManagerMessage('g', 'ship it', undefined, undefined, { idempotencyKey: 'outbox-1' }).catch(() => undefined)
+    await act(async () => { await vi.advanceTimersByTimeAsync(MANAGER_SEND_TIMEOUT_MS) })
+    await first
+    await sendManagerMessage('g', 'ship it', undefined, undefined, { idempotencyKey: 'outbox-2' })
+    await sendManagerMessage('g', 'ship it', undefined, undefined, { idempotencyKey: 'outbox-3' })
+    expect(sentKeys(fetchMock)).toEqual(['outbox-1', 'outbox-1', 'outbox-3'])
+    // The resend's echo carries outbox-1, so its own bubble (outbox-2) goes with it; outbox-3 is a new message.
+    const landed = [{ kind: 'user', clientId: 'outbox-1' }] as never
+    const entries = [{ clientId: 'outbox-2' }, { clientId: 'outbox-3' }] as never
+    expect(pendingOutboxFor(landed, entries).map((entry) => entry.clientId)).toEqual(['outbox-3'])
   })
 
   it('gives a message sent after one that landed a key of its own', async () => {

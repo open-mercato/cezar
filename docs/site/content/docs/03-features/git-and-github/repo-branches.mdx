@@ -8,7 +8,7 @@ sources:
   - label: "Implementation"
     path: packages/web/src/routes/repo-git/repo-branches.tsx
     line: 78
-    commit: 2e16d70356585c58fffdd418fce880c9466880cd
+    commit: 1e00ff18261d2c0e666cd462a3f3b94ed1809ad6
 ---
 In Git → Branches, find an existing branch and switch the project checkout to it with Switch. To create a branch, enter New branch name and choose Create.
 
@@ -19,7 +19,19 @@ Git → Branches
 ## How to use it
 
 1. Open Git for the project and go to Branches.
-2. Enter a name in Filter branches and click Switch beside the branch.
+2. Enter part of a name in Filter branches. Use Sort branches, Branch location, and Tracking status together to narrow the list, then click Switch beside the branch.
 3. To create a branch, enter New branch name and choose Create.
 
 > **Good to know**: This changes the project checkout. Git may refuse to switch when uncommitted changes conflict. A branch used by another worktree is marked in another worktree.
+
+## Sort and filter branches
+
+Sort branches offers Recently updated, Least recently updated, Branch name A–Z (the default), and Branch name Z–A. Date sorts use the latest commit's committer timestamp. Equal dates sort by name; branches with unavailable dates appear last.
+
+Branch location offers All, Local, and Remote. A local branch and its matching `origin/` branch share one row, which matches both Local and Remote. That row uses the local commit's timestamp. Other remotes keep their prefix.
+
+Tracking status offers All statuses, In sync, Ahead or behind, Local only, Remote only, and Upstream gone. Local only means a local branch without an upstream; Remote only means a remote branch without a local row. Missing tracking information does not count as In sync or Remote only.
+
+Reset filters clears the search and both filters, and restores Branch name A–Z. The result count shows how many branches match. These controls leave Agents’ base branch choices unchanged.
+
+> **Good to know**: Remote and tracking information reflect locally cached Git refs. Use Fetch to refresh them. Filtering and sorting do not fetch from remotes.

@@ -3,11 +3,15 @@ import { cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testin
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { managerKeys } from '@/api/managers'
 import { workspaceQueryKeys } from '@/api/queries'
-import type { ManagerMessage } from '@open-mercato/cezar-api-client'
+import { questionKeys, resetDismissals } from '@/api/questions'
+import { supersededAskIds, type ManagerMessage } from '@open-mercato/cezar-api-client'
+
+import { previewFingerprint, writeRereviewMark } from '@/routes/task-thread/publish-revise'
 
 import { actionMessage, assistantMessage, userMessage } from './manager-fixtures'
-import { answersShownOnCard, askAnswerLines, CommandsRow, ManagerChatActionsContext, ManagerMessageRow, PrTitlesContext, usePrTitles } from './manager-message'
+import { answersShownOnCard, askAnswerLines, CommandsRow, ManagerChatActionsContext, ManagerLandedLine, ManagerMessageRow, PrTitlesContext, usePrTitles } from './manager-message'
 
 const origin = { id: 'global', name: 'Global Manager' }
 
@@ -16,23 +20,24 @@ function Probe() {
   return <span data-testid="at">{`${location.pathname}|${JSON.stringify(location.state)}`}</span>
 }
 
-function renderMessage(message: ManagerMessage, onDecide = vi.fn(), projects?: ReadonlyArray<{ id: string; name?: string; repoUrl?: string }>) {
+function renderMessage(message: ManagerMessage, onDecide = vi.fn(), projects?: ReadonlyArray<{ id: string; name?: string; repoUrl?: string }>, superseded = false, answerOnCard = false, seed?: (client: QueryClient) => void) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
+  seed?.(client)
   client.setQueryData(workspaceQueryKeys.projects, { projects: projects ?? [], bootProject: 'alpha', projectsDir: '' })
   client.setQueryData(workspaceQueryKeys.runsIndex, {
     runs: [{ projectId: 'alpha', id: 'run-1', title: 'Session 123123', status: 'running', archived: false, createdAt: '2026-10-31T09:00:00Z', workflow: 'quick-task', lastActivityAt: '2026-10-31T09:00:00Z', diffStat: { adds: 87, dels: 12, files: 3 } }],
   })
-  const ui = (next: ManagerMessage) => (
+  const ui = (next: ManagerMessage, nextSuperseded = superseded) => (
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={['/manager/global']}>
         <Routes>
-          <Route path="*" element={<><ManagerMessageRow message={next} origin={origin} onDecide={onDecide} {...(projects ? { projects } : {})} /><Probe /></>} />
+          <Route path="*" element={<><ManagerMessageRow message={next} origin={origin} onDecide={onDecide} superseded={nextSuperseded} answerOnCard={answerOnCard} {...(projects ? { projects } : {})} /><Probe /></>} />
         </Routes>
       </MemoryRouter>
     </QueryClientProvider>
   )
   const { rerender } = render(ui(message))
-  return Object.assign(onDecide, { rerender: (next: ManagerMessage) => rerender(ui(next)), client })
+  return Object.assign(onDecide, { rerender: (next: ManagerMessage, nextSuperseded = superseded) => rerender(ui(next, nextSuperseded)), client })
 }
 
 beforeEach(() => {
@@ -40,13 +45,56 @@ beforeEach(() => {
 })
 afterEach(() => {
   cleanup()
+  resetDismissals()
   vi.unstubAllGlobals()
 })
 
 describe('ManagerMessageRow', () => {
-  it('puts the user in a bubble, verbatim', () => {
-    renderMessage(userMessage(1, '**not markdown**'))
-    expect(screen.getByText('**not markdown**')).toBeTruthy()
+  it('hides an unconverted ask payload from the entire reply', () => {
+    renderMessage(assistantMessage(2, { text: 'Ready.\n\nCEZ:ASK {"id":"x","questions":[{"header":"A","question":"Ship `it`?","options":[]}]}' }))
+    const reply = document.querySelector('[data-slot="manager-assistant"]')!
+    expect(reply.textContent).toContain('Ready.')
+    expect(reply.textContent).not.toMatch(/CEZ:ASK|View source|Ship/)
+  })
+
+  it('filters streamed directives while keeping the settled notification headline and question card', () => {
+    const partial = assistantMessage(2, { text: 'Ready. CEZ:AS', streaming: true })
+    const { rerender } = renderMessage(partial)
+    const body = () => document.querySelector('[data-slot="chat-message-content"]')
+    expect(body()?.textContent).toBe('Ready.')
+    rerender(assistantMessage(2, {
+      text: 'MANAGER:IMPORTANT Deploy ready\nReady.\nCEZ:ASK-CLOSE old replaced\nCEZ:ASK {"questions":[]}',
+      important: true,
+      headline: 'Deploy ready',
+      ask: { questions: [{ header: 'Deploy', question: 'Deploy now?', options: [{ label: 'Proceed' }, { label: 'Wait' }] }] },
+    }))
+    expect(body()?.textContent).toBe('Ready.')
+    expect(document.querySelector('[data-slot="manager-important"]')?.textContent).toBe('Deploy ready')
+    expect(screen.getByRole('button', { name: /Proceed/ })).toBeTruthy()
+  })
+
+  it('draws a card the server recovered from an old reply as closed, above the live one, with no source row', () => {
+    const live = { id: 'pr-466-rereview-post', questions: [{ header: '466 post', question: 'Post the 5 drafts?', options: [{ label: 'Post all 5' }, { label: "Don't post" }] }] }
+    const recovered = { id: 'pr-4242-final-post', about: [{ pr: 4242 }], questions: [{ header: '4242 post', question: 'Approve 4242 with which inline comments?', options: [{ label: 'Approve with A, B, C' }, { label: "Don't post" }] }] }
+    renderMessage(assistantMessage(1003, {
+      text: 'The re-review recommends approving.',
+      ask: live,
+      stackedAsks: [{ ask: recovered, closed: { reason: 'expired', at: '2026-12-03T08:23:12.915Z', detail: 'Asked in an older reply that never showed it as a card.' } }],
+    }))
+    expect(document.querySelector('[data-slot="manager-ask-source"]')).toBeNull()
+    const stacked = document.querySelector('[data-slot="manager-stacked-ask"] [data-slot="ask-closed"]')!
+    expect(stacked.textContent).toContain('4242 post')
+    expect(stacked.textContent).toContain('never showed it as a card')
+    expect(document.querySelector('[data-slot="manager-stacked-ask"] button')).toBeNull()
+    const cards = [...document.querySelectorAll('[data-slot="manager-stacked-ask"], [data-slot="manager-ask"]')]
+    expect(cards.map((card) => card.getAttribute('data-slot'))).toEqual(['manager-stacked-ask', 'manager-ask'])
+    expect(screen.getByRole('button', { name: /Post all 5/ })).toBeTruthy()
+  })
+
+  it('renders Markdown inside the user bubble', () => {
+    renderMessage(userMessage(1, '**formatted text**'))
+    const text = document.querySelector('[data-slot="manager-user-bubble"] [data-streamdown="strong"]')
+    expect(text?.textContent).toBe('formatted text')
   })
 
   it('renders a session card with live status and stats, leading into the task with the way home', async () => {
@@ -67,12 +115,13 @@ describe('ManagerMessageRow', () => {
 
   it('shows a task named mid-sentence as a card too, with its title in the sentence', () => {
     renderMessage(assistantMessage(2, { text: 'The spec task is running: [[task:alpha/run-1]]. More soon.' }))
-    expect(document.querySelector('[data-slot="manager-task-chip"]')?.textContent).toBe('Session 123123')
+    expect(document.querySelector('[data-slot="task-marker-link"]')?.textContent).toBe('Session 123123')
     expect(document.querySelectorAll('[data-slot="session-card"]')).toHaveLength(1)
   })
 
   it('identifies a task-origin approval inside the approval card', () => {
-    renderMessage(actionMessage(205, { sourceTasks: [{ projectId: 'alpha', runId: 'run-1' }] }))
+    // run-1 carries no PR: a merge card names it only for a card about some other action.
+    renderMessage(actionMessage(205, { action: { type: 'enable-automation', projectId: 'alpha', automationId: 'a1' }, sourceTasks: [{ projectId: 'alpha', runId: 'run-1' }] }))
     expect(document.querySelector('[data-slot="manager-action"] [data-slot="decision-sources"]')?.textContent).toContain('Session 123123')
     expect(screen.getByRole('link', { name: /Inspect task:/ }).getAttribute('href')).toBe('/p/alpha/tasks/run-1/chat#latest')
   })
@@ -141,7 +190,7 @@ describe('ManagerMessageRow', () => {
         { text: 'Shell: Capacitor (recommended)\nDefault: No', askId: 'm2', idempotencyKey: expect.stringMatching(/^[0-9a-f-]{36}$/) },
         { text: 'Shell: Capacitor (recommended)\nDefault: No', idempotencyKey: expect.stringMatching(/^[0-9a-f-]{36}$/) },
       ])
-      await waitFor(() => expect(screen.getByRole('button', { name: 'Send answer' })).toBeTruthy())
+      await waitFor(() => expect(document.querySelector('[data-slot="manager-ask"][data-resolved="true"]')).not.toBeNull())
       expect(document.body.textContent).not.toContain('Unrecognized key')
     })
 
@@ -181,6 +230,93 @@ describe('ManagerMessageRow', () => {
       rerender({ ...message, askAnswer: 'Shell: Tauri' } as ManagerMessage)
       await new Promise((resolve) => setTimeout(resolve, 0))
       expect(document.activeElement).toBe(document.body)
+    })
+
+    // Questions inbox: a closed card is one quiet line, never actionable.
+    it('draws a replaced card as one quiet line with a link to the newer card', () => {
+      renderMessage(assistantMessage(2, { text: 'v1', ask, askClosed: { reason: 'replaced', at: new Date().toISOString(), replacedBy: 'msg-9' } }))
+      const closed = document.querySelector('[data-slot="ask-closed"]')!
+      // Keeps its anchor: an older card's "Go to the newer question" may point here.
+      expect(closed.id).toMatch(/^decision-/)
+      expect(closed.getAttribute('data-reason')).toBe('replaced')
+      expect(closed.textContent).toContain('Closed: replaced')
+      expect(closed.querySelector('s')?.textContent).toBe('Which shell?')
+      expect(screen.queryByRole('button', { name: 'Tauri' })).toBeNull()
+      expect(screen.getByRole('link', { name: 'Go to the newer question ↓' }).getAttribute('href')).toBe('/manager/global#decision-msg-9')
+    })
+
+    it('an open publishing card a newer one replaced links the newer card instead of posting', () => {
+      const ask = {
+        id: 'pr-23687-post',
+        questions: [{ header: '23687 post', question: 'Post the drafts?', options: [{ label: 'Comment' }, { label: "Don't post" }] }],
+        preview: { recommendation: { reason: 'Needs a comment.' }, items: [{ file: 'a.ts', line: 1, body: 'One' }] },
+      }
+      const older = assistantMessage(2, { text: 'v1', ask })
+      const newer = assistantMessage(3, { id: 'msg-newer', text: 'v2', ask })
+      renderMessage(older, vi.fn(), undefined, false, false, (client) => {
+        client.setQueryData(managerKeys.messages('global'), {
+          pages: [{ messages: [older, newer], hasMore: false }],
+          pageParams: [undefined],
+        })
+      })
+      expect(screen.getByRole('link', { name: 'open the newer card' }).getAttribute('href')).toBe('#decision-msg-newer')
+      expect(document.querySelector('[data-slot="publish-replaced"]')?.textContent).toBe('Replaced, open the newer card')
+      expect(screen.queryByRole('button', { name: 'Post selected' })).toBeNull()
+    })
+
+    it('a superseded card with no replacedBy still links the card that replaced it (#2616 walk)', () => {
+      const ask = { id: 'pr-5-post', questions: [{ header: '5 post', question: 'Post the drafts?', options: [{ label: 'Comment' }, { label: 'No' }] }] }
+      const older = assistantMessage(2, { text: 'v1', ask })
+      const newer = assistantMessage(3, { id: 'msg-newer', text: 'v2', ask })
+      renderMessage(older, vi.fn(), undefined, true, false, (client) => {
+        client.setQueryData(managerKeys.messages('global'), { pages: [{ messages: [older, newer], hasMore: false }], pageParams: [undefined] })
+      })
+      expect(screen.getByRole('link', { name: 'Go to the newer question ↓' }).getAttribute('href')).toBe('/manager/global#decision-msg-newer')
+    })
+
+    it.each([
+      ['dismissed', 'Closed: dismissed by you', 'The manager was told you skipped it.'],
+      ['retracted', 'Closed: withdrawn by the manager', '#2280 merged'],
+      ['expired', 'Closed: expired', '#2280 merged'],
+    ] as const)('draws a %s card quietly with its reason', (reason, headline, detail) => {
+      renderMessage(assistantMessage(2, { ask, askClosed: { reason, at: new Date().toISOString(), ...(reason === 'dismissed' ? {} : { detail: '#2280 merged' }) } }))
+      const closed = document.querySelector('[data-slot="ask-closed"]')!
+      expect(closed.querySelector('[data-slot="ask-closed-reason"]')?.textContent).toBe(headline)
+      expect(closed.textContent).toContain(detail)
+      expect(document.querySelector('[data-slot="manager-ask"][data-resolved="false"]')).toBeNull()
+    })
+
+    it('keeps the manager card open when a current task question links it despite older closure data', () => {
+      const row = assistantMessage(2, { ask });
+      const manager = { kind: 'manager', managerId: 'global', name: 'Global Manager' };
+      const key = `m:global:${row.id}`;
+      renderMessage(row, vi.fn(), undefined, false, false, (client) => {
+        client.setQueryData(questionKeys.all, {
+          open: [{ key: 'r:paper:press:new', linked: { key, source: manager } }],
+          closed: [{ key, closed: { reason: 'dismissed', at: row.at } }],
+        });
+      });
+      expect(screen.getByRole('button', { name: 'Tauri' })).toBeTruthy();
+      expect(screen.queryByText('Closed: dismissed by you')).toBeNull();
+    });
+
+    it('says a card answered in its task, with the answer and a way to the task', () => {
+      renderMessage(assistantMessage(2, { ask, askClosed: { reason: 'answered', at: new Date().toISOString(), answeredIn: 'task:alpha/run-1', answer: 'Shell: Tauri' } }))
+      const closed = document.querySelector('[data-slot="ask-closed"]')!
+      expect(closed.textContent).toContain('Answered in the task')
+      expect(closed.textContent).toContain('Shell: Tauri')
+      expect(screen.getByRole('link', { name: 'Open task' }).getAttribute('href')).toBe('/p/alpha/tasks/run-1/chat')
+    })
+
+    it('keeps a stale card open with the amber note; Dismiss as out of date holds it for undo', () => {
+      renderMessage(assistantMessage(2, { ask, askStale: { why: 'replied-in-chat', detail: 'you replied 4m after it was asked', since: new Date().toISOString() } }))
+      expect(screen.getByText('May be out of date: you replied 4m after it was asked')).toBeTruthy()
+      expect(screen.getByRole('button', { name: 'Tauri' })).toBeTruthy()
+      fireEvent.click(screen.getByRole('button', { name: 'Dismiss as out of date' }))
+      expect(screen.getByText('Dismissed «Shell»')).toBeTruthy()
+      expect(screen.queryByRole('button', { name: 'Tauri' })).toBeNull()
+      fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
+      expect(screen.getByRole('button', { name: 'Tauri' })).toBeTruthy()
     })
 
     it('is the one card shape while open: a titled header with Open at the right, the form inside', () => {
@@ -227,6 +363,29 @@ describe('ManagerMessageRow', () => {
       expect(chosen).toEqual(['Capacitor (recommended) (chosen)', 'No (chosen)'])
       expect([...card.querySelectorAll('[data-slot="chip"]:not([data-active])')].map((chip) => chip.textContent)).toEqual(['Tauri', 'Yes'])
       expect(screen.queryAllByRole('button')).toHaveLength(0)
+    })
+
+    it('renders a superseded card as the quiet replaced line, with no buttons', () => {
+      renderMessage(assistantMessage(2, { text: 'Older decision.', ask }), vi.fn(), undefined, true)
+      // History from before the server closed replaced cards draws the same quiet line (Questions inbox).
+      const card = document.querySelector('[data-slot="ask-closed"]')!
+      expect(card.querySelector('[data-slot="ask-closed-reason"]')?.textContent).toBe('Closed: replaced')
+      expect(card.id).toBe('decision-m2')
+      expect(screen.queryByRole('button', { name: 'Send answer' })).toBeNull()
+      expect(screen.queryAllByRole('button')).toHaveLength(0)
+    })
+
+    it('locks the card immediately on send so it cannot send again', async () => {
+      renderMessage(assistantMessage(2, { text: 'Choose now.', ask }))
+      vi.mocked(fetch).mockResolvedValueOnce(Response.json({ ok: true, attachments: 0 }))
+      fireEvent.click(screen.getByRole('button', { name: 'Capacitor (recommended)' }))
+      fireEvent.click(screen.getByRole('button', { name: 'No' }))
+      const sendButton = screen.getByRole('button', { name: 'Send answer' })
+      fireEvent.click(sendButton)
+      await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1))
+      const resolved = document.querySelector('[data-slot="manager-ask"][data-resolved="true"]')
+      expect(resolved).not.toBeNull()
+      expect(screen.queryByRole('button', { name: 'Send answer' })).toBeNull()
     })
 
     describe('which answers the card draws', () => {
@@ -321,6 +480,199 @@ describe('ManagerMessageRow', () => {
     expect(chips[1]!.getAttribute('aria-label')).toBe('Open the pull request for #13, Alpha')
   })
 
+  describe('references inside a decision card', () => {
+    const projects = [{ id: 'alpha', name: 'Alpha', repoUrl: 'https://github.com/o/alpha' }]
+    const chipAsk = { questions: [
+      {
+        header: 'Dependabot',
+        question: 'Start assessment tasks for [[pr:alpha/2897]] and [[pr:alpha/2896]]?',
+        options: [
+          { label: 'Assess [[pr:alpha/2897]] (recommended)', description: 'Opens a task for [[issue:alpha/41]] in [[task:alpha/run-1]]' },
+          { label: 'Skip both' },
+        ],
+      },
+    ] }
+
+    it('paints markers in the question, a label and a description as the chat chips', () => {
+      renderMessage(assistantMessage(2, { text: 'Two PRs.', ask: chipAsk }), vi.fn(), projects)
+      const card = document.querySelector('[data-slot="manager-ask"]')!
+      const question = card.querySelector('[role="group"] p')!
+      expect([...question.querySelectorAll('[data-slot="pr-chip"]')].map((chip) => chip.getAttribute('href')))
+        .toEqual(['https://github.com/o/alpha/pull/2897', 'https://github.com/o/alpha/pull/2896'])
+      expect(question.textContent).not.toContain('[[')
+      const option = card.querySelector('[data-slot="ask-choice"]')!
+      expect(option.querySelector('[data-slot="pr-chip"]')?.getAttribute('href')).toBe('https://github.com/o/alpha/pull/2897')
+      expect(option.querySelector('[data-slot="issue-chip"]')?.getAttribute('href')).toBe('https://github.com/o/alpha/issues/41')
+      expect(option.querySelector('[data-slot="task-marker-link"]')?.textContent).toBe('Session 123123')
+      // The pick is still one button, named by what the label reads.
+      expect(screen.getByRole('button', { name: 'Assess #2897 (recommended)' })).toBeTruthy()
+      expect(card.textContent).not.toContain('[[')
+    })
+
+    it('opens a chip inside an option without picking the option', async () => {
+      renderMessage(assistantMessage(2, { text: 'Two PRs.', ask: chipAsk }), vi.fn(), projects)
+      const option = document.querySelector('[data-slot="ask-choice"]')!
+      const chip = option.querySelector<HTMLAnchorElement>('[data-slot="pr-chip"]')!
+      // The chip is not inside the button that picks, so its click can never reach it.
+      expect(chip.closest('button')).toBeNull()
+      const sent = () => vi.mocked(fetch).mock.calls.filter((call) => (call[1] as RequestInit | undefined)?.method === 'POST')
+      fireEvent.click(chip)
+      expect(sent()).toHaveLength(0)
+      expect(option.querySelector('button')!.getAttribute('aria-pressed')).toBe('false')
+      vi.mocked(fetch).mockResolvedValue(new Response('{"ok":true}', { status: 200 }))
+      fireEvent.click(screen.getByRole('button', { name: 'Assess #2897 (recommended)' }))
+      await waitFor(() => expect(sent()).toHaveLength(1))
+      expect(JSON.parse(String((sent()[0]![1] as RequestInit).body)).text).toBe('Dependabot: Assess [[pr:alpha/2897]] (recommended)')
+    })
+
+    it('a relayed publishing card shows the drafts, and its answer carries the kept subset', async () => {
+      const ask = {
+        questions: [{ header: '466 POST', question: 'How should the re-review drafts go on [[pr:alpha/466]]?', options: [{ label: 'Comment only (recommended)' }, { label: 'Don’t post' }] }],
+        preview: { kind: 'review' as const, summary: 'One bug, one nit.', body: 'Details inline.', items: [{ file: 'a.ts', line: 3, body: 'Off by one.', severity: 'important' }, { file: 'b.ts', line: 9, body: 'Nit.', severity: 'nit' }] },
+      }
+      renderMessage(assistantMessage(2, { text: 'Drafts ready.', ask }), vi.fn(), projects)
+      const preview = document.querySelector('[data-slot="manager-ask"] [data-slot="ask-preview"]')!
+      expect(preview.querySelectorAll('[data-slot="ask-preview-item"]')).toHaveLength(2)
+      fireEvent.click(preview.querySelectorAll('[data-slot="ask-preview-keep"]')[1]!)
+      const sent = () => vi.mocked(fetch).mock.calls.filter((call) => (call[1] as RequestInit | undefined)?.method === 'POST')
+      vi.mocked(fetch).mockResolvedValue(new Response('{"ok":true}', { status: 200 }))
+      fireEvent.click(screen.getByRole('button', { name: 'Comment with summary and 1 comment' }))
+      await waitFor(() => expect(sent()).toHaveLength(1))
+      expect(String(sent()[0]![0])).toContain('/review-receipts/')
+      expect(JSON.parse(String((sent()[0]![1] as RequestInit).body))).toEqual({
+        operation: 'submit',
+        answer: '466 POST: Post selected\nPost items: 1 · skip: 2 · state: comment · body: keep',
+        preview: ask.preview,
+      })
+    })
+
+    it('Post selected on a drafts card without a review kind publishes through the receipt, never as a typed reply (#2616 walk)', async () => {
+      const ask = {
+        questions: [{ header: '467 POST', question: 'Post these on [[pr:alpha/467]]?', options: [{ label: 'Comment only' }, { label: 'Don’t post' }] }],
+        preview: { recommendation: { reason: 'Two gaps.' }, items: [{ file: 'a.ts', line: 3, body: 'Off by one.' }, { file: 'b.ts', line: 9, body: 'Nit.' }] },
+      }
+      renderMessage(assistantMessage(2, { text: 'Drafts ready.', ask }), vi.fn(), projects)
+      const sent = () => vi.mocked(fetch).mock.calls.filter((call) => (call[1] as RequestInit | undefined)?.method === 'POST')
+      vi.mocked(fetch).mockResolvedValue(new Response('{"ok":true}', { status: 200 }))
+      fireEvent.click(screen.getByRole('button', { name: 'Post selected' }))
+      await waitFor(() => expect(sent()).toHaveLength(1))
+      expect(String(sent()[0]![0])).toContain('/review-receipts/')
+    })
+
+    it('a Re-review re-ask on a new message shows, with v1 · v2, while the old version stays hidden (#2616 walk)', () => {
+      localStorage.clear()
+      const card = (summary: string) => ({
+        id: 'pr-9-post',
+        questions: [{ header: '9 POST', question: 'Post these?', options: [{ label: 'Comment' }, { label: 'Don’t post' }] }],
+        preview: { kind: 'review' as const, summary, items: [{ id: 'a', file: 'a.ts', line: 3, body: 'Off by one.' }] },
+      })
+      const v1 = card('First pass.')
+      renderMessage(assistantMessage(2, { text: 'Drafts.', ask: v1 }), vi.fn(), projects)
+      cleanup()
+      writeRereviewMark('global:pr-9-post', { at: new Date().toISOString(), from: previewFingerprint(v1.preview), askId: 'pr-9-post', state: 'inflight' })
+      renderMessage(assistantMessage(2, { text: 'Drafts.', ask: v1 }), vi.fn(), projects)
+      expect(document.querySelector('[data-slot="manager-ask"]')).toBeNull()
+      cleanup()
+      renderMessage(assistantMessage(3, { text: 'Again.', ask: card('Second pass.') }), vi.fn(), projects)
+      expect(document.querySelector('[data-slot="ask-preview-versions"]')).not.toBeNull()
+    })
+
+    it('offers Revise on a drafts card and sends the notes to the review task that drafted it (#2616 walk)', async () => {
+      localStorage.clear()
+      const ask = {
+        id: 'pr-9-post',
+        questions: [{ header: '9 POST', question: 'Post these?', options: [{ label: 'Comment' }, { label: 'Don’t post' }] }],
+        preview: { kind: 'review' as const, report: 'alpha/run-9', summary: 'One pass.', items: [{ id: 'a', file: 'a.ts', line: 3, body: 'Off by one.' }] },
+      }
+      renderMessage(assistantMessage(2, { text: 'Drafts.', ask }), vi.fn(), projects)
+      const sent = () => vi.mocked(fetch).mock.calls.filter((call) => (call[1] as RequestInit | undefined)?.method === 'POST')
+      vi.mocked(fetch).mockResolvedValue(new Response('{}', { status: 200 }))
+      fireEvent.click(screen.getByRole('button', { name: 'Revise item a' }))
+      fireEvent.change(screen.getByRole('textbox', { name: /revision|what should change/i }), { target: { value: 'Shorter.' } })
+      fireEvent.click(document.querySelector('[data-slot="ask-preview-revise-send"]')!)
+      await waitFor(() => expect(sent()).toHaveLength(1))
+      expect(String(sent()[0]![0])).toContain('run-9')
+      expect(String((sent()[0]![1] as RequestInit).body)).toContain('SAME card id \\"pr-9-post\\"')
+    })
+
+    it('resolves a bare #N against the only connected project, never a plain number', () => {
+      const ask = { questions: [{ header: 'Merge', question: 'Merge PR #2897 now? It closes 2896.', options: [{ label: 'Yes' }, { label: 'No' }] }] }
+      renderMessage(assistantMessage(2, { text: 'One PR.', ask }), vi.fn(), projects)
+      const question = document.querySelector('[data-slot="manager-ask"] [role="group"] p')!
+      const chips = question.querySelectorAll('[data-slot="pr-chip"], [data-slot="issue-chip"]')
+      expect(chips).toHaveLength(1)
+      expect(chips[0]!.getAttribute('data-slot')).toBe('pr-chip')
+      expect(question.textContent).toContain('It closes 2896.')
+    })
+
+    it('falls back to the words for an unknown project or a malformed number', () => {
+      const ask = { questions: [{ header: 'Odd', question: 'Look at [[pr:elsewhere/12]] and [[issue:alpha/abc]]?', options: [{ label: 'About [[task:elsewhere/abcdef1234]]' }, { label: 'No' }] }] }
+      renderMessage(assistantMessage(2, { text: 'Hm.', ask }), vi.fn(), projects)
+      const card = document.querySelector('[data-slot="manager-ask"]')!
+      expect(card.querySelectorAll('[data-slot="pr-chip"], [data-slot="issue-chip"], [data-slot="task-marker-link"]')).toHaveLength(0)
+      expect(card.querySelector('[role="group"] p')!.textContent).toContain('Look at #12 and issue abc?')
+      expect(screen.getByRole('button', { name: 'About task abcdef12' })).toBeTruthy()
+      expect(card.textContent).not.toContain('[[')
+    })
+
+    it('keeps a chip inside an option to its own edges on a touch screen', () => {
+      renderMessage(assistantMessage(2, { text: 'Two PRs.', ask: chipAsk }), vi.fn(), projects)
+      const card = document.querySelector('[data-slot="manager-ask"]')!
+      expect(card.querySelector('[data-slot="ask-choice"] [data-slot="pr-chip"]')!.className).not.toContain('after:-inset-3')
+      expect(card.querySelector('[role="group"] p [data-slot="pr-chip"]')!.className).toContain('after:-inset-3')
+    })
+
+    it('reads the references back as words on the answered card', () => {
+      renderMessage(assistantMessage(2, { text: 'Two PRs.', ask: chipAsk, askAnswer: 'Dependabot: Assess [[pr:alpha/2897]] (recommended)' }), vi.fn(), projects, false, true)
+      const answered = document.querySelector('[data-slot="manager-ask"][data-resolved="true"]')!
+      expect(answered.textContent).toContain('Assess #2897 (recommended)')
+      expect(answered.querySelector('[data-slot="ask-answer-description"] [data-slot="issue-chip"]')).not.toBeNull()
+    })
+
+    it('shows each source task with its pull request and issue', () => {
+      const { client } = renderMessage(assistantMessage(2, { text: 'Both wait.', ask: chipAsk, sourceTasks: [{ projectId: 'alpha', runId: 'run-1' }, { projectId: 'alpha', runId: 'run-2' }] }), vi.fn(), projects)
+      client.setQueryData(workspaceQueryKeys.runsIndex, {
+        runs: [
+          { projectId: 'alpha', id: 'run-1', title: 'Bump react', status: 'waiting', archived: false, createdAt: '2026-10-31T09:00:00Z', workflow: 'quick-task', lastActivityAt: '2026-10-31T09:00:00Z', pullRequestUrl: 'https://github.com/o/alpha/pull/2897', issueNumber: 41 },
+          { projectId: 'alpha', id: 'run-2', title: 'Bump vite', status: 'waiting', archived: false, createdAt: '2026-10-31T09:00:00Z', workflow: 'quick-task', lastActivityAt: '2026-10-31T09:00:00Z', markerRefs: { pr: 2896 } },
+        ],
+      })
+      return waitFor(() => {
+        const rows = [...document.querySelectorAll('[data-slot="manager-ask"] [data-slot="decision-sources"] > div')]
+        expect(rows).toHaveLength(2)
+        expect([...rows[0]!.querySelectorAll('[data-slot="pr-chip"], [data-slot="issue-chip"]')].map((chip) => chip.getAttribute('href')))
+          .toEqual(['https://github.com/o/alpha/pull/2897', 'https://github.com/o/alpha/issues/41'])
+        expect([...rows[1]!.querySelectorAll('[data-slot="pr-chip"]')].map((chip) => chip.getAttribute('href')))
+          .toEqual(['https://github.com/o/alpha/pull/2896'])
+        expect(rows[1]!.querySelector('[data-slot="issue-chip"]')).toBeNull()
+      })
+    })
+
+    it('shows the source task chips on an approval card too', async () => {
+      const { client } = renderMessage(actionMessage(207, { action: { type: 'merge-pr', projectId: 'alpha', number: 2897 }, sourceTasks: [{ projectId: 'alpha', runId: 'run-1' }] }), vi.fn(), projects)
+      client.setQueryData(workspaceQueryKeys.runsIndex, {
+        runs: [{ projectId: 'alpha', id: 'run-1', title: 'Bump react', status: 'review', archived: false, createdAt: '2026-10-31T09:00:00Z', workflow: 'quick-task', lastActivityAt: '2026-10-31T09:00:00Z', pullRequestUrl: 'https://github.com/o/alpha/pull/2897' }],
+      })
+      fireEvent.click(document.querySelector<HTMLElement>('[data-slot="manager-action"] [data-slot="merge-card-details"]')!)
+      await waitFor(() => expect(document.querySelector('[data-slot="merge-card-details-layer"] [data-slot="decision-sources"] [data-slot="pr-chip"]')?.getAttribute('href'))
+        .toBe('https://github.com/o/alpha/pull/2897'))
+    })
+
+    it('leaves out a stored source task that does not carry the merge card\'s PR', () => {
+      renderMessage(actionMessage(208, { sourceTasks: [{ projectId: 'alpha', runId: 'run-1' }], reason: 'Seen in [[task:alpha/run-1]]' }), vi.fn(), projects)
+      expect(document.querySelector('[data-slot="manager-action"] [data-slot="decision-sources"]')).toBeNull()
+    })
+
+    it('paints references in an approval reason', () => {
+      renderMessage(actionMessage(206, { reason: 'Green after [[pr:alpha/2897]] landed.' }), vi.fn(), projects)
+      expect(document.querySelector('[data-slot="merge-card-sub"]')?.textContent).toBe('Green after #2897 landed.')
+      fireEvent.click(document.querySelector<HTMLElement>('[data-slot="merge-card-details"]')!)
+      const reason = [...document.querySelectorAll('[data-slot="merge-card-details-layer"] p')].find((p) => p.textContent?.startsWith('Green after'))!
+      expect(reason.querySelector('[data-slot="pr-chip"]')?.getAttribute('href')).toBe('https://github.com/o/alpha/pull/2897')
+      expect(reason.textContent).not.toContain('[[')
+    })
+  })
+
   describe('a conflicting pull request chip', () => {
     // Its own project: the status cache outlives a test, and an `alpha` conflict would leak.
     const projects = [{ id: 'beta', name: 'Beta', repoUrl: 'https://github.com/o/beta' }]
@@ -412,6 +764,27 @@ describe('ManagerMessageRow', () => {
     expect(String(fetchMock.mock.calls.at(-1)![0])).toMatch(/\/workspace\/managers\/global\/stop$/)
   })
 
+  it('lists every exhausted account and links straight to the account picker', () => {
+    const first = '2026-11-10T15:11:00.000Z'
+    const second = '2026-11-10T16:41:00.000Z'
+    renderMessage(assistantMessage(2, {
+      text: '',
+      resumeAt: first,
+      usageLimit: {
+        accounts: [
+          { agent: { slot: 0, runner: 'claude', profileId: 'one', label: 'First account' }, reason: 'usage-limit', resetAt: first },
+          { agent: { slot: 1, runner: 'codex', profileId: 'two', label: 'Second account' }, reason: 'usage-limit', resetAt: second },
+        ],
+      },
+    }))
+    const notice = screen.getByRole('complementary', { name: 'Manager agent usage limit' })
+    expect(notice.textContent).toContain('All manager agent accounts are out of limits.')
+    expect(notice.textContent).toContain('Your message is queued.')
+    expect(notice.textContent).toContain('codex · Second account')
+    expect(Array.from(notice.querySelectorAll('time'), (time) => time.dateTime)).toEqual([first, first, second])
+    expect(screen.getByRole('link', { name: 'Choose an agent account' }).getAttribute('href')).toContain('/settings?agent=pick#agent')
+  })
+
   it('says a stopped or failed chat turn as a line', () => {
     renderMessage(assistantMessage(2, { text: '', stopped: true, error: 'Boom' }))
     expect(screen.getByText('Response stopped.')).toBeTruthy()
@@ -501,6 +874,18 @@ describe('ManagerMessageRow', () => {
     renderMessage({ id: 'n', seq: 1, at: '', kind: 'notice', text: 'Merged #12' })
     expect(document.querySelector('[data-slot="manager-notice"]')?.textContent).toBe('Merged #12')
   })
+
+  it('says where a filed message went, linked, in Classic too; nothing for an unfiled one (item-a7bf0f)', () => {
+    const filed: ManagerMessage = { id: 'u', seq: 1, at: '', kind: 'user', text: 'Make search faster', landed: { kind: 'new-goal', goalId: 'search', goalTitle: 'Make search faster' } }
+    const { container } = render(<MemoryRouter><ManagerLandedLine message={filed} workspaceId="alpha" /><ManagerLandedLine message={{ ...filed, id: 'v', landed: undefined }} workspaceId="alpha" /></MemoryRouter>)
+    expect(screen.getByRole('link', { name: 'New goal “Make search faster”, tracking it' }).getAttribute('href')).toBe('/ws/alpha/goals/search')
+    expect(container.querySelectorAll('[data-slot="manager-landed"]')).toHaveLength(1)
+  })
+
+  it('links a notice that names a goal, as a split into its own goal does (item-a7bf0f)', () => {
+    renderMessage({ id: 'n', seq: 1, at: '', kind: 'notice', text: 'Made it its own goal: “Dark mode”.', goalLink: { workspaceId: 'alpha', goalId: 'dark-mode' } })
+    expect(screen.getByRole('link', { name: 'Made it its own goal: “Dark mode”.' }).getAttribute('href')).toBe('/ws/alpha/goals/dark-mode')
+  })
 })
 
 describe('CommandsRow', () => {
@@ -527,14 +912,14 @@ describe('CommandsRow', () => {
 })
 
 describe('a reply with no words yet', () => {
-  it('says it is thinking, quietly, and stops once text streams in', () => {
+  it('says it is thinking with the working shimmer and no dot loader, and stops once text streams in', () => {
     renderMessage(assistantMessage(1, { text: '', streaming: true }))
     const thinking = document.querySelector('[data-slot="manager-thinking"]')!
     expect(thinking.textContent).toBe('Thinking…')
     expect(thinking.closest('[role="status"],[role="log"],[aria-live]')).toBeNull()
-    const dots = thinking.querySelectorAll('[aria-hidden="true"] > span')
-    expect(dots).toHaveLength(3)
-    for (const dot of dots) expect(dot.className.split(' ')).toEqual(expect.arrayContaining(['animate-pulse', 'motion-reduce:animate-none']))
+    const shimmer = thinking.querySelector('.shimmer.working-shimmer')
+    expect(shimmer?.textContent).toBe('Thinking')
+    expect(thinking.querySelectorAll('.animate-pulse')).toHaveLength(0)
     cleanup()
     renderMessage(assistantMessage(1, { text: 'Here', streaming: true }))
     expect(document.querySelector('[data-slot="manager-thinking"]')).toBeNull()
@@ -564,5 +949,84 @@ describe('light-theme contrast', () => {
     cleanup()
     renderMessage({ id: 'n', seq: 2, at: '2026-10-31T09:00:00Z', kind: 'notice', text: 'Turn limit reached' } as ManagerMessage)
     expect(screen.getByText('Turn limit reached').className).toContain('text-muted-foreground')
+  })
+})
+
+describe('supersededAskIds', () => {
+  const card = (seq: number, headers: string[], askAnswer?: string) => assistantMessage(seq, {
+    text: `Q${seq}`,
+    ask: { questions: headers.map((header) => ({ header, question: `${header}?`, options: [{ label: 'Yes' }] })) },
+    ...(askAnswer ? { askAnswer } : {}),
+  })
+
+  it('supersedes an older unanswered card a newer card re-asks, answered or not', () => {
+    const older = card(1, ['PR 2225'])
+    expect([...supersededAskIds([older, card(2, ['PR 2225'])])]).toEqual([older.id])
+    expect([...supersededAskIds([card(2, ['PR 2225'], 'Yes'), older])]).toEqual([older.id])
+  })
+
+  it('keeps a card open when a newer card shares only some of its headers', () => {
+    expect(supersededAskIds([card(1, ['Shell', 'Default']), card(2, ['Shell'])]).size).toBe(0)
+    expect(supersededAskIds([card(1, ['PR 100']), card(2, ['PR 200'])]).size).toBe(0)
+  })
+})
+
+describe('ManagerMessageRow — expired login (spec 2026-11-18-inline-account-reconnect)', () => {
+  const failed = (over = {}) => assistantMessage(4, { text: '', error: 'Sign in to Claude Code again', authFailure: { provider: 'claude', profileId: 'default' }, ...over })
+
+  it('draws the reconnect card instead of the red line', () => {
+    renderMessage(failed())
+    expect(screen.getByRole('group', { name: 'Claude Code · Default is signed out' }).textContent).toContain('This turn stopped before answering')
+    expect(document.querySelector('[data-slot="manager-error"]')).toBeNull()
+  })
+
+  it('an older failure on the same account is a quiet line', () => {
+    const client = new QueryClient()
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter><ManagerMessageRow message={failed()} origin={origin} onDecide={vi.fn()} authLive={false} /></MemoryRouter>
+      </QueryClientProvider>,
+    )
+    expect(screen.queryByRole('group')).toBeNull()
+    expect(screen.getByText(/Claude Code · Default was signed out here/)).toBeTruthy()
+  })
+
+  it('a reconnected turn says so quietly', () => {
+    renderMessage(assistantMessage(5, { text: '', error: 'Sign in to Claude Code again', reconnectedAt: '2026-11-18T10:51:00Z' }))
+    expect(screen.getByText(/Reconnected · resumed/)).toBeTruthy()
+    expect(document.querySelector('[data-slot="manager-error"]')).toBeNull()
+  })
+
+  it('a reconnected turn names the account it came back on', () => {
+    renderMessage(assistantMessage(6, { text: '', reconnectedAt: '2026-11-18T10:51:00Z', reconnectedFrom: { provider: 'claude', profileId: 'default' } }))
+    expect(screen.getByText(/Reconnected Claude Code · Default · resumed/)).toBeTruthy()
+  })
+})
+
+describe('the reply footnote (restored 2026-11-22)', () => {
+  const usage = { pp: 0.8, alonePp: 0.8, windows: ['Claude · default · 5-hour limit 10:00–15:00'] }
+  const renderWith = (message: ManagerMessage, planUsage?: typeof usage) => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
+    client.setQueryData(workspaceQueryKeys.projects, { projects: [], bootProject: 'alpha', projectsDir: '' })
+    return render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <ManagerMessageRow message={message} origin={origin} onDecide={vi.fn()} {...(planUsage ? { planUsage } : {})} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+  }
+
+  it('shows under a finished reply what it cost', () => {
+    renderWith(assistantMessage(3, { text: 'Merged.' }), usage)
+    expect(screen.getByText(/^This reply ≈ 0.8% of 5h/)).toBeTruthy()
+  })
+
+  it('waits for a streaming reply to finish, and shows nothing without a ledger entry', () => {
+    const { container } = renderWith(assistantMessage(4, { text: 'Work', streaming: true }), usage)
+    expect(container.querySelector('[data-slot="manager-reply-usage"]')).toBeNull()
+    cleanup()
+    renderWith(assistantMessage(5, { text: 'Done.' }))
+    expect(document.querySelector('[data-slot="manager-reply-usage"]')).toBeNull()
   })
 })

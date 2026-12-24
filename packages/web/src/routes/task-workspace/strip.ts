@@ -11,7 +11,8 @@ export type StripTab = ViewId | 'notes'
 
 /** The row's order: the views, with Notes placed before Preview (or Assets, or Terminal, or at
  *  the end) — main's numbering, so a tab's 1–9 key never changed under a reader. */
-export function stripTabs(views: readonly ViewId[]): StripTab[] {
+export function stripTabs(views: readonly ViewId[], notesTab = true): StripTab[] {
+  if (!notesTab) return [...views]
   const at = views.findIndex((view) => view === 'browser' || view === 'assets' || view === 'terminal')
   return at < 0 ? [...views, 'notes'] : [...views.slice(0, at), 'notes', ...views.slice(at)]
 }
@@ -58,8 +59,8 @@ export interface StripEntry {
   label: string
 }
 
-export function stripEntries(views: readonly ViewId[]): StripEntry[] {
-  return stripTabs(views).map((tab) =>
+export function stripEntries(views: readonly ViewId[], notesTab = true): StripEntry[] {
+  return stripTabs(views, notesTab).map((tab) =>
     tab === 'notes' ? { id: 'view:notes', label: 'Notes' } : { id: `view:${tab}`, label: viewLabel(tab) },
   )
 }

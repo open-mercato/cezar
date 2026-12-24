@@ -21,6 +21,7 @@ import { RUNNERS } from '@/routes/new-task-form'
 /** The mockup's `.chip` — defined once in `components/chip.tsx` (spec 2026-09-14-automations-redesign
  *  § Primitives) and re-exported here for the composer's existing importers. */
 import { chipChevron as chevron, chipClass } from '@/components/chip'
+import { useAddAccount } from '@/components/add-account/add-account-host'
 import { cn } from '@/lib/utils'
 
 export { chevron, chipClass }
@@ -47,12 +48,14 @@ export function PickerPill({
   status,
   searchPlaceholder,
   className,
+  action,
+  actions,
 }: {
   slot: string
   ariaLabel: string
   label: ReactNode
   value: string
-  options: ReadonlyArray<{ value: string; label: string; desc?: string }>
+  options: ReadonlyArray<{ value: string; label: string; desc?: string; disabled?: boolean }>
   onPick: (value: string) => void
   disabled?: boolean
   /** Display the resolved value without presenting a selector. */
@@ -66,6 +69,10 @@ export function PickerPill({
   searchPlaceholder?: string
   /** Extra trigger classes — the composer joins two pills into one `agent · model` chip. */
   className?: string
+  /** One command below the options (the runner pill's "Add account…", model pill's "Refresh models…"). */
+  action?: { label: string; slot: string; disabled?: boolean; onSelect: () => void } | undefined
+  /** Additional commands below the options, separated from the radio list (e.g. "Add an account…", "Manage agents…"). */
+  actions?: ReadonlyArray<{ label: string; slot: string; disabled?: boolean; onSelect: () => void }> | undefined
 }) {
   const [open, setOpen] = useState(false)
   const [search, setSearch] = useState('')
@@ -104,12 +111,12 @@ export function PickerPill({
       </span>
     )
   }
-  const renderOption = (option: { value: string; label: string; desc?: string }) => (
-    <DropdownMenuRadioItem key={option.value} value={option.value} className="gap-2.5">
+  const renderOption = (option: { value: string; label: string; desc?: string; disabled?: boolean }) => (
+    <DropdownMenuRadioItem key={option.value} value={option.value} disabled={option.disabled} className="gap-2.5">
       <span className="flex min-w-0 flex-col">
         <span className="text-label font-medium">{option.label}</span>
         {option.desc ? (
-          <span className="max-w-[calc(100vw-3rem)] whitespace-normal break-words text-meta text-muted-foreground md:max-w-96">
+          <span className="max-w-[calc(100vw-3rem)] whitespace-normal break-words text-meta text-muted-foreground in-data-[disabled]:text-foreground md:max-w-96">
             {option.desc}
           </span>
         ) : null}
@@ -172,7 +179,7 @@ export function PickerPill({
                   // Enter takes the top match of a typed filter.
                   event.preventDefault()
                   event.stopPropagation()
-                  const first = visibleOptions[0]
+                  const first = visibleOptions.find((option) => !option.disabled)
                   if (!first) return
                   onPick(first.value)
                   setOpen(false)
@@ -216,6 +223,27 @@ export function PickerPill({
             {status}
           </DropdownMenuItem>
         ) : null}
+        {action ? (
+          <DropdownMenuItem
+            data-action={action.slot}
+            disabled={action.disabled}
+            className="border-t border-border text-label"
+            onSelect={action.onSelect}
+          >
+            {action.label}
+          </DropdownMenuItem>
+        ) : null}
+        {actions?.map((item, idx) => (
+          <DropdownMenuItem
+            key={item.slot}
+            data-action={item.slot}
+            disabled={item.disabled}
+            className={cn(idx === 0 && !action && 'border-t border-border', 'text-label')}
+            onSelect={item.onSelect}
+          >
+            {item.label}
+          </DropdownMenuItem>
+        ))}
       </DropdownMenuContent>
     </DropdownMenu>
   )
@@ -266,6 +294,8 @@ export function RunnerPill({
   runners,
   value,
   onPick,
+  automatic = false,
+  onAutomatic,
   disabled = false,
   accounts = [],
   account = null,
@@ -276,6 +306,10 @@ export function RunnerPill({
   value: Runner
   /** `account` is `null` only while the repo's own choice is still the one in force. */
   onPick: (runner: Runner, account: string | null) => void
+  /** When `onAutomatic` is provided and `automatic` is true, neither runner nor account is pinned. */
+  automatic?: boolean
+  /** Offers an "Automatic" option that clears any explicit runner/account pin. */
+  onAutomatic?: () => void
   disabled?: boolean
   /** Every login for every runner, discovered accounts included. Empty = the zero-config host. */
   accounts?: readonly RunnerAccountChoice[]
@@ -286,7 +320,9 @@ export function RunnerPill({
   className?: string
 }) {
   const available = RUNNERS.filter((r) => runners.includes(r.id))
-  const options = available.flatMap((runner) => {
+  const addAccount = useAddAccount()
+  const addFor = addAccount?.capable.includes(value) ? value : available.find((runner) => addAccount?.capable.includes(runner.id))?.id
+  const runnerOptions = available.flatMap((runner) => {
     const logins = accounts.filter((entry) => entry.provider === runner.id)
     // One login is not a choice, so it does not become a row of its own — the agent is the row.
     if (logins.length < 2) return [{ value: choiceValue(runner.id, null), label: runner.id, desc: runner.desc }]
@@ -297,15 +333,20 @@ export function RunnerPill({
       desc: login.configDir,
     }))
   })
+  const options = onAutomatic
+    ? [{ value: '', label: 'Automatic', desc: 'Follow workspace agent routing (or project default)' }, ...runnerOptions]
+    : runnerOptions
 
-  // What is selected right now: the override if the user made one, else whatever the repo resolves
-  // to, else the discovered account. Falls back to the plain runner row for an agent with one login
-  // — and for an override naming an account that has since been deleted, which must not leave the
-  // pill pointing at nothing.
+  // What is selected right now: "Automatic" when unpinned on a surface that supports it, else the
+  // override if the user made one, else whatever the repo resolves to, else the discovered account.
+  // Falls back to the plain runner row for an agent with one login — and for an override naming an
+  // account that has since been deleted, which must not leave the pill pointing at nothing.
   const selected = account ?? repoAccount?.[value] ?? DEFAULT_AGENT_ACCOUNT_ID
-  const value_ = options.some((option) => option.value === choiceValue(value, selected))
-    ? choiceValue(value, selected)
-    : choiceValue(value, null)
+  const value_ = onAutomatic && automatic
+    ? ''
+    : options.some((option) => option.value === choiceValue(value, selected))
+      ? choiceValue(value, selected)
+      : choiceValue(value, null)
 
   return (
     <PickerPill
@@ -316,10 +357,20 @@ export function RunnerPill({
       disabled={disabled}
       className={className}
       onPick={(next) => {
+        if (next === '' && onAutomatic) {
+          onAutomatic()
+          return
+        }
         const [runner, picked] = next.split(':')
         onPick(runner as Runner, picked ?? null)
       }}
       options={options}
+      // A new login is selected here once it signs in (spec 2026-11-24-add-account-in-cockpit).
+      action={addAccount && addFor ? {
+        label: 'Add account…',
+        slot: 'runner-pill-add-account',
+        onSelect: () => addAccount.open({ provider: addFor, onAdded: (profile) => onPick(profile.provider as Runner, profile.id) }),
+      } : undefined}
     />
   )
 }

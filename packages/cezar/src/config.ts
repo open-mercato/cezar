@@ -1,9 +1,9 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
-import { perRunner } from '@open-mercato/cezar-contract';
+import { DEFAULT_TASK_FINISH, perRunner, taskFinishSchema, type TaskFinish } from '@open-mercato/cezar-contract';
 import { worktreeLifecycleConfigSchema } from '@open-mercato/cezar-contract';
-import { loadWorkspaceConfig, type WorkspaceConfig } from './workspace/config.ts';
+import { DEFAULT_ARCHIVED_TASK_DELETE_DAYS, DEFAULT_WORKTREE_IDLE_DAYS, DEFAULT_WORKTREE_REMOVE_GRACE_HOURS, loadWorkspaceConfig, type WorkspaceConfig } from './workspace/config.ts';
 import { RUNNER_IDS } from './core/agent-runner.ts';
 
 /**
@@ -46,6 +46,15 @@ export const configSchema = z.object({
    * bad value degrades to the default instead of discarding the rest.
    */
   worktreeRetention: worktreeRetentionSchema.default(DEFAULT_WORKTREE_RETENTION).catch(DEFAULT_WORKTREE_RETENTION),
+  /** Age retention: reclaim a non-active task's worktree after N days without activity (branch
+   *  kept); 0 = off. Absent = the workspace's `resources.worktreeIdleDaysDefault` (7). */
+  worktreeIdleDays: z.number().int().min(0).max(365).optional().catch(undefined),
+  /** Delete archived tasks after N days; 0 = never. Absent = the workspace's
+   *  `resources.archivedTaskDeleteDaysDefault` (90). */
+  archivedTaskDeleteDays: z.number().int().min(0).max(3650).optional().catch(undefined),
+  /** "When a task finishes" (spec 2026-12-11-chat-first-task-view §3). Absent = the workspace's
+   *  `resources.taskFinishDefault` (`stop`). */
+  taskFinish: taskFinishSchema.optional().catch(undefined),
   /**
    * Per-task memory ceiling in MiB (whole process tree). When a running task's
    * RSS crosses this the engine pauses it with a warning and lets the queue
@@ -122,14 +131,7 @@ export const configSchema = z.object({
    * `true` means auto; anything else is no opinion, and the writers delete the
    * key rather than storing `false`.
    */
-  defaultModelsAuto: z
-    .object({
-      claude: z.boolean().optional(),
-      codex: z.boolean().optional(),
-      opencode: z.boolean().optional(),
-      pi: z.boolean().optional(),
-      omp: z.boolean().optional(),
-    })
+  defaultModelsAuto: perRunner(z.boolean().optional())
     .optional()
     .catch(undefined),
   /**
@@ -302,4 +304,41 @@ export async function resolveWorktreeRetention(repoRoot: string): Promise<number
   if (own !== undefined) return own;
   const workspace = await loadWorkspaceConfig().catch(() => null);
   return workspace?.resources.worktreeRetentionDefault ?? DEFAULT_WORKTREE_RETENTION;
+}
+
+/**
+ * Effective age retention in days for a repo, same precedence as `resolveWorktreeRetention`: the
+ * repo's own `worktreeIdleDays`, else the workspace's `resources.worktreeIdleDaysDefault`, else 7.
+ * 0 = off.
+ */
+export async function resolveWorktreeIdleDays(repoRoot: string): Promise<number> {
+  const own = (await loadConfig(repoRoot).catch(() => null))?.worktreeIdleDays;
+  if (own !== undefined) return own;
+  const workspace = await loadWorkspaceConfig().catch(() => null);
+  return workspace?.resources.worktreeIdleDaysDefault ?? DEFAULT_WORKTREE_IDLE_DAYS;
+}
+
+/** How long (ms) a task's worktree waits after the task ends before automatic removal: the
+ *  workspace's `resources.worktreeRemoveGraceHours` (default 24; 0 = immediate). */
+export async function resolveWorktreeRemoveGraceMs(): Promise<number> {
+  const workspace = await loadWorkspaceConfig().catch(() => null);
+  return (workspace?.resources.worktreeRemoveGraceHours ?? DEFAULT_WORKTREE_REMOVE_GRACE_HOURS) * 3_600_000;
+}
+
+/** Effective archived-task lifetime in days for a repo (0 = never), same precedence as
+ *  `resolveWorktreeIdleDays`. */
+export async function resolveArchivedTaskDeleteDays(repoRoot: string): Promise<number> {
+  const own = (await loadConfig(repoRoot).catch(() => null))?.archivedTaskDeleteDays;
+  if (own !== undefined) return own;
+  const workspace = await loadWorkspaceConfig().catch(() => null);
+  return workspace?.resources.archivedTaskDeleteDaysDefault ?? DEFAULT_ARCHIVED_TASK_DELETE_DAYS;
+}
+
+/** Effective "When a task finishes" for a repo, same precedence as `resolveWorktreeIdleDays`;
+ *  any read failure is `stop`, today's behaviour. */
+export async function resolveTaskFinish(repoRoot: string): Promise<TaskFinish> {
+  const own = (await loadConfig(repoRoot).catch(() => null))?.taskFinish;
+  if (own !== undefined) return own;
+  const workspace = await loadWorkspaceConfig().catch(() => null);
+  return workspace?.resources.taskFinishDefault ?? DEFAULT_TASK_FINISH;
 }

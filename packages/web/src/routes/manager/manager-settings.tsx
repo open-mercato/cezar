@@ -1,5 +1,5 @@
-import { BellIcon, BotIcon, ClockIcon, MessageSquareTextIcon, OctagonXIcon, PlugIcon, PlusIcon, RefreshCwIcon, ReplyIcon, SettingsIcon, TerminalIcon, Trash2Icon, UserRoundIcon } from 'lucide-react'
-import { useCallback, useImperativeHandle, useRef, useState, type ReactNode, type Ref } from 'react'
+import { BellIcon, BotIcon, BrainIcon, ClockIcon, MessageSquareTextIcon, OctagonXIcon, PlugIcon, PlusIcon, RefreshCwIcon, ReplyIcon, SettingsIcon, TerminalIcon, Trash2Icon, UserRoundIcon } from 'lucide-react'
+import { useCallback, useImperativeHandle, useMemo, useRef, useState, type ReactNode, type Ref } from 'react'
 
 import { checkManager, useDeleteManager, useUpdateManager } from '@/api/managers'
 import {
@@ -16,6 +16,8 @@ import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/switch'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { IntegerStepper } from '@/components/integer-stepper'
+import { ScheduleEditor } from '@/components/schedule-editor'
+import { DEFAULT_BUILDER_SCHEDULE, fallbackEveryMinutes, scheduleForInterval } from '@/lib/schedule-builder'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
@@ -25,15 +27,18 @@ import { enterInsertsNewline } from '@/lib/enter-key'
 import { cn } from '@/lib/utils'
 import { toast } from '@/components/ui/toaster'
 import { ManagerAvatar, PERSONA_CHOICES } from './manager-avatar'
-import { MANAGER_QUICK_PROMPTS_MAX, type ManagerMascot, type ManagerQuickPrompt, type ManagerSummary, type UpdateManagerInput } from '@open-mercato/cezar-api-client'
+import { MANAGER_QUICK_PROMPTS_MAX, scheduleTimingIssue, type ManagerMascot, type ManagerQuickPrompt, type ManagerSummary, type UpdateManagerInput } from '@open-mercato/cezar-api-client'
 
 import { MascotPicker } from './mascot-picker'
 
 import { SheetContent } from './manager-approval'
 import { ConnectorsDialog } from './manager-connectors'
+import { MemoryDialog } from './manager-memory'
 import { ShellAccessDialog } from './manager-shell-access'
 import { PICKER_TRIGGER, RefreshPicker, ProjectsPicker, type ManagerPatch } from './manager-pickers'
 import { ManagerAgentDialog } from './manager-agent-dialog'
+import { activityMenuLabel, useManagerActivityActions } from './manager-activity'
+import { isInactive, jobCadenceLabel } from '@/lib/managers'
 
 const errorMessage = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
@@ -42,11 +47,62 @@ type JobDraft = NonNullable<UpdateManagerInput['jobs']>[number]
 /** Header and footer stay put while the body scrolls: on a phone Save must not sit below a long form. */
 const SCROLLING_DIALOG = 'grid max-h-[85dvh] grid-rows-[auto_minmax(0,1fr)_auto]'
 
-const newJob = (): JobDraft => ({ name: '', prompt: '', everyMinutes: 60, enabled: true })
+/** A new job starts on the Builder's opening schedule: every day at 09:00. */
+const newJob = (): JobDraft => ({ name: '', prompt: '', everyMinutes: 1440, schedules: [{ ...DEFAULT_BUILDER_SCHEDULE }], enabled: true })
 
-/** A saved prompt must name itself and say something; `everyMinutes` is the contract's range. */
-export function jobIsValid(job: JobDraft): boolean {
-  return job.name.trim() !== '' && job.prompt.trim() !== '' && Number.isInteger(job.everyMinutes) && job.everyMinutes >= 5 && job.everyMinutes <= 10_080
+function jobScheduleIsValid(schedules: JobDraft['schedules'], timeZone: string): boolean {
+  if (!schedules?.length) return true
+  return !schedules.some((schedule) => schedule.type === 'once') && scheduleTimingIssue({ schedules }, timeZone) === null
+}
+
+/** A saved prompt must name itself and say something; `everyMinutes` is the contract's range; a schedule must be runnable. */
+export function jobIsValid(job: JobDraft, scheduleValid?: boolean): boolean {
+  if (job.name.trim() === '' || job.prompt.trim() === '') return false
+  if (!Number.isInteger(job.everyMinutes) || job.everyMinutes < 5 || job.everyMinutes > 10_080) return false
+  return scheduleValid ?? jobScheduleIsValid(job.schedules, job.timeZone ?? machineZone())
+}
+
+const machineZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
+
+/**
+ * A job's "when": an interval counted from its last run, or a wall-clock schedule in the Builder
+ * (spec 2026-12-15-cron-schedules). Either one switches to the other.
+ */
+function JobWhen({ job, onChange }: { job: JobDraft; onChange: (next: Partial<JobDraft>) => void }) {
+  const [open, setOpen] = useState(() => !job.id)
+  if (!job.schedules?.length) {
+    return (
+      <span data-slot="manager-job-interval" className="flex flex-wrap items-center gap-2 text-label text-muted-foreground">
+        Every
+        <IntegerStepper
+          aria-label="Job interval in minutes"
+          value={job.everyMinutes}
+          min={5}
+          max={10_080}
+          onCommit={(next) => onChange({ everyMinutes: next ?? 5 })}
+        />
+        minutes, counted from its last run.
+        <Button type="button" variant="outline" size="sm" onClick={() => { onChange({ schedules: scheduleForInterval(job.everyMinutes) }); setOpen(true) }}>Set a schedule</Button>
+      </span>
+    )
+  }
+  if (!open) {
+    return (
+      <p data-slot="manager-job-when" className="m-0 flex flex-wrap items-center gap-2 text-label text-muted-foreground">
+        {jobCadenceLabel(job).replace(/^./, (c) => c.toUpperCase())}
+        <Button type="button" variant="ghost" size="sm" onClick={() => setOpen(true)}>Change</Button>
+      </p>
+    )
+  }
+  return (
+    <ScheduleEditor
+      allowOnce={false}
+      machineTimeZone={machineZone()}
+      value={{ schedules: job.schedules, ...(job.timeZone ? { timeZone: job.timeZone } : {}) }}
+      onUseInterval={() => onChange({ schedules: undefined, timeZone: undefined })}
+      onChange={(value) => onChange({ schedules: value.schedules, timeZone: value.timeZone, everyMinutes: fallbackEveryMinutes(value.schedules) })}
+    />
+  )
 }
 
 export function JobsDialog({
@@ -63,8 +119,14 @@ export function JobsDialog({
   onCloseAutoFocus?: (event: Event) => void
 }) {
   const [jobs, setJobs] = useState<JobDraft[]>(() =>
-    manager.jobs.map(({ id, name, prompt, everyMinutes, enabled }) => ({ id, name, prompt, everyMinutes, enabled })))
+    manager.jobs.map(({ id, name, prompt, everyMinutes, schedules, timeZone, enabled }) => ({ id, name, prompt, everyMinutes, ...(schedules?.length ? { schedules } : {}), ...(timeZone ? { timeZone } : {}), enabled })))
   const [saving, setSaving] = useState(false)
+  const fallbackZone = machineZone()
+  const timingKey = JSON.stringify(jobs.map(({ schedules, timeZone }) => [schedules, timeZone]))
+  const validSchedules = useMemo(
+    () => jobs.map(({ schedules, timeZone }) => jobScheduleIsValid(schedules, timeZone ?? fallbackZone)),
+    [timingKey, fallbackZone], // eslint-disable-line react-hooks/exhaustive-deps
+  )
   const patch = (index: number, next: Partial<JobDraft>) =>
     setJobs((current) => current.map((job, at) => (at === index ? { ...job, ...next } : job)))
   const save = () => {
@@ -116,17 +178,7 @@ export function JobsDialog({
                 value={job.prompt}
                 onChange={(event) => patch(index, { prompt: event.target.value })}
               />
-              <span className="flex items-center gap-2 text-label text-muted-foreground">
-                Every
-                <IntegerStepper
-                  aria-label="Job interval in minutes"
-                  value={job.everyMinutes}
-                  min={5}
-                  max={10_080}
-                  onCommit={(next) => patch(index, { everyMinutes: next ?? 5 })}
-                />
-                minutes
-              </span>
+              <JobWhen job={job} onChange={(next) => patch(index, next)} />
             </fieldset>
           ))}
           <Button
@@ -143,7 +195,7 @@ export function JobsDialog({
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
-          <Button disabled={saving || !jobs.every(jobIsValid)} onClick={save}>Save jobs</Button>
+          <Button disabled={saving || !jobs.every((job, index) => jobIsValid(job, validSchedules[index]))} onClick={save}>Save jobs</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
@@ -314,12 +366,14 @@ export function PersonaDialog({
 }
 
 /** A menu action, drawn like the picker rows above it: one icon column, one weight. */
-function MenuRow({ icon, danger, onClick, children }: { icon: ReactNode; danger?: boolean; onClick: () => void; children: ReactNode }) {
+function MenuRow({ icon, danger, disabled, title, slot, onClick, children }: { icon: ReactNode; danger?: boolean; disabled?: boolean; title?: string; slot?: string; onClick: () => void; children: ReactNode }) {
   return (
     <button
       type="button"
-      data-slot="manager-menu-row"
-      className={cn(PICKER_TRIGGER, 'w-full [&>svg]:size-3.5 [&>svg]:shrink-0', danger && 'text-danger hover:text-danger')}
+      data-slot={slot ?? 'manager-menu-row'}
+      disabled={disabled}
+      title={title}
+      className={cn(PICKER_TRIGGER, 'w-full [&>svg]:size-3.5 [&>svg]:shrink-0 disabled:opacity-50', danger && 'text-danger hover:text-danger')}
       onClick={onClick}
     >
       {icon}
@@ -342,13 +396,17 @@ export function useCheckNow(managerId: string): () => void {
 export interface ManagerSettingsHandle {
   openAccount: () => void
   openJobs: () => void
+  /** The (i) popover's "Agent settings": the Manager agent dialog. */
+  openAgent: () => void
+  /** A sidebar row's Settings…: the gear menu itself. */
+  openMenu: () => void
 }
 
 /** The gear groups agent choices in one dialog beside the manager's other settings. */
 export function ManagerSettings({ manager, onPatch, ref }: { manager: ManagerSummary; onPatch: (patch: ManagerPatch) => void; ref?: Ref<ManagerSettingsHandle> }) {
   const update = useUpdateManager(manager.id)
   const remove = useDeleteManager(manager.id)
-  const [dialog, setDialog] = useState<'agent' | 'rename' | 'jobs' | 'connectors' | 'shell' | 'prompts' | 'delete' | null>(null)
+  const [dialog, setDialog] = useState<'agent' | 'rename' | 'jobs' | 'connectors' | 'memory' | 'shell' | 'prompts' | 'delete' | null>(null)
   const [menuOpen, setMenuOpen] = useState(false)
   const connectorCount = Object.values(manager.connectors ?? {}).filter((grant) => grant.level !== 'off').length
   const trigger = useRef<HTMLButtonElement>(null)
@@ -360,8 +418,10 @@ export function ManagerSettings({ manager, onPatch, ref }: { manager: ManagerSum
       setDialog('agent')
     },
     openJobs: () => { setMenuOpen(false); setDialog('jobs') },
+    openAgent: () => { setFocusAccount(false); setMenuOpen(false); setDialog('agent') },
+    openMenu: () => setMenuOpen(true),
   }), [])
-  const openDialog = (next: 'agent' | 'rename' | 'jobs' | 'connectors' | 'shell' | 'prompts' | 'delete') => {
+  const openDialog = (next: 'agent' | 'rename' | 'jobs' | 'connectors' | 'memory' | 'shell' | 'prompts' | 'delete') => {
     setFocusAccount(false)
     setMenuOpen(false)
     setDialog(next)
@@ -375,6 +435,9 @@ export function ManagerSettings({ manager, onPatch, ref }: { manager: ManagerSum
     if (!open) setDialog(null)
   }
   const checkNow = useCheckNow(manager.id)
+  const activity = useManagerActivityActions(returnFocus)
+  const inactive = isInactive(manager)
+  const { label: activityLabel, Icon: ActivityIcon } = activityMenuLabel(manager)
   const confirmDelete = () => {
     remove.mutate(undefined, {
       onError: (error) => toast(errorMessage(error), { tone: 'danger' }),
@@ -412,9 +475,9 @@ export function ManagerSettings({ manager, onPatch, ref }: { manager: ManagerSum
           </label>
           <label className="flex min-h-8 w-full items-center gap-1.5 px-1.5 text-sm text-muted-foreground pointer-coarse:min-h-11">
             <OctagonXIcon aria-hidden="true" className="size-3.5 shrink-0" />
-            <span className="flex-1" title="Let it cancel tasks it did not start, in its write projects">Cancel any task</span>
+            <span className="flex-1" title="Let it cancel or switch the agent of tasks it did not start in its write projects. A switch can move work to another vendor or use another account’s quota.">Cancel or switch any task</span>
             <Switch
-              aria-label="Cancel any task"
+              aria-label="Cancel or switch any task"
               checked={manager.cancelAnyTask === true}
               onCheckedChange={(cancelAnyTask) => update.mutate({ cancelAnyTask })}
             />
@@ -427,13 +490,24 @@ export function ManagerSettings({ manager, onPatch, ref }: { manager: ManagerSum
           <MenuRow icon={<PlugIcon aria-hidden="true" />} onClick={() => openDialog('connectors')}>
             Connectors{connectorCount > 0 ? ` (${connectorCount})` : ''}…
           </MenuRow>
+          <MenuRow icon={<BrainIcon aria-hidden="true" />} onClick={() => openDialog('memory')}>Memory…</MenuRow>
           <MenuRow icon={<TerminalIcon aria-hidden="true" />} onClick={() => openDialog('shell')}>
             Shell access{manager.bashDenials?.length ? ` (${manager.bashDenials.length} refused)` : ''}…
           </MenuRow>
           <MenuRow icon={<MessageSquareTextIcon aria-hidden="true" />} onClick={() => openDialog('prompts')}>
             Prompt buttons{manager.quickPrompts?.length ? ` (${manager.quickPrompts.length})` : ''}…
           </MenuRow>
-          <MenuRow icon={<RefreshCwIcon aria-hidden="true" />} onClick={checkNow}>Check now</MenuRow>
+          <MenuRow icon={<RefreshCwIcon aria-hidden="true" />} disabled={inactive} {...(inactive ? { title: 'Reactivate to check' } : {})} onClick={checkNow}>Check now</MenuRow>
+          <MenuRow
+            slot="manager-menu-activity"
+            icon={<ActivityIcon aria-hidden="true" />}
+            onClick={() => {
+              setMenuOpen(false)
+              void activity.toggle(manager)
+            }}
+          >
+            {activityLabel}
+          </MenuRow>
           <MenuRow icon={<Trash2Icon aria-hidden="true" />} danger onClick={() => openDialog('delete')}>Delete…</MenuRow>
           {manager.costUsd > 0 ? (
             <p className="px-1.5 pt-1 text-meta text-muted-foreground">Spent ${manager.costUsd.toFixed(2)}</p>
@@ -450,12 +524,14 @@ export function ManagerSettings({ manager, onPatch, ref }: { manager: ManagerSum
       {dialog === 'connectors' ? (
         <ConnectorsDialog manager={manager} open onOpenChange={closeDialog} onCloseAutoFocus={returnFocus} onSave={(connectors) => update.mutateAsync({ connectors })} />
       ) : null}
+      {dialog === 'memory' ? <MemoryDialog manager={manager} open onOpenChange={closeDialog} onCloseAutoFocus={returnFocus} /> : null}
       {dialog === 'shell' ? (
         <ShellAccessDialog manager={manager} open onOpenChange={closeDialog} onCloseAutoFocus={returnFocus} onUpdate={(patch) => update.mutateAsync(patch)} />
       ) : null}
       {dialog === 'prompts' ? (
         <QuickPromptsDialog manager={manager} open onOpenChange={closeDialog} onCloseAutoFocus={returnFocus} onSave={(quickPrompts) => update.mutateAsync({ quickPrompts })} />
       ) : null}
+      {activity.dialog}
       <AlertDialog open={dialog === 'delete'} onOpenChange={closeDialog}>
         <AlertDialogContent onCloseAutoFocus={returnFocus}>
           <AlertDialogHeader>

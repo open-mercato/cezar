@@ -1,11 +1,13 @@
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { RunStore } from '../runs/store.ts';
+import { handoffPath } from '../handoff.ts';
 import type { RunManager } from '../workflows/run.ts';
 import { apiRequest } from './loopback-request.testkit.ts';
 import { createApp } from './server.ts';
+import { buildPrBody } from './forge/github.ts';
 
 /** GET /runs leaves out `workflowDef` (~1.3 MB per run); `?full=1` and GET /runs/:id keep it. */
 describe('GET /runs omits workflowDef', () => {
@@ -41,5 +43,36 @@ describe('GET /runs omits workflowDef', () => {
     const run = ((await get('/api/v1/runs?full=1')) as Array<Record<string, unknown>>)[0]!;
     expect(run.workflowDef).toBeDefined();
     expect(((await get(`/api/v1/runs/${id}`)) as Record<string, unknown>).workflowDef).toBeDefined();
+  });
+
+  it('keeps the raw resume handle for recovery and returns a stable alias from list and detail', async () => {
+    const raw = 'thread-synthetic-handle-7';
+    store.addStep(id, { id: 'step', name: 'Work', kind: 'agent' });
+    store.registerManagedRunSecret(id, 'synthetic-handle');
+    store.updateStep(id, 'step', { sessionId: raw });
+    const detail = await get(`/api/v1/runs/${id}`) as { steps: Array<{ sessionId: string; sessionIdProjected: true }> };
+    expect(detail.steps[0]).toMatchObject({ sessionIdProjected: true });
+    const publicId = detail.steps[0]?.sessionId;
+    expect(publicId).toBeTruthy();
+    expect(JSON.stringify(detail)).not.toContain('synthetic-handle');
+    store.flush();
+    store = RunStore.open(store.getDataDir());
+    expect(store.getRun(id)?.steps[0]?.sessionId).toBe(raw);
+    expect(await get('/api/v1/runs')).toMatchObject([{ steps: [{ sessionId: publicId, sessionIdProjected: true }] }]);
+  });
+
+  it('redacts legacy journal text in the handoff API, variants and constructed PR body', async () => {
+    const key = 'synthetic-journal-key';
+    store.registerManagedRunSecret(id, key);
+    store.updateRun(id, { groupId: 'variants' });
+    writeFileSync(handoffPath(store.getDataDir(), id), `## Goal\n\nWork\n\n## Progress log\n\n- Checked ${key}\n`);
+    const app = createApp({ repoRoot, store, manager: {} as RunManager, version: '0.0.0-test' });
+    const handoff = await apiRequest(app, `/api/v1/runs/${id}/handoff`);
+    expect(await handoff.text()).toContain('Checked [REDACTED]');
+    const group = await get('/api/v1/groups/variants');
+    expect(group).toMatchObject({ runs: [{ handoffExcerpt: '- Checked [REDACTED]' }] });
+    const body = buildPrBody(store.readPublishedHandoff(id), 'Work');
+    expect(body).toContain('Checked [REDACTED]');
+    expect(body).not.toContain(key);
   });
 });

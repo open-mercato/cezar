@@ -26,7 +26,7 @@ describe('diskHealth', () => {
     const probe = () => ({ freeBytes: 3000 * MIB, totalBytes: 500 * GIB });
     const sizer = vi.fn(async () => 7 * GIB);
     expect(diskHealth('/repo', probe, sizer).disk).toEqual({ freeBytes: 3000 * MIB, totalBytes: 500 * GIB, level: 'low' });
-    expect(sizer).toHaveBeenCalledWith(expect.stringMatching(/\.ai[\\/]cezar[\\/]worktrees$/));
+    expect(sizer).toHaveBeenCalledWith(expect.stringMatching(/\.ai[\\/]cezar[\\/]worktrees$/), expect.any(Function));
     await vi.waitFor(() => expect(diskHealth('/repo', probe, sizer).disk?.worktreesBytes).toBe(7 * GIB));
   });
 
@@ -45,6 +45,23 @@ describe('diskHealth', () => {
   it('marks the spawn floor as critical, and the payload satisfies the contract', () => {
     const health = diskHealth('/repo', () => ({ freeBytes: 0.5 * GIB, totalBytes: 500 * GIB }), async () => null);
     expect(health.disk?.level).toBe('critical');
+    expect(healthResponseSchema.shape.disk.parse(health.disk)).toEqual(health.disk);
+  });
+
+  it('carries the disk guard warning and its every-project total, even while the level is ok', () => {
+    const sizer = vi.fn(async () => GIB);
+    const health = diskHealth('/repo', () => ({ freeBytes: 40 * GIB, totalBytes: 500 * GIB }), sizer, {
+      warning: 'Disk almost full — 21.0 GB in task worktrees',
+      worktreesBytes: 2100 * 100 * MIB + 1234,
+    });
+    expect(health.disk).toEqual({
+      freeBytes: 40 * GIB,
+      totalBytes: 500 * GIB,
+      level: 'ok',
+      worktreesBytes: 2100 * 100 * MIB,
+      guardWarning: 'Disk almost full — 21.0 GB in task worktrees',
+    });
+    expect(sizer).not.toHaveBeenCalled();
     expect(healthResponseSchema.shape.disk.parse(health.disk)).toEqual(health.disk);
   });
 });

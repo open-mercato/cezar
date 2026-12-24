@@ -1,15 +1,13 @@
 import { useMemo } from 'react'
 
+import { forgeTerms } from '@open-mercato/cezar-api-client'
 import type { BackendCheck, ForgeInfo, HealthResponse, ProjectsResponse } from '@open-mercato/cezar-api-client'
 import { useHealth, useProjects } from '@/api/queries'
 import { useActiveProjectId } from '@/lib/project-router'
 
-/** The host CLI health probes for each forge kind. A `Record` so a new kind (GitLab via `glab`,
- *  #847 / #1226) fails the typecheck until it names its own CLI instead of inheriting `gh`'s. */
-const FORGE_CLI: Record<ForgeInfo['kind'], BackendCheck['name']> = { github: 'gh' }
-
+/** The host CLI health probes for each forge kind. A kind this build does not know has none. */
 export function cliFor(kind: ForgeInfo['kind']): BackendCheck['name'] | undefined {
-  return FORGE_CLI[kind]
+  return forgeTerms(kind)?.cli
 }
 
 /** Shown for a non-boot project while the host check for its forge's CLI fails. */

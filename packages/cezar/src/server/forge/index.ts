@@ -1,8 +1,11 @@
+import { repoWebUrl } from '@open-mercato/cezar-contract';
 import { parseRemote } from '../../git-remotes.ts';
 import { isGithubHost } from '../../github-hosts.ts';
 import type { RepoInfo } from '../git.ts';
-import { createGithubDriver } from './github.ts';
-import type { ForgeDriver, ForgeKind } from './types.ts';
+import { createGithubDriver, createGithubReads } from './github.ts';
+import { createGithubTasks } from './github-tasks.ts';
+import { createGithubReviews, createGithubStatuses } from './github-statuses.ts';
+import type { ForgeDriver, ForgeKind, ForgeReads, ForgeReviews, ForgeStatuses, ForgeTasks } from './types.ts';
 
 /**
  * Forge resolution (cockpit-ui redesign spec §"Forge-driver seam"): map the
@@ -43,18 +46,51 @@ export function forgeKindOfRemote(remote: string | undefined): ForgeKind | null 
 export function forgeWebRoot(remote: string | undefined): string | null {
   const parsed = remote ? parseRemote(remote) : null;
   if (!parsed || !forgeKindOfHost(parsed.host)) return null;
-  return `https://${parsed.host}/${parsed.owner}/${parsed.repo}`;
+  return repoWebUrl(parsed);
 }
 
 /** Remote host → driver | null. GitLab lands here later as one more case. */
-export function resolveForge(repoInfo: RepoInfo | null): ForgeDriver | null {
+export function resolveForge(repoInfo: RepoInfo | null, mergeLiveInTrial = false): ForgeDriver | null {
   if (!repoInfo?.remote) return null;
   const parsed = parseRemote(repoInfo.remote);
   if (!parsed) return null;
   if (forgeKindOfHost(parsed.host) === 'github') {
-    return createGithubDriver(repoInfo.root, { host: parsed.host, owner: parsed.owner, repo: parsed.repo });
+    return createGithubDriver(repoInfo.root, { host: parsed.host, owner: parsed.owner, repo: parsed.repo }, mergeLiveInTrial);
   }
   return null;
 }
 
-export type { ForgeDriver, ForgeAvailability, ForgeItem, ForgeKind, ForgePrStatus, ForgeRefKind } from './types.ts';
+/**
+ * The reads for a project's root. Always GitHub today, whatever the remote says: `gh` picks the
+ * repository itself and explains in the payload why it could not. A project's own code-host
+ * setting will choose here.
+ */
+export function forgeReads(repoRoot: string): ForgeReads {
+  return createGithubReads(repoRoot);
+}
+
+/** What a task and its watches do with a pull request. Same choice as `forgeReads`. */
+export function forgeTasks(repoRoot: string): ForgeTasks {
+  return createGithubTasks(repoRoot);
+}
+
+/** The pull request states goals and cards share. Same choice as `forgeReads`. */
+export function forgeStatuses(repoRoot: string): ForgeStatuses {
+  return createGithubStatuses(repoRoot);
+}
+
+/** Review threads and comments. Same choice as `forgeReads`. */
+export function forgeReviews(repoRoot: string): ForgeReviews {
+  return createGithubReviews(repoRoot);
+}
+
+/** The dry-run catalog answers without a remote, so its merge panel needs a driver without one. */
+export function dryRunForge(repoRoot: string): ForgeDriver {
+  return createGithubDriver(repoRoot, { host: 'github.com', owner: 'mock', repo: 'repo' });
+}
+
+export { ForgePrNotFoundError } from './types.ts';
+export {
+  forgetGithubListCache as forgetForgeListCache, GH_REF_STATUS_MAX as FORGE_REF_STATUS_MAX, githubReadsMocked as forgeReadsMocked, refNumberFromUrl,
+} from './github.ts';
+export type { ForgeReads, ForgeTasks, ForgeStatuses, ForgeReviews, ForgePrRef, ForgeDriver, ForgeAvailability, ForgeItem, ForgeKind, ForgePrStatus, ForgeRefKind } from './types.ts';

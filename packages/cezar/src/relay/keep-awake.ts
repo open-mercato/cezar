@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn } from '../core/process-launch.ts';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { RelayKeepAwake } from '@open-mercato/cezar-contract';

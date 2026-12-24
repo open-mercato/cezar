@@ -9,6 +9,10 @@ import { queryKeys, workspaceQueryKeys } from '@/api/queries'
 import type { RunRecord, RunStatus, WorkspaceUiState } from '@open-mercato/cezar-api-client'
 import { RunNotifications } from './run-notifications'
 
+/** A sign-in park: the wait that still needs the user (a turn-end park is off, `isOffPark`). */
+const SIGN_IN = { kind: 'auth' as const, provider: 'claude' as const, profileId: 'main', at: '2026-07-14T05:00:00.000Z' }
+
+
 /**
  * The notification trigger's wiring (R6 Step 1.7): cache observation → Notification.
  *
@@ -116,17 +120,17 @@ describe('RunNotifications', () => {
     expect(constructed[0]?.closed).toBe(true)
   })
 
-  it('notifies when a run enters waiting while the tab is hidden', () => {
+  it('notifies when a run enters a sign-in wait while the tab is hidden', () => {
     const constructed = stubNotification('granted')
     hideTab()
     const { patch } = mount({ notifications: { enabled: true } }, [run({ status: 'running' })])
 
-    patch([run({ status: 'waiting' })])
+    patch([run({ status: 'waiting', parked: SIGN_IN })])
 
     expect(constructed).toEqual([
       {
         title: 'Normalize the agent-event protocol',
-        options: { body: 'Task needs you', tag: 'cezar-run-r1' },
+        options: { body: 'Task sign-in needed', tag: 'cezar-run-r1' },
       },
     ])
   })
@@ -150,7 +154,7 @@ describe('RunNotifications', () => {
   it('the seeded list never notifies — a run already waiting at mount is the dot’s job', () => {
     const constructed = stubNotification('granted')
     hideTab()
-    mount({ notifications: { enabled: true } }, [run({ status: 'waiting' })])
+    mount({ notifications: { enabled: true } }, [run({ status: 'waiting', parked: SIGN_IN })])
     expect(constructed).toEqual([])
   })
 
@@ -159,7 +163,7 @@ describe('RunNotifications', () => {
     hideTab()
     for (const uiState of [{}, { notifications: { enabled: false } }] as WorkspaceUiState[]) {
       const { patch } = mount(uiState, [run({ status: 'running' })])
-      patch([run({ status: 'waiting' })])
+      patch([run({ status: 'waiting', parked: SIGN_IN })])
     }
     expect(constructed).toEqual([])
   })
@@ -168,7 +172,7 @@ describe('RunNotifications', () => {
     const constructed = stubNotification('granted')
     hideTab(false)
     const { patch } = mount({ notifications: { enabled: true } }, [run({ status: 'running' })])
-    patch([run({ status: 'waiting' })])
+    patch([run({ status: 'waiting', parked: SIGN_IN })])
     expect(constructed).toEqual([])
   })
 
@@ -176,7 +180,7 @@ describe('RunNotifications', () => {
     const constructed = stubNotification('denied')
     hideTab()
     const { patch } = mount({ notifications: { enabled: true } }, [run({ status: 'running' })])
-    patch([run({ status: 'waiting' })])
+    patch([run({ status: 'waiting', parked: SIGN_IN })])
     expect(constructed).toEqual([])
   })
 
@@ -184,7 +188,7 @@ describe('RunNotifications', () => {
     vi.stubGlobal('Notification', undefined)
     hideTab()
     const { patch } = mount({ notifications: { enabled: true } }, [run({ status: 'running' })])
-    expect(() => patch([run({ status: 'waiting' })])).not.toThrow()
+    expect(() => patch([run({ status: 'waiting', parked: SIGN_IN })])).not.toThrow()
   })
 
   it('a constructor that throws (Android Chrome) is swallowed — the courtesy never crashes the app', () => {
@@ -195,7 +199,7 @@ describe('RunNotifications', () => {
     ;(Throwing as unknown as { permission: string }).permission = 'granted'
     vi.stubGlobal('Notification', Throwing)
     const { patch } = mount({ notifications: { enabled: true } }, [run({ status: 'running' })])
-    expect(() => patch([run({ status: 'waiting' })])).not.toThrow()
+    expect(() => patch([run({ status: 'waiting', parked: SIGN_IN })])).not.toThrow()
     expect(Throwing).toHaveBeenCalledOnce()
   })
 
@@ -207,7 +211,7 @@ describe('RunNotifications', () => {
     ])
 
     // The transition happens with the toggle off…
-    patch([run({ status: 'waiting' })])
+    patch([run({ status: 'waiting', parked: SIGN_IN })])
     expect(constructed).toEqual([])
 
     // …then the user enables (Settings PUT lands in the same cache). The macrotask flush lets
@@ -217,7 +221,7 @@ describe('RunNotifications', () => {
 
     // A token tick re-announces the unchanged waiting state — still no notification, because
     // the transition was observed (and remembered) while the toggle was off.
-    patch([run({ status: 'waiting', tokensUsed: 42 })])
+    patch([run({ status: 'waiting', parked: SIGN_IN, tokensUsed: 42 })])
     expect(constructed).toEqual([])
 
     // A REAL new transition after enabling does notify.
@@ -230,7 +234,7 @@ describe('RunNotifications', () => {
     const constructed = stubNotification('granted')
     hideTab()
     const { client } = mount({ notifications: { enabled: true } }, [run({ status: 'running' })])
-    act(() => client.setQueryData(queryKeys.runs.detail('r1'), run({ status: 'waiting' })))
+    act(() => client.setQueryData(queryKeys.runs.detail('r1'), run({ status: 'waiting', parked: SIGN_IN })))
     expect(constructed).toEqual([])
   })
 })
@@ -267,6 +271,31 @@ describe('a click on a notification', () => {
     act(() => client.setQueryData(queryKeys.health, { capabilities: { managerSystemNotifications: true } }))
     act(() => client.setQueryData(managerKeys.list, { managers: [{ ...manager, pendingActions: 2 }] }))
     expect(made).toHaveLength(1)
+  })
+
+  it('raises the disk guard warning once when it appears, and opens Settings → Worktrees', () => {
+    const made = stubClickable()
+    vi.spyOn(window, 'focus').mockImplementation(() => {})
+    hideTab()
+    const { client, where } = mount({ notifications: { enabled: true } }, [])
+    const health = (guardWarning?: string) => ({
+      capabilities: {},
+      disk: { freeBytes: 0, totalBytes: 1, level: 'ok', ...(guardWarning ? { guardWarning } : {}) },
+    })
+    act(() => client.setQueryData(queryKeys.health, health()))
+    act(() => client.setQueryData(queryKeys.health, health('Disk almost full — 21.0 GB in task worktrees')))
+    act(() => client.setQueryData(queryKeys.health, health('Disk almost full — 21.0 GB in task worktrees')))
+    expect(made.map((n) => n.title)).toEqual(['Disk almost full'])
+    act(() => made[0]!.onclick!())
+    expect(where()).toBe('/settings/global/behaviour')
+  })
+
+  it('a disk guard warning already showing at the first observation stays silent', () => {
+    const made = stubClickable()
+    hideTab()
+    const { client } = mount({ notifications: { enabled: true } }, [])
+    act(() => client.setQueryData(queryKeys.health, { capabilities: {}, disk: { freeBytes: 0, totalBytes: 1, level: 'ok', guardWarning: 'Disk almost full — 1.0 GB in task worktrees' } }))
+    expect(made).toHaveLength(0)
   })
 })
 

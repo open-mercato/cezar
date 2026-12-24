@@ -18,6 +18,7 @@ export const DATA_GITIGNORE_ENTRIES = [
   'runs.json.tmp',
   'runs/',
   'webhooks/', // project-private signing keys and delivery snapshots
+  'server-lock/', // one-server-per-project ownership fence (PR #2430)
   'dispatch/', // filesystem channel for dispatched task trees
   // The per-project attachment library (#929): every named file a user attaches to any task is
   // copied here. It is USER content — a production log, an internal PDF, a brief — so it must
@@ -47,6 +48,12 @@ export const DATA_GITIGNORE_ENTRIES = [
   'launch-key',
   'automations.json',
   'automations.json.tmp',
+  'automations-actions.json',
+  'automations-actions.json.tmp',
+  'automation-proposals.json',
+  'automation-proposals.json.tmp',
+  'automation-state/',
+  'automation-worktrees/',
   'automation-state.json',
   'automation-state.json.tmp',
   'automation-receipts.ndjson',
@@ -55,6 +62,8 @@ export const DATA_GITIGNORE_ENTRIES = [
   'automation-log.ndjson.tmp',
   'automation-poll.lock',
   'automation-poll.lock.guard/',
+  'automation-prepare-*.lock',
+  'automation-prepare-*.lock.guard/',
   'automation-mutation.lock.guard/',
   'automation-mutation.lock',
 ] as const;

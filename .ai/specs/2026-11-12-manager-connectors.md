@@ -1,6 +1,6 @@
 # Manager connectors (2026-11-12)
 
-Extends `2026-10-31-managers.md` § Safety. Contract: `packages/contract/src/managers.ts` § connectors.
+Extends `implemented/2026-10-31-managers.md` § Safety. Contract: `packages/contract/src/managers.ts` § connectors.
 
 ## Problem
 
@@ -27,8 +27,12 @@ reconnect during a session, so tools come and go between turns.
 Claude's `system/init` stream message carries `mcp_servers: [{name, status}]` and `tools: [...]`.
 The Claude runner emits it as a new AgentEvent `{ type: 'mcp-servers', servers: [{ name, status }],
 tools: string[] }` (other runners never emit it). The engine stores the latest one per manager in
-its state (`connectors: { observedAt, servers: [{ key, name, status, tools[] }] }`) on EVERY turn
-— chat, watch, job.
+its state (`connectors: { observedAt, servers: [{ key, name, status, tools[] }] }`) on every turn
+that loads connectors. Amended 2026-11-21 (spec 2026-11-21-manager-short-sessions-and-memory § 2.4):
+a turn of a manager with no connector granted, and every watch, runs with `--strict-mcp-config`
+and `ENABLE_CLAUDEAI_MCP_SERVERS=false`, so no connector's tool list or instructions reach its
+context. Such a turn observes nothing, and the Connectors dialog probes once on open when nothing
+has been seen yet.
 
 `GET /api/v1/workspace/managers/:id/connectors` returns `managerConnectorsResponseSchema` from that
 state plus the current grants. `POST …/connectors/refresh` runs a probe: a Claude session with the
@@ -82,6 +86,20 @@ the action.
 The reconnect churn is Claude Code's own claude.ai connector client; cezar cannot keep it alive.
 Mitigations here: status is re-observed every turn and shown in the prompt; the executor reports
 "temporarily unavailable" instead of failing silently. Not in scope: a keepalive.
+
+Amended 2026-12-21 (#3040, follow-up): Claude Code (seen on 2.1.353) loads claude.ai connectors in
+the background, so a session whose first message arrives at once gets an init naming none of them.
+Every message starts a turn with a fresh init, and a later one lists them.
+- An init naming no claude.ai server means "not loaded yet": `observeConnectors` keeps the last seen
+  claude.ai connectors as `pending`.
+- An approved call asks again, at most twice and 5 s apart, still fenced to one call. The same
+  retries cover any server the init reports `pending`, a local MCP server still starting included.
+- The probe lets one turn run and asks once more whenever its first init names no claude.ai server.
+  It runs only when a person asks (Refresh, or a first open), so it must find a connector added since.
+- A report sent after the load wait (the probe's second, a call's last) that names no claude.ai
+  server is settled: it clears the `pending` claude.ai entries and records `claudeAiAbsentAt`. For
+  six hours after that, a call to a claude.ai connector fails at once. Any report that lists
+  claude.ai connectors clears the mark.
 
 ## Not in v1
 

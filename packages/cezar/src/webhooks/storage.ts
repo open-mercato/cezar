@@ -1,7 +1,7 @@
 import { constants, lstatSync, realpathSync, renameSync } from 'node:fs';
 import { chmod, mkdir, open, rm, readdir } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
-import { execFile } from 'node:child_process';
+import { execFile } from '../core/process-launch.ts';
 import { randomUUID } from 'node:crypto';
 import type { z } from 'zod';
 import { ensureDataGitignore } from '../data-gitignore.ts';

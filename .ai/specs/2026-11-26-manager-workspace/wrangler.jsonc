@@ -1,0 +1,11 @@
+// Temporary static preview of this prototype: static assets only, no server code, no routes.
+// Build first: python3 src/parts/build_goals.py site   (from this folder)
+// Deploy:      npx wrangler deploy -c wrangler.jsonc
+// Remove:      npx wrangler delete -c wrangler.jsonc
+{
+  "name": "cezar-manager-prototype",
+  "compatibility_date": "2026-11-28",
+  "assets": { "directory": "./site" },
+  "workers_dev": true,
+  "preview_urls": false
+}

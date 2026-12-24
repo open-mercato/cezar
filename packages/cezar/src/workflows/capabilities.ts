@@ -1,5 +1,6 @@
 import type { WorkflowCapabilities } from '@open-mercato/cezar-contract';
 import type { AgentBackend } from '../core/agent-runner.ts';
+import { TASK_READ_PREFIXES } from '../core/agent-tools.ts';
 import type { GraphNode } from './graph.ts';
 import { DEFAULT_ALLOWED_TOOLS, stepKind, type WorkflowDef, type WorkflowStepDef } from './types.ts';
 
@@ -22,19 +23,7 @@ const LOCAL_TOOLS = new Set(['Read', 'Grep', 'Glob', 'LS', 'Edit', 'Write', 'Mul
  * (`-O` runs a pager command) and `git log/diff/show/blame` (`--output` writes any file,
  * `.git/config` included). The PR itself is read through `gh pr diff`.
  */
-export const READ_ONLY_BASH_PREFIXES = [
-  'gh pr view',
-  'gh pr diff',
-  'gh pr checks',
-  'gh pr list',
-  'gh issue view',
-  'gh issue list',
-  'gh repo view',
-  'git status',
-  'git ls-files',
-  'git rev-parse',
-  'git merge-base',
-] as const;
+export const READ_ONLY_BASH_PREFIXES = TASK_READ_PREFIXES;
 
 function isReadOnlyCommand(command: string): boolean {
   const c = command.trim().replace(/\s+/g, ' ');
@@ -112,6 +101,21 @@ export function isReadOnlyWorkflow(def: WorkflowDef, catalog: readonly WorkflowD
   return !c.push && !c.openPr && !c.postToGithub;
 }
 
+const FILE_WRITE_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
+
+/**
+ * Whether any agent step may write files: a "read-only" workflow for the launch (no
+ * bypassPermissions, no acceptEdits) must also be one that cannot edit, not only one that cannot
+ * publish. Unrestricted Bash counts too.
+ */
+export function grantsFileWrites(def: WorkflowDef): boolean {
+  const writes = (step: Pick<WorkflowStepDef, 'allowedTools' | 'bashAllowlist'>) =>
+    (step.allowedTools ?? DEFAULT_ALLOWED_TOOLS).some((tool) => FILE_WRITE_TOOLS.has(tool) || (tool === 'Bash' && !step.bashAllowlist?.length));
+  return def.graph
+    ? def.graph.nodes.some((node) => node.type === 'agent' && writes(node))
+    : def.steps.some((step) => stepKind(step) === 'agent' && writes(step));
+}
+
 /**
  * Backends that hold an agent to its `allowedTools`/`bashAllowlist` (AGENT_PROTOCOL.md). A
  * Record, so a new runner does not compile until someone decides. Pi drops Bash entirely under
@@ -121,7 +125,7 @@ const TOOL_LIMITS_ENFORCED: Record<AgentBackend, boolean> = {
   claude: true,
   'claude-cli': true,
   pi: true,
-  codex: false,
+  codex: true,
   opencode: false,
   cursor: false,
   junie: false,
@@ -129,14 +133,49 @@ const TOOL_LIMITS_ENFORCED: Record<AgentBackend, boolean> = {
   gemini: false,
   kimi: false,
   omp: false,
-  antigravity: false,
+  antigravity: true,
 };
+
+const TOOL_LIMITS_ENFORCED_LABEL = 'Claude Code, Codex, Pi or Antigravity';
 
 /**
  * A read-only workflow's agent refuses a backend that would ignore its tool limits — the only
  * thing between it and a push. `undefined` when the step may run.
  */
-export function readOnlyWorkflowRefusal(def: WorkflowDef | undefined, backend: AgentBackend): string | undefined {
-  if (!def || TOOL_LIMITS_ENFORCED[backend] || !isReadOnlyWorkflow(def)) return undefined;
-  return `${backend} does not enforce a step's tool limits, so the read-only workflow "${def.name}" will not run on it — pick Claude Code or Pi for this task.`;
+export function readOnlyWorkflowRefusal(
+  def: WorkflowDef | undefined,
+  backend: AgentBackend,
+  catalog: readonly WorkflowDef[] = [],
+): string | undefined {
+  if (!def || TOOL_LIMITS_ENFORCED[backend] || !isReadOnlyWorkflow(def, catalog)) return undefined;
+  return `${backend} does not enforce a step's tool limits, so the read-only workflow "${def.name}" will not run on it — pick ${TOOL_LIMITS_ENFORCED_LABEL} for this task.`;
+}
+
+/**
+ * Whether `backend` can run `def` (enforces step tool limits whenever `def` is read-only).
+ * Delegates to `readOnlyWorkflowRefusal` so workflow compatibility has one source of truth.
+ */
+export function workflowSupportsBackend(
+  def: WorkflowDef | undefined,
+  backend: AgentBackend,
+  catalog: readonly WorkflowDef[] = [],
+): boolean {
+  return readOnlyWorkflowRefusal(def, backend, catalog) === undefined;
+}
+
+/**
+ * Refusal when none of a set of candidate backends can run `def`. Shares `TOOL_LIMITS_ENFORCED`
+ * and `TOOL_LIMITS_ENFORCED_LABEL` with `readOnlyWorkflowRefusal`; `undefined` when at least one fits.
+ */
+export function noCompatibleRunnerRefusal(
+  def: WorkflowDef | undefined,
+  backends: readonly AgentBackend[],
+  catalog: readonly WorkflowDef[] = [],
+): string | undefined {
+  if (!def || !isReadOnlyWorkflow(def, catalog)) return undefined;
+  if (backends.some((backend) => TOOL_LIMITS_ENFORCED[backend])) return undefined;
+  const listed = [...new Set(backends)];
+  if (listed.length === 1) return readOnlyWorkflowRefusal(def, listed[0]!, catalog);
+  const agentsText = listed.length > 0 ? ` (${listed.join(', ')})` : '';
+  return `None of the allowed agents${agentsText} enforce a step's tool limits, so the read-only workflow "${def.name}" will not run on them — pick ${TOOL_LIMITS_ENFORCED_LABEL} for this task.`;
 }

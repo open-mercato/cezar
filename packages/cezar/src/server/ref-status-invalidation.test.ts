@@ -7,7 +7,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { RunStore } from '../runs/store.ts';
 import type { RunManager } from '../workflows/run.ts';
 import { apiRequest } from './loopback-request.testkit.ts';
-import { forgetRefStatus } from './github.ts';
+import { forgetRefStatus } from './forge/github.ts';
 import { createApp } from './server.ts';
 
 /**
@@ -23,10 +23,18 @@ import { createApp } from './server.ts';
  * Driven through `CEZ_DRY_RUN=1`, so no `gh` is touched: the assertion is that the routes CALL
  * the invalidation with the right reference, which is the part that can silently not happen.
  */
-vi.mock('./github.ts', async (importActual) => {
-  const actual = await importActual<typeof import('./github.ts')>();
+vi.mock('./forge/github.ts', async (importActual) => {
+  const actual = await importActual<typeof import('./forge/github.ts')>();
   return { ...actual, forgetRefStatus: vi.fn(actual.forgetRefStatus) };
 });
+
+// Same shape as github-merge-api.test.ts: canWriteForge needs Sec-Fetch plus a
+// loopback incoming socket. Host+Origin alone is 403 from the write gate.
+const sameOrigin = {
+  'content-type': 'application/json', host: '127.0.0.1:4321', origin: 'http://127.0.0.1:4321',
+  'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors',
+};
+const incoming = { socket: { localAddress: '127.0.0.1', remoteAddress: '127.0.0.1' } };
 
 describe('a reference cezar changes itself is forgotten, not waited out', () => {
   let repoRoot: string;
@@ -69,11 +77,11 @@ describe('a reference cezar changes itself is forgotten, not waited out', () => 
     const state = await apiRequest(app, '/api/v1/github/prs/128/merge-state?refresh=1');
     const { mergeState } = (await state.json()) as { mergeState: { headSha: string } };
 
-    const merged = await apiRequest(app, '/api/v1/github/prs/128/merge', {
+    const merged = await app.request('/api/v1/github/prs/128/merge', {
       method: 'POST',
-      headers: { 'content-type': 'application/json', origin: 'http://127.0.0.1:4321' },
+      headers: sameOrigin,
       body: JSON.stringify({ method: 'squash', expectedHeadSha: mergeState.headSha }),
-    });
+    }, { incoming });
 
     expect(merged.status).toBe(200);
     expect(forgetRefStatus).toHaveBeenCalledWith(repoRoot, 128);
@@ -82,11 +90,11 @@ describe('a reference cezar changes itself is forgotten, not waited out', () => 
   it('leaves the cache alone when the merge was REFUSED', async () => {
     // Nothing changed on the forge, so nothing we hold about it became wrong. Forgetting anyway
     // would spend a query to be told the same thing.
-    const refused = await apiRequest(app, '/api/v1/github/prs/128/merge', {
+    const refused = await app.request('/api/v1/github/prs/128/merge', {
       method: 'POST',
-      headers: { 'content-type': 'application/json', origin: 'http://127.0.0.1:4321' },
+      headers: sameOrigin,
       body: JSON.stringify({ method: 'squash', expectedHeadSha: 'f'.repeat(40) }),
-    });
+    }, { incoming });
 
     expect(refused.status).not.toBe(200);
     expect(forgetRefStatus).not.toHaveBeenCalled();

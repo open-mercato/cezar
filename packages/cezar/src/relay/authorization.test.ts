@@ -329,32 +329,41 @@ describe('a relay request is a hosted request', () => {
   });
 
   describe('the scope does not leak', () => {
-    const readFrames = async (response: Response, until: (text: string) => boolean): Promise<string> => {
+    const frameReader = (response: Response) => {
       const reader = response.body!.getReader();
+      const decoder = new TextDecoder();
       let text = '';
-      for (let i = 0; i < 50 && !until(text); i += 1) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        text += new TextDecoder().decode(value);
-      }
-      await reader.cancel();
-      return text;
+      return {
+        /** Reads until `until` holds; returns everything read so far. */
+        async readUntil(until: (text: string) => boolean): Promise<string> {
+          for (let i = 0; i < 50 && !until(text); i += 1) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            text += decoder.decode(value, { stream: true });
+          }
+          return text;
+        },
+        cancel: () => reader.cancel(),
+      };
     };
 
     it('phone-pairing events reach a desktop stream and never a relay stream', async () => {
       const workspaceEvents = new WorkspaceEventBus();
       const app = makeApp({ workspaceEvents });
-      const desktop = await apiRequest(app, '/api/v1/workspace/events');
-      const phone = await asPhone(app, '/api/v1/workspace/events');
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      const desktop = frameReader(await apiRequest(app, '/api/v1/workspace/events'));
+      const phone = frameReader(await asPhone(app, '/api/v1/workspace/events'));
+      // The first ping is written after the stream subscribes to the bus; an emit before it is lost.
+      await desktop.readUntil((text) => text.includes('event: ping'));
+      await phone.readUntil((text) => text.includes('event: ping'));
       // Emitted from inside a scope, so the listener would read the emitter's scope if it asked.
       runInRelayScope({ deviceId: DEVICE }, () => {
         workspaceEvents.emit('phone-pairing', { pairing: null });
         workspaceEvents.emit('tracker-changed', { project: 'marker' });
       });
       outsideRelayScope(() => workspaceEvents.emit('phone-pairing', { pairing: null }));
-      const seenByDesktop = await readFrames(desktop, (text) => text.includes('tracker-changed'));
-      const seenByPhone = await readFrames(phone, (text) => text.includes('tracker-changed'));
+      const seenByDesktop = await desktop.readUntil((text) => text.includes('tracker-changed'));
+      const seenByPhone = await phone.readUntil((text) => text.includes('tracker-changed'));
+      await Promise.all([desktop.cancel(), phone.cancel()]);
       expect(seenByDesktop).toContain('phone-pairing');
       expect(seenByPhone).toContain('tracker-changed');
       expect(seenByPhone).not.toContain('phone-pairing');
@@ -499,7 +508,7 @@ describe('a relay request is a hosted request', () => {
       'automations/builtin-skill.ts': 1,
       'workflows/run.ts': 1, // `dispatch`
       'server/capabilities.ts': 8, // the definitions and their internal callers
-      'server/server.ts': 7, // the closure, the accounts closure, startServer's flags and RunManagers' `hosted`, verifyWsUpgrade
+      'server/server.ts': 7, // the closure, the shared accounts boundary read, startServer's flags and RunManagers' `hosted`, verifyWsUpgrade
     };
 
     it('a new direct read of the boundary in a request path fails here', () => {
@@ -534,7 +543,11 @@ describe('a relay request is a hosted request', () => {
     it('every run start leaves the scope', () => {
       const run = readFileSync(join(root, 'workflows/run.ts'), 'utf8');
       const starts = run.match(/.*this\.(?:execute|runContinuation)\(.*/g) ?? [];
-      expect(starts.length).toBe(3);
+      // Immediate and queued continuations both launch through the same helper.
+      expect(starts).toEqual(expect.arrayContaining([
+        expect.stringContaining('outsideRelayScope(() => this.execute('),
+        expect.stringContaining('outsideRelayScope(() => this.runContinuation('),
+      ]));
       for (const line of starts) expect(line).toContain('outsideRelayScope(');
     });
   });

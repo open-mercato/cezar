@@ -232,7 +232,8 @@ validator and editor: `{ type, category, configSchema (zod), ports, outputs }`.
   is not walked past on a markerless restart turn).
 - **Node outputs in the live view.** Clicking a node in the task's Graph tab opens its details:
   status, runs, cost, loop iterations and every `{{nodes.<id>.<field>}}` value. The Graph tab
-  shows for every run with a stored definition.
+  shows for a run whose stored definition is a node graph or a chain of more than one step
+  (`has-workflow-graph.ts`, #2246); a one-step `quick-task` or skill run has no Graph tab.
 - **The editor is the Workflows page** (`/workflows[/:name]`); `/workflows-new` redirects. The
   old builder is gone; its skill palette lives on as the palette's Skills section. Ask cards
   raised by a gate/question say "The workflow is asking" (`ask.requested.source: 'workflow'`).

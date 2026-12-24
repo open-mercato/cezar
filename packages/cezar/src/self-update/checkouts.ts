@@ -4,18 +4,22 @@
  * registered project whose tree holds the `@open-mercato/cezar` package is a cezar repo, and
  * `git worktree list` in it names every task branch cezar (or the developer) checked out. A
  * worktree is switchable once it is built (`dist/index.js` and the cockpit's `web/dist`); the
- * switch itself is `linkCheckout` in layout.ts.
+ * switch itself is `installCheckout` in installer.ts.
  */
 
-import { execFile } from 'node:child_process';
-import { cpSync, existsSync, readFileSync, realpathSync, renameSync, rmSync, statSync } from 'node:fs';
+import { changeUrlNumber } from '@open-mercato/cezar-contract';
+import { execFile } from '../core/process-launch.ts';
+import { cpSync, existsSync, readFileSync, realpathSync, renameSync, statSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
+
+import type { CezarCheckout as WireCheckout, CheckoutReview } from '@open-mercato/cezar-contract';
 
 import { workspaceConfigPath } from '../paths.ts';
 import { loadWorkspaceConfig } from '../workspace/config.ts';
 import { runNpm } from './installer.ts';
-import { linkId, listLinks, PACKAGE_NAME, readManifest, suffixedLinkId } from './layout.ts';
+import { isSymlinkedInstall, linkId, listLinks, PACKAGE_NAME, readManifest, suffixedLinkId } from './layout.ts';
 
 const exec = promisify(execFile);
 
@@ -35,8 +39,14 @@ export interface CezarCheckout {
   builtAt: string | null;
   /** Built, but the last commit is newer than the build. */
   stale: boolean;
+  /** Linked, but built again since its copy was installed: switching to it re-installs. */
+  outdated: boolean;
   /** The cezar task that owns the worktree, from the repo's own run index. */
   task: { id: string; title: string; status: string } | null;
+  /** Internal task metadata from `runs.json` used by `foldDevelopmentCheckouts`. */
+  taskWorkflow?: string | null;
+  hasBranchChanges?: boolean | undefined;
+  taskPr?: number | null;
 }
 
 function packageVersion(dir: string): string | null {
@@ -85,8 +95,67 @@ interface TaskRow {
   id: string;
   title: string;
   status: string;
+  workflow: string | null;
   worktree: string | null;
   branch: string | null;
+  hasBranchChanges: boolean | undefined;
+  pr: number | null;
+}
+
+function positiveInt(value: unknown): number | null {
+  return typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : null;
+}
+
+function prFromUrl(value: unknown): number | null {
+  return typeof value === 'string' ? changeUrlNumber(value) ?? null : null;
+}
+
+/** Exported for tests. */
+export function taskPrOf(row: Record<string, unknown>, title: string): number | null {
+  const markerPr = row.markerRefs && typeof row.markerRefs === 'object'
+    ? positiveInt((row.markerRefs as Record<string, unknown>).pr)
+    : null;
+  const headPr = row.prHead && typeof row.prHead === 'object'
+    ? positiveInt((row.prHead as Record<string, unknown>).number)
+    : null;
+  const refPr = Array.isArray(row.prRefs) && row.prRefs.length > 0 && row.prRefs[0] && typeof row.prRefs[0] === 'object'
+    ? positiveInt((row.prRefs[0] as Record<string, unknown>).number)
+    : null;
+  const titleMatch = /^(?:(?:re-?)?review\s+pr\s+#?(\d+)\b|(\d+):\s*(?:re-?)?review)/i.exec(title.trim());
+  const titlePr = titleMatch ? Number(titleMatch[1] ?? titleMatch[2]) : null;
+  return (
+    positiveInt(row.prNumber) ??
+    markerPr ??
+    headPr ??
+    prFromUrl(row.pullRequestUrl) ??
+    prFromUrl(row.referencedPullRequestUrl) ??
+    refPr ??
+    titlePr
+  );
+}
+
+/** Exported for tests. */
+export function taskHasBranchChanges(row: Record<string, unknown>): boolean | undefined {
+  if (row.readOnly === true || row.enforceReadOnly === true) return false;
+  if (row.diffStat && typeof row.diffStat === 'object') {
+    const stat = row.diffStat as Record<string, unknown>;
+    const files = typeof stat.files === 'number' ? stat.files : 0;
+    const adds = typeof stat.adds === 'number' ? stat.adds : 0;
+    const dels = typeof stat.dels === 'number' ? stat.dels : 0;
+    return files > 0 || adds > 0 || dels > 0;
+  }
+  return undefined;
+}
+
+/** Workflows that never write: their checkouts fold before the first diffStat says so. */
+const READ_ONLY_REVIEW_WORKFLOWS: ReadonlySet<string> = new Set(['review-pr']);
+/** "Review …", "77: re-reviewing …" — a whole word, never "Reviewer avatars". */
+const REVIEW_TITLE_RE = /^(?:\d+:\s*)?(?:re-?)?review(?:s|ed|ing)?\b/i;
+
+const isReadOnlyReviewWorkflow = (workflow?: string | null): boolean => Boolean(workflow && READ_ONLY_REVIEW_WORKFLOWS.has(workflow));
+
+function isReviewCheckoutTask(title: string, workflow?: string | null): boolean {
+  return isReadOnlyReviewWorkflow(workflow) || REVIEW_TITLE_RE.test(title.trim());
 }
 
 /** The display fields of a repo's run index (`.ai/cezar/runs.json`), read leniently: this is a
@@ -101,7 +170,16 @@ function tasksOf(root: string): TaskRow[] {
       const title = str(row?.titleSummary) ?? str(row?.title) ?? str(row?.task);
       if (!id || !title) return [];
       const worktree = str(row.worktreePath);
-      return [{ id, title, status: str(row.status) ?? 'unknown', worktree: worktree ? real(worktree) : null, branch: str(row.branch) }];
+      return [{
+        id,
+        title,
+        status: str(row.status) ?? 'unknown',
+        workflow: str(row.workflow),
+        worktree: worktree ? real(worktree) : null,
+        branch: str(row.branch),
+        hasBranchChanges: taskHasBranchChanges(row),
+        pr: taskPrOf(row, title),
+      }];
     });
   } catch {
     return [];
@@ -171,15 +249,19 @@ export async function discoverCheckouts(env: NodeJS.ProcessEnv = process.env): P
       const link = links.find((entry) => entry.checkout === packageRoot);
       const task = tasks.find((row) => row.worktree === worktree) ?? (tree.branch ? tasks.find((row) => row.branch === tree.branch) : undefined);
       const built = isBuilt(packageRoot);
+      const builtAt = built ? builtAtOf(packageRoot) : null;
       found.push({
         packageRoot,
         worktree,
         branch,
         version,
         built,
-        builtAt: built ? builtAtOf(packageRoot) : null,
+        builtAt,
         stale: false,
+        // A legacy symlinked link runs the rebuild live; only a copy falls behind.
+        outdated: !!(link && builtAt && builtAt > link.installedAt && !isSymlinkedInstall(link.id, env)),
         task: task ? { id: task.id, title: task.title, status: task.status } : null,
+        ...(task ? { taskWorkflow: task.workflow, hasBranchChanges: task.hasBranchChanges, taskPr: task.pr } : {}),
         id: link?.id ?? '',
         linked: !!link,
       });
@@ -198,10 +280,81 @@ export async function discoverCheckouts(env: NodeJS.ProcessEnv = process.env): P
 }
 
 /**
+ * Collapses read-only review task worktrees and worktrees with no commits of their own into the
+ * implementing checkout row for the same PR (matched by PR number or shared head commit SHA), or
+ * hides them when no such implementing row exists. Linked checkouts, non-task worktrees and built
+ * non-review worktrees stay.
+ */
+export function foldDevelopmentCheckouts(
+  checkouts: readonly CezarCheckout[],
+  prByBranch: ReadonlyMap<string, number>,
+): WireCheckout[] {
+  const kept: Array<{ checkout: CezarCheckout; pr: number | null; effectivePr: number | null; reviews: CheckoutReview[] }> = [];
+  const foldable: Array<{ checkout: CezarCheckout; isReview: boolean; effectivePr: number | null }> = [];
+
+  for (const checkout of checkouts) {
+    const pr = prByBranch.get(checkout.branch) ?? null;
+    const effectivePr = pr ?? checkout.taskPr ?? null;
+    const isReview = Boolean(checkout.task && isReviewCheckoutTask(checkout.task.title, checkout.taskWorkflow));
+    // Only a read-only workflow folds before its first diffStat: a review-ish title may still write code.
+    const shouldFoldOrHide =
+      !checkout.linked &&
+      checkout.task !== null &&
+      ((isReadOnlyReviewWorkflow(checkout.taskWorkflow) && checkout.hasBranchChanges !== true) || checkout.hasBranchChanges === false);
+    // A non-review row is hidden only when it also holds no build: a built one can still be run.
+    if (shouldFoldOrHide && (isReview || !checkout.built)) {
+      foldable.push({ checkout, isReview, effectivePr });
+    } else {
+      kept.push({ checkout, pr, effectivePr, reviews: [] });
+    }
+  }
+
+  for (const { checkout, isReview, effectivePr } of foldable) {
+    if (!isReview || !checkout.task) continue;
+    const target =
+      (effectivePr !== null
+        ? kept.find((entry) => entry.effectivePr === effectivePr && entry.checkout.task !== null)
+        : undefined) ??
+      (checkout.commit?.sha
+        ? kept.find(
+            (entry) =>
+              entry.checkout.task !== null &&
+              entry.effectivePr !== null &&
+              entry.checkout.commit?.sha === checkout.commit!.sha,
+          )
+        : undefined);
+    if (target) {
+      target.reviews.push({
+        id: checkout.task.id,
+        title: checkout.task.title,
+        status: checkout.task.status,
+        branch: checkout.branch,
+      });
+    }
+  }
+
+  return kept.map(({ checkout, pr, reviews }) => ({
+    id: checkout.id,
+    branch: checkout.branch,
+    version: checkout.version,
+    worktree: checkout.worktree,
+    built: checkout.built,
+    linked: checkout.linked,
+    commit: checkout.commit,
+    builtAt: checkout.builtAt,
+    stale: checkout.stale,
+    outdated: checkout.outdated,
+    task: checkout.task,
+    pr,
+    ...(reviews.length > 0 ? { reviews } : {}),
+  }));
+}
+
+/**
  * Give every unlinked checkout an id no other checkout or install answers to: `apply` resolves a
  * target by id, so two clones on `main` (or `cez/foo` beside `cez-foo`) sharing
  * `<version>+main` would let a pick of one build and run the other. Links keep theirs; the
- * first unlinked checkout on a slug keeps the plain id, later ones get `linkCheckout`'s
+ * first unlinked checkout on a slug keeps the plain id, later ones get `planLink`'s
  * path-hash suffix — which `linkDiscovered` then passes back so the link lands under it.
  */
 function assignUniqueIds(found: Omit<CezarCheckout, 'commit'>[], links: { id: string; checkout?: string }[], env: NodeJS.ProcessEnv): void {
@@ -274,7 +427,8 @@ export async function buildCheckout(
   // `emptyOutDir`): keep a copy, so a build that fails leaves the old cockpit, not none.
   const webDist = join(packageRoot, 'web', 'dist');
   const backup = join(packageRoot, 'web', '.dist-before-build');
-  rmSync(backup, { recursive: true, force: true });
+  // Async: this runs inside the server (Settings → link a checkout), and a sync delete blocks it.
+  await rm(backup, { recursive: true, force: true });
   if (existsSync(join(webDist, 'index.html'))) cpSync(webDist, backup, { recursive: true });
   try {
     for (const step of steps) {
@@ -284,12 +438,12 @@ export async function buildCheckout(
     if (!isBuilt(packageRoot)) throw new Error(`${worktree} built, but dist/index.js or web/dist is still missing`);
   } catch (error) {
     if (existsSync(backup) && !existsSync(join(webDist, 'index.html'))) {
-      rmSync(webDist, { recursive: true, force: true });
+      await rm(webDist, { recursive: true, force: true });
       renameSync(backup, webDist);
       onLog('the build failed — restored the previous cockpit build');
     }
     throw error;
   } finally {
-    rmSync(backup, { recursive: true, force: true });
+    await rm(backup, { recursive: true, force: true }).catch(() => {});
   }
 }

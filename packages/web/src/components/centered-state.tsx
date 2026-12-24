@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 
 import { cn } from '@/lib/utils'
 
@@ -42,7 +42,7 @@ export function CenteredState({
   title: string
   subtitle?: string
   /** The underlying reason in its own words (an error message, an exit code) under the subtitle:
-   *  one mono line, so raw CLI text is never the title. */
+   *  mono and quiet, so raw CLI text is never the title; wraps (up to three lines) rather than widening the state. */
   cause?: string
   /** Free-form content below the subtitle (the `/new` param echo uses this). */
   children?: ReactNode
@@ -59,7 +59,7 @@ export function CenteredState({
       data-slot="centered-state"
       data-tone={tone}
       className={cn(
-        'relative isolate flex min-h-full flex-1 flex-col items-center justify-center px-6 py-12 text-center',
+        'relative isolate flex min-h-full min-w-0 flex-1 flex-col items-center justify-center px-6 py-12 text-center',
         className
       )}
     >
@@ -76,11 +76,7 @@ export function CenteredState({
         </div>
         <Heading className="text-2xl font-semibold text-balance text-foreground">{title}</Heading>
         {subtitle ? <p className="text-sm text-pretty text-muted-foreground">{subtitle}</p> : null}
-        {cause ? (
-          <p data-slot="centered-state-cause" className="max-w-full truncate font-mono text-label text-muted-foreground">
-            {cause}
-          </p>
-        ) : null}
+        {cause ? <CauseLine cause={cause} /> : null}
         {children ? <div className="w-full pt-2">{children}</div> : null}
         {action || actions ? (
           <div data-slot="centered-state-actions" className="flex items-center justify-center gap-3 pt-2">
@@ -89,6 +85,48 @@ export function CenteredState({
           </div>
         ) : null}
       </div>
+    </div>
+  )
+}
+
+/** The cause, clamped to three lines; a clamped one gets a "Show full error" toggle, since a
+ *  `title` tooltip is unreachable on a touch screen. */
+function CauseLine({ cause }: { cause: string }) {
+  const ref = useRef<HTMLParagraphElement>(null)
+  const [expanded, setExpanded] = useState(false)
+  const [clamped, setClamped] = useState(false)
+  useLayoutEffect(() => {
+    setExpanded(false)
+    const el = ref.current
+    if (!el) return
+    const measure = () => setClamped(el.scrollHeight > el.clientHeight + 1)
+    measure()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(measure)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [cause])
+  return (
+    <div className="flex max-w-full flex-col items-center gap-1">
+      <p
+        ref={ref}
+        data-slot="centered-state-cause"
+        title={cause}
+        className={cn('max-w-full font-mono text-label wrap-anywhere text-muted-foreground', !expanded && 'line-clamp-3')}
+      >
+        {cause}
+      </p>
+      {clamped || expanded ? (
+        <button
+          type="button"
+          data-slot="centered-state-cause-toggle"
+          aria-expanded={expanded}
+          onClick={() => setExpanded((open) => !open)}
+          className="min-h-6 rounded-sm px-1 text-label text-muted-foreground underline underline-offset-2 outline-none hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50"
+        >
+          {expanded ? 'Show less' : 'Show full error'}
+        </button>
+      ) : null}
     </div>
   )
 }

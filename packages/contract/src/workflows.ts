@@ -28,6 +28,8 @@ export const workflowStepDefSchema = z
     // agent step
     prompt: z.string().optional(),
     skill: z.string().optional(),
+    /** More skills the same agent step loads, after `skill`. */
+    skills: z.array(z.string().trim().min(1)).min(1).max(10).optional(),
     model: z.string().optional(),
     /** Per-step Codex reasoning level. The selected model advertises valid values. */
     reasoningEffort: reasoningEffortSchema.optional(),
@@ -37,6 +39,9 @@ export const workflowStepDefSchema = z
     bashAllowlist: z.array(z.string()).optional(),
     // check step
     command: z.string().optional(),
+    /** Kill the check's whole process tree and fail the step after this long (default 30 min).
+     *  Capped at the largest delay `setTimeout` honours; above it Node fires after 1 ms. */
+    timeoutMs: z.number().int().positive().max(2_147_483_647).optional(),
     onFail: z
       .object({
         retry: z.string().min(1),
@@ -49,8 +54,11 @@ export const workflowStepDefSchema = z
      *  renamed). Omitted means every secret whose audiences include `checks`. */
     secrets: stepSecretsSchema.optional(),
   })
-  .refine((s) => Boolean(s.command) !== Boolean(s.prompt ?? s.skill), {
+  .refine((s) => Boolean(s.command) !== Boolean(s.prompt ?? s.skill ?? s.skills), {
     message: 'a step is either an agent step (prompt/skill) or a check step (command), not both',
+  })
+  .refine((s) => s.timeoutMs === undefined || Boolean(s.command), {
+    message: 'timeoutMs applies only to a check step (command)',
   })
   .refine((s) => !s.secrets || Boolean(s.command), {
     message: 'secrets: is for check steps only — an agent step never receives a secret',
@@ -115,6 +123,7 @@ export const workflowGraphNodeSchema = z.discriminatedUnion('type', [
     ...graphNodeBase,
     type: z.literal('check'),
     command: z.string().min(1),
+    timeoutMs: z.number().int().positive().max(2_147_483_647).optional(),
     retryOn: z.array(z.number().int().positive()).optional(),
     secrets: stepSecretsSchema.optional(),
   }),
@@ -157,6 +166,7 @@ export const workflowGraphNodeSchema = z.discriminatedUnion('type', [
   }),
   z.object({ ...graphNodeBase, type: z.literal('if'), condition: workflowConditionSchema }),
   z.object({ ...graphNodeBase, type: z.literal('git.push') }),
+  z.object({ ...graphNodeBase, type: z.literal('github.pr-checkout') }),
   z.object({ ...graphNodeBase, type: z.literal('git.sync-base') }),
   z.object({
     ...graphNodeBase,
@@ -294,6 +304,7 @@ export const workflowNodeCatalogResponseSchema = z.object({
         'if',
         'workflow',
         'git.push',
+        'github.pr-checkout',
         'git.sync-base',
         'github.pr-update',
         'github.issue-comment',

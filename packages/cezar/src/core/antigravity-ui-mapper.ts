@@ -263,7 +263,9 @@ export function mapAntigravityMessage(raw: unknown, previous: AntigravityUiState
 
   if (kind === 'result') {
     const status = string(payload.status);
-    const stopReason = stopReasonOf(status);
+    // A turn stopped on request reports `error: "interrupted"`; that is a cancel, not a failure.
+    const interruptedError = status === 'ERROR' && /^\s*(interrupted|cancell?ed)\W*$/i.test(string(payload.error));
+    const stopReason = interruptedError ? 'cancelled' : stopReasonOf(status);
     for (const item of items.values()) {
       if (item.kind === 'tool') {
         events.push({ type: 'item.completed', item: { ...item, status: 'failed', error: 'Turn ended before the tool completed' } });

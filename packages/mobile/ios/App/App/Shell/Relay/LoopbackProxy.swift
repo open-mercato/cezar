@@ -30,7 +30,7 @@ final class LoopbackProxy {
         "connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade",
     ]
     private static let DROPPED_RESPONSE: Set<String> = [
-        "set-cookie", "www-authenticate",
+        "set-cookie", "www-authenticate", "x-cezar-forge-not-delivered",
         "connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade",
     ]
 
@@ -106,9 +106,10 @@ final class LoopbackProxy {
     }
 
     /// The 502 for a request this proxy cannot deliver (RELAY_PROTOCOL.md § 10.1), with its reason when known.
-    private func unreachable(_ connection: ProxyConnection) throws {
+    private func unreachable(_ connection: ProxyConnection, beforeOpen: Bool = false) throws {
         let known = why.value?()
-        try Self.plain(connection, 502, known.map { Self.unreachableHeaders($0.reason, computer: $0.computer) })
+        let marker = beforeOpen && known?.reason == .peerOffline ? "x-cezar-forge-not-delivered: 1\r\n" : ""
+        try Self.plain(connection, 502, known.map { Self.unreachableHeaders($0.reason, computer: $0.computer) + marker })
     }
 
     /// Binds the saved port, else a new one. `rebound()` then says the old port was taken, which
@@ -428,7 +429,7 @@ final class LoopbackProxy {
         }
         guard let session = awaitSession(sessionWaitMs) else {
             // Background or closed: the page is not on screen. Otherwise no session came up in time.
-            if closed.value || !serving.value { try Self.plain(connection, 503, "retry-after: 1\r\n") } else { try unreachable(connection) }
+            if closed.value || !serving.value { try Self.plain(connection, 503, "retry-after: 1\r\n") } else { try unreachable(connection, beforeOpen: true) }
             return false
         }
         let stream: TunnelStream

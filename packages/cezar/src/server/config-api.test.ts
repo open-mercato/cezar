@@ -89,6 +89,12 @@ describe('the config API', () => {
       maxParallel: 2,
       memoryLimitMb: null,
       worktreeRetention: 10,
+      worktreeIdleDays: 7,
+      worktreeIdleDaysOwn: false,
+      archivedTaskDeleteDays: 90,
+      archivedTaskDeleteDaysOwn: false,
+      taskFinish: 'stop',
+      taskFinishOwn: false,
       liveTitleUpdates: null,
       reviewGate: null,
       profile: null,
@@ -293,6 +299,12 @@ describe('the config API', () => {
       maxParallel: 5,
       memoryLimitMb: null,
       worktreeRetention: 10,
+      worktreeIdleDays: 7,
+      worktreeIdleDaysOwn: false,
+      archivedTaskDeleteDays: 90,
+      archivedTaskDeleteDaysOwn: false,
+      taskFinish: 'stop',
+      taskFinishOwn: false,
       liveTitleUpdates: null,
       reviewGate: null,
       profile: null,
@@ -306,6 +318,17 @@ describe('the config API', () => {
       bypassPermissions: false,
       bypassPermissionsBlocked: null,
     });
+  });
+
+  it('PUT taskFinish persists the project value, and null clears back to the workspace default', async () => {
+    expect(await getBody()).toMatchObject({ taskFinish: 'stop', taskFinishOwn: false });
+    expect((await put({ taskFinish: 'draft-pr' })).status).toBe(200);
+    expect(rawFile().taskFinish).toBe('draft-pr');
+    expect(await getBody()).toMatchObject({ taskFinish: 'draft-pr', taskFinishOwn: true });
+    expect((await put({ taskFinish: 'merge' })).status).toBe(400);
+    await put({ taskFinish: null });
+    expect(rawFile().taskFinish).toBeUndefined();
+    expect(await getBody()).toMatchObject({ taskFinish: 'stop', taskFinishOwn: false });
   });
 
   it('PUT worktreeRetention persists, keeps 0 (unlimited), and null clears back to the default', async () => {

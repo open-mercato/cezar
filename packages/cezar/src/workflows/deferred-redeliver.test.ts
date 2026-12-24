@@ -57,7 +57,7 @@ vi.mock('../core/runner-factory.ts', () => ({
 
 type Internals = {
   active: Map<string, { graphFinish?: () => void; finishRequested?: boolean; acceptReviewOnDrop?: boolean; continueOnDrop?: unknown }>;
-  memoryPausing: Set<string>;
+  memoryPausing: Map<string, string>;
   armAutoResume: (runId: string, deadline: number) => void;
   scheduleAutoResumeIfLimited: (runId: string) => void;
 };
@@ -167,7 +167,7 @@ describe('a message deferred while a run settles (telemetry 1408d7cb follow-up)'
 
   it('a run MEMORY-PAUSED mid-gap is not continued', async () => {
     const runId = await deferInSettleTail();
-    internals().memoryPausing.add(runId);
+    internals().memoryPausing.set(runId, 'stopped by the memory limit (200 MiB > 100 MiB) — continue to resume it');
     releaseGate();
     await undelivered(runId, 'the task was paused for exceeding the memory limit');
     await settled(runId);

@@ -1,12 +1,12 @@
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { AgentEvent } from './agent-runner.ts';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { AgentEvent, AgentSession } from './agent-runner.ts';
 import { isSignalTerminationExit, prependSystemPrompt } from './agent-runner.ts';
 import {
   buildClaudeArgs,
@@ -23,6 +23,7 @@ import {
   KILL_GRACE_MS,
 } from './claude-cli-runner.ts';
 import { recordOwnSignal, resetOwnSignalsForTests } from './process-signals.ts';
+import { ClaudeSessionCost, resetClaudeSessionCosts } from './claude-session-cost.ts';
 import type { UiEvent } from './ui-events.ts';
 import { connectorCallFence, connectorCallPrompt } from '../managers/connectors.ts';
 
@@ -87,6 +88,29 @@ describe('buildClaudeArgs enforceReadOnly', () => {
 
   it('denies nothing on an ordinary run', () => {
     expect(buildClaudeArgs(spec)).not.toContain('--disallowedTools');
+  });
+});
+
+describe('buildClaudeArgs noMcpServers', () => {
+  const spec = { userPrompt: 'look', cwd: '/tmp', allowedTools: ['Read'] };
+  const server = { name: 'docs', command: 'docs-mcp', args: [], env: {} } as never;
+
+  it('loads no MCP server, a private one included', () => {
+    const args = buildClaudeArgs({ ...spec, noMcpServers: true, mcpServers: [server] }, {}, '/tmp/mcp.json');
+    expect(args).toContain('--strict-mcp-config');
+    expect(args).not.toContain('--mcp-config');
+  });
+
+  it('keeps the configured servers on an ordinary run', () => {
+    expect(buildClaudeArgs(spec)).not.toContain('--strict-mcp-config');
+  });
+
+  it('also switches claude.ai connectors off in the child, and only then', async () => {
+    const bin = fileURLToPath(new URL('./__fixtures__/claude/stub-reports-mcp-switches.mjs', import.meta.url));
+    const run = (noMcpServers: boolean) => new ClaudeCliRunner({ bin, timeoutMs: 0 })
+      .run({ ...spec, cwd: process.cwd(), env: { ENABLE_CLAUDEAI_MCP_SERVERS: 'kept' }, ...(noMcpServers ? { noMcpServers } : {}) });
+    expect((await run(true)).text).toBe('claudeai=false strict=true');
+    expect((await run(false)).text).toBe('claudeai=kept strict=false');
   });
 });
 
@@ -398,6 +422,77 @@ describe('SIGTERM→SIGKILL escalation for a CLI that survives SIGTERM', () => {
     }
   });
 
+  // Telemetry dfaf1373: a step parked on CEZ:MONITORING or CEZ:ASK holds its session open between turns.
+  describe('a session parked between turns', () => {
+    const line = (frame: object): string => `${JSON.stringify(frame)}\n`;
+    const result = line({ type: 'result', subtype: 'success', is_error: false, result: 'waiting on CI' });
+
+    async function parked(
+      run: (ctx: { fake: ReturnType<typeof signallableChild>; session: AgentSession; write: (frame: string) => Promise<void> }) => Promise<void>,
+    ): Promise<void> {
+      const fake = signallableChild();
+      spawnHook.override = () => fake.child;
+      vi.useFakeTimers();
+      try {
+        const session = new ClaudeCliRunner({ bin: 'claude', timeoutMs: 1_000 }).startSession({
+          userPrompt: 'do it',
+          cwd: process.cwd(),
+        });
+        void session.result.catch(() => undefined);
+        const write = async (frame: string): Promise<void> => {
+          (fake.child.stdout as PassThrough).write(frame);
+          await vi.advanceTimersByTimeAsync(0);
+        };
+        await write(result);
+        await run({ fake, session, write });
+      } finally {
+        vi.useRealTimers();
+        spawnHook.override = null;
+      }
+    }
+
+    it('is not killed for the silence after its turn ended', () =>
+      parked(async ({ fake, write }) => {
+        await write(line({ type: 'system', subtype: 'status' }));
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(fake.signals).toEqual([]);
+      }));
+
+    it('is bounded again once a message starts the next turn', () =>
+      parked(async ({ fake, session }) => {
+        await vi.advanceTimersByTimeAsync(3_000);
+        session.sendMessage([{ type: 'text', text: 'CI is done' }]);
+        await vi.advanceTimersByTimeAsync(999);
+        expect(fake.signals).toEqual([]);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(fake.signals).toEqual(['SIGTERM']);
+      }));
+
+    it('is bounded again once the CLI starts a turn by itself', () =>
+      parked(async ({ fake, write }) => {
+        await vi.advanceTimersByTimeAsync(3_000);
+        expect(fake.signals).toEqual([]);
+        await write(line({ type: 'system', subtype: 'init' }));
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(fake.signals).toEqual(['SIGTERM']);
+      }));
+
+    it('keeps the window when a message was queued during the turn that just ended', () =>
+      parked(async ({ fake, session, write }) => {
+        session.sendMessage([{ type: 'text', text: 'first' }]);
+        session.sendMessage([{ type: 'text', text: 'queued behind it' }]);
+        await write(result);
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(fake.signals).toEqual(['SIGTERM']);
+      }));
+
+    it('is still bounded by the hard ceiling', () =>
+      parked(async ({ fake }) => {
+        await vi.advanceTimersByTimeAsync(8_000);
+        expect(fake.signals).toEqual(['SIGTERM']);
+      }));
+  });
+
   it('stops escalating once the CLI really exits after SIGTERM', () => {
     withFakeChild((fake) => {
       const session = new ClaudeCliRunner({ bin: 'claude', timeoutMs: 0 }).startSession({
@@ -453,6 +548,36 @@ describe('prependSystemPrompt (codex/opencode delivery)', () => {
 
   it('leaves the user prompt untouched when no systemPrompt is set', () => {
     expect(prependSystemPrompt(undefined, 'do it')).toBe('do it');
+  });
+});
+
+describe('ClaudeCliRunner dry-run auth replay', () => {
+  it('rejects a manager prompt once and answers its replay with CEZ_HOME unset', async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'cez-claude-auth-replay-'));
+    const home = join(cwd, 'home');
+    vi.stubEnv('HOME', home);
+    vi.stubEnv('USERPROFILE', home);
+    vi.stubEnv('CEZ_HOME', undefined);
+    vi.stubEnv('CEZ_CLAUDE_BIN', undefined);
+    vi.stubEnv('CEZ_DRY_RUN', '1');
+
+    try {
+      const runner = new ClaudeCliRunner({ timeoutMs: 3_000 });
+      const spec = { cwd, userPrompt: '[cez-manager:watch]\nmock:auth-error' };
+      const firstEvents: AgentEvent[] = [];
+      await runner.run(spec, (event) => firstEvents.push(event));
+      expect(firstEvents).toContainEqual({
+        type: 'error',
+        message: 'Failed to authenticate. API Error: 401 OAuth access token has been revoked.',
+      });
+
+      const replay = await runner.run(spec);
+      expect(replay.text).toBe('MANAGER:QUIET');
+      expect(readdirSync(join(home, '.cezar', 'mock-auth-once'))).toHaveLength(1);
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(cwd, { force: true, recursive: true });
+    }
   });
 });
 
@@ -594,6 +719,9 @@ describe('ClaudeCliRunner connectors (spec 2026-11-12-manager-connectors)', () =
     expect(args.slice(args.indexOf('--settings'), args.indexOf('--settings') + 2)).toEqual(['--settings', '/tmp/s.json']);
     expect(args.join(' ')).not.toContain('PreToolUse');
     expect(buildClaudeArgs({ userPrompt: 'x', cwd: '/' }, {}, undefined, undefined, '/tmp/s.json')).not.toContain('--settings');
+    // An API-key endpoint account carries its base URL through the settings file alone.
+    const endpoint = buildClaudeArgs({ userPrompt: 'x', cwd: '/', env: { CEZAR_ENDPOINT_URL: 'https://gateway.example.test' } }, {}, undefined, undefined, '/tmp/s.json');
+    expect(endpoint.slice(endpoint.indexOf('--settings'), endpoint.indexOf('--settings') + 2)).toEqual(['--settings', '/tmp/s.json']);
   });
 
   it('writes the settings to a 0600 file its cleanup removes', () => {
@@ -636,10 +764,79 @@ describe('ClaudeCliRunner connectors (spec 2026-11-12-manager-connectors)', () =
     expect(events.find((event) => event.type === 'tool-result')).toMatchObject({ isError: false });
   });
 
+  // The connector call and probe rely on it: a later message's init lists connectors that loaded late.
+  it('emits the servers of every message\'s init, not only the first', async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'cez-claude-connector-'));
+    const events: AgentEvent[] = [];
+    try {
+      const session = new ClaudeCliRunner({ bin: mockBin, timeoutMs: 60_000 }).startSession({
+        userPrompt: 'Reply with OK.',
+        cwd,
+        env: { CEZ_HANDOFF_FILE: '', CEZ_MOCK_ARGS_FILE: '', CEZ_TODOS_FILE: '', CEZ_MANAGER_ID: 'm1', CEZ_MOCK_CONNECTOR_LATE: '1' },
+        allowedTools: [],
+      }, (event) => {
+        events.push(event);
+        if (event.type !== 'turn-end') return;
+        if (events.filter((seen) => seen.type === 'turn-end').length === 1) session.sendMessage([{ type: 'text', text: 'Reply with OK.' }]);
+        else session.end();
+      });
+      await session.result;
+    } finally {
+      rmSync(cwd, { force: true, recursive: true });
+    }
+    const inits = events.filter((event) => event.type === 'mcp-servers');
+    expect(inits).toHaveLength(2);
+    expect(inits[0]).toMatchObject({ servers: [] });
+    expect(inits[1]).toMatchObject({ servers: [{ name: 'claude.ai Google Calendar', status: 'connected' }], tools: expect.arrayContaining([tool]) });
+  });
+
   it('denies an input that differs from the approved one', async () => {
     const events = await call({ summary: 'mock:tamper' });
     const result = events.find((event) => event.type === 'tool-result');
     expect(result).toMatchObject({ isError: true });
     expect(result?.type === 'tool-result' && result.result).toContain('differs from the one the user approved');
   });
+});
+
+// Claude's result totals are session-wide running sums; each turn reports only its own share.
+describe('per-turn cost from a session running total', () => {
+  let dir = '';
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'cez-claude-turn-cost-'));
+  });
+  afterEach(() => {
+    resetClaudeSessionCosts();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('reports each result as an increment, in v1 cost and v2 turn usage alike', async () => {
+    const stubBin = join(dir, 'claude-two-turns.mjs');
+    const result = (total: number, input: number) => JSON.stringify({
+      type: 'result', subtype: 'success', is_error: false, result: 'ok', session_id: 'unpinned-1',
+      total_cost_usd: total, usage: { input_tokens: 1, output_tokens: 1 },
+      modelUsage: { 'claude-opus-5-5': { inputTokens: input, outputTokens: 2, costUSD: total, contextWindow: 200000 } },
+    });
+    writeFileSync(stubBin, `#!/usr/bin/env node
+console.log(JSON.stringify({ type: 'system', subtype: 'init', session_id: 'unpinned-1', model: 'claude-opus-5-5' }));
+console.log(${JSON.stringify(result(0.5, 10))});
+console.log(${JSON.stringify(result(1.25, 30))});
+`, { mode: 0o700 });
+    const events: AgentEvent[] = [];
+    const uiEvents: UiEvent[] = [];
+    const session = new ClaudeCliRunner({ bin: stubBin, timeoutMs: 0 }).startSession(
+      { userPrompt: 'go', cwd: dir },
+      (event) => events.push(event),
+      { onUiEvent: (event) => uiEvents.push(event) },
+    );
+    await session.result;
+
+    expect(events.flatMap((e) => (e.type === 'cost' ? [e.usd] : []))).toEqual([0.5, 0.75]);
+    const models = uiEvents.flatMap((e) => (e.type === 'turn.completed' ? [e.models?.[0]] : []));
+    expect(models).toEqual([
+      { model: 'claude-opus-5-5', inputTokens: 10, outputTokens: 2, costUsd: 0.5 },
+      { model: 'claude-opus-5-5', inputTokens: 20, outputTokens: 0, costUsd: 0.75 },
+    ]);
+    // The session is now known: a resume in this process diffs against its last total.
+    expect(new ClaudeSessionCost('unpinned-1', true, dir, undefined).increment(2)).toBeCloseTo(0.75);
+  }, 15_000);
 });

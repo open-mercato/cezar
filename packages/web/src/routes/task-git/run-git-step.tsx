@@ -7,7 +7,14 @@ import type { ApiRun } from '@open-mercato/cezar-api-client'
 import { useReferenceStatus } from '@/components/reference-status'
 import { toast } from '@/components/ui/toaster'
 import { useActiveForge } from '@/lib/active-forge'
-import { gitActionPolicy, trunkGitActionPolicy, type GitAction, type GitActionId } from '@/lib/git-actions'
+import {
+  gitActionPolicy,
+  trunkBranchGitActionPolicy,
+  trunkGitActionPolicy,
+  type GitAction,
+  type GitActionId,
+  type GitActionState,
+} from '@/lib/git-actions'
 import { ownedTaskPr } from '@/lib/tasks-table'
 
 import { useAskAnswer } from '../task-thread/ask-answer'
@@ -18,6 +25,7 @@ import {
   inPlacePrPrompt,
   inPlaceUpdatePrompt,
   isRunActive,
+  landBranchPrompt,
   pushPrompt,
   resolveConflictsPrompt,
   updateBranchPrompt,
@@ -36,6 +44,12 @@ export interface RunGitStep {
   dialogs: ReactNode
   /** The commit dialog is up — the palette keeps its subject while it is. */
   commitOpen: boolean
+  /** The state the policy read, for surfaces that project it (the new view's header button);
+   *  null for an in-place trunk task. */
+  state: GitActionState | null
+  /** "Push and create PR" as one step: the agent is asked for both; without one, the server pushes
+   *  and then opens the PR. */
+  pushThenCreatePr: (draft: boolean) => void
 }
 
 /** How long a sent agent step waits to see its turn start before it stops spinning. */
@@ -113,15 +127,23 @@ export function useRunGitStep(run: ApiRun): RunGitStep {
   const config = useConfig()
   // An in-place task in an auto-land project: its step is Commit to the base branch (spec
   // 2026-10-20-trunk-based-projects).
-  const trunk =
-    !run.worktreePath &&
-    run.worktree === false &&
-    !run.readOnly &&
-    config.data?.landing === 'auto' &&
-    config.data.landingBlocked === null
+  const autoLandProject = config.data?.landing === 'auto' && config.data.landingBlocked === null
+  const trunk = !run.worktreePath && run.worktree === false && !run.readOnly && autoLandProject
   const trunkBase = config.data?.baseBranch ?? repo.data?.info?.branch ?? 'main'
   // A trunk task reads the shared checkout, which other tasks land from too: keep it live.
   const status = useRunGitStatus(run.id, (Boolean(run.worktreePath) || trunk) && !finished, isRunActive(run.status) || trunk)
+  // A worktree task in that project still lands on the base, through its agent — but not a dispatch
+  // child, whose work goes back to its parent (spec 2026-09-10-dispatch).
+  const trunkBranchCandidate = Boolean(run.worktreePath) && !run.readOnly && !run.dispatch?.parentRunId && autoLandProject
+  // It lands only by a push to the remote `ahead` is counted against (`baseRemote`, a remote NAME),
+  // and only when the local base tracks that same remote (`baseTracked`) — where `landInPlace`
+  // pushes; a fork clone counting against the canonical repo keeps Create PR. With no base remote
+  // `ahead` reads the local base, which the main checkout holds and no push can move. And only when
+  // the task is based on that base: a task off `develop` would never read as landed on `main`.
+  const baseRemote = status.data?.baseTracked === true ? status.data.baseRemote : undefined
+  const trunkBranch = trunkBranchCandidate && baseRemote !== undefined && basedOn(run.baseBranch, trunkBase, baseRemote)
+  // Until git status answers, which step applies is unknown: no button rather than a wrong one.
+  const trunkBranchLoading = trunkBranchCandidate && status.isLoading
   const queryClientForStatus = useQueryClient()
   // A turn that just ended (or a landing that just settled) changed what there is to commit; the
   // last poll may predate it, and a stale "2 uncommitted" offers Commit on a clean tree.
@@ -270,7 +292,7 @@ export function useRunGitStep(run: ApiRun): RunGitStep {
         assessment: run.subject !== undefined,
       })
     : null
-  const action = gitActionPolicy({
+  const branchState: GitActionState = {
     status: run.status,
     hasWorktree: !refused,
     branch: run.branch,
@@ -285,7 +307,8 @@ export function useRunGitStep(run: ApiRun): RunGitStep {
     prConflicting: prEntry.conflicting,
     agentBlocked: agentBlockedBy ? (agentReason ?? 'the agent cannot be reached') : undefined,
     assessment: run.subject !== undefined,
-  })
+  }
+  const action = trunkBranch ? trunkBranchGitActionPolicy(branchState, trunkBase) : gitActionPolicy(branchState)
 
   // The step in flight, if any: its button shows a spinner and refuses a second click.
   const pending: GitActionId | null =
@@ -311,6 +334,9 @@ export function useRunGitStep(run: ApiRun): RunGitStep {
     }
     switch (id) {
       case 'land':
+        if (trunkBranch && baseRemote) {
+          void promptAgent(id, () => landBranchPrompt(trunkBase, baseRemote, config.data?.requiredChecks ?? []))
+        }
         break
       case 'commit':
       case 'commit-push':
@@ -345,12 +371,24 @@ export function useRunGitStep(run: ApiRun): RunGitStep {
     }
   }
 
+  const pushThenCreatePr = (draft: boolean) => {
+    const id: GitActionId = draft ? 'create-draft-pr' : 'create-pr'
+    if (!agentBlockedBy) {
+      void promptAgent(id, () => `Push, then ${createPrPrompt(draft, run.baseBranch)}`)
+      return
+    }
+    if (push.isPending || createPr.isPending) return
+    push.mutate(undefined, { onSuccess: () => createPr.mutate(draft) })
+  }
+
   return {
-    action: trunk ? trunkAction : run.worktreePath ? action : null,
+    action: trunk ? trunkAction : run.worktreePath && !trunkBranchLoading ? action : null,
     pending,
     byAgent: !agentBlockedBy,
     onAction,
     commitOpen,
+    state: trunk ? null : branchState,
+    pushThenCreatePr,
     // Rendered by the host OUTSIDE any menu: a dialog mounted inside a dropdown's content would
     // close with the menu that opened it.
     dialogs: (
@@ -364,4 +402,9 @@ export function useRunGitStep(run: ApiRun): RunGitStep {
       />
     ),
   }
+}
+
+/** Whether a task's recorded base is the trunk: `main`, or `<remote>/main` for the base remote's name. */
+export function basedOn(baseBranch: string | undefined, trunkBase: string, remote: string): boolean {
+  return baseBranch === trunkBase || baseBranch === `${remote}/${trunkBase}`
 }

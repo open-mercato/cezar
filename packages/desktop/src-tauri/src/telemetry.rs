@@ -86,11 +86,21 @@ pub fn report_or_offer(failure: Failure, log: &str) -> Reported {
         return Reported::Off;
     }
     if consented() {
+        // No log here: docs/telemetry.md promises only the clicked report carries it.
         report(failure);
         return Reported::Sent;
     }
     *OFFERED.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((failure, log.to_string()));
     Reported::Offered
+}
+
+/// `failure` plus the last 1 KiB of `log` as `log.tail`, when there is any.
+fn with_log_tail(mut failure: Failure, log: &str) -> Failure {
+    let tail: String = log.chars().rev().take(1024).collect::<Vec<_>>().into_iter().rev().collect();
+    if !tail.is_empty() {
+        failure.context.push(("log.tail", json!(tail)));
+    }
+    failure
 }
 
 /// The page's button: the user asked to send THIS report, which is its consent. Carries the log
@@ -101,11 +111,8 @@ pub fn send_offered() -> bool {
     if blocked_here() {
         return false;
     }
-    let tail: String = log.chars().rev().take(1024).collect::<Vec<_>>().into_iter().rev().collect();
     failure.context.push(("report.manual", json!(true)));
-    if !tail.is_empty() {
-        failure.context.push(("log.tail", json!(tail)));
-    }
+    let failure = with_log_tail(failure, &log);
     let config = read_config().unwrap_or(Value::Null);
     let body = error_body(&failure, None, &Scrubber::new(&config), &crate::iso_now());
     let sent = send(&endpoint(), &body);
@@ -307,6 +314,16 @@ fn send(url: &str, body: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_log_tail_rides_along_capped() {
+        let long = format!("{}end", "x".repeat(3000));
+        let tail = |f: &Failure| f.context.iter().find(|(k, _)| *k == "log.tail").map(|(_, v)| v.as_str().unwrap().to_string());
+        let with = with_log_tail(Failure::new("c", "m"), &long);
+        assert_eq!(tail(&with).unwrap().chars().count(), 1024);
+        assert!(tail(&with).unwrap().ends_with("end"));
+        assert!(tail(&with_log_tail(Failure::new("c", "m"), "")).is_none());
+    }
 
     #[test]
     fn only_a_yes_for_this_policy_sends() {

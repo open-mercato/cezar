@@ -36,6 +36,23 @@ afterEach(() => {
 
 const ok = async () => ({ ok: true, output: '' });
 
+function stubInheritedAccountEnv(): void {
+  vi.stubEnv('CEZAR_ENDPOINT_API_KEY', 'fixture-endpoint-key');
+  vi.stubEnv('Cezar_Endpoint_Account', 'fixture-parent-account');
+  vi.stubEnv('CEZAR_MANAGED_ANTHROPIC_KEY', '1');
+  vi.stubEnv('ANTHROPIC_API_KEY', 'fixture-managed-key');
+  vi.stubEnv('ANTHROPIC_AUTH_TOKEN', 'fixture-managed-token');
+  vi.stubEnv('ANTHROPIC_BASE_URL', 'https://fixture.invalid');
+  vi.stubEnv('CEZ_TRACKER_CAPABILITY', 'fixture-parent-grant');
+  vi.stubEnv('LANDING_TEST_HOST_VAR', 'fixture-host');
+}
+
+const isolatedLandingEnv = [
+  'test -z "${CEZAR_ENDPOINT_API_KEY+x}${Cezar_Endpoint_Account+x}${CEZAR_MANAGED_ANTHROPIC_KEY+x}"',
+  'test -z "${ANTHROPIC_API_KEY+x}${ANTHROPIC_AUTH_TOKEN+x}${ANTHROPIC_BASE_URL+x}${CEZ_TRACKER_CAPABILITY+x}"',
+  'test "$LANDING_TEST_HOST_VAR" = fixture-host',
+];
+
 describe('landInPlace', () => {
   it('commits what the task left and pushes it to the upstream', async () => {
     writeFileSync(join(checkout, 'person.md'), 'Bjorn\n');
@@ -115,6 +132,33 @@ describe('landInPlace', () => {
     const result = await landInPlace(checkout, { describe: async () => 'mine', checks: ['test -f person.md', 'exit 3'] });
     expect(result).toMatchObject({ result: 'failed', stage: 'checks' });
     expect(result.result === 'failed' && result.error).toContain('`exit 3`');
+  });
+
+  it('strips inherited account variables and tracker authority from required checks', async () => {
+    stubInheritedAccountEnv();
+    writeFileSync(join(checkout, 'person.md'), 'x\n');
+    expect(await landInPlace(checkout, { checks: [isolatedLandingEnv.join(' && ')] })).toMatchObject({ result: 'landed' });
+  });
+
+  it('filters the supplied check environment and preserves explicit run context', async () => {
+    stubInheritedAccountEnv();
+    vi.stubEnv('CEZ_TEST_COMMAND_FILE', 'parent-tests.txt');
+    writeFileSync(join(checkout, 'person.md'), 'x\n');
+    const result = await landInPlace(checkout, {
+      env: { ...process.env, CEZ_TEST_COMMAND_FILE: 'current-tests.txt' },
+      checks: [[...isolatedLandingEnv, 'test "$CEZ_TEST_COMMAND_FILE" = current-tests.txt'].join(' && ')],
+    });
+    expect(result).toMatchObject({ result: 'landed' });
+  });
+
+  it('strips inherited account variables from landing Git hooks and preserves Git overrides', async () => {
+    stubInheritedAccountEnv();
+    vi.stubEnv('GIT_TERMINAL_PROMPT', '1');
+    git(checkout, 'config', 'core.hooksPath', '.git/hooks');
+    writeFileSync(join(checkout, '.git', 'hooks', 'pre-push'),
+      `#!/bin/sh\n${[...isolatedLandingEnv, 'test "$GIT_TERMINAL_PROMPT" = 0'].join(' && ')}\n`, { mode: 0o755 });
+    writeFileSync(join(checkout, 'person.md'), 'x\n');
+    expect(await landInPlace(checkout, { checks: [] })).toMatchObject({ result: 'landed', pushed: true });
   });
 
   it('refuses a checkout that is not on the configured base branch', async () => {

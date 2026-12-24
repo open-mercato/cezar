@@ -7,10 +7,11 @@ import { ApiError } from './client'
 import { createQueryClient } from './query-client'
 import { setApiScope } from '@open-mercato/cezar-api-client'
 import { ProjectScopeContext } from './project-scope-context'
-import type { GithubRefStatusData, HealthResponse, ProviderStatusResponse } from '@open-mercato/cezar-api-client'
+import type { GithubRefStatusData, GithubReviewCommentsData, HealthResponse, ProviderStatusResponse } from '@open-mercato/cezar-api-client'
 import { usableRunners } from '@/lib/provider-status'
 import {
   refStatusRecheckAfter,
+  reviewCommentsRefetchAfter,
   useReferenceProjectId,
   useProjectRepoBase,
   queryKeys,
@@ -23,6 +24,7 @@ import {
   healthRecheckInterval,
   FORGE_RECHECK_MS,
   useRunnerModels,
+  useModelRefreshAction,
   useMarkRunSeen,
   useMarkRunUnseen,
   usePatchRun,
@@ -31,10 +33,13 @@ import {
   useRepoFile,
   useRepoTree,
   useRunChanges,
+  CHANGES_REUSE_MS,
   useRuns,
   useSkills,
   useSkillsUpdate,
   useReferenceStatuses,
+  refreshMergeCardState,
+  useMergeCardState,
   useStarCount,
   STAR_COUNT_REFRESH_MS,
   workspaceQueryKeys,
@@ -252,6 +257,33 @@ describe('useRunnerModels', () => {
     await waitFor(() => expect(cursor.current.isError).toBe(true), { timeout: 5000 })
     await waitFor(() => expect(codex.current.isSuccess).toBe(true))
     expect(codex.current.data?.models[0]?.id).toBe('gpt-future')
+  })
+})
+
+describe('useModelRefreshAction', () => {
+  it('offers no action for a runner without a host catalog', () => {
+    const { result } = renderHook(() => useModelRefreshAction('pi'), { wrapper: wrapper() })
+    expect(result.current).toBeUndefined()
+  })
+
+  it('re-probes with refresh=1, disables itself while pending and writes the answer into the picker catalog', async () => {
+    let answer!: (response: Response) => void
+    fetchMock.mockResolvedValueOnce(json({ runner: 'codex', models: [{ id: 'old', label: 'Old', description: '' }], source: 'cache', stale: false }))
+    fetchMock.mockImplementationOnce(() => new Promise<Response>((resolve) => { answer = resolve }))
+    const { result } = renderHook(
+      () => ({ catalog: useRunnerModels('codex'), action: useModelRefreshAction('codex') }),
+      { wrapper: wrapper() },
+    )
+    await waitFor(() => expect(result.current.catalog.data?.models[0]?.id).toBe('old'))
+    expect(result.current.action).toMatchObject({ label: 'Refresh models…', slot: 'model-pill-refresh', disabled: false })
+
+    act(() => result.current.action?.onSelect())
+    await waitFor(() => expect(result.current.action).toMatchObject({ label: 'Refreshing models…', disabled: true }))
+    expect(fetchMock.mock.calls.at(-1)?.[0]).toBe('/api/v1/models?runner=codex&refresh=1')
+
+    answer(json({ runner: 'codex', models: [{ id: 'new', label: 'New', description: '' }], source: 'live', stale: false }))
+    await waitFor(() => expect(result.current.catalog.data?.models[0]?.id).toBe('new'))
+    expect(result.current.action?.disabled).toBe(false)
   })
 })
 
@@ -831,15 +863,119 @@ describe('useReferenceStatuses', () => {
       fetchMock.mockImplementation(async () =>
         json({ available: true, prs: { 21: 'review-required' }, issues: { 22: 'open' }, conflicts: [21], recheckAfterMs: null }),
       )
-      const { result } = renderHook(() => useReferenceStatuses(asked), { wrapper: wrapper() })
+      const client = createQueryClient()
+      const { result } = renderHook(() => useReferenceStatuses(asked), {
+        wrapper: ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+      })
       await waitFor(() => expect(result.current(asPr).state).toBe('ready'))
-      expect(result.current(asPr)).toEqual({ state: 'ready', status: 'review-required', conflicting: true, kind: 'PR' })
-      expect(result.current(issue)).toEqual({ state: 'ready', status: 'open' })
+      const key = queryKeys.githubRefStatus('p1', [], [21, 22, 23])
+      const answeredAt = client.getQueryState(key)?.dataUpdatedAt
+      expect(answeredAt).toBeGreaterThan(0)
+      // `at` is when the batch answered, so a merge card can tell it from its own older read.
+      expect(result.current(asPr)).toEqual({ state: 'ready', status: 'review-required', conflicting: true, kind: 'PR', at: answeredAt })
+      expect(result.current(issue)).toEqual({ state: 'ready', status: 'open', at: answeredAt })
       expect(result.current(missing)).toEqual({ state: 'unknown' })
+
+      await new Promise((settle) => setTimeout(settle, 5))
+      await act(() => client.refetchQueries({ queryKey: key, exact: true }))
+      const reansweredAt = client.getQueryState(key)!.dataUpdatedAt
+      expect(reansweredAt).toBeGreaterThan(answeredAt!)
+      await waitFor(() => expect(result.current(asPr).at).toBe(reansweredAt))
 
       const later = renderHook(() => useReferenceStatuses([asPr], false), { wrapper: wrapper() })
       expect(later.result.current(asPr)).toMatchObject({ kind: 'PR', conflicting: true })
     })
+  })
+})
+
+describe('refreshMergeCardState', () => {
+  it('reads past the server caches and puts the answer in the card’s query', async () => {
+    const answer = { available: true, mergeState: { state: 'open', mergeable: 'mergeable', baseRef: 'main' } }
+    fetchMock.mockImplementation(async () => json(answer))
+    const client = createQueryClient()
+    const key = ['merge-card-state', 'p1', 42]
+    client.setQueryData(key, { available: true, mergeState: { state: 'open', mergeable: 'conflicting', baseRef: 'main' } })
+    const before = client.getQueryState(key)!.dataUpdatedAt
+    await new Promise((settle) => setTimeout(settle, 5))
+    await refreshMergeCardState(client, 'p1', 42)
+    const url = String(fetchMock.mock.calls[0]![0])
+    expect(url).toContain('/github/prs/42/merge-state')
+    expect(url).toContain('refresh=1')
+    expect(client.getQueryData(key)).toEqual(answer)
+    expect(client.getQueryState(key)!.dataUpdatedAt).toBeGreaterThan(before)
+  })
+
+  it('drops an older refresh that finishes after a newer one', async () => {
+    const older = { available: true, mergeState: { state: 'open', mergeable: 'conflicting', baseRef: 'main' } }
+    const newer = { available: true, mergeState: { state: 'open', mergeable: 'mergeable', baseRef: 'main' } }
+    const settles: Array<() => void> = []
+    fetchMock
+      .mockImplementationOnce(() => new Promise((done) => settles.push(() => done(json(older)))))
+      .mockImplementationOnce(() => new Promise((done) => settles.push(() => done(json(newer)))))
+    const client = createQueryClient()
+    const key = ['merge-card-state', 'p1', 42]
+    const first = refreshMergeCardState(client, 'p1', 42)
+    const second = refreshMergeCardState(client, 'p1', 42)
+    await waitFor(() => expect(settles).toHaveLength(2))
+    settles[1]!()
+    await second
+    settles[0]!()
+    await first
+    expect(client.getQueryData(key)).toEqual(newer)
+  })
+
+  it('drops an older refresh after a newer one settled and a third started', async () => {
+    const answers = ['conflicting', 'unknown', 'mergeable'].map((mergeable) => ({ available: true, mergeState: { state: 'open', mergeable, baseRef: 'main' } }))
+    const settles: Array<() => void> = []
+    for (const answer of answers) fetchMock.mockImplementationOnce(() => new Promise((done) => settles.push(() => done(json(answer)))))
+    const client = createQueryClient()
+    const key = ['merge-card-state', 'p1', 42]
+    const a = refreshMergeCardState(client, 'p1', 42)
+    const b = refreshMergeCardState(client, 'p1', 42)
+    await waitFor(() => expect(settles).toHaveLength(2))
+    settles[1]!()
+    await b
+    expect(client.getQueryData(key)).toEqual(answers[1])
+    const c = refreshMergeCardState(client, 'p1', 42)
+    await waitFor(() => expect(settles).toHaveLength(3))
+    settles[0]!()
+    await a
+    // A is older than both B and C: it must not land.
+    expect(client.getQueryData(key)).toEqual(answers[1])
+    settles[2]!()
+    await c
+    expect(client.getQueryData(key)).toEqual(answers[2])
+  })
+
+  it('asks again when a failed refresh leaves a card whose first read it cancelled with no answer', async () => {
+    const answer = { available: true, mergeState: { state: 'open', mergeable: 'mergeable', baseRef: 'main' } }
+    let calls = 0
+    fetchMock.mockImplementation((input, init) => {
+      calls += 1
+      const url = String(input)
+      // The card's first read hangs until the refresh cancels it; the refresh fails; the retry answers.
+      if (calls === 1) return new Promise((_, fail) => init?.signal?.addEventListener('abort', () => fail(new DOMException('aborted', 'AbortError'))))
+      if (url.includes('refresh=1')) return Promise.resolve(new Response('nope', { status: 500 }))
+      return Promise.resolve(json(answer))
+    })
+    const client = createQueryClient()
+    const { result } = renderHook(() => useMergeCardState('p1', 42), {
+      wrapper: ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+    })
+    await waitFor(() => expect(calls).toBe(1))
+    await act(() => refreshMergeCardState(client, 'p1', 42))
+    await waitFor(() => expect(result.current.data).toEqual(answer))
+    expect(result.current.isPending).toBe(false)
+  })
+
+  it('leaves the cached answer alone when the read fails', async () => {
+    fetchMock.mockImplementation(async () => new Response('nope', { status: 500 }))
+    const client = createQueryClient()
+    const key = ['merge-card-state', 'p1', 42]
+    const cached = { available: true, mergeState: { state: 'open', mergeable: 'conflicting', baseRef: 'main' } }
+    client.setQueryData(key, cached)
+    await refreshMergeCardState(client, 'p1', 42)
+    expect(client.getQueryData(key)).toEqual(cached)
   })
 })
 
@@ -1305,6 +1441,34 @@ describe('useRunChanges', () => {
     // …but an inactive run still must not poll.
     expect(options?.refetchInterval).toBe(false)
   })
+
+  it('reuses a diff fetched moments ago on mount, and refetches an older one', async () => {
+    const payload = { files: [], stat: { adds: 0, dels: 0, files: 0 } }
+    fetchMock.mockImplementation(async () => json(payload))
+    const client = createQueryClient()
+    const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    // A branch row's hover prefetch just landed: opening the pane must not run `git diff` again.
+    client.setQueryData(queryKeys.runs.changes('run-fresh'), payload)
+    const fresh = renderHook(() => useRunChanges('run-fresh', false), { wrapper })
+    expect(fresh.result.current.isSuccess).toBe(true)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(fetchMock).not.toHaveBeenCalled()
+
+    client.setQueryData(queryKeys.runs.changes('run-old'), payload, { updatedAt: Date.now() - CHANGES_REUSE_MS - 1000 })
+    renderHook(() => useRunChanges('run-old', false), { wrapper })
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledOnce())
+  })
+
+  it('refetches a fresh diff on mount once it was invalidated (the run settled after the hover)', async () => {
+    const payload = { files: [], stat: { adds: 0, dels: 0, files: 0 } }
+    fetchMock.mockImplementation(async () => json(payload))
+    const client = createQueryClient()
+    const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    client.setQueryData(queryKeys.runs.changes('run-settled'), payload)
+    await client.invalidateQueries({ queryKey: queryKeys.runs.changes('run-settled') })
+    renderHook(() => useRunChanges('run-settled', false), { wrapper })
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledOnce())
+  })
 })
 
 describe('query defaults', () => {
@@ -1385,6 +1549,22 @@ describe('useReferenceProjectId', () => {
     const { result } = renderHook(() => useReferenceProjectId(), { wrapper: mounted(null) })
     expect(result.current).toBeUndefined()
   })
+
+  it('takes the project the sidebar lists over the empty shell scope', () => {
+    // The shell chrome renders outside ProjectScopeProvider: on `/p/proj-a/…` its scope is null,
+    // and falling back to the boot project read proj-a's chips under the boot repo's numbers.
+    const { result } = renderHook(() => useReferenceProjectId('proj-a'), {
+      wrapper: mounted(null, { ...HEALTH, bootProject: 'boot-id' }),
+    })
+    expect(result.current).toBe('proj-a')
+  })
+
+  it('keeps the boot fallback when the sidebar names no project', () => {
+    const { result } = renderHook(() => useReferenceProjectId(null), {
+      wrapper: mounted(null, { ...HEALTH, bootProject: 'boot-id' }),
+    })
+    expect(result.current).toBe('boot-id')
+  })
 })
 
 describe('useProjectRepoBase', () => {
@@ -1433,6 +1613,38 @@ describe('useProjectRepoBase', () => {
       wrapper: mounted(null, { ...HEALTH, bootProject: 'boot-id', repo: { remote: 'git@github.com:o/boot.git' } }, []),
     })
     expect(result.current).toBe('https://github.com/o/boot')
+  })
+
+  it("answers the sidebar's active project, not the boot repo, from outside the scope provider", () => {
+    // The reported defect: a DentalOS task's PR #159 linked to the boot repo's /pull/159.
+    const { result } = renderHook(() => useProjectRepoBase('proj-a'), {
+      wrapper: mounted(null, { ...HEALTH, bootProject: 'boot-id', repo: { remote: 'git@github.com:o/boot.git' } }, REGISTRY),
+    })
+    expect(result.current).toBe('https://github.com/o/a')
+  })
+
+  it('never hands an active non-boot project without a remote the boot repo', () => {
+    const { result } = renderHook(() => useProjectRepoBase('proj-b'), {
+      wrapper: mounted(null, { ...HEALTH, bootProject: 'boot-id', repo: { remote: 'git@github.com:o/boot.git' } }, REGISTRY),
+    })
+    expect(result.current).toBeUndefined()
+  })
+})
+
+describe('reviewCommentsRefetchAfter', () => {
+  const answered = (recheckAfterMs: number | null): GithubReviewCommentsData => ({ available: true, comments: [], recheckAfterMs })
+
+  it('takes the cadence from the answer', () => {
+    expect(reviewCommentsRefetchAfter(answered(120_000))).toBe(120_000)
+  })
+
+  it('passes null through, so a merged PR or a missing gh schedules nothing', () => {
+    expect(reviewCommentsRefetchAfter(answered(null))).toBeNull()
+    expect(reviewCommentsRefetchAfter({ available: false, reason: 'gh CLI not found', comments: [], recheckAfterMs: null })).toBeNull()
+  })
+
+  it('falls back to the 60 s server cache before the first answer', () => {
+    expect(reviewCommentsRefetchAfter(undefined)).toBe(60_000)
   })
 })
 

@@ -65,11 +65,28 @@ export function isCodexChatGptModelError(message: string): boolean {
   return CODEX_CHATGPT_MODEL_RE.test(message);
 }
 
+/** agy refusing a model its current catalog no longer lists (5e8a4cbb). */
+const ANTIGRAVITY_MODEL_RE = /\binvalid model selection\b[^\n]*\bis not recognized as a known model or custom model\b/i;
+
+export function isAntigravityModelError(message: string): boolean {
+  return ANTIGRAVITY_MODEL_RE.test(message);
+}
+
+/** agy retires model ids, and cezar forwards a saved one as is: lead with what to change. */
+export function explainAntigravityModelError(message: string, model: string | undefined): string {
+  if (!ANTIGRAVITY_MODEL_RE.test(message)) return message;
+  const sent = model?.trim();
+  const fix = sent
+    ? `Antigravity does not offer the model "${sent}" (agy retires models as new ones ship) — pick another model, or auto for your agy default: check the task, its workflow step, automation or manager, and the Antigravity default in Settings → Agents. \`agy models\` lists what your account has`
+    : "Antigravity does not offer its own default model any more (cezar sent no model) — run `agy` and pick another with /model, or pick a model for this task. `agy models` lists what your account has";
+  return `${fix}\n${message}`;
+}
+
 /** Limit phrasings a provider prints with no reset instant by design — nothing to parse (5432183c). */
 const RESETLESS_LIMIT_RES = [
   /\bwould exceed your account(?:'|’)?s rate limit\b/i, // claude 429
   /\bcredentials for model\b[^\n]{0,80}\bcooling down\b/i, // claude behind a credential-pooling proxy
-  /\bout of credits\b[^\n]{0,40}\badd credits\b/i, // codex workspace
+  /\bout of (?:usage )?credits\b[^\n]{0,40}\badd credits\b/i, // codex workspace; claude's wording
 ] as const;
 
 export function isResetlessLimitMessage(message: string): boolean {

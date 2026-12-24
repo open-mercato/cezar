@@ -14,12 +14,14 @@ import {
   NotebookTextIcon,
   PanelBottomIcon,
   PencilIcon,
+  TagIcon,
   PinIcon,
   SquareTerminalIcon,
   TerminalIcon,
   TextCursorInputIcon,
   Trash2Icon,
 } from 'lucide-react'
+import { hasWorkflowGraph } from '@/lib/has-workflow-graph'
 import type { ReactNode } from 'react'
 
 import type { ApiRun } from '@open-mercato/cezar-api-client'
@@ -31,6 +33,7 @@ import { GIT_ACTION_ICONS, GIT_ACTION_PENDING_LABELS } from '@/routes/task-git/g
 import { FIXED_VIEW_ORDER, VIEW_PATHS, viewAliases, viewLabel, type ViewId } from '@/routes/task-workspace/layout-state'
 import { stripEntries, stripTabs, type StripEntry } from '@/routes/task-workspace/strip'
 import { VIEW_ICONS } from '@/routes/task-workspace/view-picker'
+import { archiveDetail } from '@/lib/archive-copy'
 
 /**
  * Everything ⌘P can do to one task (spec 2026-10-17-task-palette), as a pure function of the run
@@ -55,8 +58,9 @@ export const TASK_MENU_GROUPS: readonly { id: TaskMenuGroup; heading: string }[]
   { id: 'task', heading: 'Task' },
 ]
 
-export function menuGroupOf(command: Pick<TaskCommand, 'id' | 'group' | 'hidden'>): TaskMenuGroup | null {
+export function menuGroupOf(command: Pick<TaskCommand, 'id' | 'group' | 'hidden'>, showNotes = false): TaskMenuGroup | null {
   if (command.hidden) return null
+  if (showNotes && command.id === 'view:notes') return 'actions'
   // The task itself — kept, archived, deleted — closes the menu, Delete last.
   if (command.id === 'archive' || command.id === 'delete') return 'task'
   // The takeover command lives with the actions: it is how a reader takes the task over.
@@ -73,10 +77,10 @@ export const PHONE_ONLY_MENU_COMMANDS: ReadonlySet<string> = new Set(['open:term
 
 /** `commands` as the ⋯ menu lists them: the three groups in order, each in the palette's order,
  *  empty groups dropped. */
-export function taskMenuGroups(commands: readonly TaskCommand[]): { id: TaskMenuGroup; heading: string; commands: TaskCommand[] }[] {
+export function taskMenuGroups(commands: readonly TaskCommand[], showNotes = false): { id: TaskMenuGroup; heading: string; commands: TaskCommand[] }[] {
   return TASK_MENU_GROUPS.map((group) => ({
     ...group,
-    commands: commands.filter((command) => menuGroupOf(command) === group.id),
+    commands: commands.filter((command) => menuGroupOf(command, showNotes) === group.id),
   })).filter((group) => group.commands.length > 0)
 }
 
@@ -122,6 +126,8 @@ export interface TaskCommandHandlers {
   pin: (source?: CommandSource) => void
   archive: (source?: CommandSource) => void
   rename: () => void
+  /** Opens the task's tag picker (spec 2026-11-23-task-tags § 7.3); absent where none is mounted. */
+  tags?: () => void
   finish: () => void
   confirmStop: () => void
   confirmDelete: () => void
@@ -131,6 +137,8 @@ export interface TaskCommandHandlers {
   gitAction: (id: GitActionId) => void
   openIn: (targetId: string) => void
   navigate: (to: string) => void
+  /** The New View task's existing Notes destination. Classic uses its scoped route. */
+  openNotes?: () => void
   openUrl: (url: string) => void
   copy: (text: string, what: string) => void
 }
@@ -146,11 +154,15 @@ export interface TaskCommandInput {
   /** Present only when `run` is the task on screen. */
   workspace: TaskWorkspaceBridge | null
   terminalAvailable: boolean
+  /** Whether Notes participates in positional tab shortcuts. */
+  notesTab?: boolean
   openChoices: readonly OpenInChoice[]
   /** The task's own PR, when it has one. */
   prUrl?: string
   /** An absolute link to this task, for Copy link. */
   taskUrl: string
+  /** The project's archived-task lifetime in days (0 = never), when known: Archive mentions it. */
+  archivedDeleteDays?: number
 }
 
 const icon = (Icon: typeof PinIcon) => <Icon aria-hidden="true" />
@@ -164,11 +176,11 @@ export function buildTaskCommands(input: TaskCommandInput, on: TaskCommandHandle
     ...openCommands(input, on),
     ...copyCommands(input, on),
   ]
-  const strip = stripEntries(stripViews(input.run, input.workspace, input.terminalAvailable))
+  const strip = stripEntries(stripViews(input.run, input.workspace, input.terminalAvailable), input.notesTab)
   return [...commands, ...tabCommands(strip, commands)]
 }
 
-function actionCommands({ run, workspace }: TaskCommandInput, on: TaskCommandHandlers): TaskCommand[] {
+function actionCommands({ run, workspace, archivedDeleteDays }: TaskCommandInput, on: TaskCommandHandlers): TaskCommand[] {
   const flags = runActionFlags(run)
   const live = isRunActive(run.status) ? 'Stop the task first' : undefined
   const gated = run.worktreeLifecycle?.activeOperationId ? 'Resolve the worktree operation first' : undefined
@@ -211,6 +223,7 @@ function actionCommands({ run, workspace }: TaskCommandInput, on: TaskCommandHan
       label: run.archived ? 'Unarchive' : 'Archive',
       icon: icon(ArchiveIcon),
       pressed: Boolean(run.archived),
+      ...(run.archived ? {} : { detail: { text: archiveDetail(archivedDeleteDays) } }),
       ...(live ? { unavailable: live } : {}),
       perform: on.archive,
     },
@@ -223,6 +236,16 @@ function actionCommands({ run, workspace }: TaskCommandInput, on: TaskCommandHan
       perform: on.rename,
     },
   )
+  if (on.tags) {
+    commands.push({
+      id: 'tags',
+      group: 'actions',
+      label: 'Tags…',
+      icon: icon(TagIcon),
+      keywords: ['tag', 'label', 'batch'],
+      perform: on.tags,
+    })
+  }
   if (flags.finish && run.status === 'waiting') {
     commands.push({
       id: 'end-session',
@@ -313,14 +336,14 @@ function gitCommands({ run, git, gitPending, prUrl }: TaskCommandInput, on: Task
 }
 
 /** On screen, views switch the workspace's columns; for another task they navigate to its route. */
-function viewCommands({ run, workspace, terminalAvailable }: TaskCommandInput, on: TaskCommandHandlers): TaskCommand[] {
+function viewCommands({ run, workspace, terminalAvailable, notesTab }: TaskCommandInput, on: TaskCommandHandlers): TaskCommand[] {
   const base = `/tasks/${run.id}`
   const views = stripViews(run, workspace, terminalAvailable)
   // A tab's number is its place on the row, Notes included (`stripTabs`).
-  const tabs = stripTabs(views)
+  const tabs = stripTabs(views, notesTab)
   const shortcutOf = (tab: ViewId | 'notes') => {
     const at = tabs.indexOf(tab)
-    return workspace && at < 9 ? { shortcut: String(at + 1) } : {}
+    return workspace && at >= 0 && at < 9 ? { shortcut: String(at + 1) } : {}
   }
   const commands: TaskCommand[] = views.map((view) => {
     const Icon = VIEW_ICONS[view]
@@ -343,7 +366,7 @@ function viewCommands({ run, workspace, terminalAvailable }: TaskCommandInput, o
     icon: icon(NotebookTextIcon),
     keywords: ['view', 'handoff'],
     ...shortcutOf('notes'),
-    perform: () => on.navigate(`${base}/notes`),
+    perform: on.openNotes ?? (() => on.navigate(`${base}/notes`)),
   })
   return commands
 }
@@ -352,7 +375,7 @@ function viewCommands({ run, workspace, terminalAvailable }: TaskCommandInput, o
 function stripViews(run: ApiRun, workspace: TaskWorkspaceBridge | null, terminalAvailable: boolean): readonly ViewId[] {
   return (
     workspace?.views ??
-    FIXED_VIEW_ORDER.filter((view) => (view !== 'graph' || Boolean(run.workflowDef)) && (view !== 'terminal' || terminalAvailable))
+    FIXED_VIEW_ORDER.filter((view) => (view !== 'graph' || hasWorkflowGraph(run)) && (view !== 'terminal' || terminalAvailable))
   )
 }
 

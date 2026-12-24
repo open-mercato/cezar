@@ -7,6 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { RunStore } from '../runs/store.ts';
 import type { WorkflowDef } from './types.ts';
 import { RunManager } from './run.ts';
+import { WorkspaceSemaphore } from '../workspace/semaphore.ts';
 
 const run = promisify(execFile);
 const GIT_ID = ['-c', 'user.name=test', '-c', 'user.email=test@local'];
@@ -49,7 +50,9 @@ describe('model identity wiring (dry run)', () => {
     mkdirSync(join(repoRoot, '.ai/cezar'), { recursive: true });
     writeFileSync(join(repoRoot, '.ai/cezar', 'config.json'), JSON.stringify({ maxParallel: 1 }), 'utf8');
     store = RunStore.open(join(repoRoot, '.ai/cezar'));
-    manager = new RunManager(store, repoRoot);
+    // Each Continue below leaves a live `waiting` session; this suite is about model identity, not
+    // the machine-wide worktree cap (spec 2026-12-04-machine-resource-caps), so lift that cap.
+    manager = new RunManager(store, repoRoot, { semaphore: new WorkspaceSemaphore({ initial: { maxActiveWorktrees: 64 }, load: async () => ({ maxParallel: 2, maxActiveWorktrees: 64, memoryLimitMb: null }) }) });
   });
 
   afterAll(() => {
@@ -253,10 +256,11 @@ describe('model identity wiring (dry run)', () => {
   }, 40_000);
 
   it('fails a run when the runner reports a model error instead of parking it as active', async () => {
-    const id = await runToEnd({ task: 'mock:auth-error' });
+    // Not an auth rejection: that parks the run instead (spec 2026-11-18-inline-account-reconnect).
+    const id = await runToEnd({ task: 'mock:credit' });
     const record = store.getRun(id);
     expect(record?.status).toBe('failed');
-    expect(record?.error).toContain('Failed to authenticate');
+    expect(record?.error).toContain('Credit balance is too low');
     expect(record?.steps.find((step) => step.id === 'work')?.status).toBe('failed');
   }, 30_000);
 

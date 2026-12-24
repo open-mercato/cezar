@@ -1,5 +1,5 @@
 import { createReadStream, type Stats } from 'node:fs';
-import { open, stat } from 'node:fs/promises';
+import { open, stat, type FileHandle } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
 import { z } from 'zod';
 
@@ -107,12 +107,156 @@ const STANDALONE_TYPES = new Set([
   'image',
   'check-output',
   'ask.requested',
+  'ask.closed',
   'provider-auth-required',
+  'account-reconnected',
 ]);
 
 function stringField(event: RunEvent, key: string): string | undefined {
   const value = event[key];
   return typeof value === 'string' && value !== '' ? value : undefined;
+}
+
+const WHITESPACE = /\s/;
+const LINE_TERMINATOR = /[\r\u2028\u2029]/;
+const DONE_MARKER = 'CEZ:DONE';
+const MONITORING_MARKER = 'CEZ:MONITORING';
+
+/**
+ * Normalizes any substring of `text` for v1/v2 text comparison without rescanning it (#2886):
+ * trailing DONE, MONITORING and ASK markers cut, PR/ISSUE/TITLE lines dropped, whitespace removed.
+ */
+function indexText(text: string) {
+  const n = text.length;
+  const nonWs = new Int32Array(n + 1); // non-whitespace chars before x
+  const nonWsAt: number[] = []; // position of the j-th non-whitespace char
+  const contentEnd = new Int32Array(n + 1); // end of the last non-whitespace char before x, else 0
+  const lineStart = new Int32Array(n + 1);
+  const nextNewline = new Int32Array(n + 1);
+  const nextTerminator = new Int32Array(n + 1);
+  const digitsEnd = new Int32Array(n + 1);
+  for (let x = 0; x < n; x += 1) {
+    const solid = !WHITESPACE.test(text[x]!);
+    if (solid) nonWsAt.push(x);
+    nonWs[x + 1] = nonWsAt.length;
+    contentEnd[x + 1] = solid ? x + 1 : contentEnd[x]!;
+    lineStart[x + 1] = text[x] === '\n' ? x + 1 : lineStart[x]!;
+  }
+  nextNewline[n] = nextTerminator[n] = digitsEnd[n] = n;
+  for (let x = n - 1; x >= 0; x -= 1) {
+    const char = text[x]!;
+    nextNewline[x] = char === '\n' ? x : nextNewline[x + 1]!;
+    nextTerminator[x] = LINE_TERMINATOR.test(char) ? x : nextTerminator[x + 1]!;
+    digitsEnd[x] = char >= '0' && char <= '9' ? digitsEnd[x + 1]! : x;
+  }
+  const solidText = text.replace(/\s+/g, '');
+  const solidSlice = (from: number, to: number) => solidText.slice(nonWs[from], nonWs[to]);
+
+  const onlyWhitespace = (from: number, to: number) => nonWs[from] === nonWs[to];
+  const isMarkerLine = (from: number, to: number): boolean => {
+    for (const prefix of ['CEZ:PR=', 'CEZ:ISSUE=']) {
+      const value = from + prefix.length;
+      if (value < to && text.startsWith(prefix, from)) {
+        const end = Math.min(digitsEnd[value]!, to);
+        return end > value && onlyWhitespace(end, to);
+      }
+    }
+    const value = from + 'CEZ:TITLE='.length;
+    if (value >= to || !text.startsWith('CEZ:TITLE=', from)) return false;
+    const terminator = nextTerminator[value]!;
+    return terminator >= to || (terminator > value && onlyWhitespace(terminator, to));
+  };
+
+  // Kept (non-marker) complete lines of the whole text, and how much is kept before each line.
+  const keptBefore = new Int32Array(n + 1);
+  const kept: string[] = [];
+  let keptLength = 0;
+  for (let from = 0; from < n;) {
+    const to = nextNewline[from]!;
+    if (to === n) break;
+    if (!isMarkerLine(from, to)) {
+      const line = solidSlice(from, to);
+      kept.push(line);
+      keptLength += line.length;
+    }
+    from = to + 1;
+    keptBefore[from] = keptLength;
+  }
+  const keptText = kept.join('');
+
+  // First `CEZ:ASK {` opener at or after x (n if none), with the position of its brace.
+  const nextOpener = new Int32Array(n + 1).fill(n);
+  const openerBrace = new Map<number, number>();
+  for (const match of text.matchAll(/CEZ:ASK[ \t]+\{/g)) openerBrace.set(match.index, match.index + match[0].length - 1);
+  if (openerBrace.size > 0) {
+    for (let x = n - 1; x >= 0; x -= 1) nextOpener[x] = openerBrace.has(x) ? x : nextOpener[x + 1]!;
+  }
+
+  const cutTrailing = (from: number, to: number, marker: string): number => {
+    const at = contentEnd[to]! - marker.length;
+    return at >= from && text.startsWith(marker, at) ? Math.max(from, contentEnd[at]!) : to;
+  };
+
+  return {
+    normalize(from: number, to: number): string {
+      let end = cutTrailing(from, cutTrailing(from, to, DONE_MARKER), MONITORING_MARKER);
+      const opener = nextOpener[from]!;
+      if (opener < n) {
+        const last = contentEnd[end]! - 1;
+        if (last > openerBrace.get(opener)! && text[last] === '}') end = Math.max(from, contentEnd[opener]!);
+      }
+      const newline = nextNewline[from]!;
+      if (newline >= end) return isMarkerLine(from, end) ? '' : solidSlice(from, end);
+      const tail = lineStart[end]!;
+      return (
+        (isMarkerLine(from, newline) ? '' : solidSlice(from, newline)) +
+        keptText.slice(keptBefore[newline + 1], keptBefore[tail]) +
+        (isMarkerLine(tail, end) ? '' : solidSlice(tail, end))
+      );
+    },
+    /** A lower bound on `normalize(from, end).length` for every `end >= to`. */
+    minLength(from: number, to: number): number {
+      const settled = nonWs[to]! - DONE_MARKER.length - MONITORING_MARKER.length;
+      if (settled <= nonWs[from]!) return 0;
+      const start = lineStart[Math.min(nonWsAt[settled]!, nextOpener[from]!)]!;
+      const newline = nextNewline[from]!;
+      return start > newline ? keptBefore[start]! - keptBefore[newline + 1]! : 0;
+    },
+  };
+}
+
+/** The v1 text deltas that no v2 message text covers, alone or joined with the deltas after it. */
+function unmatchedV1Texts(v1Texts: readonly RunEvent[], v2Texts: readonly string[]): RunEvent[] {
+  if (v1Texts.length === 0) return [];
+  const normalizeWhole = (text: string) => indexText(text).normalize(0, text.length);
+  const v2Normalized = new Set(v2Texts.map(normalizeWhole));
+  v2Normalized.add(normalizeWhole(v2Texts.join('')));
+  let longest = 0;
+  for (const text of v2Normalized) longest = Math.max(longest, text.length);
+
+  const texts = v1Texts.map((event) => stringField(event, 'text') ?? '');
+  const index = indexText(texts.join(''));
+  const offsets = [0];
+  for (const text of texts) offsets.push(offsets.at(-1)! + text.length);
+
+  const unmatched: RunEvent[] = [];
+  for (let first = 0; first < texts.length;) {
+    let matchedEnd = -1;
+    for (let end = first; end < texts.length; end += 1) {
+      if (v2Normalized.has(index.normalize(offsets[first]!, offsets[end + 1]!))) {
+        matchedEnd = end;
+        break;
+      }
+      if (index.minLength(offsets[first]!, offsets[end + 1]!) > longest) break;
+    }
+    if (matchedEnd >= 0) {
+      first = matchedEnd + 1;
+    } else {
+      unmatched.push(v1Texts[first]!);
+      first += 1;
+    }
+  }
+  return unmatched;
 }
 
 /**
@@ -126,6 +270,7 @@ export function canonicalSessionItems(events: readonly RunEvent[]): CanonicalIte
   let turn = 0;
   let turnHasV2 = false;
   const v1Tools: Array<{ key: string; call: RunEvent; result?: RunEvent }> = [];
+  const v1ToolsById = new Map<unknown, (typeof v1Tools)[number]>();
   const v1Texts: RunEvent[] = [];
   const v2Texts: string[] = [];
 
@@ -147,44 +292,12 @@ export function canonicalSessionItems(events: readonly RunEvent[]): CanonicalIte
       }
       for (const event of v1Texts) upsert(`v1-text:${turn}:${event.seq}`, event);
     } else if (v2Texts.length > 0) {
-      const normalize = (text: string) =>
-        text
-          .replace(/\s*CEZ:DONE\s*$/, '')
-          .replace(/\s*CEZ:MONITORING\s*$/, '')
-          .replace(/\s*CEZ:ASK[ \t]+\{[\s\S]*\}\s*$/, '')
-          .split('\n')
-          .filter((line) => !/^CEZ:(?:PR=\d+|ISSUE=\d+|TITLE=.+)\s*$/.test(line))
-          .join('\n')
-          .replace(/\s+/g, '');
-      const v2Normalized = new Set(v2Texts.map(normalize));
-      v2Normalized.add(normalize(v2Texts.join('')));
-      for (let index = 0; index < v1Texts.length;) {
-        const event = v1Texts[index]!;
-        const text = stringField(event, 'text') ?? '';
-        if (v2Normalized.has(normalize(text))) {
-          index += 1;
-          continue;
-        }
-        let matchedEnd = -1;
-        let combined = text;
-        for (let end = index + 1; end < v1Texts.length; end += 1) {
-          combined += stringField(v1Texts[end]!, 'text') ?? '';
-          if (v2Normalized.has(normalize(combined))) {
-            matchedEnd = end;
-            break;
-          }
-        }
-        if (matchedEnd >= index + 1) {
-          index = matchedEnd + 1;
-          continue;
-        }
-        upsert(`v1-text:${turn}:${event.seq}`, event);
-        index += 1;
-      }
+      for (const event of unmatchedV1Texts(v1Texts, v2Texts)) upsert(`v1-text:${turn}:${event.seq}`, event);
     } else {
       for (const event of v1Texts) upsert(`v1-text:${turn}:${event.seq}`, event);
     }
     v1Tools.length = 0;
+    v1ToolsById.clear();
     v1Texts.length = 0;
     v2Texts.length = 0;
     turnHasV2 = false;
@@ -210,12 +323,14 @@ export function canonicalSessionItems(events: readonly RunEvent[]): CanonicalIte
     }
     if (event.type === 'tool-call') {
       const id = stringField(event, 'id') ?? `seq:${event.seq}`;
-      v1Tools.push({ key: `v1-tool:${turn}:${id}`, call: event });
+      const tool = { key: `v1-tool:${turn}:${id}`, call: event };
+      v1Tools.push(tool);
+      if (!v1ToolsById.has(event.id)) v1ToolsById.set(event.id, tool);
       continue;
     }
     if (event.type === 'tool-result') {
       const id = stringField(event, 'toolCallId');
-      const tool = id === undefined ? undefined : v1Tools.find(({ call }) => call.id === id);
+      const tool = id === undefined ? undefined : v1ToolsById.get(id);
       if (tool) tool.result = event;
       continue;
     }
@@ -233,6 +348,8 @@ export function canonicalSessionItems(events: readonly RunEvent[]): CanonicalIte
   return [...items.values()].sort((a, b) => a.firstSeq - b.firstSeq);
 }
 
+const TURN_BOUNDARY_TYPES = new Set(['user-message', 'turn.started', 'turn.completed', 'session.ended', 'session.error']);
+
 async function reverseEventsUntil(
   filePath: string,
   beforeSeq: number,
@@ -246,17 +363,25 @@ async function reverseEventsUntil(
   endOffsets: Map<number, number>;
   canonical?: CanonicalItem[];
 }> {
+  const empty = { events: [], fileSize: 0, fileHighWater: 0, reachedStart: true, bytesRead: 0, endOffsets: new Map() };
+  let handle: FileHandle;
+  try {
+    handle = await open(filePath, 'r');
+  } catch {
+    return empty;
+  }
+  // Size the opened descriptor, never the pathname (CodeQL js/file-system-race, #2005).
   let fileSize = 0;
   try {
-    fileSize = (await stat(filePath)).size;
+    fileSize = (await handle.stat()).size;
   } catch {
-    return { events: [], fileSize: 0, fileHighWater: 0, reachedStart: true, bytesRead: 0, endOffsets: new Map() };
+    await handle.close();
+    return empty;
   }
   if (fileSize === 0) {
-    return { events: [], fileSize, fileHighWater: 0, reachedStart: true, bytesRead: 0, endOffsets: new Map() };
+    await handle.close();
+    return { ...empty, fileSize };
   }
-
-  const handle = await open(filePath, 'r');
   let position = fileSize;
   let suffix: Buffer<ArrayBufferLike> = Buffer.alloc(0);
   const reversed: RunHistoryEvent[] = [];
@@ -265,6 +390,7 @@ async function reverseEventsUntil(
   let totalBytesRead = 0;
   let fileHighWater = 0;
   let canonical: CanonicalItem[] | undefined;
+  let sawTurnBoundary = false;
   try {
     while (position > 0) {
       const length = Math.min(READ_CHUNK_BYTES, position);
@@ -284,9 +410,12 @@ async function reverseEventsUntil(
           if (event.seq < beforeSeq) {
             reversed.push(event);
             endOffsets.set(event.seq, lineEnds[index]!);
+            sawTurnBoundary ||= TURN_BOUNDARY_TYPES.has(event.type);
           }
         }
       }
+      // The exit below needs a boundary in the window; folding before one is seen is wasted (#2886).
+      if (!sawTurnBoundary) continue;
       const chronological = [...reversed].reverse();
       canonical = canonicalSessionItems(chronological);
       if (
@@ -323,14 +452,23 @@ async function reverseEventsUntil(
 }
 
 async function readFileTail(filePath: string): Promise<{ fileSize: number; fileHighWater: number; bytesRead: number }> {
-  let fileSize = 0;
+  let handle: FileHandle;
   try {
-    fileSize = (await stat(filePath)).size;
+    handle = await open(filePath, 'r');
   } catch {
     return { fileSize: 0, fileHighWater: 0, bytesRead: 0 };
   }
-  if (fileSize === 0) return { fileSize, fileHighWater: 0, bytesRead: 0 };
-  const handle = await open(filePath, 'r');
+  let fileSize = 0;
+  try {
+    fileSize = (await handle.stat()).size;
+  } catch {
+    await handle.close();
+    return { fileSize: 0, fileHighWater: 0, bytesRead: 0 };
+  }
+  if (fileSize === 0) {
+    await handle.close();
+    return { fileSize, fileHighWater: 0, bytesRead: 0 };
+  }
   let position = fileSize;
   let suffix: Buffer<ArrayBufferLike> = Buffer.alloc(0);
   let totalBytesRead = 0;
@@ -538,6 +676,7 @@ const isSettledContextStatus = (status: string | undefined) =>
 
 interface ContextFold {
   latestPlan?: RunHistoryEvent;
+  latestModelStart?: RunHistoryEvent;
   asOfSeq: number;
   turn: number;
   boundaries: RunHistoryEvent[];
@@ -606,6 +745,10 @@ function pruneSettledHistory(fold: ContextFold): void {
 
 function foldContextEvent(fold: ContextFold, event: RunHistoryEvent): void {
   fold.asOfSeq = Math.max(fold.asOfSeq, event.seq);
+  if (event.type === 'session.started' && stringField(event, 'model')?.trim()) {
+    fold.latestModelStart = event;
+    return;
+  }
   if (event.type === 'plan.updated' || (event.type === 'tool-call' && stringField(event, 'tool') === 'TodoWrite')) {
     fold.latestPlan = event;
     return;
@@ -669,6 +812,7 @@ function finishContextFold(fold: ContextFold): RunHistoryContext {
   );
   const contextEvents = new Map<number, RunHistoryEvent>();
   if (fold.latestPlan) contextEvents.set(fold.latestPlan.seq, fold.latestPlan);
+  if (fold.latestModelStart) contextEvents.set(fold.latestModelStart.seq, fold.latestModelStart);
   for (const event of fold.boundaries) contextEvents.set(event.seq, event);
   for (const item of [...fold.roots.values(), ...relevantChildren]) {
     contextEvents.set(item.first.seq, item.first);

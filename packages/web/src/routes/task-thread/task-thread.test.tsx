@@ -23,10 +23,14 @@ import { buildTranscriptRows, mainTranscriptSections } from './session-transcrip
 import { reduceThread, type ThreadTurn } from './thread-state'
 import quotaFailure from './__fixtures__/codex-usage-limit.json'
 import { clearThreadScrollCaches, saveThreadScroll } from './thread-scroll'
+import { resetChatDraftMemory } from '@/lib/chat-drafts'
 
 afterEach(() => {
   act(() => resetToasts())
   cleanup()
+  // A composer's unsynced draft backup outlives the mount by design; never into the next case.
+  localStorage.clear()
+  resetChatDraftMemory()
   vi.unstubAllGlobals()
 })
 
@@ -138,10 +142,28 @@ describe('ThreadView', () => {
     ]
     renderView(<ThreadView run={run('done')} thread={reduceThread(authRequired)} />)
 
-    expect(screen.getByRole('alert').textContent).toContain('This run needed Codex authorization')
-    expect(screen.getByRole('link', { name: 'Open provider settings' }).getAttribute('href')).toBe(
-      '/settings/agents#providers',
-    )
+    // The inline reconnect card (spec 2026-11-18-inline-account-reconnect) outlives the run.
+    const card = screen.getByRole('group', { name: /Codex · .* is signed out/ })
+    expect(card.closest('[data-slot="provider-auth-required"]')).not.toBeNull()
+    expect(screen.getByRole('button', { name: /^Reconnect/ })).toBeTruthy()
+    // Not parked, so a reconnect resumes nothing by itself: the card says to Continue.
+    expect(card.textContent).toContain('Reconnect, then Continue the task.')
+    expect(card.textContent).not.toContain('continues from the same session')
+  })
+
+  it('a run parked on an expired login carries the reconnect card in its dock when the transcript has none', () => {
+    const parked = { kind: 'auth' as const, provider: 'claude' as const, profileId: 'default', at: '2026-11-18T10:00:00Z' }
+    renderView(<ThreadView run={run('waiting', { parked })} thread={reduceThread([line(1, 'done')])} />)
+    expect(screen.getByRole('group', { name: /Claude Code · .* is signed out/ })).toBeTruthy()
+    expect(document.querySelector('[data-slot="sign-in-hint"]')).toBeNull()
+  })
+
+  it('a parked run whose transcript already shows the card gets only the dock hint', () => {
+    const parked = { kind: 'auth' as const, provider: 'claude' as const, profileId: 'default', at: '2026-11-18T10:00:00Z' }
+    const events = [line(1, 'provider-auth-required', { provider: 'claude', authFailureId: 'incident-1' })]
+    renderView(<ThreadView run={run('waiting', { parked })} thread={reduceThread(events)} />)
+    expect(screen.getAllByRole('group', { name: /Claude Code · .* is signed out/ })).toHaveLength(1)
+    expect(document.querySelector('[data-slot="sign-in-hint"]')).not.toBeNull()
   })
 
   it('a running run clocks its open turn and last activity on the Working… line; a closed run shows none', () => {
@@ -160,7 +182,7 @@ describe('ThreadView', () => {
       ]
       renderView(<ThreadView run={run('running')} thread={reduceThread(events, { activeTurn: true })} />)
       expect(document.querySelector('[data-slot="working-elapsed"]')?.textContent).toBe('1m 00s')
-      expect(document.querySelector('[data-slot="working-last-activity"]')?.textContent).toContain('(20s ago)')
+      expect(document.querySelector('[data-slot="working-last-activity"]')?.textContent).toContain('last activity 20s ago')
 
       cleanup()
       renderView(<ThreadView run={run('done')} thread={reduceThread(events)} />)
@@ -252,8 +274,11 @@ describe('ThreadView', () => {
     expect(bubble?.textContent).not.toContain('**')
   })
 
-  it('dims lifecycle lines and shows the tool card + folded reasoning', () => {
+  it('folds lifecycle lines into one setup row and shows the tool card + folded reasoning', () => {
     renderView(<ThreadView run={run('waiting')} thread={reduceThread(EVENTS)} />)
+    expect(document.querySelector('[data-slot="note-group-summary"]')?.textContent)
+      .toBe('Set up: worktree cez/r1 from main · runner Claude')
+    fireEvent.click(screen.getByRole('button', { name: /^Set up: / }))
     const notes = [...document.querySelectorAll('[data-slot="note-line"]')]
     expect(notes.map((n) => n.getAttribute('data-tone'))).toEqual(['dim', 'dim'])
     expect(notes[1]!.textContent).toContain('worktree ready')
@@ -275,6 +300,7 @@ describe('ThreadView', () => {
   it('waiting → the paused hint (pulsing dot) in the dock, right above an ENABLED composer', () => {
     renderView(<ThreadView run={run('waiting')} thread={reduceThread(EVENTS)} />)
     const hint = document.querySelector('[data-slot="thread-dock"] [data-slot="paused-hint"]')
+    expect(document.querySelector('[data-slot="thread-dock"]')?.className).toContain('min-w-0')
     expect(hint?.textContent).toContain('The agent is paused, waiting for your reply')
     expect(hint?.querySelector('[data-slot="status-dot"]')).not.toBeNull()
     // A phone wraps the hint text in its own column; End session stays one line and finger-sized.
@@ -757,6 +783,40 @@ describe('ThreadView', () => {
     expect(document.querySelector('[data-slot="thread-footer"]')?.textContent).toContain('continue to resume it')
   })
 
+  it('an idle-parked wait reads quietly closed, and its composer invites writing to reopen it', () => {
+    renderView(
+      <ThreadView
+        run={run('waiting', { waitingSince: '2026-07-14T13:00:00.000Z', idleClosedAt: '2026-07-14T13:15:00.000Z' })}
+        thread={reduceThread(EVENTS)}
+      />,
+    )
+    const hint = document.querySelector('[data-slot="thread-dock"] [data-slot="paused-hint"]')
+    expect(hint?.textContent).toContain('Closed after 7 days · write to reopen it')
+    expect(hint?.textContent).not.toContain('waiting for your reply')
+    expect(hint?.querySelector('[data-slot="status-dot"]')?.className).not.toContain('animate-pulse')
+    const textarea = screen.getByLabelText('Reply to the agent') as HTMLTextAreaElement
+    expect(textarea.disabled).toBe(false)
+    expect(textarea.placeholder).toBe('Closed after 7 days · write to reopen it…')
+  })
+
+  it('a legacy idle close continues from the composer, with the same quiet invitation', async () => {
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+    renderView(
+      <ThreadView
+        run={run('failed', {
+          idleClosedAt: '2026-07-14T13:15:00.000Z',
+          steps: [
+            { id: 'task', name: 'Do the task', kind: 'agent', status: 'failed', iterations: 1, tokensUsed: 0, sessionId: 's-1' },
+          ],
+        })}
+        thread={reduceThread(EVENTS)}
+      />,
+    )
+    const textarea = screen.getByLabelText('Reply to the agent') as HTMLTextAreaElement
+    await waitFor(() => expect(textarea.disabled).toBe(false))
+    expect(textarea.placeholder).toBe('Closed after inactivity · write to reopen it…')
+  })
+
   it('closed but resumable → the composer stays enabled, and sending is Continue', async () => {
     // Closing the usage popover hands focus back to its chip, whose tooltip arrow measures itself.
     vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
@@ -833,6 +893,19 @@ describe('ThreadView', () => {
     fireEvent.click(badge)
     const details = await screen.findByRole('dialog')
     expect(details.querySelector('[data-slot="agent-badge-engine-picker"] [data-slot="follow-up-model-pill"]')).not.toBeNull()
+  })
+
+  it('shows a legacy run’s reported model from the current context without its start on the visible page', () => {
+    const session = line(1, 'session.started', { sessionId: 's1', backend: 'claude', model: 'claude-opus-5' })
+    renderView(
+      <ThreadView
+        run={run('done', { runner: 'claude' })}
+        thread={reduceThread(EVENTS.slice(2))}
+        currentThread={reduceThread([session])}
+      />,
+    )
+
+    expect(screen.getByRole('button', { name: 'Agent: claude, model auto → claude-opus-5' })).toBeTruthy()
   })
 
   /** #472 — stacked messages render as their own bubbles, after the task. */
@@ -1188,6 +1261,42 @@ describe('ThreadView', () => {
       expect(await screen.findByText(/Diff comments kept — \/compact is a command/)).not.toBeNull()
       expect(screen.getByText('page.tsx +11')).not.toBeNull()
       expect(commentWrites()).toEqual([])
+    })
+
+    it('adds a passage of the reply as ONE quote chip, however often Add to chat is pressed', async () => {
+      const { commentWrites, posted, composer, sendButton } = withDiffCommentDraft(ok)
+      await screen.findByText('page.tsx +11')
+      const box = Range.prototype.getBoundingClientRect
+      Range.prototype.getBoundingClientRect = () =>
+        ({ top: 300, bottom: 320, left: 100, width: 200, height: 20, right: 300, x: 100, y: 300, toJSON: () => ({}) }) as DOMRect
+      try {
+        const paragraph = screen.getByText('cockpit').closest('p')!
+        const addTwice = async () => {
+          for (let i = 0; i < 2; i++) {
+            const range = document.createRange()
+            range.selectNodeContents(paragraph)
+            window.getSelection()!.removeAllRanges()
+            window.getSelection()!.addRange(range)
+            await act(async () => {
+              fireEvent.pointerUp(paragraph)
+              await new Promise((resolve) => setTimeout(resolve, 0))
+            })
+            fireEvent.click(await screen.findByRole('button', { name: /Add to chat/ }))
+          }
+        }
+        await addTwice()
+        await waitFor(() => expect(document.querySelectorAll('[data-slot="diff-comment-chip"][data-kind="quote"]')).toHaveLength(1))
+        await waitFor(() => expect(commentWrites().at(-1)).toContain('"kind":"quote"'))
+        expect(JSON.parse(commentWrites().at(-1)!).filter((c: { kind?: string }) => c.kind === 'quote')).toHaveLength(1)
+
+        // Held back from a backend command with the line comments — and named for what they are.
+        fireEvent.change(composer(), { target: { value: '/compact' } })
+        fireEvent.click(sendButton())
+        await waitFor(() => expect(posted()).toMatchObject({ text: '/compact' }))
+        expect(await screen.findByText(/^Comments kept — \/compact is a command/)).not.toBeNull()
+      } finally {
+        Range.prototype.getBoundingClientRect = box
+      }
     })
 
     it('lets the diff comments ride a registry skill, which the server expands', async () => {
@@ -1645,7 +1754,31 @@ describe('ThreadView', () => {
     expect(document.querySelector('[data-slot="thread-empty"]')).toBeNull()
   })
 
-  it('the queued placeholder\'s Start now posts start-now; a usage-limit hold hides it', async () => {
+  it('a queued run waiting for a worktree slot says so and keeps Start now (spec 2026-12-04-machine-resource-caps)', () => {
+    renderView(<ThreadView run={run('queued', { queueWaitReason: { kind: 'worktree-slot', limit: 6 } })} thread={reduceThread([])} />)
+    const placeholder = document.querySelector('[data-slot="queued-state"]')
+    expect(placeholder?.textContent).toContain('Waiting for a worktree slot: 6 active on this computer')
+    expect(placeholder?.textContent).toContain('starts automatically when a task session ends or idles out')
+    expect(document.querySelector('[data-slot="start-now"]')).not.toBeNull()
+  })
+
+  it('a queued run on a full slot cap says how many run and keeps Start now', () => {
+    renderView(<ThreadView run={run('queued', { queueWaitReason: { kind: 'parallel-slot', running: 3, limit: 3, scope: 'workspace' } })} thread={reduceThread([])} />)
+    const placeholder = document.querySelector('[data-slot="queued-state"]')
+    expect(placeholder?.textContent).toContain('Waiting for a free agent slot: 3 of 3 running across projects')
+    expect(placeholder?.textContent).toContain('quick-task · starts automatically when a slot frees up')
+    expect(document.querySelector('[data-slot="start-now"]')).not.toBeNull()
+  })
+
+  it('a queued run held for a pending restart says so and offers no Start now', () => {
+    renderView(<ThreadView run={run('queued', { queueWaitReason: { kind: 'restart-pending' } })} thread={reduceThread([])} />)
+    const placeholder = document.querySelector('[data-slot="queued-state"]')
+    expect(placeholder?.textContent).toContain('Held for a pending restart: starts once cezar restarts')
+    expect(placeholder?.textContent).toContain('quick-task · starts automatically after the restart')
+    expect(document.querySelector('[data-slot="start-now"]')).toBeNull()
+  })
+
+  it('Start now posts start-now even after a pre-start note; a usage-limit hold hides it', async () => {
     const urlOf = (input: RequestInfo | URL) => (input instanceof Request ? input.url : String(input))
     const fetchMock = vi.fn((input: RequestInfo | URL) =>
       Promise.resolve(
@@ -1655,13 +1788,15 @@ describe('ThreadView', () => {
         }),
       ),
     )
-    const { unmount } = renderView(<ThreadView run={run('queued')} thread={reduceThread([])} />)
+    const thread = reduceThread([line(1, 'note', { message: 'model naming unavailable' })])
+    const { unmount } = renderView(<ThreadView run={run('queued')} thread={thread} />)
+    expect(document.querySelector('[data-slot="note-line"]')?.textContent).toContain('model naming unavailable')
     vi.stubGlobal('fetch', fetchMock) // after renderView, which stubs its own
     fireEvent.click(document.querySelector('[data-slot="start-now"]') as HTMLElement)
     await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => urlOf(url).endsWith('/start-now'))).toBe(true))
     unmount()
 
-    renderView(<ThreadView run={run('queued', { queueWaitReason: { kind: 'account-resume' } })} thread={reduceThread([])} />)
+    renderView(<ThreadView run={run('queued', { queueWaitReason: { kind: 'account-resume' } })} thread={thread} />)
     expect(document.querySelector('[data-slot="start-now"]')).toBeNull()
   })
 
@@ -1676,10 +1811,14 @@ describe('ThreadView', () => {
     await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => urlOf(url).endsWith('/promote'))).toBe(true))
   })
 
-  it('the first real event replaces the queued placeholder', () => {
-    renderView(<ThreadView run={run('queued')} thread={reduceThread([line(1, 'lifecycle', { message: 'cezar restarted — task re-queued' })])} />)
+  it('keeps queue controls when a task is re-queued with existing history', () => {
+    const thread = reduceThread([...EVENTS, line(EVENTS.length + 1, 'lifecycle', { message: 'cezar restarted — task re-queued' })])
+    const { unmount } = renderView(<ThreadView run={run('queued')} thread={thread} />)
+    expect(document.querySelector('[data-slot="queued-state"]')).not.toBeNull()
+
+    unmount()
+    renderView(<ThreadView run={run('running')} thread={thread} />)
     expect(document.querySelector('[data-slot="queued-state"]')).toBeNull()
-    expect(document.querySelector('[data-slot="note-line"]')?.textContent).toContain('re-queued')
   })
 
   it('no plan → no dock, no header mirror; steps present → the rail renders in the header', () => {
@@ -2141,6 +2280,7 @@ describe('Manager source task arrivals', () => {
     const earlier = answeredCard ? [
       line(8, 'ask.requested', { requestId: 'old-ask', questions }),
       line(9, 'user-message', { text: 'Publish: Hold report' }),
+      line(9.5, 'ask.closed', { requestId: 'old-ask', reason: 'answered', answer: 'Publish: Hold report' }),
     ] : []
     renderSourceTask([...EVENTS, ...earlier, line(10, 'text', { text: 'Please review the updated report before I publish it.' })])
     expect(screen.queryByRole('button', { name: 'Publish report' })).toBeNull()

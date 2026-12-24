@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile } from '../core/process-launch.ts';
 import { existsSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 
@@ -20,8 +20,22 @@ const WINDOWS_TOAST = [
   '$n.Dispose()',
 ].join('; ');
 
-const onPath = (binary: string, env: NodeJS.ProcessEnv): boolean =>
-  (env.PATH ?? '').split(delimiter).some((dir) => dir !== '' && existsSync(join(dir, binary)));
+// Probed once per PATH value for a while: capabilities() runs on every /api request and a PATH
+// scan is ~350 ms on WSL (#2413). The TTL keeps a freshly installed notify-send discoverable.
+const ON_PATH_TTL_MS = 60_000;
+const onPathCache = new Map<string, { at: number; found: boolean }>();
+
+const onPath = (binary: string, env: NodeJS.ProcessEnv): boolean => {
+  const path = env.PATH ?? '';
+  const key = `${binary}\0${path}`;
+  const now = Date.now();
+  const hit = onPathCache.get(key);
+  if (hit && now - hit.at < ON_PATH_TTL_MS) return hit.found;
+  const found = path.split(delimiter).some((dir) => dir !== '' && existsSync(join(dir, binary)));
+  if (onPathCache.size > 16) onPathCache.clear();
+  onPathCache.set(key, { at: now, found });
+  return found;
+};
 
 export function systemNotificationsAvailable(platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env): boolean {
   if (platform === 'darwin' || platform === 'win32') return true;
@@ -53,7 +67,35 @@ export function systemNotifyCommand(title: string, body: string, platform: NodeJ
   return undefined;
 }
 
-export function sendSystemNotification(title: string, body: string): void {
+/** Prefix of the stdout line the macOS desktop shell turns into its own notification. */
+export const DESKTOP_NOTIFY_MARKER = '__CEZ_NOTIFY__ ';
+
+/** The cockpit page a click opens. The desktop shell validates it again before navigating. */
+export type NotifyTarget = `/manager/${string}`;
+
+export function managerNotifyTarget(managerId: string): NotifyTarget | undefined {
+  return /^[a-z0-9-]{1,64}$/.test(managerId) ? `/manager/${managerId}` : undefined;
+}
+
+/**
+ * The desktop shell sets `CEZ_DESKTOP_NOTIFY=1` when it can post as cezar itself: osascript's
+ * notification belongs to Script Editor, and clicking it opens Script Editor instead of cezar.
+ */
+export function desktopNotifyLine(title: string, body: string, target: NotifyTarget | undefined, env: NodeJS.ProcessEnv = process.env): string | undefined {
+  if (env.CEZ_DESKTOP_NOTIFY !== '1') return undefined;
+  return `${DESKTOP_NOTIFY_MARKER}${JSON.stringify({ title, body, ...(target ? { path: target } : {}) })}\n`;
+}
+
+export function sendSystemNotification(title: string, body: string, target?: NotifyTarget): void {
+  const line = desktopNotifyLine(title, body, target);
+  if (line !== undefined) {
+    try {
+      process.stdout.write(line);
+    } catch {
+      // A closed pipe means the shell is gone, and nobody is there to notify.
+    }
+    return;
+  }
   const command = systemNotifyCommand(title, body);
   if (!command) return;
   const timeout = command.env ? TIMEOUT_MS * 3 : TIMEOUT_MS;

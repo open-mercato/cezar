@@ -1,4 +1,5 @@
-import { spawn } from 'node:child_process';
+import { spawn } from '../core/process-launch.ts';
+import { mockGithubSignedOut } from './github-login.ts';
 import { ghEnv } from '../core/gh-env.ts';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
@@ -332,6 +333,7 @@ export async function createProject(opts: CreateProjectOptions): Promise<CreateP
  *  the signed-in user first, then their organisations, each with its avatar
  *  (and an org's description) for the dialog's owner cards. */
 export async function listGithubOwners(run?: CommandRunner): Promise<GithubOwnersResponse> {
+  if (mockGithubSignedOut()) return { available: false, reason: 'GitHub CLI is not signed in (CEZ_MOCK_GITHUB_SIGNED_OUT).' };
   if (!run && process.env.CEZ_DRY_RUN === '1') {
     return {
       available: true,

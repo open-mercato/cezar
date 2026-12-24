@@ -4,7 +4,7 @@
  * signal/code, uptime, memory, error stack. Never throws and never changes how the process exits —
  * only `uncaughtExceptionMonitor` and `exit` observers, plus signal listeners that re-raise.
  */
-import { appendFileSync, mkdirSync, renameSync, statSync } from 'node:fs';
+import { closeSync, fstatSync, mkdirSync, openSync, renameSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import { cezarHomeDir } from './paths.ts';
 
@@ -35,12 +35,18 @@ export function formatExitLine(reason: string, detail: Record<string, unknown> =
 export function appendExitRecord(path: string, line: string, maxBytes = EXIT_LOG_MAX_BYTES): void {
   try {
     mkdirSync(join(path, '..'), { recursive: true });
+    // Size is read from the open descriptor, not the path, so there is no check-then-use gap (CodeQL js/file-system-race).
+    let fd = openSync(path, 'a');
     try {
-      if (statSync(path).size + line.length > maxBytes) renameSync(path, `${path}.1`);
-    } catch {
-      // no file yet
+      if (fstatSync(fd).size + line.length > maxBytes) {
+        closeSync(fd);
+        renameSync(path, `${path}.1`);
+        fd = openSync(path, 'a');
+      }
+      writeSync(fd, line);
+    } finally {
+      closeSync(fd);
     }
-    appendFileSync(path, line, 'utf8');
   } catch {
     // diagnostics must never take the server down
   }

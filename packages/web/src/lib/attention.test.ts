@@ -7,8 +7,10 @@ import {
   budgetStop,
   closingStepId,
   deriveAttention,
+  isAwaitingAnswer,
   isIdleClosed,
   isNeedsYouStatus,
+  signInAccountKey,
   runClosure,
   wantsAttention,
   type Attention,
@@ -43,6 +45,28 @@ const ALL_STATUSES: readonly RunStatus[] = [
   'cancelled',
 ]
 
+describe('a task whose own PR merged or closed after its wait began', () => {
+  const prEnded = { number: 17, state: 'merged' as const, at: '2026-12-02T09:00:00.000Z' }
+
+  it('is done, not "needs you", whatever the stale wait said', () => {
+    for (const stale of [
+      run({ status: 'waiting', waitingSince: '2026-10-14T10:00:00.000Z', prEnded }),
+      run({ status: 'failed', awaitingAnswerSince: '2026-10-14T10:00:00.000Z', prEnded }),
+      run({ status: 'review', finishedAt: '2026-10-14T10:00:00.000Z', prEnded }),
+    ]) {
+      expect(deriveAttention(stale)).toEqual({ bucket: 'none', tone: 'success', pulse: false, label: 'PR merged' })
+      expect(isNeedsYouStatus(stale)).toBe(false)
+      expect(isAwaitingAnswer(stale)).toBe(false)
+      expect(wantsAttention(stale)).toBe(false)
+    }
+  })
+
+  it('a wait that began after the end still needs you', () => {
+    const fresh = run({ status: 'waiting', waitingSince: '2026-12-02T10:00:00.000Z', prEnded })
+    expect(deriveAttention(fresh)).toMatchObject({ bucket: 'waiting', label: 'needs you' })
+  })
+})
+
 describe('deriveAttention', () => {
   const cases: ReadonlyArray<[RunStatus, Attention]> = [
     ['waiting', { bucket: 'waiting', tone: 'info', pulse: true, label: 'needs you' }],
@@ -71,6 +95,22 @@ describe('deriveAttention', () => {
     expect(deriveAttention(stopped).label).toBe('budget reached')
     expect(budgetStop(stopped)).toEqual({ spent: 20.83, ceiling: 10 })
     expect(wantsAttention(stopped)).toBe(true)
+  })
+
+  it('a park its manager took is off: no needs you, no notification, out of Needs you lists', () => {
+    const since = '2026-12-02T10:00:00.000Z'
+    const taken = run({ status: 'waiting', waitingSince: since, parkReportedAt: since })
+    expect(deriveAttention(taken)).toEqual({ bucket: 'none', tone: 'neutral', pulse: false, label: 'idle' })
+    expect(wantsAttention(taken)).toBe(false)
+    expect(isNeedsYouStatus(taken)).toBe(false)
+    // A newer park than the one the manager took, and a park nobody took, are the user's.
+    const reparked = run({ status: 'waiting', waitingSince: '2026-12-02T11:00:00.000Z', parkReportedAt: since })
+    expect(deriveAttention(reparked)).toMatchObject({ bucket: 'waiting', label: 'needs you' })
+    expect(isNeedsYouStatus(run({ status: 'waiting', waitingSince: since }))).toBe(true)
+    // A sign-in park always needs the user.
+    const signIn = run({ status: 'waiting', waitingSince: since, parkReportedAt: since, parked: { kind: 'auth', provider: 'claude', profileId: 'main', at: since } })
+    expect(deriveAttention(signIn).bucket).toBe('waiting')
+    expect(isNeedsYouStatus(signIn)).toBe(true)
   })
 
   it('pulses exactly the transitioning states', () => {
@@ -360,4 +400,19 @@ it('shows a pending fallback as switching agent without asking for attention', (
   const record = run({ status: 'queued', fallbackEpisode: { pending: true, attempted: ['claude:default'] } })
   expect(deriveAttention(record)).toEqual({ bucket: 'running', tone: 'violet', pulse: true, label: 'switching agent' })
   expect(wantsAttention(record)).toBe(false)
+})
+
+describe('parked on an expired login (spec 2026-11-18-inline-account-reconnect)', () => {
+  const parked = run({ status: 'waiting', parked: { kind: 'auth', provider: 'claude', profileId: 'work', at: '2026-07-14T10:00:00.000Z' } })
+
+  it('needs you for a sign-in: amber, still', () => {
+    expect(deriveAttention(parked)).toEqual({ bucket: 'waiting', tone: 'pending', pulse: false, label: 'sign-in needed' })
+    expect(wantsAttention(parked)).toBe(true)
+  })
+
+  it('names its account only while it waits', () => {
+    expect(signInAccountKey(parked)).toBe('claude:work')
+    expect(signInAccountKey({ ...parked, status: 'running' })).toBeUndefined()
+    expect(signInAccountKey(run({ status: 'waiting' }))).toBeUndefined()
+  })
 })

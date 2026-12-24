@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { runnerSchema } from './health.ts';
+import { RUN_TAGS_MAX, taskTagRefSchema } from './task-tags.ts';
 
 /**
  * The DISPATCH family of `/api/v1`: a task may dispatch other tasks (spec
@@ -42,6 +43,21 @@ export const dispatchReportSchema = z.object({
   suggestions: z.array(z.string().max(400)).max(8).default([]),
 });
 export type DispatchReport = z.infer<typeof dispatchReportSchema>;
+
+/** What a still-running task may tell the manager that follows it (`cez task notify`, `CEZ:NOTIFY`). */
+export const TASK_NOTIFY_KINDS = ['ready-for-merge', 'conflict-free', 'ci-green', 'needs-decision'] as const;
+export const taskNotifyKindSchema = z.enum(TASK_NOTIFY_KINDS);
+export type TaskNotifyKind = z.infer<typeof taskNotifyKindSchema>;
+
+/** `POST /runs/:id/notify` — wakes the manager following run `:id` at once; the task keeps running. */
+export const taskNotifyInputSchema = z.object({
+  kind: taskNotifyKindSchema,
+  pr: z.number().int().positive().max(999_999_999).optional(),
+  /** The PR head the report is about, so the manager can tell when it went stale. */
+  head: z.string().regex(/^[0-9a-f]{4,64}$/i).optional(),
+  note: z.string().max(500).optional(),
+});
+export type TaskNotifyInput = z.infer<typeof taskNotifyInputSchema>;
 
 /** A report that arrived while its parent had no open session. Persisted on the parent, flushed
  *  into the prompt when the parent's next session opens. */
@@ -92,6 +108,8 @@ export const dispatchSchema = z.object({
   parentRunId: z.string().optional(),
   /** What this task is for. Absent = `implement`. */
   kind: dispatchKindSchema.optional(),
+  /** The order checked an outcome without owning the implementation, even if it could run tests. */
+  verification: z.literal(true).optional(),
   /** For a `review` task: the run ids or branches it reviews. */
   reviewOf: z.array(z.string().max(120)).max(8).optional(),
   /** This task's spend ceiling in USD, carved out of its parent's. Absent = none of its own. */
@@ -142,6 +160,7 @@ export const dispatchInputSchema = z
     title: z.string().min(1).max(120).optional(),
     objective: z.string().min(1).max(4000),
     kind: dispatchKindSchema.optional(),
+    verification: z.literal(true).optional(),
     review_of: z.array(z.string().max(120)).max(8).optional(),
     scope: z.string().max(1000).optional(),
     allowed_tools: z.array(z.string().max(80)).max(16).optional(),
@@ -154,6 +173,8 @@ export const dispatchInputSchema = z
     model: z.string().max(200).optional(),
     /** The child's agent account (`default` or a stored id). Absent = the parent's, on the same runner. */
     account: z.string().max(64).optional(),
+    /** Task tags for the child (spec 2026-11-23-task-tags). Never inherited from the parent (D13). */
+    tags: z.array(taskTagRefSchema).max(RUN_TAGS_MAX).optional(),
   })
   .strict();
 export type DispatchInput = z.infer<typeof dispatchInputSchema>;

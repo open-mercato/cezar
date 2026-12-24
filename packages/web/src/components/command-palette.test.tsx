@@ -22,6 +22,10 @@ import { orderSkills } from '@/lib/skills'
 import { ThemeProvider } from '@/components/theme-provider'
 import { THEME_STORAGE_KEY, type Theme } from '@/lib/theme'
 
+/** A sign-in park: the wait that still needs the user (a turn-end park is off, `isOffPark`). */
+const SIGN_IN = { kind: 'auth' as const, provider: 'claude' as const, profileId: 'main', at: '2026-07-14T05:00:00.000Z' }
+
+
 afterEach(cleanup)
 
 const fetchMock = vi.fn<typeof fetch>()
@@ -209,10 +213,30 @@ describe('opening and closing', () => {
     expect(await screen.findByPlaceholderText(/Search projects, tasks/)).toBeTruthy()
   })
 
-  it('does not open while the user is typing in an input', () => {
+  it('opens from a focused text field and claims the chord from the browser (#2321)', () => {
+    renderPalette()
+    const ev = new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, cancelable: true, bubbles: true })
+
+    fireEvent(screen.getByTestId('outside-input'), ev)
+
+    expect(dialog()).not.toBeNull()
+    expect(ev.defaultPrevented).toBe(true)
+  })
+
+  it('opens on ⌘K from a text field on a Mac', () => {
+    vi.stubGlobal('navigator', { platform: 'MacIntel' })
     renderPalette()
 
     fireEvent.keyDown(screen.getByTestId('outside-input'), { key: 'k', metaKey: true })
+
+    expect(dialog()).not.toBeNull()
+  })
+
+  it('leaves Control-K to the macOS text system in a text field', () => {
+    vi.stubGlobal('navigator', { platform: 'MacIntel' })
+    renderPalette()
+
+    fireEvent.keyDown(screen.getByTestId('outside-input'), { key: 'k', ctrlKey: true })
 
     expect(dialog()).toBeNull()
   })
@@ -502,7 +526,7 @@ describe('Tasks group', () => {
       projects: [project({ id: 'cezar' })],
       runs: [
         run({ id: 'r-old', title: 'Old fix', status: 'done', createdAt: '2026-07-13T10:00:00Z' }),
-        run({ id: 'r-new', title: 'Fix the flaky test', status: 'waiting', createdAt: '2026-07-14T10:00:00Z' }),
+        run({ id: 'r-new', title: 'Fix the flaky test', status: 'waiting', parked: SIGN_IN, createdAt: '2026-07-14T10:00:00Z' }),
       ],
     })
     openWith({ metaKey: true })
@@ -510,8 +534,8 @@ describe('Tasks group', () => {
 
     const tasks = [...document.querySelectorAll('[data-slot="palette-task"]')]
     expect(tasks.map((task) => task.getAttribute('data-run-id'))).toEqual(['r-new', 'r-old'])
-    // The dot is deriveAttention's, not a re-derivation: waiting → info, done → success.
-    expect(tasks[0]?.querySelector('[data-slot="status-dot"]')?.getAttribute('data-tone')).toBe('info')
+    // The dot is deriveAttention's, not a re-derivation: a sign-in park → pending, done → success.
+    expect(tasks[0]?.querySelector('[data-slot="status-dot"]')?.getAttribute('data-tone')).toBe('pending')
     expect(tasks[1]?.querySelector('[data-slot="status-dot"]')?.getAttribute('data-tone')).toBe('success')
 
     fireEvent.click(tasks[0] as HTMLElement)
@@ -1126,6 +1150,20 @@ describe('Skills group', () => {
     fireEvent.click(document.querySelector('[data-skill="project-review"]') as HTMLElement)
 
     expect(location()).toBe('/new?skill=project-review')
+    await waitFor(() => expect(dialog()).toBeNull())
+  })
+
+  it('marks a missing shared skill and opens its project catalog entry', async () => {
+    renderPalette({
+      entry: '/p/acme/',
+      skills: [skill({ name: 'om-auto-review-pr', source: 'ai', missingShared: true })],
+    })
+    openWith({ metaKey: true })
+
+    const option = await screen.findByRole('option', { name: /om-auto-review-pr\s*Shared skill missing/ })
+    fireEvent.click(option)
+
+    expect(location()).toBe('/p/acme/skills?skill=om-auto-review-pr')
     await waitFor(() => expect(dialog()).toBeNull())
   })
 

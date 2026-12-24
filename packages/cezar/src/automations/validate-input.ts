@@ -4,8 +4,12 @@ import {
   automationScheduleSchema,
   automationSchedulesSchema,
   automationScheduleIssue,
+  isValidTimeZone,
+  prepareInputSchema,
   localTimeZone,
   nextOccurrence,
+  scheduleTimingIssue,
+  scheduleZoneOf,
   scheduleLabel,
   schedulesOf,
   type AutomationSchedule,
@@ -25,13 +29,16 @@ export const automationEditableSchema = z
     enabled: z.boolean().optional(),
     /** Omitted on create = `github`; omitted on update = the stored kind (spec 2026-09-14). */
     kind: z.enum(['github', 'schedule', 'tracker']).optional(),
-    events: z.array(automationEventSchema).min(1).max(7).optional(),
+    events: z.array(automationEventSchema).min(1).max(11).optional(),
     intervalSeconds: z.number().int().min(60).max(86_400).optional(),
     filters: automationFiltersSchema.optional(),
     trackerTrigger: trackerTriggerSchema.optional(),
     schedule: automationScheduleSchema.optional(),
     schedules: automationSchedulesSchema.optional(),
+    timeZone: z.string().max(100).optional(),
     task: automationTaskSchema,
+    /** A script that runs before the agent (spec 2026-12-15-automation-prepare-scripts). */
+    prepare: prepareInputSchema.optional(),
   })
   .strict();
 export type AutomationEditableBody = z.infer<typeof automationEditableSchema>;
@@ -45,11 +52,14 @@ export type AutomationKind = 'github' | 'schedule' | 'tracker';
 export function automationKindIssue(body: AutomationEditableBody, kind: AutomationKind): string | null {
   const timingIssue = automationScheduleIssue(body, kind);
   if (timingIssue) return timingIssue;
-  // Tracker automations have no create/edit route yet (2026-09-19): hand-authored into
-  // `automations.json` only. Refuse explicitly rather than misapplying the GitHub filter rules
-  // below to one that reaches this far (e.g. a PUT that omits `kind` on an existing tracker row).
-  if (kind === 'tracker') return body.trackerTrigger ? null : 'Choose an event to finish configuring this automation';
+  if (kind === 'tracker') {
+    if (body.timeZone !== undefined) return 'a tracker automation has no time zone';
+    return body.trackerTrigger ? null : 'Choose an event to finish configuring this automation';
+  }
   if (kind === 'schedule') {
+    if (body.timeZone !== undefined && !isValidTimeZone(body.timeZone)) return `unknown time zone "${body.timeZone}"; use an IANA name such as Europe/Warsaw`;
+    const timing = scheduleTimingIssue(body, scheduleZoneOf(body, localTimeZone()));
+    if (timing) return timing;
     if (body.events || body.filters || body.intervalSeconds !== undefined || body.trackerTrigger) return 'a scheduled automation has no GitHub filter';
     return null;
   }
@@ -57,6 +67,7 @@ export function automationKindIssue(body: AutomationEditableBody, kind: Automati
   if (body.intervalSeconds === undefined) return 'a GitHub automation needs a poll interval';
   if (!body.filters) return 'a GitHub automation needs its bounded filter';
   if (body.schedule) return 'a GitHub automation has no schedule';
+  if (body.timeZone !== undefined) return 'a GitHub automation has no time zone';
   return null;
 }
 
@@ -65,10 +76,10 @@ export function automationKindIssue(body: AutomationEditableBody, kind: Automati
  * that has passed would arm nothing and sit "enabled" forever. Saved paused, it is a draft and is
  * accepted; Run now still works on it.
  */
-export function oncePassedIssue(schedule: AutomationSchedule | undefined, enabled: boolean, now = Date.now()): string | null {
+export function oncePassedIssue(schedule: AutomationSchedule | undefined, enabled: boolean, now = Date.now(), timeZone = localTimeZone()): string | null {
   if (!enabled || schedule?.type !== 'once') return null;
-  if (nextOccurrence(schedule, now, localTimeZone()) !== null) return null;
-  return `the one-time schedule (${scheduleLabel(schedule)}, ${localTimeZone()}) is not in the future; pick a later time`;
+  if (nextOccurrence(schedule, now, timeZone) !== null) return null;
+  return `the one-time schedule (${scheduleLabel(schedule)}, ${timeZone}) is not in the future; pick a later time`;
 }
 
 /** The project-bound checks, injected because they read the tracker driver and agent accounts. */
@@ -90,9 +101,18 @@ export async function automationInputIssue(
     const issue = await checks.trackerTriggerIssue(body.trackerTrigger);
     if (issue) return issue;
   }
-  const passedIssue = oncePassedIssue(schedulesOf(body)[0], enable);
+  const passedIssue = oncePassedIssue(schedulesOf(body)[0], enable, Date.now(), scheduleZoneOf(body, localTimeZone()));
   if (passedIssue) return passedIssue;
-  const promptIssue = validateAutomationPrompt(body.task.prompt, kind);
+  const prepareProblem = prepareIssue(body, kind);
+  if (prepareProblem) return prepareProblem;
+  const promptIssue = validateAutomationPrompt(body.task.prompt, kind, { prepare: Boolean(body.prepare) });
   if (promptIssue) return promptIssue;
   return checks.accountIssue(body.task);
+}
+
+/** A prepare script needs a schedule; only a script-only automation may leave the prompt empty. */
+export function prepareIssue(body: Pick<AutomationEditableBody, 'prepare' | 'task'>, kind: AutomationKind): string | null {
+  if (body.prepare && kind !== 'schedule') return 'a prepare script is available on scheduled automations only';
+  if (body.prepare?.agentWhen !== 'never' && !body.task.prompt.trim()) return 'the task needs a prompt';
+  return null;
 }

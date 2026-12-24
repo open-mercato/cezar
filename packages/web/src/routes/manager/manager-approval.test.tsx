@@ -20,8 +20,10 @@ function renderCard(
   onDecide: DecideAction = vi.fn(async () => ({ ok: true })),
   managerConfirm?: ManagerConfirm,
   own?: ManagerConfirm,
+  seed?: (client: QueryClient) => void,
 ) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
+  seed?.(client)
   client.setQueryData(workspaceQueryKeys.projects, {
     projects: [{ id: 'alpha', name: 'Meblohand', repoUrl: 'https://github.com/o/alpha' }],
     bootProject: 'alpha',
@@ -62,91 +64,221 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   vi.unstubAllGlobals()
+  localStorage.removeItem('cez-last-merge-method')
 })
 
+const primary = () => document.querySelector<HTMLButtonElement>('[data-slot="goal-merge-approve"]')!
+const pill = () => document.querySelector('[data-slot="merge-card-head"] [data-slot="merge-card-pill"]')?.textContent
+const sub = () => document.querySelector('[data-slot="merge-card-sub"]')?.textContent
+const openDetails = () => fireEvent.click(document.querySelector<HTMLElement>('[data-slot="merge-card-details"]')!)
+const openMore = () => fireEvent.pointerDown(screen.getByRole('button', { name: 'More for this merge' }), { button: 0, ctrlKey: false })
+
 describe('ActionCard', () => {
-  it('fills the column with two equal 40 px buttons on a phone, natural width on a desktop', () => {
-    renderCard(actionMessage(1))
-    const card = screen.getByRole('region', { name: 'Merge #12 — Fix the thing' })
-    expect(card.className).toContain('w-full')
-    expect(card.className).not.toContain('max-w-lg')
-    for (const name of ['Reject', 'Approve']) {
-      expect(within(card).getByRole('button', { name }).className).toMatch(/\bmax-md:h-10\b.*\bmax-md:flex-1\b/)
-    }
-    expect(within(card).getByRole('button', { name: 'Approve' }).getAttribute('data-variant')).toBe('primary')
+  describe('a head that moved since the proposal', () => {
+    const pinned = 'a'.repeat(40)
+    const live = 'b'.repeat(40)
+    const card = { ...merge, headSha: pinned, prUrl: 'https://github.com/fixture-owner/fixture-repo/pull/12' } as ManagerActionRequest
+    const seedHead = (headSha: string, newCommits?: number, rewritten?: true) => (client: QueryClient) => client.setQueryData(['merge-card-head', 'alpha', 12, pinned], {
+      available: true,
+      ...(newCommits !== undefined ? { newCommits } : {}),
+      ...(rewritten ? { rewritten } : {}),
+      mergeState: { number: 12, title: 'Fix the thing', url: 'https://github.com/fixture-owner/fixture-repo/pull/12', state: 'open', headSha },
+    })
+    const since = () => document.querySelector('[data-row="since"]')?.textContent
+    const warning = () => document.querySelector('[data-slot="merge-card-details-layer"] [data-slot="manager-merge-moved-head"]')
+
+    it('says so on its row before the click, warns in Details with the count and a compare link, and still offers the merge', async () => {
+      renderCard(actionMessage(1, { action: card }), undefined, undefined, undefined, seedHead(live, 3))
+      expect(since()).toContain('3 new commits')
+      expect(primary().textContent).toBe('Squash and merge')
+      openDetails()
+      await waitFor(() => expect(warning()?.textContent).toContain('3 new commits since this was proposed'))
+      expect(warning()?.querySelector('a')?.getAttribute('href')).toBe(`https://github.com/fixture-owner/fixture-repo/compare/${pinned}...${live}`)
+    })
+
+    it('says the branch was rewritten after a rebase or force-push, with no count', async () => {
+      renderCard(actionMessage(1, { action: card }), undefined, undefined, undefined, seedHead(live, undefined, true))
+      expect(since()).toContain('Branch rewritten')
+      openDetails()
+      await waitFor(() => expect(warning()?.textContent).toContain('The branch was rewritten since this was proposed'))
+      expect(warning()?.textContent).not.toMatch(/new commits?/)
+    })
+
+    it('says the branch changed, with no compare link, when GitHub could not compare the heads', async () => {
+      renderCard(actionMessage(1, { action: card }), undefined, undefined, undefined, seedHead(live))
+      expect(since()).toContain('Branch changed')
+      openDetails()
+      await waitFor(() => expect(warning()?.textContent).toContain('The branch changed since this was proposed'))
+      expect(warning()?.querySelector('a')).toBeNull()
+    })
+
+    it('says nothing has moved while the head is the one proposed', async () => {
+      renderCard(actionMessage(1, { action: card }), undefined, undefined, undefined, seedHead(pinned))
+      expect(since()).toContain('No changes')
+      openDetails()
+      await waitFor(() => expect(document.querySelector('[data-slot="merge-card-details-layer"]')).not.toBeNull())
+      expect(warning()).toBeNull()
+    })
   })
 
-  it('is one card shape: a titled header with the status at the right, the pinned facts, the actions', () => {
+  it('is the shared merge card: the PR chip, the status pill, four rows and the actions, with nothing to fold', () => {
     renderCard(actionMessage(1, { action: merge }))
     const card = screen.getByRole('region', { name: 'Merge #12 — Fix the thing' })
-    expect(card.getAttribute('data-tone')).toBe('info')
-    expect(card.querySelector('[data-slot="manager-card-header"]')?.textContent).toBe('Merge pull requestWaiting for you')
-    const facts = [...card.querySelectorAll('dt')].map((term) => term.textContent)
-    expect(facts).toEqual(['Project', 'Pull request', 'Method', 'Head'])
+    expect(card.getAttribute('data-slot')).toBe('manager-action')
     expect(card.querySelector('[data-slot="pr-chip"]')?.textContent).toContain('#12')
-    expect(card.textContent).toContain('3fa9c1d2e4b5 · pinned, a new push refuses')
-    expect(card.querySelector('[data-slot="manager-card-actions"]')?.textContent).toBe('ApproveRejectDismiss')
-    cleanup()
-    renderCard(actionMessage(1, { status: 'done', result: 'Merged #12' }))
-    const done = screen.getByRole('region', { name: 'Merge #12 — Fix the thing' })
-    expect(done.getAttribute('data-tone')).toBe('plain')
-    expect(done.querySelector('[data-slot="manager-card-actions"]')).toBeNull()
+    expect(card.querySelectorAll('[data-slot="merge-card-status"] [data-row]')).toHaveLength(4)
+    expect(primary().textContent).toBe('Squash and merge')
+    expect(within(card).getByRole('button', { name: 'Don’t merge' })).toBeTruthy()
+    expect(within(card).queryByRole('button', { name: 'Hide the merge card' })).toBeNull()
+    expect(card.className).toContain('focus-visible:ring-[3px]')
   })
 
-  it("makes the merge card's PR chip the chat's link: href, new tab, the arrow and a 44 px touch target", () => {
+  it("makes the merge card's PR chip the system chip: a link to the PR in a new tab", () => {
     renderCard(actionMessage(1, { action: merge }))
     const card = screen.getByRole('region', { name: 'Merge #12 — Fix the thing' })
-    const chip = within(card).getByRole('link', { name: 'Open the pull request for #12, Fix the thing' })
+    const chip = within(card).getByRole('link', { name: 'Open the pull request for Fix the thing' })
     expect(chip.getAttribute('data-slot')).toBe('pr-chip')
     expect(chip.getAttribute('href')).toBe('https://github.com/o/alpha/pull/12')
     expect(chip.getAttribute('target')).toBe('_blank')
-    expect(chip.querySelector('svg.lucide-arrow-up-right')).not.toBeNull()
-    expect(chip.className).toMatch(/\bpointer-coarse:after:-inset-3\b/)
-    // Focus opens the status card, as on every other chip.
-    fireEvent.focus(chip)
-    expect(screen.getByRole('tooltip').textContent).toContain('Pull request #12')
   })
 
-  it('keeps the chip a link on a merge card with no title', () => {
-    renderCard(actionMessage(1, { action: { type: 'merge-pr', projectId: 'alpha', number: 7 } }))
-    expect(screen.getByRole('link', { name: 'Open the pull request for #7, Meblohand' }).getAttribute('href')).toBe('https://github.com/o/alpha/pull/7')
+  it('shows a queued merge approval as in progress', () => {
+    renderCard(actionMessage(1, { status: 'done', mergeOutcome: 'queued', result: '#12 is in GitHub’s merge queue' }))
+    expect(pill()).toBe('Queued to merge')
+    expect(sub()).toBe('#12 is in GitHub’s merge queue')
+    expect(document.querySelector('[data-slot="merge-card-result"]')?.textContent).toBe('In the merge queue')
   })
 
-  it('shows a ring when it takes keyboard focus after a decision or a pill jump', () => {
-    renderCard(actionMessage(1))
-    expect(screen.getByRole('region', { name: 'Merge #12 — Fix the thing' }).className).toContain('focus-visible:ring-[3px]')
+  it('says Merged on a merged card', () => {
+    renderCard(actionMessage(1, { status: 'done', result: 'Merged #12' }))
+    expect(pill()).toBe('Merged')
+    expect(document.querySelector('[data-slot="merge-card-result"]')?.textContent).toBe('Merged')
+    expect(sub()).toBe('Merged #12')
   })
 
   it('rejects at once, with no confirmation', () => {
     const { onDecide } = renderCard(actionMessage(1))
-    fireEvent.click(screen.getByRole('button', { name: 'Reject' }))
-    expect(onDecide).toHaveBeenCalledWith('a1', 'reject')
+    fireEvent.click(screen.getByRole('button', { name: 'Don’t merge' }))
+    expect(onDecide).toHaveBeenCalledWith('a1', 'reject', undefined)
     expect(screen.queryByRole('dialog')).toBeNull()
   })
 
-  it('restates a merge: project, PR, title, method, head and link', () => {
+  it('merges with the selected method on the first click', () => {
     const { onDecide } = renderCard(actionMessage(1, { action: merge }))
-    approve()
-    expect(onDecide).not.toHaveBeenCalled()
-    const sheet = within(screen.getByRole('dialog', { name: 'Merge this pull request?' }))
-    expect(sheet.getByText('Meblohand')).toBeTruthy()
-    expect(sheet.getByText('Fix the thing')).toBeTruthy()
-    expect(sheet.getByText('squash')).toBeTruthy()
-    expect(sheet.getByText('3fa9c1d2e4b5')).toBeTruthy()
-    expect(sheet.getByRole('link', { name: '#12' }).getAttribute('href')).toBe('https://github.com/o/alpha/pull/12')
-    fireEvent.click(sheet.getByRole('button', { name: 'Merge' }))
-    expect(onDecide).toHaveBeenCalledWith('a1', 'approve')
+    fireEvent.click(primary())
+    expect(onDecide).toHaveBeenCalledWith('a1', 'approve', { mergeMethod: 'squash' })
     expect(screen.queryByRole('dialog')).toBeNull()
   })
 
-  it('says what an unpinned merge does instead of leaving the row out', () => {
+  it('says Merging… while the merge is in flight', async () => {
+    const onDecide = vi.fn(() => new Promise<void>(() => {}))
+    renderCard(actionMessage(1, { action: merge }), onDecide)
+    fireEvent.click(primary())
+    expect(await screen.findByRole('button', { name: 'Merging…' })).toBeTruthy()
+  })
+
+  it('keeps a refused merge open with GitHub’s reason and a Retry (#2760)', () => {
+    renderCard(actionMessage(1, { action: merge, mergeError: { reason: 'Blocked: review required. Your GitHub account cannot bypass branch rules here.', at: '2026-12-04T08:01:00.000Z' } }))
+    expect(pill()).toBe('Not merged')
+    expect(screen.getByRole('alert').textContent).toBe('Not merged: Blocked: review required. Your GitHub account cannot bypass branch rules here.')
+    expect(screen.getByRole('button', { name: 'Retry merge' })).toBeTruthy()
+  })
+
+  it('shows Blocked: conflicts in the pill when blocked by sibling merge conflicts', () => {
+    renderCard(actionMessage(1, { action: merge, mergeError: { reason: 'Blocked: conflicts', at: '2026-12-04T08:01:00.000Z' } }))
+    expect(pill()).toBe('Blocked: conflicts')
+  })
+
+  it('shows Blocked: conflicts in the pill when GitHub refused an approved merge for conflicts', () => {
+    renderCard(actionMessage(1, {
+      action: merge,
+      mergeError: { reason: 'Merge conflict: resolve the conflicts before merging.', at: '2026-12-04T08:01:00.000Z' },
+      conflictRearm: { headSha: 'a'.repeat(40), retryMode: 'approved' },
+    }))
+    expect(pill()).toBe('Blocked: conflicts')
+  })
+
+  it('requires a method when the proposal omits its suggestion', () => {
     renderCard(actionMessage(1, { action: { type: 'merge-pr', projectId: 'gone', number: 12 } }))
-    approve()
-    const sheet = within(screen.getByRole('dialog'))
-    expect(sheet.getByText('gone')).toBeTruthy()
-    expect(sheet.getByText('Repository default')).toBeTruthy()
-    expect(sheet.getByText('Latest at merge')).toBeTruthy()
-    expect(sheet.queryByRole('link')).toBeNull()
+    expect(primary().disabled).toBe(true)
+    expect(primary().textContent).toBe('Merge')
+    expect(screen.getByText('Choose a merge method first.')).toBeTruthy()
+  })
+
+  describe('the remembered merge method', () => {
+    const open = { type: 'merge-pr', projectId: 'alpha', number: 12, title: 'Fix the thing' } as ManagerActionRequest
+    const remembered = (method: 'merge' | 'squash' | 'rebase') => (client: QueryClient) => client.setQueryData(workspaceQueryKeys.uiState, { lastMergeMethod: method })
+    const allowing = (methods: string[], defaultMethod: string | null = methods[0] ?? null) => (client: QueryClient) => client.setQueryData(['merge-card-state', 'alpha', 12], {
+      available: true,
+      mergeState: { state: 'open', mergeable: 'mergeable', methods, defaultMethod, checks: [], reviewDecision: 'approved' },
+    })
+    const both = (...seeds: Array<(client: QueryClient) => void>) => (client: QueryClient) => seeds.forEach((seed) => seed(client))
+
+    it('preselects it on a card with no method, so the merge is enabled once the repository allows it', () => {
+      const { onDecide } = renderCard(actionMessage(1, { action: open }), undefined, undefined, undefined, both(remembered('rebase'), allowing(['merge', 'squash', 'rebase'])))
+      expect(primary().textContent).toBe('Rebase and merge')
+      expect(screen.queryByText('Choose a merge method first.')).toBeNull()
+      fireEvent.click(primary())
+      expect(onDecide).toHaveBeenCalledWith('a1', 'approve', { mergeMethod: 'rebase' })
+    })
+
+    it('keeps the merge disabled while the remembered method is being checked, and enables it when the check fails', async () => {
+      renderCard(actionMessage(1, { action: open }), undefined, undefined, undefined, remembered('rebase'))
+      expect(primary().textContent).toBe('Rebase and merge')
+      expect(primary().disabled).toBe(true)
+      cleanup()
+      vi.stubGlobal('fetch', vi.fn(() => Promise.reject(new Error('offline'))))
+      renderCard(actionMessage(1, { action: open }), undefined, undefined, undefined, remembered('rebase'))
+      await waitFor(() => expect(primary().disabled).toBe(false))
+    })
+
+    it('never waits on the check for the proposal’s own method', () => {
+      renderCard(actionMessage(1, { action: merge }), undefined, undefined, undefined, remembered('rebase'))
+      expect(primary().textContent).toBe('Squash and merge')
+      expect(primary().disabled).toBe(false)
+    })
+
+    it('falls back to the repository default when it disallows the remembered one, and keeps the preference', () => {
+      const fetch = vi.fn(() => new Promise(() => {}))
+      vi.stubGlobal('fetch', fetch)
+      const { onDecide } = renderCard(actionMessage(1, { action: open }), undefined, undefined, undefined, both(remembered('squash'), allowing(['merge', 'rebase'], 'rebase')))
+      expect(primary().textContent).toBe('Rebase and merge')
+      fireEvent.click(primary())
+      expect(onDecide).toHaveBeenCalledWith('a1', 'approve', { mergeMethod: 'rebase' })
+      expect(localStorage.getItem('cez-last-merge-method')).toBeNull()
+      expect(fetch).not.toHaveBeenCalledWith(expect.stringContaining('/api/v1/workspace/ui-state'), expect.objectContaining({ method: 'PUT' }))
+    })
+
+    it('lets the server’s answer win over a different localStorage value', () => {
+      localStorage.setItem('cez-last-merge-method', 'merge')
+      renderCard(actionMessage(1, { action: open }), undefined, undefined, undefined, both(remembered('rebase'), allowing(['merge', 'squash', 'rebase'])))
+      expect(primary().textContent).toBe('Rebase and merge')
+    })
+
+    it('reads the localStorage mirror before the server answers', () => {
+      localStorage.setItem('cez-last-merge-method', 'merge')
+      renderCard(actionMessage(1, { action: open }))
+      expect(primary().textContent).toBe('Merge')
+    })
+
+    it('remembers a method picked from the caret, and merges with it', async () => {
+      const fetch = vi.fn(() => new Promise(() => {}))
+      vi.stubGlobal('fetch', fetch)
+      const { onDecide } = renderCard(actionMessage(1, { action: merge }))
+      fireEvent.pointerDown(document.querySelector('[data-slot="goal-merge-method"]')!, { button: 0, ctrlKey: false })
+      fireEvent.click(await screen.findByRole('menuitemradio', { name: 'Rebase and merge' }))
+      expect(localStorage.getItem('cez-last-merge-method')).toBe('rebase')
+      expect(fetch).toHaveBeenCalledWith(expect.stringContaining('/api/v1/workspace/ui-state'), expect.objectContaining({ method: 'PUT', body: JSON.stringify({ lastMergeMethod: 'rebase' }) }))
+      expect(primary().textContent).toBe('Rebase and merge')
+      fireEvent.click(primary())
+      expect(onDecide).toHaveBeenCalledWith('a1', 'approve', expect.objectContaining({ mergeMethod: 'rebase' }))
+    })
+
+    it('does not remember a proposal’s method approved as is', () => {
+      renderCard(actionMessage(1, { action: merge }))
+      fireEvent.click(primary())
+      expect(localStorage.getItem('cez-last-merge-method')).toBeNull()
+    })
   })
 
   it('restates an automation: name, revision and the whole summary', () => {
@@ -192,7 +324,7 @@ describe('ActionCard', () => {
   })
 
   it('closes on Cancel without deciding', () => {
-    const { onDecide } = renderCard(actionMessage(1))
+    const { onDecide } = renderCard(actionMessage(1, { action: job }))
     approve()
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
     expect(screen.queryByRole('dialog')).toBeNull()
@@ -231,38 +363,49 @@ describe('ActionCard', () => {
     let settle = () => {}
     const onDecide = vi.fn(() => new Promise<void>((resolve) => { settle = resolve }))
     renderCard(actionMessage(1), onDecide)
-    const reject = screen.getByRole('button', { name: 'Reject' }) as HTMLButtonElement
+    const reject = screen.getByRole('button', { name: 'Don’t merge' }) as HTMLButtonElement
     fireEvent.click(reject)
     fireEvent.click(reject)
     expect(onDecide).toHaveBeenCalledTimes(1)
     expect(reject.disabled).toBe(true)
-    expect((screen.getByRole('button', { name: 'Approve' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(primary().disabled).toBe(true)
     settle()
     await waitFor(() => expect(reject.disabled).toBe(false))
   })
 
   it('writes a refusal on the card, and clears it on the next try', async () => {
-    const onDecide = vi.fn<DecideAction>().mockRejectedValueOnce(new Error('this action is already running')).mockReturnValue(new Promise(() => {}))
+    const onDecide = vi.fn<DecideAction>().mockRejectedValueOnce(new Error('this action is already rejected')).mockReturnValue(new Promise(() => {}))
     renderCard(actionMessage(1), onDecide)
-    fireEvent.click(screen.getByRole('button', { name: 'Reject' }))
-    expect((await screen.findByRole('alert')).textContent).toContain('this action is already running')
-    fireEvent.click(screen.getByRole('button', { name: 'Reject' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Don’t merge' }))
+    expect((await screen.findByRole('alert')).textContent).toContain('this action is already rejected')
+    fireEvent.click(screen.getByRole('button', { name: 'Don’t merge' }))
     expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('a merge already running in another tab is no refusal; GitHub’s stored reason wins (#2763)', async () => {
+    const onDecide = vi.fn<DecideAction>().mockRejectedValueOnce(new Error('this action is already running')).mockRejectedValueOnce(new Error('local words'))
+    const { rerender } = renderCard(actionMessage(1), onDecide)
+    fireEvent.click(screen.getByRole('button', { name: 'Don’t merge' }))
+    await waitFor(() => expect(onDecide).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Don’t merge' }) as HTMLButtonElement).disabled).toBe(false))
+    expect(screen.queryByRole('alert')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Don’t merge' }))
+    expect((await screen.findByRole('alert')).textContent).toContain('local words')
+    rerender(actionMessage(1, { mergeError: { reason: 'Blocked: review required.', at: '2026-12-04T08:01:00.000Z' } } as never))
+    expect(screen.getByRole('alert').textContent).toContain('Blocked: review required.')
   })
 
   it('replaces the buttons with the outcome once decided', () => {
     renderCard(actionMessage(1, { status: 'done', result: 'Merged #12' }))
-    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull()
-    expect(screen.getByText('Merged #12')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Squash and merge' })).toBeNull()
+    expect(document.querySelector('[data-slot="goal-merge-reject"]')?.className).toContain('invisible')
+    expect(sub()).toBe('Merged #12')
   })
 
   it('falls back to the status when no result was written', () => {
     renderCard(actionMessage(1, { status: 'rejected' }))
-    expect(document.querySelector('[data-slot="manager-card-status"]')?.textContent).toBe('Rejected')
-    // Said once to a screen reader through the outcome region, not drawn a second time.
-    const outcome = document.querySelector('[data-slot="manager-action-outcome"]')!
-    expect(outcome.textContent).toBe('Rejected')
-    expect(outcome.firstElementChild?.className).toContain('sr-only')
+    expect(pill()).toBe('Not merged')
+    expect(sub()).toBe('Not merged')
   })
 
   it('announces the outcome through a status region that was there before it', () => {
@@ -277,7 +420,7 @@ describe('ActionCard', () => {
   it('keeps keyboard focus on the card when its buttons go away', async () => {
     const { rerender } = renderCard(actionMessage(1))
     const card = screen.getByRole('region', { name: 'Merge #12 — Fix the thing' })
-    const reject = screen.getByRole('button', { name: 'Reject' })
+    const reject = screen.getByRole('button', { name: 'Don’t merge' })
     reject.focus()
     fireEvent.click(reject)
     await waitFor(() => expect(document.activeElement).toBe(card))
@@ -290,7 +433,9 @@ describe('ActionCard', () => {
     const onDecide = vi.fn(() => new Promise<void>((resolve) => { settle = resolve }))
     renderCard(actionMessage(1), onDecide)
     const elsewhere = document.body.appendChild(document.createElement('input'))
-    fireEvent.click(screen.getByRole('button', { name: 'Reject' }))
+    const reject = screen.getByRole('button', { name: 'Don’t merge' })
+    reject.focus()
+    fireEvent.click(reject)
     elsewhere.focus()
     settle()
     await waitFor(() => expect(onDecide).toHaveBeenCalled())
@@ -300,7 +445,7 @@ describe('ActionCard', () => {
   })
 
   it.each(['Cancel', 'Escape'])('returns focus to Approve on %s, even after a tap that focused nothing', async (how) => {
-    renderCard(actionMessage(1))
+    renderCard(actionMessage(1, { action: job }))
     const approveButton = screen.getByRole('button', { name: 'Approve' })
     ;(document.activeElement as HTMLElement | null)?.blur()
     approve()
@@ -321,32 +466,30 @@ describe('ActionCard', () => {
     await waitFor(() => expect(document.activeElement).toBe(showAll))
   })
 
-  it('returns focus to the card after confirming in the sheet', async () => {
+  it('returns focus to the card after the merge lands', async () => {
     const { onDecide } = renderCard(actionMessage(1))
     const card = screen.getByRole('region', { name: 'Merge #12 — Fix the thing' })
-    screen.getByRole('button', { name: 'Approve' }).focus()
-    approve()
-    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Merge' }))
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-    expect(onDecide).toHaveBeenCalledWith('a1', 'approve')
+    primary().focus()
+    fireEvent.click(primary())
+    expect(onDecide).toHaveBeenCalledWith('a1', 'approve', { mergeMethod: 'squash' })
     await waitFor(() => expect(document.activeElement).toBe(card))
   })
 })
 
 describe('the confirmation setting', () => {
   it('confirms by default: the setting never loaded', () => {
-    const { onDecide } = renderCard(actionMessage(1))
+    const { onDecide } = renderCard(actionMessage(1, { action: job }))
     approve()
     expect(screen.getByRole('dialog')).toBeTruthy()
     expect(onDecide).not.toHaveBeenCalled()
   })
 
   it('confirms on an empty setting and on another type being off', () => {
-    const { onDecide } = renderCard(actionMessage(1), undefined, {})
+    const { onDecide } = renderCard(actionMessage(1, { action: job }), undefined, {})
     approve()
     expect(screen.getByRole('dialog')).toBeTruthy()
     cleanup()
-    renderCard(actionMessage(1), onDecide, { 'add-job': false })
+    renderCard(actionMessage(1, { action: job }), onDecide, { 'enable-automation': false })
     approve()
     expect(screen.getByRole('dialog')).toBeTruthy()
     expect(onDecide).not.toHaveBeenCalled()
@@ -361,7 +504,7 @@ describe('the confirmation setting', () => {
   })
 
   it('sends directly once switched off, with the card and its tap still there', () => {
-    const { onDecide } = renderCard(actionMessage(1), undefined, { 'merge-pr': false })
+    const { onDecide } = renderCard(actionMessage(1, { action: job }), undefined, { 'add-job': false })
     expect(onDecide).not.toHaveBeenCalled()
     approve()
     expect(screen.queryByRole('dialog')).toBeNull()
@@ -370,15 +513,14 @@ describe('the confirmation setting', () => {
 })
 
 describe('Dismiss', () => {
-  it('offers Dismiss on a waiting card, which decides nothing and shows the card as Dismissed', async () => {
+  it('offers Dismiss from ⋯ on a waiting card, which decides nothing and shows the card as Dismissed', async () => {
     const { onDecide, rerender } = renderCard(actionMessage(1))
-    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
-    await waitFor(() => expect(onDecide).toHaveBeenCalledWith('a1', 'dismiss'))
+    openMore()
+    fireEvent.click(await screen.findByRole('menuitem', { name: /^Dismiss/ }))
+    await waitFor(() => expect(onDecide).toHaveBeenCalledWith('a1', 'dismiss', undefined))
     rerender(actionMessage(1, { status: 'dismissed', result: '#12 was already merged' }))
-    const card = screen.getByRole('region', { name: 'Merge #12 — Fix the thing' })
-    expect(card.querySelector('[data-slot="manager-card-status"]')?.textContent).toBe('Dismissed')
-    expect(within(card).queryByRole('button', { name: 'Dismiss' })).toBeNull()
-    expect(within(card).getByText('#12 was already merged')).toBeTruthy()
+    expect(pill()).toBe('Dismissed')
+    expect(sub()).toBe('#12 was already merged')
   })
 })
 
@@ -480,13 +622,16 @@ describe('ActionCard tasks behind the PR', () => {
     )
   }
 
-  const tasksRow = () => document.querySelector<HTMLElement>('[data-slot="manager-action-tasks"]')
+  const tasksRow = () => {
+    if (!document.querySelector('[data-slot="merge-card-details-layer"]')) fireEvent.click(document.querySelector<HTMLElement>('[data-slot="merge-card-details"]')!)
+    return document.querySelector<HTMLElement>('[data-slot="manager-action-tasks"]')
+  }
 
-  it('names the one task right under Pull request, and opening it carries the manager along (#2220)', () => {
+  it('names the one task in Details, and opening it carries the manager along (#2220)', () => {
     renderWithRuns([creator])
-    const label = screen.getByText('Task')
-    expect(label.parentElement?.previousElementSibling?.textContent).toContain('Pull request')
-    const chip = within(tasksRow()!).getByRole('link')
+    const row = tasksRow()!
+    expect(screen.getByText('Task')).toBeTruthy()
+    const chip = within(row).getByRole('link')
     expect(chip.textContent).toContain('Task creator')
     expect(chip.textContent).toContain('Meblohand')
     expect(chip.querySelector('[data-slot="status-dot"]')).toBeTruthy()
@@ -504,9 +649,9 @@ describe('ActionCard tasks behind the PR', () => {
       creator,
       task('r4', { prNumber: 12, projectId: 'zeta' }),
     ])
-    expect(screen.getByText('Tasks')).toBeTruthy()
     const links = within(tasksRow()!).getAllByRole('link')
     expect(links.map((link) => link.getAttribute('data-run'))).toEqual(['creator', 'r2', 'r1'])
+    expect(screen.getByText('Tasks')).toBeTruthy()
     expect(document.querySelector('[data-slot="manager-action-tasks-more"]')?.textContent).toBe('+1 more task')
   })
 

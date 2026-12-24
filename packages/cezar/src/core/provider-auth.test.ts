@@ -41,6 +41,7 @@ import {
   copilotAcpAnswered,
   defaultRunProviderCommand,
   isDefinitiveProviderAuthFailure,
+  isOauthRefreshContention,
   isRuntimeProviderAuthFailure,
   probeCwdFallback,
   providerAuthChecksDisabled,
@@ -242,6 +243,41 @@ describe('runtime provider authentication failures', () => {
   ])('latches the vendor auth failure from %s', (_group, message, definitive) => {
     expect(isRuntimeProviderAuthFailure(message)).toBe(true);
     expect(isDefinitiveProviderAuthFailure(message)).toBe(definitive);
+  });
+
+  // Claude Code wraps local refresh failures in "Failed to authenticate: …"; the stored login is
+  // fine, so latching them made several parallel tasks on one account demand a Reconnect.
+  it.each([
+    'Failed to authenticate: Failed to refresh OAuth token: another Claude Code process is refreshing it or exited mid-refresh. This is usually transient; retry in a minute, and if it persists close other Claude Code processes or sign in again',
+    'Failed to authenticate: OAuth access token could not be refreshed: another Claude Code process is holding the refresh lock',
+    'claude CLI exited with code 1 — Failed to authenticate: Could not refresh your login because another Claude Code process is refreshing it (or exited mid-refresh) . Try again in a minute; if it keeps happening, close other Claude Code windows or sign in again with /login',
+    "Failed to authenticate: OAuth access token could not be refreshed: can't save to the macOS Keychain. Unlock it, run claude outside any sandbox, retry, or sign in again",
+    'Failed to authenticate: OAuth access token could not be refreshed: the disk that holds the Claude Code config directory, or the disk quota on it, is full; delete files you no longer need on that disk and try again',
+  ])('does not latch a refresh that failed locally: %s', (message) => {
+    expect(isRuntimeProviderAuthFailure(message)).toBe(false);
+    expect(isOauthRefreshContention(message)).toBe(!/keychain|disk/i.test(message));
+  });
+
+  // `claudeExitMessage` joins the stderr tail with " | ": an exempt line must not hide a real rejection.
+  it.each([
+    'claude CLI exited with code 1 — Failed to refresh OAuth token: another Claude Code process is refreshing it | Failed to authenticate: OAuth token revoked. Please log in again or contact your administrator.',
+    'Failed to authenticate: OAuth access token could not be refreshed: another Claude Code process is holding the refresh lock\nFailed to authenticate: OAuth token revoked. Please log in again or contact your administrator.',
+    "claude CLI exited with code 1 — Failed to authenticate: OAuth access token could not be refreshed: can't save to the macOS Keychain. Unlock it, retry, or sign in again | Not logged in · Please run /login",
+    'claude CLI exited with code 1 — Failed to authenticate: OAuth access token could not be refreshed: the disk that holds the Claude Code config directory is full; try again | Not logged in · Please run /login',
+  ])('latches a real rejection beside a local refresh failure: %s', (message) => {
+    expect(isRuntimeProviderAuthFailure(message)).toBe(true);
+  });
+
+  it('does not latch when every line is a local refresh failure', () => {
+    expect(isRuntimeProviderAuthFailure(
+      "claude CLI exited with code 1 — Failed to authenticate: OAuth access token could not be refreshed: another Claude Code process is holding the refresh lock | Failed to authenticate: OAuth access token could not be refreshed: can't save to the macOS Keychain. Unlock it",
+    )).toBe(false);
+  });
+
+  it('still latches a dead login that mentions the refresh race', () => {
+    const message = 'Failed to authenticate: OAuth session expired and could not be refreshed (another Claude Code process is refreshing it)';
+    expect(isRuntimeProviderAuthFailure(message)).toBe(true);
+    expect(isDefinitiveProviderAuthFailure(message)).toBe(true);
   });
 
   it.each([
@@ -2076,7 +2112,7 @@ describe('gemini provider status (#581): an environment read, never a login prob
     const service = new ProviderAuthService({ runCommand, platform: 'linux' });
     const rows = await statuses(service);
     expect(rows.gemini!.status).toBe('not-installed');
-    expect(rows.gemini!.hint).toContain('npm i -g @google/gemini-cli');
+    expect(rows.gemini!.hint).toContain('npm install -g @google/gemini-cli');
     expect(service.loginCommand('gemini')).toBe("'/tools/gemini custom'");
   });
 
@@ -2184,6 +2220,63 @@ describe('inconclusive probe reports', () => {
       expect(row).toMatchObject({ status: 'unknown', hint: expect.stringContaining('interrupted') });
       expect(runCommand.mock.calls.filter(([executable]) => executable === 'codex')).toHaveLength(2);
     }
+  });
+
+  // #2801: macOS Gatekeeper kills unapproved binaries with SIGKILL on Cancel; retrying pops a second modal.
+  it('does not retry SIGKILL or exit 137 on darwin, while still retrying on linux', async () => {
+    for (const result of [
+      { stdout: '', stderr: '', exitCode: null, signal: 'SIGKILL' },
+      { stdout: '', stderr: '', exitCode: 137 },
+    ]) {
+      const onInconclusive = vi.fn();
+      const darwinRun = vi.fn(codexOnly(result));
+      const darwinService = new ProviderAuthService({ platform: 'darwin', runCommand: darwinRun, onInconclusive });
+      const darwinRow = (await darwinService.status({ refresh: true })).providers.find((p) => p.provider === 'codex');
+      expect(darwinRow).toMatchObject({ status: 'unknown', hint: expect.stringContaining('interrupted') });
+      expect(darwinRun.mock.calls.filter(([executable]) => executable === 'codex')).toHaveLength(1);
+      expect(onInconclusive).not.toHaveBeenCalled();
+
+      const linuxRun = vi.fn(codexOnly(result));
+      const linuxService = new ProviderAuthService({ platform: 'linux', runCommand: linuxRun, onInconclusive });
+      const linuxRow = (await linuxService.status({ refresh: true })).providers.find((p) => p.provider === 'codex');
+      expect(linuxRow).toMatchObject({ status: 'unknown', hint: expect.stringContaining('interrupted') });
+      expect(linuxRun.mock.calls.filter(([executable]) => executable === 'codex')).toHaveLength(2);
+    }
+  });
+
+  // #2801: unapproved macOS-quarantined Mach-O CLIs must never be spawned by background auth probes.
+  it('skips spawning quarantined providers, omits telemetry reports, and self-heals once approved', async () => {
+    let quarantined = true;
+    const onInconclusive = vi.fn();
+    const probeJunie = vi.fn(async () => ({ connected: true }));
+    const runCommand = vi.fn(async (executable: string) => (
+      executable === 'codex'
+        ? connectedResults.codex!
+        : { stdout: '', stderr: '', exitCode: null, errorCode: 'ENOENT' }
+    ));
+    const service = new ProviderAuthService({
+      platform: 'darwin',
+      runCommand,
+      probeJunie,
+      onInconclusive,
+      isQuarantined: (executable) => quarantined && (executable === 'codex' || executable === 'junie'),
+    });
+
+    const first = await service.status({ refresh: true });
+    const codexFirst = first.providers.find((p) => p.provider === 'codex');
+    const junieFirst = first.providers.find((p) => p.provider === 'junie');
+    expect(codexFirst).toMatchObject({ status: 'unknown', hint: expect.stringContaining('Gatekeeper') });
+    expect(junieFirst).toMatchObject({ status: 'unknown', hint: expect.stringContaining('Gatekeeper') });
+    expect(runCommand.mock.calls.filter(([executable]) => executable === 'codex')).toHaveLength(0);
+    expect(probeJunie).not.toHaveBeenCalled();
+    expect(onInconclusive).not.toHaveBeenCalled();
+
+    quarantined = false;
+    const second = await service.status({ refresh: true });
+    expect(second.providers.find((p) => p.provider === 'codex')?.status).toBe('connected');
+    expect(second.providers.find((p) => p.provider === 'junie')?.status).toBe('connected');
+    expect(runCommand.mock.calls.filter(([executable]) => executable === 'codex')).toHaveLength(1);
+    expect(probeJunie).toHaveBeenCalledTimes(1);
   });
 
   // Telemetry e316b141: claude and codex timed out together on a busy Windows host, then both
@@ -2377,7 +2470,7 @@ describe('inconclusive probe reports', () => {
     it('is not-installed with the update hint and sends no report when --version has no semver', async () => {
       const onInconclusive = vi.fn();
       const row = await rowFor({ stdout: 'hello\n', stderr: '', exitCode: 0 }, onInconclusive);
-      expect(row).toMatchObject({ status: 'not-installed', hint: expect.stringContaining('npm i -g @github/copilot') });
+      expect(row).toMatchObject({ status: 'not-installed', hint: expect.stringContaining('npm install -g @github/copilot') });
       expect(onInconclusive).not.toHaveBeenCalled();
     });
 
@@ -2635,5 +2728,14 @@ describe('inconclusive probe reports', () => {
     codex = { stdout: 'Logged in using ChatGPT', stderr: '', exitCode: 0 };
     await service.status({ refresh: true });
     expect(onInconclusive).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('mockProviderSignedOut (dry-run first-run fixture)', () => {
+  it('is inert outside a dry run and honours the list inside one', async () => {
+    const { mockProviderSignedOut } = await import('./provider-auth.ts');
+    expect(mockProviderSignedOut('claude', { CEZ_MOCK_PROVIDERS_SIGNED_OUT: '*' })).toBe(false);
+    expect(mockProviderSignedOut('claude', { CEZ_DRY_RUN: '1', CEZ_MOCK_PROVIDERS_SIGNED_OUT: 'codex' })).toBe(false);
+    expect(mockProviderSignedOut('codex', { CEZ_DRY_RUN: '1', CEZ_MOCK_PROVIDERS_SIGNED_OUT: 'codex' })).toBe(true);
   });
 });

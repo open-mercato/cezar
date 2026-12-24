@@ -13,6 +13,7 @@ import { Switch } from '@/components/ui/switch'
 import { toast } from '@/components/ui/toaster'
 import { LoadingState, SettingsSkeleton } from '@/components/loading-state'
 import { CardNote, FormRow, SettingsCard, useSavedFlash } from './form-row'
+import { TASK_FINISH_DESCRIPTION, TASK_FINISH_OPTIONS } from './task-finish'
 
 /**
  * Settings → Behaviour → Limits, Monitoring and New task defaults: how hard the MACHINE works.
@@ -26,12 +27,18 @@ import { CardNote, FormRow, SettingsCard, useSavedFlash } from './form-row'
  * and the server refreshes the shared semaphore so a change takes effect without a restart.
  *
  * Worktree retention stayed behind in the PROJECT settings (worktrees-section.tsx) — it sizes
- * one repo's own worktree pool, which is a property of the repo.
+ * one repo's own worktree pool, which is a property of the repo. The age default and the disk
+ * guard live here: they protect the host's disk (spec 2026-11-19-worktree-disk-usage).
  */
 
 const MAX_PARALLEL_MIN = 1
 const MAX_PARALLEL_MAX = 16
 const MAX_MONITORING_MAX = 16
+/** Machine-wide caps (spec 2026-12-04-machine-resource-caps); defaults for a server predating them. */
+const MAX_ACTIVE_WORKTREES_MAX = 64
+const MAX_ACTIVE_WORKTREES_DEFAULT = 6
+const MAX_HEAVY_RUNS_MAX = 16
+const MAX_HEAVY_RUNS_DEFAULT = 2
 const IDLE_TIMEOUT_MAX = 1440
 const WAKE_INTERVAL_MIN = 1
 const WAKE_INTERVAL_MAX = 60
@@ -43,6 +50,23 @@ const MEMORY_MAX_MB = 1_048_576
 const MEMORY_STEP_FROM_MB = 2048
 /** The arrows move the memory limit in 256 MiB steps, as main's number input did. */
 const MEMORY_STEP_MB = 256
+/** Bounds the workspace config route accepts (`setWorkspaceConfigInputSchema`). */
+const IDLE_DAYS_MAX = 365
+const MIN_FREE_PERCENT_MAX = 50
+const MIN_FREE_GB_MAX = 10_000
+const MAX_WORKTREES_GB_MAX = 100_000
+/** What the server applies when it predates the keys — the shipped defaults. */
+const DISK_GUARD_DEFAULTS = { minFreePercent: 10, minFreeGb: 5, maxWorktreesGb: 20 }
+const IDLE_DAYS_DEFAULT = 7
+/** Archived-task lifetime bounds and default in days — 0 = never, matching the config schema. */
+const ARCHIVED_DELETE_DAYS_MAX = 3650
+const ARCHIVED_DELETE_DAYS_DEFAULT = 90
+/** Task history pool bounds and default — `resources.runsKept` / `automationRunsKept`. */
+const RUNS_KEPT_MAX = 100_000
+const RUNS_KEPT_DEFAULT = 300
+/** Worktree removal grace bounds and default in hours — 0 = immediate, matching the config schema. */
+const REMOVE_GRACE_HOURS_MAX = 720
+const REMOVE_GRACE_HOURS_DEFAULT = 24
 
 export function ResourcesCards() {
   const config = useWorkspaceConfig()
@@ -76,7 +100,8 @@ function ResourcesForm({ config }: { config: WorkspaceConfigResponse }) {
     onSuccess: (result, patch) => {
       queryClient.setQueryData(workspaceQueryKeys.config, result)
       // Which row flashes "Saved": the one key the patch carried.
-      setSavedKey(Object.keys({ ...patch.resources, ...patch.composerDefaults })[0] ?? null)
+      const guardKey = Object.keys(patch.resources?.diskGuard ?? {})[0]
+      setSavedKey(guardKey ?? Object.keys({ ...patch.resources, ...patch.composerDefaults })[0] ?? null)
       flash()
     },
     onError: (error: Error) => toast(error.message, { tone: 'danger' }),
@@ -90,6 +115,8 @@ function ResourcesForm({ config }: { config: WorkspaceConfigResponse }) {
   // Shipped ON: a server that predates the key answers without it, and reading that as "off"
   // would silently disable the feature on the one client that cannot tell the difference.
   const autoResume = config.resources.autoResumeOnUsageLimit ?? true
+  // Shipped ON, like auto-resume: a server predating the key answers without it.
+  const autoReclaim = config.resources.autoReclaimOnLowDisk ?? true
   const composerDefaults = config.composerDefaults ?? {
     autonomous: null,
     worktree: null,
@@ -99,6 +126,16 @@ function ResourcesForm({ config }: { config: WorkspaceConfigResponse }) {
   const saveComposerDefault = (key: 'autonomous' | 'worktree', value: string) =>
     save.mutate({ composerDefaults: { [key]: value === 'inherit' ? null : value === 'on' } })
   const triState = (value: boolean | null) => (value === null ? 'inherit' : value ? 'on' : 'off')
+  const idleDaysDefault = config.resources.worktreeIdleDaysDefault ?? IDLE_DAYS_DEFAULT
+  const archivedDeleteDaysDefault = config.resources.archivedTaskDeleteDaysDefault ?? ARCHIVED_DELETE_DAYS_DEFAULT
+  // A server predating the key answers without it: `stop` is what it does.
+  const taskFinishDefault = config.resources.taskFinishDefault ?? 'stop'
+  const removeGraceHours = config.resources.worktreeRemoveGraceHours ?? REMOVE_GRACE_HOURS_DEFAULT
+  const diskGuard = config.resources.diskGuard ?? DISK_GUARD_DEFAULTS
+  const runsKept = config.resources.runsKept ?? RUNS_KEPT_DEFAULT
+  const automationRunsKept = config.resources.automationRunsKept ?? RUNS_KEPT_DEFAULT
+  const saveGuard = (key: keyof typeof DISK_GUARD_DEFAULTS, value: number | null) =>
+    save.mutateAsync({ resources: { diskGuard: { [key]: value ?? 0 } } })
 
   return (
     <div data-slot="resources-section" className="flex flex-col gap-5">
@@ -147,6 +184,36 @@ function ResourcesForm({ config }: { config: WorkspaceConfigResponse }) {
         </FormRow>
 
         <FormRow
+          saved={savedFor('maxActiveWorktrees')}
+          label="Max active worktrees"
+          description="How many task worktrees may have a live session at once on this computer, waiting and monitoring sessions included. A new task beyond it waits in the queue until a session ends or idles out. Finished tasks never count."
+        >
+          <IntegerStepper
+            aria-label="Max active worktrees"
+            data-slot="resources-max-active-worktrees"
+            value={config.resources.maxActiveWorktrees ?? MAX_ACTIVE_WORKTREES_DEFAULT}
+            min={1}
+            max={MAX_ACTIVE_WORKTREES_MAX}
+            onCommit={(limit) => save.mutateAsync({ resources: { maxActiveWorktrees: limit ?? MAX_ACTIVE_WORKTREES_DEFAULT } })}
+          />
+        </FormRow>
+
+        <FormRow
+          saved={savedFor('maxHeavyRuns')}
+          label="Max heavy runs"
+          description="How many workflow checks (test suites, type checks, builds) run at once on this computer, across every project. A check beyond it waits for a free slot."
+        >
+          <IntegerStepper
+            aria-label="Max heavy runs"
+            data-slot="resources-max-heavy-runs"
+            value={config.resources.maxHeavyRuns ?? MAX_HEAVY_RUNS_DEFAULT}
+            min={1}
+            max={MAX_HEAVY_RUNS_MAX}
+            onCommit={(limit) => save.mutateAsync({ resources: { maxHeavyRuns: limit ?? MAX_HEAVY_RUNS_DEFAULT } })}
+          />
+        </FormRow>
+
+        <FormRow
           saved={savedFor('idleTimeoutMinutes')}
           label="Waiting-session idle timeout"
           description="Minutes a plain waiting session may stay open without activity before its live backend session ends. Continue resumes it; 0 keeps it open indefinitely. Monitoring sessions are already exempt."
@@ -158,6 +225,21 @@ function ResourcesForm({ config }: { config: WorkspaceConfigResponse }) {
             min={0}
             max={IDLE_TIMEOUT_MAX}
             onCommit={(minutes) => save.mutateAsync({ resources: { idleTimeoutMinutes: minutes ?? 0 } })}
+          />
+        </FormRow>
+
+        <FormRow
+          saved={savedFor('stallTimeoutMinutes')}
+          label="Stalled-task timeout"
+          description="Minutes a running task may produce no agent output, with no running children, before cezar restarts its agent once; a second stall hands it to you. A restart spends a model turn. 0 turns it off."
+        >
+          <IntegerStepper
+            aria-label="Stalled-task timeout"
+            data-slot="resources-stall-timeout"
+            value={config.resources.stallTimeoutMinutes ?? 0}
+            min={0}
+            max={IDLE_TIMEOUT_MAX}
+            onCommit={(minutes) => save.mutateAsync({ resources: { stallTimeoutMinutes: minutes ?? 0 } })}
           />
         </FormRow>
 
@@ -236,6 +318,158 @@ function ResourcesForm({ config }: { config: WorkspaceConfigResponse }) {
         </FormRow>
       </SettingsCard>
 
+      <SettingsCard id="worktrees" slot="resources-worktrees" title="Worktrees">
+        <FormRow
+          saved={savedFor('worktreeIdleDaysDefault')}
+          label="Reclaim idle worktrees after"
+          description={`A task that is not running gives back its worktree after this many days without activity — in review, waiting or finished alike. The branch is kept and Continue restores the tree. Projects that set their own value in Project settings → Worktrees keep it. 0 = off. ${idleDaysDefault === 0 ? 'Off.' : `Currently ${idleDaysDefault} day${idleDaysDefault === 1 ? '' : 's'}.`}`}
+        >
+          <IntegerStepper
+            aria-label="Reclaim idle worktrees after days"
+            data-slot="resources-worktree-idle-days"
+            value={idleDaysDefault}
+            min={0}
+            max={IDLE_DAYS_MAX}
+            onCommit={(days) => save.mutateAsync({ resources: { worktreeIdleDaysDefault: days ?? 0 } })}
+          />
+          <span className="text-label text-muted-foreground">days</span>
+        </FormRow>
+        <FormRow
+          saved={savedFor('worktreeRemoveGraceHours')}
+          label="Keep a finished task's worktree for"
+          description={`No automatic cleanup removes a task's worktree until this long after the task last did anything, and never while it holds uncommitted, unpushed or other unsaved work. Build output may still be slimmed sooner. 0 = remove as soon as it is safe. ${removeGraceHours === 0 ? 'Immediate.' : `Currently ${removeGraceHours} hour${removeGraceHours === 1 ? '' : 's'}.`}`}
+        >
+          <IntegerStepper
+            aria-label="Keep a finished task's worktree for hours"
+            data-slot="resources-worktree-remove-grace-hours"
+            value={removeGraceHours}
+            min={0}
+            max={REMOVE_GRACE_HOURS_MAX}
+            onCommit={(hours) => save.mutateAsync({ resources: { worktreeRemoveGraceHours: hours ?? 0 } })}
+          />
+          <span className="text-label text-muted-foreground">hours</span>
+        </FormRow>
+        <FormRow
+          saved={savedFor('archivedTaskDeleteDaysDefault')}
+          label="Delete archived tasks after"
+          description={`An archived task is deleted this many days after it was archived: its record, log, worktree and branch. The branch is kept when it has an open pull request or commits that are neither merged nor pushed. Pinned tasks are never deleted. Projects that set their own value in Project settings → Worktrees keep it. 0 = never. ${archivedDeleteDaysDefault === 0 ? 'Never.' : `Currently ${archivedDeleteDaysDefault} day${archivedDeleteDaysDefault === 1 ? '' : 's'}.`}`}
+        >
+          <IntegerStepper
+            aria-label="Delete archived tasks after days"
+            data-slot="resources-archived-delete-days"
+            value={archivedDeleteDaysDefault}
+            min={0}
+            max={ARCHIVED_DELETE_DAYS_MAX}
+            className="w-24"
+            onCommit={(days) => save.mutateAsync({ resources: { archivedTaskDeleteDaysDefault: days ?? 0 } })}
+          />
+          <span className="text-label text-muted-foreground">days</span>
+        </FormRow>
+        <FormRow
+          saved={savedFor('minFreePercent')}
+          label="Disk guard: minimum free space"
+          description="When free space on the worktrees' disk drops below the smaller of these two, cezar reclaims the oldest idle worktrees across every project until it is back above, and warns you when that is not enough. Running tasks are never touched. 0 turns a trigger off."
+        >
+          <IntegerStepper
+            aria-label="Disk guard minimum free percent"
+            data-slot="resources-disk-guard-min-free-percent"
+            value={diskGuard.minFreePercent}
+            min={0}
+            max={MIN_FREE_PERCENT_MAX}
+            className="w-24"
+            onCommit={(value) => saveGuard('minFreePercent', value)}
+          />
+          <span className="text-label text-muted-foreground">%</span>
+          <IntegerStepper
+            aria-label="Disk guard minimum free GB"
+            data-slot="resources-disk-guard-min-free-gb"
+            value={diskGuard.minFreeGb}
+            min={0}
+            max={MIN_FREE_GB_MAX}
+            className="w-24"
+            onCommit={(value) => saveGuard('minFreeGb', value)}
+          />
+          <span className="text-label text-muted-foreground">GB</span>
+        </FormRow>
+        <FormRow
+          saved={savedFor('maxWorktreesGb')}
+          label="Disk guard: worktrees cap"
+          description="When task worktrees across every project take more than this, the guard reclaims the oldest idle ones first. 0 = no cap."
+        >
+          <IntegerStepper
+            aria-label="Disk guard maximum worktrees GB"
+            data-slot="resources-disk-guard-max-worktrees-gb"
+            value={diskGuard.maxWorktreesGb}
+            min={0}
+            max={MAX_WORKTREES_GB_MAX}
+            className="w-28"
+            onCommit={(value) => saveGuard('maxWorktreesGb', value)}
+          />
+          <span className="text-label text-muted-foreground">GB</span>
+        </FormRow>
+        <FormRow
+          id="auto-reclaim"
+          saved={savedFor('autoReclaimOnLowDisk')}
+          htmlFor="resources-auto-reclaim"
+          label="Reclaim automatically when the disk runs low"
+          description="Before a task would be refused for a nearly full disk, cezar removes finished tasks' worktrees, oldest first, until there is room again. While the minimum-free-space trigger above is on, the guard also keeps 4 GB above the refusal floor. Running, queued and waiting tasks, pinned tasks and trees with uncommitted or unpushed work are never touched. A task stopped for low disk is retried once there is room, at most twice. Off: tasks are refused as before and nothing is retried; the guard still reclaims at the thresholds above."
+        >
+          <Switch
+            id="resources-auto-reclaim"
+            data-slot="resources-auto-reclaim"
+            checked={autoReclaim}
+            disabled={save.isPending}
+            onCheckedChange={(on) => save.mutate({ resources: { autoReclaimOnLowDisk: on } })}
+          />
+        </FormRow>
+        <CardNote>
+          Reclaiming removes only the directory: the branch stays, and Continue on the task restores
+          it. A worktree with uncommitted changes is never reclaimed. Archiving a task frees its
+          worktree right away.
+        </CardNote>
+      </SettingsCard>
+
+      <SettingsCard id="task-history" slot="resources-task-history" title="Task history">
+        <FormRow
+          saved={savedFor('runsKept')}
+          label="Regular tasks kept"
+          description="How many finished tasks you started yourself each project keeps. Past this, the oldest are deleted with their logs."
+        >
+          <IntegerStepper
+            aria-label="Regular tasks kept"
+            data-slot="resources-runs-kept"
+            value={runsKept}
+            min={1}
+            max={RUNS_KEPT_MAX}
+            step={50}
+            className="w-28"
+            onCommit={(value) => (value === null ? undefined : save.mutateAsync({ resources: { runsKept: value } }))}
+          />
+          <span className="text-label text-muted-foreground">tasks</span>
+        </FormRow>
+        <FormRow
+          saved={savedFor('automationRunsKept')}
+          label="Automation tasks kept"
+          description="How many finished tasks automations launched each project keeps. A separate pool, so a busy automation never pushes out your own tasks."
+        >
+          <IntegerStepper
+            aria-label="Automation tasks kept"
+            data-slot="resources-automation-runs-kept"
+            value={automationRunsKept}
+            min={1}
+            max={RUNS_KEPT_MAX}
+            step={50}
+            className="w-28"
+            onCommit={(value) => (value === null ? undefined : save.mutateAsync({ resources: { automationRunsKept: value } }))}
+          />
+          <span className="text-label text-muted-foreground">tasks</span>
+        </FormRow>
+        <CardNote>
+          Running and waiting tasks do not count, and pinned tasks are never deleted. Archived
+          tasks have their own limit.
+        </CardNote>
+      </SettingsCard>
+
       <SettingsCard id="new-task-defaults" slot="resources-composer-defaults" title="New task defaults">
         <FormRow
           saved={savedFor('autonomous')}
@@ -264,6 +498,26 @@ function ResourcesForm({ config }: { config: WorkspaceConfigResponse }) {
             disabled={save.isPending}
             onChange={(value) => saveComposerDefault('worktree', value)}
           />
+        </FormRow>
+        <FormRow
+          saved={savedFor('taskFinishDefault')}
+          label="When a task finishes"
+          description={`${TASK_FINISH_DESCRIPTION} Projects that set their own value in Project settings → Tasks keep it.`}
+        >
+          <Select
+            value={taskFinishDefault}
+            disabled={save.isPending}
+            onValueChange={(value) => save.mutate({ resources: { taskFinishDefault: value as typeof taskFinishDefault } })}
+          >
+            <SelectTrigger size="sm" aria-label="When a task finishes" data-slot="resources-task-finish" data-value={taskFinishDefault} className="w-44">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent position="popper">
+              {TASK_FINISH_OPTIONS.map((option) => (
+                <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         </FormRow>
         <CardNote>Set stable composer defaults across projects; a project's own Agents settings can still differ.</CardNote>
       </SettingsCard>

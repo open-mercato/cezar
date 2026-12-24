@@ -7,19 +7,22 @@
  *   local     `<spec>` = a tarball from `npm pack` of the running package (a checkout or the npx
  *             cache) — how a PoC build, or an npx user pressing "install permanently", lands in
  *             `~/.cezar/versions` without a publish.
+ *   link      the same, from a cezar worktree the developer switched to (`installCheckout`).
  *
  * The install goes into a staging dir and is renamed into place only after the entry file
  * exists, so a killed install never leaves a half version `listInstalled` could offer.
  */
 
-import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
+import { spawn, spawnWindowsNpm } from '../core/process-launch.ts';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
 
 import { cezarHomeDir } from '../paths.ts';
-import { assertSafeId, installId, PACKAGE_NAME, versionDir, versionEntry, versionsDir, writeManifest } from './layout.ts';
+import { assertSafeId, type InstallManifest, installId, PACKAGE_NAME, planLink, removeOtherLinks, versionDir, versionEntry, versionsDir, writeManifest } from './layout.ts';
+import { acquireVersionsLock } from './versions-prune.ts';
 
 const packageJsonSchema = z.object({ name: z.string(), version: z.string().min(1) }).passthrough();
 
@@ -74,6 +77,38 @@ export async function installFromLocal(packageRoot: string, opts: InstallOptions
   if (!pkg.success || pkg.data.name !== PACKAGE_NAME) throw new Error(`${packageRoot} is not a built ${PACKAGE_NAME} package`);
   const version = pkg.data.version;
   const id = installId(version, 'local');
+  // A local reinstall replaces the previous local build of the same version — it is the
+  // point of the exercise when iterating on a checkout.
+  await installPacked(packageRoot, id, { version, source: 'local' }, opts);
+  return { id, version, entry: versionEntry(id, env) };
+}
+
+/**
+ * Install a built cezar worktree as the version `<version>+<branch>` (source `link`): packed and
+ * installed like a local build, so the install owns its code and its native modules and keeps
+ * running after the worktree is reclaimed. Re-installing the same checkout replaces its entry.
+ */
+export async function installCheckout(
+  packageRoot: string,
+  branch: string,
+  opts: InstallOptions & { preferredId?: string } = {},
+): Promise<InstallResult> {
+  const env = opts.env ?? process.env;
+  const { root, version, id } = planLink(packageRoot, branch, env, opts.preferredId);
+  await installPacked(root, id, { version, source: 'link', checkout: root, branch }, opts);
+  removeOtherLinks(root, id, env);
+  return { id, version, entry: versionEntry(id, env) };
+}
+
+/** A manifest before its install lands (`installedAt` is stamped then). */
+type PendingManifest = Pick<InstallManifest, 'version' | 'source' | 'checkout' | 'branch'>;
+
+async function installPacked(
+  packageRoot: string,
+  id: string,
+  manifest: PendingManifest,
+  opts: InstallOptions,
+): Promise<void> {
   const packDir = join(tmpdir(), `cezar-pack-${process.pid}-${Date.now()}`);
   mkdirSync(packDir, { recursive: true });
   try {
@@ -81,22 +116,20 @@ export async function installFromLocal(packageRoot: string, opts: InstallOptions
     await (opts.runNpm ?? runNpm)(['pack', '--pack-destination', packDir, '--silent'], packageRoot, opts.onLog);
     const tarball = readdirSync(packDir).find((name) => name.endsWith('.tgz'));
     if (!tarball) throw new Error('npm pack produced no tarball');
-    // A local reinstall replaces the previous local build of the same version — it is the
-    // point of the exercise when iterating on a checkout.
-    rmSync(versionDir(id, env), { recursive: true, force: true });
-    await installSpec(id, join(packDir, tarball), { version, source: 'local' }, opts, []);
+    // The worktree already installed these dependencies: npm's cache answers without the network.
+    await installSpec(id, join(packDir, tarball), manifest, opts, [], ['--prefer-offline']);
   } finally {
-    rmSync(packDir, { recursive: true, force: true });
+    await removeTree(packDir).catch(() => {});
   }
-  return { id, version, entry: versionEntry(id, env) };
 }
 
 async function installSpec(
   id: string,
   spec: string,
-  manifest: { version: string; source: 'registry' | 'local' },
+  manifest: PendingManifest,
   opts: InstallOptions,
   retryDelaysMs: readonly number[],
+  initialFlags: readonly string[] = [],
 ): Promise<void> {
   const env = opts.env ?? process.env;
   const npm = opts.runNpm ?? runNpm;
@@ -104,15 +137,15 @@ async function installSpec(
   // Both callers validate before they get here, but the staging path is built from `id` and
   // recursively removed — make that invariant structural rather than a property of call order.
   const staging = join(versionsDir(env), `.staging-${assertSafeId(id)}-${process.pid}`);
-  const freshStaging = () => {
-    rmSync(staging, { recursive: true, force: true });
+  const freshStaging = async () => {
+    await removeTree(staging);
     mkdirSync(staging, { recursive: true });
   };
-  freshStaging();
+  await freshStaging();
   try {
     opts.onLog?.(`npm install --prefix ${staging} ${spec}`);
     const args = ['install', '--prefix', staging, '--omit=dev', '--no-audit', '--no-fund', '--no-package-lock', '--loglevel=notice'];
-    const extra: string[] = [];
+    const extra: string[] = [...initialFlags];
     let retries = 0;
     for (;;) {
       const output: string[] = [];
@@ -128,7 +161,7 @@ async function installSpec(
           const cache = npmFallbackCache(env);
           opts.onLog?.(`npm's cache is not writable; retrying with ${cache}`);
           extra.push('--cache', cache);
-          freshStaging();
+          await freshStaging();
           continue;
         }
         if (!npmVersionNotFound(output)) throw error;
@@ -144,21 +177,34 @@ async function installSpec(
         await sleep(delay);
         // Revalidate every cached packument instead of trusting npm's copy from before the publish.
         if (!extra.includes('--prefer-online')) extra.push('--prefer-online');
-        freshStaging();
+        await freshStaging();
       }
     }
     const entry = join(staging, 'node_modules', ...PACKAGE_NAME.split('/'), 'dist', 'index.js');
     if (!existsSync(entry)) throw new Error('install finished but the entry file is missing');
-    // A stale complete install of the same id (registry re-install after a manual delete of
-    // the manifest, say) is replaced wholesale.
-    rmSync(versionDir(id, env), { recursive: true, force: true });
-    renameSync(staging, versionDir(id, env));
-    writeManifest(id, { ...manifest, installedAt: new Date().toISOString() }, env);
+    // The commit runs under the prune's lock, so a prune never trashes the id mid-swap. A lock
+    // still held after the wait is not worth failing an update over.
+    const release = await acquireVersionsLock({ env, waitMs: 30_000 });
+    if (!release) opts.onLog?.('versions/.lock is still held — installing anyway');
+    try {
+      // A stale complete install of the same id (registry re-install after a manual delete of
+      // the manifest, say) is replaced wholesale.
+      await removeTree(versionDir(id, env));
+      renameSync(staging, versionDir(id, env));
+      writeManifest(id, { ...manifest, installedAt: new Date().toISOString() }, env);
+    } finally {
+      release?.();
+    }
     opts.onLog?.(`installed ${id}`);
   } catch (error) {
-    rmSync(staging, { recursive: true, force: true });
+    await removeTree(staging).catch(() => {});
     throw error;
   }
+}
+
+/** Version dirs hold a whole node_modules: a sync delete blocked the server's event loop. */
+function removeTree(path: string): Promise<void> {
+  return rm(path, { recursive: true, force: true });
 }
 
 /** The value of npm's `npm error <field> <value>` line (`npm ERR!` before npm 10). */
@@ -197,21 +243,20 @@ export function npmFallbackCache(env: NodeJS.ProcessEnv = process.env): string {
 
 /**
  * Run npm the way the repo's scripts do: through `npm_execpath` under the current node when we
- * were started by npm, else the `npm` on PATH (`npm.cmd` via a shell on Windows). Output is
+ * were started by npm, else the `npm` on PATH (`npm.cmd` or `npm.exe` on Windows). Output is
  * streamed line by line to `onLog` so the cockpit can show progress.
  */
 export function runNpm(args: string[], cwd: string, onLog?: (line: string) => void): Promise<void> {
   const npmExecpath = process.env.npm_execpath;
-  const viaNode = npmExecpath !== undefined && npmExecpath !== '';
-  const file = viaNode ? process.execPath : process.platform === 'win32' ? 'npm.cmd' : 'npm';
-  const full = npmExecpath ? [npmExecpath, ...args] : args;
   return new Promise((resolvePromise, reject) => {
-    const child = spawn(file, full, {
+    const options = {
       cwd,
-      shell: !viaNode && process.platform === 'win32',
       env: { ...process.env, NO_UPDATE_NOTIFIER: '1', npm_config_update_notifier: 'false' },
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
+      stdio: ['ignore', 'pipe', 'pipe'] satisfies ['ignore', 'pipe', 'pipe'],
+    };
+    const child = npmExecpath
+      ? spawn(process.execPath, [npmExecpath, ...args], options)
+      : process.platform === 'win32' ? spawnWindowsNpm(args, options) : spawn('npm', args, options);
     let tail = '';
     const feed = (chunk: Buffer) => {
       const lines = chunk.toString('utf8').split(/\r?\n/);

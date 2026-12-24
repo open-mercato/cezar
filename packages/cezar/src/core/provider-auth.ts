@@ -1,10 +1,11 @@
-import { execFile } from 'node:child_process';
+import { execFile } from './process-launch.ts';
 import { randomUUID } from 'node:crypto';
 import { existsSync, opendirSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { extname, isAbsolute, join } from 'node:path';
 import { AGENT_MODELS_LOCKED_ENV } from './agent-model-policy.ts';
 import { profileEnv } from './agent-profiles.ts';
+import { antigravitySessionEnv } from './antigravity-session-env.ts';
 import { RUNNER_IDS, isSignalTerminationExit, type RunnerId } from './agent-runner.ts';
 import { resolveClaudeBin } from './claude-bin.ts';
 import { resolveAntigravityBin } from './antigravity-runner.ts';
@@ -12,8 +13,10 @@ import { isForeignCursorAgent, resolveCursorAgentBin } from './cursor-bin.ts';
 import { quoteExecutable, withEnvPrefix } from './shell-env.ts';
 import { probeJunieAuthentication } from './junie-auth-probe.ts';
 import { agentHomePaths } from '../paths.ts';
+import { installHintCommand, locateInstalledCli, planUpdate, type CommandPlan, type InstallEnv, type InstalledCli } from './agent-install.ts';
 import { resolveKimiExecutable } from './kimi-runner.ts';
 import { spawnableCommand } from './windows-shim.ts';
+import { isMacOsQuarantined, isMacOsQuarantineHint, macOsQuarantineHint } from './macos-quarantine.ts';
 import { geminiHasCredentials } from './gemini-credentials.ts';
 import { GEMINI_AUTH_HINT } from './gemini-ui-mapper.ts';
 
@@ -91,6 +94,22 @@ export function providerAuthChecksDisabled(
   return env[AGENT_MODELS_LOCKED_ENV] === '1';
 }
 
+/**
+ * Dry run only: agents named in `CEZ_MOCK_PROVIDERS_SIGNED_OUT` (comma list) start signed out, so
+ * the first-run sign-in can be clicked through offline. A connect "signs in" a few seconds later.
+ */
+const mockSignedIn = new Set<string>();
+export function mockProviderSignedOut(provider: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  if (env.CEZ_DRY_RUN !== '1') return false;
+  const listed = (env.CEZ_MOCK_PROVIDERS_SIGNED_OUT ?? '').split(',').map((p) => p.trim()).filter(Boolean);
+  return (listed.includes('*') || listed.includes(provider)) && !mockSignedIn.has(provider);
+}
+export function mockProviderSignIn(provider: string, afterMs = 4_000): void {
+  setTimeout(() => mockSignedIn.add(provider), afterMs).unref?.();
+}
+const dryRunRow = (provider: ProviderId): ProviderStatus =>
+  mockProviderSignedOut(provider) ? { provider, status: 'disconnected' } : { provider, status: 'connected' };
+
 /** What a status parser may consult beyond the command's own answer. */
 export interface ProviderParseContext {
   /** The account's config dir when a non-default account is being probed; absent = the default. */
@@ -104,8 +123,6 @@ interface ProviderDescriptor {
   executable: () => string;
   statusArgs: readonly string[];
   loginArgs: readonly string[];
-  /** The CLI's own self-update, where it has one; others update the way they were installed. */
-  updateArgs?: readonly string[];
   installHint: string;
   parse: (result: ProviderCommandResult, context: ProviderParseContext) => ProviderConnectionState | null;
   /** See {@link RunProviderCommand}'s `stdin`. */
@@ -214,6 +231,12 @@ const TIMEOUT_HINT = 'Authentication check timed out. Try again.';
 const INTERRUPTED_HINT = 'Authentication check was interrupted. Try again.';
 const RUNTIME_AUTH_HINT =
   'Authentication was rejected during a run. Reconnect, then try again.';
+/** Whether a status row's hint is one of cezar's own fixed lines (no vendor output, no path),
+ *  so it may be shown on a sign-in card, a paired phone's included. */
+export function isFixedProbeHint(hint: string): boolean {
+  return hint === UNKNOWN_HINT || hint === TIMEOUT_HINT || hint === INTERRUPTED_HINT || hint === RUNTIME_AUTH_HINT
+    || isMacOsQuarantineHint(hint);
+}
 const ANSI_SEQUENCE = /\u001B\[[0-?]*[ -/]*[@-~]/g;
 /** Claude Code's own verdict after its token refresh was refused (`OAuthRefreshDeadError`), while
  *  `claude auth status` keeps answering `loggedIn: true` from the token still on disk — so the
@@ -252,9 +275,55 @@ const RUNTIME_API_KEY_FAILURE_PATTERNS = [
   /(?:^|\r?\n)\s*(?:error\s*[:=-]\s*)?(?:(?:http\s+)?401\b[\s:=-]*)?(?:(?:revoked|expired|invalid)\s+(?:api[-\s]?key|x-api-key)|(?:api[-\s]?key|x-api-key)\s+(?:(?:is|was|has been)\s+)?(?:revoked|expired|invalid))\s*(?:[.!]|$)/im,
 ] as const;
 
-export function isRuntimeProviderAuthFailure(message: string): boolean {
+/** Claude Code losing the OAuth refresh race to another of its processes on the same login
+ *  (204c5e03): "…another Claude Code process is refreshing it…" and, since 2.1.3xx,
+ *  `OAuthRefreshLockTimeoutError`'s "…another Claude Code process is holding the refresh lock". */
+const OAUTH_REFRESH_RACE_PATTERN = /\banother claude code process is (?:refreshing|holding the refresh lock)\b/i;
+
+/** Whether Claude Code lost the OAuth refresh race: transient, the stored login is untouched. */
+export function isOauthRefreshContention(message: string): boolean {
+  return OAUTH_REFRESH_RACE_PATTERN.test(message);
+}
+
+/** `OAuthRefreshStoreRefusedError`: the refreshed login could not be written to the Keychain. */
+const OAUTH_REFRESH_KEYCHAIN_PATTERN = /\bcould not be refreshed: can'?t save to the macos keychain\b/i;
+/** `OAuthRefreshDiskFullError`: the disk holding the config dir is full. */
+const OAUTH_REFRESH_DISK_FULL_PATTERN = /\bcould not be refreshed: the disk\b[^\n|]{0,120}\bis full\b/i;
+
+/** Claude Code could not store its refreshed login in the macOS Keychain (locked, or sandboxed). */
+export function isOauthRefreshKeychainFailure(message: string): boolean {
+  return OAUTH_REFRESH_KEYCHAIN_PATTERN.test(message);
+}
+
+/** Claude Code could not store its refreshed login because the disk is full. */
+export function isOauthRefreshDiskFull(message: string): boolean {
+  return OAUTH_REFRESH_DISK_FULL_PATTERN.test(message);
+}
+
+/** A refresh Claude Code lost, never sent or could not store: the stored login is untouched, and
+ *  signing in again fixes none of them. */
+const LOCAL_REFRESH_FAILURE_PATTERNS = [
+  OAUTH_REFRESH_RACE_PATTERN,
+  OAUTH_REFRESH_KEYCHAIN_PATTERN,
+  OAUTH_REFRESH_DISK_FULL_PATTERN,
+] as const;
+
+/** One error can carry several CLI lines: `claudeExitMessage` joins the stderr tail with " | ". */
+const MESSAGE_SEGMENT_SEPARATOR = /\r?\n|\s\|\s/;
+
+function matchesRuntimeAuthPattern(text: string): boolean {
   return [...RUNTIME_AUTH_FAILURE_PATTERNS, ...RUNTIME_API_KEY_FAILURE_PATTERNS]
-    .some((pattern) => pattern.test(message));
+    .some((pattern) => pattern.test(text));
+}
+
+export function isRuntimeProviderAuthFailure(message: string): boolean {
+  if (isDefinitiveProviderAuthFailure(message)) return true;
+  // Claude Code wraps local refresh failures in "Failed to authenticate: …", which would otherwise
+  // latch a live login. Only those lines are exempt: a real rejection beside one still latches.
+  const segments = message.split(MESSAGE_SEGMENT_SEPARATOR);
+  const exempt = (segment: string): boolean => LOCAL_REFRESH_FAILURE_PATTERNS.some((pattern) => pattern.test(segment));
+  if (!segments.some(exempt)) return matchesRuntimeAuthPattern(message);
+  return matchesRuntimeAuthPattern(segments.filter((segment) => !exempt(segment)).join('\n'));
 }
 
 export function isDefinitiveProviderAuthFailure(message: string): boolean {
@@ -507,7 +576,8 @@ function parseGeminiStatus(result: ProviderCommandResult): ProviderConnectionSta
 function copilotUnrecognizedHint(result: ProviderCommandResult): string | undefined {
   if (/"jsonrpc"\s*:/.test(`${result.stdout}\n${result.stderr}`)) return undefined;
   return 'The `copilot` command did not start GitHub Copilot CLI\'s ACP server. Update it with '
-    + '`npm i -g @github/copilot`, or point CEZ_COPILOT_BIN at the GitHub Copilot CLI if another '
+    + `\`${installHintCommand('copilot')}\``
+    + ', or point CEZ_COPILOT_BIN at the GitHub Copilot CLI if another '
     + 'program named `copilot` comes first on PATH.';
 }
 
@@ -528,8 +598,7 @@ const DESCRIPTORS: readonly ProviderDescriptor[] = [
     executable: () => resolveClaudeBin(),
     statusArgs: ['auth', 'status', '--json'],
     loginArgs: ['auth', 'login'],
-    updateArgs: ['update'],
-    installHint: 'Install Claude Code, then run `claude auth login`.',
+    installHint: `Install Claude Code (${installHintCommand('claude')}), then run \`claude auth login\`.`,
     parse: parseClaudeStatus,
   },
   {
@@ -538,7 +607,7 @@ const DESCRIPTORS: readonly ProviderDescriptor[] = [
     executable: () => process.env.CEZ_CODEX_BIN ?? 'codex',
     statusArgs: ['login', 'status'],
     loginArgs: ['login'],
-    installHint: 'Install the Codex CLI, then run `codex login`.',
+    installHint: `Install the Codex CLI (${installHintCommand('codex')}), then run \`codex login\`.`,
     parse: parseCodexStatus,
   },
   {
@@ -548,8 +617,7 @@ const DESCRIPTORS: readonly ProviderDescriptor[] = [
     statusArgs: ['auth', 'list'],
     fallbackArgs: openCodeFallbackArgs,
     loginArgs: ['auth', 'login'],
-    updateArgs: ['upgrade'],
-    installHint: 'Install OpenCode, then run `opencode auth login`.',
+    installHint: `Install OpenCode (${installHintCommand('opencode')}), then run \`opencode auth login\`.`,
     parse: parseOpenCodeStatus,
   },
   {
@@ -564,9 +632,8 @@ const DESCRIPTORS: readonly ProviderDescriptor[] = [
       version.exitCode === 0 ? cliVersionFrom(version.stdout) : null,
     ),
     loginArgs: ['login'],
-    updateArgs: ['update'],
     installHint:
-      'Install the Cursor CLI (`curl https://cursor.com/install -fsS | bash`), then run `agent login` (or set CURSOR_API_KEY).',
+      `Install the Cursor CLI (\`${installHintCommand('cursor')}\`), then run \`agent login\` (or set CURSOR_API_KEY).`,
     parse: parseCursorStatus,
     // `agent status` doesn't itself know about CURSOR_API_KEY — see the `precheck` field's doc.
     precheck: () => (process.env.CURSOR_API_KEY?.trim() ? 'connected' : undefined),
@@ -577,7 +644,7 @@ const DESCRIPTORS: readonly ProviderDescriptor[] = [
     executable: () => process.env.CEZ_PI_BIN ?? 'pi',
     statusArgs: ['--list-models'],
     loginArgs: ['/login'],
-    installHint: 'Install pi, then run `pi /login`.',
+    installHint: `Install pi (${installHintCommand('pi')}), then run \`pi /login\`.`,
     parse: parsePiStatus,
     // Real pi answers `--version` with exit 0, like detection requires; a `pi` that can't is a shim
     // or another tool whose wording no pattern list keeps up with (telemetry f67df9d2, after #1504).
@@ -589,7 +656,7 @@ const DESCRIPTORS: readonly ProviderDescriptor[] = [
     executable: () => process.env.CEZ_JUNIE_BIN ?? 'junie',
     statusArgs: [],
     loginArgs: [],
-    installHint: 'Install Junie (https://junie.jetbrains.com/cli), then run `junie` once and log in.',
+    installHint: `Install Junie (${installHintCommand('junie')}), then run \`junie\` once and log in.`,
     parse: parseJunieStatus,
   },
   {
@@ -600,7 +667,7 @@ const DESCRIPTORS: readonly ProviderDescriptor[] = [
     // cached newer package than the one a run will launch (telemetry 298c2e1f).
     statusArgs: ['--acp', '--no-auto-update'],
     loginArgs: ['login'],
-    installHint: 'Install GitHub Copilot CLI (`npm i -g @github/copilot`), then run `copilot login`.',
+    installHint: `Install GitHub Copilot CLI (\`${installHintCommand('copilot')}\`), then run \`copilot login\`.`,
     parse: parseCopilotStatus,
     stdin: copilotAcpProbeStdin,
     // The version of the binary the probe ran, not a cached newer package.
@@ -619,7 +686,7 @@ const DESCRIPTORS: readonly ProviderDescriptor[] = [
     statusArgs: ['--version'],
     // No login subcommand: the interactive CLI's own auth flow (agent.db / keychain) is the entry.
     loginArgs: [],
-    installHint: `Install OMP (brew install can1357/tap/omp). ${OMP_AUTH_HINT}`,
+    installHint: `Install OMP (${installHintCommand('omp')}). ${OMP_AUTH_HINT}`,
     parse: parseOmpStatus,
     unknownHint: OMP_AUTH_HINT,
   },
@@ -632,8 +699,7 @@ const DESCRIPTORS: readonly ProviderDescriptor[] = [
     statusArgs: ['models'],
     // agy has no login subcommand; the first interactive `agy` launch runs the Google sign-in.
     loginArgs: [],
-    updateArgs: ['update'],
-    installHint: 'Install the Antigravity CLI (https://antigravity.google/docs/cli), then run `agy` once and sign in with Google.',
+    installHint: `Install the Antigravity CLI (${installHintCommand('antigravity')}), then run \`agy\` once and sign in with Google.`,
     parse: parseAntigravityStatus,
   },
   {
@@ -643,7 +709,7 @@ const DESCRIPTORS: readonly ProviderDescriptor[] = [
     statusArgs: ['--version'],
     // No login subcommand: the interactive CLI's `/auth` is where a key is entered.
     loginArgs: [],
-    installHint: `Install Gemini CLI (npm i -g @google/gemini-cli). ${GEMINI_AUTH_HINT}`,
+    installHint: `Install Gemini CLI (${installHintCommand('gemini')}). ${GEMINI_AUTH_HINT}`,
     parse: parseGeminiStatus,
     unknownHint: GEMINI_AUTH_HINT,
   },
@@ -653,7 +719,7 @@ const DESCRIPTORS: readonly ProviderDescriptor[] = [
     executable: () => resolveKimiExecutable(),
     statusArgs: ['provider', 'list'],
     loginArgs: ['login'],
-    installHint: 'Install Kimi Code, then run `kimi login`.',
+    installHint: `Install Kimi Code (${installHintCommand('kimi')}), then run \`kimi login\`.`,
     parse: parseKimiStatus,
   },
 ];
@@ -948,6 +1014,10 @@ function wasInterrupted(result: ProviderCommandResult): boolean {
   return !result.timedOut && (result.signal !== undefined || isSignalTerminationExit(result.exitCode));
 }
 
+function isSigkillTermination(result: ProviderCommandResult): boolean {
+  return result.signal === 'SIGKILL' || result.exitCode === 137;
+}
+
 function isSilentSuccess(result: ProviderCommandResult): boolean {
   return result.exitCode === 0 && !result.errorCode && !result.timedOut
     && result.stdout.trim() === '' && result.stderr.trim() === '';
@@ -997,6 +1067,8 @@ export class ProviderAuthService {
   /** The last probe that answered connected, keyed by provider (default login) or `profileCacheKey`;
    *  only {@link bridgeTimeout} reads it. */
   private readonly lastConnected = new Map<string, { status: ProviderStatus; at: number; configDir: string | null }>();
+  private readonly locateCli: (executable: string, platform: NodeJS.Platform) => InstalledCli;
+  private readonly isQuarantined: (executable: string) => boolean;
 
   constructor(options?: {
     runCommand?: RunProviderCommand;
@@ -1014,12 +1086,22 @@ export class ProviderAuthService {
     env?: NodeJS.ProcessEnv;
     /** Told when a CLI probe ends `unknown`, at most once per provider/reason/account kind. */
     onInconclusive?: (probe: InconclusiveProbe) => void;
+    /** Where an agent's binary is and how it was installed; injected so an update test does not
+     *  read the developer's own PATH. */
+    locateCli?: (executable: string, platform: NodeJS.Platform) => InstalledCli;
+    /** Whether `executable` is blocked by unapproved macOS Gatekeeper quarantine (#2801). */
+    isQuarantined?: (executable: string) => boolean;
   }) {
     this.onInconclusive = options?.onInconclusive;
+    this.locateCli = options?.locateCli ?? ((executable, platform) => locateInstalledCli(executable, platform));
     this.runCommand = options?.runCommand ?? defaultRunProviderCommand;
     this.env = options?.env ?? process.env;
     this.now = options?.now ?? Date.now;
     this.platform = options?.platform ?? process.platform;
+    this.isQuarantined = options?.isQuarantined
+      ?? (options?.runCommand
+        ? () => false
+        : (executable) => isMacOsQuarantined(executable, { platform: this.platform, env: this.env }));
     this.createAuthFailureId = options?.createAuthFailureId ?? randomUUID;
     // Bounded to the SAME budget every other provider's status probe respects (#M2 review) — the
     // discovery module's own 15s default exists for the explicit "Check again" / model-picker
@@ -1045,7 +1127,7 @@ export class ProviderAuthService {
   status(options?: { refresh?: boolean }): Promise<ProviderStatusResponse> {
     if (process.env.CEZ_DRY_RUN === '1' || providerAuthChecksDisabled()) {
       return Promise.resolve({
-        providers: PROVIDER_IDS.map((provider) => ({ provider, status: 'connected' })),
+        providers: PROVIDER_IDS.map((provider) => (process.env.CEZ_DRY_RUN === '1' ? dryRunRow(provider) : { provider, status: 'connected' as const })),
       });
     }
 
@@ -1232,11 +1314,15 @@ export class ProviderAuthService {
     return withEnvPrefix(command, env, this.platform);
   }
 
-  /** The agent CLI's self-update command (`opencode upgrade`), or null when it has none. */
-  updateCommand(provider: ProviderId): string | null {
-    const descriptor = descriptorFor(provider);
-    if (!descriptor.updateArgs) return null;
-    return [quoteExecutable(descriptor.executable(), this.platform), ...descriptor.updateArgs].join(' ');
+  /** What cezar spawns for this agent: an override, a resolved path, or the bare name. */
+  executable(provider: ProviderId): string {
+    return descriptorFor(provider).executable();
+  }
+
+  /** The update for the copy of the CLI that is installed (`core/agent-install.ts`), or null when
+   *  none is known. A plan that is not `runnable` is a command to copy, never one to run. */
+  updatePlan(provider: ProviderId, env: Omit<InstallEnv, 'platform'>): CommandPlan | null {
+    return planUpdate(provider, this.locateCli(this.executable(provider), this.platform), { ...env, platform: this.platform });
   }
 
   installHint(provider: ProviderId): string {
@@ -1411,13 +1497,20 @@ export class ProviderAuthService {
    *  no-spawn contract as {@link peekProfileStatus}. */
   peekStatus(): ProviderStatusResponse | undefined {
     if (process.env.CEZ_DRY_RUN === '1') {
-      return { providers: PROVIDER_IDS.map((provider) => ({ provider, status: 'connected' })) };
+      return { providers: PROVIDER_IDS.map(dryRunRow) };
     }
     if (!this.completed) return undefined;
     return this.withRuntimeFailures(this.completed.response);
   }
 
   private async probe(descriptor: ProviderDescriptor, configDir?: string | null): Promise<ProviderStatus> {
+    const precheck = descriptor.precheck?.();
+    if (precheck !== undefined) return { provider: descriptor.id, status: precheck };
+    const executable = descriptor.executable();
+    // Never spawn an unapproved macOS-quarantined Mach-O in background auth probes (#2801).
+    if (this.isQuarantined(executable)) {
+      return { provider: descriptor.id, status: 'unknown', hint: macOsQuarantineHint(executable) };
+    }
     // Junie exposes no read-only auth status command. Its prompt-free model probe establishes
     // both authentication and model access; invoking `junie --version` cannot establish either.
     if (descriptor.id === 'junie') {
@@ -1440,15 +1533,14 @@ export class ProviderAuthService {
         };
       }
     }
-    const precheck = descriptor.precheck?.();
-    if (precheck !== undefined) return { provider: descriptor.id, status: precheck };
     let result: ProviderCommandResult;
     // The default profile is probed with the SAME three-argument call it always was — no
     // trailing `undefined`. `runCommand` is an injected seam, and handing every existing
     // implementation an extra argument it never asked for would be a change in the zero-config
     // path for no gain.
-    const env = configDir ? profileEnv(descriptor.id, configDir) : undefined;
-    const executable = descriptor.executable();
+    const sessionEnv = descriptor.id === 'antigravity' ? antigravitySessionEnv(this.env, this.platform) : {};
+    const baseEnv = configDir ? profileEnv(descriptor.id, configDir) : undefined;
+    const env = Object.keys(sessionEnv).length > 0 ? { ...baseEnv, ...sessionEnv } : baseEnv;
     const inconclusive = (
       reason: InconclusiveProbeReason,
       hint: string,
@@ -1480,7 +1572,15 @@ export class ProviderAuthService {
       // --json` does this intermittently (telemetry 35838a52). Ask once more before giving up.
       if (isSilentSuccess(result) && descriptor.parse(result, parseContext) === null) result = await run();
       // A signal meant for someone else (or the OOM killer) is not an answer: ask once more.
-      if (wasInterrupted(result) && descriptor.parse(result, parseContext) === null) result = await run();
+      // On macOS, Gatekeeper / AMFI policy kills blocked binaries with SIGKILL; retrying immediately
+      // pops a second modal dialog right after Cancel (#2801).
+      if (
+        wasInterrupted(result)
+        && !(this.platform === 'darwin' && isSigkillTermination(result))
+        && descriptor.parse(result, parseContext) === null
+      ) {
+        result = await run();
+      }
       const fallback = descriptor.parse(result, parseContext) === null ? descriptor.fallbackArgs?.(result) : undefined;
       if (fallback) result = await run(fallback);
     } catch (error) {

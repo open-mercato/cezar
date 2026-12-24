@@ -2,6 +2,8 @@ import { InfiniteQueryObserver, QueryClient } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 import { assistantMessage, managerFixture, userMessage } from '@/routes/manager/manager-fixtures'
+
+import { goalQueryKeys } from './goals'
 import {
   applyManagerChange,
   applyManagerEvent,
@@ -15,6 +17,7 @@ import {
   managersNeedAttention,
   mergeNewestPage,
   orderManagers,
+  proposeManagerMerge,
   refreshManagerChats,
   resetManagerStreams,
   trimManagerChat,
@@ -76,6 +79,24 @@ describe('applyManagerEvent', () => {
     client.setQueryData(managerKeys.messages('g'), pages(page([userMessage(1)])))
     applyManagerEvent(client, 'manager-message', JSON.stringify({ managerId: 'g', message: userMessage(2) }))
     expect(managerChat(client.getQueryData(managerKeys.messages('g')))).toHaveLength(2)
+  })
+
+  it('moves a re-surfaced message with a higher seq from an older page into the newest page', () => {
+    const older = userMessage(1)
+    client.setQueryData(managerKeys.messages('g'), pages(page([userMessage(5)]), page([older, userMessage(2)])))
+    applyManagerEvent(client, 'manager-message', JSON.stringify({ managerId: 'g', message: { ...older, seq: 6 } }))
+    const updated = client.getQueryData<{ pages: Array<{ messages: Array<{ id: string; seq: number }> }> }>(managerKeys.messages('g'))
+    expect(updated?.pages[1]?.messages.map((m) => m.id)).toEqual(['m2'])
+    expect(updated?.pages[0]?.messages.map((m) => [m.id, m.seq])).toEqual([['m5', 5], ['m1', 6]])
+  })
+
+  it('marks the routines read model stale when a manager job runs, not on other replies', () => {
+    const routines = goalQueryKeys.routines('g')
+    client.setQueryData(routines, { routines: [] })
+    applyManagerEvent(client, 'manager-message', JSON.stringify({ managerId: 'g', message: assistantMessage(1, { turn: 'chat' }) }))
+    expect(client.getQueryState(routines)?.isInvalidated).toBe(false)
+    applyManagerEvent(client, 'manager-message', JSON.stringify({ managerId: 'g', message: assistantMessage(2, { turn: 'job', jobName: 'Check PRs' }) }))
+    expect(client.getQueryState(routines)?.isInvalidated).toBe(true)
   })
 
   it('drops malformed and invalid frames', () => {
@@ -374,6 +395,17 @@ describe('client', () => {
     fetchMock.mockResolvedValue(answer({ messages: [], hasMore: false }))
     await getManagerMessages('global', 7)
     expect(fetchMock.mock.calls[0]?.[0]).toBe('/api/v1/workspace/managers/global/messages?limit=50&before=7')
+  })
+
+  it('proposes a merge with a plain request, never through the desktop review signer', async () => {
+    const reviewReceipt = vi.fn(async () => { throw 'refused' })
+    vi.stubGlobal('__CEZ_DESKTOP__', { reviewReceipt })
+    fetchMock.mockResolvedValue(answer({ actionId: 'card-1', status: 'pending' }, 201))
+    await expect(proposeManagerMerge('g', { projectId: 'alpha', number: 9, goalId: 'g1' })).resolves.toMatchObject({ actionId: 'card-1' })
+    expect(reviewReceipt).not.toHaveBeenCalled()
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit]
+    expect(url).toBe('/api/v1/workspace/managers/g/actions')
+    expect(JSON.parse(init.body as string)).toEqual({ action: { type: 'merge-pr', projectId: 'alpha', number: 9, goalId: 'g1' } })
   })
 
   it('says the server\'s own refusal', async () => {

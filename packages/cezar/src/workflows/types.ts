@@ -30,6 +30,8 @@ export const workflowStepSchema = z
     // agent step
     prompt: z.string().optional(),
     skill: z.string().optional(),
+    /** More skills the same agent step loads, after `skill`. */
+    skills: z.array(z.string().trim().min(1)).min(1).max(10).optional(),
     model: z.string().optional(),
     /** Per-step Codex reasoning level; values are discovered from the selected model. */
     reasoningEffort: z.string().trim().min(1).max(64).optional(),
@@ -47,6 +49,9 @@ export const workflowStepSchema = z
     bashAllowlist: z.array(z.string()).optional(),
     // check step
     command: z.string().optional(),
+    /** Kill the check's whole process tree and fail the step after this long (default 30 min).
+     *  Capped at the largest delay `setTimeout` honours; above it Node fires after 1 ms. */
+    timeoutMs: z.number().int().positive().max(2_147_483_647).optional(),
     onFail: z
       .object({
         retry: z.string().min(1),
@@ -66,8 +71,11 @@ export const workflowStepSchema = z
      *  load time — the one place YAML could try to route a secret to a backend. */
     secrets: stepSecretsSchema.optional(),
   })
-  .refine((s) => Boolean(s.command) !== Boolean(s.prompt ?? s.skill), {
+  .refine((s) => Boolean(s.command) !== Boolean(s.prompt ?? s.skill ?? s.skills), {
     message: 'a step is either an agent step (prompt/skill) or a check step (command), not both',
+  })
+  .refine((s) => s.timeoutMs === undefined || Boolean(s.command), {
+    message: 'timeoutMs applies only to a check step (command)',
   })
   .refine((s) => !s.secrets || Boolean(s.command), {
     message: 'secrets: is for check steps only — an agent step never receives a secret',
@@ -146,7 +154,7 @@ export function normalizeWorkflowDoc(doc: WorkflowDoc): {
 export function skillStackOf(steps: WorkflowStepDef[]): string[] | null {
   const skills: string[] = [];
   for (const s of steps) {
-    if (stepKind(s) !== 'agent' || !s.skill) return null;
+    if (stepKind(s) !== 'agent' || !s.skill || s.skills?.length) return null;
     if (s.prompt !== undefined && s.prompt !== '{{task}}') return null;
     if (s.name !== undefined && s.name !== s.skill) return null;
     if (s.model || s.reasoningEffort || s.runner || s.allowedTools || s.bashAllowlist || s.onFail) return null;
@@ -238,7 +246,7 @@ export function stepsIssue(steps: WorkflowStepDef[]): string | null {
 }
 
 /** Tools an agent step gets when the workflow doesn't say otherwise. */
-export const DEFAULT_ALLOWED_TOOLS = ['Read', 'Edit', 'Write', 'Grep', 'Glob', 'Bash'];
+export { DEFAULT_ALLOWED_TOOLS } from '../core/agent-runner.ts';
 
 /** The zero-config workflow: one agent step that just does the task. */
 export const QUICK_TASK_WORKFLOW: WorkflowDef = {

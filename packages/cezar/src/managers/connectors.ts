@@ -27,7 +27,15 @@ export interface ObservedConnector {
 export interface ObservedConnectors {
   observedAt: string;
   servers: ObservedConnector[];
+  /** A report that came after the load wait named no claude.ai connector: the account has none. */
+  claudeAiAbsentAt?: string;
 }
+
+/** How long a confirmed absence holds before an approved call waits for claude.ai connectors again. */
+export const CLAUDE_AI_ABSENT_TTL_MS = 6 * 3600_000;
+
+export const claudeAiRecentlyAbsent = (observed: ObservedConnectors | undefined, now: number): boolean =>
+  observed?.claudeAiAbsentAt !== undefined && now - Date.parse(observed.claudeAiAbsentAt) < CLAUDE_AI_ABSENT_TTL_MS;
 
 const MCP_TOOL = /^mcp__([A-Za-z0-9_-]+?)__([A-Za-z0-9_-]+)$/;
 
@@ -48,14 +56,27 @@ function keyCandidates(name: string): string[] {
   return name.startsWith('claude.ai ') ? [collapsed, plain] : [plain, collapsed];
 }
 
+const CLAUDE_AI_KEY = 'claude_ai_';
+export const isClaudeAiConnector = (key: string): boolean => key.startsWith(CLAUDE_AI_KEY);
+
+/**
+ * Claude Code fetches the claude.ai connectors in the background, so a turn that starts at once gets
+ * an init naming none of them (seen on 2.1.353). Such an init says "not loaded yet", never "gone".
+ */
+export const claudeAiConnectorsLoaded = (event: { servers: Array<{ name: string }>; tools: string[] }): boolean =>
+  event.servers.some((server) => server.name.startsWith('claude.ai ')) || event.tools.some((tool) => tool.startsWith(`mcp__${CLAUDE_AI_KEY}`));
+
 /**
  * One `mcp-servers` event as stored state. A server that is not connected lists no tools, so its
- * last known ones are kept: a reconnect between turns must not drop a grant's rules.
+ * last known ones are kept: a reconnect between turns must not drop a grant's rules. Nor may an
+ * init that came before the claude.ai list loaded: those connectors stay, as `pending`, until a
+ * `settled` report (one sent after the load wait) names none, which clears them.
  */
 export function observeConnectors(
   event: { servers: Array<{ name: string; status: string }>; tools: string[] },
   previous: ObservedConnectors | undefined,
   at: string,
+  settled = false,
 ): ObservedConnectors {
   const byKey = new Map<string, string[]>();
   for (const name of event.tools) {
@@ -76,9 +97,17 @@ export function observeConnectors(
   for (const [key, tools] of byKey) {
     if (!seen.has(key)) servers.push({ key, name: key, status: 'connected', tools });
   }
+  const loaded = claudeAiConnectorsLoaded(event);
+  if (!loaded && !settled) {
+    for (const server of previous?.servers ?? []) {
+      if (isClaudeAiConnector(server.key) && !seen.has(server.key)) servers.push({ ...server, status: 'pending' });
+    }
+  }
+  const absentAt = loaded ? undefined : settled ? at : previous?.claudeAiAbsentAt;
   const before = new Map((previous?.servers ?? []).map((server) => [server.key, server]));
   return {
     observedAt: at,
+    ...(absentAt ? { claudeAiAbsentAt: absentAt } : {}),
     servers: servers.map((server) => (server.tools.length === 0 && server.status !== 'connected' && before.get(server.key)?.tools.length
       ? { ...server, tools: before.get(server.key)!.tools }
       : server)),
@@ -91,6 +120,10 @@ function toolsOf(key: string, grants: ManagerConnectors | undefined, observed: O
   for (const tool of Object.keys(grants?.[key]?.tools ?? {})) tools.add(tool);
   return [...tools];
 }
+
+/** Any connector not switched off: its turns must load the servers, or their tools stay unseen. */
+export const hasConnectorGrant = (grants: ManagerConnectors | undefined): boolean =>
+  Object.values(grants ?? {}).some((grant) => grant?.level !== 'off');
 
 /** Exact `mcp__<key>__<tool>` names whose mode is `allow`. Never a wildcard: a tool that appears
  *  later is allowed only when the grant's level or an override already covers it by name. */

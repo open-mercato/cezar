@@ -3,11 +3,12 @@ import { ArrowDownIcon, ArrowUpIcon, CloudUploadIcon, RefreshCwIcon } from 'luci
 
 import { ApiError, type RepoSyncAction } from '@/api/client'
 import { useRepoSync, useRepoSyncAction } from '@/api/queries'
-import type { BranchTracking, RepoSync } from '@open-mercato/cezar-api-client'
+import type { BranchTracking } from '@open-mercato/cezar-api-client'
 import { Button } from '@/components/ui/button'
 import { IconTooltip } from '@/components/ui/icon-tooltip'
 import { toast } from '@/components/ui/toaster'
 import { cn } from '@/lib/utils'
+import type { BranchStatus } from './branch-filters'
 
 /**
  * The repo header's Source-Control strip (spec 2026-10-19-repo-git-sync): which upstream the
@@ -150,19 +151,12 @@ export function SyncCounts({ ahead, behind }: { ahead: number | null; behind: nu
 }
 
 /** A branch row's tracking state: counts, `upstream gone`, `local only`, or `remote only`. */
-export function BranchTrackingBadge({ name, sync }: { name: string; sync: RepoSync | undefined }) {
-  if (!sync) return null
-  const local: BranchTracking | undefined = sync.branches.find((b) => b.name === name)
-  const label = !local
-    ? 'remote only'
-    : local.gone
-      ? 'upstream gone'
-      : !local.upstream
-        ? 'local only'
-        : null
+export function BranchTrackingBadge({ local, status }: { local: BranchTracking | undefined; status: BranchStatus | undefined }) {
+  if (!status) return null
+  const label = status === 'remote' ? 'remote only' : status === 'gone' ? 'upstream gone' : status === 'local' ? 'local only' : null
   return (
     <span data-slot="branch-tracking" className="flex shrink-0 items-center gap-1 text-meta">
-      {label ? <span className="text-soft-foreground">{label}</span> : <SyncCounts ahead={local!.ahead} behind={local!.behind} />}
+      {label ? <span className="text-soft-foreground">{label}</span> : local ? <SyncCounts ahead={local.ahead} behind={local.behind} /> : null}
     </span>
   )
 }

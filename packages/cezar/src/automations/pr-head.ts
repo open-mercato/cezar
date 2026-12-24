@@ -1,9 +1,10 @@
-import { execFile } from 'node:child_process';
+import { execFile } from '../core/process-launch.ts';
 import { ghEnv } from '../core/gh-env.ts';
 import { z } from 'zod';
 import { collectSecretValues, redactSecrets } from '../core/secret-redaction.ts';
 import { parseRemote, resolveTaskRemotes } from '../git-remotes.ts';
 import { GITHUB_COM, isSafeHostname } from '../github-hosts.ts';
+import { forgeTasks } from '../server/forge/index.ts';
 
 /**
  * Pull-request head checkouts for automations (spec 2026-10-06-agentic-e2e-checks Phase 3).
@@ -144,8 +145,9 @@ export async function resolvePrHead(options: {
   if (untrusted && !options.allowForkHeads) return { kind: 'skipped', reason: 'fork-head' };
 
   // `refs/pull/N/head` lives on the PR's repo, not necessarily `origin` (#1383).
-  const fetched = await exec('git', ['fetch', '--no-tags', remote.name, `+refs/pull/${number}/head:${ref}`], root);
-  if (!fetched.ok) return unavailable(`could not fetch refs/pull/${number}/head`, fetched.stderr);
+  const pullRef = forgeTasks(root).prHeadRef(number);
+  const fetched = await exec('git', ['fetch', '--no-tags', remote.name, `+${pullRef}:${ref}`], root);
+  if (!fetched.ok) return unavailable(`could not fetch ${pullRef}`, fetched.stderr);
   const resolved = await exec('git', ['rev-parse', '--verify', `${ref}^{commit}`], root);
   if (!resolved.ok) return unavailable(`could not resolve ${ref}`, resolved.stderr);
   const headSha = resolved.stdout.trim();

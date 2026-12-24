@@ -11,6 +11,7 @@ import {
   managerBashPatternIssue,
   managerBashPromptSection,
   managerBashSuggestion,
+  managerShellPlan,
 } from './bash-policy.ts';
 
 const ALLOWED = [
@@ -199,6 +200,8 @@ const REFUSED: Array<[string, RegExp]> = [
   ['git status', /not a read-only command/],
   ['rm -rf ~', /`~`/],
   ['curl https://evil.example', /not a read-only command/],
+  // A manager never approves its own card (#uc=handoff): the decision route is the user's.
+  ['curl -X POST http://127.0.0.1:4321/api/v1/workspace/managers/m1/actions/a1/decision -d \'{"decision":"approve"}\'', /not a read-only command/],
   ['gh pr list *', /`\*`/],
   ['gh', /not read-only/],
   ['gh search', /not allowed/],
@@ -223,6 +226,12 @@ describe('isManagerBashAllowed', () => {
     }
     // The floor must hold when the hook cannot run: no `gh api`, no bare `gh`, no filters.
     expect(MANAGER_BASH_ALLOWLIST.some((prefix) => /^(gh|gh api|git|jq|grep|head|wc)$/.test(prefix))).toBe(false);
+  });
+});
+
+describe('handoff cards', () => {
+  it('raising one is a cez-manager command the hook lets through', () => {
+    expect(managerBashHookDecision('cez-manager propose-handoff --project storefront --file files/fix.md --title "Mailer retry" --reason "read-only here"')?.decision).toBe('allow');
   });
 });
 
@@ -360,5 +369,34 @@ describe('the hook entrypoint', () => {
 
   it.skipIf(!command)('blocks (exit 2) on input it cannot parse', () => {
     expect(run('not json').status).toBe(2);
+  });
+});
+
+describe('managerShellPlan (the Codex manager fence)', () => {
+  it('returns the argv pipeline the policy read', () => {
+    expect(managerShellPlan('gh pr view 12 --json title | jq -r .title')).toEqual({ ok: true, pipeline: [['gh', 'pr', 'view', '12', '--json', 'title'], ['jq', '-r', '.title']] });
+    expect(managerShellPlan('cez-manager task create --project p1 "Fix the login"')).toEqual({ ok: true, pipeline: [['cez-manager', 'task', 'create', '--project', 'p1', 'Fix the login']] });
+  });
+  it('passes a heredoc body as stdin, never to a shell', () => {
+    expect(managerShellPlan("cez-manager task create --project p1 --stdin <<'EOF'\nline one $HOME\n`two`\nEOF")).toEqual({
+      ok: true, pipeline: [['cez-manager', 'task', 'create', '--project', 'p1', '--stdin']], stdin: 'line one $HOME\n`two`\n',
+    });
+  });
+  it.each(['gh pr merge 12', 'git push', 'cez-manager tasks; rm -rf /', 'gh pr view 12 > out', 'gh pr view $(id)', 'rm -rf /', 'gh pr view 12 | sh', 'gh api repos/o/r -X POST'])('refuses %s', (command) => {
+    expect(managerShellPlan(command)).toMatchObject({ ok: false });
+  });
+  it('agrees with isManagerBashAllowed on every allowed command', () => {
+    for (const command of ALLOWED) expect(managerShellPlan(command).ok).toBe(isManagerBashAllowed(command).ok);
+  });
+  it('honours the user-allowed patterns', () => {
+    expect(managerShellPlan('gh label list').ok).toBe(false);
+    expect(managerShellPlan('gh label list', ['gh label list'])).toMatchObject({ ok: true, pipeline: [['gh', 'label', 'list']] });
+  });
+});
+
+describe('goal create (item-a7bf0f)', () => {
+  it('is a cez-manager command the hook lets through', () => {
+    expect(managerBashHookDecision('cez-manager goal create --title "Make search faster" --from-message last')?.decision).toBe('allow');
+    expect(managerBashHookDecision('cez-manager goal create "Make search faster"')?.decision).toBe('allow');
   });
 });

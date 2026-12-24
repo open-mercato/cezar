@@ -1,7 +1,22 @@
-import { appendFileSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+// A hook that runs right after a path stat, to swap the file in the old stat-then-open window (#2005).
+const afterPathStat = vi.hoisted(() => ({ run: undefined as undefined | (() => void), calls: 0 }));
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return {
+    ...actual,
+    stat: (async (...args: Parameters<typeof actual.stat>) => {
+      const result = await actual.stat(...args);
+      afterPathStat.calls += 1;
+      if (afterPathStat.calls === 2) afterPathStat.run?.();
+      return result;
+    }) as typeof actual.stat,
+  };
+});
 
 import type { RunEvent } from '@open-mercato/cezar-contract';
 import {
@@ -30,6 +45,72 @@ function fixture(events: Array<Partial<RunEvent> & Pick<RunEvent, 'seq' | 'type'
 
 afterEach(() => {
   while (dirs.length > 0) rmSync(dirs.pop()!, { recursive: true, force: true });
+});
+
+describe('large single-session runs (#2886)', () => {
+  function singleSessionRun(deltas: number, finalMessage: boolean): string {
+    const events: Array<Partial<RunEvent> & Pick<RunEvent, 'seq' | 'type'>> = [];
+    const push = (event: Partial<RunEvent> & Pick<RunEvent, 'type'>) =>
+      events.push({ ...event, seq: events.length + 1 } as RunEvent);
+    for (let d = 0; d < deltas; d += 1) {
+      if (d % 3 === 0) push({ type: 'item.started', item: { id: `reasoning-${d}`, kind: 'reasoning' } });
+      push({ type: 'text', text: 'checking the current state   \n\tCEZ:DONE probe   \t'.repeat(20) + ` delta-${d}` });
+      for (let t = 0; t < 4; t += 1) {
+        push({ type: 'tool-call', id: `call-${d}-${t}`, args: 'x'.repeat(1400) });
+        push({ type: 'tool-result', toolCallId: `call-${d}-${t}`, output: 'ok'.repeat(700) });
+      }
+    }
+    if (finalMessage) push({ type: 'item.completed', item: { id: 'final', kind: 'message', text: 'matches no delta' } });
+    return fixture(events);
+  }
+
+  // The unfixed reader needs ~10 s at 100 deltas and several times that here.
+  it('reads the newest page of a ~1400-event run whose v2 message matches no delta in under 3 s', async () => {
+    const file = singleSessionRun(150, true);
+    const started = performance.now();
+    const page = await readRunHistoryPage(file);
+    expect(performance.now() - started).toBeLessThan(3_000);
+    expect(page.itemCount).toBe(100);
+    expect(page.hasOlder).toBe(true);
+  }, 240_000);
+
+  it('does not refold a marker-less run after every chunk', async () => {
+    const file = singleSessionRun(150, false);
+    expect(statSync(file).size).toBeGreaterThan(20 * 64 * 1024);
+    // Every per-chunk fold starts with a reversed copy of the window.
+    const reverse = vi.spyOn(Array.prototype, 'reverse');
+    try {
+      await readRunHistoryPage(file);
+      expect(reverse.mock.calls.length).toBeLessThan(5);
+    } finally {
+      reverse.mockRestore();
+    }
+  });
+
+  // Expected values are the output of the pre-#2886 implementation.
+  it.each<[string, string[], string[], number[]]>([
+    ['a message split over deltas', ['Hel', 'lo wor', 'ld'], ['Hello world'], []],
+    ['an unmatched delta before a match', ['noise', 'Hel', 'lo'], ['Hello'], [1]],
+    ['deltas after the match', ['Hello', 'tail'], ['Hello'], [2]],
+    ['two messages matched by their join', ['one t', 'wo'], ['one ', 'two'], []],
+    ['a trailing DONE split over deltas', ['All good\n\nCEZ:', 'DONE\n'], ['All good'], []],
+    ['a trailing MONITORING', ['Wait', 'ing\nCEZ:MONITORING'], ['Waiting'], []],
+    ['a trailing ASK payload', ['Pick one\nCEZ:ASK {"a":', '{"b":1}}'], ['Pick one'], []],
+    ['an unclosed ASK payload', ['Pick one\nCEZ:ASK {"a":'], ['Pick one'], [1]],
+    ['marker lines split over deltas', ['Opened\nCEZ:PR=', '12\nCEZ:TITLE=fixing it\nMore'], ['Opened\nMore'], []],
+    ['a marker-like line with a tail', ['CEZ:PR=12x'], ['other'], [1]],
+    ['whitespace differences', ['a \n b', '\tc'], ['abc'], []],
+    ['no delta matching', ['x', 'y', 'z'], ['something else'], [1, 2, 3]],
+  ])('keeps the v1/v2 text dedup for %s', (_name, deltas, messages, unmatched) => {
+    const events: RunEvent[] = [
+      ...deltas.map((text, index) => ({ seq: index + 1, ts: 'x', type: 'text', text })),
+      ...messages.map((text, index) => ({
+        seq: 100 + index, ts: 'x', type: 'item.completed', item: { id: `m${index}`, kind: 'message', text },
+      })),
+    ];
+    const kept = canonicalSessionItems(events).filter(({ key }) => key.startsWith('v1-text:'));
+    expect(kept.map(({ firstSeq }) => firstSeq)).toEqual(unmatched);
+  });
 });
 
 describe('canonicalSessionItems', () => {
@@ -278,6 +359,27 @@ describe('live cursor replay and compact context', () => {
     const context = await deriveRunContextEvents(file);
     expect(context.asOfSeq).toBe(5);
     expect(context.contextEvents.map(({ seq }) => seq)).toEqual([2, 3, 4, 5]);
+  });
+
+  it('keeps only the latest reported session model outside the visible transcript page', async () => {
+    const events: Array<Partial<RunEvent> & Pick<RunEvent, 'seq' | 'type'>> = [
+      { seq: 1, type: 'session.started', sessionId: 's1', backend: 'claude', model: 'claude-sonnet-5' },
+      { seq: 2, type: 'session.started', sessionId: 's2', backend: 'claude', model: 'claude-opus-5' },
+      { seq: 3, type: 'session.started', sessionId: 's3', backend: 'claude' },
+      { seq: 4, type: 'turn.started', turnId: 't1' },
+    ];
+    for (let seq = 5; seq <= 105; seq += 1) {
+      events.push({ seq, type: 'note', message: 'Progress' });
+    }
+    const file = fixture(events);
+    const page = await readRunHistoryPage(file);
+    expect(page.hasOlder).toBe(true);
+    expect(page.events.some(({ seq }) => seq === 2)).toBe(false);
+
+    const context = await deriveRunContextEvents(file);
+    expect(context.contextEvents.filter(({ type }) => type === 'session.started')).toEqual([
+      expect.objectContaining({ seq: 2, model: 'claude-opus-5' }),
+    ]);
   });
 
   it('keeps an active root and its newest child after thousands of later context events', async () => {
@@ -593,5 +695,26 @@ describe('readEventsTail', () => {
 
   it('is empty and complete for a missing transcript', async () => {
     expect(await readEventsTail(join(tmpdir(), 'cez-missing-tail.ndjson'), { afterSeq: 0, maxBytes: 10 })).toEqual({ events: [], truncated: false });
+  });
+});
+
+describe('history reads size the opened file (#2005)', () => {
+  it('keeps size and content on one file when the path is replaced mid-read', async () => {
+    const events = Array.from({ length: 20 }, (_, i) => ({ seq: i + 1, type: 'text' as const, text: `line ${i + 1}` }));
+    const file = fixture(events);
+    const replacement = fixture([{ seq: 1, type: 'text', text: 'other' }]);
+    afterPathStat.calls = 0;
+    afterPathStat.run = () => renameSync(replacement, file);
+    try {
+      const page = await readRunHistoryPage(file);
+      expect(page.events.map((event) => event.seq)).toEqual(events.map((event) => event.seq));
+    } finally {
+      afterPathStat.run = undefined;
+    }
+  });
+
+  it('returns an empty page for a missing file', async () => {
+    const page = await readRunHistoryPage(join(tmpdir(), 'cez-history-missing', 'run.ndjson'));
+    expect(page.events).toEqual([]);
   });
 });

@@ -1,4 +1,5 @@
-import { spawn as nodeSpawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { spawn as nodeSpawn } from './process-launch.ts';
+import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { closeSync, existsSync, fstatSync, openSync, readdirSync, readSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { delimiter, dirname, join, resolve as resolvePath } from 'node:path';
@@ -423,10 +424,18 @@ class KimiSession implements AgentSession {
     }
     this.noteUnenforceableTools();
 
+    // Kimi refuses the whole session over one additional directory that is not there (#2800).
+    const dirs: string[] = [];
+    const missing: string[] = [];
+    for (const dir of this.spec.additionalDirectories ?? []) (isDirectory(dir) ? dirs : missing).push(dir);
+    if (missing.length) {
+      this.emit({ type: 'note', message: `kimi: skipped additional directories that are not there: ${missing.join(', ')}` });
+    }
+
     const base = {
       cwd: this.spec.cwd,
       mcpServers,
-      ...(this.spec.additionalDirectories?.length ? { additionalDirectories: this.spec.additionalDirectories } : {}),
+      ...(dirs.length ? { additionalDirectories: dirs } : {}),
     };
     let configOptions: unknown;
     if (this.spec.resume && this.spec.sessionId) {
@@ -916,6 +925,14 @@ function formatMs(ms: number): string {
 
 function truncate(value: string, max = 200): string {
   return value.length > max ? `${value.slice(0, max)}…` : value;
+}
+
+function isDirectory(path: string): boolean {
+  try {
+    return statSync(path).isDirectory();
+  } catch {
+    return false;
+  }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

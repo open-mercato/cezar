@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RunStore } from '../runs/store.ts';
 import type { RunManager } from '../workflows/run.ts';
 import { createApp } from './server.ts';
@@ -60,6 +60,12 @@ describe('POST /runs/:id/cancel reason', () => {
     store.updateRun(id, { status: 'done' });
     expect(await (await cancel(id, { reason: 'late' })).json()).toEqual({ cancelled: false });
     expect(store.getRun(id)?.cancelReason).toBeUndefined();
+  });
+
+  it('answers 410 to the removed checklist item-removal cancel', async () => {
+    const id = running();
+    expect((await cancel(id, { onlyRun: true })).status).toBe(410);
+    expect(store.getRun(id)?.status).toBe('running');
   });
 
   it('refuses a body that is not the schema', async () => {

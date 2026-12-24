@@ -55,3 +55,14 @@ export function applyCompletion(
     caret: state.start + inserted.length,
   }
 }
+
+/** Separate the quote from both halves of the draft and leave the caret outside it. */
+export function insertMarkdownQuote(text: string, caret: number, excerpt: string): { text: string; caret: number } {
+  const before = text.slice(0, caret)
+  const after = text.slice(caret)
+  const quote = excerpt.split(/\r\n|\r|\n/).map((line) => line ? `> ${line}` : '>').join('\n')
+  const leading = !before || before.endsWith('\n\n') ? '' : before.endsWith('\n') ? '\n' : '\n\n'
+  const trailing = after.startsWith('\n\n') ? '' : after.startsWith('\n') ? '\n' : '\n\n'
+  const prefix = before + leading + quote
+  return { text: prefix + trailing + after, caret: prefix.length + 2 }
+}

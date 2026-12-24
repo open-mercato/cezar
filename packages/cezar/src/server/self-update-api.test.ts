@@ -1,9 +1,11 @@
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import type { Hono } from 'hono';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { runInRelayScope } from '../relay/scope.ts';
 import { RunStore } from '../runs/store.ts';
+import { activate, versionEntry, writeManifest } from '../self-update/layout.ts';
 import { RegistryCache } from '../self-update/registry.ts';
 import { SelfUpdateService } from '../self-update/service.ts';
 import type { RunManager } from '../workflows/run.ts';
@@ -160,5 +162,61 @@ describe('the self-update API', () => {
       expect(res.status).toBe(409);
       expect(await errorOf(res)).not.toContain('can only update forward');
     }
+  });
+
+  describe('plain restart (/workspace/self-update/restart)', () => {
+    const setupManaged = (restart = vi.fn()) => {
+      const env = { ...process.env, CEZ_HOME: home };
+      const entry = versionEntry(RUNNING, env);
+      mkdirSync(dirname(entry), { recursive: true });
+      writeFileSync(entry, '// entry\n');
+      writeManifest(RUNNING, { id: RUNNING, version: RUNNING, source: 'registry', installedAt: '2026-11-15T08:00:00.000Z' }, env);
+      activate(RUNNING, env);
+      const stubFetch = (async () =>
+        new Response(JSON.stringify(registryDocument), { status: 200 })) as unknown as typeof fetch;
+      const service = new SelfUpdateService({
+        pkgName: '@open-mercato/cezar',
+        version: RUNNING,
+        entry,
+        restart,
+        env,
+        registry: new RegistryCache('@open-mercato/cezar', stubFetch),
+      });
+      return createApp({ repoRoot, store, manager: {} as RunManager, version: RUNNING, selfUpdate: service });
+    };
+
+    it('restarts the active managed install in hosted mode and over the relay', async () => {
+      process.env.CEZ_REMOTE = '1';
+      const restart = vi.fn();
+      const managedApp = setupManaged(restart);
+      const res = await runInRelayScope({ deviceId: 'phone-1' }, () =>
+        apiRequest(managedApp, '/api/v1/workspace/self-update/restart', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ whenIdle: true }),
+        }),
+      );
+      expect(res.status).toBe(200);
+      await vi.waitFor(() => expect(restart).toHaveBeenCalledTimes(1), { timeout: 3_000 });
+    });
+
+    it('rejects unknown fields on restart', async () => {
+      const res = await apiRequest(app, '/api/v1/workspace/self-update/restart', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ version: '0.11.1' }),
+      });
+      expect(res.status).toBe(400);
+    });
+
+    it('refuses restart when this install cannot self-update', async () => {
+      const res = await apiRequest(app, '/api/v1/workspace/self-update/restart', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      expect(res.status).toBe(409);
+      expect(await errorOf(res)).toMatch(/could not tell how it was installed|npx|npm -g|git checkout/);
+    });
   });
 });

@@ -1,6 +1,6 @@
 # Desktop distribution — where cezar desktop is published and how it updates
 
-**Status:** design + workflow in place, no release cut yet. 2026-09-25. Companion to
+**Status:** partially implemented — releases are cut (`desktop-v0.1.17` is the newest tag); winget, Flathub and the universal macOS binary are not done yet. 2026-09-25. Companion to
 `2026-09-25-self-update-and-desktop.md` (the shell itself and the managed install).
 
 ## TLDR
@@ -56,21 +56,54 @@ nothing), and:
    change when a version ships. `desktop-latest` is a ROLLING release the publish job refreshes;
    GitHub's own `releases/latest/download/…` cannot be used, because the repo's "latest" release
    is cezar's `v*` release, which carries no installers.
-3. **publish** — renames tauri-action's `latest.json` to **`desktop-latest.json`** (the name
-   the shells poll; namespaced so a future cezar manifest on the same page cannot collide),
+3. **publish** — writes **`desktop-latest.json`** (the name the shells poll; namespaced so a
+   future cezar manifest on the same page cannot collide) from the release's `.sig` assets
+   (`scripts/build-updater-manifest.mjs`). The build legs upload no `latest.json`: tauri-action
+   read-merge-replaces it from every leg in parallel, and desktop-v0.1.12 lost that race),
    flips the draft to published with `--latest=false` (cezar's `v*` releases stay the repo's
    "latest"), copies the stable-named installers and `desktop-latest.json` onto the rolling
    `desktop-latest` release (its assets and title change; its tag stays where the first
-   release put it, because the workflow's token may not move a tag), and writes a summary with the stable links and loud warnings for anything unsigned.
+   release put it, because the workflow's token may not move a tag), and writes a summary with the signing state of every installer, the stable links and loud warnings for anything unsigned.
 
 `createUpdaterArtifacts` is passed **only in CI** (`--config`), never in the checked-in
 config, so a local `tauri build` does not demand the signing key.
 
 ## Signing — the real gate on "easy install"
 
-Secret-gated, all-or-nothing per platform, and the workflow degrades to unsigned builds with a
-warning rather than failing — unsigned builds are fine for a maintainer to test and NOT fit for
-a Download button (Gatekeeper reports them "damaged"; SmartScreen blocks them).
+Secret-gated, all-or-nothing per platform. The build legs degrade to unsigned (Windows) or
+ad-hoc signed (macOS) builds with a warning, but **publishing fails closed**: each leg reports
+how it was signed (`build` outputs `windows`, `macos_aarch64`, `macos_x86_64`), and `publish`
+refuses, leaving the draft a draft, unless Windows is `trusted` (Authenticode status `Valid`,
+whatever the policy slug) and both macOS legs are `developer-id` (a `Developer ID Application`
+authority and Gatekeeper's `Notarized Developer ID`). The decisions are in
+`packages/desktop/scripts/desktop-release-gates.mjs`, which the tests run. The manual
+`allow_untrusted` input publishes such a build as a **prerelease only**, with every platform on it:
+no `desktop-latest`, no `desktop-latest.json`, no cask. It takes priority over
+`skip_untrusted_platforms`, so a run that sets it never produces a stable release unless every
+installer is trusted. The `skip_untrusted_platforms` input, on by default and for tag pushes since
+desktop v0.1.18 (Windows was only ever `test-signing`-signed, so the all-or-nothing gate blocked
+every release), publishes the trusted platforms as the **stable** release when exactly one gated
+platform (Windows, or macOS as a whole) is untrusted: `publish` deletes every asset of the
+untrusted one from the draft, writes `desktop-latest.json` without its entries (its installed
+shells find no update and stay put), and `desktop-latest` keeps that platform's previous
+installer; the cask is bumped only when macOS is in. Turned off, any untrusted platform blocks
+the release as before. Linux has no signing gate and always ships with a stable release. Only the exact,
+case-sensitive `SIGNPATH_SIGNING_POLICY_SLUG` `test-signing` lets a failed SignPath request fall back to the
+unsigned installer; any other slug fails the leg. Untrusted builds are fine for a maintainer to
+test and NOT fit for a Download button (Gatekeeper asks the user to allow them; SmartScreen warns).
+
+Three more guards (post-merge audit of #2350, #2352 and #2355):
+- A manual run starts only from `main` or a `desktop-v*` tag.
+- `prepare` refuses a version whose release is already published, before anything is uploaded:
+  re-releasing in place would overwrite signed installers, `.sig` files and the DMGs the cask pins.
+- The rolling `desktop-latest` refresh never moves back to an older version (the cask's guard in
+  `bump-homebrew-cask.mjs`).
+
+The jobs that read signing or release-app secrets (`build`, `publish`, `homebrew-tap`) name
+the `desktop-release` GitHub environment. That is not a protection yet: the environment, its
+reviewers and ref rules, and the move of the secrets into it are maintainer setup still to do
+(the checklist in `docs/code-signing-policy.md`). Until then GitHub creates the environment on
+first use without rules, and the release still runs.
 
 | Secret | Used for |
 | --- | --- |
@@ -84,11 +117,20 @@ to anyone but maintainers.
 
 ## Shell auto-update
 
-`tauri-plugin-updater` is initialised in `lib.rs`; once per launch, in the background, the shell
-fetches `desktop-latest.json`, verifies the minisign signature against the embedded public key,
-and installs silently — the new shell takes over on the **next** launch. It never restarts under
-the user (only the cockpit's own updater does that, after asking), never blocks startup, and is
-disabled in debug builds and by `CEZ_DESKTOP_NO_UPDATE=1`.
+`tauri-plugin-updater` is initialised in `lib.rs`. At launch and then every four hours while the
+app runs (`shell_update.rs`), the shell fetches `desktop-latest.json`, verifies the minisign
+signature against the embedded public key and puts the update in place in the background: on
+macOS and Linux (AppImage) the plugin replaces the app in place; on Windows, whose installer exits
+the app, the verified bytes are held. The cockpit then shows an "Update ready" card (injected by
+the shell, so every cockpit version gets it): **Restart now** restarts once into the new shell,
+and also installs a newer cezar from the channel when the user runs their newest registry install
+(never over a version they switched back to, or a linked checkout). **Later**, or a plain quit,
+applies it on the next launch (Windows runs the held installer on quit). It never restarts under
+the user, never blocks startup, and is disabled in debug builds and by `CEZ_DESKTOP_NO_UPDATE=1`.
+
+Before 0.1.18 the check ran only once per launch and installed for the launch after it: an app
+left running across a release never noticed it, so the first restart only fetched the update
+and the second one ran it.
 
 ## Shipping a shell change — what the maintainer does, what the user sees
 
@@ -107,11 +149,10 @@ Maintainer, per shell release:
    the installers under stable names and publishes `desktop-latest.json`. (Or run the
    workflow by hand: it reads the version from `tauri.conf.json`.)
 
-User: nothing. On the next launch the installed shell fetches `desktop-latest.json`, verifies
-the minisign signature against the compiled-in public key, downloads and installs the bundle
-in place (on macOS: the contents of `Cezar.app`), and the NEW shell runs on the launch after
-that. It never restarts under the user, so a running task is never interrupted by a shell
-update. A "Relaunch to update" prompt is a small later addition if the one-launch lag bothers.
+User: within a few hours (or at the next launch) the running shell fetches `desktop-latest.json`,
+verifies it, puts the new bundle in place and shows "Update ready". One click on **Restart now**,
+or the next quit and relaunch, runs the new shell. It never restarts under the user, so a running
+task is never interrupted by a shell update without that click.
 
 Until signing is set up, a shell update is manual: download the new `.dmg`, drag it over the
 old app. `~/.cezar` (versions, settings, window geometry) is untouched by that.
@@ -173,11 +214,43 @@ The mark lives in three places, on two cadences:
 | Where | Ships with | Command |
 | --- | --- | --- |
 | Cockpit brand tile + favicon (`packages/web/public/icon.svg`) | cezar (npm) — every channel update | replace the SVG |
-| App icon set (`packages/desktop/src-tauri/icons/*`: `.icns`, `.ico`, PNGs) and the splash logo (`packages/desktop/ui/icon.svg`) | the shell — one shell release | `cd packages/desktop && npm run icon [-- path/to/new.svg]` |
+| App icon set (`packages/desktop/src-tauri/icons/*`: `.ico`, PNGs, `icon.icns` with its `macos-legacy.svg` source, the `cezar.icon` document and its compiled `Assets.car` + `Assets.car.json`) and the splash logo (`packages/desktop/ui/icon.svg`) | the shell — one shell release | `cd packages/desktop && npm run icon [-- path/to/new.svg]` |
 
-`npm run icon` wraps the SVG full-bleed (macOS masks its own squircle; a transparent corner or
-margin gets a white plate in the Dock) — filled with `--bg` when given, the mark's gradient when
-it has one, else the brand tile's black — renders it and runs `tauri icon`. It bumps nothing: bump
+`npm run icon` writes three outputs from the one SVG, because the platforms draw an app icon
+differently (shell 0.1.15; before it, one full-bleed set showed a hard-edged black square in the
+Dock on macOS 15 and older):
+
+- **Windows `.ico` and Linux PNGs**: the mark full-bleed on the 1024px canvas, filled with `--bg`
+  when given, the mark's gradient when it has one, else the brand tile's black, via `tauri icon`.
+- **`cezar.icon` + `Assets.car`** (`CFBundleIconName`): an Icon Composer document (the tile
+  colour as the fill, the glyph as one glass layer). macOS 26 masks, lights and recolours it itself
+  for the default, dark, tinted and clear appearances. It is compiled with
+  `--minimum-deployment-target 12.0`, the shell's floor, so actool also flattens it into
+  renditions that macOS 12–15 draw: every supported macOS prefers the catalog to the `.icns`.
+  `Assets.car` is committed precompiled, listed only in `tauri.macos.conf.json`: tauri can compile
+  the `.icon` at bundle time, but that needs Xcode 26's `actool` on every build machine and has
+  crashed there (tauri-apps/tauri#15315, #16538). `scripts/icon-car.mjs` holds the actool
+  arguments `npm run icon` and CI share. It records in `Assets.car.json` the sha256 of the `.icon`
+  it compiled (`icon.json` and its layer images, LF line endings; `.gitattributes` keeps them
+  `-text`) and of `Assets.car` itself, so the unit suite fails on a stale catalog and on a stamp
+  committed without its catalog.
+  Without Xcode 26, `npm run icon` writes the `.icon` and says `Assets.car` is stale.
+- **`icon.icns`** (`CFBundleIconFile`): the fallback wherever the catalog is not read (`tauri dev`,
+  tools that read only `CFBundleIconFile`; macOS 26 also draws it on its own squircle without a
+  catalog). macOS before 26 draws an `.icns` as-is and masks nothing, so the rounded tile is baked
+  in, inside Apple's icon grid: an 824px tile with the 185.4px corner centred on the 1024px canvas,
+  a transparent margin and a soft shadow (`icons/macos-legacy.svg`).
+
+The **Desktop icon** workflow compiles the `.icon` with Xcode 26 (artifact `assets-car`: commit
+it when you have no Xcode 26), fails when the committed `Assets.car` is stale (source hash, then
+its renditions against the fresh compile; the flattened bitmaps' pixel digests are left out,
+as actool re-renders them differently on every compile), and has macOS 26, 15 and 15 Intel runners draw the pair
+through NSWorkspace (`scripts/render-app-icon.swift`). The release checks the icon inputs before
+tauri-action builds and uploads, checks the bundle carries both icons after, and takes a macOS leg's assets
+back off the release when the leg failed after tauri-action ran and the release is still a draft
+(a manual run can reuse a published release; that one is never touched).
+
+Rendering needs `rsvg-convert` (`brew install librsvg`): the tile needs real alpha. It bumps nothing: bump
 the shell version, tag `desktop-v…`, and every installed app shows the new icon after its next
 launch (the shell auto-update). Nobody is stuck on an old icon: it is a bundle resource, not
 something installed once.
@@ -240,7 +313,10 @@ admits the splash and the cockpit **on the port this shell spawned** and nothing
 1. **Landing page "Download"** — a static page (Cloudflare/GitHub Pages) with OS detection and
    the stable asset links; optionally reads the release JSON for the version. No backend.
 2. **Homebrew cask** in an `open-mercato/homebrew-tap`: `brew install --cask open-mercato/tap/cezar`,
-   `url` = the stable dmg link, `sha256` from the `.sha256` asset, `livecheck` on GitHub Releases.
+   `url` = the VERSIONED `desktop-v#{version}` dmg (never the rolling `desktop-latest`, whose bytes
+   change under a fixed `sha256`), `sha256` from the `.sha256` asset, `livecheck` on `desktop-v*`
+   releases. The cask lives in `packages/desktop/homebrew/`; the `homebrew-tap` job of
+   desktop-release.yml bumps it in the tap on every real release.
 3. **winget** manifest (community repo), automatable from the publish job.
 4. **Flathub** later; the AppImage covers Linux until then.
 
@@ -277,7 +353,8 @@ of them is the one case where the shell must ship BEFORE the cezar version that 
   pops the Versions list up as a native menu at the pointer. A registry cockpit without the
   update dialog therefore still has a visible, in-window way to any installed version,
   local builds included.
-- **New task from anywhere**: a system-wide **Cmd/Ctrl+Alt+N** (`tauri-plugin-global-shortcut`,
+- **New task from anywhere**: a system-wide **Cmd+Alt+N** on macOS and **Super+Shift+N** elsewhere —
+  never Ctrl+Alt off macOS, where it is AltGr and would steal typed characters (#2409, #2416) — (`tauri-plugin-global-shortcut`,
   registered at launch) brings the main window forward, un-minimized and un-hidden, and moves
   the cockpit client-side to the active project's `/new` (`history.pushState` + `popstate`, so
   the page keeps its state and the composer focuses itself). Before the cockpit is up it only
@@ -307,7 +384,9 @@ of them is the one case where the shell must ship BEFORE the cezar version that 
   health, npm installs into a prefix with a space in it. What NO automated run covers is the
   window itself — nobody has clicked through the installed app on Windows. Do that once,
   from the first release's installer, before the download link goes public.
-- Windows signing, Flathub, universal macOS binary (two dmgs today).
+- Flathub, universal macOS binary (two dmgs today). Windows signing is no longer open in code: since #2547
+  `publish` refuses an unsigned Windows build (Signing above); the SignPath secrets and the
+  `desktop-release` environment remain maintainer setup.
 - A `cezar desktop` version chip somewhere in the cockpit (the sidecar knows `CEZ_DESKTOP`,
   the shell version could ride along in an env var) so a bug report names both versions.
 - Windows/Linux title bar: native today; the macOS overlay treatment needs a custom bar there.

@@ -131,6 +131,9 @@
    * never lightens enough for ink to pass AA against it. */
   --violet-foreground: #ffffff;
   --ring: var(--violet);
+  /* The phone tab bar's current-tab pill (phone nav prototype B). */
+  --tab-pill: #2a2d3d;
+  --tab-pill-foreground: #c9d2ff;
 
   /* status */
   --danger: #ef4444;
@@ -169,6 +172,15 @@
   /* A closed pull request or a not-planned issue: finished without landing. A step dimmer than the
    * draft's --muted-foreground so the two greys stay apart; 4.9:1 on --card. */
   --closed: #858585;
+  /* Goal icon tints (cez-manager goal color): 400s, readable on the near-black. */
+  --goal-red: #f87171;
+  --goal-orange: #fb923c;
+  --goal-amber: #fbbf24;
+  --goal-green: #4ade80;
+  --goal-teal: #2dd4bf;
+  --goal-blue: #60a5fa;
+  --goal-violet: #a78bfa;
+  --goal-pink: #f472b6;
 
   /* diff tints */
   --diff-add-bg: rgba(16, 185, 129, 0.1);
@@ -195,7 +207,7 @@
   --syn-key: #c4b5fd;
   --syn-str: #86efac;
   --syn-fn: #93c5fd;
-  --syn-com: #6b7280;
+  --syn-com: #8b929e;
   --syn-num: #fca5a5;
   --syn-punc: #9ca3af;
   --syn-var: #e5e7eb;
@@ -236,6 +248,8 @@
   --primary-foreground: #ffffff;
   --violet: #5b52c7;
   --ring: #5b52c7;
+  --tab-pill: #e6e7ee;
+  --tab-pill-foreground: var(--foreground);
 
   /* blue-700, not blue-300 — the same per-theme darkening the syntax blue already makes. */
   --info: #1d4ed8;
@@ -251,6 +265,15 @@
   --merged: #8250df;
   /* Darker than the draft's #5c5c5c on light, 10.9:1 on white. */
   --closed: #3d3d3d;
+  /* Goal icon tints on white: 600/700s, all ≥3:1 (icon contrast); orange and yellow kept apart. */
+  --goal-red: #dc2626;
+  --goal-orange: #ea580c;
+  --goal-amber: #a16207;
+  --goal-green: #15803d;
+  --goal-teal: #0f766e;
+  --goal-blue: #2563eb;
+  --goal-violet: #7c3aed;
+  --goal-pink: #db2777;
 
   /* orange-700, for the same reason the amber above darkens: orange-400 as ink on white is ~2:1.
    * Far enough from `--pending-strong` (amber-700) to stay a different colour, not a shade. */
@@ -265,7 +288,7 @@
   --syn-key: #7c3aed;
   --syn-str: #15803d;
   --syn-fn: #1d4ed8;
-  --syn-com: #9ca3af;
+  --syn-com: #5f6673;
   --syn-num: #b91c1c;
   --syn-punc: #6b7280;
   --syn-var: #111827;
@@ -369,6 +392,16 @@
   --color-device-5: #e05a73;
   --color-device-6: #22b3a0;
   --color-device-ink: #fff;
+  /* Task-tag swatches (spec 2026-11-23-task-tags § 4.1): a closed set, mid-tones that read as a
+   * dot on both themes; the chip's text stays the theme's own ink. */
+  --color-tag-gray: #8b8b8b;
+  --color-tag-red: #e0524f;
+  --color-tag-orange: #e8833a;
+  --color-tag-amber: #d9a520;
+  --color-tag-green: #3fae5f;
+  --color-tag-teal: #22a99a;
+  --color-tag-blue: #3b82d6;
+  --color-tag-violet: #8a6fe0;
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --color-card: var(--card);
@@ -387,6 +420,8 @@
   --color-primary-foreground: var(--primary-foreground);
   --color-violet: var(--violet);
   --color-violet-foreground: var(--violet-foreground);
+  --color-tab-pill: var(--tab-pill);
+  --color-tab-pill-foreground: var(--tab-pill-foreground);
   --color-ring: var(--ring);
 
   --color-danger: var(--danger);
@@ -402,6 +437,14 @@
   --color-warning: var(--pending-strong);
   --color-info: var(--info);
   --color-conflict: var(--conflict);
+  --color-goal-red: var(--goal-red);
+  --color-goal-orange: var(--goal-orange);
+  --color-goal-amber: var(--goal-amber);
+  --color-goal-green: var(--goal-green);
+  --color-goal-teal: var(--goal-teal);
+  --color-goal-blue: var(--goal-blue);
+  --color-goal-violet: var(--goal-violet);
+  --color-goal-pink: var(--goal-pink);
 
   --color-diff-add: var(--diff-add-bg);
   --color-diff-add-strong: var(--diff-add-strong);
@@ -475,6 +518,14 @@
     font-family: var(--mono);
   }
 
+  /* A long-pressed in-app link showed WebKit's preview card with the phone shell's loopback URL.
+   * External links keep the native menu: their URL is real and Copy Link is useful there. */
+  @media (pointer: coarse) {
+    a[href^="/"] {
+      -webkit-touch-callout: none;
+    }
+  }
+
   /* v3's preflight gave buttons `cursor: pointer`; v4 dropped that rule, so they fall back to the
    * user agent's arrow. In this cockpit anything clickable reads as clickable, so enabled buttons
    * and button-like roles opt back into the pointer. Disabled controls keep the arrow (and their
@@ -508,12 +559,17 @@
  * the theme; reduced-motion readers get a plain muted title instead of an animation. */
 
 .shimmer {
-  background: linear-gradient(90deg, var(--muted-foreground) 40%, var(--foreground) 50%, var(--muted-foreground) 60%);
+  background: linear-gradient(
+    90deg,
+    var(--muted-foreground) var(--shimmer-from, 40%),
+    var(--shimmer-highlight, var(--foreground)) 50%,
+    var(--muted-foreground) var(--shimmer-to, 60%)
+  );
   background-size: 200% 100%;
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
-  animation: shimmer 1.8s linear infinite;
+  animation: shimmer var(--shimmer-duration, 1.8s) linear infinite;
 }
 @keyframes shimmer {
   to {
@@ -525,6 +581,55 @@
     animation: none;
     background: none;
     color: var(--muted-foreground);
+  }
+}
+
+/* Work in progress (a working goal title, a Working… chip, with `.shimmer`): a slower, wider
+ * neutral "thinking" band, lighter than the gray text. */
+.working-shimmer {
+  --shimmer-from: 35%;
+  --shimmer-to: 65%;
+  --shimmer-duration: 2.4s;
+}
+/* On white a white band would erase the text: light mode peaks at a mid gray that stays readable. */
+.light .working-shimmer {
+  --shimmer-highlight: color-mix(in oklab, var(--muted-foreground) 70%, var(--background));
+}
+/* A working title that must still stand out (a sidebar goal with an open card): the text keeps
+ * the foreground and a dimmer band sweeps it; reduced motion shows the plain foreground title. */
+.working-shimmer.shimmer-emphasis {
+  --muted-foreground: var(--foreground);
+  --shimmer-highlight: color-mix(in oklab, var(--foreground) 45%, var(--background));
+}
+/* A reference chip is its own positioned layer the text-clipped fill does not reach: it takes the
+ * same muted gray as the title around it, so the title reads as one piece while work runs. */
+.working-shimmer [data-slot='manager-inline-reference'] {
+  filter: grayscale(1);
+}
+.working-shimmer [data-slot='manager-inline-reference'],
+.working-shimmer [data-slot='manager-inline-reference'] * {
+  color: var(--muted-foreground);
+}
+
+/* A progress fill that is still moving: a soft light band crosses it (the Cost converter steps). */
+.progress-active {
+  background-image: linear-gradient(90deg, transparent 0%, color-mix(in oklab, white 35%, transparent) 50%, transparent 100%);
+  background-size: 50% 100%;
+  background-repeat: no-repeat;
+  animation: progress-sweep 1.6s ease-in-out infinite;
+}
+@keyframes progress-sweep {
+  from {
+    background-position: -100% 0;
+  }
+  to {
+    background-position: 200% 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .progress-active {
+    animation: none;
+    background-image: none;
   }
 }
 
@@ -543,6 +648,11 @@
 .thread-markdown :is(p, ul, ol, h1, h2, h3, h4, h5, h6) {
   overflow-x: auto;
   overflow-y: hidden;
+}
+/* Prose wraps a long URL, id or inline code instead of scrolling it sideways on a phone; the
+ * scroll above stays a backstop for what cannot wrap. Tables and fences keep their own scroll. */
+.thread-markdown :is(p, li, blockquote, h1, h2, h3, h4, h5, h6) {
+  overflow-wrap: anywhere;
 }
 .thread-markdown :is(h1, h2, h3, h4, h5, h6) {
   margin: 0.9em 0 0.35em;
@@ -581,6 +691,7 @@
 .thread-markdown [data-streamdown='code-block'] pre {
   font-size: 12px;
   line-height: 1.55;
+  font-variant-ligatures: none;
 }
 /* Streamdown emits one span per line with no newline between them and makes them `block` only
  * when line numbers are on; we turn those off, so without this every fence collapses to one line. */
@@ -781,6 +892,23 @@
   --mascot-shadow: rgba(90, 43, 25, 0.13);
 }
 
+/* Agents' brand marks on the reconnect card (spec 2026-11-18-inline-account-reconnect): intrinsic,
+ * like the mascot, so a mark reads the same in both themes. */
+:root {
+  --runner-mark-ink: #ffffff;
+  --runner-mark-claude: #d97757;
+  --runner-mark-codex: #0f0f0f;
+  --runner-mark-cursor: #3b3b3b;
+  --runner-mark-copilot: #8250df;
+  --runner-mark-opencode: #2563eb;
+  --runner-mark-kimi: #111827;
+  --runner-mark-pi: #0d9488;
+  --runner-mark-gemini: #1a73e8;
+  --runner-mark-antigravity: #ea4335;
+  --runner-mark-junie: #21d789;
+  --runner-mark-omp: #7c3aed;
+}
+
 /* A message reached from "your messages" (spec 2026-11-17-my-message-navigation): the #2218
  * ring, plus a short violet wash so the eye finds it after a long scroll. */
 [data-jump-highlight] {
@@ -798,4 +926,12 @@
   [data-jump-highlight] {
     animation: none;
   }
+}
+
+/* A question card's asset pane (ask-asset-peek.tsx): the card's scroller makes room beside it on
+   desktop, as wide as the pane. The shell keeps its width, so it stays desktop. */
+[data-slot="main"][data-ask-pane-open] {
+  padding-right: clamp(360px, 40vw, 640px);
+  /* The column's left edge as it was before the pane opened (set by the pane). */
+  padding-left: var(--ask-pane-hold, 0px);
 }

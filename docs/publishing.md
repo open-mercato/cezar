@@ -10,7 +10,8 @@ How cezar reaches npm. Two paths, deliberately separate
 - **Previews** are **CI-driven**: the `publish-snapshot` job in
   [`ci.yml`](../.github/workflows/ci.yml) publishes a snapshot of every package
   after fully green `verify`, `vitest` and `webhooks-cross-platform` runs — on `develop`
-  pushes and same-repo PRs only.
+  pushes and same-repo PRs only. A draft PR runs no CI, and a PR that only touches the
+  docs-only paths in [`scripts/ci-scope.mjs`](../scripts/ci-scope.mjs) skips the suites, so neither publishes one.
 - **Nightlies** are **clock-driven**: [`nightly.yml`](../.github/workflows/nightly.yml)
   cuts `main`'s tip every night under the `nightly` dist-tag, so `npx cezar-run@nightly`
   is always the trunk. Also runnable on demand from the Actions tab.
@@ -189,8 +190,16 @@ committed and posts the commands on the original PR. Never merge the draft as is
 ## Nightlies
 
 Every night at **03:17 UTC**, [`nightly.yml`](../.github/workflows/nightly.yml)
-verifies `main` (typecheck, unit suites, build, packaged-CLI e2e — the same gate
-a release runs) and publishes it under the `nightly` dist-tag:
+confirms that `main`'s tip already passed [`ci.yml`](../.github/workflows/ci.yml)
+(polling up to 15 minutes if that commit's CI run is still in flight), builds
+and stamps the package, runs the packaged-CLI E2E suite (`npm run test:package`),
+and publishes under the `nightly` dist-tag. If `ci.yml` for that commit failed,
+was cancelled/superseded, is missing, or timed out, the workflow fails with a
+"Nightly NOT published" summary and a link to the CI run — the only skip that
+stays green is a run where `main` has had no commits in the last 24 hours
+(without `force`), which still states plainly that nothing was published. The
+calendar-drift trade-off (a previously green commit turning red later) is
+accepted because `test:package` still runs against a fresh build:
 
 ```bash
 npx cezar-run@nightly              # whatever is on main as of last night
@@ -218,7 +227,7 @@ become the default install.
 
 | Event | Version (example) | dist-tag | Install |
 |---|---|---|---|
-| same-repo PR, CI green | `0.1.5-pr482.123` | `pr-482` | `npx cezar-run@0.1.5-pr482.123` |
+| same-repo PR, ready for review, CI green (not docs-only) | `0.1.5-pr482.123` | `pr-482` | `npx cezar-run@0.1.5-pr482.123` |
 | push to `develop` | `0.1.5-develop.124` | `develop` | `npx cezar-run@develop` |
 | nightly cut of `main` | `0.1.5-nightly.20260813.126` | `nightly` | `npx cezar-run@nightly` |
 
@@ -256,7 +265,7 @@ prereleases are inert).
 | `scripts/tsconfig.release.json` | strict typecheck of the `.mts` release tooling (`npm run typecheck:release`); Node runs it directly with type stripping (Node ≥ 22.18), importing `packages/cezar/src/release/*.ts` — no build step |
 | `scripts/release-snapshot.mjs` | orchestrator: stamps manifests, `npm publish --tag <channel> --provenance`, emits result JSON (`--dry-run` supported; e2e-tested) |
 | `ci.yml` → `publish-snapshot` | gate (`needs: [verify, vitest, webhooks-cross-platform]`), same-repo guard, provenance permissions, sticky PR comment, step summary |
-| `nightly.yml` | the 03:17 UTC cron + manual dispatch: main-only guard, "did main move?" check, full verify, then the same orchestrator with `CEZ_RELEASE_CHANNEL=nightly` |
+| `nightly.yml` | the 03:17 UTC cron + manual dispatch: main-only guard, "did main move?" check, green-CI gate (`scripts/nightly-ci-gate.mjs`), build + `test:package`, then the same orchestrator with `CEZ_RELEASE_CHANNEL=nightly` |
 | `npm-preview-cleanup.yml` | dist-tag removal on PR close |
 
 Guards: the job runs only for pushes and same-repo PRs (fork PRs get no

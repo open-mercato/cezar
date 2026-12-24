@@ -7,7 +7,7 @@ import { Spinner } from '@/components/ui/spinner'
 import { useMediaQuery } from '@/lib/use-media-query'
 import { cn } from '@/lib/utils'
 
-import { myMessageDay, myMessagePreview, myMessageTime, type MyMessage } from './my-messages'
+import { freshLabel, myMessageDay, myMessagePreview, myMessageTime, type MyMessage } from './my-messages'
 import type { MyMessagesNav } from './use-my-messages-nav'
 
 /**
@@ -19,12 +19,15 @@ export function MyMessagesPill({
   onLatest,
   latestLabel = 'Jump to latest',
   latestSlot = 'my-messages-latest',
+  fresh = 0,
 }: {
   nav: MyMessagesNav
   onLatest: () => void
   /** The view's existing wording and slot for the button this pill grew out of. */
   latestLabel?: string
   latestSlot?: string
+  /** Messages that arrived below while the reader was scrolled up: Latest says so. */
+  fresh?: number
 }) {
   // A pointer that can hover gets the popover with its hover peek; touch gets the bottom sheet.
   const canHover = useMediaQuery('(hover: hover)')
@@ -184,12 +187,22 @@ export function MyMessagesPill({
         type="button"
         data-slot={latestSlot}
         data-my-messages-latest=""
-        aria-label={latestLabel}
+        data-fresh={fresh > 0 ? fresh : undefined}
+        aria-label={fresh > 0 ? `${latestLabel}, ${freshLabel(fresh)}` : latestLabel}
         onClick={() => { hide(); onLatest() }}
-        className={cn(segment, 'w-auto gap-1.5 pr-3.5 pl-2.5 max-md:w-8 max-md:px-0 pointer-coarse:max-md:w-11')}
+        className={cn(
+          segment,
+          'w-auto gap-1.5 pr-3.5 pl-2.5',
+          fresh > 0 ? 'text-violet max-md:pr-3 max-md:pl-2' : 'max-md:w-8 max-md:px-0 pointer-coarse:max-md:w-11',
+        )}
       >
         <ArrowDownIcon aria-hidden="true" className="size-3.5" />
-        <span className="max-md:hidden">Latest</span>
+        {fresh > 0 ? (
+          <>
+            <span className="max-md:hidden">{freshLabel(fresh)}</span>
+            <span aria-hidden="true" className="tabular-nums md:hidden">{fresh}</span>
+          </>
+        ) : <span className="max-md:hidden">Latest</span>}
       </button>
     </div>
   )

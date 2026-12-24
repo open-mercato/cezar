@@ -5,7 +5,7 @@ import {
   projectInsightRow,
   type InsightRow,
 } from './dashboard-insights.ts';
-import type { DashboardInsightsQuery, DashboardOverviewQuery } from '@open-mercato/cezar-contract';
+import { isOffPark, type DashboardInsightsQuery, type DashboardOverviewQuery } from '@open-mercato/cezar-contract';
 import { randomUUID } from 'node:crypto';
 import { statSync } from 'node:fs';
 import { join } from 'node:path';
@@ -64,10 +64,10 @@ const order = (a: DashboardTaskRow, b: DashboardTaskRow) =>
   createdTime(a) - createdTime(b) ||
   a.id.localeCompare(b.id) ||
   a.projectId.localeCompare(b.projectId);
-/** A `waiting` run, or a `failed` one whose session closed on an unanswered `CEZ:ASK` — both are
- *  a question for the user, which is how the cockpit's attention layer reads them too. */
+/** A sign-in park, or a `failed` run whose session closed on an unanswered `CEZ:ASK`; a turn-end
+ *  park reported to its manager and is off (`isOffPark`), as the cockpit's attention layer reads it. */
 const isQuestion = (r: DashboardTaskRow) =>
-  r.status === 'waiting' || (r.status === 'failed' && Boolean(r.awaitingAnswerSince));
+  (r.status === 'waiting' && !isOffPark(r)) || (r.status === 'failed' && Boolean(r.awaitingAnswerSince));
 function group(rows: DashboardTaskRow[], name: DashboardGroup): DashboardTaskRow[] {
   const selected = rows
     .filter((r) => {

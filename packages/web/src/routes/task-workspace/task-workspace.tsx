@@ -1,3 +1,4 @@
+import { useQueryClient } from '@tanstack/react-query'
 import {
   LayoutGridIcon,
   LoaderCircleIcon,
@@ -7,15 +8,17 @@ import {
   SearchXIcon,
   TerminalIcon,
 } from 'lucide-react'
-import { Activity, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { useNavigationType, useParams } from 'react-router'
+import { hasWorkflowGraph } from '@/lib/has-workflow-graph'
+import { Activity, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from 'react'
+import { useLocation, useNavigationType, useParams } from 'react-router'
 
 import { ManagerBackLink } from '@/routes/manager/manager-back-link'
 import { ApiError } from '@/api/client'
-import { useHealth, useMarkRunSeen, useRun, useRunArtifacts } from '@/api/queries'
+import { queryKeys, useHealth, useMarkRunSeen, useRun, useRunArtifacts } from '@/api/queries'
 import { useRunHistory } from '@/api/run-history'
 import type { ApiRun } from '@open-mercato/cezar-api-client'
 import { CenteredState } from '@/components/centered-state'
+import { StillLoading, useOpenFeedback } from '@/components/open-feedback'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -35,6 +38,7 @@ import { publishTaskWorkspace, takeQueuedFileOpen, withdrawTaskWorkspace, type T
 import { isEditableTarget } from '@/lib/use-command-shortcut'
 import { cn } from '@/lib/utils'
 import { rememberViewState } from '@/lib/view-memory'
+import { isNewViewPathname } from '@/routes/new-view/paths'
 
 import { GitTabLoading } from '../task-git/git-tab-loading'
 import { BrowserView } from '../task-preview/browser-view'
@@ -44,12 +48,13 @@ import { useDesignNotes } from '../task-preview/design-notes'
 import { ChangesView } from '../task-git/task-changes'
 import { CommitsView } from '../task-git/task-commits'
 import { FilesView } from '../task-git/task-files'
+import { latestOpenAskCard, revealAskCard } from '../task-thread/ask-card'
 import { useDiffComments } from '../task-thread/diff-comments'
 import { RunHeader, type RunTab } from '../task-thread/run-header'
 import { useRunRecordReconcile } from '../task-thread/run-reconcile'
 import { ThreadView } from '../task-thread/task-thread'
 import { ThreadLoading } from '../task-thread/thread-loading'
-import { reduceThread } from '../task-thread/thread-state'
+import { reduceThread, trackedAsks } from '../task-thread/thread-state'
 import { readDrawerState, writeDrawerState, type DrawerState } from './drawer-state'
 import { LayoutCards } from './layout-cards'
 import {
@@ -74,6 +79,7 @@ import { WorkspaceColumns, type ColumnActions } from './workspace-columns'
 import { taskTerminalScope } from './terminal-scope'
 import { IMPACT_FILE, impactAssetsPath } from '../task-assets/impact-model'
 import { useImpactAutoSwitch } from '../task-assets/use-impact-auto-switch'
+import { useChangesCount } from '@/routes/task-git/changes-count'
 
 /** Lazy: xterm is the heaviest thing on this screen, and most visits never open a shell. */
 const TerminalDrawer = lazy(() =>
@@ -97,9 +103,24 @@ const GraphColumn = lazy(() =>
  * else. `/changes`, `/files`, `/commits`, `/graph`, `/preview`, `/assets` and `/terminal` render this route with `view`
  * set, which opens that view as a card and leaves every saved layout alone (§5.3).
  */
-export function TaskWorkspaceRoute({ view }: { view?: ViewId }) {
+/** Another arrangement of the same views (the new view's chat-first task page, spec
+ *  2026-12-11-chat-first-task-view § 2). Classic passes none and gets the workspace below. */
+export type TaskArrangement = ComponentType<{ run: ApiRun; deepLinkView?: ViewId; onMarkedUnread: (runId: string) => void }>
+
+export function TaskWorkspaceRoute({ view, arrangement: Arrangement, pending }: {
+  view?: ViewId
+  arrangement?: TaskArrangement
+  /** Drawn while the record loads, in place of the skeleton; `notice` is the slow-load line. */
+  pending?: ((notice: ReactNode) => ReactNode) | undefined
+}) {
   const { id } = useParams<{ id: string }>()
   const run = useRun(id)
+  const queryClient = useQueryClient()
+  // A refetch joins a first load still in flight; a reset drops it and asks again.
+  const resetRun = useCallback(() => queryClient.resetQueries({ queryKey: queryKeys.runs.detail(id ?? '') }), [queryClient, id])
+  const { slow: slowRun, retry: retryRun } = useOpenFeedback(run.isPending, resetRun)
+  // Past this the wait is a failure, not a slow answer: say so instead of loading forever.
+  const { slow: stalledRun, retry: retryStalled } = useOpenFeedback(run.isPending, resetRun, RUN_STALLED_MS)
 
   // The read receipt, moved here from the Session route (#unread-done-items, #775): visiting the
   // task marks it read even when no Chat column is showing.
@@ -125,6 +146,32 @@ export function TaskWorkspaceRoute({ view }: { view?: ViewId }) {
     id,
   ])
 
+  // A record that never arrives must not hold the page on a skeleton. The new view calls a long
+  // wait a failure; Classic keeps #2847's slow-start line (a task mid-start or mid-switch).
+  const newView = Arrangement !== undefined || pending !== undefined
+  if (run.isPending && stalledRun && newView) {
+    return (
+      <div data-route="task-workspace" className="flex min-h-full flex-col">
+        <div className="px-4"><ManagerBackLink runId={id ?? ''} /></div>
+        <CenteredState
+          icon={<MessageSquareTextIcon />}
+          tone="danger"
+          title="Could not load this task"
+          subtitle={`The server did not answer in ${RUN_STALLED_MS / 1000} seconds.`}
+          actions={<Button type="button" variant="outline" onClick={retryStalled} data-slot="task-load-retry">Retry</Button>}
+        />
+      </div>
+    )
+  }
+  if (run.isPending && pending) return pending(slowRun ? <StillLoading onRetry={retryRun} message="Still loading this task — the server has not answered yet." className="px-4" /> : null)
+  if (run.isPending && slowRun) {
+    return (
+      <div data-route="task-workspace" className="flex min-h-full flex-col">
+        <div className="px-4"><ManagerBackLink runId={id ?? ''} /></div>
+        <StillLoading onRetry={retryRun} message="Still loading this task — it may be starting or switching agents." className="flex-1 px-4" />
+      </div>
+    )
+  }
   if (run.isPending) return <DeepLinkLoading view={view} />
 
   if (run.isError) {
@@ -141,19 +188,25 @@ export function TaskWorkspaceRoute({ view }: { view?: ViewId }) {
               ? 'No run has this id. It may have been deleted, or the link is from another machine.'
               : run.error.message
           }
-          actions={
+          actions={notFound ? (
             <Button asChild variant="outline">
               <Link to="/tasks">Back to tasks</Link>
             </Button>
-          }
+          ) : (
+            <Button type="button" variant="outline" onClick={() => void resetRun()} data-slot="task-load-retry">Retry</Button>
+          )}
         />
       </div>
     )
   }
 
+  if (Arrangement) return <Arrangement run={run.data} deepLinkView={view} onMarkedUnread={suppressAutoReadFor} />
   return <WorkspaceView run={run.data} deepLinkView={view} onMarkedUnread={suppressAutoReadFor} />
 }
 
+
+/** How long the task record may take before the wait reads as a failure with Retry. */
+export const RUN_STALLED_MS = 20_000
 
 function DeepLinkLoading({ view }: { view?: ViewId }) {
   if (view === 'files') return <GitTabLoading tab="files" />
@@ -245,9 +298,9 @@ function WorkspaceView({
   const fixedViews = useMemo<readonly ViewId[]>(
     () =>
       FIXED_VIEW_ORDER.filter(
-        (view) => availableViews.includes(view) && (view !== 'graph' || Boolean(run.workflowDef)),
+        (view) => availableViews.includes(view) && (view !== 'graph' || hasWorkflowGraph(run)),
       ),
-    [availableViews, run.workflowDef],
+    [availableViews, run],
   )
   const fixedActive: ViewId | null = !layouts.ready
     ? null
@@ -262,7 +315,8 @@ function WorkspaceView({
 
   // The numbered tabs — views with Notes among them (`strip.ts`) — and, while ⌘ is held on its own, each
   // tab's number (spec 2026-10-17-task-palette). Saved layouts are not numbered.
-  const strip = useMemo(() => stripEntries(fixedViews), [fixedViews])
+  const notesTab = !isNewViewPathname(useLocation().pathname)
+  const strip = useMemo(() => stripEntries(fixedViews, notesTab), [fixedViews, notesTab])
   const { hints: keyHints, show: keysHeld } = useStripKeyHints(strip)
   const navigate = useNavigate()
 
@@ -383,8 +437,8 @@ function WorkspaceView({
       : undefined,
     () => navigate(impactAssetsPath(run.id)),
   )
-  // The Changes tab's count — the files the run's last turn touched (`diffStat`, a snapshot).
-  const changedFiles = run.diffStat?.files ?? 0
+  // The Changes tab's count — what the tab can show (`useChangesCount`).
+  const changedFiles = useChangesCount(run)
   const badges = useMemo(
     () =>
       assetCount > 0 || changedFiles > 0
@@ -409,7 +463,7 @@ function WorkspaceView({
         onApplySaved={applySaved}
         onSaveCurrent={canSaveLayout ? saveCurrentLayout : undefined}
         onDeleteSaved={deleteSavedLayout}
-        notesHref={`/tasks/${run.id}/notes`}
+        notesHref={notesTab ? `/tasks/${run.id}/notes` : undefined}
         onViewDragStart={startViewDrag}
         onViewDragEnd={endViewDrag}
         onOpenBeside={openViewBeside}
@@ -440,6 +494,7 @@ function WorkspaceView({
       canSaveLayout,
       saveCurrentLayout,
       deleteSavedLayout,
+      notesTab,
       run.id,
       startViewDrag,
       endViewDrag,
@@ -487,11 +542,11 @@ function WorkspaceView({
   // is the number the tab wears. `[` `]` still step through every card, layouts included.
   const numbered = useMemo(
     () => [
-      ...stripTabs(fixedViews).map((tab) =>
+      ...stripTabs(fixedViews, notesTab).map((tab) =>
         tab === 'notes' ? () => navigate(`/tasks/${run.id}/notes`) : () => openDeepLink(tab),
       ),
     ],
-    [fixedViews, openDeepLink, navigate, run.id],
+    [fixedViews, notesTab, openDeepLink, navigate, run.id],
   )
   const keys = useRef({ stripOrder, numbered, toggleMaximized, terminalAllowed, toggleDrawer })
   keys.current = { stripOrder, numbered, toggleMaximized, terminalAllowed, toggleDrawer }
@@ -631,6 +686,10 @@ function WorkspaceView({
       get focusComposer() {
         return composer() ? () => composer()?.focus() : null
       },
+      get focusQuestion() {
+        const card = stage() ? latestOpenAskCard(stage()!) : null
+        return card ? () => revealAskCard(card) : null
+      },
       openFile: (path: string) => openReference({ view: 'files', value: path }),
       markedUnread,
     }
@@ -721,6 +780,7 @@ function WorkspaceView({
         case 'browser':
           return (
             <BrowserView
+              runId={run.id}
               state={column.browser ?? emptyBrowserState()}
               onChange={(browser) => setColumnBrowser(index, browser)}
               onPickElement={addDraft}
@@ -767,7 +827,7 @@ function WorkspaceView({
   )
 
   return (
-    <div data-route="task-workspace" data-run-id={run.id} className="flex h-full min-h-0 flex-col">
+    <div data-route="task-workspace" data-run-id={run.id} className="flex h-full min-h-0 min-w-0 flex-col">
       <RunHeader run={run} tab={headerTab} onMarkedUnread={markedUnread} tabs={tabs} headerActions={headerActions} wide />
       {layouts.loadFailed ? (
         <div
@@ -796,7 +856,7 @@ function WorkspaceView({
             data-maximized={cover.covering ? '' : undefined}
             style={cover.style}
             className={cn(
-              'relative flex min-h-0 flex-1 flex-col',
+              'relative flex min-h-0 min-w-0 flex-1 flex-col',
               cover.covering && 'fixed z-40 overflow-hidden bg-background md:rounded-xl md:border md:border-border/70',
             )}
           >
@@ -931,7 +991,7 @@ function KeptLayout({
   // Hidden, its effects are cleaned up — queries stop polling, sockets close — and its state stays.
   return (
     <Activity mode={active ? 'visible' : 'hidden'}>
-      <div data-slot="workspace-layout" data-active={active ? '' : undefined} className="flex min-h-0 flex-1 flex-col">
+      <div data-slot="workspace-layout" data-active={active ? '' : undefined} className="flex min-h-0 min-w-0 flex-1 flex-col">
         <WorkspaceColumns
           columns={layout.columns}
           actions={actions}
@@ -969,15 +1029,19 @@ export function ConversationColumn({
 }) {
   const history = useRunHistory(run.id)
   const thread = useMemo(
-    () => reduceThread(history.visibleEvents, { activeTurn: run.status === 'running', runner: run.runner }),
-    [history.visibleEvents, run.status, run.runner],
+    () => reduceThread(history.visibleEvents, { activeTurn: run.status === 'running', runner: run.runner, trackedAsks: trackedAsks(run) }),
+    [history.visibleEvents, run.status, run.runner, run.asks],
   )
   const currentThread = useMemo(
-    () => reduceThread(history.currentEvents, { activeTurn: run.status === 'running', runner: run.runner }),
-    [history.currentEvents, run.status, run.runner],
+    () => reduceThread(history.currentEvents, { activeTurn: run.status === 'running', runner: run.runner, trackedAsks: trackedAsks(run) }),
+    [history.currentEvents, run.status, run.runner, run.asks],
   )
   useRunRecordReconcile(run, history.visibleEvents)
+  const { slow: slowHistory, retry: retryHistory } = useOpenFeedback(history.isPending, history.jumpToLatest)
 
+  if (history.isPending && slowHistory) {
+    return <StillLoading onRetry={retryHistory} message={`Still loading this task's transcript — the task is ${run.status}.`} className="h-full px-4" />
+  }
   if (history.isPending) return <ThreadLoading />
 
   // Inline code naming a task file or commit opens beside the chat; classified on first hover and
