@@ -10,7 +10,6 @@ import {
   questionKey,
   type QuestionClosed,
   type QuestionItem,
-  type QuestionPrEnded,
   type TaskAskRecord,
 } from '@open-mercato/cezar-contract';
 
@@ -20,7 +19,7 @@ import { loadWorkspaceConfig } from '../workspace/config.ts';
 import type { QuestionChange, QuestionProvider, QuestionResult } from '../questions/types.ts';
 import { readRunIndexFromDisk } from './run-index.ts';
 import type { RunRecord, RunStore } from './store.ts';
-import { coldAskKey } from '../server/review-question-lifecycle.ts';
+import { coldAskKey, type ColdReviewState } from '../server/review-question-lifecycle.ts';
 import { bindReviewDraftHead, isReviewQuestion, taskDraftReference, readTaskDrafts } from './task-drafts.ts';
 import { ASK_ENDING_STATUSES, isAboutPr, isAboutTask, isOpenAsk, QUESTION_ALREADY_CLOSED, taskAskPreview } from './task-asks.ts';
 
@@ -39,10 +38,10 @@ export interface TaskQuestionDeps {
   now?: () => number;
   /** The provider gate the messages and Continue routes run: a refusal text, or null to proceed. */
   providerBlocked?: (ctx: ProjectContext, run: RunRecord) => Promise<string | null | undefined>;
-  /** A resident project: withdraw review cards whose PR ended (persisted). */
+  /** A resident project: persist review withdrawals. */
   reconcileReview?: (ctx: ProjectContext, runs: readonly RunRecord[]) => Promise<void>;
-  /** An unopened project: `prEnded` per `coldAskKey`; the card stays open (#2616). */
-  reconcileColdReview?: (project: { id: string; root: string; dataDir: string }, runs: readonly RunRecord[]) => Promise<ReadonlyMap<string, QuestionPrEnded>>;
+  /** An unopened project: read-time review state per `coldAskKey`. */
+  reconcileColdReview?: (project: { id: string; root: string; dataDir: string }, runs: readonly RunRecord[]) => Promise<ReadonlyMap<string, ColdReviewState>>;
 }
 
 const DAY_MS = 86_400_000;
@@ -102,6 +101,8 @@ export function createTaskQuestionProvider(deps: TaskQuestionDeps): QuestionProv
     askedAt: ask.askedAt,
     questions: ask.questions,
     ...(ask.about ? { about: ask.about } : {}),
+    // The inbox reads a card outside its task: name the task on each asset.
+    ...(ask.assets ? { assets: ask.assets.map((asset) => ({ ...asset, task: asset.task ?? `${projectId}/${run.id}` })) } : {}),
     ...(ask.preview && !ask.closed ? { preview: bindReviewDraftHead(taskAskPreview(projectId, run, ask)!, run) } : {}),
     ...(ask.stale ? { stale: ask.stale } : {}),
     older: false,
@@ -109,17 +110,18 @@ export function createTaskQuestionProvider(deps: TaskQuestionDeps): QuestionProv
   });
 
   const itemsOf = async (
-    projectId: string, runs: readonly RunRecord[], dataDir: string, ended?: ReadonlyMap<string, QuestionPrEnded>,
+    projectId: string, runs: readonly RunRecord[], dataDir: string, ended?: ReadonlyMap<string, ColdReviewState>,
   ): Promise<QuestionItem[]> => {
     const since = now() - QUESTIONS_CLOSED_WINDOW_DAYS * DAY_MS;
     const out: QuestionItem[] = [];
     for (const run of runs) {
       for (const ask of run.asks ?? []) {
         if (ask.closed && Date.parse(ask.closed.at) < since) continue;
-        const row = item(projectId, run, ask);
-        const prEnded = ask.closed ? undefined : ended?.get(coldAskKey(run.id, ask));
-        if (prEnded) row.prEnded = prEnded;
-        const task = ask.closed ? undefined : taskDraftReference(ask, `${projectId}/${run.id}`);
+        const review = ask.closed ? undefined : ended?.get(coldAskKey(run.id, ask));
+        const current = review && 'closed' in review ? { ...ask, closed: review.closed } : ask;
+        const row = item(projectId, run, current);
+        if (review && 'prEnded' in review) row.prEnded = review.prEnded;
+        const task = current.closed ? undefined : taskDraftReference(ask, `${projectId}/${run.id}`);
         if (task?.projectId === projectId && task.runId === run.id) {
           const preview = await readTaskDrafts(projectId, dataDir, run, ask);
           if (preview) row.preview = bindReviewDraftHead(preview, run);
@@ -296,7 +298,7 @@ export function createTaskQuestionProvider(deps: TaskQuestionDeps): QuestionProv
 
     owns: (key) => parseQuestionKey(key)?.kind === 'task',
 
-    async answer(key, text) {
+    async answer(key, text, options) {
       const found = await resolve(key);
       if ('ok' in found) return found;
       if (found.ask.closed) return alreadyClosed;
@@ -315,7 +317,7 @@ export function createTaskQuestionProvider(deps: TaskQuestionDeps): QuestionProv
       // The composer's ladder (live session → between sessions), then the Continue an awaiting-answer run needs.
       const delivered = ctx.manager.sendMessage(runId, content, { askRequestId: requestId })
         || ctx.manager.deferMessage(runId, content, { askRequestId: requestId })
-        || ctx.manager.continueRun(runId, { text, reply: { askRequestId: requestId } }).ok;
+        || ctx.manager.continueRun(runId, { text, reply: { askRequestId: requestId }, ...(options?.userTurn ? { userTurn: true } : {}) }).ok;
       if (!delivered) return { ok: false, status: 409, error: 'the task cannot take an answer now' };
       return current(ctx, runId, requestId);
     },

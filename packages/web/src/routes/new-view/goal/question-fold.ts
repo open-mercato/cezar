@@ -1,4 +1,6 @@
-import { useEffect, useRef, useState, type TouchEvent } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject, type TouchEvent } from 'react'
+
+import { HEIGHT_EASE, useHeightTransition } from '@/lib/use-height-transition'
 
 // One key per card, so a card that never folded leaves nothing behind (item-f45f3b).
 const FOLD_KEY = (decisionId: string) => `cez-goal-question-folded:${decisionId}`
@@ -21,15 +23,35 @@ function writeFolded(decisionId: string, folded: boolean) {
   }
 }
 
+// The card last unfolded on purpose: stepping onto it must not fold it again.
+let unfoldedOnPurpose: string | undefined
+
+/**
+ * The fold a merge card takes over from the one it replaces, so a queue steps at one height. Reads
+ * only, so it is safe while rendering; `saveInheritedFold` stores it once the card is on show.
+ */
+export function inheritedFold(from: string, to: string): boolean {
+  return readFolded(unfoldedOnPurpose === to ? to : from)
+}
+
+export function saveInheritedFold(decisionId: string, folded: boolean) {
+  writeFolded(decisionId, folded)
+  unfoldedOnPurpose = undefined
+}
+
 /** Unfold a card from elsewhere (the top bar's "Open question"), mounted or not. */
 export function unfoldQuestion(decisionId: string) {
+  unfoldedOnPurpose = decisionId
   writeFolded(decisionId, false)
   globalThis.dispatchEvent?.(new CustomEvent(UNFOLD_EVENT, { detail: decisionId }))
 }
 
-/** A phone question card's fold, per card and kept across reloads. A card never seen starts unfolded. */
-export function useQuestionFold(decisionId: string, enabled: boolean) {
-  const [folded, setState] = useState(() => enabled && readFolded(decisionId))
+/**
+ * A question card's fold, per card and kept across reloads. A card never seen starts unfolded,
+ * unless it takes over the fold of the card it replaces (`inherited`).
+ */
+export function useQuestionFold(decisionId: string, enabled: boolean, inherited?: boolean) {
+  const [folded, setState] = useState(() => enabled && (inherited ?? readFolded(decisionId)))
   useEffect(() => {
     if (!enabled) return
     const onUnfold = (event: Event) => {
@@ -43,6 +65,73 @@ export function useQuestionFold(decisionId: string, enabled: boolean) {
     setState(next)
   }
   return [enabled && folded, setFolded] as const
+}
+
+const FOLD_EASE = HEIGHT_EASE
+
+/** The card's fold eases its height (`useHeightTransition`); the part it reveals fades in. */
+export function useFoldAnimation(box: RefObject<HTMLElement | null>, folded: boolean) {
+  return useHeightTransition(box, folded, (el, isFolded) =>
+    el.querySelector<HTMLElement>(isFolded ? '[data-slot="goal-reply-unfold"]' : '[data-slot="goal-reply-content"]'))
+}
+
+// A pager step (‹ ›, a swipe, Next) arms a slide on the card it leaves, only while the step is under way.
+// Only that card unmounting hands it on, and only to the card mounted in the same commit: a failed step
+// or a card arriving later never slides (#2818).
+let armed: { from: string; step: number } | undefined
+let handoff: { step: number } | undefined
+
+const SETTLE_MS = 500
+
+/** Arm a step that waits on a request; `settleQuestionMove` ends it. */
+export function noteQuestionMove(from: string, step: 1 | -1) {
+  armed = { from, step }
+}
+
+function dropQuestionMove(from: string) {
+  if (armed?.from === from) armed = undefined
+}
+
+/** A refused step slides nothing; a done one waits briefly for the render that swaps the card. */
+export function settleQuestionMove(from: string, ok: boolean) {
+  if (ok) setTimeout(() => dropQuestionMove(from), SETTLE_MS)
+  else dropQuestionMove(from)
+}
+
+/** Tests only: a step left armed by one test never reaches the next. */
+export function __resetQuestionMoveForTests() {
+  armed = undefined
+  handoff = undefined
+}
+
+/** A local step (the pager's ‹ ›, a key, a swipe): its render lands within this task or never. */
+export function noteQuestionStep(from: string, step: 1 | -1) {
+  noteQuestionMove(from, step)
+  setTimeout(() => dropQuestionMove(from), 0)
+}
+
+/** The card a pager step brought in slides and fades in, on transform/opacity only. */
+export function useQuestionEnter(box: RefObject<HTMLElement | null>, id: string) {
+  // The id it shows now: a revision in the same box changes it without leaving (`key={cursor.key}`).
+  const shown = useRef(id)
+  useLayoutEffect(() => { shown.current = id }, [id])
+  useLayoutEffect(() => {
+    const move = handoff
+    handoff = undefined
+    const el = box.current
+    if (move && el && typeof el.animate === 'function' && !globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+      el.animate({ opacity: [0, 1], transform: [`translateX(${move.step * 24}px)`, 'none'] }, { duration: 200, easing: FOLD_EASE })
+    }
+    // Only a real unmount hands the slide on.
+    return () => {
+      const step = armed?.from === shown.current ? armed.step : undefined
+      if (step === undefined) return
+      armed = undefined
+      // Unmount cleanups and the next card's layout effects run in one commit; past it the hand-off is spent.
+      handoff = { step }
+      queueMicrotask(() => { handoff = undefined })
+    }
+  }, [box])
 }
 
 const FOLD_SWIPE_PX = 48

@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it } from 'vitest'
 
 import {
+  answeredPause,
+  answeredPauseText,
   ASK_EVERY,
   achievedLine,
   askEvery,
@@ -121,6 +123,13 @@ describe('the Runs log', () => {
     expect(runLog(runs, false)).toEqual([{ kind: 'quiet', count: 3, lastAt: hoursAgo(0.25) }, { kind: 'run', run: runs[4] }])
   })
 
+  it('keeps a quiet skipped round visible when its receipt can be retried', () => {
+    const retryable = { ...quiet(0.25), retryReceiptId: 'sample-receipt' }
+    expect(runLog([retryable, quiet(0.5)], false)).toEqual([
+      { kind: 'run', run: retryable }, { kind: 'quiet', count: 1, lastAt: hoursAgo(0.5) },
+    ])
+  })
+
   it('caps the rows, never the fold lines', () => {
     const runs = Array.from({ length: 12 }, (_, index) => run('done', index + 1))
     expect(runLog([quiet(0.1), ...runs], false, 8).filter((entry) => entry.kind === 'run')).toHaveLength(8)
@@ -150,9 +159,50 @@ describe('attention', () => {
     expect(attentionOf(routine, [], NOW)).toMatchObject({ tone: 'bad', short: 'Running for 7 hours', fix: { action: 'open-task' } })
   })
 
+  it('leaves a run with its manager alone and asks the user only when a card waits on them, never calling it running', () => {
+    const dest = { label: 'task', to: '/p/p1/tasks/r1' }
+    const withManager = automation('a', { runs: [run('waiting', 7, { dest, waitingOn: 'manager' })] })
+    expect(attentionOf(withManager, [], NOW)).toBeNull()
+    expect(hasLiveRun(withManager)).toBe(false)
+    expect(runNowView({ k: 'idle' }, hasLiveRun(withManager))).toEqual({ label: 'Run now', disabled: false })
+    const asked = automation('a', { runs: [run('waiting', 7, { dest, waitingOn: 'you' })] })
+    expect(attentionOf(asked, [], NOW)).toMatchObject({ tone: 'ask', short: 'Needs you', fix: { label: 'Open its task', action: 'open-task' } })
+  })
+
   it('offers a rerun when the last finished run failed', () => {
-    const routine = automation('a', { runs: [run('queued', 0), run('failed', 1, { why: 'boom' })] })
+    const routine = automation('a', { runs: [run('failed', 1, { why: 'boom' })] })
     expect(attentionOf(routine, [], NOW)).toMatchObject({ tone: 'bad', text: 'boom', fix: { action: 'run-now' } })
+  })
+
+  it.each(['queued', 'running'] as const)('drops the failure once a newer run is %s', (state) => {
+    const routine = automation('a', { runs: [run(state, 0), run('failed', 1, { why: 'boom' })] })
+    expect(attentionOf(routine, [], NOW)).toBeNull()
+  })
+
+  describe('a script-change pause', () => {
+    const why = 'Paused: ~scripts/sample/gate.mts changed since this automation was enabled. Review the new script and enable it again.'
+    const paused = run('failed', 1, { why })
+
+    it('is over once the routine is on again (the script was approved)', () => {
+      expect(attentionOf(automation('a', { on: true, runs: [paused] }), [], NOW)).toBeNull()
+    })
+
+    it('stays in the run history', () => {
+      const routine = automation('a', { on: true, runs: [run('running', 0), paused] })
+      expect(runLog(routine.runs, false).map((entry) => entry.kind === 'run' ? entry.run.id : null)).toContain(paused.id)
+    })
+
+    it('is answered once the routine is on or a newer run followed, not while it holds', () => {
+      expect(answeredPause(automation('a', { on: true, runs: [paused] }), paused)).toBe(true)
+      expect(answeredPause(automation('a', { on: false, runs: [run('done', 0), paused] }), paused)).toBe(true)
+      expect(answeredPause(automation('a', { on: false, runs: [paused] }), paused)).toBe(false)
+      expect(answeredPause(automation('a', { on: true, runs: [run('failed', 0, { why: 'boom' })] }), run('failed', 0, { why: 'boom' }))).toBe(false)
+      expect(answeredPauseText(paused)).toBe('Paused: script changed · approved, resumed')
+    })
+
+    it('leaves any other failure flagged', () => {
+      expect(attentionOf(automation('a', { runs: [run('failed', 0, { why: 'boom' }), paused] }), [], NOW)).toMatchObject({ text: 'boom' })
+    })
   })
 
   it('warns when more than 35% of a week was cancelled', () => {
@@ -189,6 +239,13 @@ describe('row actions', () => {
     expect(rowActions(automation('a', { runs: [run('running', 0), run('failed', 1)] }), false)).toMatchObject({ failed: true, rerun: false })
   })
 
+  it('treats an answered script-change pause as settled, not failed', () => {
+    const why = 'Paused: ~scripts/sample/gate.mts changed since this automation was enabled. Review the new script and enable it again.'
+    expect(rowActions(automation('a', { on: true, runs: [run('failed', 1, { why })] }), false)).toEqual({ failed: false, rerun: true })
+    expect(rowActions(automation('a', { on: true, runs: [run('failed', 1, { why })] }), true)).toBeNull()
+    expect(rowActions(automation('a', { on: false, runs: [run('failed', 1, { why })] }), false)).toMatchObject({ failed: true })
+  })
+
   it('has nothing before the first finished run or while it waits for a yes', () => {
     expect(rowActions(automation('a'), false)).toBeNull()
     expect(rowActions(automation('a', { pending: true, runs: [run('failed', 1)] }), false)).toBeNull()
@@ -202,6 +259,13 @@ describe('overlaps', () => {
     const [overlap] = findOverlaps([a, b], new Set())
     expect(overlap).toMatchObject({ ids: [a.id, b.id].sort(), into: b.id })
     expect(attentionOf(a, [overlap!], NOW)).toMatchObject({ short: 'Overlaps', overlap: true })
+  })
+
+  it('keeps script routines apart even when their workflow and prompt match', () => {
+    for (const prepareMode of ['script', 'script-agent'] as const) {
+      const what = { kind: 'task' as const, workflow: 'review', project: 'Samples', prompt: 'Review the samples', prepareMode }
+      expect(findOverlaps([automation('a', { what }), automation('b', { what })], new Set())).toEqual([])
+    }
   })
 
   it('needs the same prompt for quick-task, and ignores paused or pending routines', () => {
@@ -231,12 +295,18 @@ describe('kept-apart storage', () => {
 })
 
 describe('groups', () => {
-  it('puts goals first in goal order, then projects, then the workspace', () => {
+  it('puts goals first in goal order, then the routines in no goal yet, then the workspace', () => {
     const groups = groupRoutines(
       [job('w', 'p'), automation('loose'), automation('g2', { goalId: 'g2' }), automation('g1', { goalId: 'g1' })],
       [{ id: 'g1', title: 'First', done: false }, { id: 'g2', title: 'Second', done: false }],
     )
-    expect(groups.map((group) => group.key)).toEqual(['goal:g1', 'goal:g2', 'project:p1', 'workspace'])
+    expect(groups.map((group) => group.key)).toEqual(['goal:g1', 'goal:g2', 'unlinked', 'workspace'])
+    expect(groups[2]).toMatchObject({ title: 'Not in a goal yet', kind: 'unlinked' })
+  })
+
+  it('keeps one line per project while the workspace has no open goal', () => {
+    const groups = groupRoutines([automation('loose')], [{ id: 'g1', title: 'Finished', done: true }])
+    expect(groups.map((group) => group.key)).toEqual(['project:p1'])
   })
 
   it('treats a link to an unknown goal as unlinked', () => {

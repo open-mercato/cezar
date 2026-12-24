@@ -2,7 +2,6 @@ import { managerAccessOf, type Goal, type Manager, type ManagerMessage } from '@
 
 import type { RunRecord } from '../runs/store.ts';
 import { prTie, type ManagerProjectSource } from './snapshot.ts';
-import { QUICK_TASKS_TITLE } from './workspace-chat-proposal.ts';
 
 const INSTRUCTION = /^(?:(?:please|kindly)\s+)?(?:fix|resolve|address|rebase|continue|resume|retry|rerun|re-run|review|re-review|autofix|update|change|implement|finish|complete|repair|investigate|check|take|send|tell|have|ask|add|remove|keep|switch|use|apply|bump|rename|revert|backport|upgrade)\b/i;
 const IMPLICIT_QUESTION = /^(?:(?:please|kindly)\s+)?(?:(?:tell|show|give)\s+me\b|(?:check|ask)\s+(?:if|whether|how|why|what|when|who|where)\b)/i;
@@ -142,7 +141,7 @@ const normalize = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}]+/g
 const normalizeGoalTitle = (text: string) => text.normalize().trim().replace(/\s+/g, ' ').toLowerCase();
 
 export function canRouteToGoal(origin: Manager, { manager, goal }: WorkGoal): boolean {
-  if (origin.inactive || origin.closed || manager.inactive || manager.closed || goal.status !== 'active' || goal.title === QUICK_TASKS_TITLE) return false;
+  if (origin.inactive || origin.closed || manager.inactive || manager.closed || goal.status !== 'active') return false;
   if (manager.id === origin.id) return true;
   // The receiving chat runs with its workspace's projects and permissions.
   if (manager.projects === 'all' && (origin.projects !== 'all' || (origin.access === 'read' && manager.access !== 'read'))) return false;
@@ -232,7 +231,7 @@ export async function resolveExistingWork(
     if (unavailableOwner) return { text: `I found work for PR #${ref.number}, but no owning goal I can send it through. Link the task to an available goal and try again.` };
     const choices = projects.flatMap(({ source, pr }) => {
       if (pr?.state === 'closed' || pr?.state === 'merged' || managerAccessOf(origin, source.id) !== 'write') return [];
-      const open = goals.filter(({ manager, goal }) => manager.id === origin.id && goal.status === 'active' && goal.title !== QUICK_TASKS_TITLE);
+      const open = goals.filter(({ manager, goal }) => manager.id === origin.id && goal.status === 'active');
       const matching = open.filter(({ goal }) => goalProjectMatches(goal, source.id));
       const here = open.find(({ goal }) => goal.id === currentGoal?.id && (
         goalProjectMatches(goal, source.id) || (!goal.projects?.length && goal.taskRefs.length === 0)

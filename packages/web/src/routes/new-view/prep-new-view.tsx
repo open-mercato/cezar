@@ -16,7 +16,7 @@ import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { toast } from '@/components/ui/toaster'
 import { notificationSupport } from '@/lib/notifications'
 
-import { NEW_VIEW_HOME, workspacePath } from './paths'
+import { NEW_VIEW_HOME, workspaceChatPath } from './paths'
 import { SortAccountSelect, SortProgressStream } from './sort-progress'
 import { useSwitchView } from './view-preference'
 
@@ -81,7 +81,7 @@ export function useApplyAndSwitch() {
       setPrepModalOpen(false)
       switchView('new')
       const firstId = res.created[0]?.managerId ?? newWorkspaceId
-      if (firstId) void navigate(workspacePath(firstId), { replace: true })
+      if (firstId) void navigate(workspaceChatPath(firstId), { replace: true })
       else void navigate(NEW_VIEW_HOME, { replace: true })
     } catch (cause) {
       toast(cause instanceof Error ? cause.message : 'Could not switch to the new view. Try again.', { tone: 'danger' })

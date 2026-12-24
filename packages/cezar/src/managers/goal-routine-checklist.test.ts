@@ -277,17 +277,30 @@ describe('goal routine checklist', () => {
     const { routine, runs, input } = project([old, foreign, issue], goal, [jobMessage], [logged]);
     expect([...input.projectIds]).toEqual([projectId]);
     expect(routine.items).toEqual([]);
-    expect(routine.legacy).toEqual(expect.arrayContaining([
-      expect.objectContaining({ task: task(old.id) }),
-      expect.objectContaining({ task: task(issue.id), state: 'done', subject: { kind: 'issue', label: '#7', url: issueUrl } }),
-    ]));
     expect(resolveGoalTasks(goal, runs, undefined, routine.tasks)).toMatchObject([
       { runId: old.id, viaRoutine: true }, { runId: issue.id, viaRoutine: true },
     ]);
     const goalStore = { memoryCount: () => 0, allMessages: () => input.goalMessages.slice() };
     const summary = summarizeGoal(manager, goal, goalStore, runs, undefined, routine);
     expect(summary.taskCount).toBe(2);
-    expect(summary.checklist?.mine).toEqual(goal.checklist.mine);
+    expect(summary).not.toHaveProperty('checklist');
+  });
+
+  it('shows a combined routine’s task that started in another covered project (spec 2026-12-16 § 5)', () => {
+    const other = 'second';
+    const wide = { ...manager, projects: [projectId, other] } satisfies Manager;
+    const current = { ...goal, routineRefs: [{ kind: 'automation', projectId, automationId: 'auto-1', projectIds: [projectId, other], linkedAt: opened }] } satisfies Goal;
+    const item = run('item-task', { automationTrigger: { automationId: 'auto-1', automationRevision: 1, receiptId: 'rc-1', trigger: 'schedule', occurrenceAt: opened } } as Partial<RunRecord>);
+    const stray = run('stray-task');
+    const logs = [
+      { seq: 1, ts: opened, automationId: 'auto-1', revision: 1, result: 'launched', runId: item.id, receiptId: 'rc-1', projectId: other, itemKey: prUrl },
+      { seq: 2, ts: opened, automationId: 'auto-1', revision: 1, result: 'launched', runId: stray.id, projectId: other, itemKey: 'k' },
+    ] satisfies AutomationLogRecord[];
+    const input = goalRoutineInput(wide, current, []);
+    expect([...input.projectIds]).toEqual(expect.arrayContaining([projectId, other]));
+    const runs = new Map([[projectId, new Map<string, RunRecord>()], [other, new Map([[item.id, item], [stray.id, stray]])]]);
+    const matches = goalRoutineTasks(wide, input, runs, new Map([[projectId, logs]]));
+    expect(matches.map((match) => match.ref)).toEqual([{ projectId: other, runId: item.id }]);
   });
 
   it('updates repeated concrete evidence and resolves only an explicitly verified action from the same routine', () => {
@@ -391,7 +404,7 @@ describe('goal routine checklist', () => {
     });
   });
 
-  it('leaves 24 finished read-only briefs out of the live checklist and archives them once', () => {
+  it('leaves 24 finished read-only briefs out of the live routine steps', () => {
     const briefs = Array.from({ length: 24 }, (_, i) => run(`brief-${i}`, {
       title: 'compiling daily tasks brief', task: 'Read the notes and report due dates.',
       workflow: 'quick-task', subject: undefined, referencedPullRequestUrl: undefined, readOnly: true,
@@ -402,13 +415,6 @@ describe('goal routine checklist', () => {
     const current = { ...goal, checklist: undefined, taskRefs: briefs.map((entry) => ({ ...task(entry.id), linkedAt: entry.createdAt })) };
     const first = project(briefs, current);
     expect(first.routine.items).toEqual([]);
-    expect(first.routine.legacy).toHaveLength(24);
-    expect(first.routine.legacy.every((item) => item.state === 'done' && item.title === 'Routine run completed')).toBe(true);
-    expect(first.routine.legacy.map((item) => item.task?.runId).sort()).toEqual(briefs.map((entry) => entry.id).sort());
-    const migrated = { ...current, routineChecklistHistory: { version: 1 as const, items: first.routine.legacy } };
-    const again = project(briefs, migrated);
-    expect(again.routine.items).toEqual([]);
-    expect(again.routine.legacy).toEqual([]);
   });
 
   describe('brief and ingestion action items (#2616 item-ebb93d)', () => {

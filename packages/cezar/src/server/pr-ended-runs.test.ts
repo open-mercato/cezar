@@ -40,7 +40,7 @@ describe('stampEndedPr', () => {
 
   it('marks the task done and expires its stale open question', () => {
     const id = waitingOnPr(17);
-    expect(deriveTaskState(store.getRun(id)!)).toBe('waiting_on_you');
+    expect(store.getRun(id)!.prEnded).toBeUndefined();
 
     const stamped = stampEndedPr([{ id: 'p', root, store }], root, 17, 'merged', () => NOW);
 

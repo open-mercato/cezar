@@ -348,6 +348,8 @@ export interface UiPermissionResolvedEvent {
 export interface UiAskOption {
   label: string;
   description?: string;
+  /** Where the option sits in its question's asset (an element id): the card's View. */
+  view?: string;
 }
 
 /** One structured multiple-choice question — modeled on Claude Code's
@@ -358,6 +360,8 @@ export interface UiAskQuestion {
   question: string;
   options: UiAskOption[];
   multiSelect?: boolean;
+  /** 1-based index into the card's `assets`; the first when absent. */
+  asset?: number;
 }
 
 /**
@@ -412,11 +416,14 @@ export interface UiAskRequestedEvent {
   type: 'ask.requested';
   requestId: string;
   questions: UiAskQuestion[];
+  /** The task assets the card asks about; `task` absent = the asking task. */
+  assets?: Array<{ file: string; task?: string; label?: string }>;
   /** What the card would publish; absent on an ordinary question. */
   preview?: UiAskPreview;
   /** Who asks: absent = the agent (a `CEZ:ASK` marker); `'workflow'` = a graph gate or
-   *  question node (spec 2026-09-30-workflow-node-editor) — the card says so. */
-  source?: 'workflow';
+   *  question node (spec 2026-09-30-workflow-node-editor) — the card says so; `'permission'` = a
+   *  backend's own permission prompt, which only the user answers (never relayed to a manager). */
+  source?: 'workflow' | 'permission';
 }
 
 /**

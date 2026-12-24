@@ -274,6 +274,9 @@ const BACKEND_ALLOW_NAMES: Partial<Record<AgentBackend, ReadonlySet<string>>> = 
     'GOOGLE_GENAI_USE_GCA',
     'GOOGLE_GEMINI_BASE_URL',
   ]),
+  // `agy` picks its token store by whether it runs inside an SSH session, so a sign-in made over
+  // SSH looks signed out without these (#2937). Session indicators, not credentials.
+  antigravity: upperSet(['SSH_CONNECTION', 'SSH_CLIENT', 'SSH_TTY']),
 };
 
 /** `gh` handoff (draft PRs) works in every backend — the one credential the
@@ -429,7 +432,7 @@ export function buildChildEnv(opts: BuildChildEnvOptions): NodeJS.ProcessEnv {
     const full: NodeJS.ProcessEnv = {};
     for (const [name, value] of Object.entries(source)) {
       // Task authority is per-launch even when full host inheritance is requested.
-      if (name.toUpperCase() === 'CEZ_TRACKER_CAPABILITY' || accountOnly(name)) continue;
+      if (parentOnlyEnv(name) || accountOnly(name)) continue;
       if (!overridden.has(name.toUpperCase())) full[name] = value;
     }
     return { ...full, ...extra };
@@ -473,7 +476,7 @@ export function buildChildEnv(opts: BuildChildEnvOptions): NodeJS.ProcessEnv {
     const key = name.toUpperCase();
     // A nested cockpit must not pass its parent's task authority into unrelated
     // agents. Only an explicit per-launch extraEnv grant may cross this boundary.
-    if (key === 'CEZ_TRACKER_CAPABILITY') return false;
+    if (parentOnlyEnv(key)) return false;
     // cezar's own namespace (CEZ_DRY_RUN plumbing, mock hooks, run wiring).
     if (key.startsWith('CEZ_')) return true;
     // Backend auth + gh handoff + the cloud creds an active Bedrock/Vertex
@@ -527,6 +530,7 @@ export function buildCheckEnv(
     if (value === undefined) continue;
     const key = name.toUpperCase();
     if (options.untrusted && GH_CREDENTIAL_NAMES.has(key)) continue;
+    if (parentOnlyEnv(key)) continue;
     if (full || passthrough.has(key) || !isCheckCredential(key)) out[name] = value;
   }
   return out;
@@ -535,4 +539,14 @@ export function buildCheckEnv(
 function isCheckCredential(key: string): boolean {
   if (key.startsWith('CEZ_') || GH_ALLOW_NAMES.has(key) || BASE_ALLOW_NAMES.has(key)) return false;
   return isCredentialName(key);
+}
+
+/**
+ * cezar env that belongs to THIS process and never to anything it spawns: a tracker grant is
+ * per-launch, and a nested cockpit that inherited CEZ_DESKTOP_NOTIFY would print notification
+ * marker lines into a task's pipe instead of notifying anyone.
+ */
+export function parentOnlyEnv(name: string): boolean {
+  const key = name.toUpperCase();
+  return key === 'CEZ_TRACKER_CAPABILITY' || key === 'CEZ_DESKTOP_NOTIFY';
 }

@@ -17,19 +17,14 @@ import { GoalPrStatusesContext, goalPrKey, isEndedGoalPr } from './goal-tasks'
 
 const LIVE = new Set<TaskState>(['queued', 'in_progress', 'waiting_on_you'])
 const isLive = (task: GoalTask) => LIVE.has(task.taskState)
-/** Nothing left to do: a merged or closed PR's tasks are finished work. */
-const FINISHED = new Set<TaskState>(['done', 'cancelled', 'closed_after_inactivity'])
-export const isFinishedState = (state: TaskState) => FINISHED.has(state)
-const isCode = (task: GoalTask) => task.prNumber !== undefined
 const newest = (a: GoalTask, b: GoalTask) => (a.lastActivityAt < b.lastActivityAt ? 1 : a.lastActivityAt > b.lastActivityAt ? -1 : 0)
 const hay = (task: GoalTask) => `${task.title} ${task.prNumber ? `#${task.prNumber}` : ''} ${task.branch ?? ''}`.toLowerCase()
 
-const REVIEW_WORKFLOW_RE = /review/i
 const REVIEW_OR_FIX_TITLE_RE = /^(re-?)?review\b|^fix review\b/i
 
-export function isReviewTask(task: Pick<GoalTask, 'workflow' | 'title'>): boolean {
-  return REVIEW_WORKFLOW_RE.test(task.workflow) || /^(re-?)?review\b/i.test(task.title.trim())
-}
+import { isReviewTask } from '@open-mercato/cezar-api-client'
+
+export { isReviewTask }
 
 export interface CodeChangeGroup {
   /** Stable key: `${projectId}#${prNumber}`. */
@@ -130,18 +125,20 @@ export function groupCodeChanges(
   )
 }
 
-/** Where a task opens: inside its goal's page when the goal is known, else the new view's task page; its changes when it has a pull request. */
+const taskKey = (task: Pick<GoalTask, 'projectId' | 'runId'>) => `${task.projectId}/${task.runId}`
+
+/** Where a task opens: inside its goal's page when the goal is known, else the new view's task page. No tool opens with it (item-6ee25b). */
 export function taskHref(task: GoalTask, scope?: GoalScope | null): string {
-  if (scope) return goalTaskPath(scope.workspaceId, scope.goalId, task.projectId, task.runId, isCode(task) ? 'changes' : undefined)
-  return newViewTaskPath(task.projectId, task.runId, isCode(task) ? 'changes' : undefined)
+  if (scope) return goalTaskPath(scope.workspaceId, scope.goalId, task.projectId, task.runId)
+  return newViewTaskPath(task.projectId, task.runId)
 }
 
 /** The goal a panel belongs to: its tasks open inside that goal's page (prototype `taskView`). */
 export interface GoalScope { workspaceId: string; goalId: string }
 export const GoalScopeContext = createContext<GoalScope | null>(null)
 
-/** Phone lists and Done keep their goal history entry so a task can return to its list. */
-export type PhoneGoalList = { kind: 'rail' } | { kind: 'tasks'; filter: AllTasksFilter } | { kind: 'done' }
+/** Phone lists keep their goal history entry so a task can return to its list. */
+export type PhoneGoalList = { kind: 'rail' } | { kind: 'tasks'; filter: AllTasksFilter }
 export interface GoalTaskListOrigin { fromGoalList: { goal: string; list: PhoneGoalList } }
 export const GoalTaskListOriginContext = createContext<GoalTaskListOrigin | undefined>(undefined)
 
@@ -186,87 +183,16 @@ function PrStackLink({ base }: { base: NonNullable<GoalTask['prBase']> }) {
   )
 }
 
-/** A row of the panel's Done section: a finished pull request's group, or a finished task without one. */
-export type GoalRailDoneItem = { kind: 'group'; group: CodeChangeGroup } | { kind: 'task'; task: GoalTask }
-
-/** Tasks a checklist item links (`viaItem`), under that item's title. */
-export interface RailItemGroup {
-  key: string
-  label: string
-  tasks: GoalTask[]
-}
-
-export interface GoalRailSections {
-  /** Pull requests still in play (live, waiting on you or failed), needing-you first. */
-  code: CodeChangeGroup[]
-  /** Tasks without a pull request still in play: live or failed. */
-  other: GoalTask[]
-  /** Finished work, newest first: merged or closed pull requests and finished tasks. */
-  done: GoalRailDoneItem[]
-  /** Item-linked children under the row of the lead that dispatched them, keyed `project/runId` of the lead. */
-  nested: ReadonlyMap<string, RailItemGroup[]>
-  /** Item-linked children still in play whose lead is not a row beside them. */
-  looseLive: RailItemGroup[]
-  /** Finished item-linked children whose lead is not a row in Done. */
-  looseDone: RailItemGroup[]
-}
-
-const taskKey = (task: Pick<GoalTask, 'projectId' | 'runId'>) => `${task.projectId}/${task.runId}`
-
-function byItem(tasks: readonly GoalTask[]): RailItemGroup[] {
-  const groups = new Map<string, RailItemGroup>()
-  for (const task of [...tasks].sort(newest)) {
-    const key = task.items?.map((item) => item.id).join('+') || '-'
-    const group = groups.get(key)
-    if (group) group.tasks.push(task)
-    else groups.set(key, { key, label: task.items?.map((item) => item.title).join(' · ') || 'Checklist item', tasks: [task] })
-  }
-  return [...groups.values()]
-}
-
-export const railItemTaskCount = (groups: readonly RailItemGroup[]) => groups.reduce((sum, group) => sum + group.tasks.length, 0)
-
 /**
- * The rail's sections by real state: a merged or closed PR's group is Done, not a Code change. A task
- * reached only through a checklist item nests under its lead's row when that row sits in the same
- * section, else stands under its item's title in its own state's section.
+ * The goal's side panel: its branches are the work (spec 2026-12-17-goal-checklist-removal). Routines
+ * and "See all tasks" are pinned under the scroller, routines right above the link, so a long branch
+ * list never pushes them away (item-70e2dc, design goal-routine-design.html variant C).
  */
-export function goalRailSections(tasks: readonly GoalTask[], mergeLinks?: ReadonlyMap<string, string>): GoalRailSections {
-  const own = tasks.filter((task) => !task.viaItem)
-  const groups = groupCodeChanges(own, mergeLinks)
-  const isFinishedGroup = (group: CodeChangeGroup) => group.prStatus ? isEndedGoalPr(group.prStatus) : isFinishedState(group.state)
-  const lastOf = (item: GoalRailDoneItem) => (item.kind === 'group' ? item.group.lastActivityAt : item.task.lastActivityAt)
-  const done: GoalRailDoneItem[] = [
-    ...groups.filter(isFinishedGroup).map((group) => ({ kind: 'group' as const, group })),
-    ...own.filter((task) => !isCode(task) && isFinishedState(task.taskState)).map((task) => ({ kind: 'task' as const, task })),
-  ].sort((a, b) => (lastOf(a) < lastOf(b) ? 1 : lastOf(a) > lastOf(b) ? -1 : 0))
-  const code = groups.filter((group) => !isFinishedGroup(group))
-  const other = own.filter((task) => !isCode(task) && !isFinishedState(task.taskState)).sort(newest)
-  const liveRows = new Set([...code.flatMap((group) => group.tasks), ...other].map(taskKey))
-  const doneRows = new Set(done.flatMap((item) => (item.kind === 'group' ? item.group.tasks : [item.task])).map(taskKey))
-  const nestedTasks = new Map<string, GoalTask[]>()
-  const looseLive: GoalTask[] = []
-  const looseDone: GoalTask[] = []
-  for (const task of tasks) {
-    if (!task.viaItem) continue
-    const finished = isFinishedState(task.taskState)
-    const lead = task.leadRunId ? `${task.projectId}/${task.leadRunId}` : undefined
-    if (lead && (finished ? doneRows : liveRows).has(lead)) nestedTasks.set(lead, [...(nestedTasks.get(lead) ?? []), task])
-    else (finished ? looseDone : looseLive).push(task)
-  }
-  const nested = new Map([...nestedTasks].map(([lead, children]) => [lead, byItem(children)] as const))
-  return { code, other, done, nested, looseLive: byItem(looseLive), looseDone: byItem(looseDone) }
-}
-
-/**
- * The goal's side panel: its checklist is the work, then Routines. "See all tasks" is a pinned footer
- * outside the scroller, so a long checklist never pushes it away (item-70e2dc).
- */
-export function GoalPanel({ tasks, allOpen, onToggleAll, onHide, className, routines, checklist, inert }: {
+export function GoalPanel({ tasks, allOpen, onToggleAll, onHide, className, routines, branches, inert }: {
   tasks: readonly GoalTask[]
-  /** The goal's checklist (`GoalChecklistSection`), first in the panel. */
-  checklist?: React.ReactNode
-  /** The Routines section (`GoalRoutines`), under the checklist. */
+  /** The goal's branches (`GoalBranchList`), first in the panel. */
+  branches?: React.ReactNode
+  /** The Routines section (`GoalRoutines`), pinned at the bottom above "See all tasks". */
   routines?: React.ReactNode
   allOpen: boolean
   onToggleAll: () => void
@@ -275,22 +201,26 @@ export function GoalPanel({ tasks, allOpen, onToggleAll, onHide, className, rout
   inert?: boolean
 }) {
   return (
-    <aside id="goal-panel" inert={inert} aria-label="Checklist and tasks of this goal" data-slot="goal-panel" className={cn('flex min-h-0 flex-col overflow-hidden', className)}>
-      <div data-slot="goal-panel-scroll" className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto overscroll-contain px-3 py-3">
-        {checklist || onHide ? (
+    <aside id="goal-panel" inert={inert} aria-label="Branches of this goal" data-slot="goal-panel" className={cn('flex min-h-0 flex-col overflow-hidden', className)}>
+      <div data-slot="goal-panel-scroll" className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto overscroll-contain px-4 py-3">
+        {branches || onHide ? (
           <div className="relative">
-            {checklist}
+            {branches}
             {onHide ? (
-              <Button variant="ghost" size="icon-sm" aria-label="Hide the goal panel" title="Hide" onClick={onHide} className={cn(checklist && 'absolute top-0 right-0')}>
+              <Button variant="ghost" size="icon-sm" aria-label="Hide the goal panel" title="Hide" onClick={onHide} className={cn(branches && 'absolute top-0 right-0')}>
                 <XIcon aria-hidden="true" />
               </Button>
             ) : null}
           </div>
         ) : null}
-        {routines}
       </div>
+      {routines ? (
+        <div data-slot="goal-panel-routines-dock" className="max-h-[45%] shrink-0 overflow-y-auto overscroll-contain border-t border-border px-4 py-2 empty:hidden">
+          {routines}
+        </div>
+      ) : null}
       {tasks.length ? (
-        <div data-slot="goal-panel-footer" className="shrink-0 border-t border-border px-3 py-2">
+        <div data-slot="goal-panel-footer" className="shrink-0 border-t border-border px-4 py-2">
           <button
             type="button"
             data-slot="goal-panel-all"
@@ -479,11 +409,14 @@ export function AllTasksView({
   onClose,
   initialFilter = 'all',
   mergeLinks,
+  allGoalsTo,
 }: {
   tasks: readonly GoalTask[]
   onClose: () => void
   initialFilter?: AllTasksFilter
   mergeLinks?: ReadonlyMap<string, string>
+  /** The All tasks view, one step out (design all-tasks Variant A's This goal / All goals switch). */
+  allGoalsTo?: string
 }) {
   const [filter, setFilter] = useState<AllTasksFilter>(initialFilter)
   useEffect(() => { setFilter(initialFilter) }, [initialFilter])
@@ -545,6 +478,12 @@ export function AllTasksView({
         <>
           <p className="flex items-center gap-1 text-ui">
             <b className="font-semibold">{all.length} tasks</b>
+            {allGoalsTo ? (
+              <span role="group" aria-label="Scope" data-slot="goal-all-tasks-scope" className="ml-1 inline-flex rounded-full bg-muted p-0.5 text-label">
+                <span aria-current="true" className="rounded-full bg-foreground px-2.5 py-0.5 text-background">This goal</span>
+                <Link to={allGoalsTo} data-slot="goal-all-tasks-all-goals" className="rounded-full px-2.5 py-0.5 text-muted-foreground hover:text-foreground">All goals</Link>
+              </span>
+            ) : null}
             <TaskStateLegendButton />
             <span className="text-muted-foreground">· everything this goal ran, for the record</span>
           </p>

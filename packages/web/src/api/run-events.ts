@@ -200,6 +200,10 @@ export function useRunEvents(runId: string | undefined, options: RunEventStreamO
     let source: EventSource | null = null
     let streamToken = 0
     let reopenTimer: ReturnType<typeof setTimeout> | undefined
+    // Consecutive failed reopens, for the capped exponential backoff below (same convention as
+    // the compaction retry). Reset by any received frame or a long enough gap.
+    let reopenFailures = 0
+    let lastReopenAt = 0
     let disposed = false
     let compactionRequested = false
     let compactionFailures = 0
@@ -210,6 +214,11 @@ export function useRunEvents(runId: string | undefined, options: RunEventStreamO
     let flushTimer: ReturnType<typeof setTimeout> | undefined
     const CLOSED = 2 // EventSource.CLOSED, spelled literally like global-events.tsx
     const REOPEN_DELAY_MS = 1_500
+    // A daemon that stays down (restart, crash loop) must not be re-dialed every fixed 1.5 s by
+    // every open thread forever — back off exponentially per consecutive failure and stop at the
+    // cap. A gap longer than the cap ends the episode: the next failure starts from scratch, so a
+    // visibility-driven reopen after a long outage is still quick on its first try.
+    const REOPEN_MAX_DELAY_MS = 30_000
 
     // Liveness watchdog (#424): a backgrounded tab or the app's iframe can leave the socket
     // half-open — TCP dead, but `readyState` stuck at OPEN/CONNECTING so no `error` ever fires and
@@ -305,8 +314,10 @@ export function useRunEvents(runId: string | undefined, options: RunEventStreamO
     const onFrame = (event: Event, token: number) => {
       if (disposed || token !== streamToken) return
       // Any frame proves the socket is alive — bump the watchdog before the dedup drop, so a
-      // replayed prefix (which is dropped below) still counts as liveness.
+      // replayed prefix (which is dropped below) still counts as liveness. It also ends any
+      // reopen backoff: the server answered.
       lastFrameAt = Date.now()
+      reopenFailures = 0
       const parsed = parseRunEvent((event as MessageEvent<string>).data)
       if (!parsed || seenSeqsRef.current.has(parsed.seq)) return
       if (
@@ -330,10 +341,16 @@ export function useRunEvents(runId: string | undefined, options: RunEventStreamO
 
     const reopenLater = (): void => {
       if (disposed || reopenTimer !== undefined) return
+      const now = Date.now()
+      if (now - lastReopenAt > REOPEN_MAX_DELAY_MS) reopenFailures = 0
+      lastReopenAt = now
+      // The convention above caps the exponent; `2 ** n` with a large n would be Infinity anyway.
+      const failures = Math.min(reopenFailures + 1, 6)
       reopenTimer = setTimeout(() => {
         reopenTimer = undefined
         if (!disposed) open()
-      }, REOPEN_DELAY_MS)
+      }, Math.min(REOPEN_DELAY_MS * 2 ** (failures - 1), REOPEN_MAX_DELAY_MS))
+      reopenFailures = failures
     }
 
     const open = (): void => {

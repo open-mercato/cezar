@@ -18,8 +18,11 @@ import { randomBytes } from 'node:crypto';
 import { basename, join } from 'node:path';
 import { z } from 'zod';
 import {
+  managerActionRequestSchema,
   managerMessageSchema,
+  managerPrWatchSchema,
   managerSchema,
+  managerTaskSourceSchema,
   sanitizeAttachmentName,
   storedAttachmentExtension,
   type AttachmentInput,
@@ -54,6 +57,24 @@ const sessionMetaSchema = z
   .optional()
   .catch(undefined);
 
+const checksHoldSchema = z.object({
+  id: z.string(),
+  action: managerActionRequestSchema,
+  reason: z.string().optional(),
+  sources: z.array(managerTaskSourceSchema).catch([]),
+  since: z.number(),
+  /** The held card had commits nobody judged: once checks finish it comes back as a card, never an automatic merge. */
+  unjudged: z.literal(true).optional(),
+});
+
+/** A PR watch as stored: the public shape plus its fired keys (PR head + condition) and recent wakes. */
+const prWatchStateSchema = managerPrWatchSchema.extend({
+  fired: z.array(z.string()).catch([]),
+  /** When its recent wakes were owed: at most `PR_WATCH_TURNS_PER_HOUR` an hour. */
+  turns: z.array(z.string()).catch([]),
+});
+export type StoredPrWatch = z.infer<typeof prWatchStateSchema>;
+
 const stateSchema = z
   .object({
     sessionId: z.string().optional().catch(undefined),
@@ -83,23 +104,47 @@ const stateSchema = z
     watchNoticeId: z.string().optional().catch(undefined),
     /** What the chat session has not heard yet (a decision, a question asked elsewhere). */
     notes: z.array(z.string()).catch([]),
+    /** Dismissals the owning goal thread has yet to hear. Workspace chat keeps its own copy. */
+    goalDismissals: z.array(z.object({ goalId: z.string(), messageId: z.string(), text: z.string() })).catch([]),
     /** Tasks this manager hears about, `<projectId>/<runId>` → since when (spec § Followed tasks). */
     follows: z.record(z.string(), z.object({
       at: z.string(),
       created: z.boolean().optional(),
       /** When its recent follow-up turns were owed: bounds a manager↔task ping-pong. */
       turns: z.array(z.string()).optional(),
+      /** When its recent `cez task notify` turns were owed: a separate bound, so notifies never eat a settle's turn. */
+      notifyTurns: z.array(z.string()).optional(),
+      /** Ledgers of waits that asked nothing and got a follow-up turn: the manager handles them, not the user. */
+      handedOff: z.array(z.string()).optional(),
+      /** A routine's wait its linked manager took up: only waits post here, its settles arrive as routine reports. */
+      waitsOnly: z.boolean().optional(),
     })).catch({}),
     /** Tasks it created, `<projectId>/<runId>` → when: kept past an unfollow (the Tasks table's manager facet). */
     created: z.record(z.string(), z.string()).catch({}),
     /** Followed-task events the follow-up turn has not taken up yet; `ledger` is the event's identity. */
     /** `goalId`: the goal that tracks the task, whose thread takes the turn (#2616 follow-up routing). */
-    followups: z.array(z.object({ ledger: z.string(), line: z.string(), goalId: z.string().optional().catch(undefined) })).catch([]),
+    followups: z.array(z.object({
+      ledger: z.string(), line: z.string(), goalId: z.string().optional().catch(undefined),
+      // A turn-end park this follow-up takes: stamped `parkReportedAt` only once a turn really heard it (#3110).
+      park: z.object({ projectId: z.string(), runId: z.string(), waitingSince: z.string() }).optional().catch(undefined),
+    })).catch([]),
+    /** Merges held while their PR's checks run (Merges › Wait for checks); survive a restart. */
+    /** Per-entry salvage: one unreadable hold is dropped, the rest survive. */
+    checksHolds: z.array(z.unknown()).catch([]).transform((entries) => entries.flatMap((entry) => {
+      const parsed = checksHoldSchema.safeParse(entry);
+      return parsed.success ? [parsed.data] : [];
+    })),
+    /** PRs it watches (`cez-manager watch add`); salvaged per entry like `checksHolds`. */
+    prWatches: z.array(z.unknown()).catch([]).transform((entries) => entries.flatMap((entry) => {
+      const parsed = prWatchStateSchema.safeParse(entry);
+      return parsed.success ? [parsed.data] : [];
+    })),
     /** The MCP servers the last Claude session reported (spec 2026-11-12-manager-connectors). */
     connectors: z
       .object({
         observedAt: z.string(),
         servers: z.array(z.object({ key: z.string(), name: z.string(), status: z.string(), tools: z.array(z.string()) })),
+        claudeAiAbsentAt: z.string().optional().catch(undefined),
       })
       .optional()
       .catch(undefined),
@@ -111,16 +156,27 @@ const stateSchema = z
     held: z
       .array(z.object({ goalId: z.string().optional(), text: z.string(), paths: z.array(z.string()), messageIds: z.array(z.string()) }))
       .catch([]),
-    /** A usage limit's reset: no timed turn runs before it, then the chat it cut off replays. */
+    limitNotified: z.boolean().optional(),
+    /** A usage limit's reset: no timed turn runs before it, then the chats it cut off replay. */
     resume: z
       .object({
         at: z.string(),
         /** The assistant messages showing the hint, cleared when it fires or is cancelled. */
         messageIds: z.array(z.string()),
+        /** Goal-thread replies showing the hint, with their goal so clearing is a direct lookup. */
+        goalMessages: z.array(z.object({ goalId: z.string(), messageId: z.string() })).optional(),
         chat: z.object({ text: z.string(), paths: z.array(z.string()), messageIds: z.array(z.string()) }).optional(),
+        goalChats: z.array(z.object({ goalId: z.string(), text: z.string(), paths: z.array(z.string()), messageIds: z.array(z.string()) })).optional(),
       })
       .optional()
       .catch(undefined),
+    /** The last limit-only reply: an automatic retry that hits the limit again updates it, not a new one. */
+    lastLimit: z.object({
+      messageId: z.string(),
+      goalId: z.string().optional(),
+      /** The typed messages it answered; absent for an automatic turn. Only their replay may reuse it. */
+      chat: z.array(z.string()).optional(),
+    }).optional().catch(undefined),
     /** The chat a rejected login cut off (spec 2026-11-18-inline-account-reconnect): a reconnect
      *  of that account replays it once. Cleared by the next chat turn either way. */
     authRetry: z
@@ -141,6 +197,7 @@ const stateSchema = z
           reason: z.enum(['usage-limit', 'held', 'auth', 'billing', 'missing-cli']),
           streak: z.number().int().min(1).optional(),
           accountKey: z.string().optional(),
+          guessed: z.literal(true).optional(),
         })).catch({}),
       })
       .optional()
@@ -434,8 +491,18 @@ export class ManagerStore {
             tasks: action.tasks?.map((task) => ({ ...task, title: text(task.title).slice(0, 200), fromGoalTitle: text(task.fromGoalTitle).slice(0, 160) })),
           };
           break;
+        case 'cleanup-goals':
+          safeAction = {
+            ...action,
+            goalTitles: action.goalTitles?.map((title) => text(title).slice(0, 160)),
+            targetGoalTitle: optionalText(action.targetGoalTitle)?.slice(0, 160),
+          };
+          break;
       }
-      return { ...message, action: safeAction, reason: optionalText(message.reason), result: optionalText(message.result) };
+      return {
+        ...message, action: safeAction, reason: optionalText(message.reason), result: optionalText(message.result),
+        ...(message.mergeError ? { mergeError: { ...message.mergeError, reason: text(message.mergeError.reason).slice(0, 1000) } } : {}),
+      };
     }
     if (message.kind === 'assistant') {
       const redactAsk = (ask: ManagerAsk): ManagerAsk => ({

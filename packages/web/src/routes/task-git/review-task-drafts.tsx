@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query'
 import { useEffect, useId, useMemo, useState } from 'react'
 import { Link, useLocation, useSearchParams } from 'react-router'
 
-import { parseQuestionKey, previewItemIds, reviewRunPrPin, type ApiRun, type GithubReviewThread, type QuestionPreview, type QuestionPreviewItem } from '@open-mercato/cezar-api-client'
+import { CHANGE_PATH, parseQuestionKey, previewItemIds, reviewRunPrPin, type ApiRun, type GithubReviewThread, type QuestionPreview, type QuestionPreviewItem } from '@open-mercato/cezar-api-client'
 import { getGithubPrChanges } from '@/api/client'
 import { useGoalMessages } from '@/api/goals'
 import { useQuestions } from '@/api/questions'
@@ -22,6 +22,8 @@ import { useReviewDraftDecisions, type ReviewDraftDecision } from '../task-threa
 import { ReviewDraftText } from '../task-thread/review-draft-presentation'
 import { ReviewThreadCard, ReviewThreadsStatus, useReviewThreads } from '../task-thread/review-threads'
 import { matchReviewDrafts, reviewDiffFiles } from './review-draft-anchors'
+
+const CHANGE_PATHNAME = new RegExp(String.raw`^(.*)${CHANGE_PATH}(\d+)\/?$`)
 
 type ReviewSource = { preview: QuestionPreview; confirm: string; at: string; projectId: string; own?: boolean }
 
@@ -84,7 +86,7 @@ export function reviewTarget(run: ApiRun, preview: QuestionPreview, repoBase: st
     const target = new URL(url)
     const repo = new URL(repoBase)
     if (!/^https?:$/.test(target.protocol) || target.host.toLowerCase() !== repo.host.toLowerCase() || target.username || target.password) return undefined
-    const match = /^(.*)\/pull\/(\d+)\/?$/.exec(target.pathname)
+    const match = CHANGE_PATHNAME.exec(target.pathname)
     if (match?.[1]?.toLowerCase() !== repo.pathname.replace(/\/+$/, '').toLowerCase()) return undefined
     const number = Number(match?.[2])
     if (!Number.isSafeInteger(number) || number <= 0 || (pinned && pinned.number !== number)) return undefined

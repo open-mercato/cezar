@@ -22,16 +22,14 @@ describe('the outcome line’s Move (item-a7bf0f)', () => {
     expect(outcomesOf(plain, [plain, there])[0]).not.toHaveProperty('task')
   })
 
-  it('offers the workspace’s other open goals, then Quick tasks, then a new goal', () => {
-    const goals = [goal('login', 'Login flow'), goal('search', 'Search speed'), goal('old', 'Old work', { status: 'done' }), goal('quick-tasks', 'Quick tasks')]
+  it('offers the workspace’s other open goals, then a new goal', () => {
+    const goals = [goal('login', 'Login flow'), goal('search', 'Search speed'), goal('old', 'Old work', { status: 'done' })]
     expect(moveTargets(goals, 'login')).toEqual([
       { kind: 'goal', goalId: 'search', title: 'Search speed' },
-      { kind: 'quick-tasks', goalId: 'quick-tasks' },
       { kind: 'new-goal' },
     ])
-    // Already in Quick tasks: no Quick tasks; none yet: the pinned id, made on the move.
-    expect(moveTargets(goals, 'quick-tasks').map((target) => target.kind)).toEqual(['goal', 'goal', 'new-goal'])
-    expect(moveTargets([goal('login', 'Login flow')], 'login')).toEqual([{ kind: 'quick-tasks', goalId: 'quick-tasks' }, { kind: 'new-goal' }])
+    // The only goal: a new goal is the one place left.
+    expect(moveTargets([goal('login', 'Login flow')], 'login')).toEqual([{ kind: 'new-goal' }])
   })
 
   it('follows the task once moved, and stays put while it is where it landed or goals are loading', () => {
@@ -40,6 +38,5 @@ describe('the outcome line’s Move (item-a7bf0f)', () => {
     expect(movedOutcome(landed!, [goal('login', 'Login flow', { tasks: [task] })])).toBe(landed)
     expect(movedOutcome(landed!, [goal('login', 'Login flow'), goal('search', 'Search speed', { tasks: [task] })]))
       .toMatchObject({ text: 'Moved to “Search speed”', goalId: 'search', task })
-    expect(movedOutcome(landed!, [goal('q', 'Quick tasks', { tasks: [task] })])).toMatchObject({ text: 'Moved to Quick tasks', goalId: 'q' })
   })
 })

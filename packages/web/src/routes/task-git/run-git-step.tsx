@@ -44,6 +44,12 @@ export interface RunGitStep {
   dialogs: ReactNode
   /** The commit dialog is up — the palette keeps its subject while it is. */
   commitOpen: boolean
+  /** The state the policy read, for surfaces that project it (the new view's header button);
+   *  null for an in-place trunk task. */
+  state: GitActionState | null
+  /** "Push and create PR" as one step: the agent is asked for both; without one, the server pushes
+   *  and then opens the PR. */
+  pushThenCreatePr: (draft: boolean) => void
 }
 
 /** How long a sent agent step waits to see its turn start before it stops spinning. */
@@ -365,12 +371,24 @@ export function useRunGitStep(run: ApiRun): RunGitStep {
     }
   }
 
+  const pushThenCreatePr = (draft: boolean) => {
+    const id: GitActionId = draft ? 'create-draft-pr' : 'create-pr'
+    if (!agentBlockedBy) {
+      void promptAgent(id, () => `Push, then ${createPrPrompt(draft, run.baseBranch)}`)
+      return
+    }
+    if (push.isPending || createPr.isPending) return
+    push.mutate(undefined, { onSuccess: () => createPr.mutate(draft) })
+  }
+
   return {
     action: trunk ? trunkAction : run.worktreePath && !trunkBranchLoading ? action : null,
     pending,
     byAgent: !agentBlockedBy,
     onAction,
     commitOpen,
+    state: trunk ? null : branchState,
+    pushThenCreatePr,
     // Rendered by the host OUTSIDE any menu: a dialog mounted inside a dropdown's content would
     // close with the menu that opened it.
     dialogs: (

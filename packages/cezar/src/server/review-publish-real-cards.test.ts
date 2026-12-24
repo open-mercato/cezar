@@ -65,6 +65,9 @@ describe('publish card on the real stored cards', () => {
   };
 
   beforeEach(() => {
+    // The fixture's cards carry fixed dates; past QUESTIONS_OLDER_DEFAULT_DAYS the inbox flags a card
+    // older and attention settles it as quiet: pin the clock just after the newest card.
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-10T15:00:00.000Z') });
     dir = mkdtempSync(join(realpathSync(tmpdir()), 'cez-real-cards-'));
     home = join(dir, 'home');
     const root = join(dir, 'shopware');
@@ -129,6 +132,7 @@ describe('publish card on the real stored cards', () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     store.flush();
     rmSync(dir, { recursive: true, force: true });
     vi.unstubAllEnvs();
@@ -497,7 +501,7 @@ describe('publish card on the real stored cards', () => {
     expect(latest.body).toBe('Updated review summary (v2).');
     expect(latest.items?.map((item) => item.id)).toEqual(v3.preview.items!.map((item) => item.id));
     const inbox = questionsResponseSchema.parse(await (await app.request('/api/v1/workspace/questions', { headers: sameOrigin }, incoming)).json());
-    const inboxCard = inbox.open.find((item) => item.key.includes(`:${id}`));
+    const inboxCard = inbox.open.find((item) => item.linked?.key.includes(`:${id}`));
     expect(inboxCard?.preview?.body).toBe('Updated review summary (v2).');
 
     // Acting with the stale v1 preview returns REVIEW_DRAFTS_CHANGED (never "Open the task’s card").

@@ -29,6 +29,9 @@ export interface QuestionProvider {
 
 export interface AnswerOptions {
   reactivate?: boolean;
+  /** Sent without a manager header, so not relayed by a manager (resets the low-disk retry cap).
+   *  A local caller hitting the route directly counts too: it is no proof a person typed it. */
+  userTurn?: boolean;
 }
 
 export type QuestionResult =

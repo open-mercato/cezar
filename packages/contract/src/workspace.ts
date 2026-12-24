@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { worktreeLifecycleConfigSchema } from './worktree-lifecycle.ts';
 import { type Runner, runnerSchema, perRunner } from './runners.ts';
 import { managerConfirmSchema } from './managers.ts';
+import { githubMergeMethodSchema } from './github.ts';
 import { MAX_SAVED_WORKSPACE_LAYOUTS, savedWorkspaceLayoutSchema } from './workspace-layouts.ts';
 
 /** Settings → Global instructions → Response style: `short` (default) or the agent's `native` verbosity. */
@@ -11,6 +12,15 @@ export type ResponseStyle = z.infer<typeof responseStyleSchema>;
 /** Settings → Global instructions → Work style: `lean` (default) asks agents to run only related checks; `native` adds nothing. */
 export const workStyleSchema = z.enum(['lean', 'native']);
 export type WorkStyle = z.infer<typeof workStyleSchema>;
+
+/**
+ * "When a task finishes" (spec 2026-12-11-chat-first-task-view §3): what a workflow does at a
+ * `gate.human` whose approve leads to `github.draft-pr`. `stop` (default) asks, as before;
+ * `draft-pr`/`pr` skip the question and open a draft / ready PR.
+ */
+export const taskFinishSchema = z.enum(['stop', 'draft-pr', 'pr']);
+export type TaskFinish = z.infer<typeof taskFinishSchema>;
+export const DEFAULT_TASK_FINISH: TaskFinish = 'stop';
 
 /**
  * The workspace + settings families: `~/.cezar/config.json`'s settings slice, both GUI-pref bags
@@ -79,12 +89,16 @@ export const workspaceConfigResponseSchema = z.object({
     monitoringWakeIntervalMinutes: z.number().nullable(),
     /** Resume a run a provider usage limit stopped, once the limit resets. Default `true`. */
     autoResumeOnUsageLimit: z.boolean(),
+    /** Reclaim finished worktrees when the disk runs low, and retry tasks refused for it. Default `true`. */
+    autoReclaimOnLowDisk: z.boolean(),
     memoryLimitMb: z.number().nullable(),
     worktreeRetentionDefault: z.number(),
     /** Age retention seed (days); 0 = off. */
     worktreeIdleDaysDefault: z.number(),
     /** Archived tasks are deleted after this many days; 0 = never. */
     archivedTaskDeleteDaysDefault: z.number(),
+    /** "When a task finishes" default for projects that set none; `stop` asks as before. */
+    taskFinishDefault: taskFinishSchema,
     /** Effective settled-task history kept per project for hand-started tasks. */
     runsKept: z.number(),
     /** Effective settled-task history kept per project for automation-launched tasks. */
@@ -158,10 +172,12 @@ export const setWorkspaceConfigInputSchema = z.object({
       stallTimeoutMinutes: z.number().int().min(0).max(1440).nullable().optional(),
       monitoringWakeIntervalMinutes: z.number().int().min(1).max(60).nullable().optional(),
       autoResumeOnUsageLimit: z.boolean().optional(),
+      autoReclaimOnLowDisk: z.boolean().optional(),
       memoryLimitMb: z.number().int().min(0).max(1_048_576).nullable().optional(),
       worktreeRetentionDefault: z.number().int().min(0).max(1000).optional(),
       worktreeIdleDaysDefault: z.number().int().min(0).max(365).optional(),
       archivedTaskDeleteDaysDefault: z.number().int().min(0).max(3650).optional(),
+      taskFinishDefault: taskFinishSchema.optional(),
       runsKept: z.number().int().min(1).max(100_000).optional(),
       automationRunsKept: z.number().int().min(1).max(100_000).optional(),
       worktreeRemoveGraceHours: z.number().int().min(0).max(720).optional(),
@@ -275,6 +291,29 @@ export type UiState = z.infer<typeof uiStateSchema>;
  */
 export const PROMPT_TEMPLATE_TEXT_MAX = 20_000;
 
+/** One stored prompt template, as the write side bounds it (#413, #908). */
+export const promptTemplateInputSchema = z.object({
+  id: z.string().min(1).max(64),
+  label: z.string().trim().min(1).max(80),
+  text: z.string().trim().min(1).max(PROMPT_TEMPLATE_TEXT_MAX),
+  skills: z.array(z.string().trim().min(1).max(200)).max(50).optional(),
+});
+
+/**
+ * `PATCH /api/v1/ui-state/prompt-templates` (#2749): one session's EDITS, not its whole list.
+ * The server merges them into the list it has stored right now, so a second cockpit holding an
+ * older copy cannot overwrite what the first saved. `upsert` replaces by id (new ids append);
+ * `remove` drops by id; `seed` is the list the session started from and is used only when
+ * nothing is stored yet (an untouched repo shows the built-in defaults, which the server does
+ * not know).
+ */
+export const patchPromptTemplatesInputSchema = z.object({
+  upsert: z.array(promptTemplateInputSchema).max(50).optional(),
+  remove: z.array(z.string().min(1).max(64)).max(50).optional(),
+  seed: z.array(promptTemplateInputSchema).max(50).optional(),
+});
+export type PatchPromptTemplatesInput = z.infer<typeof patchPromptTemplatesInputSchema>;
+
 /**
  * `GET/PUT /api/v1/workspace/ui-state` — cross-project GUI prefs in `~/.cezar/ui-state.json`
  * (multi-project spec, step 2.7).
@@ -368,6 +407,8 @@ export const workspaceUiStateSchema = z.looseObject({
   questions: z.looseObject({ olderAfterDays: z.number().int().min(0).max(365).optional() }).optional(),
   /** Which approval types ask for confirmation; one value per server (mobile spec, Q13). */
   managerConfirm: managerConfirmSchema.optional(),
+  /** The merge method last picked on a merge card; new cards preselect it. */
+  lastMergeMethod: githubMergeMethodSchema.optional().catch(undefined),
   /** Classic cockpit or the new workspaces-and-goals view (spec 2026-11-26-manager-workspace).
    *  Absent = classic; an unknown value from a newer cockpit reads as absent. */
   view: z.enum(['classic', 'new']).optional().catch(undefined),
@@ -435,6 +476,7 @@ export const setWorkspaceUiStateInputSchema = z
     importedSkills: z.array(z.string().min(1).max(200)).max(WORKSPACE_UI_STATE_MAX_KEYS).optional(),
     savedLayouts: z.array(savedWorkspaceLayoutSchema).max(MAX_SAVED_WORKSPACE_LAYOUTS).optional(),
     managerConfirm: managerConfirmSchema.strict().optional(),
+    lastMergeMethod: githubMergeMethodSchema.optional(),
     keybindings: z
       .record(z.string().min(1).max(120), z.string().min(1).max(40).nullable())
       .refine((map) => Object.keys(map).length <= WORKSPACE_UI_STATE_MAX_KEYS, {
@@ -503,6 +545,11 @@ export const configResponseSchema = z.object({
   archivedTaskDeleteDays: z.number(),
   /** True when the repo sets its own `archivedTaskDeleteDays`. */
   archivedTaskDeleteDaysOwn: z.boolean(),
+  /** "When a task finishes": the repo's own value, else the workspace default (spec
+   *  2026-12-11-chat-first-task-view §3). */
+  taskFinish: taskFinishSchema,
+  /** True when the repo sets its own `taskFinish`. */
+  taskFinishOwn: z.boolean(),
   /** Live title updates: null = no config key, the `CEZ_TITLE_UPDATES` env default (ON) decides. */
   liveTitleUpdates: z.boolean().nullable(),
   /** Optional review gate (#489): null = no config key, the `CEZ_REVIEW_GATE` env default (OFF)
@@ -570,6 +617,8 @@ export const setConfigInputSchema = z.object({
   worktreeIdleDays: z.number().int().min(0).max(365).nullable().optional(),
   /** Archived-task lifetime in days (0 = never); null clears back to the workspace default. */
   archivedTaskDeleteDays: z.number().int().min(0).max(3650).nullable().optional(),
+  /** "When a task finishes"; null clears back to the workspace default. */
+  taskFinish: taskFinishSchema.nullable().optional(),
   /** null clears the key back to the env-default behavior. */
   liveTitleUpdates: z.boolean().nullable().optional(),
   /** null clears the key back to the env-default behavior (OFF). */

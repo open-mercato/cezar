@@ -1,10 +1,11 @@
 import type { QueryClient } from '@tanstack/react-query'
-import { isReviewPreview, parseQuestionKey, questionKey, type AttentionItem, type GoalSummary, type ManagerSummary, type QuestionItem } from '@open-mercato/cezar-api-client'
+import { isReviewPreview, parseQuestionKey, questionKey, type AttentionItem, type GoalSummary, type GoalTaskEntry, type ManagerSummary, type QuestionItem } from '@open-mercato/cezar-api-client'
 
 import { attentionKeys, useAttention } from '@/api/attention'
 import { goalQueryKeys, useGoals } from '@/api/goals'
 import { questionKeys, usePendingDismissals, useQuestions, visibleOpen } from '@/api/questions'
 
+import { branchesNeedingYou } from './goal-branch-needs'
 import { goalDecisionPath, goalTaskPath, newViewTaskPath, workspaceDecisionPath } from './paths'
 
 export interface PhoneQuestion {
@@ -122,22 +123,29 @@ export function phoneQuestions(
 
 const RECENT_MS = 14 * 24 * 60 * 60 * 1000
 
-export function phoneGoals(goals: readonly GoalSummary[], cards: readonly PhoneQuestion[], now = Date.now(), all = false) {
+/** `tasks` is the goal list's `checklistTasks` (each goal's tasks); `needYou` counts its branches waiting on the user. */
+export function phoneGoals(
+  goals: readonly GoalSummary[],
+  cards: readonly PhoneQuestion[],
+  now = Date.now(),
+  all = false,
+  tasks: Readonly<Record<string, readonly GoalTaskEntry[]>> = {},
+) {
   const withQuestions = new Set(cards.map((card) => card.goalId))
   return goals.flatMap((goal) => {
     if (goal.status === 'done') return []
-    const { checklist } = goal
-    const left = (checklist?.mine?.filter((item) => !item.done && !checklist.dismissed?.[item.id]).length ?? 0)
-      + (checklist?.gaps?.filter((gap) => !checklist.ticked?.[`gap:${gap.id}`] && !checklist.dismissed?.[`gap:${gap.id}`]).length ?? 0)
-      + (goal.routineItems?.filter((item) => item.state !== 'done' && !checklist?.ticked?.[item.id]).length ?? 0)
-    const working = goal.activeTaskCount > 0 || goal.waitingTaskCount > 0
+    const needYou = branchesNeedingYou(tasks[goal.id] ?? []).length
+    // Running or waiting tasks keep a goal listed; the row's shimmer reads goalIsWorking instead.
+    const busy = goal.activeTaskCount > 0 || goal.waitingTaskCount > 0
     const hasQuestion = withQuestions.has(goal.id)
-    return all || hasQuestion || working || left || Date.parse(goal.updatedAt) >= now - RECENT_MS
-      ? [{ goal, left, working, hasQuestion }]
+    return all || hasQuestion || busy || needYou || Date.parse(goal.updatedAt) >= now - RECENT_MS
+      ? [{ goal, needYou, hasQuestion }]
       : []
   }).sort((a, b) => Number(b.hasQuestion) - Number(a.hasQuestion)
     || b.goal.updatedAt.localeCompare(a.goal.updatedAt)).slice(0, all ? undefined : 5)
 }
+
+const NO_TASKS: Readonly<Record<string, readonly GoalTaskEntry[]>> = {}
 
 export function usePhoneQuestions(workspace: ManagerSummary) {
   const goals = useGoals(workspace.id)
@@ -153,8 +161,11 @@ export function usePhoneQuestions(workspace: ManagerSummary) {
   const open = questions.data ? visibleOpen(questions.data, dismissals) : undefined
   return {
     goals: goals.data?.goals ?? [],
+    tasks: goals.data?.checklistTasks ?? NO_TASKS,
     cards: goals.isPending || (enabled && questions.isPending && !questions.isError) ? [] : phoneQuestions(workspace, goals.data?.goals ?? [], items, open, questions.data?.closed, hidden),
     loading: goals.isPending,
+    error: goals.error,
+    retry: () => void goals.refetch(),
   }
 }
 

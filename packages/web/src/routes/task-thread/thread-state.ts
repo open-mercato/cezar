@@ -1,4 +1,4 @@
-import type { QuestionPreview, RunEvent, RunStatus, Runner } from '@open-mercato/cezar-api-client'
+import type { QuestionAsset, QuestionPreview, RunEvent, RunStatus, Runner } from '@open-mercato/cezar-api-client'
 import { runItemKey } from '@/api/run-events'
 import { stripChatDirectives } from '@/components/chat/chat-protocol'
 import { isOutdatedBackendError } from '@/lib/agent-errors'
@@ -80,6 +80,8 @@ export interface ThreadAsk {
   fromWorkflow?: boolean
   /** What a publishing question would publish (`ask.requested`'s preview). */
   preview?: QuestionPreview
+  /** The task assets the card asks about (`ask.requested`'s assets). */
+  assets?: QuestionAsset[]
 }
 
 /** A persisted, cezar-owned recovery marker for a provider's runtime authentication failure. */
@@ -308,72 +310,9 @@ const isCloseReason = (value: string | undefined): value is QuestionClosed['reas
 const isAskQuestion = (value: unknown): value is UiAskQuestion =>
   isRecord(value) && typeof value.header === 'string' && Array.isArray(value.options)
 
-/** `CEZ:ASK-CLOSE` lines (#2310): the server strips them from the v1 twin, so the v2 copy must
- *  lose them too or the dedup misses and the reply renders twice. Mirrors `stripAskCloseMarkers`. */
-function withoutAskCloseLines(text: string): string {
-  if (!text.includes('CEZ:ASK-CLOSE')) return text
-  return text
-    .replace(/^[ \t]*CEZ:ASK-CLOSE[ \t]+\S{1,64}(?:[ \t]+[^\n]*?)?[ \t]*$/gm, '')
-    .replace(/\n{3,}/g, '\n\n')
-    .trimEnd()
-}
-
-/** End index (exclusive) of the balanced `{…}` opening `text`, strings respected; else undefined. */
-function jsonObjectEnd(text: string): number | undefined {
-  let depth = 0
-  let inString = false
-  for (let i = 0; i < text.length; i += 1) {
-    const ch = text[i]
-    if (inString) {
-      if (ch === '\\') i += 1
-      else if (ch === '"') inString = false
-    } else if (ch === '"') inString = true
-    else if (ch === '{') depth += 1
-    else if (ch === '}' && --depth === 0) return i + 1
-  }
-  return undefined
-}
-
-/** Every line-opening `CEZ:ASK {…}` whose payload is JSON, stacked ones included, the way the
- *  server's `splitAskMarkers` reads them; a broken line or a mid-sentence mention stays
- *  (review of #2616: the old regex ran from the FIRST `CEZ:ASK` and hid everything after it). */
-function stripAskCardLines(text: string): string {
-  if (!text.includes('CEZ:ASK')) return text
-  const marker = /(^|\n)[ \t]*CEZ:ASK[ \t]+(?=\{)/g
-  const kept: string[] = []
-  let from = 0
-  for (let match = marker.exec(text); match; match = marker.exec(text)) {
-    const start = match.index + match[0].length
-    const end = jsonObjectEnd(text.slice(start))
-    if (end === undefined) continue
-    try {
-      JSON.parse(text.slice(start, start + end))
-    } catch {
-      continue
-    }
-    kept.push(text.slice(from, match.index))
-    from = start + end
-    marker.lastIndex = from
-  }
-  if (kept.length === 0) return text
-  kept.push(text.slice(from))
-  // Each removed card takes the blank lines around it; what is left joins as paragraphs.
-  return kept
-    .map((part, i) => (i === 0 ? part.trimEnd() : part.replace(/^\s*\n/, '').trimEnd()))
-    .filter(Boolean)
-    .join('\n\n')
-}
-
-/** Normalize for replay deduplication using the same marker stripping as historical v1 text. */
+/** Normalize for replay deduplication using the same marker stripping as render-time prose. */
 function textForLegacyMatch(text: string): string {
-  const trailing = stripAskCardLines(withoutAskCloseLines(text)
-    .replace(/\s*CEZ:DONE\s*$/, '')
-    .replace(/\s*CEZ:MONITORING\s*$/, ''))
-  if (!trailing.includes('CEZ:')) return trailing
-  return trailing
-    .split('\n')
-    .filter((line) => !/^CEZ:(?:PR=\d+|ISSUE=\d+|TITLE=.+)\s*$/.test(line))
-    .join('\n')
+  return stripChatDirectives(text)
 }
 
 /**
@@ -893,6 +832,7 @@ export function reduceThread(events: RunEvent[], options: ThreadReduceOptions = 
           resolved: false,
           ...(event.source === 'workflow' ? { fromWorkflow: true } : {}),
           ...(isPreview(event.preview) ? { preview: event.preview } : {}),
+          ...(isAssets(event.assets) ? { assets: event.assets } : {}),
         }
         currentTurn().entries.push({ origin: 'meta', entry: ask })
         pendingAsk = ask
@@ -1006,3 +946,9 @@ export function reduceThread(events: RunEvent[], options: ThreadReduceOptions = 
 }
 
 const CODEX_COLLAB_BOOKKEEPING = new Set(['subAgentActivity', 'collabAgentToolCall', 'collabToolCall'])
+
+/** A recording's assets, kept only when every entry names a file. */
+function isAssets(value: unknown): value is QuestionAsset[] {
+  return Array.isArray(value) && value.length > 0
+    && value.every((entry) => typeof entry === 'object' && entry !== null && typeof (entry as { file?: unknown }).file === 'string')
+}

@@ -23,25 +23,43 @@ const SAFE_OPTION = /^\s*(don[’']?t|do not|no\b|not\b|keep|skip|hold|wait|canc
  * the plan this task proposed?" stays answerable.
  */
 export function publishesBlind(ask: Pick<ManagerAsk, 'questions' | 'preview' | 'about'>): boolean {
-  if (ask.preview || !draftingTask(ask)) return false
-  const toPr = (ask.about ?? []).some((ref) => 'pr' in ref) || ask.questions.some((question) => PR_MARKER.test(`${question.header} ${question.question}`))
+  // A `[[task:…]]` chip still marks a card blind (the safe side); it never picks the drafting task.
+  const text = (question: ManagerAsk['questions'][number]) => `${question.header} ${question.question}`
+  if (ask.preview || (!draftingTask(ask) && !ask.questions.some((question) => TASK_MARKER.test(text(question))))) return false
+  const toPr = (ask.about ?? []).some((ref) => 'pr' in ref) || ask.questions.some((question) => PR_MARKER.test(text(question)))
   if (!toPr) return false
   return ask.questions.some((question) => PUBLISH_WORDS.test([question.header, question.question, ...question.options.flatMap((option) => [option.label, option.description ?? ''])].join(' ')))
 }
 
-/** The task that drafted it: an `about` task ref first, else the first `[[task:…]]` in the question. */
-export function draftingTask(ask: Pick<ManagerAsk, 'questions' | 'about'>): { projectId: string; runId: string } | undefined {
+/** The task that drafted it, from structured refs only: an `about` task, else the preview's report. */
+export function draftingTask(ask: Pick<ManagerAsk, 'questions' | 'about'> & { preview?: QuestionPreview | undefined }): { projectId: string; runId: string } | undefined {
   for (const ref of ask.about ?? []) {
     if ('task' in ref) {
       const [projectId, runId] = ref.task.split('/')
       if (projectId && runId) return { projectId, runId }
     }
   }
-  for (const question of ask.questions) {
-    const match = TASK_MARKER.exec(question.question) ?? TASK_MARKER.exec(question.header)
-    if (match?.[1] && match[2]) return { projectId: match[1], runId: match[2] }
-  }
-  return undefined
+  return previewTask(ask.preview)
+}
+
+/**
+ * The fallback card asks about the PR, once, not about the task: its only picks publish nothing.
+ * A bare `#N` would paint as an issue, so the PR is a `[[pr:…]]` chip when its project is known
+ * (the drafting task's, else a same-number PR chip's, for display only) and plain words otherwise.
+ */
+export function prFramedQuestions<Q extends ManagerAsk['questions'][number]>(questions: readonly Q[], ask: Pick<ManagerAsk, 'about'> & { questions?: ManagerAsk['questions'] }, projectId: string | undefined): Q[] {
+  const prs = [...new Set((ask.about ?? []).flatMap((ref) => 'pr' in ref ? [ref.pr] : []))]
+  if (prs.length !== 1) return [...questions]
+  const number = prs[0]!
+  const chipProject = (ask.questions ?? []).flatMap((question) => [...question.question.matchAll(/\[\[pr:([^/\]\s]+)\/(\d+)\]\]/g)])
+    .find((match) => Number(match[2]) === number)?.[1]
+  const project = projectId ?? chipProject
+  const pr = project ? `[[pr:${project}/${number}]]` : `pull request ${number}`
+  // Only the first question carries the PR sentence; the others keep their own words. Every header
+  // stays the card's own: the answer reads back as `Header: pick`, and it must match the card.
+  return questions.map((question, index) => index === 0
+    ? { ...question, question: `No review drafts are attached for ${pr}. What should happen with its review?` }
+    : question)
 }
 
 /** Each question cut to its picks that publish nothing ("Don't post", "Keep the drafts", "Not yet"). */
@@ -291,17 +309,18 @@ export function useDraftsRequest({ decisionId, askedSince, ask }: {
 /**
  * Show stored drafts or offer an explicit resend and report its progress.
  */
-export function DraftsMissing({ phase, task, error, onRequest, onShow }: {
+export function DraftsMissing({ phase, task, error, ambiguous = false, onRequest }: {
   phase: DraftsState
   task: TaskRef | undefined
   error?: string | undefined
+  /** The server's lookup gave up (the PR number matches several repositories, or too many reviews). */
+  ambiguous?: boolean
   onRequest: () => unknown
-  onShow?: (() => void) | undefined
 }) {
   const [busy, setBusy] = useState(false)
   const chip = task ? <ManagerReferenceText text={`[[task:${task.projectId}/${task.runId}]]`} /> : 'the manager'
-  const pending = !onShow && phase === 'pending' && error === undefined
-  const text = onShow ? 'The drafts are available.' : error !== undefined
+  const pending = phase === 'pending' && error === undefined
+  const text = error !== undefined
     ? <>Couldn’t ask {chip} for them: {error}</>
     : pending
       ? <>Waiting for drafts from {chip}. This card updates here when they arrive.</>
@@ -309,7 +328,11 @@ export function DraftsMissing({ phase, task, error, onRequest, onShow }: {
         ? <>{chip} stopped without sending them.</>
         : phase === 'stalled'
           ? <>No drafts came back yet.</>
-          : <>This can’t be answered blindly: see the exact drafts first.</>
+          : task
+            ? <>This card doesn’t carry {chip}’s drafts, so nothing can be posted yet.</>
+            : ambiguous
+              ? <>cezar can’t tell which review’s drafts this card means: its PR number matches several repositories or reviews.</>
+              : <>No review drafts exist for this card’s PR yet, so nothing can be posted.</>
   return (
     <div data-slot="drafts-missing" data-state={error !== undefined ? 'failed' : phase} className="mb-2.5 flex flex-wrap items-start gap-x-2 gap-y-1.5 text-ui text-muted-foreground" aria-live="polite">
       {pending
@@ -321,14 +344,14 @@ export function DraftsMissing({ phase, task, error, onRequest, onShow }: {
         <Button
           size="sm"
           variant="outline"
-          data-slot={onShow ? 'drafts-show' : 'drafts-resend'}
+          data-slot="drafts-resend"
           disabled={busy}
-          onClick={onShow ?? (() => {
+          onClick={() => {
             setBusy(true)
             void Promise.resolve(onRequest()).finally(() => setBusy(false))
-          })}
+          }}
         >
-          {onShow ? 'Show drafts' : busy ? 'Asking…' : 'Ask the task to resend'}
+          {busy ? 'Asking…' : task ? 'Ask the task to resend' : ambiguous ? 'Ask which review' : 'Ask for a review'}
         </Button>
       )}
     </div>

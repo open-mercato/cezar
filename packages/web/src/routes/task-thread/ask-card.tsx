@@ -2,15 +2,18 @@ import { useQueryClient } from '@tanstack/react-query'
 import { CheckIcon } from 'lucide-react'
 import { type ReactNode, useCallback, useContext, useEffect, useId, useRef, useState } from 'react'
 
-import { githubReviewPrRef, hasReviewDraftBody, isReviewPreview, parsePreviewKept, parseReviewDraftEdits, parseReviewThreadSelection, previewItemIds, questionKey, REVIEW_DRAFTS_CHANGED, reviewPublishChoice, reviewRefusalStep, splitQuestionText, type ApiRun, type GoalReviewReceiptInput, type QuestionPrEnded, type QuestionPreview, type QuestionReviewState, type TaskReviewPublication } from '@open-mercato/cezar-api-client'
+import { changeUrlNumber, githubReviewPrRef, hasReviewDraftBody, isReviewPreview, parsePreviewKept, parseReviewDraftEdits, parseReviewThreadSelection, previewItemIds, questionKey, REVIEW_DRAFTS_CHANGED, reviewPublishChoice, reviewRefusalStep, splitQuestionText, type ApiRun, type GoalReviewReceiptInput, type QuestionPrEnded, type QuestionAbout, type QuestionAsset, type QuestionPreview, type QuestionReviewState, type TaskReviewPublication } from '@open-mercato/cezar-api-client'
 import { updateTaskReviewReceipt } from '@/api/client'
 import { markAnswering, questionKeys, scheduleDismiss, undoDismiss, usePendingDismissals, useQuestions } from '@/api/questions'
 import { queryKeys, useGithubPrMergeState } from '@/api/queries'
 import { reviewReceiptError } from '@/api/review-receipts'
 import { ReviewPublishReceiptLine } from '@/routes/new-view/goal/review-publish-receipt'
+import { useInNewViewShell } from '@/routes/new-view/new-view-shell'
+import { isNewViewPathname } from '@/routes/new-view/paths'
 import { StatusDot } from '@/components/status-dot'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
+import { ReferenceChip } from '@/components/reference-chip'
 import { deriveAttention } from '@/lib/attention'
 import { composerEnterSends, useEnterInsertsNewline } from '@/lib/enter-key'
 import { useLocation } from 'react-router'
@@ -19,12 +22,13 @@ import { Link, useActiveProjectId } from '@/lib/project-router'
 import { cn } from '@/lib/utils'
 import { PHONE_QUERY, useMediaQuery } from '@/lib/use-media-query'
 
+import { DismissQuestionButton } from '@/routes/questions/dismiss-question-button'
 import { DismissingNote, QuestionDetails, QuietClosedAsk, StaleNote } from '@/routes/questions/question-states'
 
 import { useAskAnswer, type AskAnswerDelivery } from './ask-answer'
 import { ManagerAskText } from '@/routes/manager/manager-reference'
 
-import { AskPreview } from './ask-preview'
+import { AskPreview, staleDraftsOf, type StaleDrafts } from './ask-preview'
 import { PlacedStatus, RevisionStatus, revisingIds, revisionChanges } from './ask-revision'
 import { formatDraftSelection, hasPublishDrafts, normalizeReviewPreview, reviewSelectionTarget, withTaskReport } from './draft-selection'
 import { useReviewDraftDecisions, useReviewDraftReset, type ReviewDraftDecision, type ReviewDraftReset } from './review-draft-decisions'
@@ -50,6 +54,8 @@ import {
 import type { ThreadAsk } from './thread-state'
 import type { UiAskQuestion } from '@open-mercato/cezar-api-client'
 import { AskPrEnded } from './ask-pr-ended'
+import { AskAssetPane, AskAssetRow, useAskAssetTarget } from './ask-asset-peek'
+import { declaredAsset } from './ask-assets'
 import { DONT_POST_ANSWER } from './dont-post-answer'
 
 export { ASK_MORE_INFO_ANSWER, DONT_POST_ANSWER }
@@ -73,6 +79,25 @@ function formatAnswer(question: UiAskQuestion, answer: AskQuestionAnswer): strin
   if (answer.moreInfo) return `${question.header}: ${ASK_MORE_INFO_ANSWER}`
   const own = ownText(answer)
   return `${question.header}: ${[...answer.labels, ...(own ? [own] : [])].join(', ')}`
+}
+
+/** The answer after tapping `label`: a single-select question takes it alone, a multi-select toggles it. */
+function nextPick(question: UiAskQuestion, answer: AskQuestionAnswer, label: string): AskQuestionAnswer {
+  if (question.multiSelect !== true) return { labels: [label] }
+  const labels = answer.labels.includes(label) ? answer.labels.filter((other) => other !== label) : [...answer.labels, label]
+  return { labels, ...(answer.other !== undefined ? { other: answer.other } : {}) }
+}
+
+/** The asset row of one question, when the card has something to show. */
+function QuestionAssetRow({ ask, index, askingTask, infer, onLook }: {
+  ask: AskFormProps['ask']
+  index: number
+  askingTask: string | undefined
+  infer: boolean
+  onLook: () => void
+}) {
+  const target = useAskAssetTarget(ask, index, askingTask, { infer })
+  return target ? <AskAssetRow target={target} onLook={onLook} /> : null
 }
 
 /** Your own words as the question's "Other…" answer would send them. */
@@ -207,6 +232,7 @@ function PendingAsk({ ask, run, publication }: { ask: ThreadAsk; run: ApiRun; pu
   const projectId = useActiveProjectId()
   const questions = useQuestions(isReviewPreview(ask.preview) || (!ask.preview && /\breview\b/i.test(`${run.workflow} ${run.titleSummary ?? run.title}`))).data
   const listed = key ? questions?.open.find((item) => item.key === key || item.linked?.key === key) : undefined
+  const closed = key ? questions?.closed.find((item) => item.key === key)?.closed : undefined
   const preview = ask.preview ?? listed?.preview
   const [submitted, setSubmitted] = useState<TaskReviewPublication>()
   const [editing, setEditing] = useState<string>()
@@ -223,7 +249,7 @@ function PendingAsk({ ask, run, publication }: { ask: ThreadAsk; run: ApiRun; pu
   const reviewSubmit = async (answer: string, preview: QuestionPreview) => {
     try {
       await operate({ operation: 'submit', answer, preview,
-        ...(editing ? { replaceAttemptId: editing } : {}) })
+        ...(editing ?? staleReceipt?.attemptId ? { replaceAttemptId: editing ?? staleReceipt!.attemptId } : {}) })
       setEditing(undefined)
       return undefined
     } catch (error) {
@@ -233,17 +259,23 @@ function PendingAsk({ ask, run, publication }: { ask: ThreadAsk; run: ApiRun; pu
   // The card's own id survives a re-ask, so a revised card is the next version of this one.
   const cardId = run.asks?.find((record) => record.requestId === ask.id)?.cardId ?? ask.id
   if (key && dismissing) return <DismissingNote label={dismissing.label} onUndo={() => undoDismiss(key)} />
+  if (closed?.reason === 'dismissed') return <QuietClosedAsk closed={closed} questions={ask.questions} asker="agent" />
   const draft = saved?.preview ?? (preview && withTaskReport(preview, projectId, run))
+  const record = run.asks?.find((entry) => entry.requestId === ask.id)
+  const assets = ask.assets ?? record?.assets
   const canEdit = receipt?.status === 'failed' && receipt.retryable && !ask.closed
+  // Nothing posted, the comments went stale: the card itself says so and offers Revise (#2818).
+  const staleReceipt = canEdit && receipt.staleComments?.length ? receipt : undefined
   return (
     <>
       {stale && key ? (
         <StaleNote detail={stale.detail} disabled={delivery.isPending} onDismiss={() => scheduleDismiss(queryClient, key, ask.questions[0]?.header ?? 'Question')} />
       ) : null}
-      {receipt ? <ReviewPublishReceiptLine id={ask.id} receipt={receipt} taskOperation={operate}
+      {receipt && !staleReceipt ? <ReviewPublishReceiptLine id={ask.id} receipt={receipt} taskOperation={operate}
         onEdit={canEdit ? () => setEditing(receipt.attemptId) : undefined} /> : null}
-      {!receipt || (canEdit && editing === receipt.attemptId) ? <AskForm
-        ask={draft ? { ...ask, preview: draft } : ask}
+      {!receipt || staleReceipt || (canEdit && editing === receipt.attemptId) ? <AskForm
+        ask={{ ...ask, ...(draft ? { preview: draft } : {}), ...(assets ? { assets } : {}), ...(record?.askedAt ? { askedAt: record.askedAt } : {}) }}
+        askingTask={projectId ? `${projectId}/${run.id}` : undefined}
         ownerId={run.id}
         delivery={delivery}
         asker={ask.fromWorkflow ? 'The workflow is asking' : 'The agent is asking'}
@@ -255,16 +287,35 @@ function PendingAsk({ ask, run, publication }: { ask: ThreadAsk; run: ApiRun; pu
         inboxKeys={key ? [key, ...(listed?.linked?.key ? [listed.linked.key] : [])] : undefined}
         taskStatus={run.status}
         rereviewAskId={cardId}
+        staleDrafts={staleReceipt ? staleDraftsOf(staleReceipt) : undefined}
+        extraActions={key && !ask.closed && !stale ? <DismissQuestionButton questionKey={key} disabled={delivery.isPending} /> : undefined}
       /> : null}
     </>
   )
+}
+
+/** The pull request a publishing card posts to, as the cockpit's PR chip. */
+function publishPrChip(preview: QuestionPreview | undefined, title: string): ReactNode {
+  const url = preview?.prUrl
+  const number = changeUrlNumber(url)
+  if (!url || !number) return null
+  return <ReferenceChip reference={{ kind: 'PR', number, url }} taskTitle={title} lookupStatus={false} className="h-5" />
 }
 
 /** Every answered question only asked for more information: nothing is decided, so nothing is kept. */
 const onlyMoreInfo = (answers: readonly AskQuestionAnswer[]) => answers.every((answer) => answer.moreInfo === true)
 
 type AskFormProps = {
-  ask: Pick<ThreadAsk, 'id' | 'questions'> & { preview?: QuestionPreview | undefined; prEnded?: QuestionPrEnded | undefined }
+  ask: Pick<ThreadAsk, 'id' | 'questions'> & {
+    preview?: QuestionPreview | undefined
+    prEnded?: QuestionPrEnded | undefined
+    /** What the card asks about, for its asset row (design question-card-asset-link, Variant A). */
+    assets?: readonly QuestionAsset[] | undefined
+    about?: QuestionAbout | undefined
+    askedAt?: string | undefined
+  }
+  /** `<projectId>/<runId>` of the task that asked: an asset without a task is its own. */
+  askingTask?: string | undefined
   /** Keys the held picks, so they outlive a virtualized row. */
   ownerId: string
   delivery: Pick<AskAnswerDelivery, 'mode' | 'blockedBy' | 'reason' | 'isPending' | 'error' | 'send'>
@@ -293,14 +344,23 @@ type AskFormProps = {
   newerCardHref?: string | undefined
   /** Quiet actions beside the card's own (a stack's Skip): in the publish action bar, else their own row. */
   extraActions?: ReactNode
+  /** Several questions: show one, and move on to the next as it is answered (the new view). */
+  oneAtATime?: boolean
+  /**
+   * The last publish posted nothing because these comments no longer match the diff (#2818): the card
+   * warns, marks each one obsolete and makes Revise its main action. `onRevise` replaces the Re-review continue.
+   */
+  staleDrafts?: (StaleDrafts & { onRevise?: (() => Promise<void>) | undefined }) | undefined
 }
 
 /** The next step a publish refusal names (Redo review, Open newer card, Retry): never a bare dead end. */
-function RefusalStep({ error, newerCardHref, onRedo, onRetry }: {
+function RefusalStep({ error, newerCardHref, onRedo, onRetry, onResend }: {
   error: string
   newerCardHref: string | undefined
   onRedo: (() => void) | undefined
   onRetry: () => void
+  /** Sends the exact answer that was refused again; absent once the selection changed. */
+  onResend?: (() => void) | undefined
 }) {
   const step = reviewRefusalStep(error)
   const action = 'rounded font-medium text-foreground underline underline-offset-4 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 pointer-coarse:min-h-11'
@@ -308,6 +368,9 @@ function RefusalStep({ error, newerCardHref, onRedo, onRetry }: {
     return newerCardHref
       ? <a data-slot="ask-open-newer" href={newerCardHref} className={`mt-1 inline-block text-label ${action}`}>Open newer card</a>
       : <button type="button" data-slot="ask-open-newer" className={`mt-1 text-label ${action}`} onClick={onRetry}>Open newer card</button>
+  }
+  if (step === 'resend') {
+    return onResend ? <button type="button" data-slot="ask-refusal-resend" className={`mt-1 text-label ${action}`} onClick={onResend}>Retry</button> : null
   }
   if (step === 'redo' && onRedo) return <button type="button" data-slot="ask-refusal-redo" className={`mt-1 text-label ${action}`} onClick={onRedo}>Redo review</button>
   if (step === 'retry' || (step === 'redo' && !onRedo)) {
@@ -359,6 +422,9 @@ function AskFormBody({
   rereviewAskId,
   newerCardHref,
   extraActions,
+  oneAtATime = false,
+  staleDrafts,
+  askingTask,
   transition,
   draftsUpdatedState,
   onDraftsChanged,
@@ -404,15 +470,19 @@ function AskFormBody({
   const draftSelection = readAskDraftSelection(ownerId, ask, preview, draftVersionKey, transition)
   const { decisions, update: updateDecisions } = useReviewDraftDecisions(review ? preview : undefined, initialEdits, draftSelection.reset)
   const [localSkips, setLocalSkips] = useState<readonly string[]>()
-  const skipped = localSkips ?? (prior
+  // Comments the last publish found stale start unticked: posting them again would be refused (#2818).
+  const staleIds = review && staleDrafts?.items.length ? (preview?.items ?? []).flatMap((item, index) =>
+    item.file && item.line && staleDrafts.items.includes(`${item.file}:${item.line}`) && itemIds[index] ? [itemIds[index]] : []) : []
+  const skipped = localSkips ?? [...new Set([...(prior
     ? [...itemIds.filter((id) => !prior.kept.includes(id)), ...(prior.body === 'skip' ? [REVIEW_BODY_DRAFT] : [])]
-    : draftSelection.skipped)
+    : draftSelection.skipped), ...staleIds])]
   useEffect(() => {
     if (review && !initialReviewAnswer) rememberAskDraftTarget(ownerId, ask, preview, draftVersionKey, transition)
   }, [review, initialReviewAnswer, ownerId, ask, preview, draftVersionKey, transition])
   const priorThreads = initialReviewAnswer ? parseReviewThreadSelection(initialReviewAnswer) : undefined
   const earlier = useReviewThreads(review ? preview : undefined, initialReviewAnswer ? { prior: priorThreads ?? undefined } : undefined)
   const kept = new Set(itemIds.filter((id) => {
+    if (!localSkips && staleIds.includes(id)) return false
     const decision = decisions.get(id)
     return decision ? decision.status === 'accepted' : !skipped.includes(id)
   }))
@@ -485,14 +555,18 @@ function AskFormBody({
   const current = Math.max(0, versions.findIndex((entry) => previewFingerprint(entry) === fingerprint))
   const [viewing, setViewing] = useState<number | undefined>(undefined)
   const older = viewing !== undefined && viewing !== current ? versions[viewing] : undefined
-  const sendRereview = () => {
+  const sendRereview = (staleComments?: readonly string[]) => {
     if (older || rereviewSending) return
     const askId = rereviewAskId ?? revise?.askId ?? ask.id
-    const send = revise?.send ?? ((text: string) => continueFromReviewReport(preview, text))
+    const send = staleDrafts?.onRevise
+      ? () => staleDrafts.onRevise!()
+      : revise?.send ?? ((text: string) => continueFromReviewReport(preview, text))
     setRereviewSending(true)
     setRereviewError(undefined)
-    void send(rereviewRequest({ askId }))
+    void send(rereviewRequest({ askId, ...(staleComments ? { staleComments } : {}) }))
       .then(() => {
+        // A goal card's Revise is tracked on its receipt: the card stays in the stack, working (item-c419f8).
+        if (staleDrafts?.onRevise) return
         const keys = [...new Set([inboxQuestionKey, ...(inboxKeys ?? [])].filter((value): value is string => Boolean(value)))]
         writeRereviewMark(key, {
           at: new Date().toISOString(), from: fingerprint ?? '', askId, state: 'inflight', keys,
@@ -606,6 +680,7 @@ function AskFormBody({
             </section>
           ) : undefined}
           revise={publish && revise ? { notes, onNote: (id, text) => setNotes((prev) => ({ ...prev, [id]: text })), onSend: sendRevise, sending: reviseSending } : undefined}
+          stale={review && staleDrafts?.items.length ? staleDrafts : undefined}
         />
       )
       : null
@@ -613,6 +688,8 @@ function AskFormBody({
     <PlacedStatus fallback={(line) => (framed && publish ? null : <div className={phone && !publish ? 'mt-3' : 'mb-2.5'}>{line}</div>)}>{status}</PlacedStatus>
   )
   const [publishError, setPublishError] = useState<string>()
+  // The answer the shown error refused: Retry resends exactly it, never a selection made since.
+  const [refusedText, setRefusedText] = useState<string>()
   const [posting, setPosting] = useState(false)
   // State alone is one render too late: a double tap posted twice.
   const postingLock = useRef(false)
@@ -639,6 +716,7 @@ function AskFormBody({
           void queryClient.invalidateQueries()
         }
         setPublishError(error)
+        setRefusedText(text)
       })
       .finally(() => {
         if (review || viaReceipt) {
@@ -648,6 +726,9 @@ function AskFormBody({
       })
   }
   const reviewRefusal = review && !reviewSubmit ? reviewPublishRefusal : undefined
+  const declineText = questions[0] ? `${questions[0].header}: ${DONT_POST_ANSWER}` : undefined
+  const resend = refusedText && (refusedText === postText || refusedText === declineText)
+    ? () => submitPublication(refusedText) : undefined
   const fixed = publish && preview && !reviewRefusal ? (
     <PublishActions
       review={review}
@@ -661,8 +742,9 @@ function AskFormBody({
       disabled={posting || (!(reviewSubmit && (review || reviewState)) && (delivery.isPending || blocked)) || Boolean(older)}
       posting={posting}
       onPost={() => submitPublication(postText)}
-      onDecline={() => submitPublication(`${questions[0]!.header}: ${DONT_POST_ANSWER}`)}
-      onRereview={review ? sendRereview : undefined}
+      onDecline={() => submitPublication(declineText)}
+      onRereview={review ? () => sendRereview() : undefined}
+      onReviseStale={review && staleDrafts?.items.length ? () => sendRereview(staleDrafts.items) : undefined}
       rereviewBusy={rereviewSending || rereviewMark?.state === 'inflight'}
       rereviewDisabled={rereviewSending || rereviewMark?.state === 'inflight' || Boolean(older)}
       extra={extraActions}
@@ -672,11 +754,55 @@ function AskFormBody({
   const answerOf = (index: number) => selections[index] ?? EMPTY_ANSWER
   const answered = (index: number) => isAnswered(answerOf(index))
   const allAnswered = questions.every((_, index) => answered(index))
+  // One question at a time: a pick moves on to the next unanswered one; Back returns.
+  const stepped = oneAtATime && !publish && questions.length > 1
+  const [stepAt, setStep] = useState(() => Math.max(0, questions.findIndex((_, index) => !isAnswered(selections[index] ?? EMPTY_ANSWER))))
+  const step = Math.min(stepAt, questions.length - 1)
+  const nextUnanswered = (from: number, picks: AskSelections) => {
+    const after = questions.findIndex((_, index) => index > from && !isAnswered(picks[index] ?? EMPTY_ANSWER))
+    return after >= 0 ? after : questions.findIndex((_, index) => !isAnswered(picks[index] ?? EMPTY_ANSWER))
+  }
   // Named only once the user has started answering: a fresh card listing every header would be
   // noise, but a half-answered one is exactly where a missed question hides off-screen.
   const unanswered = questions.some((_, index) => answered(index))
     ? questions.filter((_, index) => !answered(index)).map((q) => q.header)
     : []
+
+  const changeAnswer = (index: number, next: AskQuestionAnswer) => {
+    if (blocked) return
+    setQuestion(index, next)
+    // A pick (not typing in Other…) on a single-select question moves on.
+    const picked = (next.labels.length > 0 || next.moreInfo === true) && !next.other && questions[index]?.multiSelect !== true
+    if (stepped && picked) {
+      const following = nextUnanswered(index, { ...selections, [index]: next })
+      if (following >= 0) setStep(following)
+    }
+  }
+
+  // The asset the card asks about, beside it (design question-card-asset-link, Variant A). The pane
+  // follows the question on screen; its picks are the card's own.
+  const [peek, setPeek] = useState<{ index: number; anchor?: string | undefined }>()
+  const paneIndex = stepped ? step : peek?.index ?? 0
+  // Guessing an unnamed asset is the new view's; Classic cards show only what they name (#2924 review).
+  const { hash, pathname } = useLocation()
+  const inferAsset = useInNewViewShell() || isNewViewPathname(pathname)
+  const paneTarget = useAskAssetTarget(ask, paneIndex, askingTask, { enabled: peek !== undefined && !publish, infer: inferAsset })
+  const paneQuestion = questions[paneIndex]
+  const closePeek = useCallback(() => setPeek(undefined), [])
+  const pickFromPane = (label: string, view: string | undefined) => {
+    if (!paneQuestion || blocked) return
+    const next = nextPick(paneQuestion, answerOf(paneIndex), label)
+    if (oneTap && paneQuestion.multiSelect !== true) {
+      setPeek(undefined)
+      void answer(withKept(formatAnswer(paneQuestion, next), [next]))
+      return
+    }
+    if (view) setPeek({ index: paneIndex, anchor: view })
+    changeAnswer(paneIndex, next)
+  }
+  const assetIndexOf = (index: number) => ask.assets?.length ? (questions[index]?.asset ?? 1) : 0
+  // One row per card; a later question shows its own only when it points at another asset.
+  const showsAssetRow = (index: number) => !publish && (stepped || index === 0 || (Boolean(ask.assets?.length) && assetIndexOf(index) !== assetIndexOf(index - 1)))
 
   const sendAll = () =>
     void answer(withKept(
@@ -696,7 +822,6 @@ function AskFormBody({
     card.current?.querySelector<HTMLElement>('[data-slot="ask-preview"] [role="group"] input[type="checkbox"]:not(:disabled)')?.focus()
     setFocusSelections(false)
   }, [focusSelections])
-  const { hash } = useLocation()
   useEffect(() => {
     if ((hash !== '#ask' && hash !== `#ask-${encodeURIComponent(ask.id)}`) || !card.current) return
     revealAskCard(card.current)
@@ -746,18 +871,27 @@ function AskFormBody({
       />
       {ask.preview && (publish || !phone) ? reviseLine : null}
       {ask.preview && !publish && !phone ? previewBlock : null}
+      {stepped ? (
+        <div data-slot="ask-step" className="mb-2 flex items-center gap-2 text-meta text-muted-foreground">
+          <span aria-live="polite">Question {step + 1} of {questions.length}</span>
+          {step > 0 ? (
+            <button type="button" data-slot="ask-step-back" className="underline-offset-2 hover:text-foreground hover:underline" onClick={() => setStep(step - 1)}>Back</button>
+          ) : null}
+        </div>
+      ) : null}
       <div className="flex flex-col gap-4">
-        {questions.map((question, index) => (
+        {questions.map((question, index) => stepped && index !== step ? null : (
           <AskQuestionBlock
             key={question.id ?? index}
             question={question}
             disabled={delivery.isPending || blocked}
             oneTap={oneTap}
-            {...(publish ? { fixed: null, extrasBelow: true } : {})}
+            {...(publish ? { fixed: null, extrasBelow: true, prChip: publishPrChip(preview, question.question) } : {})}
             answer={answerOf(index)}
-            onChange={(answer) => {
-              if (!blocked) setQuestion(index, answer)
-            }}
+            assetRow={showsAssetRow(index) ? <QuestionAssetRow ask={ask} index={index} askingTask={askingTask} infer={inferAsset} onLook={() => setPeek({ index })} /> : undefined}
+            onView={publish || !declaredAsset(ask, index, askingTask) ? undefined : (view) => setPeek({ index, anchor: view })}
+            viewing={peek && paneIndex === index ? peek.anchor : undefined}
+            onChange={(answer) => changeAnswer(index, answer)}
             onSubmit={(value) => {
               if (!blocked && isAnswered(value)) void answer(withKept(formatAnswer(question, value), [value]))
             }}
@@ -773,6 +907,20 @@ function AskFormBody({
       ) : (
         // Wraps as a whole under the button on a phone rather than as a ragged column beside it.
         <div className="mt-3 flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
+          {stepped && !allAnswered ? (
+            <Button
+              size="sm"
+              data-slot="ask-step-next"
+              disabled={delivery.isPending || blocked || !answered(step)}
+              className="pointer-coarse:min-h-11 disabled:bg-muted disabled:text-muted-foreground disabled:opacity-100 disabled:shadow-[inset_0_0_0_1px_var(--border)]"
+              onClick={() => {
+                const next = nextUnanswered(step, selections)
+                if (next >= 0) setStep(next)
+              }}
+            >
+              Next
+            </Button>
+          ) : (
           <Button
             size="sm"
             disabled={delivery.isPending || blocked || !allAnswered}
@@ -782,6 +930,7 @@ function AskFormBody({
           >
             {resuming ? 'Send answer & reopen' : 'Send answer'}
           </Button>
+          )}
           {/* The slot names the resume state, so a selector for it can never match the ordinary
               "pick one or more" hint a live run shows. */}
           <span
@@ -790,13 +939,13 @@ function AskFormBody({
           >
             {resuming
               ? 'the session has ended — sending reopens it'
-              : `${questions.length > 1 ? 'answer each question' : 'pick one or more'}${composerBelow ? ' — or type a reply below' : ''}`}
+              : `${stepped ? (allAnswered ? 'every question answered' : 'pick an answer') : questions.length > 1 ? 'answer each question' : 'pick one or more'}${composerBelow ? ' — or type a reply below' : ''}`}
           </span>
         </div>
       )}
       {/* Send stays disabled until every question has a pick; say which ones lack it, since a
           long card scrolls its earlier questions out of sight (#1247). */}
-      {!oneTap && unanswered.length > 0 ? (
+      {!oneTap && !stepped && unanswered.length > 0 ? (
         <p data-slot="ask-unanswered" className="mt-2 text-meta text-muted-foreground">
           unanswered: {unanswered.join(', ')}
         </p>
@@ -854,13 +1003,15 @@ function AskFormBody({
               newerCardHref={newerCardHref}
               onRedo={reviewState && !older ? () => { setPublishError(undefined); sendRereview() } : undefined}
               onRetry={() => { setPublishError(undefined); void queryClient.invalidateQueries() }}
+              onResend={resend}
             />
           ) : null}
           {rereviewFailed ? <p role="alert" data-slot="ask-rereview-error" className="mt-2 text-label text-danger">{rereviewFailed}</p> : null}
         </div>
       ) : null}
       {extraActions && !fixed ? <div data-slot="ask-extra-actions" className="mt-3 flex flex-wrap items-center gap-2">{extraActions}</div> : null}
-      {publish && questions[0] ? (
+      {/* A review card's reply field and Revise already answer in words and ask for more (#2818). */}
+      {publish && !review && questions[0] ? (
         <div className="mt-1 flex flex-col gap-2">
           <QuestionExtras
             question={questions[0]}
@@ -874,6 +1025,20 @@ function AskFormBody({
       ) : null}
       {ask.preview && !publish && phone ? previewBlock : null}
       {ask.preview && !publish && phone ? reviseLine : null}
+      {peek && paneTarget?.kind === 'asset' && paneQuestion ? (
+        <AskAssetPane
+          target={paneTarget}
+          anchor={peek.index === paneIndex ? peek.anchor : undefined}
+          phone={phone}
+          step={stepped || questions.length > 1 ? `Question ${paneIndex + 1} of ${questions.length}` : undefined}
+          header={paneQuestion.header}
+          options={paneQuestion.options.map((option) => ({ label: option.label, selected: answerOf(paneIndex).labels.includes(option.label), view: option.view }))}
+          disabled={delivery.isPending || blocked}
+          onPick={pickFromPane}
+          onClose={closePeek}
+          cardRef={card}
+        />
+      ) : null}
       {delivery.blockedBy === 'provider' ? (
         <div data-slot="ask-provider-gate" className="mt-3 flex flex-wrap items-center gap-1.5 text-label text-muted-foreground">
           <span>{delivery.reason}</span>
@@ -904,11 +1069,21 @@ function AskQuestionBlock({
   oneTap,
   fixed,
   extrasBelow = false,
+  prChip,
   answer,
+  assetRow,
+  onView,
+  viewing,
   onChange,
   onSubmit,
 }: {
   question: UiAskQuestion
+  /** The asset row under the question text (design question-card-asset-link, Variant A). */
+  assetRow?: ReactNode
+  /** Opens the card's asset at an option's `view`; absent when the card names no asset. */
+  onView?: ((view: string) => void) | undefined
+  /** The option view the pane shows now. */
+  viewing?: string | undefined
   disabled: boolean
   /** The card's only question, single-select: a final pick sends at once. */
   oneTap: boolean
@@ -916,6 +1091,8 @@ function AskQuestionBlock({
   fixed?: ReactNode
   /** Other… and Need more info sit at the card's end, by the reply input, not above the drafts. */
   extrasBelow?: boolean
+  /** A publishing card's link to its pull request, in place of the header chip. */
+  prChip?: ReactNode
   answer: AskQuestionAnswer
   onChange: (answer: AskQuestionAnswer) => void
   onSubmit: (answer: AskQuestionAnswer) => void
@@ -926,36 +1103,34 @@ function AskQuestionBlock({
   const questionId = useId()
   // A pick that settles the question: sent at once on a one-tap card, held otherwise.
   const settle = (next: AskQuestionAnswer) => (oneTap ? onSubmit(next) : onChange(next))
-  const otherOpen = answer.other !== undefined
 
   const pick = (label: string) => {
-    if (!multiSelect) {
-      settle({ labels: [label] })
-      return
-    }
-    const labels = answer.labels.includes(label)
-      ? answer.labels.filter((l) => l !== label)
-      : [...answer.labels, label]
-    onChange({ labels, ...(otherOpen ? { other: answer.other } : {}) })
+    const next = nextPick(question, answer, label)
+    if (!multiSelect) settle(next)
+    else onChange(next)
   }
 
   return (
     <div role="group" aria-labelledby={questionId}>
-      <div className="mb-0.5 flex items-center gap-2">
+      {fixed !== undefined && !multiSelect && !prChip ? null : <div className="mb-0.5 flex items-center gap-2">
         {/* A quiet chip in sentence case: the question leads, not its label (item-86672d). */}
-        <span data-slot="ask-header" className="min-w-0 truncate rounded-full bg-muted px-2 py-0.5 text-micro font-medium text-muted-foreground">
-          {text.render(question.header, 'option')}
-        </span>
+        {/* A publishing card's header only repeats its question; its pull request is what to reach (#2818). */}
+        {fixed !== undefined ? prChip : (
+          <span data-slot="ask-header" className="min-w-0 truncate rounded-full bg-muted px-2 py-0.5 text-micro font-medium text-muted-foreground">
+            {text.render(question.header, 'option')}
+          </span>
+        )}
         {multiSelect ? (
           <span aria-hidden="true" className="ml-auto text-micro text-soft-foreground">select all that apply</span>
         ) : null}
-      </div>
+      </div>}
       {/* A workflow writes its gate text with line breaks, and they carry meaning (#2477). */}
       <p id={questionId} data-slot="ask-question" className="mb-2.5 min-w-0 max-w-full overflow-x-hidden wrap-anywhere break-words whitespace-pre-wrap text-body font-semibold text-foreground">
         {text.render(body.main)}
         {multiSelect ? <span className="sr-only"> (select all that apply)</span> : null}
       </p>
       {body.details !== undefined ? <QuestionDetails className="mb-2.5">{text.render(body.details)}</QuestionDetails> : null}
+      {assetRow}
       <div className="flex flex-col gap-2">
         {fixed !== undefined ? fixed : question.options.map((option) => (
           <AskChoice
@@ -966,6 +1141,7 @@ function AskQuestionBlock({
             selected={answer.labels.includes(option.label)}
             disabled={disabled}
             onClick={() => pick(option.label)}
+            {...(onView && option.view ? { onView: () => onView(option.view!), viewing: viewing === option.view } : {})}
           />
         ))}
         {extrasBelow ? null : <QuestionExtras question={question} disabled={disabled} oneTap={oneTap} answer={answer} onChange={onChange} onSubmit={onSubmit} />}
@@ -1072,7 +1248,7 @@ const REVIEW_STATES: ReadonlyArray<{ value: QuestionReviewState; label: string }
   { value: 'request-changes', label: 'Request changes' },
 ]
 
-function PublishActions({ review, reviewState, state, onState, keptCount, body, total, threadCount, disabled, posting, onPost, onDecline, onRereview, rereviewBusy, rereviewDisabled, extra }: {
+function PublishActions({ review, reviewState, state, onState, keptCount, body, total, threadCount, disabled, posting, onPost, onDecline, onRereview, onReviseStale, rereviewBusy, rereviewDisabled, extra }: {
   review: boolean
   reviewState: boolean
   state: QuestionReviewState
@@ -1087,6 +1263,8 @@ function PublishActions({ review, reviewState, state, onState, keptCount, body, 
   onPost: () => void
   onDecline: () => void
   onRereview?: (() => void) | undefined
+  /** Stale comments: "Revise comments for the new changes" leads, posting drops to a secondary action. */
+  onReviseStale?: (() => void) | undefined
   rereviewBusy?: boolean
   rereviewDisabled?: boolean
   extra?: ReactNode
@@ -1111,6 +1289,7 @@ function PublishActions({ review, reviewState, state, onState, keptCount, body, 
       disabled={disabled || !postable}
       aria-busy={posting || undefined}
       aria-describedby={review && !postable ? hintId : undefined}
+      variant={onReviseStale ? 'outline' : undefined}
       className={cn(
         // Never squeezed: its own full row on a phone, its natural width beside the quiet actions on desktop.
         'pointer-coarse:min-h-11 min-w-0 max-w-full shrink-0 max-md:w-full max-md:justify-center disabled:bg-muted disabled:text-muted-foreground disabled:opacity-100 disabled:shadow-[inset_0_0_0_1px_var(--border)]',
@@ -1135,7 +1314,20 @@ function PublishActions({ review, reviewState, state, onState, keptCount, body, 
       {review ? 'Discard' : 'Don’t post'}
     </Button>
   )
-  const rereview = review ? (
+  const reviseStale = onReviseStale ? (
+    <Button
+      type="button"
+      size="sm"
+      data-slot="ask-revise-stale"
+      disabled={rereviewDisabled}
+      aria-busy={rereviewBusy || undefined}
+      className="pointer-coarse:min-h-11 h-auto min-h-8 min-w-0 max-w-full shrink-0 px-3.5 py-1.5 max-md:w-full max-md:justify-center max-md:whitespace-normal"
+      onClick={onReviseStale}
+    >
+      {rereviewBusy ? 'Revising the comments…' : 'Revise comments for the new changes'}
+    </Button>
+  ) : null
+  const rereview = review && !onReviseStale ? (
     <Button
       type="button"
       size="sm"
@@ -1194,6 +1386,7 @@ function PublishActions({ review, reviewState, state, onState, keptCount, body, 
         <>
           {/* One action bar: the primary first, the quiet ones together after it (Skip never alone on a line). */}
           <div data-slot="ask-publish-buttons" className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5">
+            {reviseStale}
             {primary}
             <div data-slot="ask-publish-secondary" className="flex min-w-0 flex-wrap items-center gap-1 max-md:w-full max-md:justify-center">
               {decline}
@@ -1201,7 +1394,7 @@ function PublishActions({ review, reviewState, state, onState, keptCount, body, 
               {extra}
             </div>
           </div>
-          {postable ? null : <p id={hintId} className="text-meta text-muted-foreground">Select the review summary or a comment to submit this review.</p>}
+          {postable || onReviseStale ? null : <p id={hintId} className="text-meta text-muted-foreground">Select the review summary or a comment to submit this review.</p>}
         </>
       ) : (
         <div data-slot="ask-publish-buttons" className="flex flex-wrap items-center gap-2 max-md:flex-col max-md:items-stretch">
@@ -1226,6 +1419,8 @@ function AskChoice({
   selected,
   disabled,
   onClick,
+  onView,
+  viewing = false,
 }: {
   label: string
   description?: string
@@ -1233,6 +1428,9 @@ function AskChoice({
   selected: boolean
   disabled: boolean
   onClick: () => void
+  /** Shows the option's place in the card's asset (its `view`). */
+  onView?: () => void
+  viewing?: boolean
 }) {
   const text = useContext(AskTextContext)
   const descriptionId = useId()
@@ -1263,7 +1461,8 @@ function AskChoice({
   )
   // A chip is a link of its own, and a link inside a button is neither: the button lies over the
   // whole option and the chips sit above it, so a click on a chip opens it and anywhere else picks.
-  if (text.interactive(label) || (description !== undefined && text.interactive(description))) {
+  // View is a button of its own beside the pick, so the option takes the overlay shape below.
+  if (onView || text.interactive(label) || (description !== undefined && text.interactive(description))) {
     return (
       <div
         data-slot="ask-choice"
@@ -1283,7 +1482,24 @@ function AskChoice({
           onClick={onClick}
           className="absolute inset-0 rounded-md outline-none"
         />
-        {content}
+        {onView ? (
+          <span className="flex min-w-0 items-start gap-2">
+            <span className="flex min-w-0 flex-1 flex-col gap-0.5">{content}</span>
+            <button
+              type="button"
+              data-slot="ask-choice-view"
+              aria-label={`View ${text.plain(label)}`}
+              aria-pressed={viewing}
+              onClick={onView}
+              className={cn(
+                'relative z-10 -my-0.5 shrink-0 rounded-md border px-2 py-0.5 text-label outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 pointer-coarse:min-h-11 pointer-coarse:text-info',
+                viewing ? 'border-info/40 text-info' : 'border-transparent text-soft-foreground hover:border-info/40 hover:text-info',
+              )}
+            >
+              View
+            </button>
+          </span>
+        ) : content}
       </div>
     )
   }

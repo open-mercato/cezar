@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { deriveTaskState, type GoalRoutineItem, type ManagerMessage, type RoutineFollowUp } from '@open-mercato/cezar-contract';
+import { CHANGE_PATH, changeUrlNumber, deriveTaskState, isOffPark, type GoalRoutineItem, type ManagerMessage, type RoutineFollowUp } from '@open-mercato/cezar-contract';
 import { answeredPark } from '../runs/task-asks.ts';
 import type { MatchedRoutineRun } from './goal-routine-checklist.ts';
 
@@ -22,9 +22,12 @@ export type FollowUpQuestionState = {
 };
 type Dismissal = { prs: ReadonlySet<number>; at: number };
 
+const NAMED_PR = new RegExp(String.raw`\[\[pr:[^\]/]+\/(\d+)\]\]|${CHANGE_PATH}(\d+)|#(\d+)\b`, 'g');
+const WORK_PR = new RegExp(String.raw`\[\[pr:[^\]/]+\/(\d+)\]\]|${CHANGE_PATH}(\d+)|\b(?:PR|pull request)\s*#?(\d+)\b`, 'gi');
+
 /** PR numbers a card's question names: `[[pr:owner/N]]`, a pull URL or `#N`. */
 function namedPrs(text: string): Set<number> {
-  return new Set([...text.matchAll(/\[\[pr:[^\]/]+\/(\d+)\]\]|\/pull\/(\d+)|#(\d+)\b/g)]
+  return new Set([...text.matchAll(NAMED_PR)]
     .map((match) => Number(match[1] ?? match[2] ?? match[3])));
 }
 
@@ -45,16 +48,11 @@ export function dismissedPrs(questions: readonly { header?: string; question: st
   return out;
 }
 
-function prNumberOf(url: string | undefined): number | undefined {
-  const match = url ? /\/pull\/(\d+)/.exec(url) : null;
-  return match ? Number(match[1]) : undefined;
-}
-
 /** A parked run's reply row names what it waits on, never just "the routine task" (item-226b11). */
 function replyTitle(run: Match['run'], subject: Match['subject']): string {
   const asked = run.attentionRequest?.questions[0]?.question.trim();
   if (asked && !run.asks?.some((ask) => ask.requestId === run.attentionRequest!.requestId && ask.closed)) return asked.slice(0, 200);
-  const number = subject?.kind === 'pr' ? subject.number : run.prNumber ?? prNumberOf(run.referencedPullRequestUrl);
+  const number = subject?.kind === 'pr' ? subject.number : run.prNumber ?? changeUrlNumber(run.referencedPullRequestUrl);
   if (number !== undefined) return `Reply to the task on PR ${number}`;
   if (subject?.kind === 'issue') return `Reply to the task on ${subject.label}`;
   return `Reply to the task “${(run.title ?? run.task ?? 'routine task').trim().slice(0, 120)}”`;
@@ -62,6 +60,18 @@ function replyTitle(run: Match['run'], subject: Match['subject']): string {
 
 function itemId(routineId: string | undefined, ...parts: string[]) {
   return `routine:follow-up:${createHash('sha256').update(JSON.stringify([routineId, ...parts])).digest('hex')}`;
+}
+
+/** Same verb on the same referenced PRs: one row however a later pass rewords or re-keys it. Briefs keep their own keys.
+ * A bare `#N` may be an issue, so only `PR N` / `pull request #N`, `[[pr:…]]`, `/pull/N` and the url count. */
+function workSignature(routine: string, entry: Extract<RoutineFollowUp, { state: 'action' }>): string | undefined {
+  if (entry.snapshot) return undefined;
+  const numbers = new Set([...entry.title.matchAll(WORK_PR)]
+    .map((match) => Number(match[1] ?? match[2] ?? match[3])));
+  const url = changeUrlNumber(entry.url);
+  if (url !== undefined) numbers.add(url);
+  const verb = /^\s*([a-z]+)/i.exec(entry.title)?.[1]?.toLowerCase();
+  return numbers.size && verb ? JSON.stringify([routine, verb, [...numbers].sort((a, b) => a - b)]) : undefined;
 }
 
 function questionTitle(questions: readonly { question: string }[]) {
@@ -107,14 +117,36 @@ export function projectRoutineFollowUps(
   // A brief re-lists every open item: one its routine's newest snapshot leaves out drops off (item-ebb93d).
   const snapshots = new Map<string, number>();
   const listed = new Map<string, { routine: string; launch: number }>();
-  const declared = (origin: Origin, launch: string, at: string, source: string, entries: readonly RoutineFollowUp[] | undefined) => {
+  // A job pass re-lists its open work, so its newest pass replaces the older ones' actions.
+  const jobPasses = new Map<string, number>();
+  const jobListed = new Map<string, { routine: string; launch: number }>();
+  // A task run's own actions are not the job's to re-list: only its resolve, PR end or a dismissal settles them.
+  const taskDeclared = new Set<string>();
+  const signatures = new Map<string, Set<string>>();
+  const keyIds = new Map<string, string>();
+  const declared = (origin: Origin, launch: string, at: string, source: string, entries: readonly RoutineFollowUp[] | undefined, job = false) => {
     const routine = origin.routineId ?? '';
     const launchTime = Date.parse(launch);
+    // Two keys in one pass are two items: a key reuses an earlier row only when this pass has not claimed it.
+    const claimed = new Set((entries ?? []).flatMap((entry) => keyIds.get(itemId(origin.routineId, 'declared', entry.key)) ?? []));
     for (const entry of entries ?? []) {
-      const id = itemId(origin.routineId, 'declared', entry.key);
+      const keyId = itemId(origin.routineId, 'declared', entry.key);
+      const signature = entry.state === 'action' ? workSignature(routine, entry) : undefined;
+      // Only an unambiguous earlier row is reused: two rows sharing a signature never trade ids.
+      const earlier = signature ? signatures.get(signature) : undefined;
+      const alias = earlier?.size === 1 ? earlier.values().next().value : undefined;
+      const id = keyIds.get(keyId) ?? (alias && !claimed.has(alias) ? alias : keyId);
+      keyIds.set(keyId, id);
+      claimed.add(id);
+      if (signature) signatures.set(signature, new Set([...signatures.get(signature) ?? [], id]));
+      if (job && entry.state === 'action' && (jobListed.get(id)?.launch ?? -Infinity) <= launchTime) jobListed.set(id, { routine, launch: launchTime });
+      if (!job && entry.state === 'action') taskDeclared.add(id);
       const detail = { ...origin, id, evidence: entry.evidence, ...(entry.url ? { resultUrl: entry.url } : {}) };
       if (entry.state === 'action') {
-        declaredAt.set(id, { key: entry.key, ...(entry.url ? { url: entry.url } : {}), at: Date.parse(at) });
+        // Rows merged across keys keep the newest declaration time and any url, whatever the iteration order.
+        const previous = declaredAt.get(id);
+        const url = entry.url ?? previous?.url;
+        declaredAt.set(id, { keys: [...new Set([...previous?.keys ?? [], entry.key])], ...(url ? { url } : {}), at: Math.max(previous?.at ?? -Infinity, Date.parse(at)) });
         add(launch, at, source, {
           ...detail, title: entry.title, state: 'open',
           ...(entry.due ? { due: entry.due } : {}),
@@ -128,11 +160,14 @@ export function projectRoutineFollowUps(
       } else add(launch, at, source, { ...detail, title: '', state: 'done', doneAt: at }, true);
     }
   };
-  const declaredAt = new Map<string, { key: string; url?: string; at: number }>();
+  const declaredAt = new Map<string, { keys: string[]; url?: string; at: number }>();
   const dismissals: Dismissal[] = [];
   const droppedFromSnapshot = (item: GoalRoutineItem) => {
+    if (item.state === 'done') return false;
     const seen = listed.get(item.id);
-    return item.state !== 'done' && seen !== undefined && seen.launch < (snapshots.get(seen.routine) ?? -Infinity);
+    const pass = taskDeclared.has(item.id) ? undefined : jobListed.get(item.id);
+    return (seen !== undefined && seen.launch < (snapshots.get(seen.routine) ?? -Infinity)) ||
+      (pass !== undefined && pass.launch < (jobPasses.get(pass.routine) ?? -Infinity));
   };
 
   for (const { message, routineId, name } of jobs) {
@@ -149,7 +184,10 @@ export function projectRoutineFollowUps(
       add(message.at, message.at, message.id, { ...origin, id, title, state: 'failed' });
     } else {
       add(message.at, message.reconnectedAt ?? message.at, message.id, { ...origin, id, title, state: 'done', doneAt: message.reconnectedAt ?? message.at }, true);
-      if (!message.error && message.routineFollowUps) declared(origin, message.at, message.at, message.id, message.routineFollowUps);
+      if (!message.error) {
+        jobPasses.set(routineId, Math.max(jobPasses.get(routineId) ?? -Infinity, Date.parse(message.at)));
+        declared(origin, message.at, message.at, message.id, message.routineFollowUps, true);
+      }
     }
   }
 
@@ -185,7 +223,8 @@ export function projectRoutineFollowUps(
       });
     }
     const waiting = run.awaitingAnswerSince ?? (run.askParked ? run.waitingSince : undefined);
-    if (waiting && !answeredPark(run) && state === 'waiting_on_you' && !run.archived && !prEnded && !run.asks?.some((ask) => !ask.closed)) {
+    // A routine reply row keeps its own read: a turn-end park reads `done` as a task (`isOffPark`).
+    if (waiting && !answeredPark(run) && (state === 'waiting_on_you' || (state === 'done' && isOffPark(run))) && !run.archived && !prEnded && !run.asks?.some((ask) => !ask.closed)) {
       const id = itemId(routineId, 'task-reply', runKey);
       add(requestedAt, waiting, runKey, { ...origin, id, title: replyTitle(run, subject), state: 'awaiting-you', decision: { kind: 'task-reply' } });
     }
@@ -211,8 +250,8 @@ export function projectRoutineFollowUps(
   for (const [id, item] of items) {
     const declared = declaredAt.get(id);
     if (!declared || item.state === 'done') continue;
-    const number = prNumberOf(declared.url);
-    const resolved = questions.resolvedKeys?.get(declared.key);
+    const number = changeUrlNumber(declared.url);
+    const resolved = declared.keys.map((key) => questions.resolvedKeys?.get(key)).filter((at): at is string => at !== undefined).sort().at(-1);
     const settledAt = declared.url && questions.urlEnded?.(declared.url) ? item.doneAt ?? new Date(declared.at).toISOString()
       : resolved && Date.parse(resolved) >= declared.at ? resolved
         : number !== undefined ? dismissals.filter((entry) => entry.at >= declared.at && entry.prs.has(number))

@@ -25,7 +25,7 @@ vi.mock('./new-view-sidebar', () => ({
 const item = (fields: Partial<AttentionItem>): AttentionItem => ({
   key: 'question:m:delivery:msg-1',
   kind: 'question',
-  title: 'Start it in quick tasks?',
+  title: 'Add this to “Search speed”?',
   since: '2026-12-10T10:00:00Z',
   counted: true,
   managerId: 'delivery',
@@ -34,7 +34,7 @@ const item = (fields: Partial<AttentionItem>): AttentionItem => ({
 })
 
 const goalQuestion = item({ goalId: 'ship-checkout' })
-const quickQuestion = item({ key: 'question:m:delivery:msg-2', questionKey: 'm:delivery:msg-2', goalId: 'quick-tasks' })
+const searchQuestion = item({ key: 'question:m:delivery:msg-2', questionKey: 'm:delivery:msg-2', goalId: 'search-speed' })
 const finished = item({ key: 'task:p1:r1', kind: 'task', questionKey: undefined, projectId: 'p1', runId: 'r1', title: 'Fix login' })
 const message = item({ key: 'message:delivery:m9', kind: 'message', questionKey: undefined, title: 'Weekly digest' })
 
@@ -47,16 +47,16 @@ describe('resolveNewViewDeepLink', () => {
       .toBe('/ws/delivery/goals/ship-checkout#decision-msg-1')
   })
 
-  it('(b) a Quick tasks question opens in the Quick tasks goal, on both devices', () => {
-    for (const ctx of [desktop([quickQuestion]), phone([quickQuestion])]) {
-      expect(resolveNewViewDeepLink({ pathname: '/manager/delivery' }, ctx)).toBe('/ws/delivery/goals/quick-tasks#decision-msg-2')
+  it('(b) a question in another goal opens in that goal, on both devices', () => {
+    for (const ctx of [desktop([searchQuestion]), phone([searchQuestion])]) {
+      expect(resolveNewViewDeepLink({ pathname: '/manager/delivery' }, ctx)).toBe('/ws/delivery/goals/search-speed#decision-msg-2')
     }
   })
 
   it('a named decision without a goal finds its goal in the attention list', () => {
-    expect(resolveNewViewDeepLink({ pathname: '/manager/delivery', hash: '#decision-msg-2' }, desktop([quickQuestion])))
-      .toBe('/ws/delivery/goals/quick-tasks#decision-msg-2')
-    expect(resolveNewViewDeepLink({ pathname: '/manager/delivery', hash: '#decision-gone' }, desktop([quickQuestion])))
+    expect(resolveNewViewDeepLink({ pathname: '/manager/delivery', hash: '#decision-msg-2' }, desktop([searchQuestion])))
+      .toBe('/ws/delivery/goals/search-speed#decision-msg-2')
+    expect(resolveNewViewDeepLink({ pathname: '/manager/delivery', hash: '#decision-gone' }, desktop([searchQuestion])))
       .toBe('/ws/delivery/chat#decision-gone')
   })
 
@@ -65,17 +65,17 @@ describe('resolveNewViewDeepLink', () => {
   })
 
   it('(d) no question: the goal it belongs to, else the workspace', () => {
-    expect(resolveNewViewDeepLink({ pathname: '/manager/delivery' }, desktop([message]))).toBe('/ws/delivery')
+    expect(resolveNewViewDeepLink({ pathname: '/manager/delivery' }, desktop([message]))).toBe('/ws/delivery/chat')
     expect(resolveNewViewDeepLink({ pathname: '/manager/delivery' }, desktop([{ ...message, goalId: 'ship-checkout' }])))
       .toBe('/ws/delivery/goals/ship-checkout')
-    expect(resolveNewViewDeepLink({ pathname: '/manager/delivery' }, phone([]))).toBe('/ws/delivery')
+    expect(resolveNewViewDeepLink({ pathname: '/manager/delivery' }, phone([]))).toBe('/ws/delivery/chat')
     expect(resolveNewViewDeepLink({ pathname: '/manager/delivery/goals/ship-checkout' }, desktop())).toBe('/ws/delivery/goals/ship-checkout')
   })
 
   it('ignores another workspace’s and settled items', () => {
     const other = item({ managerId: 'docs', questionKey: 'm:docs:msg-1', goalId: 'g' })
     const settled = { ...goalQuestion, settled: { why: 'work-ended', detail: 'answered elsewhere' } } as AttentionItem
-    expect(resolveNewViewDeepLink({ pathname: '/manager/delivery' }, desktop([other, settled]))).toBe('/ws/delivery')
+    expect(resolveNewViewDeepLink({ pathname: '/manager/delivery' }, desktop([other, settled]))).toBe('/ws/delivery/chat')
   })
 
   it('leaves new-view and shared pages alone', () => {
@@ -92,7 +92,7 @@ describe('desktop For you is hidden (item-fe5429)', () => {
 
   it('never links a desktop deep link to For you', () => {
     for (const pathname of ['/manager', '/manager/now', '/manager/questions', '/manager/approvals', '/manager/delivery']) {
-      expect(resolveNewViewDeepLink({ pathname }, desktop([goalQuestion, quickQuestion, finished, message]))).not.toMatch(/^\/w\/for-you/)
+      expect(resolveNewViewDeepLink({ pathname }, desktop([goalQuestion, searchQuestion, finished, message]))).not.toMatch(/^\/w\/for-you/)
     }
   })
 })
@@ -106,7 +106,7 @@ describe('guard: no Classic manager route while the new view is on', () => {
   const SEARCHES = ['', '?ws=delivery', '?projectId=p1&runId=r1', '?goalId=g1']
 
   it('resolves every Classic manager URL to a new-view page, never to /manager', () => {
-    for (const ctx of [desktop(), phone(), desktop([goalQuestion, quickQuestion, finished, message]), phone([goalQuestion, message])]) {
+    for (const ctx of [desktop(), phone(), desktop([goalQuestion, searchQuestion, finished, message]), phone([goalQuestion, message])]) {
       for (const pathname of CLASSIC) {
         for (const hash of HASHES) {
           for (const search of SEARCHES) {
@@ -146,7 +146,7 @@ describe('guard: no Classic manager route while the new view is on', () => {
         const client = createQueryClient()
         client.setQueryData(workspaceQueryKeys.uiState, { view: 'new' })
         client.setQueryData(['projects'], { bootProject: 'p1', projects: [] })
-        client.setQueryData(attentionKeys.all, { items: [quickQuestion], counts: {}, revision: 'r', overrides: [] })
+        client.setQueryData(attentionKeys.all, { items: [searchQuestion], counts: {}, revision: 'r', overrides: [] })
         render(
           <QueryClientProvider client={client}>
             <MemoryRouter initialEntries={[route]}>
@@ -167,13 +167,13 @@ describe('guard: no Classic manager route while the new view is on', () => {
     })
   }
 
-  it('the notch link lands on the Quick tasks question card', () => {
+  it('the notch link lands on the goal’s question card', () => {
     mocks.compact = false
     localStorage.setItem('cez-view', 'new')
     const client = createQueryClient()
     client.setQueryData(workspaceQueryKeys.uiState, { view: 'new' })
     client.setQueryData(['projects'], { bootProject: 'p1', projects: [] })
-    client.setQueryData(attentionKeys.all, { items: [quickQuestion], counts: {}, revision: 'r', overrides: [] })
+    client.setQueryData(attentionKeys.all, { items: [searchQuestion], counts: {}, revision: 'r', overrides: [] })
     render(
       <QueryClientProvider client={client}>
         <MemoryRouter initialEntries={['/manager/delivery']}>
@@ -183,6 +183,6 @@ describe('guard: no Classic manager route while the new view is on', () => {
         </MemoryRouter>
       </QueryClientProvider>,
     )
-    expect(document.querySelector('[data-slot="route-probe"]')?.textContent).toBe('/ws/delivery/goals/quick-tasks#decision-msg-2')
+    expect(document.querySelector('[data-slot="route-probe"]')?.textContent).toBe('/ws/delivery/goals/search-speed#decision-msg-2')
   })
 })

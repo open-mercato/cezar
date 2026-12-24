@@ -16,28 +16,37 @@ export function GoalCompletionEvidence({ text }: { text: string }) {
 }
 
 export type GoalCompletionReply = {
-  openItems: string[]
+  /** Branches still open (`openGoalBranches`), each named in the warning. */
+  openBranches: string[]
   busy: boolean
+  /** The goal detail is still out: say why the buttons wait. */
+  loading?: boolean
   decide: (input: DecideGoalCompletionInput) => Promise<unknown>
 }
 
-export function GoalCompletionButtons({ openItems, busy, decide }: GoalCompletionReply) {
+/** "2 branches still open: a, b." (spec 2026-12-17-goal-checklist-removal, R5) */
+export function openBranchesText(names: readonly string[]): string {
+  return `${names.length === 1 ? '1 branch' : `${names.length} branches`} still open: ${names.join(', ')}.`
+}
+
+export function GoalCompletionButtons({ openBranches, busy, loading = false, decide }: GoalCompletionReply) {
   const submit = (input: DecideGoalCompletionInput) => {
     void decide(input).catch((error: unknown) =>
       toast(error instanceof Error ? error.message : String(error), { tone: 'danger' }),
     )
   }
   return (
-    <div className="flex flex-wrap items-center gap-2">
-      {openItems.length > 0 ? (
+    <div aria-busy={loading || undefined} data-slot="goal-completion-buttons" className="flex flex-wrap items-center gap-2">
+      {openBranches.length > 0 ? (
         <p className="basis-full text-ui text-muted-foreground" data-slot="goal-completion-warning">
-          {openItems.length === 1 ? '1 checklist item is' : `${openItems.length} checklist items are`} still open.
+          {openBranchesText(openBranches)}
         </p>
       ) : null}
-      <Button size="sm" disabled={busy} onClick={() => submit({ decision: 'approve', ...(openItems.length ? { openChecklistItems: openItems } : {}) })}>
-        {openItems.length ? 'Mark done anyway' : 'Mark done'}
+      <Button size="sm" disabled={busy} onClick={() => submit({ decision: 'approve', ...(openBranches.length ? { openBranches } : {}) })}>
+        {openBranches.length ? 'Mark done anyway' : 'Mark done'}
       </Button>
       <Button size="sm" variant="outline" disabled={busy} onClick={() => submit({ decision: 'reject' })}>Keep open</Button>
+      {loading ? <span data-slot="goal-completion-loading" className="text-meta text-muted-foreground">Loading…</span> : null}
     </div>
   )
 }

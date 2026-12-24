@@ -207,6 +207,8 @@ export class CredentialPublication {
   #managed: readonly string[] = [];
   #values: readonly string[];
   #registeredAmbient = false;
+  /** cezar's own per-run values (the run token): redacted, but no credential a session must guard. */
+  #internal: readonly string[] = [];
   #ambientEnabled: (() => boolean) | undefined;
 
   constructor(hostValues: readonly string[] = [], ambientEnabled?: () => boolean) {
@@ -224,7 +226,14 @@ export class CredentialPublication {
   }
 
   private get values(): readonly string[] {
-    return this.#ambientEnabled?.() === false ? this.#managed : this.#values;
+    const values = this.#ambientEnabled?.() === false ? this.#managed : this.#values;
+    return this.#internal.length ? [...new Set([...values, ...this.#internal])] : values;
+  }
+
+  /** Redact these values without counting them as registered credentials (`hasRegisteredCredentials`). */
+  registerInternal(values: readonly string[]): void {
+    const added = values.filter(Boolean);
+    if (added.length) this.#internal = [...new Set([...this.#internal, ...added])];
   }
 
   register(values: readonly string[]): void {

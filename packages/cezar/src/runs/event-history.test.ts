@@ -47,6 +47,72 @@ afterEach(() => {
   while (dirs.length > 0) rmSync(dirs.pop()!, { recursive: true, force: true });
 });
 
+describe('large single-session runs (#2886)', () => {
+  function singleSessionRun(deltas: number, finalMessage: boolean): string {
+    const events: Array<Partial<RunEvent> & Pick<RunEvent, 'seq' | 'type'>> = [];
+    const push = (event: Partial<RunEvent> & Pick<RunEvent, 'type'>) =>
+      events.push({ ...event, seq: events.length + 1 } as RunEvent);
+    for (let d = 0; d < deltas; d += 1) {
+      if (d % 3 === 0) push({ type: 'item.started', item: { id: `reasoning-${d}`, kind: 'reasoning' } });
+      push({ type: 'text', text: 'checking the current state   \n\tCEZ:DONE probe   \t'.repeat(20) + ` delta-${d}` });
+      for (let t = 0; t < 4; t += 1) {
+        push({ type: 'tool-call', id: `call-${d}-${t}`, args: 'x'.repeat(1400) });
+        push({ type: 'tool-result', toolCallId: `call-${d}-${t}`, output: 'ok'.repeat(700) });
+      }
+    }
+    if (finalMessage) push({ type: 'item.completed', item: { id: 'final', kind: 'message', text: 'matches no delta' } });
+    return fixture(events);
+  }
+
+  // The unfixed reader needs ~10 s at 100 deltas and several times that here.
+  it('reads the newest page of a ~1400-event run whose v2 message matches no delta in under 3 s', async () => {
+    const file = singleSessionRun(150, true);
+    const started = performance.now();
+    const page = await readRunHistoryPage(file);
+    expect(performance.now() - started).toBeLessThan(3_000);
+    expect(page.itemCount).toBe(100);
+    expect(page.hasOlder).toBe(true);
+  }, 240_000);
+
+  it('does not refold a marker-less run after every chunk', async () => {
+    const file = singleSessionRun(150, false);
+    expect(statSync(file).size).toBeGreaterThan(20 * 64 * 1024);
+    // Every per-chunk fold starts with a reversed copy of the window.
+    const reverse = vi.spyOn(Array.prototype, 'reverse');
+    try {
+      await readRunHistoryPage(file);
+      expect(reverse.mock.calls.length).toBeLessThan(5);
+    } finally {
+      reverse.mockRestore();
+    }
+  });
+
+  // Expected values are the output of the pre-#2886 implementation.
+  it.each<[string, string[], string[], number[]]>([
+    ['a message split over deltas', ['Hel', 'lo wor', 'ld'], ['Hello world'], []],
+    ['an unmatched delta before a match', ['noise', 'Hel', 'lo'], ['Hello'], [1]],
+    ['deltas after the match', ['Hello', 'tail'], ['Hello'], [2]],
+    ['two messages matched by their join', ['one t', 'wo'], ['one ', 'two'], []],
+    ['a trailing DONE split over deltas', ['All good\n\nCEZ:', 'DONE\n'], ['All good'], []],
+    ['a trailing MONITORING', ['Wait', 'ing\nCEZ:MONITORING'], ['Waiting'], []],
+    ['a trailing ASK payload', ['Pick one\nCEZ:ASK {"a":', '{"b":1}}'], ['Pick one'], []],
+    ['an unclosed ASK payload', ['Pick one\nCEZ:ASK {"a":'], ['Pick one'], [1]],
+    ['marker lines split over deltas', ['Opened\nCEZ:PR=', '12\nCEZ:TITLE=fixing it\nMore'], ['Opened\nMore'], []],
+    ['a marker-like line with a tail', ['CEZ:PR=12x'], ['other'], [1]],
+    ['whitespace differences', ['a \n b', '\tc'], ['abc'], []],
+    ['no delta matching', ['x', 'y', 'z'], ['something else'], [1, 2, 3]],
+  ])('keeps the v1/v2 text dedup for %s', (_name, deltas, messages, unmatched) => {
+    const events: RunEvent[] = [
+      ...deltas.map((text, index) => ({ seq: index + 1, ts: 'x', type: 'text', text })),
+      ...messages.map((text, index) => ({
+        seq: 100 + index, ts: 'x', type: 'item.completed', item: { id: `m${index}`, kind: 'message', text },
+      })),
+    ];
+    const kept = canonicalSessionItems(events).filter(({ key }) => key.startsWith('v1-text:'));
+    expect(kept.map(({ firstSeq }) => firstSeq)).toEqual(unmatched);
+  });
+});
+
 describe('canonicalSessionItems', () => {
   it('collapses v2 lifecycle snapshots and suppresses v1 tool twins in a mixed turn', () => {
     const events = [
