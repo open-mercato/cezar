@@ -9224,9 +9224,8 @@ export function createAppParts(deps: ServerDeps) {
     };
     if (probe?.refresh) publishDetection(before.detected, info.detected);
     // A hosted client can edit its git remote. Only a local cockpit can probe an unknown server.
-    const pending = probe && isLocallyDeployed() && (!info.detected || info.detected.via === 'server')
-      ? forgeHosts.check(host, probe.refresh)
-      : undefined;
+    const canCheckRemote = isLocallyDeployed() && (!info.detected || info.detected.via === 'server');
+    const pending = probe && canCheckRemote ? forgeHosts.check(host, probe.refresh) : undefined;
     const key = `${id}\0${host}`;
     if (pending && !pendingHostUpdates.has(key)) {
       pendingHostUpdates.add(key);
@@ -9234,7 +9233,13 @@ export function createAppParts(deps: ServerDeps) {
     }
     const detectedNone = !info.detected && forgeHosts.isNeither(host);
     const question = capabilities().singleProject ? undefined : forgeHosts.question(host);
-    return { ...info, setting, ...(detectedNone ? { detectedNone: true as const } : {}), ...(question ? { question } : {}) };
+    const probeNeeded = canCheckRemote && forgeHosts.needsCheck(host);
+    return {
+      ...info, setting,
+      ...(detectedNone ? { detectedNone: true as const } : {}),
+      ...(question ? { question } : {}),
+      ...(probeNeeded ? { probeNeeded: true as const } : {}),
+    };
   };
   const codeHostLoginBody = (state: CodeHostLoginState): CodeHostLoginState => state;
   // Same rule as `/github/login`: it changes a sign-in on the computer cezar runs on.

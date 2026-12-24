@@ -2,13 +2,18 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ForgeHosts, probeForgeHost } from './forge-hosts.ts';
+import { ForgeHosts, forgeHostCachePath, probeForgeHost } from './forge-hosts.ts';
 
 const HOST = 'forge.example.test';
 const second = 'other.example.test';
 const DAY = 24 * 60 * 60_000;
 
 const gitlab = () => new Response(null, { status: 401, headers: { 'x-gitlab-meta': '{}' } });
+
+it('builds the forge cache path from the given home or CEZ_HOME', () => {
+  expect(forgeHostCachePath('sample-home')).toBe(join('sample-home', '.cache', 'cez', 'forge-hosts.json'));
+  expect(forgeHostCachePath('sample-home', 'cezar-home')).toBe(join('cezar-home', 'cache', 'forge-hosts.json'));
+});
 
 it('probes just the host over HTTPS without credentials and identifies GHES before its redirect', async () => {
   const fetcher = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, {

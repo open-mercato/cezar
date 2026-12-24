@@ -80,6 +80,8 @@ export const codeHostResponseSchema = z.object({
   detectedNone: z.literal(true).optional(),
   /** An unknown server is checked in the background, then can be identified on the project's Now page. */
   question: z.enum(['checking', 'ask']).optional(),
+  /** The project's remote is eligible for a new check through the guarded POST. */
+  probeNeeded: z.literal(true).optional(),
 });
 export type CodeHostResponse = z.infer<typeof codeHostResponseSchema>;
 

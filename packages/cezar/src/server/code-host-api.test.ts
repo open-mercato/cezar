@@ -21,7 +21,7 @@ vi.mock('./forge/gitlab/probe.ts', async (importOriginal) => ({
   checkGitlab: vi.fn(async () => ({ ok: true, text: 'Signed in as sam' })),
 }));
 
-const VARS = ['CEZ_HOME', 'CEZ_DRY_RUN', 'CEZ_REMOTE', 'CEZ_SINGLE_PROJECT', 'CEZ_AUTOMATIONS', 'GH_CONFIG_DIR', 'GH_HOST',
+const VARS = ['CEZ_HOME', 'CEZ_DRY_RUN', 'CEZ_FORGE_PROBE', 'CEZ_REMOTE', 'CEZ_SINGLE_PROJECT', 'CEZ_AUTOMATIONS', 'GH_CONFIG_DIR', 'GH_HOST',
   'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN', 'GH_TOKEN', 'GITHUB_TOKEN', 'GLAB_CONFIG_DIR',
   'GLAB_TOKEN', 'GITLAB_TOKEN', 'GITLAB_ACCESS_TOKEN', 'OAUTH_TOKEN', 'GLAB_HOST', 'GITLAB_HOST', 'GITLAB_URI', 'GITLAB_URL', 'GL_HOST'] as const;
 const GITLAB = { kind: 'gitlab', host: 'git.example.com' } as const;
@@ -40,6 +40,7 @@ describe('the Code host routes', () => {
     for (const name of VARS) delete process.env[name];
     process.env.CEZ_HOME = mkdtempSync(join(dir, 'home-'));
     process.env.CEZ_DRY_RUN = '1';
+    process.env.CEZ_FORGE_PROBE = '0';
     process.env.GLAB_CONFIG_DIR = dir;
     process.env.GH_CONFIG_DIR = dir;
     clearProjectProbeCache();
@@ -73,30 +74,36 @@ describe('the Code host routes', () => {
   });
 
   it('only starts detection from the guarded POST and emits an update when an unknown probe settles', async () => {
+    delete process.env.CEZ_DRY_RUN;
+    process.env.CEZ_FORGE_PROBE = '1';
     const host = 'probe.example.test';
     execFileSync('git', ['remote', 'set-url', 'origin', `git@${host}:acme/widget.git`], { cwd: root });
     const workspaceEvents = new WorkspaceEventBus();
     const events: unknown[] = [];
     workspaceEvents.on((event, data) => events.push([event, data]));
     const app = createApp({ ...deps(), workspaceEvents });
-    let finish!: () => void;
-    const pending = new Promise<void>((resolve) => { finish = resolve; });
-    const check = vi.spyOn(forgeHosts, 'check').mockReturnValue(pending);
-    const question = vi.spyOn(forgeHosts, 'question').mockReturnValue('checking');
+    let finish!: (response: Response) => void;
+    const pending = new Promise<Response>((resolve) => { finish = resolve; });
+    const fetcher = vi.spyOn(globalThis, 'fetch').mockReturnValue(pending);
     const foreign = { origin: 'https://other.example.test' };
-    expect((await apiRequest(app, '/api/v1/code-host', { headers: foreign })).status).toBe(200);
+    const read = await apiRequest(app, '/api/v1/code-host', { headers: foreign });
+    expect(read.status).toBe(200);
+    expect(await read.json()).toMatchObject({ probeNeeded: true });
     expect((await apiRequest(app, '/api/v1/code-host/detect', { method: 'POST', headers: foreign })).status).toBe(403);
-    expect(check).not.toHaveBeenCalled();
+    expect(fetcher).not.toHaveBeenCalled();
 
     const response = await apiRequest(app, '/api/v1/code-host/detect', { method: 'POST' });
-    expect(await response.json()).toMatchObject({ question: 'checking' });
-    expect(check).toHaveBeenCalledExactlyOnceWith(host, false);
-    question.mockReturnValue('ask');
-    finish();
+    const checking = await response.json();
+    expect(checking).toMatchObject({ question: 'checking' });
+    expect(checking).not.toHaveProperty('probeNeeded');
+    expect(fetcher).toHaveBeenCalledExactlyOnceWith(`https://${host}/api/v4/version`, expect.any(Object));
+    finish(new Response(null, { status: 404 }));
     await vi.waitFor(() => expect(events).toContainEqual(['project-updated', { id }]));
     const after = await apiRequest(app, '/api/v1/code-host');
-    expect(await after.json()).toMatchObject({ question: 'ask' });
-    expect(check).toHaveBeenCalledTimes(1);
+    const settled = await after.json();
+    expect(settled).toMatchObject({ question: 'ask' });
+    expect(settled).not.toHaveProperty('probeNeeded');
+    expect(fetcher).toHaveBeenCalledTimes(1);
   });
 
   it('uses the GitLab read driver for a changed remote and drops an equivalent override', async () => {
@@ -237,10 +244,14 @@ describe('the Code host routes', () => {
   });
 
   it('does not start anonymous detection from a hosted cockpit', async () => {
+    delete process.env.CEZ_DRY_RUN;
+    process.env.CEZ_FORGE_PROBE = '1';
     process.env.CEZ_REMOTE = '1';
     execFileSync('git', ['remote', 'set-url', 'origin', 'https://127.0.0.1:6379/acme/widget.git'], { cwd: root });
     const check = vi.spyOn(forgeHosts, 'check').mockImplementation(() => undefined);
     const app = createApp(deps());
+    const state = await apiRequest(app, '/api/v1/code-host');
+    expect(await state.json()).not.toHaveProperty('probeNeeded');
     expect((await apiRequest(app, '/api/v1/code-host/detect?refresh=1', { method: 'POST' })).status).toBe(200);
     expect(check).not.toHaveBeenCalled();
   });

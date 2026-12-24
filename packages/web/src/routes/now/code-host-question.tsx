@@ -8,10 +8,11 @@ import { Button } from '@/components/ui/button'
 export function CodeHostQuestion({ projectId }: { projectId: string }) {
   const { data } = useCodeHost()
   const client = useQueryClient()
+  const key = queryKeys.codeHost()
   const update = useUpdateProject()
   const check = useMutation({
-    mutationFn: () => detectCodeHost(true),
-    onSuccess: (info) => client.setQueryData(queryKeys.codeHost(), info),
+    mutationFn: () => detectCodeHost(true, undefined, key[0]),
+    onSuccess: () => { void client.invalidateQueries({ queryKey: key, exact: true }) },
   })
   if (data?.question !== 'ask' || !data.remote) return null
   const { host } = data.remote

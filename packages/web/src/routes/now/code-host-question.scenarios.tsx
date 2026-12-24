@@ -5,7 +5,7 @@ export default defineScenarios({
   component: 'CodeHostQuestion',
   tags: ['card'],
   scenarios: [{ id: 'unknown-host', label: 'An unknown project remote', render: () => <CodeHostQuestion projectId="widget" /> }],
-  api: ({ path }) => path === '/code-host/detect' ? {
+  api: ({ path }) => path === '/code-host' || path === '/code-host/detect' ? {
     remote: { host: 'git.example.test', path: 'acme/platform/widget' },
     detected: null, setting: null, question: 'ask',
   } : undefined,

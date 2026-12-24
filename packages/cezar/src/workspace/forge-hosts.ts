@@ -23,9 +23,8 @@ type Entry = z.infer<typeof entrySchema>;
 
 export type ForgeHostDetection = { kind: ForgeKind; host: string; via: 'remote' | 'gh' | 'glab' | 'server' | 'choice' };
 
-export function forgeHostCachePath(env: NodeJS.ProcessEnv = process.env): string {
-  const directory = env.CEZ_HOME ? join(cezarHomeDir(env), 'cache') : join(homedir(), '.cache', 'cez');
-  return join(directory, 'forge-hosts.json');
+export function forgeHostCachePath(home = homedir(), cezarHome?: string): string {
+  return cezarHome ? join(cezarHome, 'cache', 'forge-hosts.json') : join(home, '.cache', 'cez', 'forge-hosts.json');
 }
 
 export function forgetForgeCliHosts(): void {
@@ -62,8 +61,12 @@ export class ForgeHosts {
     private readonly now = Date.now,
   ) {}
 
+  private cachePath(): string {
+    return this.path ?? forgeHostCachePath(undefined, this.env.CEZ_HOME ? cezarHomeDir(this.env) : undefined);
+  }
+
   private cache(): Map<string, Entry> {
-    const path = this.path ?? forgeHostCachePath(this.env);
+    const path = this.cachePath();
     if (this.cached?.path === path) return this.cached.entries;
     const entries = new Map<string, Entry>();
     try {
@@ -79,7 +82,7 @@ export class ForgeHosts {
     cache.delete(host);
     cache.set(host, entry);
     while (cache.size > HOST_LIMIT) cache.delete(cache.keys().next().value!);
-    const path = this.path ?? forgeHostCachePath(this.env);
+    const path = this.cachePath();
     this.pendingWrite = this.pendingWrite.then(() => atomicWriteJson(path, Object.fromEntries(cache))).catch(() => {});
     return this.pendingWrite;
   }
@@ -115,15 +118,22 @@ export class ForgeHosts {
     return this.cache().get(host)?.kind === 'none';
   }
 
+  needsCheck(host: string, refresh = false): boolean {
+    if (!this.canProbe() || this.inFlight.has(host) || this.inFlight.size >= CONCURRENT_LIMIT) return false;
+    if (!forgeHostSchema.safeParse(host).success || this.configured(host)) return false;
+    const previous = this.cache().get(host);
+    if (previous?.via === 'choice') return false;
+    const ttl = previous?.via === 'unreachable' ? RETRY : (previous?.kind ? 30 : 1) * DAY;
+    return refresh || !previous || this.now() >= (previous.retryAfter ?? previous.checkedAt + ttl);
+  }
+
   /** Only registered project remotes reach here, from the project page. No timers retry probes. */
   check(host: string, refresh = false): Promise<void> | undefined {
-    if (!this.canProbe() || !forgeHostSchema.safeParse(host).success || this.configured(host)) return;
+    if (!this.canProbe()) return;
     const current = this.inFlight.get(host);
     if (current) return current;
+    if (!this.needsCheck(host, refresh)) return;
     const previous = this.cache().get(host);
-    if (previous?.via === 'choice') return;
-    const ttl = previous?.via === 'unreachable' ? RETRY : (previous?.kind ? 30 : 1) * DAY;
-    if ((!refresh && previous && this.now() < (previous.retryAfter ?? previous.checkedAt + ttl)) || this.inFlight.size >= CONCURRENT_LIMIT) return;
     const pending = probeForgeHost(host, this.fetcher).then((kind) => {
       if (this.cache().get(host)?.via === 'choice') return;
       const checkedAt = this.now();

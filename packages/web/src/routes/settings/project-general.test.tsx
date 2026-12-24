@@ -1,5 +1,5 @@
-import { QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { focusManager, QueryClientProvider } from '@tanstack/react-query'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -24,6 +24,7 @@ const BOOT_ROOT = '/Users/me/code/cezar'
 
 let requests: Array<{ method: string; url: string; body?: unknown }> = []
 let codeHost: CodeHostResponse | undefined
+let codeHostAfterProbe: CodeHostResponse | undefined
 let codeHostCheck: CodeHostCheck | 'fails' = { ok: true, text: 'Signed in as sam' }
 
 function serve() {
@@ -38,7 +39,11 @@ function serve() {
       const json = (payload: unknown, status = 200) =>
         new Response(JSON.stringify(payload), { status, headers: { 'content-type': 'application/json' } })
       if (url.endsWith('/open-targets')) return json({ targets: [] })
-      if (url.endsWith('/code-host/detect') && codeHost) return json(codeHost)
+      if (url.endsWith('/code-host') && method === 'GET' && codeHost) return json(codeHost)
+      if (url.endsWith('/code-host/detect') && method === 'POST' && codeHostAfterProbe) {
+        codeHost = codeHostAfterProbe
+        return json(codeHost)
+      }
       if (url.endsWith('/code-host/check')) return codeHostCheck === 'fails' ? json({ error: 'offline' }, 500) : json(codeHostCheck)
       if (url.startsWith('/api/v1/projects/') && method === 'DELETE') {
         return json({ removed: true, id: url.split('/').pop() })
@@ -119,9 +124,9 @@ function seededClient({
   return client
 }
 
-function renderAt(entry: string, seed?: Parameters<typeof seededClient>[0]) {
+function renderAt(entry: string, seed?: Parameters<typeof seededClient>[0], client = seededClient(seed)) {
   render(
-    <QueryClientProvider client={seededClient(seed)}>
+    <QueryClientProvider client={client}>
       {/* The app shell normally provides it; the removal test navigates onto the tasks overview,
           which reads it. */}
       <ListViewProvider>
@@ -142,7 +147,9 @@ beforeEach(() => serve())
 afterEach(() => {
   cleanup()
   codeHost = undefined
+  codeHostAfterProbe = undefined
   codeHostCheck = { ok: true, text: 'Signed in as sam' }
+  focusManager.setFocused(undefined)
   vi.unstubAllGlobals()
 })
 
@@ -348,6 +355,7 @@ describe('the Code host line', () => {
     })
   }
   const change = () => document.querySelector<HTMLElement>('[data-action="code-host-change"]')!
+  const detectionRequests = () => requests.filter(({ url }) => url.endsWith('/code-host') || url.endsWith('/code-host/detect'))
   const checks = () => requests.filter((r) => r.url.endsWith('/code-host/check'))
   const patches = () => requests.filter((r) => r.method === 'PATCH')
 
@@ -356,6 +364,32 @@ describe('the Code host line', () => {
     expect((await row()).textContent).toBe('GitHub · detected from remote')
     expect(change().textContent).toBe('Change')
     expect(checks()).toEqual([])
+    expect(detectionRequests().map(({ method }) => method)).toEqual(['GET'])
+  })
+
+  it('starts detection once after an opening read says the project needs a probe', async () => {
+    codeHost = { ...OWN, question: 'ask', probeNeeded: true }
+    codeHostAfterProbe = { ...OWN, question: 'checking' }
+    await row()
+    expect(await screen.findByText('Checking git.example.com…')).toBeTruthy()
+    expect(detectionRequests().map(({ method }) => method)).toEqual(['GET', 'POST', 'GET'])
+  })
+
+  it('only reads code-host state on focus, even if a probe is now due', async () => {
+    codeHost = { ...OWN, question: 'ask' }
+    codeHostAfterProbe = { ...OWN, question: 'checking' }
+    const client = seededClient()
+    const key = queryKeys.codeHost('demo')
+    client.setQueryDefaults(key, { refetchOnWindowFocus: 'always' })
+    renderAt('/p/demo/settings', undefined, client)
+    await screen.findByText('cezar can’t tell what runs on git.example.com.')
+    codeHost = { ...codeHost, probeNeeded: true }
+    act(() => {
+      focusManager.setFocused(false)
+      focusManager.setFocused(true)
+    })
+    await waitFor(() => expect(client.getQueryData(key)).toMatchObject({ probeNeeded: true }))
+    expect(detectionRequests().map(({ method }) => method)).toEqual(['GET', 'GET'])
   })
 
   it('picks GitLab for an unknown server: address prefilled, sign-in checked, saved', async () => {
