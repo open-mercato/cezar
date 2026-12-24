@@ -29,7 +29,7 @@ export function forgeCliUnavailableReason(cli: string): string {
  * and a per-repo failure (no access to that repository) is reported by the GitHub page and by
  * Create PR itself.
  *
- * `undefined` = not known yet (health or registry still loading); `null` = no forge remote.
+ * `undefined` = neither health nor the registry identifies the forge; `null` = no forge remote.
  */
 export function activeForgeOf(
   health: HealthResponse | undefined,
@@ -45,6 +45,7 @@ export function activeForgeOf(
   if (!entry) return undefined
   if (!entry.forge) return null
   const cli = cliFor(entry.forge)
+  if (cli && !health) return { kind: entry.forge, reason: 'checking the code host…' }
   const check = cli ? health?.checks?.find((candidate) => candidate.name === cli) : undefined
   // No probe for this forge's CLI (an older server, or a kind with no CLI known here): the kind is
   // known, the availability is not — never borrow another forge's answer.

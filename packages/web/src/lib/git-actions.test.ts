@@ -218,6 +218,15 @@ describe('trunkGitActionPolicy (spec 2026-10-20-trunk-based-projects)', () => {
     expect(action).toMatchObject({ id: 'land', enabled: true })
     expect(action?.alternatives?.[0]).toMatchObject({ id: 'create-pr', enabled: false })
   })
+
+  it('keeps Commit and disables both PR actions while the code host is being checked', () => {
+    const action = trunkGitActionPolicy({ ...base, forge: { kind: 'github', reason: 'checking the code host…' } })
+    expect(action).toMatchObject({ id: 'land', enabled: true })
+    expect(action?.alternatives).toMatchObject([
+      { id: 'create-pr', enabled: false, reason: 'Create PR unavailable — checking the code host…' },
+      { id: 'create-draft-pr', enabled: false, reason: 'Create draft PR unavailable — checking the code host…' },
+    ])
+  })
 })
 
 describe('an impact run (spec 2026-10-22-html-artifacts-and-impact, Q11)', () => {
