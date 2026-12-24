@@ -97,6 +97,7 @@ import type { RunRecord } from '../runs/store.ts';
 import { isIdleParked } from '../runs/store.ts';
 import type { ManagerAccountLimit } from './account-limit.ts';
 import { inheritedEndpointEnvFilter } from '../core/agent-env.ts';
+import { agentOtelContextEnv } from '../core/agent-otel-context.ts';
 import { ENDPOINT_KEY } from '../core/api-key-endpoint.ts';
 import { managedApiKeyFromEnv, type ApiKeySessionOptions } from '../core/api-key-session.ts';
 import type { CredentialPublication } from '../core/secret-redaction.ts';
@@ -4671,6 +4672,8 @@ export class ManagerEngine {
         ...(process.env.CEZ_BIN ? { CEZ_BIN: process.env.CEZ_BIN } : {}),
         ...(shimDir ? { PATH: `${shimDir}${delimiter}${process.env.PATH ?? ''}` } : {}),
         ...(readOnlyWatch ? readOnlyEnv() : {}),
+        // Opt-in (`CEZ_AGENT_OTEL_CONTEXT=1`): the manager's own spend is labelled like a task's.
+        ...agentOtelContextEnv({ managerId: id, ...(goalId ? { goalId } : {}), ...(turn.jobId ? { jobId: turn.jobId } : {}), turn: turn.kind }, process.env, (profile.env as Record<string, string | undefined>).OTEL_RESOURCE_ATTRIBUTES),
       },
       ...(readOnlyWatch ? { enforceReadOnly: true } : {}),
       ...(noMcpServers ? { noMcpServers: true } : {}),
@@ -5566,7 +5569,7 @@ export class ManagerEngine {
         globalInstructions: false,
         cwd: this.deps.store.workdir(id),
         allowedTools: [],
-        env: { ...profile.env, CEZ_MANAGER_ID: id },
+        env: { ...profile.env, CEZ_MANAGER_ID: id, ...agentOtelContextEnv({ managerId: id }, process.env, profile.env?.OTEL_RESOURCE_ATTRIBUTES) },
       }, (event) => {
         if (event.type === 'turn-end') {
           // The claude.ai list was still loading: one more init, once it had time to arrive.
@@ -5639,7 +5642,7 @@ export class ManagerEngine {
         globalInstructions: false,
         cwd: store.workdir(id),
         allowedTools: [tool],
-        env: { ...profile.env, CEZ_MANAGER_ID: id },
+        env: { ...profile.env, CEZ_MANAGER_ID: id, ...agentOtelContextEnv({ managerId: id }, process.env, profile.env?.OTEL_RESOURCE_ATTRIBUTES) },
         claudeSettings: fence.settings,
         ...(manager.model && !agentModelsLocked() ? { model: manager.model } : {}),
       }, (event) => {
