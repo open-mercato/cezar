@@ -12,6 +12,8 @@ import {
   type GoalHandedFrom,
   type GoalHandoff,
   type GoalRoutineRef,
+  type GoalPastRoutineRef,
+  GOAL_PAST_ROUTINE_REFS_MAX,
   type GoalTaskRef,
   type GoalTryItInput,
   type GoalTryVerdict,
@@ -29,6 +31,7 @@ import {
 import { collectSecretValues, redactDeep } from '../core/secret-redaction.ts';
 import { assertCezarHomeWriteIsSandboxed, managersDir } from '../paths.ts';
 import { atomicWriteJsonSync } from '../workspace/config.ts';
+import { openAsk, type AskMessage } from './questions.ts';
 import { carryOverChecklist, GOAL_TASK_FROM_MESSAGES_MAX, repairChecklistCarry } from './goal-checklist-carry.ts';
 import { readRoutinePrEnds, recordTickHistory, type RoutinePrCheck } from './goal-tick-history.ts';
 import {
@@ -196,6 +199,18 @@ export const isOpeningBriefId = (id: string): boolean => id.startsWith(OPENING_B
 export const GOAL_TASK_REFS_MAX = 2000;
 export const GOAL_ROUTINE_REFS_MAX = 500;
 export const GOAL_LINKS_FULL = { error: 'goal link limit reached', status: 409 } as const;
+
+/** The goal's past automations after `ref` leaves it: newest last, oldest dropped past the cap. */
+function pastRefsAfter(goal: Goal, ref: GoalRoutineRef, at: string, name?: string): Pick<Goal, 'pastRoutineRefs'> {
+  if (ref.kind !== 'automation') return goal.pastRoutineRefs ? { pastRoutineRefs: goal.pastRoutineRefs } : {};
+  const rid = routineIdOf(ref);
+  const earlier = (goal.pastRoutineRefs ?? []).filter((past) => routineIdOf(past) !== rid);
+  const past: GoalPastRoutineRef = {
+    kind: 'automation', projectId: ref.projectId, automationId: ref.automationId,
+    ...(name ? { name: name.slice(0, 200) } : {}), linkedAt: ref.linkedAt, unlinkedAt: at,
+  };
+  return { pastRoutineRefs: [...earlier, past].slice(-GOAL_PAST_ROUTINE_REFS_MAX) };
+}
 export { GOAL_TASK_FROM_MESSAGES_MAX };
 
 /** Equal but for `updatedAt`: a write that changes nothing else is a no-op. */
@@ -255,6 +270,19 @@ export class GoalsStore {
      *  server turns it into a `goal-change` workspace event so open goal pages refresh. */
     private readonly onChange?: (managerId: string) => void,
   ) {}
+
+  private automationName?: (projectId: string, automationId: string) => string | undefined;
+
+  /** How a routine leaving a goal by any path (cockpit, CLI, manager) gets its name recorded. */
+  nameAutomationsWith(resolve: (projectId: string, automationId: string) => string | undefined): void {
+    this.automationName = resolve;
+  }
+
+  /** The name a leaving automation keeps on its past rows: the caller's, else the resolver's. */
+  private leavingName(ref: GoalRoutineRef, name?: string): string | undefined {
+    if (name || ref.kind !== 'automation') return name;
+    try { return this.automationName?.(ref.projectId, ref.automationId); } catch { return undefined; }
+  }
 
   private liveKey(managerId: string, goalId: string, messageId: string): string {
     return `${managerId}\0${goalId}\0${messageId}`;
@@ -1017,7 +1045,14 @@ export class GoalsStore {
       return goals.map((goal) => {
         const filtered = goal.routineRefs.filter((ref) => routineIdOf(ref) !== rid);
         if (goal.id !== goalId) {
-          return filtered.length === goal.routineRefs.length ? goal : { ...goal, routineRefs: filtered, updatedAt: at };
+          if (filtered.length === goal.routineRefs.length) return goal;
+          // Its runs while it served that goal stay in that goal's thread.
+          const left = goal.routineRefs.find((ref) => routineIdOf(ref) === rid)!;
+          return { ...goal, routineRefs: filtered, ...pastRefsAfter(goal, left, at, this.leavingName(left)), updatedAt: at };
+        }
+        // Back in this goal: its live link shows every run again.
+        if (goal.pastRoutineRefs?.some((past) => routineIdOf(past) === rid)) {
+          goal = { ...goal, pastRoutineRefs: goal.pastRoutineRefs.filter((past) => routineIdOf(past) !== rid) };
         }
         const existing = goal.routineRefs.find((ref) => routineIdOf(ref) === rid);
         const newRef: GoalRoutineRef =
@@ -1036,13 +1071,16 @@ export class GoalsStore {
     return full ? GOAL_LINKS_FULL : target;
   }
 
-  unlinkRoutine(managerId: string, goalId: string, routineId: string, at: string): Goal | undefined {
+  /** `name` is the automation's name as it leaves, kept for its past rows once it is deleted. */
+  unlinkRoutine(managerId: string, goalId: string, routineId: string, at: string, name?: string): Goal | undefined {
     let target: Goal | undefined;
     this.mutate(managerId, (goals) =>
       goals.map((goal) => {
         if (goal.id !== goalId) return goal;
         const routineRefs = goal.routineRefs.filter((ref) => routineIdOf(ref) !== routineId);
-        target = { ...goal, routineRefs, updatedAt: at };
+        const left = goal.routineRefs.find((ref) => routineIdOf(ref) === routineId);
+        // Unlinking (before a delete or a move to another project) never hides the runs it had.
+        target = { ...goal, routineRefs, ...(left ? pastRefsAfter(goal, left, at, this.leavingName(left, name)) : {}), updatedAt: at };
         return target;
       }),
     );
@@ -1170,9 +1208,25 @@ export class GoalsStore {
     return [...byId.values()].sort((a, b) => a.seq - b.seq);
   }
 
-  /** Parsed chat lines per file, reused while the file is unchanged and extended by its appended
-   *  tail: attention builds read every open goal's chat many times a minute. */
-  private readonly chatCache = new Map<string, { ino: number; size: number; mtimeMs: number; byId: Map<string, ManagerMessage> }>();
+  /** Use the cached ask index so task and PR events need only the open cards. */
+  openAsks(managerId: string, goalId: string): AskMessage[] {
+    const path = this.chatPath(managerId, goalId);
+    const messages = this.diskMessages(path);
+    const open = new Map(this.chatCache.get(path)?.openAsks
+      ?? [...messages.values()].filter(openAsk).map((message) => [message.id, message] as const));
+    const prefix = this.livePrefix(managerId, goalId);
+    for (const [key, live] of this.live) if (key.startsWith(prefix)) {
+      if (openAsk(live)) open.set(live.id, live);
+      else open.delete(live.id);
+    }
+    return [...open.values()];
+  }
+
+  /** Parsed chat lines and open asks per file, reused while unchanged and extended by the tail. */
+  private readonly chatCache = new Map<string, {
+    ino: number; size: number; mtimeMs: number;
+    byId: Map<string, ManagerMessage>; openAsks: Map<string, AskMessage>;
+  }>();
 
   private diskMessages(path: string): Map<string, ManagerMessage> {
     // Identity and contents come from one descriptor, so they describe the same file.
@@ -1183,6 +1237,7 @@ export class GoalsStore {
     let text: string | undefined;
     let complete = true;
     let byId = new Map<string, ManagerMessage>();
+    let openAsks = new Map<string, AskMessage>();
     try {
       stat = fstatSync(fd);
       if (hit && hit.ino === stat.ino && hit.size === stat.size && hit.mtimeMs === stat.mtimeMs) return hit.byId;
@@ -1190,7 +1245,11 @@ export class GoalsStore {
         // The cached part must still end where it did: a rewrite in place reads whole.
         const buf = Buffer.alloc(stat.size - hit.size + 1);
         const read = readSync(fd, buf, 0, buf.length, hit.size - 1);
-        if (read === buf.length && buf[0] === 0x0a) { text = buf.subarray(1).toString('utf8'); byId = new Map(hit.byId); }
+        if (read === buf.length && buf[0] === 0x0a) {
+          text = buf.subarray(1).toString('utf8');
+          byId = new Map(hit.byId);
+          openAsks = new Map(hit.openAsks);
+        }
       }
       if (text === undefined) {
         const whole = Buffer.alloc(stat.size);
@@ -1208,13 +1267,17 @@ export class GoalsStore {
       if (!line.trim()) continue;
       try {
         const parsed = managerMessageSchema.safeParse(JSON.parse(line));
-        if (parsed.success) byId.set(parsed.data.id, parsed.data);
+        if (parsed.success) {
+          byId.set(parsed.data.id, parsed.data);
+          if (openAsk(parsed.data)) openAsks.set(parsed.data.id, parsed.data);
+          else openAsks.delete(parsed.data.id);
+        }
       } catch {
         // skip unreadable line
       }
     }
     // Only a file ending on a line boundary is safe to extend from its size later.
-    if (complete && (text.endsWith('\n') || text.length === 0)) this.chatCache.set(path, { ino: stat.ino, size: stat.size, mtimeMs: stat.mtimeMs, byId });
+    if (complete && (text.endsWith('\n') || text.length === 0)) this.chatCache.set(path, { ino: stat.ino, size: stat.size, mtimeMs: stat.mtimeMs, byId, openAsks });
     else this.chatCache.delete(path);
     return byId;
   }
@@ -1222,7 +1285,7 @@ export class GoalsStore {
   message(managerId: string, goalId: string, messageId: string): ManagerMessage | undefined {
     const live = this.live.get(this.liveKey(managerId, goalId, messageId));
     if (live) return live;
-    return this.allMessages(managerId, goalId).find((m) => m.id === messageId);
+    return this.diskMessages(this.chatPath(managerId, goalId)).get(messageId);
   }
 
   nextSeq(managerId: string, goalId: string): number {

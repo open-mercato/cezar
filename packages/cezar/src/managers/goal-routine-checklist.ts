@@ -22,7 +22,7 @@ import {
 import type { RunRecord } from '../runs/store.ts';
 import { isGithubHost } from '../github-hosts.ts';
 import { parsePrUrls } from '../workflows/pr-checkout.ts';
-import { readExactPrStatus } from '../server/forge/github.ts';
+import { forgeStatuses, type ForgeStatuses } from '../server/forge/index.ts';
 import type { RoutinePrCheck, RoutinePrEnd } from './goal-tick-history.ts';
 import { goalTaskPr, ownedGoalPrs, type GoalPrContext, type GoalRunPr, type GoalRunsByProject } from './goal-prs.ts';
 import { openAsk } from './questions.ts';
@@ -44,7 +44,7 @@ export type GoalRoutineTask = TaskRef & { linkedAt: string };
 export type GoalRoutineProjection = { tasks: GoalRoutineTask[]; items: GoalRoutineItem[]; aliases?: ReadonlyMap<string, string> };
 
 export type RoutinePrRef = NonNullable<ReturnType<typeof githubReviewPrRef>>;
-type ForgeObservation = NonNullable<ReturnType<typeof readExactPrStatus>>;
+type ForgeObservation = NonNullable<ReturnType<ForgeStatuses['exact']>>;
 export type RoutinePrOptions = {
   defaultUrl?: (projectId: string, number: number) => string | undefined;
   observe?: (projectId: string, pr: RoutinePrRef, finishedAt?: string) => ForgeObservation | undefined;
@@ -477,7 +477,7 @@ export function projectGoalRoutineWork(
     const root = context?.get(ref.projectId)?.root;
     const lookup = exact && (options?.observe
       ? options.observe(ref.projectId, exact, run.finishedAt)
-      : root ? readExactPrStatus(root, exact) : undefined);
+      : root ? forgeStatuses(root).exact(exact) : undefined);
     const observed = lookup && routinePrRef(lookup.url)?.url.toLowerCase() === exact?.url.toLowerCase() ? lookup : undefined;
     const previous = exact && options?.saved?.[id];
     const durable = previous && exact && routinePrRef(previous.url)?.url.toLowerCase() === exact.url.toLowerCase() ? previous : undefined;

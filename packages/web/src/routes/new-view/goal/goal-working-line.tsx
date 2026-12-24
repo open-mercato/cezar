@@ -11,6 +11,7 @@ import { cn } from '@/lib/utils'
 import { goalTaskPath } from '../paths'
 import { branchTitle } from './goal-branch-list'
 import type { GoalTask } from './goal-data'
+import { RoutineMarker, useRoutineMarks } from './goal-routine-marks'
 
 /** One thing a running task did, from its live events (item-879fef). */
 export interface TaskActivity {
@@ -187,8 +188,10 @@ function ago(ms: number): string {
  * Expands to every running job with its last few steps. One line tall when folded, so an update
  * never moves the composer. A task's name opens its branch beside the chat; there is no task view.
  */
-export function GoalWorkingLine({ managerWorking, hasAssistantReply, activeTasks, queuedTasks, workspaceId, goalId, feeds: sharedFeeds }: {
+export function GoalWorkingLine({ managerWorking, managerFollowUp = false, hasAssistantReply, activeTasks, queuedTasks, workspaceId, goalId, feeds: sharedFeeds, taskRoutines }: {
   managerWorking: boolean
+  /** The manager's turn only follows up on cards the chat already shows: read quietly. */
+  managerFollowUp?: boolean
   hasAssistantReply: boolean
   activeTasks: readonly GoalTask[]
   queuedTasks: readonly GoalTask[]
@@ -196,7 +199,24 @@ export function GoalWorkingLine({ managerWorking, hasAssistantReply, activeTasks
   goalId: string
   /** Optional shared store of the goal's single `/workspace/activity` stream. */
   feeds?: TaskActivityStore | undefined
+  /** The routine behind each running task, keyed `projectId/runId` (`liveTaskRoutines`). */
+  taskRoutines?: ReadonlyMap<string, { id: string; title: string }> | undefined
 }) {
+  const { marks } = useRoutineMarks()
+  // With several routines a task is named by its routine first (routine-log-attribution.html, variant A).
+  const routineOf = (task: GoalTask) => {
+    const routine = taskRoutines?.get(taskKey(task))
+    return routine && marks.has(routine.id) ? routine : undefined
+  }
+  const routineName = (task: GoalTask, className?: string) => {
+    const routine = routineOf(task)
+    return routine ? (
+      <>
+        <RoutineMarker routineId={routine.id} interactive />
+        <span data-slot="goal-working-routine" title={routine.title} className={cn('min-w-0 shrink truncate', className)}>{routine.title}</span>
+      </>
+    ) : null
+  }
   const ownStore = useTasksActivityStore(sharedFeeds ? [] : activeTasks)
   const feeds = useActivityFeeds(sharedFeeds ?? ownStore)
   const [expanded, setExpanded] = useState(false)
@@ -230,8 +250,12 @@ export function GoalWorkingLine({ managerWorking, hasAssistantReply, activeTasks
       : null
   }
 
+  // A follow-up with no task running is secondary: no shimmer, a muted spinner (the card already said "Done").
+  // Before the manager's first reply the goal is still being planned: that line wins.
+  const quiet = managerWorking && managerFollowUp && hasAssistantReply && activeTasks.length === 0
   let lead: string
-  if (managerWorking) lead = hasAssistantReply ? 'Manager is working' : 'Planning the first step'
+  if (quiet) lead = 'Reading the update'
+  else if (managerWorking) lead = hasAssistantReply ? 'Manager is working' : 'Planning the first step'
   else if (activeTasks.length > 1) lead = `${activeTasks.length} working`
   else if (activeTasks.length === 1) lead = 'Working'
   else lead = queuedLead(queuedTasks)
@@ -243,12 +267,16 @@ export function GoalWorkingLine({ managerWorking, hasAssistantReply, activeTasks
     <div data-slot="goal-working-footer" className="flex min-w-0 flex-col px-1 pt-1.5 pb-2 text-xs text-muted-foreground">
       <div role="status" data-slot="goal-working-line" className="flex h-5 min-w-0 items-center gap-2">
         {moving
-          ? <LoaderCircleIcon aria-hidden="true" data-slot="goal-working-spinner" className="size-3.5 shrink-0 animate-spin text-violet motion-reduce:animate-none" />
+          ? <LoaderCircleIcon aria-hidden="true" data-slot="goal-working-spinner" className={cn('size-3.5 shrink-0 animate-spin motion-reduce:animate-none', quiet ? 'text-soft-foreground' : 'text-violet')} />
           : <span aria-hidden="true" className="size-2 shrink-0 rounded-full bg-muted-foreground/50" />}
-        <span className={cn('shrink-0', moving && 'shimmer working-shimmer')}>{lead}{moving ? '…' : ''}</span>
+        <span data-quiet={quiet ? '' : undefined} className={cn('shrink-0', moving && !quiet && 'shimmer working-shimmer')}>{lead}{moving ? '…' : ''}</span>
         {!managerWorking && shown ? (
           <span key={taskKey(shown)} data-slot="goal-working-current" className="flex min-w-0 flex-1 items-center gap-1.5 animate-in fade-in-0 motion-reduce:animate-none">
-            {nameLink(shown, 'max-w-[45%] text-foreground/80')}
+            {routineName(shown, 'max-w-[40%] text-foreground/90 max-md:max-w-[55%]')}
+            {/* On a phone the routine names the run; the task's title waits in the expanded list. */}
+            {routineOf(shown) ? (
+              <span className="contents max-md:hidden"><span aria-hidden="true" className="shrink-0">·</span>{nameLink(shown, 'max-w-[35%] text-foreground/70')}</span>
+            ) : nameLink(shown, 'max-w-[45%] text-foreground/80')}
             {current ? <span data-slot="goal-working-activity" className="min-w-0 truncate">· {current}</span> : null}
             {quietNote(shown)}
           </span>
@@ -275,7 +303,9 @@ export function GoalWorkingLine({ managerWorking, hasAssistantReply, activeTasks
               <li key={taskKey(task)} data-slot="goal-working-job" className="flex min-w-0 flex-col gap-0.5">
                 <span className="flex min-w-0 items-center gap-1.5">
                   <LoaderCircleIcon aria-hidden="true" className="size-3 shrink-0 animate-spin text-violet motion-reduce:animate-none" />
-                  {nameLink(task, 'font-medium text-foreground/90')}
+                  {routineName(task, 'font-medium text-foreground/90')}
+                  {routineOf(task) ? <span aria-hidden="true" className="shrink-0">·</span> : null}
+                  {nameLink(task, routineOf(task) ? 'text-foreground/70' : 'font-medium text-foreground/90')}
                   {quietNote(task)}
                 </span>
                 {recent.length ? (
@@ -292,7 +322,9 @@ export function GoalWorkingLine({ managerWorking, hasAssistantReply, activeTasks
             <li key={taskKey(task)} data-slot="goal-working-job" data-queued="" className="flex min-w-0 flex-col gap-0.5">
               <span className="flex min-w-0 items-center gap-1.5">
                 <span aria-hidden="true" className="ml-0.5 size-2 shrink-0 rounded-full bg-muted-foreground/50" />
-                {nameLink(task, 'text-foreground/80')}
+                {routineName(task, 'text-foreground/90')}
+                {routineOf(task) ? <span aria-hidden="true" className="shrink-0">·</span> : null}
+                {nameLink(task, routineOf(task) ? 'text-foreground/70' : 'text-foreground/80')}
                 <span className="shrink-0 text-soft-foreground">· queued</span>
               </span>
               <QueuedBlocker task={task} />

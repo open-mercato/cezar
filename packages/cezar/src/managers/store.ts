@@ -104,6 +104,8 @@ const stateSchema = z
     watchNoticeId: z.string().optional().catch(undefined),
     /** What the chat session has not heard yet (a decision, a question asked elsewhere). */
     notes: z.array(z.string()).catch([]),
+    /** Dismissals the owning goal thread has yet to hear. Workspace chat keeps its own copy. */
+    goalDismissals: z.array(z.object({ goalId: z.string(), messageId: z.string(), text: z.string() })).catch([]),
     /** Tasks this manager hears about, `<projectId>/<runId>` → since when (spec § Followed tasks). */
     follows: z.record(z.string(), z.object({
       at: z.string(),
@@ -112,12 +114,20 @@ const stateSchema = z
       turns: z.array(z.string()).optional(),
       /** When its recent `cez task notify` turns were owed: a separate bound, so notifies never eat a settle's turn. */
       notifyTurns: z.array(z.string()).optional(),
+      /** Ledgers of waits that asked nothing and got a follow-up turn: the manager handles them, not the user. */
+      handedOff: z.array(z.string()).optional(),
+      /** A routine's wait its linked manager took up: only waits post here, its settles arrive as routine reports. */
+      waitsOnly: z.boolean().optional(),
     })).catch({}),
     /** Tasks it created, `<projectId>/<runId>` → when: kept past an unfollow (the Tasks table's manager facet). */
     created: z.record(z.string(), z.string()).catch({}),
     /** Followed-task events the follow-up turn has not taken up yet; `ledger` is the event's identity. */
     /** `goalId`: the goal that tracks the task, whose thread takes the turn (#2616 follow-up routing). */
-    followups: z.array(z.object({ ledger: z.string(), line: z.string(), goalId: z.string().optional().catch(undefined) })).catch([]),
+    followups: z.array(z.object({
+      ledger: z.string(), line: z.string(), goalId: z.string().optional().catch(undefined),
+      // A turn-end park this follow-up takes: stamped `parkReportedAt` only once a turn really heard it (#3110).
+      park: z.object({ projectId: z.string(), runId: z.string(), waitingSince: z.string() }).optional().catch(undefined),
+    })).catch([]),
     /** Merges held while their PR's checks run (Merges › Wait for checks); survive a restart. */
     /** Per-entry salvage: one unreadable hold is dropped, the rest survive. */
     checksHolds: z.array(z.unknown()).catch([]).transform((entries) => entries.flatMap((entry) => {
@@ -134,6 +144,7 @@ const stateSchema = z
       .object({
         observedAt: z.string(),
         servers: z.array(z.object({ key: z.string(), name: z.string(), status: z.string(), tools: z.array(z.string()) })),
+        claudeAiAbsentAt: z.string().optional().catch(undefined),
       })
       .optional()
       .catch(undefined),
@@ -145,7 +156,8 @@ const stateSchema = z
     held: z
       .array(z.object({ goalId: z.string().optional(), text: z.string(), paths: z.array(z.string()), messageIds: z.array(z.string()) }))
       .catch([]),
-    /** A usage limit's reset: no timed turn runs before it, then the chat it cut off replays. */
+    limitNotified: z.boolean().optional(),
+    /** A usage limit's reset: no timed turn runs before it, then the chats it cut off replay. */
     resume: z
       .object({
         at: z.string(),
@@ -154,6 +166,7 @@ const stateSchema = z
         /** Goal-thread replies showing the hint, with their goal so clearing is a direct lookup. */
         goalMessages: z.array(z.object({ goalId: z.string(), messageId: z.string() })).optional(),
         chat: z.object({ text: z.string(), paths: z.array(z.string()), messageIds: z.array(z.string()) }).optional(),
+        goalChats: z.array(z.object({ goalId: z.string(), text: z.string(), paths: z.array(z.string()), messageIds: z.array(z.string()) })).optional(),
       })
       .optional()
       .catch(undefined),

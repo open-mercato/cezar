@@ -1,14 +1,24 @@
 import { describe, expect, it, vi } from 'vitest';
 
 const root = new URL('../../../../', import.meta.url);
-const { buildRunUrl, evaluateWorkflowRuns, formatGithubOutput, sanitizeConclusion, waitForGreenMainCi } = (await import(
-  new URL('scripts/nightly-ci-gate.mjs', root).href
-)) as {
+const {
+  buildRunUrl,
+  evaluateWorkflowRuns,
+  formatFailureMessage,
+  formatGithubOutput,
+  runCli,
+  sanitizeConclusion,
+  waitForGreenMainCi,
+} = (await import(new URL('scripts/nightly-ci-gate.mjs', root).href)) as {
   buildRunUrl: (opts: { repo: string; runId: unknown; serverUrl?: string }) => string;
   evaluateWorkflowRuns: (
     runs: Array<Record<string, unknown>>,
     opts: { sha: string; branch?: string },
   ) => { state: string; run?: Record<string, unknown> };
+  formatFailureMessage: (
+    result: { ok: boolean; reason: string; conclusion: string; runUrl: string; waitedMinutes?: number },
+    opts: { sha: string; workflow?: string; branch?: string },
+  ) => string;
   formatGithubOutput: (result: {
     ok: boolean;
     reason: string;
@@ -16,6 +26,18 @@ const { buildRunUrl, evaluateWorkflowRuns, formatGithubOutput, sanitizeConclusio
     runUrl: string;
     waitedMinutes?: number;
   }) => string;
+  runCli: (opts?: {
+    env?: Record<string, string | undefined>;
+    writeOutput?: (file: string, content: string) => void;
+    logError?: (msg: string) => void;
+    waitForCi?: (opts: Record<string, unknown>) => Promise<{
+      ok: boolean;
+      reason: string;
+      conclusion: string;
+      runUrl: string;
+      waitedMinutes: number;
+    }>;
+  }) => Promise<number>;
   sanitizeConclusion: (value: unknown, fallback?: string) => string;
   waitForGreenMainCi: (opts: Record<string, unknown>) => Promise<{
     ok: boolean;
@@ -396,5 +418,103 @@ describe('waitForGreenMainCi', () => {
         waitedMinutes: -5,
       }),
     ).toBe('ok=false\nreason=unknown\nconclusion=unknown\nrun_url=\nwaited_minutes=0\n');
+  });
+});
+
+describe('runCli', () => {
+  const baseEnv = {
+    GITHUB_REPOSITORY: 'open-mercato/cezar',
+    GITHUB_SHA: SHA,
+    GITHUB_TOKEN: 'tok',
+    GITHUB_OUTPUT: '/tmp/fake-github-output',
+  };
+
+  it('writes outputs and returns 0 when main CI passed', async () => {
+    const writeOutput = vi.fn();
+    const logError = vi.fn();
+    const exitCode = await runCli({
+      env: baseEnv,
+      writeOutput,
+      logError,
+      waitForCi: async () => ({
+        ok: true,
+        reason: 'passed',
+        conclusion: 'success',
+        runUrl: 'https://github.com/open-mercato/cezar/actions/runs/50660443082',
+        waitedMinutes: 0,
+      }),
+    });
+
+    expect(exitCode).toBe(0);
+    expect(writeOutput).toHaveBeenCalledWith(
+      '/tmp/fake-github-output',
+      expect.stringContaining('ok=true\nreason=passed\n'),
+    );
+    expect(logError).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    {
+      label: 'failed CI',
+      result: {
+        ok: false,
+        reason: 'failed',
+        conclusion: 'failure',
+        runUrl: 'https://github.com/open-mercato/cezar/actions/runs/50765088001',
+        waitedMinutes: 0,
+      },
+      expectedError: /Nightly NOT published:.*finished with "failure".*\/actions\/runs\/50765088001/,
+    },
+    {
+      label: 'cancelled CI',
+      result: {
+        ok: false,
+        reason: 'superseded',
+        conclusion: 'cancelled',
+        runUrl: 'https://github.com/open-mercato/cezar/actions/runs/50765088002',
+        waitedMinutes: 0,
+      },
+      expectedError: /Nightly NOT published:.*cancelled.*\/actions\/runs\/50765088002/,
+    },
+    {
+      label: 'timed out CI',
+      result: {
+        ok: false,
+        reason: 'timed_out',
+        conclusion: 'in_progress',
+        runUrl: 'https://github.com/open-mercato/cezar/actions/runs/50765088003',
+        waitedMinutes: 15,
+      },
+      expectedError: /Nightly NOT published:.*still "in_progress" after waiting 15 minute\(s\).*\/actions\/runs\/50765088003/,
+    },
+    {
+      label: 'missing or different-commit CI',
+      result: {
+        ok: false,
+        reason: 'no_run',
+        conclusion: '',
+        runUrl: '',
+        waitedMinutes: 1,
+      },
+      expectedError: /Nightly NOT published:.*no ci\.yml push run was found/,
+    },
+  ])('writes outputs, logs an error line, and exits 1 on $label', async ({ result, expectedError }) => {
+    const writeOutput = vi.fn();
+    const logError = vi.fn();
+    const exitCode = await runCli({
+      env: baseEnv,
+      writeOutput,
+      logError,
+      waitForCi: async () => result,
+    });
+
+    expect(exitCode).toBe(1);
+    expect(writeOutput).toHaveBeenCalledWith(
+      '/tmp/fake-github-output',
+      expect.stringContaining(`ok=false\nreason=${result.reason}\n`),
+    );
+    expect(logError).toHaveBeenCalledWith(expect.stringMatching(/^::error::/));
+    expect(logError).toHaveBeenCalledWith(expect.stringMatching(expectedError));
+    expect(formatFailureMessage(result, { sha: SHA })).toMatch(expectedError);
   });
 });

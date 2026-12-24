@@ -3,6 +3,7 @@ import {
   WebhookIcon,
   BookmarkIcon,
   BotIcon,
+  FileCode2Icon,
   FileCogIcon,
   FolderGit2Icon,
   FoldersIcon,
@@ -67,6 +68,7 @@ export type SettingsSectionId =
   | 'transfer'
   | 'phones'
   | 'privacy'
+  | 'scripts'
 
 /** Which settings area a section belongs to — and therefore which store it writes. */
 export type SettingsScope = 'project' | 'global'
@@ -284,6 +286,15 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
     description: 'Rename, recolor, describe or delete the tags you put on tasks.',
     icon: TagIcon,
     component: preloadableRoute('settings/task-tags-section', () => import('./task-tags-section').then((module) => module.TaskTagsSection)).Route,
+    scope: 'global',
+    group: 'workspace',
+  },
+  {
+    id: 'scripts',
+    title: 'Scripts',
+    description: 'Where routine scripts are kept, and the git repository they push to.',
+    icon: FileCode2Icon,
+    component: preloadableRoute('settings/scripts-section', () => import('./scripts-section').then((module) => module.ScriptsSection)).Route,
     scope: 'global',
     group: 'workspace',
   },

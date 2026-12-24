@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => ({
   mergeGoal: vi.fn(),
   moveTask: vi.fn(),
   moveToWorkspace: vi.fn(),
+  merges: [] as unknown[],
   decisions: [] as unknown[],
   messages: [] as unknown[],
   tasks: null as GoalTask[] | null,
@@ -35,6 +36,8 @@ const mocks = vi.hoisted(() => ({
   goalRoutineWhen: 'Every hour',
   goalRoutineAutomation: false,
   goalRoutineRuns: [] as unknown[],
+  /** Runs of a second automation routine under g1; null leaves the goal with one routine. */
+  secondRoutineRuns: null as unknown[] | null,
   markDone: vi.fn(),
   branchSeen: [] as unknown[],
 }))
@@ -102,7 +105,7 @@ vi.mock('./goal-reply', () => ({
       {held}
     </div>
   ),
-  isMergeDecision: () => false, useGoalDecisions: () => ({ decisions: mocks.decisions, merges: [] }) }))
+  isMergeDecision: () => false, useGoalDecisions: () => ({ decisions: mocks.decisions, merges: mocks.merges }) }))
 vi.mock('./goal-task-view', () => ({
   GoalTaskView: ({ backTo, backText = 'Back to the goal’s chat', onBack, otherGoals, onMoveToGoal, workspace, trail, headerActions, branch }: ComponentProps<typeof import('./goal-task-view').GoalTaskView>) => (
     <div data-workspace-avatar={workspace?.avatar}>
@@ -162,7 +165,11 @@ vi.mock('../routines-source', async (importOriginal) => ({
       : { kind: 'job', managerId: 'ws', job: { id: 'j1', name: 'Nightly sweep', prompt: 'p', everyMinutes: 60, enabled: true } },
     goalId: 'g1', on: true, pausedWithGoal: false, pending: false, when: mocks.goalRoutineWhen, what: { kind: 'ask', prompt: 'p' }, report: 'every',
     whenValue: { k: 'every', minutes: 60 }, raw: 'every 60m', triggerKind: 'schedule', runs7d: 0, runs: mocks.goalRoutineRuns, canRunNow: true,
-  }] : [] }),
+  }, ...(mocks.secondRoutineRuns ? [{
+    id: 'automation:p1:a2', title: 'Docs refresh', source: { kind: 'automation', projectId: 'p1', projectName: 'p1', automationId: 'a2', automationKind: 'schedule' },
+    goalId: 'g1', on: true, pausedWithGoal: false, pending: false, when: 'Every day', what: { kind: 'ask', prompt: 'p' }, report: 'every',
+    whenValue: { k: 'every', minutes: 1440 }, raw: 'every 1d', triggerKind: 'schedule', runs7d: 0, runs: mocks.secondRoutineRuns, canRunNow: true,
+  }] : [])] : [] }),
   useRoutineActions: () => ({ busy: false, setOn: vi.fn(), runNow: vi.fn(), remove: vi.fn(), edit: vi.fn() }),
 }))
 vi.mock('@/routes/manager/manager-activity', () => ({ useManagerActivityActions: () => ({ reactivate: vi.fn(), dialog: null }) }))
@@ -170,7 +177,7 @@ vi.mock('../task-hand-off', () => ({ TaskHandOffButton: () => <button type="butt
 
 import { HOLD_RELEASE_MS, type ChatComposerBinding } from '@/components/composer/held-draft'
 import { chatDraftKey, forgetWorkspaceDrafts, readChatAttachments, readChatDraft, resetChatDraftMemory } from '@/lib/chat-drafts'
-import { GoalPage, MergeWaitsNote, mergeRunning, replyPager, useAnswered } from './goal-page'
+import { GoalPage, MergeWaitsNote, mergeRunning, replyPager, useAnswered, useMergeOutcome } from './goal-page'
 
 afterEach(() => {
   mocks.phone = true
@@ -186,6 +193,7 @@ afterEach(() => {
   mocks.goalRoutineWhen = 'Every hour'
   mocks.goalRoutineAutomation = false
   mocks.goalRoutineRuns = []
+  mocks.secondRoutineRuns = null
   mocks.refetchMessages.mockClear()
   mocks.refetch.mockReset()
   forgetWorkspaceDrafts('ws')
@@ -313,6 +321,34 @@ describe('GoalPage while its detail still loads', () => {
     view.rerender(tree())
     expect(document.querySelector('[data-slot="goal-run-row"]')).toBeNull()
     expect(document.querySelector('[data-slot="goal-waiting-empty"]')).toBeTruthy()
+  })
+
+  it('letters each routine’s rows and a marker shows only that routine’s runs until Show all (routine-log-attribution.html)', () => {
+    mocks.phone = false
+    mocks.tasks = []
+    mocks.goalRoutine = true
+    mocks.goalRoutineAutomation = true
+    mocks.goalRoutineRuns = [{ id: 'run:t1', at: '2026-05-10T09:00:00.000Z', state: 'done', text: 'Sample sweep', dest: { label: 'Task', task: { projectId: 'p1', runId: 't1' } } }]
+    mocks.secondRoutineRuns = [{ id: 'run:t2', at: '2026-05-10T10:00:00.000Z', state: 'done', text: 'Sample docs', dest: { label: 'Task', task: { projectId: 'p1', runId: 't2' } } }]
+    page()
+    const transcript = document.querySelector('[data-slot="goal-transcript"]') as HTMLElement
+    const rows = () => [...transcript.querySelectorAll<HTMLElement>('[data-slot="goal-run-row"]')]
+    expect(rows().map((row) => row.querySelector('[data-slot="goal-routine-mark"]')?.textContent)).toEqual(['A', 'B'])
+    fireEvent.click(within(rows()[1]!).getByRole('button', { name: 'Show only Docs refresh\'s runs' }))
+    expect(rows().map((row) => row.dataset.routine)).toEqual(['automation:p1:a2'])
+    fireEvent.click(within(transcript).getByRole('button', { name: 'Show all 2' }))
+    expect(rows()).toHaveLength(2)
+  })
+
+  it('keeps a lone routine’s rows unmarked', () => {
+    mocks.phone = false
+    mocks.tasks = []
+    mocks.goalRoutine = true
+    mocks.goalRoutineAutomation = true
+    mocks.goalRoutineRuns = [{ id: 'run:t1', at: '2026-05-10T09:00:00.000Z', state: 'done', text: 'Sample sweep', dest: { label: 'Task', task: { projectId: 'p1', runId: 't1' } } }]
+    page()
+    expect(document.querySelector('[data-slot="goal-run-row"]')).toBeTruthy()
+    expect(document.querySelector('[data-slot="goal-routine-mark"]')).toBeNull()
   })
 
   it('offers no starter prompts and shows placeholders until it knows which tasks run, then offers them', () => {
@@ -1081,7 +1117,7 @@ describe('Skip sticks (item-cfec0d)', () => {
     mocks.phone = false
     mocks.decisions = [actionMessage(7, { action: { type: 'merge-pr', projectId: 'alpha', number: 41, headSha: HEAD_A } })]
     const view = render(page(client()))
-    fireEvent.click(screen.getByRole('button', { name: /^Skip$/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Skip for now' }))
     await waitFor(() => expect(mocks.skipped).toEqual([{ key: 'merge:ws:alpha#41', head: HEAD_A }]))
     await waitFor(() => expect(document.querySelector('[data-slot="goal-reply"]')).toBeNull())
     view.unmount()
@@ -1389,7 +1425,7 @@ describe('a typed reply holds an incoming question (user, 3 Dec)', () => {
     }
     mocks.decisions = [mergeCard]
     const view = render(page('g1'))
-    const cardInput = () => screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Answer: Propose merge' })
+    const cardInput = () => screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Message the goal' })
     fireEvent.change(cardInput(), { target: { value: 'also verify the webhook logs' } })
     const file = new File(['png-bytes'], 'evidence.png', { type: 'image/png' })
     const fileInput = document.querySelector<HTMLInputElement>('[data-slot="goal-reply-input"] input[type="file"]')!
@@ -1401,6 +1437,43 @@ describe('a typed reply holds an incoming question (user, 3 Dec)', () => {
     view.rerender(page('g1'))
     expect(box()?.value).toBe('also verify the webhook logs')
     expect(document.querySelector('[data-slot="mock-attachments"]')?.textContent).toBe('1')
+  })
+
+  describe('a queue of merges', () => {
+    const mergeCard = (number: number, status = 'pending') => ({
+      id: `merge-${number}`, seq: number, at: '2026-12-03T08:00:00.000Z', kind: 'action' as const, status,
+      action: { type: 'merge-pr' as const, projectId: 'p1', number, title: `Synthetic change ${number}`, method: 'squash' as const },
+    }) as never
+    const shownCard = () => document.querySelector('[data-slot="goal-reply"]')?.getAttribute('data-decision')
+    afterEach(() => { mocks.merges = [] })
+
+    it('shows Merged for a moment, then the next card, with the same composer, words and focus', async () => {
+      mocks.decisions = [mergeCard(41), mergeCard(42)]
+      const view = render(page('g1'))
+      const input = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Message the goal' })
+      input.focus()
+      fireEvent.change(input, { target: { value: 'about something else' } })
+      mocks.decisions = [mergeCard(42)]
+      mocks.merges = [mergeCard(41, 'done')]
+      view.rerender(page('g1'))
+      expect(shownCard()).toBe('merge-41')
+      expect(document.querySelector('[data-slot="merge-card-result"]')?.textContent).toBe('Merged')
+      await waitFor(() => expect(shownCard()).toBe('merge-42'), { timeout: 3000 })
+      expect(screen.getByRole('textbox', { name: 'Message the goal' })).toBe(input)
+      expect(input.value).toBe('about something else')
+      expect(document.activeElement).toBe(input)
+    })
+
+    it('keeps the words of a reply whose merge went away', () => {
+      mocks.decisions = [mergeCard(41), mergeCard(42)]
+      const view = render(page('g1'))
+      fireEvent.click(screen.getByRole('button', { name: 'Reply' }))
+      fireEvent.change(screen.getByRole('textbox', { name: 'Reply about #41' }), { target: { value: 'rename it first' } })
+      mocks.decisions = [mergeCard(42)]
+      view.rerender(page('g1'))
+      expect(shownCard()).toBe('merge-42')
+      expect(screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Message the goal' }).value).toBe('rename it first')
+    })
   })
 
   it.each([false, true])('carries a draft from normal mode into an opened card and back when edited (phone: %s)', (phone) => {
@@ -1844,5 +1917,34 @@ describe('a goal task opened while the project list does not load', () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(50) })
     expect(screen.getByTestId('scoped-task')).toBe(task)
     expect(getApiScope()).toBe('proj-a')
+  })
+})
+
+describe('useMergeOutcome', () => {
+  const card = (id: string, status: string) => ({ ...actionMessage(1), id, status, action: { type: 'merge-pr', projectId: 'alpha', number: 1 } }) as unknown as Parameters<typeof useMergeOutcome>[0] & object
+  const show = (first: Parameters<typeof useMergeOutcome>[0]) => renderHook(({ current, merges }: { current: Parameters<typeof useMergeOutcome>[0]; merges: Parameters<typeof useMergeOutcome>[1] }) => useMergeOutcome(current, merges), { initialProps: { current: first, merges: [] as Parameters<typeof useMergeOutcome>[1] } })
+
+  it('keeps a just-merged card for a moment, then lets the next one in', () => {
+    vi.useFakeTimers()
+    try {
+      const { result, rerender } = show(card('a', 'running'))
+      const merges = [card('a', 'done'), card('b', 'pending')]
+      rerender({ current: card('b', 'pending'), merges })
+      expect(result.current?.id).toBe('a')
+      act(() => { vi.advanceTimersByTime(1500) })
+      expect(result.current).toBeUndefined()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('ends on a step, and never holds a card only stepped away from', () => {
+    const { result, rerender } = show(card('a', 'pending'))
+    rerender({ current: card('b', 'pending'), merges: [card('a', 'pending')] })
+    expect(result.current).toBeUndefined()
+    rerender({ current: card('c', 'pending'), merges: [card('b', 'done')] })
+    expect(result.current?.id).toBe('b')
+    rerender({ current: card('d', 'pending'), merges: [card('b', 'done')] })
+    expect(result.current).toBeUndefined()
   })
 })

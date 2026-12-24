@@ -25,11 +25,22 @@ const EXIT_LINE_RE = /^\S+ CLI exited with code -?\d+(?: \([^)]*\))?(?:\s+—\s+
 /** Longest reply still read as the CLI's error echo rather than an answer. */
 const ECHO_MAX = 500;
 
+// Some runners put their limit status in reply text. It must occupy the entire reply.
+const PROVIDER_LIMIT_REPLY = /^(?:(?:you['’]ve hit your (?:(?:\d+[- ]hours?|usage|session|weekly|monthly|daily|hourly) )?limit|you['’]re out of usage (?:credits|quota))(?:[.!]|[ \t]*[·—–][ \t]*resets?\b[^\r\n]*)?|claude(?: ai)? usage limit reached[ \t]*\|[ \t]*\d{9,16})$/i;
+
+export function providerLimitReply(text: string | undefined): string | undefined {
+  const reply = text?.trim();
+  return reply && PROVIDER_LIMIT_REPLY.test(reply) ? reply : undefined;
+}
+
 /** The error, unless it is a bare exit line and the short reply names a known cause (the CLI's echo). */
 export function failureCause(error: string, text: string): string {
   const echo = text.trim();
   const bare = EXIT_LINE_RE.test(error.trim()) && error.trim().replace(EXIT_LINE_RE, '') === '';
-  return bare && echo && echo.length <= ECHO_MAX && classifyManagerFailure(echo) !== 'unknown' ? echo : error;
+  if (!bare || !echo || echo.length > ECHO_MAX) return error;
+  const kind = classifyManagerFailure(echo);
+  if (kind === 'usage-limit') return providerLimitReply(echo) ?? error;
+  return kind === 'unknown' ? error : echo;
 }
 
 export function classifyManagerFailure(cause: string): ManagerFailureKind {

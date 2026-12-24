@@ -34,6 +34,9 @@ const sources = (patch: Partial<AttentionSources> = {}): AttentionSources => ({
   ...patch,
 });
 
+/** A sign-in park: the one wait (besides a worktree gate) that still asks the user. */
+const SIGN_IN = { kind: 'auth' as const, provider: 'claude' as const, profileId: 'main', at: ago(1) };
+
 describe('buildAttentionList', () => {
   it('marks a review draft without carrying its comments, and leaves other previews off', () => {
     const response = buildAttentionList(sources({
@@ -52,14 +55,30 @@ describe('buildAttentionList', () => {
     expect(items.find((item) => item.questionKey === 'm:mgr:note')?.preview).toBeUndefined();
   });
 
+  it('leaves a park its manager took off For you: an untaken park and a sign-in park stay rows', () => {
+    const asked = { requestId: 'q1', askedAt: ago(5), questions: [{ header: 'Next', question: 'Which way?', options: [] }] };
+    const list = buildAttentionList(sources({
+      projects: [{ id: 'app', runs: [
+        run('managed', { status: 'waiting', waitingSince: ago(5), parkReportedAt: ago(5) }),
+        run('managed-asking', { status: 'waiting', askParked: true, waitingSince: ago(5), parkReportedAt: ago(5), asks: [asked] } as Partial<RunRecord>),
+        // A stamp from an earlier park does not take this one.
+        run('reparked', { status: 'waiting', waitingSince: ago(2), parkReportedAt: ago(9) }),
+        run('mine', { status: 'waiting', waitingSince: ago(5) }),
+        run('sign-in', { status: 'waiting', waitingSince: ago(5), parkReportedAt: ago(5), parked: SIGN_IN } as Partial<RunRecord>),
+      ] }],
+    }));
+    expect(list.items.filter((item) => item.kind === 'task').map((item) => item.runId).sort()).toEqual(['mine', 'reparked', 'sign-in']);
+    expect(list.counts.task).toBe(3);
+  });
+
   it('drops a parked task whose question was answered after the park began, before and after a restart (item-226b11)', () => {
     const answeredAsk = { requestId: 'q1', askedAt: ago(60), questions: [{ header: 'Post', question: 'Post it?', options: [] }], closed: { reason: 'answered' as const, at: ago(30) } };
     const list = buildAttentionList(sources({ projects: [{ id: 'app', runs: [
       run('stale', { status: 'waiting', askParked: true, waitingSince: ago(60), asks: [answeredAsk] } as Partial<RunRecord>),
       run('restarted', { status: 'failed', waitingSince: ago(60), awaitingAnswerSince: ago(1), finishedAt: ago(1), asks: [answeredAsk] } as Partial<RunRecord>),
-      run('parked', { status: 'waiting', askParked: true, waitingSince: ago(10), asks: [] } as Partial<RunRecord>),
+      run('legacy', { status: 'failed', waitingSince: ago(10), awaitingAnswerSince: ago(1), finishedAt: ago(1), asks: [] } as Partial<RunRecord>),
     ] }] }));
-    expect(list.items.filter((item) => item.kind === 'task').map((item) => item.runId)).toEqual(['parked']);
+    expect(list.items.filter((item) => item.kind === 'task').map((item) => item.runId)).toEqual(['legacy']);
   });
 
   it('keeps goal locations on the wire for linked asks, merge and move approvals', () => {
@@ -155,7 +174,7 @@ describe('buildAttentionList', () => {
       approvals: [{ managerId: 'mgr', message: action('a1'), title: 'Merge of app#12' }],
       managers: [{ id: 'mgr', name: 'Shop manager', important: 2, headline: 'Deploy is blocked', lastActivityAt: ago(1) }],
       projects: [{ id: 'app', runs: [
-        run('wait', { status: 'waiting', waitingSince: ago(3) }),
+        run('wait', { status: 'waiting', parked: SIGN_IN, waitingSince: ago(3) }),
         run('rev', { status: 'review', finishedAt: ago(4) }),
         run('bad', { status: 'failed', finishedAt: ago(2) }),
         run('busy', { status: 'running', startedAt: ago(1) }),
@@ -183,7 +202,7 @@ describe('buildAttentionList', () => {
     const list = buildAttentionList(sources({
       questions: [question('r:app:wait:req', { source: { kind: 'task', projectId: 'app', runId: 'wait', title: 'Task wait', status: 'waiting' }, askedAt: ago(70) })],
       projects: [{ id: 'app', runs: [
-        run('wait', { status: 'waiting', waitingSince: ago(70), prEnded: merged }),
+        run('wait', { status: 'waiting', parked: SIGN_IN, waitingSince: ago(70), prEnded: merged }),
         run('rev', { status: 'review', finishedAt: ago(70), prEnded: { ...merged, number: 16, state: 'closed' } }),
       ] }],
     }));
@@ -195,7 +214,7 @@ describe('buildAttentionList', () => {
   it('shows a task that asked a question once, as the question', () => {
     const list = buildAttentionList(sources({
       questions: [question('r:app:wait:req', { source: { kind: 'task', projectId: 'app', runId: 'wait', title: 'Task wait', status: 'waiting' } })],
-      projects: [{ id: 'app', runs: [run('wait', { status: 'waiting', waitingSince: ago(3) })] }],
+      projects: [{ id: 'app', runs: [run('wait', { status: 'waiting', parked: SIGN_IN, waitingSince: ago(3) })] }],
     }));
     expect(list.items.map((item) => item.kind)).toEqual(['question']);
     expect(list.items[0]).toMatchObject({ projectId: 'app', runId: 'wait' });
@@ -273,8 +292,8 @@ describe('probably done (spec 2026-11-23-needs-you-triage)', () => {
       olderAfterDays: 3,
       questions: [question('m:mgr:old', { older: true, askedAt: ago(4 * DAY) })],
       projects: [{ id: 'app', runs: [
-        run('old', { status: 'waiting', waitingSince: ago(4 * DAY) }),
-        run('new', { status: 'waiting', waitingSince: ago(2 * DAY) }),
+        run('old', { status: 'waiting', parked: SIGN_IN, waitingSince: ago(4 * DAY) }),
+        run('new', { status: 'waiting', parked: SIGN_IN, waitingSince: ago(2 * DAY) }),
       ] }],
     }));
     expect(list.items.map((item) => [item.runId ?? item.key, item.settled?.detail])).toEqual([
@@ -287,7 +306,7 @@ describe('probably done (spec 2026-11-23-needs-you-triage)', () => {
   });
 
   it('never folds a task for age when Older is off', () => {
-    const list = buildAttentionList(sources({ olderAfterDays: 0, projects: [{ id: 'app', runs: [run('old', { status: 'waiting', waitingSince: ago(40 * DAY) })] }] }));
+    const list = buildAttentionList(sources({ olderAfterDays: 0, projects: [{ id: 'app', runs: [run('old', { status: 'waiting', parked: SIGN_IN, waitingSince: ago(40 * DAY) })] }] }));
     expect(list.items[0]!.settled).toBeUndefined();
   });
 
@@ -295,8 +314,8 @@ describe('probably done (spec 2026-11-23-needs-you-triage)', () => {
     const list = buildAttentionList(sources({
       questions: [question('r:app:asks:req', { source: { kind: 'task', projectId: 'app', runId: 'asks', title: 'Task asks', status: 'waiting' } })],
       projects: [{ id: 'app', runs: [
-        run('merged', { status: 'waiting', waitingSince: ago(3), markerRefs: { pr: 2317 } }),
-        run('asks', { status: 'waiting', waitingSince: ago(3), pullRequestUrl: 'https://github.com/o/r/pull/9' }),
+        run('merged', { status: 'waiting', parked: SIGN_IN, waitingSince: ago(3), markerRefs: { pr: 2317 } }),
+        run('asks', { status: 'waiting', parked: SIGN_IN, waitingSince: ago(3), pullRequestUrl: 'https://github.com/o/r/pull/9' }),
         run('open', { status: 'review', finishedAt: ago(4), markerRefs: { pr: 5 } }),
       ] }],
       prEnded: (_projectId, r) => (r.id === 'merged' ? { number: 2317, state: 'merged', endedAt: ago(1) } : r.id === 'asks' ? { number: 9, state: 'closed', endedAt: ago(1) } : undefined),
@@ -368,8 +387,8 @@ describe('probably done (spec 2026-11-23-needs-you-triage)', () => {
       ],
       projects: [{ id: 'app', runs: [
         // Continued after its PR merged: the new wait is live.
-        run('continued', { status: 'waiting', waitingSince: ago(5), markerRefs: { pr: 3 } }),
-        run('waiting', { status: 'waiting', waitingSince: ago(5), markerRefs: { pr: 2 } }),
+        run('continued', { status: 'waiting', parked: SIGN_IN, waitingSince: ago(5), markerRefs: { pr: 3 } }),
+        run('waiting', { status: 'waiting', parked: SIGN_IN, waitingSince: ago(5), markerRefs: { pr: 2 } }),
       ] }],
       prEnded: (_projectId, r) => (r.id === 'continued' ? { number: 3, state: 'merged', endedAt: ago(60) } : { number: 2, state: 'merged', endedAt: ago(1) }),
       prState: (_projectId, number) => (number === 4 ? { state: 'merged', endedAt: ago(30) } : number === 5 ? { state: 'merged', endedAt: ago(2) } : { state: 'merged' }),
@@ -398,7 +417,7 @@ describe('probably done (spec 2026-11-23-needs-you-triage)', () => {
   });
 
   it('keeps a task dismissed after its dismissed question’s card closes (review finding 3)', () => {
-    const waiting = run('wait', { status: 'waiting', waitingSince: ago(30) });
+    const waiting = run('wait', { status: 'waiting', parked: SIGN_IN, waitingSince: ago(30) });
     const asked = question('r:app:wait:req', { askedAt: ago(20), source: { kind: 'task', projectId: 'app', runId: 'wait', title: 'Task wait', status: 'waiting' } });
     const dismissal = { key: 'question:r:app:wait:req', mode: 'dismiss' as const, at: ago(10), projectId: 'app', runId: 'wait' };
     // While asking: one row, the question, dismissed.
@@ -408,7 +427,7 @@ describe('probably done (spec 2026-11-23-needs-you-triage)', () => {
     expect(closed.items).toEqual([]);
     expect(closed.overrides[0]).toMatchObject({ projectId: 'app', runId: 'wait' });
     // A new wait after the dismissal is news again.
-    const again = buildAttentionList(sources({ projects: [{ id: 'app', runs: [run('wait', { status: 'waiting', waitingSince: ago(1) })] }], overrides: [dismissal] }));
+    const again = buildAttentionList(sources({ projects: [{ id: 'app', runs: [run('wait', { status: 'waiting', parked: SIGN_IN, waitingSince: ago(1) })] }], overrides: [dismissal] }));
     expect(again.items.map((item) => item.kind)).toEqual(['task']);
   });
 
@@ -428,7 +447,7 @@ describe('probably done (spec 2026-11-23-needs-you-triage)', () => {
   it('hides a dismissed item until its key changes, and "keep" overrides the detection', () => {
     const base = {
       questions: [question('m:mgr:q1', { stale: { why: 'manager-acted' as const, detail: 'the manager acted', since: ago(1) } })],
-      projects: [{ id: 'app', runs: [run('wait', { status: 'waiting', waitingSince: ago(3) })] }],
+      projects: [{ id: 'app', runs: [run('wait', { status: 'waiting', parked: SIGN_IN, waitingSince: ago(3) })] }],
     };
     const first = buildAttentionList(sources(base));
     const taskKey = first.items.find((item) => item.kind === 'task')!.key;
@@ -437,12 +456,12 @@ describe('probably done (spec 2026-11-23-needs-you-triage)', () => {
     expect(dismissed.counts.total).toBe(1);
     expect(dismissed.revision).not.toBe(first.revision);
     // A new wait is a new key: it shows again.
-    const raised = buildAttentionList(sources({ ...base, projects: [{ id: 'app', runs: [run('wait', { status: 'waiting', waitingSince: ago(1) })] }], overrides: [{ key: taskKey, mode: 'dismiss', at: ago(1) }] }));
+    const raised = buildAttentionList(sources({ ...base, projects: [{ id: 'app', runs: [run('wait', { status: 'waiting', parked: SIGN_IN, waitingSince: ago(1) })] }], overrides: [{ key: taskKey, mode: 'dismiss', at: ago(1) }] }));
     expect(raised.items.some((item) => item.kind === 'task')).toBe(true);
   });
 
   it('brings a snoozed item back once its snooze ends', () => {
-    const base = { projects: [{ id: 'app', runs: [run('wait', { status: 'waiting', waitingSince: ago(3) })] }] };
+    const base = { projects: [{ id: 'app', runs: [run('wait', { status: 'waiting', parked: SIGN_IN, waitingSince: ago(3) })] }] };
     const key = buildAttentionList(sources(base)).items[0]!.key;
     const snoozed = (until: number) => buildAttentionList(sources({ ...base, overrides: [{ key, mode: 'dismiss', at: ago(1), until: new Date(NOW + until * 60_000).toISOString() }] }));
     expect(snoozed(30).items).toEqual([]);

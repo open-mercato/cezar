@@ -40,12 +40,15 @@ interface Script {
   /** Keep the turn open until `finish()`. */
   hold?: boolean;
   fail?: string;
+  resultText?: string;
+  /** Each later message to the session plays the next one. */
+  next?: Array<NonNullable<Script['play']>>;
 }
 
 function fakeBackend() {
   const specs: AgentRunSpec[] = [];
   const scripts: Script[] = [];
-  const open: Array<{ finish: () => void; interrupted: boolean }> = [];
+  const open: Array<{ finish: () => void; interrupted: boolean; sent: string[] }> = [];
   const runner = {
     backend: 'claude',
     startSession(spec: AgentRunSpec, onEvent?: (event: AgentEvent) => void): AgentSession {
@@ -54,10 +57,10 @@ function fakeBackend() {
       let settle!: () => void;
       let reject!: (error: Error) => void;
       const result = new Promise<never>((resolve, fail) => {
-        settle = () => resolve({ text: '', toolCalls: [], tokensUsed: 0 } as never);
+        settle = () => resolve({ text: script.resultText ?? '', toolCalls: [], tokensUsed: 0 } as never);
         reject = fail;
       });
-      const handle = { finish: settle, interrupted: false };
+      const handle = { finish: settle, interrupted: false, sent: [] as string[] };
       open.push(handle);
       queueMicrotask(() => {
         script.play?.((event) => onEvent?.(event), spec);
@@ -68,7 +71,13 @@ function fakeBackend() {
       });
       return {
         result,
-        sendMessage: () => false,
+        sendMessage: (content: Array<{ type: string; text?: string }>) => {
+          const play = script.next?.shift();
+          if (!play) return false;
+          handle.sent.push(content.map((block) => block.text ?? '').join(''));
+          queueMicrotask(() => play((event) => onEvent?.(event), spec));
+          return true;
+        },
         end: () => settle(),
         interrupt: () => { handle.interrupted = true; settle(); },
         open: true,
@@ -660,11 +669,12 @@ describe('ManagerEngine', () => {
         expect(replies()).toHaveLength(1);
 
         clock = Date.parse(resetAt);
-        backend.scripts.push(say('Digest done'));
+        backend.scripts.push(say('Rebased.'), say('Digest done'));
         engine.tick();
         await settled(engine);
-        expect(backend.specs).toHaveLength(2);
-        expect(backend.specs[1]?.userPrompt).toContain('Summarize the week');
+        expect(backend.specs).toHaveLength(3);
+        expect(backend.specs[1]?.userPrompt).toContain('rebase the stack');
+        expect(backend.specs[2]?.userPrompt).toContain('Summarize the week');
         expect(store.state(id).resume).toBeUndefined();
         expect(replies()[0]).not.toHaveProperty('resumeAt');
       });
@@ -687,7 +697,6 @@ describe('ManagerEngine', () => {
       });
 
       describe('an automatic turn after a limit-only reply', () => {
-        const limitText = 'You’ve hit your session limit · resets 4:10pm (Europe/Warsaw)';
         const broken: Script = { play: (emit) => emit({ type: 'text', text: 'Half done' }), fail: 'claude CLI exited with code 1' };
 
         it('an answer replacing a read limit line counts as unread and alerts', async () => {
@@ -712,7 +721,10 @@ describe('ManagerEngine', () => {
             expect(assistants(id)[0]!.seq).toBeGreaterThan(limitReply.seq);
             expect((await engine.summary(id))).toMatchObject({ unread: 1, important: 1 });
             vi.advanceTimersByTime(3_000);
-            expect(raised).toEqual([[store.get(id)!.name, 'Stack rebased']]);
+            expect(raised).toEqual([
+              [store.get(id)!.name, 'All manager agent accounts are out of limits.'],
+              [store.get(id)!.name, 'Stack rebased'],
+            ]);
           } finally {
             vi.useRealTimers();
           }
@@ -755,7 +767,7 @@ describe('ManagerEngine', () => {
           backend.scripts.push(say('Digest done'));
           engine.tick();
           await settled(engine);
-          expect(assistants(id).map((message) => message.text)).toEqual([limitText, 'Digest done']);
+          expect(assistants(id).map((message) => message.text)).toEqual(['', 'Digest done']);
           expect(assistants(id)[1]).toMatchObject({ turn: 'job', jobName: 'Digest' });
         });
 
@@ -772,7 +784,7 @@ describe('ManagerEngine', () => {
           engine.tick();
           await settled(engine);
           expect(assistants(id)).toHaveLength(2);
-          expect(assistants(id)[0]).toMatchObject({ id: limitReply.id, text: limitText, seq: limitReply.seq });
+          expect(assistants(id)[0]).toMatchObject({ id: limitReply.id, text: '', seq: limitReply.seq });
           expect(assistants(id)[1]).toHaveProperty('error');
         });
 
@@ -790,7 +802,7 @@ describe('ManagerEngine', () => {
           engine.stop(id);
           await settled(engine);
           expect(assistants(id)).toHaveLength(2);
-          expect(assistants(id)[0]).toMatchObject({ id: limitReply.id, text: limitText, seq: limitReply.seq, streaming: false });
+          expect(assistants(id)[0]).toMatchObject({ id: limitReply.id, text: '', seq: limitReply.seq, streaming: false });
           expect(assistants(id)[1]).toMatchObject({ stopped: true });
         });
       });
@@ -1906,6 +1918,21 @@ describe('ManagerEngine', () => {
       expect(fromOf('new-run')).toEqual([asked?.id, again?.id]);
     });
 
+    it('a routine\'s task files in its own goal or none, whatever turn runs at the time', async () => {
+      const { engine, id, goal, other, refs, inGoalTurn } = await setup();
+      const token = engine.routineToken(id, 'routine-run', () => true);
+      await inGoalTurn(async () => {
+        // Its own goal while the user's turn replies in another goal: filed there, never refused.
+        const own = await engine.createTask(id, { projectId: 'alpha', task: 'Routine work', goalId: other.id }, undefined, true, undefined, token);
+        expect(own).toMatchObject({ goal: { id: other.id } });
+        // No goal named: none, not the running turn's goal.
+        const unfiled = await engine.createTask(id, { projectId: 'alpha', task: 'Routine work' }, undefined, true, undefined, token);
+        expect(unfiled).not.toHaveProperty('goal');
+      });
+      expect(refs(goal.id)).toEqual([]);
+      expect(refs(other.id)).toEqual(['alpha/new-run']);
+    });
+
     it('outside a goal turn a task joins no goal', async () => {
       const { engine, id, goal, other, refs } = await setup();
       const created = await engine.createTask(id, { projectId: 'alpha', task: 'Build the shell' });
@@ -2247,7 +2274,7 @@ describe('ManagerEngine', () => {
 
     it('the goal chat prompt lists the goal\'s branches, needs-you first, and the newest-request rule', async () => {
       const { goals, runs, engine, id, goal } = await setup();
-      runs.push({ ...runRecord('waiting'), title: 'Phone row', status: 'waiting', waitingSince: at } as RunRecord);
+      runs.push({ ...runRecord('waiting'), title: 'Phone row', status: 'waiting', waitingSince: at, parked: { kind: 'auth', provider: 'claude', profileId: 'main', at } } as RunRecord);
       goals.linkTask(id, goal.id, { projectId: 'alpha', runId: 'theirs' }, at);
       goals.linkTask(id, goal.id, { projectId: 'alpha', runId: 'waiting' }, at);
       backend.scripts.push(say('ok'));
@@ -2767,6 +2794,67 @@ describe('ManagerEngine', () => {
         expect(byId(id, 'mention')?.askStale).toMatchObject({ why: 'mentioned-work-ended' });
       });
 
+      it('closes goal cards when their declared task ends or their PR closes', async () => {
+        const goalsStore = new GoalsStore(() => {});
+        const engine = makeEngine({ goalsStore });
+        const id = await create(engine, 0);
+        const at = new Date().toISOString();
+        const goal = goalsStore.create(id, { title: 'Print samples', projects: ['alpha'] }, at);
+        for (const [seq, ref] of [{ task: 'alpha/finished' }, { task: 'alpha/cancelled' }, { pr: 7 }, { pr: 8 }].entries()) {
+          goalsStore.persistMessage(id, goal.id, {
+            id: `question-${seq}`, seq, at, kind: 'assistant', turn: 'chat', streaming: false, text: '', commands: [],
+            ask: ask(`Question ${seq}`, { about: [ref] }),
+          });
+        }
+        const closed = (seq: number) => goalsStore.message(id, goal.id, `question-${seq}`);
+        engine.taskEnded('alpha', 'finished', { status: 'done' } as RunRecord);
+        engine.taskEnded('alpha', 'cancelled', { status: 'cancelled' } as RunRecord);
+        await engine.pullRequestClosed('/alpha', 7, 'closed');
+        expect(closed(0)).toMatchObject({ askClosed: { reason: 'expired', detail: 'Task finished' } });
+        expect(closed(1)).toMatchObject({ askClosed: { reason: 'expired', detail: 'Task was cancelled' } });
+        expect(closed(2)).toMatchObject({ askClosed: { reason: 'expired', detail: 'PR #7 closed' } });
+        expect(closed(3)).not.toHaveProperty('askClosed');
+      });
+
+      it('persists goal card replacement and tells the next goal turn when the review was dismissed', async () => {
+        const goalsStore = new GoalsStore(() => {});
+        const engine = makeEngine({ goalsStore });
+        const id = await create(engine, 0);
+        const at = new Date().toISOString();
+        const goal = goalsStore.create(id, { title: 'Print samples' }, at);
+        const review = ask('Review', { id: 'proof', preview: { kind: 'review', body: 'The proof looks good.' } });
+        goalsStore.persistMessage(id, goal.id, {
+          id: 'old-proof', seq: 1, at, kind: 'assistant', turn: 'chat', streaming: false, text: '', commands: [], ask: review,
+        });
+        backend.scripts.push(say(marker(review)));
+        expect(await engine.sendGoalUserMessage(id, goal.id, 'Show the revised proof')).toHaveProperty('message');
+        await settled(engine);
+        const next = goalsStore.allMessages(id, goal.id).find((message) => message.kind === 'assistant' && message.id !== 'old-proof' && message.ask);
+        expect(next).toBeDefined();
+        expect(goalsStore.message(id, goal.id, 'old-proof')).toMatchObject({ askClosed: { reason: 'replaced', replacedBy: next!.id } });
+
+        expect(engine.dismissGoalAsk(id, goal.id, next!.id)).toMatchObject({ ok: true, card: { message: { askClosed: { reason: 'dismissed' } } } });
+        expect(backend.specs).toHaveLength(1);
+        backend.scripts.push(say('I will leave the review unpublished.'));
+        expect(await engine.sendGoalUserMessage(id, goal.id, 'What is next?')).toHaveProperty('message');
+        await settled(engine);
+        expect(backend.specs.at(-1)?.userPrompt).toContain('The user dismissed your question «Review» (proof)');
+        expect(backend.specs.at(-1)?.userPrompt).toContain('Do not publish or re-ask it unless the user requests it.');
+
+        backend.scripts.push(say('The next proof is ready.'));
+        expect(await engine.sendGoalUserMessage(id, goal.id, 'Show the next proof')).toHaveProperty('message');
+        await settled(engine);
+        expect(backend.specs.at(-1)?.userPrompt).not.toContain('The user dismissed your question');
+
+        backend.scripts.push(say('I will leave the drafts in that goal.'));
+        engine.send(id, 'Check on the print samples');
+        await settled(engine);
+        expect(backend.specs.at(-1)?.userPrompt).toContain('The user dismissed your question «Review» (proof)');
+        expect(backend.specs.at(-1)?.userPrompt).toContain('Print samples');
+        expect(store.state(id).notes).toEqual([]);
+
+      });
+
       it('at attach, a card about a task that ended or vanished meanwhile expires', async () => {
         const engine = makeEngine();
         const id = await create(engine, 0);
@@ -3049,6 +3137,17 @@ describe('ManagerEngine', () => {
         expect(parsePreviewKept(deliveries[0]!.text!)).toEqual(subset);
         expect(backend.specs[0]?.userPrompt).toContain('do not pass it on with `cez-manager task say`');
         expect(requests.some((request) => request.path.includes('/runs/r1'))).toBe(false);
+      });
+
+      it('reads the drafts for a card that names only its PR, from the review that records it', async () => {
+        const engine = makeEngine({ projects: async () => [{ ...connected, runs: () => [reviewWithTwoDrafts] }] });
+        const id = await create(engine, 0);
+        const prOnly: ManagerAsk = { about: [{ pr: 12 }], questions: [{ header: 'Review', question: 'Post the review drafts for this PR?', options: [{ label: 'Post' }, { label: 'Skip' }] }] };
+        persistCard(id, 'pr-only', prOnly);
+        const stored = byId(id, 'pr-only');
+        if (stored?.kind !== 'assistant') throw new Error('test card missing');
+        const [read] = await engine.withStoredDrafts(id, [stored]);
+        expect(read?.kind === 'assistant' && read.ask?.preview).toMatchObject({ report: 'alpha/r1', body: 'Two findings in the widget.' });
       });
 
       it('a stored goal card with a PR marker and task ref without an ask ID reads all four drafts', async () => {
@@ -4052,6 +4151,106 @@ describe('ManagerEngine', () => {
       expect(actions(id)[0]).toMatchObject({ status: 'failed', result: expect.stringContaining('claude.ai Google Calendar is temporarily unavailable') });
     });
 
+    // Claude Code lists claude.ai connectors only after they load, not in a turn's first init.
+    const bare: NonNullable<Script['play']> = (emit) => {
+      emit({ type: 'mcp-servers', servers: [{ name: 'local', status: 'connected' }], tools: ['Read', 'mcp__local__ping'] });
+      emit({ type: 'text', text: 'CONNECTOR-UNAVAILABLE' });
+      emit({ type: 'turn-end' });
+    };
+
+    it('an approved call waits for claude.ai connectors that load after the first init', async () => {
+      const engine = makeEngine({ connectorLoadWaitMs: 0 });
+      const id = await granted(engine, { [CAL]: { level: 'write' } });
+      const proposed = await engine.propose(id, { action: { type: 'connector-call', connector: CAL, tool: 'create_event', args: createArgs } });
+      if ('error' in proposed) throw new Error(proposed.error);
+      backend.scripts.push({ hold: true, play: bare, next: [(emit) => {
+        init()!(emit, {} as AgentRunSpec);
+        emit({ type: 'tool-call', id: 't1', tool: CREATE, input: createArgs });
+        emit({ type: 'tool-result', toolCallId: 't1', result: 'Event created: evt_1', isError: false });
+        emit({ type: 'text', text: 'Added Kick-Off.' });
+        emit({ type: 'turn-end' });
+      }] });
+      await engine.decide(id, proposed.actionId, 'approve');
+      const session = backend.open.at(-1)!;
+      expect(session.interrupted).toBe(false);
+      expect(session.sent).toEqual([backend.specs.at(-1)!.userPrompt]);
+      expect(actions(id)[0]).toMatchObject({ status: 'done', result: 'Added Kick-Off.\nEvent created: evt_1' });
+    });
+
+    it('a claude.ai connector that never loads fails the card as temporarily unavailable after bounded retries', async () => {
+      const engine = makeEngine({ connectorLoadWaitMs: 0 });
+      const id = await granted(engine, { [CAL]: { level: 'write' } });
+      const proposed = await engine.propose(id, { action: { type: 'connector-call', connector: CAL, tool: 'create_event', args: createArgs } });
+      if ('error' in proposed) throw new Error(proposed.error);
+      backend.scripts.push({ hold: true, play: bare, next: [bare, bare, bare] });
+      await engine.decide(id, proposed.actionId, 'approve');
+      expect(backend.open.at(-1)?.sent).toHaveLength(2);
+      expect(actions(id)[0]).toMatchObject({ status: 'failed', result: expect.stringContaining('claude.ai Google Calendar is temporarily unavailable') });
+      // The last attempt confirmed it: no stale `pending` entry is left to wait for next time.
+      expect(store.state(id).connectors?.claudeAiAbsentAt).toEqual(expect.any(String));
+      expect(store.state(id).connectors?.servers.map((server) => server.key)).toEqual(['local']);
+    });
+
+    it('after a confirmed absence, the next approved call fails at once without retrying', async () => {
+      const engine = makeEngine({ connectorLoadWaitMs: 0 });
+      const id = await granted(engine, { [CAL]: { level: 'write' } });
+      const propose = async () => {
+        const proposed = await engine.propose(id, { action: { type: 'connector-call', connector: CAL, tool: 'create_event', args: createArgs } });
+        if ('error' in proposed) throw new Error(proposed.error);
+        return proposed.actionId;
+      };
+      const first = await propose();
+      backend.scripts.push({ hold: true, play: bare, next: [bare, bare] });
+      await engine.decide(id, first, 'approve');
+      const second = await propose();
+      backend.scripts.push({ hold: true, play: bare, next: [bare, bare] });
+      await engine.decide(id, second, 'approve');
+      expect(backend.open.at(-1)).toMatchObject({ interrupted: true, sent: [] });
+      expect(store.message(id, second)).toMatchObject({ status: 'failed', result: expect.stringContaining('temporarily unavailable') });
+    });
+
+    it('the probe asks once more when the first init came before the claude.ai connectors', async () => {
+      const engine = makeEngine({ connectorLoadWaitMs: 0 });
+      const id = await create(engine, 0);
+      backend.scripts.push({ hold: true, play: bare, next: [init()!] });
+      await engine.refreshConnectors(id);
+      expect(backend.open.at(-1)?.sent).toEqual(['Reply with OK.']);
+      expect(store.state(id).connectors?.servers.map((server) => [server.key, server.status])).toEqual([[CAL, 'connected'], ['claude_ai_Gmail', 'connected']]);
+    });
+
+    it('a Refresh after a confirmed absence still waits once, and finds a connector added since', async () => {
+      const engine = makeEngine({ connectorLoadWaitMs: 0 });
+      const id = await create(engine, 0);
+      backend.scripts.push({ hold: true, play: bare, next: [bare] });
+      await engine.refreshConnectors(id);
+      expect(backend.open.at(-1)?.sent).toEqual(['Reply with OK.']);
+      expect(store.state(id).connectors?.claudeAiAbsentAt).toEqual(expect.any(String));
+      // A person asked again: the absence must not stop the probe at an init sent before the list loaded.
+      backend.scripts.push({ hold: true, play: bare, next: [init()!] });
+      await engine.refreshConnectors(id);
+      expect(backend.open.at(-1)?.sent).toEqual(['Reply with OK.']);
+      expect(store.state(id).connectors?.claudeAiAbsentAt).toBeUndefined();
+      expect(store.state(id).connectors?.servers.map((server) => server.key)).toEqual([CAL, 'claude_ai_Gmail']);
+    });
+
+    it('through the dry-run CLI: every message gets its own init, so connectors that load late are seen', async () => {
+      vi.stubEnv('CEZ_MOCK_CONNECTOR_LATE', '1');
+      try {
+        const mockBin = fileURLToPath(new URL('../../scripts/mock-claude.mjs', import.meta.url));
+        const engine = makeEngine({ connectorLoadWaitMs: 0, runnerFor: () => new ClaudeCliRunner({ bin: mockBin, timeoutMs: 60_000 }) });
+        const id = await create(engine, 0);
+        await engine.update(id, { connectors: { [CAL]: { level: 'write' } } });
+        await engine.refreshConnectors(id);
+        expect(store.state(id).connectors?.servers.map((server) => [server.key, server.status])).toEqual([[CAL, 'connected']]);
+        const proposed = await engine.propose(id, { action: { type: 'connector-call', connector: CAL, tool: 'create_event', args: createArgs } });
+        if ('error' in proposed) throw new Error(proposed.error);
+        await engine.decide(id, proposed.actionId, 'approve');
+        expect(store.message(id, proposed.actionId)).toMatchObject({ status: 'done', result: expect.stringContaining('Created event (dry run)') });
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    });
+
     it('a grant revoked while the card waited fails it without calling anything', async () => {
       const engine = makeEngine();
       const id = await granted(engine, { [CAL]: { level: 'write' } });
@@ -4062,6 +4261,152 @@ describe('ManagerEngine', () => {
       await engine.decide(id, proposed.actionId, 'approve');
       expect(backend.specs.length).toBe(before);
       expect(actions(id)[0]).toMatchObject({ status: 'failed', result: expect.stringContaining('not granted') });
+    });
+
+    it('a failed call carries its cause, and Retry runs the same approved call once more', async () => {
+      const engine = makeEngine();
+      const id = await granted(engine, { [CAL]: { level: 'write' } });
+      const proposed = await engine.propose(id, { action: { type: 'connector-call', connector: CAL, tool: 'create_event', args: createArgs } });
+      if ('error' in proposed) throw new Error(proposed.error);
+      backend.scripts.push({ play: init('failed'), hold: true });
+      await engine.decide(id, proposed.actionId, 'approve');
+      expect(actions(id)[0]).toMatchObject({ status: 'failed', connectorCall: { cause: 'disconnected' } });
+      backend.scripts.push({ play: init(), hold: true });
+      backend.scripts.push({ play: (emit) => {
+        init()!(emit, {} as AgentRunSpec);
+        emit({ type: 'tool-call', id: 't1', tool: CREATE, input: createArgs });
+        emit({ type: 'tool-result', toolCallId: 't1', result: 'Event created: evt_2', isError: false });
+        emit({ type: 'text', text: 'Added Kick-Off.' });
+      } });
+      const before = backend.specs.length;
+      expect(engine.retryConnectorCalls(id, [proposed.actionId])).toEqual({ ok: true });
+      expect(actions(id)[0]).toMatchObject({ status: 'running', connectorCall: { cause: 'disconnected', phase: 'checking' } });
+      // A second click while it runs is refused: still one call per retry.
+      expect(engine.retryConnectorCalls(id, [proposed.actionId])).toMatchObject({ status: 409 });
+      await vi.waitFor(() => expect(actions(id)[0]?.status).toBe('done'));
+      expect(actions(id)[0]).toMatchObject({ result: expect.stringContaining('Event created: evt_2'), connectorCall: { retries: 1 } });
+      expect(actions(id)[0]?.connectorCall?.cause).toBeUndefined();
+      expect(backend.specs.length).toBe(before + 2);
+      const call = backend.specs.at(-1)!;
+      expect(call.allowedTools).toEqual([CREATE]);
+      expect(call.userPrompt).toContain(JSON.stringify(createArgs));
+    });
+
+    it('a retry the connector probe rules out makes no call and keeps the card failing with the new cause', async () => {
+      const engine = makeEngine();
+      const id = await granted(engine, { [CAL]: { level: 'write' } });
+      const proposed = await engine.propose(id, { action: { type: 'connector-call', connector: CAL, tool: 'create_event', args: createArgs } });
+      if ('error' in proposed) throw new Error(proposed.error);
+      backend.scripts.push({ play: init('failed'), hold: true });
+      await engine.decide(id, proposed.actionId, 'approve');
+      backend.scripts.push({ play: init('needs-auth'), hold: true });
+      const before = backend.specs.length;
+      expect(engine.retryConnectorCalls(id, [proposed.actionId])).toEqual({ ok: true });
+      await vi.waitFor(() => expect(actions(id)[0]?.status).toBe('failed'));
+      expect(actions(id)[0]).toMatchObject({ connectorCall: { cause: 'auth', retries: 1 } });
+      expect(backend.specs.length).toBe(before + 1);
+    });
+
+    it('a claude.ai connector absent once the list loaded fails as disconnected, and its retry makes no call', async () => {
+      const engine = makeEngine();
+      const id = await granted(engine, { [CAL]: { level: 'write' } });
+      const proposed = await engine.propose(id, { action: { type: 'connector-call', connector: CAL, tool: 'create_event', args: createArgs } });
+      if ('error' in proposed) throw new Error(proposed.error);
+      const mailOnly: Script['play'] = (emit) => emit({ type: 'mcp-servers', servers: [{ name: 'claude.ai Gmail', status: 'connected' }], tools: ['Read', 'mcp__claude_ai_Gmail__search_threads'] });
+      backend.scripts.push({ play: mailOnly, hold: true });
+      await engine.decide(id, proposed.actionId, 'approve');
+      expect(actions(id)[0]).toMatchObject({ status: 'failed', connectorCall: { cause: 'disconnected' } });
+      backend.scripts.push({ play: mailOnly, hold: true });
+      const before = backend.specs.length;
+      expect(engine.retryConnectorCalls(id, [proposed.actionId])).toEqual({ ok: true });
+      await vi.waitFor(() => expect(actions(id)[0]?.status).toBe('failed'));
+      expect(actions(id)[0]).toMatchObject({ connectorCall: { cause: 'disconnected', retries: 1 } });
+      expect(backend.specs.length).toBe(before + 1);
+    });
+
+    it('a tool’s own error reply is never read as an expired sign-in', async () => {
+      const engine = makeEngine();
+      const id = await granted(engine, { [CAL]: { level: 'write' } });
+      const proposed = await engine.propose(id, { action: { type: 'connector-call', connector: CAL, tool: 'create_event', args: createArgs } });
+      if ('error' in proposed) throw new Error(proposed.error);
+      backend.scripts.push({ play: (emit) => {
+        init()!(emit, {} as AgentRunSpec);
+        emit({ type: 'tool-call', id: 't1', tool: CREATE, input: createArgs });
+        emit({ type: 'tool-result', toolCallId: 't1', result: 'Please sign in to the shared calendar first', isError: true });
+      } });
+      await engine.decide(id, proposed.actionId, 'approve');
+      expect(actions(id)[0]).toMatchObject({ status: 'failed', result: expect.stringContaining('The call failed') });
+      expect(actions(id)[0]?.connectorCall).toBeUndefined();
+    });
+
+    it('a grant revoked or a manager deactivated after the Retry click runs no call', async () => {
+      const engine = makeEngine();
+      const id = await granted(engine, { [CAL]: { level: 'write' } });
+      const failedCard = async (summary: string) => {
+        const proposed = await engine.propose(id, { action: { type: 'connector-call', connector: CAL, tool: 'create_event', args: { ...createArgs, summary } } });
+        if ('error' in proposed) throw new Error(proposed.error);
+        backend.scripts.push({ play: init('failed'), hold: true });
+        await engine.decide(id, proposed.actionId, 'approve');
+        return proposed.actionId;
+      };
+      const revoked = await failedCard('Revoked');
+      backend.scripts.push({ play: init(), hold: true });
+      const beforeRevoke = backend.specs.length;
+      expect(engine.retryConnectorCalls(id, [revoked])).toEqual({ ok: true });
+      // Between the click and the call: the probe has not answered yet.
+      store.update(id, (manager) => ({ ...manager, connectors: { [CAL]: { level: 'read' } } }));
+      await vi.waitFor(() => expect(store.message(id, revoked)).toMatchObject({ status: 'failed', result: expect.stringContaining('not granted') }));
+      expect(store.message(id, revoked)).toMatchObject({ connectorCall: { retries: 1 } });
+      expect((store.message(id, revoked) as { connectorCall?: { cause?: string } }).connectorCall?.cause).toBeUndefined();
+      expect(backend.specs.length).toBe(beforeRevoke + 1);
+
+      store.update(id, (manager) => ({ ...manager, connectors: { [CAL]: { level: 'write' } } }));
+      const paused = await failedCard('Paused');
+      backend.scripts.push({ play: init(), hold: true });
+      const beforePause = backend.specs.length;
+      expect(engine.retryConnectorCalls(id, [paused])).toEqual({ ok: true });
+      store.update(id, (manager) => ({ ...manager, inactive: { since: '2026-12-01T00:00:00.000Z' } }));
+      await vi.waitFor(() => expect(store.message(id, paused)).toMatchObject({ status: 'failed' }));
+      // Inactive: no call, and the card keeps its cause so Retry works after reactivation.
+      expect(store.message(id, paused)).toMatchObject({ result: expect.stringContaining('inactive'), connectorCall: { cause: 'disconnected', retries: 1 } });
+      expect(backend.specs.length).toBeLessThanOrEqual(beforePause + 1);
+    });
+
+    it('Retry all skips a card another tab already retried and retries the rest', async () => {
+      const engine = makeEngine();
+      const id = await granted(engine, { [CAL]: { level: 'write' } });
+      const propose = async (summary: string) => {
+        const proposed = await engine.propose(id, { action: { type: 'connector-call', connector: CAL, tool: 'create_event', args: { ...createArgs, summary } } });
+        if ('error' in proposed) throw new Error(proposed.error);
+        backend.scripts.push({ play: init('failed'), hold: true });
+        await engine.decide(id, proposed.actionId, 'approve');
+        return proposed.actionId;
+      };
+      const first = await propose('First');
+      const second = await propose('Second');
+      // Every session reports the connector failed, whichever retry takes it: none makes a call.
+      for (let i = 0; i < 4; i += 1) backend.scripts.push({ play: init('failed'), hold: true });
+      expect(engine.retryConnectorCalls(id, [first])).toEqual({ ok: true });
+      expect(engine.retryConnectorCalls(id, [first, second])).toEqual({ ok: true });
+      expect(store.message(id, first)).toMatchObject({ status: 'running' });
+      expect(store.message(id, second)).toMatchObject({ status: 'running', connectorCall: { phase: 'checking' } });
+      expect(engine.retryConnectorCalls(id, [first, second])).toMatchObject({ status: 409 });
+      await vi.waitFor(() => expect(actions(id).map((card) => card.status)).toEqual(['failed', 'failed']));
+      expect(actions(id).map((card) => card.connectorCall?.retries)).toEqual([1, 1]);
+    });
+
+    it('retries only a card that failed for a known cause, and not while the manager is inactive', async () => {
+      const engine = makeEngine();
+      const id = await granted(engine, { [CAL]: { level: 'write' } });
+      const proposed = await engine.propose(id, { action: { type: 'connector-call', connector: CAL, tool: 'create_event', args: createArgs } });
+      if ('error' in proposed) throw new Error(proposed.error);
+      expect(engine.retryConnectorCalls(id, [proposed.actionId])).toMatchObject({ status: 409 });
+      await engine.update(id, { connectors: { [CAL]: { level: 'read' } } });
+      await engine.decide(id, proposed.actionId, 'approve');
+      expect(engine.retryConnectorCalls(id, [proposed.actionId])).toMatchObject({ status: 409 });
+      expect(engine.retryConnectorCalls(id, ['nope'])).toMatchObject({ status: 404 });
+      store.update(id, (manager) => ({ ...manager, inactive: { since: '2026-12-01T00:00:00.000Z' } }));
+      expect(engine.retryConnectorCalls(id, [proposed.actionId])).toMatchObject({ status: 409 });
     });
   });
 
@@ -4088,6 +4433,92 @@ describe('ManagerEngine', () => {
       await settled(engine);
       expect(engine.goalWriteRefusal(id, token)).toEqual({ status: 403, error: expect.stringContaining('has ended') });
       expect(engine.goalWriteRefusal(id, undefined)).toBeUndefined();
+    });
+
+    it('a routine task\'s token writes through a watch, never runs a job, and ends with its run', async () => {
+      const engine = makeEngine();
+      const id = await create(engine, 0);
+      const otherId = await create(engine, 0);
+      store.update(id, (manager) => ({ ...manager, jobs: [
+        { id: 'j1', name: 'Digest', prompt: 'x', everyMinutes: 1440, enabled: true },
+        { id: 'j2', name: 'Paused digest', prompt: 'x', everyMinutes: 1440, enabled: false },
+      ] }));
+      let live = true;
+      const token = engine.routineToken(id, 'r1', () => live);
+      // One token per run, and another run gets its own.
+      expect(engine.routineToken(id, 'r1', () => live)).toBe(token);
+      expect(engine.routineToken(id, 'r2', () => true)).not.toBe(token);
+      expect(engine.callerTurn(id, token)).toBe('routine');
+      expect(engine.callerTurn(otherId, token)).toBe('ended');
+      // Neither a live job nor a paused one: the routine's prompt may carry outside text.
+      for (const jobId of ['j1', 'j2']) {
+        expect(await engine.runJob(id, jobId, { token })).toMatchObject({ status: 403, error: expect.stringContaining('routine') });
+      }
+      expect(backend.specs).toHaveLength(0);
+      // A watch running does not bounce its goal writes, while a tokenless caller still waits.
+      backend.scripts.push({ hold: true });
+      engine.check(id);
+      await vi.waitFor(() => expect(backend.open).toHaveLength(1));
+      expect(engine.goalWriteRefusal(id, token)).toBeUndefined();
+      expect(engine.goalWriteRefusal(id, undefined)).toMatchObject({ status: 409 });
+      // Tool writes too: past the watch refusal to the tool's own answer, where a tokenless call is turned away.
+      expect(await engine.withRequestToken(token, () => engine.removePrWatch(id, 'missing'))).not.toMatchObject({ status: 409 });
+      expect(await engine.withRequestToken(undefined, () => engine.removePrWatch(id, 'missing'))).toMatchObject({ status: 409, error: expect.stringContaining('read-only') });
+      backend.open[0]?.finish();
+      await settled(engine);
+      // The run settled: the token no longer acts.
+      live = false;
+      expect(engine.callerTurn(id, token)).toBe('ended');
+      expect(engine.goalWriteRefusal(id, token)).toMatchObject({ status: 403 });
+      // A run relinked to another manager: the new manager's token revokes the old one.
+      const before = engine.routineToken(id, 'r3', () => true);
+      const after = engine.routineToken(otherId, 'r3', () => true);
+      expect(after).not.toBe(before);
+      expect(engine.callerTurn(id, before)).toBe('ended');
+      expect(engine.callerTurn(otherId, after)).toBe('routine');
+      // Neither a routine nor a job or watch turn removes a job.
+      expect(await engine.removeJob(id, 'j1', engine.routineToken(id, 'r4', () => true))).toMatchObject({ status: 403 });
+      expect(store.get(id)?.jobs.map((job) => job.id)).toEqual(['j1', 'j2']);
+    });
+
+    it('removes a job for the user\'s own chat turn, never for an unattended follow-up', async () => {
+      const engine = makeEngine();
+      const id = await create(engine, 0);
+      store.update(id, (manager) => ({ ...manager, jobs: [
+        { id: 'j1', name: 'Digest', prompt: 'x', everyMinutes: 1440, enabled: true },
+        { id: 'j2', name: 'Weekly', prompt: 'x', everyMinutes: 10080, enabled: true },
+      ] }));
+      // A follow-up is a chat turn too, but no user asked it anything.
+      backend.scripts.push({ hold: true });
+      (engine as unknown as { enqueue: (id: string, item: unknown) => void }).enqueue(id, { kind: 'chat', text: '[cezar] a task settled', images: [], paths: [], messageIds: [] });
+      await vi.waitFor(() => expect(backend.open).toHaveLength(1));
+      expect(backend.specs[0]?.env?.CEZ_TURN_TRIGGER).toBe('followup');
+      expect(await engine.removeJob(id, 'j1', backend.specs[0]?.env?.CEZ_MANAGER_TURN_TOKEN)).toMatchObject({ status: 403 });
+      backend.open[0]?.finish();
+      await settled(engine);
+      // The user's own message: its turn may.
+      backend.scripts.push({ hold: true });
+      engine.send(id, 'Drop the digest job');
+      await vi.waitFor(() => expect(backend.open).toHaveLength(2));
+      expect(backend.specs[1]?.env?.CEZ_TURN_TRIGGER).toBe('user');
+      expect(await engine.removeJob(id, 'j1', backend.specs[1]?.env?.CEZ_MANAGER_TURN_TOKEN)).toEqual({ ok: true });
+      backend.open[1]?.finish();
+      await settled(engine);
+      expect(store.get(id)?.jobs.map((job) => job.id)).toEqual(['j2']);
+    });
+
+    it('a routine request\'s token never reaches work it leaves behind', async () => {
+      const engine = makeEngine();
+      const id = await create(engine, 0);
+      const token = engine.routineToken(id, 'routine-run', () => true);
+      let later: Promise<unknown> | undefined;
+      const seen = await engine.withRequestToken(token, async () => {
+        // A timer the request schedules (a reschedule, a poller, a turn it kicks off) runs after it is served.
+        later = new Promise((resolve) => setTimeout(() => resolve((engine as unknown as { requestCaller(): string | undefined }).requestCaller()), 0));
+        return (engine as unknown as { requestCaller(): string | undefined }).requestCaller();
+      });
+      expect(seen).toBe(token);
+      expect(await later).toBeUndefined();
     });
 
     it('allows active chat and job tokens and tokenless writes during those turns (#2616)', async () => {
@@ -7763,6 +8194,13 @@ describe('ManagerEngine', () => {
       expect(posted()).toHaveLength(1);
     });
 
+    it('keeps a long failure reason whole in the headline', async () => {
+      const { engine, report, posted } = await setup();
+      const reason = 'worktree creation failed: managed worktree path is registered to refs/heads/topic-branch-one, expected refs/heads/task-branch-two';
+      engine.reportGoalRoutineRun(report({ outcome: 'failure', text: undefined, reason }));
+      expect(posted()[0]?.headline).toBe(`Daily notes brief failed: ${reason}`);
+    });
+
     it('marks a failure important and wakes the goal with it', async () => {
       const { engine, report, posted } = await setup();
       backend.scripts.push(say('Retrying it.'));
@@ -7804,8 +8242,8 @@ describe('ManagerEngine', () => {
       expect(posted().filter((message) => message.automationReport)).toHaveLength(8);
     });
 
-    it('wakes the goal for a success only when its last message asks something', async () => {
-      const { engine, report } = await setup();
+    it('wakes the goal for a success only when its last message asks something, and marks that report asks', async () => {
+      const { engine, report, posted } = await setup();
       backend.scripts.push(say('Answered.'));
       engine.reportGoalRoutineRun(report({ runId: 'run-2', text: 'Done. Should I archive last week’s notes?' }));
       await settled(engine);
@@ -7813,6 +8251,9 @@ describe('ManagerEngine', () => {
       engine.reportGoalRoutineRun(report({ runId: 'run-3', text: 'Three notes filed.' }));
       await settled(engine);
       expect(backend.specs).toHaveLength(1);
+      // The thread keeps an asking report a full message; a plain one folds into its run's row.
+      const reports = posted().filter((message) => message.automationReport);
+      expect(reports.map((message) => message.automationReport?.asks)).toEqual([true, undefined]);
     });
 
     it('silent posts nothing; failures only posts a failure and skips a success', async () => {
@@ -7871,6 +8312,14 @@ describe('ManagerEngine', () => {
       } finally {
         vi.useRealTimers();
       }
+    });
+
+    it('keeps a long failure reason whole in the headline instead of cutting it mid-ref', async () => {
+      const engine = makeEngine();
+      const id = await create(engine, 0);
+      const reason = 'worktree creation failed: managed worktree path is registered to refs/heads/topic-branch-one, expected refs/heads/task-branch-two';
+      engine.reportAutomationRun(report(id, { outcome: 'failure', text: undefined, reason }));
+      expect(assistants(id)[0]?.headline).toBe(`Daily notes brief failed: ${reason}`);
     });
 
     it('posts each run once, across a restart', async () => {
@@ -8150,6 +8599,48 @@ describe('ManagerEngine', () => {
         expect(assistants(id)).toEqual([]);
       });
 
+      it('a queued follow-up is not working; once it runs it reads as a follow-up, and settling clears both', async () => {
+        const gate = new RestartGate();
+        const goals = new GoalsStore(() => {});
+        const engine = followedEngine({ goalsStore: goals, restartGate: gate, followupCoalesceMs: 10 });
+        const id = await create(engine, 0);
+        const goal = goals.create(id, { title: 'Ship the parser' }, '2026-12-01T10:00:00.000Z');
+        await engine.createTask(id, { projectId: 'alpha', task: 'Fix the parser', goalId: goal.id });
+        // A pending "restart when idle" holds the follow-up in the queue, behind the card.
+        gate.hold();
+        const done = run({ id: 'new-run', title: 'Fix the parser', status: 'review', finishedAt: later(1) });
+        runs = [done];
+        backend.scripts.push({ hold: true });
+        // This gate is the test's own, passed only to the engine: only the engine's `pump` reads it here, so a read means the follow-up was queued and held.
+        const holding = vi.spyOn(gate, 'holding', 'get');
+        engine.taskChanged('alpha', dataDir(), done, () => undefined);
+        expect(goalCards(goals, id, goal.id)).toHaveLength(1);
+        await vi.waitFor(() => expect(holding).toHaveReturnedWith(true), { timeout: 5_000 });
+        expect(engine.inFlight()).toBe(0);
+        expect(backend.specs).toHaveLength(0);
+        expect(store.state(id).followups).toEqual([expect.objectContaining({ goalId: goal.id })]);
+        const held = await engine.summary(id);
+        expect(held?.status).toBe('idle');
+        expect(held?.workingGoalIds).toBeUndefined();
+        expect(held?.followUpGoalIds).toBeUndefined();
+
+        gate.release();
+        await vi.waitFor(() => expect(backend.open).toHaveLength(1), { timeout: 5_000 });
+        const running = await engine.summary(id);
+        expect(running?.workingGoalIds).toEqual([goal.id]);
+        expect(running?.followUpGoalIds).toEqual([goal.id]);
+        // A message the user sends meanwhile is real work waiting: no longer only a follow-up.
+        engine.sendGoalMessage(id, goal.id, 'And the docs?');
+        expect((await engine.summary(id))?.followUpGoalIds).toBeUndefined();
+
+        backend.scripts.push(say('Docs next.'));
+        backend.open[0]?.finish();
+        await settled(engine);
+        const after = await engine.summary(id);
+        expect(after?.workingGoalIds).toBeUndefined();
+        expect(after?.followUpGoalIds).toBeUndefined();
+      });
+
       it('a failure is an important card in the goal chat and one short pointer in the main chat', async () => {
         const { goals, engine, id, goal } = await goalSetup();
         await engine.update(id, { followUp: false });
@@ -8172,11 +8663,16 @@ describe('ManagerEngine', () => {
         await engine.update(id, { followUp: false });
         await engine.createTask(id, { projectId: 'alpha', task: 'Fix the parser', goalId: goal.id });
         const root = run({ id: 'new-run', title: 'Fix the parser' });
-        const child = run({ id: 'child', title: 'Write the tests', status: 'waiting', waitingSince: later(1), dispatch: { parentRunId: 'new-run', rootRunId: 'new-run' } } as Partial<RunRecord> & { id: string });
+        const questions = [{ header: 'Scope', question: 'Cover the edge cases too?', options: [{ label: 'Yes' }, { label: 'No' }] }];
+        const child = run({ id: 'child', title: 'Write the tests', status: 'waiting', askParked: true, waitingSince: later(1), asks: [{ requestId: 'q1', askedAt: later(1), questions }], dispatch: { parentRunId: 'new-run', rootRunId: 'new-run' } } as Partial<RunRecord> & { id: string });
         runs = [root, child];
         engine.taskChanged('alpha', dataDir(), child, (runId) => runs.find((candidate) => candidate.id === runId));
 
-        expect(goalCards(goals, id, goal.id)).toEqual([expect.objectContaining({ taskReport: { projectId: 'alpha', runId: 'child', state: 'needs-you', rootRunId: 'new-run', title: 'Write the tests' } })]);
+        // The child's question is answerable right in the goal chat; the answer goes back to the child.
+        expect(goalCards(goals, id, goal.id)).toEqual([expect.objectContaining({
+          taskReport: { projectId: 'alpha', runId: 'child', state: 'needs-you', rootRunId: 'new-run', title: 'Write the tests' },
+          ask: { about: [{ task: 'alpha/child', ask: 'q1' }], questions },
+        })]);
         expect(cards(id)).toEqual([expect.objectContaining({ taskReport: expect.objectContaining({ runId: 'child', goal: { id: goal.id, title: 'Ship the parser' } }) })]);
       });
 
@@ -8338,7 +8834,7 @@ describe('ManagerEngine', () => {
       }), () => undefined);
       expect(cards(id).map((message) => [message.taskReport?.state, message.important, message.headline])).toEqual([
         ['failed', true, 'Task new-run: failed (Not logged in)'],
-        ['needs-you', true, 'Task new-run: needs you (Which base branch?)'],
+        ['needs-you', true, 'Task new-run: stopped, waiting for a reply (Which base branch?)'],
       ]);
       expect(cards(id)[0]?.text).toBe('[[task:alpha/new-run]]\n\n**Failed: Not logged in**');
       expect(await engine.summary(id)).toMatchObject({ important: 2 });
@@ -8460,7 +8956,8 @@ describe('ManagerEngine', () => {
       engine.taskChanged('alpha', dataDir(), child({ status: 'waiting', waitingSince: later(3) }), () => root);
       expect(cards(id).map((message) => [message.taskReport, message.text])).toEqual([[
         { projectId: 'alpha', runId: 'child', state: 'needs-you', rootRunId: 'new-run' },
-        '[[task:alpha/child]]\n\n**Needs you (dispatched under "Big refactor"): waiting for your reply**',
+        // Follow-ups are off: nobody would act on a quiet line, so the wait stays the user's.
+        '[[task:alpha/child]]\n\n**Stopped, waiting for a reply (dispatched under "Big refactor"): its turn ended without a question, and its manager won\'t follow up.**',
       ]]);
       engine.taskChanged('alpha', dataDir(), { ...root, status: 'done', finishedAt: later(4) }, () => undefined);
       expect(cards(id).map((message) => message.taskReport?.state)).toEqual(['needs-you', 'done']);
@@ -8618,7 +9115,7 @@ describe('ManagerEngine', () => {
       backend.open[0]?.finish();
       await vi.waitFor(() => expect(backend.specs).toHaveLength(2), { timeout: 5_000 });
       await settled(engine);
-      expect(prompts()[1]).toContain('[[task:alpha/new-run]] "Task new-run": Needs you: waiting for your reply');
+      expect(prompts()[1]).toContain('[[task:alpha/new-run]] "Task new-run": Waiting: its turn ended without a question for you.');
       expect(store.state(id).followups).toEqual([]);
     });
 
@@ -8866,6 +9363,39 @@ describe('ManagerEngine', () => {
       expect(store.get(id)).not.toHaveProperty('backups');
     });
 
+    it('removing the answering backup hands the next turn to #1, and the removal survives a reload', async () => {
+      const engine = makeEngine({ now: () => clock });
+      const id = await withBackup(engine);
+      backend.scripts.push(limited, say('Rebased on codex.'));
+      engine.send(id, 'rebase the stack');
+      await settled(engine);
+      expect((await engine.summary(id))?.activeAgent).toMatchObject({ agent: { slot: 1, runner: 'codex' } });
+      await engine.update(id, { backups: [] });
+      expect((await engine.summary(id))).not.toHaveProperty('activeAgent');
+      expect(new ManagerStore(() => undefined).get(id)).not.toHaveProperty('backups');
+    });
+
+    it('removing #1 while the backup answers promotes it, and the removal survives a reload', async () => {
+      const engine = makeEngine({ now: () => clock });
+      const id = await withBackup(engine);
+      backend.scripts.push(limited, say('Rebased on codex.'));
+      engine.send(id, 'rebase the stack');
+      await settled(engine);
+      expect((await engine.summary(id))?.activeAgent).toMatchObject({ agent: { slot: 1, runner: 'codex' } });
+      await engine.update(id, { runner: 'codex', model: 'gpt-5.5', effort: 'medium', backups: [] });
+      expect((await engine.summary(id))).not.toHaveProperty('activeAgent');
+      backend.scripts.push(say('Answered by the new primary.'));
+      engine.send(id, 'status?');
+      await settled(engine);
+      expect(backend.specs).toHaveLength(3);
+      expect(backend.specs[2]).toMatchObject({ model: 'gpt-5.5' });
+      expect(assistants(id).at(-1)).toMatchObject({ text: 'Answered by the new primary.' });
+      expect(assistants(id).at(-1)).not.toHaveProperty('agent');
+      const reloaded = new ManagerStore(() => undefined).get(id);
+      expect(reloaded).toMatchObject({ runner: 'codex', model: 'gpt-5.5', effort: 'medium' });
+      expect(reloaded).not.toHaveProperty('backups');
+    });
+
     it('a usage limit on #1 hands the same message to #2, says so, and shares the limit with tasks', async () => {
       const engine = makeEngine({ now: () => clock });
       const id = await withBackup(engine);
@@ -8892,6 +9422,135 @@ describe('ManagerEngine', () => {
       const summary = await engine.summary(id);
       expect(summary?.activeAgent).toMatchObject({ agent: { slot: 1 }, reason: 'usage-limit', primaryBackAt: resetAt });
       expect(engine.accountHolds().deadlines.get('claude:default')).toBe(Date.parse(resetAt));
+    });
+
+    it.each(['streamed', 'terminal'])('retries a %s text-only limit on the configured backup without publishing it as a reply', async (delivery) => {
+      const engine = makeEngine({ now: () => clock });
+      const id = await withBackup(engine);
+      const limitText = "You've hit your 5-hour limit · resets 3:25pm (Etc/UTC)";
+      backend.scripts.push(
+        delivery === 'streamed' ? { ...say(limitText), hold: true } : { resultText: limitText, hold: true },
+        { ...say('The build passes.'), hold: true },
+      );
+      engine.send(id, 'Check the build.');
+      await vi.waitFor(() => expect(backend.open).toHaveLength(1));
+      if (delivery === 'streamed') await new Promise((resolve) => setTimeout(resolve, 150));
+      backend.open[0]!.finish();
+      await vi.waitFor(() => expect(backend.open).toHaveLength(2));
+      expect(assistants(id).filter((reply) => !reply.streaming)).toEqual([]);
+      expect(backend.specs[1]?.model).toBe('gpt-5.5');
+      expect(backend.specs[1]?.userPrompt).toContain('Check the build.');
+      backend.open[1]!.finish();
+      await settled(engine);
+      expect(JSON.stringify(events)).not.toContain(limitText);
+      expect(assistants(id)).toEqual([expect.objectContaining({ text: 'The build passes.', agent: expect.objectContaining({ slot: 1, runner: 'codex', model: 'gpt-5.5' }) })]);
+    });
+
+    it.each(['streamed', 'terminal'])('keeps a successful %s reply that quotes limit text in a code block', async (delivery) => {
+      const engine = makeEngine({ now: () => clock });
+      const id = await withBackup(engine);
+      const text = [
+        'The docs can use this example:',
+        '```text',
+        "You've hit your 5-hour limit · resets 3:25pm (Etc/UTC)",
+        '```',
+        'The reset time is local to the account.',
+      ].join('\n');
+      backend.scripts.push(delivery === 'streamed' ? say(text) : { resultText: text });
+      engine.send(id, 'Show a sample CLI notice.');
+      await settled(engine);
+      expect(backend.specs).toHaveLength(1);
+      expect(switches(id)).toEqual([]);
+      expect(store.state(id).resume).toBeUndefined();
+      expect(assistants(id)).toEqual([expect.objectContaining({ text, replyTo: [expect.any(String)] })]);
+    });
+
+    it('keeps a successful turn that ran commands as the answer even when a limit line appears', async () => {
+      const engine = makeEngine({ now: () => clock });
+      const id = await withBackup(engine);
+      const text = "PR 1 is open.\nYou've hit your 5-hour limit · resets 3:25pm (Etc/UTC)";
+      backend.scripts.push({
+        play: (emit) => {
+          emit({ type: 'tool-call', id: 'c1', tool: 'Bash', input: { command: 'gh pr view 1' } });
+          emit({ type: 'tool-result', toolCallId: 'c1', result: 'open', isError: false });
+          emit({ type: 'text', text });
+        },
+      });
+      engine.send(id, 'Check PR 1.');
+      await settled(engine);
+      expect(backend.specs).toHaveLength(1);
+      expect(switches(id)).toEqual([]);
+      expect(store.state(id).resume).toBeUndefined();
+      const [reply] = assistants(id);
+      expect(reply).toMatchObject({ text });
+      expect(reply).not.toHaveProperty('resumeAt');
+      expect(reply).not.toHaveProperty('error');
+      expect(reply?.replyTo).toHaveLength(1);
+    });
+
+    it('starts on an available backup when a new message arrives during a single-account hold', async () => {
+      const engine = makeEngine({ now: () => clock });
+      const id = await create(engine, 0);
+      backend.scripts.push(limited);
+      engine.send(id, 'Check the build.');
+      await settled(engine);
+      expect(store.state(id).resume?.at).toBe(resetAt);
+      await engine.update(id, { backups: [{ runner: 'codex', model: 'gpt-5.5' }] });
+      backend.scripts.push(say('The build and tests pass.'));
+      engine.send(id, 'Check the tests too.');
+      await settled(engine);
+      expect(backend.specs).toHaveLength(2);
+      expect(backend.specs[1]?.model).toBe('gpt-5.5');
+      expect(backend.specs[1]?.userPrompt).toContain('Check the build.');
+      expect(backend.specs[1]?.userPrompt).toContain('Check the tests too.');
+      expect(store.state(id).resume).toBeUndefined();
+    });
+
+    it('reports all account resets once per outage and replays messages sent while the chain is held', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        const notifySystem = vi.fn();
+        const engine = makeEngine({ now: () => clock, notifySystem });
+        const id = await withBackup(engine);
+        const backupLimit = "You've hit your 5-hour limit · resets 4:40pm (Etc/UTC)";
+        backend.scripts.push(limited, say(backupLimit));
+        engine.send(id, 'Check the build.');
+        await settled(engine);
+        expect(assistants(id).at(-1)).toMatchObject({
+          text: '', resumeAt: resetAt,
+          usageLimit: {
+            accounts: [
+              { agent: { runner: 'claude' }, resetAt },
+              { agent: { runner: 'codex' }, resetAt: '2026-11-10T16:41:00.000Z' },
+            ],
+          },
+        });
+        engine.send(id, 'Check the tests.');
+        await settled(engine);
+        engine.send(id, 'Check the docs.');
+        await settled(engine);
+        expect(backend.specs).toHaveLength(2);
+        expect(assistants(id).every((reply) => !reply.replyTo && !reply.text)).toBe(true);
+        expect(store.state(id).resume?.chat?.messageIds).toHaveLength(3);
+        vi.advanceTimersByTime(3_000);
+        expect(notifySystem).toHaveBeenCalledTimes(1);
+        expect(notifySystem.mock.calls[0]?.[1]).toBe('All manager agent accounts are out of limits.');
+
+        clock = Date.parse(resetAt);
+        backend.scripts.push(say('All three checks pass.'));
+        engine.tick();
+        await settled(engine);
+        expect(backend.specs).toHaveLength(3);
+        for (const request of ['Check the build.', 'Check the tests.', 'Check the docs.']) {
+          expect(backend.specs[2]?.userPrompt).toContain(request);
+        }
+        expect(assistants(id).at(-1)).toMatchObject({ text: 'All three checks pass.', agent: { runner: 'claude' } });
+        expect(assistants(id).at(-1)?.replyTo).toHaveLength(3);
+        expect(store.state(id).resume).toBeUndefined();
+        expect(store.state(id).limitNotified).toBeUndefined();
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it('"out of usage credits" hands the turn to #2 and holds #1 until its named reset', async () => {
@@ -9072,6 +9731,51 @@ describe('ManagerEngine', () => {
         expect.objectContaining({ guessed: true, until: hour }),
         expect.objectContaining({ guessed: true, until: hour }),
       ]);
+    });
+
+    it('probes one estimated hold per new user turn and alerts only once before recovery', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        const notifySystem = vi.fn();
+        const engine = makeEngine({ now: () => clock, notifySystem });
+        const id = await withBackup(engine, {
+          backups: [{ runner: 'codex', model: 'gpt-5.5' }, { runner: 'cursor', model: 'auto' }],
+        });
+        const noReset = { fail: 'You’ve hit your usage limit.' };
+        backend.scripts.push(limited, noReset, noReset);
+        engine.send(id, 'Check the build.');
+        await settled(engine);
+        expect(backend.specs).toHaveLength(3);
+
+        clock += 60_000;
+        engine.tick();
+        await settled(engine);
+        expect(backend.specs).toHaveLength(3);
+        backend.scripts.push(noReset);
+        engine.send(id, 'Check the tests.');
+        await settled(engine);
+        expect(backend.specs).toHaveLength(4);
+        expect(backend.specs[3]?.model).toBe('gpt-5.5');
+        expect(store.state(id).resume?.chat?.messageIds).toHaveLength(2);
+        vi.advanceTimersByTime(3_000);
+        expect(notifySystem).toHaveBeenCalledTimes(1);
+
+        backend.scripts.push(say('All three checks pass.'));
+        engine.send(id, 'Check the docs.');
+        await settled(engine);
+        expect(backend.specs).toHaveLength(5);
+        expect(backend.specs[4]?.model).toBe('gpt-5.5');
+        for (const request of ['Check the build.', 'Check the tests.', 'Check the docs.']) {
+          expect(backend.specs[4]?.userPrompt).toContain(request);
+        }
+        expect(assistants(id).at(-1)).toMatchObject({ text: 'All three checks pass.' });
+        expect(assistants(id).at(-1)?.replyTo).toHaveLength(3);
+        expect(store.state(id).resume).toBeUndefined();
+        expect(store.state(id).chain?.holds['codex|default']).toBeUndefined();
+        expect(notifySystem).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it('a reply cut off after it acted stays, and the backup is told what already ran', async () => {

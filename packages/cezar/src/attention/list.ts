@@ -15,6 +15,7 @@ import {
   type ManagerSummary,
   type QuestionItem,
   deriveTaskState,
+  isOffPark,
   supersedingPrEnd,
   askSkipCard,
   messageSkipCard,
@@ -249,10 +250,13 @@ export function buildAttentionList(sources: AttentionSources): AttentionResponse
     const prDone = new Set(project.runs.filter((run) => supersedingPrEnd(run) !== undefined).map((run) => run.id));
     // Its question was answered after the park began: nothing waits on the user (item-226b11).
     const answeredRuns = new Set(project.runs.filter(answeredPark).map((run) => run.id));
+    // A task parked at a turn end reported to its manager and is off: only the manager's own
+    // `task needs-you` call or the task's question card brings it to the user.
+    const offParks = new Set(project.runs.filter((run) => isOffPark(run)).map((run) => run.id));
     for (const row of taskAttention(project.id, [...project.runs], sources.now)) {
       const kind = TASK_KIND[row.kind];
       if (!kind || !row.runId) continue;
-      if (kind === 'task' && (idleClosed.has(row.runId) || answeredRuns.has(row.runId))) continue;
+      if (kind === 'task' && (idleClosed.has(row.runId) || answeredRuns.has(row.runId) || offParks.has(row.runId))) continue;
       if (prDone.has(row.runId)) continue;
       // Its question is already a row of its own.
       if (kind === 'task' && asked.has(`${project.id}/${row.runId}`)) continue;

@@ -2,7 +2,6 @@ import { join } from 'node:path';
 import { Hono, type Context, type Next } from 'hono';
 import { withStackedAsksAll } from '../managers/stacked-asks.ts';
 import { buildGoalBranchSessions } from '../managers/goal-branch-sessions.ts';
-import { overlayPrEnded } from './review-question-lifecycle.ts';
 import {
   GOAL_CHECKLIST_REMOVED,
   type AttachmentEntry,
@@ -29,6 +28,9 @@ import {
   combineGoalRoutinesInputSchema,
   type CombineGoalRoutinesInput,
   type CombineGoalRoutinesResponse,
+  routineReposInputSchema,
+  type RoutineReposInput,
+  type RoutineReposResponse,
   linkGoalTaskInputSchema,
   managerIdParamSchema,
   managerMessagesQuerySchema,
@@ -73,6 +75,7 @@ import {
   type SayTaskDefaults,
   type MergeGoalResponse,
   type MoveGoalResponse,
+  type PastRoutine,
   type RoutinesResponse,
   type UndoMoveGoalResponse,
 } from '@open-mercato/cezar-contract';
@@ -89,6 +92,7 @@ import { compareForYouHistory, foldForYouHistory, forYouActionLine, pageForYouHi
 import { WorkspaceReorg } from '../managers/reorg.ts';
 import {
   buildWorkspaceRoutines,
+  readProjectAutomationsFromDisk,
   goalRunRefs,
   resolveGoalTasks,
   summarizeGoal,
@@ -98,7 +102,7 @@ import { openAsk } from '../managers/questions.ts';
 import type { ManagerStore } from '../managers/store.ts';
 import type { RunRecord } from '../runs/store.ts';
 import { MessageReceipts } from './message-receipts.ts';
-import { reviewApprovalError, REVIEW_COCKPIT_ERROR, type createReviewApproval } from './review-approval.ts';
+import { reviewActionTarget, reviewApprovalError, REVIEW_COCKPIT_ERROR, type createReviewApproval } from './review-approval.ts';
 import type { createReviewPublishReceipts } from '../managers/review-publish-receipts.ts';
 import { jsonZodValidator, paramZodValidator, queryZodValidator } from './validators.ts';
 
@@ -122,6 +126,8 @@ export interface GoalsRoutesDeps {
   routineLinked?: (managerId: string, projectId: string, automationId: string) => Promise<void>;
   /** Combine per-project script routines into one routine across projects (spec 2026-12-16-multi-project-automations). */
   combineRoutines?: (managerId: string, goalId: string, input: CombineGoalRoutinesInput) => Promise<CombineGoalRoutinesResponse | { error: string; status: 400 | 403 | 404 | 409 }>;
+  /** Add or remove one repo on a routine's list (one script checks every repo on it). */
+  changeRoutineRepos?: (managerId: string, input: RoutineReposInput) => Promise<RoutineReposResponse | { error: string; status: 400 | 403 | 404 | 409 }>;
   goalWriteRefusal: ManagerEngine['goalWriteRefusal'];
   /** A manager turn created a goal (`cez-manager goal create`): the engine files the user's message under it. */
   goalCreatedByTurn?: ManagerEngine['goalCreatedByTurn'];
@@ -257,22 +263,24 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
   const routineMessages = (id: string) => [
     ...deps.managerStore.messages(id),
     ...deps.goalsStore.list(id)
-      .filter((goal) => goal.routineRefs.length > 0)
+      .filter((goal) => goal.routineRefs.length > 0 || (goal.pastRoutineRefs?.length ?? 0) > 0)
       .flatMap((goal) => deps.goalsStore.allMessages(id, goal.id).filter((message) => message.kind === 'assistant' && message.turn === 'job')),
   ];
+  // Where a card can ask the user about a waiting routine run's task: the workspace chat and open goals' chats.
+  const cardMessages = (id: string) => () => [
+    ...deps.managerStore.messages(id),
+    ...deps.goalsStore.list(id).filter((goal) => goal.status !== 'done').flatMap((goal) => deps.goalsStore.allMessages(id, goal.id)),
+  ];
   // The review sweep asks GitHub whether each card's PR ended: it never holds the read (item-845533).
-  // A close it writes reaches the page live; an unopened project's `prEnded` overlays the next read.
-  const reviewSweeps = new Map<string, Promise<void>>();
-  const reviewSwept = new Map<string, Map<string, ManagerMessage>>();
+  // A close it writes reaches the page live.
+  const reviewSweeps = new Set<string>();
   const sweepReviews = (id: string, goalId: string) => {
     const key = JSON.stringify([id, goalId]);
     if (deps.reconcileReviewAsks && !reviewSweeps.has(key)) {
-      const sweep = deps.reconcileReviewAsks(id, goalId, deps.goalsStore.allMessages(id, goalId))
-        .then((found) => { reviewSwept.set(key, found); }, () => undefined)
-        .finally(() => reviewSweeps.delete(key));
-      reviewSweeps.set(key, sweep);
+      reviewSweeps.add(key);
+      void deps.reconcileReviewAsks(id, goalId, deps.goalsStore.allMessages(id, goalId))
+        .catch(() => undefined).finally(() => reviewSweeps.delete(key));
     }
-    return reviewSwept.get(key);
   };
   const skippedIn = (managerId: string) => skippedCard(managerId, deps.attentionSkips?.snapshot() ?? []);
   const workspaceDecisions = (managerId: string) => openGoalDecisions(deps.managerStore.messages(managerId), 'card', skippedIn(managerId));
@@ -464,6 +472,7 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
     .use('/workspace/for-you/*', deps.requireManagers)
     .use('/workspace/managers/:id/goals/*', deps.requireManagers)
     .use('/workspace/managers/:id/routines', deps.requireManagers)
+    .use('/workspace/managers/:id/routines/*', deps.requireManagers)
     .use('/workspace/goal-items', deps.requireManagers)
     .use('/workspace/goal-items/*', deps.requireManagers)
     // `cez task items` / `cez task item link` before the removal (spec 2026-12-17-goal-checklist-removal).
@@ -647,6 +656,7 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         manager,
         goals: allGoals,
         messages: routineMessages(id),
+        cardMessages: cardMessages(id),
         projects: sources,
         now: deps.now ? deps.now() : new Date(),
         filterGoalId: goalId,
@@ -1098,6 +1108,21 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         return c.json(body, 200);
       },
     )
+    .put(
+      '/workspace/managers/:id/routines/repos',
+      paramZodValidator(managerIdParamSchema),
+      jsonZodValidator(routineReposInputSchema),
+      async (c) => {
+        const { id } = c.req.valid('param');
+        if (!deps.changeRoutineRepos) return c.json({ error: 'Changing a routine\'s repos is unavailable.' }, 409);
+        const refusal = refuseGoalWrite(c, id);
+        if (refusal) return refusal;
+        const result = await deps.changeRoutineRepos(id, c.req.valid('json'));
+        if ('error' in result) return c.json({ error: result.error }, result.status);
+        const body: RoutineReposResponse = result;
+        return c.json(body, 200);
+      },
+    )
     .delete(
       '/workspace/managers/:id/goals/:goalId/routines/:routineId',
       paramZodValidator(goalRoutineLinkParamSchema),
@@ -1105,9 +1130,15 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         const { id, goalId, routineId } = c.req.valid('param');
         const manager = deps.managerStore.get(id);
         if (!manager) return c.json(MANAGER_NOT_FOUND, 404);
-        const updated = deps.goalsStore.unlinkRoutine(id, goalId, routineId, iso());
-        if (!updated) return c.json(GOAL_NOT_FOUND, 404);
         const sources = await deps.projectSources(manager);
+        // The name as it leaves: its past rows keep it once the automation is deleted.
+        const ref = deps.goalsStore.get(id, goalId)?.routineRefs.find((candidate) => routineIdOf(candidate) === routineId);
+        const source = ref?.kind === 'automation' ? sources.find((candidate) => candidate.projectId === ref.projectId) : undefined;
+        const name = source && ref?.kind === 'automation'
+          ? readProjectAutomationsFromDisk(source.dataDir).definitions.find((definition) => definition.id === ref.automationId)?.name
+          : undefined;
+        const updated = deps.goalsStore.unlinkRoutine(id, goalId, routineId, iso(), name);
+        if (!updated) return c.json(GOAL_NOT_FOUND, 404);
         const body: GoalResponse = {
           goal: summarize(manager, updated, sources),
         };
@@ -1189,9 +1220,9 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         if (!deps.managerStore.get(id)) return c.json(MANAGER_NOT_FOUND, 404);
         if (!deps.goalsStore.get(id, goalId)) return c.json(GOAL_NOT_FOUND, 404);
         const query = c.req.valid('query');
-        const reviewed = sweepReviews(id, goalId);
+        sweepReviews(id, goalId);
         const page = deps.goalsStore.messages(id, goalId, query);
-        const read = new Map(overlayPrEnded(withStackedAsksAll(deps.goalsStore.allMessages(id, goalId)), reviewed)
+        const read = new Map(withStackedAsksAll(deps.goalsStore.allMessages(id, goalId))
           .map((message) => [message.id, message]));
         // Keep the actionable card in the live thread even after its original row ages out of the page.
         const pending = query.before === undefined ? [...read.values()].filter((message) =>
@@ -1213,14 +1244,27 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
       jsonZodValidator(goalReviewReceiptInputSchema),
       async (c) => {
         const { id, goalId, messageId } = c.req.valid('param');
-        const authorize = await deps.reviewApproval?.authority(c);
+        const input = c.req.valid('json');
+        // A hosted check reads the card's own stored PR, never a URL from the request body.
+        const stored = () => {
+          const message = deps.goalsStore.message(id, goalId, messageId);
+          return message?.kind === 'assistant' ? message : undefined;
+        };
+        const authorize = await deps.reviewApproval?.authority(c, reviewActionTarget(input, {
+          receiptPrUrl: () => stored()?.reviewPublishReceipt?.prUrl,
+          cardPrUrl: async () => {
+            const message = stored();
+            if (!message) return undefined;
+            const [card] = await deps.withStoredDrafts?.(id, [message]) ?? [message];
+            return card?.kind === 'assistant' ? card.ask?.preview?.prUrl : undefined;
+          },
+        }));
         if (c.req.header(MANAGER_TURN_TOKEN_HEADER) !== undefined || deps.isManagerAgent?.(c) || !authorize) {
           return c.json({ error: REVIEW_COCKPIT_ERROR }, 403);
         }
         if (!deps.managerStore.get(id)) return c.json(MANAGER_NOT_FOUND, 404);
         if (!deps.goalsStore.get(id, goalId)) return c.json(GOAL_NOT_FOUND, 404);
         if (!deps.reviewReceipts) return c.json({ error: 'Review publishing is unavailable.' }, 409);
-        const input = c.req.valid('json');
         const refusal = reviewApprovalError(authorize, input);
         if (refusal) return c.json({ error: refusal }, 403);
         const result = await deps.reviewReceipts.mutate({ managerId: id, goalId, messageId }, input, authorize);
@@ -1277,15 +1321,19 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         const manager = deps.managerStore.get(id);
         if (!manager) return c.json(MANAGER_NOT_FOUND, 404);
         const sources = await deps.projectSources(manager);
+        const pastRoutines: PastRoutine[] = [];
         const routines = buildWorkspaceRoutines({
           manager,
           goals: deps.goalsStore.list(id),
           messages: routineMessages(id),
+          cardMessages: cardMessages(id),
           projects: sources,
           now: deps.now ? deps.now() : new Date(),
           ...(goalId !== undefined ? { filterGoalId: goalId } : {}),
+          onPastRoutine: (past) => { pastRoutines.push(past); },
+          goalMessages: (gid) => deps.goalsStore.allMessages(id, gid).filter((message) => message.kind === 'assistant' && message.automationReport),
         });
-        const body: RoutinesResponse = { routines };
+        const body: RoutinesResponse = { routines, ...(pastRoutines.length ? { pastRoutines } : {}) };
         return c.json(body);
       },
     );

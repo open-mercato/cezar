@@ -15,10 +15,13 @@ import {
   AUTOMATION_CONVERSION_CHOICE_LABELS,
   AUTOMATION_CONVERTER_STEPS,
   jobConversionId,
+  proposalInlineScriptIssue,
   routineIdOf,
   type AutomationConversionProposal,
   type AutomationConversionScriptFileStatus,
+  type AutomationCostComparison,
   type AutomationCostSummary,
+  type AutomationCostWindow,
   type AutomationProposalResponse,
   type AutomationTokenTrendPoint,
   type PrepareTryResponse,
@@ -277,6 +280,54 @@ function TokenTrendChart({
   )
 }
 
+// ---- Job versus the routine that replaced it ------------------------------------------------------
+
+/** Two rows in the same units (tokens per run, tokens over a 7-day window), the viewed side first. */
+export function CostComparison({ comparison, viewing, other }: { comparison: AutomationCostComparison; viewing: 'agent' | 'script'; other: ReactNode }) {
+  const DAY = 24 * 60 * 60_000
+  const window = (side: AutomationCostWindow, kind: 'agent' | 'script') =>
+    kind === 'agent' ? `7 days to ${shortDate(side.to)}`
+      : Date.parse(side.to) - Date.parse(side.from) < 7 * DAY - 60_000 ? `since ${shortDate(side.from)}` : 'last 7 days'
+  const row = (kind: 'agent' | 'script') => {
+    const side = comparison[kind]
+    const about = side.estimated ? 'about ' : ''
+    return (
+      <tr key={kind} data-side={kind} className={kind === viewing ? 'text-foreground' : 'text-muted-foreground'}>
+        <th scope="row" className="py-0.5 pr-4 text-left font-normal">
+          {kind === 'agent' ? 'Agent job' : 'Script routine'}
+          <span className="block text-micro text-soft-foreground">{window(side, kind)}</span>
+        </th>
+        {side.runs ? (
+          <>
+            <td className="py-0.5 pr-4 tabular-nums">{about}{formatTokensK(side.tokensPerRun)}</td>
+            <td className="py-0.5 pr-4 tabular-nums">{about}{formatTokensK(side.tokens)}</td>
+            <td className="py-0.5 tabular-nums">{side.runs}</td>
+          </>
+        ) : (
+          <td colSpan={3} className="py-0.5">{kind === 'agent' ? 'No runs that week' : 'No runs yet'}</td>
+        )}
+      </tr>
+    )
+  }
+  const order: Array<'agent' | 'script'> = viewing === 'agent' ? ['agent', 'script'] : ['script', 'agent']
+  return (
+    <div data-slot="routine-cost-compare" className="flex flex-col gap-1 text-xs">
+      <table className="w-fit border-collapse">
+        <thead>
+          <tr className="text-micro text-soft-foreground">
+            <th scope="col" className="pr-4 text-left font-normal">Tokens</th>
+            <th scope="col" className="pr-4 text-left font-normal">Per run</th>
+            <th scope="col" className="pr-4 text-left font-normal">7 days</th>
+            <th scope="col" className="text-left font-normal">Runs</th>
+          </tr>
+        </thead>
+        <tbody>{order.map(row)}</tbody>
+      </table>
+      <span className="text-muted-foreground">{other}</span>
+    </div>
+  )
+}
+
 // ---- Proposal review view ----------------------------------------------------------------------
 
 function ProposalReview({
@@ -350,7 +401,15 @@ function ProposalReview({
   const repaidDays = proposal.converterTokensUsed && savedPerDay > 0 ? Math.max(1, Math.ceil(proposal.converterTokensUsed / savedPerDay)) : 0
   const unlandedFiles = scriptFilesStatus.filter((f) => !f.landed)
   const hasScript = Boolean(proposal.change?.prepare && proposal.choice !== 'trim')
-  const canRunReplay = hasScript && unlandedFiles.length === 0 && canApply
+  // Replay runs in a base-branch checkout, which lacks a script the store takes from the converter's copy.
+  const replayWaits = unlandedFiles.length > 0 || scriptFilesStatus.some((f) => f.movesToStore)
+  const canRunReplay = hasScript && !replayWaits && canApply
+  const inlineIssue = proposalInlineScriptIssue(proposal)
+  // A disabled Apply always says why (stale and unlanded have their own banners above).
+  const applyBlocked = hasScript && !canApply
+    ? 'Scripts run commands on the computer cezar runs on, so a script is run and applied from the cezar cockpit on that computer, not from a phone or a hosted page. Open this routine there to run or apply it.'
+    : inlineIssue ? `${inlineIssue} Use Ask for changes to get it as a file.` : undefined
+  const applyDisabled = busy || stale || unlandedFiles.length > 0 || !canApply || Boolean(inlineIssue)
   const matches = proposal.replay.filter((r) => {
     if (proposal.choice === 'trim') return true
     if (r.actual === 'nothing') return r.predicted === 'nothing'
@@ -486,7 +545,9 @@ function ProposalReview({
                     {file.prNumber && file.prUrl ? (
                       <> · pull request <a href={file.prUrl} target="_blank" rel="noreferrer" className="text-primary hover:underline">#{file.prNumber}</a></>
                     ) : null}
-                    {file.landed ? ' · on main' : ' · waiting to land on main'}
+                    {file.movesToStore
+                      ? file.landed ? ' · moves into the scripts store on Apply' : ' · not in the converter’s worktree or branch'
+                      : file.landed ? ' · on main' : ' · waiting to land on main'}
                   </p>
                   {file.content && !canRunScript ? (
                     <pre className="mt-1 max-h-40 overflow-auto rounded-md border border-border bg-muted/50 p-2 font-mono text-xs whitespace-pre-wrap">{file.content}</pre>
@@ -543,8 +604,8 @@ function ProposalReview({
             {matches} of {proposal.replay.length} recent runs match.{' '}
             {Object.keys(replayResults).length > 0
               ? `Script replayed against today’s checkout with each run’s dates${proposal.sideEffects ? ' and CEZ_REPLAY=1 (the script promises to change nothing; cezar cannot check that)' : ''}.`
-              : unlandedFiles.length > 0
-                ? 'Predictions only until the script file lands in the repository.'
+              : replayWaits
+                ? 'Predictions only: replay runs in a checkout of main, which does not have the script file.'
                 : 'Predictions from the converter.'}{' '}
             {canRunReplay && !replaying && Object.keys(replayResults).length === 0 ? (
               proposal.sideEffects ? (
@@ -652,11 +713,19 @@ function ProposalReview({
       {/* Waiting for repo script file */}
       {unlandedFiles.length > 0 ? (
         <div className="rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-xs">
-          Waiting for <code className="font-mono">{unlandedFiles[0]!.path}</code> to land on main before Apply can pin it.{' '}
+          {unlandedFiles[0]!.movesToStore
+            ? <>Apply moves <code className="font-mono">{unlandedFiles[0]!.path}</code> into the scripts store from the converter’s worktree or branch, but neither has it now.{' '}</>
+            : <>Waiting for <code className="font-mono">{unlandedFiles[0]!.path}</code> to land on main before Apply can pin it.{' '}</>}
           <Link to={newViewTaskPath(projectId, proposal.converterRunId)} className="text-primary hover:underline">
             Open converter branch
           </Link>
         </div>
+      ) : null}
+
+      {applyBlocked ? (
+        <p role="note" data-slot="proposal-apply-blocked" className="rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-xs">
+          {applyBlocked}
+        </p>
       ) : null}
 
       {/* Actions */}
@@ -666,7 +735,7 @@ function ProposalReview({
             <Button
               size="sm"
               variant="primary"
-              disabled={busy || stale || unlandedFiles.length > 0 || !canApply}
+              disabled={applyDisabled}
               onClick={() => onApplied({ useGate: true, applyModel })}
             >
               Use as gate instead
@@ -674,7 +743,7 @@ function ProposalReview({
             <Button
               size="sm"
               variant="outline"
-              disabled={busy || stale || unlandedFiles.length > 0 || !canApply}
+              disabled={applyDisabled}
               onClick={() => onApplied({ useGate: false, applyModel })}
             >
               Apply script only
@@ -685,7 +754,7 @@ function ProposalReview({
             size="sm"
             variant="primary"
             data-slot="proposal-apply"
-            disabled={busy || stale || unlandedFiles.length > 0 || !canApply}
+            disabled={applyDisabled}
             onClick={() => onApplied({ applyModel })}
           >
             {hasScript ? 'Apply…' : 'Apply'}
@@ -1129,9 +1198,12 @@ export function RoutineCostSection({
       <div data-slot="routine-cost-waitfile" data-flash={flash === 'waitfile' || undefined} className={cn('flex flex-col gap-2 rounded-lg transition-shadow', flash === 'waitfile' && 'ring-2 ring-primary/60 ring-offset-2 ring-offset-background')}>
         <p className="text-sm font-semibold">Waiting for the script file</p>
         <p className="text-xs text-muted-foreground">
-          The script is longer than an inline command, so it lives in the repository. The converter{' '}
+          The script is a file in the repository. The converter{' '}
           {file.prNumber && file.prUrl ? <>opened pull request <a href={file.prUrl} target="_blank" rel="noreferrer" className="text-primary hover:underline">#{file.prNumber}</a></> : <Link to={newViewTaskPath(target.projectId, proposal.converterRunId)} className="text-primary hover:underline">wrote it on its branch</Link>}
-          {' '}with <code className="font-mono">{file.path}</code>. Apply continues once the file is on main with the same contents, because approval pins it there.
+          {' '}with <code className="font-mono">{file.path}</code>.{' '}
+          {file.movesToStore
+            ? 'Apply moves it into the scripts store from the converter’s worktree or branch, but neither has it now. Cancel and optimize again for a fresh copy.'
+            : 'Apply continues once the file is on main with the same contents, because approval pins it there.'}
         </p>
         <div className="flex flex-wrap items-center gap-2">
           {file.prUrl ? <Button size="sm" variant="outline" asChild><a href={file.prUrl} target="_blank" rel="noreferrer">Open pull request</a></Button> : null}
@@ -1173,6 +1245,9 @@ export function RoutineCostSection({
             Open the routine
           </Link>
         </p>
+        {data.comparison?.agent.runs ? (
+          <CostComparison comparison={data.comparison} viewing="agent" other="This job’s agent runs beside the routine that does the job now." />
+        ) : (
         <div data-slot="routine-cost-before" className="flex flex-col gap-1.5">
           <span className="text-meta text-muted-foreground">
             Before the conversion, as an agent{data.job?.costAsOf ? ` (until ${shortDate(data.job.costAsOf)})` : ''}
@@ -1183,6 +1258,7 @@ export function RoutineCostSection({
             {cost.nothingShare !== null && cost.nothingShare > 0 ? <CostStat label="Found nothing to do" value={`${cost.nothingShare} %`} /> : null}
           </div>
         </div>
+        )}
         <div>
           <button type="button" data-slot="routine-cost-revert" disabled={busy} className="text-xs text-muted-foreground hover:text-foreground hover:underline" onClick={() => revertMutation.mutate()}>
             Revert to agent version
@@ -1215,7 +1291,14 @@ export function RoutineCostSection({
 
         <TokenTrendChart trend={cost.trend} appliedChoice={conversion?.choice} appliedAt={conversion?.appliedAt} />
 
-        {data.replacedJob ? (
+        {/* Without the job's own figures there is nothing to compare against (and no "was" line either). */}
+        {data.comparison?.agent.runs ? (
+          <CostComparison
+            comparison={data.comparison}
+            viewing="script"
+            other={<>Against the manager job it replaced. <Link to={sheetFor(location, routineIdOf({ kind: 'manager-job', jobId: data.comparison.job.jobId }))} className="text-primary hover:underline">Open the job</Link></>}
+          />
+        ) : data.replacedJob ? (
           <p data-slot="routine-cost-was" className="text-xs text-muted-foreground">
             As a manager job it used {data.replacedJob.estimated ? 'about ' : ''}{formatTokensK(data.replacedJob.tokensPerRun)} tokens a run
             {cost.perAgentRun && !cost.agentRunsSampled ? '' : `; now ${formatTokensK(cost.tokensPerRun)}${cost.perAgentRun ? ' per agent run' : ''}`}.{' '}

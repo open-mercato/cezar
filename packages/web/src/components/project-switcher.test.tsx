@@ -9,6 +9,10 @@ import { PROJECT_FOLDERS_STORAGE_KEY } from '@/lib/project-folders'
 
 import { ProjectSwitcher, matchesProjectQuery, projectCounts, switcherShortcutFromEvent } from './project-switcher'
 
+/** A sign-in park: the wait that still needs the user (a turn-end park is off, `isOffPark`). */
+const SIGN_IN = { kind: 'auth' as const, provider: 'claude' as const, profileId: 'main', at: '2026-07-14T05:00:00.000Z' }
+
+
 const fetchMock = vi.fn<typeof fetch>()
 
 beforeEach(() => {
@@ -223,7 +227,7 @@ describe('ProjectSwitcher', () => {
       '/api/v1/workspace/runs-index': {
         runs: [
           indexRow({ projectId: 'cezar', id: 'a', status: 'review' }),
-          indexRow({ projectId: 'cezar', id: 'b', status: 'waiting' }),
+          indexRow({ projectId: 'cezar', id: 'b', status: 'waiting', parked: SIGN_IN }),
           indexRow({ projectId: 'cezar', id: 'c', status: 'running' }),
           indexRow({ projectId: 'shop', id: 'd', status: 'running' }),
           indexRow({ projectId: 'shop', id: 'e', status: 'review', archived: true }),
@@ -250,7 +254,7 @@ describe('ProjectSwitcher', () => {
     })
     serve(index([
       indexRow({ projectId: 'shop', id: 'a', status: 'review' }),
-      indexRow({ projectId: 'blog', id: 'b', status: 'waiting' }),
+      indexRow({ projectId: 'blog', id: 'b', status: 'waiting', parked: SIGN_IN }),
       indexRow({ projectId: 'cezar', id: 'c', status: 'review' }),
     ]))
     renderSwitcher(three())

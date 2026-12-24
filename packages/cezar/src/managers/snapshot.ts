@@ -8,7 +8,7 @@ import type {
   ManagerSnapshotTask,
   ManagerTaskReportState,
 } from '@open-mercato/cezar-contract';
-import { deriveTaskState, questionSummary, taskAskRecordSchema } from '@open-mercato/cezar-contract';
+import { changeUrlNumber, deriveTaskState, questionSummary, taskAskRecordSchema, type TaskAskRecord } from '@open-mercato/cezar-contract';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
@@ -124,13 +124,11 @@ function taskRow(run: RunRecord, childCount: number): ManagerSnapshotTask {
   };
 }
 
-const PR_NUMBER = /\/pull\/(\d+)(?:[/?#]|$)/;
-
 /** The PR the task opened, else the one it declared (`CEZ:PR`): what tells a manager the work exists. */
 function pullRequestOf(run: RunRecord): { prNumber?: number; prUrl?: string } {
   const opened = run.prRefs?.find((ref) => ref.origin === 'created') ?? run.prRefs?.find((ref) => ref.origin === 'marker');
   const url = opened?.url ?? run.pullRequestUrl;
-  const number = opened?.number ?? (url ? Number(PR_NUMBER.exec(url)?.[1]) || undefined : undefined) ?? run.markerRefs?.pr;
+  const number = opened?.number ?? changeUrlNumber(url) ?? run.markerRefs?.pr;
   return { ...(number !== undefined ? { prNumber: number } : {}), ...(url ? { prUrl: url } : {}) };
 }
 
@@ -146,7 +144,7 @@ export function runPrNumber(run: RunRecord): number | undefined {
  */
 export function prTie(run: RunRecord, number: number): 0 | 1 | 2 | undefined {
   const refs = run.prRefs ?? [];
-  const urlNumber = run.pullRequestUrl ? Number(PR_NUMBER.exec(run.pullRequestUrl)?.[1]) : undefined;
+  const urlNumber = changeUrlNumber(run.pullRequestUrl);
   if (urlNumber === number || refs.some((ref) => ref.origin === 'created' && ref.number === number)) return 0;
   if (run.markerRefs?.pr === number || refs.some((ref) => ref.origin === 'marker' && ref.number === number)) return 1;
   return refs.some((ref) => ref.number === number) ? 2 : undefined;
@@ -282,14 +280,19 @@ export interface TaskEvent {
  * else the dispatch Guard's. `asks` is read defensively: older records have none.
  */
 export function openTaskAskId(run: RunRecord): string | undefined {
+  const open = openTaskAsk(run);
+  return open ? open.cardId ?? open.requestId : run.dispatch?.pendingAsk?.requestId;
+}
+
+/** The newest open `RunRecord.asks` entry: the question card a waiting task is parked on. */
+export function openTaskAsk(run: RunRecord): TaskAskRecord | undefined {
   const asks = (run as { asks?: unknown }).asks;
-  if (Array.isArray(asks)) {
-    for (let index = asks.length - 1; index >= 0; index -= 1) {
-      const parsed = taskAskRecordSchema.safeParse(asks[index]);
-      if (parsed.success && !parsed.data.closed) return parsed.data.cardId ?? parsed.data.requestId;
-    }
+  if (!Array.isArray(asks)) return undefined;
+  for (let index = asks.length - 1; index >= 0; index -= 1) {
+    const parsed = taskAskRecordSchema.safeParse(asks[index]);
+    if (parsed.success && !parsed.data.closed) return parsed.data;
   }
-  return run.dispatch?.pendingAsk?.requestId;
+  return undefined;
 }
 
 /** Pure, so the live listener, the boot sweep and the watch agree on what one event is. */

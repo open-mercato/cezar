@@ -13,6 +13,7 @@ import { GITHUB_COM, isGithubHost } from '../../github-hosts.ts';
 import { LifecycleConflictError, withLifecycleFileLock } from '../../worktree-lifecycle/store.ts';
 import { baseDivergence, rewriteLeaseArg } from '../git-changes.ts';
 import { getRepoInfo } from '../git.ts';
+import { loadGithubAsset } from './github-assets.ts';
 import { fetchIssueMetadata } from './github-issue-metadata.ts';
 import { reportPrClosed, reportPrObservation } from './pr-closed.ts';
 import type { PrWatchView } from '../../pr-watch.ts';
@@ -31,10 +32,18 @@ import {
 import type {
   DraftPrInput,
   DraftPrOutcome,
+  HeadChecksVerdict,
+  PrEndState,
+  PrTarget,
+  ResolvedReference,
   ForgeAvailability,
+  ForgeBranchPr,
+  ForgeChecksData,
   ForgeComment,
   ForgeCommentsData,
   ForgeDriver,
+  ForgeListCursors,
+  ForgeListData,
   ForgeItem,
   ForgeMergeInput,
   ForgeMergeMethod,
@@ -46,16 +55,19 @@ import type {
   ForgePrStatus,
   ForgePrDiffResult,
   ForgeRefKind,
+  ForgeRepoRef,
+  ForgeRefStatusData,
   ForgeRecentCreatedData,
   ForgeSearchData,
   ForgeTimelineEvent,
   ForgeTimelineEventKind,
+  ForgeReads,
 } from './types.ts';
+import { ForgePrNotFoundError } from './types.ts';
 
 /**
- * The GitHub forge driver — all `gh`-CLI logic in one place, moved here from
- * `src/server/github.ts` (tab listing) and `src/server/pr.ts` (draft PRs)
- * behind the `ForgeDriver` seam. Those modules remain as thin delegates.
+ * The GitHub forge driver — all `gh`-CLI logic in one place, reached through
+ * `forgeReads`, `forgeTasks` and `resolveForge` (`index.ts`).
  * `/api/github`'s response shape is this driver's serialization and is
  * protected by BACKWARD_COMPATIBILITY.md — additive changes only.
  */
@@ -76,7 +88,7 @@ const ghPrFileSchema = z.object({
 });
 const ghPrHeadSchema = z.object({ headRefOid: z.string().regex(/^[0-9a-f]{40}$/i) });
 
-export class GithubPrNotFoundError extends Error {}
+export class GithubPrNotFoundError extends ForgePrNotFoundError {}
 
 const prDiffCache = new Map<string, { at: number; data: ForgePrDiffResult }>();
 
@@ -197,24 +209,6 @@ function mockGithubPrDiff(number: number): ForgePrDiffResult {
 
 /** One GitHub issue or pull request, flattened for the cockpit's GitHub tab. */
 export type GithubItem = ForgeItem;
-
-export interface GithubData {
-  available: boolean;
-  /** Human-readable hint when unavailable (`gh` missing, no remote, offline…). */
-  reason?: string;
-  /** owner/name, when known. */
-  repo?: string;
-  syncedAt?: string;
-  issues: GithubItem[];
-  prs: GithubItem[];
-  /** Repo-wide map of label name → 6-hex color (no `#`), so the UI can tint chips like GitHub
-   *  does. Additive (BACKWARD_COMPATIBILITY): absent on old payloads, chips fall back to neutral. */
-  labelColors?: Record<string, string>;
-  issuesTotal?: number;
-  prsTotal?: number;
-  issuesNextCursor?: string | null;
-  prsNextCursor?: string | null;
-}
 
 // `gh … --json` output — validated at the boundary, extras stripped.
 const ghAuthor = z.object({ login: z.string() }).nullish();
@@ -571,7 +565,7 @@ export function parseOwnerName(nameWithOwner: string): { owner: string; name: st
    (multi-project workspace, step 2.6): one project's — possibly private —
    issues/PRs must never be served under another project's scope. Bounded like
    `commentsCache` so an unbounded workspace can't grow it without limit. */
-const listCache = new Map<string, { at: number; limit: number; data: GithubData }>();
+const listCache = new Map<string, { at: number; limit: number; data: ForgeListData }>();
 const LIST_CACHE_MAX = 50;
 const CACHE_MS = 60_000;
 
@@ -609,7 +603,6 @@ query ($owner: String!, $name: String!, $issuesLimit: Int!, $prsLimit: Int!, $is
 }`;
 
 type GithubListPage = ReturnType<typeof parseGithubListPage>;
-type GithubListCursors = { issuesCursor?: string; prsCursor?: string; issuesDone?: boolean; prsDone?: boolean };
 
 /** Walks both open connections up to `limit` rows each, at most `GH_GRAPHQL_PAGE_MAX` per request,
  *  keeping each side's cursor exact so the returned next cursors resume where the rows stop. */
@@ -618,7 +611,7 @@ export async function fetchGithubListPages(
   owner: string,
   name: string,
   limit: number,
-  cursors: GithubListCursors = {},
+  cursors: ForgeListCursors = {},
 ): Promise<GithubListPage> {
   let issuesCursor = cursors.issuesCursor;
   let prsCursor = cursors.prsCursor;
@@ -667,8 +660,8 @@ export async function fetchGithub(
   repoRoot: string,
   refresh = false,
   limit = 30,
-  cursors: GithubListCursors = {},
-): Promise<GithubData> {
+  cursors: ForgeListCursors = {},
+): Promise<ForgeListData> {
   if (process.env.CEZ_DRY_RUN === '1') return mockGithubPage(limit, cursors);
   const capped = Math.min(Math.max(limit, 1), GH_MAX_LIMIT);
   const cacheKey = `${repoRoot}\0${cursors.issuesCursor ?? ''}\0${cursors.prsCursor ?? ''}\0${cursors.issuesDone ? 1 : 0}${cursors.prsDone ? 1 : 0}`;
@@ -734,7 +727,7 @@ export async function fetchGithub(
       },
     );
     await hydrateIssueItems(repoRoot, issues, ownerName);
-    const data: GithubData = {
+    const data: ForgeListData = {
       available: true,
       repo: `${ownerName.owner}/${ownerName.name}`,
       syncedAt: new Date().toISOString(),
@@ -1019,7 +1012,7 @@ export async function searchGithubItems(
 }
 
 /** CEZ_DRY_RUN=1 — a small fixed catalog so the GitHub tab is demoable offline. */
-function mockGithub(): GithubData {
+function mockGithub(): ForgeListData {
   const mk = (over: Partial<GithubItem> & Pick<GithubItem, 'kind' | 'number' | 'title' | 'body'>): GithubItem => ({
     author: 'mock',
     // A HIGHER number is MORE RECENT, because GitHub hands numbers out in creation order. The
@@ -1065,7 +1058,7 @@ function mockGithub(): GithubData {
   };
 }
 
-function mockGithubPage(limit: number, cursors: GithubListCursors): GithubData {
+function mockGithubPage(limit: number, cursors: ForgeListCursors): ForgeListData {
   const full = mockGithub();
   const issueStart = Number(cursors.issuesCursor ?? 0);
   const prStart = Number(cursors.prsCursor ?? 0);
@@ -1552,10 +1545,6 @@ export async function fetchCommitChecks(
 /** The single enum a PR row's checks glyph renders (never `undefined` on the wire). */
 export type ChecksGlyph = 'passing' | 'failing' | 'pending' | null;
 
-export type GithubChecksData =
-  | { available: true; checks: Record<number, ChecksGlyph> }
-  | { available: false; reason: string };
-
 /** PR numbers per checks query. Aliases resolve independently (a failed chunk costs only its own
  *  glyphs); bounded so an unbounded number list can't blow the query size limit. Also the route's
  *  hard cap on how many PRs one request may ask about. */
@@ -1652,7 +1641,7 @@ export function __seedChecksCacheForTests(repoRoot: string, number: number, glyp
  * reason }` when `gh` or the handle is unavailable — never a throw, never a 5xx (plan rule 7).
  * Numbers are de-duplicated, validated, and capped at `GH_CHECKS_MAX`.
  */
-export async function fetchGithubChecks(repoRoot: string, numbers: number[]): Promise<GithubChecksData> {
+export async function fetchGithubChecks(repoRoot: string, numbers: number[]): Promise<ForgeChecksData> {
   if (process.env.CEZ_DRY_RUN === '1') return mockGithubChecks(numbers);
   const wanted = [...new Set(numbers)].filter((n) => Number.isInteger(n) && n > 0).slice(0, GH_CHECKS_MAX);
   const checks: Record<number, ChecksGlyph> = {};
@@ -1696,12 +1685,6 @@ export async function fetchGithubChecks(repoRoot: string, numbers: number[]): Pr
     };
   }
 }
-
-export type HeadChecksVerdict =
-  | { kind: 'unavailable' }
-  | { kind: 'stale'; headOid: string }
-  | { kind: 'conflict' }
-  | { kind: 'checks'; glyph: ChecksGlyph };
 
 /**
  * CI verdict for one exact commit of a PR (#1533), never the 60 s PR-number cache: `stale` while
@@ -1760,7 +1743,6 @@ const prEndStateSchema = z.object({
   // Passed to `git fetch` as an argument, so only a full sha may pass.
   headRefOid: z.string().regex(/^[0-9a-f]{40}$/i),
 });
-export type PrEndState = z.infer<typeof prEndStateSchema>;
 
 /** A PR's state and head, for the merged-branch refork on Continue. `null` = cannot tell. */
 export async function fetchPrEndState(repoRoot: string, number: number): Promise<PrEndState | null> {
@@ -1840,7 +1822,7 @@ export function prWatchViewOfGh(pr: z.infer<typeof prWatchSchema>): PrWatchView 
 }
 
 /** CEZ_DRY_RUN=1 — glyphs straight from the mock catalog so the offline demo shows checks. */
-function mockGithubChecks(numbers: number[]): GithubChecksData {
+function mockGithubChecks(numbers: number[]): ForgeChecksData {
   const byNumber = new Map(mockGithub().prs.map((p) => [p.number, (p.checks ?? null) as ChecksGlyph]));
   const checks: Record<number, ChecksGlyph> = {};
   for (const n of numbers) checks[n] = byNumber.get(n) ?? null;
@@ -1871,24 +1853,6 @@ export type ReferenceStatus =
   | 'completed'
   | 'not-planned';
 
-export type GithubRefStatusData =
-  | {
-      available: true;
-      prs: Record<number, ReferenceStatus>;
-      issues: Record<number, ReferenceStatus>;
-      /** The OPEN pull requests among them that do not merge into their base — the second axis,
-       *  never folded into a status. Optional on the wire, and absent means "nothing is known"
-       *  rather than "no conflicts"; see `conflicts` in the contract. */
-      conflicts?: number[];
-      /** The OPEN pull requests whose mergeability GitHub is still computing (UNKNOWN). */
-      mergeUnknown?: number[];
-      mergeReady?: Record<number, string>;
-      /** When to ask again, or `null` when nothing here can change. See `recheckAfterMs` in the
-       *  contract for why the SERVER answers this. */
-      recheckAfterMs: number | null;
-    }
-  | { available: false; reason: string; recheckAfterMs: number | null };
-
 /** Numbers per kind in one ref-status query — the same bound, and for the same reasons, as
  *  `GH_CHECKS_MAX`: aliases resolve independently, and the query size stays finite. Taken from the
  *  contract rather than restated, because the cockpit caps its batches by the same number and a
@@ -1917,6 +1881,7 @@ const ghRefStatusPrSchema = z
     state: z.string(),
     title: z.string().nullish(),
     url: z.string().nullish(),
+    headRefOid: ghPrHeadSchema.shape.headRefOid.nullish().catch(undefined),
     /** When it merged or closed: Needs you settles an item only for a PR that ended after it began. */
     mergedAt: z.string().nullish(),
     closedAt: z.string().nullish(),
@@ -2045,7 +2010,7 @@ function refStatusQuery(numbers: number[], withSuites = true): string {
   const aliases = numbers
     .map(
       (n, i) =>
-        `    r${i}: issueOrPullRequest(number: ${n}) { __typename ... on PullRequest { title url state mergedAt closedAt isDraft reviewDecision mergeable mergeStateStatus commits(last: 1) { nodes { commit { committedDate parents(first: 1) { totalCount nodes { committedDate } } statusCheckRollup { state }${suites} } } } reviews(last: 1, states: CHANGES_REQUESTED) { nodes { submittedAt } } reviewRequests(first: 20) { totalCount nodes { requestedReviewer { __typename ... on User { login } ... on Bot { login } ... on Team { slug } } } } duplicates: timelineItems(last: 1, itemTypes: [MARKED_AS_DUPLICATE_EVENT, UNMARKED_AS_DUPLICATE_EVENT]) { nodes { __typename ... on MarkedAsDuplicateEvent { duplicate { ... on PullRequest { url } } canonical { ... on PullRequest { url } } } } } timelineItems(last: 20, itemTypes: [REVIEW_REQUESTED_EVENT]) { nodes { ... on ReviewRequestedEvent { createdAt requestedReviewer { __typename ... on User { login } ... on Bot { login } ... on Team { slug } } } } } } ... on Issue { state stateReason } }`,
+        `    r${i}: issueOrPullRequest(number: ${n}) { __typename ... on PullRequest { title url state headRefOid mergedAt closedAt isDraft reviewDecision mergeable mergeStateStatus commits(last: 1) { nodes { commit { committedDate parents(first: 1) { totalCount nodes { committedDate } } statusCheckRollup { state }${suites} } } } reviews(last: 1, states: CHANGES_REQUESTED) { nodes { submittedAt } } reviewRequests(first: 20) { totalCount nodes { requestedReviewer { __typename ... on User { login } ... on Bot { login } ... on Team { slug } } } } duplicates: timelineItems(last: 1, itemTypes: [MARKED_AS_DUPLICATE_EVENT, UNMARKED_AS_DUPLICATE_EVENT]) { nodes { __typename ... on MarkedAsDuplicateEvent { duplicate { ... on PullRequest { url } } canonical { ... on PullRequest { url } } } } } timelineItems(last: 20, itemTypes: [REVIEW_REQUESTED_EVENT]) { nodes { ... on ReviewRequestedEvent { createdAt requestedReviewer { __typename ... on User { login } ... on Bot { login } ... on Team { slug } } } } } } ... on Issue { state stateReason } }`,
     )
     .join('\n');
   return `query ($owner: String!, $name: String!) {\n  repository(owner: $owner, name: $name) {\n    viewerPermission\n${aliases}\n  }\n}`;
@@ -2224,28 +2189,6 @@ export function deriveIssueReferenceStatus(issue: {
   return (issue.stateReason ?? '').toUpperCase() === 'NOT_PLANNED' ? 'not-planned' : 'completed';
 }
 
-/** What one number turned out to be, and where it stands. `kind` is the forge's answer, not the
- *  caller's guess — see `refStatusQuery`. */
-export interface ResolvedReference {
-  kind: 'pr' | 'issue';
-  status: ReferenceStatus;
-  title?: string;
-  url?: string;
-  /** Where this pull request stands on the OTHER axis, or absent when the question does not
-   *  apply (an issue, a merged or closed PR). Deliberately not folded into `status`; see
-   *  `mergeabilityOf`, and `conflicts` in the contract. `unknown` is kept as a value rather than
-   *  collapsed into "not conflicting", because it is the difference between an answer and a
-   *  question GitHub has not finished answering. */
-  mergeable?: Mergeability;
-  mergeReady?: true;
-  /** A merged or closed PR: when it ended (`mergedAt`, else `closedAt`). */
-  endedAt?: string;
-  approved?: true;
-  supersededBy?: string;
-  /** Cached CI check rollup (`passing` / `failing` / `pending`), when present on the PR head commit. */
-  checks?: 'passing' | 'failing' | 'pending';
-}
-
 function exactSupersession(pr: GhRefStatusPr): string | undefined {
   const event = pr.duplicates?.nodes.at(-1);
   if (pr.state !== 'CLOSED' || event?.__typename !== 'MarkedAsDuplicateEvent') return undefined;
@@ -2320,6 +2263,7 @@ export async function fetchRefStatuses(
             kind: 'pr',
             ...(pr.title ? { title: pr.title } : {}),
             ...(pr.url ? { url: pr.url } : {}),
+            ...(pr.headRefOid ? { headSha: pr.headRefOid.toLowerCase() } : {}),
             ...(pr.reviewDecision === 'APPROVED' ? { approved: true } : {}),
             ...(supersededBy ? { supersededBy } : {}),
             status: derivePrReferenceStatus({
@@ -2660,17 +2604,7 @@ const branchPrNodeSchema = z.object({
 });
 const branchPrPageSchema = z.object({ nodes: z.array(branchPrNodeSchema) });
 
-export interface GithubBranchPr {
-  number: number;
-  url: string;
-  title?: string;
-  status: 'open' | 'draft' | 'merged' | 'closed';
-  updatedAt: string;
-  checkedAt: number;
-  endedAt?: string;
-  headSha?: string;
-  basePr?: { number: number; url: string };
-}
+export type GithubBranchPr = ForgeBranchPr;
 
 function stackBasePr(pr: z.infer<typeof branchPrNodeSchema>, defaultBranch: string | undefined, repo: { owner: string; name: string }): GithubBranchPr['basePr'] {
   const base = pr.baseRef;
@@ -2845,7 +2779,7 @@ export async function fetchGithubRefStatus(
   /** Serve a cached answer up to this old even past its TTL (still bounded by `checkedAfter`): the
    *  review-card path re-reads once a minute; only chips need the 15 s cadence. */
   acceptAgeMs = 0,
-): Promise<GithubRefStatusData> {
+): Promise<ForgeRefStatusData> {
   const asPrs = sanitizeRefNumbers(input.prs);
   const asIssues = sanitizeRefNumbers(input.issues);
   if (githubReadsMocked()) return exactRepo
@@ -3042,11 +2976,11 @@ function sanitizeRefNumbers(numbers: number[] | undefined): number[] {
 }
 
 /** CEZ_DRY_RUN=1 — statuses derived from the mock catalog so the offline demo paints real chips. */
-function mockGithubRefStatus(prs: number[], issues: number[]): GithubRefStatusData {
+function mockGithubRefStatus(prs: number[], issues: number[]): ForgeRefStatusData {
   const catalog = mockGithub();
   const byPr = new Map(catalog.prs.map((p) => [p.number, p]));
   const byIssue = new Set(catalog.issues.map((i) => i.number));
-  const out: GithubRefStatusData = { available: true, prs: {}, issues: {}, recheckAfterMs: CACHE_MS };
+  const out: ForgeRefStatusData = { available: true, prs: {}, issues: {}, recheckAfterMs: CACHE_MS };
   // Filed under what the number IS, whichever list asked — the real `issueOrPullRequest` does.
   for (const n of new Set([...prs, ...issues])) {
     const pr = byPr.get(n);
@@ -3503,7 +3437,7 @@ const existingPrSchema = z.array(
 );
 
 /** URL of the open PR whose head is this `gh pr create` head (`branch` or `owner:branch`), if any. */
-async function existingPrUrl(worktree: string, repoArgs: string[]): Promise<string | null> {
+async function existingPrUrl(repoRoot: string, repoArgs: string[]): Promise<string | null> {
   const headAt = repoArgs.indexOf('--head');
   const head = headAt >= 0 ? repoArgs[headAt + 1] : undefined;
   if (!head) return null;
@@ -3515,7 +3449,7 @@ async function existingPrUrl(worktree: string, repoArgs: string[]): Promise<stri
   const branch = colon >= 0 ? head.slice(colon + 1) : head;
   const res = await execTool(
     ['pr', 'list', ...(repo ? ['--repo', repo] : []), '--head', branch, '--state', 'open', '--json', 'url,headRepositoryOwner'],
-    worktree,
+    repoRoot,
     'gh',
   );
   if (!res.ok) return null;
@@ -3533,8 +3467,9 @@ async function existingPrUrl(worktree: string, repoArgs: string[]): Promise<stri
 const nothingToPropose = (branch: string, base: string | undefined) =>
   `nothing to propose — ${branch} has no commits that ${base ?? 'the base branch'} does not already have`;
 
-export async function createDraftPr(input: DraftPrInput): Promise<DraftPrOutcome> {
-  const { run } = input;
+/** Commits and pushes from the task's worktree; the remotes and every `gh` call are the repository's. */
+export async function createDraftPr(input: DraftPrInput & { repoRoot: string }): Promise<DraftPrOutcome> {
+  const { run, repoRoot } = input;
   const worktree = run.worktreePath;
   const branch = run.branch;
   const existing = input.updateExisting ? run.pullRequestUrl : undefined;
@@ -3567,7 +3502,7 @@ export async function createDraftPr(input: DraftPrInput): Promise<DraftPrOutcome
   }
 
   // Push to the push remote, open the PR on the base remote the task forked from (#1383).
-  const remotes = await taskRemotes(worktree);
+  const remotes = await taskRemotes(repoRoot);
   if (!remotes.push || !remotes.base) {
     return { ok: false, error: 'no git remote — add one (git remote add origin <url>) or merge the branch locally' };
   }
@@ -3596,17 +3531,17 @@ export async function createDraftPr(input: DraftPrInput): Promise<DraftPrOutcome
   // develop. `<remote>/x` normalizes to `x`; a raw sha (detached-HEAD fork
   // point) can't be a PR base, so gh falls back to the default branch.
   const baseArgs = prBase && !/^[0-9a-f]{7,40}$/i.test(prBase) ? ['--base', prBase] : [];
-  const repoArgs = await prRepoArgs(worktree, remotes.base, remotes.push, branch);
+  const repoArgs = await prRepoArgs(repoRoot, remotes.base, remotes.push, branch);
   const createArgs = ['pr', 'create', ...(input.draft === false ? [] : ['--draft']), ...repoArgs, ...baseArgs, '--title', run.title, '--body', body];
-  let pr = await execTool(createArgs, worktree, 'gh', PUSH_TIMEOUT_MS);
+  let pr = await execTool(createArgs, repoRoot, 'gh', PUSH_TIMEOUT_MS);
   for (let attempt = 1; !pr.ok && !pr.notFound; attempt++) {
     // The PR may already exist — opened by the agent, an earlier click whose response was
     // lost, or a create GitHub committed before it errored. Publishing is idempotent: adopt it.
-    const existing = await existingPrUrl(worktree, repoArgs);
+    const existing = await existingPrUrl(repoRoot, repoArgs);
     if (existing) return { ok: true, url: existing, dryRun: false, updated: true };
     if (attempt >= PR_CREATE_ATTEMPTS || !TRANSIENT_PR_CREATE_RE.test(pr.stderr)) break;
     await new Promise((r) => setTimeout(r, PR_CREATE_RETRY_MS));
-    pr = await execTool(createArgs, worktree, 'gh', PUSH_TIMEOUT_MS);
+    pr = await execTool(createArgs, repoRoot, 'gh', PUSH_TIMEOUT_MS);
   }
   if (!pr.ok) {
     if (pr.notFound) {
@@ -3634,24 +3569,11 @@ function prBaseBranch(baseBranch: string | undefined, remoteNames: string[]): st
   return branch && !/^[0-9a-f]{7,40}$/i.test(branch) ? branch : undefined;
 }
 
-/** Where a PR from this task belongs — exactly what `createDraftPr` hands `gh pr create` (#1383: a
- *  fork clone targets the canonical repo, not the fork). `findBranchPr` looks the agent's PR up there. */
-export interface PrTarget {
-  /** `host/owner/name` for `--repo`; absent when the base remote's URL cannot be parsed. */
-  repo?: string;
-  /** `--head`: the branch, owner-qualified when it is pushed to a fork. */
-  head: string;
-  /** `--base`; absent for a raw-sha base (gh then uses the repo default). */
-  base?: string;
-  /** The remote to push the branch to. */
-  pushRemote: string;
-}
-
-export async function resolvePrTarget(run: { worktreePath?: string; branch?: string; baseBranch?: string }): Promise<PrTarget | null> {
-  if (!run.worktreePath || !run.branch) return null;
-  const remotes = await taskRemotes(run.worktreePath);
+export async function resolvePrTarget(repoRoot: string, run: { branch?: string; baseBranch?: string }): Promise<PrTarget | null> {
+  if (!run.branch) return null;
+  const remotes = await taskRemotes(repoRoot);
   if (!remotes.push || !remotes.base) return null;
-  const args = await prRepoArgs(run.worktreePath, remotes.base, remotes.push, run.branch);
+  const args = await prRepoArgs(repoRoot, remotes.base, remotes.push, run.branch);
   const flag = (name: string) => {
     const at = args.indexOf(name);
     return at >= 0 ? args[at + 1] : undefined;
@@ -3673,7 +3595,7 @@ const branchPrsSchema = z.array(
 /** The newest OPEN PR whose head is this task's branch, on the repo `resolvePrTarget` names — how the
  *  cockpit records a PR the agent opened even when it never declared `CEZ:PR`. Null on no match
  *  and on any failure (no gh, offline): adoption is best-effort, never an error. */
-export async function findBranchPr(worktree: string, target: PrTarget): Promise<{ url: string; number: number } | null> {
+export async function findBranchPr(repoRoot: string, target: PrTarget): Promise<{ url: string; number: number } | null> {
   // Dry-run has no forge: stand in with the same demo PR `createDraftPr` fakes, so the flow completes.
   if (process.env.CEZ_DRY_RUN === '1') return { url: 'https://github.com/open-mercato/demo/pull/777', number: 777 };
   const [forkOwner, branch] = target.head.includes(':') ? target.head.split(':', 2) : [undefined, target.head];
@@ -3686,7 +3608,7 @@ export async function findBranchPr(worktree: string, target: PrTarget): Promise<
       ...(target.base ? ['--base', target.base] : []),
       '--state', 'open', '--json', 'url,number,state,headRepositoryOwner', '--limit', '10',
     ],
-    worktree,
+    repoRoot,
     'gh',
   );
   if (!res.ok) return null;
@@ -3713,9 +3635,9 @@ export function pickBranchPr(
 }
 
 /** `gh pr create` target: `--repo <base repo>`, head owner-qualified when pushed to a fork. */
-export async function prRepoArgs(worktree: string, baseRemote: string, pushRemote: string, branch: string): Promise<string[]> {
+export async function prRepoArgs(repoRoot: string, baseRemote: string, pushRemote: string, branch: string): Promise<string[]> {
   const url = async (name: string) => {
-    const res = await execTool(['remote', 'get-url', name], worktree, 'git');
+    const res = await execTool(['remote', 'get-url', name], repoRoot, 'git');
     return res.ok ? parseRemote(res.stdout.trim()) : null;
   };
   const target = await url(baseRemote);
@@ -5043,21 +4965,32 @@ async function mergePullRequest(
 }
 
 /** owner/repo parsed out of the origin remote — feeds `viewUrl`. */
-export interface GithubRepoRef {
-  host?: string;
-  owner: string;
-  repo: string;
-}
+export type GithubRepoRef = ForgeRepoRef;
 
 const GH_PR_STATES: Record<string, ForgePrStatus['state']> = {
   MERGED: 'merged',
   CLOSED: 'closed',
 };
 
+/** The root-bound reads. Unlike `createGithubDriver` it leaves the remembered host alone: a caller
+ *  that never looked at the remote has nothing to say about it. */
+export function createGithubReads(repoRoot: string): ForgeReads {
+  return {
+    kind: 'github',
+    listItems: (opts) => fetchGithub(repoRoot, opts?.refresh, opts?.limit, opts?.cursors),
+    searchItems: (kind, query, opts) => searchGithubItems(repoRoot, kind, query, opts?.limit),
+    comments: (kind, number, opts) => fetchGithubComments(repoRoot, kind, number, opts?.refresh),
+    prChecks: (numbers) => fetchGithubChecks(repoRoot, numbers),
+    refStatuses: (refs, opts) => fetchGithubRefStatus(repoRoot, refs, undefined, opts?.checkedAfter),
+    prDiff: (number, opts) => fetchGithubPrDiff(repoRoot, number, opts?.refresh),
+    asset: (url) => loadGithubAsset(repoRoot, url),
+  };
+}
+
 export function createGithubDriver(repoRoot: string, repoRef: GithubRepoRef | null, mergeLiveInTrial = false): ForgeDriver {
   rememberHost(repoRoot, repoRef?.host && repoRef.host !== GITHUB_COM ? repoRef.host : null);
   return {
-    kind: 'github',
+    ...createGithubReads(repoRoot),
 
     recentCreated: (kind, sinceDate) => recentGithubCreated(repoRoot, repoRef, kind, sinceDate),
 
@@ -5067,14 +5000,6 @@ export function createGithubDriver(repoRoot: string, repoRef: GithubRepoRef | nu
     listIssues: async (opts) => (await fetchGithub(repoRoot, opts?.refresh, opts?.limit)).issues,
 
     listPRs: async (opts) => (await fetchGithub(repoRoot, opts?.refresh, opts?.limit)).prs,
-
-    // The open-only list tier's escape hatch (#730) — this is the only path that can reach a
-    // closed or merged item.
-    searchItems: (kind, query, opts) => searchGithubItems(repoRoot, kind, query, opts?.limit),
-
-    prDiff: (number, opts) => fetchGithubPrDiff(repoRoot, number, opts?.refresh),
-
-    createPR: (input) => createDraftPr(input),
 
     // Null covers everything from "no PR yet" to "gh missing" — the callers
     // (Create PR → View PR flip) treat all of it as "nothing to link".

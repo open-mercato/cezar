@@ -52,6 +52,7 @@ function serve(resources: Partial<WorkspaceConfigResponse['resources']> = {}) {
       stallTimeoutMinutes: 10,
       monitoringWakeIntervalMinutes: null,
       autoResumeOnUsageLimit: true,
+      autoReclaimOnLowDisk: true,
       memoryLimitMb: null,
       worktreeRetentionDefault: 10, worktreeIdleDaysDefault: 7, archivedTaskDeleteDaysDefault: 90, taskFinishDefault: 'stop', worktreeRemoveGraceHours: 24, runsKept: 300, automationRunsKept: 300, diskGuard: { minFreePercent: 10, minFreeGb: 5, maxWorktreesGb: 20 },
       ...resources,
@@ -511,6 +512,24 @@ describe('Settings → Resources → Worktrees (spec 2026-11-19-worktree-disk-us
     commit(field('resources-archived-delete-days')!, '3651')
     expect(document.querySelector('[data-slot="stepper-invalid"]')).not.toBeNull()
     expect(puts()).toHaveLength(0)
+  })
+
+  it('shows automatic low-disk reclaim on by default beside the guard, and saves the opt-out', async () => {
+    serve()
+    renderResources()
+    const toggle = await screen.findByRole('switch', { name: 'Reclaim automatically when the disk runs low' })
+    expect(toggle.getAttribute('aria-checked')).toBe('true')
+    expect(toggle.closest('[data-slot="resources-worktrees"]')).not.toBeNull()
+    fireEvent.click(toggle)
+    await waitFor(() => expect(puts()).toHaveLength(1))
+    expect(puts()[0]?.body).toEqual({ resources: { autoReclaimOnLowDisk: false } })
+  })
+
+  it('shows a saved off', async () => {
+    serve({ autoReclaimOnLowDisk: false })
+    renderResources()
+    const toggle = await screen.findByRole('switch', { name: 'Reclaim automatically when the disk runs low' })
+    expect(toggle.getAttribute('aria-checked')).toBe('false')
   })
 
   it('saves each guard threshold alone, so the others keep their value', async () => {

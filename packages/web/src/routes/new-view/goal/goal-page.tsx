@@ -6,6 +6,7 @@ import { Link, useLocation, useNavigate, useParams } from 'react-router'
 import { ApiError } from '@/api/client'
 import { goalQueryKeys, useGoals } from '@/api/goals'
 import { managerKeys, sendManagerMessage } from '@/api/managers'
+import { inlineReferenceText } from '@/lib/managers'
 import {
   beginOutboxSend,
   goalThreadKey,
@@ -48,9 +49,10 @@ import { useManagerActivityActions } from '@/routes/manager/manager-activity'
 import { ChatJumpControl, ChatJumpStrip } from '@/components/my-messages/chat-jump-control'
 import { useChatAway, useChatMyMessages } from '@/components/my-messages/use-chat-my-messages'
 import { ManagerMessageRow, OptimisticUserMessageRow } from '@/routes/manager/manager-message'
+import { ConnectorRetryGroupsContext, connectorRetryGroups } from '@/routes/manager/connector-call-guidance'
 import { PrTitlesContext, usePrTitles } from '@/routes/manager/manager-reference'
 import { ReplySelection, useReplyQuoteActions } from '@/routes/task-thread/reply-selection'
-import { messageSkipCard, OPENING_BRIEF_ID_PREFIX, reviewCardMatchesGoal, type AttachmentEntry, type DecideGoalCompletionInput, type ManagerMessage, type ManagerSummary } from '@open-mercato/cezar-api-client'
+import { messageSkipCard, OPENING_BRIEF_ID_PREFIX, questionKey, reviewCardMatchesGoal, type AttachmentEntry, type DecideGoalCompletionInput, type ManagerMessage, type ManagerSummary } from '@open-mercato/cezar-api-client'
 
 import { chatNavItems } from '../chat-nav-items'
 import { NewViewPage, useNewViewPhone } from '../new-view-shell'
@@ -60,9 +62,10 @@ import { refreshPhoneQuestions } from '../phone-questions'
 import { GoalTaskView, type TaskView } from './goal-task-view'
 import { GoalAttentionBar } from './goal-attention-bar'
 import { GoalWorkingLine, useTasksActivityStore, type TaskActivityStore } from './goal-working-line'
-import { useRoutineActions, type Routine } from '../routines-source'
+import { useRoutineActions, type PastRoutine, type Routine } from '../routines-source'
 import { DayDivider, GoalRoutineRunRows, useOpenRuns, useToday, type RunRowsContext } from './goal-routine-run-rows'
-import { threadPlan, threadRuns, trailingRunIds } from './goal-routine-runs'
+import { foldedReports, threadPlan, threadRuns, trailingRunIds } from './goal-routine-runs'
+import { liveTaskRoutines, RoutineFocusBar, RoutineMarksProvider, useRoutineMarks } from './goal-routine-marks'
 import { GoalSettingsPopover } from '../goal-settings-page'
 import { GoalColorPicker } from '../goal-icon'
 import {
@@ -89,7 +92,8 @@ import { scheduleLine } from './goal-routine-model'
 import { GoalReplyBox, isHandoffDecision, isMergeDecision, MergeLine, useGoalDecisions, type Decision } from './goal-reply'
 import { SkippedCardsLink, skippedRows, useSkippedDecisions, type SkippedRow } from './skipped-cards'
 import { GoalHandoffs, HandedFromLine } from './goal-handoff'
-import { AskedLine, cardReplyAccepts, GoalReplyLine, GoalReviewReceipt } from './goal-reply-line'
+import { AskedLine, cardReplyAccepts, decisionQuestion, GoalReplyLine, GoalReviewReceipt } from './goal-reply-line'
+import type { StackEntry } from '@/routes/merge-card/merge-card-model'
 import { useQuestionCursor } from './question-nav'
 import { chatMessageHash, highlightChatMessage, SEEK_CHAT_MESSAGE, seekChatMessage } from './chat-message-href'
 import { useSeekGoalMessage } from './goal-message-seek'
@@ -136,6 +140,35 @@ const NO_SUCCESSOR = (): string | undefined => undefined
 /** A merge being run: shown in the reply line, never counted in its pager (#2763). */
 export const mergeRunning = (decision: Decision): boolean => decision.kind === 'action' && decision.action.type === 'merge-pr' && decision.status === 'running'
 
+/** The draft slot (and mount) every merge card of a goal shares for its free composer. */
+const MERGE_CHAT_DRAFT = 'merge-chat'
+const OUTCOME_MS = 1200
+
+/** The merge card that just settled on show, kept for a moment with its outcome; any step ends it. */
+export function useMergeOutcome(current: Decision | undefined, merges: readonly Decision[]): Decision | undefined {
+  const [seen, setSeen] = useState<{ id: string | undefined; outcome: Decision | undefined }>({ id: current?.id, outcome: undefined })
+  let state = seen
+  if (seen.id !== current?.id) {
+    const outcome = merges.find((merge) => merge.id === seen.id && merge.kind === 'action' && (merge.status === 'done' || merge.status === 'rejected'))
+    state = { id: current?.id, outcome }
+    setSeen(state)
+  }
+  const { outcome } = state
+  useEffect(() => {
+    if (!outcome) return
+    const timer = setTimeout(() => setSeen((prev) => (prev.outcome === outcome ? { ...prev, outcome: undefined } : prev)), OUTCOME_MS)
+    return () => clearTimeout(timer)
+  }, [outcome])
+  return outcome
+}
+
+/** The open cards as the merge card's dots and grouped list read them. */
+export function stackEntries(shown: readonly Decision[]): StackEntry[] {
+  return shown.map((entry) => (entry.kind === 'action' && entry.action.type === 'merge-pr'
+    ? { id: entry.id, kind: 'merge', projectId: entry.action.projectId, number: entry.action.number, title: entry.action.title }
+    : { id: entry.id, kind: 'other', label: inlineReferenceText(decisionQuestion(entry)) }))
+}
+
 /**
  * The reply line's pager over the cards on show. A merge being run is shown, not counted (it is no
  * longer a question): its line says how many still wait instead, and ‹ › reach every card on show (#2763).
@@ -179,6 +212,7 @@ const taskOfMerge = (tasks: readonly GoalTask[], message: MergeCard) =>
 
 const EMPTY_GOAL_HISTORY: readonly ManagerMessage[] = []
 const NO_ROUTINES: readonly Routine[] = []
+const NO_PAST: readonly PastRoutine[] = []
 const DECISION_HASH = '#decision-'
 
 /** Where a goal's open question sits, for links such as "Merge? In the chat". */
@@ -198,10 +232,12 @@ const GOAL_STARTER_PROMPTS = [
  * (prototype `responseArea`, F1 #2600); where it was asked the stream keeps a quiet "Asked you"
  * marker. A settled merge, or one with proposals off, is one quiet line.
  */
-function GoalChat({ box, manager, goal, messages, loading = false, decisions, merges, decide, tasks, settingsHref, inReplyBox, held = false, visible, scrollPosition, skipped = NO_SKIPPED, jumpToEnd, managerWorking = false, runningTaskCount = 0, tasksLoading = false, paused = false, sending = false, onSendStarter, routines = NO_ROUTINES, activity }: {
+function GoalChat({ box, manager, goal, messages, loading = false, decisions, merges, decide, tasks, settingsHref, inReplyBox, held = false, visible, scrollPosition, skipped = NO_SKIPPED, jumpToEnd, managerWorking = false, runningTaskCount = 0, tasksLoading = false, paused = false, sending = false, onSendStarter, routines = NO_ROUTINES, pastRoutines = NO_PAST, activity }: {
   box: RefObject<HTMLElement | null>
   /** The goal's routines: their runs join the thread as quiet rows (design routine-run-rows.html, variant B). */
   routines?: readonly Routine[]
+  /** Automations that left this goal: their earlier runs stay in the thread. */
+  pastRoutines?: readonly PastRoutine[]
   /** Live steps of the goal's running tasks, for a live run's details. */
   activity?: TaskActivityStore | undefined
   manager: ManagerSummary
@@ -253,21 +289,29 @@ function GoalChat({ box, manager, goal, messages, loading = false, decisions, me
   // Keep the reply line and pending decisions responsive while React renders history.
   const history = useDeferredValue(messages, EMPTY_GOAL_HISTORY)
   // A decision may come from the workspace chat (it names this goal's task or PR): it joins the stream by time.
+  // A routine's plain run report reads as its run's row, not a message (its text is in the row's details).
+  const reports = useMemo(() => foldedReports([...routines, ...pastRoutines], history), [routines, pastRoutines, history])
   const stream = useMemo(() => {
-    const visibleHistory = history.filter((message) => message.kind !== 'assistant' || !message.reviewPublishReceipt?.workspace || reviewCardMatchesGoal(message, tasks))
+    const visibleHistory = history.filter((message) => !reports.texts.has(message.id)
+      && (message.kind !== 'assistant' || !message.reviewPublishReceipt?.workspace || reviewCardMatchesGoal(message, tasks)))
     const shown = new Set([...open, ...visibleHistory.map((message) => message.id)])
     return [...visibleHistory.filter((message) => !open.has(message.id)), ...decisions, ...merges.filter((merge) => !shown.has(merge.id))].sort(byTime)
-  }, [history, decisions, merges, open, tasks])
+  }, [history, reports, decisions, merges, open, tasks])
   // A run of goal task updates reads as one row of quiet chips, as the TODO backlinks do (item-f3b833).
   const rows = useMemo(() => groupTaskUpdates(stream, open), [stream, open])
+  const retryGroups = useMemo(() => connectorRetryGroups(stream), [stream])
   // A run the thread already shows as a message (a job's reply, an automation's report) stays that message.
-  const runs = useMemo(() => threadRuns(routines, new Set(stream.map((message) => message.id))), [routines, stream])
+  const runs = useMemo(() => threadRuns([...routines, ...pastRoutines], new Set(stream.map((message) => message.id)), reports.runs), [routines, pastRoutines, stream, reports])
+  // A focused routine (its card or marker) shows only its runs; messages stay (routine-log-attribution.html).
+  const { focus: routineFocus } = useRoutineMarks()
+  const shownRuns = useMemo(() => (routineFocus ? runs.filter((entry) => entry.routine.id === routineFocus) : runs), [runs, routineFocus])
   const today = useToday()
-  const plan = useMemo(() => threadPlan(rows.map((row) => ('reports' in row ? row.reports[0]!.at : row.at)), runs, new Date(today)), [rows, runs, today])
+  const plan = useMemo(() => threadPlan(rows.map((row) => ('reports' in row ? row.reports[0]!.at : row.at)), shownRuns, new Date(today)), [rows, shownRuns, today])
   const { open: openRuns, toggle: toggleRun } = useOpenRuns()
   const runContext = useMemo<RunRowsContext>(() => ({
-    workspaceId: manager.id, routines: new Map(routines.map((routine) => [routine.id, routine])), actions: routineActions, open: openRuns, toggle: toggleRun, activity,
-  }), [manager.id, routines, routineActions, openRuns, toggleRun, activity])
+    workspaceId: manager.id, routines: new Map(routines.map((routine) => [routine.id, routine])), past: new Map(pastRoutines.map((routine) => [routine.id, routine])),
+    actions: routineActions, open: openRuns, toggle: toggleRun, activity, reports: reports.texts,
+  }), [manager.id, routines, pastRoutines, routineActions, openRuns, toggleRun, activity, reports])
   const outbox = useThreadOutbox(goalThreadKey(manager.id, goal.id))
   const pendingOutbox = useMemo(() => pendingOutboxFor(stream, outbox), [stream, outbox])
   // The last streaming assistant message: any user message after it is saved on the server and queued for the next turn.
@@ -365,6 +409,7 @@ function GoalChat({ box, manager, goal, messages, loading = false, decisions, me
       if (visible) scrollPosition.current = { hash, top: event.currentTarget.scrollTop }
     }} aria-label={`Conversation about ${goal.title}`} tabIndex={0} data-slot="goal-transcript" className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain outline-none">
       <div className="mx-auto flex w-full min-w-0 max-w-[860px] flex-col gap-5 px-4 py-6 md:px-6">
+        <RoutineFocusBar runCount={shownRuns.length} />
         <HandedFromLine goal={goal} />
         {goal.purpose && !opensWithSummary ? <p data-slot="goal-purpose" className="rounded-xl bg-muted/50 px-4 py-3 text-ui text-muted-foreground">{goal.purpose}</p> : null}
         {loading && stream.length === 0 ? (
@@ -401,6 +446,7 @@ function GoalChat({ box, manager, goal, messages, loading = false, decisions, me
             ) : null}
           </article>
         ) : null}
+        <ConnectorRetryGroupsContext.Provider value={retryGroups}>
         {plan.map((step) => {
           if (step.kind === 'divider') return <DayDivider key={step.key} label={step.label} />
           if (step.kind === 'runs') return <GoalRoutineRunRows key={step.key} entries={step.entries} context={runContext} />
@@ -445,6 +491,7 @@ function GoalChat({ box, manager, goal, messages, loading = false, decisions, me
           // A reply's started tasks show as branch chips under the user message it answers (R1).
           return <ManagerMessageRow key={rowKey} message={message} origin={origin} onDecide={decide} superseded={superseded} queued={queued} />
         })}
+        </ConnectorRetryGroupsContext.Provider>
         {pendingOutbox.map((entry) => (
           <OptimisticUserMessageRow key={entry.clientId} entry={entry} />
         ))}
@@ -782,7 +829,9 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
       .then(() => navigate(decisionHref(manager.id, goalId, row.id)))
       .catch((error: unknown) => toast(errorText(error), { tone: 'danger' }))
   }
-  const replying = inQuestionStack ? exact : cursor.current
+  // A card just merged or declined says so for a moment, then the next one takes its place (design v-b).
+  const settled = useMergeOutcome(inQuestionStack ? undefined : cursor.current, merges)
+  const replying = inQuestionStack ? exact : settled ?? cursor.current
   // A linked card not read yet: the reply line holds its skeleton until it arrives (item-845533).
   // A cached history may predate the card: wait for the read this page started, not for later polls.
   const reading = (query: { isPending: boolean; isFetching: boolean; isFetchedAfterMount: boolean } | undefined) =>
@@ -793,10 +842,15 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
   const { refetch: refetchMessages } = messages
   const refetchWorkspaceChat = workspaceChat?.refetch
   const retryOpening = useCallback(() => Promise.allSettled([refetchMessages(), refetchWorkspaceChat?.()]), [refetchMessages, refetchWorkspaceChat])
+  const pager = replyPager(shown, cursor.index, answered)
   const { hold } = chat
   const held = hold.held && !exact
   const replyingCardId = replying ? (inQuestionStack ? replying.id : cursor.key ?? replying.id) : undefined
-  const replyingDraftKey = replyingCardId ? chatDraftKey.goalQuestion(chat.key, replyingCardId) : undefined
+  const replyingMerge = replying !== undefined && replying.kind === 'action' && replying.action.type === 'merge-pr'
+  const cardDraftKey = replyingCardId ? chatDraftKey.goalQuestion(chat.key, replyingCardId) : undefined
+  // The composer under a merge card talks to the goal: one draft for the whole queue. Reply mode keeps its own per card.
+  const replyingDraftKey = replyingMerge ? chatDraftKey.goalQuestion(chat.key, MERGE_CHAT_DRAFT) : cardDraftKey
+  const mergeReplyKey = replyingMerge ? cardDraftKey : undefined
   // Persisted with the drafts: a reload or a goal switch must not forget which card holds the chat's words.
   const [borrow, setBorrow] = useChatDraftBorrow(chat.key)
   const carriedCardKey = borrow?.cardKey
@@ -815,6 +869,8 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
     mode: 'opening' | 'card' | 'normal'
     cardId: string | undefined
     cardDraftKey: string | undefined
+    /** Words kept for a merge in Reply mode. */
+    replyKey?: string | undefined
   } | null>(null)
   // Carry unsent text and attachments across card-answer <-> normal composer mode switches within
   // the same goal so resolving a merge/decision card or toggling modes never discards user input.
@@ -826,6 +882,10 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
     const stillOpen = (cardId: string | undefined) => cardId !== undefined
       && shown.some((decision) => decision.id === cardId || decision.id === successor(cardId))
     if (prev && prev.goalKey === chat.key) {
+      // A merge that went away while you wrote a reply about it: the words stay in the composer on show.
+      if (prev.replyKey && prev.replyKey !== mergeReplyKey && !stillOpen(prev.cardId)) {
+        carryChatDraft(prev.replyKey, replyingMerge && composerMode === 'card' && replyingDraftKey ? replyingDraftKey : chat.key)
+      }
       if (prev.mode === 'card' && composerMode === 'normal') {
         if (prev.cardDraftKey && (prev.cardDraftKey === carriedCardKey || !stillOpen(prev.cardId))) {
           carryChatDraft(prev.cardDraftKey, chat.key)
@@ -858,8 +918,9 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
           mode: composerMode,
           cardId: replying?.id,
           cardDraftKey: replyingDraftKey,
+          replyKey: mergeReplyKey,
         }
-  }, [carriedCardKey, chat.key, composerMode, replying?.id, replyingDraftKey, replyingAccepts, setBorrow, shown, successor])
+  }, [carriedCardKey, chat.key, composerMode, mergeReplyKey, replying?.id, replyingDraftKey, replyingAccepts, replyingMerge, setBorrow, shown, successor])
   // A borrowing card that resolved or vanished, here or on another device, hands the words back.
   useEffect(() => {
     if (!borrow || historyLoading || composerMode === 'opening') return
@@ -881,6 +942,8 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
   // One shared `/workspace/activity` SSE connection for both the working line and the branch Sessions tab.
   // A store, not state: a live step re-renders its two readers, never this whole page.
   const activityFeeds = useTasksActivityStore(activeTasks)
+  // Which routine started each running task: the working line names it when the goal has several.
+  const taskRoutines = useMemo(() => liveTaskRoutines(goalRoutines.routines), [goalRoutines.routines])
   // A branch row's ⋯ moves any task; only the open one takes the page along (item-879fef).
   const openBranchTask = useMemo(
     () => (taskProject && taskRun ? tasks.find((task) => task.projectId === taskProject && task.runId === taskRun) : undefined),
@@ -943,6 +1006,8 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
     Boolean(manager.workingGoalIds?.includes(goalId))
     || goalMessages.some((message) => message.kind === 'assistant' && message.streaming)
   )
+  // Only a follow-up to a card already in the chat: the line reads quietly, not as more work starting.
+  const managerFollowUp = managerWorkingOnGoal && Boolean(manager.followUpGoalIds?.includes(goalId))
   const goalWorking = !done && (managerWorkingOnGoal || runningTaskCount > 0)
   const replyLineOccupied = !done && (openingId !== undefined || Boolean(replying && !held))
   const hasAssistantReply = goalMessages.some((message) => message.kind === 'assistant')
@@ -1448,6 +1513,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
       hideHeader={Boolean(phone && openTask) || !phone}
     >
       <ChatOriginContext.Provider value={origin}>
+      <RoutineMarksProvider routines={goalRoutines.routines} goalId={goalId} onFocus={phone ? () => setPanel(false) : undefined}>
       <ManagerProjectsContext.Provider value={connected}>
       <PrTitlesContext.Provider value={prTitles}>
       <BranchChipsContext.Provider value={branchChipValue}>
@@ -1478,7 +1544,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
             <div hidden={!chatVisible} data-slot="goal-chat-column" className="flex min-h-28 min-w-0 flex-1 flex-col">
               {chatVisible && !done ? <ReplySelection key={chat.key} scope={{ within: transcript }} {...replyQuotes} /> : null}
               {chatVisible && !done && !inQuestionStack ? <GoalAttentionBar workspaceId={manager.id} goalId={goalId} openingId={openingId} /> : null}
-              <GoalChat box={transcript} routines={goalRoutines.routines} activity={activityFeeds} visible={chatVisible} scrollPosition={scrollPosition} jumpToEnd={toChatEnd ? location.key : undefined} manager={manager} goal={goal} messages={goalMessages} loading={messages.isPending} decisions={decisions} merges={merges} decide={decide} tasks={tasks} settingsHref={goalSettingsHref(manager.id, goalId, 'merges')} inReplyBox={!done && !held ? replying?.id : undefined} held={!done && held} skipped={skippedIds} managerWorking={managerWorkingOnGoal} runningTaskCount={runningTaskCount} tasksLoading={detailLoading} paused={paused} sending={send.isPending} onSendStarter={(prompt) => { void sendToGoal(prompt).catch((error: unknown) => toast(errorText(error), { tone: 'danger' })) }} />
+              <GoalChat box={transcript} routines={goalRoutines.routines} pastRoutines={goalRoutines.past} activity={activityFeeds} visible={chatVisible} scrollPosition={scrollPosition} jumpToEnd={toChatEnd ? location.key : undefined} manager={manager} goal={goal} messages={goalMessages} loading={messages.isPending} decisions={decisions} merges={merges} decide={decide} tasks={tasks} settingsHref={goalSettingsHref(manager.id, goalId, 'merges')} inReplyBox={!done && !held ? replying?.id : undefined} held={!done && held} skipped={skippedIds} managerWorking={managerWorkingOnGoal} runningTaskCount={runningTaskCount} tasksLoading={detailLoading} paused={paused} sending={send.isPending} onSendStarter={(prompt) => { void sendToGoal(prompt).catch((error: unknown) => toast(errorText(error), { tone: 'danger' })) }} />
             </div>
             {openMerge && compact ? (
               <div className="mx-auto w-full min-w-0 max-w-[860px] px-3 pt-2 md:px-6">
@@ -1492,8 +1558,10 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
               {chatVisible && goalWorking && !replyLineOccupied ? (
                 <GoalWorkingLine
                   managerWorking={managerWorkingOnGoal}
+                  managerFollowUp={managerFollowUp}
                   hasAssistantReply={hasAssistantReply}
                   activeTasks={activeTasks}
+                  taskRoutines={taskRoutines}
                   queuedTasks={queuedTasks}
                   workspaceId={manager.id}
                   goalId={goalId}
@@ -1505,12 +1573,17 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
               ) : !done && replying && !held ? (
                 <GoalReplyLine
                   // One mount across a card's revisions: the same review, at the same scroll (item-cefad9).
-                  key={replyingCardId}
+                  // One mount for a queue of merges too, so the composer keeps its focus and words.
+                  key={replyingMerge ? MERGE_CHAT_DRAFT : replyingCardId}
                   draftKey={replyingDraftKey}
+                  replyDraftKey={mergeReplyKey}
                   decision={replying}
-                  {...(inQuestionStack ? { position: 1, total: 1, movable: false } : replyPager(shown, cursor.index, answered))}
+                  {...(inQuestionStack ? { position: 1, total: 1, movable: false } : settled ? { ...pager, position: Math.max(1, pager.position - 1) } : pager)}
                   onPrev={inQuestionStack ? undefined : cursor.prev}
                   onNext={inQuestionStack ? undefined : cursor.next}
+                  onJump={inQuestionStack ? undefined : cursor.goTo}
+                  stack={inQuestionStack ? undefined : stackEntries(shown)}
+                  onChat={(text, attachments) => sendToGoal(text, undefined, undefined, attachments)}
                   tasks={tasks}
                   ownerId={manager.id}
                   onDecide={decide}
@@ -1521,6 +1594,10 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
                   }}
                   onAnswerAsk={answerAsk}
                   onSkipAsk={(decision) => skipDecision(decision)}
+                  dismissKey={replying.kind === 'assistant' && replying.ask && replying.askAnswer === undefined && !replying.askClosed
+                    ? questionKey({ kind: 'manager', managerId: manager.id, messageId: replying.id,
+                      ...(goalMessages.some((message) => message.id === replying.id) ? { goalId } : {}) })
+                    : undefined}
                   onSend={(text, attachments) => sendToGoal(text, replying, undefined, attachments)}
                   {...(isGoalCompletion(replying) ? {
                     completion: {
@@ -1612,6 +1689,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
       </BranchChipsContext.Provider>
       </PrTitlesContext.Provider>
       </ManagerProjectsContext.Provider>
+      </RoutineMarksProvider>
       </ChatOriginContext.Provider>
       {phone ? goalSettings : null}
       <GoalAttachExisting manager={manager} goalId={goalId} goalTitle={goal.title} />

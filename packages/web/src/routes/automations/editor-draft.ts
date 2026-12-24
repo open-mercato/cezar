@@ -114,7 +114,9 @@ function skillSteps(skill: string): TaskSteps {
 /** A stored `steps` that IS a picked skill reads back as that skill; anything else stays custom. */
 function skillOfSteps(steps: TaskSteps | undefined): string | null {
   const [only, ...rest] = steps ?? []
-  return only && rest.length === 0 && only.skill && only.prompt === '{{task}}' ? only.skill : null
+  // Only the shape a skill pick saves: a named step (a routine's own step) stays custom.
+  if (!only || rest.length || !('skill' in only) || !only.skill || only.prompt !== '{{task}}' || only.skills?.length) return null
+  return only.id === 'task' && (only.name === undefined || only.name === only.skill) ? only.skill : null
 }
 
 /** What the source pill shows: the skill, a non-default workflow, or nothing (quick-task). */
