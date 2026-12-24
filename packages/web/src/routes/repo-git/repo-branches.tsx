@@ -9,7 +9,7 @@ import {
   branchLocationOptions, branchSortOptions, branchStatus, branchTrackingOptions, filterBranches,
   type BranchLocation, type BranchSort, type BranchStatus,
 } from './branch-filters'
-import type { GithubItem, HealthResponse, RepoInfo, RepoResponse } from '@open-mercato/cezar-api-client'
+import type { ForgeKind, GithubItem, HealthResponse, RepoInfo, RepoResponse } from '@open-mercato/cezar-api-client'
 import { Button } from '@/components/ui/button'
 import { IconTooltip } from '@/components/ui/icon-tooltip'
 import { Input } from '@/components/ui/input'
@@ -231,7 +231,7 @@ export function RepoBranchesSection({ repo, info }: { repo: RepoResponse; info: 
         <p className="mt-1 text-label text-muted-foreground">New task worktrees branch from this.</p>
       </div>
 
-      {forge?.available ? <ForgePullRequests /> : null}
+      {forge?.available ? <ForgePullRequests forgeKind={forge.kind} /> : null}
     </section>
   )
 }
@@ -258,7 +258,7 @@ function BranchFilter<T extends string>({ label, value, options, onChange }: {
 /** Mounted only behind the forge gate, so `/api/github` is fetched only when a driver is
  *  available. The payload itself still degrades (`available:false` + reason) — rendered
  *  honestly rather than hidden, since at this point a forge was detected. */
-function ForgePullRequests() {
+function ForgePullRequests({ forgeKind }: { forgeKind: ForgeKind }) {
   const github = useGithub({ limit: 20 })
   const terms = useForgeTerms()
   return (
@@ -277,7 +277,7 @@ function ForgePullRequests() {
       ) : (
         <ul className="mt-2 flex flex-col divide-y divide-border">
           {github.data.prs.map((pr) => (
-            <PullRequestRow key={pr.number} pr={pr} />
+            <PullRequestRow key={pr.number} pr={pr} forgeKind={forgeKind} />
           ))}
         </ul>
       )}
@@ -285,11 +285,11 @@ function ForgePullRequests() {
   )
 }
 
-function PullRequestRow({ pr }: { pr: GithubItem }) {
+function PullRequestRow({ pr, forgeKind }: { pr: GithubItem; forgeKind: ForgeKind }) {
   const inner = (
     <>
       <GitPullRequestIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
-      <span className="shrink-0 font-mono text-meta text-muted-foreground">{itemRef(pr)}</span>
+      <span className="shrink-0 font-mono text-meta text-muted-foreground">{itemRef(pr, forgeKind)}</span>
       <span className="min-w-0 flex-1 truncate text-ui">{pr.title}</span>
       {pr.checks ? <ChecksBadge checks={pr.checks} /> : null}
     </>

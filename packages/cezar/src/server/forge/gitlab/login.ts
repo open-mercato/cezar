@@ -208,7 +208,7 @@ export function createDryRunGitlabLogin(approveAfterMs = 6_000): GitlabLogin {
     },
     submitToken: async (root, address) => {
       const host = forgeHostOf(address);
-      if (state.status === 'pending') return signInBusy(host);
+      if (state.status === 'pending' && owner !== root) return signInBusy(host);
       owner = root;
       clearTimeout(timer);
       return done(host);

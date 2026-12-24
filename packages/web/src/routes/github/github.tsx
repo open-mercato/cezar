@@ -28,6 +28,7 @@ import { Link, Navigate } from '@/lib/project-router'
 import { getGithub, getGithubComments, getGithubPrChanges, getGithubPrMergeState, mergeGithubPr, putUiState } from '@/api/client'
 import { queryKeys, useGithubInfinite, useGithubChecks, useGithubComments, useGithubPrChanges, useGithubSearch, useHealth, useSkills, useUiState, useWorkflows } from '@/api/queries'
 import type {
+  ForgeKind,
   GithubComment,
   GithubItem,
   GithubData,
@@ -216,7 +217,8 @@ export function GithubRoute({
   // those are. Anything but the stored `oldest` — absent key, old ui-state.json, a value from a
   // newer cockpit — means the default, which is the order `gh` already returns.
   const uiState = useUiState()
-  const forgeKind = useActiveForge()?.kind
+  const forge = useActiveForge()
+  const forgeKind = forge ? forge.kind : forge
   const sort: GithubSort = uiState.data?.githubSort === 'oldest' ? 'oldest' : 'newest'
   const sortedPrs = useMemo(
     () => (gh?.available ? sortGithubItems(gh.prs, sort) : []),
@@ -727,6 +729,7 @@ export function GithubRoute({
                 <div key={item.url} className="pb-0.5">
                   <GithubRow
                     item={item}
+                    forgeKind={forgeKind}
                     view={view}
                     colors={labelColors}
                     active={selected?.url === item.url}
@@ -742,6 +745,7 @@ export function GithubRoute({
                   <div key={item.url} className="pb-0.5">
                     <GithubRow
                       item={item}
+                      forgeKind={forgeKind}
                       view={view}
                       colors={labelColors}
                       active={selected?.url === item.url}
@@ -795,6 +799,7 @@ export function GithubRoute({
                 <GithubRow
                   key={item.url}
                   item={item}
+                  forgeKind={forgeKind}
                   view={view}
                   colors={labelColors}
                   active={selected?.url === item.url}
@@ -809,6 +814,7 @@ export function GithubRoute({
 
         <SwipeLaunchSheet
           item={swipeItem}
+          forgeKind={forgeKind}
           open={swipeOpen}
           onOpenChange={setSwipeOpen}
           workflows={workflows.data?.workflows ?? []}
@@ -820,6 +826,7 @@ export function GithubRoute({
         {selected ? (
           <GithubDetail
             item={selected}
+            forgeKind={forgeKind}
             listPath={listPath}
             colors={labelColors}
             changes={changes}
@@ -827,8 +834,9 @@ export function GithubRoute({
             retainMergeSelection={retainMergeSelection}
           >
             <HandToAgent
-              key={selected.url}
+              key={`${selected.url}:${forgeKind ?? ''}`}
               item={selected}
+              forgeKind={forgeKind}
               workflows={workflows.data?.workflows ?? []}
               skills={skillList}
               workflow={workflow}
@@ -868,6 +876,7 @@ function countLabel(count: number): string {
 
 interface GithubRowProps {
   item: GithubItem
+  forgeKind: ForgeKind | null | undefined
   view: GithubView
   colors: Record<string, string>
   active: boolean
@@ -885,6 +894,7 @@ interface GithubRowProps {
  */
 const GithubRow = memo(function GithubRow({
   item,
+  forgeKind,
   view,
   colors,
   active,
@@ -910,7 +920,7 @@ const GithubRow = memo(function GithubRow({
   // issue" uses (legacy parity); a textarea accepts the text/plain payload natively.
   const onDragStart = (event: DragEvent) => {
     try {
-      event.dataTransfer.setData('text/plain', githubTaskPrompt(item))
+      event.dataTransfer.setData('text/plain', githubTaskPrompt(item, [], forgeKind))
       event.dataTransfer.effectAllowed = 'copy'
     } catch {
       // older engines — the drag just won't carry the prompt
@@ -947,7 +957,7 @@ const GithubRow = memo(function GithubRow({
           </span>
         </span>
         <span className="flex items-center gap-2 pl-[22px] font-mono text-micro text-muted-foreground">
-          <span>{itemRef(item)}</span>
+          <span>{itemRef(item, forgeKind)}</span>
           <span className="min-w-0 truncate">{item.author}</span>
           <span>{shortAge(item.createdAt)}</span>
           <CommentCount count={item.comments} />
@@ -974,6 +984,7 @@ const GithubRow = memo(function GithubRow({
 function sameGithubRow(previous: GithubRowProps, next: GithubRowProps): boolean {
   return (
     previous.item === next.item &&
+    previous.forgeKind === next.forgeKind &&
     previous.view === next.view &&
     previous.active === next.active &&
     previous.queued === next.queued &&
@@ -1060,6 +1071,7 @@ function LabelChip({ label, color }: { label: string; color: string | undefined 
 
 function GithubDetail({
   item,
+  forgeKind,
   listPath,
   colors,
   children,
@@ -1068,6 +1080,7 @@ function GithubDetail({
   retainMergeSelection,
 }: {
   item: GithubItem
+  forgeKind: ForgeKind | null | undefined
   listPath: string
   colors: Record<string, string>
   children: ReactNode
@@ -1076,7 +1089,7 @@ function GithubDetail({
   /** Resolved checks glyph — the lazily-hydrated value overrides the list's `null` (#664). */
   checks?: GithubItem['checks']
 }) {
-  const terms = itemTerms(item)
+  const terms = itemTerms(item, forgeKind)
   const onGithub = terms.name === 'GitHub'
   const kindWord = item.kind === 'pr' ? terms.change : 'issue'
   const detailQuery = useGithubComments(item.kind, item.number)
@@ -1096,7 +1109,7 @@ function GithubDetail({
       </Link>
 
       <p data-slot="gh-meta" className="flex flex-wrap items-center gap-x-1.5 font-mono text-micro text-soft-foreground">
-        <span>{itemRef(item)}</span>·<span>{kindWord}</span>·<span>opened by {item.author}</span>·
+        <span>{itemRef(item, forgeKind)}</span>·<span>{kindWord}</span>·<span>opened by {item.author}</span>·
         <span>{shortAge(item.createdAt)} ago</span>
         {item.comments ? (
           <>
@@ -1150,7 +1163,7 @@ function GithubDetail({
         </div>
       ) : null}
 
-      {changes && item.kind === 'pr' ? <GithubPrChanges item={item} /> : <>
+      {changes && item.kind === 'pr' ? <GithubPrChanges item={item} forgeKind={forgeKind} /> : <>
       <div data-slot="gh-body" className="mt-5 text-sm">
         {detailBody ? (
           <Markdown>{detailBody}</Markdown>
@@ -1159,7 +1172,7 @@ function GithubDetail({
         )}
       </div>
 
-      <GithubThread item={item} colors={colors} />
+      <GithubThread item={item} forgeKind={forgeKind} colors={colors} />
 
       {item.kind === 'pr' && onGithub ? <PrImpactControl number={item.number} /> : null}
 
@@ -1408,8 +1421,8 @@ export function GithubMergeBox({ item, retainSelection }: { item: GithubItem; re
   )
 }
 
-function GithubPrChanges({ item }: { item: GithubItem }) {
-  const terms = itemTerms(item)
+function GithubPrChanges({ item, forgeKind }: { item: GithubItem; forgeKind: ForgeKind | null | undefined }) {
+  const terms = itemTerms(item, forgeKind)
   const queryClient = useQueryClient()
   const query = useGithubPrChanges(item.number)
   const [filter, setFilter] = useState('')
@@ -1524,7 +1537,7 @@ function GithubPrChanges({ item }: { item: GithubItem }) {
  *  issue body does. Lazy — only fetched while this detail view is mounted. Everything degrades:
  *  loading → skeleton, unreachable → one-line reason + "open on GitHub", empty → nothing (the
  *  count badge already said there were none). */
-function GithubThread({ item, colors }: { item: GithubItem; colors: Record<string, string> }) {
+function GithubThread({ item, forgeKind, colors }: { item: GithubItem; forgeKind: ForgeKind | null | undefined; colors: Record<string, string> }) {
   const thread = useGithubComments(item.kind, item.number)
   const data = thread.data
 
@@ -1577,7 +1590,7 @@ function GithubThread({ item, colors }: { item: GithubItem; colors: Record<strin
           rel="noopener noreferrer"
           className="inline-flex items-center gap-0.5 text-muted-foreground hover:text-foreground hover:underline"
         >
-          open on {itemTerms(item).name}
+          open on {itemTerms(item, forgeKind).name}
           <ExternalLinkIcon aria-hidden="true" className="size-2.5" />
         </a>
       </section>
@@ -1604,14 +1617,15 @@ function GithubThread({ item, colors }: { item: GithubItem; colors: Record<strin
       <ul className="flex flex-col gap-5">
         {groupCommitRuns(entries).map((grouped) =>
           grouped.group === 'commits' ? (
-            <CommitGroup key={grouped.commits[0]!.id} commits={grouped.commits} colors={colors} />
+            <CommitGroup key={grouped.commits[0]!.id} commits={grouped.commits} forgeKind={forgeKind} colors={colors} />
           ) : grouped.entry.row === 'comment' ? (
             <ThreadEntry
               key={`${grouped.entry.comment.kind}-${grouped.entry.comment.id}`}
               comment={grouped.entry.comment}
+              forgeKind={forgeKind}
             />
           ) : (
-            <EventRow key={grouped.entry.event.id} event={grouped.entry.event} colors={colors} />
+            <EventRow key={grouped.entry.event.id} event={grouped.entry.event} forgeKind={forgeKind} colors={colors} />
           ),
         )}
       </ul>
@@ -1623,7 +1637,7 @@ function GithubThread({ item, colors }: { item: GithubItem; colors: Record<strin
           data-slot="gh-thread-truncated"
           className="mt-4 inline-flex items-center gap-0.5 text-label text-muted-foreground hover:text-foreground hover:underline"
         >
-          thread truncated — open on {itemTerms(item).name}
+          thread truncated — open on {itemTerms(item, forgeKind).name}
           <ExternalLinkIcon aria-hidden="true" className="size-2.5" />
         </a>
       ) : null}
@@ -1688,7 +1702,7 @@ export function groupCommitRuns(entries: ThreadRow[]): GroupedRow[] {
 
 /** A collapsed run of consecutive commits — `{actor} added {n} commits`, expanding to the
  *  individual rows, each of which keeps its own message and CI glyph. */
-function CommitGroup({ commits, colors }: { commits: GithubTimelineEvent[]; colors: Record<string, string> }) {
+function CommitGroup({ commits, forgeKind, colors }: { commits: GithubTimelineEvent[]; forgeKind: ForgeKind | null | undefined; colors: Record<string, string> }) {
   const [open, setOpen] = useState(false)
   const actor = commits[0]?.actor ?? '?'
 
@@ -1708,7 +1722,7 @@ function CommitGroup({ commits, colors }: { commits: GithubTimelineEvent[]; colo
           </button>
         </li>
         {commits.map((commit) => (
-          <EventRow key={commit.id} event={commit} colors={colors} />
+          <EventRow key={commit.id} event={commit} forgeKind={forgeKind} colors={colors} />
         ))}
       </>
     )
@@ -1753,7 +1767,7 @@ const EVENT_GLYPH: Record<GithubTimelineEventKind, string> = {
  * block, so events read as connective tissue between comments rather than competing with them.
  * Mirrors github.com's density.
  */
-function EventRow({ event, colors }: { event: GithubTimelineEvent; colors: Record<string, string> }) {
+function EventRow({ event, forgeKind, colors }: { event: GithubTimelineEvent; forgeKind: ForgeKind | null | undefined; colors: Record<string, string> }) {
   return (
     <li
       data-slot="gh-event-row"
@@ -1774,7 +1788,7 @@ function EventRow({ event, colors }: { event: GithubTimelineEvent; colors: Recor
           href={event.url}
           target="_blank"
           rel="noopener noreferrer"
-          aria-label={`open ${event.kind} on ${itemTerms({ url: event.url }).name}`}
+          aria-label={`open ${event.kind} on ${itemTerms({ url: event.url }, forgeKind).name}`}
           className="ml-auto shrink-0 text-muted-foreground hover:text-foreground"
         >
           <ExternalLinkIcon aria-hidden="true" className="size-2.5" />
@@ -1874,7 +1888,7 @@ const REVIEW_CHIP: Record<NonNullable<GithubComment['reviewState']>, { label: st
 
 /** One thread entry: avatar (letter fallback), author, age, an optional review-state chip, and the
  *  body via the shared `Markdown` component (images/code fences render as in the issue body). */
-function ThreadEntry({ comment }: { comment: GithubComment }) {
+function ThreadEntry({ comment, forgeKind }: { comment: GithubComment; forgeKind: ForgeKind | null | undefined }) {
   const chip = comment.reviewState ? REVIEW_CHIP[comment.reviewState] : null
   return (
     <li data-slot="gh-thread-entry" data-kind={comment.kind} className="min-w-0">
@@ -1895,7 +1909,7 @@ function ThreadEntry({ comment }: { comment: GithubComment }) {
           href={comment.url}
           target="_blank"
           rel="noopener noreferrer"
-          aria-label={`open comment on ${itemTerms(comment).name}`}
+          aria-label={`open comment on ${itemTerms(comment, forgeKind).name}`}
           className="ml-auto shrink-0 text-muted-foreground hover:text-foreground"
         >
           <ExternalLinkIcon aria-hidden="true" className="size-2.5" />

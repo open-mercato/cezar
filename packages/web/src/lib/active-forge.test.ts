@@ -81,9 +81,9 @@ describe('activeForgeOf', () => {
     expect(activeForgeOf(noChecks, ONE_CLONE, 'cezar')).toEqual({ kind: 'github' })
   })
 
-  it('is unknown, not "no remote", while the registry or health has not answered', () => {
+  it('uses the registry for the project kind even while the host health check is loading', () => {
     expect(activeForgeOf(HOME_HEALTH, undefined, 'cezar')).toBeUndefined()
-    expect(activeForgeOf(undefined, ONE_CLONE, 'cezar')).toBeUndefined()
+    expect(activeForgeOf(undefined, ONE_CLONE, 'cezar')).toEqual({ kind: 'github' })
   })
 })
 
