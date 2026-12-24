@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { goalIdOf, goalPath, goalSettingsPath, isNewViewPathname, newWorkflowPath, rememberedWorkspace, rememberWorkspace, runWorkflowChipTarget, standaloneWorkflowPath, standaloneWorkflowWorkspace, workflowPath, workspaceIdOf, workspacePath } from './paths'
+import { backLabel, goalIdOf, goalPath, goalSettingsPath, isNewViewPathname, newWorkflowPath, rememberedWorkspace, rememberWorkspace, runWorkflowChipTarget, standaloneWorkflowPath, standaloneWorkflowWorkspace, workflowPath, workspaceIdOf, workspacePath } from './paths'
 
 afterEach(() => {
   localStorage.clear()
@@ -100,5 +100,22 @@ describe('standaloneWorkflowWorkspace', () => {
     expect(standaloneWorkflowWorkspace([a, b], 'a', 'p2')).toBe(b)
     expect(standaloneWorkflowWorkspace([a, all], 'a', 'p9')).toBe(all)
     expect(standaloneWorkflowWorkspace([a, b], 'a', 'p9')).toBeNull()
+  })
+})
+
+describe('backLabel', () => {
+  it.each([
+    ['/ws/m1/chat', 'Back to the workspace'],
+    ['/ws/m1/chat#decision-x', 'Back to the workspace'],
+    ['/ws/m1', 'Back to the workspace'],
+    ['/ws/m1/goals/g1', 'Back to the goal’s chat'],
+    ['/ws/m1/routines', 'Back to Routines'],
+    ['/ws/m1/done', 'Back to Done goals'],
+    ['/w/tasks', 'Back to Tasks'],
+    ['/w/now?ws=m1', 'Back to Now'],
+    ['/ws/m1/settings', 'Back'],
+    ['/ws/m1/chat/extra', 'Back'],
+  ])('%s reads %s', (from, label) => {
+    expect(backLabel(from)).toBe(label)
   })
 })

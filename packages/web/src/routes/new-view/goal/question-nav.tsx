@@ -50,7 +50,11 @@ export function useQuestionCursor<T extends { id: string }>(items: readonly T[],
     const next = (index + step + items.length) % items.length
     setAt({ ...cursor, id: items[next]?.id, index: next, anchor: undefined })
   }
-  return { current, index, key: current && current.id === cursor.id ? cursor.anchor ?? current.id : current?.id, prev: () => go(-1), next: () => go(1) }
+  const goTo = (id: string) => {
+    const at = items.findIndex((item) => item.id === id)
+    if (at >= 0) setAt({ ...cursor, id, index: at, anchor: undefined })
+  }
+  return { current, index, key: current && current.id === cursor.id ? cursor.anchor ?? current.id : current?.id, prev: () => go(-1), next: () => go(1), goTo }
 }
 
 const TEXT_INPUT = /^(?:text|search|email|url|tel|password|number|)$/

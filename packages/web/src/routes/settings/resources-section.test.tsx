@@ -52,8 +52,9 @@ function serve(resources: Partial<WorkspaceConfigResponse['resources']> = {}) {
       stallTimeoutMinutes: 10,
       monitoringWakeIntervalMinutes: null,
       autoResumeOnUsageLimit: true,
+      autoReclaimOnLowDisk: true,
       memoryLimitMb: null,
-      worktreeRetentionDefault: 10, worktreeIdleDaysDefault: 7, archivedTaskDeleteDaysDefault: 90, worktreeRemoveGraceHours: 24, runsKept: 300, automationRunsKept: 300, diskGuard: { minFreePercent: 10, minFreeGb: 5, maxWorktreesGb: 20 },
+      worktreeRetentionDefault: 10, worktreeIdleDaysDefault: 7, archivedTaskDeleteDaysDefault: 90, taskFinishDefault: 'stop', worktreeRemoveGraceHours: 24, runsKept: 300, automationRunsKept: 300, diskGuard: { minFreePercent: 10, minFreeGb: 5, maxWorktreesGb: 20 },
       ...resources,
     },
   }
@@ -428,7 +429,48 @@ describe('Settings → Resources → Worktrees (spec 2026-11-19-worktree-disk-us
     await waitFor(() => expect(screen.getByText(/0 = never\. Never\./)).not.toBeNull())
   })
 
-  it('renders and saves the two task history pools separately', async () => {
+  it('"When a task finishes" defaults to Stop and ask and saves a new workspace default', async () => {
+    serve()
+    renderResources()
+    const trigger = await waitFor(() => {
+      const el = document.querySelector<HTMLElement>('[data-slot="resources-task-finish"]')
+      expect(el).not.toBeNull()
+      return el!
+    })
+    expect(trigger.dataset.value).toBe('stop')
+    expect(trigger.textContent).toContain('Stop and ask')
+    await pick(trigger, 'Open a draft PR')
+    await waitFor(() => expect(puts()).toHaveLength(1))
+    expect(puts()[0]?.body).toEqual({ resources: { taskFinishDefault: 'draft-pr' } })
+    await waitFor(() => expect(trigger.dataset.value).toBe('draft-pr'))
+  })
+
+  it('a refused "When a task finishes" save toasts once and leaves no unhandled rejection', async () => {
+    serve()
+    const served = vi.mocked(fetch).getMockImplementation()!
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      if (init?.method === 'PUT') return new Response(JSON.stringify({ error: 'Synthetic refusal' }), { status: 400, headers: { 'content-type': 'application/json' } })
+      return served(input, init)
+    })
+    const unhandled = vi.fn()
+    process.on('unhandledRejection', unhandled)
+    try {
+      renderResources()
+      const trigger = await waitFor(() => {
+        const el = document.querySelector<HTMLElement>('[data-slot="resources-task-finish"]')
+        expect(el).not.toBeNull()
+        return el!
+      })
+      await pick(trigger, 'Open a draft PR')
+      expect(await screen.findByText('Synthetic refusal')).toBeTruthy()
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(unhandled).not.toHaveBeenCalled()
+    } finally {
+      process.off('unhandledRejection', unhandled)
+    }
+  })
+
+    it('renders and saves the two task history pools separately', async () => {
     serve({ runsKept: 800, automationRunsKept: 120 })
     renderResources()
     await waitFor(() => expect(field('resources-runs-kept')).not.toBeNull())
@@ -470,6 +512,24 @@ describe('Settings → Resources → Worktrees (spec 2026-11-19-worktree-disk-us
     commit(field('resources-archived-delete-days')!, '3651')
     expect(document.querySelector('[data-slot="stepper-invalid"]')).not.toBeNull()
     expect(puts()).toHaveLength(0)
+  })
+
+  it('shows automatic low-disk reclaim on by default beside the guard, and saves the opt-out', async () => {
+    serve()
+    renderResources()
+    const toggle = await screen.findByRole('switch', { name: 'Reclaim automatically when the disk runs low' })
+    expect(toggle.getAttribute('aria-checked')).toBe('true')
+    expect(toggle.closest('[data-slot="resources-worktrees"]')).not.toBeNull()
+    fireEvent.click(toggle)
+    await waitFor(() => expect(puts()).toHaveLength(1))
+    expect(puts()[0]?.body).toEqual({ resources: { autoReclaimOnLowDisk: false } })
+  })
+
+  it('shows a saved off', async () => {
+    serve({ autoReclaimOnLowDisk: false })
+    renderResources()
+    const toggle = await screen.findByRole('switch', { name: 'Reclaim automatically when the disk runs low' })
+    expect(toggle.getAttribute('aria-checked')).toBe('false')
   })
 
   it('saves each guard threshold alone, so the others keep their value', async () => {

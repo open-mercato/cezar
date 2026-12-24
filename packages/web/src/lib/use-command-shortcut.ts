@@ -110,8 +110,10 @@ export function useCommandShortcut(
  * unlike the chord — a focused editable, INCLUDING the ⌘K palette input, always swallows it:
  * a bare letter is a keystroke someone is probably typing.
  */
-export function shouldTriggerKeyShortcut(event: CommandShortcutEvent, key: string): boolean {
+export function shouldTriggerKeyShortcut(event: CommandShortcutEvent & { defaultPrevented?: boolean }, key: string): boolean {
   if (typeof event.key !== 'string' || event.key.toLowerCase() !== key.toLowerCase()) return false
+  // A view that claimed the key first (the new view's Do something `C`) wins over the global one.
+  if (event.defaultPrevented) return false
   if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return false
   if (event.repeat) return false
   if (isEditableTarget(event.target)) return false

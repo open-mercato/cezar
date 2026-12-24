@@ -52,6 +52,13 @@ export const terminalStateSchema = z.object({
 });
 export type TerminalState = z.infer<typeof terminalStateSchema>;
 
+/** `GET /terminals/busy`: the project's tasks whose terminal has a command running, in one read
+ *  (one `ps`) for a whole branch list rather than one per row. */
+export const terminalsBusyResponseSchema = z.object({
+  runIds: z.array(z.string()),
+});
+export type TerminalsBusyResponse = z.infer<typeof terminalsBusyResponseSchema>;
+
 /** Opening a shell. Dimensions are the emulator's current size; the server clamps them. */
 export const terminalCreateSchema = z.object({
   cols: z.number().int().min(1).max(500).optional(),

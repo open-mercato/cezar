@@ -1,4 +1,4 @@
-import { supersedingPrEnd, type RunRecord, type StepState } from '@open-mercato/cezar-api-client'
+import { isOffPark, supersedingPrEnd, type RunRecord, type StepState } from '@open-mercato/cezar-api-client'
 
 /**
  * The one canonical attention function (spec, "Design system" → status grammar).
@@ -89,6 +89,7 @@ export type AttentionInput = Pick<
   | 'costUsd'
   | 'worktreeLifecycle'
   | 'parked'
+  | 'parkReportedAt'
   | 'prEnded'
   | 'waitingSince'
   | 'finishedAt'
@@ -163,11 +164,12 @@ export function signInAccountKey(run: Pick<RunRecord, 'status' | 'parked'>): str
   return run.status === 'waiting' && run.parked?.kind === 'auth' ? `${run.parked.provider}:${run.parked.profileId}` : undefined
 }
 
-/** The runs a "needs you" list keeps: waiting, in review, or awaiting an answer. */
-export function isNeedsYouStatus(run: Pick<RunRecord, 'status' | 'awaitingAnswerSince' | 'worktreeLifecycle'> & PrEndInput): boolean {
+/** The runs a "needs you" list keeps: waiting, in review, or awaiting an answer. A turn-end park
+ *  a manager took is off (`isOffPark`), so it is not one. */
+export function isNeedsYouStatus(run: Pick<RunRecord, 'status' | 'awaitingAnswerSince' | 'worktreeLifecycle'> & Partial<Pick<RunRecord, 'parked' | 'parkReportedAt'>> & PrEndInput): boolean {
   if (run.worktreeLifecycle?.needsAttention) return true
   if (supersedingPrEnd(run)) return false
-  return run.status === 'waiting' || run.status === 'review' || isAwaitingAnswer(run)
+  return (run.status === 'waiting' && !isOffPark(run)) || run.status === 'review' || isAwaitingAnswer(run)
 }
 
 /**
@@ -228,16 +230,22 @@ export function deriveAttention(run: AttentionInput): Attention {
   if (run.status === 'waiting' && run.parked?.kind === 'auth') {
     return { bucket: 'waiting', tone: 'pending', pulse: false, label: 'sign-in needed' }
   }
+  if (run.status === 'waiting' && budgetStop(run)?.ceiling !== undefined) {
+    return { bucket: 'waiting', tone: 'info', pulse: true, label: 'budget reached' }
+  }
+  // A turn end whose report a manager took: the task is off until the manager or the user reopens
+  // it, quiet, never "needs you". A park no manager took stays the user's.
+  if (isOffPark(run)) {
+    return { bucket: 'none', tone: 'neutral', pulse: false, label: 'idle' }
+  }
   if (run.status === 'waiting') {
     return {
       bucket: 'waiting',
       tone: 'info',
       pulse: true,
-      label: budgetStop(run)?.ceiling !== undefined
-        ? 'budget reached'
-        : run.monitorHandoff
-          ? run.monitorHandoff.owner === 'parent' ? 'waiting on parent' : 'monitoring paused'
-          : 'needs you',
+      label: run.monitorHandoff
+        ? run.monitorHandoff.owner === 'parent' ? 'waiting on parent' : 'monitoring paused'
+        : 'needs you',
     }
   }
   if (run.status === 'review') {

@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { installFromRegistry, type InstallOptions, npmCacheUnwritable, npmFallbackCache, npmVersionNotFound, REGISTRY_RETRY_DELAYS_MS, runNpm } from './installer.ts';
+import { installFromLocal, installFromRegistry, type InstallOptions, npmCacheUnwritable, npmFallbackCache, npmVersionNotFound, REGISTRY_RETRY_DELAYS_MS, runNpm } from './installer.ts';
 import { ensurePathHook } from './launcher.ts';
 import { listInstalled, readManifest, versionDir, versionEntry, versionsDir } from './layout.ts';
 import { SelfUpdateService } from './service.ts';
@@ -155,6 +155,59 @@ describe('installing into the managed layout', () => {
     expect(seen[1]?.at(-1)).toBe('@open-mercato/cezar@0.12.1');
     expect(existsSync(versionEntry('0.12.1', env))).toBe(true);
     expect(staged()).toEqual([]);
+  });
+
+  it('starts a retry from an empty staging directory', async () => {
+    let attempt = 0;
+    await installFromRegistry('0.12.1', {
+      env,
+      runNpm: async (args, cwd, onLog) => {
+        attempt += 1;
+        const staging = args[args.indexOf('--prefix') + 1] ?? '';
+        if (attempt === 1) {
+          mkdirSync(join(staging, 'node_modules', 'half-written'), { recursive: true });
+          rootOwnedCache.forEach((line) => onLog?.(line));
+          throw new Error('npm install failed (exit 1)');
+        }
+        // The async delete finished before the directory was re-created and npm ran again.
+        expect(readdirSync(staging)).toEqual([]);
+        await npmThatInstalls()(args, cwd, onLog);
+      },
+    });
+    expect(existsSync(join(versionDir('0.12.1', env), 'node_modules', 'half-written'))).toBe(false);
+    expect(existsSync(versionEntry('0.12.1', env))).toBe(true);
+  });
+
+  it('replaces a stale incomplete install of the same id wholesale', async () => {
+    mkdirSync(join(versionDir('0.12.1', env), 'node_modules', 'stale-dep'), { recursive: true });
+    await installFromRegistry('0.12.1', { env, runNpm: npmThatInstalls('fresh') });
+    expect(existsSync(join(versionDir('0.12.1', env), 'node_modules', 'stale-dep'))).toBe(false);
+    expect(readFileSync(versionEntry('0.12.1', env), 'utf8')).toContain('fresh');
+    expect(staged()).toEqual([]);
+  });
+
+  it('a local reinstall replaces the previous local build and removes its pack directory', async () => {
+    const pkgRoot = join(home, 'pkg');
+    mkdirSync(pkgRoot);
+    writeFileSync(join(pkgRoot, 'package.json'), JSON.stringify({ name: '@open-mercato/cezar', version: '0.12.1' }));
+    const packDirs: string[] = [];
+    const runNpm: InstallOptions['runNpm'] = async (args, cwd, onLog) => {
+      if (args[0] === 'pack') {
+        const dest = args[args.indexOf('--pack-destination') + 1] ?? '';
+        packDirs.push(dest);
+        writeFileSync(join(dest, 'cezar-0.12.1.tgz'), 'tarball');
+        return;
+      }
+      await npmThatInstalls('local')(args, cwd, onLog);
+    };
+    const first = await installFromLocal(pkgRoot, { env, runNpm });
+    writeFileSync(join(versionDir(first.id, env), 'leftover.txt'), 'old build');
+    const second = await installFromLocal(pkgRoot, { env, runNpm });
+    expect(second.id).toBe(first.id);
+    expect(existsSync(join(versionDir(first.id, env), 'leftover.txt'))).toBe(false);
+    expect(existsSync(versionEntry(first.id, env))).toBe(true);
+    expect(packDirs).toHaveLength(2);
+    for (const dir of packDirs) expect(existsSync(dir)).toBe(false);
   });
 
   it('does not retry an npm failure that is neither its cache nor a missing version', async () => {

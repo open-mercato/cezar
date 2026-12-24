@@ -10,11 +10,11 @@ import { restoreReclaimedForPublish } from '../runs/retention.ts';
 import { RunStore } from '../runs/store.ts';
 import type { RunManager } from '../workflows/run.ts';
 import { apiRequest } from './loopback-request.testkit.ts';
-import { createDraftPr } from './pr.ts';
+import { createDraftPr } from './forge/github.ts';
 import { createApp } from './server.ts';
 
-vi.mock('./pr.ts', async (importActual) => {
-  const actual = await importActual<typeof import('./pr.ts')>();
+vi.mock('./forge/github.ts', async (importActual) => {
+  const actual = await importActual<typeof import('./forge/github.ts')>();
   return { ...actual, createDraftPr: vi.fn() };
 });
 
@@ -144,5 +144,24 @@ describe('a reclaimed review run', () => {
     store.updateRun(two.id, { status: 'failed' });
     await apiRequest(app, '/api/v1/runs/archive-finished', { method: 'POST', headers: ORIGIN });
     expect(reclaimOf).toHaveBeenLastCalledWith([two.id]);
+  });
+
+  it('archiving a parent task cascades to unarchived dispatched descendants without touching already-archived ones', async () => {
+    const parent = store.createRun({ title: 'parent', workflow: 'w', task: 't', steps: [] });
+    const child = store.createRun({ title: 'child', workflow: 'w', task: 't', steps: [] });
+    const grandchild = store.createRun({ title: 'grandchild', workflow: 'w', task: 't', steps: [] });
+    const alreadyArchived = store.createRun({ title: 'already-archived', workflow: 'w', task: 't', steps: [] });
+    store.updateRun(parent.id, { status: 'done' });
+    store.updateRun(child.id, { status: 'done', dispatch: { rootRunId: parent.id, parentRunId: parent.id, kind: 'implement' } });
+    store.updateRun(grandchild.id, { status: 'done', dispatch: { rootRunId: parent.id, parentRunId: child.id, kind: 'review' } });
+    store.updateRun(alreadyArchived.id, { status: 'done', dispatch: { rootRunId: parent.id, parentRunId: parent.id, kind: 'review' } });
+    store.setArchived(alreadyArchived.id, true);
+
+    const res = await apiRequest(app, `/api/v1/runs/${parent.id}/archive`, { method: 'POST', headers: ORIGIN });
+    expect(res.status).toBe(200);
+    expect(store.getRun(parent.id)?.archived).toBe(true);
+    expect(store.getRun(child.id)?.archived).toBe(true);
+    expect(store.getRun(grandchild.id)?.archived).toBe(true);
+    expect(reclaimOf).toHaveBeenLastCalledWith([parent.id, grandchild.id, child.id]);
   });
 });

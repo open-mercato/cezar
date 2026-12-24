@@ -2,7 +2,8 @@ import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { questionMutationResponseSchema, questionsResponseSchema } from '@open-mercato/cezar-contract';
+import { MANAGER_TURN_TOKEN_HEADER, questionMutationResponseSchema, questionsResponseSchema } from '@open-mercato/cezar-contract';
+import { resetLowDiskRetriesOnUserTurn } from '../runs/disk-guard.ts';
 import { RunStore } from '../runs/store.ts';
 import { runInRelayScope } from '../relay/scope.ts';
 import type { RunManager } from '../workflows/run.ts';
@@ -63,6 +64,60 @@ describe('Questions inbox routes', () => {
     expect(body.item).toMatchObject({ key: 'r:p1:run1:req1', closed: { reason: 'answered', answer: 'Yes' } });
     expect(task.calls.filter((call) => call.op === 'answer')).toHaveLength(1);
     expect(manager.items.get('m:a:m1')!.closed).toMatchObject({ answeredIn: 'task:p1/run1' });
+  });
+
+  it('logs an answer given in For you with its decision, and none without the context (#2924 review)', async () => {
+    const app = build();
+    const quiet = await post(app, `/api/v1/workspace/questions/${enc('m:a:m2')}/answer`, { text: 'Later' });
+    expect(quiet.status).toBe(200);
+    expect(await quiet.json()).not.toHaveProperty('actionId');
+    const forYou = { itemKey: 'question:r:p1:run1:req1', title: 'Which library?', device: 'phone' };
+    const res = await post(app, `/api/v1/workspace/questions/${enc('r:p1:run1:req1')}/answer`, { text: 'Yes', forYou });
+    expect(res.status).toBe(200);
+    const { actionId } = (await res.json()) as { actionId?: string };
+    expect(actionId).toMatch(/^act_/);
+    const history = (await (await apiRequest(app, '/api/v1/workspace/for-you/history')).json()) as { entries: Array<{ id: string; itemKey: string; kind: string; device?: string; decision: { text?: string } }> };
+    expect(history.entries.filter((entry) => entry.itemKey === forYou.itemKey)).toEqual([
+      expect.objectContaining({ id: actionId, kind: 'ask', device: 'phone', decision: expect.objectContaining({ text: 'Yes' }) }),
+    ]);
+  });
+
+  describe('low-disk retry cap (userTurn)', () => {
+    /** The task provider applies RunManager's rule to a stored run, as its Continue would.
+     *  These route tests only prove the flag is set; RunManager acting on it is in low-disk-retry.test.ts. */
+    const withRun = () => {
+      const runId = store.createRun({ title: 't', workflow: 'quick-task', task: 't', steps: [] }).id;
+      store.updateRun(runId, { lowDiskRetries: 1 });
+      const answer = task.answer.bind(task);
+      task.answer = async (key, text, options) => {
+        resetLowDiskRetriesOnUserTurn(store, runId, options?.userTurn);
+        return answer(key, text, options);
+      };
+      return runId;
+    };
+    const answer = (headers: Record<string, string>) =>
+      apiRequest(build(), `/api/v1/workspace/questions/${enc('r:p1:run1:req1')}/answer`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', ...headers },
+        body: JSON.stringify({ text: 'Yes' }),
+      });
+
+    it.each([
+      ['the manager turn token', { [MANAGER_TURN_TOKEN_HEADER]: 'turn-token' }],
+      ['the manager-agent header', { 'x-cezar-manager-agent': 'agent-token' }],
+    ])('an answer with %s keeps lowDiskRetries', async (_name, headers) => {
+      const runId = withRun();
+      expect((await answer(headers)).status).toBe(200);
+      expect(task.calls.find((call) => call.op === 'answer')?.userTurn).toBeUndefined();
+      expect(store.getRun(runId)?.lowDiskRetries).toBe(1);
+    });
+
+    it('an answer without a manager header resets lowDiskRetries', async () => {
+      const runId = withRun();
+      expect((await answer({})).status).toBe(200);
+      expect(task.calls.find((call) => call.op === 'answer')?.userTurn).toBe(true);
+      expect(store.getRun(runId)?.lowDiskRetries).toBeUndefined();
+    });
   });
 
   it('dismisses, then 409s the closed question and 404s an unknown one', async () => {

@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AgentEvent } from './agent-runner.ts';
+import type { AgentEvent, AgentSession } from './agent-runner.ts';
 import { isSignalTerminationExit, prependSystemPrompt } from './agent-runner.ts';
 import {
   buildClaudeArgs,
@@ -422,6 +422,77 @@ describe('SIGTERM→SIGKILL escalation for a CLI that survives SIGTERM', () => {
     }
   });
 
+  // Telemetry dfaf1373: a step parked on CEZ:MONITORING or CEZ:ASK holds its session open between turns.
+  describe('a session parked between turns', () => {
+    const line = (frame: object): string => `${JSON.stringify(frame)}\n`;
+    const result = line({ type: 'result', subtype: 'success', is_error: false, result: 'waiting on CI' });
+
+    async function parked(
+      run: (ctx: { fake: ReturnType<typeof signallableChild>; session: AgentSession; write: (frame: string) => Promise<void> }) => Promise<void>,
+    ): Promise<void> {
+      const fake = signallableChild();
+      spawnHook.override = () => fake.child;
+      vi.useFakeTimers();
+      try {
+        const session = new ClaudeCliRunner({ bin: 'claude', timeoutMs: 1_000 }).startSession({
+          userPrompt: 'do it',
+          cwd: process.cwd(),
+        });
+        void session.result.catch(() => undefined);
+        const write = async (frame: string): Promise<void> => {
+          (fake.child.stdout as PassThrough).write(frame);
+          await vi.advanceTimersByTimeAsync(0);
+        };
+        await write(result);
+        await run({ fake, session, write });
+      } finally {
+        vi.useRealTimers();
+        spawnHook.override = null;
+      }
+    }
+
+    it('is not killed for the silence after its turn ended', () =>
+      parked(async ({ fake, write }) => {
+        await write(line({ type: 'system', subtype: 'status' }));
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(fake.signals).toEqual([]);
+      }));
+
+    it('is bounded again once a message starts the next turn', () =>
+      parked(async ({ fake, session }) => {
+        await vi.advanceTimersByTimeAsync(3_000);
+        session.sendMessage([{ type: 'text', text: 'CI is done' }]);
+        await vi.advanceTimersByTimeAsync(999);
+        expect(fake.signals).toEqual([]);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(fake.signals).toEqual(['SIGTERM']);
+      }));
+
+    it('is bounded again once the CLI starts a turn by itself', () =>
+      parked(async ({ fake, write }) => {
+        await vi.advanceTimersByTimeAsync(3_000);
+        expect(fake.signals).toEqual([]);
+        await write(line({ type: 'system', subtype: 'init' }));
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(fake.signals).toEqual(['SIGTERM']);
+      }));
+
+    it('keeps the window when a message was queued during the turn that just ended', () =>
+      parked(async ({ fake, session, write }) => {
+        session.sendMessage([{ type: 'text', text: 'first' }]);
+        session.sendMessage([{ type: 'text', text: 'queued behind it' }]);
+        await write(result);
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(fake.signals).toEqual(['SIGTERM']);
+      }));
+
+    it('is still bounded by the hard ceiling', () =>
+      parked(async ({ fake }) => {
+        await vi.advanceTimersByTimeAsync(8_000);
+        expect(fake.signals).toEqual(['SIGTERM']);
+      }));
+  });
+
   it('stops escalating once the CLI really exits after SIGTERM', () => {
     withFakeChild((fake) => {
       const session = new ClaudeCliRunner({ bin: 'claude', timeoutMs: 0 }).startSession({
@@ -691,6 +762,32 @@ describe('ClaudeCliRunner connectors (spec 2026-11-12-manager-connectors)', () =
       tools: expect.arrayContaining([tool]),
     });
     expect(events.find((event) => event.type === 'tool-result')).toMatchObject({ isError: false });
+  });
+
+  // The connector call and probe rely on it: a later message's init lists connectors that loaded late.
+  it('emits the servers of every message\'s init, not only the first', async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'cez-claude-connector-'));
+    const events: AgentEvent[] = [];
+    try {
+      const session = new ClaudeCliRunner({ bin: mockBin, timeoutMs: 60_000 }).startSession({
+        userPrompt: 'Reply with OK.',
+        cwd,
+        env: { CEZ_HANDOFF_FILE: '', CEZ_MOCK_ARGS_FILE: '', CEZ_TODOS_FILE: '', CEZ_MANAGER_ID: 'm1', CEZ_MOCK_CONNECTOR_LATE: '1' },
+        allowedTools: [],
+      }, (event) => {
+        events.push(event);
+        if (event.type !== 'turn-end') return;
+        if (events.filter((seen) => seen.type === 'turn-end').length === 1) session.sendMessage([{ type: 'text', text: 'Reply with OK.' }]);
+        else session.end();
+      });
+      await session.result;
+    } finally {
+      rmSync(cwd, { force: true, recursive: true });
+    }
+    const inits = events.filter((event) => event.type === 'mcp-servers');
+    expect(inits).toHaveLength(2);
+    expect(inits[0]).toMatchObject({ servers: [] });
+    expect(inits[1]).toMatchObject({ servers: [{ name: 'claude.ai Google Calendar', status: 'connected' }], tools: expect.arrayContaining([tool]) });
   });
 
   it('denies an input that differs from the approved one', async () => {

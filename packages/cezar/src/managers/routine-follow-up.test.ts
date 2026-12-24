@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { readRoutineFollowUps } from './routine-follow-up.ts';
+import { jobRoutineFollowUpInstructions, readRoutineFollowUps, routineFollowUpInstructions } from './routine-follow-up.ts';
 
 describe('readRoutineFollowUps', () => {
   it('keeps the report and records only valid follow-up markers', () => {
@@ -21,5 +21,23 @@ describe('readRoutineFollowUps', () => {
         { state: 'resolved', key: 'garden-plot', evidence: 'The reservation is confirmed.' },
       ],
     });
+  });
+});
+
+describe('routine follow-up instructions', () => {
+  const replaces = 'newest run replaces the items its earlier runs listed';
+  const quiet = 'Outside a brief, unchanged findings, skipped checks and unverified outcomes need no marker.';
+  const cardOnly = 'Never add a line whose only action is to approve or answer something that already has a card';
+
+  it('tells task routines to stay quiet on unchanged findings, without the job-pass replacement', () => {
+    expect(routineFollowUpInstructions).toContain(quiet);
+    expect(routineFollowUpInstructions).toContain(cardOnly);
+    expect(routineFollowUpInstructions).not.toContain(replaces);
+  });
+
+  it('tells manager-job routines that their newest pass replaces the earlier lists', () => {
+    expect(jobRoutineFollowUpInstructions.startsWith(routineFollowUpInstructions)).toBe(true);
+    expect(jobRoutineFollowUpInstructions).toContain(replaces);
+    expect(jobRoutineFollowUpInstructions).toContain('work still open is not an unchanged finding, so list it again');
   });
 });

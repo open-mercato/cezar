@@ -38,6 +38,14 @@ export const cardHandle = (ask: ManagerAsk): string => ask.id ?? headerKey(ask.q
 
 export const cardHeaders = (ask: ManagerAsk): string => ask.questions.map((question) => question.header).join(' / ');
 
+export function askDismissalNote(ask: ManagerAsk): string {
+  const subject = cardHeaders(ask).slice(0, 300);
+  if (ask.preview || ask.about?.some((ref) => 'task' in ref && ref.ask)) {
+    return `The user dismissed your question «${subject}» (${cardHandle(ask)}). Treat this decision as closed. Do not publish or re-ask it unless the user requests it.`;
+  }
+  return `The user skipped your question «${subject}». Don't wait for an answer; decide yourself, or ask again later only if it still blocks you.`;
+}
+
 /** Close rule "replaced": same id, or one newer card re-asking every header (`questionCardReplaces`). */
 export const replaces = (newer: ManagerAsk, older: ManagerAsk): boolean => questionCardReplaces(newer, older);
 
@@ -174,6 +182,7 @@ export function questionItemOf(card: ManagerAskCard): QuestionItem {
     askedAt: message.at,
     questions: message.ask.questions,
     ...(message.ask.about ? { about: message.ask.about } : {}),
+    ...(message.ask.assets ? { assets: message.ask.assets } : {}),
     ...(message.ask.preview && !closed ? { preview: message.ask.preview } : {}),
     ...(sources.size > 0 ? { sourceTasks: [...sources.values()].map(({ projectId, runId }) => ({ projectId, runId })) } : {}),
     ...(message.askStale && !closed ? { stale: message.askStale } : {}),

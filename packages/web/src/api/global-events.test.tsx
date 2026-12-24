@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { createUsageStore, type UsageStore } from './events'
 import { managerKeys } from './managers'
+import { goalQueryKeys } from './goals'
 import { connectionStatus } from './connection-status'
 import { GlobalEventsProvider, POLL_WHILE_DOWN_MS, PROBE_DELAY_MS, PROBE_WHILE_DOWN_MS, RECONCILE_TIMEOUT_MS, RETURN_SILENCE_MS, useGlobalEvents, useRunUsage, useUsage } from './global-events'
 import { setApiScope, WORKSPACE_RUN_EVENT_OMITTED_KEYS } from '@open-mercato/cezar-api-client'
@@ -989,6 +990,9 @@ describe('useGlobalEvents — run events', () => {
       (call) => (call[0] as { queryKey: unknown[] }).queryKey?.[1] === 'runs-index',
     )
     expect(indexRefreshes).toHaveLength(1)
+    // All tasks refreshes once too: its pages, which carry the tab counts.
+    const allTasks = invalidate.mock.calls.filter((call) => (call[0] as { queryKey: unknown[] }).queryKey?.[1] === 'all-tasks')
+    expect(allTasks.map((call) => call[0])).toEqual([{ queryKey: [...workspaceQueryKeys.allTasks, 'pages'] }])
   })
 
   it('invalidates dashboard summaries across scopes but never on usage frames', async () => {
@@ -1065,6 +1069,35 @@ describe('useGlobalEvents — run events', () => {
     expect(client.getQueryData(queryKeys.runs.detail('r1'))).toBeUndefined()
     expect(client.getQueryData(queryKeys.runs.diff('r1'))).toBeUndefined()
     expect(client.getQueryData(queryKeys.runs.detail('r2'))).toBeUndefined()
+  })
+})
+
+describe('useGlobalEvents — routine runs follow their task', () => {
+  const routineKey = goalQueryKeys.routines('m1', 'g1')
+  const seedRoutines = (outcome: 'queued' | 'running') => client.setQueryData(routineKey, {
+    routines: [{ id: 'automation:boot:a1', runs: [{ id: 'run:r1', at: '2026-12-10T09:00:00.000Z', outcome, summary: 'Sample task', destination: { kind: 'task', label: 'Task · Sample task', projectId: BOOT, runId: 'r1' } }] }],
+  })
+  const routinesStale = () => client.getQueryState(routineKey)?.isInvalidated === true
+
+  it('a queued run’s list goes stale when its task starts', async () => {
+    vi.useFakeTimers()
+    seedRoutines('queued')
+    const { source } = mount()
+    source.emit('run', slimRun(runRecord('r1', { status: 'running' })))
+    await act(async () => { await vi.advanceTimersByTimeAsync(400) })
+    expect(routinesStale()).toBe(true)
+  })
+
+  it('a running run’s list goes stale when its task is deleted, not on an unchanged state', async () => {
+    vi.useFakeTimers()
+    seedRoutines('running')
+    const { source } = mount()
+    source.emit('run', slimRun(runRecord('r1', { status: 'running' })))
+    await act(async () => { await vi.advanceTimersByTimeAsync(400) })
+    expect(routinesStale()).toBe(false)
+    source.emit('run-deleted', JSON.stringify({ id: 'r1', project: BOOT }))
+    await act(async () => { await vi.advanceTimersByTimeAsync(400) })
+    expect(routinesStale()).toBe(true)
   })
 })
 
@@ -1494,6 +1527,8 @@ describe('useGlobalEvents — reconcile doctrine', () => {
       // The cross-project index behind the global Tasks page. Nothing else here covers it: the
       // scoped caches hold one project, and this spans the workspace.
       workspaceQueryKeys.runsIndex,
+      // All tasks' pages and counts: their own prefix, off the ⌘K index.
+      workspaceQueryKeys.allTasks,
       queryKeys.todos,
       queryKeys.health, // the repo/branch chip — health is not on the stream (#369)
       queryKeys.worktrees, // the Resources panel's list/total (#483)
@@ -1520,6 +1555,22 @@ describe('useGlobalEvents — reconcile doctrine', () => {
     await waitFor(() => {
       expect(client.getQueryState(projectAListKey)?.isInvalidated).toBe(true)
       expect(client.getQueryState(projectAHistoryKey)?.isInvalidated).toBe(true)
+    })
+  })
+
+  it('re-reads every routines read model on reconnect: a scheduled fire missed while away', async () => {
+    const workspace = goalQueryKeys.routines('ws-a')
+    const goal = goalQueryKeys.routines('ws-b', 'goal-1')
+    client.setQueryData(workspace, { routines: [] })
+    client.setQueryData(goal, { routines: [] })
+    const { source } = mount()
+    source.open()
+    source.drop()
+    source.open()
+
+    await waitFor(() => {
+      expect(client.getQueryState(workspace)?.isInvalidated).toBe(true)
+      expect(client.getQueryState(goal)?.isInvalidated).toBe(true)
     })
   })
 

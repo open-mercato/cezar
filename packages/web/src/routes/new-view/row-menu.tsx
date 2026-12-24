@@ -1,4 +1,4 @@
-import { EllipsisIcon, SettingsIcon, TargetIcon } from 'lucide-react'
+import { EllipsisIcon } from 'lucide-react'
 import { Fragment, useMemo, useRef, useState, type ComponentType, type MouseEvent } from 'react'
 
 import { Button } from '@/components/ui/button'
@@ -8,7 +8,6 @@ import { PRESSABLE_CLASS, useLongPress, type LongPressHandlers } from '@/lib/use
 import { cn } from '@/lib/utils'
 
 import { useNewViewPhone } from './new-view-shell'
-import { goalPath, goalSettingsPath } from './paths'
 
 /** One action of a row's menu: the same list renders as the desktop dropdown and the phone's bottom sheet. */
 export interface RowMenuItem {
@@ -202,10 +201,3 @@ export function RowMenu({
   )
 }
 
-/** A goal row's menu (sidebar, phone list): open it, or straight to its settings. */
-export function goalMenuItems(navigate: (to: string) => void, workspaceId: string, goalId: string): RowMenuItem[] {
-  return [
-    { key: 'open', label: 'Open goal', icon: TargetIcon, slot: 'goal-menu-open', onSelect: () => navigate(goalPath(workspaceId, goalId)) },
-    { key: 'settings', label: 'Goal settings', icon: SettingsIcon, slot: 'goal-menu-settings', onSelect: () => navigate(goalSettingsPath(workspaceId, goalId)) },
-  ]
-}

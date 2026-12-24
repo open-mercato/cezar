@@ -12,13 +12,24 @@ import type { RunManager } from '../workflows/run.ts';
 import { apiRequest } from './loopback-request.testkit.ts';
 import { createApp } from './server.ts';
 import type { ForgeDriver } from './forge/types.ts';
+import { createReviewPublishTask } from './forge/review-publish-task.ts';
 
 const mergeFixture = vi.hoisted(() => vi.fn<NonNullable<ForgeDriver['mergePR']>>());
+/** Told each time the merge route has read a PR's merge state, just before it merges. */
+const mergeStateRead = vi.hoisted(() => ({ hook: (_number: number) => {} }));
 vi.mock('./forge/index.ts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./forge/index.ts')>();
   return { ...actual, resolveForge: (...args: Parameters<typeof actual.resolveForge>) => {
     const forge = actual.resolveForge(...args);
-    return forge && mergeFixture.getMockImplementation() ? { ...forge, mergePR: mergeFixture } : forge;
+    if (!forge || !mergeFixture.getMockImplementation()) return forge;
+    const prMergeState: ForgeDriver['prMergeState'] = forge.prMergeState
+      ? async (number, opts) => {
+        const state = await forge.prMergeState!(number, opts);
+        mergeStateRead.hook(number);
+        return state;
+      }
+      : undefined;
+    return { ...forge, mergePR: mergeFixture, ...(prMergeState ? { prMergeState } : {}) };
   } };
 });
 
@@ -108,6 +119,59 @@ describe('the GitHub merge API', () => {
     }));
     expect(stale.status).toBe(409);
     expect(await stale.json()).toMatchObject({ code: 'stale-head', current: { number: 128 } });
+  });
+
+  it('merges into one base branch one pull request at a time', async () => {
+    const events: string[] = [];
+    let releaseFirst!: () => void;
+    const firstHeld = new Promise<void>((resolve) => { releaseFirst = resolve; });
+    let firstStarted!: () => void;
+    const first = new Promise<void>((resolve) => { firstStarted = resolve; });
+    // Once #129's route has read its base it merges within microtasks unless the lock holds it:
+    // release #128 one macrotask later, so an unlocked #129 has started by then.
+    mergeStateRead.hook = (number) => { if (number === 129) setImmediate(releaseFirst); };
+    mergeFixture.mockImplementation(async (number) => {
+      events.push(`start:${number}`);
+      if (number === 128) {
+        firstStarted();
+        await firstHeld;
+      }
+      events.push(`end:${number}`);
+      return { outcome: 'merged', merged: true, number, url: target, method: 'squash' };
+    });
+    try {
+      const merging = merge('/api/v1/github/prs/128/merge');
+      await first;
+      // Both PRs share the dry-run base branch: the second waits for the first.
+      await Promise.all([merging, merge('/api/v1/github/prs/129/merge')]);
+    } finally {
+      mergeStateRead.hook = () => {};
+    }
+    expect(events).toEqual(['start:128', 'end:128', 'start:129', 'end:129']);
+  });
+
+  it('on a hosted cockpit, checks the project’s own PR with its credentials, never the body’s url', async () => {
+    vi.stubEnv('CEZ_REMOTE', '1');
+    const canRead = vi.fn(async (url: string | undefined) => url === target);
+    const forge = createReviewPublishTask((async () => { throw new Error('unused'); }) as never);
+    app = createApp({ repoRoot, store, manager: {} as RunManager, version: '0.0.0-test', reviewPublishTask: { ...forge, canRead } });
+    mergeFixture.mockImplementation(async (number) => ({ outcome: 'merged', merged: true, number, url: target, method: 'squash' }) as never);
+    const hosted = {
+      'content-type': 'application/json', host: 'cockpit.fixture.invalid', origin: 'https://cockpit.fixture.invalid',
+      'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors',
+    };
+    const send = (url: string) => app.request('/api/v1/github/prs/128/merge', {
+      method: 'POST', headers: hosted, body: JSON.stringify({ method: 'squash', expectedHeadSha: dryRunHead, url }),
+    });
+    expect((await send('https://github.com/fixture-other/elsewhere/pull/9')).status).toBe(200);
+    // mergePR is mocked: the body's url reaches it unchanged, and production mergePullRequest refuses a mismatch (409).
+    expect(mergeFixture).toHaveBeenCalledExactlyOnceWith(128,
+      expect.objectContaining({ url: 'https://github.com/fixture-other/elsewhere/pull/9' }), expect.any(Function));
+    expect(canRead).toHaveBeenCalledExactlyOnceWith(target);
+    canRead.mockResolvedValue(false);
+    const refused = await send(target);
+    expect(refused.status).toBe(403);
+    expect(await refused.json()).toEqual({ error: 'Your computer is unavailable to merge this pull request.' });
   });
 
   it('keeps the existing origin guard in front of the merge mutation', async () => {

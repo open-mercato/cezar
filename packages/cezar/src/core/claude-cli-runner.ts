@@ -198,6 +198,10 @@ export class ClaudeCliRunner implements AgentRunner {
       }
     };
 
+    // The no-output window runs only while a turn is in flight; a parked session is silent by design.
+    let turnOpen = false;
+    let queuedMidTurn = false;
+    let onTurnStart = (): void => {};
     const sendMessage = (content: ContentBlock[]): boolean => {
       if (!stdinOpen) return false;
       // A follow-up inside the reopen window cancels the scheduled close.
@@ -212,6 +216,9 @@ export class ClaudeCliRunner implements AgentRunner {
       });
       try {
         child.stdin.write(`${line}\n`);
+        if (turnOpen) queuedMidTurn = true;
+        turnOpen = true;
+        onTurnStart();
         // Each user message written to stdin begins a turn (§7.1).
         emitUi(claudeTurnStarted);
         return true;
@@ -305,6 +312,7 @@ export class ClaudeCliRunner implements AgentRunner {
       }, KILL_GRACE_MS);
       killTimer.unref?.();
     });
+    onTurnStart = () => deadline.resume();
 
     const result = (async (): Promise<AgentRunResult> => {
       try {
@@ -329,6 +337,11 @@ export class ClaudeCliRunner implements AgentRunner {
           const normalized = normalizeIntentionalTeardownResult(msg, terminatedByCezar || receivedOwnSignalSince(startedAt));
           const raw = normalized as { type?: unknown; subtype?: unknown; model?: unknown; session_id?: unknown };
           const isInit = raw.type === 'system' && raw.subtype === 'init';
+          // A finished background task makes the CLI open a turn on its own.
+          if (isInit || raw.type === 'assistant' || raw.type === 'stream_event') {
+            turnOpen = true;
+            deadline.resume();
+          }
           if (isInit && typeof raw.session_id === 'string') {
             sessionCost.identify(raw.session_id);
             opts.onResumeSession?.({ sessionId: raw.session_id });
@@ -367,6 +380,12 @@ export class ClaudeCliRunner implements AgentRunner {
           }
 
           if (mappedMessage.type === 'result') {
+            // A message queued behind this turn is still owed an answer: keep the window.
+            if (queuedMidTurn) queuedMidTurn = false;
+            else {
+              turnOpen = false;
+              deadline.pause();
+            }
             const usd = mappedMessage.total_cost_usd;
             if (typeof usd === 'number' && Number.isFinite(usd) && usd >= 0) {
               onEvent?.({ type: 'cost', usd });

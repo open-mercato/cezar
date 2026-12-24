@@ -7,7 +7,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { RunStore } from '../runs/store.ts';
 import type { RunManager } from '../workflows/run.ts';
 import { apiRequest } from './loopback-request.testkit.ts';
-import { forgetRefStatus } from './github.ts';
+import { forgetRefStatus } from './forge/github.ts';
 import { createApp } from './server.ts';
 
 /**
@@ -23,8 +23,8 @@ import { createApp } from './server.ts';
  * Driven through `CEZ_DRY_RUN=1`, so no `gh` is touched: the assertion is that the routes CALL
  * the invalidation with the right reference, which is the part that can silently not happen.
  */
-vi.mock('./github.ts', async (importActual) => {
-  const actual = await importActual<typeof import('./github.ts')>();
+vi.mock('./forge/github.ts', async (importActual) => {
+  const actual = await importActual<typeof import('./forge/github.ts')>();
   return { ...actual, forgetRefStatus: vi.fn(actual.forgetRefStatus) };
 });
 

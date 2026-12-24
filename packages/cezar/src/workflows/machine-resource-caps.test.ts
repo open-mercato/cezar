@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -86,6 +86,91 @@ describe('machine-wide worktree and heavy-run caps', () => {
     await semaphore.release();
     await waitFor(() => store.getRun(run.id)?.status === 'done', 'the run to start and finish');
     expect(store.getRun(run.id)?.queueWaitReason).toBeUndefined();
+  });
+
+  it('names a full parallel-slot cap on the queued task and clears it when the task starts', async () => {
+    const semaphore = new WorkspaceSemaphore({ initial: { maxParallel: 2, maxActiveWorktrees: 8 } });
+    // Another project runs two tasks: every workspace slot is taken.
+    let elsewhere = 2;
+    offs.push(semaphore.register({ busySlots: () => elsewhere, activeWorktrees: () => 0, pump: () => undefined, oldestQueuedAt: () => null }));
+    const { store, manager } = project(semaphore);
+
+    const run = manager.startRun(INSTANT, { task: 'waits for a slot' });
+    await waitFor(() => store.getRun(run.id)?.queueWaitReason !== undefined, 'the queued reason');
+    expect(store.getRun(run.id)).toMatchObject({
+      status: 'queued',
+      queueWaitReason: { kind: 'parallel-slot', running: 2, limit: 2, scope: 'workspace' },
+    });
+
+    elsewhere = 1;
+    await semaphore.release();
+    await waitFor(() => store.getRun(run.id)?.status === 'done', 'the run to start and finish');
+    expect(store.getRun(run.id)?.queueWaitReason).toBeUndefined();
+  });
+
+  it('names the project ceiling when only this project is full, while workspace slots are free', async () => {
+    const projectLimits = new Map<string, number>();
+    const semaphore = new WorkspaceSemaphore({ initial: { maxParallel: 4, maxActiveWorktrees: 8, projectLimits } });
+    const { store, manager } = project(semaphore);
+    projectLimits.set(realpathSync(roots.at(-1)!), 1);
+    const holder = manager.startRun(SLOW, { task: 'holds the project slot' });
+    await waitFor(() => store.getRun(holder.id)?.status === 'running', 'the holder to run');
+
+    const next = manager.startRun(INSTANT, { task: 'waits on the project ceiling' });
+    await waitFor(() => store.getRun(next.id)?.queueWaitReason !== undefined, 'the queued reason');
+    expect(store.getRun(next.id)?.queueWaitReason).toEqual({ kind: 'parallel-slot', running: 1, limit: 1, scope: 'project' });
+    await waitFor(() => store.getRun(next.id)?.status === 'done', 'the queued run once the holder settles', 20_000);
+    expect(store.getRun(next.id)?.queueWaitReason).toBeUndefined();
+  }, 30_000);
+
+  it('a non-git root runs one at a time, and Start now keeps saying so instead of dropping the reason', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'cez-caps-plain-'));
+    roots.push(root);
+    const store = RunStore.open(join(root, '.ai/cezar'));
+    const manager = new RunManager(store, root, { semaphore: new WorkspaceSemaphore({ initial: { maxParallel: 4 } }) });
+    stores.push(store);
+    managers.push(manager);
+    const holder = manager.startRun(SLOW, { task: 'holds the only slot' });
+    await waitFor(() => store.getRun(holder.id)?.status === 'running', 'the holder to run');
+
+    const next = manager.startRun(INSTANT, { task: 'waits its turn' });
+    const slot = { kind: 'parallel-slot', running: 1, limit: 1, scope: 'project' };
+    await waitFor(() => store.getRun(next.id)?.queueWaitReason !== undefined, 'the queued reason');
+    expect(store.getRun(next.id)?.queueWaitReason).toEqual(slot);
+    expect(await manager.startNow(next.id)).toBe('started');
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(store.getRun(next.id)).toMatchObject({ status: 'queued', queueWaitReason: slot });
+    await waitFor(() => store.getRun(next.id)?.status === 'done', 'the queued run once the holder settles', 20_000);
+  }, 30_000);
+
+  it('holds new work for a pending restart, names it, and clears it when the hold lifts', async () => {
+    const semaphore = new WorkspaceSemaphore({ initial: { maxParallel: 4, maxActiveWorktrees: 8 } });
+    const { store, manager } = project(semaphore);
+    semaphore.restartGate.hold();
+    const late = manager.startRun(INSTANT, { task: 'arrived while a restart is pending' });
+    await waitFor(() => store.getRun(late.id)?.queueWaitReason !== undefined, 'the queued reason');
+    expect(store.getRun(late.id)).toMatchObject({ status: 'queued', queueWaitReason: { kind: 'restart-pending' } });
+    semaphore.restartGate.release();
+    await waitFor(() => store.getRun(late.id)?.status === 'done', 'the held run to start once the hold lifts');
+    expect(store.getRun(late.id)?.queueWaitReason).toBeUndefined();
+  });
+
+  it('a pump reason never overwrites an account wait', () => {
+    const { store, manager } = project(new WorkspaceSemaphore());
+    const internals = manager as unknown as { queue: string[]; markPumpWaits(blocked: ReadonlyMap<string, unknown>): void };
+    const run = store.createRun({ title: 'synthetic', workflow: 'quick-task', task: 't', steps: [] });
+    store.updateRun(run.id, { status: 'queued', queueWaitReason: { kind: 'account-resume' } });
+    internals.queue.push(run.id);
+    internals.markPumpWaits(new Map([[run.id, { kind: 'restart-pending' }]]));
+    expect(store.getRun(run.id)?.queueWaitReason).toEqual({ kind: 'account-resume' });
+    // A pump reason of its own is replaced, and cleared once the pump no longer blocks it.
+    store.updateRun(run.id, { queueWaitReason: { kind: 'restart-pending' } });
+    internals.markPumpWaits(new Map([[run.id, { kind: 'parallel-slot', running: 2, limit: 2, scope: 'workspace' }]]));
+    expect(store.getRun(run.id)?.queueWaitReason).toMatchObject({ kind: 'parallel-slot' });
+    internals.markPumpWaits(new Map());
+    expect(store.getRun(run.id)?.queueWaitReason).toBeUndefined();
+    internals.queue.splice(internals.queue.indexOf(run.id), 1);
+    store.updateRun(run.id, { status: 'cancelled' });
   });
 
   it('counts its own live worktrees across projects and dequeues when one settles', async () => {

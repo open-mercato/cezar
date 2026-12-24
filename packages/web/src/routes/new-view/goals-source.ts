@@ -1,7 +1,7 @@
 import { useMemo } from 'react'
 
 import { useGoals } from '@/api/goals'
-import type { GoalColor } from '@open-mercato/cezar-api-client'
+import type { GoalColor, GoalSummary } from '@open-mercato/cezar-api-client'
 
 import { goalSidebarAttention, useWorkspaceGoalActions } from './goal-attention'
 
@@ -20,6 +20,15 @@ export interface ShellGoal {
   hasOpenCard: boolean
   attentionReason: string | null
   unread: boolean
+  /** A task runs (or is queued) or the workspace chat is on a turn for it: the title shimmers. */
+  working?: boolean
+}
+
+/** Work is in progress on an open goal: a task queued or running, or a manager turn for it.
+ *  Waiting-on-you tasks do not count; a done goal never works. */
+export function goalIsWorking(goal: Pick<GoalSummary, 'id' | 'status' | 'activeTaskCount'>, workingGoalIds: readonly string[] | undefined): boolean {
+  if (goal.status === 'done') return false
+  return goal.activeTaskCount > 0 || Boolean(workingGoalIds?.includes(goal.id))
 }
 
 export interface WorkspaceGoals {
@@ -28,7 +37,7 @@ export interface WorkspaceGoals {
   available: boolean
 }
 
-export function useWorkspaceGoals(workspaceId: string | null, showAttention = false): WorkspaceGoals {
+export function useWorkspaceGoals(workspaceId: string | null, showAttention = false, workingGoalIds?: readonly string[]): WorkspaceGoals {
   const query = useGoals(workspaceId ?? undefined)
   const data = query.data
   const actions = useWorkspaceGoalActions(workspaceId, showAttention ? data?.goals : undefined)
@@ -43,8 +52,9 @@ export function useWorkspaceGoals(workspaceId: string | null, showAttention = fa
         done: goal.status === 'done',
         ...goalSidebarAttention(showAttention ? goal.attention : undefined, actions.get(goal.id) ?? []),
         unread: goal.attention?.unread ?? false,
+        ...(goalIsWorking(goal, workingGoalIds) ? { working: true } : {}),
       })),
     }),
-    [actions, data, showAttention],
+    [actions, data, showAttention, workingGoalIds],
   )
 }

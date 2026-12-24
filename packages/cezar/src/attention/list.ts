@@ -1,9 +1,11 @@
 import { createHash } from 'node:crypto';
 import {
   questionSummary,
+  reviewDraftPreview,
   RUN_PR_REF_RANK,
   type AttentionCounts,
   type AttentionItem,
+  type AttentionReviewPreview,
   type AttentionKind,
   type AttentionOverride,
   type AttentionResponse,
@@ -13,6 +15,7 @@ import {
   type ManagerSummary,
   type QuestionItem,
   deriveTaskState,
+  isOffPark,
   supersedingPrEnd,
   askSkipCard,
   messageSkipCard,
@@ -131,10 +134,27 @@ const quiet = (since: string, now: number): AttentionSettled => {
 
 const TASK_KIND: Partial<Record<string, AttentionKind>> = { 'task-needs-you': 'task', 'task-review': 'review', 'task-failed': 'failed' };
 
+/** Only what marks and names a review draft: its comments are read from the Questions route when opened. */
+function attentionReviewPreview(preview: QuestionItem['preview']): AttentionReviewPreview | undefined {
+  const review = reviewDraftPreview(preview);
+  if (!review) return undefined;
+  const { summary, recommendation, body, prUrl, reviewHeadSha, report } = review;
+  return {
+    kind: 'review',
+    ...(summary !== undefined ? { summary } : {}),
+    ...(recommendation !== undefined ? { recommendation } : {}),
+    ...(body !== undefined ? { body } : {}),
+    ...(prUrl !== undefined ? { prUrl } : {}),
+    ...(reviewHeadSha !== undefined ? { reviewHeadSha } : {}),
+    ...(report !== undefined ? { report } : {}),
+  };
+}
+
 function questionItem(item: QuestionItem, muted: (managerId: string) => boolean, settled: AttentionSettled | undefined, goalId: string | undefined): AttentionItem {
   const first = item.questions[0];
   const only = item.questions.length === 1 && first && !first.multiSelect && first.options.length > 0 ? first : undefined;
   const source = item.source;
+  const review = attentionReviewPreview(item.preview);
   return {
     key: `question:${item.key}`,
     kind: 'question',
@@ -149,6 +169,7 @@ function questionItem(item: QuestionItem, muted: (managerId: string) => boolean,
     ...(goalId ? { goalId } : {}),
     ...(goalId && item.goalId === goalId && item.goalTitle ? { goalTitle: item.goalTitle } : {}),
     ...(only ? { options: only.options.map((option) => option.label), header: only.header } : {}),
+    ...(review ? { preview: review } : {}),
     ...(settled ? { settled } : {}),
   };
 }
@@ -229,10 +250,13 @@ export function buildAttentionList(sources: AttentionSources): AttentionResponse
     const prDone = new Set(project.runs.filter((run) => supersedingPrEnd(run) !== undefined).map((run) => run.id));
     // Its question was answered after the park began: nothing waits on the user (item-226b11).
     const answeredRuns = new Set(project.runs.filter(answeredPark).map((run) => run.id));
+    // A task parked at a turn end reported to its manager and is off: only the manager's own
+    // `task needs-you` call or the task's question card brings it to the user.
+    const offParks = new Set(project.runs.filter((run) => isOffPark(run)).map((run) => run.id));
     for (const row of taskAttention(project.id, [...project.runs], sources.now)) {
       const kind = TASK_KIND[row.kind];
       if (!kind || !row.runId) continue;
-      if (kind === 'task' && (idleClosed.has(row.runId) || answeredRuns.has(row.runId))) continue;
+      if (kind === 'task' && (idleClosed.has(row.runId) || answeredRuns.has(row.runId) || offParks.has(row.runId))) continue;
       if (prDone.has(row.runId)) continue;
       // Its question is already a row of its own.
       if (kind === 'task' && asked.has(`${project.id}/${row.runId}`)) continue;

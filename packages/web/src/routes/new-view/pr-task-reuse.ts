@@ -1,9 +1,10 @@
+import { CHANGE_PATH } from '@open-mercato/cezar-api-client'
 import type { QuestionPreview, RunIndexEntry } from '@open-mercato/cezar-api-client'
 
 import { ApiError, continueProjectRun, sendProjectRunMessage } from '@/api/client'
 import { taskReference } from '@/lib/tasks-table'
 
-const PR_URL_RE = /\/pull\/(\d+)\b/i
+const PR_URL_RE = new RegExp(String.raw`${CHANGE_PATH}(\d+)\b`, 'i')
 const PR_NUM_RE = /\bPR\s*#?(\d+)\b|#(\d+)\b|^\s*(\d+):\s*/i
 const PR_FIX_RE = /\b(?:fix(?:es|ed|ing)?|address(?:es|ed|ing)?\s+(?:review|findings|comments)|follow-?up|rebase(?:d|s|ing)?|resolve\s+conflicts?|autofix)\b/i
 const PR_REVIEW_RE = /\b(?:re-?)?review(?:s|ed|ing)?\b/i

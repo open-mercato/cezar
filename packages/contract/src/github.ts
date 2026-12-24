@@ -11,9 +11,13 @@ import { z } from 'zod';
  * `reason` it must re-check on the happy path.
  */
 
+/** Non-null CI check rollup state for a pull request. */
+export const prChecksStatusSchema = z.enum(['passing', 'failing', 'pending']);
+export type PrChecksStatus = z.infer<typeof prChecksStatusSchema>;
+
 /** The single enum a PR row's checks glyph renders. `null` = no CI configured. Module-local: the
  *  name is unprefixed, and nothing outside this family speaks it. */
-const checksGlyphSchema = z.enum(['passing', 'failing', 'pending']).nullable();
+const checksGlyphSchema = prChecksStatusSchema.nullable();
 
 /**
  * One issue or pull request, flattened for the cockpit (`ForgeItem` server-side).
@@ -46,6 +50,8 @@ export const githubItemSchema = z.object({
   isDraft: z.boolean().optional(),
   additions: z.number().optional(),
   deletions: z.number().optional(),
+  /** PRs only: whether its head branch takes a push from the viewer's side (same repo, or a fork allowing maintainer edits). */
+  pushable: z.boolean().optional(),
   checks: checksGlyphSchema.optional(),
 });
 export type GithubItem = z.infer<typeof githubItemSchema>;
@@ -227,6 +233,8 @@ export const githubRefStatusDataSchema = z.discriminatedUnion('available', [
      * also what it answers while it is still computing) is never listed.
      */
     conflicts: z.array(z.number()).optional(),
+    /** Open PRs whose mergeability GitHub is still computing (UNKNOWN); absent when none or unknown. */
+    mergeUnknown: z.array(z.number()).optional(),
     /** Open PRs GitHub reports clean and mergeable in a repository the viewer can write to. */
     mergeReady: z.record(z.number(), z.string()).optional(),
     recheckAfterMs: recheckAfterMsSchema,
@@ -449,14 +457,30 @@ export const githubPrMergeStateSchema = z.object({
   blockers: z.array(z.object({ code: z.string(), message: z.string() })),
   canMerge: z.boolean(),
   canOverride: z.boolean(),
+  /** The user's gh can push to the head branch: its own repo, or a fork maintainers may edit. Absent: unknown. */
+  pushable: z.boolean().optional(),
 });
 export type GithubPrMergeState = z.infer<typeof githubPrMergeStateSchema>;
 
 /** `GET /api/v1/github/prs/:number/merge-state` — 200 either way; the reason is the degrade. */
 export const githubPrMergeStateResponseSchema = z.discriminatedUnion('available', [
-  z.object({ available: z.literal(true), mergeState: githubPrMergeStateSchema }),
+  z.object({
+    available: z.literal(true),
+    mergeState: githubPrMergeStateSchema,
+    /** With `?since=<sha>` and a head that moved: commits since it. Absent when GitHub cannot say. */
+    newCommits: z.number().int().nonnegative().optional(),
+    /** With `?since=<sha>`: the branch was rebased or force-pushed, so a count would mislead. */
+    rewritten: z.literal(true).optional(),
+  }),
   z.object({ available: z.literal(false), reason: z.string() }),
 ]);
+
+/** `GET …/merge-state` query: `since` is the head a merge card pinned. */
+export const githubPrMergeStateQuerySchema = z.object({
+  // A repeated `refresh` keeps its first value, as the route always read it.
+  refresh: z.union([z.string(), z.array(z.string()).transform((value) => value[0])]).optional(),
+  since: z.string().regex(/^[0-9a-f]{40}$/i).optional(),
+});
 export type GithubPrMergeStateResponse = z.infer<typeof githubPrMergeStateResponseSchema>;
 
 const githubMergeTargetSchema = z.object({

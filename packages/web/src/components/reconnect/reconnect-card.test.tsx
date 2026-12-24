@@ -305,6 +305,13 @@ describe('ReconnectCard — outcomes', () => {
     expect(screen.getByRole('alert').textContent).toContain(copy)
     expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy()
   })
+
+  it('failed (rejected) after the browser: the server\'s reason instead of the generic line', async () => {
+    renderCard()
+    await seedSession(session({ phase: 'failed', method: 'browser', reason: 'rejected', detail: 'Timed out checking the login.' }))
+    expect(screen.getByRole('alert').textContent).toContain('Timed out checking the login.')
+    expect(screen.getByRole('alert').textContent).not.toContain('did not accept the sign-in')
+  })
 })
 
 describe('SSE patching', () => {
@@ -327,6 +334,8 @@ describe('SSE patching', () => {
     expect(keys).toContain(JSON.stringify(workspaceQueryKeys.providerStatus))
     expect(keys).toContain(JSON.stringify(workspaceQueryKeys.agentProfiles))
     expect(keys).toContain(JSON.stringify(queryKeys.runs.all))
+    // Resumed tasks change All tasks too.
+    expect(keys).toContain(JSON.stringify([...workspaceQueryKeys.allTasks, 'pages']))
     expect(toasts).toHaveBeenCalledWith('Claude Code · Work is back — resumed 1', { action: { label: 'Review', href: '/p/acme/tasks/r2' } })
   })
 })

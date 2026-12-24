@@ -82,9 +82,14 @@ function runningCost(obj) {
   return { ...obj, total_cost_usd: mockTotals.total };
 }
 
+// A routine's task names its manager too, but stays a task: a copy of `isRoutineTaskEnv`
+// (src/managers/routine-env.ts), which this script cannot import.
+const ROUTINE_TASK = Boolean(process.env.CEZ_TASK_ID) && process.env.CEZ_MANAGER_TURN === 'routine';
+const MANAGER_SESSION = Boolean(process.env.CEZ_MANAGER_ID) && !ROUTINE_TASK;
+
 function emit(obj) {
   obj = runningCost(obj);
-  if (obj?.type === 'result' && !obj.is_error && !obj.modelUsage && !process.env.CEZ_MANAGER_ID) {
+  if (obj?.type === 'result' && !obj.is_error && !obj.modelUsage && !MANAGER_SESSION) {
     const usage = obj.usage ?? {};
     obj = {
       ...obj,
@@ -137,16 +142,19 @@ if (resumedId && (missingSessions.includes('*') || missingSessions.includes(resu
 // Spec 2026-11-12-manager-connectors: one fake claude.ai connector, so a dry-run manager can be
 // granted it. Manager sessions only (every one carries CEZ_MANAGER_ID): a task's init stays bare.
 // CEZ_MOCK_CONNECTOR_STATUS=failed (or pending, needs-auth) models the reconnect churn.
+// CEZ_MOCK_CONNECTOR_LATE=1 models Claude Code loading claude.ai connectors in the background:
+// the first message's init names none of them, every later one lists them.
 const MOCK_CONNECTOR_STATUS = process.env.CEZ_MOCK_CONNECTOR_STATUS || 'connected';
+const MOCK_CONNECTOR_LATE = process.env.CEZ_MOCK_CONNECTOR_LATE === '1';
 const MOCK_CONNECTOR_TOOLS = ['mcp__claude_ai_Google_Calendar__list_events', 'mcp__claude_ai_Google_Calendar__create_event'];
-emit(process.env.CEZ_MANAGER_ID
-  ? {
-      type: 'system',
-      subtype: 'init',
-      mcp_servers: [{ name: 'claude.ai Google Calendar', status: MOCK_CONNECTOR_STATUS }],
-      tools: ['Bash', 'Read', 'Grep', 'Glob', ...(MOCK_CONNECTOR_STATUS === 'connected' ? MOCK_CONNECTOR_TOOLS : [])],
-    }
-  : { type: 'system', subtype: 'init', model: MOCK_MODEL });
+const managerInit = (loaded) => ({
+  type: 'system',
+  subtype: 'init',
+  mcp_servers: loaded ? [{ name: 'claude.ai Google Calendar', status: MOCK_CONNECTOR_STATUS }] : [],
+  tools: ['Bash', 'Read', 'Grep', 'Glob', ...(loaded && MOCK_CONNECTOR_STATUS === 'connected' ? MOCK_CONNECTOR_TOOLS : [])],
+});
+// The real CLI sends an init with every user message; a manager session gets one per message here too.
+if (!MANAGER_SESSION) emit({ type: 'system', subtype: 'init', model: MOCK_MODEL });
 
 // Plan usage windows, so the dry-run header shows its live gauges (real wire shape), and the
 // plan-usage ledger sees a rising account (spec 2026-11-19-plan-usage). Every ordinary turn
@@ -340,7 +348,7 @@ async function managerTurn(userText) {
     const card = /\[\[task:[^\]]+\]\]/.exec(filed ?? '')?.[0];
     return say(card ? `Filed it, word for word:\n\n${card}` : 'I could not file that. (dry run)');
   }
-  // item-a7bf0f: the user's work always lands — a new goal, an existing goal, a split, or Quick tasks.
+  // item-a7bf0f: the user's work always lands — a new goal, an existing goal or a split.
   const routed = projects[0] && routeWork(said, userText, projects[0].projectId, tool);
   if (routed) return say(routed);
   let card = projects.flatMap((project) => project.tasks.map((task) => `[[task:${project.projectId}/${task.runId}]]`))[0];
@@ -355,6 +363,8 @@ async function managerTurn(userText) {
     // Worded from the tool's output, as a real model would: a repeat finds the card already waiting.
     lines.push(!proposed
       ? 'There is no pull request I can propose merging.'
+      : /^surfaced/.test(proposed)
+        ? `I surfaced the pending merge card for [[pr:${pr.projectId}/${pr.number}]] right here in this chat. Approve it when you are ready.`
       : /^already pending/.test(proposed)
         ? `Merging [[pr:${pr.projectId}/${pr.number}]] is already waiting for your approval: its card is earlier in the chat, and the approvals button takes you there.`
         : `I proposed merging [[pr:${pr.projectId}/${pr.number}]]. Approve the card when you are ready.`);
@@ -423,8 +433,9 @@ function routeWork(said, userText, projectId, tool) {
   }
   if (/^\s*quick task\b/i.test(words)) {
     const name = title(words);
+    // No --goal: the server files it in a small goal of its own.
     const card = taskCard(tool(['task', 'create', '--project', projectId, '--title', name, '--attach-last-user-message', 'Do this small task']));
-    return card ? `Started it as a quick task:\n\n${card} (dry run)` : 'I could not start that. (dry run)';
+    return card ? `Started it in a small goal of its own:\n\n${card} (dry run)` : 'I could not start that. (dry run)';
   }
   const named = /\bgoal "([^"]+)"/i.exec(words)?.[1];
   if (named) {
@@ -469,7 +480,7 @@ async function connectorCall(userText) {
     emit({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text }], usage: { input_tokens: 200, output_tokens: 20 } } });
     emit({ type: 'result', subtype: 'success', result: text, usage: { input_tokens: 200, output_tokens: 20 }, total_cost_usd: 0.001 });
   };
-  if (!tool || MOCK_CONNECTOR_STATUS !== 'connected' || !MOCK_CONNECTOR_TOOLS.includes(tool)) return finish('CONNECTOR-UNAVAILABLE');
+  if (!tool || MOCK_CONNECTOR_STATUS !== 'connected' || (MOCK_CONNECTOR_LATE && turn === 1) || !MOCK_CONNECTOR_TOOLS.includes(tool)) return finish('CONNECTOR-UNAVAILABLE');
   let input = JSON.parse(raw);
   if (raw.includes('mock:tamper')) input = { ...input, tampered: true };
   const id = `toolu_connector_${turn}`;
@@ -516,6 +527,7 @@ function writeDemoReview() {
 
 async function respond(userText, imageCount) {
   turn += 1;
+  if (MANAGER_SESSION) emit(managerInit(!MOCK_CONNECTOR_LATE || turn > 1));
   await pace(250);
   if (userText.includes('[cez-connector-call]')) return connectorCall(userText);
   if (userText.includes('[cez-manager:')) return managerTurn(userText);

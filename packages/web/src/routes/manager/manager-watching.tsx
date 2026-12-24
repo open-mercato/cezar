@@ -13,7 +13,7 @@ import { managerTaskCount, managerTasksPath, toGlobalTasks } from '@/lib/global-
 import { cn } from '@/lib/utils'
 import { shortAge } from '@/lib/format'
 import {
-  everyLabel,
+  jobCadenceLabel,
   lastCheckResult,
   managerMessageTime,
   nextCheckLabel,
@@ -386,7 +386,7 @@ function WatchingSections({
           <Row key={job.id}>
             <ClockIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
             <span className="min-w-0 flex-1 truncate">{job.name}</span>
-            <span className="shrink-0 text-muted-foreground">{job.enabled ? everyLabel(job.everyMinutes) : 'paused'}</span>
+            <span className="shrink-0 text-muted-foreground">{job.enabled ? jobCadenceLabel(job) : 'paused'}</span>
           </Row>
         ))}
       </Section>

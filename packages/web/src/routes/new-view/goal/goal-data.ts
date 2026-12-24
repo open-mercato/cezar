@@ -4,19 +4,23 @@
  */
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useCallback } from 'react'
-import type { DecideGoalCompletionInput, GoalResponse, ManagerMessagesResponse, ManagerSplitChoice, ReorderGoalChecklistInput, SendGoalMessageInput } from '@open-mercato/cezar-api-client'
+import type { DecideGoalCompletionInput, ManagerMessagesResponse, ManagerSplitChoice, SendGoalMessageInput } from '@open-mercato/cezar-api-client'
 
 import { decideManagerAction, managerKeys, refreshManagerChat } from '@/api/managers'
+import { goalThreadKey, reconcileOutboxMessage } from '@/api/manager-outbox'
 import type { DecideAction } from '@/routes/manager/manager-approval'
 
 import {
+  applyGoalMessage,
   decideGoalCompletion,
+  getGoalDetail,
   goalQueryKeys,
   linkTaskToGoal,
   markGoalDone,
   mergeGoal,
   moveGoalToWorkspace,
-  reorderGoalChecklist,
+  pauseGoal,
+  resumeGoal,
   sendGoalMessage,
   undoMoveGoal,
   updateGoal,
@@ -43,7 +47,7 @@ export function useGoalDetail(managerId: string, goalId: string) {
  *  the `manager-message`/`manager-delta` events that carry this goal's id (`applyManagerEvent`). */
 export function useGoalMessages(managerId: string, goalId: string, enabled: boolean) {
   const query = useGoalMessagesQuery(enabled ? managerId : undefined, enabled ? goalId : undefined)
-  return { ...query, data: query.data?.messages }
+  return { ...query, data: query.data?.messages, hasMore: query.data?.hasMore ?? false }
 }
 
 export function useSendGoalMessage(managerId: string, goalId: string) {
@@ -51,9 +55,13 @@ export function useSendGoalMessage(managerId: string, goalId: string) {
   return useMutation({
     // `askId` answers one of the goal's own question cards (#2179).
     mutationFn: (input: string | SendGoalMessageInput) => sendGoalMessage(managerId, goalId, typeof input === 'string' ? { text: input } : input),
-    onSuccess: ({ message }) => {
+    onSuccess: ({ message }, variables) => {
+      const clientId = typeof variables === 'string'
+        ? undefined
+        : variables.idempotencyKey ?? (message.kind === 'user' ? message.clientId : undefined)
       client.setQueryData<ManagerMessagesResponse>(goalQueryKeys.messages(managerId, goalId), (response) =>
-        response ? { ...response, messages: [...response.messages.filter((m) => m.id !== message.id), message] } : response)
+        applyGoalMessage(response, message))
+      if (clientId) reconcileOutboxMessage(goalThreadKey(managerId, goalId), clientId)
       void client.invalidateQueries({ queryKey: goalQueryKeys.messages(managerId, goalId), exact: true })
     },
   })
@@ -100,13 +108,27 @@ function useGoalWrite<I, O = unknown>(managerId: string, goalId: string, fn: (in
   })
 }
 
-export function useReorderGoalChecklist(managerId: string, goalId: string) {
-  return useGoalWrite<Extract<ReorderGoalChecklistInput, { order: string[] }>, GoalResponse>(managerId, goalId, (input) => reorderGoalChecklist(managerId, goalId, input))
+/** Mark done, naming the branches still open (`openBranchNames`) so the manager hears about them. */
+export function useMarkGoalDone(managerId: string, goalId: string) {
+  return useGoalWrite<readonly string[] | undefined, Awaited<ReturnType<typeof markGoalDone>>>(managerId, goalId, (openBranches) =>
+    markGoalDone(managerId, goalId, openBranches))
 }
 
-export function useMarkGoalDone(managerId: string, goalId: string) {
-  return useGoalWrite<readonly string[] | undefined>(managerId, goalId, (openChecklistItems) =>
-    markGoalDone(managerId, goalId, openChecklistItems))
+export interface UndoGoalDone {
+  status: 'active' | 'paused'
+  /** Turn back on the routines the archive paused; false when it paused none. */
+  resumeRoutines: boolean
+}
+
+/** Undo a mark done, but only while the goal is still done: a later reopen elsewhere wins. */
+export async function undoGoalDone(managerId: string, goalId: string, { status, resumeRoutines }: UndoGoalDone) {
+  const { goal } = await getGoalDetail(managerId, goalId)
+  if (goal.status !== 'done') throw new Error('This goal changed since it was archived, so Undo left it as it is.')
+  return status === 'paused' ? pauseGoal(managerId, goalId) : resumeGoal(managerId, goalId, resumeRoutines ? { resumeRoutines: true } : {})
+}
+
+export function useUndoGoalDone(managerId: string, goalId: string) {
+  return useGoalWrite<UndoGoalDone>(managerId, goalId, (input) => undoGoalDone(managerId, goalId, input))
 }
 
 export function useGoalCompletionDecision(managerId: string, goalId: string) {

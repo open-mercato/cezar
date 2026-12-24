@@ -25,7 +25,7 @@ import type { SortFallback, TaskState } from '@open-mercato/cezar-api-client'
 
 import { useNewViewPhone } from './new-view-shell'
 import { OnboardingScreen, Spinner, StepRail } from './onboarding/frame'
-import { goalPath, NEW_VIEW_HOME, NEW_VIEW_WELCOME, workspacePath } from './paths'
+import { goalPath, NEW_VIEW_HOME, NEW_VIEW_WELCOME, workspaceChatPath } from './paths'
 import { SortAccountSelect, SortProgressStream } from './sort-progress'
 import './sort-review.css'
 
@@ -572,7 +572,7 @@ function Applied({ made }: { made: Made }) {
   const navigate = useNavigate()
   const [paused, setPaused] = useState(false)
   const first = made.workspaces[0]
-  const openFirst = () => navigate(first ? workspacePath(first.managerId) : NEW_VIEW_HOME, { replace: true })
+  const openFirst = () => navigate(first ? workspaceChatPath(first.managerId) : NEW_VIEW_HOME, { replace: true })
   // The latest opener in a ref, so a parent render does not restart the countdown.
   const openRef = useRef(openFirst)
   openRef.current = openFirst

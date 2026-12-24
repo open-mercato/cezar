@@ -427,9 +427,38 @@ const PICKER_SOURCE = String.raw`(function () {
     if (event.stopImmediatePropagation) event.stopImmediatePropagation();
   }
 
+  // A tap picks on pointerup: iOS WebKit fires no click on an element without its own click
+  // handler, so a tap on a plain block never reached onClick. A drag ends in pointercancel instead,
+  // so scrolling still scrolls. The tap's own click (and touchend, which makes it) is swallowed.
+  // In a touch-action:none element (canvas, map, slider) a drag also ends in pointerup, not
+  // pointercancel: a pointer that travelled more than TAP_SLOP px is not a tap.
+  var tapAt = 0;
+  var downX = 0;
+  var downY = 0;
+  var TAP_SLOP = 10;
+
+  function onPointerDown(event) {
+    swallow(event);
+    downX = event.clientX;
+    downY = event.clientY;
+  }
+
+  function onPointerUp(event) {
+    swallow(event);
+    if (event.pointerType === 'mouse' || event.isPrimary === false) return;
+    if (Math.abs(event.clientX - downX) > TAP_SLOP || Math.abs(event.clientY - downY) > TAP_SLOP) return;
+    tapAt = Date.now();
+    pick(targetOf(event));
+  }
+
   function onClick(event) {
     swallow(event);
-    var el = targetOf(event);
+    // The click a tap already picked from: picking again would open a second note on it.
+    if (Date.now() - tapAt < 800) return;
+    pick(targetOf(event));
+  }
+
+  function pick(el) {
     if (!el) return;
     // Clicking a framed element opens ITS note again — the draft being written about it, or the
     // note already sent. It is not picked twice, and it is not deselected: that is the note's
@@ -471,7 +500,7 @@ const PICKER_SOURCE = String.raw`(function () {
     placeMarks();
   }
 
-  var SWALLOWED = ['mousedown', 'mouseup', 'pointerdown', 'pointerup', 'dblclick', 'contextmenu', 'submit'];
+  var SWALLOWED = ['mousedown', 'mouseup', 'touchend', 'dblclick', 'contextmenu', 'submit'];
 
   function setActive(next) {
     if (next === active) return;
@@ -479,6 +508,8 @@ const PICKER_SOURCE = String.raw`(function () {
     var method = active ? 'addEventListener' : 'removeEventListener';
     document[method]('mousemove', onMove, true);
     document[method]('click', onClick, true);
+    document[method]('pointerup', onPointerUp, true);
+    document[method]('pointerdown', onPointerDown, true);
     document[method]('keydown', onKey, true);
     for (var i = 0; i < SWALLOWED.length; i++) document[method](SWALLOWED[i], swallow, true);
     if (active) {

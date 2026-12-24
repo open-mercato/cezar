@@ -430,6 +430,14 @@ describe('RunManager.recordTurnEnd', () => {
     expect(after?.titleOrigin).toBe('marker');
   });
 
+  it('hands each CEZ:NOTIFY line of the turn to RunStore.notifyManager', async () => {
+    const record = store.createRun({ title: 't', workflow: 'w', task: 'task', steps: [] });
+    const notified: unknown[] = [];
+    store.on('notify', (_run, input) => notified.push(input));
+    await manager.recordTurnEnd(record.id, 'Pushed.\nCEZ:NOTIFY {"kind":"conflict-free","pr":12,"head":"abc1234"}\nCEZ:NOTIFY {"kind":"bogus"}\nCEZ:MONITORING');
+    expect(notified).toEqual([{ kind: 'conflict-free', pr: 12, head: 'abc1234' }]);
+  });
+
   it('a marker title never overwrites a user rename — but the numbers still land', async () => {
     const record = store.createRun({ title: 't', workflow: 'w', task: 'task', steps: [] });
     store.updateRun(record.id, { title: 'My name', titleSummary: 'My name', titleOrigin: 'user' });
@@ -1593,6 +1601,13 @@ describe('endsWithMonitoringMarker tolerates trailing task-reference lines (#933
     );
     expect(turnEndMarkerText('done\nCEZ:PR=42')).toBe('done');
   });
+
+  it('peels a trailing CEZ:NOTIFY line too, so the end marker before it still counts', () => {
+    const notify = 'CEZ:NOTIFY {"kind":"ready-for-merge","pr":12,"head":"abc1234"}';
+    expect(turnEndMarkerText(`pushed\nCEZ:MONITORING\n${notify}`)).toBe('pushed\nCEZ:MONITORING');
+    expect(turnEndMarkerText(`merged\nCEZ:DONE\n${notify}\nCEZ:PR=12`)).toBe('merged\nCEZ:DONE');
+    expect(endsWithMonitoringMarker(`pushed\nCEZ:MONITORING\n${notify}`)).toBe(true);
+  });
 });
 
 /**
@@ -2045,6 +2060,43 @@ describe('CEZ:ASK parks as waiting and emits ask.requested (#473)', () => {
     vi.advanceTimersByTime(24 * 60 * 60_000);
     expect(ended).not.toHaveBeenCalled();
     vi.useRealTimers();
+  });
+
+  it('closes a followed task\'s parked session a minute after it parks; an unfollowed task and a dispatched child keep the full timeout', () => {
+    manager.dispose();
+    manager = new RunManager(store, repoRoot, {
+      semaphore: new WorkspaceSemaphore({ initial: { idleTimeoutMinutes: 15 } }),
+    });
+    const make = (title: string) => store.createRun({ title, workflow: 'quick-task', task: title, steps: [{ id: 'task', name: 'Task', kind: 'agent' }] });
+    const followed = make('followed task');
+    const mine = make('unfollowed task');
+    const child = make('dispatched child');
+    const review = make('review park');
+    store.updateRun(child.id, { dispatch: { parentRunId: followed.id, rootRunId: followed.id } } as never);
+    store.updateRun(review.id, { reviewParked: true } as never);
+    manager.setFollowedProbe((runId) => runId === followed.id || runId === child.id || runId === review.id);
+    const internals = manager as unknown as { armIdleTimer: (runId: string, state: never) => void };
+    const ends = { followed: vi.fn(), mine: vi.fn(), child: vi.fn(), review: vi.fn() };
+    vi.useFakeTimers();
+    try {
+      internals.armIdleTimer(followed.id, { cancelled: false, session: { open: true, end: ends.followed } } as never);
+      internals.armIdleTimer(mine.id, { cancelled: false, session: { open: true, end: ends.mine } } as never);
+      internals.armIdleTimer(child.id, { cancelled: false, session: { open: true, end: ends.child } } as never);
+      internals.armIdleTimer(review.id, { cancelled: false, session: { open: true, end: ends.review } } as never);
+      vi.advanceTimersByTime(59_000);
+      expect(ends.followed).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1_000);
+      // Off: it reported to its manager, so the process goes; a message or Continue reopens it.
+      expect(ends.followed).toHaveBeenCalledTimes(1);
+      expect(ends.mine).not.toHaveBeenCalled();
+      expect(ends.child).not.toHaveBeenCalled();
+      expect(ends.review).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(14 * 60_000);
+      expect(ends.mine).toHaveBeenCalledTimes(1);
+      expect(ends.child).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('an intermediate CEZ:ASK pauses before the following check', async () => {

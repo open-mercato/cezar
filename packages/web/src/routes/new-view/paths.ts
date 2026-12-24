@@ -9,10 +9,20 @@ export const NEW_VIEW_HOME = '/w'
 export const NEW_VIEW_NOW = '/w/now'
 /** For you (item-a18b49): the phone's first tab and the desktop sidebar's first row. `/w/todos` redirects here. */
 export const NEW_VIEW_FOR_YOU = '/w/for-you'
+/** For you history, the Timeline (spec 2026-12-18-for-you-history): one step away from For you, on phone and desktop. */
+export const NEW_VIEW_FOR_YOU_HISTORY = '/w/for-you/history'
+/** One workspace's For you on the phone's workspace stack: a deep link opens straight into it. */
+export const FOR_YOU_WORKSPACE_PARAM = 'workspace'
+export const forYouWorkspacePath = (workspaceId: string | undefined) =>
+  workspaceId ? `${NEW_VIEW_FOR_YOU}?${FOR_YOU_WORKSPACE_PARAM}=${encodeURIComponent(workspaceId)}` : NEW_VIEW_FOR_YOU
 /** Desktop For you is hidden for now (item-fe5429): no sidebar row, its URL opens Now. The phone tab keeps it. */
 export const DESKTOP_FOR_YOU = false
 export const NOW_SCOPE_PARAM = 'ws'
 export const NEW_VIEW_TASKS = '/w/tasks'
+/** All tasks' `?from=<workspaceId>~<goalId>`: the goal it was widened from (This goal / All goals switch). */
+export const ALL_TASKS_FROM_PARAM = 'from'
+export const allGoalsHref = (workspaceId: string, goalId: string) =>
+  `${NEW_VIEW_TASKS}?${ALL_TASKS_FROM_PARAM}=${encodeURIComponent(`${workspaceId}~${goalId}`)}&ws=${encodeURIComponent(workspaceId)}`
 export const NEW_VIEW_MORE = '/w/more'
 export const NEW_VIEW_CHAT = '/w/chat'
 /** F7: the first run and the first-visit review (and its undo). */
@@ -35,12 +45,23 @@ export const goalDecisionPath = (workspaceId: string, goalId: string, messageId:
 export const goalSettingsPath = (workspaceId: string, goalId: string) => `${goalPath(workspaceId, goalId)}/settings`
 export const goalMemoryPath = (workspaceId: string, goalId: string) => `${goalSettingsPath(workspaceId, goalId)}?memory=edit`
 export const newGoalPath = (workspaceId: string) => `${workspacePath(workspaceId)}/goals/new`
+
+export const automationSettingsPath = (projectId: string, automationId: string) => `/p/${seg(projectId)}/automations/${seg(automationId)}`
 export interface NewGoalDraftState {
   goalDraft: { title: string; kind: 'once' | 'ongoing'; purpose: string }
 }
 export const routinesPath = (workspaceId: string) => `${workspacePath(workspaceId)}/routines`
 export const routinePath = (workspaceId: string, routineId: string) => `${routinesPath(workspaceId)}?routine=${seg(routineId)}`
+/** The Scripts page beside Routines; `script` opens one stored script (`<project>/<file>`). */
+export const routineScriptsPath = (workspaceId: string, script?: { project: string; path: string }) =>
+  `${routinesPath(workspaceId)}/scripts${script ? `?project=${seg(script.project)}&script=${seg(script.path)}` : ''}`
+export const newRoutinePath = (workspaceId: string, goalId: string | null, script = false) =>
+  `${routinePath(workspaceId, 'new')}${goalId ? `&goal=${seg(goalId)}` : ''}${script ? '&action=script' : ''}`
 export const workspaceChatPath = (workspaceId: string) => `${workspacePath(workspaceId)}/chat`
+/** The phone's page for a workspace: its goals list (desktop shows them in the sidebar). */
+export const workspaceGoalsPath = (workspaceId: string) => `${workspacePath(workspaceId)}/goals`
+/** A workspace's own page: its goals list on a phone, its chat on desktop (#2794). */
+export const workspaceHomePath = (workspaceId: string, phone: boolean) => (phone ? workspaceGoalsPath(workspaceId) : workspaceChatPath(workspaceId))
 export const workspaceDecisionPath = (workspaceId: string, messageId: string) =>
   `${workspaceChatPath(workspaceId)}#decision-${seg(messageId)}`
 export const doneGoalsPath = (workspaceId: string) => `${workspacePath(workspaceId)}/done`
@@ -142,8 +163,11 @@ export function rememberedWorkspace(): string | null {
   }
 }
 
-/** A goal's task, opened inside the goal page (prototype `taskView`); `changes` opens its changes. */
-export const goalTaskPath = (workspaceId: string, goalId: string, projectId: string, runId: string, view?: 'changes') =>
+/** A branch's tool in the goal URL (item-879fef): Changes, Commits, Files, Assets, Terminal or the app's preview. */
+export type GoalBranchPage = 'changes' | 'commits' | 'files' | 'assets' | 'terminal' | 'preview'
+
+/** A goal's task, opened as its branch beside the goal chat; `view` picks the tool it opens on. */
+export const goalTaskPath = (workspaceId: string, goalId: string, projectId: string, runId: string, view?: GoalBranchPage) =>
   `${goalPath(workspaceId, goalId)}/tasks/${seg(projectId)}/${seg(runId)}${view ? `/${view}` : ''}`
 
 /** A task's own sub-pages, as Classic names them under `/p/:project/tasks/:id/…`. */
@@ -181,9 +205,10 @@ export function backLabel(from: string): string {
   if (path === NEW_VIEW_TASKS) return 'Back to Tasks'
   if (path === NEW_VIEW_NOW) return 'Back to Now'
   if (/^\/ws\/[^/]+\/routines$/.test(path)) return 'Back to Routines'
+  if (/^\/ws\/[^/]+\/routines\/scripts$/.test(path)) return 'Back to Scripts'
   if (/^\/ws\/[^/]+\/done$/.test(path)) return 'Back to Done goals'
   if (/^\/ws\/[^/]+\/goals\/[^/]+$/.test(path)) return 'Back to the goal’s chat'
-  if (/^\/ws\/[^/]+$/.test(path)) return 'Back to the workspace'
+  if (/^\/ws\/[^/]+(?:\/chat)?$/.test(path)) return 'Back to the workspace'
   return 'Back'
 }
 

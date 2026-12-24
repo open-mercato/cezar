@@ -1,5 +1,5 @@
 import { promisify } from 'node:util';
-import { githubReviewPrRef, QUICK_TASKS_GOAL, type Goal } from '@open-mercato/cezar-contract';
+import { CHANGE_PATH, changeUrl, repoWebUrl, githubReviewPrRef, type Goal } from '@open-mercato/cezar-contract';
 
 import { execFile } from '../core/process-launch.ts';
 
@@ -10,7 +10,7 @@ import { prTie, type ManagerProjectSource } from './snapshot.ts';
 
 /**
  * "review #484" or "review <PR url>" said to Do something or the workspace chat (item-7fb3fc): the
- * goal that owns that PR takes it, else a review goal, else Quick tasks, and the task runs in the
+ * goal that owns that PR takes it, else a review goal, else a new goal, and the task runs in the
  * project whose GitHub remote owns the PR's repo, with the review workflow.
  */
 export interface PrReview {
@@ -24,7 +24,7 @@ export const REVIEW_WORKFLOW = 'review-pr';
 
 const REVIEW = /^\s*(?:(?:please|kindly|can you|could you)\s+)?(?:re-?)?review\b/i;
 const NUMBER = /^\s*(?:(?:please|kindly|can you|could you)\s+)?(?:re-?)?review\s+(?:(?:the\s+)?(?:pr|pull request)\s*)?#?(\d+)\b/i;
-const URL = /https?:\/\/[^\s)>\]]+\/pull\/\d+\/?/i;
+const URL = new RegExp(String.raw`https?:\/\/[^\s)>\]]+${CHANGE_PATH}\d+\/?`, 'i');
 
 /** The PR a review request names on its first line, or undefined when it is not one. */
 export function parsePrReview(text: string): PrReview | undefined {
@@ -125,19 +125,16 @@ export async function prReviewProject(
     ?? withRemotes[0];
   if (!chosen) return undefined;
   const remote = chosen.remotes.find((candidate) => candidate.host.includes('github'));
-  return { projectId: chosen.source.id, ...(remote ? { url: `https://${remote.host}/${remote.owner}/${remote.repo}/pull/${pr.number}` } : {}) };
+  return { projectId: chosen.source.id, ...(remote ? { url: changeUrl(repoWebUrl(remote), pr.number) } : {}) };
 }
 
-const routable = (goal: Goal) => goal.status === 'active' && goal.title !== QUICK_TASKS_GOAL.title;
-const mentionsPr = (text: string, pr: PrReview) =>
-  new RegExp(`(?:^|[^\\w/])#${pr.number}(?!\\d)|/pull/${pr.number}(?!\\d)`).test(text) || Boolean(pr.url && text.includes(pr.url));
+const routable = (goal: Goal) => goal.status === 'active';
 
-/** The goal whose tasks in that project, or checklist (a goal of that project), reference the PR; newest first. */
+/** The goal whose tasks in that project reference the PR; newest first. */
 export function prOwnerGoal(goals: readonly Goal[], pr: PrReview, projectId: string, runs: readonly RunRecord[]): Goal | undefined {
   const byId = new Map(runs.map((candidate) => [candidate.id, candidate]));
   return [...goals].filter(routable).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).find((goal) =>
-    goal.taskRefs.some((ref) => ref.projectId === projectId && (() => { const found = byId.get(ref.runId); return found ? tied(found, pr.number) : false; })())
-    || ((!goal.projects?.length || goal.projects.includes(projectId)) && (goal.checklist?.mine ?? []).some((item) => mentionsPr(item.title, pr))));
+    goal.taskRefs.some((ref) => ref.projectId === projectId && (() => { const found = byId.get(ref.runId); return found ? tied(found, pr.number) : false; })()));
 }
 
 /** The workspace's goal for reviews: "Keep pull requests reviewed", "PR reviews". */

@@ -1,10 +1,13 @@
+import { CHANGE_PATH } from '@open-mercato/cezar-contract';
 import { execFile } from '../core/process-launch.ts';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { ghEnv } from '../core/gh-env.ts';
 import { parseRemote } from '../git-remotes.ts';
 import { isSafeGitRef } from '../git-refs.ts';
 import { isGithubHost } from '../github-hosts.ts';
+import { forgeTasks } from '../server/forge/index.ts';
 
 /**
  * The `github.pr-checkout` node: export the PR's head into its own folder beside the task —
@@ -21,10 +24,12 @@ export interface PrRef {
   url: string;
 }
 
+const CHANGE_LINK = new RegExp(String.raw`https?:\/\/([A-Za-z0-9.-]+)\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)${CHANGE_PATH}(\d+)`, 'g');
+
 /** Every GitHub pull-request URL in `text`, in order. */
 export function parsePrUrls(text: string): PrRef[] {
   const out: PrRef[] = [];
-  for (const m of text.matchAll(/https?:\/\/([A-Za-z0-9.-]+)\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/pull\/(\d+)/g)) {
+  for (const m of text.matchAll(CHANGE_LINK)) {
     const [url, host = '', owner = '', repo = '', n = ''] = m;
     if (isGithubHost(host.toLowerCase())) out.push({ host: host.toLowerCase(), owner, repo: repo.replace(/\.git$/i, ''), number: Number(n), url });
   }
@@ -142,7 +147,7 @@ export async function remotePrHead(cwd: string, pr: PrRef, run: Exec = exec): Pr
   const match = await prRemoteMatch(cwd, pr, run);
   if (!match) return undefined;
   const env = await batchSshEnv(cwd, run);
-  const ref = `refs/pull/${pr.number}/head`;
+  const ref = forgeTasks(cwd).prHeadRef(pr.number);
   const res = await run('git', ['ls-remote', match.name, ref], { cwd, timeoutMs: 30_000, ...(env ? { env } : {}) });
   if (!res.ok) return undefined;
   const line = res.stdout.split('\n').find((l) => l.endsWith(`\t${ref}`));
@@ -238,7 +243,7 @@ export async function checkoutPr(input: PrCheckoutInput): Promise<PrCheckoutResu
   } catch (err) {
     // Nothing may outlive a failed checkout as if it were one: no tree, and no metadata or diff
     // still saying `checkedOut: true` — for agents through `--add-dir`, or for the user in Assets.
-    try { rmSync(join(input.dir, 'tree'), { recursive: true, force: true }); } catch { /* nothing more to do */ }
+    await rm(join(input.dir, 'tree'), { recursive: true, force: true }).catch(() => { /* nothing more to do */ });
     removePrFiles(input.dir);
     if (input.copyTo) removePrFiles(input.copyTo);
     return {
@@ -266,7 +271,8 @@ async function checkoutPrOrThrow(input: PrCheckoutInput): Promise<PrCheckoutResu
   let head = '';
   let checkedOut = false;
   // A re-run (a new push to the PR) starts from nothing: the old head is not this run's work.
-  rmSync(dir, { recursive: true, force: true });
+  // Async: the old export is a full repository copy, too big to delete on the event loop.
+  await rm(dir, { recursive: true, force: true });
   mkdirSync(dir, { recursive: true });
   // ...and neither is the previous run's copy in the artifacts.
   if (input.copyTo) removePrFiles(input.copyTo);
@@ -304,7 +310,7 @@ async function checkoutPrOrThrow(input: PrCheckoutInput): Promise<PrCheckoutResu
     const r = await git(['rev-parse', '--verify', `${into}^{commit}`]);
     return r.ok && r.stdout.trim() ? { sha: r.stdout.trim() } : { error: `could not read it — ${lastLine(r.stderr)}` };
   };
-  const pullRef = `refs/pull/${pr.number}/head`;
+  const pullRef = forgeTasks(cwd).prHeadRef(pr.number);
   try {
     if (input.offline) problems.push('CEZ_DRY_RUN=1: the PR was not fetched or checked out');
     else if (match && !remote) problems.push(`the remote ${match.name} is an SSH alias and GitHub did not confirm the PR's head; the PR was not fetched`);
@@ -339,7 +345,7 @@ async function checkoutPrOrThrow(input: PrCheckoutInput): Promise<PrCheckoutResu
       if (out.ok) checkedOut = true;
       else {
         // A half-written tree is no checkout: nothing may read it as one.
-        rmSync(tree, { recursive: true, force: true });
+        await rm(tree, { recursive: true, force: true });
         problems.push(`could not export ${head.slice(0, 12)} — ${lastLine(out.stderr)}`);
       }
     }
