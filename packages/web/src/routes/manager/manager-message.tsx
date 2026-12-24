@@ -7,7 +7,7 @@ import { useQueryClient } from '@tanstack/react-query'
 
 import { checkManager, managerAttachmentUrl, sendManagerMessage, stopManager, updateManagerReviewReceipt, useManagerChat } from '@/api/managers'
 import { dismissOutboxMessage, type OutboxEntry } from '@/api/manager-outbox'
-import { scheduleDismiss, undoDismiss, usePendingDismissals } from '@/api/questions'
+import { scheduleDismiss, undoDismiss, usePendingDismissals, useQuestions } from '@/api/questions'
 import { ChatBranchChips } from '@/components/chat/chat-branch-chips'
 import { ChatMessageBody } from '@/components/chat/chat-message-body'
 import { ChatOriginContext, ManagerProjectsContext } from '@/components/chat/chat-reference-scope'
@@ -30,13 +30,14 @@ import { cn } from '@/lib/utils'
 import { trackManagerMessageSent, trackManagerQuestionAnswered } from '@/lib/manager-telemetry'
 import { ReviewPublishReceiptLine } from '@/routes/new-view/goal/review-publish-receipt'
 import { landingText } from '@/routes/new-view/landing'
-import { goalPath } from '@/routes/new-view/paths'
+import { goalPath, workspaceSettingsPath } from '@/routes/new-view/paths'
 import { continueFromReviewReport } from '@/routes/new-view/pr-task-reuse'
 import { hasPublishDrafts } from '@/routes/task-thread/draft-selection'
 import { AskForm } from '@/routes/task-thread/ask-card'
 import { isRereviewingAskId, useRereviewTick } from '@/routes/task-thread/publish-revise'
 import { forgetAskSelections } from '@/routes/task-thread/ask-selections'
 import { AskAnswerSummary, askAnswerLines } from '@/routes/task-thread/ask-answer-summary'
+import { DismissQuestionButton, inboxQuestionClosure } from '@/routes/questions/dismiss-question-button'
 import { DismissingNote, QuietClosedAsk, StaleNote } from '@/routes/questions/question-states'
 import {
   newerAskCardId,
@@ -143,7 +144,9 @@ function ManagerQuestions({
   const newerId = newerAskCardId(chat.messages, messageId)
   const newerCardHref = newerId ? `#decision-${newerId}` : undefined
   useRereviewTick()
-  const closed = closedOnServer ?? (superseded ? { reason: 'replaced' as const, at: '' } : undefined)
+  const key = questionKey({ kind: 'manager', managerId, messageId })
+  const closedInInbox = inboxQuestionClosure(useQuestions(false).data, key)
+  const closed = closedOnServer ?? closedInInbox ?? (superseded ? { reason: 'replaced' as const, at: '' } : undefined)
   const [isPending, setPending] = useState(false)
   const [error, setError] = useState<string>()
   const [editing, setEditing] = useState<string>()
@@ -170,7 +173,6 @@ function ManagerQuestions({
     if (!active || active === document.body || !active.isConnected) answered.current?.focus({ preventScroll: true })
   }, [effectiveAnswer, card, managerId, receipt])
   const queryClient = useQueryClient()
-  const key = questionKey({ kind: 'manager', managerId, messageId })
   const dismissing = usePendingDismissals().find((entry) => entry.key === key && !entry.error)
   const lines = effectiveAnswer !== undefined && effectiveAnswerOnCard ? askAnswerLines(ask, effectiveAnswer) : null
   if (effectiveAnswer === undefined && closed) {
@@ -338,6 +340,7 @@ function ManagerQuestions({
           // A re-ask is a new message on the same card id: key versions by the id, as the goal does.
           {...(ask.id ? { versionKey: `${managerId}:${ask.id}` } : {})}
           newerCardHref={newerCardHref}
+          extraActions={stale ? undefined : <DismissQuestionButton questionKey={key} disabled={isPending} />}
         />
       </ManagerAskText>
     </ManagerCard>
@@ -420,7 +423,7 @@ function AssistantMessage({
         </div>
       ) : null}
       {message.stopped ? <p className="mt-1 text-sm text-muted-foreground italic">Response stopped.</p> : null}
-      {message.resumeAt ? <ResumeHint managerId={origin.id} at={message.resumeAt} /> : null}
+      {message.resumeAt || message.usageLimit ? <ResumeHint managerId={origin.id} message={message} /> : null}
       {message.authFailure && message.turn === 'chat' ? (
         // The reconnect card replaces the red line (spec 2026-11-18-inline-account-reconnect).
         authLive ? (
@@ -430,7 +433,7 @@ function AssistantMessage({
         )
       ) : message.reconnectedAt ? (
         <ReconnectedLine provider={message.reconnectedFrom?.provider} profileId={message.reconnectedFrom?.profileId} at={message.reconnectedAt} />
-      ) : message.error && message.turn !== 'chat' ? (
+      ) : message.usageLimit ? null : message.error && message.turn !== 'chat' ? (
         <CheckFailedCard managerId={origin.id} turn={message.turn} jobName={message.jobName} error={message.error} at={message.at} />
       ) : message.error ? (
         // No `role="alert"`: a chat opened on old failures must not shout them all; the announcer says new ones.
@@ -534,11 +537,14 @@ function ClampedBody({ clamp, children }: { clamp: boolean; children: ReactNode 
 }
 
 /** A usage limit ended the turn: it is waiting, not broken — the task view's auto-resume hint. */
-function ResumeHint({ managerId, at }: { managerId: string; at: string }) {
+function ResumeHint({ managerId, message }: { managerId: string; message: Extract<ManagerMessage, { kind: 'assistant' }> }) {
+  const { resumeAt: at, usageLimit } = message
+  const { switchAccount } = useContext(ManagerChatActionsContext)
   const [pending, setPending] = useState(false)
-  const date = new Date(at)
-  if (!Number.isFinite(date.getTime())) return null
-  const label = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'long' }).format(date)
+  const format = (stamp: string) => new Date(stamp).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'long' })
+  const accounts = usageLimit?.accounts ?? []
+  const quota = accounts.every(({ reason }) => reason === 'usage-limit' || reason === 'held')
+  const first = accounts.find(({ resetAt }) => resetAt === at)
   const cancel = () => {
     setPending(true)
     stopManager(managerId)
@@ -547,13 +553,38 @@ function ResumeHint({ managerId, at }: { managerId: string; at: string }) {
       .finally(() => setPending(false))
   }
   return (
-    <p data-slot="manager-resume-hint" className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
-      <StatusDot tone="pending" pulse />
-      <span>
-        Usage limit reached — resumes automatically at{' '}
-        <time dateTime={at} className="font-medium text-foreground">{label}</time>
-      </span>
-      <button
+    <aside aria-label="Manager agent usage limit" data-slot="manager-resume-hint" className="mt-2 space-y-2 rounded-md border border-border p-3 text-sm text-muted-foreground">
+      <p className="flex items-center gap-2 font-medium text-foreground">
+        <StatusDot tone="pending" pulse={Boolean(at)} />
+        {accounts.length > 1 ? quota ? 'All manager agent accounts are out of limits.' : 'No configured manager agent account can take this turn.' : 'Manager agent usage limit reached.'}
+      </p>
+      {at ? (
+        <p>
+          {message.turn === 'chat' ? 'Your message is queued. The manager' : 'The manager'} resumes automatically at{' '}
+          <time dateTime={at} className="font-medium text-foreground">{format(at)}</time>
+          {first ? ` (${first.agent.runner} · ${first.agent.label ?? first.agent.profileId})` : null}.
+        </p>
+      ) : null}
+      {(at || message.error) && accounts.length ? (
+        <ul className="space-y-1">
+          {accounts.map(({ agent, reason, resetAt }) => (
+            <li key={agent.slot}>
+              {agent.runner} · {agent.label ?? agent.profileId}{' '}
+              {resetAt ? <>resets at <time dateTime={resetAt}>{format(resetAt)}</time></>
+                : reason === 'usage-limit' || reason === 'held' ? 'has no reported reset time'
+                  : reason === 'auth' ? 'needs sign-in' : reason === 'billing' ? 'is out of credit' : 'is unavailable'}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {/* A cleared hold keeps `usageLimit` only so it never reads as an answer: no stale action. */}
+      {at || message.error ? <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+        {switchAccount ? (
+          <Button type="button" size="sm" variant="outline" onClick={switchAccount}>Choose an agent account</Button>
+        ) : (
+          <Link className="font-medium text-foreground underline underline-offset-2" to={`${workspaceSettingsPath(managerId)}?agent=pick#agent`}>Choose an agent account</Link>
+        )}
+        {at ? <button
         type="button"
         data-action="manager-resume-cancel"
         disabled={pending}
@@ -561,8 +592,9 @@ function ResumeHint({ managerId, at }: { managerId: string; at: string }) {
         className="font-medium text-foreground underline decoration-border underline-offset-2 hover:decoration-foreground disabled:opacity-50"
       >
         Don’t resume
-      </button>
-    </p>
+        </button> : null}
+      </div> : null}
+    </aside>
   )
 }
 

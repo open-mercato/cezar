@@ -2,7 +2,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { CheckIcon } from 'lucide-react'
 import { type ReactNode, useCallback, useContext, useEffect, useId, useRef, useState } from 'react'
 
-import { githubReviewPrRef, hasReviewDraftBody, isReviewPreview, parsePreviewKept, parseReviewDraftEdits, parseReviewThreadSelection, previewItemIds, questionKey, REVIEW_DRAFTS_CHANGED, reviewPublishChoice, reviewRefusalStep, splitQuestionText, type ApiRun, type GoalReviewReceiptInput, type QuestionPrEnded, type QuestionAbout, type QuestionAsset, type QuestionPreview, type QuestionReviewState, type TaskReviewPublication } from '@open-mercato/cezar-api-client'
+import { changeUrlNumber, githubReviewPrRef, hasReviewDraftBody, isReviewPreview, parsePreviewKept, parseReviewDraftEdits, parseReviewThreadSelection, previewItemIds, questionKey, REVIEW_DRAFTS_CHANGED, reviewPublishChoice, reviewRefusalStep, splitQuestionText, type ApiRun, type GoalReviewReceiptInput, type QuestionPrEnded, type QuestionAbout, type QuestionAsset, type QuestionPreview, type QuestionReviewState, type TaskReviewPublication } from '@open-mercato/cezar-api-client'
 import { updateTaskReviewReceipt } from '@/api/client'
 import { markAnswering, questionKeys, scheduleDismiss, undoDismiss, usePendingDismissals, useQuestions } from '@/api/questions'
 import { queryKeys, useGithubPrMergeState } from '@/api/queries'
@@ -22,6 +22,7 @@ import { Link, useActiveProjectId } from '@/lib/project-router'
 import { cn } from '@/lib/utils'
 import { PHONE_QUERY, useMediaQuery } from '@/lib/use-media-query'
 
+import { DismissQuestionButton } from '@/routes/questions/dismiss-question-button'
 import { DismissingNote, QuestionDetails, QuietClosedAsk, StaleNote } from '@/routes/questions/question-states'
 
 import { useAskAnswer, type AskAnswerDelivery } from './ask-answer'
@@ -231,6 +232,7 @@ function PendingAsk({ ask, run, publication }: { ask: ThreadAsk; run: ApiRun; pu
   const projectId = useActiveProjectId()
   const questions = useQuestions(isReviewPreview(ask.preview) || (!ask.preview && /\breview\b/i.test(`${run.workflow} ${run.titleSummary ?? run.title}`))).data
   const listed = key ? questions?.open.find((item) => item.key === key || item.linked?.key === key) : undefined
+  const closed = key ? questions?.closed.find((item) => item.key === key)?.closed : undefined
   const preview = ask.preview ?? listed?.preview
   const [submitted, setSubmitted] = useState<TaskReviewPublication>()
   const [editing, setEditing] = useState<string>()
@@ -257,6 +259,7 @@ function PendingAsk({ ask, run, publication }: { ask: ThreadAsk; run: ApiRun; pu
   // The card's own id survives a re-ask, so a revised card is the next version of this one.
   const cardId = run.asks?.find((record) => record.requestId === ask.id)?.cardId ?? ask.id
   if (key && dismissing) return <DismissingNote label={dismissing.label} onUndo={() => undoDismiss(key)} />
+  if (closed?.reason === 'dismissed') return <QuietClosedAsk closed={closed} questions={ask.questions} asker="agent" />
   const draft = saved?.preview ?? (preview && withTaskReport(preview, projectId, run))
   const record = run.asks?.find((entry) => entry.requestId === ask.id)
   const assets = ask.assets ?? record?.assets
@@ -285,6 +288,7 @@ function PendingAsk({ ask, run, publication }: { ask: ThreadAsk; run: ApiRun; pu
         taskStatus={run.status}
         rereviewAskId={cardId}
         staleDrafts={staleReceipt ? staleDraftsOf(staleReceipt) : undefined}
+        extraActions={key && !ask.closed && !stale ? <DismissQuestionButton questionKey={key} disabled={delivery.isPending} /> : undefined}
       /> : null}
     </>
   )
@@ -293,9 +297,9 @@ function PendingAsk({ ask, run, publication }: { ask: ThreadAsk; run: ApiRun; pu
 /** The pull request a publishing card posts to, as the cockpit's PR chip. */
 function publishPrChip(preview: QuestionPreview | undefined, title: string): ReactNode {
   const url = preview?.prUrl
-  const number = url ? /\/pull\/(\d+)/.exec(url)?.[1] : undefined
+  const number = changeUrlNumber(url)
   if (!url || !number) return null
-  return <ReferenceChip reference={{ kind: 'PR', number: Number(number), url }} taskTitle={title} lookupStatus={false} className="h-5" />
+  return <ReferenceChip reference={{ kind: 'PR', number, url }} taskTitle={title} lookupStatus={false} className="h-5" />
 }
 
 /** Every answered question only asked for more information: nothing is decided, so nothing is kept. */
@@ -350,11 +354,13 @@ type AskFormProps = {
 }
 
 /** The next step a publish refusal names (Redo review, Open newer card, Retry): never a bare dead end. */
-function RefusalStep({ error, newerCardHref, onRedo, onRetry }: {
+function RefusalStep({ error, newerCardHref, onRedo, onRetry, onResend }: {
   error: string
   newerCardHref: string | undefined
   onRedo: (() => void) | undefined
   onRetry: () => void
+  /** Sends the exact answer that was refused again; absent once the selection changed. */
+  onResend?: (() => void) | undefined
 }) {
   const step = reviewRefusalStep(error)
   const action = 'rounded font-medium text-foreground underline underline-offset-4 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 pointer-coarse:min-h-11'
@@ -362,6 +368,9 @@ function RefusalStep({ error, newerCardHref, onRedo, onRetry }: {
     return newerCardHref
       ? <a data-slot="ask-open-newer" href={newerCardHref} className={`mt-1 inline-block text-label ${action}`}>Open newer card</a>
       : <button type="button" data-slot="ask-open-newer" className={`mt-1 text-label ${action}`} onClick={onRetry}>Open newer card</button>
+  }
+  if (step === 'resend') {
+    return onResend ? <button type="button" data-slot="ask-refusal-resend" className={`mt-1 text-label ${action}`} onClick={onResend}>Retry</button> : null
   }
   if (step === 'redo' && onRedo) return <button type="button" data-slot="ask-refusal-redo" className={`mt-1 text-label ${action}`} onClick={onRedo}>Redo review</button>
   if (step === 'retry' || (step === 'redo' && !onRedo)) {
@@ -679,6 +688,8 @@ function AskFormBody({
     <PlacedStatus fallback={(line) => (framed && publish ? null : <div className={phone && !publish ? 'mt-3' : 'mb-2.5'}>{line}</div>)}>{status}</PlacedStatus>
   )
   const [publishError, setPublishError] = useState<string>()
+  // The answer the shown error refused: Retry resends exactly it, never a selection made since.
+  const [refusedText, setRefusedText] = useState<string>()
   const [posting, setPosting] = useState(false)
   // State alone is one render too late: a double tap posted twice.
   const postingLock = useRef(false)
@@ -705,6 +716,7 @@ function AskFormBody({
           void queryClient.invalidateQueries()
         }
         setPublishError(error)
+        setRefusedText(text)
       })
       .finally(() => {
         if (review || viaReceipt) {
@@ -714,6 +726,9 @@ function AskFormBody({
       })
   }
   const reviewRefusal = review && !reviewSubmit ? reviewPublishRefusal : undefined
+  const declineText = questions[0] ? `${questions[0].header}: ${DONT_POST_ANSWER}` : undefined
+  const resend = refusedText && (refusedText === postText || refusedText === declineText)
+    ? () => submitPublication(refusedText) : undefined
   const fixed = publish && preview && !reviewRefusal ? (
     <PublishActions
       review={review}
@@ -727,7 +742,7 @@ function AskFormBody({
       disabled={posting || (!(reviewSubmit && (review || reviewState)) && (delivery.isPending || blocked)) || Boolean(older)}
       posting={posting}
       onPost={() => submitPublication(postText)}
-      onDecline={() => submitPublication(`${questions[0]!.header}: ${DONT_POST_ANSWER}`)}
+      onDecline={() => submitPublication(declineText)}
       onRereview={review ? () => sendRereview() : undefined}
       onReviseStale={review && staleDrafts?.items.length ? () => sendRereview(staleDrafts.items) : undefined}
       rereviewBusy={rereviewSending || rereviewMark?.state === 'inflight'}
@@ -988,6 +1003,7 @@ function AskFormBody({
               newerCardHref={newerCardHref}
               onRedo={reviewState && !older ? () => { setPublishError(undefined); sendRereview() } : undefined}
               onRetry={() => { setPublishError(undefined); void queryClient.invalidateQueries() }}
+              onResend={resend}
             />
           ) : null}
           {rereviewFailed ? <p role="alert" data-slot="ask-rereview-error" className="mt-2 text-label text-danger">{rereviewFailed}</p> : null}

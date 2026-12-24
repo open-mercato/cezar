@@ -301,7 +301,10 @@ export function AutomationEditor({ data, automation, actions, initialKind, onBac
                     // A template from another project may name a workflow or skill this repo does
                     // not have; only what the cockpit lists survives, else the default applies.
                     const workflow = template.workflow && workflowNames.includes(template.workflow) ? template.workflow : undefined
-                    const steps = template.steps?.every((step) => !step.skill || skillNames.includes(step.skill)) ? template.steps : undefined
+                    const steps = template.steps?.every((step) =>
+                      (!('skill' in step) || !step.skill || skillNames.includes(step.skill)) &&
+                      (!('skills' in step) || !step.skills || step.skills.every((name) => skillNames.includes(name)))
+                    ) ? template.steps : undefined
                     setDraft((current) => applyTemplate(current, { ...template, workflow, steps }))
                     setShowTemplates(false)
                   }}

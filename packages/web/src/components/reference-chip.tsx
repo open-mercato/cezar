@@ -1,3 +1,4 @@
+import { CHANGE_PATH, changeUrl, ISSUE_PATH, issueUrl } from '@open-mercato/cezar-api-client'
 import {
   ArrowUpRightIcon,
   CircleCheckIcon,
@@ -553,7 +554,8 @@ export function middleEllipsis(text: string, max: number): string {
 /** `…/issues/12` ⇄ `…/pull/12` on a github-shaped URL; anything else is left alone. */
 export function retargetReferenceUrl(url: string | undefined, kind: 'PR' | 'Issue'): string | undefined {
   if (!url) return url
-  return kind === 'PR' ? url.replace(/\/issues\/(\d+)(?=$|[?#/])/, '/pull/$1') : url.replace(/\/pull\/(\d+)(?=$|[?#/])/, '/issues/$1')
+  const from = new RegExp(String.raw`${kind === 'PR' ? ISSUE_PATH : CHANGE_PATH}(\d+)(?=$|[?#/])`)
+  return url.replace(from, (_path, number: string) => (kind === 'PR' ? changeUrl : issueUrl)('', number))
 }
 
 /** The status channel that is not color: an icon, or — for checks still running — the pulsing dot

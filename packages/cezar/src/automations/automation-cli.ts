@@ -17,16 +17,23 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 import { PREPARE_OUTPUT_MAX_KB, PREPARE_TIMEOUT_MAX_SEC, PREPARE_TIMEOUT_MIN_SEC, type AutomationRunResponse, type PrepareTryResponse } from '@open-mercato/cezar-contract';
-import { trackerAutomationOptionsSchema, MAX_AUTOMATION_SCHEDULES, isValidTimeZone, localTimeZone, parseScheduleDate, scheduleFromCron, scheduleLabel, scheduleOccurrencesBetween, scheduleSentence, schedulesOf, scheduleTimingIssue, type AutomationSchedule, type AutomationResponse, type AutomationsResponse, type AutomationsFile, type AutomationImportPreview, type AutomationImportResolutions, type AutomationImportResult, type AutomationReport, type AutomationReportMode } from '@open-mercato/cezar-contract';
+import { trackerAutomationOptionsSchema, MAX_AUTOMATION_SCHEDULES, isValidTimeZone, localTimeZone, parseScheduleDate, scheduleFromCron, scheduleLabel, scheduleOccurrencesBetween, scheduleSentence, schedulesOf, scheduleTimingIssue, type AutomationSchedule, type AutomationResponse, type AutomationWriteResponse, type AutomationsResponse, type AutomationsFile, type AutomationImportPreview, type AutomationImportResolutions, type AutomationImportResult, type AutomationReport, type AutomationReportMode } from '@open-mercato/cezar-contract';
 import { missingCockpitMessage } from '../cockpit-address.ts';
 import { RUNNER_IDS } from '../core/agent-runner.ts';
 import { AUTOMATION_SCHEMA_REFERENCE } from './prompts.ts';
+
+/** Scripts a create or update left in the project: the command still runs them from there. */
+function notMovedLines(scripts: AutomationWriteResponse['scriptsNotMoved']): string[] {
+  return (scripts ?? []).map((script) => `not moved into cezar's scripts: ${script.path} — ${script.reason}`);
+}
 
 export interface AutomationCliEnv {
   CEZ_API_URL?: string;
   CEZ_PROJECT_ID?: string;
   /** Set for every agent by the engine; only read to pick who the missing-address message is for. */
   CEZ_TASK_ID?: string;
+  /** Set with CEZ_TASK_ID: proves the run to the cockpit (core/run-token.ts). */
+  CEZ_RUN_TOKEN?: string;
   /** Set on a manager's turn: `--report-to-manager` reports to it unless `--manager` names another. */
   CEZ_MANAGER_ID?: string;
 }
@@ -65,6 +72,8 @@ const USAGE = `cez automation — create and manage automations (GitHub/Jira/Lin
                                                 --run (schedules only) runs a prepare script first. Its stdout is
                                                 {{script.output}} in the prompt. With the default gate, empty output
                                                 skips the agent. --run without --prompt runs the script by itself.
+                                                A script file under .ai/cezar/ (or a task worktree) moves into
+                                                ~/.cezar/scripts and the command is rewritten to run it from there.
   cez automation cron "<expr>"... [--tz <zone>] [--count N]
                                                 check expressions without creating anything: prints the sentence the
                                                 cockpit shows and the next N runs (default 5); needs no cockpit
@@ -91,6 +100,9 @@ const USAGE = `cez automation — create and manage automations (GitHub/Jira/Lin
   cez automation enable <id>                    enable it from a current-time baseline (the backlog is never launched)
   cez automation pause <id>                     pause it (the definition and its history stay)
   cez automation delete <id>                    delete it
+  cez automation script list | show <path> | history <path> | set <path> --file <f> [--message <m>]
+                                                routine scripts in ~/.cezar/scripts/<project>/, kept with git;
+                                                a routine runs one with: bash "$CEZ_SCRIPTS_DIR/<project>/<file>"
   cez automation export [<id>…] [--out <file>]  write this project's automations (all, or the ids given) as a
                                                 portable file — stdout without --out; no ids, state or history
   cez automation import <file> [--on-conflict skip|rename|replace] [--apply]
@@ -454,8 +466,9 @@ export async function runAutomationCommand(
   // 2026-12-15-automation-prepare-scripts § Safety). A guard rail for agents, not a boundary.
   const agent = env.CEZ_TASK_ID ? 'task' : env.CEZ_MANAGER_ID || options.neverEnable ? 'manager' : undefined;
   const runId = env.CEZ_TASK_ID?.trim() || undefined;
+  const runToken = runId ? env.CEZ_RUN_TOKEN?.trim() || undefined : undefined;
   const json = async (url: string, init?: RequestInit): Promise<Response> =>
-    io.fetch(url, { ...init, headers: { 'content-type': 'application/json', ...(agent ? { 'x-cez-agent': agent } : {}), ...(runId ? { 'x-cez-run': runId } : {}), ...(init?.headers ?? {}) } });
+    io.fetch(url, { ...init, headers: { 'content-type': 'application/json', ...(agent ? { 'x-cez-agent': agent } : {}), ...(runId ? { 'x-cez-run': runId } : {}), ...(runToken ? { 'x-cez-run-token': runToken } : {}), ...(init?.headers ?? {}) } });
   const sleep = io.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
   /** `create` and `add` share one POST and one report; the flags only differ in how the body is built. */
   const createFrom = async (requested: Record<string, unknown>): Promise<number> => {
@@ -463,10 +476,11 @@ export async function runAutomationCommand(
     const body = options.neverEnable ? paused : requested;
     const response = await json(`${api.scope}/automations`, { method: 'POST', body: JSON.stringify(body) });
     if (!response.ok) throw new Error(`create refused — ${await readError(response)}`);
-    const { automation } = (await response.json()) as AutomationResponse;
+    const { automation, scriptsNotMoved } = (await response.json()) as AutomationWriteResponse;
     const schedule = automation.kind === 'schedule' ? ` — ${schedulesOf(automation).map(scheduleLabel).join('; ')}, ${automation.timeZone ? `in ${automation.timeZone}` : "in the cockpit's time zone"}` : '';
     io.log(`created automation ${automation.id} "${automation.name}" — ${automation.enabled ? (automation.kind === 'schedule' ? 'ENABLED, next occurrence armed' : 'ENABLED from a current-time baseline') : 'paused'}${schedule}`);
     if (automation.report) io.log(reportLine(automation.report));
+    for (const line of notMovedLines(scriptsNotMoved)) io.log(line);
     io.log(`cockpit: ${pageUrl(api, automation.id)}`);
     if (!automation.enabled) {
       io.log(automation.kind === 'schedule'
@@ -695,8 +709,9 @@ export async function runAutomationCommand(
         body.expectedRevision = automation.revision;
         const response = await json(`${api.scope}/automations/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(body) });
         if (!response.ok) throw new Error(`update refused — ${await readError(response)}`);
-        const updated = (await response.json()) as { automation: { id: string; name: string; revision: number; enabled: boolean } };
+        const updated = (await response.json()) as AutomationWriteResponse;
         io.log(`updated automation ${updated.automation.id} "${updated.automation.name}" (revision ${updated.automation.revision}, ${updated.automation.enabled ? 'enabled' : 'paused'})`);
+        for (const line of notMovedLines(updated.scriptsNotMoved)) io.log(line);
         io.log(`cockpit: ${pageUrl(api, updated.automation.id)}`);
         return 0;
       }
@@ -782,6 +797,44 @@ export async function runAutomationCommand(
         );
         io.log(`cockpit: ${pageUrl(api, automation.id)}`);
         return 0;
+      }
+      // The routine scripts store: `~/.cezar/scripts/<project>/<file>`, versioned with git.
+      case 'script': {
+        const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { file: { type: 'string' }, message: { type: 'string' } } });
+        const [sub, path] = positionals;
+        if (sub === 'list' || sub === undefined) {
+          const response = await json(`${api.scope}/routine-scripts`);
+          if (!response.ok) throw new Error(`could not list scripts — ${await readError(response)}`);
+          const body = (await response.json()) as { dir: string; files: Array<{ path: string; routines: Array<{ name: string }> }> };
+          io.log(`scripts folder: ${body.dir}`);
+          for (const file of body.files) io.log(`${file.path}${file.routines.length ? `  runs for ${file.routines.map((r) => r.name).join(', ')}` : ''}`);
+          io.log(`A routine runs a stored script with: bash "$CEZ_SCRIPTS_DIR/<project>/<file>"`);
+          return 0;
+        }
+        if (!path) throw new Error(`a script path is required: cez automation script ${sub} <project>/<file>`);
+        if (sub === 'show') {
+          const response = await json(`${api.scope}/routine-scripts/file?path=${encodeURIComponent(path)}`);
+          if (!response.ok) throw new Error(`could not read ${path} — ${await readError(response)}`);
+          io.log(((await response.json()) as { content: string }).content);
+          return 0;
+        }
+        if (sub === 'history') {
+          const response = await json(`${api.scope}/routine-scripts/history?path=${encodeURIComponent(path)}`);
+          if (!response.ok) throw new Error(`could not read the history of ${path} — ${await readError(response)}`);
+          for (const c of ((await response.json()) as { commits: Array<{ sha: string; at: string; message: string; author: { label: string } }> }).commits) {
+            io.log(`${c.sha.slice(0, 7)}  ${c.at.slice(0, 16).replace('T', ' ')}  ${c.author.label}  ${c.message}`);
+          }
+          return 0;
+        }
+        if (sub === 'set') {
+          if (!values.file) throw new Error('the new content is required: cez automation script set <project>/<file> --file <local file>');
+          const content = await readFile(values.file, 'utf8');
+          const response = await json(`${api.scope}/routine-scripts/file`, { method: 'PUT', body: JSON.stringify({ path, content, ...(values.message ? { message: values.message } : {}) }) });
+          if (!response.ok) throw new Error(`could not save ${path} — ${await readError(response)}`);
+          io.log(`saved ${path}${agent ? ' — routines that run it wait for approval in the cockpit' : ''}`);
+          return 0;
+        }
+        throw new Error('use: cez automation script list | show <path> | history <path> | set <path> --file <f> [--message <m>]');
       }
       case 'delete': {
         const id = rest[0];

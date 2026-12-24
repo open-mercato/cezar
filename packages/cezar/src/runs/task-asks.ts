@@ -138,6 +138,7 @@ export function askLabel(ask: TaskAskRecord): string {
 /** The text a dismiss delivers to the agent (spec § Telling the agent on dismiss). */
 export function askSkippedMessage(ask: TaskAskRecord): string {
   const subject = ask.questions.map((question) => question.header).join(', ') || askLabel(ask);
+  if (ask.preview) return `The user dismissed your question «${subject}» (${askLabel(ask)}). Treat this decision as closed. Do not publish or re-ask it unless the user requests it.`;
   return `The user skipped your question «${subject}». Don't wait for an answer; decide yourself, or ask again later only if it still blocks you.`;
 }
 

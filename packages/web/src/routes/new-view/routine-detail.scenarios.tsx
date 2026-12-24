@@ -17,7 +17,7 @@ const GOAL = 'dependencies'
 const PROJECT = 'widget-kit'
 const JOB = { id: 'check-in', name: 'Dependency check-in', prompt: 'Summarise the latest dependency updates.', everyMinutes: 240, enabled: true }
 const WORKSPACE = { id: 'sample', name: 'Sample workspace', jobs: [JOB], connectedProjectIds: [PROJECT], pendingActions: 0 } as ManagerSummary
-const WEEK = { runs: 0, done: 0, nothing: 0, cancelled: 0, failed: 0, running: 0, queued: 0 }
+const WEEK = { runs: 0, done: 0, nothing: 0, cancelled: 0, failed: 0, running: 0, queued: 0, waiting: 0 }
 const task: ReadModelRoutine = {
   id: `automation:${PROJECT}:audit`, managerId: WORKSPACE.id, goalId: GOAL, name: 'Dependency audit', enabled: true,
   pausedWithGoal: false, reportMode: 'failure',
@@ -31,6 +31,14 @@ const job: ReadModelRoutine = {
   source: { kind: 'manager-job', managerId: WORKSPACE.id, jobId: JOB.id },
   trigger: { kind: 'interval', everyMinutes: JOB.everyMinutes, label: 'every 4 hours' },
   target: { kind: 'ask-manager', prompt: JOB.prompt },
+  // Each turn says what it cost, the tasks it started included.
+  runs: [
+    { id: 'turn-2', at: '2026-12-14T08:00:00.000Z', outcome: 'done', summary: 'Two sample updates are waiting; started one task.', tokensUsed: 184_000,
+      destination: { kind: 'message', label: 'Posted in “Keep dependencies current”', managerId: WORKSPACE.id, goalId: GOAL, messageId: 'turn-2' } },
+    { id: 'turn-1', at: '2026-12-14T04:00:00.000Z', outcome: 'done', summary: 'No new sample updates since the last check.', tokensUsed: 36_000,
+      destination: { kind: 'message', label: 'Posted in “Keep dependencies current”', managerId: WORKSPACE.id, goalId: GOAL, messageId: 'turn-1' } },
+  ],
+  week: { ...WEEK, runs: 2, done: 2 },
 }
 const failedAt = '2026-12-14T04:00:03.000Z'
 const quietAt = '2026-12-13T04:00:02.000Z'
@@ -78,19 +86,36 @@ const actions: RoutineActions = {
   busy: false, setOn: async () => {}, runNow: async () => {}, remove: async () => {},
   createJob: async () => job.id, createAutomation: async () => task.id, setGoal: async () => {},
   setReport: async () => {}, edit: async () => {}, moveToProject: async () => task.id,
+  changeRepos: async () => ({ projects: [] }),
 }
+// "Its repos": one script checks every repo on the routine's list, each item's task starts in its own repo.
+const DOCS = 'docs-site'
+const docsProject = { id: DOCS, name: 'Docs site' }
+const repoUrls: Record<string, string> = { [PROJECT]: 'https://github.com/acme/widget-kit', [OTHER]: 'https://github.com/acme/gadget-kit', [DOCS]: 'https://github.com/acme/docs-site' }
+const acrossRepos = (repos: NonNullable<Extract<ReadModelRoutine['target'], { kind: 'run-task' }>['repos']>, runIn: 'once' | 'each' = 'once'): ReadModelRoutine => {
+  const base = review('ready', PROJECT, GOAL)
+  return { ...base, name: 'Review my ready PRs', target: { ...base.target, prepareJson: true, projectIds: repos.map((repo) => repo.projectId), repos, reposRunIn: runIn } as ReadModelRoutine['target'] }
+}
+const oneRepo = (() => { const base = review('ready', PROJECT, GOAL); return { ...base, name: 'Review my ready PRs', target: { ...base.target, prepareJson: true, repos: [{ projectId: PROJECT }] } as ReadModelRoutine['target'] } })()
+const twoRepos = acrossRepos([{ projectId: PROJECT }, { projectId: OTHER }])
+const threeRepos = acrossRepos([{ projectId: PROJECT }, { projectId: OTHER }, { projectId: DOCS, state: 'joining' }])
+const approvalRepos = { ...acrossRepos([{ projectId: PROJECT }, { projectId: OTHER }, { projectId: DOCS, state: 'approval' }], 'each'), enabled: false }
+const ownDocsRoutine = { ...review('docs-ready', DOCS, null), name: 'Review my ready PRs' }
 
-function Preview({ selected, editAction = false, demo = 'edit', goal }: { selected?: string; editAction?: boolean; demo?: 'edit' | 'new' | 'preview' | 'log' | 'approval' | 'steps' | 'combine'; goal?: { title: string; purpose?: string } }) {
+function Preview({ selected, editAction = false, demo = 'edit', goal, routines }: { selected?: string; editAction?: boolean; demo?: 'edit' | 'new' | 'preview' | 'log' | 'approval' | 'steps' | 'combine' | 'repos' | 'repos-closed' | 'repos-add'; goal?: { title: string; purpose?: string }; routines?: ReadModelRoutine[] }) {
   const phone = useMediaQuery(PHONE_QUERY)
   const [actionOpen, setActionOpen] = useState(editAction)
   const data: WorkspaceRoutines = {
-    routines: [demo === 'log' ? history : demo === 'approval' ? unapproved : demo === 'steps' ? withSteps : script, job].map(entry => routineFromReadModel(entry, WORKSPACE, new Map([[PROJECT, project.name]]))),
-    loading: false, automationsOff: false, projects: [project], canEditScripts: true,
+    routines: (routines ?? [demo === 'log' ? history : demo === 'approval' ? unapproved : demo === 'steps' ? withSteps : script, job]).map(entry => routineFromReadModel(entry, WORKSPACE, new Map([[PROJECT, project.name], [OTHER, otherProject.name], [DOCS, docsProject.name]]))),
+    loading: false, automationsOff: false, projects: routines ? [project, otherProject, docsProject] : [project], canEditScripts: true,
   }
   useEffect(() => {
-    if (demo === 'edit' || demo === 'approval' || demo === 'steps') return
+    if (demo === 'edit' || demo === 'approval' || demo === 'steps' || demo === 'repos-closed') return
     const frame = requestAnimationFrame(() => {
-      if (demo === 'combine') {
+      if (demo === 'repos' || demo === 'repos-add') {
+        document.querySelector<HTMLButtonElement>('[data-slot="routine-chip-project"]')?.click()
+        if (demo === 'repos-add') requestAnimationFrame(() => document.querySelector<HTMLButtonElement>('[data-slot="routine-repo-add"]')?.click())
+      } else if (demo === 'combine') {
         document.querySelector<HTMLButtonElement>('[data-slot="goal-routine-combine-hint"]')?.click()
       } else if (demo === 'new') {
         Array.from(document.querySelectorAll<HTMLButtonElement>('[data-slot="routine-sentence"] button'))
@@ -153,7 +178,7 @@ export default defineScenarios({
       return { receiptId: 'audit-2', preparing: true }
     }
     if (path === '/workflows') return { workflows: [{ name: 'quick-task', description: 'Review the findings in a project worktree.', steps: [{ id: 'review', kind: 'agent', name: 'Review findings' }], capabilities: {} }], issues: [] }
-    if (path === '/projects') return { projects: [project, otherProject] }
+    if (path === '/projects') return { projects: [project, otherProject, docsProject].map((entry) => ({ ...entry, repoUrl: repoUrls[entry.id] })) }
     if (path.endsWith('/routines')) return queryClient.getQueryData(goalQueryKeys.routines(WORKSPACE.id)) ?? { routines: [script, job] }
     if (path.endsWith('/goals')) return { goals: [] }
     return undefined
@@ -179,6 +204,26 @@ export default defineScenarios({
       client.setQueryData(goalQueryKeys.routines(WORKSPACE.id), { routines: [review('web', PROJECT, GOAL), review('api', OTHER, GOAL)] })
       client.setQueryData(queryKeys.health, { capabilities: { localHandoff: true, automations: true } })
     }, render: () => <Preview goal={READY_GOAL} demo="combine" /> },
+    { id: 'repos-closed', label: 'A routine across three repos, its repos closed', group: 'Repos', seed: client => {
+      client.setQueryData(goalQueryKeys.routines(WORKSPACE.id), { routines: [threeRepos, ownDocsRoutine] })
+      client.setQueryData(queryKeys.health, { capabilities: { localHandoff: true, automations: true } })
+    }, render: () => <Preview selected={threeRepos.id} demo="repos-closed" routines={[threeRepos, ownDocsRoutine]} goal={READY_GOAL} /> },
+    { id: 'repos-open', label: '“in 3 repos” opens its repos', group: 'Repos', seed: client => {
+      client.setQueryData(goalQueryKeys.routines(WORKSPACE.id), { routines: [threeRepos] })
+      client.setQueryData(queryKeys.health, { capabilities: { localHandoff: true, automations: true } })
+    }, render: () => <Preview selected={threeRepos.id} demo="repos" routines={[threeRepos]} goal={READY_GOAL} /> },
+    { id: 'repos-add', label: 'Add a repo that has its own routine', group: 'Repos', seed: client => {
+      client.setQueryData(goalQueryKeys.routines(WORKSPACE.id), { routines: [twoRepos, ownDocsRoutine] })
+      client.setQueryData(queryKeys.health, { capabilities: { localHandoff: true, automations: true } })
+    }, render: () => <Preview selected={twoRepos.id} demo="repos-add" routines={[twoRepos, ownDocsRoutine]} goal={READY_GOAL} /> },
+    { id: 'repos-single', label: 'A single-repo routine keeps its move picker', group: 'Repos', seed: client => {
+      client.setQueryData(goalQueryKeys.routines(WORKSPACE.id), { routines: [oneRepo] })
+      client.setQueryData(queryKeys.health, { capabilities: { localHandoff: true, automations: true } })
+    }, render: () => <Preview selected={oneRepo.id} demo="repos" routines={[oneRepo]} goal={READY_GOAL} /> },
+    { id: 'repos-approval', label: 'A repo waits for script approval', group: 'Repos', seed: client => {
+      client.setQueryData(goalQueryKeys.routines(WORKSPACE.id), { routines: [approvalRepos] })
+      client.setQueryData(queryKeys.health, { capabilities: { localHandoff: true, automations: true } })
+    }, render: () => <Preview selected={approvalRepos.id} demo="repos" routines={[approvalRepos]} goal={READY_GOAL} /> },
     { id: 'new', label: 'Choose what a new routine runs', group: 'Editor', render: () => <Preview selected="new" demo="new" /> },
     { id: 'edit', label: 'Edit and preview an existing script', group: 'Editor', seed: client => {
       client.setQueryData([PROJECT, 'routine-automation', 'audit'], automation)

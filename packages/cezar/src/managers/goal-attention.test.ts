@@ -120,6 +120,7 @@ describe('goal attention projection', () => {
     );
 
     expect(project('card').openCards).toEqual({ questions: 2, approvals: 1, messageIds: ['direct', 'linked', 'merge'] });
+    expect(project('card').decisions.map(({ messageId }) => messageId)).toEqual(['direct']);
     press.asks = [{ ...taskAsk, closed: { reason: 'answered', at } }];
     expect(project('off').openCards).toEqual({ questions: 1, approvals: 0, messageIds: ['direct'] });
     expect(project('off', [{ ...makeAsk('direct', 1), askClosed: { reason: 'retracted', at } }]).openCards)

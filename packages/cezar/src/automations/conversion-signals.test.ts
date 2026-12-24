@@ -308,6 +308,22 @@ describe('computeAutomationCost', () => {
       expect(cost.perWeek).toBe(572);
     });
 
+    it('counts every round of the week in runsThisWeek, quiet checks included at 0 tokens', () => {
+      const def = baseDefinition({ prepare: { run: 'node scripts/sample-gate.mjs', output: 'json', agentWhen: 'output' } } as Partial<AutomationDefinition>);
+      const at = (hours: number) => new Date(now - hours * 3_600_000).toISOString();
+      const logs = [
+        makeLog(1, at(1), 'review-a', 'launched', { script: { verdict: 'work', exitCode: 0 } } as Partial<AutomationLogRecord>),
+        makeLog(2, at(2), undefined, 'nothing-to-do'),
+        makeLog(3, at(3), undefined, 'nothing-to-do'),
+        makeLog(4, at(4), undefined, 'nothing-to-do'),
+        // Older than the week: not counted.
+        makeLog(5, at(8 * 24), undefined, 'nothing-to-do'),
+      ];
+      const cost = computeAutomationCost({ definition: def, logs, runs: [makeRun('review-a', 60_000, 'Fixed one finding.', at(1))], commandsByRunId: new Map(), now, timeZone: 'UTC' });
+      expect(cost.runsThisWeek).toBe(4);
+      expect(cost.tokensThisWeek).toBe(60_000);
+    });
+
     it('keeps per agent run from older runs in a quiet week, and says when there are none', () => {
       const def = baseDefinition({ prepare: { run: 'node scripts/sample-gate.mjs', output: 'json', agentWhen: 'output' } } as Partial<AutomationDefinition>);
       const quietWeek = Array.from({ length: 300 }, (_, i) => makeLog(1_000 + i, new Date(now - (i + 1) * 20 * 60_000).toISOString(), undefined, 'nothing-to-do'));
@@ -548,6 +564,25 @@ describe('buildConverterPrompt & prepareEnv', () => {
     expect(job).toContain('## Over the 10 sampled turns');
     expect(job).not.toContain('14-day stats');
     expect(prompt).toContain('Limited history');
+  });
+
+  it('asks for the script as a committed file in any language, run by its interpreter, never inline', () => {
+    const prompt = buildConverterPrompt({
+      automationId: 'auto-1',
+      definition: baseDefinition(),
+      runs: [],
+      stats14d: { totalOccurrences: 0, agentRuns: 0, tokensTotal: 0 },
+      revisionNote: 'Write the script in TypeScript.',
+    });
+    expect(prompt).toContain('**The script is a file.**');
+    expect(prompt).toContain('`node .ai/cezar/scripts/x.ts`');
+    expect(prompt).toContain('`python3 .ai/cezar/scripts/x.py`');
+    expect(prompt).toContain('git add -f .ai/cezar/scripts/<file>');
+    expect(prompt).toContain('$CEZ_SCRIPTS_DIR');
+    expect(prompt).toContain('Never put a script\'s body in the command');
+    expect(prompt).not.toContain('Prefer one inline command');
+    expect(prompt).not.toContain('POSIX-sh or bash');
+    expect(prompt).toContain('"scriptFiles"');
   });
 
   it('leans toward a cron schedule with a script check, and offers it to event-triggered routines', () => {

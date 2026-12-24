@@ -24,6 +24,7 @@ const api = vi.hoisted(() => ({
 }))
 vi.mock('../pr-task-reuse', () => ({ continueExistingPrRun: api.continueRun }))
 vi.mock('@/components/ui/toaster', () => ({ toast: vi.fn() }))
+const { toast } = await import('@/components/ui/toaster')
 vi.mock('@/api/new-view-runs', async (load) => ({
   ...(await load<object>()),
   useRunReference: (projectId?: string, runId?: string) => ({
@@ -202,7 +203,7 @@ describe('a card asked without its drafts (#2616)', () => {
 })
 
 describe('drafts cezar already has', () => {
-  it('Show drafts shows an earlier card’s drafts at once, every item tickable, with no round trip', async () => {
+  it('shows an earlier card’s drafts at once, every item tickable, with no click or round trip', async () => {
     // Asked before this card: not the re-asked answer, but the same task's drafts.
     api.open = [{
       key: 'r:p:r1:q1',
@@ -213,14 +214,66 @@ describe('drafts cezar already has', () => {
       preview: { summary: 'Two findings', items: [{ file: 'a.ts', line: 3, body: 'Check the null case', severity: 'nit' }, { body: 'Second' }] },
     }]
     const { onAnswerAsk } = renderLine()
-    expect(screen.getByText('Drafts not attached.')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: 'Show drafts' }))
     expect(await screen.findByText('Two findings')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Show drafts' })).toBeNull()
     expect(api.continueRun).not.toHaveBeenCalled()
     expect(screen.queryByText('Drafts not attached.')).toBeNull()
     expect(screen.getAllByRole('checkbox')).toHaveLength(2)
     fireEvent.click(screen.getByRole('button', { name: 'Post selected' }))
     await waitFor(() => expect(onAnswerAsk).toHaveBeenCalledWith(blind, expect.stringContaining('Post items: 1, 2')))
+  })
+})
+
+describe('a card that names its task only in the text', () => {
+  it('borrows no task’s drafts and frames the fallback around the PR, never as an issue', async () => {
+    const questions = [{ header: '466 POST', question: 'Post the drafts from [[task:p/r1]]?', options: [{ label: 'Post' }, { label: 'Don’t post' }] }]
+    const textOnly = { ...blind, id: 'm-text', ask: { about: [{ pr: 466 }], questions } } as Decision
+    api.open = [{
+      key: 'r:p:r1:q1', source: { kind: 'task', projectId: 'p', runId: 'r1', title: 'Review', status: 'waiting' },
+      askedAt: '2026-12-03T07:00:00.000Z', older: false, questions,
+      preview: { summary: 'Two findings', items: [{ body: 'First' }] },
+    }]
+    renderLine(textOnly)
+    expect(await screen.findByText('Drafts not attached.')).toBeTruthy()
+    expect(screen.queryByText('Two findings')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Ask for a review' })).toBeTruthy()
+    expect(screen.getByText(/No review drafts are attached for pull request 466/)).toBeTruthy()
+    expect(screen.queryByText(/#466/)).toBeNull()
+    // The card's own header, so the answer "466 POST: Don’t post" matches the card.
+    expect(screen.getByText('466 POST')).toBeTruthy()
+  })
+
+  it('asks which review, not for a new one, when the drafts lookup gave up', async () => {
+    const questions = [{ header: '466 POST', question: 'Post the drafts from [[task:p/r1]]?', options: [{ label: 'Post' }, { label: 'Don’t post' }] }]
+    const { onSend } = renderLine({ ...blind, id: 'm-ambiguous', ask: { about: [{ pr: 466 }], questions, draftsLookup: 'ambiguous' } } as Decision)
+    expect(await screen.findByText(/can’t tell which review’s drafts this card means/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Ask which review' }))
+    await waitFor(() => expect(onSend).toHaveBeenCalledWith(expect.stringContaining('could not tell which review')))
+    expect(onSend).not.toHaveBeenCalledWith(expect.stringContaining('No review drafts exist'))
+  })
+
+  it('asks for a review once and waits for it', async () => {
+    const questions = [{ header: '466 POST', question: 'Post the drafts from [[task:p/r1]]?', options: [{ label: 'Post' }, { label: 'Don’t post' }] }]
+    let finish: (() => void) | undefined
+    const { onSend } = renderLine({ ...blind, id: 'm-ask', ask: { about: [{ pr: 466 }], questions } } as Decision)
+    onSend.mockImplementation(() => new Promise<void>((resolve) => { finish = resolve }))
+    const button = await screen.findByRole('button', { name: 'Ask for a review' })
+    fireEvent.click(button)
+    fireEvent.click(button)
+    expect(onSend).toHaveBeenCalledOnce()
+    expect(await screen.findByText(/Waiting for drafts from the manager/)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Ask for a review' })).toBeNull()
+    finish?.()
+  })
+
+  it('gives the button back and shows the error when asking for a review fails', async () => {
+    const questions = [{ header: '466 POST', question: 'Post the drafts from [[task:p/r1]]?', options: [{ label: 'Post' }, { label: 'Don’t post' }] }]
+    const { onSend } = renderLine({ ...blind, id: 'm-fail', ask: { about: [{ pr: 466 }], questions } } as Decision)
+    onSend.mockImplementation(() => Promise.reject(new Error('The manager is offline.')))
+    fireEvent.click(await screen.findByRole('button', { name: 'Ask for a review' }))
+    await waitFor(() => expect(vi.mocked(toast)).toHaveBeenCalledWith('The manager is offline.', { tone: 'danger' }))
+    expect(await screen.findByRole('button', { name: 'Ask for a review' })).toBeTruthy()
+    expect(screen.queryByText(/Waiting for drafts from the manager/)).toBeNull()
   })
 })
 
@@ -248,12 +301,11 @@ describe('resending and displaying drafts', () => {
   const current = (decision: Decision) => selectGoalDecisions([], [decision, other], [], 'card')[0]!
   const marker = 'cez:drafts-asked:publish-widget'
 
-  it('Show drafts displays a known preview on the same card without sending or answering', async () => {
+  it('displays a known preview on the same card at once, without sending or answering', async () => {
     api.open = [originalDraft()]
     const { onAnswerAsk, onSkipAsk, onSend, view } = renderLine(current(card))
-    expect(screen.queryByText('Widget review draft')).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: 'Show drafts' }))
     expect(await screen.findByText('Widget review draft')).toBeTruthy()
+    expect(screen.queryByText('Drafts not attached.')).toBeNull()
     expect(view.container.querySelector('[data-slot="goal-reply"]')?.getAttribute('data-decision')).toBe(card.id)
     expect(screen.queryByRole('button', { name: 'Ask the task to resend' })).toBeNull()
     expect(localStorage.getItem(marker)).toBeNull()
@@ -528,7 +580,6 @@ describe('a borrowed publish card is the same publish card (the 466 card)', () =
     localStorage.removeItem('cez:drafts-asked:m1')
     api.open = [{ ...reasked, key: 'r:p:r1:q1', askedAt: '2026-12-03T07:00:00.000Z' }]
     renderLine()
-    fireEvent.click(screen.getByRole('button', { name: 'Show drafts' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Revise item 3' }))
     fireEvent.change(screen.getByRole('textbox', { name: 'What should change in item 3' }), { target: { value: 'Drop it.' } })
     fireEvent.click(screen.getByRole('button', { name: 'Ask for a revision' }))
@@ -773,7 +824,7 @@ describe('publish card next steps (#2616 item-d38193)', () => {
   })
 })
 
-describe('merge proposal card (#2616 item-168879)', () => {
+describe('merge proposal card (#2616 item-168879, design v-b)', () => {
   const merge = {
     id: 'merge-1',
     seq: 1,
@@ -789,135 +840,173 @@ describe('merge proposal card (#2616 item-168879)', () => {
       headSha: 'a'.repeat(40),
     },
   } as unknown as Decision
+  const check = (name: string, state: 'passing' | 'failing' | 'pending') => ({ name, state, required: true })
+  const live = (patch: Record<string, unknown> = {}) => (client: ReturnType<typeof createQueryClient>) =>
+    client.setQueryData(['merge-card-state', 'p', 42], {
+      available: true,
+      mergeState: { state: 'open', mergeable: 'mergeable', methods: ['merge', 'squash', 'rebase'], defaultMethod: 'squash', checks: [check('build', 'passing')], reviewDecision: 'approved', isDraft: false, headSha: 'a'.repeat(40), baseRef: 'main', ...patch },
+    })
+  const primary = () => document.querySelector<HTMLButtonElement>('[data-slot="goal-merge-approve"]')!
+  const openMethods = () => fireEvent.pointerDown(document.querySelector('[data-slot="goal-merge-method"]')!, { button: 0, ctrlKey: false })
 
   it('gives a phone a short one-line placeholder for the merge reply', () => {
     expect(replyPlaceholder(merge, true)).toBe('What should change first…')
     expect(replyPlaceholder(merge)).toBe('Or say what should change before it merges…')
   })
 
-  it('names the PR title once, in the question, not again beside the chip', () => {
-    renderLine(merge)
-    expect(document.querySelector('[data-slot="goal-reply-sub"]')?.textContent).not.toContain('Fix overflow')
-    expect(document.querySelector('[data-slot="goal-reply-question"]')?.textContent).toBe('Merge “Fix overflow”?')
+  it('keeps one height: a one-line title and sub line, four fixed status rows and the primary in one place', () => {
+    renderLine(merge, undefined, live())
+    const question = document.querySelector('[data-slot="goal-reply-question"]')!
+    expect(question.textContent).toBe('Fix overflow')
+    expect(question.className).toContain('truncate')
+    expect(document.querySelector('[data-slot="merge-card-sub"]')!.className).toContain('h-5')
+    expect(document.querySelectorAll('[data-slot="merge-card-status"] [data-row]')).toHaveLength(4)
+    expect(primary().textContent).toBe('Squash and merge')
+    expect(screen.getByRole('button', { name: 'Don’t merge' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Skip for now' })).toBeTruthy()
   })
 
-  it('gives the phone row of quieter choices one even height, touch size on a touch screen', () => {
-    renderLine(merge)
-    // Skip carries its own pointer-coarse:min-h-11, so the row lifts its siblings to match on touch.
-    const row = document.querySelector('[data-slot="goal-merge-secondary"]')!.className.split(/\s+/)
-    expect(row).toEqual(expect.arrayContaining(['max-md:*:h-10', 'pointer-coarse:max-md:*:h-11', 'max-md:*:flex-1']))
-  })
-
-  it('wraps the merge question so a phone does not clip it', () => {
-    renderLine(merge)
-    const question = document.querySelector('[data-slot="goal-reply-question"]') as HTMLElement
-    expect(question.className).toContain('wrap-anywhere')
-    expect(question.className).toContain('min-w-0')
-  })
-
-  it('approve-and-merge is one click, Don’t merge declines, a double tap posts once', async () => {
+  it('merges in one click, Don’t merge declines, a double tap posts once', async () => {
     let settle = () => {}
     const onDecide = vi.fn(() => new Promise<void>((resolve) => { settle = resolve }))
     renderLine(merge, onDecide)
-    const approve = screen.getByRole('button', { name: 'Approve and merge' })
+    const approve = screen.getByRole('button', { name: 'Squash and merge' })
     fireEvent.click(approve)
     fireEvent.click(approve)
     expect(onDecide).toHaveBeenCalledTimes(1)
     expect(onDecide).toHaveBeenCalledWith('merge-1', 'approve', expect.objectContaining({ mergeMethod: 'squash' }))
     expect(screen.getByRole('button', { name: 'Merging…' })).toBeTruthy()
     settle()
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Approve and merge' })).toBeTruthy())
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Squash and merge' })).toBeTruthy())
     fireEvent.click(screen.getByRole('button', { name: 'Don’t merge' }))
     await waitFor(() => expect(onDecide).toHaveBeenCalledWith('merge-1', 'reject', undefined))
   })
 
-  it('names the missing method and writes a failing merge on the card', async () => {
+  it('names the missing method and writes a failing merge on the card with a Retry', async () => {
     const onDecide = vi.fn().mockRejectedValueOnce(new Error('Pull request is not mergeable'))
-    const open = {
-      ...merge,
-      action: { type: 'merge-pr', projectId: 'p', number: 42, title: 'Fix overflow' },
-    } as unknown as Decision
-    renderLine(open, onDecide)
-    expect((screen.getByRole('button', { name: 'Approve and merge' }) as HTMLButtonElement).disabled).toBe(true)
+    renderLine({ ...merge, action: { type: 'merge-pr', projectId: 'p', number: 42, title: 'Fix overflow' } } as unknown as Decision, onDecide)
+    expect(primary().disabled).toBe(true)
     expect(screen.getByText('Choose a merge method first.')).toBeTruthy()
     cleanup()
     renderLine(merge, onDecide)
-    fireEvent.click(screen.getByRole('button', { name: 'Approve and merge' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Squash and merge' }))
     expect((await screen.findByRole('alert')).textContent).toContain('Pull request is not mergeable')
-    expect(screen.getByRole('button', { name: 'Retry merge' })).toBeTruthy()
+  })
+
+  it('asks before merging now while checks run, and merges only on Squash now', async () => {
+    const onDecide = vi.fn(() => Promise.resolve())
+    renderLine(merge, onDecide, live({ checks: [check('build', 'pending'), check('lint', 'passing')] }))
+    expect(primary().textContent).toBe('Squash now')
+    fireEvent.click(primary())
+    expect(onDecide).not.toHaveBeenCalled()
+    const confirm = await waitFor(() => document.querySelector<HTMLElement>('[data-slot="merge-card-confirm"]')!)
+    expect(confirm.textContent).toContain('#42 isn’t ready yet')
+    expect(confirm.textContent).toContain('1 check still running')
+    fireEvent.click(confirm.querySelector('[data-slot="merge-card-merge-now"]')!)
+    expect(onDecide).toHaveBeenCalledWith('merge-1', 'approve', expect.objectContaining({ mergeMethod: 'squash' }))
+  })
+
+  it('merges anyway in one click past a failing check', () => {
+    const onDecide = vi.fn(() => Promise.resolve())
+    renderLine(merge, onDecide, live({ checks: [check('build', 'failing')] }))
+    expect(primary().textContent).toBe('Squash anyway')
+    fireEvent.click(primary())
+    expect(onDecide).toHaveBeenCalledWith('merge-1', 'approve', expect.objectContaining({ mergeMethod: 'squash' }))
+  })
+
+  it('opens Details on the row asked for, and only from the Details button', async () => {
+    renderLine(merge, undefined, live({ checks: [check('build', 'failing'), check('lint', 'passing')] }))
+    fireEvent.click(document.querySelector('[data-slot="merge-card-status"] [data-row="review"]')!)
+    expect(document.querySelector('[data-slot="merge-card-details-layer"]')).toBeNull()
+    fireEvent.click(document.querySelector<HTMLElement>('[data-slot="merge-card-details"]')!)
+    const layer = await waitFor(() => document.querySelector<HTMLElement>('[data-slot="merge-card-details-layer"]')!)
+    expect(layer.textContent).toContain('build')
+    expect(layer.textContent).toContain('lint')
+  })
+
+  it('folds only on the chevron or F, never from a text box', () => {
+    renderLine(merge)
+    fireEvent.click(document.querySelector('[data-slot="goal-reply-question"]')!)
+    expect(document.querySelector('[data-slot="merge-card-folded"]')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Hide the merge card' }))
+    expect(document.querySelector('[data-slot="merge-card-folded"]')).not.toBeNull()
+    fireEvent.keyDown(window, { key: 'f' })
+    expect(document.querySelector('[data-slot="merge-card-folded"]')).toBeNull()
+    fireEvent.keyDown(screen.getByRole('textbox'), { key: 'f' })
+    expect(document.querySelector('[data-slot="merge-card-folded"]')).toBeNull()
   })
 
   describe('the remembered merge method', () => {
-    // jsdom has no scrollIntoView; the Select calls it on open.
-    beforeEach(() => { Element.prototype.scrollIntoView = vi.fn() })
     const open = { ...merge, action: { type: 'merge-pr', projectId: 'p', number: 42, title: 'Fix overflow' } } as unknown as Decision
-    const allowing = (methods: string[], defaultMethod: string | null = methods[0] ?? null) => (client: ReturnType<typeof createQueryClient>) =>
-      client.setQueryData(['merge-card-state', 'p', 42], { available: true, mergeState: { state: 'open', mergeable: 'mergeable', methods, defaultMethod } })
-    const approve = () => screen.getByRole('button', { name: 'Approve and merge' }) as HTMLButtonElement
-    const method = () => screen.getByRole('combobox', { name: 'Merge method' }).textContent
+    const allowing = (methods: string[], defaultMethod: string | null = methods[0] ?? null) => live({ methods, defaultMethod })
 
-    it('preselects it on a card with none, so Approve and merge is enabled', () => {
+    it('preselects it on a card with none, so the merge is enabled', () => {
       localStorage.setItem('cez-last-merge-method', 'rebase')
       const onDecide = vi.fn(() => Promise.resolve())
       renderLine(open, onDecide, allowing(['merge', 'squash', 'rebase']))
-      expect(method()).toBe('Rebase and merge')
+      expect(primary().textContent).toBe('Rebase and merge')
       expect(screen.queryByText('Choose a merge method first.')).toBeNull()
-      fireEvent.click(approve())
+      fireEvent.click(primary())
       expect(onDecide).toHaveBeenCalledWith('merge-1', 'approve', expect.objectContaining({ mergeMethod: 'rebase' }))
     })
 
-    it('keeps Approve and merge disabled while the remembered method is being checked', () => {
+    it('keeps the merge disabled while the remembered method is being checked', () => {
       localStorage.setItem('cez-last-merge-method', 'rebase')
       renderLine(open)
-      expect(method()).toBe('Rebase and merge')
-      expect(approve().disabled).toBe(true)
+      expect(primary().textContent).toBe('Rebase and merge')
+      expect(primary().disabled).toBe(true)
     })
 
     it('falls back to the repository default when it disallows the remembered one, and keeps the preference', () => {
       localStorage.setItem('cez-last-merge-method', 'squash')
       const onDecide = vi.fn(() => Promise.resolve())
       renderLine(open, onDecide, allowing(['merge', 'rebase'], 'rebase'))
-      expect(method()).toBe('Rebase and merge')
-      fireEvent.click(approve())
+      expect(primary().textContent).toBe('Rebase and merge')
+      fireEvent.click(primary())
       expect(onDecide).toHaveBeenCalledWith('merge-1', 'approve', expect.objectContaining({ mergeMethod: 'rebase' }))
       expect(localStorage.getItem('cez-last-merge-method')).toBe('squash')
     })
 
-    it('remembers a method picked from the select, and merges with it', async () => {
+    it('remembers a method picked from the caret, names it on the button and merges with it', async () => {
       const fetch = vi.fn(() => new Promise<never>(() => {}))
       vi.stubGlobal('fetch', fetch)
       const onDecide = vi.fn(() => Promise.resolve())
       renderLine(merge, onDecide, allowing(['merge', 'squash', 'rebase']))
-      fireEvent.click(screen.getByRole('combobox', { name: 'Merge method' }))
-      fireEvent.click(await screen.findByRole('option', { name: 'Create a merge commit' }))
+      openMethods()
+      fireEvent.click(await screen.findByRole('menuitemradio', { name: 'Create a merge commit' }))
       expect(localStorage.getItem('cez-last-merge-method')).toBe('merge')
       expect(fetch).toHaveBeenCalledWith(expect.stringContaining('/api/v1/workspace/ui-state'), expect.objectContaining({ method: 'PUT', body: JSON.stringify({ lastMergeMethod: 'merge' }) }))
-      fireEvent.click(approve())
+      expect(primary().textContent).toBe('Merge')
+      fireEvent.click(primary())
       expect(onDecide).toHaveBeenCalledWith('merge-1', 'approve', expect.objectContaining({ mergeMethod: 'merge' }))
-      expect(localStorage.getItem('cez-last-merge-method')).toBe('merge')
     })
 
     it('does not remember a proposal’s method approved as is', () => {
       renderLine(merge)
-      fireEvent.click(approve())
+      fireEvent.click(primary())
       expect(localStorage.getItem('cez-last-merge-method')).toBeNull()
     })
   })
 
-  it('a stored refusal stays on the card with Retry; a running merge shows it is merging (#2760)', () => {
+  it('a stored refusal stays on the card with Retry merge; a running merge shows it is merging (#2760)', () => {
     renderLine({ ...merge, mergeError: { reason: 'Merge conflict: resolve the conflicts before merging.', at: '2026-12-04T08:01:00.000Z' } } as unknown as Decision)
     expect(screen.getByRole('alert').textContent).toBe('Not merged: Merge conflict: resolve the conflicts before merging.')
     expect(screen.getByRole('button', { name: 'Retry merge' })).toBeTruthy()
     cleanup()
     renderLine({ ...merge, status: 'running' } as unknown as Decision)
     expect((screen.getByRole('button', { name: 'Merging…' }) as HTMLButtonElement).disabled).toBe(true)
-    expect(document.querySelector('[data-slot="goal-merge-running"]')?.textContent).toBe('Merging on GitHub as you…')
+    expect(document.querySelector('[data-slot="merge-card-sub"]')?.textContent).toBe('Merging on GitHub as you…')
+  })
+
+  it('says Merged on a merged card, not Done', () => {
+    renderLine({ ...merge, status: 'done', result: 'Merged #42.' } as unknown as Decision)
+    expect(document.querySelector('[data-slot="merge-card-result"]')?.textContent).toBe('Merged')
   })
 
   it('GitHub’s stored refusal wins over the local error text (#2763)', async () => {
     const onDecide = vi.fn().mockRejectedValueOnce(new Error('Blocked: review required.'))
     const { rerender } = renderLine(merge, onDecide)
-    fireEvent.click(screen.getByRole('button', { name: 'Approve and merge' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Squash and merge' }))
     expect((await screen.findByRole('alert')).textContent).toBe('Not merged: Blocked: review required.')
     rerender({ ...merge, mergeError: { reason: 'Blocked: review required; check failing: build.', at: '2026-12-04T08:01:00.000Z' } } as unknown as Decision)
     expect(screen.getByRole('alert').textContent).toBe('Not merged: Blocked: review required; check failing: build.')
@@ -929,40 +1018,191 @@ describe('merge proposal card (#2616 item-168879)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Don’t merge' }))
     expect((await screen.findByRole('alert')).textContent).toBe('Couldn’t close the card: network down')
     expect(screen.queryByRole('button', { name: 'Retry merge' })).toBeNull()
-    expect(screen.getByRole('button', { name: 'Approve and merge' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Squash and merge' })).toBeTruthy()
   })
 
   it('a merge already running in another tab is not shown as a refusal', async () => {
     const onDecide = vi.fn().mockRejectedValueOnce(new Error('this action is already running'))
     renderLine(merge, onDecide)
-    fireEvent.click(screen.getByRole('button', { name: 'Approve and merge' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Squash and merge' }))
     await waitFor(() => expect(onDecide).toHaveBeenCalled())
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Approve and merge' })).toBeTruthy())
-    expect(document.querySelector('[data-slot="goal-merge-error"]')).toBeNull()
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Squash and merge' })).toBeTruthy())
+    expect(screen.queryByRole('alert')).toBeNull()
   })
 
-  it('a running merge says how many cards wait behind it and keeps ‹ › to reach them (#2763)', () => {
-    const client = createQueryClient()
-    const onNext = vi.fn()
-    render(
-      <QueryClientProvider client={client}>
-        <MemoryRouter>
-          <GoalScopeContext.Provider value={{ workspaceId: 'ws', goalId: 'g1' }}>
-            <GoalReplyLine decision={{ ...merge, status: 'running' } as unknown as Decision} position={1} total={2} waiting={2} movable tasks={[]} ownerId="ws" onDecide={vi.fn()} onAnswerSplit={vi.fn()} onAnswerAsk={vi.fn()} onSend={vi.fn()} onPrev={vi.fn()} onNext={onNext} />
-          </GoalScopeContext.Provider>
-        </MemoryRouter>
-      </QueryClientProvider>,
-    )
-    expect(document.body.textContent).toContain('2 more waiting')
-    expect(document.body.textContent).not.toContain('1 of 2')
-    fireEvent.click(screen.getByRole('button', { name: /next/i }))
-    expect(onNext).toHaveBeenCalled()
+  describe('a queue of cards', () => {
+    const stack = (count: number) => Array.from({ length: count }, (_, index) => ({ id: `merge-${index + 1}`, kind: 'merge' as const, projectId: 'p', number: 41 + index, title: `Change ${index + 1}` }))
+    const renderQueue = (count: number, decision: Decision = merge) => {
+      const onPrev = vi.fn()
+      const onNext = vi.fn()
+      const onJump = vi.fn()
+      render(
+        <QueryClientProvider client={createQueryClient()}>
+          <MemoryRouter>
+            <GoalScopeContext.Provider value={{ workspaceId: 'ws', goalId: 'g1' }}>
+              <GoalReplyLine decision={decision} position={2} total={count} stack={stack(count)} tasks={[]} ownerId="ws" onDecide={vi.fn()} onAnswerSplit={vi.fn()} onAnswerAsk={vi.fn()} onSend={vi.fn()} onPrev={onPrev} onNext={onNext} onJump={onJump} />
+            </GoalScopeContext.Provider>
+          </MemoryRouter>
+        </QueryClientProvider>,
+      )
+      return { onPrev, onNext, onJump }
+    }
+
+    it('steps with ‹ › and the arrow keys, and jumps from a dot', () => {
+      const { onPrev, onNext, onJump } = renderQueue(3)
+      expect(document.querySelector('[data-slot="merge-card-stepper"]')?.textContent).toContain('2 of 3')
+      fireEvent.click(screen.getByRole('button', { name: 'Next card (→)' }))
+      expect(onNext).toHaveBeenCalledTimes(1)
+      fireEvent.keyDown(document.querySelector('[data-slot="goal-reply"]')!, { key: 'ArrowLeft' })
+      expect(onPrev).toHaveBeenCalled()
+      const dots = document.querySelectorAll<HTMLElement>('[data-slot="merge-card-dot"]')
+      expect(dots).toHaveLength(3)
+      fireEvent.click(dots[2]!)
+      expect(onJump).toHaveBeenCalledWith('merge-3')
+    })
+
+    it('trades the dots for a grouped list past seven cards', async () => {
+      const { onJump } = renderQueue(50)
+      expect(document.querySelectorAll('[data-slot="merge-card-dot"]')).toHaveLength(0)
+      fireEvent.click(screen.getByRole('button', { name: 'All 50 waiting cards' }))
+      fireEvent.click(await screen.findByRole('button', { name: /Change 40/ }))
+      expect(onJump).toHaveBeenCalledWith('merge-40')
+    })
+
+    it('keeps ‹ › on a running merge', () => {
+      const { onNext } = renderQueue(2, { ...merge, status: 'running' } as unknown as Decision)
+      fireEvent.click(screen.getByRole('button', { name: 'Next card (→)' }))
+      expect(onNext).toHaveBeenCalled()
+    })
+  })
+
+  describe('the free composer under the card', () => {
+    const renderWithChat = () => {
+      const onSend = vi.fn(() => Promise.resolve())
+      const onChat = vi.fn(() => Promise.resolve())
+      render(
+        <QueryClientProvider client={createQueryClient()}>
+          <MemoryRouter>
+            <GoalScopeContext.Provider value={{ workspaceId: 'ws', goalId: 'g1' }}>
+              <GoalReplyLine decision={merge} position={1} total={1} tasks={[]} ownerId="ws" onDecide={vi.fn()} onAnswerSplit={vi.fn()} onAnswerAsk={vi.fn()} onSend={onSend} onChat={onChat} />
+            </GoalScopeContext.Provider>
+          </MemoryRouter>
+        </QueryClientProvider>,
+      )
+      return { onSend, onChat }
+    }
+    const type = (text: string) => {
+      const box = screen.getByRole('textbox')
+      fireEvent.change(box, { target: { value: text } })
+      fireEvent.keyDown(box, { key: 'Enter' })
+    }
+
+    it('sends to the goal chat and leaves the card as it is', async () => {
+      const { onSend, onChat } = renderWithChat()
+      expect(screen.getByRole('textbox', { name: 'Message the goal' })).toBeTruthy()
+      expect(document.querySelector('[data-slot="merge-card-route"]')?.textContent).toContain('To the goal chat')
+      type('unrelated: bump the docs')
+      await waitFor(() => expect(onChat).toHaveBeenCalledWith('unrelated: bump the docs', []))
+      expect(onSend).not.toHaveBeenCalled()
+    })
+
+    it('replies about the merge only in Reply mode, and Esc leaves it', async () => {
+      const { onSend, onChat } = renderWithChat()
+      fireEvent.click(screen.getByRole('button', { name: 'Reply' }))
+      expect(document.querySelector('[data-slot="merge-card-replying"]')?.textContent).toContain('Replying about #42')
+      fireEvent.keyDown(screen.getByRole('textbox', { name: 'Reply about #42' }), { key: 'Escape' })
+      expect(document.querySelector('[data-slot="merge-card-replying"]')).toBeNull()
+      fireEvent.click(document.querySelector<HTMLElement>('[data-slot="merge-card-reply-link"]')!)
+      type('rebase on main first')
+      await waitFor(() => expect(onSend).toHaveBeenCalledWith('rebase on main first', []))
+      expect(onChat).not.toHaveBeenCalled()
+      await waitFor(() => expect(document.querySelector('[data-slot="merge-card-replying"]')).toBeNull())
+    })
+
+    describe('across a queue', () => {
+      const second = { ...merge, id: 'merge-2', action: { ...(merge as { action: object }).action, number: 43, title: 'Second change' } } as unknown as Decision
+      const stack = [merge, second].map((entry, index) => ({ id: entry.id, kind: 'merge' as const, projectId: 'p', number: 42 + index, title: 'x' }))
+      const line = (decision: Decision) => (
+        <GoalReplyLine decision={decision} position={decision.id === 'merge-1' ? 1 : 2} total={2} stack={stack} tasks={[]} ownerId="ws" onDecide={vi.fn()} onAnswerSplit={vi.fn()} onAnswerAsk={vi.fn()} onSend={vi.fn()} onChat={vi.fn()}
+          onPrev={vi.fn()} onNext={vi.fn()} onJump={vi.fn()} draftKey="queue-chat" replyDraftKey={`queue-reply:${decision.id}`} />
+      )
+      const renderQueue = () => {
+        const client = createQueryClient()
+        const tree = (decision: Decision) => <QueryClientProvider client={client}><MemoryRouter><GoalScopeContext.Provider value={{ workspaceId: 'ws', goalId: 'g1' }}>{line(decision)}</GoalScopeContext.Provider></MemoryRouter></QueryClientProvider>
+        const { rerender } = render(tree(merge))
+        return (decision: Decision) => rerender(tree(decision))
+      }
+      beforeEach(() => localStorage.clear())
+
+      it('keeps the composer, its words and its focus when the next card takes the place', () => {
+        const show = renderQueue()
+        const box = screen.getByRole<HTMLTextAreaElement>('textbox')
+        box.focus()
+        fireEvent.change(box, { target: { value: 'something else' } })
+        show(second)
+        expect(screen.getByRole('textbox')).toBe(box)
+        expect(box.value).toBe('something else')
+        expect(document.activeElement).toBe(box)
+        expect(document.querySelector('[data-slot="merge-card-position"]')?.textContent).toBe('Card 2 of 2: #43')
+      })
+
+      it('never carries Reply mode, or its words, onto another merge', () => {
+        const show = renderQueue()
+        fireEvent.click(screen.getByRole('button', { name: 'Reply' }))
+        fireEvent.change(screen.getByRole('textbox', { name: 'Reply about #42' }), { target: { value: 'rename it' } })
+        show(second)
+        expect(screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Message the goal' }).value).toBe('')
+        show(merge)
+        expect(screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Reply about #42' }).value).toBe('rename it')
+      })
+
+      it('steps folded at one height, and hands the keyboard to the same arrow, never to Merge', () => {
+        const show = renderQueue()
+        const chevron = screen.getByRole('button', { name: 'Hide the merge card' })
+        chevron.focus()
+        fireEvent.click(chevron)
+        expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Show the merge card' }))
+        screen.getByRole('button', { name: 'Next card (→)' }).focus()
+        show(second)
+        expect(document.querySelector('[data-slot="merge-card-folded"]')?.textContent).toContain('Second change')
+        // Kept for the next visit too.
+        expect(localStorage.getItem('cez-goal-question-folded:merge-2')).toBe('1')
+        expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Next card (→)' }))
+        screen.getByRole('button', { name: 'Squash and merge' }).focus()
+        show(merge)
+        expect((document.activeElement as HTMLElement).dataset.decision).toBe('merge-1')
+      })
+    })
+
+    it('takes the words typed as a message along into the reply', () => {
+      render(
+        <QueryClientProvider client={createQueryClient()}><MemoryRouter><GoalScopeContext.Provider value={{ workspaceId: 'ws', goalId: 'g1' }}>
+          <GoalReplyLine decision={merge} position={1} total={1} tasks={[]} ownerId="ws" onDecide={vi.fn()} onAnswerSplit={vi.fn()} onAnswerAsk={vi.fn()} onSend={vi.fn()} onChat={vi.fn()} draftKey="carry-chat" replyDraftKey="carry-reply" />
+        </GoalScopeContext.Provider></MemoryRouter></QueryClientProvider>,
+      )
+      fireEvent.change(screen.getByRole('textbox'), { target: { value: 'split the last commit' } })
+      fireEvent.click(document.querySelector<HTMLElement>('[data-slot="merge-card-reply-link"]')!)
+      const box = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Reply about #42' })
+      expect(box.value).toBe('split the last commit')
+      expect(document.activeElement).toBe(box)
+    })
   })
 
   it('a running merge keeps its card in the reply line', () => {
     const tasks = [{ projectId: 'p', runId: 'r1', prNumber: 42 }] as unknown as Parameters<typeof selectGoalDecisions>[0]
     expect(selectGoalDecisions(tasks, [], [{ ...merge, status: 'running' } as never], 'card').map((decision) => decision.id)).toEqual(['merge-1'])
     expect(selectGoalDecisions(tasks, [], [{ ...merge, status: 'done' } as never], 'card')).toEqual([])
+  })
+
+  it('docks a merge card filed under this goal by Propose merge, and leaves one filed under another goal', () => {
+    // A PR none of this goal's tasks own: only the card's goal decides where it docks.
+    const filed = { ...merge, action: { ...(merge as { action: object }).action, goalId: 'g-here' } }
+    const docked = selectGoalDecisions([], [], [filed as never], 'card', 'g-here')
+    expect(docked.map((decision) => decision.id)).toEqual(['merge-1'])
+    expect(selectGoalDecisions([], [], [filed as never], 'card', 'g-elsewhere')).toEqual([])
+    renderLine(docked[0]!)
+    expect(screen.getByRole('button', { name: 'Squash and merge' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Don’t merge' })).toBeTruthy()
   })
 })
 

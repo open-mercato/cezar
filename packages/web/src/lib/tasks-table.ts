@@ -1,3 +1,4 @@
+import { issueUrl } from '@open-mercato/cezar-api-client'
 import type {
   ProcessUsage,
   ReferenceStatus,
@@ -232,7 +233,7 @@ export function taskIssueUrl(run: TaskReferenceInput, repoBase?: string): string
   // matching candidate is deliberately not promoted — a coincidental `#4143` in an unrelated repo
   // would just be a different wrong link. No chip beats a wrong chip.
   if (namesNumberElsewhere(run.referencedIssueCandidates, number, repoBase)) return undefined
-  return `${repoBase}/issues/${number}`
+  return issueUrl(repoBase, number)
 }
 
 /** True when a discovered candidate URL carries `number` under a repository other than `repoBase`

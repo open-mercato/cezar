@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { managerKeys } from '@/api/managers'
 import { workspaceQueryKeys } from '@/api/queries'
-import { resetDismissals } from '@/api/questions'
+import { questionKeys, resetDismissals } from '@/api/questions'
 import { supersededAskIds, type ManagerMessage } from '@open-mercato/cezar-api-client'
 
 import { previewFingerprint, writeRereviewMark } from '@/routes/task-thread/publish-revise'
@@ -285,6 +285,20 @@ describe('ManagerMessageRow', () => {
       expect(closed.textContent).toContain(detail)
       expect(document.querySelector('[data-slot="manager-ask"][data-resolved="false"]')).toBeNull()
     })
+
+    it('keeps the manager card open when a current task question links it despite older closure data', () => {
+      const row = assistantMessage(2, { ask });
+      const manager = { kind: 'manager', managerId: 'global', name: 'Global Manager' };
+      const key = `m:global:${row.id}`;
+      renderMessage(row, vi.fn(), undefined, false, false, (client) => {
+        client.setQueryData(questionKeys.all, {
+          open: [{ key: 'r:paper:press:new', linked: { key, source: manager } }],
+          closed: [{ key, closed: { reason: 'dismissed', at: row.at } }],
+        });
+      });
+      expect(screen.getByRole('button', { name: 'Tauri' })).toBeTruthy();
+      expect(screen.queryByText('Closed: dismissed by you')).toBeNull();
+    });
 
     it('says a card answered in its task, with the answer and a way to the task', () => {
       renderMessage(assistantMessage(2, { ask, askClosed: { reason: 'answered', at: new Date().toISOString(), answeredIn: 'task:alpha/run-1', answer: 'Shell: Tauri' } }))
@@ -639,7 +653,8 @@ describe('ManagerMessageRow', () => {
       client.setQueryData(workspaceQueryKeys.runsIndex, {
         runs: [{ projectId: 'alpha', id: 'run-1', title: 'Bump react', status: 'review', archived: false, createdAt: '2026-10-31T09:00:00Z', workflow: 'quick-task', lastActivityAt: '2026-10-31T09:00:00Z', pullRequestUrl: 'https://github.com/o/alpha/pull/2897' }],
       })
-      await waitFor(() => expect(document.querySelector('[data-slot="manager-action"] [data-slot="decision-sources"] [data-slot="pr-chip"]')?.getAttribute('href'))
+      fireEvent.click(document.querySelector<HTMLElement>('[data-slot="manager-action"] [data-slot="merge-card-details"]')!)
+      await waitFor(() => expect(document.querySelector('[data-slot="merge-card-details-layer"] [data-slot="decision-sources"] [data-slot="pr-chip"]')?.getAttribute('href'))
         .toBe('https://github.com/o/alpha/pull/2897'))
     })
 
@@ -650,7 +665,9 @@ describe('ManagerMessageRow', () => {
 
     it('paints references in an approval reason', () => {
       renderMessage(actionMessage(206, { reason: 'Green after [[pr:alpha/2897]] landed.' }), vi.fn(), projects)
-      const reason = [...document.querySelectorAll('[data-slot="manager-action"] p')].find((p) => p.textContent?.startsWith('Green after'))!
+      expect(document.querySelector('[data-slot="merge-card-sub"]')?.textContent).toBe('Green after #2897 landed.')
+      fireEvent.click(document.querySelector<HTMLElement>('[data-slot="merge-card-details"]')!)
+      const reason = [...document.querySelectorAll('[data-slot="merge-card-details-layer"] p')].find((p) => p.textContent?.startsWith('Green after'))!
       expect(reason.querySelector('[data-slot="pr-chip"]')?.getAttribute('href')).toBe('https://github.com/o/alpha/pull/2897')
       expect(reason.textContent).not.toContain('[[')
     })
@@ -745,6 +762,27 @@ describe('ManagerMessageRow', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Don’t resume' }))
     await waitFor(() => expect(fetchMock).toHaveBeenCalled())
     expect(String(fetchMock.mock.calls.at(-1)![0])).toMatch(/\/workspace\/managers\/global\/stop$/)
+  })
+
+  it('lists every exhausted account and links straight to the account picker', () => {
+    const first = '2026-11-10T15:11:00.000Z'
+    const second = '2026-11-10T16:41:00.000Z'
+    renderMessage(assistantMessage(2, {
+      text: '',
+      resumeAt: first,
+      usageLimit: {
+        accounts: [
+          { agent: { slot: 0, runner: 'claude', profileId: 'one', label: 'First account' }, reason: 'usage-limit', resetAt: first },
+          { agent: { slot: 1, runner: 'codex', profileId: 'two', label: 'Second account' }, reason: 'usage-limit', resetAt: second },
+        ],
+      },
+    }))
+    const notice = screen.getByRole('complementary', { name: 'Manager agent usage limit' })
+    expect(notice.textContent).toContain('All manager agent accounts are out of limits.')
+    expect(notice.textContent).toContain('Your message is queued.')
+    expect(notice.textContent).toContain('codex · Second account')
+    expect(Array.from(notice.querySelectorAll('time'), (time) => time.dateTime)).toEqual([first, first, second])
+    expect(screen.getByRole('link', { name: 'Choose an agent account' }).getAttribute('href')).toContain('/settings?agent=pick#agent')
   })
 
   it('says a stopped or failed chat turn as a line', () => {

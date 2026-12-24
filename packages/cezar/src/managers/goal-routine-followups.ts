@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { deriveTaskState, type GoalRoutineItem, type ManagerMessage, type RoutineFollowUp } from '@open-mercato/cezar-contract';
+import { CHANGE_PATH, changeUrlNumber, deriveTaskState, isOffPark, type GoalRoutineItem, type ManagerMessage, type RoutineFollowUp } from '@open-mercato/cezar-contract';
 import { answeredPark } from '../runs/task-asks.ts';
 import type { MatchedRoutineRun } from './goal-routine-checklist.ts';
 
@@ -22,9 +22,12 @@ export type FollowUpQuestionState = {
 };
 type Dismissal = { prs: ReadonlySet<number>; at: number };
 
+const NAMED_PR = new RegExp(String.raw`\[\[pr:[^\]/]+\/(\d+)\]\]|${CHANGE_PATH}(\d+)|#(\d+)\b`, 'g');
+const WORK_PR = new RegExp(String.raw`\[\[pr:[^\]/]+\/(\d+)\]\]|${CHANGE_PATH}(\d+)|\b(?:PR|pull request)\s*#?(\d+)\b`, 'gi');
+
 /** PR numbers a card's question names: `[[pr:owner/N]]`, a pull URL or `#N`. */
 function namedPrs(text: string): Set<number> {
-  return new Set([...text.matchAll(/\[\[pr:[^\]/]+\/(\d+)\]\]|\/pull\/(\d+)|#(\d+)\b/g)]
+  return new Set([...text.matchAll(NAMED_PR)]
     .map((match) => Number(match[1] ?? match[2] ?? match[3])));
 }
 
@@ -45,16 +48,11 @@ export function dismissedPrs(questions: readonly { header?: string; question: st
   return out;
 }
 
-function prNumberOf(url: string | undefined): number | undefined {
-  const match = url ? /\/pull\/(\d+)/.exec(url) : null;
-  return match ? Number(match[1]) : undefined;
-}
-
 /** A parked run's reply row names what it waits on, never just "the routine task" (item-226b11). */
 function replyTitle(run: Match['run'], subject: Match['subject']): string {
   const asked = run.attentionRequest?.questions[0]?.question.trim();
   if (asked && !run.asks?.some((ask) => ask.requestId === run.attentionRequest!.requestId && ask.closed)) return asked.slice(0, 200);
-  const number = subject?.kind === 'pr' ? subject.number : run.prNumber ?? prNumberOf(run.referencedPullRequestUrl);
+  const number = subject?.kind === 'pr' ? subject.number : run.prNumber ?? changeUrlNumber(run.referencedPullRequestUrl);
   if (number !== undefined) return `Reply to the task on PR ${number}`;
   if (subject?.kind === 'issue') return `Reply to the task on ${subject.label}`;
   return `Reply to the task “${(run.title ?? run.task ?? 'routine task').trim().slice(0, 120)}”`;
@@ -68,9 +66,9 @@ function itemId(routineId: string | undefined, ...parts: string[]) {
  * A bare `#N` may be an issue, so only `PR N` / `pull request #N`, `[[pr:…]]`, `/pull/N` and the url count. */
 function workSignature(routine: string, entry: Extract<RoutineFollowUp, { state: 'action' }>): string | undefined {
   if (entry.snapshot) return undefined;
-  const numbers = new Set([...entry.title.matchAll(/\[\[pr:[^\]/]+\/(\d+)\]\]|\/pull\/(\d+)|\b(?:PR|pull request)\s*#?(\d+)\b/gi)]
+  const numbers = new Set([...entry.title.matchAll(WORK_PR)]
     .map((match) => Number(match[1] ?? match[2] ?? match[3])));
-  const url = prNumberOf(entry.url);
+  const url = changeUrlNumber(entry.url);
   if (url !== undefined) numbers.add(url);
   const verb = /^\s*([a-z]+)/i.exec(entry.title)?.[1]?.toLowerCase();
   return numbers.size && verb ? JSON.stringify([routine, verb, [...numbers].sort((a, b) => a - b)]) : undefined;
@@ -225,7 +223,8 @@ export function projectRoutineFollowUps(
       });
     }
     const waiting = run.awaitingAnswerSince ?? (run.askParked ? run.waitingSince : undefined);
-    if (waiting && !answeredPark(run) && state === 'waiting_on_you' && !run.archived && !prEnded && !run.asks?.some((ask) => !ask.closed)) {
+    // A routine reply row keeps its own read: a turn-end park reads `done` as a task (`isOffPark`).
+    if (waiting && !answeredPark(run) && (state === 'waiting_on_you' || (state === 'done' && isOffPark(run))) && !run.archived && !prEnded && !run.asks?.some((ask) => !ask.closed)) {
       const id = itemId(routineId, 'task-reply', runKey);
       add(requestedAt, waiting, runKey, { ...origin, id, title: replyTitle(run, subject), state: 'awaiting-you', decision: { kind: 'task-reply' } });
     }
@@ -251,7 +250,7 @@ export function projectRoutineFollowUps(
   for (const [id, item] of items) {
     const declared = declaredAt.get(id);
     if (!declared || item.state === 'done') continue;
-    const number = prNumberOf(declared.url);
+    const number = changeUrlNumber(declared.url);
     const resolved = declared.keys.map((key) => questions.resolvedKeys?.get(key)).filter((at): at is string => at !== undefined).sort().at(-1);
     const settledAt = declared.url && questions.urlEnded?.(declared.url) ? item.doneAt ?? new Date(declared.at).toISOString()
       : resolved && Date.parse(resolved) >= declared.at ? resolved

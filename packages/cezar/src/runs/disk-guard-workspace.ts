@@ -11,7 +11,7 @@ interface BootProject {
   id: string;
   root: string;
   store: RunStore;
-  manager: { isActive(runId: string): boolean; lifecycle?: GuardProject['lifecycle'] };
+  manager: { isActive(runId: string): boolean; lifecycle?: GuardProject['lifecycle']; retryLowDiskRefused?: () => Promise<number> };
 }
 
 function sameRoot(a: string, b: string): boolean {
@@ -37,6 +37,7 @@ export function workspaceDiskGuardDeps(opts: {
     store,
     isLive: (runId) => manager.isActive(runId),
     ...(manager.lifecycle ? { lifecycle: manager.lifecycle } : {}),
+    ...(manager.retryLowDiskRefused ? { retryLowDiskRefused: () => manager.retryLowDiskRefused!() } : {}),
   });
   return {
     roots: async () => {
@@ -53,6 +54,10 @@ export function workspaceDiskGuardDeps(opts: {
       const ctx = contexts.peek(id);
       return ctx ? project(ctx.id, ctx.root, ctx.store, ctx.manager) : undefined;
     },
-    thresholds: async () => (await loadConfig()).resources.diskGuard,
+    thresholds: async () => {
+      const { diskGuard, autoReclaimOnLowDisk } = (await loadConfig()).resources;
+      return { ...diskGuard, lowDiskFloor: autoReclaimOnLowDisk };
+    },
+    autoReclaim: async () => (await loadConfig()).resources.autoReclaimOnLowDisk,
   };
 }

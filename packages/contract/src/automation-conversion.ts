@@ -71,12 +71,18 @@ export const automationConversionScriptFileRefSchema = z.object({
 });
 export type AutomationConversionScriptFileRef = z.infer<typeof automationConversionScriptFileRefSchema>;
 
+/** A converter script under this folder moves into the scripts store on apply instead of landing. */
+export const CONVERTER_STORE_SCRIPT_DIR = '.ai/cezar/scripts/';
+
 export const automationConversionScriptFileStatusSchema = z.object({
   path: z.string(),
   branch: z.string(),
   content: z.string().optional(),
   sha256: z.string().optional(),
+  /** Ready for Apply: on main, or (with `movesToStore`) in the converter's worktree or branch. */
   landed: z.boolean(),
+  /** Apply moves it into the scripts store (spec #3043), so it never has to land on main. */
+  movesToStore: z.literal(true).optional(),
   prNumber: z.number().int().positive().optional(),
   prUrl: z.string().optional(),
 });
@@ -191,6 +197,8 @@ export const automationCostSummarySchema = z.object({
   /** With `agentRunsSampled: 0`: agent runs exist, but every one predates the script. */
   agentRunsBeforeScript: z.literal(true).optional(),
   perWeek: z.number().min(0),
+  /** Rounds in the last 7 days, the window `tokensThisWeek` covers. */
+  runsThisWeek: z.number().int().min(0).optional(),
   signal: automationSavingsSignalSchema.nullable(),
   trend: z.object({
     weeks: z.array(automationTokenTrendPointSchema),
@@ -242,6 +250,33 @@ export const automationConvertStartResponseSchema = z.object({
 });
 export type AutomationConvertStartResponse = z.infer<typeof automationConvertStartResponseSchema>;
 
+/** One side of a job-versus-routine comparison: a 7-day window, every round counted (quiet checks at 0). */
+export const automationCostWindowSchema = z.object({
+  tokens: z.number().int().min(0),
+  runs: z.number().int().min(0),
+  /** `tokens / runs`, 0 without runs. */
+  tokensPerRun: z.number().int().min(0),
+  /** Where the window starts: 7 days before its end, or later when the routine is younger. */
+  from: z.string(),
+  to: z.string(),
+  /** Part of the figure is unknown (turns recorded before turns kept tokens). */
+  estimated: z.literal(true).optional(),
+});
+export type AutomationCostWindow = z.infer<typeof automationCostWindowSchema>;
+
+/** A script routine that replaced a manager job, beside that job: the same units on both sides. */
+export const automationCostComparisonSchema = z.object({
+  job: z.object({ managerId: z.string(), jobId: z.string() }),
+  routine: z.object({ projectId: z.string(), automationId: z.string() }),
+  /** When the routine took over. */
+  since: z.string(),
+  /** The job's agent runs in the 7 days before the routine took over, or the 7 days to its last run before that. */
+  agent: automationCostWindowSchema,
+  /** The routine's runs in the last 7 days, or since it took over when that is shorter. */
+  script: automationCostWindowSchema,
+});
+export type AutomationCostComparison = z.infer<typeof automationCostComparisonSchema>;
+
 export const automationProposalResponseSchema = z.object({
   proposal: automationConversionProposalSchema.nullable(),
   analysing: z.object({
@@ -280,6 +315,8 @@ export const automationProposalResponseSchema = z.object({
     tokensPerRun: z.number().int().min(0),
     estimated: z.literal(true).optional(),
   }).optional(),
+  /** Set on a replaced job and on the routine that replaced it, while that replacement stands. */
+  comparison: automationCostComparisonSchema.optional(),
   scriptFilesStatus: z.array(automationConversionScriptFileStatusSchema),
   cost: automationCostSummarySchema,
   conversion: automationConversionRecordSchema.nullable(),

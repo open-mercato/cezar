@@ -5,6 +5,7 @@
  * heuristic title and cross-checks the namer's structured output (the regex wins
  * every disagreement).
  */
+import { CHANGE_PATH, ISSUE_PATH } from '@open-mercato/cezar-contract';
 
 export interface TaskRefs {
   prNumber?: number;
@@ -25,6 +26,10 @@ function num(raw: string | undefined): number | undefined {
 /** Past this, a run of URL characters is a pasted blob. The URL patterns are quadratic on one. */
 const MAX_URL_RUN = 512;
 
+const REPO_LINK = String.raw`(?:https?:\/\/)?[\w-]+(?:\.[\w-]+)+(?::\d+)?\/[\w.-]+\/[\w.-]+`;
+const CHANGE_LINK = new RegExp(String.raw`${REPO_LINK}${CHANGE_PATH}(\d+)`, 'i');
+const ISSUE_LINK = new RegExp(String.raw`${REPO_LINK}${ISSUE_PATH}(\d+)`, 'i');
+
 /** The URL patterns only span these characters, so no match crosses a run. */
 function urlNumber(text: string, pattern: RegExp): string | undefined {
   for (const [run] of text.matchAll(/[\w.:/-]+/g)) {
@@ -41,8 +46,8 @@ export function extractTaskRefs(task: string): TaskRefs {
   const text = task ?? '';
 
   // 1. Explicit URLs — the strongest signal.
-  refs.prNumber = num(urlNumber(text, /(?:https?:\/\/)?[\w-]+(?:\.[\w-]+)+(?::\d+)?\/[\w.-]+\/[\w.-]+\/pull\/(\d+)/i));
-  refs.issueNumber = num(urlNumber(text, /(?:https?:\/\/)?[\w-]+(?:\.[\w-]+)+(?::\d+)?\/[\w.-]+\/[\w.-]+\/issues\/(\d+)/i));
+  refs.prNumber = num(urlNumber(text, CHANGE_LINK));
+  refs.issueNumber = num(urlNumber(text, ISSUE_LINK));
 
   // 2. Worded references — covers the GitHub-tab templates verbatim
   //    ("Address GitHub pull request #N", "Fix GitHub issue #N") and free text

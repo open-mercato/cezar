@@ -25,6 +25,7 @@ import {
 } from '../automations/prepare.ts';
 import { AutomationConversionStore } from '../automations/conversion-store.ts';
 import type { AutomationDefinition } from '../automations/types.ts';
+import { scriptOutputPath } from '../automations/task-template.ts';
 import { copyPrepareState, preparePreviewState, type PrepareLifecycle } from '../automations/prepare-lifecycle.ts';
 import type { ProjectContext } from './project-context.ts';
 import { jsonZodValidator } from './validators.ts';
@@ -35,7 +36,8 @@ const PREPARE_TRY_TIMEOUT_SEC = 300;
 /** The prompt "Try it" shows: the template filled as a scheduled run would fill it. */
 function tryPrompt(template: string, context: Parameters<typeof preparePrompt>[1], project: string, automation: string, now: string): string {
   const values: Record<string, string> = { date: now.slice(0, 10), time: now.slice(11, 16), project, automation };
-  return preparePrompt(template, context, (key, whole) => values[key] ?? whole);
+  // A real launch saves a shortened output whole; the preview names where, without writing it.
+  return preparePrompt(template, context, (key, whole) => values[key] ?? whole, () => scriptOutputPath('.ai/cezar', '<launch>'));
 }
 
 /** Prepare scripts (spec 2026-12-15-automation-prepare-scripts § Safety). */
@@ -44,18 +46,16 @@ export const SCRIPT_REMOTE_REFUSAL = 'Prepare scripts run commands on this compu
 export const AGENT_HEADER = 'x-cez-agent';
 export const fromAgent = (value: string | undefined) => Boolean(value?.trim());
 
-/** Project scope and the automations gate are mounted ahead of this family in server.ts. */
-export function prepareAutomationRoutes(
-  scriptWritesAllowed: () => boolean,
+export type TryAnswer = { status: 200; body: PrepareTryResponse } | { status: 400 | 404 | 409; body: { error: string } };
+
+/** Runs a prepare command once and judges it; launches nothing. `place` overrides where it runs,
+ *  `scriptsDir` the store the command sees (a draft or an older version), `signal` stops it. */
+export function createPrepareTrier(
   scriptBaseRef: (project: ProjectContext) => Promise<string>,
   lifecycle: PrepareLifecycle,
-  /** Another covered project's context, for a routine across projects (spec 2026-12-16 § 5). */
-  otherProject: (projectId: string) => Promise<ProjectContext | undefined> = async () => undefined,
   apiUrl?: () => string | undefined,
 ) {
-  type TryAnswer = { status: 200; body: PrepareTryResponse } | { status: 400 | 404 | 409; body: { error: string } };
-  /** Runs a prepare command once and judges it; launches nothing. `place` overrides where it runs. */
-  const tryPrepare = async (options: {
+  return async (options: {
     project: ProjectContext;
     prepare: PrepareTryInput['prepare'];
     definition?: AutomationDefinition;
@@ -66,6 +66,8 @@ export function prepareAutomationRoutes(
     replay?: boolean;
     requestUrl: string;
     place?: () => Promise<{ dir: string; cleanup: () => Promise<void> }>;
+    scriptsDir?: string;
+    signal?: AbortSignal;
   }): Promise<TryAnswer> => {
     const { project, prepare, definition, prompt, occurrenceAt, lastRunAt, lastWorkAt, replay } = options;
     const store = project.automationStore;
@@ -77,7 +79,8 @@ export function prepareAutomationRoutes(
     const lease = definition ? store.acquirePrepareLease(id, { occurrenceAt: now, trigger: 'manual', preview: true }) : undefined;
     if (definition && !lease) return { status: 409, body: { error: 'A script is already preparing for this automation. Try again when it finishes.' } };
     const timeoutSec = Math.min(prepare.timeoutSec ?? PREPARE_TIMEOUT_DEFAULT_SEC, PREPARE_TRY_TIMEOUT_SEC);
-    return lifecycle.run(store, definition, async (signal): Promise<TryAnswer> => {
+    return lifecycle.run(store, definition, async (lifecycleSignal): Promise<TryAnswer> => {
+      const signal = options.signal ? AbortSignal.any([lifecycleSignal, options.signal]) : lifecycleSignal;
       let place: { dir: string; cleanup: () => Promise<void> } | undefined;
       let scratch: Awaited<ReturnType<typeof preparePreviewState>> | undefined;
       try {
@@ -102,6 +105,7 @@ export function prepareAutomationRoutes(
             projectId: project.id,
             ...(resolvedApiUrl ? { apiUrl: resolvedApiUrl } : {}),
             ...(replay ? { replay: true } : {}),
+            ...(options.scriptsDir ? { scriptsDir: options.scriptsDir } : {}),
           }),
         });
         signal.throwIfAborted();
@@ -125,6 +129,18 @@ export function prepareAutomationRoutes(
       }
     }).finally(() => lease?.release());
   };
+}
+
+/** Project scope and the automations gate are mounted ahead of this family in server.ts. */
+export function prepareAutomationRoutes(
+  scriptWritesAllowed: () => boolean,
+  scriptBaseRef: (project: ProjectContext) => Promise<string>,
+  lifecycle: PrepareLifecycle,
+  /** Another covered project's context, for a routine across projects (spec 2026-12-16 § 5). */
+  otherProject: (projectId: string) => Promise<ProjectContext | undefined> = async () => undefined,
+  apiUrl?: () => string | undefined,
+) {
+  const tryPrepare = createPrepareTrier(scriptBaseRef, lifecycle, apiUrl);
 
   /** A proposal's script, the files it runs, and where a try runs it: the routine's own checkout when
    *  every file it names is there, else a temporary checkout of the converter's branch. */
@@ -243,7 +259,8 @@ export function prepareAutomationRoutes(
         const prepare = automation.prepare;
         const ref = prepare?.cwd === 'worktree' ? await scriptBaseRef(project) : undefined;
         const files = prepare ? await prepareFilesNow(prepare, project.root, ref) : [];
-        const others = prepare ? (automation.projects ?? []).filter((id) => id !== project.id) : [];
+        // A one-run routine's script runs only here: its other repos have no files to review.
+        const others = prepare && prepare.runsIn !== 'once' ? (automation.projects ?? []).filter((id) => id !== project.id) : [];
         if (!others.length) return c.json({ files });
         // Every covered project's files are shown before one approval pins them all.
         const projects = await Promise.all(others.map(async (projectId) => {

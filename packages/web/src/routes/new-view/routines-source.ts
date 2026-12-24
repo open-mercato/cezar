@@ -10,7 +10,7 @@ import { useMutation, useMutationState, useQuery, useQueryClient } from '@tansta
 import { useEffect, useMemo, useRef } from 'react'
 
 import { cez, runManagerJobNow, unwrap } from '@/api/client'
-import { goalQueryKeys, linkRoutineToGoal, unlinkRoutineFromGoal, useWorkspaceRoutines as useRoutineReadModel } from '@/api/goals'
+import { changeRoutineRepos, goalQueryKeys, linkRoutineToGoal, unlinkRoutineFromGoal, useWorkspaceRoutines as useRoutineReadModel } from '@/api/goals'
 import { onWorkspaceEvent } from '@/api/global-events'
 import { managerKeys, updateManager } from '@/api/managers'
 import { useHealth, useProjects } from '@/api/queries'
@@ -35,6 +35,7 @@ import type {
   Routine as ReadModelRoutine,
   RoutineConversionSummary,
   RoutineResult,
+  RoutineReposResponse,
   RoutineRunDestination,
   RoutinesResponse,
   WorkflowsResponse,
@@ -47,7 +48,7 @@ import { fallbackEveryMinutes } from '@/lib/schedule-builder'
 // ---- the shape the page reads ------------------------------------------------------------------
 
 /** One run's plain state (prototype `OST`). */
-export type RoutineRunState = 'done' | 'nothing' | 'cancelled' | 'failed' | 'running' | 'queued'
+export type RoutineRunState = 'done' | 'nothing' | 'cancelled' | 'failed' | 'running' | 'queued' | 'waiting'
 
 /** Where a run's result went, and how to open it (prototype `runDest`, scenario `run-dest`). */
 export interface RunDestination {
@@ -97,6 +98,10 @@ export interface RoutineRun {
   retryReceiptId?: string
   /** Why a queued run's task has not started yet. */
   queueWaitReason?: QueueWaitReason
+  /** Tokens it used, the tasks a job turn started included. */
+  tokens?: number
+  /** A waiting run: `you` only while a card asks the user about its task; else its manager has it. */
+  waitingOn?: 'manager' | 'you'
 }
 
 /** How a run reports: after every run, only on failure, or never (prototype `JREP`). */
@@ -108,6 +113,9 @@ export type RoutineSource =
 
 /** An automation's inline step (no workflow name), as the read model lists it. */
 export type RoutineStep = NonNullable<Extract<ReadModelRoutine['target'], { kind: 'run-task' }>['steps']>[number]
+
+/** One repo on a script routine's list: `joining` starts from the next round, `approval` waits for its script approval. */
+export interface RoutineRepo { projectId: string; state?: 'joining' | 'approval' }
 
 export interface Routine {
   /** The read model's id: `job:<jobId>` or `automation:<projectId>:<automationId>`. */
@@ -143,6 +151,10 @@ export interface Routine {
   canRunNow: boolean
   /** A routine across projects (spec 2026-12-16-multi-project-automations): every project it covers. */
   projectIds?: string[]
+  /** A script routine that prints items: the repos its script checks, home first, with each one's state. */
+  repos?: RoutineRepo[]
+  /** `once`: one script run checks every repo; `each`: Combine's routine runs the script in each repo. */
+  reposRunIn?: 'once' | 'each'
   /** The script it runs, so Combine can offer routines that run the same one. */
   prepareRun?: string
   /** Its script prints JSON items, so Combine may keep it. */
@@ -155,8 +167,23 @@ export interface Routine {
   conversion?: RoutineConversionSummary
 }
 
+/**
+ * An automation that left a goal (deleted, or moved to another project or goal): its runs from
+ * while it served the goal stay in the goal's thread, with the project each one ran in.
+ */
+export interface PastRoutine {
+  id: string
+  title: string
+  goalId: string
+  projectId: string
+  projectName: string
+  runs: RoutineRun[]
+}
+
 export interface WorkspaceRoutines {
   routines: Routine[]
+  /** Automations that left a goal, with their runs there. */
+  pastRoutines?: PastRoutine[]
   loading: boolean
   /** Automations are off on this cockpit: only manager jobs show, and none can be added. */
   automationsOff: boolean
@@ -262,6 +289,7 @@ const RUN_TEXT: Record<RoutineRunState, string> = {
   failed: 'Failed',
   running: 'Running',
   queued: 'Queued',
+  waiting: 'With manager',
 }
 
 const REPORT: Record<ReadModelRoutine['reportMode'], RoutineReport> = { every: 'every', failure: 'fail', silent: 'silent' }
@@ -349,6 +377,8 @@ export function routineFromReadModel(routine: ReadModelRoutine, workspace: Manag
     // Jobs run through the manager, schedules launch, event automations check now (Classic's Run now).
     canRunNow: target.kind === 'ask-manager' || target.scriptApprovalRequired !== true,
     ...(target.kind === 'run-task' && target.projectIds && target.projectIds.length > 1 ? { projectIds: target.projectIds } : {}),
+    ...(target.kind === 'run-task' && target.repos?.length ? { repos: target.repos } : {}),
+    ...(target.kind === 'run-task' && target.reposRunIn ? { reposRunIn: target.reposRunIn } : {}),
     ...(target.kind === 'run-task' && target.prepareRun ? { prepareRun: target.prepareRun } : {}),
     ...(target.kind === 'run-task' && target.prepareJson ? { prepareJson: true } : {}),
     ...(routine.replacedBy ? { replacedBy: routine.replacedBy } : {}),
@@ -385,6 +415,8 @@ function runOf(run: ReadModelRoutine['runs'][number], workspaceId: string): Rout
     ...(run.result ? { result: inlineReferenceText(run.result) } : {}),
     ...(run.fire ? { fire: run.fire } : {}),
     ...(state === 'queued' && run.queueWaitReason ? { queueWaitReason: run.queueWaitReason } : {}),
+    ...(run.tokensUsed ? { tokens: run.tokensUsed } : {}),
+    ...(state === 'waiting' ? { waitingOn: run.waitingOn ?? 'manager' } : {}),
   }
 }
 
@@ -420,6 +452,7 @@ export function useGoalMoves(workspaceId: string | undefined): ReadonlyMap<strin
 }
 
 const NO_PROJECTS: readonly string[] = []
+const NO_PAST: PastRoutine[] = []
 
 /** `undefined` while the sidebar has not resolved the workspace yet: reads nothing. */
 export function useWorkspaceRoutines(workspace: ManagerSummary | undefined): WorkspaceRoutines {
@@ -451,10 +484,19 @@ export function useWorkspaceRoutines(workspace: ManagerSummary | undefined): Wor
       // A move still saving wins over any refetch, so the row cannot come back with an open picker.
       return moves.has(routine.id) ? { ...read, goalId: moves.get(routine.id)!, goalMove: { goalId: moves.get(routine.id)! } } : read
     }) : []),
-    [query.data, workspace, names, moves],
+    // dataUpdatedAt: a timed re-read with unchanged data still repaints a slot that came due.
+    [query.data, query.dataUpdatedAt, workspace, names, moves],
+  )
+  const pastRoutines = useMemo(
+    () => (workspace ? (query.data?.pastRoutines ?? []).map((past): PastRoutine => ({
+      id: past.id, title: past.name, goalId: past.goalId, projectId: past.projectId,
+      projectName: names.get(past.projectId) ?? past.projectId, runs: past.runs.map((run) => runOf(run, workspace.id)),
+    })) : NO_PAST),
+    [query.data, workspace, names],
   )
   return {
     routines,
+    pastRoutines,
     loading: !!workspace && query.isPending,
     automationsOff,
     canEditScripts: health.data?.capabilities?.localHandoff === true,
@@ -484,6 +526,8 @@ export interface RoutineActions {
   setReport: (routine: Routine, report: RoutineReport) => Promise<void>
   /** Change one part of the sentence: the automation PUT with its revision, or the manager's job list. */
   edit: (routine: Routine, change: RoutineChange) => Promise<void>
+  /** Add or remove one repo on a script routine's list. */
+  changeRepos: (routine: Routine, change: { add: string; foldIn?: string } | { remove: string }) => Promise<RoutineReposResponse>
   /** Move an automation to another project (an automation lives in one); answers its new routine id. */
   moveToProject: (routine: Routine, projectId: string) => Promise<string>
   busy: boolean
@@ -496,8 +540,12 @@ export interface RoutineChange {
   workflow?: string
   prompt?: string
   prepare?: PrepareInput | null
+  /** The routine's own steps, replacing its workflow. */
+  steps?: RoutineTaskSteps
+  stepsRevision?: number
 }
 
+export type RoutineTaskSteps = NonNullable<AutomationDetailResponse['automation']['task']['steps']>
 /** The Classic editor's draft with `change` applied (exported for tests). */
 export function applyChange(draft: EditorDraft, change: RoutineChange): EditorDraft {
   return {
@@ -505,6 +553,7 @@ export function applyChange(draft: EditorDraft, change: RoutineChange): EditorDr
     // The Builder's list replaces the stored one, with its zone.
     ...(change.when ? whenDraft(change.when) : {}),
     ...(change.workflow !== undefined ? pickSource(change.workflow === 'quick-task' ? null : { source: 'workflow', ref: change.workflow }) : {}),
+    ...(change.steps ? { skill: null, workflow: 'quick-task', customSteps: change.steps } : {}),
     ...(change.prompt !== undefined ? { prompt: change.prompt } : {}),
     ...(change.prepare !== undefined ? { prepare: change.prepare } : {}),
   }
@@ -667,6 +716,9 @@ export function useRoutineActions(workspace: ManagerSummary): RoutineActions {
       } else {
         const { projectId, automationId } = routine.source
         const { automation: definition } = await readRoutineAutomation(projectId, automationId)
+        if (change.stepsRevision !== undefined && change.stepsRevision !== definition.revision) {
+          throw new Error('This routine changed while you were editing. Close the step and reopen it to try again.')
+        }
         // The Classic editor's round trip: what the sheet does not touch is saved as it was.
         const body = toBody(applyChange(fromDefinition(definition), change))
         await unwrap(await cez.api.v1.p[':projectId'].automations[':id'].$put({
@@ -677,6 +729,15 @@ export function useRoutineActions(workspace: ManagerSummary): RoutineActions {
         await refreshAutomation(projectId, automationId)
       }
       await refresh()
+    }),
+    changeRepos: (routine, change) => run(async () => {
+      if (routine.source.kind !== 'automation') throw new Error('Only a project routine checks repos.')
+      const { projectId, automationId } = routine.source
+      const result = await changeRoutineRepos(workspace.id, { projectId, automationId, ...change })
+      await refreshAutomation(projectId, automationId)
+      if ('foldIn' in change && change.foldIn && 'add' in change) await refreshAutomation(change.add, change.foldIn)
+      await refresh()
+      return result
     }),
     moveToProject: (routine, projectId) => run(async () => {
       if (routine.source.kind !== 'automation') throw new Error('Only a project routine can move to another project.')

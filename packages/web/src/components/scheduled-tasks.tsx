@@ -61,7 +61,7 @@ function ScheduledTask({ item, onAlreadyStarted }: { item: AutomationListEntry; 
       document.getElementById(anchor)?.scrollIntoView?.({ block: 'nearest' })
     }
   }, [anchor, location.hash, location.key])
-  const inlineSkills = item.task.steps?.flatMap(step => step.skill ? [step.skill] : []) ?? []
+  const inlineSkills = item.task.steps?.flatMap(step => 'skill' in step && step.skill ? [step.skill] : []) ?? []
   const workflowLabel = item.task.workflow ?? (inlineSkills.length ? `Skills: ${inlineSkills.join(', ')}` : 'Inline steps')
   const modelLabel = state.binding.models?.map(m => `${m.step ? `${m.step}: ` : ''}${m.runner} / ${m.model ?? 'Provider default'}`).join('; ') ?? item.task.model ?? 'Resolved step models unavailable'
   const label = state.status === 'failed' ? "Couldn't start" : state.status === 'missed' ? 'Missed' : state.status === 'launching' ? 'Starting…' : state.holdUntil ? 'Waiting for reset' : 'Scheduled'

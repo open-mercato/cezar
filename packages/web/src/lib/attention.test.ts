@@ -97,6 +97,22 @@ describe('deriveAttention', () => {
     expect(wantsAttention(stopped)).toBe(true)
   })
 
+  it('a park its manager took is off: no needs you, no notification, out of Needs you lists', () => {
+    const since = '2026-12-02T10:00:00.000Z'
+    const taken = run({ status: 'waiting', waitingSince: since, parkReportedAt: since })
+    expect(deriveAttention(taken)).toEqual({ bucket: 'none', tone: 'neutral', pulse: false, label: 'idle' })
+    expect(wantsAttention(taken)).toBe(false)
+    expect(isNeedsYouStatus(taken)).toBe(false)
+    // A newer park than the one the manager took, and a park nobody took, are the user's.
+    const reparked = run({ status: 'waiting', waitingSince: '2026-12-02T11:00:00.000Z', parkReportedAt: since })
+    expect(deriveAttention(reparked)).toMatchObject({ bucket: 'waiting', label: 'needs you' })
+    expect(isNeedsYouStatus(run({ status: 'waiting', waitingSince: since }))).toBe(true)
+    // A sign-in park always needs the user.
+    const signIn = run({ status: 'waiting', waitingSince: since, parkReportedAt: since, parked: { kind: 'auth', provider: 'claude', profileId: 'main', at: since } })
+    expect(deriveAttention(signIn).bucket).toBe('waiting')
+    expect(isNeedsYouStatus(signIn)).toBe(true)
+  })
+
   it('pulses exactly the transitioning states', () => {
     // The spec's "pulsing while transitioning": something is happening, or something is waiting
     // on you. A finished or parked run is still — a list where everything pulses says nothing.

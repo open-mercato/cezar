@@ -1,10 +1,13 @@
 import { createHmac } from 'node:crypto';
 import { Hono } from 'hono';
 import { describe, expect, it, vi } from 'vitest';
-import { MANAGER_TURN_TOKEN_HEADER, goalReviewReceiptInputSchema, type GoalReviewReceiptInput } from '@open-mercato/cezar-contract';
+import {
+  MANAGER_TURN_TOKEN_HEADER, REVIEW_FORGE_UNREACHABLE, REVIEW_NOT_DIRECT, REVIEW_PREVIEW_ONLY, REVIEW_QUEUE_EXPIRED,
+  goalReviewReceiptInputSchema, type GoalReviewReceiptInput,
+} from '@open-mercato/cezar-contract';
 import type { ApprovedReview } from '../managers/review-publish-receipts.ts';
 import { runInRelayScope } from '../relay/scope.ts';
-import { createReviewApproval, FORGE_QUEUED_AT_HEADER, proveDesktopReviewListener, reviewApprovalError } from './review-approval.ts';
+import { createReviewApproval, FORGE_QUEUED_AT_HEADER, proveDesktopReviewListener, reviewActionTarget, reviewApprovalError } from './review-approval.ts';
 
 const approved: ApprovedReview = {
   receipt: {
@@ -22,7 +25,7 @@ const hostedOrigin = 'https://cockpit.fixture.invalid';
 const desktopSecret = 'a'.repeat(64);
 const ingressSecret = 'b'.repeat(64);
 const previewSecret = 'e'.repeat(64);
-const unverified = 'Your computer is unavailable to publish this review. Your selection is still on this card.';
+const unverified = REVIEW_FORGE_UNREACHABLE;
 const browserHeaders = (origin: string) => ({ origin, 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors' });
 const managerHeaders = [MANAGER_TURN_TOKEN_HEADER, 'x-cezar-manager-agent'];
 const submit = { operation: 'submit', answer: approved.answer } as const;
@@ -43,10 +46,15 @@ function fixture(origin = localOrigin, sessions: NonNullable<Parameters<typeof c
     { hosted: () => origin === hostedOrigin, ...sessions },
   );
   app.get('/read', (c) => c.json({ ok: true }));
+  app.post('/merge', async (c) => c.json({ writable: await approval.canWrite(c, (await c.req.json()).url) }));
   app.post('/confirm', async (c) => {
-    const authorize = await approval.authority(c);
-    if (!authorize) return c.json({ error: 'Requires user approval' }, 403);
     const input = goalReviewReceiptInputSchema.parse(await c.req.json());
+    const authorize = await approval.authority(c, reviewActionTarget(input, {
+      // Stands in for the stored card: its draft names the PR the fixture's preview shows.
+      receiptPrUrl: () => approved.receipt.prUrl,
+      cardPrUrl: async () => input.operation === 'submit' ? input.preview?.prUrl : undefined,
+    }));
+    if (!authorize) return c.json({ error: 'Requires user approval' }, 403);
     const reason = reviewApprovalError(authorize, input);
     if (reason) return c.json({ error: reason }, 403);
     mutate(input);
@@ -60,7 +68,9 @@ function fixture(origin = localOrigin, sessions: NonNullable<Parameters<typeof c
   const confirm = (headers: RequestInit['headers'] = {}, input: GoalReviewReceiptInput = submit, socket?: {
     localAddress: string; remoteAddress: string; localPort: number;
   }) => app.request('/confirm', { method: 'POST', headers, body: JSON.stringify(input) }, socket && { incoming: { socket } });
-  return { post, mutate, read, confirm };
+  const merge = async (headers: RequestInit['headers'] = {}, url: string | undefined = approved.receipt.prUrl) =>
+    (await app.request('/merge', { method: 'POST', headers, body: JSON.stringify({ url }) })).json();
+  return { post, mutate, read, confirm, merge };
 }
 
 describe('review approval principal', () => {
@@ -81,12 +91,15 @@ describe('review approval principal', () => {
     expect(post).not.toHaveBeenCalled();
   });
 
-  it.each([localOrigin, hostedOrigin])('refuses browser metadata without an eligible transport at %s', async (origin) => {
+  it.each([
+    [localOrigin, REVIEW_NOT_DIRECT],
+    [hostedOrigin, REVIEW_FORGE_UNREACHABLE],
+  ])('refuses browser metadata without an eligible transport at %s, naming why', async (origin, reason) => {
     const { post, mutate, read, confirm } = fixture(origin);
     expect((await read()).headers.get('set-cookie')).toBeNull();
     const response = await confirm(browserHeaders(origin));
     expect(response.status).toBe(403);
-    expect(await response.json()).toEqual({ error: unverified });
+    expect(await response.json()).toEqual({ error: reason });
     expect(response.headers.get('set-cookie')).toBeNull();
     expect((await confirm(browserHeaders(origin), { operation: 'retry', attemptId: approved.receipt.attemptId })).status).toBe(403);
     expect(mutate).not.toHaveBeenCalled();
@@ -160,6 +173,27 @@ describe('review approval principal', () => {
     expect(post).toHaveBeenCalledExactlyOnceWith(approved);
   });
 
+  it('accepts a desktop signature over an encoded task card id and hands the route the decoded id', async () => {
+    // A card made from a task's question: its id carries `/` and `:`, so the cockpit percent-encodes it.
+    const cardId = 'task-report:project-a/run-1:asked:2026-01-01T00:00:00.000Z';
+    const path = `/api/v1/workspace/managers/manager-1/goals/goal-1/review-receipts/${encodeURIComponent(cardId)}`;
+    expect(path).toContain('%2F');
+    expect(path).toContain('%3A');
+    const approval = createReviewApproval(() => false, (_c, value) => value === localOrigin, { desktopSecret });
+    const seen: { path: string; messageId: string; authorized: boolean }[] = [];
+    const app = new Hono().post('/api/v1/workspace/managers/:id/goals/:goalId/review-receipts/:messageId', async (c) => {
+      const lease = await approval.authority(c);
+      seen.push({ path: c.req.path, messageId: c.req.param('messageId'), authorized: lease !== undefined && !reviewApprovalError(lease, submit) });
+      return c.json({ ok: true });
+    });
+    const body = JSON.stringify(submit);
+    // The shell signs the pathname the cockpit hands it (review_approval.rs), unchanged.
+    const signature = createHmac('sha256', desktopSecret).update(`review-receipt\n${path}\n${body}`).digest('hex');
+    const response = await app.request(path, { method: 'POST', body, headers: { origin: localOrigin, 'x-cezar-desktop-review': signature } });
+    expect(response.status).toBe(200);
+    expect(seen).toEqual([{ path, messageId: cardId, authorized: true }]);
+  });
+
   it('keeps hosted and forwarded requests from using loopback browser authority', async () => {
     const hosted = fixture(localOrigin, { hosted: () => true, previewSecret });
     const local = fixture(localOrigin);
@@ -208,5 +242,95 @@ describe('review approval principal', () => {
     const { post, confirm } = fixture();
     expect((await confirm(new Headers(Object.entries(headers)))).status).toBe(403);
     expect(post).not.toHaveBeenCalled();
+  });
+});
+
+describe('hosted cockpit acting with its own GitHub credentials', () => {
+  const prUrl = approved.receipt.prUrl!;
+  const shown = { ...submit, preview: { ...approved.preview, prUrl } } satisfies GoalReviewReceiptInput;
+  const reaches = (reachable: boolean) => vi.fn(async (url: string) => reachable && url === prUrl);
+
+  it('posts the approved selection when its credentials reach the card’s pull request', async () => {
+    const hostedForge = reaches(true);
+    const { post, confirm } = fixture(hostedOrigin, { hostedForge });
+    expect((await confirm(browserHeaders(hostedOrigin), shown)).status).toBe(200);
+    expect(hostedForge).toHaveBeenCalledExactlyOnceWith(prUrl);
+    expect(post).toHaveBeenCalledExactlyOnceWith(approved);
+  });
+
+  it.each([
+    ['without credentials', reaches(false)],
+    ['when the credentials fail', vi.fn(async () => { throw new Error('gh missing'); })],
+  ])('keeps today’s refusal and the card’s selection %s', async (_case, hostedForge) => {
+    const { post, mutate, confirm } = fixture(hostedOrigin, { hostedForge });
+    const response = await confirm(browserHeaders(hostedOrigin), shown);
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: unverified });
+    expect(mutate).not.toHaveBeenCalled();
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it('refuses a card that names no pull request without asking GitHub', async () => {
+    const hostedForge = reaches(true);
+    const { post, confirm } = fixture(hostedOrigin, { hostedForge });
+    expect(await (await confirm(browserHeaders(hostedOrigin), submit)).json()).toEqual({ error: unverified });
+    expect(hostedForge).not.toHaveBeenCalled();
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it.each(receiptControls)('asks GitHub nothing for the $operation control', async (input) => {
+    const hostedForge = reaches(true);
+    const { confirm, mutate } = fixture(hostedOrigin, { hostedForge });
+    expect((await confirm(browserHeaders(hostedOrigin), input)).status).toBe(200);
+    expect(mutate).toHaveBeenCalledExactlyOnceWith(input);
+    expect(hostedForge).not.toHaveBeenCalled();
+  });
+
+  it('acts for a phone paired with the hosted instance, and refuses without credentials', async () => {
+    const acting = fixture(hostedOrigin, { hostedForge: reaches(true) });
+    expect((await paired(() => acting.confirm({}, shown))).status).toBe(200);
+    expect(acting.post).toHaveBeenCalledExactlyOnceWith(approved);
+    const refused = fixture(hostedOrigin, { hostedForge: reaches(false) });
+    expect(await (await paired(() => refused.confirm({}, shown))).json()).toEqual({ error: unverified });
+    expect(refused.post).not.toHaveBeenCalled();
+  });
+
+  it('names the refusal: a local trial, and a hosted queued approval that expired', async () => {
+    const localSocket = { localAddress: '127.0.0.1', remoteAddress: '127.0.0.1', localPort: 5050 };
+    const trial = fixture(localOrigin, { previewSecret, previewOnly: () => true });
+    const response = await trial.confirm({ ...browserHeaders(localOrigin), host: '127.0.0.1:5050' }, shown, localSocket);
+    expect(await response.json()).toEqual({ error: REVIEW_PREVIEW_ONLY });
+    const hosted = fixture(hostedOrigin, { hostedForge: reaches(true) });
+    const stale = { [FORGE_QUEUED_AT_HEADER]: String(Date.now() - 3_600_000) };
+    expect(await (await paired(() => hosted.confirm(stale, shown))).json()).toEqual({ error: REVIEW_QUEUE_EXPIRED });
+    expect(trial.post).not.toHaveBeenCalled();
+    expect(hosted.post).not.toHaveBeenCalled();
+  });
+
+  it('still refuses cross-site, mismatched-origin and manager requests on a hosted cockpit', async () => {
+    const { post, confirm } = fixture(hostedOrigin, { hostedForge: reaches(true) });
+    expect((await confirm({ ...browserHeaders(hostedOrigin), 'sec-fetch-site': 'same-site' }, shown)).status).toBe(403);
+    expect((await confirm(browserHeaders(localOrigin), shown)).status).toBe(403);
+    expect((await confirm({ ...browserHeaders(hostedOrigin), [MANAGER_TURN_TOKEN_HEADER]: 'fixture-agent' }, shown)).status).toBe(403);
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it('leaves local, forwarded and relay-to-computer paths as they were', async () => {
+    const hostedForge = reaches(true);
+    const local = fixture(localOrigin, { hostedForge });
+    const localSocket = { localAddress: '127.0.0.1', remoteAddress: '127.0.0.1', localPort: 5050 };
+    const localHeaders = { ...browserHeaders(localOrigin), host: '127.0.0.1:5050' };
+    expect((await local.confirm(localHeaders, shown, localSocket)).status).toBe(200);
+    expect((await local.confirm({ ...localHeaders, 'x-forwarded-host': localHeaders.host }, shown, localSocket)).status).toBe(403);
+    expect((await paired(() => local.confirm({}, shown))).status).toBe(200);
+    expect(await local.merge(localHeaders)).toEqual({ writable: false });
+    expect(hostedForge).not.toHaveBeenCalled();
+  });
+
+  it('lets an approved merge run only where the credentials reach that pull request', async () => {
+    expect(await fixture(hostedOrigin, { hostedForge: reaches(true) }).merge(browserHeaders(hostedOrigin))).toEqual({ writable: true });
+    expect(await fixture(hostedOrigin, { hostedForge: reaches(false) }).merge(browserHeaders(hostedOrigin))).toEqual({ writable: false });
+    expect(await fixture(hostedOrigin, { hostedForge: reaches(true) }).merge(browserHeaders(hostedOrigin), '')).toEqual({ writable: false });
+    expect(await fixture(hostedOrigin).merge(browserHeaders(hostedOrigin))).toEqual({ writable: false });
   });
 });

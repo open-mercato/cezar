@@ -42,11 +42,14 @@ export function outcomesOf(message: Extract<ManagerMessage, { kind: 'user' }>, m
   const cards = messages
     .filter((candidate): candidate is GoalProposalCard => isGoalProposal(candidate) && candidate.action.sourceMessageId === message.id)
     .sort((a, b) => (a.action.segment ?? 0) - (b.action.segment ?? 0))
-  const next = messages.find((candidate) => candidate.seq > message.seq && (candidate.kind === 'user' || candidate.kind === 'assistant'))
+  const explicitReply = messages.some((candidate) => candidate.kind === 'assistant' && candidate.replyTo?.includes(message.id))
+  const next = messages.find((candidate) => candidate.seq > message.seq && (
+    candidate.kind === 'user' || (candidate.kind === 'assistant' && !candidate.resumeAt && !candidate.usageLimit && !candidate.cutOff)
+  ))
   // The manager's turn filed the work (item-a7bf0f): say where, linked, as an approved proposal does.
   const answered = message.landed
     ? [{ state: 'done' as const, text: landingText(message.landed), goalId: message.landed.goalId, ...(message.landed.task ? { task: message.landed.task } : {}) }]
-    : next?.kind === 'assistant' && !next.streaming
+    : explicitReply || (next?.kind === 'assistant' && !next.streaming && !next.error && !next.stopped && !next.replyTo)
       ? [{ state: 'done' as const, text: 'Answered', ...(message.aboutGoalId ? { goalId: message.aboutGoalId } : {}) }]
       : []
   if (cards.length === 0) return answered

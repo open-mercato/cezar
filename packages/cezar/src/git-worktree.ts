@@ -4,7 +4,7 @@ import { existsSync, realpathSync, type Dirent } from 'node:fs';
 import { lstat, open, readdir, readFile, rm, stat, unlink } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
 import { stripInheritedEndpointEnv } from './core/agent-env.ts';
-import { diskFloorRefusal } from './disk-space.ts';
+import { diskFloorRefusal, ensureDiskRoom } from './disk-space.ts';
 import { resolveTaskDiffBase } from './git-diff-base.ts';
 import { SHALLOW_HISTORY_HINT, isAncestryHidden } from './git-shallow.ts';
 import { gitSingleFlight } from './git-single-flight.ts';
@@ -325,7 +325,9 @@ function canonicalPath(path: string): string {
 
 /** A checkout (and its lifecycle install) on a near-full disk dies half-written with ENOSPC —
  *  refuse up front with the same reclaim hint the agent spawn guard gives (9cdcedc3). */
-function refuseBelowDiskFloor(worktreePath: string): void {
+async function refuseBelowDiskFloor(worktreePath: string): Promise<void> {
+  // Reclaim finished trees first (disk-space.ts `ensureDiskRoom`); refuse only if still short.
+  await ensureDiskRoom(worktreePath);
   const refusal = diskFloorRefusal('worktree', worktreePath);
   if (refusal) throw new Error(refusal);
 }
@@ -396,14 +398,11 @@ async function materializeWorktree(
   const canonicalTarget = canonicalPath(absolutePath);
   let registered = await registeredWorktrees(repoRoot);
   let atPath = registered.find((item) => canonicalPath(item.path) === canonicalTarget);
-  if (atPath) {
-    if (atPath.branch !== branchRef) {
-      throw new Error(
-        `managed worktree path is registered to ${atPath.branch ?? 'a detached HEAD'}, expected ${branchRef}`,
-      );
-    }
-    return {...worktreeInfo(atPath.path, branch, base), materialized: false};
-  }
+  // The path is named after this run, so whatever is checked out there is this run's own work —
+  // typically its agent ran `gh pr checkout` and the task is now resuming. Reuse it untouched
+  // (never switch back: that would strand or clobber the agent's work); the run keeps its recorded
+  // branch and `checkedOutWorktreeBranches` reports the live checkout.
+  if (atPath) return {...worktreeInfo(atPath.path, branch, base), materialized: false};
 
   // If the directory survived but its administrative entry did not, let Git
   // repair it. This is non-destructive; an unrepairable non-empty directory is
@@ -412,14 +411,7 @@ async function materializeWorktree(
     await git(repoRoot, ['worktree', 'repair', absolutePath]);
     registered = await registeredWorktrees(repoRoot);
     atPath = registered.find((item) => canonicalPath(item.path) === canonicalTarget);
-    if (atPath) {
-      if (atPath.branch !== branchRef) {
-        throw new Error(
-          `managed worktree path is registered to ${atPath.branch ?? 'a detached HEAD'}, expected ${branchRef}`,
-        );
-      }
-      return {...worktreeInfo(atPath.path, branch, base), materialized: false};
-    }
+    if (atPath) return {...worktreeInfo(atPath.path, branch, base), materialized: false};
     const entries = await readdir(absolutePath).catch(() => ['unreadable']);
     if (entries.length > 0) {
       throw new Error(`managed worktree path already exists and could not be repaired: ${absolutePath}`);
@@ -438,7 +430,7 @@ async function materializeWorktree(
       }
       return {...worktreeInfo(byBranch.path, branch, base), materialized: false};
     }
-    refuseBelowDiskFloor(absolutePath);
+    await refuseBelowDiskFloor(absolutePath);
     const attach = await git(repoRoot, ['worktree', 'add', absolutePath, branch]);
     if (!attach.ok) {
       throw new Error(`git worktree reattach failed: ${attach.stderr.trim() || attach.stdout.trim()}`);
@@ -450,7 +442,7 @@ async function materializeWorktree(
   // the resolved ref explicitly. `git worktree add` otherwise writes branch.*
   // tracking keys to the repository-wide config when `base` is origin/<name>,
   // making concurrent task launches contend on the shared config.lock.
-  refuseBelowDiskFloor(absolutePath);
+  await refuseBelowDiskFloor(absolutePath);
   const create = await git(repoRoot, ['worktree', 'add', '--no-track', '-b', branch, absolutePath, base]);
   if (!create.ok) {
     throw new Error(`git worktree add failed: ${create.stderr.trim() || create.stdout.trim()}`);

@@ -7,7 +7,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RunStore } from '../runs/store.ts';
 import type { RunManager } from '../workflows/run.ts';
 import { apiRequest } from './loopback-request.testkit.ts';
-import { createDraftPr, type DraftPrOutcome } from './pr.ts';
+import { createDraftPr } from './forge/github.ts';
+import type { DraftPrOutcome } from './forge/types.ts';
 import { createApp } from './server.ts';
 
 /**
@@ -15,8 +16,8 @@ import { createApp } from './server.ts';
  * POST must join the publish still running — two concurrent autosave commits and pushes in one
  * worktree race each other — and answer with the same pull request.
  */
-vi.mock('./pr.ts', async (importActual) => {
-  const actual = await importActual<typeof import('./pr.ts')>();
+vi.mock('./forge/github.ts', async (importActual) => {
+  const actual = await importActual<typeof import('./forge/github.ts')>();
   return { ...actual, createDraftPr: vi.fn() };
 });
 

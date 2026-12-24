@@ -109,6 +109,17 @@ describe('outcomeOf', () => {
     expect(outcomeOf(asked, [asked, reply(2, 'Checkout: two tasks left.')])).toEqual({ state: 'done', text: 'Answered', goalId: 'checkout' })
     expect(outcomeOf(asked, [asked, user('u3', 2, 'and?'), reply(3, 'x')])).toBeUndefined()
   })
+
+  it('does not mark a workspace message answered by a usage-limit interruption', () => {
+    const waiting = { ...reply(2, ''), resumeAt: '2026-12-02T11:00:00.000Z' } as ManagerMessage
+    const pastLimit = { ...reply(2, ''), usageLimit: { accounts: [] } } as ManagerMessage
+    expect(outcomeOf(said, [said, waiting])).toBeUndefined()
+    expect(outcomeOf(said, [said, pastLimit])).toBeUndefined()
+    expect(outcomeOf(said, [said, pastLimit, reply(3, 'The coupon field now accepts lowercase codes.')])).toMatchObject({ text: 'Answered' })
+    const later = user('u2', 3, 'Check uppercase too.')
+    const replay = { ...reply(4, 'Both checks pass.'), replyTo: [said.id, later.id] } as ManagerMessage
+    expect(outcomeOf(said, [said, pastLimit, later, replay])).toMatchObject({ text: 'Answered' })
+  })
 })
 
 describe('the workspace chat page', () => {

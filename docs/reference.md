@@ -721,6 +721,7 @@ Useful environment variables:
 | `CEZ_AUTOMATION_ID`, `CEZ_AUTOMATION_NAME` | The scheduled automation's ID and name, supplied to its prepare script. |
 | `CEZ_OCCURRENCE_AT`, `CEZ_LAST_RUN_AT`, `CEZ_LAST_WORK_AT` | UTC ISO timestamps for the current occurrence, previous recorded run, and latest occurrence that handed work to an agent. The previous timestamps are empty until recorded. |
 | `CEZ_PROJECT_DIR`, `CEZ_STATE_DIR` | The project checkout and the automation's persistent scratch directory, supplied to its prepare script. |
+| `CEZ_SCRIPTS_DIR` | The routine scripts store, `~/.cezar/scripts`: one git repository with a folder per project. A routine runs a stored script as `bash "$CEZ_SCRIPTS_DIR/<project>/<file>"`. |
 | `CEZ_API_URL`, `CEZ_PROJECT_ID` | Cockpit API URL and project id supplied to prepare scripts for read-only CLI queries such as `cez goal tasks`. |
 | `CEZ_REPLAY` | Set to `1` only during a conversion proposal replay run so scripts with side effects print what they would do without changing anything. |
 | `CEZ_TITLE_UPDATES=0` | Turn off the live task-title refresh (the namer renames a task once, at its first turn end, then the title stays put). The Settings → Tasks toggle overrides this default. |
@@ -1194,6 +1195,17 @@ running task. It checks at boot and every 10 minutes, and
 `GET /api/v1/workspace/disk-guard` returns its thresholds and last pass. Edit the
 repo keys in Project settings → Worktrees and the workspace keys in Settings →
 Behaviour.
+
+With `resources.autoReclaimOnLowDisk` on (the default; Settings → Behaviour →
+Worktrees → **Reclaim automatically when the disk runs low**), a task about to be
+refused for a nearly full disk first runs that same reclaim up to 4 GB above the
+refusal floor and notes "Freed … by removing N finished worktrees" in its history;
+a pass that fell short is not repeated on that disk for a minute. While a free-space
+threshold is on, the guard's regular check keeps that margin too (both at `0` keep
+the trigger off). A task that failed for low disk in the last 7 days is retried
+once there is room, at most twice per task (`lowDiskRetries` on the run record,
+so a restart does not reset it); a dispatched child is never retried. Turning it
+off stops only these; the guard's own thresholds keep reclaiming.
 
 An archived task is deleted after `archivedTaskDeleteDays`, counted from
 `archivedAt` (older records: `finishedAt`, else last activity): its record,
