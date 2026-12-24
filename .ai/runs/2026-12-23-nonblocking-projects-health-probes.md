@@ -34,6 +34,8 @@ Non-goals: `disk-space.ts`, `provider-auth.ts`, `git-worktree.ts`, `runs/store.t
 
 ## Progress
 
+PR: #3120
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Bounded probes and non-blocking endpoints
@@ -41,8 +43,9 @@ Non-goals: `disk-space.ts`, `provider-auth.ts`, `git-worktree.ts`, `runs/store.t
 - [x] 1.1 Add bounded timeouts to lightweight git metadata probes — 6f920722b
 - [x] 1.2 Add SWR, single-flight, and cached tracker detection to project probes — 6f920722b
 - [x] 1.3 Make `/api/v1/health` non-blocking on slow `detectEnvironment()` once warm — 6f920722b
+- [x] Pre-gate hardening: guard zero git timeouts, remove non-null assertion in `healthSnapshot`, add timer-jitter margin — 6fc166587
 
 ### Phase 2: Full validation and PR delivery
 
-- [ ] 2.1 Run full configured validation gate
-- [ ] 2.2 Complete authoritative code review and finalize PR
+- [x] 2.1 Run full configured validation gate — 6fc166587
+- [x] 2.2 Complete authoritative code review and finalize PR — 6fc166587
