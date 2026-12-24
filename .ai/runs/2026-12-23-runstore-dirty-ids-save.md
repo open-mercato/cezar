@@ -36,6 +36,7 @@ Track mutated run IDs (`dirtyIds`) on `RunStore` so debounced and explicit `runs
 - Clearing `dirtyIds` before `renameSyncWithRetry` would drop pending writes after a failed save; mitigated by clearing only after rename succeeds and asserting retry retention in tests.
 
 ## Progress
+PR: #3122
 
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
@@ -50,5 +51,5 @@ Track mutated run IDs (`dirtyIds`) on `RunStore` so debounced and explicit `runs
 
 ### Phase 3: Validation gate and code review
 
-- [x] 3.1 Run full configured validation gate
-- [ ] 3.2 Run `om-auto-review-pr` code review pass and finalize PR
+- [x] 3.1 Run full configured validation gate — 4e8a45fb4
+- [x] 3.2 Run `om-auto-review-pr` code review pass and finalize PR
