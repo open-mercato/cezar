@@ -390,12 +390,12 @@ async function resolveGhPin(repoRoot: string): Promise<GhPin> {
 /** Host and repository for a `gh` call in this root, as environment and arguments. An explicit
  *  `--repo` still wins over `GH_REPO`; `gh repo view` ignores it and takes the name as an argument. */
 export async function ghTarget(repoRoot: string, args: string[]): Promise<{ args: string[]; env: NodeJS.ProcessEnv }> {
-  const hosted = isHostedGithub();
-  const refusal = hosted ? githubOverrideRefusal(forgeSettingOf(repoRoot), hosted) : undefined;
+  const setting = isHostedGithub() ? forgeSettingOf(repoRoot) : undefined;
+  const refusal = githubOverrideRefusal(setting);
   if (refusal) throw new Error(refusal);
   const { host, repo } = await resolveGhPin(repoRoot);
-  // Recheck the cached pin against the operator's environment before replacing GH_HOST.
-  if (hosted && host && !hostedGithubTokenAllowed(host)) throw new Error(HOSTED_GITHUB_HOST_REFUSAL);
+  // A hosted override can replace GH_HOST even while the old pin is cached.
+  if (setting?.kind === 'github' && host && !hostedGithubTokenAllowed(host)) throw new Error(HOSTED_GITHUB_HOST_REFUSAL);
   if (!repo) return { args, env: host ? { GH_HOST: host } : {} };
   const unnamed = args[0] === 'repo' && args[1] === 'view' && (args[2] === undefined || args[2].startsWith('-'));
   return {
