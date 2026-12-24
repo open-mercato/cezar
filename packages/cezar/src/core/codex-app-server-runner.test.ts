@@ -973,3 +973,127 @@ describe('userInputAnswers — the ask card answer read back for requestUserInpu
     expect(userInputAnswers(questions, `Library: ${more}\nParts: A`).library).toEqual({ answers: [more] });
   });
 });
+
+/**
+ * #3132 — when the Codex executable is missing, `spawn` fails with ENOENT and
+ * never hands back a process: `child.pid` stays undefined and no `exit` event
+ * ever arrives. The child `error` handler must settle the session then —
+ * reject the in-flight RPCs and resolve `processExited` — instead of leaving
+ * the caller waiting forever on a process that never existed. A live child,
+ * by contrast, is never released by an unrelated `error`; only its `exit`
+ * ends it.
+ */
+describe('spawn failure without a child process (#3132)', () => {
+  /** A fake child in the shape of `signallableChild()` above, parameterised by
+   *  whether the spawn produced a process at all (`pid` undefined = ENOENT). */
+  function fakeChild(overrides: { pid: number | undefined }): {
+    child: ChildProcessWithoutNullStreams;
+    emitter: EventEmitter;
+  } {
+    const emitter = new EventEmitter();
+    const child = Object.assign(emitter, {
+      stdin: new PassThrough(),
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      exitCode: null as number | null,
+      signalCode: null as NodeJS.Signals | null,
+      killed: false,
+      pid: overrides.pid,
+      kill: (signal: NodeJS.Signals) => {
+        Object.assign(child, { killed: true });
+        return true;
+      },
+    }) as unknown as ChildProcessWithoutNullStreams;
+    return { child, emitter };
+  }
+
+  function within<T>(promise: Promise<T>, label: string): Promise<T> {
+    return Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        setTimeout(() => reject(new Error(label)), 2000);
+      }),
+    ]);
+  }
+
+  it('settles the session when the executable is missing (spawn ENOENT)', async () => {
+    const { child, emitter } = fakeChild({ pid: undefined });
+    spawnHook.override = () => {
+      // Node's contract for a failed spawn: `error` first, then `close` — and
+      // no `exit`, because there was never a process to exit.
+      setImmediate(() => {
+        emitter.emit('error', Object.assign(new Error('spawn codex ENOENT'), { code: 'ENOENT' }));
+        emitter.emit('close', null);
+      });
+      return child;
+    };
+    const session = new CodexAppServerRunner({ bin: 'codex', timeoutMs: 0 }).startSession({
+      userPrompt: 'do it', cwd: process.cwd(),
+    });
+    try {
+      expect(session.processExited).toBeDefined();
+      await within(session.processExited!.then(() => undefined), 'processExited did not settle');
+
+      const settled = await within(
+        session.result.then(
+          (value) => ({ outcome: 'resolved' as const, value }),
+          (error: unknown) => ({ outcome: 'rejected' as const, error }),
+        ),
+        'result did not settle',
+      );
+      expect(settled.outcome).toBe('rejected');
+      if (settled.outcome !== 'rejected') throw new Error('unreachable');
+      const message = settled.error instanceof Error ? settled.error.message : String(settled.error);
+      expect(message).toContain('not found on PATH');
+      // The spawn failure itself, not a generic "the process exited" report.
+      expect(message).not.toMatch(/exited/i);
+    } finally {
+      child.stdin.destroy();
+      child.stdout.destroy();
+      child.stderr.destroy();
+      spawnHook.override = null;
+    }
+  }, 15_000);
+
+  it('does not settle a live child on an unrelated error (negative control)', async () => {
+    const { child, emitter } = fakeChild({ pid: 4243 });
+    const stdout = child.stdout as PassThrough;
+    child.stdin.on('data', (chunk: Buffer) => {
+      const request = JSON.parse(chunk.toString()) as { id?: number; method: string };
+      if (request.id === undefined) return;
+      const result = request.method === 'thread/start'
+        ? { thread: { id: 'thread-1' } }
+        : request.method === 'turn/start' ? { turn: { id: 'turn-1' } } : {};
+      stdout.write(`${JSON.stringify({ id: request.id, result })}\n`);
+    });
+    spawnHook.override = () => child;
+    const session = new CodexAppServerRunner({ bin: 'codex', timeoutMs: 0 }).startSession({
+      userPrompt: 'do it', cwd: process.cwd(),
+    });
+    void session.result.catch(() => undefined);
+    let processExitedSettled = false;
+    void session.processExited?.then(
+      () => { processExitedSettled = true; },
+      () => { processExitedSettled = true; },
+    );
+    try {
+      // The child is alive (it has a pid): an unrelated error must not end it.
+      emitter.emit('error', Object.assign(new Error('permission denied'), { code: 'EACCES' }));
+      await new Promise<void>((resolve) => setTimeout(resolve, 50));
+      expect(processExitedSettled).toBe(false);
+
+      // Only the real exit ends it.
+      Object.assign(child, { exitCode: 0 });
+      emitter.emit('exit', 0, null);
+      stdout.end();
+      await within(session.result.catch(() => undefined), 'result did not settle after exit');
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(processExitedSettled).toBe(true);
+    } finally {
+      child.stdin.destroy();
+      child.stdout.destroy();
+      child.stderr.destroy();
+      spawnHook.override = null;
+    }
+  }, 15_000);
+});
