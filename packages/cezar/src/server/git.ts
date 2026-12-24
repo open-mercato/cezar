@@ -107,11 +107,14 @@ export async function isNonRepositoryDirectory(
   dir: string,
   options: { timeout?: number } = {},
 ): Promise<boolean> {
+  const timeout = options.timeout ?? GIT_PROBE_TIMEOUT_MS;
+  // Node's execFile treats timeout: 0 as untimed; fail closed on non-positive budgets.
+  if (timeout <= 0) return false;
   let stoppedAtFilesystemBoundary = false;
   try {
     await git(dir, ['rev-parse', '--show-toplevel'], {
       env: { ...process.env, LC_ALL: 'C' },
-      timeout: options.timeout ?? GIT_PROBE_TIMEOUT_MS,
+      timeout,
       bypassSingleFlight: options.timeout !== undefined,
     });
     return false;
@@ -155,9 +158,12 @@ export async function getHeadCommit(
   root: string,
   options: { timeout?: number } = {},
 ): Promise<string | null> {
+  const timeout = options.timeout ?? GIT_PROBE_TIMEOUT_MS;
+  // Node's execFile treats timeout: 0 as untimed; honor zero/negative budgets immediately.
+  if (timeout <= 0) return null;
   try {
     return (await git(root, ['rev-parse', '--verify', 'HEAD^{commit}'], {
-      timeout: options.timeout ?? GIT_PROBE_TIMEOUT_MS,
+      timeout,
       bypassSingleFlight: options.timeout !== undefined,
     })).trim() || null;
   } catch {

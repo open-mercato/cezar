@@ -146,6 +146,8 @@ describe('git metadata probe timeouts', () => {
       g(dir, 'init', '-q', '-b', 'main');
       g(dir, '-c', 'user.email=t@test', '-c', 'user.name=t', 'commit', '--allow-empty', '-q', '-m', 'init');
       expect(await getRepoInfo(dir, { timeout: 0 })).toBeNull();
+      expect(await getHeadCommit(dir, { timeout: 0 })).toBeNull();
+      expect(await isNonRepositoryDirectory(dir, { timeout: 0 })).toBe(false);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

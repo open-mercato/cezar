@@ -2450,6 +2450,7 @@ export function createAppParts(deps: ServerDeps) {
   // back as if the server had proven it. Inferring here means the route says what it actually
   // sends, which is what lets the DTO be derived instead of maintained.
   const HEALTH_FAST_REPO_TIMEOUT_MS = 600;
+  const HEALTH_FAST_REPO_TIMEOUT_JITTER_MS = 25;
   const healthSnapshot = async (
     cached?: {
       checks: () => Awaited<ReturnType<typeof detectEnvironment>>;
@@ -2462,7 +2463,9 @@ export function createAppParts(deps: ServerDeps) {
           const fresh = await getRepoInfo(bootRoot, { timeout: HEALTH_FAST_REPO_TIMEOUT_MS });
           if (fresh !== null || !cached.repo) return fresh;
           const elapsedMs = Number(process.hrtime.bigint() - startedAt) / 1_000_000;
-          return elapsedMs >= HEALTH_FAST_REPO_TIMEOUT_MS ? cached.repo : null;
+          return elapsedMs >= HEALTH_FAST_REPO_TIMEOUT_MS - HEALTH_FAST_REPO_TIMEOUT_JITTER_MS
+            ? cached.repo
+            : null;
         })()
       : getRepoInfo(bootRoot);
     const [probedChecks, repo, config, workspace] = await Promise.all([
@@ -2471,7 +2474,7 @@ export function createAppParts(deps: ServerDeps) {
       loadConfig(bootRoot),
       workspaceSummary(),
     ]);
-    const checks = probedChecks ?? cached!.checks();
+    const checks = cached ? cached.checks() : (probedChecks ?? []);
     // Additive fields only below — the pre-forge shape is the most
     // externally-depended-on JSON in the app (BACKWARD_COMPATIBILITY.md §2).
     const forge = resolveForge(repo);
