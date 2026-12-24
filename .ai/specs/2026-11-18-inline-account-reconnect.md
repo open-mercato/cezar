@@ -64,6 +64,10 @@ to `maxParallel`. A manager re-sends its failed chat turn. Watch and job turns a
 tick. Stopped or archived tasks are no longer blocked and stay put. Switching account goes through the existing `agentProfile`
 fields and starts a fresh session (spec 2026-07-29 § sessionId and profileId are a pair).
 
+**Clearing cards.** A reconnect clears every chat card for the account, goal chats included. Only a thread whose
+newest chat reply is the failed one replays. A successful agent turn on the account counts as a sign-in seen
+(this covers a login made in your own terminal), at most once per ten minutes per account.
+
 ## Security
 
 - Tokens never reach the page. The page receives only the phase, an allow-listed verification URL, a user code, an

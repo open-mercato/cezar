@@ -417,12 +417,12 @@ function AssistantMessage({
       {message.authFailure && message.turn === 'chat' ? (
         // The reconnect card replaces the red line (spec 2026-11-18-inline-account-reconnect).
         authLive ? (
-          <ReconnectCard provider={message.authFailure.provider} profileId={message.authFailure.profileId} place="manager" />
+          <ReconnectCard provider={message.authFailure.provider} profileId={message.authFailure.profileId} place="manager" since={message.at} />
         ) : (
           <ReconnectedLine provider={message.authFailure.provider} profileId={message.authFailure.profileId} signedOutHere />
         )
       ) : message.reconnectedAt ? (
-        <ReconnectedLine provider={message.reconnectedFrom?.provider} profileId={message.reconnectedFrom?.profileId} at={message.reconnectedAt} />
+        <ReconnectedLine provider={message.reconnectedFrom?.provider} profileId={message.reconnectedFrom?.profileId} at={message.reconnectedAt} resumed={!message.notResumed} />
       ) : message.error && message.turn !== 'chat' ? (
         <CheckFailedCard managerId={origin.id} turn={message.turn} jobName={message.jobName} error={message.error} at={message.at} />
       ) : message.error ? (

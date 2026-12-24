@@ -1097,6 +1097,45 @@ describe('ManagerEngine', () => {
         expect(backend.specs).toHaveLength(0);
       });
 
+      it('a goal chat: the card clears and its turn re-runs once', async () => {
+        const goals = new GoalsStore(() => {});
+        const engine = makeEngine({ goalsStore: goals });
+        const id = await create(engine, 0);
+        const goal = goals.create(id, { title: 'Demo goal' }, new Date().toISOString());
+        backend.scripts.push(cliFails(SIGNED_OUT));
+        engine.sendGoalMessage(id, goal.id, 'summarise the open items');
+        await settled(engine);
+        const replies = () => goals.allMessages(id, goal.id).filter((m) => m.kind === 'assistant');
+        expect(replies()[0]).toHaveProperty('authFailure');
+        expect(engine.hasAuthFailed('claude', 'default')).toBe(true);
+
+        backend.scripts.push(say('Done'));
+        expect(engine.resumeAuthFailed('claude', 'default')).toHaveLength(1);
+        expect(engine.resumeAuthFailed('claude', 'default')).toEqual([]);
+        await settled(engine);
+        expect(backend.specs).toHaveLength(2);
+        expect(replies()[0]).not.toHaveProperty('authFailure');
+        expect(replies()[0]).not.toHaveProperty('notResumed');
+        expect(engine.hasAuthFailed('claude', 'default')).toBe(false);
+      });
+
+      it('a card the chat has moved past clears without replaying', async () => {
+        const engine = makeEngine();
+        const id = await create(engine, 0);
+        backend.scripts.push(cliFails(SIGNED_OUT), say('Done'));
+        engine.send(id, 'first');
+        await settled(engine);
+        engine.send(id, 'second');
+        await settled(engine);
+        expect(engine.hasAuthFailed('claude', 'default')).toBe(true);
+
+        expect(engine.resumeAuthFailed('claude', 'default')).toEqual([]);
+        await settled(engine);
+        expect(backend.specs).toHaveLength(2);
+        expect(assistants(id)[0]).toMatchObject({ notResumed: true, reconnectedFrom: { provider: 'claude', profileId: 'default' } });
+        expect(assistants(id)[0]).not.toHaveProperty('authFailure');
+      });
+
       it('switching the account re-runs the failed chat turn on the new one', async () => {
         const engine = makeEngine();
         const id = await create(engine, 0);

@@ -1,11 +1,12 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { LoginMethod, ProviderId } from '@open-mercato/cezar-api-client'
 
-import { useAccountReconnected, useLoginSession } from '@/api/agent-login'
+import { useAccountReconnected, useLoginSession, type AccountReconnectedNews } from '@/api/agent-login'
 import { ApiError } from '@/api/client'
 import {
   clearLoginSession,
   isActiveLoginSession,
+  queryKeys,
   useAgentProfiles,
   useCancelLoginSession,
   useHealth,
@@ -13,6 +14,7 @@ import {
   useStartLoginSession,
   workspaceQueryKeys,
 } from '@/api/queries'
+import { refreshManagerChats } from '@/api/managers'
 import { toast } from '@/components/ui/toaster'
 import { isPhone } from '@/lib/phone-app'
 import { useMediaQuery } from '@/lib/use-media-query'
@@ -37,7 +39,7 @@ const NEVER = () => Promise.resolve(null)
  * state is the account's — session and refused start both live in the query cache — so a row's
  * Reconnect and the card it opens are one sign-in, not two.
  */
-export function useReconnect(provider: ProviderId, profileId: string) {
+export function useReconnect(provider: ProviderId, profileId: string, since?: string) {
   const queryClient = useQueryClient()
   const session = useLoginSession(provider, profileId)
   const news = useAccountReconnected(provider, profileId)
@@ -53,9 +55,12 @@ export function useReconnect(provider: ProviderId, profileId: string) {
   const recheck = useRecheckAgentAccount()
   const setStartError = (value: ReconnectStartError | null) => queryClient.setQueryData(startErrorKey(provider, profileId), value)
 
+  // A reconnect settles only the failures before it: a later rejection shows signed out again.
+  const back = since !== undefined && news !== undefined && Date.parse(news.at) > Date.parse(since)
+  const stale = since !== undefined && news !== undefined && !back
   const view: ReconnectView = startError ? 'failed'
     : isActiveLoginSession(session) ? 'signing'
-    : session?.phase === 'connected' ? 'success'
+    : back || (session?.phase === 'connected' && !stale) ? 'success'
     : session?.phase === 'failed' ? 'failed'
     : 'expired'
 
@@ -74,9 +79,17 @@ export function useReconnect(provider: ProviderId, profileId: string) {
   }
 
   const checkAgain = () => {
+    const asked = Date.now()
     recheck.mutate(profileId !== 'default' ? profileId : `default:${provider}`, {
       onSuccess: (answer) => {
-        if (answer.status.status === 'connected') toast(`${who} is signed in. Resuming what waited on it…`)
+        if (answer.status.status === 'connected') {
+          toast(`${who} is signed in. Resuming what waited on it…`)
+          // The card moves on the answer itself, not only on the server's event.
+          queryClient.setQueryData<AccountReconnectedNews>(workspaceQueryKeys.accountReconnected(provider, profileId), (current) =>
+            current && Date.parse(current.at) >= asked ? current : { at: new Date().toISOString(), resumed: { runs: [], managers: [] } })
+          void refreshManagerChats(queryClient)
+          void queryClient.invalidateQueries({ queryKey: queryKeys.runs.all })
+        }
         else toast(`${who} is still signed out. Finish the sign-in, then check again.`)
       },
       onError: (error) => toast(error.message, { tone: 'danger' }),
