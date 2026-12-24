@@ -36,6 +36,8 @@ Prevent concurrent and looping `du -k -d 1` worktree scans from saturating disk 
 
 ## Progress
 
+PR: #3121
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Serialize `du`, bound timeout, and drop single-worktree fallback
@@ -46,5 +48,5 @@ Prevent concurrent and looping `du -k -d 1` worktree scans from saturating disk 
 
 ### Phase 2: Full validation gate and PR review
 
-- [ ] 2.1 Run full validation gate (`typecheck`, `test`, `test:unit`, `build`, `test:package`)
-- [ ] 2.2 Complete `om-auto-review-pr` pass and finalize PR
+- [x] 2.1 Run full validation gate (`typecheck`, `test`, `test:unit`, `build`, `test:package`) — cbcdc4389
+- [x] 2.2 Complete `om-auto-review-pr` pass and finalize PR — b79cffafd
