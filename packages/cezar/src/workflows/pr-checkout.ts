@@ -8,6 +8,7 @@ import { parseRemote } from '../git-remotes.ts';
 import { isSafeGitRef } from '../git-refs.ts';
 import { changeHeadRef } from '../server/forge/index.ts';
 import { isKnownGithubHost } from '../workspace/forge-setting.ts';
+import { HOSTED_GITHUB_HOST_REFUSAL, isHostedGithub } from '../github-hosts.ts';
 
 /**
  * The `github.pr-checkout` node: export the PR's head into its own folder beside the task —
@@ -281,6 +282,7 @@ async function checkoutPrOrThrow(input: PrCheckoutInput): Promise<PrCheckoutResu
   let diff: string | undefined;
   let diffBase = 'github';
   if (!input.offline) {
+    if (isHostedGithub() && !isKnownGithubHost(pr.host)) throw new Error(HOSTED_GITHUB_HOST_REFUSAL);
     const repo = pr.host === 'github.com' ? `${pr.owner}/${pr.repo}` : `${pr.host}/${pr.owner}/${pr.repo}`;
     const gh = (args: string[]) => run('gh', args, { cwd, timeoutMs: 60_000, env: ghEnv() });
     const view = await gh(['pr', 'view', String(pr.number), '--repo', repo, '--json',

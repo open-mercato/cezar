@@ -26,6 +26,7 @@ vi.mock('node:child_process', async (importOriginal) => {
 import { resetGithubHostsCache } from '../../github-hosts.ts';
 import { workspaceConfigPath } from '../../paths.ts';
 import { isKnownGithubHost } from '../../workspace/forge-setting.ts';
+import { checkoutPr, parsePrUrl } from '../../workflows/pr-checkout.ts';
 import { ghTarget, prRepoArgs } from './github.ts';
 import { reviewThreadTarget } from './github-review-threads.ts';
 import { forgeReads, forgeReviews, forgeStatuses, forgeTasks, forgetForgeProject, resolveForge } from './index.ts';
@@ -158,6 +159,26 @@ describe('what gh is asked under the Code host setting', () => {
       await expect(ghTarget(root, ['repo', 'view'])).rejects.toThrow('GH_HOST');
       expect(await tasks.comment('pr', 7, 'Fixture')).toMatchObject({ ok: false, error: expect.stringContaining('GH_HOST') });
       expect(gh.calls).toHaveLength(1);
+    });
+
+    it('refuses a saved PR host for checkout after it leaves the hosted gh configuration', async () => {
+      process.env.CEZ_REMOTE = '1';
+      const hosts = join(process.env.GH_CONFIG_DIR!, 'hosts.yml');
+      writeFileSync(hosts, 'github.example.com:\n  user: fixture\n');
+      const url = 'https://github.example.com/acme/widget/pull/7';
+      const pr = parsePrUrl(url);
+      expect(pr).toMatchObject({ number: 7 });
+
+      writeFileSync(hosts, '');
+      resetGithubHostsCache();
+      expect(isKnownGithubHost('github.example.com')).toBe(false);
+      expect(parsePrUrl(url)).toBeUndefined();
+      process.env.GH_ENTERPRISE_TOKEN = 'synthetic-enterprise-token';
+      process.env.GH_HOST = 'operator.example.test';
+      const run = vi.fn();
+      expect(await checkoutPr({ cwd: root, dir: join(dir, 'checkout'), pr: pr!, refPrefix: 'refs/cezar/pr-checkouts/fixture', exec: run }))
+        .toMatchObject({ checkedOut: false, problems: [expect.stringContaining('GH_HOST')] });
+      expect(run).not.toHaveBeenCalled();
     });
 
     it('keeps the registered subfolder’s setting after the host cache expires', async () => {
