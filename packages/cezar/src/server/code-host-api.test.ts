@@ -329,4 +329,38 @@ describe('the Code host routes', () => {
       server.close();
     }
   });
+
+  it('explains why a refused GitHub host blocks routine checks and scheduled polls', async () => {
+    const host = 'saved.example.test';
+    writeFileSync(join(dir, 'hosts.yml'), `${host}:\n  user: fixture\n`);
+    const local = createApp(deps());
+    expect((await apiRequest(local, `/api/v1/projects/${id}`, json('PATCH', { forge: { kind: 'github', host } }))).status).toBe(200);
+    const definition = AutomationStore.open(join(root, '.ai/cezar')).create({
+      name: 'Check new issues', kind: 'github', enabled: true, events: ['issue.opened'], intervalSeconds: 300,
+      filters: { lookbackDays: 7, maxRecords: 25 }, task: { prompt: 'Check the issue' },
+    });
+    process.env.CEZ_REMOTE = '1';
+    process.env.CEZ_AUTOMATIONS = '1';
+    process.env.GH_HOST = 'operator.example.test';
+    process.env.GH_ENTERPRISE_TOKEN = 'synthetic-enterprise-token';
+    const app = createApp(deps());
+    const check = await apiRequest(app, `/api/v1/automations/${definition.id}/check`, json('POST', { mode: 'preview' }));
+    expect(check.status).toBe(202);
+    const { checkId } = await check.json() as { checkId: string };
+    await vi.waitFor(async () => {
+      expect(await (await apiRequest(app, `/api/v1/automation-checks/${checkId}`)).json())
+        .toMatchObject({ status: 'error', error: expect.stringContaining('A hosted cockpit accepts github.com and its GH_HOST') });
+    });
+
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const server = startServer(deps(), 0);
+    try {
+      await new Promise<void>((resolve) => server.once('listening', () => resolve()));
+      await vi.waitFor(() => {
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining(`GitHub polls for project ${id} cannot be scheduled. A hosted cockpit accepts`));
+      }, { timeout: 4_000, interval: 20 });
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
 });

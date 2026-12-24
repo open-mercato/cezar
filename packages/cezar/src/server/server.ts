@@ -6171,6 +6171,8 @@ export function createAppParts(deps: ServerDeps) {
             Object.assign(check, { status: 'complete', completedAt: new Date().toISOString(), matches: result.candidates.length, truncated: result.truncated });
             return;
           }
+          const refusal = githubOverrideRefusal(forgeSettingOf(project.root));
+          if (refusal) throw new Error(refusal);
           const remote = parseRemote((await getRepoInfo(project.root))?.remote ?? '');
           const host = remote && githubHostFor(project.root, remote.host);
           if (!remote || !host) throw new Error('No GitHub remote is configured');
@@ -13006,7 +13008,7 @@ function startServerInGithubScope(deps: ServerDeps, port: number, hosted: () => 
     effectiveSkillsAutoUpdate(await loadWorkspaceConfig()));
   // Every registered project gets a handle (spec 2026-09-14): `github` only when the remote is
   // on GitHub (github.com or Enterprise) — a project without one still fires its scheduled automations.
-  const automationProjects = new Map<string, { root: string; github?: { owner: string; repo: string; host: string } }>();
+  const automationProjects = new Map<string, { root: string; github?: { owner: string; repo: string; host: string }; githubRefusalReported?: true }>();
   // A second instance from the one the HTTP routes use (out of scope here, built inside the app
   // function) — cheap: `createTrackerService` performs no I/O at construction, only a small
   // per-connection provider cache that duplicating costs nothing correctness-wise.
@@ -13036,7 +13038,13 @@ function startServerInGithubScope(deps: ServerDeps, port: number, hosted: () => 
       };
       const contextOf = () => sharedContextOf(projectId);
       // One boundary read per handle (relay/authorization.test.ts source walk): both flags are process-level.
-      const { dispatch: dispatchEnabled, managers: managersEnabled } = resolveCapabilities(process.env, deps.bindHost);
+      const { dispatch: dispatchEnabled, managers: managersEnabled, localHandoff } = resolveCapabilities(process.env, deps.bindHost);
+      const githubRefusal = !localHandoff ? githubOverrideRefusal(forgeSettingOf(project.root), true) : undefined;
+      if (!githubRefusal) delete project.githubRefusalReported;
+      else if (!project.githubRefusalReported && store.list().some((definition) => definition.enabled && isGithubAutomation(definition))) {
+        warnAutomations(`GitHub polls for project ${projectId} cannot be scheduled. ${githubRefusal}`);
+        project.githubRefusalReported = true;
+      }
       const resolveAgent: ResolveAutomationAgent = async ({ definition, workflow, root }) => {
         if (!managersEnabled || !managerEngine) return undefined;
         const bootId = deps.bootProjectId ?? 'default';
@@ -13058,7 +13066,7 @@ function startServerInGithubScope(deps: ServerDeps, port: number, hosted: () => 
         projectId,
         store,
         timeZone: localTimeZone(),
-        ...(project.github ? {
+        ...(project.github && !githubRefusal ? {
           github: {
             ...project.github, poller: new GithubPoller({ host: project.github.host }),
             onPullRequestClosed: (number, state) => reportPrClosed(project.root, number, state, { verify: true }),
