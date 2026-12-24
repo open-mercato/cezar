@@ -119,4 +119,22 @@ describe('createGitlabLogin', () => {
     expect((await machine.start('/repo', HOST)).status).toBe('pending');
     await vi.waitFor(() => expect(machine.read('/repo')).toMatchObject({ status: 'done', host: HOST }));
   });
+
+  it('allows the project that owns the dry-run code to paste a token instead', async () => {
+    vi.useFakeTimers();
+    const machine = createDryRunGitlabLogin(100);
+    try {
+      const code = await machine.start('/repo', HOST);
+      expect(code.status).toBe('pending');
+      expect(await machine.submitToken('/other', HOST, 'synthetic-token')).toMatchObject({ status: 'failed' });
+      expect(machine.read('/repo')).toEqual(code);
+      const accepted = await machine.submitToken('/repo', 'other.example.test', 'synthetic-token');
+      expect(accepted).toEqual({ status: 'done', host: 'other.example.test', login: 'dry-run' });
+      await vi.advanceTimersByTimeAsync(100);
+      expect(machine.read('/repo')).toEqual(accepted);
+    } finally {
+      machine.cancel('/repo');
+      vi.useRealTimers();
+    }
+  });
 });

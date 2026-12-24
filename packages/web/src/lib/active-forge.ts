@@ -38,13 +38,14 @@ export function activeForgeOf(
 ): ForgeInfo | null | undefined {
   const bootProjectId = registry?.bootProject ?? health?.bootProject ?? null
   // `default` is the API's reserved alias for the boot project.
-  if (projectId === null || projectId === 'default' || projectId === bootProjectId) return health?.forge
+  const isBoot = projectId === null || projectId === 'default' || projectId === bootProjectId
+  if (isBoot && health?.forge !== undefined) return health.forge
   // Optional-chained past the contract: the task header must not crash on a partial answer.
-  const entry = registry?.projects?.find((project) => project.id === projectId)
-  if (!entry || !health) return undefined
+  const entry = registry?.projects?.find((project) => project.id === (isBoot ? bootProjectId : projectId))
+  if (!entry) return undefined
   if (!entry.forge) return null
   const cli = cliFor(entry.forge)
-  const check = cli ? health.checks?.find((candidate) => candidate.name === cli) : undefined
+  const check = cli ? health?.checks?.find((candidate) => candidate.name === cli) : undefined
   // No probe for this forge's CLI (an older server, or a kind with no CLI known here): the kind is
   // known, the availability is not — never borrow another forge's answer.
   if (!cli || !check) return { kind: entry.forge }

@@ -6,9 +6,16 @@ const github = { kind: 'pr' as const, number: 7, url: 'https://github.com/acme/d
 const gitlab = { kind: 'pr' as const, number: 28, url: 'https://gitlab.example.com/shop/widget/-/merge_requests/28' }
 
 describe('forge-item', () => {
-  it('tells the host from the item URL', () => {
+  it('falls back to the item URL when no project matches', () => {
     expect(itemTerms(github).name).toBe('GitHub')
     expect(itemTerms(gitlab).name).toBe('GitLab')
+  })
+
+  it('uses the resolved project forge before the URL path', () => {
+    expect(itemTerms(gitlab, 'github').name).toBe('GitHub')
+    expect(itemRef(github, 'gitlab')).toBe('!7')
+    expect(itemKindShort(github, 'gitlab')).toBe('MR')
+    expect(itemTerms(gitlab, null).name).toBe('GitHub')
   })
 
   it('writes a change as `#N` on GitHub and `!N` on GitLab; issues are `#N` on both', () => {
