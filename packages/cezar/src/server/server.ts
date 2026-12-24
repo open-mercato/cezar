@@ -4154,7 +4154,7 @@ export function createAppParts(deps: ServerDeps) {
           return c.json({ error: HOSTED_GITLAB_HOST_REFUSAL }, 403);
         }
         if (forge?.kind === 'github' && !hostedGithubSettingAllowed(forge.host)) {
-          return c.json({ error: 'A hosted cockpit accepts github.com, the GH_HOST set on its computer, or a server in that computer’s gh hosts.yml.' }, 403);
+          return c.json({ error: 'A hosted cockpit accepts github.com and the GH_HOST set on its computer. It also accepts servers in gh hosts.yml when neither GH_ENTERPRISE_TOKEN nor GITHUB_ENTERPRISE_TOKEN is set.' }, 403);
         }
       }
       const override = forge && forge.kind !== 'none' && forge.kind === detected?.kind && forge.host === detected.host ? null : forge;
