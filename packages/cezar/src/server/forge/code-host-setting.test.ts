@@ -26,12 +26,13 @@ vi.mock('node:child_process', async (importOriginal) => {
 import { resetGithubHostsCache } from '../../github-hosts.ts';
 import { workspaceConfigPath } from '../../paths.ts';
 import { isKnownGithubHost } from '../../workspace/forge-setting.ts';
-import { prRepoArgs } from './github.ts';
+import { ghTarget, prRepoArgs } from './github.ts';
 import { reviewThreadTarget } from './github-review-threads.ts';
 import { forgeReads, forgeReviews, forgeStatuses, forgeTasks, forgetForgeProject, resolveForge } from './index.ts';
 import { resolveReviewPublishTarget, reviewRemoteTargets } from './review-publish-task.ts';
 
-const VARS = ['CEZ_HOME', 'CEZ_DRY_RUN', 'GH_HOST', 'GH_REPO', 'GH_CONFIG_DIR'] as const;
+const VARS = ['CEZ_HOME', 'CEZ_DRY_RUN', 'CEZ_REMOTE', 'GH_HOST', 'GH_REPO', 'GH_CONFIG_DIR',
+  'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN', 'GH_TOKEN', 'GITHUB_TOKEN'] as const;
 const PR = { host: 'github.example.com', owner: 'acme', repo: 'widget', number: 7 };
 
 describe('what gh is asked under the Code host setting', () => {
@@ -143,6 +144,20 @@ describe('what gh is asked under the Code host setting', () => {
 
     it('opens the pull request there', async () => {
       expect(await prRepoArgs(root, 'origin', 'origin', 'cez/x')).toEqual(['--repo', SLUG, '--head', 'cez/x']);
+    });
+
+    it('rechecks a cached gh target before using a new enterprise token on the saved host', async () => {
+      process.env.CEZ_REMOTE = '1';
+      writeFileSync(join(process.env.GH_CONFIG_DIR!, 'hosts.yml'), 'github.example.com:\n  user: fixture\n');
+      const tasks = forgeTasks(root);
+      expect(await tasks.repoHandle()).toEqual({ owner: 'acme', name: 'widget' });
+      expect(gh.calls[0]?.host).toBe('github.example.com');
+
+      process.env.GH_HOST = 'operator.example.test';
+      process.env.GH_ENTERPRISE_TOKEN = 'synthetic-enterprise-token';
+      await expect(ghTarget(root, ['repo', 'view'])).rejects.toThrow('GH_HOST');
+      expect(await tasks.comment('pr', 7, 'Fixture')).toMatchObject({ ok: false, error: expect.stringContaining('GH_HOST') });
+      expect(gh.calls).toHaveLength(1);
     });
 
     it('keeps the registered subfolder’s setting after the host cache expires', async () => {

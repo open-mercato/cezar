@@ -2,7 +2,7 @@ import { closeSync, fstatSync, openSync, readFileSync, realpathSync } from 'node
 import { sep } from 'node:path';
 import { forgeSettingSchema, type ForgeSetting } from '@open-mercato/cezar-contract';
 import { WORKTREES_DIR } from '../git-worktree.ts';
-import { isGithubHost } from '../github-hosts.ts';
+import { HOSTED_GITHUB_HOST_REFUSAL, hostedGithubSettingAllowed, isGithubHost, isHostedGithub } from '../github-hosts.ts';
 import { workspaceConfigPath } from '../paths.ts';
 
 /**
@@ -69,7 +69,13 @@ export function forgeSettingOf(root: string): ForgeSetting | undefined {
 /** An explicit non-GitHub choice closes GitHub-only paths, including URL-based ones. */
 export function githubEnabledFor(root: string): boolean {
   const setting = forgeSettingOf(root);
-  return !setting || setting.kind === 'github';
+  return !setting || (setting.kind === 'github' && !githubOverrideRefusal(setting));
+}
+
+/** Recheck saved choices against the host process's current credential policy. */
+export function githubOverrideRefusal(setting: ForgeSetting | undefined, hosted = isHostedGithub()): string | undefined {
+  if (hosted && setting?.kind === 'github' && !hostedGithubSettingAllowed(setting.host)) return HOSTED_GITHUB_HOST_REFUSAL;
+  return undefined;
 }
 
 /** A GitHub server for a link nobody tied to a project yet: a detected one, or one any project's setting names. */
@@ -83,6 +89,6 @@ export function isKnownGithubHost(host: string | undefined): boolean {
 /** The GitHub server this root's `remoteHost` stands for, or null when the project is not on GitHub. */
 export function githubHostFor(root: string, remoteHost: string): string | null {
   const setting = forgeSettingOf(root);
-  if (setting) return setting.kind === 'github' ? setting.host : null;
+  if (setting) return setting.kind === 'github' && !githubOverrideRefusal(setting) ? setting.host : null;
   return isGithubHost(remoteHost) ? remoteHost : null;
 }

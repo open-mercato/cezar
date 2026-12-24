@@ -1,7 +1,7 @@
 import { repoWebUrl, type CodeHostResponse, type ForgeSetting } from '@open-mercato/cezar-contract';
 import { parseGitlabRemote, parseRemote } from '../../git-remotes.ts';
-import { GITHUB_COM, isGithubHost } from '../../github-hosts.ts';
-import { forgeSettingOf } from '../../workspace/forge-setting.ts';
+import { GITHUB_COM, isGithubHost, isHostedGithub } from '../../github-hosts.ts';
+import { forgeSettingOf, githubOverrideRefusal } from '../../workspace/forge-setting.ts';
 import type { RepoInfo } from '../git.ts';
 import { closedReads, closedReviews, closedStatuses, closedTasks } from './closed.ts';
 import { createGithubDriver, createGithubReads } from './github.ts';
@@ -63,15 +63,31 @@ export function forgeWebRoot(remote: string | undefined, setting?: ForgeSetting)
 
 /** The project's driver, or null without a code host. `projectRoot` is the folder the setting
  *  belongs to, when that is not the repository's top level. */
-export function resolveForge(repoInfo: RepoInfo | null, mergeLiveInTrial = false, projectRoot = repoInfo?.root, hosted = process.env.CEZ_REMOTE === '1'): ForgeDriver | null {
+export function resolveForge(repoInfo: RepoInfo | null, mergeLiveInTrial = false, projectRoot = repoInfo?.root, hosted = isHostedGithub()): ForgeDriver | null {
   const setting = projectRoot === undefined ? undefined : forgeSettingOf(projectRoot);
   if (projectRoot !== undefined && setting?.kind === 'gitlab') return createGitlabDriver(projectRoot, setting.host, hosted);
   if (!repoInfo?.remote || forgeKindOfRemote(repoInfo.remote, setting) !== 'github') return null;
   const parsed = parseRemote(repoInfo.remote);
   if (!parsed) return null;
+  const reason = githubOverrideRefusal(setting, hosted);
+  if (reason) return unavailableGithubDriver(reason);
   const host = setting?.kind === 'github' ? setting.host : parsed.host;
   const driverRoot = setting?.kind === 'github' ? projectRoot ?? repoInfo.root : repoInfo.root;
   return createGithubDriver(driverRoot, { host, owner: parsed.owner, repo: parsed.repo }, mergeLiveInTrial, host !== parsed.host);
+}
+
+function unavailableGithubDriver(reason: string): ForgeDriver {
+  const availability = { available: false as const, reason };
+  return {
+    ...closedReads('github', reason),
+    detect: async () => availability,
+    detectCached: () => availability,
+    listIssues: async () => [],
+    listPRs: async () => [],
+    prStatus: async () => null,
+    prMergeState: async () => availability,
+    viewUrl: () => null,
+  };
 }
 
 const NO_CODE_HOST = 'This project has no code host. Choose one in its settings.';
@@ -80,6 +96,8 @@ const NO_CODE_HOST = 'This project has no code host. Choose one in its settings.
 function offGithub(repoRoot: string): { kind: ForgeKind; reason: string } | undefined {
   const setting = forgeSettingOf(repoRoot);
   if (setting?.kind === 'gitlab') return { kind: 'gitlab', reason: GITLAB_NOT_YET };
+  const reason = githubOverrideRefusal(setting);
+  if (reason) return { kind: 'github', reason };
   return setting?.kind === 'none' ? { kind: 'github', reason: NO_CODE_HOST } : undefined;
 }
 
