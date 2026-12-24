@@ -559,8 +559,8 @@ import { createSocketHub, type SocketHub, type WsUpgradeVerdict } from './ws.ts'
 import { applyKeepAlive } from './keep-alive.ts';
 import { browseDirectory, isInsideBrowseRoot, isLexicallyInsideBrowseRoot, resolveBrowseRoot } from './fs-browse.ts';
 import { detectCodeHost, dryRunForge, FORGE_REF_STATUS_MAX, forgetForgeListCache, forgetForgeProject, ForgePrNotFoundError, forgeReads, forgeReviews, forgeStatuses, forgeTasks, forgeWebRoot, parseRemote, refNumberFromUrl, resolveForge, type ForgeAvailability } from './forge/index.ts';
-import { forgeSettingOf, githubHostFor } from '../workspace/forge-setting.ts';
-import { hostedGithubSettingAllowed } from '../github-hosts.ts';
+import { forgeSettingOf, githubHostFor, githubOverrideRefusal } from '../workspace/forge-setting.ts';
+import { HOSTED_GITHUB_HOST_REFUSAL, hostedGithubSettingAllowed, withHostedGithub } from '../github-hosts.ts';
 import { checkGitlab, clearGitlabChecks, HOSTED_GITLAB_HOST_REFUSAL } from './forge/gitlab/probe.ts';
 import { gitlabLoginNeedsHostConfirmation, hostedGitlabHostAllowed, hostedGitlabSettingAllowed } from '../gitlab-hosts.ts';
 import { createDryRunGitlabLogin, createGitlabLogin, type GitlabLogin } from './forge/gitlab/login.ts';
@@ -2181,6 +2181,7 @@ export function createAppParts(deps: ServerDeps) {
   const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
   const isHostedMode = () => !capabilities().localHandoff;
   const isLocallyDeployed = () => outsideRelayScope(() => !isHostedMode());
+  app.use('/api/*', (_c, next) => withHostedGithub(!isLocallyDeployed(), next));
   const projectForgeReads = (root: string) => forgeReads(root, !isLocallyDeployed());
   const isLocalReviewTrial = () => trialMode() && process.env.CEZ_DRY_RUN === '1'
     && isLocallyDeployed();
@@ -4168,7 +4169,7 @@ export function createAppParts(deps: ServerDeps) {
           return c.json({ error: HOSTED_GITLAB_HOST_REFUSAL }, 403);
         }
         if (forge?.kind === 'github' && !hostedGithubSettingAllowed(forge.host)) {
-          return c.json({ error: 'A hosted cockpit accepts github.com and the GH_HOST set on its computer. It also accepts servers in gh hosts.yml when neither GH_ENTERPRISE_TOKEN nor GITHUB_ENTERPRISE_TOKEN is set.' }, 403);
+          return c.json({ error: HOSTED_GITHUB_HOST_REFUSAL }, 403);
         }
       }
       const override = forge && forge.kind !== 'none' && forge.kind === detected?.kind && forge.host === detected.host ? null : forge;
@@ -8826,7 +8827,9 @@ export function createAppParts(deps: ServerDeps) {
   // The merge panel's PR, from the project's own remote: a hosted check never reads a client-chosen URL.
   // Same remote `mergeForge` merges through; move both together if the merge route adopts resolveTaskRemotes.
   const projectPrUrl = async (root: string, number: number) => {
-    const web = forgeWebRoot((await getRepoInfo(root))?.remote, forgeSettingOf(root));
+    const setting = forgeSettingOf(root);
+    if (githubOverrideRefusal(setting)) return undefined;
+    const web = forgeWebRoot((await getRepoInfo(root))?.remote, setting);
     return web ? changeUrl(web, number) : undefined;
   };
   const prChangesParams = z.object({ number: z.coerce.number().int().positive().safe() });
@@ -9367,10 +9370,12 @@ export function createAppParts(deps: ServerDeps) {
       paramZodValidator(mergeNumberParams, { message: 'invalid pull request number' }),
       jsonZodValidator(githubMergeInputSchema, { message: 'invalid merge request' }),
       async (c) => {
-        if (!await canWriteForge(c, () => projectPrUrl(c.get('project').root, c.req.valid('param').number))) return c.json({ error: 'Your computer is unavailable to merge this pull request.' }, 403);
-        if (isLocalReviewTrial() && !trialMerge()) return c.json({ error: 'Merging is unavailable in this preview.' }, 409);
         const project = c.get('project');
         const repoRoot = project.root;
+        const refusal = githubOverrideRefusal(forgeSettingOf(repoRoot));
+        if (refusal) return c.json({ error: refusal }, 403);
+        if (!await canWriteForge(c, () => projectPrUrl(repoRoot, c.req.valid('param').number))) return c.json({ error: 'Your computer is unavailable to merge this pull request.' }, 403);
+        if (isLocalReviewTrial() && !trialMerge()) return c.json({ error: 'Merging is unavailable in this preview.' }, 409);
         const parsedNumber = { data: c.req.valid('param') };
         const body = { data: c.req.valid('json') };
         const projectId = project === bootContext ? await resolveBootProject() : project.id;
@@ -12882,6 +12887,11 @@ function diskGuardStatusBody(status: DiskGuardStatus, thresholds: { minFreePerce
 }
 
 export function startServer(deps: ServerDeps, port: number): ServerType & { shutdownLifecycle(): Promise<void> } {
+  const hosted = () => !resolveCapabilities(process.env, deps.bindHost).localHandoff;
+  return withHostedGithub(hosted(), () => startServerInGithubScope(deps, port, hosted));
+}
+
+function startServerInGithubScope(deps: ServerDeps, port: number, hosted: () => boolean): ServerType & { shutdownLifecycle(): Promise<void> } {
   let shutdownPromise: Promise<void> | undefined;
   const prepareLifecycle = deps.prepareLifecycle ?? new PrepareLifecycle();
   const workspaceEvents = deps.workspaceEvents ?? new WorkspaceEventBus();
@@ -12903,7 +12913,7 @@ export function startServer(deps: ServerDeps, port: number): ServerType & { shut
   const sharedContexts = deps.contexts ?? new ProjectContexts({
     listProjects,
     semaphore: deps.semaphore,
-    hosted: () => !resolveCapabilities(process.env, deps.bindHost).localHandoff,
+    hosted,
     automationStore: (projectId, root) => {
       const store = automationCoordinator.store(projectId, root)!;
       // A project registered out of process with automations already enabled has no other

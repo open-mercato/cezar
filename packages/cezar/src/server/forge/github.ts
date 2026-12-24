@@ -9,8 +9,8 @@ import { z } from 'zod';
 import { githubReviewPrRef, REFERENCE_STATUS_MAX, type GithubReviewComment, type GithubReviewCommentsData } from '@open-mercato/cezar-contract';
 import { autosaveCommit, taskRemotes } from '../../git-worktree.ts';
 import { parseRemote, splitRemoteRef } from '../../git-remotes.ts';
-import { GITHUB_COM } from '../../github-hosts.ts';
-import { githubHostFor, isKnownGithubHost } from '../../workspace/forge-setting.ts';
+import { GITHUB_COM, HOSTED_GITHUB_HOST_REFUSAL, hostedGithubTokenAllowed, isHostedGithub } from '../../github-hosts.ts';
+import { forgeSettingOf, githubHostFor, githubOverrideRefusal, isKnownGithubHost } from '../../workspace/forge-setting.ts';
 import { LifecycleConflictError, withLifecycleFileLock } from '../../worktree-lifecycle/store.ts';
 import { baseDivergence, rewriteLeaseArg } from '../git-changes.ts';
 import { getRepoInfo } from '../git.ts';
@@ -350,7 +350,12 @@ async function resolveGhPin(repoRoot: string): Promise<GhPin> {
 /** Host and repository for a `gh` call in this root, as environment and arguments. An explicit
  *  `--repo` still wins over `GH_REPO`; `gh repo view` ignores it and takes the name as an argument. */
 export async function ghTarget(repoRoot: string, args: string[]): Promise<{ args: string[]; env: NodeJS.ProcessEnv }> {
+  const hosted = isHostedGithub();
+  const refusal = hosted ? githubOverrideRefusal(forgeSettingOf(repoRoot), hosted) : undefined;
+  if (refusal) throw new Error(refusal);
   const { host, repo } = await resolveGhPin(repoRoot);
+  // Recheck the cached pin against the operator's environment before replacing GH_HOST.
+  if (hosted && host && !hostedGithubTokenAllowed(host)) throw new Error(HOSTED_GITHUB_HOST_REFUSAL);
   if (!repo) return { args, env: host ? { GH_HOST: host } : {} };
   const unnamed = args[0] === 'repo' && args[1] === 'view' && (args[2] === undefined || args[2].startsWith('-'));
   return {
@@ -3659,7 +3664,12 @@ export async function commentOnPr(
 
 async function execTool(args: string[], cwd: string, bin: string, timeoutMs = 30_000): Promise<ExecResult> {
   // Same pin as `gh()`: PR create/comment/update must hit the repo's own host, not gh's default.
-  const target = bin === 'gh' ? await ghTarget(cwd, args) : { args, env: {} };
+  let target: Awaited<ReturnType<typeof ghTarget>>;
+  try {
+    target = bin === 'gh' ? await ghTarget(cwd, args) : { args, env: {} };
+  } catch (error) {
+    return { ok: false, stdout: '', stderr: String(error instanceof Error ? error.message : error), notFound: false };
+  }
   return new Promise((resolve) => {
     execFile(
       bin,
