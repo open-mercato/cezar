@@ -595,6 +595,7 @@ import {
 } from '@open-mercato/cezar-contract';
 import { ProviderRuntimeAuthObserver } from './provider-auth-runtime.ts';
 import { registerAuthResume } from './auth-resume.ts';
+import { accountWorkedGate, onAccountWorked } from '../core/account-reconnected.ts';
 import { MessageReceipts } from './message-receipts.ts';
 import type { MessageResponse } from '@open-mercato/cezar-contract';
 import {
@@ -2835,8 +2836,7 @@ export function createAppParts(deps: ServerDeps) {
     // is lifted before the fresh probe that must answer connected.
     confirmConnected: async (provider, profile) => {
       if (profile.isDefault) {
-        const latched = providerAuth.peekStatus()?.providers.find((row) => row.provider === provider)?.authFailureId;
-        if (latched) providerAuth.clearRuntimeAuthFailure(provider, latched);
+        liftDefaultIncident(provider);
         const row = (await providerStatus({ refresh: true })).providers.find((candidate) => candidate.provider === provider);
         if (row) workspaceEvents.emit('provider-status', row);
         return loginConfirmation(row);
@@ -2864,6 +2864,28 @@ export function createAppParts(deps: ServerDeps) {
   deps.onDispose?.(() => loginSessions.dispose());
   // Accounts added from the cockpit whose sign-in never finished (spec 2026-11-24-add-account-in-cockpit).
   void sweepPendingAccounts({ isLive: (provider, id) => loginSessions.isLive?.(provider, id) ?? false }).catch(() => []);
+  // The user's own action (a sign-in, Check again) or a turn that answered: lift the latched
+  // incident, so the next probe and the resume are not refused by it.
+  const liftDefaultIncident = (provider: ProviderId): void => {
+    const latched = providerAuth.peekStatus()?.providers.find((row) => row.provider === provider)?.authFailureId;
+    if (latched) providerAuth.clearRuntimeAuthFailure(provider, latched);
+  };
+  // A long-lived session can still answer on a login new sessions are refused: one resume per
+  // 10 minutes, and at most one check a minute while nothing waits on the account.
+  const workedGate = accountWorkedGate(60_000, 10 * 60_000);
+  const onWorked = async (provider: ProviderId, profileId: string): Promise<void> => {
+    if (!workedGate.take({ provider, profileId })) return;
+    if (!(await blockedOnAccount(provider, profileId))) return;
+    workedGate.resumed({ provider, profileId });
+    if (profileId === DEFAULT_AGENT_ACCOUNT_ID) liftDefaultIncident(provider);
+    else {
+      providerAuth.recheckProfileAuthFailure(provider, profileId);
+      providerAuth.forgetProfileStatus(provider, profileId);
+    }
+    await loginSessions.accountConnected(provider, profileId);
+  };
+  const offWorked = onAccountWorked(({ provider, profileId }) => void onWorked(provider, profileId).catch(() => {}));
+  deps.onDispose?.(offWorked);
   const blockedOnAccount = async (provider: ProviderId, profileId: string): Promise<boolean> =>
     (capabilities().managers !== false && managerEngine.hasAuthFailed(provider, profileId))
     || (await workspaceProjectSources({ salvageColdRuns: true })).some((project) => project.available
@@ -3608,6 +3630,7 @@ export function createAppParts(deps: ServerDeps) {
         // The discovered account's row is the one `GET /api/v1/providers/status` owns, so it comes
         // from there — enablement included, which a bare probe does not know about.
         if (account.isDefault) {
+          if (recheck) liftDefaultIncident(account.provider);
           const all = await providerStatus(refresh ? { refresh: true } : undefined);
           const row = all.providers.find((candidate) => candidate.provider === account.provider);
           if (recheck && account.provider === 'cursor') await modelCatalog.refresh('cursor');

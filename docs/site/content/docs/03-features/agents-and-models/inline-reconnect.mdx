@@ -54,5 +54,7 @@ A task whose login is rejected no longer fails. It waits with **Needs sign-in** 
 >
 > - Cezar never sees or stores a token. The agent's own CLI completes the sign-in and keeps the credentials. A pasted code or key goes straight to that CLI and is never saved or logged.
 > - Each blocked task or manager restarts once per reconnect. Tasks queue behind the parallel-task limit. Watch checks and jobs are not re-run; their next scheduled run goes ahead.
+> - A reconnect by any route clears the account's cards in every chat. A chat you already carried on is not re-run.
+> - If you signed in from your own terminal, choose **Check again**. A successful turn on that account also counts, at most once per ten minutes.
 > - **More options** on the card has **Check again**, a link to Settings → Agent accounts, and the terminal command as a last resort.
 > - A hosted cockpit starts a sign-in on the host only with `CEZ_REMOTE_AGENT_ACCOUNTS=1`. Without it, the card shows the command to run there. A paired phone and the cockpit on this computer can always start one.
