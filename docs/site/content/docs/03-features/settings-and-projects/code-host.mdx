@@ -29,7 +29,7 @@ Once a GitLab project is signed in, its tab lists open issues and merge requests
 
 ## Hosted cockpits
 
-- **GitHub.** Choose github.com or the server the operator set in `GH_HOST`. If neither `GH_ENTERPRISE_TOKEN` nor `GITHUB_ENTERPRISE_TOKEN` is set, you can also choose any server in the hosted computer’s `gh` configuration (`hosts.yml`). If the remote uses an SSH alias, enter the web hostname.
+- **GitHub.** Choose github.com or the server the operator set in `GH_HOST`. If neither `GH_ENTERPRISE_TOKEN` nor `GITHUB_ENTERPRISE_TOKEN` is set, you can also choose servers in the hosted computer’s `gh` configuration (`hosts.yml`). With `GH_TOKEN` or `GITHUB_TOKEN` set, `*.ghe.com`, `github.localhost` and its subdomains, and github.com subdomains must match `GH_HOST`. Enter the web hostname when the remote uses an SSH alias. Cezar applies these rules when it saves the setting and when it uses it, so a change to the host’s credentials can disable an older override.
 - **GitLab.** Choose gitlab.com, the server the operator set in `GITLAB_HOST` or a supported `glab` host variable, or the host of the project’s git remote. For the hosted cockpit to check sign-in on a remote host that is neither public nor named in the environment, the operator must also configure that host in `glab`.
 
 > **Good to know**: GitLab is a preview and read-only. Merging, pipeline status, review threads and creating a merge request from Cezar are not available yet. Commits, diffs and pushing work as in any project.

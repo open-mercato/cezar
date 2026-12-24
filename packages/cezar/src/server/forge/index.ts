@@ -1,7 +1,7 @@
 import { repoWebUrl, type CodeHostResponse, type ForgeSetting } from '@open-mercato/cezar-contract';
 import { parseGitlabRemote, parseRemote } from '../../git-remotes.ts';
-import { isGithubHost } from '../../github-hosts.ts';
-import { forgeSettingOf } from '../../workspace/forge-setting.ts';
+import { isGithubHost, isHostedGithub } from '../../github-hosts.ts';
+import { forgeSettingOf, githubOverrideRefusal } from '../../workspace/forge-setting.ts';
 import { forgeHosts } from '../../workspace/forge-hosts.ts';
 import { getRepoInfo, peekRepoRemote, type RepoInfo } from '../git.ts';
 import { closedReads, closedReviews, closedStatuses, closedTasks } from './closed.ts';
@@ -59,29 +59,33 @@ export function forgeWebRoot(remote: string | undefined, setting?: ForgeSetting)
 
 /** The project's driver, or null without a code host. `projectRoot` is the folder the setting
  *  belongs to, when that is not the repository's top level. */
-export function resolveForge(repoInfo: RepoInfo | null, mergeLiveInTrial = false, projectRoot = repoInfo?.root, hosted = process.env.CEZ_REMOTE === '1'): ForgeDriver | null {
+export function resolveForge(repoInfo: RepoInfo | null, mergeLiveInTrial = false, projectRoot = repoInfo?.root, hosted = isHostedGithub()): ForgeDriver | null {
   const setting = projectRoot === undefined ? undefined : forgeSettingOf(projectRoot);
   const chosen = setting ?? detectCodeHost(repoInfo?.remote).detected;
   if (projectRoot !== undefined && chosen?.kind === 'gitlab') return createGitlabDriver(projectRoot, chosen.host, repoInfo?.remote, hosted);
   if (!repoInfo?.remote || chosen?.kind !== 'github') return null;
   const parsed = parseRemote(repoInfo.remote);
   if (!parsed) return null;
+  const reason = githubOverrideRefusal(setting, hosted);
+  if (reason) return unavailableGithubDriver(reason);
   const host = chosen.host;
-  if (!setting && !isGithubHost(host)) {
-    const reason = githubSignInRequired(host);
-    const availability = { available: false, reason };
-    return {
-      ...closedReads('github', reason),
-      detect: async () => availability,
-      detectCached: () => availability,
-      listIssues: async () => [],
-      listPRs: async () => [],
-      prStatus: async () => null,
-      viewUrl: () => null,
-    };
-  }
+  if (!setting && !isGithubHost(host)) return unavailableGithubDriver(githubSignInRequired(host));
   const driverRoot = setting?.kind === 'github' ? projectRoot ?? repoInfo.root : repoInfo.root;
   return createGithubDriver(driverRoot, { host, owner: parsed.owner, repo: parsed.repo }, mergeLiveInTrial, host !== parsed.host);
+}
+
+function unavailableGithubDriver(reason: string): ForgeDriver {
+  const availability = { available: false as const, reason };
+  return {
+    ...closedReads('github', reason),
+    detect: async () => availability,
+    detectCached: () => availability,
+    listIssues: async () => [],
+    listPRs: async () => [],
+    prStatus: async () => null,
+    prMergeState: async () => availability,
+    viewUrl: () => null,
+  };
 }
 
 const NO_CODE_HOST = 'This project has no code host. Choose one in its settings.';
@@ -102,6 +106,8 @@ function offGithub(repoRoot: string): { kind: ForgeKind; reason: string } | unde
   if (chosen?.kind === 'github' && 'via' in chosen && !isGithubHost(chosen.host)) {
     return { kind: 'github', reason: githubSignInRequired(chosen.host) };
   }
+  const reason = githubOverrideRefusal(chosen && !('via' in chosen) ? chosen : undefined);
+  if (reason) return { kind: 'github', reason };
   return chosen?.kind === 'none' ? { kind: 'github', reason: NO_CODE_HOST } : undefined;
 }
 

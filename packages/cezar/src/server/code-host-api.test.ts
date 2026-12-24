@@ -22,7 +22,7 @@ vi.mock('./forge/gitlab/probe.ts', async (importOriginal) => ({
 }));
 
 const VARS = ['CEZ_HOME', 'CEZ_DRY_RUN', 'CEZ_REMOTE', 'CEZ_SINGLE_PROJECT', 'CEZ_AUTOMATIONS', 'GH_CONFIG_DIR', 'GH_HOST',
-  'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN', 'GLAB_CONFIG_DIR',
+  'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN', 'GH_TOKEN', 'GITHUB_TOKEN', 'GLAB_CONFIG_DIR',
   'GLAB_TOKEN', 'GITLAB_TOKEN', 'GITLAB_ACCESS_TOKEN', 'OAUTH_TOKEN', 'GLAB_HOST', 'GITLAB_HOST', 'GITLAB_URI', 'GITLAB_URL', 'GL_HOST'] as const;
 const GITLAB = { kind: 'gitlab', host: 'git.example.com' } as const;
 
@@ -205,6 +205,35 @@ describe('the Code host routes', () => {
     delete process.env.GH_HOST;
     expect((await patch('primary.example.test')).status).toBe(403);
     expect((await patch('github.com')).status).toBe(200);
+  });
+
+  it.each(['GH_TOKEN', 'GITHUB_TOKEN'])('scopes hosted ghe.com overrides to GH_HOST when %s is set', async (name) => {
+    process.env.CEZ_REMOTE = '1';
+    process.env.GH_HOST = 'primary.ghe.com';
+    process.env[name] = 'synthetic-public-token';
+    writeFileSync(join(dir, 'hosts.yml'), 'secondary.ghe.com:\n  user: fixture\nenterprise.example.test:\n  user: fixture\n');
+    const app = createApp(deps());
+    const patch = (host: string) => apiRequest(app, `/api/v1/projects/${id}`, json('PATCH', { forge: { kind: 'github', host } }));
+    const refused = await patch('secondary.ghe.com');
+    expect(refused.status).toBe(403);
+    expect(await refused.json()).toMatchObject({ error: expect.stringContaining(name) });
+    expect((await patch('primary.ghe.com')).status).toBe(200);
+    expect((await patch('github.com')).status).toBe(200);
+    expect((await patch('enterprise.example.test')).status).toBe(200);
+  });
+
+  it('refuses to use a previously saved GitHub host when the hosted environment changes', async () => {
+    const host = 'saved.example.test';
+    writeFileSync(join(dir, 'hosts.yml'), `${host}:\n  user: fixture\n`);
+    const app = createApp({ ...deps(), bindHost: '0.0.0.0' });
+    expect((await apiRequest(app, `/api/v1/projects/${id}`, json('PATCH', { forge: { kind: 'github', host } }))).status).toBe(200);
+    process.env.GH_HOST = 'operator.example.test';
+    process.env.GH_ENTERPRISE_TOKEN = 'synthetic-enterprise-token';
+    const health = await (await apiRequest(app, '/api/v1/health')).json();
+    expect(health).toMatchObject({ forge: { kind: 'github', available: false, reason: expect.stringContaining('GH_HOST') } });
+    expect(await (await apiRequest(app, '/api/v1/github')).json()).toMatchObject({
+      available: false, reason: expect.stringContaining('GH_HOST'),
+    });
   });
 
   it('does not start anonymous detection from a hosted cockpit', async () => {
