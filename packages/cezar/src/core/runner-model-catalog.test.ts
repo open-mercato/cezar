@@ -6,6 +6,29 @@ const models: ModelOption[] = [
 ];
 
 describe('RunnerModelCatalog', () => {
+  // #2801: a page load must not pop a Gatekeeper dialog.
+  it('does not launch a blocked CLI unasked, and resumes once unblocked', async () => {
+    let blocked: string | null = 'quarantined';
+    const discover = vi.fn().mockResolvedValue(models);
+    const catalog = new RunnerModelCatalog({ adapters: { codex: { discover, blocked: () => blocked } } });
+    await expect(catalog.get('codex')).resolves.toMatchObject({ source: 'unavailable', models: [], reason: 'quarantined' });
+    expect(discover).not.toHaveBeenCalled();
+    blocked = null;
+    await expect(catalog.get('codex')).resolves.toMatchObject({ source: 'live', models });
+  });
+
+  it('keeps a stale list instead of refreshing a newly blocked CLI', async () => {
+    let now = 0;
+    let blocked: string | null = null;
+    const discover = vi.fn().mockResolvedValue(models);
+    const catalog = new RunnerModelCatalog({ adapters: { codex: { discover, blocked: () => blocked } }, now: () => now });
+    await catalog.get('codex');
+    blocked = 'quarantined';
+    now = 6 * 60 * 1_000;
+    await expect(catalog.get('codex')).resolves.toMatchObject({ source: 'cache', stale: true, models });
+    expect(discover).toHaveBeenCalledTimes(1);
+  });
+
   it('returns a live discovery, then a cached value for five minutes', async () => {
     let now = 1_000;
     const discover = vi.fn(async () => models);

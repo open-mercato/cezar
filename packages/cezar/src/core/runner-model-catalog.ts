@@ -27,6 +27,8 @@ export interface RunnerModelCatalogResult {
 
 export interface RunnerModelCatalogAdapter {
   discover(): Promise<ModelOption[]>;
+  /** Why this runner's CLI must not be launched unasked, or null when it may (#2801). */
+  blocked?(): string | null;
 }
 
 export interface RunnerModelCatalogOptions {
@@ -77,6 +79,20 @@ export class RunnerModelCatalog {
         });
       }
       return Promise.resolve({ runner, models: cached.models, source: 'cache', stale: false });
+    }
+
+    // A catalog request never launches a blocked CLI. Not cached: an approval is picked up by
+    // the next request.
+    const blocked = this.#adapters[runner]?.blocked?.();
+    if (blocked) {
+      const models = cached?.models ?? [];
+      return Promise.resolve({
+        runner,
+        models,
+        source: models.length > 0 ? 'cache' : 'unavailable',
+        stale: models.length > 0,
+        reason: blocked,
+      });
     }
 
     // Keep discovery latency off the picker path while a healthy answer is still usable.
