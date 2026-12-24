@@ -57,7 +57,11 @@ export function isGithubHost(host: string | undefined, env: NodeJS.ProcessEnv = 
 
 /** Project remotes are editable. A hosted override cannot use one to authorize a new server. */
 export function hostedGithubSettingAllowed(host: string, env: NodeJS.ProcessEnv = process.env): boolean {
-  return isSafeHostname(host) && (host === GITHUB_COM || ghConfiguredHosts(env).has(host));
+  if (!isSafeHostname(host)) return false;
+  if (host === GITHUB_COM || host === env.GH_HOST?.trim().toLowerCase()) return true;
+  // An enterprise environment token takes precedence over credentials in hosts.yml.
+  if (env.GH_ENTERPRISE_TOKEN || env.GITHUB_ENTERPRISE_TOKEN) return false;
+  return ghConfiguredHosts(env).has(host);
 }
 
 /** Test seam: forget the cached `hosts.yml` read. */

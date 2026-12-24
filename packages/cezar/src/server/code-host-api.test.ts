@@ -21,7 +21,8 @@ vi.mock('./forge/gitlab/probe.ts', async (importOriginal) => ({
   checkGitlab: vi.fn(async () => ({ ok: true, text: 'Signed in as sam' })),
 }));
 
-const VARS = ['CEZ_HOME', 'CEZ_DRY_RUN', 'CEZ_REMOTE', 'CEZ_SINGLE_PROJECT', 'CEZ_AUTOMATIONS', 'GH_CONFIG_DIR', 'GH_HOST', 'GLAB_CONFIG_DIR',
+const VARS = ['CEZ_HOME', 'CEZ_DRY_RUN', 'CEZ_REMOTE', 'CEZ_SINGLE_PROJECT', 'CEZ_AUTOMATIONS', 'GH_CONFIG_DIR', 'GH_HOST',
+  'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN', 'GLAB_CONFIG_DIR',
   'GLAB_TOKEN', 'GITLAB_TOKEN', 'GITLAB_ACCESS_TOKEN', 'OAUTH_TOKEN', 'GLAB_HOST', 'GITLAB_HOST', 'GITLAB_URI', 'GITLAB_URL', 'GL_HOST'] as const;
 const GITLAB = { kind: 'gitlab', host: 'git.example.com' } as const;
 
@@ -188,6 +189,22 @@ describe('the Code host routes', () => {
     expect((await patch('other.example.test')).status).toBe(403);
     expect((await patch('github.com')).status).toBe(200);
     expect((await patch('operator.example.test')).status).toBe(200);
+  });
+
+  it.each(['GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN'])('scopes hosted GitHub overrides to GH_HOST and github.com when %s is set', async (name) => {
+    process.env.CEZ_REMOTE = '1';
+    process.env.GH_HOST = 'primary.example.test';
+    process.env[name] = 'synthetic-enterprise-token';
+    writeFileSync(join(dir, 'hosts.yml'), 'primary.example.test:\n  user: fixture\nsecondary.example.test:\n  user: fixture\n');
+    const app = createApp(deps());
+    const patch = (host: string) => apiRequest(app, `/api/v1/projects/${id}`, json('PATCH', { forge: { kind: 'github', host } }));
+    const refused = await patch('secondary.example.test');
+    expect(refused.status).toBe(403);
+    expect(await refused.json()).toMatchObject({ error: expect.stringContaining(name) });
+    expect((await patch('primary.example.test')).status).toBe(200);
+    delete process.env.GH_HOST;
+    expect((await patch('primary.example.test')).status).toBe(403);
+    expect((await patch('github.com')).status).toBe(200);
   });
 
   it('does not start anonymous detection from a hosted cockpit', async () => {
