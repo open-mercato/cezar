@@ -50,5 +50,5 @@ Track mutated run IDs (`dirtyIds`) on `RunStore` so debounced and explicit `runs
 
 ### Phase 3: Validation gate and code review
 
-- [ ] 3.1 Run full configured validation gate
+- [x] 3.1 Run full configured validation gate
 - [ ] 3.2 Run `om-auto-review-pr` code review pass and finalize PR
