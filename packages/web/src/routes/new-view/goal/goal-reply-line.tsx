@@ -6,6 +6,7 @@ import { Link } from 'react-router'
 
 import { updateManagerReviewReceipt, useManagerChat } from '@/api/managers'
 import { updateGoalReviewReceipt, useGoalMessages } from '@/api/goals'
+import { useMergeCardState } from '@/api/queries'
 import { answerQuestion, settleQuestion, useQuestions } from '@/api/questions'
 import { ChatMessageBody } from '@/components/chat/chat-message-body'
 import { Composer, type ComposerHandle } from '@/components/composer/composer'
@@ -22,6 +23,7 @@ import { actionTitle, handoffQuestion, inlineReferenceText } from '@/lib/manager
 import type { DecideAction } from '@/routes/manager/manager-approval'
 import { DecisionQueueNav, MergeCard } from '@/routes/merge-card/merge-card'
 import type { MergeCardMessage, StackEntry } from '@/routes/merge-card/merge-card-model'
+import { AuthorLine } from '@/routes/merge-card/merge-card-people'
 import { ManagerAskText, ManagerReferenceText } from '@/routes/manager/manager-reference'
 import { AskForm, otherAnswerText } from '@/routes/task-thread/ask-card'
 import { staleDraftsOf } from '@/routes/task-thread/ask-preview'
@@ -845,6 +847,9 @@ function CardReplyLine({ decision, position, total, waiting, movable, tasks, own
   const locked = completion?.busy ?? false
   const prUrl = receipt?.prUrl ?? preview?.prUrl
   const prNumber = receipt?.prNumber ?? changeUrlNumber(prUrl)
+  const showPeople = review && !folded && Boolean(task && prUrl && prNumber)
+  const { data: prState } = useMergeCardState(task?.projectId ?? '', prNumber ?? 0, false, showPeople)
+  const people = showPeople && prState?.available ? prState.people : undefined
   const reviewHeader = review ? (
     <div data-slot={folded ? 'review-folded' : 'goal-reply-head'} className="flex min-h-12 min-w-0 shrink-0 flex-wrap items-center gap-x-1.5 border-b border-border/60 px-3">
       {prNumber && prUrl ? <ReferenceChip reference={{ kind: 'PR', number: prNumber, url: prUrl }} taskTitle={inlineReferenceText(decisionQuestion(decision))}
@@ -892,6 +897,11 @@ function CardReplyLine({ decision, position, total, waiting, movable, tasks, own
         {dismissKey && !dismissInActions && receipt?.status !== 'posting' ? <DismissQuestionButton questionKey={dismissKey} /> : null}
         <div ref={setStatusSlot} data-slot="goal-reply-status" className="w-full min-w-0 basis-full empty:hidden" />
       </div> : null}
+      {people && prNumber ? (
+        <div data-slot="goal-review-people" className="flex h-8 min-w-0 shrink-0 items-center px-4 md:h-7 md:justify-end">
+          <AuthorLine people={people} number={prNumber} phone={phone} disabled={publicationPaused} />
+        </div>
+      ) : null}
       {/* Keep the drafts mounted across folds so the selection and scroll position survive. */}
       <section
         ref={content}

@@ -397,7 +397,7 @@ describe('Next on a posted review slides only the card it brings (item-f1ed48)',
   })
 
   /** The goal's reply line; `byCursor` keys it the way the page keys a stack cursor, so a revision stays in place. */
-  function renderReply(first: Decision, byCursor = false, queued = false) {
+  function renderReply(first: Decision, byCursor = false, queued = false, phone = false) {
     const client = createQueryClient()
     const onDecide = vi.fn(async () => {})
     const onAnswerSplit = vi.fn(async () => {})
@@ -405,7 +405,7 @@ describe('Next on a posted review slides only the card it brings (item-f1ed48)',
     const element = () => (
       <QueryClientProvider client={client}>
         <MemoryRouter>
-          <NewViewPhoneProvider value={false}>
+          <NewViewPhoneProvider value={phone}>
             <GoalScopeContext.Provider value={{ workspaceId: 'ws', goalId: 'g1' }}>
               <GoalReplyLine key={byCursor ? 'cursor' : shown.id} decision={shown} position={1} total={queued ? 2 : 1} tasks={[]} ownerId="ws"
                 {...(queued ? { onPrev: vi.fn(), onNext: vi.fn() } : {})}
@@ -416,7 +416,7 @@ describe('Next on a posted review slides only the card it brings (item-f1ed48)',
       </QueryClientProvider>
     )
     const view = render(element())
-    return { onDecide, onAnswerSplit, arrive: (next: Decision) => { shown = next; view.rerender(element()) } }
+    return { client, onDecide, onAnswerSplit, arrive: (next: Decision) => { shown = next; view.rerender(element()) } }
   }
   const next = async () => {
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Back to chat' })) })
@@ -479,6 +479,50 @@ describe('Next on a posted review slides only the card it brings (item-f1ed48)',
     expect(reject.disabled).toBe(false)
     await act(async () => { fireEvent.click(merge) })
     expect(reply.onDecide).toHaveBeenCalledWith('merge-r2', 'approve', expect.anything())
+  })
+
+  it.each([
+    { layout: 'desktop', phone: false, kind: 'merge' },
+    { layout: 'phone', phone: true, kind: 'merge' },
+    { layout: 'desktop', phone: false, kind: 'review' },
+    { layout: 'phone', phone: true, kind: 'review' },
+  ])('ignores a second tap on the people line of the next $kind on $layout', async ({ phone, kind }) => {
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: phone && query === '(max-width: 767px)', addEventListener() {}, removeEventListener() {} }))
+    goalReceipt.mockResolvedValue({ message: {} })
+    const reply = renderReply(posted('r1'), false, true, phone)
+    reply.client.setQueryData(['merge-card-state', DESIGN_PROJECT, 42], {
+      available: true,
+      mergeState: { state: 'open', mergeable: 'mergeable', methods: ['squash'], defaultMethod: 'squash', checks: [], baseRef: 'main' },
+      people: {
+        author: { login: 'the-widget-workshop-contributor' },
+        reviewers: Array.from({ length: 7 }, (_, index) => ({ login: `widget-reviewer-${index}`, state: 'approved' })),
+        labels: Array.from({ length: 16 }, (_, index) => ({ name: `widget-label-${index}` })),
+      },
+    })
+    const review = pendingReview('r2')
+    if (review.kind !== 'assistant' || !review.ask?.preview) throw new Error('Expected review drafts')
+    const incoming: Decision = kind === 'merge' ? {
+      id: 'merge-r2', kind: 'action', seq: 2, at: '2026-12-04T08:01:00Z', status: 'pending', reason: 'Checks passed.',
+      action: { type: 'merge-pr', number: 42, projectId: DESIGN_PROJECT, title: 'Update the widget guide', method: 'squash' },
+    } : {
+      ...review,
+      ask: { ...review.ask, preview: { ...review.ask.preview, report: `${DESIGN_PROJECT}/review-guide` } },
+    }
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Next →' })) })
+    reply.arrive(incoming)
+    const line = screen.getByRole<HTMLButtonElement>('button', { name: /People and labels: by the-widget-workshop-contributor, 7 approved, 16 labels/ })
+    expect(line.disabled).toBe(true)
+    fireEvent.click(line)
+    expect(screen.queryByRole('dialog')).toBeNull()
+    await act(async () => { vi.advanceTimersByTime(500) })
+    expect(line.disabled).toBe(false)
+    fireEvent.click(line)
+    const list = screen.getByRole('dialog', { name: phone ? 'People and labels' : 'People and labels of #42' })
+    expect(list.querySelectorAll('[data-slot="merge-card-reviewer"]')).toHaveLength(7)
+    expect(list.querySelectorAll('[data-slot="merge-card-label"]')).toHaveLength(16)
+    fireEvent.keyDown(list, { key: 'Escape' })
+    fireEvent.click(screen.getByRole('button', { name: kind === 'merge' ? 'Hide the merge card' : 'Fold the question' }))
+    expect(screen.queryByRole('button', { name: /People and labels/ })).toBeNull()
   })
 
   it.each([

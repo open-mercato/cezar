@@ -606,7 +606,7 @@ export function MergeCard({ message, managerId, tasks = [], onDecide, onSkip, on
             <div className="flex min-w-0 flex-col gap-0.5">
               <p data-slot="goal-reply-question" className="truncate text-body font-[650] tracking-[-0.01em]" title={title}>{title}</p>
               <p data-slot="merge-card-sub" className={cn('flex h-5 min-w-0 items-center gap-1.5 text-label', sub.tone ? TONE_TEXT[sub.tone] : 'text-muted-foreground')} role={sub.alert ? 'alert' : undefined}>
-                {phone && people ? <AuthorLine people={people} number={action.number} phone brief={!sub.reason} /> : null}
+                {phone && people ? <AuthorLine people={people} number={action.number} phone brief={!sub.reason} disabled={publicationPaused} /> : null}
                 {phone && people && !sub.reason ? <span aria-hidden="true">·</span> : null}
                 {phone && people && sub.reason ? null : (
                   <>
@@ -616,7 +616,7 @@ export function MergeCard({ message, managerId, tasks = [], onDecide, onSkip, on
                 )}
               </p>
             </div>
-            <StatusList rows={rows} onDetails={openDetails} corner={!phone && people ? <AuthorLine people={people} number={action.number} phone={false} /> : undefined} />
+            <StatusList rows={rows} onDetails={openDetails} corner={!phone && people ? <AuthorLine people={people} number={action.number} phone={false} disabled={publicationPaused} /> : undefined} />
             <div data-slot="goal-merge-actions" className="flex min-w-0 items-center gap-2 max-md:flex-wrap">
               <div className="w-[13.25rem] shrink-0 max-md:w-full">{primarySlot(false)}</div>
               {/* One row on a phone: Don't merge, Skip for now, Reply and ⋯. */}

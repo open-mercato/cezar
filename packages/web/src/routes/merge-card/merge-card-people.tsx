@@ -25,13 +25,14 @@ const STATE: Record<Reviewer['state'], { word: string; icon: LucideIcon; classNa
  * is one tap away, in a sheet on a phone and a popover elsewhere. `brief` leaves only the author,
  * beside a status message that needs the room.
  */
-export function AuthorLine({ people, number, phone, brief = false }: { people: GithubPrPeople; number: number; phone: boolean; brief?: boolean }) {
+export function AuthorLine({ people, number, phone, brief = false, disabled = false }: { people: GithubPrPeople; number: number; phone: boolean; brief?: boolean; disabled?: boolean }) {
   const [open, setOpen] = useState(false)
+  const onOpenChange = (next: boolean) => { if (!next || !disabled) setOpen(next) }
   const { author, reviewers, labels } = people
   const review = reviewWords(reviewers)
   const trigger = (
-    <button type="button" data-slot="merge-card-people" aria-label={`People and labels: by ${[author.login, review, labels.length > 0 ? labelWords(labels.length) : 'no labels'].join(', ')}`}
-      className={cn('relative inline-flex min-w-0 items-center rounded-md text-label whitespace-nowrap text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring',
+    <button type="button" disabled={disabled} data-slot="merge-card-people" aria-label={`People and labels: by ${[author.login, review, labels.length > 0 ? labelWords(labels.length) : 'no labels'].join(', ')}`}
+      className={cn('relative inline-flex min-w-0 items-center rounded-md text-label whitespace-nowrap text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60',
         // A finger needs more than the line's own 20px, without moving anything.
         phone ? 'h-5 after:absolute after:-inset-x-1.5 after:-top-3.5 after:-bottom-2' : '-my-1 h-7 px-2 hover:bg-muted hover:text-foreground data-[state=open]:bg-muted',
         brief && 'shrink-0')}>
@@ -48,7 +49,7 @@ export function AuthorLine({ people, number, phone, brief = false }: { people: G
   )
   if (phone) {
     return (
-      <Dialog open={open} onOpenChange={setOpen}>
+      <Dialog open={open} onOpenChange={onOpenChange}>
         <DialogTrigger asChild>{trigger}</DialogTrigger>
         <SheetContent data-slot="merge-card-people-list" showCloseButton>
           <DialogHeader className="pr-8 text-left">
@@ -61,7 +62,7 @@ export function AuthorLine({ people, number, phone, brief = false }: { people: G
     )
   }
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover open={open} onOpenChange={onOpenChange}>
       <PopoverTrigger asChild>{trigger}</PopoverTrigger>
       <PopoverContent side="top" align="end" aria-label={`People and labels of #${number}`} data-slot="merge-card-people-list" className="max-h-[min(26rem,70dvh)] w-72 overflow-y-auto px-3.5 py-3">
         <PeopleList people={people} />
