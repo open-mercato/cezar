@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { createServer } from 'node:net';
+import { createInterface } from 'node:readline';
 import { mkdtempSync, readFileSync, existsSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -205,6 +205,7 @@ describe('OpenCode V1 + V2 runner compatibility', () => {
       expect(sent).toContain('GET /api/session');
       expect(sent.every((line) => !line.includes('?'))).toBe(true);
       expect(sent).toContain('GET /api/session/ses_v2_mock');
+      expect(sent).toContain('POST /api/session/:id/prompt');
       expect(sent).not.toContain('POST /api/session');
       // A claim the server restarted on its own is interrupted before the reopened session is driven (#2468).
       expect(sent.indexOf('POST /api/session/ses_old_same_dir/interrupt')).toBeGreaterThanOrEqual(0);
@@ -236,34 +237,36 @@ describe('V2 fixture logs are bounded', () => {
     const dir = mkdtempSync(join(tmpdir(), 'cez-opencode-v2-logs-'));
     const requests = join(dir, 'requests.log');
     const tree = join(dir, 'tree.log');
-    const probe = createServer();
-    await new Promise<void>((resolve) => probe.listen(0, '127.0.0.1', resolve));
-    const port = (probe.address() as { port: number }).port;
-    await new Promise((resolve) => probe.close(resolve));
-    const child = spawn(process.execPath, [bin, '--port', String(port)], {
+    const child = spawn(process.execPath, [bin, '--port', '0'], {
       env: { ...process.env, OPENCODE_PASSWORD: 'pw', MOCK_REQUESTS_FILE: requests, MOCK_TREE_LOG: tree },
     });
     const closed = once(child, 'close');
+    const output = createInterface({ input: child.stdout });
     try {
-      await once(child.stdout, 'data', { signal: AbortSignal.timeout(5_000) });
+      const [banner] = await once(output, 'line', { signal: AbortSignal.timeout(5_000) }) as [string];
+      const address = new URL(banner.replace(/^OpenCode /, ''));
       const call = async (method: string, path: string) => {
-        const res = await fetch(`http://127.0.0.1:${port}${path}`, {
+        const res = await fetch(new URL(path, address), {
           method, headers: { authorization: `Basic ${Buffer.from('opencode:pw').toString('base64')}` },
           signal: AbortSignal.timeout(5_000),
         });
         await res.text();
       };
-      await call('GET', '/api/session/x?secret=TOKEN123');
-      await call('POST', '/api/session/ATTACKER%0AFORGED/interrupt');
-      await call('GET', `/zzz/${'a'.repeat(2000)}`);
+      await call('GET', '/api/session/ses_v2_mock?view=test-filter');
+      await call('POST', '/api/session/ses_unknown/interrupt');
+      await call('POST', '/api/session/ses_gone/prompt');
+      await call('GET', '/unrecognized');
       await call('POST', '/api/session/ses_child_1/interrupt');
       for (let i = 0; i < 140; i++) await call('GET', '/api/info');
       const text = readFileSync(requests, 'utf8') + readFileSync(tree, 'utf8');
-      expect(text).not.toMatch(/TOKEN123|ATTACKER|zzz|aaaa/);
+      expect(text).not.toMatch(/test-filter|ses_unknown|ses_gone|unrecognized/);
+      expect(text).toContain('GET /api/session/ses_v2_mock\n');
+      expect(text).toContain('POST /api/session/:id/prompt\n');
       expect(readFileSync(tree, 'utf8').trim().split('\n')).toEqual(['ses_child_1']);
       // One shared 128-line budget across both logs.
       expect(text.trim().split('\n').length).toBe(128);
     } finally {
+      output.close();
       child.kill();
       await closed;
       rmSync(dir, { recursive: true, force: true });

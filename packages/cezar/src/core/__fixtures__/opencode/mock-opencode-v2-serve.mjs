@@ -50,7 +50,6 @@ const requestLines = [
   'GET /api/event',
   'GET /api/session',
   'POST /api/session',
-  `POST /api/session/${sessionID}/prompt`,
   `POST /api/experimental/session/${sessionID}/wait`,
   ...Object.keys(stored).map((id) => `GET /api/session/${id}`),
   ...interruptIds.map((id) => `POST /api/session/${id}/interrupt`),
@@ -59,8 +58,11 @@ const server = createServer((req, res) => {
   if (!password || req.headers.authorization !== authorization) return json(res, { error: 'Unauthorized' }, 401);
   const path = req.url;
   if (requestsFile) {
-    const target = `${req.method} ${path.split('?', 1)[0]}`;
-    log(requestsFile, requestLines.find((line) => line === target));
+    const requestPath = path.split('?', 1)[0];
+    const target = `${req.method} ${requestPath}`;
+    // Resume tests must see prompt attempts even when the session is missing.
+    const isPrompt = req.method === 'POST' && /^\/api\/session\/[^/]+\/prompt$/.test(requestPath);
+    log(requestsFile, isPrompt ? 'POST /api/session/:id/prompt' : requestLines.find((line) => line === target));
   }
   if (req.method === 'GET' && /^\/api\/session\/[^/?]+$/.test(path)) {
     const id = decodeURIComponent(path.split('/')[3]);
@@ -165,5 +167,5 @@ const server = createServer((req, res) => {
     res.end('<html>not an API route</html>');
   });
 });
-server.listen(port, '127.0.0.1', () => console.log(`OpenCode http://127.0.0.1:${port}`));
+server.listen(port, '127.0.0.1', () => console.log(`OpenCode http://127.0.0.1:${server.address().port}`));
 process.on('SIGTERM', () => process.exit(0));
