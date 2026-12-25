@@ -350,6 +350,12 @@ export type MergeCardQueue = {
  * and a status pill, four quiet status lines with Details one step away, and Don't merge and Skip
  * always in sight. A queue steps with ‹ › (←/→), dots, or a grouped list past seven cards.
  */
+/** The server's 403/409 on a decision: a refusal of this click (conflict, changed card, unreachable forge), never a cockpit failure. */
+export const isDecisionRefusal = (error: unknown) => {
+  const status = (error as { status?: unknown } | null)?.status
+  return status === 403 || status === 409
+}
+
 export function MergeCard({ message, managerId, tasks = [], onDecide, onSkip, onReply, queue, foldable = true, inheritedFold, hotkeys = false, settingsHref, details, className, ...rest }: {
   message: MergeCardMessage
   managerId: string
@@ -424,7 +430,8 @@ export function MergeCard({ message, managerId, tasks = [], onDecide, onSkip, on
         const reason = errorText(failure)
         // "Already running": another tab started this merge, which may well succeed; it is no refusal.
         if (!/already running/i.test(reason)) setFailed({ verdict, reason })
-        toast(reason, { tone: 'danger' })
+        // The refusal also shows on the card, so the toast is told, not reported.
+        toast(reason, { tone: 'danger', expected: isDecisionRefusal(failure) })
       })
       .finally(() => { inFlight.current = false; setDeciding(false) })
   }
