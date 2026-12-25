@@ -321,6 +321,38 @@ describe('startLiveMarker', () => {
     expect(readdirSync(live)).toEqual([]);
   });
 
+  // A stop signal starts a graceful drain that a terminal/supervisor may SIGKILL: the marker must
+  // already be gone by then, not only at the `exit` event.
+  it.each(['SIGTERM', 'SIGHUP', 'SIGINT'] as const)('removes the marker on %s before the process exits', (signal) => {
+    const live = join(dir, 'live');
+    const noop = () => undefined;
+    process.on(signal, noop); // stands in for serve's own handler so the signal is not fatal
+    const stop = startLiveMarker({ ...opts, dir: live, stopOnSignals: true });
+    try {
+      expect(readdirSync(live)).toHaveLength(1);
+      process.emit(signal, signal);
+      expect(readdirSync(live)).toEqual([]);
+    } finally {
+      stop();
+      process.off(signal, noop);
+    }
+    expect(process.listeners(signal)).not.toContain(stop);
+  });
+
+  it('leaves the marker alone on a signal unless asked to', () => {
+    const live = join(dir, 'live');
+    const noop = () => undefined;
+    process.on('SIGTERM', noop);
+    const stop = startLiveMarker({ ...opts, dir: live });
+    try {
+      process.emit('SIGTERM', 'SIGTERM');
+      expect(readdirSync(live)).toHaveLength(1);
+    } finally {
+      stop();
+      process.off('SIGTERM', noop);
+    }
+  });
+
   // The whole point: a graceful exit removes the marker, a SIGKILL leaves it for the next boot.
   it.skipIf(process.platform === 'win32')('survives SIGKILL and not a clean exit', async () => {
     const live = join(dir, 'live');
