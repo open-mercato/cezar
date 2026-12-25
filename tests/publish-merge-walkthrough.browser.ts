@@ -550,7 +550,16 @@ const keep = (card: Locator, item: string) => card.locator(`[data-slot="ask-prev
 type Flow = { name: string; title: string; surfaces?: Surface[]; run: (walk: Walk, pr: number) => Promise<void> };
 let prCounter = 5000;
 
-async function postReview(walk: Walk, pr: number, setup: (card: Locator) => Promise<void>, label: RegExp, want: { event: string; comments: number; body: boolean }, receipt: RegExp) {
+/** What a post button or a receipt says: the goal's review box splits it over lines, a chat card says it in one. */
+type Said = { box: RegExp; chat: RegExp };
+const saidOn = (walk: Walk, said: Said) => walk.surface === 'goal' ? said.box : said.chat;
+
+/** Everything unticked: the goal box has one All tick, a chat card has Select none. */
+async function selectNone(walk: Walk, card: Locator) {
+  await walk.click(walk.surface === 'goal' ? card.getByRole('checkbox', { name: 'Select all' }) : card.getByRole('button', { name: 'Select none' }), 'Select none');
+}
+
+async function postReview(walk: Walk, pr: number, setup: (card: Locator) => Promise<void>, label: Said, want: { event: string; comments: number; body: boolean }, receipt: Said) {
   const id = `card-${pr}`;
   const next = `next-${pr}`;
   writeSeed(placeCard(walk.surface, reviewCard(id, pr), [nextCard(next)]));
@@ -561,10 +570,10 @@ async function postReview(walk: Walk, pr: number, setup: (card: Locator) => Prom
   await walk.noOverflow('card');
   await setup(card);
   const post = card.locator('[data-slot="ask-post-selected"]');
-  await walk.text(post, label, 'the post button label');
+  await walk.text(post, saidOn(walk, label), 'the post button label');
   await walk.shot('choices made');
   await walk.click(post, 'the post button');
-  await walk.text(receiptOf(walk, id), receipt, 'the receipt');
+  await walk.text(receiptOf(walk, id), saidOn(walk, receipt), 'the receipt');
   await walk.shot('receipt');
   expectReview(pr, want);
   await nextQuestion(walk, id, next);
@@ -591,7 +600,7 @@ const flows: Flow[] = [
     name: 'post-comment-all', title: 'Post selected as Comment, every item and the summary',
     run: (walk, pr) => postReview(walk, pr, async (card) => {
       await walk.click(card.getByRole('radio', { name: 'Comment' }), 'Comment review state');
-    }, /^Comment with summary and 5 comments/, { event: 'COMMENT', comments: 5, body: true }, /Posted ✓ Commented on PR \d+ · summary \+ 5 comments/),
+    }, { box: /^Comment summary \+ 5 comments$/, chat: /^Comment with summary and 5 comments/ }, { event: 'COMMENT', comments: 5, body: true }, { box: /Posted ✓ Commented on PR \d+ summary \+ 5 comments/i, chat: /Posted ✓ Commented on PR \d+ · summary \+ 5 comments/ }),
   },
   {
     name: 'post-approve-subset', title: 'Approve with a subset of the comments',
@@ -599,29 +608,29 @@ const flows: Flow[] = [
       await walk.click(card.getByRole('radio', { name: 'Approve' }), 'Approve review state');
       await walk.click(keep(card, ITEMS[1]!), `Post checkbox of ${ITEMS[1]}`);
       await walk.click(keep(card, ITEMS[3]!), `Post checkbox of ${ITEMS[3]}`);
-    }, /^Approve with summary and 3 comments/, { event: 'APPROVE', comments: 3, body: true }, /Posted ✓ Approved on PR \d+ · summary \+ 3 comments/),
+    }, { box: /^Approve summary \+ 3 comments$/, chat: /^Approve with summary and 3 comments/ }, { event: 'APPROVE', comments: 3, body: true }, { box: /Posted ✓ Approved on PR \d+ summary \+ 3 comments/i, chat: /Posted ✓ Approved on PR \d+ · summary \+ 3 comments/ }),
   },
   {
     name: 'post-request-changes-body-skip', title: 'Request changes, every comment, summary skipped',
     run: (walk, pr) => postReview(walk, pr, async (card) => {
       await walk.click(card.getByRole('radio', { name: 'Request changes' }), 'Request changes review state');
       await walk.click(card.getByRole('checkbox', { name: 'Post review summary' }), 'the summary checkbox');
-    }, /^Request changes with 5 comments/, { event: 'REQUEST_CHANGES', comments: 5, body: false }, /Posted ✓ Requested changes on PR \d+ · 5 comments/),
+    }, { box: /^Request changes 5 comments$/, chat: /^Request changes with 5 comments/ }, { event: 'REQUEST_CHANGES', comments: 5, body: false }, { box: /Posted ✓ Requested changes on PR \d+ 5 comments/, chat: /Posted ✓ Requested changes on PR \d+ · 5 comments/ }),
   },
   {
     name: 'post-no-items-body-keep', title: 'No items (“Post items: none”), summary kept',
     run: (walk, pr) => postReview(walk, pr, async (card) => {
       await walk.click(card.getByRole('radio', { name: 'Comment' }), 'Comment review state');
-      await walk.click(card.getByRole('button', { name: 'Select none' }), 'Select none');
+      await selectNone(walk, card);
       await walk.click(card.getByRole('checkbox', { name: 'Post review summary' }), 'the summary checkbox');
-    }, /^Comment with summary$/, { event: 'COMMENT', comments: 0, body: true }, /Posted ✓ Commented on PR \d+ · summary(?! \+)/),
+    }, { box: /^Comment summary$/, chat: /^Comment with summary$/ }, { event: 'COMMENT', comments: 0, body: true }, { box: /Posted ✓ Commented on PR \d+ summary(?! \+)/i, chat: /Posted ✓ Commented on PR \d+ · summary(?! \+)/ }),
   },
   {
     name: 'approve-no-comments', title: 'Approve with no comments and no summary',
     run: (walk, pr) => postReview(walk, pr, async (card) => {
       await walk.click(card.getByRole('radio', { name: 'Approve' }), 'Approve review state');
-      await walk.click(card.getByRole('button', { name: 'Select none' }), 'Select none');
-    }, /^Approve, no comments$/, { event: 'APPROVE', comments: 0, body: false }, /Posted ✓ Approved on PR \d+(?! ·)/),
+      await selectNone(walk, card);
+    }, { box: /^Approve no comments$/, chat: /^Approve, no comments$/ }, { event: 'APPROVE', comments: 0, body: false }, { box: /Posted ✓ Approved on PR \d+ View on GitHub/, chat: /Posted ✓ Approved on PR \d+(?! ·)/ }),
   },
   {
     name: 'post-blocked-empty', title: 'Comment with nothing selected explains why it cannot post',
@@ -632,10 +641,10 @@ const flows: Flow[] = [
       await open(walk);
       const card = await cardOf(walk, id);
       await walk.click(card.getByRole('radio', { name: 'Request changes' }), 'Request changes review state');
-      await walk.click(card.getByRole('button', { name: 'Select none' }), 'Select none');
+      await selectNone(walk, card);
       const post = await walk.need(card.locator('[data-slot="ask-post-selected"]'), 'the post button');
       if (await post.isEnabled()) throw new Error('post is enabled with nothing selected');
-      await walk.need(card.getByText('Select the review summary or a comment to submit this review.'), 'the hint saying what to select');
+      await walk.need(card.getByText(walk.surface === 'goal' ? 'Select something to post' : 'Select the review summary or a comment to submit this review.'), 'the hint saying what to select');
       await walk.shot('nothing selected');
       expectNoReview(pr);
     },
@@ -655,7 +664,7 @@ const flows: Flow[] = [
       await walk.text(card.locator('[data-slot="ask-post-count"]'), /4 of 5 drafts/, 'the draft count');
       await walk.shot('one skipped');
       await walk.click(card.locator('[data-slot="ask-post-selected"]'), 'Post selected');
-      await walk.text(receiptOf(walk, id), /Posted ✓ Commented on PR \d+ · 4 comments/, 'the receipt');
+      await walk.text(receiptOf(walk, id), walk.surface === 'goal' ? /Posted ✓ Commented on PR \d+ 4 comments/ : /Posted ✓ Commented on PR \d+ · 4 comments/, 'the receipt');
       await walk.shot('receipt');
       expectReview(pr, { event: 'COMMENT', comments: 4, body: false });
     },
@@ -682,7 +691,9 @@ const flows: Flow[] = [
       await startServer();
       await open(walk);
       const card = await cardOf(walk, id);
-      await walk.click(card.getByRole('button', { name: 'Discard review (post nothing)' }), 'Discard');
+      const discard = card.locator('[data-slot="ask-dont-post"]');
+      // A phone keeps Discard in the review box's More actions.
+      await walk.click(await discard.count() ? discard : (await reviewActions(walk, card)).locator('[data-slot="ask-dont-post"]'), 'Discard');
       await walk.text(receiptOf(walk, id), /Discarded, nothing posted/, 'the discard receipt');
       await walk.shot('discarded');
       expectNoReview(pr);
@@ -839,7 +850,7 @@ const flows: Flow[] = [
       await walk.shot('server down error');
       // The tab stays open across a server restart; picks live for the tab (#1247), a reload starts fresh.
       await startServer();
-      await walk.text(card.locator('[data-slot="ask-post-selected"]'), /^Approve with summary and 4 comments/, 'choices kept across the restart');
+      await walk.text(card.locator('[data-slot="ask-post-selected"]'), walk.surface === 'goal' ? /^Approve summary \+ 4 comments$/ : /^Approve with summary and 4 comments/, 'choices kept across the restart');
       await walk.shot('after restart, choices kept');
       await walk.click(card.locator('[data-slot="ask-post-selected"]'), 'the post button after restart');
       await walk.text(receiptOf(walk, id), /Posted ✓ Approved/, 'the receipt');
@@ -848,7 +859,7 @@ const flows: Flow[] = [
     },
   },
   {
-    name: 'failed-post-retry', title: 'A failed post (GitHub unavailable), then Retry',
+    name: 'failed-post-retry', title: 'A failed post (GitHub unavailable), then Post again',
     run: async (walk, pr) => {
       const id = `card-${pr}`;
       writeSeed(placeCard(walk.surface, reviewCard(id, pr)));
@@ -858,13 +869,13 @@ const flows: Flow[] = [
       const card = await cardOf(walk, id);
       await walk.click(card.locator('[data-slot="ask-post-selected"]'), 'the post button');
       const receipt = receiptOf(walk, id);
-      await walk.text(receipt, /Review publish failed.*temporarily unavailable/, 'the failed receipt');
+      await walk.text(receipt, /Review not posted.*temporarily unavailable/, 'the failed receipt');
       await walk.shot('failed');
       expectNoReview(pr);
-      // Double tap on Retry must not post twice.
-      const retry = await walk.need(receipt.getByRole('button', { name: 'Retry' }), 'Retry on the failed receipt');
+      // Double tap on Post again must not post twice. The goal's box keeps it in its footer.
+      const retry = await walk.need((walk.surface === 'goal' ? card : receipt).getByRole('button', { name: 'Post again' }), 'Post again on the failed receipt');
       await retry.dblclick();
-      await walk.text(receipt, /Posted ✓/, 'the receipt after Retry');
+      await walk.text(receipt, /Posted ✓/, 'the receipt after Post again');
       await walk.shot('posted after retry');
       if (reviewsFor(pr).length !== 1) throw new Error(`Retry posted ${reviewsFor(pr).length} reviews`);
     },

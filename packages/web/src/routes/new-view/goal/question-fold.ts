@@ -139,14 +139,20 @@ export function noteQuestionStep(from: string, step: 1 | -1, options?: QuestionM
   setTimeout(() => dropQuestionMove(from), 0)
 }
 
+/** Post can appear under the finger that just tapped: true until the settle window after `pause()` ends. */
+export function usePublicationPause(): [paused: boolean, pause: () => void] {
+  const [paused, setPaused] = useState(false)
+  useEffect(() => {
+    if (!paused) return
+    const timer = setTimeout(() => setPaused(false), SETTLE_MS)
+    return () => clearTimeout(timer)
+  }, [paused])
+  return [paused, () => setPaused(true)]
+}
+
 /** The card a pager step brought in slides and fades in, on transform/opacity only. */
 export function useQuestionEnter(box: RefObject<HTMLElement | null>, id: string) {
-  const [publicationPaused, setPublicationPaused] = useState(false)
-  useEffect(() => {
-    if (!publicationPaused) return
-    const timer = setTimeout(() => setPublicationPaused(false), SETTLE_MS)
-    return () => clearTimeout(timer)
-  }, [publicationPaused])
+  const [publicationPaused, pausePublication] = usePublicationPause()
   // The id it shows now: a revision in the same box changes it without leaving (`key={cursor.key}`).
   const shown = useRef(id)
   useLayoutEffect(() => { shown.current = id }, [id])
@@ -154,7 +160,7 @@ export function useQuestionEnter(box: RefObject<HTMLElement | null>, id: string)
     const move = handoff?.jumpTo === undefined || handoff.jumpTo === shown.current ? handoff : undefined
     handoff = undefined
     // An action on the incoming card can appear under the tapping finger.
-    if (move?.protectPublication) setPublicationPaused(true)
+    if (move?.protectPublication) pausePublication()
     const el = box.current
     if (move?.jumpTo && el) {
       const target = el.querySelector<HTMLElement>('[data-slot="merge-card-queue"]')

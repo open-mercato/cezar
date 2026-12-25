@@ -119,6 +119,16 @@ function renderLine(decision: Decision = blind, onDecide = vi.fn(() => Promise.r
 }
 
 describe('a card asked without its drafts (#2616)', () => {
+  it('folds the details under a question that offers nothing to pick', () => {
+    renderLine({ ...blind, id: 'm-details', ask: { about: [{ task: 'p/r1' }, { pr: 466 }], questions: [{
+      header: '466 POST', question: 'Post the\ndrafts?\n---\nTwo sample comments.', options: [{ label: 'Post them' }],
+    }] } } as unknown as Decision)
+    expect(document.querySelector('[data-slot="goal-blind-question"]')?.textContent).toBe('Post the drafts?')
+    const details = document.querySelector<HTMLDetailsElement>('[data-slot="ask-details"]')!
+    expect(details.open).toBe(false)
+    expect(details.querySelector('p')?.textContent).toBe('Two sample comments.')
+  })
+
   it('never locks: nothing inert, the rest of the view clickable, the publishing picks absent', () => {
     const { elsewhere, view } = renderLine()
     expect(view.container.querySelector('[inert]')).toBeNull()
@@ -393,11 +403,12 @@ describe('a publish-review card with its preview (PR 4242)', () => {
     const { view } = renderLine(reviewed)
     expect(screen.queryByText('Drafts not attached.')).toBeNull()
     expect(screen.getByText(/APPROVE on 4242/)).toBeTruthy()
-    expect(view.container.querySelector('[data-slot="ask-preview-recommendation"]')?.textContent).toMatch(/Recommended: Approve — All five earlier points are fixed/)
+    expect(view.container.querySelector('[data-slot="ask-preview-recommendation"]')?.textContent).toMatch(/Approve recommendedAll five earlier points are fixed/)
     const where = [...view.container.querySelectorAll('[data-slot="ask-preview-where"]')].map((node) => node.textContent)
     expect(where).toEqual(['src/WidgetRoute.php:249', 'src/widget.json:1339', 'src/widget.json:1364'])
     expect([...view.container.querySelectorAll('[data-slot="ask-preview-severity"]')].map((node) => node.textContent)).toEqual(['non-blocking', 'non-blocking', 'nit'])
-    expect(screen.getAllByRole('checkbox')).toHaveLength(3)
+    expect(screen.getAllByRole('checkbox', { name: 'Post' })).toHaveLength(3)
+    fireEvent.click(screen.getByRole('button', { name: 'More actions' }))
     expect(screen.getByRole('link', { name: /PR diff/ }).getAttribute('href')).toBe('https://github.com/acme/shop/pull/4242/files')
   })
 })
@@ -667,6 +678,7 @@ describe('Post selected on a stacked review card (#4009d7)', () => {
     const preview = { ...reviewAsk.preview, kind: 'review' as const }
     const kinded = { ...review, ask: { ...reviewAsk, preview } } as unknown as Decision
     const { onSend } = renderLine(kinded)
+    fireEvent.click(screen.getByRole('button', { name: 'More actions' }))
     fireEvent.click(screen.getByRole('button', { name: 'Re-review at the current PR head' }))
     await waitFor(() => expect(onSend).toHaveBeenCalledWith(expect.stringContaining('SAME card id "review-card"')))
     await waitFor(() => expect(isRereviewingAskId('review-card', preview)).toBe(true))
@@ -1315,6 +1327,7 @@ describe('a publish refused for stale comments (#2818)', () => {
     const { onSkipAsk } = renderLine(stale)
     fireEvent.click(screen.getByRole('button', { name: 'Next question →' }))
     await waitFor(() => expect(api.goalReceipt).toHaveBeenCalledWith(expect.anything(), 'ws', 'g1', 'm-stale', { operation: 'next' }))
+    fireEvent.click(screen.getByRole('button', { name: 'More actions' }))
     fireEvent.click(document.querySelector('[data-slot="goal-ask-skip"]')!)
     await waitFor(() => expect(onSkipAsk).toHaveBeenCalledTimes(1))
   })
@@ -1328,9 +1341,11 @@ describe('a publish refused for stale comments (#2818)', () => {
     expect(status.querySelector('.shimmer')?.textContent).toBe('Revising the comments for the new changes')
     expect(status.textContent).toContain('this card comes back here with the revised comments when they are ready')
     expect(screen.queryByRole('button', { name: 'Revise comments for the new changes' })).toBeNull()
-    const locked = document.querySelector('[data-slot="goal-review-revising"] fieldset')!
-    expect(locked.hasAttribute('disabled')).toBe(true)
-    expect(locked.querySelector('[data-slot="ask-publish-buttons"]')).not.toBeNull()
+    const locked = document.querySelector('[data-slot="goal-review-revising"] [role="group"]')!
+    const ticks = [...locked.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')]
+    expect(ticks.length).toBeGreaterThan(0)
+    expect(ticks.every((tick) => tick.disabled)).toBe(true)
+    expect(document.querySelector('[data-slot="ask-post-selected"]')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Next question →' }))
     await waitFor(() => expect(api.goalReceipt).toHaveBeenCalledWith(expect.anything(), 'ws', 'g1', 'm-stale', { operation: 'next' }))
     fireEvent.click(document.querySelector('[data-slot="goal-ask-skip"]')!)

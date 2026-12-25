@@ -38,7 +38,7 @@ const decision = {
   id: 'review-actions', seq: 1, at, kind: 'assistant', turn: 'chat', streaming: false, text: '', commands: [],
   ask: {
     about: [{ pr: 42 }],
-    questions: [{ header: 'Publish', question: 'Publish the review drafts?', options: [{ label: 'Post selected' }] }],
+    questions: [{ header: 'Publish', question: 'Publish the review drafts?\n---\nPosts to the sample pull request.', options: [{ label: 'Post selected' }] }],
     preview: {
       kind: 'review',
       prUrl,
@@ -136,7 +136,13 @@ test('review actions fit the goal decision card', async ({ app, browser, screen 
   await browser.keyboard.press('Escape')
   await expect(screen.getByRole('dialog')).toBeHidden()
   await expect(screen.getByRole('button', 'Request changes with summary and 4 comments')).toBeVisible()
-  await expect(screen.getByRole('button', 'Discard review (post nothing)')).toBeVisible()
+  const phone = await browser.evaluate(() => window.innerWidth < 768)
+  if (phone) {
+    await screen.getByRole('button', 'More actions').click()
+    await expect(screen.getByRole('button', 'Discard review (post nothing)')).toBeVisible()
+    await browser.keyboard.press('Escape')
+    await expect(screen.getByRole('dialog')).toBeHidden()
+  }
 
   const layout = await browser.evaluate(async () => {
     await document.fonts.ready
@@ -145,8 +151,8 @@ test('review actions fit the goal decision card', async ({ app, browser, screen 
     const ask = pane.querySelector<HTMLElement>('[data-slot="ask-card"]')!
     const actions = card.querySelector<HTMLElement>('[data-slot="goal-review-actions"]')!
     const primary = actions.querySelector<HTMLButtonElement>('[data-slot="ask-post-selected"]')!
-    const discard = actions.querySelector<HTMLButtonElement>('[data-slot="ask-dont-post"]')!
-    const row = actions.querySelector<HTMLElement>('[data-slot="ask-publish-actions"] > div:last-of-type')!
+    const discard = actions.querySelector<HTMLButtonElement>('[data-slot="ask-dont-post"]')
+    const row = actions.querySelector<HTMLElement>('[data-slot="ask-publish-buttons"]')!
     const postBeforeScroll = primary.getBoundingClientRect().top
     pane.scrollTo(0, pane.scrollHeight)
     const bounds = (element: HTMLElement) => {
@@ -163,7 +169,9 @@ test('review actions fit the goal decision card', async ({ app, browser, screen 
       viewport: window.innerWidth,
       overflow: [card, pane, ask, row].map((element) => element.scrollWidth - element.clientWidth),
       primary: bounds(primary), primaryLabel: labelBounds(primary),
-      discard: bounds(discard), discardLabel: labelBounds(discard), discardText: discard.textContent,
+      discard: discard && { ...bounds(discard), label: labelBounds(discard), text: discard.textContent },
+      targets: [...actions.querySelectorAll<HTMLElement>('button'), ...pane.querySelectorAll<HTMLElement>('summary, button')].map((target) => target.getBoundingClientRect().height),
+      details: Boolean(pane.querySelector('[data-slot="ask-details"] summary')),
       actions: bounds(actions),
       cardHeight: card.getBoundingClientRect().height,
       postBeforeScroll,
@@ -179,13 +187,14 @@ test('review actions fit the goal decision card', async ({ app, browser, screen 
   await expect(queueCounter).toBeFocused()
   await queueCounter.click()
   reviewQueue = screen.getByRole('group', 'Reviews')
-  await reviewQueue.getByRole('button', '#42 Publish the review drafts? Needs your answer').click()
+  await reviewQueue.getByRole('button', /^#42 Publish the review drafts\?/).click()
   const postReview = screen.getByRole('button', 'Request changes with summary and 4 comments')
   await expect(postReview).toBeVisible()
   await expect(queueCounter).toBeFocused()
   expect(layout.primary.top).toBe(layout.postBeforeScroll)
-  expect(layout.discardText).toBe('Discard')
-  for (const [button, label] of [[layout.primary, layout.primaryLabel], [layout.discard, layout.discardLabel]] as const) {
+  expect(layout.details).toBe(true)
+  expect(Math.min(...layout.targets)).toBeGreaterThanOrEqual(phone ? 44 : 32)
+  for (const [button, label] of [[layout.primary, layout.primaryLabel] as const, ...(layout.discard ? [[layout.discard, layout.discard.label] as const] : [])]) {
     expect(button.left).toBeGreaterThanOrEqual(layout.actions.left)
     expect(button.right).toBeLessThanOrEqual(layout.actions.right)
     expect(button.top).toBeGreaterThanOrEqual(layout.actions.top)
@@ -195,10 +204,10 @@ test('review actions fit the goal decision card', async ({ app, browser, screen 
     expect(label.top).toBeGreaterThanOrEqual(button.top)
     expect(label.bottom).toBeLessThanOrEqual(button.bottom)
   }
-  if (layout.viewport === 375) {
-    expect(layout.discard.top).toBeGreaterThanOrEqual(layout.primary.bottom)
-    expect(layout.discard.left).toBe(layout.primary.left)
-  } else {
+  // A phone keeps the post button alone beside ⋯; a wide box shows Discard next to it.
+  expect(layout.discard === null).toBe(phone)
+  if (layout.discard) {
+    expect(layout.discard.text).toBe('Discard')
     expect((layout.discard.top + layout.discard.bottom) / 2).toBe((layout.primary.top + layout.primary.bottom) / 2)
     expect(layout.discard.left).toBeGreaterThan(layout.primary.right)
   }

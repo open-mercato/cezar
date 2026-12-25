@@ -25,7 +25,7 @@ const STATE: Record<Reviewer['state'], { word: string; icon: LucideIcon; classNa
  * is one tap away, in a sheet on a phone and a popover elsewhere. `brief` leaves only the author,
  * beside a status message that needs the room.
  */
-export function AuthorLine({ people, number, phone, brief = false, disabled = false }: { people: GithubPrPeople; number: number; phone: boolean; brief?: boolean; disabled?: boolean }) {
+export function AuthorLine({ people, number, phone, brief = false, disabled = false, roomy = false }: { people: GithubPrPeople; number: number; phone: boolean; brief?: boolean; disabled?: boolean; /** A full-size target of its own row. */ roomy?: boolean }) {
   const [open, setOpen] = useState(false)
   const onOpenChange = (next: boolean) => { if (!next || !disabled) setOpen(next) }
   const { author, reviewers, labels } = people
@@ -35,6 +35,7 @@ export function AuthorLine({ people, number, phone, brief = false, disabled = fa
       className={cn('relative inline-flex min-w-0 items-center rounded-md text-label whitespace-nowrap text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60',
         // A finger needs more than the line's own 20px, without moving anything.
         phone ? 'h-5 after:absolute after:-inset-x-1.5 after:-top-3.5 after:-bottom-2' : '-my-1 h-7 px-2 hover:bg-muted hover:text-foreground data-[state=open]:bg-muted',
+        roomy && 'm-0 h-8 rounded-lg px-2 after:hidden hover:bg-muted max-md:h-11 pointer-coarse:h-11',
         brief && 'shrink-0')}>
       <GithubAvatar url={author.avatarUrl} login={author.login} />
       <span data-slot="merge-card-author" title={author.login} className={cn('ml-1.5 min-w-0 truncate font-medium text-foreground', phone ? 'max-w-[7.5rem]' : 'max-w-[11rem]')}>{author.login}</span>
@@ -64,7 +65,7 @@ export function AuthorLine({ people, number, phone, brief = false, disabled = fa
   return (
     <Popover open={open} onOpenChange={onOpenChange}>
       <PopoverTrigger asChild>{trigger}</PopoverTrigger>
-      <PopoverContent side="top" align="end" aria-label={`People and labels of #${number}`} data-slot="merge-card-people-list" className="max-h-[min(26rem,70dvh)] w-72 overflow-y-auto px-3.5 py-3">
+      <PopoverContent side={roomy ? 'bottom' : 'top'} align={roomy ? 'start' : 'end'} aria-label={`People and labels of #${number}`} data-slot="merge-card-people-list" className="max-h-[min(26rem,70dvh)] w-72 overflow-y-auto px-3.5 py-3">
         <PeopleList people={people} />
       </PopoverContent>
     </Popover>
