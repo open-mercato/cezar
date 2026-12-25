@@ -171,6 +171,14 @@ test('review actions fit the goal decision card', async ({ app, browser, screen 
   })
 
   await app.screenshot(`review-actions-${layout.viewport}`)
+  await screen.getByRole('button', 'All 2 waiting cards').click()
+  let reviewQueue = screen.getByRole('group', 'Reviews')
+  await reviewQueue.getByRole('button', '#43 Approve the widget guide? Needs your answer').click()
+  await expect(screen.getByRole('button', 'Approve, no comments')).toBeVisible()
+  await screen.getByRole('button', 'All 2 waiting cards').click()
+  reviewQueue = screen.getByRole('group', 'Reviews')
+  await reviewQueue.getByRole('button', '#42 Publish the review drafts? Needs your answer').click()
+  await expect(screen.getByRole('button', 'Request changes with summary and 4 comments')).toBeVisible()
   expect(layout.primary.top).toBe(layout.postBeforeScroll)
   expect(layout.discardText).toBe('Discard')
   for (const [button, label] of [[layout.primary, layout.primaryLabel], [layout.discard, layout.discardLabel]] as const) {

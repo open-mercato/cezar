@@ -191,15 +191,16 @@ export function waitingReason(live: GithubPrMergeState | undefined): string | un
   return parts.length > 0 ? parts.join(' · ') : undefined
 }
 
-/** One entry of the stack the card steps through: a merge card, or any other open question. */
+/** One entry of the stack the card steps through. */
 export type StackEntry =
   | { id: string; kind: 'merge'; projectId: string; number: number; title?: string | undefined }
+  | { id: string; kind: 'review'; label: string; number?: number | undefined; status: string }
   | { id: string; kind: 'other'; label: string }
 
-/** Past this many cards dots stop being readable: the stepper's "n of N" opens a grouped list. */
+/** Past this many cards dots stop being readable. */
 export const QUEUE_DOTS = 7
 
-export type QueueGroup = 'ready' | 'needs-you' | 'waiting' | 'other'
+export type QueueGroup = 'ready' | 'needs-you' | 'waiting' | 'review' | 'other'
 
 /** Which group of the queue list a PR's chip status files it under. */
 export function queueGroupOf(status: ReferenceStatus | undefined, conflicting: boolean): QueueGroup {

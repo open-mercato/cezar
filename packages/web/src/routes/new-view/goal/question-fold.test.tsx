@@ -330,6 +330,26 @@ describe('the review dock from the goal queue', () => {
     expect(onJump).toHaveBeenCalledWith('review-next')
   })
 
+  it.each([false, true])('opens the short review queue from its counter (phone: %s)', (phone) => {
+    const onJump = vi.fn()
+    renderLine(pendingReview('review-current'), phone, undefined, {
+      position: 2, total: 5, onPrev: vi.fn(), onNext: vi.fn(), onJump,
+      stack: Array.from({ length: 5 }, (_, index) => ({
+        id: index === 1 ? 'review-current' : `review-${index}`,
+        kind: 'review', label: `Widget review ${index + 1}`, number: 41 + index, status: 'Needs your answer',
+      })),
+    })
+    const count = screen.getByRole('button', { name: 'All 5 waiting cards' })
+    expect(count.textContent).toBe('2 of 5')
+    fireEvent.click(count)
+    const queue = screen.getByRole('group', { name: 'Reviews' })
+    expect(within(queue).getAllByRole('button')).toHaveLength(5)
+    expect(within(queue).getByRole('button', { name: /Widget review 2/ }).getAttribute('aria-current')).toBe('true')
+    fireEvent.click(within(queue).getByRole('button', { name: /#45\s*Widget review 5\s*Needs your answer/ }))
+    expect(onJump).toHaveBeenCalledWith('review-4')
+    expect(screen.queryByRole('group', { name: 'Reviews' })).toBeNull()
+  })
+
   it('uses the full review queue count and loads statuses for merge proposals without a task', () => {
     const onJump = vi.fn()
     renderLine(pendingReview('review-list'), false, undefined, {

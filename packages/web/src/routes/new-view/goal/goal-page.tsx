@@ -52,7 +52,7 @@ import { ManagerMessageRow, OptimisticUserMessageRow } from '@/routes/manager/ma
 import { ConnectorRetryGroupsContext, connectorRetryGroups } from '@/routes/manager/connector-call-guidance'
 import { PrTitlesContext, usePrTitles } from '@/routes/manager/manager-reference'
 import { ReplySelection, useReplyQuoteActions } from '@/routes/task-thread/reply-selection'
-import { messageSkipCard, OPENING_BRIEF_ID_PREFIX, questionKey, reviewCardMatchesGoal, type AttachmentEntry, type DecideGoalCompletionInput, type ManagerMessage, type ManagerSummary } from '@open-mercato/cezar-api-client'
+import { changeUrlNumber, isReviewPreview, messageSkipCard, OPENING_BRIEF_ID_PREFIX, questionKey, reviewCardMatchesGoal, type AttachmentEntry, type DecideGoalCompletionInput, type ManagerMessage, type ManagerSummary } from '@open-mercato/cezar-api-client'
 
 import { chatNavItems } from '../chat-nav-items'
 import { NewViewPage, useNewViewPhone } from '../new-view-shell'
@@ -92,7 +92,7 @@ import { scheduleLine } from './goal-routine-model'
 import { GoalReplyBox, isHandoffDecision, isMergeDecision, MergeLine, useGoalDecisions, type Decision } from './goal-reply'
 import { SkippedCardsLink, skippedRows, useSkippedDecisions, type SkippedRow } from './skipped-cards'
 import { GoalHandoffs, HandedFromLine } from './goal-handoff'
-import { AskedLine, cardReplyAccepts, decisionQuestion, GoalReplyLine, GoalReviewReceipt } from './goal-reply-line'
+import { AskedLine, cardReplyAccepts, decisionQuestion, GoalReplyLine, GoalReviewReceipt, replyLabel } from './goal-reply-line'
 import type { StackEntry } from '@/routes/merge-card/merge-card-model'
 import { useQuestionCursor } from './question-nav'
 import { chatMessageHash, highlightChatMessage, SEEK_CHAT_MESSAGE, seekChatMessage } from './chat-message-href'
@@ -164,9 +164,17 @@ export function useMergeOutcome(current: Decision | undefined, merges: readonly 
 
 /** The open cards as the merge card's dots and grouped list read them. */
 export function stackEntries(shown: readonly Decision[]): StackEntry[] {
-  return shown.map((entry) => (entry.kind === 'action' && entry.action.type === 'merge-pr'
-    ? { id: entry.id, kind: 'merge', projectId: entry.action.projectId, number: entry.action.number, title: entry.action.title }
-    : { id: entry.id, kind: 'other', label: inlineReferenceText(decisionQuestion(entry)) }))
+  return shown.map((entry) => {
+    if (entry.kind === 'action' && entry.action.type === 'merge-pr') {
+      return { id: entry.id, kind: 'merge', projectId: entry.action.projectId, number: entry.action.number, title: entry.action.title }
+    }
+    const label = inlineReferenceText(decisionQuestion(entry))
+    if (entry.kind === 'assistant' && (entry.reviewPublishReceipt || isReviewPreview(entry.ask?.preview))) {
+      const number = entry.reviewPublishReceipt?.prNumber ?? changeUrlNumber(entry.reviewPublishReceipt?.prUrl ?? entry.ask?.preview?.prUrl)
+      return { id: entry.id, kind: 'review', label, number, status: replyLabel(entry) }
+    }
+    return { id: entry.id, kind: 'other', label }
+  })
 }
 
 /**

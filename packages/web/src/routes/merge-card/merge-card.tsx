@@ -234,7 +234,7 @@ function baseSentence(phase: MergePhase, live: GithubPrMergeState | undefined, m
   return `GitHub is still working out whether it merges cleanly into ${base}.`
 }
 
-/** ‹ 2 of 5 ›: the stepper every card shares; past QUEUE_DOTS the count opens the grouped list. */
+/** ‹ 2 of 5 ›: the stepper every card shares with an optional list at the count. */
 function Stepper({ position, total, onPrev, onNext, list, small = false, question }: { position: number; total: number; onPrev: () => void; onNext: () => void; list?: ReactNode; small?: boolean; question?: boolean | undefined }) {
   const count = <span className="font-mono text-label">{position} of {total}</span>
   return (
@@ -251,6 +251,7 @@ type StackStatus = { tone: MergeTone; group: QueueGroup; label: string }
 function useStackStatuses(): (entry: StackEntry) => StackStatus {
   const { lookup } = useReferenceStatusLookup()
   return (entry) => {
+    if (entry.kind === 'review') return { tone: 'neutral', group: 'review', label: entry.status }
     if (entry.kind !== 'merge') return { tone: 'neutral', group: 'other', label: entry.label }
     const read = lookup({ projectId: entry.projectId, kind: 'PR', number: entry.number })
     const conflicting = read.conflicting === true
@@ -262,7 +263,7 @@ function useStackStatuses(): (entry: StackEntry) => StackStatus {
 }
 
 const STATUS_WORD: Record<string, string> = { ready: 'Ready to merge', 'checks-failing': 'Checks failing', 'checks-pending': 'CI running', 'review-required': 'Review required', 'changes-requested': 'Changes requested', draft: 'Draft', merged: 'Merged', closed: 'Closed' }
-const GROUPS: { key: QueueGroup; label: string }[] = [{ key: 'ready', label: 'Ready to merge' }, { key: 'needs-you', label: 'Needs you' }, { key: 'waiting', label: 'Waiting' }, { key: 'other', label: 'Other questions' }]
+const GROUPS: { key: QueueGroup; label: string }[] = [{ key: 'ready', label: 'Ready to merge' }, { key: 'needs-you', label: 'Needs you' }, { key: 'waiting', label: 'Waiting' }, { key: 'review', label: 'Reviews' }, { key: 'other', label: 'Other questions' }]
 
 /** Up to QUEUE_DOTS cards: one dot per card in its status colour; click to jump. */
 function Dots({ stack, currentId, statusOf, onJump }: { stack: readonly StackEntry[]; currentId: string; statusOf: (entry: StackEntry) => StackStatus; onJump: (id: string) => void }) {
@@ -287,7 +288,7 @@ function Dots({ stack, currentId, statusOf, onJump }: { stack: readonly StackEnt
   )
 }
 
-/** Past QUEUE_DOTS: "n of N ▾" opens every waiting card, grouped Ready · Needs you · Waiting. */
+/** "n of N ▾" opens the grouped list of waiting cards. */
 function QueueList({ stack, position, total, currentId, statusOf, onJump }: { stack: readonly StackEntry[]; position: number; total: number; currentId: string; statusOf: (entry: StackEntry) => StackStatus; onJump: (id: string) => void }) {
   const [open, setOpen] = useState(false)
   const list = useRef<HTMLDivElement>(null)
@@ -296,11 +297,11 @@ function QueueList({ stack, position, total, currentId, statusOf, onJump }: { st
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
-        <button type="button" data-slot="merge-card-queue" aria-label={`All ${stack.length} waiting cards`} className="inline-flex h-7 items-center gap-0.5 rounded-md px-1.5 font-mono text-label text-foreground outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring">
+        <button type="button" data-slot="merge-card-queue" aria-label={`All ${stack.length} waiting cards`} className="inline-flex h-7 items-center gap-0.5 rounded-md px-1.5 font-mono text-label text-foreground outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring max-md:min-h-11">
           {position} of {total}<ChevronDownIcon aria-hidden="true" className="size-3 opacity-70" />
         </button>
       </PopoverTrigger>
-      <PopoverContent side="top" align="start" aria-label="Waiting cards" onOpenAutoFocus={(event) => {
+      <PopoverContent side="top" align="start" collisionPadding={12} aria-label="Waiting cards" onOpenAutoFocus={(event) => {
         // Open on the shown card, not at the top of fifty.
         const current = list.current?.querySelector<HTMLElement>('[aria-current]')
         if (!current) return
@@ -309,7 +310,7 @@ function QueueList({ stack, position, total, currentId, statusOf, onJump }: { st
         current.scrollIntoView?.({ block: 'center' })
       }} className="flex max-h-[min(26rem,70dvh)] w-[min(28rem,calc(100vw-1.5rem))] flex-col p-0">
         <p className="shrink-0 border-b px-3 py-2.5 text-label text-muted-foreground">
-          {stack.length} waiting · <b className="text-success-strong">{counts.ready}</b> ready · {counts['needs-you']} need you · {counts.waiting} waiting
+          {stack.length} waiting{stack.some((entry) => entry.kind === 'merge') ? <> · <b className="text-success-strong">{counts.ready}</b> ready · {counts['needs-you']} need you · {counts.waiting} waiting</> : null}
         </p>
         <div ref={list} data-slot="merge-card-queue-list" className="min-h-0 overflow-y-auto p-1">
           {GROUPS.map((group) => {
@@ -321,10 +322,14 @@ function QueueList({ stack, position, total, currentId, statusOf, onJump }: { st
                 {members.map(({ entry, status }) => (
                   <button key={entry.id} type="button" data-slot="merge-card-queue-row" aria-current={entry.id === currentId || undefined}
                     onClick={() => { onJump(entry.id); setOpen(false) }}
-                    className={cn('flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left text-ui outline-none hover:bg-muted focus-visible:bg-muted', entry.id === currentId && 'bg-violet/12')}>
+                    className={cn('flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left text-ui outline-none hover:bg-muted focus-visible:bg-muted max-md:min-h-11', entry.id === currentId && 'bg-violet/12')}>
                     {entry.kind === 'merge' ? <ReferenceChip reference={{ kind: 'PR', number: entry.number, url: '' }} taskTitle={entry.title ?? ''} projectId={entry.projectId} className="shrink-0" /> : <span aria-hidden="true" className={cn('size-1.5 shrink-0 rounded-full', TONE_DOT[status.tone])} />}
-                    <span className="min-w-0 flex-1 truncate">{entry.kind === 'merge' ? entry.title ?? `Pull request #${entry.number}` : entry.label}</span>
-                    {group.key !== 'ready' && entry.kind === 'merge' ? <span className={cn('shrink-0 text-label max-md:hidden', TONE_TEXT[status.tone])}>{status.label}</span> : null}
+                    {entry.kind === 'review' && entry.number ? <span className="shrink-0 font-mono text-label text-soft-foreground">#{entry.number}</span> : null}
+                    <span className={cn('flex min-w-0 flex-1 items-baseline gap-2', entry.kind === 'review' && 'max-md:flex-col max-md:gap-0')}>
+                      <span className="min-w-0 max-w-full flex-1 truncate">{entry.kind === 'merge' ? entry.title ?? `Pull request #${entry.number}` : entry.label}</span>
+                      {entry.kind === 'review' ? <span className="shrink-0 text-label text-muted-foreground">{status.label}</span> : null}
+                      {group.key !== 'ready' && entry.kind === 'merge' ? <span className={cn('shrink-0 text-label max-md:hidden', TONE_TEXT[status.tone])}>{status.label}</span> : null}
+                    </span>
                   </button>
                 ))}
               </div>
@@ -348,9 +353,10 @@ export type MergeCardQueue = {
 export function DecisionQueueNav({ queue, currentId, small = false, question }: { queue: MergeCardQueue; currentId: string; small?: boolean; question?: boolean }) {
   const { stack, position, total, onPrev, onNext, onJump } = queue
   const statusOf = useStackStatuses()
+  const canPick = stack.length > QUEUE_DOTS || (stack.length > 1 && (question || stack.some((entry) => entry.kind === 'review')))
   return <>
     <Stepper position={position} total={total} onPrev={onPrev} onNext={onNext} small={small} question={question}
-      list={stack.length > QUEUE_DOTS ? <QueueList stack={stack} position={position} total={total} currentId={currentId} statusOf={statusOf} onJump={onJump} /> : undefined} />
+      list={canPick ? <QueueList stack={stack} position={position} total={total} currentId={currentId} statusOf={statusOf} onJump={onJump} /> : undefined} />
     {!small && stack.length > 1 && stack.length <= QUEUE_DOTS ? <Dots stack={stack} currentId={currentId} statusOf={statusOf} onJump={onJump} /> : null}
   </>
 }
