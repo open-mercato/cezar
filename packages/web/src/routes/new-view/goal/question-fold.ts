@@ -105,15 +105,16 @@ export function useCardFoldKey(enabled: boolean, toggle: () => void) {
 // A pager step (‹ ›, a swipe, Next) arms a slide on the card it leaves, only while the step is under way.
 // Only that card unmounting hands it on, and only to the card mounted in the same commit: a failed step
 // or a card arriving later never slides (#2818).
-type QuestionMove = { step: number; protectPublication: boolean }
+type QuestionMove = { step: 1 | -1; protectPublication?: boolean; jumpTo?: string }
+type QuestionMoveOptions = Omit<QuestionMove, 'step'>
 let armed: (QuestionMove & { from: string }) | undefined
 let handoff: QuestionMove | undefined
 
 const SETTLE_MS = 500
 
 /** Arm a step that waits on a request; `settleQuestionMove` ends it. */
-export function noteQuestionMove(from: string, step: 1 | -1, protectPublication = false) {
-  armed = { from, step, protectPublication }
+export function noteQuestionMove(from: string, step: 1 | -1, options: QuestionMoveOptions = {}) {
+  armed = { from, step, ...options }
 }
 
 function dropQuestionMove(from: string) {
@@ -133,8 +134,8 @@ export function __resetQuestionMoveForTests() {
 }
 
 /** A local step (the pager's ‹ ›, a key, a swipe): its render lands within this task or never. */
-export function noteQuestionStep(from: string, step: 1 | -1) {
-  noteQuestionMove(from, step)
+export function noteQuestionStep(from: string, step: 1 | -1, options?: QuestionMoveOptions) {
+  noteQuestionMove(from, step, options)
   setTimeout(() => dropQuestionMove(from), 0)
 }
 
@@ -150,21 +151,25 @@ export function useQuestionEnter(box: RefObject<HTMLElement | null>, id: string)
   const shown = useRef(id)
   useLayoutEffect(() => { shown.current = id }, [id])
   useLayoutEffect(() => {
-    const move = handoff
+    const move = handoff?.jumpTo === undefined || handoff.jumpTo === shown.current ? handoff : undefined
     handoff = undefined
-    // An action on the next card can appear under the finger that tapped Next.
+    // An action on the incoming card can appear under the tapping finger.
     if (move?.protectPublication) setPublicationPaused(true)
     const el = box.current
+    if (move?.jumpTo && el) {
+      const target = el.querySelector<HTMLElement>('[data-slot="merge-card-queue"]')
+        ?? el.querySelector<HTMLElement>('[data-slot="merge-card"]') ?? el
+      target.focus({ preventScroll: true })
+    }
     if (move && el && typeof el.animate === 'function' && !globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
       el.animate({ opacity: [0, 1], transform: [`translateX(${move.step * 24}px)`, 'none'] }, { duration: 200, easing: FOLD_EASE })
     }
     // Only a real unmount hands the slide on.
     return () => {
       if (!armed || armed.from !== shown.current) return
-      const { step, protectPublication } = armed
+      handoff = armed
       armed = undefined
       // Unmount cleanups and the next card's layout effects run in one commit; past it the hand-off is spent.
-      handoff = { step, protectPublication }
       queueMicrotask(() => { handoff = undefined })
     }
   }, [box])

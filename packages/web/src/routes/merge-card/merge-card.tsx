@@ -321,7 +321,10 @@ function QueueList({ stack, position, total, currentId, statusOf, onJump }: { st
                 <p className="sticky top-0 z-10 bg-popover px-2 pt-2 pb-1 eyebrow text-soft-foreground">{group.label} <span className="font-normal">{members.length}</span></p>
                 {members.map(({ entry, status }) => (
                   <button key={entry.id} type="button" data-slot="merge-card-queue-row" aria-current={entry.id === currentId || undefined}
-                    onClick={() => { onJump(entry.id); setOpen(false) }}
+                    onClick={() => {
+                      setOpen(false)
+                      if (entry.id !== currentId) onJump(entry.id)
+                    }}
                     className={cn('flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left text-ui outline-none hover:bg-muted focus-visible:bg-muted max-md:min-h-11', entry.id === currentId && 'bg-violet/12')}>
                     {entry.kind === 'merge' ? <ReferenceChip reference={{ kind: 'PR', number: entry.number, url: '' }} taskTitle={entry.title ?? ''} projectId={entry.projectId} className="shrink-0" /> : <span aria-hidden="true" className={cn('size-1.5 shrink-0 rounded-full', TONE_DOT[status.tone])} />}
                     {entry.kind === 'review' && entry.number ? <span className="shrink-0 font-mono text-label text-soft-foreground">#{entry.number}</span> : null}
@@ -365,7 +368,8 @@ export function DecisionQueueNav({ queue, currentId, small = false, question }: 
  * The merge card (design v-b), shared by the goal's reply line and the manager chat: the same height
  * in every state with the primary button in one place, a chevron (or F) that folds it, the PR's chip
  * and a status pill, four quiet status lines with Details one step away, and Don't merge and Skip
- * always in sight. A queue steps with ‹ › (←/→), dots, or a grouped list past seven cards.
+ * always in sight. Use ‹ › (←/→) to step, dots to jump in short queues, or the grouped list
+ * in queues with reviews or more than seven cards.
  */
 /** The server's 403/409 on a decision: a refusal of this click (conflict, changed card, unreachable forge), never a cockpit failure. */
 export const isDecisionRefusal = (error: unknown) => {

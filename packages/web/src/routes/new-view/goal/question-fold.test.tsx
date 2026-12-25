@@ -13,10 +13,12 @@ const goalReceipt = vi.hoisted(() => vi.fn())
 vi.mock('@/api/goals', async (load) => ({ ...await load<typeof import('@/api/goals')>(), updateGoalReviewReceipt: goalReceipt }))
 
 import { NewViewPhoneProvider } from '../new-view-shell'
+import { stackEntries } from './goal-page'
 import type { Decision } from './goal-reply'
 import { GoalScopeContext } from './goal-panel'
 import { GoalReplyLine } from './goal-reply-line'
 import { __resetQuestionMoveForTests, inheritedFold, saveInheritedFold, unfoldQuestion } from './question-fold'
+import { useQuestionCursor } from './question-nav'
 import { reviewPeopleFixture } from './review-people.fixture'
 
 const ask = (id: string) => ({
@@ -342,12 +344,29 @@ describe('the review dock from the goal queue', () => {
     const count = screen.getByRole('button', { name: 'All 5 waiting cards' })
     expect(count.textContent).toBe('2 of 5')
     fireEvent.click(count)
-    const queue = screen.getByRole('group', { name: 'Reviews' })
+    let queue = screen.getByRole('group', { name: 'Reviews' })
     expect(within(queue).getAllByRole('button')).toHaveLength(5)
-    expect(within(queue).getByRole('button', { name: /Widget review 2/ }).getAttribute('aria-current')).toBe('true')
+    const current = within(queue).getByRole('button', { name: /Widget review 2/ })
+    expect(current.getAttribute('aria-current')).toBe('true')
+    fireEvent.click(current)
+    expect(onJump).not.toHaveBeenCalled()
+    fireEvent.click(count)
+    queue = screen.getByRole('group', { name: 'Reviews' })
     fireEvent.click(within(queue).getByRole('button', { name: /#45\s*Widget review 5\s*Needs your answer/ }))
     expect(onJump).toHaveBeenCalledWith('review-4')
     expect(screen.queryByRole('group', { name: 'Reviews' })).toBeNull()
+  })
+
+  it('lists pending and failed reviews with their PR and status', () => {
+    const failed = posted('review-failed')
+    if (failed.kind !== 'assistant' || failed.reviewPublishReceipt?.status !== 'posted') throw new Error('Expected a posted review receipt')
+    expect(stackEntries([
+      pendingReview('review-pending'),
+      { ...failed, reviewPublishReceipt: { ...failed.reviewPublishReceipt, status: 'failed', error: 'Synthetic refusal.', retryable: true } },
+    ])).toEqual([
+      { id: 'review-pending', kind: 'review', label: 'Approve the widget guide?', number: 42, status: 'Needs your answer' },
+      { id: 'review-failed', kind: 'review', label: 'Post the review of PR 7?', number: 7, status: 'Needs a check' },
+    ])
   })
 
   it('uses the full review queue count and loads statuses for merge proposals without a task', () => {
@@ -508,6 +527,91 @@ describe('Next on a posted review slides only the card it brings (item-f1ed48)',
     expect(discard.disabled).toBe(false)
     await act(async () => { fireEvent.click(post) })
     expect(goalReceipt).toHaveBeenLastCalledWith(expect.anything(), 'ws', 'g1', 'r2', expect.objectContaining({ operation: 'submit' }))
+  })
+
+  it('picker jumps focus the new counter and pause actions on review and merge cards', async () => {
+    const review = pendingReview('review-drafts')
+    if (review.kind !== 'assistant' || !review.ask?.preview) throw new Error('Expected review drafts')
+    const items: Decision[] = [
+      review,
+      {
+        ...review, id: 'review-with-comment', ask: {
+          ...review.ask, questions: [{ header: 'Publish', question: 'Approve the widget examples?', options: [{ label: 'Post selected' }] }],
+          preview: { ...review.ask.preview, items: [{ id: 'example', body: 'Add a sample widget.' }] },
+        },
+      },
+      {
+        id: 'merge-guide', kind: 'action', seq: 3, at: '2026-12-04T08:03:00Z', status: 'pending', reason: 'Checks passed.',
+        action: { type: 'merge-pr', number: 43, projectId: 'fixture', title: 'Update the widget guide', method: 'squash' },
+      },
+    ]
+    const stack = stackEntries(items)
+    const onDecide = vi.fn(async () => {})
+    function Queue() {
+      const cursor = useQuestionCursor(items)
+      const current = cursor.current!
+      return <GoalReplyLine key={current.kind === 'action' ? 'merge-queue' : cursor.key} decision={current}
+        position={cursor.index + 1} total={items.length} stack={stack} tasks={[]} ownerId="ws"
+        onJump={cursor.goTo} onPrev={cursor.prev} onNext={cursor.next} onDecide={onDecide}
+        onAnswerSplit={vi.fn()} onAnswerAsk={vi.fn()} onSend={vi.fn(async () => {})} />
+    }
+    render(
+      <QueryClientProvider client={createQueryClient()}>
+        <MemoryRouter>
+          <NewViewPhoneProvider value={true}>
+            <GoalScopeContext.Provider value={{ workspaceId: 'ws', goalId: 'g1' }}>
+              <Queue />
+            </GoalScopeContext.Provider>
+          </NewViewPhoneProvider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    const counter = () => screen.getByRole('button', { name: 'All 3 waiting cards' })
+    const jump = async (label: RegExp) => {
+      fireEvent.click(counter())
+      const row = within(screen.getByRole('dialog', { name: 'Waiting cards' })).getByRole('button', { name: label })
+      row.focus()
+      fireEvent.click(row)
+      await act(async () => { vi.advanceTimersByTime(0) })
+    }
+    const first = counter()
+    await jump(/Approve the widget guide/)
+    expect(counter()).toBe(first)
+    expect(document.activeElement).toBe(first)
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Approve, no comments' }).disabled).toBe(false)
+
+    await jump(/Approve the widget examples/)
+    const second = counter()
+    expect(second).not.toBe(first)
+    expect(second.textContent).toBe('2 of 3')
+    const post = screen.getByRole<HTMLButtonElement>('button', { name: 'Approve with 1 comment' })
+    const draft = screen.getByRole<HTMLInputElement>('checkbox', { name: 'Post' })
+    expect(post.disabled).toBe(true)
+    expect(document.activeElement).toBe(second)
+    fireEvent.click(draft)
+    fireEvent.click(post)
+    expect(draft.checked).toBe(true)
+    expect(goalReceipt).not.toHaveBeenCalled()
+    await act(async () => { vi.advanceTimersByTime(500) })
+    expect(post.disabled).toBe(false)
+    fireEvent.click(draft)
+    expect(draft.checked).toBe(false)
+
+    await jump(/Update the widget guide/)
+    const third = counter()
+    expect(third.textContent).toBe('3 of 3')
+    expect(document.activeElement).toBe(third)
+    const merge = screen.getByRole<HTMLButtonElement>('button', { name: 'Squash and merge' })
+    expect(merge.disabled).toBe(true)
+    fireEvent.click(merge)
+    expect(onDecide).not.toHaveBeenCalled()
+    await act(async () => { vi.advanceTimersByTime(500) })
+    expect(merge.disabled).toBe(false)
+
+    await jump(/Approve the widget guide/)
+    expect(counter().textContent).toBe('1 of 3')
+    expect(document.activeElement).toBe(counter())
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Approve, no comments' }).disabled).toBe(true)
   })
 
   it('ignores a second tap on Merge or Don’t merge when the next card is a merge proposal', async () => {

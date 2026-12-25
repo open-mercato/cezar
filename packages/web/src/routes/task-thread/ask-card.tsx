@@ -502,6 +502,7 @@ function AskFormBody({
     setLocalSkips(next)
   }
   const toggleKept = (id: string) => {
+    if (publicationPaused) return
     const wasKept = id === REVIEW_BODY_DRAFT ? bodyKept : kept.has(id)
     const decision = decisions.get(id)
     updateSkipped(wasKept ? [...new Set([...skipped, id])] : skipped.filter((other) => other !== id))
@@ -510,6 +511,7 @@ function AskFormBody({
     }
   }
   const selectAll = (selected: boolean) => {
+    if (publicationPaused) return
     const status = selected ? 'accepted' : 'dismissed'
     updateSkipped(selected ? [] : [...itemIds, ...(reviewBody ? [REVIEW_BODY_DRAFT] : [])])
     updateDecisions(new Map(itemIds.flatMap((id): [string, ReviewDraftDecision][] => {
@@ -682,7 +684,7 @@ function AskFormBody({
                 <details open={itemIds.length === 0 || undefined}>
                   <summary className="cursor-pointer font-semibold text-foreground">Earlier review threads ({earlier.threads.length})</summary>
                   <div className="mt-2 flex min-w-0 flex-col gap-2">
-                    {earlier.threads.map((thread) => <ReviewThreadCard key={thread.id} thread={thread} showLocation selected={earlier.selection?.ids.includes(thread.id) ?? false} disabled={delivery.isPending || blocked} onToggle={() => earlier.toggle(thread.id)} />)}
+                    {earlier.threads.map((thread) => <ReviewThreadCard key={thread.id} thread={thread} showLocation selected={earlier.selection?.ids.includes(thread.id) ?? false} disabled={delivery.isPending || blocked || publicationPaused} onToggle={() => earlier.toggle(thread.id)} />)}
                   </div>
                 </details>
               ) : null}

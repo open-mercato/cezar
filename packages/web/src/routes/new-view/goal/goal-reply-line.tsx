@@ -596,7 +596,7 @@ export function GoalReviewReceipt({ decision, showNext = false, onSkip, publishF
     const revise = async () => { await updateGoalReviewReceipt(queryClient, scope.workspaceId, scope.goalId, decision.id, { operation: 'redo', attemptId: receipt.attemptId }) }
     // The stack's way on, as the receipt line offers it in every other state.
     const next = showNext ? <NextQuestion onNext={() => {
-      noteQuestionMove(decision.id, 1, true)
+      noteQuestionMove(decision.id, 1, { protectPublication: true })
       return updateGoalReviewReceipt(queryClient, scope.workspaceId, scope.goalId, decision.id, { operation: 'next' })
         .then((result) => { settleQuestionMove(decision.id, true); return result }, (error: unknown) => { settleQuestionMove(decision.id, false); throw error })
     }} /> : null
@@ -724,6 +724,15 @@ type GoalReplyLineProps = {
 export function GoalReplyLine(props: GoalReplyLineProps) {
   const { decision } = props
   return decision.kind === 'action' && decision.action.type === 'merge-pr' ? <MergeReplyLine {...props} /> : <CardReplyLine {...props} />
+}
+
+function jumpToCard(from: string, to: string, stack: readonly StackEntry[] | undefined, onJump: GoalReplyLineProps['onJump']) {
+  if (!onJump || !stack || from === to) return
+  const destination = stack.findIndex((entry) => entry.id === to)
+  if (destination < 0) return
+  const step = destination < stack.findIndex((entry) => entry.id === from) ? -1 : 1
+  noteQuestionStep(from, step, { protectPublication: true, jumpTo: to })
+  onJump(to)
 }
 
 function CardReplyLine({ decision, position, total, waiting, movable, tasks, ownerId, onDecide, onAnswerSplit, onAnswerAsk, onSkipAsk, dismissKey, onSend, onPrev, onNext, onJump, onChat, stack, draftKey, completion }: GoalReplyLineProps) {
@@ -860,7 +869,7 @@ function CardReplyLine({ decision, position, total, waiting, movable, tasks, own
         {folded ? inlineReferenceText(decisionQuestion(decision)) : 'Review'}
       </p>
       {canMove ? <DecisionQueueNav question small={folded} currentId={decision.id} queue={{ position, total, onPrev: prev, onNext: next,
-        stack: onJump ? (stack ?? []) : [], onJump: (id) => onJump?.(id) }} /> : null}
+        stack: onJump ? (stack ?? []) : [], onJump: (id) => jumpToCard(decision.id, id, stack, onJump) }} /> : null}
       <div className="ml-auto flex shrink-0 items-center gap-1">
         {dismissKey && !folded && !dismissInActions && receipt?.status !== 'posting' ? <DismissQuestionButton questionKey={dismissKey} /> : null}
         <Button type="button" size="icon" variant="ghost" data-slot={folded ? 'goal-reply-unfold' : 'goal-reply-fold'}
@@ -874,7 +883,7 @@ function CardReplyLine({ decision, position, total, waiting, movable, tasks, own
     </div>
   ) : null
   const body = (
-    <div ref={box} {...(phone ? touch : swipe)} data-slot="goal-reply" data-decision={decision.id} data-kind={decision.kind === 'action' ? decision.action.type : 'ask'} data-publish={publish || undefined} data-folded={folded || undefined}
+    <div ref={box} tabIndex={-1} {...(phone ? touch : swipe)} data-slot="goal-reply" data-decision={decision.id} data-kind={decision.kind === 'action' ? decision.action.type : 'ask'} data-publish={publish || undefined} data-folded={folded || undefined}
       className={cn('flex min-h-0 w-full min-w-0 max-md:max-w-[100vw] flex-col overflow-hidden rounded-[14px] border border-[color-mix(in_srgb,var(--foreground)_24%,var(--border))] bg-card', review && !folded && 'h-[min(36rem,70dvh)] md:h-[min(38rem,72dvh)]')}>
       {review ? reviewHeader : folded ? (
         <>
@@ -963,7 +972,7 @@ function MergeCardSlot({ id, focus, children }: { id: string; focus: MutableRefO
     const el = box.current
     const left = focus.current
     focus.current = undefined
-    if (left && el) {
+    if (left && el && !el.contains(document.activeElement)) {
       const same = left.slot === undefined ? null : el.querySelector<HTMLElement>(`[data-slot="${left.slot}"]`)
       ;(same ?? el.querySelector<HTMLElement>('[data-decision]'))?.focus({ preventScroll: true })
     }
@@ -1061,7 +1070,7 @@ function MergeReplyLine({ decision, position, total, movable, onPrev, onNext, on
             onDecide={onDecide}
             onSkip={onSkipAsk ? () => onSkipAsk(decision) : undefined}
             onReply={onChat ? () => switchReply(true) : undefined}
-            queue={canMove ? { stack: entries, position, total, onPrev: prev, onNext: next, onJump: (id) => onJump?.(id) } : undefined}
+            queue={canMove ? { stack: entries, position, total, onPrev: prev, onNext: next, onJump: (id) => jumpToCard(decision.id, id, entries, onJump) } : undefined}
             hotkeys
             publicationPaused={publicationPaused}
             settingsHref={settingsHref}
