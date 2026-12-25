@@ -13734,7 +13734,8 @@ async function captureCheckArtifacts(dir: string, owned: Map<string, string>): P
 }
 
 function applyTemplate(template: string, task: string): string {
-  return template.replaceAll('{{task}}', task);
+  // A function, so `$$`, `$&` and friends in the user's task are not read as replacement patterns.
+  return template.replaceAll('{{task}}', () => task);
 }
 
 /**

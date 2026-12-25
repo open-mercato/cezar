@@ -1194,6 +1194,25 @@ describe('a single agent step plus a check step gets NO chain note (#410)', () =
     expect(notes[0]).not.toContain('earlier step');
     expect(notes[0]).not.toContain('project-conventions');
   }, 30_000);
+
+  // A string replacement would read `$$`, `$&`, `` $` `` and `$'` in the task as patterns.
+  it('substitutes a task containing `$` sequences literally', async () => {
+    const task = "mock:done $$ $& $` $' end";
+    const record = manager.startRun(
+      { name: 'dollars', source: 'file', steps: [{ id: 'work', prompt: 'Task: {{task}} (done)' }] },
+      { task, worktree: false },
+    );
+
+    const terminal = new Set(['done', 'review', 'failed', 'cancelled']);
+    const deadline = Date.now() + 20_000;
+    while (!terminal.has(store.getRun(record.id)?.status ?? '')) {
+      if (Date.now() > deadline) throw new Error('run did not finish in time');
+      await new Promise((r) => setTimeout(r, 100));
+    }
+
+    const notes = readFileSync(join(repoRoot, 'notes.md'), 'utf8').trim().split('\n');
+    expect(notes.at(-1)).toContain(`Task: ${task} (done)`);
+  }, 30_000);
 });
 
 /** spec 2026-10-19-repo-git-sync: an in-place run with `newBranch` forks the checkout itself. */
