@@ -15,9 +15,11 @@ export const ReviewBoxContext = createContext<{
   phone: boolean
   /** The question the box's own title already shows. */
   title: string
+  /** The title is clamped, so the box repeats the whole question. */
+  titleCut?: boolean
   /** Beside the buttons, or as a row of the ⋯ menu. */
   skip?: ((look: 'box' | 'menu') => ReactNode) | undefined
-  dismiss?: ReactNode
+  dismiss?: ((look: 'box' | 'menu') => ReactNode) | undefined
 } | null>(null)
 export const useReviewBox = () => useContext(ReviewBoxContext)
 

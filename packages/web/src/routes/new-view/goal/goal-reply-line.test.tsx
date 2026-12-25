@@ -1331,8 +1331,10 @@ describe('a publish refused for stale comments (#2818)', () => {
     expect(status.querySelector('.shimmer')?.textContent).toBe('Revising the comments for the new changes')
     expect(status.textContent).toContain('this card comes back here with the revised comments when they are ready')
     expect(screen.queryByRole('button', { name: 'Revise comments for the new changes' })).toBeNull()
-    const locked = document.querySelector('[data-slot="goal-review-revising"] fieldset')!
-    expect(locked.hasAttribute('disabled')).toBe(true)
+    const locked = document.querySelector('[data-slot="goal-review-revising"] [role="group"]')!
+    const ticks = [...locked.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')]
+    expect(ticks.length).toBeGreaterThan(0)
+    expect(ticks.every((tick) => tick.disabled)).toBe(true)
     expect(document.querySelector('[data-slot="ask-post-selected"]')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Next question →' }))
     await waitFor(() => expect(api.goalReceipt).toHaveBeenCalledWith(expect.anything(), 'ws', 'g1', 'm-stale', { operation: 'next' }))

@@ -7,15 +7,48 @@ import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 
 import { usePreviewLinks } from './ask-preview'
+import { normalizeReviewPreview } from './draft-selection'
 import { BOX_BUTTON, BoxMenu, MENU_ROW, MenuText, STATE_ICON, useReviewBox } from './review-box'
 import { reviewPostContent, reviewPostLabel, reviewStateLabel } from './review-state'
 import { ReviewStateGroup } from './review-state-group'
 
+/** The read-only places a review points to; an older version has no matching diff page. */
+function BoxLinks({ preview, older = false }: { preview: QuestionPreview; older?: boolean }) {
+  const { onDiff, links } = usePreviewLinks(preview, older)
+  const commit = preview.reviewHeadSha
+  return (
+    <>
+      {onDiff ? <Link {...onDiff} className={MENU_ROW}><FileDiffIcon aria-hidden="true" /><MenuText>Review on diff</MenuText></Link> : null}
+      {links.map((link, index) => link.external
+        ? <a key={index} href={link.href} target="_blank" rel="noreferrer" className={MENU_ROW}><ExternalLinkIcon aria-hidden="true" /><MenuText>{link.label}</MenuText></a>
+        : <Link key={index} to={link.href} className={MENU_ROW}><FileTextIcon aria-hidden="true" /><MenuText>{link.label}</MenuText></Link>)}
+      {commit ? <p className="px-3 py-1.5 text-label text-muted-foreground" title={commit}>Reviewed commit <code>{commit.slice(0, 12)}</code></p> : null}
+    </>
+  )
+}
+
+const MenuRule = () => <div className="mx-3 my-1 h-px bg-border" />
+
+/** The ⋯ of a box that is posting, revising or failed: nothing here changes the review. */
+export function BoxReadMenu({ preview: raw, children }: { preview: QuestionPreview | undefined; children?: ReactNode }) {
+  const box = useReviewBox()!
+  const preview = normalizeReviewPreview(raw)
+  const linked = Boolean(preview && (preview.prUrl || preview.report || preview.links?.length || preview.reviewHeadSha))
+  if (!children && !linked) return null
+  return (
+    <BoxMenu phone={box.phone}>
+      {children}
+      {children && linked ? <MenuRule /> : null}
+      {preview && linked ? <BoxLinks preview={preview} /> : null}
+    </BoxMenu>
+  )
+}
+
 /** The review box's footer: the review state in one tap, one post button, the rest behind ⋯. */
-export function BoxPublishActions({ preview, commit, state, onState, keptCount, body, threadCount, disabled, posting, publicationPaused, onPost, onDecline, onRereview, onReviseStale, rereviewBusy, rereviewDisabled, extra }: {
+export function BoxPublishActions({ preview, older, state, onState, keptCount, body, threadCount, disabled, posting, publicationPaused, onPost, onDecline, onRereview, onReviseStale, rereviewBusy, rereviewDisabled, extra }: {
   preview: QuestionPreview
-  /** The reviewed commit, for the menu's last line. */
-  commit: string | undefined
+  /** An earlier version is shown, read only. */
+  older: boolean
   state: QuestionReviewState
   onState: (state: QuestionReviewState) => void
   keptCount: number
@@ -35,12 +68,12 @@ export function BoxPublishActions({ preview, commit, state, onState, keptCount, 
 }) {
   const box = useReviewBox()!
   const contentId = useId()
-  const { onDiff, links } = usePreviewLinks(preview, false)
+  const postLabel = reviewPostLabel(state, keptCount, body, threadCount)
   const postable = keptCount > 0 || body || state === 'approve'
   const locked = disabled || publicationPaused
   const post = (
     <Button type="button" data-slot="ask-post-selected" disabled={locked || !postable} aria-busy={posting || undefined}
-      aria-label={posting ? undefined : reviewPostLabel(state, keptCount, body, threadCount)} aria-describedby={postable ? undefined : contentId}
+      aria-label={posting ? undefined : onReviseStale ? `Post the others: ${postLabel}` : postLabel} aria-describedby={postable ? undefined : contentId}
       variant={onReviseStale ? 'outline' : 'primary'} onClick={onPost}
       className={cn(BOX_BUTTON, 'max-md:flex-1 max-md:px-2.5 disabled:bg-muted disabled:text-muted-foreground disabled:opacity-100')}>
       {posting ? 'Posting…' : (
@@ -64,13 +97,9 @@ export function BoxPublishActions({ preview, commit, state, onState, keptCount, 
           <Trash2Icon aria-hidden="true" /><MenuText hint="Posts nothing">Discard</MenuText>
         </button>
       ) : null}
-      {box.dismiss}
-      <div className="mx-3 my-1 h-px bg-border" />
-      {onDiff ? <Link {...onDiff} className={MENU_ROW}><FileDiffIcon aria-hidden="true" /><MenuText>Review on diff</MenuText></Link> : null}
-      {links.map((link, index) => link.external
-        ? <a key={index} href={link.href} target="_blank" rel="noreferrer" className={MENU_ROW}><ExternalLinkIcon aria-hidden="true" /><MenuText>{link.label}</MenuText></a>
-        : <Link key={index} to={link.href} className={MENU_ROW}><FileTextIcon aria-hidden="true" /><MenuText>{link.label}</MenuText></Link>)}
-      {commit ? <p className="px-3 py-1.5 text-label text-muted-foreground" title={commit}>Reviewed commit <code>{commit.slice(0, 12)}</code></p> : null}
+      {box.dismiss?.('menu')}
+      <MenuRule />
+      <BoxLinks preview={preview} older={older} />
     </BoxMenu>
   )
   return (

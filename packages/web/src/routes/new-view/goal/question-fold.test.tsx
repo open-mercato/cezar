@@ -530,6 +530,27 @@ describe('Next on a posted review slides only the card it brings (item-f1ed48)',
     expect(goalReceipt).toHaveBeenLastCalledWith(expect.anything(), 'ws', 'g1', 'r2', expect.objectContaining({ operation: 'submit' }))
   })
 
+  it.each([
+    ['Post again', 'retry', { failure: 'transient' }],
+    ['Post anyway as a comment', 'post-comment', { failure: 'closed', canPostComment: true }],
+    ['Re-review the new changes', 'redo', { failure: 'moved', redoHeadSha: 'b'.repeat(40) }],
+  ])('ignores a second tap on %s when the next card is a failed review', async (name, kind, failure) => {
+    goalReceipt.mockResolvedValue({ message: {} })
+    const reply = renderReply(posted('r1'), false, true)
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Next →' })) })
+    const arriving = posted('r2')
+    if (arriving.kind !== 'assistant') throw new Error('Expected a review')
+    reply.arrive({ ...arriving, reviewPublishReceipt: { ...arriving.reviewPublishReceipt!, status: 'failed', retryable: true, error: 'Synthetic failure.', ...failure } } as Decision)
+    const again = screen.getByRole<HTMLButtonElement>('button', { name })
+    expect(again.disabled).toBe(true)
+    fireEvent.click(again)
+    expect(goalReceipt).toHaveBeenCalledTimes(1)
+    await act(async () => { vi.advanceTimersByTime(500) })
+    expect(again.disabled).toBe(false)
+    await act(async () => { fireEvent.click(again) })
+    expect(goalReceipt).toHaveBeenLastCalledWith(expect.anything(), 'ws', 'g1', 'r2', expect.objectContaining({ operation: kind }))
+  })
+
   function renderPickerQueue(items: Decision[]) {
     const stack = stackEntries(items)
     const onDecide = vi.fn(async () => {})
@@ -617,6 +638,21 @@ describe('Next on a posted review slides only the card it brings (item-f1ed48)',
     expect(counter().textContent).toBe('1 of 3')
     expect(document.activeElement).toBe(counter())
     expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Approve, no comments' }).disabled).toBe(true)
+  })
+
+  it('opens the picker as a bottom sheet on a phone, on the current card, and focuses the picked card’s counter', async () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(max-width: 767px)', addEventListener() {}, removeEventListener() {} }))
+    const { counter, jump } = renderPickerQueue([posted('review-posted'), pendingReview('review-pending')])
+    fireEvent.click(counter())
+    const sheet = screen.getByRole('dialog', { name: 'Waiting cards' })
+    // The sheet is a modal dialog, the desktop popover is not.
+    expect(document.querySelector('[data-slot="dialog-overlay"]')).not.toBeNull()
+    expect(document.activeElement).toBe(within(sheet).getByRole('button', { name: /Post the review of PR 7/ }))
+    fireEvent.keyDown(sheet, { key: 'Escape' })
+    await jump(/Approve the widget guide/)
+    expect(screen.queryByRole('dialog', { name: 'Waiting cards' })).toBeNull()
+    expect(counter().textContent).toBe('2 of 2')
+    expect(document.activeElement).toBe(counter())
   })
 
   it('picker jumps pause the review state buttons for 500 ms', async () => {

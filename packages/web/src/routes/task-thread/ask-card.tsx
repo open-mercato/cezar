@@ -26,7 +26,7 @@ import { PHONE_QUERY, useMediaQuery } from '@/lib/use-media-query'
 
 import { BoxPublishActions } from './review-box-actions'
 import { BoxPreview, BoxThreads } from './review-box-preview'
-import { BOX_FOOTER, useReviewBox } from './review-box'
+import { BOX_FOOTER, BOX_TARGET, useReviewBox } from './review-box'
 import { reviewPostLabel } from './review-state'
 import { ReviewStateGroup } from './review-state-group'
 import { DismissQuestionButton } from '@/routes/questions/dismiss-question-button'
@@ -37,7 +37,7 @@ import { ManagerAskText } from '@/routes/manager/manager-reference'
 
 import { AskPreview, staleDraftsOf, type StaleDrafts } from './ask-preview'
 import { PlacedStatus, RevisionStatus, revisingIds, revisionChanges } from './ask-revision'
-import { formatDraftSelection, hasPublishDrafts, normalizeReviewPreview, reviewSelectionTarget, withTaskReport } from './draft-selection'
+import { formatDraftSelection, hasPublishDrafts, isBoxReview, normalizeReviewPreview, reviewSelectionTarget, withTaskReport } from './draft-selection'
 import { useReviewDraftDecisions, useReviewDraftReset, type ReviewDraftDecision, type ReviewDraftReset } from './review-draft-decisions'
 import { ReviewThreadCard, ReviewThreadsStatus, SelectedReviewThreads, useReviewThreads } from './review-threads'
 import { continueExistingPrRun, continueFromReviewReport } from '@/routes/new-view/pr-task-reuse'
@@ -354,6 +354,8 @@ type AskFormProps = {
   /** The goal review dock keeps publication controls outside the scrolling drafts. */
   publishFooterSlot?: HTMLElement | null | undefined
   publicationPaused?: boolean | undefined
+  /** Posting or revising: the drafts stay readable, nothing in them can change. */
+  locked?: boolean | undefined
   /** Several questions: show one, and move on to the next as it is answered (the new view). */
   oneAtATime?: boolean
   /**
@@ -434,6 +436,7 @@ function AskFormBody({
   extraActions,
   publishFooterSlot,
   publicationPaused = false,
+  locked = false,
   oneAtATime = false,
   staleDrafts,
   askingTask,
@@ -448,16 +451,18 @@ function AskFormBody({
   onDraftsUpdatedAck: () => void
 }) {
   const queryClient = useQueryClient()
-  const blocked = delivery.blockedBy !== undefined
+  const blocked = locked || delivery.blockedBy !== undefined
   const questions = ask.questions
   // With exact drafts available, show publishing controls in place of the task's own options.
   const publish = questions.length === 1 && hasPublishDrafts(ask.preview)
   const preview = publish ? normalizeReviewPreview(ask.preview) : ask.preview
-  const review = publish && preview?.kind === 'review'
+  const review = isBoxReview(ask)
   const dockedFooter = review ? publishFooterSlot : null
   // The goal's review box shows the title itself and keeps the actions in its own footer, or none while locked.
   const reviewBox = useReviewBox()
   const box = review ? reviewBox : null
+  // A review box around a card it does not draw: that card's own bar takes Skip and Dismiss.
+  const extras = reviewBox && !box && !locked ? <>{extraActions}{reviewBox.skip?.('box')}{reviewBox.dismiss?.('box')}</> : extraActions
   const placeFooter = (footer: ReactNode) => dockedFooter ? createPortal(footer, dockedFooter) : box ? null : footer
   // The shared rule the poster applies (`reviewDraftPreview`): a recommendation makes these drafts a review.
   const reviewState = publish && (review || isReviewPreview(preview))
@@ -575,7 +580,7 @@ function AskFormBody({
   const [viewing, setViewing] = useState<number | undefined>(undefined)
   const older = viewing !== undefined && viewing !== current ? versions[viewing] : undefined
   const sendRereview = (staleComments?: readonly string[]) => {
-    if (older || rereviewSending) return
+    if (older || rereviewSending || locked || publicationPaused) return
     const askId = rereviewAskId ?? revise?.askId ?? ask.id
     const send = staleDrafts?.onRevise
       ? () => staleDrafts.onRevise!()
@@ -716,7 +721,7 @@ function AskFormBody({
   const selection = preview && publish ? formatDraftSelection(preview, kept, reviewState ? state : undefined, bodyKept ? 'keep' : 'skip', edits, earlier.selection) : undefined
   const postText = selection ? `${questions[0]!.header}: Post selected\n${selection}` : undefined
   const submitPublication = (text: string | undefined) => {
-    if (publicationPaused || older || postingLock.current || posting || !text) return
+    if (publicationPaused || locked || older || postingLock.current || posting || !text) return
     if (text.length > 100_000) {
       setPublishError('The selected edits exceed the message limit. Shorten an edit or select fewer comments.')
       return
@@ -755,7 +760,7 @@ function AskFormBody({
     keptCount: kept.size,
     body: review ? reviewBody && bodyKept : Boolean(preview?.body?.trim()),
     threadCount: earlier.selected.length,
-    disabled: posting || (!(reviewSubmit && (review || reviewState)) && (delivery.isPending || blocked)) || Boolean(older),
+    disabled: posting || locked || (!(reviewSubmit && (review || reviewState)) && (delivery.isPending || blocked)) || Boolean(older),
     posting,
     publicationPaused,
     onPost: () => submitPublication(postText),
@@ -763,11 +768,11 @@ function AskFormBody({
     onRereview: review ? () => sendRereview() : undefined,
     onReviseStale: review && staleDrafts?.items.length ? () => sendRereview(staleDrafts.items) : undefined,
     rereviewBusy: rereviewSending || rereviewMark?.state === 'inflight',
-    rereviewDisabled: rereviewSending || rereviewMark?.state === 'inflight' || Boolean(older),
-    extra: extraActions,
+    rereviewDisabled: locked || publicationPaused || rereviewSending || rereviewMark?.state === 'inflight' || Boolean(older),
+    extra: extras,
   }
   const fixed = !publish || !preview || reviewRefusal ? undefined
-    : box ? <BoxPublishActions preview={older ?? preview} commit={(older ?? preview).reviewHeadSha} {...actions} />
+    : box ? <BoxPublishActions preview={older ?? preview} older={Boolean(older)} {...actions} />
       : <PublishActions review={review} phone={phone} reviewState={reviewState} total={itemIds.length} {...actions} />
 
   const answerOf = (index: number) => selections[index] ?? EMPTY_ANSWER
@@ -838,7 +843,7 @@ function AskFormBody({
   const [focusSelections, setFocusSelections] = useState(false)
   useEffect(() => {
     if (!focusSelections) return
-    card.current?.querySelector<HTMLElement>('[data-slot="ask-preview"] [role="group"] input[type="checkbox"]:not(:disabled)')?.focus()
+    card.current?.querySelector<HTMLElement>('[data-slot="ask-preview"] :is([role="group"], [data-slot="ask-preview-items"]) input[type="checkbox"]:not(:disabled)')?.focus()
     setFocusSelections(false)
   }, [focusSelections])
   useEffect(() => {
@@ -899,7 +904,7 @@ function AskFormBody({
         </div>
       ) : null}
       <div className="flex flex-col gap-4">
-        {box && questions[0] ? <BoxQuestion question={questions[0].question} title={box.title} /> : questions.map((question, index) => stepped && index !== step ? null : (
+        {box && questions[0] ? <BoxQuestion question={questions[0].question} title={box.title} cut={box.titleCut ?? false} /> : questions.map((question, index) => stepped && index !== step ? null : (
           <AskQuestionBlock
             key={question.id ?? index}
             question={question}
@@ -1004,7 +1009,7 @@ function AskFormBody({
               <p role="status">{draftSelection.reason === 'target-changed'
                 ? 'The review target changed, so your selections were cleared.'
                 : 'Saved selections are unavailable. Review what to include before posting.'}</p>
-              <button type="button" className="rounded font-medium text-foreground underline underline-offset-4 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 pointer-coarse:min-h-11" onClick={() => {
+              <button type="button" className={cn('rounded font-medium text-foreground underline underline-offset-4 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 pointer-coarse:min-h-11', box && BOX_TARGET)} onClick={() => {
                 setFoldOpen(true)
                 setViewing(undefined)
                 setFocusSelections(true)
@@ -1030,7 +1035,7 @@ function AskFormBody({
           {rereviewFailed ? <p role="alert" data-slot="ask-rereview-error" className="mt-2 text-label text-danger">{rereviewFailed}</p> : null}
         </div>
       ) : null}
-      {extraActions && !fixed ? <div data-slot="ask-extra-actions" className="mt-3 flex flex-wrap items-center gap-2">{extraActions}</div> : null}
+      {extras && !fixed ? <div data-slot="ask-extra-actions" className="mt-3 flex flex-wrap items-center gap-2">{extras}</div> : null}
       {/* A review card's reply field and Revise already answer in words and ask for more (#2818). */}
       {publish && !review && questions[0] ? (
         <div className="mt-1 flex flex-col gap-2">
@@ -1085,13 +1090,13 @@ function AskFormBody({
 }
 
 /** What the box's title leaves out: the details, and a question it cuts short or that a newer card reworded. */
-function BoxQuestion({ question, title }: { question: string; title: string }) {
+function BoxQuestion({ question, title, cut }: { question: string; title: string; cut: boolean }) {
   const text = useContext(AskTextContext)
   const { main, details } = splitQuestionText(question)
   return (
     <>
-      {main !== title || main.length > 90 ? <p data-slot="ask-question" className="text-body font-semibold wrap-anywhere whitespace-pre-wrap">{text.render(main)}</p> : null}
-      {details !== undefined ? <QuestionDetails>{text.render(details)}</QuestionDetails> : null}
+      {main !== title || cut ? <p data-slot="ask-question" className="text-body font-semibold wrap-anywhere whitespace-pre-wrap">{text.render(main)}</p> : null}
+      {details !== undefined ? <QuestionDetails summaryClassName={cn(BOX_TARGET, 'content-center')}>{text.render(details)}</QuestionDetails> : null}
     </>
   )
 }

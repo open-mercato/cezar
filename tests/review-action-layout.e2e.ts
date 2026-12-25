@@ -38,7 +38,7 @@ const decision = {
   id: 'review-actions', seq: 1, at, kind: 'assistant', turn: 'chat', streaming: false, text: '', commands: [],
   ask: {
     about: [{ pr: 42 }],
-    questions: [{ header: 'Publish', question: 'Publish the review drafts?', options: [{ label: 'Post selected' }] }],
+    questions: [{ header: 'Publish', question: 'Publish the review drafts?\n---\nPosts to the sample pull request.', options: [{ label: 'Post selected' }] }],
     preview: {
       kind: 'review',
       prUrl,
@@ -170,7 +170,8 @@ test('review actions fit the goal decision card', async ({ app, browser, screen 
       overflow: [card, pane, ask, row].map((element) => element.scrollWidth - element.clientWidth),
       primary: bounds(primary), primaryLabel: labelBounds(primary),
       discard: discard && { ...bounds(discard), label: labelBounds(discard), text: discard.textContent },
-      targets: [...actions.querySelectorAll<HTMLElement>('button')].map((button) => button.getBoundingClientRect().height),
+      targets: [...actions.querySelectorAll<HTMLElement>('button'), ...pane.querySelectorAll<HTMLElement>('summary, button')].map((target) => target.getBoundingClientRect().height),
+      details: Boolean(pane.querySelector('[data-slot="ask-details"] summary')),
       actions: bounds(actions),
       cardHeight: card.getBoundingClientRect().height,
       postBeforeScroll,
@@ -186,11 +187,12 @@ test('review actions fit the goal decision card', async ({ app, browser, screen 
   await expect(queueCounter).toBeFocused()
   await queueCounter.click()
   reviewQueue = screen.getByRole('group', 'Reviews')
-  await reviewQueue.getByRole('button', '#42 Publish the review drafts? Needs your answer').click()
+  await reviewQueue.getByRole('button', /^#42 Publish the review drafts\?/).click()
   const postReview = screen.getByRole('button', 'Request changes with summary and 4 comments')
   await expect(postReview).toBeVisible()
   await expect(queueCounter).toBeFocused()
   expect(layout.primary.top).toBe(layout.postBeforeScroll)
+  expect(layout.details).toBe(true)
   expect(Math.min(...layout.targets)).toBeGreaterThanOrEqual(phone ? 44 : 32)
   for (const [button, label] of [[layout.primary, layout.primaryLabel] as const, ...(layout.discard ? [[layout.discard, layout.discard.label] as const] : [])]) {
     expect(button.left).toBeGreaterThanOrEqual(layout.actions.left)

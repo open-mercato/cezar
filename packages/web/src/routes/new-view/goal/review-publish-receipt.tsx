@@ -1,6 +1,6 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { reviewReceiptError } from '@/api/review-receipts'
-import type { GoalReviewReceiptInput, ReviewPublishReceipt } from '@open-mercato/cezar-api-client'
+import type { GoalReviewReceiptInput, QuestionPreview, ReviewPublishReceipt } from '@open-mercato/cezar-api-client'
 import { CheckIcon, ExternalLinkIcon, LoaderCircleIcon, RotateCcwIcon, Trash2Icon, TriangleAlertIcon } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
@@ -9,13 +9,14 @@ import { updateGoalReviewReceipt } from '@/api/goals'
 import { updateManagerReviewReceipt } from '@/api/managers'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
-import { BOX_ACTION, BOX_BUTTON, BOX_FOOTER, BoxMenu, useReviewBox } from '@/routes/task-thread/review-box'
+import { BOX_ACTION, BOX_BUTTON, BOX_FOOTER, useReviewBox } from '@/routes/task-thread/review-box'
+import { BoxReadMenu } from '@/routes/task-thread/review-box-actions'
 import { noteQuestionMove, settleQuestionMove } from './question-fold'
 
 const ACTION = { approve: 'Approve', comment: 'Comment', 'request-changes': 'Request changes' }
 const POSTED = { approve: 'Approved', comment: 'Commented', 'request-changes': 'Requested changes' }
 
-export function ReviewPublishReceiptLine({ id, managerId, goalId, receipt, onNext, onEdit, showNext, nextSlot, nextLabel, taskOperation }: {
+export function ReviewPublishReceiptLine({ id, managerId, goalId, receipt, onNext, onEdit, showNext, nextSlot, nextLabel, publicationPaused, preview, taskOperation }: {
   id: string
   receipt: ReviewPublishReceipt
   showNext?: boolean
@@ -23,6 +24,10 @@ export function ReviewPublishReceiptLine({ id, managerId, goalId, receipt, onNex
   nextLabel?: string | undefined
   onNext?: () => void
   onEdit?: (() => void) | undefined
+  /** The card just arrived under the tapping finger: nothing publishes yet. */
+  publicationPaused?: boolean | undefined
+  /** The drafts, for the review box's read-only links. */
+  preview?: QuestionPreview | undefined
 } & ({ managerId: string; goalId?: string | undefined; taskOperation?: never }
   | { managerId?: never; goalId?: never; taskOperation: (input: GoalReviewReceiptInput) => Promise<void> })) {
   const client = useQueryClient()
@@ -46,7 +51,7 @@ export function ReviewPublishReceiptLine({ id, managerId, goalId, receipt, onNex
     return () => { cancelled = true; window.clearTimeout(timer) }
   }, [attempt, client, goalId, id, managerId, taskOperation])
   const operation = async (input: GoalReviewReceiptInput) => {
-    if (busy) return
+    if (busy || (publicationPaused && ['retry', 'post-comment', 'redo'].includes(input.operation))) return
     setBusy(true)
     setError(undefined)
     // Next slides the card it brings in; a refused Next slides nothing.
@@ -145,14 +150,14 @@ export function ReviewPublishReceiptLine({ id, managerId, goalId, receipt, onNex
     <>
       {receipt.status === 'failed' && !revising ? (
         <>
-          {canRevise ? <Button size="sm" type="button" disabled={busy}
+          {canRevise ? <Button size="sm" type="button" disabled={busy || publicationPaused}
             onClick={() => void operation({ operation: 'redo', attemptId: receipt.attemptId })}>Revise comments for the new changes</Button> : null}
-          {receipt.redoHeadSha && !taskOperation && !stale ? <Button size="sm" type="button" disabled={busy}
+          {receipt.redoHeadSha && !taskOperation && !stale ? <Button size="sm" type="button" disabled={busy || publicationPaused}
             onClick={() => void operation({ operation: 'redo', attemptId: receipt.attemptId })}>Re-review the new changes</Button> : null}
-          {receipt.canPostComment ? <Button size="sm" variant="outline" type="button" disabled={busy}
+          {receipt.canPostComment ? <Button size="sm" variant="outline" type="button" disabled={busy || publicationPaused}
             onClick={() => void operation({ operation: 'post-comment', attemptId: receipt.attemptId })}>Post anyway as a comment</Button> : null}
           {receipt.retryable && receipt.failure === 'transient' ? (
-            <Button size="sm" type="button" disabled={busy}
+            <Button size="sm" type="button" disabled={busy || publicationPaused}
               onClick={() => void operation({ operation: 'retry', attemptId: receipt.attemptId })}>Post again</Button>
           ) : null}
           {receipt.retryable && onEdit ? <Button size="sm" variant="outline" type="button" disabled={busy} onClick={onEdit}>Edit choices</Button> : null}
@@ -181,8 +186,8 @@ export function ReviewPublishReceiptLine({ id, managerId, goalId, receipt, onNex
       : receipt.status === 'redone' ? { icon: RotateCcwIcon, tone: 'bg-muted text-muted-foreground' }
         : settled ? { icon: Trash2Icon, tone: 'bg-muted text-muted-foreground' } : { icon: TriangleAlertIcon, tone: 'bg-warning/15 text-warning' }
     const footer = receipt.status === 'posting'
-      ? <><Button type="button" disabled aria-busy="true" className={cn(BOX_BUTTON, 'max-md:flex-1')}>Posting…</Button>{next}</>
-      : <>{fixes}{next}{box.dismiss && !settled ? <BoxMenu phone={box.phone}>{box.dismiss}</BoxMenu> : null}</>
+      ? <><Button type="button" disabled aria-busy="true" className={cn(BOX_BUTTON, 'max-md:flex-1')}>Posting…</Button>{next}<BoxReadMenu preview={preview} /></>
+      : <>{fixes}{next}{settled ? null : <BoxReadMenu preview={preview}>{box.dismiss?.('menu')}</BoxReadMenu>}</>
     return (
       <div id={`decision-${id}`} data-slot="goal-review-receipt" data-message-id={id} data-status={receipt.status} className={cn('min-w-0 wrap-anywhere', receipt.status !== 'posting' && 'flex flex-col items-center py-8 text-center max-md:py-5')}>
         {receipt.status === 'posting' ? (

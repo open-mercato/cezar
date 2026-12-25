@@ -30,9 +30,10 @@ import { AskForm, otherAnswerText } from '@/routes/task-thread/ask-card'
 import { staleDraftsOf } from '@/routes/task-thread/ask-preview'
 import { AskStatusSlotContext } from '@/routes/task-thread/ask-revision'
 import { BOX_BUTTON, BOX_FOOTER, MENU_ROW, MenuText, ReviewBoxContext, useReviewBox } from '@/routes/task-thread/review-box'
+import { BoxReadMenu } from '@/routes/task-thread/review-box-actions'
 import { forgetAskPicks } from '@/routes/task-thread/ask-selections'
-import { hasPublishDrafts } from '@/routes/task-thread/draft-selection'
-import { changeUrlNumber, isReviewPreview, newerAskCardId, parseQuestionKey, REVIEW_CHAT_REQUIRED, reviewDraftPrKey, reviewPublishChoice, splitQuestionText, type AttachmentEntry, type ManagerMessage, type QuestionItem, type QuestionPreview } from '@open-mercato/cezar-api-client'
+import { hasPublishDrafts, isBoxReview } from '@/routes/task-thread/draft-selection'
+import { changeUrlNumber, newerAskCardId, parseQuestionKey, REVIEW_CHAT_REQUIRED, reviewDraftPrKey, reviewPublishChoice, splitQuestionText, type AttachmentEntry, type ManagerMessage, type QuestionItem, type QuestionPreview } from '@open-mercato/cezar-api-client'
 import { useReviseMark } from '@/routes/task-thread/publish-revise'
 
 import { newViewTaskPath, workspaceSettingsPath } from '../paths'
@@ -405,7 +406,7 @@ type ShownCard = {
  * (the manager when none is named); its re-asked card with the new drafts
  * takes this one's place: answered there, it posts, and the decision closes with that answer.
  */
-function PublishAsk({ decision, ownerId, card, task, taskCard, draftMessageId, reviseAskId, onAnswerAsk, onAskManager, extraActions, staleDrafts, publishFooterSlot, publicationPaused }: {
+function PublishAsk({ decision, ownerId, card, task, taskCard, draftMessageId, reviseAskId, onAnswerAsk, onAskManager, extraActions, staleDrafts, publishFooterSlot, publicationPaused, locked }: {
   decision: Assistant
   ownerId: string
   /** What is shown until a revision lands: the decision's ask, a borrowed preview or the task's card. */
@@ -423,6 +424,7 @@ function PublishAsk({ decision, ownerId, card, task, taskCard, draftMessageId, r
   staleDrafts?: ComponentProps<typeof AskForm>['staleDrafts']
   publishFooterSlot?: HTMLElement | null | undefined
   publicationPaused?: boolean | undefined
+  locked?: boolean | undefined
 }) {
   const queryClient = useQueryClient()
   const scope = useContext(GoalScopeContext)
@@ -561,6 +563,7 @@ function PublishAsk({ decision, ownerId, card, task, taskCard, draftMessageId, r
         staleDrafts={staleDrafts}
         publishFooterSlot={publishFooterSlot}
         publicationPaused={publicationPaused}
+        locked={locked}
       />
     </ManagerAskText>
   )
@@ -620,10 +623,10 @@ export function GoalReviewReceipt({ decision, showNext = false, onSkip, publishF
               The review agent is re-reviewing only what changed. You can move on to the next question; this card comes back here with the revised comments when they are ready.
             </span>
           </div>
-          <fieldset disabled aria-label="Review drafts, locked while revising" className="min-w-0 opacity-60">
-            <PublishAsk decision={decision} ownerId={scope.workspaceId} card={{ ...ask, id: decision.id }} task={draftingTask(ask)} onAnswerAsk={reviewOnly} onAskManager={reviewOnly} />
-          </fieldset>
-          {moveOn && box ? publishFooterSlot && createPortal(<div className={cn(BOX_FOOTER, 'flex-row items-center justify-end gap-1')}>{moveOn}{box.skip?.('box')}</div>, publishFooterSlot)
+          <div role="group" aria-label="Review drafts, locked while revising" className="min-w-0">
+            <PublishAsk decision={decision} ownerId={scope.workspaceId} card={{ ...ask, id: decision.id }} task={draftingTask(ask)} onAnswerAsk={reviewOnly} onAskManager={reviewOnly} locked />
+          </div>
+          {box ? publishFooterSlot && createPortal(<div className={cn(BOX_FOOTER, 'flex-row items-center justify-end gap-1')}>{moveOn}{box.skip?.('box')}<BoxReadMenu preview={ask.preview}>{box.dismiss?.('menu')}</BoxReadMenu></div>, publishFooterSlot)
             : moveOn ? <div className="flex flex-wrap items-center justify-end gap-2">{moveOn}</div> : null}
         </div>
       )
@@ -643,16 +646,16 @@ export function GoalReviewReceipt({ decision, showNext = false, onSkip, publishF
   }
   return (
     <div className="flex flex-col gap-2">
-      <ReviewPublishReceiptLine id={decision.id} managerId={scope.workspaceId} goalId={scope.goalId} receipt={receipt} showNext={showNext}
+      <ReviewPublishReceiptLine id={decision.id} managerId={scope.workspaceId} goalId={scope.goalId} receipt={receipt} showNext={showNext} publicationPaused={publicationPaused} preview={ask?.preview}
         // Editing puts the review's own actions in the footer; the receipt then keeps to its line.
         nextSlot={!editActive && (box || receipt.status === 'posted' || receipt.status === 'discarded') ? publishFooterSlot : undefined}
         nextLabel={receipt.status === 'posted' || receipt.status === 'discarded' ? nextLabel : undefined}
         onEdit={ask && receipt.status === 'failed' ? () => setEditing(receipt.attemptId) : undefined} />
       {ask && (editActive || (showNext && receipt.status === 'posting')) ? (
-        <fieldset disabled={!editActive} className="min-w-0">
+        <div role="group" aria-label={editActive ? 'Review drafts' : 'Review drafts, locked while posting'} className="min-w-0">
           <PublishAsk decision={decision} ownerId={scope.workspaceId} card={{ ...ask, id: decision.id }} task={draftingTask(ask)} onAnswerAsk={reviewOnly} onAskManager={reviewOnly}
-            publishFooterSlot={editActive ? publishFooterSlot : undefined} publicationPaused={publicationPaused} />
-        </fieldset>
+            publishFooterSlot={editActive ? publishFooterSlot : undefined} publicationPaused={publicationPaused} locked={!editActive} />
+        </div>
       ) : null}
     </div>
   )
@@ -746,14 +749,31 @@ function jumpToCard(from: string, to: string, stack: readonly StackEntry[] | und
   onJump(to)
 }
 
+/** Whether a line-clamped element hides part of its text, at its current width. */
+function useClamped(element: HTMLElement | null, text: string) {
+  const [clamped, setClamped] = useState(false)
+  useLayoutEffect(() => {
+    if (!element) return
+    const read = () => setClamped(element.scrollHeight > element.clientHeight + 1)
+    read()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(read)
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [element, text])
+  return clamped
+}
+
 function CardReplyLine({ decision, position, total, waiting, movable, tasks, ownerId, onDecide, onAnswerSplit, onAnswerAsk, onSkipAsk, dismissKey, onSend, onPrev, onNext, onJump, onChat, stack, draftKey, completion }: GoalReplyLineProps) {
   const scope = useContext(GoalScopeContext)
   const receipt = decision.kind === 'assistant' ? decision.reviewPublishReceipt : undefined
   const preview = decision.kind === 'assistant' ? decision.ask?.preview : undefined
   const task = decision.kind === 'assistant' && decision.ask ? draftingTask(decision.ask) : undefined
   const publish = Boolean(receipt) || hasPublishDrafts(preview)
-  const review = Boolean(receipt) || isReviewPreview(preview)
+  // A receipt always gets the box; a card gets it only when the box can draw its actions.
+  const review = Boolean(receipt) || (decision.kind === 'assistant' && decision.ask !== undefined && isBoxReview(decision.ask))
   const label = `${replyLabel(decision)}${waiting !== undefined ? (waiting > 0 ? ` · ${waiting} more waiting` : '') : total > 1 ? ` · ${position} of ${total}` : ''}`
+  const [titleElement, setTitleElement] = useState<HTMLElement | null>(null)
   const box = useRef<HTMLDivElement>(null)
   const reviewWrapper = useRef<HTMLDivElement>(null)
   const canMove = Boolean(onPrev && onNext) && (movable ?? total > 1)
@@ -890,15 +910,17 @@ function CardReplyLine({ decision, position, total, waiting, movable, tasks, own
       <div ref={setStatusSlot} hidden={folded} data-slot="goal-reply-status" className="w-full min-w-0 basis-full empty:hidden" />
     </div>
   ) : null
+  const titleCut = useClamped(titleElement, title)
   const reviewBox = {
     phone,
     title,
+    titleCut,
     skip: onSkipAsk ? (look: 'box' | 'menu') => <SkipAsk decision={decision} onSkip={onSkipAsk} look={look} /> : undefined,
-    dismiss: dismissKey && receipt?.status !== 'posting' ? <DismissQuestionButton menu questionKey={dismissKey} /> : undefined,
+    dismiss: dismissKey && receipt?.status !== 'posting' ? (look: 'box' | 'menu') => <DismissQuestionButton menu={look === 'menu'} questionKey={dismissKey} /> : undefined,
   }
   const reviewTitle = review && !folded ? (
     <>
-      <h3 data-slot="goal-review-title" title={inlineReferenceText(title)} className="line-clamp-2 shrink-0 px-5 pt-1 text-lead leading-snug font-semibold tracking-[-0.012em] wrap-anywhere max-md:px-4"><ManagerReferenceText text={title} /></h3>
+      <h3 ref={setTitleElement} data-slot="goal-review-title" title={inlineReferenceText(title)} className="line-clamp-2 shrink-0 px-5 pt-1 text-lead leading-snug font-semibold tracking-[-0.012em] wrap-anywhere max-md:px-4"><ManagerReferenceText text={title} /></h3>
       {showPeopleRow ? (
         <div data-slot="goal-review-people" className="flex h-8 min-w-0 shrink-0 items-center px-3 max-md:h-11 max-md:px-2 pointer-coarse:h-11">
           {people && prNumber ? <AuthorLine people={people} number={prNumber} phone={phone} roomy disabled={publicationPaused} />

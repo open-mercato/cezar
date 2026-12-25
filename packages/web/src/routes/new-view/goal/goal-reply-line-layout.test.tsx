@@ -1,10 +1,12 @@
 import { QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import type { ComponentProps } from 'react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { createQueryClient } from '@/api/query-client'
 
+import { GoalScopeContext } from './goal-panel'
 import type { Decision } from './goal-reply'
 import { GoalReplyLine } from './goal-reply-line'
 
@@ -152,11 +154,23 @@ it('puts Skip in the publish action bar, never on a line of its own', () => {
   expect(screen.getAllByRole('button', { name: 'Skip' })).toHaveLength(1)
 })
 
-function renderReview(decision: typeof review, onAnswerAsk = vi.fn()) {
-  render(
-    <QueryClientProvider client={createQueryClient()}>
+const threads = {
+  available: true, prUrl: 'https://github.com/example/widgets/pull/42', headSha: 'a'.repeat(40),
+  threads: [{
+    id: 'thread-1', path: 'src/widgets/tokens.ts', line: 17, originalLine: 17, resolved: false, outdated: false, canResolve: true, moreReplies: false,
+    comments: [{ author: 'sample-reviewer', body: 'Name the widget token.', fromPrAuthor: false }],
+  }],
+}
+const withPreview = (preview: Partial<NonNullable<NonNullable<Extract<Decision, { kind: 'assistant' }>['ask']>['preview']>>) =>
+  ({ ...review, ask: { ...review.ask!, preview: { ...review.ask!.preview!, ...preview } } }) as Decision
+
+function renderReview(decision: Decision, props: Partial<ComponentProps<typeof GoalReplyLine>> = {}) {
+  const client = createQueryClient()
+  client.setQueryData(['review-threads', 'sample/widget-review', 'https://github.com/example/widgets/pull/42'], threads)
+  return render(
+    <QueryClientProvider client={client}>
       <MemoryRouter>
-        <GoalReplyLine decision={decision} position={1} total={2} tasks={[]} ownerId="layout-test" onDecide={vi.fn()} onAnswerSplit={vi.fn()} onAnswerAsk={onAnswerAsk} onSend={vi.fn()} />
+        <GoalReplyLine decision={decision} position={1} total={2} tasks={[]} ownerId="layout-test" onDecide={vi.fn()} onAnswerSplit={vi.fn()} onAnswerAsk={vi.fn()} onSend={vi.fn()} {...props} />
       </MemoryRouter>
     </QueryClientProvider>,
   )
@@ -181,4 +195,94 @@ it('opens and closes a comment’s code in place', async () => {
   await waitFor(() => expect(document.querySelector('[data-slot="ask-preview-hunk"]')?.textContent).toContain('new widget'))
   fireEvent.click(screen.getByRole('button', { name: /Hide code/ }))
   expect(document.querySelector('[data-slot="ask-preview-hunk"]')).toBeNull()
+})
+
+it('ticks and clears every draft with Select all', () => {
+  renderReview(withPreview({ body: 'The widget summary.' }), { ownerId: 'select-all-test' })
+  const all = screen.getByRole<HTMLInputElement>('checkbox', { name: 'Select all' })
+  const ticks = () => [screen.getByRole<HTMLInputElement>('checkbox', { name: 'Post review summary' }), ...screen.getAllByRole<HTMLInputElement>('checkbox', { name: 'Post' })].map((tick) => tick.checked)
+  expect(all.checked).toBe(true)
+  fireEvent.click(screen.getAllByRole('checkbox', { name: 'Post' })[0]!)
+  expect(all.indeterminate).toBe(true)
+  fireEvent.click(all)
+  expect(ticks()).toEqual([true, true, true])
+  expect(all.indeterminate).toBe(false)
+  fireEvent.click(all)
+  expect(ticks()).toEqual([false, false, false])
+})
+
+it('opens the earlier threads and counts the ones to resolve', () => {
+  renderReview(withPreview({ report: 'sample/widget-review', prUrl: threads.prUrl }), { ownerId: 'earlier-threads-test' })
+  const toggle = screen.getByRole('button', { name: /Earlier review threads \(1\)/ })
+  expect(toggle.getAttribute('aria-expanded')).toBe('false')
+  expect(screen.queryByText('Name the widget token.')).toBeNull()
+  fireEvent.click(toggle)
+  expect(screen.getByText('Name the widget token.')).toBeTruthy()
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Resolve after posting' }))
+  expect(toggle.textContent).toContain('1 will be resolved')
+  expect(document.querySelector('[data-slot="ask-post-selected"]')?.textContent).toContain('resolve 1 thread')
+})
+
+it.each([
+  ['several questions', { ...review, ask: { ...review.ask!, questions: [...review.ask!.questions, { header: 'Colour', question: 'Which widget colour?', options: [{ label: 'Red' }, { label: 'Blue' }] }] } }],
+  ['a recommendation without a state', withPreview({ kind: undefined, recommendation: { reason: 'Looks fine.' } })],
+  ['only a summary', withPreview({ items: [], summary: 'Nothing to post.' })],
+])('keeps Skip and Dismiss on a review card with %s', (_name, decision) => {
+  const onSkipAsk = vi.fn()
+  renderReview(decision as Decision, { onSkipAsk, dismissKey: 'fixture-question' })
+  expect(screen.getByRole('button', { name: 'Dismiss question' })).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: 'Skip' }))
+  expect(onSkipAsk).toHaveBeenCalledOnce()
+})
+
+it('repeats the question only when the title is cut', () => {
+  const height = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(66)
+  const shown = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(44)
+  const { unmount } = renderReview(review)
+  expect(document.querySelector('[data-slot="ask-question"]')?.textContent).toBe('Post the review?')
+  unmount()
+  height.mockRestore()
+  shown.mockRestore()
+  renderReview(review)
+  expect(document.querySelector('[data-slot="ask-question"]')).toBeNull()
+})
+
+it('keeps code, threads and links readable while posting', async () => {
+  const decision = {
+    ...withPreview({ report: 'sample/widget-review', prUrl: threads.prUrl, items: [{ id: 'first', file: 'a.ts', line: 12, body: 'First draft', hunk: '@@ -12,1 +12,1 @@\n-old widget\n+new widget' }] }),
+    reviewPublishReceipt: { status: 'posting', action: 'comment', prNumber: 42, prUrl: threads.prUrl, commentCount: 1, attemptId: '2f6c8a4e-1b3d-4e5f-9a7b-0c1d2e3f4a5b', startedAt: review.at },
+  } as Decision
+  render(
+    <QueryClientProvider client={createQueryClient()}>
+      <MemoryRouter>
+        <GoalScopeContext.Provider value={{ workspaceId: 'ws', goalId: 'g1' }}>
+          <GoalReplyLine decision={decision} position={1} total={1} tasks={[]} ownerId="layout-test" onDecide={vi.fn()} onAnswerSplit={vi.fn()} onAnswerAsk={vi.fn()} onSend={vi.fn()} />
+        </GoalScopeContext.Provider>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  )
+  expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'Post' }).disabled).toBe(true)
+  const code = screen.getByRole<HTMLButtonElement>('button', { name: 'See code' })
+  expect(code.closest('fieldset')).toBeNull()
+  fireEvent.click(code)
+  await waitFor(() => expect(document.querySelector('[data-slot="ask-preview-hunk"]')?.textContent).toContain('new widget'))
+  fireEvent.click(screen.getByRole('button', { name: 'More actions' }))
+  expect(screen.getByRole('link', { name: 'PR diff' }).getAttribute('href')).toBe(`${threads.prUrl}/files`)
+  expect(screen.getByRole('link', { name: 'Review report' })).toBeTruthy()
+})
+
+it('moves focus to the first draft from Review selections', () => {
+  const at = (pull: number) => withPreview({ body: 'The widget summary.', prUrl: `https://github.com/example/widgets/pull/${pull}` })
+  const props = { ownerId: 'review-selections-test' }
+  const { unmount } = renderReview(at(42), props)
+  fireEvent.click(screen.getAllByRole('checkbox', { name: 'Post' })[0]!)
+  unmount()
+  renderReview(at(43), props)
+  fireEvent.click(screen.getByRole('button', { name: /What gets posted/ }))
+  const review = screen.getByRole('button', { name: 'Review selections' })
+  // jsdom has no layout, so the target size is pinned by its classes.
+  expect(review.className).toContain('min-h-8')
+  expect(review.className).toContain('max-md:min-h-11')
+  fireEvent.click(review)
+  expect(document.activeElement).toBe(screen.getByRole('checkbox', { name: 'Post review summary' }))
 })
