@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { managerKeys } from '@/api/managers'
 import { workspaceQueryKeys } from '@/api/queries'
+import { ApiError } from '@/api/client'
+import { onDangerToast } from '@/components/ui/toaster'
 import type { ManagerActionRequest, ManagerConfirm, ManagerMessage } from '@open-mercato/cezar-api-client'
 
 import { ActionCard, forgetStaleChecks, useDismissStaleMerges, type DecideAction } from './manager-approval'
@@ -674,5 +676,29 @@ describe('ActionCard tasks behind the PR', () => {
     renderWithRuns([task('other', { prNumber: 99 })])
     expect(tasksRow()).toBeNull()
     expect(screen.queryByText(/^Tasks?$/)).toBeNull()
+  })
+})
+
+describe('a refused merge decision', () => {
+  // The 409 conflict and the 403 "computer unavailable" answer the click and show on the card: a toast, not a crash report.
+  const reported = async (status: number, message: string) => {
+    const seen: string[] = []
+    const off = onDangerToast((text) => seen.push(text))
+    renderCard(actionMessage(1), vi.fn(async () => { throw new ApiError(status, message) }))
+    fireEvent.click(primary())
+    await waitFor(() => expect(document.body.textContent).toContain(message))
+    off()
+    return seen
+  }
+
+  it.each([
+    [409, 'Merge conflict: resolve the conflicts before merging.'],
+    [403, 'Your computer is unavailable to merge this pull request.'],
+  ])('does not report a %i refusal to telemetry', async (status, message) => {
+    expect(await reported(status, message)).toEqual([])
+  })
+
+  it('still reports a server failure', async () => {
+    expect(await reported(500, 'boom')).toEqual(['boom'])
   })
 })

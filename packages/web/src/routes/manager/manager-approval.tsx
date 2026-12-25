@@ -26,6 +26,11 @@ import { DecisionSources } from './decision-sources'
 import { ManagerCard } from './manager-card'
 import { MarkerReference } from './manager-reference'
 import { taskPath } from './manager-session-card'
+<<<<<<< HEAD
+=======
+import { MergeCard, isDecisionRefusal } from '../merge-card/merge-card'
+import type { MergeCardMessage } from '../merge-card/merge-card-model'
+>>>>>>> 5f2f8d0 (fix(web): report a refused merge decision as a toast, not a crash (#3140))
 
 export type DecideAction = (actionId: string, decision: 'approve' | 'reject' | 'dismiss', opts?: Omit<ManagerActionDecisionInput, 'decision'>) => Promise<unknown>
 
@@ -559,7 +564,8 @@ export function ActionCard({ origin, message, onDecide }: { origin: ManagerOrigi
       const reason = error instanceof Error ? error.message : String(error)
       // "Already running": another tab started it, which is no refusal (#2763).
       if (!/already running/i.test(reason)) setRefusal(reason)
-      toast(reason, { tone: 'danger' })
+      // A conflict, a changed card or an unreachable forge is the answer to the click, shown on the card: not a crash.
+      toast(reason, { tone: 'danger', expected: isDecisionRefusal(error) })
     } finally {
       inFlight.current = false
       setDeciding(false)
