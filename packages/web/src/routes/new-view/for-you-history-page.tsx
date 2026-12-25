@@ -1,5 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query'
-import { forYouActionVerb, type ForYouActionKind, type ForYouHistoryEntry, type ForYouHistoryResponse, type ForYouOutcome } from '@open-mercato/cezar-api-client'
+import { forYouActionVerb, questionSummary, type ForYouActionKind, type ForYouHistoryEntry, type ForYouHistoryResponse, type ForYouOutcome } from '@open-mercato/cezar-api-client'
 import { ChevronLeftIcon, HistoryIcon } from 'lucide-react'
 import * as React from 'react'
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router'
@@ -347,7 +347,7 @@ export function Decision({ entry }: { entry: ForYouHistoryEntry }) {
     case 'ask':
       return (
         <div data-slot="for-you-receipt-answer">
-          {decision.question ? <p className="mb-1 font-semibold text-foreground">{inlineReferenceText(decision.question)}</p> : null}
+          {decision.question ? <p className="mb-1 font-semibold text-foreground">{inlineReferenceText(questionSummary(decision.question))}</p> : null}
           {decision.options?.length ? (
             <ul className="mb-1 flex flex-col gap-1">
               {decision.options.map((label) => (

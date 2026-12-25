@@ -92,6 +92,15 @@ describe('folding the phone question card (item-f45f3b)', () => {
     expect(content().hidden).toBe(false)
   })
 
+  it('the folded bar shows the question alone, never the details under it', () => {
+    const card = ask('q1')
+    if (card.kind !== 'assistant' || !card.ask) throw new Error('Expected a question')
+    renderLine({ ...card, ask: { ...card.ask, questions: [{ ...card.ask.questions[0]!, question: 'Which widget\ncolour?\n---\nBlue matches the sample page.' }] } })
+    fold()
+    expect(document.querySelector('[data-slot="goal-reply-folded-question"]')?.textContent).toBe('Which widget colour?')
+    expect(unfoldBar().getAttribute('aria-label')).toBe('Show the question: Which widget colour?')
+  })
+
   it('a swipe down folds and a swipe up unfolds; a swipe down inside a scrolled card scrolls instead', () => {
     renderLine(ask('q1'))
     content().scrollTop = 40
@@ -306,6 +315,17 @@ describe('the review dock from the goal queue', () => {
     })
     const chip = card().querySelector('[data-slot="goal-reply-head"] [data-slot="pr-chip"]')
     expect(chip?.getAttribute('data-status')).toBe('ready')
+  })
+
+  it('shows a folded review by its question alone, never the details under it', () => {
+    const pending = pendingReview('review-fold-details')
+    if (pending.kind !== 'assistant' || !pending.ask) throw new Error('Expected a review question')
+    renderLine({ ...pending, ask: { ...pending.ask, questions: [{ ...pending.ask.questions[0]!, question: 'Approve the\nwidget guide?\n---\nPosts to the sample pull request.' }] } }, false)
+    fireEvent.keyDown(document.body, { key: 'f' })
+    expect(document.querySelector('[data-slot="goal-reply-label"]')?.textContent).toBe('Approve the widget guide?')
+    expect(screen.getByRole('button', { name: 'Show the question: Approve the widget guide?' })).toBeTruthy()
+    expect(document.querySelector('[data-slot="pr-chip"]')?.getAttribute('aria-label')).toContain('for Approve the widget guide?')
+    expect(card().textContent).not.toContain('---')
   })
 
   it('folds a review with F and leaves the composer alone when typing f', () => {

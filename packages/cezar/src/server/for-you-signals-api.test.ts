@@ -16,6 +16,7 @@ import {
 } from '@open-mercato/cezar-contract';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentRunner, AgentRunResult, AgentRunSpec } from '../core/agent-runner.ts';
+import { ForYouActionLog, forYouActionLine } from '../managers/for-you-history.ts';
 import { runManagerCommand } from '../managers/manager-cli.ts';
 import { RunStore } from '../runs/store.ts';
 import type { RunManager } from '../workflows/run.ts';
@@ -291,6 +292,16 @@ describe('For you signals', () => {
       expect(settled.outcomes).toEqual(expect.arrayContaining([expect.objectContaining({ type: 'preview', state: 'ready', label: 'Faster search box' })]));
       expect((await history('?changeable=true')).entries).toEqual([]);
       expect((await request(`/workspace/for-you/history/${actionId}/reopen`, { body: {} })).status).toBe(409);
+    });
+
+    it('quotes a changed answer’s question in the chat without the details under it', async () => {
+      const line = forYouActionLine({ itemKey: 'question:colour', title: 'Pick a colour', workspace: { id: workspace, name: 'Shop' }, goal: { id: goal, title: 'Faster search' } }, 'ask',
+        { question: 'Which widget\ncolour?\n---\nBlue matches the sample page.', text: 'Red' }, new Date().toISOString());
+      new ForYouActionLog().append(workspace, [line]);
+      expect((await request(`/workspace/for-you/history/${line.id}/reopen`, { body: {} })).status).toBe(200);
+      expect((await request(`/workspace/for-you/history/${line.id}/change`, { body: { text: 'Blue' } })).status).toBe(200);
+      await vi.waitFor(async () => expect((await goalMessages()).some((message) => message.kind === 'user'
+        && message.text === 'I am changing my answer to “Which widget colour?”: Blue')).toBe(true));
     });
 
     it('logs a hand-back, and a reopen takes it back from the manager', async () => {

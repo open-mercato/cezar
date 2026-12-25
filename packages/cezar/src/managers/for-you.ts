@@ -7,6 +7,7 @@ import {
   FOR_YOU_RANK,
   forYouActionVerb,
   parseQuestionKey,
+  questionSummary,
   reviewDraftPreview,
   type AttentionItem,
   type AttentionResponse,
@@ -184,7 +185,7 @@ export function buildForYou(input: ForYouInput): ForYouResponse {
     items.push({
       key: `reopen:${entry.id}`,
       kind: 'ask',
-      title: entry.decision.question ?? entry.title,
+      title: questionSummary(entry.decision.question ?? entry.title),
       since: entry.at,
       ...(entry.workspace ? { workspace: entry.workspace } : {}),
       ...(entry.goal ? { goal: entry.goal } : {}),

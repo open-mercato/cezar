@@ -20,7 +20,7 @@ import { toast } from '@/components/ui/toaster'
 import { useNow } from '@/lib/use-now'
 import { cn } from '@/lib/utils'
 import { PHONE_QUERY, useMediaQuery } from '@/lib/use-media-query'
-import { actionTitle, handoffQuestion, inlineReferenceText } from '@/lib/managers'
+import { actionTitle, askedQuestion, handoffQuestion, inlineReferenceText } from '@/lib/managers'
 import type { DecideAction } from '@/routes/manager/manager-approval'
 import { DecisionQueueNav, QueueRail, MergeCard } from '@/routes/merge-card/merge-card'
 import type { MergeCardMessage, StackEntry } from '@/routes/merge-card/merge-card-model'
@@ -33,7 +33,7 @@ import { BOX_BUTTON, BOX_FOOTER, MENU_ROW, MenuText, ReviewBoxContext, useReview
 import { BoxReadMenu } from '@/routes/task-thread/review-box-actions'
 import { forgetAskPicks } from '@/routes/task-thread/ask-selections'
 import { hasPublishDrafts, isBoxReview } from '@/routes/task-thread/draft-selection'
-import { changeUrlNumber, newerAskCardId, parseQuestionKey, REVIEW_CHAT_REQUIRED, reviewDraftPrKey, reviewPublishChoice, splitQuestionText, type AttachmentEntry, type ManagerMessage, type QuestionItem, type QuestionPreview } from '@open-mercato/cezar-api-client'
+import { changeUrlNumber, newerAskCardId, parseQuestionKey, REVIEW_CHAT_REQUIRED, reviewDraftPrKey, questionSummary, reviewPublishChoice, splitQuestionText, type AttachmentEntry, type ManagerMessage, type QuestionItem, type QuestionPreview } from '@open-mercato/cezar-api-client'
 import { useReviseMark } from '@/routes/task-thread/publish-revise'
 
 import { newViewTaskPath, workspaceSettingsPath } from '../paths'
@@ -44,6 +44,7 @@ import { continueExistingPrRun } from '../pr-task-reuse'
 import type { Decision } from './goal-reply'
 import { useNewViewPhone } from '../new-view-shell'
 import { DismissQuestionButton } from '@/routes/questions/dismiss-question-button'
+import { QuestionDetails } from '@/routes/questions/question-states'
 import { refreshPhoneQuestions } from '../phone-questions'
 import { QuestionNav, useQuestionKeys, useQuestionSwipe } from './question-nav'
 import { inheritedFold, noteQuestionMove, noteQuestionStep, saveInheritedFold, settleQuestionMove, useCardFoldDrag, useCardFoldKey, useFoldAnimation, useFoldSwipe, usePublicationPause, useQuestionEnter, useQuestionFold } from './question-fold'
@@ -100,9 +101,9 @@ export function replyPlaceholder(decision: Decision, short = false): string {
 const splitQuestion = (action: { runId?: string | undefined; title: string }) =>
   action.runId ? `Move “${action.title}” out of this goal?` : 'Where should this go?'
 
-/** The quiet line where a question was asked; its choices sit in the reply line (prototype `msgHTML` `dec`). */
+/** The card's question as one line, never the details under its `---`; every label of a card reads it. */
 export const decisionQuestion = (decision: Decision) => decision.kind === 'assistant'
-  ? decision.ask?.questions[0]?.question ?? 'A question'
+  ? askedQuestion(decision)
   : decision.action.type === 'merge-pr'
     ? `Merge ${decision.action.title ? `“${decision.action.title}”` : `#${decision.action.number}`}?`
     : decision.action.type === 'split' ? splitQuestion(decision.action)
@@ -230,6 +231,17 @@ function HandoffButtons({ decision, onDecide, publicationPaused }: { decision: A
 export const answeredInTask = (task: { projectId: string; runId: string }, answer: string) =>
   `I answered this in [[task:${task.projectId}/${task.runId}]], which re-asked it with the exact drafts: ${answer}\nThe task acts on it; don't post anything for it yourself.`
 
+/** A question with nothing to pick yet: its details fold under it, as on every open card. */
+function BlindQuestion({ questions }: { questions: ReadonlyArray<{ question: string }> }) {
+  const details = questions.flatMap(({ question }) => splitQuestionText(question).details ?? []).join('\n\n')
+  return (
+    <>
+      <p data-slot="goal-blind-question" className="mb-1.5 text-body"><ManagerReferenceText text={questions.map(({ question }) => questionSummary(question)).join(' ')} /></p>
+      {details ? <QuestionDetails className="mb-1.5"><ManagerReferenceText text={details} /></QuestionDetails> : null}
+    </>
+  )
+}
+
 /**
  * A publishing card without its drafts (#2616). Never a lock: the picks that publish nothing, your
  * own words and Skip stay live; the drafts request is a quiet line that survives leaving the page;
@@ -332,8 +344,8 @@ function BlindAsk({ decision, ask, ownerId, onAnswerAsk: answerAsk, onAskManager
           <DraftsMissing phase={task ? drafts.phase : reviewPhase} task={task} error={drafts.error}
             ambiguous={ask.draftsLookup === 'ambiguous'} onRequest={task ? drafts.request : askForReview} />
           <ManagerAskText ask={ask}>
-            {/* The question in full; only what publishes nothing is a pick until the drafts arrive. */}
-            {safe.length === 0 ? <p data-slot="goal-blind-question" className="mb-1.5 text-body"><ManagerReferenceText text={ask.questions.map((question) => question.question).join(' ')} /></p> : null}
+            {/* Only what publishes nothing is a pick until the drafts arrive. */}
+            {safe.length === 0 ? <BlindQuestion questions={ask.questions} /> : null}
             {safe.length > 0 ? (
               <AskForm
                 oneAtATime
@@ -892,7 +904,7 @@ function CardReplyLine({ decision, position, total, waiting, movable, tasks, own
   // The drafting project can contain a different pull request with the same number.
   const people = readPeople && prState?.available && reviewDraftPrKey(prState.mergeState.url) === reviewDraftPrKey(prUrl) ? prState.people : undefined
   const showPeopleRow = readPeople && (peoplePending || people !== undefined)
-  const title = decision.kind === 'assistant' && !decision.ask ? 'Review' : splitQuestionText(decisionQuestion(decision)).main
+  const title = decision.kind === 'assistant' && !decision.ask ? 'Review' : decisionQuestion(decision)
   const reviewHeader = review ? (
     <div data-slot={folded ? 'review-folded' : 'goal-reply-head'} className="flex min-w-0 shrink-0 flex-wrap items-center gap-x-1 pt-2.5 pr-2.5 pl-5 max-md:pt-1.5 max-md:pr-1.5 max-md:pl-4">
       {prNumber && prUrl ? <ReferenceChip reference={{ kind: 'PR', number: prNumber, url: prUrl }} taskTitle={inlineReferenceText(decisionQuestion(decision))}

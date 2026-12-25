@@ -102,6 +102,12 @@ describe('ForYouHistoryPage', () => {
     expect(within(sections[1]!).getByRole('button')?.textContent).toContain('Back in For you')
   })
 
+  it('shows an answered question without the details under it', () => {
+    state.entries = [{ ...answer, decision: { ...answer.decision, question: 'When should the\nfirst email go out?\n---\nThe sample list has ten readers.' } }]
+    view('/w/for-you/history#act_answer')
+    expect(document.querySelector('[data-slot="for-you-receipt-answer"] > p')?.textContent).toBe('When should the first email go out?')
+  })
+
   it('opens a receipt with the exact review: state, body, posted and unticked comments, and the honest next step', () => {
     view()
     fireEvent.click(screen.getAllByRole('button', { name: /Posted a review/ })[0]!)

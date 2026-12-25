@@ -3,7 +3,7 @@ import { CheckIcon, ChevronDownIcon } from 'lucide-react'
 import { type ReactNode, useCallback, useContext, useEffect, useId, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 
-import { changeUrlNumber, githubReviewPrRef, hasReviewDraftBody, isReviewPreview, parsePreviewKept, parseReviewDraftEdits, parseReviewThreadSelection, previewItemIds, questionKey, REVIEW_DRAFTS_CHANGED, reviewPublishChoice, reviewRefusalStep, splitQuestionText, type ApiRun, type GoalReviewReceiptInput, type QuestionPrEnded, type QuestionAbout, type QuestionAsset, type QuestionPreview, type QuestionReviewState, type TaskReviewPublication } from '@open-mercato/cezar-api-client'
+import { changeUrlNumber, githubReviewPrRef, hasReviewDraftBody, isReviewPreview, parsePreviewKept, parseReviewDraftEdits, parseReviewThreadSelection, previewItemIds, questionKey, REVIEW_DRAFTS_CHANGED, reviewPublishChoice, reviewRefusalStep, questionSummary, splitQuestionText, type ApiRun, type GoalReviewReceiptInput, type QuestionPrEnded, type QuestionAbout, type QuestionAsset, type QuestionPreview, type QuestionReviewState, type TaskReviewPublication } from '@open-mercato/cezar-api-client'
 import { updateTaskReviewReceipt } from '@/api/client'
 import { markAnswering, questionKeys, scheduleDismiss, undoDismiss, usePendingDismissals, useQuestions } from '@/api/questions'
 import { queryKeys, useGithubPrMergeState } from '@/api/queries'
@@ -911,7 +911,7 @@ function AskFormBody({
             question={question}
             disabled={delivery.isPending || blocked}
             oneTap={oneTap}
-            {...(publish ? { fixed: null, extrasBelow: true, prChip: publishPrChip(preview, question.question) } : {})}
+            {...(publish ? { fixed: null, extrasBelow: true, prChip: publishPrChip(preview, questionSummary(question.question)) } : {})}
             answer={answerOf(index)}
             assetRow={showsAssetRow(index) ? <QuestionAssetRow ask={ask} index={index} askingTask={askingTask} infer={inferAsset} onLook={() => setPeek({ index })} /> : undefined}
             onView={publish || !declaredAsset(ask, index, askingTask) ? undefined : (view) => setPeek({ index, anchor: view })}
@@ -1096,7 +1096,7 @@ function BoxQuestion({ question, title, cut }: { question: string; title: string
   const { main, details } = splitQuestionText(question)
   return (
     <>
-      {main !== title || cut ? <p data-slot="ask-question" className="text-body font-semibold wrap-anywhere whitespace-pre-wrap">{text.render(main)}</p> : null}
+      {questionSummary(question) !== title || cut ? <p data-slot="ask-question" className="text-body font-semibold wrap-anywhere whitespace-pre-wrap">{text.render(main)}</p> : null}
       {details !== undefined ? <QuestionDetails summaryClassName={cn(BOX_TARGET, 'content-center')}>{text.render(details)}</QuestionDetails> : null}
     </>
   )

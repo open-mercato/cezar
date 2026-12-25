@@ -119,6 +119,16 @@ function renderLine(decision: Decision = blind, onDecide = vi.fn(() => Promise.r
 }
 
 describe('a card asked without its drafts (#2616)', () => {
+  it('folds the details under a question that offers nothing to pick', () => {
+    renderLine({ ...blind, id: 'm-details', ask: { about: [{ task: 'p/r1' }, { pr: 466 }], questions: [{
+      header: '466 POST', question: 'Post the\ndrafts?\n---\nTwo sample comments.', options: [{ label: 'Post them' }],
+    }] } } as unknown as Decision)
+    expect(document.querySelector('[data-slot="goal-blind-question"]')?.textContent).toBe('Post the drafts?')
+    const details = document.querySelector<HTMLDetailsElement>('[data-slot="ask-details"]')!
+    expect(details.open).toBe(false)
+    expect(details.querySelector('p')?.textContent).toBe('Two sample comments.')
+  })
+
   it('never locks: nothing inert, the rest of the view clickable, the publishing picks absent', () => {
     const { elsewhere, view } = renderLine()
     expect(view.container.querySelector('[inert]')).toBeNull()
