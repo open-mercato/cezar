@@ -14,6 +14,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { toast } from '@/components/ui/toaster'
 import { inlineReferenceText } from '@/lib/managers'
 import { preselectMergeMethod, useRememberedMergeMethod } from '@/lib/merge-method-memory'
+import { PHONE_QUERY, useMediaQuery } from '@/lib/use-media-query'
 import { cn } from '@/lib/utils'
 import { compareUrl, DismissWhenPrCloses, mergeChoice, MovedHeadWarning, SheetContent, type DecideAction } from '@/routes/manager/manager-approval'
 
@@ -22,6 +23,7 @@ import { ResolveTaskLink, resolveTaskPath, useConflictPhase, useResolveConflicts
 import { GoalScopeContext, taskHref } from '../new-view/goal/goal-panel'
 import { useQuestionFold } from '../new-view/goal/question-fold'
 import { checkCounts, mergeLabel, primaryOf, QUEUE_DOTS, queueGroupOf, statusRows, verdictOf, waitingReason, type HeadMove, type MergeCardMessage, type MergePhase, type MergeTone, type Primary, type QueueGroup, type StackEntry, type StatusRow, type StatusRowKey } from './merge-card-model'
+import { AuthorLine } from './merge-card-people'
 
 /** While checks run the card re-reads GitHub this often, so the lines and the pill follow CI. */
 const CHECKS_POLL_MS = 30_000
@@ -92,15 +94,16 @@ function RowIcon({ row }: { row: StatusRow }) {
 }
 
 /** The four quiet lines; only "Details ›" is a button, and it opens at the first problem. */
-function StatusList({ rows, onDetails }: { rows: readonly StatusRow[]; onDetails: (focus: StatusRowKey | undefined) => void }) {
+function StatusList({ rows, onDetails, corner }: { rows: readonly StatusRow[]; onDetails: (focus: StatusRowKey | undefined) => void; /** At the end of the last line, under Details. */ corner?: ReactNode }) {
   const first = rows.find((row) => row.tone !== 'success' && row.tone !== 'neutral')
   return (
     <div data-slot="merge-card-status" className="relative flex h-[84px] min-w-0 flex-col justify-center gap-px">
-      {rows.map((row) => (
+      {rows.map((row, index) => (
         <div key={row.key} data-slot="merge-card-row" data-row={row.key} data-tone={row.tone} className="flex h-5 min-w-0 items-center gap-2 text-label">
           <RowIcon row={row} />
           <span className="w-[6.75rem] shrink-0 truncate text-soft-foreground" title={row.label}>{row.label}</span>
           <span className={cn('min-w-0 truncate', row.tone === 'success' || row.tone === 'neutral' ? 'text-muted-foreground' : cn('font-semibold', TONE_TEXT[row.tone]))} title={row.value}>{row.value}</span>
+          {corner && index === rows.length - 1 ? <span className="ml-auto inline-flex min-w-0 shrink-[4] pl-3">{corner}</span> : null}
         </div>
       ))}
       <button type="button" data-slot="merge-card-details" onClick={() => onDetails(first?.key)}
@@ -383,6 +386,8 @@ export function MergeCard({ message, managerId, tasks = [], onDecide, onSkip, on
   const [checksRunning, setChecksRunning] = useState(false)
   const query = useMergeCardState(action.projectId, action.number, checksRunning && message.status === 'pending' ? CHECKS_POLL_MS : false)
   const live = query.data?.available && query.data.mergeState.state === 'open' ? query.data.mergeState : undefined
+  const people = query.data?.available ? query.data.people : undefined
+  const phone = useMediaQuery(PHONE_QUERY)
   const pendingChecks = live ? checkCounts(live.checks).pending > 0 : false
   useEffect(() => setChecksRunning(pendingChecks), [pendingChecks])
   const prUrl = task?.prUrl ?? action.prUrl ?? live?.url
@@ -600,11 +605,17 @@ export function MergeCard({ message, managerId, tasks = [], onDecide, onSkip, on
             <div className="flex min-w-0 flex-col gap-0.5">
               <p data-slot="goal-reply-question" className="truncate text-body font-[650] tracking-[-0.01em]" title={title}>{title}</p>
               <p data-slot="merge-card-sub" className={cn('flex h-5 min-w-0 items-center gap-1.5 text-label', sub.tone ? TONE_TEXT[sub.tone] : 'text-muted-foreground')} role={sub.alert ? 'alert' : undefined}>
-                {sub.running ? <Running /> : null}
-                <span className="min-w-0 truncate" title={sub.title}>{sub.node}</span>
+                {phone && people ? <AuthorLine people={people} number={action.number} phone brief={!sub.reason} /> : null}
+                {phone && people && !sub.reason ? <span aria-hidden="true">·</span> : null}
+                {phone && people && sub.reason ? null : (
+                  <>
+                    {sub.running ? <Running /> : null}
+                    <span className="min-w-0 truncate" title={sub.title}>{sub.node}</span>
+                  </>
+                )}
               </p>
             </div>
-            <StatusList rows={rows} onDetails={openDetails} />
+            <StatusList rows={rows} onDetails={openDetails} corner={!phone && people ? <AuthorLine people={people} number={action.number} phone={false} /> : undefined} />
             <div data-slot="goal-merge-actions" className="flex min-w-0 items-center gap-2 max-md:flex-wrap">
               <div className="w-[13.25rem] shrink-0 max-md:w-full">{primarySlot(false)}</div>
               {/* One row on a phone: Don't merge, Skip for now, Reply and ⋯. */}
@@ -770,7 +781,7 @@ function subLine({ message, phase, error, failed, reason, resolveLink, deciding,
   deciding: boolean
   noMethod: boolean
   settledLabel: string
-}): { node: ReactNode; title?: string; tone?: MergeTone; running?: boolean; alert?: boolean; status?: boolean } {
+}): { node: ReactNode; title?: string; tone?: MergeTone; running?: boolean; alert?: boolean; status?: boolean; /** Only why it was proposed: Details has it too, so a phone gives the line to the author. */ reason?: boolean } {
   if (message.status === 'running' || deciding) return { node: 'Merging on GitHub as you…', tone: 'violet', running: true, status: true }
   if (message.status !== 'pending') return { node: message.result ?? settledLabel, title: message.result ?? settledLabel, status: true }
   if (error) return { node: `Not merged: ${error}`, title: error, tone: 'danger', alert: true }
@@ -782,5 +793,5 @@ function subLine({ message, phase, error, failed, reason, resolveLink, deciding,
   if (phase === 'fork') return { node: 'From a fork cezar can’t push to — its author must resolve the conflicts.', tone: 'conflict' }
   if (noMethod) return { node: 'Choose a merge method first.', tone: 'pending' }
   const text = reason ? inlineReferenceText(reason).replace(/\s+/g, ' ').trim() : ''
-  return { node: text || 'Proposed for merge.', ...(text ? { title: text } : {}) }
+  return { node: text || 'Proposed for merge.', reason: true, ...(text ? { title: text } : {}) }
 }

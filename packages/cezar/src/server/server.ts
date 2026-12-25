@@ -9291,7 +9291,12 @@ export function createAppParts(deps: ServerDeps) {
         const query = c.req.valid('query');
         const forge = await mergeForge(repoRoot);
         if (!forge?.prMergeState) return c.json({ available: false, reason: 'GitHub merge state is unavailable' });
-        const state = await forge.prMergeState(parsed.data.number, { refresh: query.refresh === '1' });
+        const refresh = query.refresh === '1';
+        const [read, people] = await Promise.all([
+          forge.prMergeState(parsed.data.number, { refresh }),
+          query.people === '1' ? forge.prPeople?.(parsed.data.number, { refresh }) : undefined,
+        ]);
+        const state = read.available && people ? { ...read, people } : read;
         // A merge card's pinned head: how many commits landed since, for its warning.
         if (!state.available || !query.since || state.mergeState.headSha.toLowerCase() === query.since.toLowerCase()) return c.json(state);
         const since = await forge.commitsSince?.(query.since, state.mergeState.headSha);

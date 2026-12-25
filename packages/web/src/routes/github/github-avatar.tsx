@@ -2,7 +2,7 @@ import { useState } from 'react'
 
 /** A 16 px comment avatar. Falls back to a letter block when no URL is known or the image fails to
  *  load (private-repo attachments, deleted avatars) — never a broken-image glyph. */
-export function GithubAvatar({ url, login }: { url?: string; login: string }) {
+export function GithubAvatar({ url, login }: { url?: string | undefined; login: string }) {
   const [failed, setFailed] = useState(false)
   if (url && !failed) {
     return (
