@@ -1,14 +1,14 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, renderHook } from '@testing-library/react'
+import { act, renderHook, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ManagerMessage, ManagerMessagesResponse } from '@open-mercato/cezar-api-client'
 
-import { assistantMessage, userMessage } from '@/routes/manager/manager-fixtures'
+import { actionMessage, assistantMessage, userMessage } from '@/routes/manager/manager-fixtures'
 
 import { goalQueryKeys, mergeGoalPage, useGoalMessages } from './goals'
 import { applyManagerEvent, useWorkingResync, WORKING_RESYNC_MS } from './managers'
-import { resetManagerStreams, streamTick } from './manager-streams'
+import { reconcileLive, resetManagerStreams, streamTick } from './manager-streams'
 
 const thinking = assistantMessage(2, { text: '', streaming: true })
 const reply = assistantMessage(2, { text: 'All set.', streaming: false })
@@ -73,5 +73,57 @@ describe('mergeGoalPage', () => {
       .toEqual({ messages: [userMessage(1), userMessage(5), next], hasMore: false })
     expect(mergeGoalPage('w1', cached, cached, page([userMessage(90)], true), streamTick()))
       .toEqual({ messages: [userMessage(90)], hasMore: true })
+  })
+
+  describe('with an older completion card pinned ahead of the page', () => {
+    const card = actionMessage(5, { action: { type: 'complete-goal', goalTitle: 'Sample goal', evidence: {} as never } })
+    const rows = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, at) => userMessage(from + at))
+    const seqs = (merged: ManagerMessagesResponse) => merged.messages.map((row) => row.seq)
+    const cached = page([...rows(1, 4), card, ...rows(6, 60)])
+
+    it('keeps the loaded rows between the card and the page', () => {
+      const merged = mergeGoalPage('w1', cached, cached, page([card, ...rows(11, 60)], true), streamTick())
+      expect(seqs(merged)).toEqual(cached.messages.map((row) => row.seq))
+      expect(merged.hasMore).toBe(false)
+    })
+
+    it('does not take the card for a row that joins the page to the cache', () => {
+      const fresh = page([card, ...rows(90, 95)], true)
+      expect(mergeGoalPage('w1', cached, cached, fresh, streamTick())).toEqual(fresh)
+    })
+
+    it('drops a cached pending card the route no longer pins', () => {
+      const merged = mergeGoalPage('w1', cached, cached, page(rows(11, 60), true), streamTick())
+      expect(seqs(merged)).toEqual([1, 2, 3, 4, ...rows(6, 60).map((row) => row.seq)])
+    })
+  })
+})
+
+describe('a goal read that races the end of the turn', () => {
+  it('keeps the settled reply when the page read before it lands after it', async () => {
+    let land!: (response: Response) => void
+    const fetchMock = vi.fn(() => new Promise<Response>((resolve) => { land = resolve }))
+    vi.stubGlobal('fetch', fetchMock)
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
+    const key = goalQueryKeys.messages('w1', 'g1')
+    client.setQueryData(key, page([userMessage(1), thinking]))
+    const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    const { result } = renderHook(() => useGoalMessages('w1', 'g1'), { wrapper })
+    let read!: Promise<unknown>
+    act(() => { read = result.current.refetch() })
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
+    act(() => applyManagerEvent(client, 'manager-message', JSON.stringify({ managerId: 'w1', goalId: 'g1', message: reply })))
+    await act(async () => {
+      land(new Response(JSON.stringify(page([userMessage(1), thinking])), { headers: { 'content-type': 'application/json' } }))
+      await read
+    })
+    expect(client.getQueryData<ManagerMessagesResponse>(key)?.messages).toEqual([userMessage(1), reply])
+  })
+
+  it('trusts a read that began after the settle: the reply was reopened', () => {
+    const before = streamTick()
+    applyManagerEvent(new QueryClient(), 'manager-message', JSON.stringify({ managerId: 'w1', goalId: 'g1', message: reply }))
+    expect(reconcileLive('w1', thinking, before)).toEqual(reply)
+    expect(reconcileLive('w1', thinking, streamTick())).toEqual(thinking)
   })
 })

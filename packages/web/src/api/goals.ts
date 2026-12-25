@@ -552,6 +552,9 @@ export function applyGoalMessage(
   return { ...data, messages: [...data.messages, message].sort((a, b) => a.seq - b.seq) }
 }
 
+const isPendingCompletion = (row: ManagerMessage): boolean =>
+  row.kind === 'action' && row.action.type === 'complete-goal' && row.status === 'pending'
+
 /**
  * A fetched newest page against the thread as it is now. Rows the stream added or changed while the
  * read was under way are newer than it, and older pages a message link loaded stay.
@@ -571,10 +574,14 @@ export function mergeGoalPage(
     const cached = current.get(row.id)
     return cached && changed(cached) && !isStreaming(cached) ? cached : reconcileLive(managerId, row, since)
   })
-  const oldest = fresh.messages[0]?.seq
-  const joins = fresh.hasMore && oldest !== undefined && fresh.messages.some((row) => current.has(row.id))
+  // The route pins an aged-out completion card ahead of the page: it says nothing about where the page starts.
+  const [first, ...rest] = fresh.messages
+  const run = fresh.hasMore && first && isPendingCompletion(first) ? rest : fresh.messages
+  const oldest = run[0]?.seq
+  const joins = fresh.hasMore && oldest !== undefined && run.some((row) => current.has(row.id))
   const unread = [...current.values()].filter((row) => !read.has(row.id))
-  const older = joins ? unread.filter((row) => row.seq < oldest) : []
+  // A pending card the route no longer pins was decided while the stream was down.
+  const older = joins ? unread.filter((row) => row.seq < oldest && !isPendingCompletion(row)) : []
   const arrived = unread.filter((row) => changed(row) && !older.includes(row))
   return {
     messages: [...older, ...messages, ...arrived].sort((a, b) => a.seq - b.seq),
