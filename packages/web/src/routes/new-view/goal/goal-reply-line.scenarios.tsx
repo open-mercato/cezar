@@ -10,9 +10,11 @@ import type { GoalTask } from './goal-data'
 import { GoalScopeContext } from './goal-panel'
 import type { Decision } from './goal-reply'
 import { GoalReplyLine } from './goal-reply-line'
+import { reviewPeopleFixture } from './review-people.fixture'
 
 // Synthetic pull request, task and reason only.
 const PR = 20101
+const PR_URL = `https://example.test/acme/widget/pull/${PR}`
 const at = '2026-12-04T09:00:00.000Z'
 const merge = (extra: Record<string, unknown> = {}): Decision => ({
   id: 'merge-card', seq: 1, at, kind: 'action', status: 'pending',
@@ -22,7 +24,7 @@ const merge = (extra: Record<string, unknown> = {}): Decision => ({
 }) as unknown as Decision
 const task = {
   projectId: DESIGN_PROJECT, runId: 'a1', linkedAt: at, title: 'Show widget runs as timed rows', status: 'review', taskState: 'waiting_on_you',
-  workflow: 'quick-task', lastActivityAt: at, createdAt: at, prNumber: PR, prUrl: `https://example.test/acme/widget/pull/${PR}`,
+  workflow: 'quick-task', lastActivityAt: at, createdAt: at, prNumber: PR, prUrl: PR_URL,
 } as GoalTask
 
 function Card({ decision }: { decision: Decision }) {
@@ -56,7 +58,7 @@ const relayed = (): Decision => ({
   },
 }) as unknown as Decision
 // The same question with the PR in `about` only and the review task named in the text.
-const prOnly = (extra: Pick<ManagerAsk, 'draftsLookup'> = {}): Decision => ({
+const prOnly = (extra: Pick<ManagerAsk, 'draftsLookup' | 'preview'> = {}): Decision => ({
   id: 'review-card-pr', seq: 3, at, kind: 'assistant', text: '', turn: 'chat', streaming: false, commands: [],
   ask: {
     about: [{ pr: PR }],
@@ -73,7 +75,7 @@ const storedDrafts: QuestionItem = {
   source: { kind: 'task', projectId: DESIGN_PROJECT, runId: 'review-1', title: 'Review the widget timer', status: 'waiting' },
   questions: [{ header: 'Publish', question: 'Post the review?', options: [{ label: 'Post' }, { label: 'Discard' }] }],
   preview: {
-    kind: 'review', report: REVIEW_TASK, prUrl: task.prUrl,
+    kind: 'review', report: REVIEW_TASK, prUrl: PR_URL,
     summary: 'Two small findings, none blocking.',
     recommendation: { state: 'approve', reason: 'The timer change is covered by tests.' },
     items: [
@@ -85,6 +87,10 @@ const storedDrafts: QuestionItem = {
 const withQuestions = (open: QuestionItem[]) => (queryClient: Parameters<typeof seedReferenceStatuses>[0]) => {
   seed(queryClient)
   queryClient.setQueryData(questionKeys.all, { open, closed: [] })
+}
+const withPeople = (queryClient: Parameters<typeof seed>[0]) => {
+  seed(queryClient)
+  queryClient.setQueryData(['merge-card-state', DESIGN_PROJECT, PR], reviewPeopleFixture(PR, PR_URL))
 }
 
 export default defineScenarios({
@@ -98,7 +104,8 @@ export default defineScenarios({
     { id: 'merging', label: 'Merging', group: 'Propose merge', seed, render: () => <Card decision={merge({ status: 'running' })} /> },
     { id: 'refused', label: 'GitHub refused', group: 'Propose merge', seed, render: () => <Card decision={merge({ mergeError: { reason: 'Blocked: a review is required.', at } })} /> },
     { id: 'review-known-drafts', label: 'Drafts cezar holds', group: 'Review card', seed: withQuestions([storedDrafts]), render: () => <Card decision={relayed()} /> },
-    { id: 'review-pr-only-drafts', label: 'PR only, drafts found', group: 'Review card', seed, render: () => <Card decision={{ ...prOnly(), ask: { ...(prOnly() as unknown as { ask: object }).ask, preview: storedDrafts.preview } } as unknown as Decision} /> },
+    { id: 'review-pr-only-drafts', label: 'PR only, drafts found', group: 'Review card', seed, render: () => <Card decision={prOnly({ preview: storedDrafts.preview })} /> },
+    { id: 'review-people', label: 'Long nickname, 7 reviewers and 16 labels', group: 'Review card', seed: withPeople, render: () => <Card decision={prOnly({ preview: storedDrafts.preview })} /> },
     { id: 'review-pr-only-no-drafts', label: 'PR only, no drafts', group: 'Review card', seed: withQuestions([]), render: () => <Card decision={prOnly()} /> },
     { id: 'review-pr-only-ambiguous', label: 'PR only, lookup gave up', group: 'Review card', seed: withQuestions([]), render: () => <Card decision={prOnly({ draftsLookup: 'ambiguous' })} /> },
     { id: 'review-no-drafts', label: 'No drafts yet', group: 'Review card', seed: withQuestions([]), render: () => <Card decision={relayed()} /> },

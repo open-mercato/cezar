@@ -17,6 +17,7 @@ import type { Decision } from './goal-reply'
 import { GoalScopeContext } from './goal-panel'
 import { GoalReplyLine } from './goal-reply-line'
 import { __resetQuestionMoveForTests, inheritedFold, saveInheritedFold, unfoldQuestion } from './question-fold'
+import { reviewPeopleFixture } from './review-people.fixture'
 
 const ask = (id: string) => ({
   id,
@@ -61,7 +62,7 @@ function renderLine(decision: Decision, phone = true, onAnswerAsk = vi.fn((_ques
     </QueryClientProvider>
   )
   const view = render(element(decision))
-  return { view, rerender: (next: Decision) => view.rerender(element(next)), unmount: () => view.unmount(), remount: () => render(element(decision)) }
+  return { client, view, rerender: (next: Decision) => view.rerender(element(next)), unmount: () => view.unmount(), remount: () => render(element(decision)) }
 }
 
 const card = () => document.querySelector<HTMLElement>('[data-slot="goal-reply"]')!
@@ -261,6 +262,23 @@ const pendingReview = (id: string) => ({
 }) as unknown as Decision
 
 describe('the review dock from the goal queue', () => {
+  it.each([
+    { repo: 'another/widgets', same: false },
+    { repo: 'Example/Widgets', same: true },
+  ])('only shows people from the review PR when the lookup returns $repo', ({ repo, same }) => {
+    const review = pendingReview('review-people')
+    if (review.kind !== 'assistant' || !review.ask?.preview) throw new Error('Expected review drafts')
+    const reply = renderLine({
+      ...review,
+      ask: { ...review.ask, preview: { ...review.ask.preview, report: `${DESIGN_PROJECT}/review-guide` } },
+    })
+    reply.unmount()
+    reply.client.setQueryData(['merge-card-state', DESIGN_PROJECT, 42], reviewPeopleFixture(42, `https://github.com/${repo}/pull/42/`))
+    reply.remount()
+    expect(Boolean(screen.queryByRole('button', { name: /People and labels/ }))).toBe(same)
+    expect(Boolean(card().querySelector('[data-slot="goal-review-people"]'))).toBe(same)
+  })
+
   it('shows the review header’s PR status from the drafting task’s project', () => {
     const review = pendingReview('review-chip-status')
     if (review.kind !== 'assistant' || !review.ask?.preview) throw new Error('Expected review drafts')
@@ -492,7 +510,7 @@ describe('Next on a posted review slides only the card it brings (item-f1ed48)',
     const reply = renderReply(posted('r1'), false, true, phone)
     reply.client.setQueryData(['merge-card-state', DESIGN_PROJECT, 42], {
       available: true,
-      mergeState: { state: 'open', mergeable: 'mergeable', methods: ['squash'], defaultMethod: 'squash', checks: [], baseRef: 'main' },
+      mergeState: { state: 'open', mergeable: 'mergeable', methods: ['squash'], defaultMethod: 'squash', checks: [], baseRef: 'main', url: 'https://github.com/example/widgets/pull/42' },
       people: {
         author: { login: 'the-widget-workshop-contributor' },
         reviewers: Array.from({ length: 7 }, (_, index) => ({ login: `widget-reviewer-${index}`, state: 'approved' })),

@@ -30,7 +30,7 @@ import { staleDraftsOf } from '@/routes/task-thread/ask-preview'
 import { AskStatusSlotContext } from '@/routes/task-thread/ask-revision'
 import { forgetAskPicks } from '@/routes/task-thread/ask-selections'
 import { hasPublishDrafts } from '@/routes/task-thread/draft-selection'
-import { changeUrlNumber, isReviewPreview, newerAskCardId, parseQuestionKey, REVIEW_CHAT_REQUIRED, reviewPublishChoice, type AttachmentEntry, type ManagerMessage, type QuestionItem, type QuestionPreview } from '@open-mercato/cezar-api-client'
+import { changeUrlNumber, isReviewPreview, newerAskCardId, parseQuestionKey, REVIEW_CHAT_REQUIRED, reviewDraftPrKey, reviewPublishChoice, type AttachmentEntry, type ManagerMessage, type QuestionItem, type QuestionPreview } from '@open-mercato/cezar-api-client'
 import { useReviseMark } from '@/routes/task-thread/publish-revise'
 
 import { newViewTaskPath, workspaceSettingsPath } from '../paths'
@@ -847,9 +847,11 @@ function CardReplyLine({ decision, position, total, waiting, movable, tasks, own
   const locked = completion?.busy ?? false
   const prUrl = receipt?.prUrl ?? preview?.prUrl
   const prNumber = receipt?.prNumber ?? changeUrlNumber(prUrl)
-  const showPeople = review && !folded && Boolean(task && prUrl && prNumber)
-  const { data: prState } = useMergeCardState(task?.projectId ?? '', prNumber ?? 0, false, showPeople)
-  const people = showPeople && prState?.available ? prState.people : undefined
+  const readPeople = review && !folded && Boolean(task && prUrl && prNumber)
+  const { data: prState, isPending: peoplePending } = useMergeCardState(task?.projectId ?? '', prNumber ?? 0, false, readPeople)
+  // The drafting project can contain a different pull request with the same number.
+  const people = readPeople && prState?.available && reviewDraftPrKey(prState.mergeState.url) === reviewDraftPrKey(prUrl) ? prState.people : undefined
+  const showPeopleRow = readPeople && (peoplePending || people !== undefined)
   const reviewHeader = review ? (
     <div data-slot={folded ? 'review-folded' : 'goal-reply-head'} className="flex min-h-12 min-w-0 shrink-0 flex-wrap items-center gap-x-1.5 border-b border-border/60 px-3">
       {prNumber && prUrl ? <ReferenceChip reference={{ kind: 'PR', number: prNumber, url: prUrl }} taskTitle={inlineReferenceText(decisionQuestion(decision))}
@@ -897,9 +899,9 @@ function CardReplyLine({ decision, position, total, waiting, movable, tasks, own
         {dismissKey && !dismissInActions && receipt?.status !== 'posting' ? <DismissQuestionButton questionKey={dismissKey} /> : null}
         <div ref={setStatusSlot} data-slot="goal-reply-status" className="w-full min-w-0 basis-full empty:hidden" />
       </div> : null}
-      {people && prNumber ? (
+      {showPeopleRow ? (
         <div data-slot="goal-review-people" className="flex h-8 min-w-0 shrink-0 items-center px-4 md:h-7 md:justify-end">
-          <AuthorLine people={people} number={prNumber} phone={phone} disabled={publicationPaused} />
+          {people && prNumber ? <AuthorLine people={people} number={prNumber} phone={phone} disabled={publicationPaused} /> : null}
         </div>
       ) : null}
       {/* Keep the drafts mounted across folds so the selection and scroll position survive. */}
