@@ -26,11 +26,12 @@ import { DecisionSources } from './decision-sources'
 import { ManagerCard } from './manager-card'
 import { MarkerReference } from './manager-reference'
 import { taskPath } from './manager-session-card'
-<<<<<<< HEAD
-=======
-import { MergeCard, isDecisionRefusal } from '../merge-card/merge-card'
-import type { MergeCardMessage } from '../merge-card/merge-card-model'
->>>>>>> 5f2f8d0 (fix(web): report a refused merge decision as a toast, not a crash (#3140))
+
+/** The server's 403/409 on a decision: a refusal of this click (conflict, changed card, unreachable forge), never a cockpit failure. */
+const isDecisionRefusal = (error: unknown) => {
+  const status = (error as { status?: unknown } | null)?.status
+  return status === 403 || status === 409
+}
 
 export type DecideAction = (actionId: string, decision: 'approve' | 'reject' | 'dismiss', opts?: Omit<ManagerActionDecisionInput, 'decision'>) => Promise<unknown>
 
