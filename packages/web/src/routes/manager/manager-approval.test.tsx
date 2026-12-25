@@ -684,8 +684,8 @@ describe('a refused merge decision', () => {
   const reported = async (status: number, message: string) => {
     const seen: string[] = []
     const off = onDangerToast((text) => seen.push(text))
-    renderCard(actionMessage(1), vi.fn(async () => { throw new ApiError(status, message) }))
-    fireEvent.click(primary())
+    renderCard(actionMessage(1, { action: merge }), vi.fn(async () => { throw new ApiError(status, message) }))
+    fireEvent.click(screen.getByRole('button', { name: /^Merge$/ }))
     await waitFor(() => expect(document.body.textContent).toContain(message))
     off()
     return seen
