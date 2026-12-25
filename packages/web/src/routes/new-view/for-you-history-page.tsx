@@ -138,7 +138,7 @@ export function ForYouHistoryPage() {
     )
   }
   const nothingEver = !filtered && all.length === 0
-  const receipt = selected ? <Receipt entry={selected} all={all} onSelect={select} /> : null
+  const receipt = selected ? <Receipt key={selected.id} entry={selected} all={all} onSelect={select} /> : null
 
   return (
     <NewViewPage title="History" subtitle="What you decided, and what came of it." slot="new-view-for-you-history">

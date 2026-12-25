@@ -211,6 +211,20 @@ describe('ForYouHistoryPage', () => {
     expect(screen.getByTestId('landed')?.textContent).toContain('/w/for-you')
   })
 
+  it('closes Details when another answer is picked', () => {
+    state.phone = false
+    const asked = (id: string, question: string): ForYouHistoryEntry => ({ ...answer, id, decision: { ...answer.decision, question } })
+    state.entries = [asked('act_colour', 'Which widget colour?\n---\nBlue matches the sample page.'), asked('act_size', 'Which widget size?\n---\nSmall fits the sample page.')]
+    view()
+    const details = () => document.querySelector<HTMLDetailsElement>('[data-slot="ask-details"]')!
+    fireEvent.keyDown(window, { key: 'j' })
+    expect(details().textContent).toContain('Blue matches')
+    details().open = true
+    fireEvent.keyDown(window, { key: 'j' })
+    expect(details().textContent).toContain('Small fits')
+    expect(details().open).toBe(false)
+  })
+
   it('shows the receipt beside the list on desktop', () => {
     state.phone = false
     view()
