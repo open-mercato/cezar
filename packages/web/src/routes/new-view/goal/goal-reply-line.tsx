@@ -46,7 +46,7 @@ import { useNewViewPhone } from '../new-view-shell'
 import { DismissQuestionButton } from '@/routes/questions/dismiss-question-button'
 import { refreshPhoneQuestions } from '../phone-questions'
 import { QuestionNav, useQuestionKeys, useQuestionSwipe } from './question-nav'
-import { inheritedFold, noteQuestionMove, noteQuestionStep, saveInheritedFold, settleQuestionMove, useCardFoldDrag, useCardFoldKey, useFoldAnimation, useFoldSwipe, useQuestionEnter, useQuestionFold } from './question-fold'
+import { inheritedFold, noteQuestionMove, noteQuestionStep, saveInheritedFold, settleQuestionMove, useCardFoldDrag, useCardFoldKey, useFoldAnimation, useFoldSwipe, usePublicationPause, useQuestionEnter, useQuestionFold } from './question-fold'
 import { ReviewPublishReceiptLine } from './review-publish-receipt'
 import { GoalCompletionButtons, GoalCompletionEvidence, type GoalCompletionReply } from './goal-completion'
 
@@ -584,7 +584,7 @@ function NextQuestion({ onNext }: { onNext: () => Promise<unknown> }) {
 }
 
 /** Receipts stay actionable in the transcript after Next, including failures that arrive later. */
-export function GoalReviewReceipt({ decision, showNext = false, onSkip, publishFooterSlot, nextLabel, publicationPaused }: {
+export function GoalReviewReceipt({ decision, showNext = false, onSkip, publishFooterSlot, nextLabel, publicationPaused: cardPaused }: {
   decision: Assistant
   showNext?: boolean
   /** The stack's Skip; it joins the card's own action bar when the card is shown. */
@@ -597,6 +597,9 @@ export function GoalReviewReceipt({ decision, showNext = false, onSkip, publishF
   const queryClient = useQueryClient()
   const box = useReviewBox()
   const [editing, setEditing] = useState<string>()
+  // Edit choices puts Post where it was tapped, so a double tap must not publish the old choices.
+  const [editPaused, pauseForEdit] = usePublicationPause()
+  const publicationPaused = cardPaused || editPaused
   const receipt = decision.reviewPublishReceipt
   const ask = decision.ask
   if (!scope || !receipt) return null
@@ -650,7 +653,7 @@ export function GoalReviewReceipt({ decision, showNext = false, onSkip, publishF
         // Editing puts the review's own actions in the footer; the receipt then keeps to its line.
         nextSlot={!editActive && (box || receipt.status === 'posted' || receipt.status === 'discarded') ? publishFooterSlot : undefined}
         nextLabel={receipt.status === 'posted' || receipt.status === 'discarded' ? nextLabel : undefined}
-        onEdit={ask && receipt.status === 'failed' ? () => setEditing(receipt.attemptId) : undefined} />
+        onEdit={ask && receipt.status === 'failed' ? () => { setEditing(receipt.attemptId); pauseForEdit() } : undefined} />
       {ask && (editActive || (showNext && receipt.status === 'posting')) ? (
         <div role="group" aria-label={editActive ? 'Review drafts' : 'Review drafts, locked while posting'} className="min-w-0">
           <PublishAsk decision={decision} ownerId={scope.workspaceId} card={{ ...ask, id: decision.id }} task={draftingTask(ask)} onAnswerAsk={reviewOnly} onAskManager={reviewOnly}

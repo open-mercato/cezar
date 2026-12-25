@@ -462,7 +462,8 @@ function AskFormBody({
   const reviewBox = useReviewBox()
   const box = review ? reviewBox : null
   // A review box around a card it does not draw: that card's own bar takes Skip and Dismiss.
-  const extras = reviewBox && !box && !locked ? <>{extraActions}{reviewBox.skip?.('box')}{reviewBox.dismiss?.('box')}</> : extraActions
+  const extras = reviewBox && !box && !locked && (reviewBox.skip || reviewBox.dismiss)
+    ? <>{extraActions}{reviewBox.skip?.('box')}{reviewBox.dismiss?.('box')}</> : extraActions
   const placeFooter = (footer: ReactNode) => dockedFooter ? createPortal(footer, dockedFooter) : box ? null : footer
   // The shared rule the poster applies (`reviewDraftPreview`): a recommendation makes these drafts a review.
   const reviewState = publish && (review || isReviewPreview(preview))

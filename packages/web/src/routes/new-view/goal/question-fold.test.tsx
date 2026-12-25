@@ -369,6 +369,15 @@ describe('the review dock from the goal queue', () => {
     ])
   })
 
+  it('labels a review with its question, never the details under it', () => {
+    const pending = pendingReview('review-details')
+    if (pending.kind !== 'assistant' || !pending.ask) throw new Error('Expected a review question')
+    const [question] = pending.ask.questions
+    expect(stackEntries([{
+      ...pending, ask: { ...pending.ask, questions: [{ ...question!, question: 'Approve the\nwidget guide?\n---\nPosts to the sample pull request.' }] },
+    }])[0]).toMatchObject({ kind: 'review', label: 'Approve the widget guide?' })
+  })
+
   it('uses the full review queue count and loads statuses for merge proposals without a task', () => {
     const onJump = vi.fn()
     renderLine(pendingReview('review-list'), false, undefined, {
@@ -395,6 +404,19 @@ describe('the review dock from the goal queue', () => {
     await act(async () => { fireEvent.keyDown(composer, { key: 'Enter' }) })
     expect(onChat).toHaveBeenCalledWith('Review complete', [])
   })
+})
+
+it('adds no empty action row to a failed review card without Skip or Dismiss', () => {
+  const failed = posted('review-extras')
+  if (failed.kind !== 'assistant' || failed.reviewPublishReceipt?.status !== 'posted') throw new Error('Expected a posted review receipt')
+  // Two questions: the review box holds this card but does not draw it.
+  renderLine({
+    ...failed, ask: (ask('review-extras') as typeof failed).ask,
+    reviewPublishReceipt: { ...failed.reviewPublishReceipt, status: 'failed', error: 'Synthetic refusal.', failure: 'transient', retryable: true },
+  } as Decision, false)
+  fireEvent.click(screen.getByRole('button', { name: 'Edit choices' }))
+  expect(screen.getByRole('button', { name: /Command palette/ })).toBeTruthy()
+  expect(document.querySelector('[data-slot="ask-extra-actions"]')).toBeNull()
 })
 
 describe('phone review and merge drags', () => {
@@ -674,6 +696,30 @@ describe('Next on a posted review slides only the card it brings (item-f1ed48)',
     expect(comment.getAttribute('aria-checked')).toBe('true')
     fireEvent.keyDown(group, { key: 'ArrowRight' })
     expect(approve.getAttribute('aria-checked')).toBe('true')
+  })
+
+  it('ignores a second tap on Post for 500 ms after Edit choices', async () => {
+    goalReceipt.mockResolvedValue({ message: {} })
+    const pending = pendingReview('review-edit')
+    const failed = posted('review-edit')
+    if (failed.kind !== 'assistant' || failed.reviewPublishReceipt?.status !== 'posted') throw new Error('Expected a posted review receipt')
+    renderReply({
+      ...pending,
+      reviewPublishReceipt: { ...failed.reviewPublishReceipt, status: 'failed', error: 'Synthetic refusal.', failure: 'transient', retryable: true },
+    } as Decision)
+    fireEvent.click(screen.getByRole('button', { name: 'Edit choices' }))
+    const post = document.querySelector<HTMLButtonElement>('[data-slot="ask-post-selected"]')!
+    expect(post.closest('[data-slot="goal-review-actions"]')).toBeTruthy()
+    fireEvent.click(post)
+    await act(async () => { vi.advanceTimersByTime(499) })
+    expect(post.disabled).toBe(true)
+    fireEvent.click(post)
+    expect(goalReceipt).not.toHaveBeenCalled()
+    await act(async () => { vi.advanceTimersByTime(1) })
+    expect(post.disabled).toBe(false)
+    await act(async () => { fireEvent.click(post) })
+    expect(goalReceipt).toHaveBeenCalledOnce()
+    expect(JSON.stringify(goalReceipt.mock.calls[0])).toContain('"operation":"submit"')
   })
 
   it('ignores a second tap on Merge or Don’t merge when the next card is a merge proposal', async () => {

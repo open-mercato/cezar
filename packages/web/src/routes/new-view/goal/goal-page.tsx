@@ -52,7 +52,7 @@ import { ManagerMessageRow, OptimisticUserMessageRow } from '@/routes/manager/ma
 import { ConnectorRetryGroupsContext, connectorRetryGroups } from '@/routes/manager/connector-call-guidance'
 import { PrTitlesContext, usePrTitles } from '@/routes/manager/manager-reference'
 import { ReplySelection, useReplyQuoteActions } from '@/routes/task-thread/reply-selection'
-import { changeUrlNumber, isReviewPreview, messageSkipCard, OPENING_BRIEF_ID_PREFIX, questionKey, reviewCardMatchesGoal, type AttachmentEntry, type DecideGoalCompletionInput, type ManagerMessage, type ManagerSummary } from '@open-mercato/cezar-api-client'
+import { changeUrlNumber, isReviewPreview, messageSkipCard, OPENING_BRIEF_ID_PREFIX, questionKey, questionSummary, reviewCardMatchesGoal, type AttachmentEntry, type DecideGoalCompletionInput, type ManagerMessage, type ManagerSummary } from '@open-mercato/cezar-api-client'
 
 import { chatNavItems } from '../chat-nav-items'
 import { NewViewPage, useNewViewPhone } from '../new-view-shell'
@@ -168,7 +168,7 @@ export function stackEntries(shown: readonly Decision[]): StackEntry[] {
     if (entry.kind === 'action' && entry.action.type === 'merge-pr') {
       return { id: entry.id, kind: 'merge', projectId: entry.action.projectId, number: entry.action.number, title: entry.action.title }
     }
-    const label = inlineReferenceText(decisionQuestion(entry))
+    const label = inlineReferenceText(questionSummary(decisionQuestion(entry)))
     if (entry.kind === 'assistant' && (entry.reviewPublishReceipt || isReviewPreview(entry.ask?.preview))) {
       const number = entry.reviewPublishReceipt?.prNumber ?? changeUrlNumber(entry.reviewPublishReceipt?.prUrl ?? entry.ask?.preview?.prUrl)
       return { id: entry.id, kind: 'review', label, number, status: replyLabel(entry) }
