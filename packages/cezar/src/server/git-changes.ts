@@ -1,6 +1,6 @@
 import { execFile } from '../core/process-launch.ts';
 import { constants as fsConstants, copyFileSync, rmSync } from 'node:fs';
-import { open, readFile, readdir, realpath, stat, type FileHandle } from 'node:fs/promises';
+import { lstat, open, readFile, readdir, readlink, realpath, stat, type FileHandle } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import { stripInheritedEndpointEnv } from '../core/agent-env.ts';
@@ -640,7 +640,7 @@ export interface DirEntry {
 
 export type FilesResult =
   | { kind: 'dir'; path: string; entries: DirEntry[] }
-  | { kind: 'file'; path: string; size: number; binary: boolean; tooLarge: boolean; content?: string }
+  | { kind: 'file'; path: string; size: number; binary: boolean; tooLarge: boolean; content?: string; bytes?: Buffer }
   | { kind: 'invalid'; error: string }
   | { kind: 'missing'; error: string };
 
@@ -779,6 +779,7 @@ export async function readWorktreePath(
   root: string,
   relPath: string,
   contentCap = FILE_CONTENT_CAP,
+  includeImageBytes = false,
 ): Promise<FilesResult> {
   if (relPath.includes('\0')) return { kind: 'invalid', error: 'invalid path' };
   const rootAbs = resolve(root);
@@ -792,7 +793,7 @@ export async function readWorktreePath(
   }
   const display = target === rootAbs ? '' : target.slice(rootAbs.length + 1).split(sep).join('/');
 
-  const checkContained = async (): Promise<{ ok: true; realTarget: string } | { ok: false; result: FilesResult }> => {
+  const checkContained = async (): Promise<{ ok: true; realTarget: string; realRoot: string } | { ok: false; result: FilesResult }> => {
     // Intermediate symlinked DIRECTORIES: `resolve()` never follows links and `O_NOFOLLOW`
     // only guards the final component, so a path through a symlinked dir (e.g. `link/secret.txt`
     // where `link -> /etc`) would otherwise be served. Resolve the whole chain and re-check
@@ -808,13 +809,14 @@ export async function readWorktreePath(
     if (realTarget !== realRoot && !realTarget.startsWith(realRoot + sep)) {
       return { ok: false, result: { kind: 'invalid', error: `path escapes the worktree: ${relPath}` } };
     }
-    return { ok: true, realTarget };
+    return { ok: true, realTarget, realRoot };
   };
 
-  // Open first with O_NOFOLLOW so there is no check-then-use race on `target`.
+  // Open first, then prove the descriptor is the contained file (#2006). O_NONBLOCK: a FIFO
+  // must not hang the open.
   let handle: FileHandle;
   try {
-    handle = await open(target, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
+    handle = await open(target, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0));
   } catch (err) {
     const code = (err as NodeJS.ErrnoException | undefined)?.code;
     if (code === 'ELOOP') {
@@ -830,20 +832,35 @@ export async function readWorktreePath(
   }
 
   try {
-    const opened = await handle.stat();
     const contained = await checkContained();
     if (!contained.ok) return contained.result;
+    // `open` may have followed an ancestor that was swapped back before `realpath` looked.
+    const opened = await handle.stat({ bigint: true });
+    const validated = await lstat(contained.realTarget, { bigint: true }).catch(() => null);
+    // Linux names the opened object itself, which no later swap can change.
+    const openedPath = await readlink(`/proc/self/fd/${handle.fd}`).catch(() => null);
+    if (
+      opened.dev !== validated?.dev ||
+      opened.ino !== validated.ino ||
+      (openedPath !== null && openedPath !== contained.realRoot && !openedPath.startsWith(contained.realRoot + sep))
+    ) {
+      return { kind: 'invalid', error: `file changed while opening: ${display}` };
+    }
     if (opened.isDirectory()) {
       return listWorktreeDir(contained.realTarget, display);
     }
     if (!opened.isFile()) return { kind: 'invalid', error: `not a regular file: ${display}` };
-    const binary = await sniffBinary(handle, opened.size).catch(() => true);
-    const tooLarge = opened.size > contentCap;
+    const size = Number(opened.size);
+    const binary = await sniffBinary(handle, size).catch(() => true);
+    const tooLarge = size > contentCap;
+    // Raw image bytes come from this same descriptor; an over-cap image is never served raw.
+    const bytes = includeImageBytes && !tooLarge && imageMimeType(display) !== null ? await handle.readFile() : undefined;
+    const raw = bytes ? { bytes } : {};
     if (binary || tooLarge) {
-      return { kind: 'file', path: display, size: opened.size, binary, tooLarge };
+      return { kind: 'file', path: display, size, binary, tooLarge, ...raw };
     }
-    const content = await handle.readFile('utf8');
-    return { kind: 'file', path: display, size: opened.size, binary: false, tooLarge: false, content };
+    const content = bytes ? bytes.toString('utf8') : await handle.readFile('utf8');
+    return { kind: 'file', path: display, size, binary: false, tooLarge: false, content, ...raw };
   } finally {
     await handle.close();
   }
