@@ -5,14 +5,14 @@ import { hasReviewDraftBody, previewItemIds, type GithubReviewThread, type Quest
 import { useHeightTransition } from '@/lib/use-height-transition'
 import { cn } from '@/lib/utils'
 
-import { STATE_LABEL, EarlierText, HunkDiff, ReviseNote, RevisionActions, StaleWarning, draftWhere, severitySummary, useDraftMark, type AskPreviewProps, type PreviewRevise } from './ask-preview'
+import { EarlierText, HunkDiff, ReviseNote, RevisionActions, StaleWarning, draftWhere, severitySummary, useDraftMark, type AskPreviewProps, type PreviewRevise } from './ask-preview'
 import type { DraftRevisions } from './ask-revision'
 import { REVIEW_BODY_DRAFT } from './publish-revise'
-import { BOX_ACTION, BOX_DISCLOSURE, BOX_TARGET, BoxCheck, STATE_ICON } from './review-box'
+import { BOX_ACTION, BOX_DISCLOSURE, BOX_TARGET, BoxCheck } from './review-box'
 import { ReviewDraftLocation, ReviewDraftText } from './review-draft-presentation'
 import { ReviewThreadCard, ReviewThreadsStatus, type useReviewThreads } from './review-threads'
 
-/** The drafts in the goal's review box: the recommendation, then one list with its ticks in the margin. */
+/** The drafts in the goal's review box: one list with its ticks in the margin. The footer's switcher starts on the recommended state. */
 export function BoxPreview({ preview, kept, onToggle, onSelectAll, edits, bodyKept = true, disabled, fold, revise, header, earlierThreads, revisions, stale }: AskPreviewProps) {
   const ids = previewItemIds(preview)
   const items = preview.items ?? []
@@ -23,22 +23,10 @@ export function BoxPreview({ preview, kept, onToggle, onSelectAll, edits, bodyKe
   const open = fold?.open ?? true
   const section = useRef<HTMLElement>(null)
   const captureFold = useHeightTransition(section, open, (el, isOpen) => (isOpen ? el.querySelector<HTMLElement>('[data-slot="ask-preview-items"]') : null))
-  const { recommendation } = preview
-  const state = recommendation?.state
-  const Icon = state ? STATE_ICON[state].icon : undefined
   return (
     <section ref={section} data-slot="ask-preview" data-collapsed={!open} aria-label="What would be posted" className="flex min-w-0 flex-col text-ui">
       {header}
       {stale ? <div className="mb-3 rounded-xl bg-warning/10 px-3.5 py-3"><StaleWarning stale={stale} /></div> : null}
-      {recommendation ? (
-        <div data-slot="ask-preview-recommendation" className="mb-2 flex min-w-0 items-start gap-3 rounded-[14px] bg-foreground/4 px-3.5 py-3">
-          {Icon && state ? <span className={cn('grid size-8 shrink-0 place-items-center rounded-[10px] bg-card', STATE_ICON[state].className)}><Icon aria-hidden="true" className="size-4" /></span> : null}
-          <p className="min-w-0 break-words text-muted-foreground">
-            <span className="block font-semibold text-foreground">{state ? <>{STATE_LABEL[state]} <span className="text-label font-normal text-muted-foreground">recommended</span></> : 'Recommended'}</span>
-            {recommendation.reason}
-          </p>
-        </div>
-      ) : null}
       {preview.summary ? <ReviewDraftText text={preview.summary} slot="ask-preview-summary" className="py-1.5" /> : null}
       {total > 0 ? (
         <div className="flex min-w-0 items-center gap-2">

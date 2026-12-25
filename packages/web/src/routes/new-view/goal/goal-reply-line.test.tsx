@@ -399,11 +399,13 @@ describe('a publish-review card with its preview (PR 4242)', () => {
     },
   } as unknown as Decision
 
-  it('shows the summary, the recommendation, each item with file:line and severity, tickable, and the PR link', () => {
+  it('shows the summary, the recommended state picked, each item with file:line and severity, tickable, and the PR link', () => {
     const { view } = renderLine(reviewed)
     expect(screen.queryByText('Drafts not attached.')).toBeNull()
     expect(screen.getByText(/APPROVE on 4242/)).toBeTruthy()
-    expect(view.container.querySelector('[data-slot="ask-preview-recommendation"]')?.textContent).toMatch(/Approve recommendedAll five earlier points are fixed/)
+    // The switcher starts on the recommended state; no banner repeats it.
+    expect(screen.getByRole('radio', { name: 'Approve' }).getAttribute('aria-checked')).toBe('true')
+    expect(view.container.querySelector('[data-slot="ask-preview-recommendation"]')).toBeNull()
     const where = [...view.container.querySelectorAll('[data-slot="ask-preview-where"]')].map((node) => node.textContent)
     expect(where).toEqual(['src/WidgetRoute.php:249', 'src/widget.json:1339', 'src/widget.json:1364'])
     expect([...view.container.querySelectorAll('[data-slot="ask-preview-severity"]')].map((node) => node.textContent)).toEqual(['non-blocking', 'non-blocking', 'nit'])
