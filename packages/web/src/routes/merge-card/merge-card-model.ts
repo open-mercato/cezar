@@ -1,4 +1,4 @@
-import type { GithubMergeMethod, GithubPrCheck, GithubPrMergeState, ManagerMessage, ReferenceStatus } from '@open-mercato/cezar-api-client'
+import type { GithubMergeMethod, GithubPrCheck, GithubPrMergeState, GithubPrPeople, ManagerMessage, ReferenceStatus } from '@open-mercato/cezar-api-client'
 
 import type { ConflictPhase } from '../new-view/goal/goal-merge-conflicts'
 
@@ -71,6 +71,26 @@ export function statusRows({ live, phase, head, pinned }: { live: GithubPrMergeS
             : { key: 'since', label: 'Since proposal', value: 'Branch changed', tone: 'conflict' }
   return [checks, review, base, since]
 }
+
+/** A nickname longer than this would push its own verdict off the author line. */
+const REVIEWER_NAME_MAX = 16
+
+/** Where the review stands, in a few words; the nickname when it is about one reviewer. */
+export function reviewWords(reviewers: GithubPrPeople['reviewers']): string {
+  const total = reviewers.length
+  const of = (state: GithubPrPeople['reviewers'][number]['state']) => reviewers.filter((reviewer) => reviewer.state === state)
+  const name = (reviewer: { login: string }, other: string) => (reviewer.login.length <= REVIEWER_NAME_MAX ? reviewer.login : other)
+  const changes = of('changes-requested')
+  const approved = of('approved').length
+  const waiting = of('waiting')
+  if (total === 0) return 'no reviewers'
+  if (changes.length > 0) return changes.length > 1 ? `${changes.length} ask for changes` : `${total === 1 ? name(changes[0]!, '1') : '1'} asks for changes`
+  if (approved > 0) return total === 1 ? `${name(reviewers[0]!, '1')} approved` : approved === total ? `${total} approved` : `${approved} of ${total} approved`
+  if (waiting.length > 0) return `waiting for ${waiting.length === 1 ? name(waiting[0]!, '1 review') : `${waiting.length} reviews`}`
+  return `${total === 1 ? name(reviewers[0]!, '1') : total} commented`
+}
+
+export const labelWords = (count: number) => plural(count, 'label')
 
 /** What the card says at a glance, in the header pill. */
 export function verdictOf({ message, phase, live, chip, head }: { message: MergeCardMessage; phase: MergePhase; live: GithubPrMergeState | undefined; chip: ReferenceStatus | undefined; head?: HeadMove | undefined }): { tone: MergeTone; label: string; busy?: boolean } {
