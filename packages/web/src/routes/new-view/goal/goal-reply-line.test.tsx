@@ -866,6 +866,63 @@ describe('merge proposal card (#2616 item-168879, design v-b)', () => {
     expect(screen.getByRole('button', { name: 'Skip for now' })).toBeTruthy()
   })
 
+  describe('author line', () => {
+    const people = {
+      author: { login: 'mira-dev' },
+      reviewers: [{ login: 'sam-w', state: 'changes-requested' }, { login: 'widget-team', team: true, state: 'waiting' }, { login: 'ola-k', state: 'approved' }],
+      labels: [{ name: 'feature', color: '4f9d69' }, { name: 'needs docs' }],
+    }
+    const seeded = (patch: Record<string, unknown> = {}) => (client: ReturnType<typeof createQueryClient>) => {
+      live()(client)
+      client.setQueryData(['merge-card-state', 'p', 42], (data: object | undefined) => ({ ...data, people: { ...people, ...patch } }))
+    }
+    const line = () => document.querySelector<HTMLButtonElement>('[data-slot="merge-card-people"]')!
+    const sub = () => document.querySelector('[data-slot="merge-card-sub"]')!
+    const onPhone = () => vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(max-width: 767px)', addEventListener: () => {}, removeEventListener: () => {} }))
+    afterEach(() => { vi.unstubAllGlobals() })
+
+    it('sits under Details and opens the author, each reviewer’s state and every label', async () => {
+      renderLine({ ...merge, reason: 'Ready to go.' } as unknown as Decision, undefined, seeded())
+      expect(line().textContent).toBe('mmira-dev·1 asks for changes·2 labels')
+      expect(line().closest('[data-row]')?.getAttribute('data-row')).toBe('since')
+      expect(sub().textContent).toBe('Ready to go.')
+      fireEvent.click(line())
+      const list = await screen.findByRole('dialog', { name: 'People and labels of #42' })
+      expect([...list.querySelectorAll('[data-slot="merge-card-reviewer"]')].map((row) => row.textContent)).toEqual(['ssam-wChanges requested', 'widget-teamWaiting', 'oola-kApproved'])
+      expect([...list.querySelectorAll('[data-slot="merge-card-label"]')].map((label) => label.textContent)).toEqual(['feature', 'needs docs'])
+    })
+
+    it('takes the reason’s place on a phone, and the reason stays in Details', async () => {
+      onPhone()
+      renderLine({ ...merge, reason: 'Ready to go.' } as unknown as Decision, undefined, seeded())
+      expect(sub().contains(line())).toBe(true)
+      expect(sub().textContent).not.toContain('Ready to go.')
+      fireEvent.click(document.querySelector('[data-slot="merge-card-details"]')!)
+      expect((await screen.findByRole('dialog')).textContent).toContain('Ready to go.')
+    })
+
+    it('keeps the author beside a status message on a phone', () => {
+      onPhone()
+      renderLine({ ...merge, status: 'running' } as unknown as Decision, undefined, seeded())
+      expect(line().textContent).toBe('mmira-dev')
+      expect(sub().textContent).toContain('Merging on GitHub as you…')
+    })
+
+    it('says so without reviewers or labels, and leaves the card as it was until GitHub answers', async () => {
+      renderLine(merge, undefined, seeded({ reviewers: [], labels: [] }))
+      expect(line().textContent).toBe('mmira-dev·no reviewers')
+      fireEvent.click(line())
+      const list = await screen.findByRole('dialog', { name: 'People and labels of #42' })
+      expect(list.textContent).toContain('No reviewers')
+      expect(list.textContent).toContain('No labels')
+      cleanup()
+      onPhone()
+      renderLine({ ...merge, reason: 'Ready to go.' } as unknown as Decision, undefined, live())
+      expect(line()).toBeNull()
+      expect(sub().textContent).toBe('Ready to go.')
+    })
+  })
+
   it('merges in one click, Don’t merge declines, a double tap posts once', async () => {
     let settle = () => {}
     const onDecide = vi.fn(() => new Promise<void>((resolve) => { settle = resolve }))

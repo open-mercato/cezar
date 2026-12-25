@@ -15,6 +15,7 @@ import { baseDivergence, rewriteLeaseArg } from '../git-changes.ts';
 import { getRepoInfo } from '../git.ts';
 import { loadGithubAsset } from './github-assets.ts';
 import { fetchIssueMetadata } from './github-issue-metadata.ts';
+import { fetchPrPeople } from './github-pr-people.ts';
 import { reportPrClosed, reportPrObservation } from './pr-closed.ts';
 import type { PrWatchView } from '../../pr-watch.ts';
 import {
@@ -4944,6 +4945,17 @@ export function createGithubDriver(repoRoot: string, repoRef: GithubRepoRef | nu
     },
 
     prMergeState: (number, opts) => fetchPrMergeState(repoRoot, repoRef, number, opts?.refresh, mergeLiveInTrial),
+
+    prPeople: async (number, opts) => {
+      if (process.env.CEZ_DRY_RUN === '1' && !mergeLiveInTrial) {
+        return {
+          author: { login: 'mock-author' },
+          reviewers: [{ login: 'mock-reviewer', state: 'approved' as const }],
+          labels: [{ name: 'enhancement', color: 'a2eeef' }],
+        };
+      }
+      return repoRef ? fetchPrPeople(refStatusGraphql(repoRoot, repoRef.host), repoRef, number, opts?.refresh) : undefined;
+    },
 
     commitsSince: (from, to) => (repoRef ? countCommitsSince(repoRoot, repoRef, from, to) : Promise.resolve(undefined)),
 

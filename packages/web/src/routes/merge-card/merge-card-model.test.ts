@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { GithubPrMergeState } from '@open-mercato/cezar-api-client'
 
-import { checkCounts, mergeLabel, primaryOf, queueGroupOf, statusRows, verdictOf, waitingReason, type MergeCardMessage } from './merge-card-model'
+import { checkCounts, mergeLabel, primaryOf, queueGroupOf, reviewWords, statusRows, verdictOf, waitingReason, type MergeCardMessage } from './merge-card-model'
 
 const message = (patch: Partial<MergeCardMessage> = {}) => ({
   id: 'a1', seq: 1, at: '2026-12-04T08:00:00.000Z', kind: 'action', status: 'pending',
@@ -15,6 +15,26 @@ const live = (patch: Partial<GithubPrMergeState> = {}) => ({
 }) as unknown as GithubPrMergeState
 const primary = (patch: Parameters<typeof primaryOf>[0] extends infer T ? Partial<T> : never = {}) =>
   primaryOf({ message: message(), phase: 'normal', live: live(), method: 'squash', deciding: false, ...patch })
+
+describe('reviewWords', () => {
+  const reviewer = (login: string, state: 'approved' | 'changes-requested' | 'commented' | 'waiting') => ({ login, state })
+  const LONG = 'gadget-room-night-shift-reviewer'
+  it.each([
+    ['no reviewers', []],
+    ['ola-k approved', [reviewer('ola-k', 'approved')]],
+    ['ola-k asks for changes', [reviewer('ola-k', 'changes-requested')]],
+    ['waiting for widget-team', [reviewer('widget-team', 'waiting'), reviewer('ola-k', 'commented')]],
+    ['waiting for 2 reviews', [reviewer('widget-team', 'waiting'), reviewer('ola-k', 'waiting')]],
+    ['ola-k commented', [reviewer('ola-k', 'commented')]],
+    ['2 approved', [reviewer('ola-k', 'approved'), reviewer('sam-w', 'approved')]],
+    ['1 of 2 approved', [reviewer('widget-team', 'waiting'), reviewer('sam-w', 'approved')]],
+    ['1 asks for changes', [reviewer('sam-w', 'changes-requested'), reviewer('ola-k', 'approved')]],
+    ['2 ask for changes', [reviewer('sam-w', 'changes-requested'), reviewer('ola-k', 'changes-requested')]],
+    // A long nickname would hide the verdict on the card's one line.
+    ['1 approved', [reviewer(LONG, 'approved')]],
+    ['waiting for 1 review', [reviewer(LONG, 'waiting')]],
+  ])('says %s', (words, reviewers) => { expect(reviewWords(reviewers)).toBe(words) })
+})
 
 describe('merge card model', () => {
   it('counts checks and tolerates a state with none', () => {
