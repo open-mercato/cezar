@@ -502,13 +502,15 @@ export const MESSAGE_TEXT_MAX = 100_000
  *  typed message and the comments (a failed send drops neither). */
 export function messageWithReview(text: string, comments: readonly ReviewComment[]): string {
   const message = withDiffComments(text, comments)
-  if (message.length > MESSAGE_TEXT_MAX) {
-    const noun = comments.every(isLineComment) ? 'diff comment' : 'comment'
-    throw new Error(
-      `Too long with the ${comments.length === 1 ? noun : `${comments.length} ${noun}s`} attached — shorten the message or remove some comments.`,
-    )
-  }
+  if (message.length > MESSAGE_TEXT_MAX) throw new Error(tooLongMessage(comments, 'message'))
   return message
+}
+
+/** The refusal's wording: with no comments attached the message itself is the culprit (telemetry fd31e4ea). */
+export function tooLongMessage(comments: readonly ReviewComment[], what: 'message' | 'notes'): string {
+  if (comments.length === 0) return `Too long — shorten the ${what}.`
+  const noun = comments.every(isLineComment) ? 'diff comment' : 'comment'
+  return `Too long with the ${comments.length === 1 ? noun : `${comments.length} ${noun}s`} attached — shorten the ${what} or remove some comments.`
 }
 
 function newId(): string {

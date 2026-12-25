@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { antigravityVariantOf, closestAntigravityEffort, isAntigravityModel, resolveAntigravityEffort } from './antigravity-effort.ts';
+import { antigravityVariantOf, closestAntigravityEffort, isAntigravityModel, reconcileAntigravityModel, resolveAntigravityEffort } from './antigravity-effort.ts';
 
 // `agy models` ids, as listed live (account-specific; never hardcoded in the mapper).
 const models = [
@@ -83,5 +83,25 @@ describe('closestAntigravityEffort (a limit fallback onto antigravity)', () => {
     expect(isAntigravityModel('gemini-4-neon', listed)).toBe(true);
     expect(isAntigravityModel('gemini-4-neon-low', listed)).toBe(true);
     expect(isAntigravityModel('opus', listed)).toBe(false);
+  });
+});
+
+describe('reconcileAntigravityModel (f2a5036b)', () => {
+  const options = [
+    { id: 'gemini-neon-high', label: 'Gemini Neon (High)', description: '' },
+    { id: 'gemini-carbon-medium', label: 'Gemini Carbon (Medium)', description: '' },
+  ];
+  it('maps a stale display name or id to the listed id', () => {
+    expect(reconcileAntigravityModel('Gemini 4 Neon (High)', options)).toMatchObject({ model: 'gemini-neon-high' });
+    expect(reconcileAntigravityModel('gemini-4-neon-high', options)).toMatchObject({ model: 'gemini-neon-high' });
+    expect(reconcileAntigravityModel('Gemini Carbon (Medium)', options)).toMatchObject({ model: 'gemini-carbon-medium' });
+  });
+  it('keeps a listed id untouched, with no note', () => {
+    expect(reconcileAntigravityModel('gemini-neon-high', options)).toEqual({ model: 'gemini-neon-high' });
+  });
+  it('drops a name the known list lacks, but passes it through when there is no list', () => {
+    expect(reconcileAntigravityModel('Gemini 9 Boron (High)', options).model).toBeUndefined();
+    expect(reconcileAntigravityModel('Gemini 4 Neon (High)', undefined)).toEqual({ model: 'Gemini 4 Neon (High)' });
+    expect(reconcileAntigravityModel(undefined, options)).toEqual({});
   });
 });
