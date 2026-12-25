@@ -19,6 +19,7 @@ vi.mock('@/api/managers', () => ({
   sendManagerMessage: api.send,
   refreshManagerChat: () => Promise.resolve(),
   useManagers: () => ({ data: { managers: [] } }),
+  useWorkingResync: () => {},
 }))
 
 const scroll = vi.hoisted(() => ({ within: vi.fn() }))
