@@ -579,8 +579,8 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
       const manager = deps.managerStore.get(entry.workspace.id);
       if (!manager) return c.json(MANAGER_NOT_FOUND, 404);
       const at = iso();
-      const question = questionSummary(entry.decision.question ?? entry.title);
-      const text = `I am changing my answer to “${question}”: ${input.text}`;
+      const question = entry.decision.question ?? entry.title;
+      const text = `I am changing my answer to “${questionSummary(question)}”: ${input.text}`;
       const sent = await deps.sendGoalMessage?.(manager.id, entry.goal.id, text, undefined, [], false, manager.inactive !== undefined);
       const messageId = sentId(sent);
       if (!sent || (!('kind' in sent) && 'error' in sent)) deps.goalsStore.appendUserMessage(manager.id, entry.goal.id, text, at);

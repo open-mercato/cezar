@@ -20,6 +20,7 @@ import { ManagerProjectsContext, ManagerReferenceText } from '@/routes/manager/m
 import { optionAnswer } from '@/routes/now/now-attention-model'
 import { OptionChips } from '@/routes/now/option-chips'
 import { useNeedsYouActions } from '@/routes/now/use-needs-you-actions'
+import { QuestionDetails } from '@/routes/questions/question-states'
 import { SingleQuestionCard } from '@/routes/questions/questions-route'
 import { DONT_POST_ANSWER } from '@/routes/task-thread/dont-post-answer'
 
@@ -331,6 +332,7 @@ function FocusCard({ item, canLater }: { item: ForYouItem; canLater: boolean }) 
       <h2 data-slot="for-you-title" className="mt-1.5 text-lead leading-snug font-semibold wrap-anywhere text-foreground">
         <ManagerReferenceText text={item.title} origin={origin} />
       </h2>
+      {item.questionDetails ? <QuestionDetails className="mt-1.5"><ManagerReferenceText text={item.questionDetails} origin={origin} /></QuestionDetails> : null}
       {item.reopenedFrom ? (
         <p data-slot="for-you-reopened" className="mt-1.5 text-label text-violet">
           Reopened from history ·{' '}

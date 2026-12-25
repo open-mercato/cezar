@@ -294,12 +294,21 @@ describe('For you signals', () => {
       expect((await request(`/workspace/for-you/history/${actionId}/reopen`, { body: {} })).status).toBe(409);
     });
 
-    it('quotes a changed answer’s question in the chat without the details under it', async () => {
+    it('quotes a changed answer’s question in the chat without the details under it, and stores it whole', async () => {
+      const question = 'Which widget\ncolour?\n---\nBlue matches the sample page.';
       const line = forYouActionLine({ itemKey: 'question:colour', title: 'Pick a colour', workspace: { id: workspace, name: 'Shop' }, goal: { id: goal, title: 'Faster search' } }, 'ask',
-        { question: 'Which widget\ncolour?\n---\nBlue matches the sample page.', text: 'Red' }, new Date().toISOString());
+        { question, text: 'Red' }, new Date().toISOString());
       new ForYouActionLog().append(workspace, [line]);
       expect((await request(`/workspace/for-you/history/${line.id}/reopen`, { body: {} })).status).toBe(200);
-      expect((await request(`/workspace/for-you/history/${line.id}/change`, { body: { text: 'Blue' } })).status).toBe(200);
+      const changed = await request(`/workspace/for-you/history/${line.id}/change`, { body: { text: 'Blue' } });
+      expect(changed.status).toBe(200);
+      // Only the chat text is shortened: a second reopen still has the details to show.
+      const { actionId } = (await changed.json()) as ForYouHistoryActionResponse;
+      expect((await request(`/workspace/for-you/history/${actionId}/reopen`, { body: {} })).status).toBe(200);
+      const { entries } = (await (await request('/workspace/for-you/history')).json()) as ForYouHistoryResponse;
+      expect(entries.find((entry) => entry.id === actionId)?.decision.question).toBe(question);
+      expect(((await (await request('/workspace/for-you')).json()) as ForYouResponse).items.find((item) => item.key === `reopen:${actionId}`))
+        .toMatchObject({ title: 'Which widget colour?', questionDetails: 'Blue matches the sample page.' });
       await vi.waitFor(async () => expect((await goalMessages()).some((message) => message.kind === 'user'
         && message.text === 'I am changing my answer to “Which widget colour?”: Blue')).toBe(true));
     });

@@ -88,7 +88,9 @@ describe('buildForYou', () => {
       id: 'h1', at: since, itemKey: 'question:q', kind: 'ask', title: 'Pick a colour', workspace: ws, reopened: true, outcomes: [],
       decision: { question: 'Which widget\ncolour?\n---\nBlue matches the sample page.', text: 'Red' }, change: { changeable: true },
     }] as unknown as Parameters<typeof buildForYou>[0]['history'];
-    expect(buildForYou({ attention: { items: [] }, goals: [], managers: [ws], since, history }).items.map((entry) => entry.title)).toEqual(['Which widget colour?']);
+    expect(buildForYou({ attention: { items: [] }, goals: [], managers: [ws], since, history }).items).toEqual([
+      expect.objectContaining({ title: 'Which widget colour?', questionDetails: 'Blue matches the sample page.' }),
+    ]);
   });
 
   it('splits the briefing per workspace, listing a workspace with nothing for the user too', () => {

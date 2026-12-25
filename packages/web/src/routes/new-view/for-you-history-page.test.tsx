@@ -102,10 +102,13 @@ describe('ForYouHistoryPage', () => {
     expect(within(sections[1]!).getByRole('button')?.textContent).toContain('Back in For you')
   })
 
-  it('shows an answered question without the details under it', () => {
+  it('shows an answered question alone, its details behind a closed toggle', () => {
     state.entries = [{ ...answer, decision: { ...answer.decision, question: 'When should the\nfirst email go out?\n---\nThe sample list has ten readers.' } }]
     view('/w/for-you/history#act_answer')
     expect(document.querySelector('[data-slot="for-you-receipt-answer"] > p')?.textContent).toBe('When should the first email go out?')
+    const details = document.querySelector<HTMLDetailsElement>('[data-slot="for-you-receipt-answer"] [data-slot="ask-details"]')!
+    expect(details.open).toBe(false)
+    expect(details.querySelector('p')?.textContent).toBe('The sample list has ten readers.')
   })
 
   it('opens a receipt with the exact review: state, body, posted and unticked comments, and the honest next step', () => {

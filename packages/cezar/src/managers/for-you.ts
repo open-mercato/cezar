@@ -9,6 +9,7 @@ import {
   parseQuestionKey,
   questionSummary,
   reviewDraftPreview,
+  splitQuestionText,
   type AttentionItem,
   type AttentionResponse,
   type ForYouHistoryEntry,
@@ -182,6 +183,7 @@ export function buildForYou(input: ForYouInput): ForYouResponse {
       continue;
     }
     if (entry.kind !== 'ask') continue;
+    const { details } = splitQuestionText(entry.decision.question ?? entry.title);
     items.push({
       key: `reopen:${entry.id}`,
       kind: 'ask',
@@ -192,6 +194,7 @@ export function buildForYou(input: ForYouInput): ForYouResponse {
       ...(entry.source ? { source: entry.source } : {}),
       reopenedFrom,
       options: entry.decision.options ?? [],
+      ...(details ? { questionDetails: details } : {}),
     });
   }
 
