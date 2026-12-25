@@ -262,6 +262,19 @@ const pendingReview = (id: string) => ({
 }) as unknown as Decision
 
 describe('the review dock from the goal queue', () => {
+  it('reserves the review people row while the merge-state read is pending', () => {
+    const review = pendingReview('review-people-loading')
+    if (review.kind !== 'assistant' || !review.ask?.preview) throw new Error('Expected review drafts')
+    const { client } = renderLine({
+      ...review,
+      ask: { ...review.ask, preview: { ...review.ask.preview, report: `${DESIGN_PROJECT}/review-guide` } },
+    })
+
+    expect(client.getQueryState(['merge-card-state', DESIGN_PROJECT, 42])).toMatchObject({ status: 'pending', fetchStatus: 'fetching' })
+    expect(card().querySelector('[data-slot="goal-review-people"]')).not.toBeNull()
+    expect(screen.queryByRole('button', { name: /People and labels/ })).toBeNull()
+  })
+
   it.each([
     { repo: 'another/widgets', same: false },
     { repo: 'Example/Widgets', same: true },

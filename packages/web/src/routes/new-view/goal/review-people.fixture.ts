@@ -1,4 +1,4 @@
-import type { GithubPrMergeStateResponse } from '@open-mercato/cezar-contract'
+import type { GithubPrMergeStateResponse } from '@open-mercato/cezar-api-client'
 
 export function reviewPeopleFixture(number: number, url: string): GithubPrMergeStateResponse {
   return {
