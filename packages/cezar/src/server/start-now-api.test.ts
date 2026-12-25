@@ -51,9 +51,20 @@ describe('POST /runs/:id/start-now', () => {
     expect(asked).toEqual([id]);
   });
 
+  it('answers started for a run that already started (double click)', async () => {
+    outcome = 'not-queued';
+    const id = queued();
+    store.updateRun(id, { status: 'running' });
+    const res = await post(id);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ started: true });
+  });
+
   it('409s a run that is not queued', async () => {
     outcome = 'not-queued';
-    const res = await post(queued());
+    const id = queued();
+    store.updateRun(id, { status: 'cancelled' });
+    const res = await post(id);
     expect(res.status).toBe(409);
     expect(await res.json()).toEqual({ error: 'run is not queued' });
   });
