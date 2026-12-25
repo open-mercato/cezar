@@ -166,6 +166,24 @@ describe('the memory guard figure for a process tree', () => {
     usage.unregisterRunProcess('a');
   });
 
+  it('reads a large tree a few processes at a time', async () => {
+    const { usage, sample } = await sampledTree();
+    const readNow = fsRead.getMockImplementation()!;
+    let open = 0;
+    let mostOpen = 0;
+    fsRead.mockImplementation(async (path: string) => {
+      open += 1;
+      mostOpen = Math.max(mostOpen, open);
+      await Promise.resolve();
+      open -= 1;
+      return readNow(path);
+    });
+    expect(await usage.guardedTreeBytes('a', sample, 1500 * MIB)).toBe(1213 * MIB);
+    expect(smapsReads()).toBe(21);
+    expect(mostOpen).toBe(usage.PSS_READ_CONCURRENCY);
+    usage.unregisterRunProcess('a');
+  });
+
   it('shares one reading between overlapping checks', async () => {
     const { usage, sample } = await sampledTree();
     const both = await Promise.all([

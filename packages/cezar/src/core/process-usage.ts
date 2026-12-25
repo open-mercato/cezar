@@ -210,6 +210,9 @@ export function emitUsageForTest(snapshot: Record<string, ProcessUsage>): void {
 /** How long a PSS reading may stand in for a fresh one while the RSS sum has not grown past the limit. */
 export const PSS_REUSE_MS = 10_000;
 
+/** How many `smaps_rollup` files one tree reading holds open at once. */
+export const PSS_READ_CONCURRENCY = 16;
+
 /** The `Pss:` line of a `/proc/<pid>/smaps_rollup`, in KB; null when it has none. */
 export function parseSmapsRollupPssKb(text: string): number | null {
   const match = /^Pss:\s+(\d+)\s+kB/m.exec(text);
@@ -236,6 +239,7 @@ export async function guardedTreeBytes(runId: string, usage: ProcessUsage, limit
     const estimate = last.pssBytes + Math.max(0, usage.rssBytes - last.rssBytes);
     if (estimate <= limitBytes) return estimate;
   }
+  // `treePids` is the newest sample's tree; `usage` may be one tick older, which a threshold check can absorb.
   if (!entry.pssReading) {
     entry.pssReading = readTreePssBytes(entry.treePids).finally(() => {
       entry.pssReading = undefined;
@@ -250,21 +254,23 @@ export async function guardedTreeBytes(runId: string, usage: ProcessUsage, limit
 /** Summed PSS of `pids` (root first) in bytes; null when the root, or any process
  *  still running, cannot be read. A child that exited since the `ps` counts as 0. */
 async function readTreePssBytes(pids: number[]): Promise<number | null> {
-  const kbs = await Promise.all(
-    pids.map(async (pid, i) => {
-      try {
-        const kb = parseSmapsRollupPssKb(await readFile(`/proc/${pid}/smaps_rollup`, 'utf8'));
-        return kb ?? (i === 0 ? null : 0); // a zombie child reads empty
-      } catch (err) {
-        const code = (err as NodeJS.ErrnoException).code;
-        return i > 0 && (code === 'ENOENT' || code === 'ESRCH') ? 0 : null;
-      }
-    }),
-  );
+  const readKb = async (pid: number, isRoot: boolean): Promise<number | null> => {
+    try {
+      const kb = parseSmapsRollupPssKb(await readFile(`/proc/${pid}/smaps_rollup`, 'utf8'));
+      return kb ?? (isRoot ? null : 0); // a zombie child reads empty
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      return !isRoot && (code === 'ENOENT' || code === 'ESRCH') ? 0 : null;
+    }
+  };
   let totalKb = 0;
-  for (const kb of kbs) {
-    if (kb === null) return null;
-    totalKb += kb;
+  for (let i = 0; i < pids.length; i += PSS_READ_CONCURRENCY) {
+    const batch = pids.slice(i, i + PSS_READ_CONCURRENCY);
+    const kbs = await Promise.all(batch.map((pid, j) => readKb(pid, i + j === 0)));
+    for (const kb of kbs) {
+      if (kb === null) return null;
+      totalKb += kb;
+    }
   }
   return totalKb * 1024;
 }
