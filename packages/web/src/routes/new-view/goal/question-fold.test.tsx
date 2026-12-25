@@ -529,22 +529,7 @@ describe('Next on a posted review slides only the card it brings (item-f1ed48)',
     expect(goalReceipt).toHaveBeenLastCalledWith(expect.anything(), 'ws', 'g1', 'r2', expect.objectContaining({ operation: 'submit' }))
   })
 
-  it('picker jumps focus the new counter and pause actions on review and merge cards', async () => {
-    const review = pendingReview('review-drafts')
-    if (review.kind !== 'assistant' || !review.ask?.preview) throw new Error('Expected review drafts')
-    const items: Decision[] = [
-      review,
-      {
-        ...review, id: 'review-with-comment', ask: {
-          ...review.ask, questions: [{ header: 'Publish', question: 'Approve the widget examples?', options: [{ label: 'Post selected' }] }],
-          preview: { ...review.ask.preview, items: [{ id: 'example', body: 'Add a sample widget.' }] },
-        },
-      },
-      {
-        id: 'merge-guide', kind: 'action', seq: 3, at: '2026-12-04T08:03:00Z', status: 'pending', reason: 'Checks passed.',
-        action: { type: 'merge-pr', number: 43, projectId: 'fixture', title: 'Update the widget guide', method: 'squash' },
-      },
-    ]
+  function renderPickerQueue(items: Decision[]) {
     const stack = stackEntries(items)
     const onDecide = vi.fn(async () => {})
     function Queue() {
@@ -566,7 +551,7 @@ describe('Next on a posted review slides only the card it brings (item-f1ed48)',
         </MemoryRouter>
       </QueryClientProvider>,
     )
-    const counter = () => screen.getByRole('button', { name: 'All 3 waiting cards' })
+    const counter = () => screen.getByRole('button', { name: `All ${items.length} waiting cards` })
     const jump = async (label: RegExp) => {
       fireEvent.click(counter())
       const row = within(screen.getByRole('dialog', { name: 'Waiting cards' })).getByRole('button', { name: label })
@@ -574,6 +559,25 @@ describe('Next on a posted review slides only the card it brings (item-f1ed48)',
       fireEvent.click(row)
       await act(async () => { vi.advanceTimersByTime(0) })
     }
+    return { counter, jump, onDecide }
+  }
+
+  it('picker jumps focus the new counter and pause actions on review and merge cards', async () => {
+    const review = pendingReview('review-drafts')
+    if (review.kind !== 'assistant' || !review.ask?.preview) throw new Error('Expected review drafts')
+    const { counter, jump, onDecide } = renderPickerQueue([
+      review,
+      {
+        ...review, id: 'review-with-comment', ask: {
+          ...review.ask, questions: [{ header: 'Publish', question: 'Approve the widget examples?', options: [{ label: 'Post selected' }] }],
+          preview: { ...review.ask.preview, items: [{ id: 'example', body: 'Add a sample widget.' }] },
+        },
+      },
+      {
+        id: 'merge-guide', kind: 'action', seq: 3, at: '2026-12-04T08:03:00Z', status: 'pending', reason: 'Checks passed.',
+        action: { type: 'merge-pr', number: 43, projectId: 'fixture', title: 'Update the widget guide', method: 'squash' },
+      },
+    ])
     const first = counter()
     await jump(/Approve the widget guide/)
     expect(counter()).toBe(first)
@@ -612,6 +616,27 @@ describe('Next on a posted review slides only the card it brings (item-f1ed48)',
     expect(counter().textContent).toBe('1 of 3')
     expect(document.activeElement).toBe(counter())
     expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Approve, no comments' }).disabled).toBe(true)
+  })
+
+  it('picker jumps pause the review state buttons for 500 ms', async () => {
+    const { jump } = renderPickerQueue([posted('review-posted'), pendingReview('review-pending')])
+    await jump(/Approve the widget guide/)
+    const group = screen.getByRole('radiogroup', { name: 'Review state' })
+    const approve = within(group).getByRole('radio', { name: 'Approve' })
+    const comment = within(group).getByRole('radio', { name: 'Comment' })
+    const requestChanges = within(group).getByRole('radio', { name: 'Request changes' })
+    for (const button of within(group).getAllByRole<HTMLButtonElement>('radio')) expect(button.disabled).toBe(true)
+    fireEvent.click(comment)
+    fireEvent.click(requestChanges)
+    fireEvent.keyDown(group, { key: 'ArrowRight' })
+    expect(approve.getAttribute('aria-checked')).toBe('true')
+
+    await act(async () => { vi.advanceTimersByTime(500) })
+    for (const button of within(group).getAllByRole<HTMLButtonElement>('radio')) expect(button.disabled).toBe(false)
+    fireEvent.click(comment)
+    expect(comment.getAttribute('aria-checked')).toBe('true')
+    fireEvent.keyDown(group, { key: 'ArrowRight' })
+    expect(approve.getAttribute('aria-checked')).toBe('true')
   })
 
   it('ignores a second tap on Merge or Don’t merge when the next card is a merge proposal', async () => {

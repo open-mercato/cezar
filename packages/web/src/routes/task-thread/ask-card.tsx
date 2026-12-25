@@ -1289,7 +1289,9 @@ function PublishActions({ review, phone, reviewState, state, onState, keptCount,
   const hintId = useId()
   const [moreOpen, setMoreOpen] = useState(false)
   const compactActions = useNewViewPhone() || phone
+  const stateDisabled = disabled || publicationPaused
   const move = (delta: number) => {
+    if (stateDisabled) return
     const index = REVIEW_STATES.findIndex((entry) => entry.value === state)
     const next = REVIEW_STATES[(index + delta + REVIEW_STATES.length) % REVIEW_STATES.length]!
     onState(next.value)
@@ -1404,7 +1406,7 @@ function PublishActions({ review, phone, reviewState, state, onState, keptCount,
                   aria-checked={checked}
                   tabIndex={checked ? 0 : -1}
                   data-state={entry.value}
-                  disabled={disabled}
+                  disabled={stateDisabled}
                   onClick={() => onState(entry.value)}
                   className={cn(
                     'shrink-0 rounded-md px-3 py-1 text-label font-medium whitespace-nowrap outline-none transition-colors motion-reduce:transition-none focus-visible:ring-[3px] focus-visible:ring-ring/50 pointer-coarse:min-h-11 max-md:flex-1 max-md:px-2',
