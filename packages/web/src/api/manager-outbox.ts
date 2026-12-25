@@ -136,10 +136,6 @@ export function dismissOutboxMessage(threadKey: string, clientId: string): void 
   reconcileOutboxMessage(threadKey, clientId)
 }
 
-export function getThreadOutbox(threadKey: string): readonly OutboxEntry[] {
-  return byThread.get(threadKey) ?? EMPTY
-}
-
 export function useThreadOutbox(threadKey: string): readonly OutboxEntry[] {
   return useSyncExternalStore(
     (onStoreChange) => {

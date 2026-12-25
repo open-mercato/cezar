@@ -63,12 +63,6 @@ export interface SortModelDeps {
   env?: NodeJS.ProcessEnv;
 }
 
-/** The workspace that sees the most: its settings are read first when ordering manager accounts. */
-export function leadManager(managers: readonly Manager[]): Manager | undefined {
-  const reach = (m: Manager) => (m.projects === 'all' ? Number.POSITIVE_INFINITY : m.projects.length);
-  return [...managers].sort((a, b) => reach(b) - reach(a) || a.createdAt.localeCompare(b.createdAt))[0];
-}
-
 function orderedManagers(managers: readonly Manager[]): Manager[] {
   const reach = (m: Manager) => (m.projects === 'all' ? Number.POSITIVE_INFINITY : m.projects.length);
   return [...managers].sort((a, b) => reach(b) - reach(a) || a.createdAt.localeCompare(b.createdAt));
@@ -505,14 +499,5 @@ export async function createSortSession(
     usedAccount: () => currentAccount,
     failure: () => lastFailure,
     costUsd: () => Math.round(totalCostUsd * 10_000) / 10_000,
-  };
-}
-
-/** Backwards-compatible wrapper used by older callers/tests. */
-export function sortModel(managers: readonly Manager[], configRoot: string | undefined, env: NodeJS.ProcessEnv = process.env): AskModel {
-  let sessionPromise: Promise<SortModelSession> | undefined;
-  return async (system, user) => {
-    sessionPromise ??= createSortSession(managers, configRoot, { env });
-    return (await sessionPromise).ask(system, user);
   };
 }
