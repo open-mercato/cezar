@@ -104,13 +104,8 @@ import { getTeamSkillsCached, materializeSkillDir, refreshTeamSkills, waitForTea
 import { mentionsSkill, PROVISION_SKILL_DIRS, provisionSkills, skillClosure } from '../skills-provision.ts';
 import { seedAgentConfigLocalLayer } from '../agent-config/seed.ts';
 import { readAgentModelProvider, readAgentModelSettings } from '../agent-config/models.ts';
-<<<<<<< HEAD
-import { antigravityModelIds, closestAntigravityEffort, resolveAntigravityEffort } from '../core/antigravity-effort.ts';
-import { loadConfig, type CezConfig } from '../config.ts';
-=======
 import { antigravityModelIds, antigravityModelOptions, closestAntigravityEffort, reconcileAntigravityModel, resolveAntigravityEffort } from '../core/antigravity-effort.ts';
-import { loadConfig, resolveTaskFinish, type CezConfig } from '../config.ts';
->>>>>>> 67456ec (fix(antigravity): only pass a model name agy still lists (#3139))
+import { loadConfig, type CezConfig } from '../config.ts';
 import { bypassPermissionsBlocked } from '../bypass-permissions.ts';
 import { isLifecycleConfigTracked } from '../worktree-lifecycle/config.ts';
 import { generateCommitMessage } from './commit-message.ts';
