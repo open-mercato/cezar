@@ -10,7 +10,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { createUsageStore, type UsageStore } from './events'
 import { managerKeys } from './managers'
-import { goalQueryKeys } from './goals'
+import { goalQueryKeys, useGoalMessages } from './goals'
+import { resetManagerStreams } from './manager-streams'
+import { assistantMessage, managerFixture, userMessage } from '@/routes/manager/manager-fixtures'
 import { connectionStatus } from './connection-status'
 import { GlobalEventsProvider, POLL_WHILE_DOWN_MS, PROBE_DELAY_MS, PROBE_WHILE_DOWN_MS, RECONCILE_TIMEOUT_MS, RETURN_SILENCE_MS, useGlobalEvents, useRunUsage, useUsage } from './global-events'
 import { setApiScope, WORKSPACE_RUN_EVENT_OMITTED_KEYS } from '@open-mercato/cezar-api-client'
@@ -1494,6 +1496,79 @@ describe('useGlobalEvents — project scoping (multi-project spec, step 3.1)', (
       queryKey: ['project-a', 'runs'],
       refetchType: 'active',
     })
+  })
+})
+
+describe('a goal thread whose turn ended', () => {
+  const thinking = assistantMessage(2, { text: '', streaming: true })
+  const reply = assistantMessage(2, { text: 'All set.', streaming: false })
+  let served: unknown[]
+  let reads: number
+
+  beforeEach(() => {
+    resetManagerStreams()
+    served = [userMessage(1), thinking]
+    reads = 0
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      if (!String(input instanceof Request ? input.url : input).includes('/goals/g1/messages')) return new Promise<Response>(() => {})
+      reads += 1
+      return json({ messages: served, hasMore: false })
+    }))
+  })
+  afterEach(() => { vi.useRealTimers() })
+
+  async function openThread() {
+    const view = renderHook(() => {
+      useGlobalEvents(usage)
+      return useGoalMessages('w1', 'g1').data?.messages.at(-1)
+    }, { wrapper })
+    const source = FakeEventSource.last
+    act(() => source.open())
+    await waitFor(() => expect(view.result.current).toMatchObject({ streaming: true }))
+    return { view, source }
+  }
+
+  it('settles from the end-of-turn event, without a read', async () => {
+    const { view, source } = await openThread()
+    act(() => source.emit('manager-message', JSON.stringify({ managerId: 'w1', goalId: 'g1', message: reply })))
+    await waitFor(() => expect(view.result.current).toMatchObject({ text: 'All set.', streaming: false }))
+    expect(reads).toBe(1)
+  })
+
+  it('settles after a reconnect when the event was missed', async () => {
+    const { view, source } = await openThread()
+    served = [userMessage(1), reply]
+    act(() => { source.drop(); source.open() })
+    await waitFor(() => expect(view.result.current).toMatchObject({ text: 'All set.', streaming: false }))
+  })
+
+  it('settles when a hidden tab becomes visible again', async () => {
+    const { view } = await openThread()
+    setVisibility('hidden')
+    served = [userMessage(1), reply]
+    setVisibility('visible')
+    await waitFor(() => expect(view.result.current).toMatchObject({ text: 'All set.', streaming: false }))
+  })
+
+  it('settles when its turn ends while the workspace works on another goal', async () => {
+    const { view, source } = await openThread()
+    client.setQueryData(managerKeys.list, { managers: [managerFixture({ id: 'w1', status: 'working', workingGoalIds: ['g1', 'g2'] })] })
+    client.setQueryData(goalQueryKeys.messages('w1', 'g2'), { messages: [], hasMore: false })
+    served = [userMessage(1), reply]
+    act(() => source.emit('manager-change', JSON.stringify({ id: 'w1', manager: managerFixture({ id: 'w1', status: 'working', workingGoalIds: ['g2'] }) })))
+    await waitFor(() => expect(view.result.current).toMatchObject({ streaming: false }))
+    expect(client.getQueryState(goalQueryKeys.messages('w1', 'g2'))?.isInvalidated).toBe(false)
+  })
+
+  it('refocusing a window replaces a silent stream and leaves a live one alone', () => {
+    vi.useFakeTimers()
+    const { source } = mount()
+    source.open()
+    act(() => { window.dispatchEvent(new Event('focus')) })
+    expect(FakeEventSource.instances).toHaveLength(1)
+    vi.setSystemTime(Date.now() + RETURN_SILENCE_MS + 1)
+    act(() => { window.dispatchEvent(new Event('focus')) })
+    expect(FakeEventSource.instances).toHaveLength(2)
   })
 })
 

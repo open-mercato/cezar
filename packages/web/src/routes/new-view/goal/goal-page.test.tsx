@@ -6,6 +6,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { actionMessage, assistantMessage, managerFixture, userMessage } from '@/routes/manager/manager-fixtures'
 import { ApiError } from '@/api/client'
+import { goalQueryKeys } from '@/api/goals'
+import { resetManagerStreams } from '@/api/manager-streams'
+import { managerKeys, useManagers, WORKING_RESYNC_MS } from '@/api/managers'
 import { scrollWithin } from '@/lib/scroll-within'
 import { getApiScope, type ManagerSummary } from '@open-mercato/cezar-api-client'
 
@@ -29,6 +32,8 @@ const mocks = vi.hoisted(() => ({
   refetch: vi.fn(),
   skipped: [] as unknown[],
   messagesPending: false,
+  /** Read the chat through the real query instead of `messages`. */
+  liveMessages: false,
   refetchMessages: vi.fn(async () => ({})),
   routine: false,
   goalRoutine: false,
@@ -58,8 +63,10 @@ vi.mock('../new-view-shell', () => ({
   useInNewViewShell: () => true,
   NewViewPage: ({ title, subtitle, leading, actions, children, hideHeader }: { title?: ReactNode; subtitle?: ReactNode; leading?: ReactNode; actions?: ReactNode; children?: ReactNode; hideHeader?: boolean }) => <div>{hideHeader ? null : <><span data-slot="page-leading">{leading}</span><h1>{title}</h1>{subtitle}{actions}</>}{children}</div>,
 }))
-vi.mock('./goal-data', async (importOriginal) => ({
-  ...(await importOriginal<object>()),
+vi.mock('./goal-data', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./goal-data')>()
+  return {
+  ...actual,
   useGoalList: () => ({ goals: mocks.listGoals ?? [goal, otherGoal], available: true, loading: false, error: null }),
   useGoalDetail: () => mocks.detailPending ? { isPending: true, isError: false, error: null, isFetching: true, refetch: mocks.refetch, data: undefined } : ({
     isPending: false,
@@ -74,7 +81,7 @@ vi.mock('./goal-data', async (importOriginal) => ({
       tasks: mocks.tasks ?? tasks,
     },
   }),
-  useGoalMessages: () => ({
+  useGoalMessages: (...args: Parameters<typeof actual.useGoalMessages>) => mocks.liveMessages ? actual.useGoalMessages(...args) : ({
     data: mocks.messagesPending ? undefined : mocks.messages,
     isPending: mocks.messagesPending, isFetching: mocks.messagesPending, isFetchedAfterMount: !mocks.messagesPending,
     refetch: mocks.refetchMessages,
@@ -87,7 +94,8 @@ vi.mock('./goal-data', async (importOriginal) => ({
   useMoveGoalTask: () => ({ mutate: mocks.moveTask, isPending: false }),
   useMoveGoalToWorkspace: () => ({ mutate: mocks.moveToWorkspace, isPending: false }),
   undoMoveGoal: vi.fn(),
-}))
+  }
+})
 vi.mock('./goal-reply', () => ({
   // The real box is the task composer; a bare textarea is enough to hold a draft and its hint.
   GoalReplyBox: ({ composer, held, onSend }: { composer: ChatComposerBinding; held?: ReactNode; onSend: (text: string, attachments: never[]) => Promise<unknown> }) => (
@@ -1702,6 +1710,56 @@ describe('GoalPage your-messages navigator (item-131d7d)', () => {
     await waitFor(() => expect(box.querySelector('[data-message-id="m6"]')).toBeTruthy())
     expect(box.scrollTop).toBe(3400)
     expect(pill()).toBeNull()
+  })
+})
+
+describe('GoalPage — a turn whose end-of-turn events were missed', () => {
+  beforeEach(() => {
+    resetManagerStreams()
+    mocks.liveMessages = true
+    mocks.tasks = []
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+    mocks.liveMessages = false
+    mocks.tasks = null
+  })
+
+  it('shows the reply and stops working on the next resync, from the chat and the manager list', async () => {
+    vi.useFakeTimers()
+    const working = managerFixture({ id: 'ws', status: 'working', workingGoalIds: ['g1'] })
+    const settled = { messages: [userMessage(1, 'Sample request'), assistantMessage(2, { text: 'All set.' })], hasMore: false }
+    const reads: string[] = []
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+      const path = new URL(input instanceof Request ? input.url : String(input), 'http://localhost').pathname
+      const body = path.endsWith('/workspace/managers') ? { managers: [managerFixture({ id: 'ws' })] }
+        : path.endsWith('/goals/g1/messages') ? settled : undefined
+      if (!body) return new Promise<Response>(() => {})
+      reads.push(path.split('/').at(-1)!)
+      return Promise.resolve(new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' } }))
+    }))
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
+    client.setQueryData(managerKeys.list, { managers: [working] })
+    client.setQueryData(goalQueryKeys.messages('ws', 'g1'), {
+      messages: [userMessage(1, 'Sample request'), assistantMessage(2, { text: '', streaming: true })], hasMore: false,
+    })
+    const Page = () => <GoalPage manager={useManagers().data!.managers[0]!} goalId="g1" back={{ to: '/ws/ws', label: 'Back' }} />
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter initialEntries={['/ws/ws/goals/g1']}>
+          <Routes><Route path="/ws/:workspaceId/goals/:goalId" element={<Page />} /></Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    expect(document.querySelector('[data-slot="goal-working-footer"]')).toBeTruthy()
+    expect(reads).toEqual([])
+
+    await act(() => vi.advanceTimersByTimeAsync(WORKING_RESYNC_MS + 100))
+    expect(reads.sort()).toEqual(['managers', 'messages'])
+    expect(screen.getByText('All set.')).toBeTruthy()
+    // Both the streaming row and the stale `workingGoalIds` would keep this line up.
+    expect(document.querySelector('[data-slot="goal-working-footer"]')).toBeNull()
   })
 })
 

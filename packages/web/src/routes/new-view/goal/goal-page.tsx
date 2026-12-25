@@ -5,7 +5,7 @@ import { Link, useLocation, useNavigate, useParams } from 'react-router'
 
 import { ApiError } from '@/api/client'
 import { goalQueryKeys, useGoals } from '@/api/goals'
-import { managerKeys, sendManagerMessage } from '@/api/managers'
+import { managerKeys, sendManagerMessage, useWorkingResync } from '@/api/managers'
 import { inlineReferenceText } from '@/lib/managers'
 import {
   beginOutboxSend,
@@ -612,6 +612,9 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
   // Read beside the goal, not after it: the chat and its open card need no goal detail (item-845533).
   const messages = useGoalMessages(manager.id, goalId, true)
   const goalMessages = useMemo(() => messages.data ?? [], [messages.data])
+  const managerOnGoal = Boolean(manager.workingGoalIds?.includes(goalId))
+    || goalMessages.some((message) => message.kind === 'assistant' && message.streaming)
+  useWorkingResync(manager.id, managerOnGoal, goalId)
   const send = useSendGoalMessage(manager.id, goalId)
   const activity = useManagerActivityActions()
   // A 409 says the manager is inactive even when the cached summary has not caught up yet.
@@ -1002,10 +1005,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
   const done = goal.status === 'done'
   const queuedTasks = tasks.filter((task) => task.taskState === 'queued')
   const runningTaskCount = activeTasks.length + queuedTasks.length
-  const managerWorkingOnGoal = !done && (
-    Boolean(manager.workingGoalIds?.includes(goalId))
-    || goalMessages.some((message) => message.kind === 'assistant' && message.streaming)
-  )
+  const managerWorkingOnGoal = !done && managerOnGoal
   // Only a follow-up to a card already in the chat: the line reads quietly, not as more work starting.
   const managerFollowUp = managerWorkingOnGoal && Boolean(manager.followUpGoalIds?.includes(goalId))
   const goalWorking = !done && (managerWorkingOnGoal || runningTaskCount > 0)
