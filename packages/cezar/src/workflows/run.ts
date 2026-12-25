@@ -104,7 +104,7 @@ import { getTeamSkillsCached, materializeSkillDir, refreshTeamSkills, waitForTea
 import { mentionsSkill, PROVISION_SKILL_DIRS, provisionSkills, skillClosure } from '../skills-provision.ts';
 import { seedAgentConfigLocalLayer } from '../agent-config/seed.ts';
 import { readAgentModelProvider, readAgentModelSettings } from '../agent-config/models.ts';
-import { antigravityModelIds, closestAntigravityEffort, resolveAntigravityEffort } from '../core/antigravity-effort.ts';
+import { antigravityModelIds, antigravityModelOptions, closestAntigravityEffort, reconcileAntigravityModel, resolveAntigravityEffort } from '../core/antigravity-effort.ts';
 import { loadConfig, type CezConfig } from '../config.ts';
 import { bypassPermissionsBlocked } from '../bypass-permissions.ts';
 import { isLifecycleConfigTracked } from '../worktree-lifecycle/config.ts';
@@ -10954,6 +10954,13 @@ export class RunManager {
       if ('error' in mapped) return `step "${step.id}": ${mapped.error}`;
       stepModel = mapped.model;
       emit({ type: 'note', stepId: step.id, message: mapped.note });
+    }
+    // agy refuses a model name it no longer lists (f2a5036b): pass only what its own list offers.
+    if (stepBackend === 'antigravity' && stepModel && !agentModelsLocked(this.repoRoot)) {
+      const reconciled = reconcileAntigravityModel(stepModel, await antigravityModelOptions());
+      if (state.cancelled) return 'cancelled';
+      stepModel = reconciled.model;
+      if (reconciled.note) emit({ type: 'note', stepId: step.id, message: reconciled.note });
     }
     try {
       const normalized = normalizeModelForBackend(
