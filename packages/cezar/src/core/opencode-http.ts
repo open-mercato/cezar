@@ -121,6 +121,7 @@ export function openOpencodeEventStream(
   opts: OpencodeEventStreamOptions,
 ): Promise<boolean> {
   return new Promise<boolean>((resolve) => {
+    let connected = false;
     let closed = false;
     const close = (): void => {
       if (closed) return;
@@ -138,10 +139,9 @@ export function openOpencodeEventStream(
       return;
     }
     req.once('error', () => {
-      // Before the response: never connected. After it: the stream is over.
-      if (closed) return;
-      resolve(false);
-      close();
+      // Before a 2xx response: never connected. After it: the stream is over.
+      if (connected) close();
+      else resolve(false);
     });
     req.once('response', (res: IncomingMessage) => {
       const status = res.statusCode ?? 0;
@@ -150,6 +150,7 @@ export function openOpencodeEventStream(
         resolve(false);
         return;
       }
+      connected = true;
       resolve(true);
       res.setEncoding('utf8');
       let buffer = '';
