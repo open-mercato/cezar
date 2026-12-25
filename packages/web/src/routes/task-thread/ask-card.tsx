@@ -24,6 +24,11 @@ import { Link, useActiveProjectId } from '@/lib/project-router'
 import { cn } from '@/lib/utils'
 import { PHONE_QUERY, useMediaQuery } from '@/lib/use-media-query'
 
+import { BoxPublishActions } from './review-box-actions'
+import { BoxPreview, BoxThreads } from './review-box-preview'
+import { BOX_FOOTER, useReviewBox } from './review-box'
+import { reviewPostLabel } from './review-state'
+import { ReviewStateGroup } from './review-state-group'
 import { DismissQuestionButton } from '@/routes/questions/dismiss-question-button'
 import { DismissingNote, QuestionDetails, QuietClosedAsk, StaleNote } from '@/routes/questions/question-states'
 
@@ -450,7 +455,10 @@ function AskFormBody({
   const preview = publish ? normalizeReviewPreview(ask.preview) : ask.preview
   const review = publish && preview?.kind === 'review'
   const dockedFooter = review ? publishFooterSlot : null
-  const placeFooter = (footer: ReactNode) => dockedFooter ? createPortal(footer, dockedFooter) : footer
+  // The goal's review box shows the title itself and keeps the actions in its own footer, or none while locked.
+  const reviewBox = useReviewBox()
+  const box = review ? reviewBox : null
+  const placeFooter = (footer: ReactNode) => dockedFooter ? createPortal(footer, dockedFooter) : box ? null : footer
   // The shared rule the poster applies (`reviewDraftPreview`): a recommendation makes these drafts a review.
   const reviewState = publish && (review || isReviewPreview(preview))
   // One-tap only when there is a single single-select question; every other
@@ -643,7 +651,7 @@ function AskFormBody({
               aria-pressed={shown}
               data-slot="ask-preview-version"
               onClick={() => setViewing(index === current ? undefined : index)}
-              className={cn('rounded px-1 py-px font-medium outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 pointer-coarse:min-h-11', shown ? 'bg-muted text-foreground' : 'hover:text-foreground')}
+              className={cn('rounded px-1 py-px font-medium outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 pointer-coarse:min-h-11', box && 'min-h-8 min-w-8 max-md:min-h-11 max-md:min-w-11 pointer-coarse:min-w-11', shown ? 'bg-muted text-foreground' : 'hover:text-foreground')}
             >
               v{index + 1}
             </button>
@@ -661,11 +669,12 @@ function AskFormBody({
   const status = statusState ? (
     <RevisionStatus state={statusState} error={reviseError} count={statusState === 'revising' ? beingRevised?.size ?? 0 : changes?.size ?? 0} />
   ) : null
+  const Preview = box ? BoxPreview : AskPreview
   const previewBlock = older
-    ? <AskPreview preview={older} kept={new Set(previewItemIds(older))} onToggle={() => {}} disabled header={versionSwitch} fold={fold} />
+    ? <Preview preview={older} kept={new Set(previewItemIds(older))} onToggle={() => {}} disabled header={versionSwitch} fold={fold} />
     : preview
       ? (
-        <AskPreview
+        <Preview
           key={reviseRound}
           preview={preview}
           kept={kept}
@@ -677,7 +686,7 @@ function AskFormBody({
           fold={fold}
           header={versionSwitch}
           revisions={review && !older ? { revising: beingRevised, previous: changes } : undefined}
-          earlierThreads={review ? (
+          earlierThreads={box ? <BoxThreads earlier={earlier} startOpen={itemIds.length === 0} disabled={delivery.isPending || blocked || publicationPaused} /> : review ? (
             <section aria-label="Earlier review threads" className="flex min-w-0 flex-col gap-2">
               <ReviewThreadsStatus loading={earlier.loading} reason={earlier.reason} />
               {earlier.threads.length > 0 ? (
@@ -740,29 +749,26 @@ function AskFormBody({
   const declineText = questions[0] ? `${questions[0].header}: ${DONT_POST_ANSWER}` : undefined
   const resend = refusedText && (refusedText === postText || refusedText === declineText)
     ? () => submitPublication(refusedText) : undefined
-  const fixed = publish && preview && !reviewRefusal ? (
-    <PublishActions
-      review={review}
-      phone={phone}
-      reviewState={reviewState}
-      state={state}
-      onState={setState}
-      keptCount={kept.size}
-      body={review ? reviewBody && bodyKept : Boolean(preview.body?.trim())}
-      total={itemIds.length}
-      threadCount={earlier.selected.length}
-      disabled={posting || (!(reviewSubmit && (review || reviewState)) && (delivery.isPending || blocked)) || Boolean(older)}
-      posting={posting}
-      publicationPaused={publicationPaused}
-      onPost={() => submitPublication(postText)}
-      onDecline={() => submitPublication(declineText)}
-      onRereview={review ? () => sendRereview() : undefined}
-      onReviseStale={review && staleDrafts?.items.length ? () => sendRereview(staleDrafts.items) : undefined}
-      rereviewBusy={rereviewSending || rereviewMark?.state === 'inflight'}
-      rereviewDisabled={rereviewSending || rereviewMark?.state === 'inflight' || Boolean(older)}
-      extra={extraActions}
-    />
-  ) : undefined
+  const actions = {
+    state,
+    onState: setState,
+    keptCount: kept.size,
+    body: review ? reviewBody && bodyKept : Boolean(preview?.body?.trim()),
+    threadCount: earlier.selected.length,
+    disabled: posting || (!(reviewSubmit && (review || reviewState)) && (delivery.isPending || blocked)) || Boolean(older),
+    posting,
+    publicationPaused,
+    onPost: () => submitPublication(postText),
+    onDecline: () => submitPublication(declineText),
+    onRereview: review ? () => sendRereview() : undefined,
+    onReviseStale: review && staleDrafts?.items.length ? () => sendRereview(staleDrafts.items) : undefined,
+    rereviewBusy: rereviewSending || rereviewMark?.state === 'inflight',
+    rereviewDisabled: rereviewSending || rereviewMark?.state === 'inflight' || Boolean(older),
+    extra: extraActions,
+  }
+  const fixed = !publish || !preview || reviewRefusal ? undefined
+    : box ? <BoxPublishActions preview={older ?? preview} commit={(older ?? preview).reviewHeadSha} {...actions} />
+      : <PublishActions review={review} phone={phone} reviewState={reviewState} total={itemIds.length} {...actions} />
 
   const answerOf = (index: number) => selections[index] ?? EMPTY_ANSWER
   const answered = (index: number) => isAnswered(answerOf(index))
@@ -893,7 +899,7 @@ function AskFormBody({
         </div>
       ) : null}
       <div className="flex flex-col gap-4">
-        {questions.map((question, index) => stepped && index !== step ? null : (
+        {box && questions[0] ? <BoxQuestion question={questions[0].question} title={box.title} /> : questions.map((question, index) => stepped && index !== step ? null : (
           <AskQuestionBlock
             key={question.id ?? index}
             question={question}
@@ -965,8 +971,8 @@ function AskFormBody({
       ) : null}
       {/* A publishing card: the question, then every draft, then its actions in a footer that stays
           in sight however long the drafts run. A phone answers any other card first, drafts folded under. */}
-      {publish ? <div className="mt-3">{previewBlock}</div> : null}
-      {review && !older && !reviewRefusal && earlier.selected.length > 0 ? (
+      {publish ? <div className={box ? undefined : 'mt-3'}>{previewBlock}</div> : null}
+      {review && !box && !older && !reviewRefusal && earlier.selected.length > 0 ? (
         <div className="mt-3"><SelectedReviewThreads threads={earlier.selected} /></div>
       ) : null}
       {publish ? placeFooter(
@@ -980,6 +986,7 @@ function AskFormBody({
             dockedFooter ? 'px-4' : 'mt-3',
             framed && 'sticky -bottom-2.5 z-20 bg-[color-mix(in_oklab,var(--info)_5%,var(--background))]',
             !framed && 'bg-card',
+            box && BOX_FOOTER,
           )}
         >
           {framed && status ? <div className="mb-2">{status}</div> : null}
@@ -988,7 +995,7 @@ function AskFormBody({
               <p data-slot="ask-review-stale-head" className="mb-1.5 text-label text-muted-foreground" title={`${(older ?? preview)?.reviewHeadSha} → ${liveHead}`}>
                 {staleReviewHeadLine((older ?? preview)?.reviewHeadSha, liveHead)}
               </p>
-            ) : (
+            ) : box ? null : (
               <p className="mb-1.5 text-label text-muted-foreground" title={(older ?? preview)?.reviewHeadSha}>Reviewed commit <code>{(older ?? preview)?.reviewHeadSha?.slice(0, 12)}</code></p>
             )
           ) : null}
@@ -1074,6 +1081,18 @@ function AskFormBody({
       ) : null}
     </div>
     </WithAskChips>
+  )
+}
+
+/** What the box's title leaves out: the details, and a question it cuts short or that a newer card reworded. */
+function BoxQuestion({ question, title }: { question: string; title: string }) {
+  const text = useContext(AskTextContext)
+  const { main, details } = splitQuestionText(question)
+  return (
+    <>
+      {main !== title || main.length > 90 ? <p data-slot="ask-question" className="text-body font-semibold wrap-anywhere whitespace-pre-wrap">{text.render(main)}</p> : null}
+      {details !== undefined ? <QuestionDetails>{text.render(details)}</QuestionDetails> : null}
+    </>
   )
 }
 
@@ -1256,12 +1275,6 @@ function QuestionExtras({ question, disabled, oneTap, answer, onChange, onSubmit
   )
 }
 
-const REVIEW_STATES: ReadonlyArray<{ value: QuestionReviewState; label: string }> = [
-  { value: 'comment', label: 'Comment' },
-  { value: 'approve', label: 'Approve' },
-  { value: 'request-changes', label: 'Request changes' },
-]
-
 function PublishActions({ review, phone, reviewState, state, onState, keptCount, body, total, threadCount, disabled, posting, publicationPaused, onPost, onDecline, onRereview, onReviseStale, rereviewBusy, rereviewDisabled, extra }: {
   review: boolean
   phone: boolean
@@ -1285,22 +1298,11 @@ function PublishActions({ review, phone, reviewState, state, onState, keptCount,
   rereviewDisabled?: boolean
   extra?: ReactNode
 }) {
-  const group = useRef<HTMLDivElement>(null)
   const hintId = useId()
   const [moreOpen, setMoreOpen] = useState(false)
   const compactActions = useNewViewPhone() || phone
   const stateDisabled = disabled || publicationPaused
-  const move = (delta: number) => {
-    if (stateDisabled) return
-    const index = REVIEW_STATES.findIndex((entry) => entry.value === state)
-    const next = REVIEW_STATES[(index + delta + REVIEW_STATES.length) % REVIEW_STATES.length]!
-    onState(next.value)
-    group.current?.querySelector<HTMLElement>(`[data-state="${next.value}"]`)?.focus()
-  }
   const postable = keptCount > 0 || body || (reviewState && state === 'approve')
-  const stateLabel = REVIEW_STATES.find((entry) => entry.value === state)!.label
-  const included = [body ? 'summary' : '', keptCount > 0 ? `${keptCount} ${keptCount === 1 ? 'comment' : 'comments'}` : ''].filter(Boolean).join(' and ')
-  const postLabel = included ? `${stateLabel} with ${included}` : state === 'approve' ? 'Approve, no comments' : stateLabel
   const primary = (
     <Button
       type="button"
@@ -1317,7 +1319,7 @@ function PublishActions({ review, phone, reviewState, state, onState, keptCount,
       )}
       onClick={onPost}
     >
-      {posting ? 'Posting…' : review ? `${postLabel}${threadCount ? ` · resolve ${threadCount} ${threadCount === 1 ? 'thread' : 'threads'}` : ''}` : 'Post selected'}
+      {posting ? 'Posting…' : review ? reviewPostLabel(state, keptCount, body, threadCount) : 'Post selected'}
     </Button>
   )
   const decline = (
@@ -1385,39 +1387,12 @@ function PublishActions({ review, phone, reviewState, state, onState, keptCount,
       {reviewState ? (
         <div className="flex min-w-0 max-w-full flex-wrap items-center gap-x-3 gap-y-1.5 max-md:flex-col max-md:items-stretch">
           {review ? <span aria-hidden="true" className="text-label text-muted-foreground">Review state</span> : null}
-          <div
-            ref={group}
-            role="radiogroup"
-            aria-label="Review state"
-            data-slot="ask-review-state"
-            className="flex w-fit max-w-full rounded-lg bg-muted p-0.5 max-md:w-full"
-            onKeyDown={(event) => {
-              if (event.key === 'ArrowRight' || event.key === 'ArrowDown') { event.preventDefault(); move(1) }
-              if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') { event.preventDefault(); move(-1) }
-            }}
-          >
-            {REVIEW_STATES.map((entry) => {
-              const checked = entry.value === state
-              return (
-                <button
-                  key={entry.value}
-                  type="button"
-                  role="radio"
-                  aria-checked={checked}
-                  tabIndex={checked ? 0 : -1}
-                  data-state={entry.value}
-                  disabled={stateDisabled}
-                  onClick={() => onState(entry.value)}
-                  className={cn(
-                    'shrink-0 rounded-md px-3 py-1 text-label font-medium whitespace-nowrap outline-none transition-colors motion-reduce:transition-none focus-visible:ring-[3px] focus-visible:ring-ring/50 pointer-coarse:min-h-11 max-md:flex-1 max-md:px-2',
-                    checked ? 'bg-card text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground',
-                  )}
-                >
-                  {entry.label}
-                </button>
-              )
-            })}
-          </div>
+          <ReviewStateGroup state={state} onState={onState} disabled={stateDisabled} className="flex w-fit max-w-full rounded-lg bg-muted p-0.5 max-md:w-full"
+            buttonClass={(_, checked) => cn(
+              'shrink-0 rounded-md px-3 py-1 text-label font-medium whitespace-nowrap outline-none transition-colors motion-reduce:transition-none focus-visible:ring-[3px] focus-visible:ring-ring/50 pointer-coarse:min-h-11 max-md:flex-1 max-md:px-2',
+              checked ? 'bg-card text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground',
+            )}
+            label={({ label }) => label} />
         </div>
       ) : null}
       {review ? (

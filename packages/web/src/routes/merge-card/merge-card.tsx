@@ -8,7 +8,7 @@ import { ChatMessageBody } from '@/components/chat/chat-message-body'
 import { ReferenceChip } from '@/components/reference-chip'
 import { useReferenceStatus, useReferenceStatusLookup } from '@/components/reference-status'
 import { Button } from '@/components/ui/button'
-import { Dialog, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Dialog, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
 import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { toast } from '@/components/ui/toaster'
@@ -237,11 +237,12 @@ function baseSentence(phase: MergePhase, live: GithubPrMergeState | undefined, m
 /** ‹ 2 of 5 ›: the stepper every card shares with an optional list at the count. */
 function Stepper({ position, total, onPrev, onNext, list, small = false, question }: { position: number; total: number; onPrev: () => void; onNext: () => void; list?: ReactNode; small?: boolean; question?: boolean | undefined }) {
   const count = <span className="font-mono text-label">{position} of {total}</span>
+  const arrow = question ? 'size-9 rounded-xl max-md:size-11 pointer-coarse:size-11' : undefined
   return (
-    <span data-slot="merge-card-stepper" className="inline-flex shrink-0 items-center">
-      <Button type="button" variant="ghost" size={small ? 'icon-xs' : 'icon-sm'} data-slot="question-prev" aria-label={question ? 'Previous question' : 'Previous card (←)'} title="Previous (←)" onClick={onPrev}><ChevronLeftIcon aria-hidden="true" /></Button>
+    <span data-slot="merge-card-stepper" className={cn('inline-flex shrink-0 items-center', question && 'rounded-xl bg-muted')}>
+      <Button type="button" variant="ghost" size={small ? 'icon-xs' : 'icon-sm'} data-slot="question-prev" aria-label={question ? 'Previous question' : 'Previous card (←)'} title="Previous (←)" className={cn(arrow, question && small && 'max-md:hidden')} onClick={onPrev}><ChevronLeftIcon aria-hidden="true" /></Button>
       {list ?? <span className="inline-flex min-w-[3.25rem] items-center justify-center text-soft-foreground">{count}</span>}
-      <Button type="button" variant="ghost" size={small ? 'icon-xs' : 'icon-sm'} data-slot="question-next" aria-label={question ? 'Next question' : 'Next card (→)'} title="Next (→)" onClick={onNext}><ChevronRightIcon aria-hidden="true" /></Button>
+      <Button type="button" variant="ghost" size={small ? 'icon-xs' : 'icon-sm'} data-slot="question-next" aria-label={question ? 'Next question' : 'Next card (→)'} title="Next (→)" className={cn(arrow, question && small && 'max-md:hidden')} onClick={onNext}><ChevronRightIcon aria-hidden="true" /></Button>
     </span>
   )
 }
@@ -289,56 +290,77 @@ function Dots({ stack, currentId, statusOf, onJump }: { stack: readonly StackEnt
 }
 
 /** "n of N ▾" opens the grouped list of waiting cards. */
-function QueueList({ stack, position, total, currentId, statusOf, onJump }: { stack: readonly StackEntry[]; position: number; total: number; currentId: string; statusOf: (entry: StackEntry) => StackStatus; onJump: (id: string) => void }) {
+function QueueList({ stack, position, total, currentId, statusOf, onJump, question }: { stack: readonly StackEntry[]; position: number; total: number; currentId: string; statusOf: (entry: StackEntry) => StackStatus; onJump: (id: string) => void; question?: boolean | undefined }) {
   const [open, setOpen] = useState(false)
   const list = useRef<HTMLDivElement>(null)
+  const phone = useMediaQuery(PHONE_QUERY)
   const rows = stack.map((entry) => ({ entry, status: statusOf(entry) }))
   const counts = Object.fromEntries(GROUPS.map((group) => [group.key, rows.filter((row) => row.status.group === group.key).length])) as Record<QueueGroup, number>
+  const trigger = (
+    <button type="button" data-slot="merge-card-queue" aria-label={`All ${stack.length} waiting cards`} className={cn('inline-flex h-7 items-center gap-0.5 rounded-md px-1.5 font-mono text-label text-foreground outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring max-md:min-h-11',
+      question && 'h-9 gap-1 rounded-xl px-2 font-sans font-semibold whitespace-nowrap tabular-nums hover:bg-foreground/8 pointer-coarse:min-h-11')}>
+      {position} of {total}<ChevronDownIcon aria-hidden="true" className="size-3 opacity-70" />
+    </button>
+  )
+  const focusCurrent = (event: Event) => {
+    // Open on the shown card, not at the top of fifty.
+    const current = list.current?.querySelector<HTMLElement>('[aria-current]')
+    if (!current) return
+    event.preventDefault()
+    current.focus({ preventScroll: true })
+    current.scrollIntoView?.({ block: 'center' })
+  }
+  const waiting = (
+    <>
+      <p className="shrink-0 border-b px-3 py-2.5 text-label text-muted-foreground">
+        {stack.length} waiting{stack.some((entry) => entry.kind === 'merge') ? <> · <b className="text-success-strong">{counts.ready}</b> ready · {counts['needs-you']} need you · {counts.waiting} waiting</> : null}
+      </p>
+      <div ref={list} data-slot="merge-card-queue-list" className="min-h-0 overflow-y-auto p-1">
+        {GROUPS.map((group) => {
+          const members = rows.filter((row) => row.status.group === group.key)
+          if (members.length === 0) return null
+          return (
+            <div key={group.key} role="group" aria-label={group.label}>
+              <p className="sticky top-0 z-10 bg-popover px-2 pt-2 pb-1 eyebrow text-soft-foreground">{group.label} <span className="font-normal">{members.length}</span></p>
+              {members.map(({ entry, status }) => (
+                <button key={entry.id} type="button" data-slot="merge-card-queue-row" aria-current={entry.id === currentId || undefined}
+                  onClick={() => {
+                    setOpen(false)
+                    if (entry.id !== currentId) onJump(entry.id)
+                  }}
+                  className={cn('flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left text-ui outline-none hover:bg-muted focus-visible:bg-muted max-md:min-h-11', entry.id === currentId && 'bg-violet/12')}>
+                  {entry.kind === 'merge' ? <ReferenceChip reference={{ kind: 'PR', number: entry.number, url: '' }} taskTitle={entry.title ?? ''} projectId={entry.projectId} className="shrink-0" /> : <span aria-hidden="true" className={cn('size-1.5 shrink-0 rounded-full', TONE_DOT[status.tone])} />}
+                  {entry.kind === 'review' && entry.number ? <span className="shrink-0 font-mono text-label text-soft-foreground">#{entry.number}</span> : null}
+                  <span className={cn('flex min-w-0 flex-1 items-baseline gap-2', entry.kind === 'review' && 'max-md:flex-col max-md:gap-0')}>
+                    <span className="min-w-0 max-w-full flex-1 truncate">{entry.kind === 'merge' ? entry.title ?? `Pull request #${entry.number}` : entry.label}</span>
+                    {entry.kind === 'review' ? <span className="shrink-0 text-label text-muted-foreground">{status.label}</span> : null}
+                    {group.key !== 'ready' && entry.kind === 'merge' ? <span className={cn('shrink-0 text-label max-md:hidden', TONE_TEXT[status.tone])}>{status.label}</span> : null}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )
+        })}
+      </div>
+    </>
+  )
+  if (question && phone) {
+    return (
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogTrigger asChild>{trigger}</DialogTrigger>
+        <SheetContent aria-label="Waiting cards" onOpenAutoFocus={focusCurrent} className="flex flex-col gap-0 px-2 pt-2">
+          <DialogTitle className="sr-only">Waiting cards</DialogTitle>
+          <DialogDescription className="sr-only">Pick a card to open it</DialogDescription>
+          {waiting}
+        </SheetContent>
+      </Dialog>
+    )
+  }
   return (
     <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild>
-        <button type="button" data-slot="merge-card-queue" aria-label={`All ${stack.length} waiting cards`} className="inline-flex h-7 items-center gap-0.5 rounded-md px-1.5 font-mono text-label text-foreground outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring max-md:min-h-11">
-          {position} of {total}<ChevronDownIcon aria-hidden="true" className="size-3 opacity-70" />
-        </button>
-      </PopoverTrigger>
-      <PopoverContent side="top" align="start" collisionPadding={12} aria-label="Waiting cards" onOpenAutoFocus={(event) => {
-        // Open on the shown card, not at the top of fifty.
-        const current = list.current?.querySelector<HTMLElement>('[aria-current]')
-        if (!current) return
-        event.preventDefault()
-        current.focus({ preventScroll: true })
-        current.scrollIntoView?.({ block: 'center' })
-      }} className="flex max-h-[min(26rem,70dvh)] w-[min(28rem,calc(100vw-1.5rem))] flex-col p-0">
-        <p className="shrink-0 border-b px-3 py-2.5 text-label text-muted-foreground">
-          {stack.length} waiting{stack.some((entry) => entry.kind === 'merge') ? <> · <b className="text-success-strong">{counts.ready}</b> ready · {counts['needs-you']} need you · {counts.waiting} waiting</> : null}
-        </p>
-        <div ref={list} data-slot="merge-card-queue-list" className="min-h-0 overflow-y-auto p-1">
-          {GROUPS.map((group) => {
-            const members = rows.filter((row) => row.status.group === group.key)
-            if (members.length === 0) return null
-            return (
-              <div key={group.key} role="group" aria-label={group.label}>
-                <p className="sticky top-0 z-10 bg-popover px-2 pt-2 pb-1 eyebrow text-soft-foreground">{group.label} <span className="font-normal">{members.length}</span></p>
-                {members.map(({ entry, status }) => (
-                  <button key={entry.id} type="button" data-slot="merge-card-queue-row" aria-current={entry.id === currentId || undefined}
-                    onClick={() => {
-                      setOpen(false)
-                      if (entry.id !== currentId) onJump(entry.id)
-                    }}
-                    className={cn('flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left text-ui outline-none hover:bg-muted focus-visible:bg-muted max-md:min-h-11', entry.id === currentId && 'bg-violet/12')}>
-                    {entry.kind === 'merge' ? <ReferenceChip reference={{ kind: 'PR', number: entry.number, url: '' }} taskTitle={entry.title ?? ''} projectId={entry.projectId} className="shrink-0" /> : <span aria-hidden="true" className={cn('size-1.5 shrink-0 rounded-full', TONE_DOT[status.tone])} />}
-                    {entry.kind === 'review' && entry.number ? <span className="shrink-0 font-mono text-label text-soft-foreground">#{entry.number}</span> : null}
-                    <span className={cn('flex min-w-0 flex-1 items-baseline gap-2', entry.kind === 'review' && 'max-md:flex-col max-md:gap-0')}>
-                      <span className="min-w-0 max-w-full flex-1 truncate">{entry.kind === 'merge' ? entry.title ?? `Pull request #${entry.number}` : entry.label}</span>
-                      {entry.kind === 'review' ? <span className="shrink-0 text-label text-muted-foreground">{status.label}</span> : null}
-                      {group.key !== 'ready' && entry.kind === 'merge' ? <span className={cn('shrink-0 text-label max-md:hidden', TONE_TEXT[status.tone])}>{status.label}</span> : null}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            )
-          })}
-        </div>
+      <PopoverTrigger asChild>{trigger}</PopoverTrigger>
+      <PopoverContent side={question ? 'bottom' : 'top'} align="start" collisionPadding={12} aria-label="Waiting cards" onOpenAutoFocus={focusCurrent} className="flex max-h-[min(26rem,70dvh)] w-[min(28rem,calc(100vw-1.5rem))] flex-col p-0">
+        {waiting}
       </PopoverContent>
     </Popover>
   )
@@ -359,9 +381,31 @@ export function DecisionQueueNav({ queue, currentId, small = false, question }: 
   const canPick = stack.length > QUEUE_DOTS || (stack.length > 1 && (question || stack.some((entry) => entry.kind === 'review')))
   return <>
     <Stepper position={position} total={total} onPrev={onPrev} onNext={onNext} small={small} question={question}
-      list={canPick ? <QueueList stack={stack} position={position} total={total} currentId={currentId} statusOf={statusOf} onJump={onJump} /> : undefined} />
-    {!small && stack.length > 1 && stack.length <= QUEUE_DOTS ? <Dots stack={stack} currentId={currentId} statusOf={statusOf} onJump={onJump} /> : null}
+      list={canPick ? <QueueList stack={stack} position={position} total={total} currentId={currentId} statusOf={statusOf} onJump={onJump} question={question} /> : undefined} />
+    {!question && !small && stack.length > 1 && stack.length <= QUEUE_DOTS ? <Dots stack={stack} currentId={currentId} statusOf={statusOf} onJump={onJump} /> : null}
   </>
+}
+
+/** The review box's place in a short queue: one segment per card, a click jumps to it. A phone only looks. */
+export function QueueRail({ stack, currentId, phone, onJump }: { stack: readonly StackEntry[]; currentId: string; /** Too thin to tap: there it only shows progress. */ phone: boolean; onJump: (id: string) => void }) {
+  const statusOf = useStackStatuses()
+  if (stack.length < 2 || stack.length > QUEUE_DOTS) return null
+  return (
+    <div data-slot="merge-card-dots" className="flex shrink-0 gap-1 px-5 max-md:px-4">
+      {stack.map((entry) => {
+        const current = entry.id === currentId
+        const name = `${entry.kind === 'merge' ? `#${entry.number}` : entry.label}: ${statusOf(entry).label}`
+        const bar = <span aria-hidden="true" className={cn('h-[3px] flex-1 rounded-full', current ? 'bg-violet' : 'bg-foreground/14 group-hover:bg-foreground/35')} />
+        if (phone) return <span key={entry.id} aria-hidden="true" className="flex h-3 min-w-0 flex-1 items-center">{bar}</span>
+        return (
+          <button key={entry.id} type="button" data-slot="merge-card-dot" aria-label={name} aria-current={current || undefined} title={name} onClick={() => onJump(entry.id)}
+            className="group flex h-8 min-w-0 flex-1 items-center rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring">
+            {bar}
+          </button>
+        )
+      })}
+    </div>
+  )
 }
 
 /**

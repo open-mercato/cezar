@@ -435,16 +435,17 @@ describe('phone review and merge drags', () => {
   })
 })
 
-it('keeps Discard visible and moves the other phone review actions into More actions', async () => {
+it('keeps the post button alone on a phone and moves the other review actions into More actions', async () => {
   vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(max-width: 767px)', addEventListener() {}, removeEventListener() {} }))
   const review = posted('phone-actions')
   const skip = vi.fn()
   renderLine({ ...review, reviewPublishReceipt: undefined, askAnswer: undefined } as Decision, true, undefined, { dismissKey: 'fixture-question', onSkipAsk: skip })
-  expect(screen.getByRole('button', { name: 'Discard review (post nothing)' })).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'Discard review (post nothing)' })).toBeNull()
   expect(screen.queryByRole('button', { name: /^Skip$/ })).toBeNull()
   expect(screen.queryByRole('button', { name: 'Dismiss question' })).toBeNull()
   fireEvent.click(screen.getByRole('button', { name: 'More actions' }))
   expect(screen.getByRole('button', { name: 'Re-review at the current PR head' })).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Discard review (post nothing)' })).toBeTruthy()
   expect(screen.getByRole('button', { name: 'Dismiss question' })).toBeTruthy()
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^Skip$/ })) })
   expect(skip).toHaveBeenCalledOnce()

@@ -1,7 +1,8 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { reviewReceiptError } from '@/api/review-receipts'
-import { ArrowRightIcon, ChevronDownIcon, ReplyIcon, XIcon } from 'lucide-react'
+import { ArrowRightIcon, ChevronDownIcon, ReplyIcon, SkipForwardIcon, XIcon } from 'lucide-react'
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type MutableRefObject, type ReactNode, type RefObject, type TouchEvent } from 'react'
+import { createPortal } from 'react-dom'
 import { Link } from 'react-router'
 
 import { updateManagerReviewReceipt, useManagerChat } from '@/api/managers'
@@ -21,16 +22,17 @@ import { cn } from '@/lib/utils'
 import { PHONE_QUERY, useMediaQuery } from '@/lib/use-media-query'
 import { actionTitle, handoffQuestion, inlineReferenceText } from '@/lib/managers'
 import type { DecideAction } from '@/routes/manager/manager-approval'
-import { DecisionQueueNav, MergeCard } from '@/routes/merge-card/merge-card'
+import { DecisionQueueNav, QueueRail, MergeCard } from '@/routes/merge-card/merge-card'
 import type { MergeCardMessage, StackEntry } from '@/routes/merge-card/merge-card-model'
 import { AuthorLine } from '@/routes/merge-card/merge-card-people'
 import { ManagerAskText, ManagerReferenceText } from '@/routes/manager/manager-reference'
 import { AskForm, otherAnswerText } from '@/routes/task-thread/ask-card'
 import { staleDraftsOf } from '@/routes/task-thread/ask-preview'
 import { AskStatusSlotContext } from '@/routes/task-thread/ask-revision'
+import { BOX_BUTTON, BOX_FOOTER, MENU_ROW, MenuText, ReviewBoxContext, useReviewBox } from '@/routes/task-thread/review-box'
 import { forgetAskPicks } from '@/routes/task-thread/ask-selections'
 import { hasPublishDrafts } from '@/routes/task-thread/draft-selection'
-import { changeUrlNumber, isReviewPreview, newerAskCardId, parseQuestionKey, REVIEW_CHAT_REQUIRED, reviewDraftPrKey, reviewPublishChoice, type AttachmentEntry, type ManagerMessage, type QuestionItem, type QuestionPreview } from '@open-mercato/cezar-api-client'
+import { changeUrlNumber, isReviewPreview, newerAskCardId, parseQuestionKey, REVIEW_CHAT_REQUIRED, reviewDraftPrKey, reviewPublishChoice, splitQuestionText, type AttachmentEntry, type ManagerMessage, type QuestionItem, type QuestionPreview } from '@open-mercato/cezar-api-client'
 import { useReviseMark } from '@/routes/task-thread/publish-revise'
 
 import { newViewTaskPath, workspaceSettingsPath } from '../paths'
@@ -360,20 +362,24 @@ function BlindAsk({ decision, ask, ownerId, onAnswerAsk: answerAsk, onAskManager
   )
 }
 
-function SkipAsk<D extends Decision>({ decision, onSkip }: { decision: D; onSkip: (decision: D) => void | Promise<unknown> }) {
+function SkipAsk<D extends Decision>({ decision, onSkip, look }: { decision: D; onSkip: (decision: D) => void | Promise<unknown>; /** In the review box: beside its buttons, or a row of its ⋯ menu. */ look?: 'box' | 'menu' }) {
   const [busy, setBusy] = useState(false)
+  const skip = () => {
+    setBusy(true)
+    void Promise.resolve(onSkip(decision)).catch((error: unknown) => toast(errorText(error), { tone: 'danger' })).finally(() => setBusy(false))
+  }
+  if (look === 'menu') {
+    return <button type="button" disabled={busy} data-slot="goal-ask-skip" aria-label="Skip" className={MENU_ROW} onClick={skip}><SkipForwardIcon aria-hidden="true" /><MenuText hint="Waits under Skipped">Skip</MenuText></button>
+  }
   return (
     <Button
       size="sm"
       variant="ghost"
       disabled={busy}
-      className="shrink-0 whitespace-nowrap text-muted-foreground pointer-coarse:min-h-11"
+      className={cn('shrink-0 whitespace-nowrap text-muted-foreground pointer-coarse:min-h-11', look && cn(BOX_BUTTON, 'px-3'))}
       data-slot="goal-ask-skip"
       title="Not now: it waits under Skipped until you reopen it"
-      onClick={() => {
-        setBusy(true)
-        void Promise.resolve(onSkip(decision)).catch((error: unknown) => toast(errorText(error), { tone: 'danger' })).finally(() => setBusy(false))
-      }}
+      onClick={skip}
     >
       Skip
     </Button>
@@ -562,13 +568,14 @@ function PublishAsk({ decision, ownerId, card, task, taskCard, draftMessageId, r
 
 function NextQuestion({ onNext }: { onNext: () => Promise<unknown> }) {
   const [busy, setBusy] = useState(false)
+  const box = useReviewBox()
   return (
-    <Button size="sm" variant="ghost" type="button" disabled={busy} data-slot="goal-receipt-next" className="shrink-0 whitespace-nowrap text-muted-foreground pointer-coarse:min-h-11"
+    <Button size="sm" variant="ghost" type="button" disabled={busy} data-slot="goal-receipt-next" aria-label={box ? 'Next question →' : undefined} className={cn('shrink-0 whitespace-nowrap text-muted-foreground pointer-coarse:min-h-11', box && cn(BOX_BUTTON, 'px-3'))}
       onClick={() => {
         setBusy(true)
         void onNext().catch((error: unknown) => toast(errorText(error), { tone: 'danger' })).finally(() => setBusy(false))
       }}>
-      Next question →
+      {box ? 'Next →' : 'Next question →'}
     </Button>
   )
 }
@@ -585,6 +592,7 @@ export function GoalReviewReceipt({ decision, showNext = false, onSkip, publishF
 }) {
   const scope = useContext(GoalScopeContext)
   const queryClient = useQueryClient()
+  const box = useReviewBox()
   const [editing, setEditing] = useState<string>()
   const receipt = decision.reviewPublishReceipt
   const ask = decision.ask
@@ -600,7 +608,8 @@ export function GoalReviewReceipt({ decision, showNext = false, onSkip, publishF
       return updateGoalReviewReceipt(queryClient, scope.workspaceId, scope.goalId, decision.id, { operation: 'next' })
         .then((result) => { settleQuestionMove(decision.id, true); return result }, (error: unknown) => { settleQuestionMove(decision.id, false); throw error })
     }} /> : null
-    const moveOn = next || onSkip ? <>{next}{onSkip ? <SkipAsk decision={decision} onSkip={onSkip} /> : null}</> : undefined
+    // The review box keeps Skip among its own actions.
+    const moveOn = box ? next ?? undefined : next || onSkip ? <>{next}{onSkip ? <SkipAsk decision={decision} onSkip={onSkip} /> : null}</> : undefined
     // Revise runs: the card waits calmly in place; the way on stays open (item-c419f8).
     if (receipt.revising) {
       return (
@@ -614,7 +623,8 @@ export function GoalReviewReceipt({ decision, showNext = false, onSkip, publishF
           <fieldset disabled aria-label="Review drafts, locked while revising" className="min-w-0 opacity-60">
             <PublishAsk decision={decision} ownerId={scope.workspaceId} card={{ ...ask, id: decision.id }} task={draftingTask(ask)} onAnswerAsk={reviewOnly} onAskManager={reviewOnly} />
           </fieldset>
-          {moveOn ? <div className="flex flex-wrap items-center justify-end gap-2">{moveOn}</div> : null}
+          {moveOn && box ? publishFooterSlot && createPortal(<div className={cn(BOX_FOOTER, 'flex-row items-center justify-end gap-1')}>{moveOn}{box.skip?.('box')}</div>, publishFooterSlot)
+            : moveOn ? <div className="flex flex-wrap items-center justify-end gap-2">{moveOn}</div> : null}
         </div>
       )
     }
@@ -634,7 +644,8 @@ export function GoalReviewReceipt({ decision, showNext = false, onSkip, publishF
   return (
     <div className="flex flex-col gap-2">
       <ReviewPublishReceiptLine id={decision.id} managerId={scope.workspaceId} goalId={scope.goalId} receipt={receipt} showNext={showNext}
-        nextSlot={receipt.status === 'posted' || receipt.status === 'discarded' ? publishFooterSlot : undefined}
+        // Editing puts the review's own actions in the footer; the receipt then keeps to its line.
+        nextSlot={!editActive && (box || receipt.status === 'posted' || receipt.status === 'discarded') ? publishFooterSlot : undefined}
         nextLabel={receipt.status === 'posted' || receipt.status === 'discarded' ? nextLabel : undefined}
         onEdit={ask && receipt.status === 'failed' ? () => setEditing(receipt.attemptId) : undefined} />
       {ask && (editActive || (showNext && receipt.status === 'posting')) ? (
@@ -761,7 +772,6 @@ function CardReplyLine({ decision, position, total, waiting, movable, tasks, own
   }
   const content = useRef<HTMLElement>(null)
   const [publishFooterSlot, setPublishFooterSlot] = useState<HTMLDivElement | null>(null)
-  const dismissInActions = phone && !receipt && review && Boolean(dismissKey)
   // The card has already tracked the finger. Finish with the same snap as the merge card.
   useCardFoldDrag(box, phone && review, folded, setFoldedNow, '[data-slot="goal-reply-content"], [data-slot="goal-review-actions"]')
   useCardFoldKey(review, () => setFoldedNow(!folded))
@@ -818,10 +828,7 @@ function CardReplyLine({ decision, position, total, waiting, movable, tasks, own
       // Skip joins the card's own action bar rather than floating on a line of its own.
       buttons = <PublishAsk decision={decision} ownerId={ownerId} card={{ ...ask, id: decision.id }} task={task} onAnswerAsk={onAnswerAsk} onAskManager={onSend}
         publishFooterSlot={publishFooterSlot} publicationPaused={publicationPaused}
-        extraActions={onSkipAsk || dismissInActions ? <>
-          {onSkipAsk ? <SkipAsk decision={decision} onSkip={onSkipAsk} /> : null}
-          {dismissInActions && dismissKey ? <DismissQuestionButton questionKey={dismissKey} /> : null}
-        </> : undefined} />
+        extraActions={!review && onSkipAsk ? <SkipAsk decision={decision} onSkip={onSkipAsk} /> : undefined} />
     }
   } else if (decision.kind === 'action') {
     const action = decision.action
@@ -854,6 +861,7 @@ function CardReplyLine({ decision, position, total, waiting, movable, tasks, own
   }
   if (decision.kind === 'action') freeSend = input === null ? undefined : send
   const locked = completion?.busy ?? false
+  const jump = (id: string) => jumpToCard(decision.id, id, stack, onJump)
   const prUrl = receipt?.prUrl ?? preview?.prUrl
   const prNumber = receipt?.prNumber ?? changeUrlNumber(prUrl)
   const readPeople = review && !folded && Boolean(task && prUrl && prNumber)
@@ -861,30 +869,48 @@ function CardReplyLine({ decision, position, total, waiting, movable, tasks, own
   // The drafting project can contain a different pull request with the same number.
   const people = readPeople && prState?.available && reviewDraftPrKey(prState.mergeState.url) === reviewDraftPrKey(prUrl) ? prState.people : undefined
   const showPeopleRow = readPeople && (peoplePending || people !== undefined)
+  const title = decision.kind === 'assistant' && !decision.ask ? 'Review' : splitQuestionText(decisionQuestion(decision)).main
   const reviewHeader = review ? (
-    <div data-slot={folded ? 'review-folded' : 'goal-reply-head'} className="flex min-h-12 min-w-0 shrink-0 flex-wrap items-center gap-x-1.5 border-b border-border/60 px-3">
+    <div data-slot={folded ? 'review-folded' : 'goal-reply-head'} className="flex min-w-0 shrink-0 flex-wrap items-center gap-x-1 pt-2.5 pr-2.5 pl-5 max-md:pt-1.5 max-md:pr-1.5 max-md:pl-4">
       {prNumber && prUrl ? <ReferenceChip reference={{ kind: 'PR', number: prNumber, url: prUrl }} taskTitle={inlineReferenceText(decisionQuestion(decision))}
-        {...(task ? { projectId: task.projectId } : {})} className="shrink-0" /> : null}
-      <p data-slot="goal-reply-label" className={cn('min-w-0 truncate text-ui text-muted-foreground', folded && 'flex-1')} aria-live="polite">
+        {...(task ? { projectId: task.projectId } : {})} className="-ml-2 h-9 shrink-0 rounded-lg border-transparent bg-transparent hover:bg-muted max-md:h-11 pointer-coarse:h-11" /> : null}
+      <p data-slot="goal-reply-label" className={folded ? 'min-w-0 flex-1 truncate text-ui font-semibold' : 'sr-only'} aria-live="polite">
         {folded ? inlineReferenceText(decisionQuestion(decision)) : 'Review'}
       </p>
-      {canMove ? <DecisionQueueNav question small={folded} currentId={decision.id} queue={{ position, total, onPrev: prev, onNext: next,
-        stack: onJump ? (stack ?? []) : [], onJump: (id) => jumpToCard(decision.id, id, stack, onJump) }} /> : null}
-      <div className="ml-auto flex shrink-0 items-center gap-1">
-        {dismissKey && !folded && !dismissInActions && receipt?.status !== 'posting' ? <DismissQuestionButton questionKey={dismissKey} /> : null}
+      <div className={cn('ml-auto flex shrink-0 items-center gap-1', folded && 'pb-2.5 max-md:pb-1.5')}>
+        {canMove ? <DecisionQueueNav question small={folded} currentId={decision.id} queue={{ position, total, onPrev: prev, onNext: next,
+          stack: onJump ? (stack ?? []) : [], onJump: jump }} /> : null}
         <Button type="button" size="icon" variant="ghost" data-slot={folded ? 'goal-reply-unfold' : 'goal-reply-fold'}
           aria-expanded={!folded} aria-label={folded ? `Show the question: ${inlineReferenceText(decisionQuestion(decision))}` : 'Fold the question'}
           title={folded ? 'Show the review (F)' : 'Hide the review (F)'}
-          className="text-muted-foreground" onClick={() => setFoldedNow(!folded)}>
+          className="rounded-[10px] text-muted-foreground max-md:size-11 pointer-coarse:size-11" onClick={() => setFoldedNow(!folded)}>
           <ChevronDownIcon aria-hidden="true" className={cn('size-5', folded && 'rotate-180')} />
         </Button>
       </div>
       <div ref={setStatusSlot} hidden={folded} data-slot="goal-reply-status" className="w-full min-w-0 basis-full empty:hidden" />
     </div>
   ) : null
+  const reviewBox = {
+    phone,
+    title,
+    skip: onSkipAsk ? (look: 'box' | 'menu') => <SkipAsk decision={decision} onSkip={onSkipAsk} look={look} /> : undefined,
+    dismiss: dismissKey && receipt?.status !== 'posting' ? <DismissQuestionButton menu questionKey={dismissKey} /> : undefined,
+  }
+  const reviewTitle = review && !folded ? (
+    <>
+      <h3 data-slot="goal-review-title" title={inlineReferenceText(title)} className="line-clamp-2 shrink-0 px-5 pt-1 text-lead leading-snug font-semibold tracking-[-0.012em] wrap-anywhere max-md:px-4"><ManagerReferenceText text={title} /></h3>
+      {showPeopleRow ? (
+        <div data-slot="goal-review-people" className="flex h-8 min-w-0 shrink-0 items-center px-3 max-md:h-11 max-md:px-2 pointer-coarse:h-11">
+          {people && prNumber ? <AuthorLine people={people} number={prNumber} phone={phone} roomy disabled={publicationPaused} />
+            : <span aria-hidden="true" className="ml-2 h-3 w-48 animate-pulse rounded bg-muted motion-reduce:animate-none" />}
+        </div>
+      ) : null}
+      {canMove && onJump && stack ? <QueueRail phone={phone} stack={stack} currentId={decision.id} onJump={jump} /> : null}
+    </>
+  ) : null
   const body = (
     <div ref={box} tabIndex={-1} {...(phone ? touch : swipe)} data-slot="goal-reply" data-decision={decision.id} data-kind={decision.kind === 'action' ? decision.action.type : 'ask'} data-publish={publish || undefined} data-folded={folded || undefined}
-      className={cn('flex min-h-0 w-full min-w-0 max-md:max-w-[100vw] flex-col overflow-hidden rounded-[14px] border border-[color-mix(in_srgb,var(--foreground)_24%,var(--border))] bg-card', review && !folded && 'h-[min(36rem,70dvh)] md:h-[min(38rem,72dvh)]')}>
+      className={cn('flex min-h-0 w-full min-w-0 max-md:max-w-[100vw] flex-col overflow-hidden rounded-[14px] border border-[color-mix(in_srgb,var(--foreground)_24%,var(--border))] bg-card', review && 'rounded-[18px]', review && !folded && 'h-[min(36rem,70dvh)] md:h-[min(38rem,72dvh)]')}>
       {review ? reviewHeader : folded ? (
         <>
           <FoldedBar decision={decision} label={label} onUnfold={() => setFolded(false)} />
@@ -905,14 +931,10 @@ function CardReplyLine({ decision, position, total, waiting, movable, tasks, own
           <p data-slot="goal-reply-label" aria-live="polite" className="min-w-0 truncate text-label text-soft-foreground">{label}</p>
           {canMove ? <QuestionNav onPrev={prev} onNext={next} /> : null}
         </div>
-        {dismissKey && !dismissInActions && receipt?.status !== 'posting' ? <DismissQuestionButton questionKey={dismissKey} /> : null}
+        {dismissKey && receipt?.status !== 'posting' ? <DismissQuestionButton questionKey={dismissKey} /> : null}
         <div ref={setStatusSlot} data-slot="goal-reply-status" className="w-full min-w-0 basis-full empty:hidden" />
       </div> : null}
-      {showPeopleRow ? (
-        <div data-slot="goal-review-people" className="flex h-8 min-w-0 shrink-0 items-center px-4 md:h-7 md:justify-end">
-          {people && prNumber ? <AuthorLine people={people} number={prNumber} phone={phone} disabled={publicationPaused} /> : null}
-        </div>
-      ) : null}
+      {reviewTitle}
       {/* Keep the drafts mounted across folds so the selection and scroll position survive. */}
       <section
         ref={content}
@@ -920,15 +942,15 @@ function CardReplyLine({ decision, position, total, waiting, movable, tasks, own
         data-slot="goal-reply-content"
         aria-label="Decision details"
         tabIndex={0}
-        className={cn('min-h-0 min-w-0 overflow-x-hidden overflow-y-auto overscroll-contain wrap-anywhere px-4 pb-3 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring [&_[data-slot=ask-publish-footer]]:static [&_[data-slot=ask-preview-hunk]]:[overflow-wrap:normal] [&_[data-slot=ask-preview-hunk]]:overflow-x-auto', review && 'flex-1')}
+        className={cn('min-h-0 min-w-0 overflow-x-hidden overflow-y-auto overscroll-contain wrap-anywhere px-4 pb-3 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring [&_[data-slot=ask-publish-footer]]:static [&_[data-slot=ask-preview-hunk]]:[overflow-wrap:normal] [&_[data-slot=ask-preview-hunk]]:overflow-x-auto', review && 'mt-1.5 flex-1 border-t border-border/60 px-5 pt-3 max-md:px-4')}
       >
-        <div aria-hidden="true" data-slot="goal-reply-fade" className="pointer-events-none sticky top-0 z-10 -mx-4 mb-0.5 h-2.5 bg-gradient-to-b from-card to-transparent" />
+        {review ? null : <div aria-hidden="true" data-slot="goal-reply-fade" className="pointer-events-none sticky top-0 z-10 -mx-4 mb-0.5 h-2.5 bg-gradient-to-b from-card to-transparent" />}
         {sub}
         {question ? <p data-slot="goal-reply-question" className="mb-[3px] min-w-0 max-w-full wrap-anywhere text-base font-[650] tracking-[-0.01em] max-md:text-lead">{typeof question === 'string' ? <ManagerReferenceText text={question} /> : question}</p> : null}
         {decision.kind === 'action' && decision.reason ? <div className="mb-[7px] text-ui leading-normal text-muted-foreground"><ChatMessageBody text={decision.reason} taskCards={false} /></div> : null}
         {evidence ? <div className="mb-2.5 flex flex-wrap gap-x-3.5 gap-y-1.5 text-ui">{evidence}</div> : null}
         <AskStatusSlotContext.Provider value={statusSlot}>
-          {review || input === null ? buttons : (
+          {review ? <ReviewBoxContext.Provider value={reviewBox}>{buttons}</ReviewBoxContext.Provider> : input === null ? buttons : (
             <>
               <div className="mb-2.5 flex flex-wrap items-center gap-2">{buttons}{decision.kind === 'action' && onSkipAsk ? <SkipAsk decision={decision} onSkip={onSkipAsk} /> : null}</div>
               {folded ? null : <ReplyInput draftKey={draftKey} draft={draft} placeholder={replyPlaceholder(decision)} shortPlaceholder={replyPlaceholder(decision, true)} label={`Answer: ${replyLabel(decision)}`} onSend={send} locked={locked} images={freeImages} />}
@@ -936,11 +958,7 @@ function CardReplyLine({ decision, position, total, waiting, movable, tasks, own
           )}
         </AskStatusSlotContext.Provider>
       </section>
-      {review ? <div hidden={folded} ref={setPublishFooterSlot} data-slot="goal-review-actions" className="max-h-[60%] min-w-0 shrink-0 overflow-y-auto overscroll-contain empty:hidden">
-        {receipt?.status === 'posting' ? <div className="border-t border-border/60 px-4 py-3 max-md:pb-[3.875rem]">
-          <Button size="sm" type="button" disabled aria-busy="true" className="min-h-8 max-md:min-h-11 max-md:w-full">Posting…</Button>
-        </div> : null}
-      </div> : null}
+      {review ? <div hidden={folded} ref={setPublishFooterSlot} data-slot="goal-review-actions" className="max-h-[60%] min-w-0 shrink-0 overflow-y-auto overscroll-contain empty:hidden" /> : null}
     </div>
   )
   if (!review) return body

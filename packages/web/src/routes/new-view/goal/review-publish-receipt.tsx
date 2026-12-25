@@ -1,13 +1,15 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { reviewReceiptError } from '@/api/review-receipts'
 import type { GoalReviewReceiptInput, ReviewPublishReceipt } from '@open-mercato/cezar-api-client'
-import { ExternalLinkIcon, LoaderCircleIcon } from 'lucide-react'
+import { CheckIcon, ExternalLinkIcon, LoaderCircleIcon, RotateCcwIcon, Trash2Icon, TriangleAlertIcon } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 
 import { updateGoalReviewReceipt } from '@/api/goals'
 import { updateManagerReviewReceipt } from '@/api/managers'
 import { Button } from '@/components/ui/button'
+import { cn } from '@/lib/utils'
+import { BOX_ACTION, BOX_BUTTON, BOX_FOOTER, BoxMenu, useReviewBox } from '@/routes/task-thread/review-box'
 import { noteQuestionMove, settleQuestionMove } from './question-fold'
 
 const ACTION = { approve: 'Approve', comment: 'Comment', 'request-changes': 'Request changes' }
@@ -24,6 +26,7 @@ export function ReviewPublishReceiptLine({ id, managerId, goalId, receipt, onNex
 } & ({ managerId: string; goalId?: string | undefined; taskOperation?: never }
   | { managerId?: never; goalId?: never; taskOperation: (input: GoalReviewReceiptInput) => Promise<void> })) {
   const client = useQueryClient()
+  const box = useReviewBox()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
   const [checking, setChecking] = useState(false)
@@ -92,16 +95,12 @@ export function ReviewPublishReceiptLine({ id, managerId, goalId, receipt, onNex
     ? `Checked GitHub at ${new Date(checked.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}: this review is not on the pull request yet. Open the pull request to look, or check again in a minute.`
     : undefined
   const next = showNext ? (
-    <Button size="sm" variant={receipt.status === 'failed' ? 'ghost' : 'primary'} type="button" disabled={busy} data-slot="receipt-next"
-      className={nextSlot ? 'min-h-8 max-md:min-h-11 max-md:w-full' : undefined}
-      onClick={() => void operation({ operation: 'next' })}>{nextLabel ?? 'Next question →'}</Button>
+    <Button size="sm" variant={receipt.status === 'failed' || (box && receipt.status === 'posting') ? 'ghost' : 'primary'} type="button" disabled={busy} data-slot="receipt-next" aria-label={box && !nextLabel ? 'Next question →' : undefined}
+      onClick={() => void operation({ operation: 'next' })}>{nextLabel ?? (box ? 'Next →' : 'Next question →')}</Button>
   ) : null
 
-  return (
-    <div id={`decision-${id}`} data-slot="goal-review-receipt" data-message-id={id} data-status={receipt.status} className="flex min-w-0 max-w-full flex-wrap items-center gap-x-3 gap-y-1 overflow-x-hidden wrap-anywhere rounded-xl border bg-card px-3 py-2 text-ui">
-      <div role={receipt.status === 'failed' ? 'alert' : 'status'} className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-        {receipt.status === 'posting' ? <LoaderCircleIcon aria-hidden="true" className="size-4 shrink-0 animate-spin" /> : null}
-        <strong className={revising ? 'shimmer font-semibold' : 'font-semibold'}>{status}</strong>
+  const detail = (
+    <>
         {revising ? (
           <span className="basis-full break-words text-muted-foreground">You can move on; this card comes back here with the revised comments when they are ready.</span>
         ) : receipt.status === 'failed' && stale ? (
@@ -115,12 +114,10 @@ export function ReviewPublishReceiptLine({ id, managerId, goalId, receipt, onNex
         {receipt.status === 'failed' && receipt.revisionError && !revising ? (
           <span className="basis-full break-words text-destructive">Revising failed: {receipt.revisionError}</span>
         ) : null}
-      </div>
-      {receipt.status === 'posted' ? (
-        <a href={receipt.reviewUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 underline underline-offset-2">
-          View on GitHub <ExternalLinkIcon aria-hidden="true" className="size-3" />
-        </a>
-      ) : null}
+    </>
+  )
+  const threads = (
+    <>
       {receipt.status === 'posted' && receipt.threads ? (
         <details className="basis-full break-all text-muted-foreground" open={receipt.threads.unconfirmed.length > 0}>
           <summary className="cursor-pointer">Earlier review threads</summary>
@@ -134,10 +131,18 @@ export function ReviewPublishReceiptLine({ id, managerId, goalId, receipt, onNex
           ) : null}
         </details>
       ) : null}
+    </>
+  )
+  const closure = (
+    <>
       {closureAttempt ? (
         <Button size="sm" variant="outline" type="button" disabled={busy}
           onClick={() => void operation({ operation: 'check', attemptId: closureAttempt })}>Check linked question closure</Button>
       ) : null}
+    </>
+  )
+  const fixes = (
+    <>
       {receipt.status === 'failed' && !revising ? (
         <>
           {canRevise ? <Button size="sm" type="button" disabled={busy}
@@ -160,15 +165,73 @@ export function ReviewPublishReceiptLine({ id, managerId, goalId, receipt, onNex
           {checking ? 'Checking GitHub…' : 'Check status'}
         </Button>
       ) : null}
+    </>
+  )
+  const notes = (
+    <>
+      {checkedNote ? <span role="status" data-slot="receipt-checked" className="basis-full text-muted-foreground">{checkedNote}</span> : null}
+      {error ? <span role="alert" className="basis-full text-destructive">{error}</span> : null}
+    </>
+  )
+  if (box && nextSlot !== undefined) {
+    const settled = receipt.status !== 'failed'
+    // The icon says it was posted; the heading keeps what, and the line under it how much.
+    const [heading, posted] = receipt.status === 'posted' ? status.replace('Posted ✓ ', '').split(' · ') : [status]
+    const { icon: Icon, tone } = receipt.status === 'posted' ? { icon: CheckIcon, tone: 'bg-success/15 text-success-strong' }
+      : receipt.status === 'redone' ? { icon: RotateCcwIcon, tone: 'bg-muted text-muted-foreground' }
+        : settled ? { icon: Trash2Icon, tone: 'bg-muted text-muted-foreground' } : { icon: TriangleAlertIcon, tone: 'bg-warning/15 text-warning' }
+    const footer = receipt.status === 'posting'
+      ? <><Button type="button" disabled aria-busy="true" className={cn(BOX_BUTTON, 'max-md:flex-1')}>Posting…</Button>{next}</>
+      : <>{fixes}{next}{box.dismiss && !settled ? <BoxMenu phone={box.phone}>{box.dismiss}</BoxMenu> : null}</>
+    return (
+      <div id={`decision-${id}`} data-slot="goal-review-receipt" data-message-id={id} data-status={receipt.status} className={cn('min-w-0 wrap-anywhere', receipt.status !== 'posting' && 'flex flex-col items-center py-8 text-center max-md:py-5')}>
+        {receipt.status === 'posting' ? (
+          <p role="status" className="flex items-center gap-2.5 rounded-xl bg-muted px-3.5 py-2.5 text-ui"><LoaderCircleIcon aria-hidden="true" className="size-4 shrink-0 animate-spin motion-reduce:animate-none" />{status}</p>
+        ) : (
+          <>
+            <span className={cn('mb-3 grid size-14 shrink-0 place-items-center rounded-full', tone)}><Icon aria-hidden="true" className="size-6" /></span>
+            <div role={settled ? 'status' : 'alert'} className="flex max-w-[44ch] flex-col gap-1.5 text-ui">
+              <strong className="text-lead font-semibold">{receipt.status === 'posted' ? <span className="sr-only">Posted ✓ </span> : null}{heading}</strong>
+              {posted ? <span className="text-muted-foreground first-letter:uppercase">{posted}</span> : null}
+              {detail}
+            </div>
+            {receipt.status === 'posted' ? (
+              <a href={receipt.reviewUrl} target="_blank" rel="noreferrer" className={cn(BOX_ACTION, 'mt-3 bg-muted text-foreground')}>View on GitHub <ExternalLinkIcon aria-hidden="true" /></a>
+            ) : null}
+            {receipt.status === 'failed' && receipt.prUrl ? (
+              <a href={receipt.prUrl} target="_blank" rel="noreferrer" className={cn(BOX_ACTION, 'mt-3 bg-muted text-foreground')}>Open pull request <ExternalLinkIcon aria-hidden="true" /></a>
+            ) : null}
+            <div className="mt-2 flex max-w-full flex-col items-center gap-2 text-label empty:hidden [&_button]:min-h-8 max-md:[&_button]:min-h-11 [&_summary]:py-2 max-md:[&_summary]:py-3">{threads}{closure}{notes}</div>
+          </>
+        )}
+        {nextSlot ? createPortal(
+          <div className={cn(BOX_FOOTER, 'flex-row flex-wrap items-center gap-1.5 [&>button]:h-auto [&>button]:min-h-10 [&>button]:rounded-[11px] [&>button]:px-4 [&>button]:text-ui max-md:[&>button]:min-h-11 max-md:[&>button:first-child]:flex-1 pointer-coarse:[&>button]:min-h-11')}>{footer}</div>, nextSlot) : null}
+      </div>
+    )
+  }
+
+  return (
+    <div id={`decision-${id}`} data-slot="goal-review-receipt" data-message-id={id} data-status={receipt.status} className="flex min-w-0 max-w-full flex-wrap items-center gap-x-3 gap-y-1 overflow-x-hidden wrap-anywhere rounded-xl border bg-card px-3 py-2 text-ui">
+      <div role={receipt.status === 'failed' ? 'alert' : 'status'} className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+        {receipt.status === 'posting' ? <LoaderCircleIcon aria-hidden="true" className="size-4 shrink-0 animate-spin" /> : null}
+        <strong className={revising ? 'shimmer font-semibold' : 'font-semibold'}>{status}</strong>
+        {detail}
+      </div>
+      {receipt.status === 'posted' ? (
+        <a href={receipt.reviewUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 underline underline-offset-2">
+          View on GitHub <ExternalLinkIcon aria-hidden="true" className="size-3" />
+        </a>
+      ) : null}
+      {threads}
+      {closure}
+      {fixes}
       {receipt.status === 'failed' && !receipt.retryable && receipt.prUrl ? (
         <a href={receipt.prUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 underline underline-offset-2">
           Open pull request <ExternalLinkIcon aria-hidden="true" className="size-3" />
         </a>
       ) : null}
-      {/* The way on once the review settled; a failure's own fix leads instead. */}
-      {nextSlot && next ? createPortal(<div className="border-t border-border/60 px-4 py-3 max-md:pb-[3.875rem]">{next}</div>, nextSlot) : next}
-      {checkedNote ? <span role="status" data-slot="receipt-checked" className="basis-full text-muted-foreground">{checkedNote}</span> : null}
-      {error ? <span role="alert" className="basis-full text-destructive">{error}</span> : null}
+      {next}
+      {notes}
     </div>
   )
 }

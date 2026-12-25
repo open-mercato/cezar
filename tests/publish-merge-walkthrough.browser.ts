@@ -682,7 +682,9 @@ const flows: Flow[] = [
       await startServer();
       await open(walk);
       const card = await cardOf(walk, id);
-      await walk.click(card.getByRole('button', { name: 'Discard review (post nothing)' }), 'Discard');
+      const discard = card.locator('[data-slot="ask-dont-post"]');
+      // A phone keeps Discard in the review box's More actions.
+      await walk.click(await discard.count() ? discard : (await reviewActions(walk, card)).locator('[data-slot="ask-dont-post"]'), 'Discard');
       await walk.text(receiptOf(walk, id), /Discarded, nothing posted/, 'the discard receipt');
       await walk.shot('discarded');
       expectNoReview(pr);
