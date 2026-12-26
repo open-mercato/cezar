@@ -223,6 +223,9 @@ class CodexSession implements AgentSession {
   /** Set when a hard stop stopped reading stdout itself, so the read loop's end is teardown, not an error. */
   private stdoutReleased = false;
   private spawnFailed: Error | null = null;
+  /** The `processExited` resolver, captured while the child is still starting;
+   *  the `error` handler settles it when no process ever existed. */
+  private resolveProcessExited: (() => void) | null = null;
   private timedOut = false;
   /** Set the moment WE signal the child (EOF watchdog, cancel, kill switch).
    *  codex handles the signal and exits 143, so without this the runner reads
@@ -265,7 +268,10 @@ class CodexSession implements AgentSession {
     this.hasExited = trackChildExit(this.child);
     this.processExited = new Promise<void>((resolve) => {
       if (this.hasExited()) resolve();
-      else this.child.once('exit', () => resolve());
+      else {
+        this.resolveProcessExited = resolve;
+        this.child.once('exit', () => resolve());
+      }
     });
     this.child.once('exit', () => {
       this.readBroker?.close();
@@ -273,6 +279,16 @@ class CodexSession implements AgentSession {
     });
     this.child.on('error', (err: NodeJS.ErrnoException) => {
       this.spawnFailed = codexSpawnError(err, bin);
+      // A spawn that fails before a pid existed (ENOENT — Codex not installed — or
+      // EACCES) emits 'error' then 'close', never 'exit'. If the session waits on
+      // 'exit' alone, the bootstrap RPC stays pending and the run stalls queued
+      // forever (#3132). Settle `processExited` here and reject the pending RPCs
+      // so `result` fails promptly with the spawn error. A live child (pid set)
+      // keeps waiting on its real exit — the error there is mid-flight, not fatal.
+      if (this.child.pid === undefined) {
+        this.rpc.rejectPending(this.spawnFailed.message);
+        this.resolveProcessExited?.();
+      }
     });
     const stderrChunks: string[] = [];
     this.child.stderr.setEncoding('utf8');
@@ -346,7 +362,7 @@ class CodexSession implements AgentSession {
         this.stdinOpen = false;
       }
 
-      const exitCode = await waitForCodexAppServerExit(this.child);
+      const exitCode = this.child.pid === undefined ? null : await waitForCodexAppServerExit(this.child);
       if (this.eofTermTimer) clearTimeout(this.eofTermTimer);
         if (this.eofKillTimer) clearTimeout(this.eofKillTimer);
         if (this.hardKillTimer) clearTimeout(this.hardKillTimer);
