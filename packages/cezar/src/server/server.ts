@@ -603,6 +603,7 @@ import {
 } from '@open-mercato/cezar-contract';
 import { ProviderRuntimeAuthObserver } from './provider-auth-runtime.ts';
 import { registerAuthResume } from './auth-resume.ts';
+import { accountWorkedGate, onAccountWorked } from '../core/account-reconnected.ts';
 import { MessageReceipts } from './message-receipts.ts';
 import type { MessageResponse } from '@open-mercato/cezar-contract';
 import {
@@ -2857,8 +2858,7 @@ export function createAppParts(deps: ServerDeps) {
     // is lifted before the fresh probe that must answer connected.
     confirmConnected: async (provider, profile) => {
       if (profile.isDefault) {
-        const latched = providerAuth.peekStatus()?.providers.find((row) => row.provider === provider)?.authFailureId;
-        if (latched) providerAuth.clearRuntimeAuthFailure(provider, latched);
+        liftDefaultIncident(provider);
         const row = (await providerStatus({ refresh: true })).providers.find((candidate) => candidate.provider === provider);
         if (row) workspaceEvents.emit('provider-status', row);
         return loginConfirmation(row);
@@ -2886,6 +2886,28 @@ export function createAppParts(deps: ServerDeps) {
   deps.onDispose?.(() => loginSessions.dispose());
   // Accounts added from the cockpit whose sign-in never finished (spec 2026-11-24-add-account-in-cockpit).
   void sweepPendingAccounts({ isLive: (provider, id) => loginSessions.isLive?.(provider, id) ?? false }).catch(() => []);
+  // The user's own action (a sign-in, Check again) or a turn that answered: lift the latched
+  // incident, so the next probe and the resume are not refused by it.
+  const liftDefaultIncident = (provider: ProviderId): void => {
+    const latched = providerAuth.peekStatus()?.providers.find((row) => row.provider === provider)?.authFailureId;
+    if (latched) providerAuth.clearRuntimeAuthFailure(provider, latched);
+  };
+  // A long-lived session can still answer on a login new sessions are refused: one resume per
+  // 10 minutes, and at most one check a minute while nothing waits on the account.
+  const workedGate = accountWorkedGate(60_000, 10 * 60_000);
+  const onWorked = async (provider: ProviderId, profileId: string): Promise<void> => {
+    if (!workedGate.take({ provider, profileId })) return;
+    if (!(await blockedOnAccount(provider, profileId))) return;
+    workedGate.resumed({ provider, profileId });
+    if (profileId === DEFAULT_AGENT_ACCOUNT_ID) liftDefaultIncident(provider);
+    else {
+      providerAuth.recheckProfileAuthFailure(provider, profileId);
+      providerAuth.forgetProfileStatus(provider, profileId);
+    }
+    await loginSessions.accountConnected(provider, profileId);
+  };
+  const offWorked = onAccountWorked(({ provider, profileId }) => void onWorked(provider, profileId).catch(() => {}));
+  deps.onDispose?.(offWorked);
   const blockedOnAccount = async (provider: ProviderId, profileId: string): Promise<boolean> =>
     (capabilities().managers !== false && managerEngine.hasAuthFailed(provider, profileId))
     || (await workspaceProjectSources({ salvageColdRuns: true })).some((project) => project.available
@@ -3630,6 +3652,7 @@ export function createAppParts(deps: ServerDeps) {
         // The discovered account's row is the one `GET /api/v1/providers/status` owns, so it comes
         // from there — enablement included, which a bare probe does not know about.
         if (account.isDefault) {
+          if (recheck) liftDefaultIncident(account.provider);
           const all = await providerStatus(refresh ? { refresh: true } : undefined);
           const row = all.providers.find((candidate) => candidate.provider === account.provider);
           if (recheck && account.provider === 'cursor') await modelCatalog.refresh('cursor');
@@ -7017,7 +7040,11 @@ export function createAppParts(deps: ServerDeps) {
       const id = c.req.param('id');
       if (!store.getRun(id)) return c.json({ error: 'not found' }, 404);
       const outcome = await manager.startNow(id);
-      if (outcome === 'not-queued') return c.json({ error: 'run is not queued' }, 409);
+      // A double click or a stale card: the run already started, which is what was asked.
+      if (outcome === 'not-queued') {
+        if (store.getRun(id)?.status === 'running') return c.json({ started: true as const });
+        return c.json({ error: 'run is not queued' }, 409);
+      }
       if (outcome === 'held') return c.json({ error: 'the agent account is on hold' }, 409);
       return c.json({ started: true as const });
     })
@@ -9359,7 +9386,12 @@ export function createAppParts(deps: ServerDeps) {
         const query = c.req.valid('query');
         const forge = await mergeForge(repoRoot);
         if (!forge?.prMergeState) return c.json({ available: false, reason: 'GitHub merge state is unavailable' });
-        const state = await forge.prMergeState(parsed.data.number, { refresh: query.refresh === '1' });
+        const refresh = query.refresh === '1';
+        const [read, people] = await Promise.all([
+          forge.prMergeState(parsed.data.number, { refresh }),
+          query.people === '1' ? forge.prPeople?.(parsed.data.number, { refresh }) : undefined,
+        ]);
+        const state = read.available && people ? { ...read, people } : read;
         // A merge card's pinned head: how many commits landed since, for its warning.
         if (!state.available || !query.since || state.mergeState.headSha.toLowerCase() === query.since.toLowerCase()) return c.json(state);
         const since = await forge.commitsSince?.(query.since, state.mergeState.headSha);

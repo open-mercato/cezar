@@ -653,7 +653,8 @@ describe('ManagerMessageRow', () => {
       client.setQueryData(workspaceQueryKeys.runsIndex, {
         runs: [{ projectId: 'alpha', id: 'run-1', title: 'Bump react', status: 'review', archived: false, createdAt: '2026-10-31T09:00:00Z', workflow: 'quick-task', lastActivityAt: '2026-10-31T09:00:00Z', pullRequestUrl: 'https://github.com/o/alpha/pull/2897' }],
       })
-      await waitFor(() => expect(document.querySelector('[data-slot="manager-action"] [data-slot="decision-sources"] [data-slot="pr-chip"]')?.getAttribute('href'))
+      fireEvent.click(document.querySelector<HTMLElement>('[data-slot="manager-action"] [data-slot="merge-card-details"]')!)
+      await waitFor(() => expect(document.querySelector('[data-slot="merge-card-details-layer"] [data-slot="decision-sources"] [data-slot="pr-chip"]')?.getAttribute('href'))
         .toBe('https://github.com/o/alpha/pull/2897'))
     })
 
@@ -664,7 +665,9 @@ describe('ManagerMessageRow', () => {
 
     it('paints references in an approval reason', () => {
       renderMessage(actionMessage(206, { reason: 'Green after [[pr:alpha/2897]] landed.' }), vi.fn(), projects)
-      const reason = [...document.querySelectorAll('[data-slot="manager-action"] p')].find((p) => p.textContent?.startsWith('Green after'))!
+      expect(document.querySelector('[data-slot="merge-card-sub"]')?.textContent).toBe('Green after #2897 landed.')
+      fireEvent.click(document.querySelector<HTMLElement>('[data-slot="merge-card-details"]')!)
+      const reason = [...document.querySelectorAll('[data-slot="merge-card-details-layer"] p')].find((p) => p.textContent?.startsWith('Green after'))!
       expect(reason.querySelector('[data-slot="pr-chip"]')?.getAttribute('href')).toBe('https://github.com/o/alpha/pull/2897')
       expect(reason.textContent).not.toContain('[[')
     })

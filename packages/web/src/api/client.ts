@@ -1441,7 +1441,7 @@ export async function getGithubPrMergeState(
 export async function getMergeCardState(projectId: string, number: number, opts?: ReadOptions & { refresh?: boolean }): Promise<GithubPrMergeStateResponse> {
   return unwrap(
     await cez.api.v1.p[':projectId'].github.prs[':number']['merge-state'].$get(
-      { param: { projectId, number: String(number) }, query: opts?.refresh ? { refresh: '1' } : {} },
+      { param: { projectId, number: String(number) }, query: { people: '1', ...(opts?.refresh ? { refresh: '1' } : {}) } },
       init(opts),
     ),
     `/github/prs/${number}/merge-state`,

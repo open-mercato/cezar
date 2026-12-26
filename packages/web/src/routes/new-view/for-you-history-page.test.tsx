@@ -102,6 +102,15 @@ describe('ForYouHistoryPage', () => {
     expect(within(sections[1]!).getByRole('button')?.textContent).toContain('Back in For you')
   })
 
+  it('shows an answered question alone, its details behind a closed toggle', () => {
+    state.entries = [{ ...answer, decision: { ...answer.decision, question: 'When should the\nfirst email go out?\n---\nThe sample list has ten readers.' } }]
+    view('/w/for-you/history#act_answer')
+    expect(document.querySelector('[data-slot="for-you-receipt-answer"] > p')?.textContent).toBe('When should the first email go out?')
+    const details = document.querySelector<HTMLDetailsElement>('[data-slot="for-you-receipt-answer"] [data-slot="ask-details"]')!
+    expect(details.open).toBe(false)
+    expect(details.querySelector('p')?.textContent).toBe('The sample list has ten readers.')
+  })
+
   it('opens a receipt with the exact review: state, body, posted and unticked comments, and the honest next step', () => {
     view()
     fireEvent.click(screen.getAllByRole('button', { name: /Posted a review/ })[0]!)
@@ -200,6 +209,20 @@ describe('ForYouHistoryPage', () => {
     expect(screen.getByText('Nothing here yet')).toBeTruthy()
     fireEvent.click(screen.getByRole('link', { name: 'Back to For you' }))
     expect(screen.getByTestId('landed')?.textContent).toContain('/w/for-you')
+  })
+
+  it('closes Details when another answer is picked', () => {
+    state.phone = false
+    const asked = (id: string, question: string): ForYouHistoryEntry => ({ ...answer, id, decision: { ...answer.decision, question } })
+    state.entries = [asked('act_colour', 'Which widget colour?\n---\nBlue matches the sample page.'), asked('act_size', 'Which widget size?\n---\nSmall fits the sample page.')]
+    view()
+    const details = () => document.querySelector<HTMLDetailsElement>('[data-slot="ask-details"]')!
+    fireEvent.keyDown(window, { key: 'j' })
+    expect(details().textContent).toContain('Blue matches')
+    details().open = true
+    fireEvent.keyDown(window, { key: 'j' })
+    expect(details().textContent).toContain('Small fits')
+    expect(details().open).toBe(false)
   })
 
   it('shows the receipt beside the list on desktop', () => {

@@ -203,7 +203,7 @@ it('opens a goal draft from a waiting approval without acting on the card or los
     action: { type: 'merge-pr', number: 12, projectId: 'alpha' },
   }
   goalPage([...messages, approval])
-  fireEvent.change(screen.getByRole('textbox', { name: /Answer: Propose merge/ }), { target: { value: 'Needs a rebase' } })
+  fireEvent.change(screen.getByRole('textbox', { name: 'Message the goal' }), { target: { value: 'Needs a rebase' } })
   selectReply()
   fireEvent.click(quote())
   const draft = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Write about Checkout' })
@@ -213,7 +213,7 @@ it('opens a goal draft from a waiting approval without acting on the card or los
   expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false)
   fireEvent.click(screen.getByRole('button', { name: '1 question waiting' }))
   expect(textarea().value).toBe('Needs a rebase')
-  expect(screen.getByRole('button', { name: 'Approve and merge' })).toBeTruthy()
+  expect(document.querySelector('[data-slot="goal-merge-approve"]')).toBeTruthy()
   fireEvent.click(screen.getByRole('button', { name: 'Back to your draft' }))
   expect(textarea().value).toBe(`> ${passage}\n\n`)
   fireEvent.keyDown(textarea(), { key: 'Enter' })

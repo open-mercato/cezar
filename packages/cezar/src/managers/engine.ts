@@ -1,3 +1,4 @@
+import { emitAccountWorked } from '../core/account-reconnected.ts';
 import { CHANGE_PATH, deriveTaskState, localTimeZone } from '@open-mercato/cezar-contract';
 import { jobIsScheduled, jobScheduleIssue, scheduledJobBase, scheduledJobDueAt, scheduledJobRunsBetween, stampScheduledSince } from './job-schedule.ts';
 import type { ManagerPrWatch, ManagerPrWatchInput, ManagerPrWatchListResponse, ManagerPrWatchRemoveResponse, ManagerPrWatchResponse, PrWatchCondition, TaskNotifyInput, TaskNotifyKind, GithubMergeInput, GithubMergeMethod, GithubMergeOutcome, GithubPrMergeState, GithubPrMergeStateResponse, ManagerResolveConflicts, ManagerResolveConflictsInput, ManagerResolveConflictsResponse, ManagerConnectorFailureCause } from '@open-mercato/cezar-contract';
@@ -592,6 +593,11 @@ function goalContextOf(goal: Goal, tasks?: readonly GoalTaskEntry[]): NonNullabl
 }
 
 const plural = (count: number, one: string, many = `${one}s`): string => `${count} ${count === 1 ? one : many}`;
+
+type AssistantReply = Extract<ManagerMessage, { kind: 'assistant' }>;
+
+const sameLogin = (card: AssistantReply, provider: string, profileId: string): boolean =>
+  card.authFailure?.provider === provider && card.authFailure.profileId === profileId;
 
 type QueueItem =
   | { kind: 'chat'; goalId?: string; text: string; images: ContentBlock[]; paths: string[]; messageIds: string[]; held?: true; seeded?: true; replay?: true; probeEstimatedHold?: true }
@@ -1663,7 +1669,12 @@ export class ManagerEngine {
     if (input.active !== undefined && this.applyActivity(id, input.active, input.catchUp === true)) updated = this.deps.store.get(id) ?? updated;
     // "Use another account" (spec 2026-11-18-inline-account-reconnect): the chat turn the old login
     // failed re-runs on the new one, in a fresh session (the session key follows the account).
-    if ((current.agentProfile !== updated.agentProfile || current.runner !== updated.runner) && !updated.inactive) this.retryAuthFailedChat(id);
+    if ((current.agentProfile !== updated.agentProfile || current.runner !== updated.runner) && !updated.inactive) {
+      for (const { goalId, latest, failed } of this.authThreads(id)) {
+        const card = failed.find((reply) => reply.id === latest);
+        if (card) this.retryAuthFailedChat(updated, goalId, card, true);
+      }
+    }
     for (const field of changedSettingFields(current, updated)) this.deps.telemetry?.track('manager_settings_changed', field, ctx);
     if (current.mergeProposals !== updated.mergeProposals) this.withdrawMergeProposals(id);
     if (current.mergeWaitForChecks !== updated.mergeWaitForChecks) this.armChecksTimer();
@@ -2074,52 +2085,66 @@ export class ManagerEngine {
     return true;
   }
 
-  /**
-   * An agent account is signed in again (spec 2026-11-18-inline-account-reconnect): every manager
-   * whose latest chat turn failed on that login re-runs it, once. Watch and job turns wait for
-   * their next tick.
-   */
-  /** Does any manager's latest chat turn wait on this login? */
+  /** Is a reconnect card for this login still up in any chat? */
   hasAuthFailed(provider: string, profileId: string): boolean {
-    return this.deps.store.list().some((manager) => {
-      if (manager.inactive) return false;
-      const failure = this.latestAuthFailedChat(manager.id)?.authFailure;
-      return failure?.provider === provider && failure.profileId === profileId;
-    });
+    return this.deps.store.list().some((manager) =>
+      this.authThreads(manager.id).some((thread) => thread.failed.some((card) => sameLogin(card, provider, profileId))));
   }
 
+  /**
+   * An agent account is signed in again (spec 2026-11-18-inline-account-reconnect): every chat
+   * card for that login turns into its resumed line, workspace and goal chats alike, and the turn
+   * each thread was cut off on re-runs, once. A card the thread has moved past replays nothing.
+   */
   resumeAuthFailed(provider: string, profileId: string): Array<{ managerId: string; title: string }> {
     const resumed: Array<{ managerId: string; title: string }> = [];
     // A chain row waiting on this login is open again.
     this.releaseAuthHolds(provider, profileId);
     for (const manager of this.deps.store.list()) {
-      // A replay is a model call: an inactive manager keeps its reconnect card instead.
-      if (manager.inactive) continue;
-      const failed = this.latestAuthFailedChat(manager.id);
-      if (!failed?.authFailure || failed.authFailure.provider !== provider || failed.authFailure.profileId !== profileId) continue;
-      if (this.retryAuthFailedChat(manager.id)) resumed.push({ managerId: manager.id, title: manager.name });
+      let replayed = false;
+      for (const { goalId, latest, failed } of this.authThreads(manager.id)) {
+        for (const card of failed) {
+          if (!sameLogin(card, provider, profileId) || this.runtime(manager.id).deleted) continue;
+          if (this.retryAuthFailedChat(manager, goalId, card, card.id === latest)) replayed = true;
+        }
+      }
+      // A paused workspace holds the replay until Resume, so nothing restarts now.
+      if (replayed && !manager.inactive) resumed.push({ managerId: manager.id, title: manager.name });
     }
     return resumed;
   }
 
-  private latestAuthFailedChat(id: string): Extract<ManagerMessage, { kind: 'assistant' }> | undefined {
-    const latest = [...this.deps.store.messages(id)].reverse().find((message) => message.kind === 'assistant' && message.turn === 'chat');
-    return latest?.kind === 'assistant' && latest.authFailure && !latest.streaming ? latest : undefined;
+  /** Each chat thread's newest chat reply and every one still showing a rejected login. */
+  private authThreads(id: string): Array<{ goalId?: string; latest?: string; failed: AssistantReply[] }> {
+    const { store, goalsStore } = this.deps;
+    const thread = (messages: ManagerMessage[], goalId?: string) => {
+      const replies = messages.filter((message): message is AssistantReply => message.kind === 'assistant' && message.turn === 'chat');
+      return { ...(goalId ? { goalId } : {}), latest: replies.at(-1)?.id, failed: replies.filter((reply) => reply.authFailure && !reply.streaming) };
+    };
+    return [thread(store.messages(id)), ...(goalsStore?.list(id) ?? []).map((goal) => thread(goalsStore!.allMessages(id, goal.id), goal.id))];
   }
 
   /** Drops the card and replays the cut-off chat. Cleared before the enqueue, so a repeat finds nothing. */
-  private retryAuthFailedChat(id: string): boolean {
+  private retryAuthFailedChat(manager: Manager, goalId: string | undefined, card: AssistantReply, latest: boolean): boolean {
     const { store } = this.deps;
-    const failed = this.latestAuthFailedChat(id);
-    if (!failed || this.runtime(id).deleted) return false;
-    const { authFailure, ...rest } = failed;
-    this.publish(id, { ...rest, reconnectedAt: this.iso(), ...(authFailure ? { reconnectedFrom: authFailure } : {}) }, true);
-    const retry = store.state(id).authRetry;
-    store.updateState(id, (state) => ({ ...state, authRetry: undefined }));
-    // A follow-up's events already moved to the notes: the next chat hears them.
-    if (retry?.messageId !== failed.id) return true;
-    this.enqueue(id, { kind: 'chat', ...retry.chat, images: [] });
-    return true;
+    const { authFailure, ...rest } = card;
+    const state = store.state(manager.id);
+    const saved = goalId ? state.goalAuthRetries?.find((retry) => retry.goalId === goalId) : state.authRetry;
+    const retry = latest && saved?.messageId === card.id ? saved : undefined;
+    // A follow-up's events already moved to the notes: the workspace chat hears them next.
+    const picksUp = latest && (retry !== undefined || !goalId);
+    const message: ManagerMessage = { ...rest, reconnectedAt: this.iso(), reconnectedFrom: authFailure, ...(picksUp ? {} : { notResumed: true }) };
+    if (goalId) this.publishGoal(manager.id, goalId, message, true);
+    else this.publish(manager.id, message, true);
+    if (latest) {
+      store.updateState(manager.id, (current) => goalId
+        ? { ...current, goalAuthRetries: current.goalAuthRetries?.filter((entry) => entry.goalId !== goalId) }
+        : { ...current, authRetry: undefined });
+    }
+    if (retry) {
+      this.enqueue(manager.id, { kind: 'chat', ...(goalId ? { goalId } : {}), ...retry.chat, images: [], ...(manager.inactive ? { held: true as const } : {}) });
+    }
+    return picksUp;
   }
 
   /**
@@ -2687,11 +2712,13 @@ export class ManagerEngine {
     const authFailure = failed && !turn.timedOut && classifyManagerFailure(cause!) === 'auth'
       ? { provider: result.runner ?? await this.runnerOf(chain.ran), profileId: chain.ran.agentProfile ?? DEFAULT_AGENT_ACCOUNT_ID }
       : undefined;
-    if (!goalId && kind === 'chat' && chat) {
-      store.updateState(id, (state) => ({
-        ...state,
-        authRetry: authFailure ? { messageId: base.id, chat: { text: chat.text, paths: chat.paths, messageIds: chat.messageIds } } : undefined,
-      }));
+    if (kind === 'chat' && chat) {
+      const retry = authFailure ? { messageId: base.id, chat: { text: chat.text, paths: chat.paths, messageIds: chat.messageIds } } : undefined;
+      store.updateState(id, (state) => {
+        if (!goalId) return { ...state, authRetry: retry };
+        const others = (state.goalAuthRetries ?? []).filter((entry) => entry.goalId !== goalId);
+        return { ...state, goalAuthRetries: retry ? [...others, { goalId, ...retry }] : others };
+      });
     }
     // The CLI's own error line, echoed as the reply, is the cause the human line replaces.
     const reply = failed && result.text.trim() === cause?.trim() ? '' : result.text;
@@ -2717,6 +2744,10 @@ export class ManagerEngine {
     }, true);
     turn.replied = true;
     turn.replyMessage = undefined;
+    // A turn that answered is proof the login works: cards still waiting on it can clear.
+    if (!result.error && !turn.stopped && !resetAt) {
+      emitAccountWorked({ provider: result.runner ?? await this.runnerOf(chain.ran), profileId: chain.ran.agentProfile ?? DEFAULT_AGENT_ACCOUNT_ID });
+    }
     this.notifyUsageLimit(id, final, chain);
     const limitOnly = resetAt && result.commands.length === 0
       ? { messageId: final.id, ...(goalId ? { goalId } : {}), ...(chat ? { chat: chat.messageIds } : {}) }

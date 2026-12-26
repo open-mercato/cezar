@@ -20,6 +20,7 @@ import {
   useManagerChat,
   useManagers,
   useUpdateManager,
+  useWorkingResync,
 } from '@/api/managers'
 import {
   beginOutboxSend,
@@ -570,6 +571,7 @@ function ManagerChat({ manager }: { manager: ManagerSummary }) {
   const origin = useMemo(() => ({ id, name: manager.name }), [id, manager.name])
   const prTitles = usePrTitles(chat.messages)
   const working = manager.status === 'working'
+  useWorkingResync(id, working || chat.messages.some((message) => message.kind === 'assistant' && message.streaming))
   const onCard = useMemo(() => answersShownOnCard(chat.messages), [chat.messages])
   const superseded = useMemo(() => supersededAskIds(chat.messages), [chat.messages])
   const retryGroups = useMemo(() => connectorRetryGroups(chat.messages), [chat.messages])

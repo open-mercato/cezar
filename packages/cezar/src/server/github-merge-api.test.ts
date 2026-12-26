@@ -103,6 +103,12 @@ describe('the GitHub merge API', () => {
     expect(await mergeResponse.json()).toMatchObject({ merged: true, number: 128, method: 'squash' });
   });
 
+  it('adds the author, reviewers and labels only when a card asks', async () => {
+    const read = async (query: string) => (await apiRequest(app, `/api/v1/github/prs/128/merge-state${query}`)).json() as Promise<{ people?: { author: { login: string } } }>;
+    expect((await read('')).people).toBeUndefined();
+    expect((await read('?people=1')).people?.author.login).toBe('mock-author');
+  });
+
   it('rejects invalid input and stale heads without mutating', async () => {
     expect((await apiRequest(app, '/api/v1/github/prs/nope/merge-state')).status).toBe(400);
     const invalid = await apiRequest(app, '/api/v1/github/prs/128/merge', {
