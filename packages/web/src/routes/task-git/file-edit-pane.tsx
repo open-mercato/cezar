@@ -3,10 +3,52 @@ import { useEffect, useState } from 'react'
 import { ApiError, getRunFile } from '@/api/client'
 import { useSaveRunFile } from '@/api/queries'
 import { CodeEditor } from '@/components/code-editor'
-import { Button } from '@/components/ui/button'
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog'
+import { Button, buttonVariants } from '@/components/ui/button'
 import { langForPath } from '@/lib/highlighter'
 
 import { formatFileSize } from './worktree-files'
+
+/** "Discard your unsaved changes?" — the design-system dialog, not a native confirm(). */
+export function DiscardChangesDialog({
+  open,
+  onConfirm,
+  onCancel,
+}: {
+  open: boolean
+  onConfirm: () => void
+  onCancel: () => void
+}) {
+  return (
+    <AlertDialog open={open} onOpenChange={(next) => { if (!next) onCancel() }}>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>Discard your unsaved changes?</AlertDialogTitle>
+          <AlertDialogDescription>The edits to this file have not been saved.</AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel>Keep editing</AlertDialogCancel>
+          <AlertDialogAction
+            data-variant="destructive"
+            className={buttonVariants({ variant: 'destructive' })}
+            onClick={onConfirm}
+          >
+            Discard
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  )
+}
 
 /**
  * Edit mode of the Files preview (#530, spec 2026-07-20-worktree-file-editing). The server decides
@@ -35,6 +77,7 @@ export function FileEditPane({
   const [problem, setProblem] = useState<{ kind: 'conflict' | 'error'; message: string } | null>(null)
   const save = useSaveRunFile(runId)
   const dirty = draft !== base.content
+  const [confirmingCancel, setConfirmingCancel] = useState(false)
   const tooBig = new TextEncoder().encode(draft).length > 512_000
 
   useEffect(() => {
@@ -80,8 +123,8 @@ export function FileEditPane({
   }
 
   const cancel = () => {
-    if (dirty && !window.confirm('Discard your unsaved changes?')) return
-    onClose()
+    if (dirty) setConfirmingCancel(true)
+    else onClose()
   }
 
   return (
@@ -123,6 +166,14 @@ export function FileEditPane({
           ) : null}
         </div>
       ) : null}
+      <DiscardChangesDialog
+        open={confirmingCancel}
+        onConfirm={() => {
+          setConfirmingCancel(false)
+          onClose()
+        }}
+        onCancel={() => setConfirmingCancel(false)}
+      />
       <CodeEditor
         value={draft}
         onChange={setDraft}

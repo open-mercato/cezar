@@ -1,5 +1,5 @@
 import { FolderTreeIcon, TriangleAlertIcon } from 'lucide-react'
-import { useCallback, useRef } from 'react'
+import { useCallback, useRef, useState } from 'react'
 import { useParams } from 'react-router'
 
 import { ApiError } from '@/api/client'
@@ -11,6 +11,7 @@ import { useIsDesktop } from '@/lib/use-desktop'
 import { cn } from '@/lib/utils'
 import { useRememberedState } from '@/lib/view-memory'
 import { RunHeader } from '../task-thread/run-header'
+import { DiscardChangesDialog } from './file-edit-pane'
 import { FilePreview } from './file-preview'
 import { FilesTree } from './files-tree'
 import { GitTabLoadError, GitTabLoading } from './git-tab-loading'
@@ -62,10 +63,13 @@ export function FilesView({
   const markDirty = useCallback((dirty: boolean) => {
     dirtyRef.current = dirty
   }, [])
+  const [pendingSelect, setPendingSelect] = useState<{ path: string | null } | null>(null)
   const select = useCallback(
     (next: string | null) => {
-      if (dirtyRef.current && !window.confirm('Discard your unsaved changes?')) return
-      dirtyRef.current = false
+      if (dirtyRef.current) {
+        setPendingSelect({ path: next })
+        return
+      }
       setSelected(next)
     },
     [setSelected],
@@ -76,6 +80,15 @@ export function FilesView({
   return (
     <div data-route="task-files" className={cn('flex min-h-full flex-col md:h-full', embedded && '@container')}>
       {embedded ? null : <RunHeader run={run} tab="files" />}
+      <DiscardChangesDialog
+        open={pendingSelect !== null}
+        onConfirm={() => {
+          dirtyRef.current = false
+          if (pendingSelect) setSelected(pendingSelect.path)
+          setPendingSelect(null)
+        }}
+        onCancel={() => setPendingSelect(null)}
+      />
 
       {root.isPending ? (
         <p data-slot="files-loading" className="px-4 py-6 text-center text-label text-soft-foreground md:px-6">
