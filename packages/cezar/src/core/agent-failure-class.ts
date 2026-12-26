@@ -16,7 +16,7 @@ import {
   isOauthRefreshKeychainFailure,
   isRuntimeProviderAuthFailure,
 } from './provider-auth.ts';
-import { isUsageLimitMessage } from './usage-limit.ts';
+import { BALANCE_GONE_RE, isUsageLimitMessage } from './usage-limit.ts';
 
 /** `credential_store`: the agent could not save its refreshed login locally (a locked macOS
  *  Keychain). The login itself is fine, so it is neither `auth` nor worth an automatic retry. */
@@ -75,7 +75,7 @@ export function classifyAgentFailure(error: string | undefined): AgentFailureCla
   if (!latches && isOauthRefreshKeychainFailure(message)) return 'credential_store';
   if (CONTENT_FLAGGED_RE.test(message)) return 'content_flagged';
   // Before usage_limit: "out of credits" is in its phrase set, but a top-up is not a reset window.
-  if (BILLING_RES.some((re) => re.test(message))) return 'billing';
+  if (BILLING_RES.some((re) => re.test(message)) || BALANCE_GONE_RE.test(message)) return 'billing'; // opencode balance (962dbbb7, 1e298060)
   if (isUsageLimitMessage(message)) return 'usage_limit';
   if (CONTEXT_TOO_LARGE_RES.some((re) => re.test(message))) return 'context_too_large';
   if (isRuntimeProviderAuthFailure(message) || isCopilotAuthFailure(message)) return 'auth';

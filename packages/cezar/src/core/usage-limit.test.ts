@@ -226,3 +226,14 @@ describe("Claude's out-of-usage-credits window (manager backup did not take over
     expect(parseUsageLimit(quota, Date.parse('2026-11-26T09:11:00Z'))?.resetAt.toISOString()).toBe('2026-12-01T00:01:00.000Z');
   });
 });
+
+describe('isUsageExhaustion — empty balance and Codex usageLimitExceeded (5432183c, 962dbbb7, 1e298060)', () => {
+  it.each([
+    'Your workspace is out of credits. Ask your workspace owner to refill in order to continue. [usageLimitExceeded]',
+    'Ask your workspace owner to refill. [usageLimitExceeded]',
+    'This model is from OpenCode API, which is billed from your balance, not your Go subscription. Your balance is empty. Switch to an OpenCode Go model, or add balance: <url>',
+    'Недостаточно средств на балансе: доступно $0.00, для этого запроса нужно $0.05. Not enough balance: $0.00 available, $0.05 required for this request.',
+  ])('counts %s', (message) => {
+    expect(isUsageExhaustion(message)).toBe(true);
+  });
+});
