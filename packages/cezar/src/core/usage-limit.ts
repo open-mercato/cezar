@@ -68,10 +68,11 @@ const RESET_AT_RE =
 const RESET_CLOCK_RE =
   /(?:resets?|reset[s]?\s+at|try\s+again|retry|available\s+again|unlocks?)\b[^\n]{0,24}?\b(?:at\s*)?(\d{1,2})(?:(?::(\d{2}))\s*([ap]\.?m\.?)?|\s*([ap]\.?m\.?))(?:\s*\(([^)]+)\))?/i;
 
-/** `…resets Oct 24, 9am (Europe/Warsaw)` — Claude Code's weekly window names its day. Read before
- *  the clock-only form, which would otherwise skip the date and resume at the NEXT 9am. */
+/** `…resets Oct 24, 9am (Europe/Warsaw)` — Claude Code's weekly window names its day; Codex adds the
+ *  year (`Try again at Dec 28th, 2026 3:45 PM`). Read before the clock-only form, which would
+ *  otherwise skip the date and resume at the NEXT 9am. */
 const RESET_DATE_CLOCK_RE =
-  /(?:resets?|reset[s]?\s+at|try\s+again|retry|available\s+again|unlocks?)\b[^\n]{0,12}?\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(?:at\s+)?(\d{1,2})(?:(?::(\d{2}))\s*([ap]\.?m\.?)?|\s*([ap]\.?m\.?))(?:\s*\(([^)]+)\))?/i;
+  /(?:resets?|reset[s]?\s+at|try\s+again|retry|available\s+again|unlocks?)\b[^\n]{0,12}?\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(?:(\d{4}),?\s+)?(?:at\s+)?(\d{1,2})(?:(?::(\d{2}))\s*([ap]\.?m\.?)?|\s*([ap]\.?m\.?))(?:\s*\(([^)]+)\))?/i;
 const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
 
 /** `…try again in 42 minutes`, `…retry after 3600 seconds`, `retry-after: 3600`. */
@@ -200,13 +201,14 @@ function parseClockReset(match: RegExpExecArray, now: number): number | null {
 }
 
 /** `Oct 24, 9am (TZ)`: this year's date in that zone (the host's without one), next year's when it
- *  already passed — a week-long window opened in late December resets in January. */
+ *  already passed — a week-long window opened in late December resets in January. A written year
+ *  is taken as is. */
 function parseDatedReset(match: RegExpExecArray, now: number): number | null {
   const month = MONTHS.indexOf(match[1]!.slice(0, 3).toLowerCase()) + 1;
   const day = Number(match[2]);
-  const clock = readClock(match[3], match[4], match[5] ?? match[6]);
+  const clock = readClock(match[4], match[5], match[6] ?? match[7]);
   if (month < 1 || !clock || day < 1 || day > 31) return null;
-  const timeZone = match[7]?.trim();
+  const timeZone = match[8]?.trim();
   const zoned = isValidTimeZone(timeZone);
   const at = (year: number): number | null => {
     // `Date` rolls Feb 31 into March; a day the month does not have is not a reset instant.
@@ -214,6 +216,7 @@ function parseDatedReset(match: RegExpExecArray, now: number): number | null {
     if (zoned) return zonedWallTimeToUtc(year, month, day, clock.hour, clock.minute, timeZone);
     return new Date(year, month - 1, day, clock.hour, clock.minute, 0, 0).getTime();
   };
+  if (match[3]) return at(Number(match[3]));
   const year = zoned ? zonedParts(now, timeZone)?.year : new Date(now).getFullYear();
   if (year === undefined) return null;
   const candidate = at(year);
