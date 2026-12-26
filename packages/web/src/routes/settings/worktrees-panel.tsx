@@ -24,6 +24,7 @@ import { StatusDot } from '@/components/status-dot'
 import { deriveAttention } from '@/lib/attention'
 import { formatMem } from '@/lib/tasks-table'
 import { shortAge } from '@/lib/format'
+import { randomUUID } from '../../lib/uuid'
 
 /** What the confirm dialog is about — a bulk reclaim, or one row's delete. */
 type Confirming = { kind: 'reclaim' } | { kind: 'delete'; runId: string; title: string } | { kind: 'orphan'; worktreeId: string; title: string } | null
@@ -67,7 +68,7 @@ export function WorktreesPanel() {
 
   const remove = useMutation({
     mutationFn: async (runId: string) => configured || managed.some(item => item.runId === runId)
-      ? startLifecycleRemoval({ requestId: crypto.randomUUID(), runId, intent: 'remove-worktree' })
+      ? startLifecycleRemoval({ requestId: randomUUID(), runId, intent: 'remove-worktree' })
       : removeRunWorktree(runId),
     onSuccess: (result, runId) => {
       void refresh()
@@ -80,7 +81,7 @@ export function WorktreesPanel() {
   })
 
   const removeOrphan = useMutation({
-    mutationFn: (worktreeId: string) => startLifecycleRemoval({ requestId: crypto.randomUUID(), worktreeId, intent: 'orphan' }),
+    mutationFn: (worktreeId: string) => startLifecycleRemoval({ requestId: randomUUID(), worktreeId, intent: 'orphan' }),
     onSuccess: result => { setSelectedOperation({id: result.operation.id, title: 'Orphan worktree'}); void refresh(); toast('Orphan cleanup requested. Review its progress below.') },
     onError: (error: Error) => toast(error.message, { tone: 'danger' }),
   })
