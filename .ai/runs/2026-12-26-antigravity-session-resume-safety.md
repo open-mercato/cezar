@@ -41,7 +41,7 @@ Prevent backend-minted session runners (such as `antigravity`, `codex`, `opencod
 
 ### Phase 1: Antigravity missing-session detection & ResumeFallback guard
 
-- [ ] 1.1 Add Antigravity missing-session detection and hold failing session.ended in ResumeFallback
+- [x] 1.1 Add Antigravity missing-session detection and hold failing session.ended in ResumeFallback — 01c6fa477
 
 ### Phase 2: Avoid pre-persisting phantom session IDs for backend-minted runners
 
