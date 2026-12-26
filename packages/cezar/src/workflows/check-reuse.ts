@@ -4,7 +4,7 @@
  * computed in full is `null`, and `null` never reuses: the check just runs.
  */
 
-import { execFile } from 'node:child_process';
+import { execFile } from '../core/process-launch.ts';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { isAbsolute, join, normalize, relative, resolve, sep } from 'node:path';
