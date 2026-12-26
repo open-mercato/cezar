@@ -591,6 +591,9 @@ function parseKimiStatus(result: ProviderCommandResult): ProviderConnectionState
   return null;
 }
 
+const OPENCODE_STANDALONE_STATUS_ARGS = ['auth', 'list', '--standalone', '--format', 'json'] as const;
+const OPENCODE_LEGACY_STATUS_ARGS = ['auth', 'list'] as const;
+
 const DESCRIPTORS: readonly ProviderDescriptor[] = [
   {
     id: 'claude',
@@ -614,7 +617,7 @@ const DESCRIPTORS: readonly ProviderDescriptor[] = [
     id: 'opencode',
     overrideEnv: 'CEZ_OPENCODE_BIN',
     executable: () => process.env.CEZ_OPENCODE_BIN ?? 'opencode',
-    statusArgs: ['auth', 'list'],
+    statusArgs: OPENCODE_STANDALONE_STATUS_ARGS,
     fallbackArgs: openCodeFallbackArgs,
     loginArgs: ['auth', 'login'],
     installHint: `Install OpenCode (${installHintCommand('opencode')}), then run \`opencode auth login\`.`,
@@ -774,16 +777,25 @@ function cursorFallbackArgs(result: ProviderCommandResult): readonly string[] | 
 }
 
 /**
- * OpenCode 2.x answers `auth list` through its background service, so a service that cannot start
- * (port taken, crashed) fails the probe with exit 1 and a one-line stderr (telemetry 107e44a9).
- * Ask once more with a private server and the JSON format (both since 2.0.0). Not for OpenCode 1.x,
- * whose `Credentials <path>` header shows it answered and which rejects both flags.
+ * OpenCode 1.x predates `--standalone` and `--format` (both added in 2.0.0) and rejects them with a
+ * non-zero exit. Match any parser's wording (yargs, commander, clap, cobra). OpenCode 2.x routes
+ * plain `auth list` through its persistent background daemon (`opencode serve --service`), so a
+ * non-flag failure on 2.x must never fall back to plain `auth list` and revive that daemon.
  */
+const REJECTED_OPENCODE_STANDALONE_FLAGS =
+  /\b(?:unknown|unrecognized|unexpected|invalid)\b[^\n]*\b(?:option|argument|flag)s?\b[^\n]*?['"`]?(?<![\w-])(?:-{1,2})?(?:standalone|format)\b/i;
+
+function isOpenCodeLegacyOutput(result: ProviderCommandResult): boolean {
+  return result.exitCode === 0
+    && normalizedLines(result.stdout).some((line) => /^[^a-z0-9]*(?:credentials\s|\d+\s+credentials?$)/.test(line));
+}
+
 function openCodeFallbackArgs(result: ProviderCommandResult): readonly string[] | undefined {
-  // Only a CLI that answered: not installed, a spawn error, a hang or a signal is not a failed service.
-  if (result.errorCode || result.timedOut || result.exitCode === null) return undefined;
-  if (normalizedLines(result.stdout).some((line) => /^[^a-z0-9]*credentials\s/.test(line))) return undefined;
-  return ['auth', 'list', '--standalone', '--format', 'json'];
+  // Only a CLI that answered with a non-zero exit: not installed, a spawn error, a hang, a signal
+  // or exit 0 is not a rejected-flag error.
+  if (result.errorCode || result.timedOut || result.exitCode === null || result.exitCode === 0) return undefined;
+  const output = `${result.stderr}\n${result.stdout}`.replace(ANSI_SEQUENCE, '');
+  return REJECTED_OPENCODE_STANDALONE_FLAGS.test(output) ? OPENCODE_LEGACY_STATUS_ARGS : undefined;
 }
 
 /** Telemetry 8d304c50: an `agent` that answers neither shape is likely another program of that name. */
@@ -1067,6 +1079,9 @@ export class ProviderAuthService {
   /** The last probe that answered connected, keyed by provider (default login) or `profileCacheKey`;
    *  only {@link bridgeTimeout} reads it. */
   private readonly lastConnected = new Map<string, { status: ProviderStatus; at: number; configDir: string | null }>();
+  /** Executables confirmed to be OpenCode 1.x (rejected `--standalone`/`--format` and answered
+   *  plain `auth list` with 1.x output), so subsequent probes avoid two spawns per refresh. */
+  private readonly openCodeLegacyExecutables = new Set<string>();
   private readonly locateCli: (executable: string, platform: NodeJS.Platform) => InstalledCli;
   private readonly isQuarantined: (executable: string) => boolean;
 
@@ -1552,8 +1567,10 @@ export class ProviderAuthService {
     // Never pass a trailing `undefined`: the existing three- and four-argument calls are the
     // zero-config path and the injected test kit asserts them literally, so only a descriptor
     // that actually has a stdin payload reaches the five-argument form.
+    const usedOpenCodeLegacy = descriptor.id === 'opencode' && this.openCodeLegacyExecutables.has(executable);
+    const initialArgs = usedOpenCodeLegacy ? OPENCODE_LEGACY_STATUS_ARGS : descriptor.statusArgs;
     const run = (
-      args: readonly string[] = descriptor.statusArgs,
+      args: readonly string[] = initialArgs,
       timeoutMs = COMMAND_TIMEOUT_MS,
     ): Promise<ProviderCommandResult> => {
       const stdin = descriptor.stdin?.();
@@ -1567,7 +1584,7 @@ export class ProviderAuthService {
     try {
       result = await run();
       // A hang is reported only when it survives a second, longer ask outside the concurrent burst.
-      if (result.timedOut) result = await run(descriptor.statusArgs, RETRY_TIMEOUT_MS);
+      if (result.timedOut) result = await run(initialArgs, RETRY_TIMEOUT_MS);
       // A CLI that exits 0 having printed nothing at all did not answer — `claude auth status
       // --json` does this intermittently (telemetry 35838a52). Ask once more before giving up.
       if (isSilentSuccess(result) && descriptor.parse(result, parseContext) === null) result = await run();
@@ -1581,8 +1598,20 @@ export class ProviderAuthService {
       ) {
         result = await run();
       }
-      const fallback = descriptor.parse(result, parseContext) === null ? descriptor.fallbackArgs?.(result) : undefined;
-      if (fallback) result = await run(fallback);
+      if (usedOpenCodeLegacy) {
+        // If the binary was upgraded in place from OpenCode 1.x to 2.x, stop bypassing `--standalone`.
+        if (!isOpenCodeLegacyOutput(result)) {
+          this.openCodeLegacyExecutables.delete(executable);
+        }
+      } else {
+        const fallback = descriptor.parse(result, parseContext) === null ? descriptor.fallbackArgs?.(result) : undefined;
+        if (fallback) {
+          result = await run(fallback);
+          if (descriptor.id === 'opencode' && isOpenCodeLegacyOutput(result)) {
+            this.openCodeLegacyExecutables.add(executable);
+          }
+        }
+      }
     } catch (error) {
       const code = (error as NodeJS.ErrnoException | undefined)?.code;
       const thrown: ProviderCommandResult = {
@@ -1629,7 +1658,7 @@ export class ProviderAuthService {
           + `${descriptor.installHint} Or point ${descriptor.overrideEnv} at the CLI.`,
       };
     }
-    // OpenCode 1.x can fail before producing an auth-list answer (for example, while starting its
+    // OpenCode can fail before producing an auth-list answer (for example, while starting its
     // local service). That is an operational failure, not a new stdout format to fix.
     if (descriptor.id === 'opencode' && result.exitCode === 1 && !result.stdout.trim() && result.stderr.trim()) {
       return { provider: descriptor.id, status: 'unknown', hint: UNKNOWN_HINT };
