@@ -123,6 +123,17 @@ describe('the GitHub merge API', () => {
     expect(await read('?people=0&people=1')).toBeUndefined();
   });
 
+  it('adds the commits since a pinned head beside the people, and skips the count at the same head', async () => {
+    const commitsSince = vi.fn(async () => ({ newCommits: 2 }));
+    forgeReadsFixture.patch = { commitsSince };
+    const read = async (since: string) => (await apiRequest(app, `/api/v1/github/prs/128/merge-state?people=1&since=${since}`)).json();
+    expect(await read('f'.repeat(40))).toMatchObject({ available: true, newCommits: 2, people: { author: { login: 'mock-author' } } });
+    expect(commitsSince).toHaveBeenCalledWith('f'.repeat(40), dryRunHead);
+    commitsSince.mockClear();
+    expect(await read(dryRunHead.toUpperCase())).not.toHaveProperty('newCommits');
+    expect(commitsSince).not.toHaveBeenCalled();
+  });
+
   it('does not look the people up when the merge state is unavailable', async () => {
     const prPeople = vi.fn<NonNullable<ForgeDriver['prPeople']>>();
     const unavailable = { available: false as const, reason: 'offline' };
