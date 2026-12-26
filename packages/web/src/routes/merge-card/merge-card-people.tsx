@@ -82,10 +82,10 @@ function PeopleList({ people: { author, reviewers, labels } }: { people: GithubP
       <Group label="Reviewers" aside={reviewers.length > 0 ? `${approved} of ${reviewers.length} approved` : undefined}>
         {reviewers.length === 0 ? <p className="text-muted-foreground">No reviewers</p> : (
           <ul className="flex flex-col">
-            {reviewers.map((reviewer) => {
+            {reviewers.map((reviewer, index) => {
               const { word, icon: Icon, className } = STATE[reviewer.state]
               return (
-                <li key={`${reviewer.team ? 'team:' : ''}${reviewer.login}`} data-slot="merge-card-reviewer" data-state={reviewer.state} className="flex min-w-0 items-center gap-2">
+                <li key={reviewer.team ? `team:${index}` : reviewer.login} data-slot="merge-card-reviewer" data-state={reviewer.state} className="flex min-w-0 items-center gap-2">
                   <Person person={reviewer} team={reviewer.team} />
                   <span className={cn('ml-auto inline-flex shrink-0 items-center gap-1 text-label', className)}><Icon aria-hidden="true" className="size-3.5" />{word}</span>
                 </li>

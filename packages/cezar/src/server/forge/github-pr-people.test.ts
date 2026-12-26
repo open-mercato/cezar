@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { githubPrPeopleSchema } from '@open-mercato/cezar-contract';
-import { __clearPrPeopleCacheForTests, fetchPrPeople, normalizePrPeople } from './github-pr-people.ts';
+import { __clearPrPeopleCacheForTests, __prPeopleCacheSizeForTests, fetchPrPeople, normalizePrPeople } from './github-pr-people.ts';
 
 const reply = (pullRequest: unknown) => ({ data: { repository: { pullRequest } } });
 const review = (login: string, state: string) => ({ author: { login, avatarUrl: `https://example.test/${login}.png` }, state });
@@ -31,6 +31,13 @@ describe('normalizePrPeople', () => {
       reviewRequests: { nodes: [asked(null)] },
     }))).toMatchObject({ author: { login: 'ghost' }, reviewers: [{ login: 'a team', team: true, state: 'waiting' }, { login: 'ola-k', state: 'commented' }], labels: [] });
   });
+
+  it('counts every hidden team request', () => {
+    expect(normalizePrPeople(reply({
+      author: { login: 'mira-dev' },
+      reviewRequests: { nodes: [asked(null), asked(null), asked({ __typename: 'Team', name: null })] },
+    }))?.reviewers).toEqual(Array(3).fill({ login: 'a team', team: true, state: 'waiting' }));
+  });
 });
 
 describe('fetchPrPeople', () => {
@@ -44,6 +51,22 @@ describe('fetchPrPeople', () => {
     expect(run).toHaveBeenCalledTimes(1);
     await fetchPrPeople(run, repo, 7, true);
     expect(run).toHaveBeenCalledTimes(2);
+  });
+
+  it('drops expired entries when it stores a new one', async () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    try {
+      const run = async () => JSON.stringify(reply({ author: { login: 'mira-dev' } }));
+      await fetchPrPeople(run, repo, 1);
+      now.mockReturnValue(1_030_000);
+      await fetchPrPeople(run, repo, 2);
+      expect(__prPeopleCacheSizeForTests()).toBe(2);
+      now.mockReturnValue(1_060_000);
+      await fetchPrPeople(run, repo, 3);
+      expect(__prPeopleCacheSizeForTests()).toBe(2);
+    } finally {
+      now.mockRestore();
+    }
   });
 
   it('says nothing instead of throwing when GitHub cannot be read', async () => {

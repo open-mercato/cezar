@@ -17,10 +17,13 @@ import { createReviewPublishTask } from './forge/review-publish-task.ts';
 const mergeFixture = vi.hoisted(() => vi.fn<NonNullable<ForgeDriver['mergePR']>>());
 /** Told each time the merge route has read a PR's merge state, just before it merges. */
 const mergeStateRead = vi.hoisted(() => ({ hook: (_number: number) => {} }));
+/** Replaces driver reads for one case. */
+const forgeReadsFixture = vi.hoisted(() => ({ patch: undefined as Partial<ForgeDriver> | undefined }));
 vi.mock('./forge/index.ts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./forge/index.ts')>();
   return { ...actual, resolveForge: (...args: Parameters<typeof actual.resolveForge>) => {
     const forge = actual.resolveForge(...args);
+    if (forge && forgeReadsFixture.patch) return { ...forge, ...forgeReadsFixture.patch };
     if (!forge || !mergeFixture.getMockImplementation()) return forge;
     const prMergeState: ForgeDriver['prMergeState'] = forge.prMergeState
       ? async (number, opts) => {
@@ -62,6 +65,7 @@ describe('the GitHub merge API', () => {
     repoRoot = join(fixtureDir, 'PrimaryRepo');
     vi.stubEnv('CEZ_HOME', join(fixtureDir, 'home'));
     mergeFixture.mockReset();
+    forgeReadsFixture.patch = undefined;
     mkdirSync(join(repoRoot, '.ai/cezar'), { recursive: true });
     execFileSync('git', ['init', '-b', 'main'], { cwd: repoRoot });
     execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repoRoot });
@@ -107,6 +111,36 @@ describe('the GitHub merge API', () => {
     const read = async (query: string) => (await apiRequest(app, `/api/v1/github/prs/128/merge-state${query}`)).json() as Promise<{ people?: { author: { login: string } } }>;
     expect((await read('')).people).toBeUndefined();
     expect((await read('?people=1')).people?.author.login).toBe('mock-author');
+  });
+
+  it('keeps the first value of a repeated people flag, like refresh', async () => {
+    const read = async (query: string) => {
+      const response = await apiRequest(app, `/api/v1/github/prs/128/merge-state${query}`);
+      expect(response.status).toBe(200);
+      return (await response.json() as { people?: unknown }).people;
+    };
+    expect(await read('?people=1&people=0&refresh=1&refresh=0')).toBeDefined();
+    expect(await read('?people=0&people=1')).toBeUndefined();
+  });
+
+  it('adds the commits since a pinned head beside the people, and skips the count at the same head', async () => {
+    const commitsSince = vi.fn(async () => ({ newCommits: 2 }));
+    forgeReadsFixture.patch = { commitsSince };
+    const read = async (since: string) => (await apiRequest(app, `/api/v1/github/prs/128/merge-state?people=1&since=${since}`)).json();
+    expect(await read('f'.repeat(40))).toMatchObject({ available: true, newCommits: 2, people: { author: { login: 'mock-author' } } });
+    expect(commitsSince).toHaveBeenCalledWith('f'.repeat(40), dryRunHead);
+    commitsSince.mockClear();
+    expect(await read(dryRunHead.toUpperCase())).not.toHaveProperty('newCommits');
+    expect(commitsSince).not.toHaveBeenCalled();
+  });
+
+  it('does not look the people up when the merge state is unavailable', async () => {
+    const prPeople = vi.fn<NonNullable<ForgeDriver['prPeople']>>();
+    const unavailable = { available: false as const, reason: 'offline' };
+    forgeReadsFixture.patch = { prMergeState: async () => unavailable, prPeople };
+    const response = await apiRequest(app, '/api/v1/github/prs/128/merge-state?people=1');
+    expect(await response.json()).toEqual(unavailable);
+    expect(prPeople).not.toHaveBeenCalled();
   });
 
   it('rejects invalid input and stale heads without mutating', async () => {

@@ -49,13 +49,13 @@ export function normalizePrPeople(raw: unknown): GithubPrPeople | undefined {
     if (!review?.author || !state) continue;
     reviewers.set(review.author.login, { login: review.author.login, ...avatar(review.author.avatarUrl), state });
   }
-  for (const request of pr.reviewRequests?.nodes ?? []) {
+  for (const [index, request] of (pr.reviewRequests?.nodes ?? []).entries()) {
     if (!request) continue;
     const asked = request.requestedReviewer;
-    // Without the read:org scope GitHub hides which team was asked, not that one was.
+    // Without the read:org scope GitHub hides which team was asked, not that one was. Keyed by
+    // request, so several hidden teams each count.
     if (!asked || asked.__typename === 'Team') {
-      const login = asked?.name ?? 'a team';
-      reviewers.set(`team:${login}`, { login, ...avatar(asked?.avatarUrl), team: true, state: 'waiting' });
+      reviewers.set(`team:${index}`, { login: asked?.name ?? 'a team', ...avatar(asked?.avatarUrl), team: true, state: 'waiting' });
     } else if (asked.login) {
       reviewers.set(asked.login, { login: asked.login, ...avatar(asked.avatarUrl), state: 'waiting' });
     }
@@ -88,8 +88,9 @@ const query = (number: number) => `query($owner: String!, $repo: String!) {
 
 const CACHE_MS = 60_000;
 const cache = new Map<string, { at: number; people: GithubPrPeople }>();
-/** Test hook. */
+/** Test hooks. */
 export function __clearPrPeopleCacheForTests(): void { cache.clear(); }
+export function __prPeopleCacheSizeForTests(): number { return cache.size; }
 
 /** Author, reviewers and labels of one PR. Its own call, so a token that cannot read them never costs the merge state. */
 export async function fetchPrPeople(run: GraphqlRunner, repo: { owner: string; repo: string; host?: string | undefined }, number: number, refresh = false): Promise<GithubPrPeople | undefined> {
@@ -98,7 +99,11 @@ export async function fetchPrPeople(run: GraphqlRunner, repo: { owner: string; r
   if (!refresh && hit && Date.now() - hit.at < CACHE_MS) return hit.people;
   try {
     const people = normalizePrPeople(JSON.parse(await run(query(number), { owner: repo.owner, repo: repo.repo })));
-    if (people) cache.set(key, { at: Date.now(), people });
+    if (people) {
+      const now = Date.now();
+      for (const [other, entry] of cache) if (now - entry.at >= CACHE_MS) cache.delete(other);
+      cache.set(key, { at: now, people });
+    }
     return people;
   } catch {
     return hit?.people;
