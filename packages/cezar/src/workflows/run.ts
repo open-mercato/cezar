@@ -38,7 +38,7 @@ import {
   supportsPrivateMcp,
   type PrivateMcpServer,
 } from '../core/private-mcp.ts';
-import { onUsage, registerRunProcess, unregisterRunProcess, type ProcessUsage } from '../core/process-usage.ts';
+import { guardedTreeBytes, onUsage, registerRunProcess, unregisterRunProcess, type ProcessUsage } from '../core/process-usage.ts';
 import { trialMode } from '../trial.ts';
 import {
   describeReaped,
@@ -2294,8 +2294,8 @@ export class RunManager {
   }
 
   /**
-   * Pause any active run whose whole process tree exceeds the WORKSPACE
-   * `resources.memoryLimitMb`, freeing its slot so the queue advances
+   * Pause any active run whose whole process tree (its PSS on Linux, its RSS
+   * sum elsewhere) exceeds the WORKSPACE `resources.memoryLimitMb`, freeing its slot so the queue advances
    * (#memory-guard). "Pause" closes the session — freeing the tree's
    * memory — and leaves the run resumable via Continue; a loud warning explains why. No-op when
    * no limit is set or the sampler has no data (e.g. `ps`/PowerShell unavailable).
@@ -2317,9 +2317,13 @@ export class RunManager {
       const usage = snapshot[runId];
       if (!usage || usage.rssBytes <= limitBytes) continue;
       if (this.memoryPausing.has(runId)) continue;
+      if (!this.active.get(runId)?.session?.open) continue;
+      // The RSS sum counts pages the tree's processes share once per process; on Linux, PSS decides.
+      const usedBytes = await guardedTreeBytes(runId, usage, limitBytes);
+      if (usedBytes <= limitBytes || this.memoryPausing.has(runId)) continue;
       const state = this.active.get(runId);
       if (!state?.session?.open || state.cancelled) continue;
-      const usedMb = Math.round(usage.rssBytes / (1024 * 1024));
+      const usedMb = Math.round(usedBytes / (1024 * 1024));
       this.memoryPausing.set(runId, memoryStopError(usedMb, limitMb));
       this.store.appendEvent(runId, {
         type: 'note',
