@@ -23,7 +23,7 @@ const panel = (overrides: Parameters<typeof managerFixture>[0]) => (
 )
 
 const sheet = (overrides: Parameters<typeof managerFixture>[0]) => (
-  <WatchingSheet open onOpenChange={() => {}} everyWidth id="design-sheet" manager={managerFixture({ connectedProjectIds: [PROJECT], jobs: [], ...overrides })} messages={[]} loadedAll onPatch={() => {}} onAddJob={() => {}} />
+  <WatchingSheet open onOpenChange={() => {}} everyWidth manager={managerFixture({ connectedProjectIds: [PROJECT], jobs: [], ...overrides })} messages={[]} loadedAll onPatch={() => {}} onAddJob={() => {}} />
 )
 
 export default defineScenarios({
