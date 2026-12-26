@@ -494,12 +494,47 @@ export function copilotAcpAnswered(stdout: string): boolean {
     || /"sessionId"\s*:\s*"/.test(stdout);
 }
 
+/** Stdout carries something the OpenCode parser's rows or summary would have matched. */
+function openCodeAnswered(stdout: string): boolean {
+  return normalizedLines(stdout).some((line) => /^[^a-z0-9]*\d+\s+credentials?$/.test(line)
+    || /^.+\s{2,}.+\s+(?:stored|environment)$/.test(line));
+}
+
+const USAGE_ERROR = /\b(?:unknown command|no such command|unknown argument|unrecognized (?:command|arguments?)|unexpected argument|invalid choice|usage:)/i;
+
+/** A status command that failed without answering: an older CLI with no such subcommand (claude
+ *  without `auth`, kimi without `provider list`), or agy exiting 1 with nothing printed. */
+function isQuietProbeFailure(id: string, result: ProviderCommandResult): boolean {
+  const stdout = result.stdout.trim();
+  const stderr = result.stderr.replace(ANSI_SEQUENCE, '');
+  if (id === 'claude') return result.exitCode === 1 && !stdout && USAGE_ERROR.test(stderr);
+  if (id === 'kimi') return result.exitCode === 2 && !stdout && USAGE_ERROR.test(stderr);
+  if (id === 'antigravity') return result.exitCode === 1 && !stdout && !stderr.trim();
+  return false;
+}
+
 function parseCopilotStatus(result: ProviderCommandResult): ProviderConnectionState | null {
   const output = `${result.stdout}\n${result.stderr}`;
   // Order matters: an authenticated answer also contains the `initialize` result, and an
   // unauthenticated one contains BOTH that result and the error, so the error is checked first.
   if (/"Authentication required"/i.test(output)) return 'disconnected';
   if (/"sessionId"\s*:\s*"/.test(output)) return 'connected';
+  // Newer builds word the refusal differently: judge the `session/new` (id 1) frame itself.
+  for (const line of output.split(/\r?\n/)) {
+    if (!/"id"\s*:\s*1\s*[,}]/.test(line)) continue;
+    let frame: { result?: unknown; error?: { message?: unknown } };
+    try {
+      frame = JSON.parse(line) as typeof frame;
+    } catch {
+      continue;
+    }
+    if (frame.error) {
+      return /auth|log ?in|sign ?in|credential|token|entitle|subscription/i.test(String(frame.error.message ?? ''))
+        ? 'disconnected'
+        : null;
+    }
+    if (frame.result !== undefined) return 'connected';
+  }
   return null;
 }
 
@@ -1631,7 +1666,13 @@ export class ProviderAuthService {
     }
     // OpenCode 1.x can fail before producing an auth-list answer (for example, while starting its
     // local service). That is an operational failure, not a new stdout format to fix.
-    if (descriptor.id === 'opencode' && result.exitCode === 1 && !result.stdout.trim() && result.stderr.trim()) {
+    if (descriptor.id === 'opencode' && result.exitCode === 1 && result.stderr.trim()
+      && (!result.stdout.trim() || !openCodeAnswered(result.stdout))) {
+      return { provider: descriptor.id, status: 'unknown', hint: UNKNOWN_HINT };
+    }
+    // The CLI failed before answering (no such subcommand, empty failure): an operational
+    // failure with no new stdout format to learn (telemetry 35838a52, ad210808, 90f9261e).
+    if (isQuietProbeFailure(descriptor.id, result)) {
       return { provider: descriptor.id, status: 'unknown', hint: UNKNOWN_HINT };
     }
     if (descriptor.foreign) {

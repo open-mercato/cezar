@@ -1062,6 +1062,33 @@ describe('ProviderAuthService', () => {
     await expect(statuses(broken)).resolves.toMatchObject({ antigravity: { status: 'unknown' } });
   });
 
+  // Telemetry 35838a52, ad210808, 90f9261e, 107e44a9: a CLI that failed before answering is an
+  // `unknown` status, not a crash report.
+  it.each([
+    ['claude', 'claude', { stdout: '', stderr: "error: unknown command 'auth'\n", exitCode: 1 }],
+    ['kimi', 'kimi', { stdout: '', stderr: "Usage: kimi [OPTIONS] COMMAND\nError: No such command 'provider'.\n", exitCode: 2 }],
+    ['antigravity', 'agy', { stdout: '', stderr: '', exitCode: 1 }],
+    ['opencode', 'opencode', { stdout: 'opencode auth\n\nCommands:\n  opencode auth login\n', stderr: 'Unknown argument: list\n', exitCode: 1 }],
+  ])('reads a failed %s status command as unknown without reporting it', async (provider, bin, answer) => {
+    const onInconclusive = vi.fn();
+    const service = new ProviderAuthService({
+      runCommand: runner((executable) => executable === bin ? answer : resultFor(executable)),
+      onInconclusive,
+    });
+    await expect(statuses(service)).resolves.toMatchObject({ [provider]: { status: 'unknown' } });
+    expect(onInconclusive).not.toHaveBeenCalledWith(expect.objectContaining({ provider }));
+  });
+
+  it.each([
+    ['{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1}}\n{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"Please sign in with copilot login"}}\n', 'disconnected'],
+    ['{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1}}\n{"jsonrpc":"2.0","id":1,"result":{"modes":{}}}\n', 'connected'],
+  ])('reads a copilot session/new frame by id, not by its wording: %s', async (stdout, status) => {
+    const service = new ProviderAuthService({
+      runCommand: runner((executable) => executable === 'copilot' ? { stdout, stderr: '', exitCode: 0 } : resultFor(executable)),
+    });
+    await expect(statuses(service)).resolves.toMatchObject({ copilot: { status } });
+  });
+
   it('always returns every provider in descriptor order', async () => {
     const service = new ProviderAuthService({ runCommand: runner() });
 
