@@ -51,4 +51,4 @@ Prevent backend-minted session runners (such as `antigravity`, `codex`, `opencod
 
 - [x] 3.1 Add unit tests for Antigravity missing-session detection, ResumeFallback, and manager failure classification — 6a986f8d4
 - [x] 3.2 Add workflow regression tests for Antigravity stall-restart session preservation and missing-conversation fallback — 6a986f8d4
-- [ ] 3.3 Run full validation gate
+- [x] 3.3 Run full validation gate — 53f50c7d3
