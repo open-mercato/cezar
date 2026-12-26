@@ -86,9 +86,8 @@ describe('project-route alias parity (unprefixed vs /api/v1/p/<boot> vs /api/v1/
     app = createApp({
       repoRoot,
       store,
-      // Only routes that never reach the manager are exercised, plus
-      // `isActive` guards on 404-paths — a stub keeps the suite hermetic.
-      manager: { isActive: () => false } as unknown as RunManager,
+      // The sweep reaches the run and tracker guards without an active run or a tracker grant.
+      manager: { isActive: () => false, trackerTaskForCapability: () => undefined } as unknown as RunManager,
       version: '0.0.0-test',
       contexts,
     });
