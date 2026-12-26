@@ -2,7 +2,7 @@ import { existsSync, readFileSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
 import {
-  deriveTaskState,
+  changeUrlNumber, deriveTaskState,
   routineIdOf,
   type ApplySetupInput,
   type Goal,
@@ -111,10 +111,7 @@ const PR_IN_TITLE = /#(\d{1,7})\b/;
 function prOf(run: RunRecord): number | undefined {
   const created = run.prRefs?.find((ref) => ref.origin === 'created') ?? run.prRefs?.[0];
   if (created?.number) return created.number;
-  const url = run.pullRequestUrl;
-  const fromUrl = url ? Number(/\/pull\/(\d+)/.exec(url)?.[1]) : NaN;
-  if (Number.isFinite(fromUrl) && fromUrl > 0) return fromUrl;
-  return run.markerRefs?.pr;
+  return changeUrlNumber(run.pullRequestUrl) ?? run.markerRefs?.pr;
 }
 
 interface OpenTask {

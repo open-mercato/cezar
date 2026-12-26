@@ -1,4 +1,6 @@
 import {
+  parseQuestionKey,
+  reviewAskIsSuccessor,
   QUESTIONS_CLOSED_MAX,
   QUESTIONS_CLOSED_WINDOW_DAYS,
   QUESTIONS_OLDER_DEFAULT_DAYS,
@@ -7,6 +9,7 @@ import {
   type QuestionItem,
   type QuestionsResponse,
 } from '@open-mercato/cezar-contract';
+import { isReviewQuestion } from '../runs/task-drafts.ts';
 import type { AnswerOptions, QuestionChange, QuestionProvider, QuestionResult } from './types.ts';
 
 /**
@@ -54,18 +57,46 @@ function taskRefs(item: QuestionItem): Array<{ projectId: string; runId: string;
   return refs;
 }
 
-/** The request id at the end of an `r:<p>:<r>:<requestId>` key. */
-function requestIdOf(item: QuestionItem): string | undefined {
-  return item.key.startsWith('r:') ? item.key.split(':')[3] : undefined;
+/** An explicit request id names that version; a stable card id names the version visible when relayed. */
+function relayMatches(m: QuestionItem, t: QuestionItem): 'exact' | 'card' | undefined {
+  if (m.source.kind !== 'manager' || t.source.kind !== 'task') return undefined;
+  const { projectId, runId } = t.source;
+  const refs = taskRefs(m).filter((ref) => ref.projectId === projectId && ref.runId === runId);
+  if (refs.some((ref) => ref.ask === t.key.split(':')[3])) return 'exact';
+  if (!refs.some((ref) => ref.ask === t.cardId)) return undefined;
+  const relayedAt = Date.parse(m.askedAt);
+  return Date.parse(t.askedAt) > relayedAt
+    || (t.closed?.reason === 'replaced' && relayedAt >= Date.parse(t.closed.at)) ? undefined : 'card';
 }
 
-/** True when manager item `m` relays task item `t` (spec § answered elsewhere). */
-function relays(m: QuestionItem, t: QuestionItem): boolean {
-  if (m.source.kind !== 'manager' || t.source.kind !== 'task') return false;
-  const { projectId, runId } = t.source;
-  const requestId = requestIdOf(t);
-  return taskRefs(m).some((ref) => ref.projectId === projectId && ref.runId === runId && (ref.ask === t.cardId || ref.ask === requestId));
+/** A review relay follows the task's persisted replacement chain to its newest request. */
+function relayedTask(relay: QuestionItem, tasks: readonly QuestionItem[]): QuestionItem | undefined {
+  let match: QuestionItem | undefined;
+  for (const task of tasks) {
+    const kind = relayMatches(relay, task);
+    if (kind === 'exact') { match = task; break; }
+    if (kind === 'card' && (!match || task.askedAt > match.askedAt)) match = task;
+  }
+  if (match?.closed?.reason !== 'replaced' || match.source.kind !== 'task' || !isReviewQuestion(relay)) return match;
+  const { projectId, runId } = match.source;
+  const asks = tasks.flatMap((item) => {
+    const key = parseQuestionKey(item.key);
+    return key?.kind === 'task' && key.projectId === projectId && key.runId === runId
+      ? [{ item, requestId: key.requestId, cardId: item.cardId, askedAt: item.askedAt, closed: item.closed }]
+      : [];
+  }).sort((a, b) => a.askedAt.localeCompare(b.askedAt));
+  const initial = parseQuestionKey(match.key);
+  if (initial?.kind !== 'task') return match;
+  for (const ask of asks) {
+    if (ask.closed?.reason === 'replaced') continue;
+    // Test the final request's identity even after it closes, so its closure reaches the relay.
+    const chain = ask.closed ? asks.map((row) => row === ask ? { ...row, closed: undefined } : row) : asks;
+    if (reviewAskIsSuccessor(chain, initial.requestId, ask.requestId, relay.askedAt)) return ask.item;
+  }
+  return match;
 }
+
+const independentlyVerified = (closed: QuestionClosed) => closed.reason === 'pr-ended' || closed.prHeadMoved === true;
 
 export function resolveOlderAfterDays(raw: unknown): number {
   return typeof raw === 'number' && Number.isInteger(raw) && raw >= 0 ? raw : QUESTIONS_OLDER_DEFAULT_DAYS;
@@ -98,14 +129,21 @@ export function createQuestionInbox(deps: QuestionInboxDeps): QuestionInbox {
     const pairOf = new Map<string, QuestionItem>(); // manager key → task item
     for (const m of managers) {
       if (m.source.kind !== 'manager') continue;
-      const t = tasks.find((task) => relays(m, task));
-      if (t) pairOf.set(m.key, t);
+      const match = relayedTask(m, tasks);
+      if (match) pairOf.set(m.key, match);
     }
     return { tasks, managers, pairOf };
   };
 
   const build = async (options?: { reconcileReviews?: boolean }): Promise<QuestionsResponse> => {
-    const [{ tasks, managers, pairOf }, olderAfterDays] = await Promise.all([load(options), olderDays()]);
+    const [{ tasks, managers: listedManagers, pairOf }, olderAfterDays] = await Promise.all([load(options), olderDays()]);
+    // A task can close while its manager copy is offline, or before the relay is written.
+    const orphaned = options?.reconcileReviews ? listedManagers.flatMap((m) => {
+      const t = pairOf.get(m.key);
+      return !m.closed && t?.closed && !independentlyVerified(t.closed) ? [t] : [];
+    }) : [];
+    await Promise.all(orphaned.map(propagateOnce));
+    const managers = orphaned.length ? await providerList(managerOn()) : listedManagers;
     const t0 = now();
     const olderCut = olderAfterDays > 0 ? t0 - olderAfterDays * DAY_MS : undefined;
     const closedCut = t0 - QUESTIONS_CLOSED_WINDOW_DAYS * DAY_MS;
@@ -171,16 +209,21 @@ export function createQuestionInbox(deps: QuestionInboxDeps): QuestionInbox {
     const closed = item.closed;
     if (!closed) return;
     // Review cards can name different repositories even when linked; each checks its own PR.
-    if (closed.reason === 'pr-ended') return;
+    if (independentlyVerified(closed)) return;
     const manager = managerOn();
     if (!manager) return;
     if (item.source.kind === 'task') {
       // Closed BY its manager copy: that copy is already closed.
       if (closed.answeredIn) return;
       const { projectId, runId } = item.source;
-      const copies = (await providerList(manager)).filter((m) => !m.closed && relays(m, item));
+      const copies = (await providerList(manager)).filter((m) => !m.closed
+        && taskRefs(m).some((ref) => ref.projectId === projectId && ref.runId === runId));
+      const others = copies.some(isReviewQuestion) ? await providerList(deps.task) : [];
+      const tasks = [...others.filter((t) => t.key !== item.key), item];
       const answeredIn = `task:${projectId}/${runId}`;
       for (const m of copies) {
+        const matches = isReviewQuestion(m) ? relayedTask(m, tasks)?.key === item.key : relayMatches(m, item) !== undefined;
+        if (!matches) continue;
         const next: QuestionClosed = closed.reason === 'answered'
           ? { reason: 'answered', at: new Date(now()).toISOString(), answeredIn, ...(closed.answer !== undefined ? { answer: closed.answer } : {}) }
           : { reason: closed.reason, at: new Date(now()).toISOString(), ...(closed.detail !== undefined ? { detail: closed.detail } : {}) };
@@ -191,8 +234,10 @@ export function createQuestionInbox(deps: QuestionInboxDeps): QuestionInbox {
     // A manager copy: only an answer given on it travels to the task (other closes leave the task asking).
     if (item.source.kind !== 'manager' || closed.reason !== 'answered' || closed.answeredIn || closed.answer === undefined) return;
     const managerId = item.source.managerId;
-    const targets = (await providerList(deps.task)).filter((t) => !t.closed && relays(item, t));
+    const tasks = await providerList(deps.task);
+    const targets = isReviewQuestion(item) ? [relayedTask(item, tasks)] : tasks.filter((task) => relayMatches(item, task) !== undefined);
     for (const t of targets) {
+      if (!t || t.closed) continue;
       const result = await deps.task.answer(t.key, closed.answer).catch(() => undefined);
       if (!result?.ok) continue;
       await deps.task

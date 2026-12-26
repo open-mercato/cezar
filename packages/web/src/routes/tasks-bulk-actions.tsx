@@ -7,6 +7,8 @@ import { queryKeys, workspaceQueryKeys } from '@/api/queries'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { toast } from '@/components/ui/toaster'
+import { ApiError } from '@/api/client'
+import { answeredByCezar } from '@/api/connection-status'
 import { isRunActive } from '@/lib/run-status'
 import { runTitle } from '@/lib/task-groups'
 
@@ -22,6 +24,9 @@ export function isLiveRun(run: Pick<RunRecord, 'status'>): boolean {
 export function isStoppableRun(run: Pick<RunRecord, 'status'>): boolean {
   return isRunActive(run.status)
 }
+
+/** A proxy's 502/503/504 answered the bulk call, so cezar may still have done the work (a slow batch outlives the gateway's timeout). */
+export const GATEWAY_REASON = 'the connection timed out before cezar answered, so some of them may still have been done; the list is refreshing'
 
 const plural = (n: number) => `${n} task${n === 1 ? '' : 's'}`
 
@@ -73,7 +78,11 @@ export function bulkResultMessage(action: BulkRunAction, response: BulkRunsRespo
   const failures = response.results.filter((r) => r.status === 'error')
   const parts = [`${verbs[action].done} ${plural(ok)}`]
   if (skipped > 0) parts.push(`${skipped} skipped`)
-  if (failures.length > 0) parts.push(`${failures.length} failed: ${failures.map((f) => `${titles.get(f.id) ?? f.id}: ${f.reason ?? 'error'}`).join('; ')}`)
+  // A gateway answered instead of cezar: the batch may have run, so say that once, not per task.
+  const unanswered = failures.filter((f) => f.reason === GATEWAY_REASON)
+  if (unanswered.length > 0) parts.push(`${unanswered.length} not confirmed: ${GATEWAY_REASON}`)
+  const failed = failures.filter((f) => f.reason !== GATEWAY_REASON)
+  if (failed.length > 0) parts.push(`${failed.length} failed: ${failed.map((f) => `${titles.get(f.id) ?? f.id}: ${f.reason ?? 'error'}`).join('; ')}`)
   return { message: `${parts.join(', ')}.`, failed: failures.length > 0 }
 }
 
@@ -90,7 +99,7 @@ export async function bulkAcrossProjects(
   return {
     results: settled.flatMap((outcome, position) => outcome.status === 'fulfilled'
       ? outcome.value.results
-      : batches[position]!.map((id) => ({ id, status: 'error' as const, reason: outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason) }))),
+      : batches[position]!.map((id) => ({ id, status: 'error' as const, reason: outcome.reason instanceof ApiError && !answeredByCezar(outcome.reason.status) ? GATEWAY_REASON : outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason) }))),
   }
 }
 

@@ -194,6 +194,11 @@ export function screenFiles(
     // Quoted, so telemetry's toast scrub masks the whole name — spaces and all — and every
     // refusal of one kind lands in one error group (telemetry 0f1255b6).
     const label = file.name ? `“${file.name}”` : 'attachment'
+    // A zero-byte file encodes to "" and the server refuses it (telemetry c3274be9).
+    if (file.size === 0) {
+      rejected.push(`${label} is empty, so it was not attached`)
+      continue
+    }
     if (file.size > MAX_ATTACHMENT_BYTES) {
       rejected.push(`${label} is too large (max 5 MB)`)
       continue

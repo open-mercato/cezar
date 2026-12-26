@@ -6,6 +6,10 @@ import {
   type DashboardTaskRow,
 } from '@open-mercato/cezar-contract';
 import { buildDashboardOverview } from './dashboard-overview.ts';
+
+/** A sign-in park: the wait that still needs the user (a turn-end park is off, `isOffPark`). */
+const SIGN_IN = { kind: 'auth' as const, provider: 'claude' as const, profileId: 'main', at: '2026-09-01T00:00:00Z' };
+
 const at = '2026-09-19T12:00:00.000Z';
 const snapshot: DashboardSnapshot = {
   snapshotId: 's',
@@ -41,8 +45,10 @@ it('uses finish dates for outcomes, excludes scheduled retries and preserves cur
     row('retry', { status: 'failed', autoResumeAt: at }),
     row('asked', { status: 'failed', awaitingAnswerSince: at }),
     row('idle', { status: 'failed', idleClosedAt: at }),
-    row('waiting', { status: 'waiting', finishedAt: undefined }),
-    row('archived-waiting', { status: 'waiting', archived: true }),
+    row('waiting', { status: 'waiting', parked: SIGN_IN, finishedAt: undefined }),
+    row('archived-waiting', { status: 'waiting', parked: SIGN_IN, archived: true }),
+    // A park its manager took is off: not a needs-you.
+    row('taken', { status: 'waiting', parkReportedAt: at, finishedAt: undefined }),
     row('running', { status: 'running', finishedAt: undefined }),
   ];
   const result = buildDashboardOverview(rows, snapshot, dashboardOverviewQuerySchema.parse({}));

@@ -968,7 +968,12 @@ describe('automation API — conversion to script', () => {
       expect(reroutes).toContain(queued.id);
       outcome = 'held';
       expect((await apiRequest(server, `/api/v1/automations/${created.id}/convert/start-now`, { method: 'POST' })).status).toBe(409);
+      // Already started (double click / stale card): idempotent, not a 409.
       store.updateRun(queued.id, { status: 'running' });
+      const again = await apiRequest(server, `/api/v1/automations/${created.id}/convert/start-now`, { method: 'POST' });
+      expect(again.status).toBe(200);
+      expect(await again.json()).toEqual({ started: true });
+      store.updateRun(queued.id, { status: 'cancelled' });
       expect((await apiRequest(server, `/api/v1/automations/${created.id}/convert/start-now`, { method: 'POST' })).status).toBe(409);
     });
 

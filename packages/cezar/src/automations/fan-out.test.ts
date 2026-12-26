@@ -3,7 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { prepareItems, SELF_REVIEW_PREPARE_COMMAND } from '@open-mercato/cezar-contract';
+import { prepareItems, SELF_REVIEW_PREPARE_COMMAND, type PrepareItem } from '@open-mercato/cezar-contract';
 import { AutomationStore, itemEventId } from './store.ts';
 import { ITEM_RELAUNCH_LIMIT, ScheduleRunner, type ItemRunStatus, type PrepareExecutor, type PrepareLeg, type ScheduleItemLauncher } from './schedule-runner.ts';
 import { judgePrepare } from './prepare.ts';
@@ -26,7 +26,7 @@ const leg = (projectId: string, items: unknown): PrepareLeg => ({
 });
 const pr = (repo: string, number: number) => ({ key: `https://example.test/${repo}/pull/${number}`, pr: number, url: `https://example.test/${repo}/pull/${number}`, title: `Self-review #${number}` });
 
-async function setup(legs: () => PrepareLeg[], maxItemsPerRound = 2, launchImpl?: ScheduleItemLauncher, inFlightRun?: () => { runId: string; status: 'running' },
+async function setup(legs: () => PrepareLeg[] | { legs: PrepareLeg[]; skipped: PrepareItem[] }, maxItemsPerRound = 2, launchImpl?: ScheduleItemLauncher, inFlightRun?: () => { runId: string; status: 'running' },
   itemRunStatus?: (projectId: string, runId: string) => ItemRunStatus | undefined) {
   const dir = await mkdtemp(join(tmpdir(), 'cezar-fan-out-'));
   dirs.push(dir);
@@ -42,7 +42,7 @@ async function setup(legs: () => PrepareLeg[], maxItemsPerRound = 2, launchImpl?
   let launched = 0;
   const launchItem = vi.fn<ScheduleItemLauncher>(launchImpl ?? (async () => ({ runId: `run-${++launched}` })));
   const launch = vi.fn(async () => ({ runId: 'never' }));
-  const prepare = vi.fn<PrepareExecutor>(async () => ({ kind: 'items', legs: legs() }));
+  const prepare = vi.fn<PrepareExecutor>(async () => { const out = legs(); return Array.isArray(out) ? { kind: 'items', legs: out } : { kind: 'items', ...out }; });
   const runner = new ScheduleRunner({ projectId: 'web', store, timeZone: 'UTC', launch, launchItem, prepare, now: clock.now, ...(inFlightRun ? { inFlightRun } : {}), ...(itemRunStatus ? { itemRunStatus } : {}) });
   runner.dueAt(definition);
   clock.set(FIRST_RUN + 1_000);
@@ -267,6 +267,16 @@ describe('fan-out rounds', () => {
     expect(launchItem.mock.calls.map((call) => call[3])).toEqual(['api']);
     expect(store.logs({ automationId: 'self-review' })).toEqual(expect.arrayContaining([
       expect.objectContaining({ result: 'failed', projectId: 'web' }),
+    ]));
+  });
+
+  it('logs the items a one-run script printed for no repo of the routine, and starts the rest', async () => {
+    const stray = prepareItems([pr('elsewhere', 3)]);
+    const { store, launchItem, fire } = await setup(() => ({ legs: [leg('web', []), leg('api', [pr('api', 9)])], skipped: stray }));
+    await fire();
+    expect(launchItem.mock.calls.map((call) => call[3])).toEqual(['api']);
+    expect(store.logs({ automationId: 'self-review' })).toEqual(expect.arrayContaining([
+      expect.objectContaining({ result: 'skipped', reason: expect.stringMatching(/^Skipped 1 item .*Self-review #3.*names no repo of this routine/) }),
     ]));
   });
 

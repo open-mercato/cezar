@@ -1,4 +1,5 @@
-import { deriveTaskState, localTimeZone } from '@open-mercato/cezar-contract';
+import { emitAccountWorked } from '../core/account-reconnected.ts';
+import { CHANGE_PATH, deriveTaskState, localTimeZone } from '@open-mercato/cezar-contract';
 import { jobIsScheduled, jobScheduleIssue, scheduledJobBase, scheduledJobDueAt, scheduledJobRunsBetween, stampScheduledSince } from './job-schedule.ts';
 import type { ManagerPrWatch, ManagerPrWatchInput, ManagerPrWatchListResponse, ManagerPrWatchRemoveResponse, ManagerPrWatchResponse, PrWatchCondition, TaskNotifyInput, TaskNotifyKind, GithubMergeInput, GithubMergeMethod, GithubMergeOutcome, GithubPrMergeState, GithubPrMergeStateResponse, ManagerResolveConflicts, ManagerResolveConflictsInput, ManagerResolveConflictsResponse, ManagerConnectorFailureCause } from '@open-mercato/cezar-contract';
 import type { ForgeMergeResult } from '../server/forge/types.ts';
@@ -195,6 +196,7 @@ import { isUnmarkedWait } from '../workflows/unmarked-turn.ts';
 import { askWithTaskDrafts, isReviewQuestion, prDraftReference, taskDraftReference, type DraftsSource } from '../runs/task-drafts.ts';
 import {
   ageLabel,
+  askDismissalNote,
   cardHeaders,
   closeMarkerMatches,
   isOlder,
@@ -252,6 +254,8 @@ export interface ManagerEngineDeps {
   github: ManagerGithubFacts;
   /** A followed task waits on prose alone: raise its question card (`RunManager.surfaceUnmarkedWaits`). True when one was raised. */
   surfaceUnmarkedWait?: (projectId: string, runId: string) => boolean;
+  /** A follow-up turn heard this park: stamp `parkReportedAt`, so the task reads off (`isOffPark`). */
+  parkReported?: (projectId: string, runId: string, waitingSince: string) => void;
   workPullRequest?: (root: string, number: number) => Promise<WorkPr | undefined>;
   defaultRunner: () => Promise<RunnerId>;
   /** Why this account cannot be picked, as `POST /runs` would say it. */
@@ -434,7 +438,8 @@ const TASK_STATE_LINE: Record<TaskEvent['state'], string> = {
   done: 'Finished',
   review: 'Finished, ready for review',
   failed: 'Failed',
-  'needs-you': 'Needs you',
+  // The task is off once it reports: the manager answers or relays, or it hands over with the why.
+  'needs-you': 'Stopped, waiting for a reply',
   cancelled: 'Cancelled',
 };
 
@@ -491,6 +496,13 @@ const withoutHeard = (pending: PendingFollowup[], heard: PendingFollowup[]): Pen
 };
 
 const followKey = (projectId: string, runId: string): string => `${projectId}/${runId}`;
+/** A park a manager may take off the user (`parkReportedAt`): a turn end. A budget stop, an auto-land
+ *  review, a dispatch Guard ask, a sign-in or a worktree gate stay the user's (spec 2026-09-10-dispatch). */
+const isTurnEndPark = (run: RunRecord): boolean => run.status === 'waiting' && run.waitingSince !== undefined
+  && run.parked === undefined && run.reviewParked !== true && run.dispatch?.overBudget !== true
+  && run.dispatch?.pendingAsk === undefined && run.worktreeLifecycle?.needsAttention !== true;
+/** How recent an unfollowed goal task's park must be to report: a boot sweep never replays old waits. */
+const GOAL_PARK_REPORT_WINDOW_MS = 10 * 60_000;
 /** The one reading of "a manager follows this task or its dispatch root", for `followsTask` and `deliverFollowed` alike. */
 const followsIn = (follows: Record<string, unknown>, projectId: string, runId: string, rootRunId?: string): boolean =>
   follows[followKey(projectId, runId)] !== undefined
@@ -581,6 +593,11 @@ function goalContextOf(goal: Goal, tasks?: readonly GoalTaskEntry[]): NonNullabl
 }
 
 const plural = (count: number, one: string, many = `${one}s`): string => `${count} ${count === 1 ? one : many}`;
+
+type AssistantReply = Extract<ManagerMessage, { kind: 'assistant' }>;
+
+const sameLogin = (card: AssistantReply, provider: string, profileId: string): boolean =>
+  card.authFailure?.provider === provider && card.authFailure.profileId === profileId;
 
 type QueueItem =
   | { kind: 'chat'; goalId?: string; text: string; images: ContentBlock[]; paths: string[]; messageIds: string[]; held?: true; seeded?: true; replay?: true; probeEstimatedHold?: true }
@@ -1652,7 +1669,12 @@ export class ManagerEngine {
     if (input.active !== undefined && this.applyActivity(id, input.active, input.catchUp === true)) updated = this.deps.store.get(id) ?? updated;
     // "Use another account" (spec 2026-11-18-inline-account-reconnect): the chat turn the old login
     // failed re-runs on the new one, in a fresh session (the session key follows the account).
-    if ((current.agentProfile !== updated.agentProfile || current.runner !== updated.runner) && !updated.inactive) this.retryAuthFailedChat(id);
+    if ((current.agentProfile !== updated.agentProfile || current.runner !== updated.runner) && !updated.inactive) {
+      for (const { goalId, latest, failed } of this.authThreads(id)) {
+        const card = failed.find((reply) => reply.id === latest);
+        if (card) this.retryAuthFailedChat(updated, goalId, card, true);
+      }
+    }
     for (const field of changedSettingFields(current, updated)) this.deps.telemetry?.track('manager_settings_changed', field, ctx);
     if (current.mergeProposals !== updated.mergeProposals) this.withdrawMergeProposals(id);
     if (current.mergeWaitForChecks !== updated.mergeWaitForChecks) this.armChecksTimer();
@@ -2063,52 +2085,66 @@ export class ManagerEngine {
     return true;
   }
 
-  /**
-   * An agent account is signed in again (spec 2026-11-18-inline-account-reconnect): every manager
-   * whose latest chat turn failed on that login re-runs it, once. Watch and job turns wait for
-   * their next tick.
-   */
-  /** Does any manager's latest chat turn wait on this login? */
+  /** Is a reconnect card for this login still up in any chat? */
   hasAuthFailed(provider: string, profileId: string): boolean {
-    return this.deps.store.list().some((manager) => {
-      if (manager.inactive) return false;
-      const failure = this.latestAuthFailedChat(manager.id)?.authFailure;
-      return failure?.provider === provider && failure.profileId === profileId;
-    });
+    return this.deps.store.list().some((manager) =>
+      this.authThreads(manager.id).some((thread) => thread.failed.some((card) => sameLogin(card, provider, profileId))));
   }
 
+  /**
+   * An agent account is signed in again (spec 2026-11-18-inline-account-reconnect): every chat
+   * card for that login turns into its resumed line, workspace and goal chats alike, and the turn
+   * each thread was cut off on re-runs, once. A card the thread has moved past replays nothing.
+   */
   resumeAuthFailed(provider: string, profileId: string): Array<{ managerId: string; title: string }> {
     const resumed: Array<{ managerId: string; title: string }> = [];
     // A chain row waiting on this login is open again.
     this.releaseAuthHolds(provider, profileId);
     for (const manager of this.deps.store.list()) {
-      // A replay is a model call: an inactive manager keeps its reconnect card instead.
-      if (manager.inactive) continue;
-      const failed = this.latestAuthFailedChat(manager.id);
-      if (!failed?.authFailure || failed.authFailure.provider !== provider || failed.authFailure.profileId !== profileId) continue;
-      if (this.retryAuthFailedChat(manager.id)) resumed.push({ managerId: manager.id, title: manager.name });
+      let replayed = false;
+      for (const { goalId, latest, failed } of this.authThreads(manager.id)) {
+        for (const card of failed) {
+          if (!sameLogin(card, provider, profileId) || this.runtime(manager.id).deleted) continue;
+          if (this.retryAuthFailedChat(manager, goalId, card, card.id === latest)) replayed = true;
+        }
+      }
+      // A paused workspace holds the replay until Resume, so nothing restarts now.
+      if (replayed && !manager.inactive) resumed.push({ managerId: manager.id, title: manager.name });
     }
     return resumed;
   }
 
-  private latestAuthFailedChat(id: string): Extract<ManagerMessage, { kind: 'assistant' }> | undefined {
-    const latest = [...this.deps.store.messages(id)].reverse().find((message) => message.kind === 'assistant' && message.turn === 'chat');
-    return latest?.kind === 'assistant' && latest.authFailure && !latest.streaming ? latest : undefined;
+  /** Each chat thread's newest chat reply and every one still showing a rejected login. */
+  private authThreads(id: string): Array<{ goalId?: string; latest?: string; failed: AssistantReply[] }> {
+    const { store, goalsStore } = this.deps;
+    const thread = (messages: ManagerMessage[], goalId?: string) => {
+      const replies = messages.filter((message): message is AssistantReply => message.kind === 'assistant' && message.turn === 'chat');
+      return { ...(goalId ? { goalId } : {}), latest: replies.at(-1)?.id, failed: replies.filter((reply) => reply.authFailure && !reply.streaming) };
+    };
+    return [thread(store.messages(id)), ...(goalsStore?.list(id) ?? []).map((goal) => thread(goalsStore!.allMessages(id, goal.id), goal.id))];
   }
 
   /** Drops the card and replays the cut-off chat. Cleared before the enqueue, so a repeat finds nothing. */
-  private retryAuthFailedChat(id: string): boolean {
+  private retryAuthFailedChat(manager: Manager, goalId: string | undefined, card: AssistantReply, latest: boolean): boolean {
     const { store } = this.deps;
-    const failed = this.latestAuthFailedChat(id);
-    if (!failed || this.runtime(id).deleted) return false;
-    const { authFailure, ...rest } = failed;
-    this.publish(id, { ...rest, reconnectedAt: this.iso(), ...(authFailure ? { reconnectedFrom: authFailure } : {}) }, true);
-    const retry = store.state(id).authRetry;
-    store.updateState(id, (state) => ({ ...state, authRetry: undefined }));
-    // A follow-up's events already moved to the notes: the next chat hears them.
-    if (retry?.messageId !== failed.id) return true;
-    this.enqueue(id, { kind: 'chat', ...retry.chat, images: [] });
-    return true;
+    const { authFailure, ...rest } = card;
+    const state = store.state(manager.id);
+    const saved = goalId ? state.goalAuthRetries?.find((retry) => retry.goalId === goalId) : state.authRetry;
+    const retry = latest && saved?.messageId === card.id ? saved : undefined;
+    // A follow-up's events already moved to the notes: the workspace chat hears them next.
+    const picksUp = latest && (retry !== undefined || !goalId);
+    const message: ManagerMessage = { ...rest, reconnectedAt: this.iso(), reconnectedFrom: authFailure, ...(picksUp ? {} : { notResumed: true }) };
+    if (goalId) this.publishGoal(manager.id, goalId, message, true);
+    else this.publish(manager.id, message, true);
+    if (latest) {
+      store.updateState(manager.id, (current) => goalId
+        ? { ...current, goalAuthRetries: current.goalAuthRetries?.filter((entry) => entry.goalId !== goalId) }
+        : { ...current, authRetry: undefined });
+    }
+    if (retry) {
+      this.enqueue(manager.id, { kind: 'chat', ...(goalId ? { goalId } : {}), ...retry.chat, images: [], ...(manager.inactive ? { held: true as const } : {}) });
+    }
+    return picksUp;
   }
 
   /**
@@ -2543,6 +2579,8 @@ export class ManagerEngine {
   /** Drops exactly what a turn heard: anything that arrived during it stays for the next. */
   private consumeNotes(id: string, notes: string[], followups: PendingFollowup[]): void {
     if (notes.length === 0 && followups.length === 0) return;
+    // The turn heard these parks: the task is off until the manager or the user reopens it.
+    for (const { park } of followups) if (park) this.deps.parkReported?.(park.projectId, park.runId, park.waitingSince);
     this.deps.store.updateState(id, (state) => ({
       ...state,
       notes: state.notes.slice(notes.length),
@@ -2622,7 +2660,9 @@ export class ManagerEngine {
     };
     const startedAt = this.now();
     turn.ledgerMessageId = base.id;
-    const chain = await this.driveChain(id, manager, plan, prompt, turn, (progress) => {
+    const dismissed = goalId ? store.state(id).goalDismissals.filter((note) => note.goalId === goalId) : [];
+    const turnPrompt = dismissed.length ? `${prompt}\n\n${dismissed.map(({ text }) => text).join('\n')}` : prompt;
+    const chain = await this.driveChain(id, manager, plan, turnPrompt, turn, (progress) => {
       read = progress;
       if (!throttle) {
         throttle = setTimeout(flush, STREAM_THROTTLE_MS);
@@ -2672,11 +2712,13 @@ export class ManagerEngine {
     const authFailure = failed && !turn.timedOut && classifyManagerFailure(cause!) === 'auth'
       ? { provider: result.runner ?? await this.runnerOf(chain.ran), profileId: chain.ran.agentProfile ?? DEFAULT_AGENT_ACCOUNT_ID }
       : undefined;
-    if (!goalId && kind === 'chat' && chat) {
-      store.updateState(id, (state) => ({
-        ...state,
-        authRetry: authFailure ? { messageId: base.id, chat: { text: chat.text, paths: chat.paths, messageIds: chat.messageIds } } : undefined,
-      }));
+    if (kind === 'chat' && chat) {
+      const retry = authFailure ? { messageId: base.id, chat: { text: chat.text, paths: chat.paths, messageIds: chat.messageIds } } : undefined;
+      store.updateState(id, (state) => {
+        if (!goalId) return { ...state, authRetry: retry };
+        const others = (state.goalAuthRetries ?? []).filter((entry) => entry.goalId !== goalId);
+        return { ...state, goalAuthRetries: retry ? [...others, { goalId, ...retry }] : others };
+      });
     }
     // The CLI's own error line, echoed as the reply, is the cause the human line replaces.
     const reply = failed && result.text.trim() === cause?.trim() ? '' : result.text;
@@ -2702,6 +2744,10 @@ export class ManagerEngine {
     }, true);
     turn.replied = true;
     turn.replyMessage = undefined;
+    // A turn that answered is proof the login works: cards still waiting on it can clear.
+    if (!result.error && !turn.stopped && !resetAt) {
+      emitAccountWorked({ provider: result.runner ?? await this.runnerOf(chain.ran), profileId: chain.ran.agentProfile ?? DEFAULT_AGENT_ACCOUNT_ID });
+    }
     this.notifyUsageLimit(id, final, chain);
     const limitOnly = resetAt && result.commands.length === 0
       ? { messageId: final.id, ...(goalId ? { goalId } : {}), ...(chat ? { chat: chat.messageIds } : {}) }
@@ -2720,7 +2766,8 @@ export class ManagerEngine {
         return 'limited';
       }
     } else {
-      this.closeMarked(id, judgement.closes, final.id, goalId);
+      this.settleAsks(id, final, judgement.closes, goalId);
+      for (const extra of extras) this.settleAsks(id, extra, [], goalId);
       // The limit is the manager's, not the thread's: hold follow-ups, watches and jobs until the reset.
       if (resetAt) {
         this.armResume(id, resetAt, base.id, chat, goalId);
@@ -2733,6 +2780,13 @@ export class ManagerEngine {
     // `alert` gates on the Classic chat's read state; a goal thread's seq is its own counter.
     if (body && !goalId) this.alert(id, base, body, judgement.important ? 'message' : 'question');
     const heard = !result.error && !turn.stopped;
+    if (heard && dismissed.length) {
+      const delivered = new Set(dismissed.map((note) => note.messageId));
+      store.updateState(id, (state) => ({
+        ...state,
+        goalDismissals: state.goalDismissals.filter((note) => note.goalId !== goalId || !delivered.has(note.messageId)),
+      }));
+    }
     // A turn that got through proves the limit lifted (or the account changed).
     if (!goalId && heard && kind === 'chat') {
       if (store.state(id).resume?.goalChats?.length) this.liftResume(id);
@@ -2978,18 +3032,25 @@ export class ManagerEngine {
     if (!('card' in found)) return found;
     const { message } = found.card;
     if (!openAsk(message)) return { ok: false, status: 409, error: 'question already closed' };
-    if (this.workChat.isAnswering(messageId)) return { ok: false, status: 409, error: 'question is being answered' };
-    const headers = cardHeaders(message.ask);
-    this.publishGoal(id, goalId, { ...message, askClosed: { reason: 'dismissed', at: this.iso(), detail: `You skipped «${headers}»`.slice(0, 300) } }, true);
-    if (!message.workRouting) this.addNote(id, `The user skipped your question «${headers}» in the goal «${found.card.goalTitle}». Don't wait for an answer; decide yourself, or ask again later only if it still blocks you.`.slice(0, 2_000));
-    return this.goalRefreshed(id, goalId, messageId);
+    if (this.workChat.isAnswering(messageId) || message.reviewPublishReceipt?.status === 'posting') return { ok: false, status: 409, error: 'question is being answered' };
+    const detail = `You skipped «${cardHeaders(message.ask)}»`.slice(0, 300);
+    return this.closeGoalAsk(id, goalId, messageId, { reason: 'dismissed', at: this.iso(), detail });
   }
 
   closeGoalAsk(id: string, goalId: string, messageId: string, closed: QuestionClosed): ManagerAskResult {
     const found = this.goalAskCard(id, goalId, messageId);
     if (!('card' in found)) return found;
-    if (!openAsk(found.card.message)) return { ok: true, card: found.card };
-    this.publishGoal(id, goalId, { ...found.card.message, askClosed: closed.detail === undefined ? closed : { ...closed, detail: closed.detail.slice(0, 300) } }, true);
+    const { message } = found.card;
+    if (!openAsk(message)) return { ok: true, card: found.card };
+    this.publishGoal(id, goalId, { ...message, askClosed: closed.detail === undefined ? closed : { ...closed, detail: closed.detail.slice(0, 300) } }, true);
+    if (closed.reason === 'dismissed' && !message.workRouting) {
+      const text = askDismissalNote(message.ask);
+      this.deps.store.updateState(id, (state) => ({
+        ...state,
+        notes: [...state.notes, `${text} Goal: «${found.card.goalTitle}».`].slice(-20),
+        goalDismissals: [...state.goalDismissals, { goalId, messageId, text }].slice(-20),
+      }));
+    }
     return this.goalRefreshed(id, goalId, messageId);
   }
 
@@ -3039,10 +3100,10 @@ export class ManagerEngine {
     if (!('card' in found)) return found;
     const { message } = found.card;
     if (!openAsk(message)) return { ok: false, status: 409, error: 'question already closed' };
-    if (this.workChat.isAnswering(messageId)) return { ok: false, status: 409, error: 'question is being answered' };
+    if (this.workChat.isAnswering(messageId) || message.reviewPublishReceipt?.status === 'posting') return { ok: false, status: 409, error: 'question is being answered' };
     const headers = cardHeaders(message.ask);
     this.closeCard(id, message, { reason: 'dismissed', at: this.iso(), detail: `You skipped «${headers}»`.slice(0, 300) });
-    if (!message.workRouting) this.addNote(id, `The user skipped your question «${headers}». Don't wait for an answer; decide yourself, or ask again later only if it still blocks you.`);
+    if (!message.workRouting) this.addNote(id, askDismissalNote(message.ask));
     return this.refreshed(id, messageId);
   }
 
@@ -3053,6 +3114,7 @@ export class ManagerEngine {
     const { message } = found.card;
     if (!openAsk(message)) return { ok: true, card: found.card };
     this.closeCard(id, message, closed);
+    if (closed.reason === 'dismissed' && !message.workRouting) this.addNote(id, askDismissalNote(message.ask));
     if (closed.reason === 'answered' && closed.answeredIn) {
       const where = closed.answeredIn.replace(/^task:/, '');
       this.addNote(id, `The user answered your question «${cardHeaders(message.ask)}» in the task ${closed.answeredIn.startsWith('task:') ? `[[task:${where}]]` : where}: ${closed.answer ?? ''}`.slice(0, 2_000));
@@ -3075,13 +3137,34 @@ export class ManagerEngine {
     if (written.kind === 'assistant') this.askChanged(id, written, true);
   }
 
+  private askMessages(id: string, goalId?: string): ManagerMessage[] {
+    return goalId ? this.deps.goalsStore?.allMessages(id, goalId) ?? [] : this.deps.store.messages(id);
+  }
+
+  private scopedOpenAsks(id: string): Array<{ message: AskMessage; goalId?: string }> {
+    const goals = (this.deps.goalsStore?.list(id) ?? []).filter((goal) => goal.status !== 'done');
+    return [
+      ...this.askMessages(id).filter(openAsk).map((message) => ({ message })),
+      ...goals.flatMap((goal) => (this.deps.goalsStore?.openAsks(id, goal.id) ?? []).map((message) => ({ message, goalId: goal.id }))),
+    ];
+  }
+
+  private closeScopedAsk(id: string, goalId: string | undefined, message: AskMessage, closed: QuestionClosed): void {
+    if (goalId) this.closeGoalAsk(id, goalId, message.id, closed);
+    else this.closeCard(id, message, closed);
+  }
+
   /** Suspected out of date: the card stays open and counted; the first reason stays. */
-  private flagAsk(id: string, message: AskMessage, stale: QuestionStale): void {
-    const current = this.deps.store.message(id, message.id);
+  private flagAsk(id: string, message: AskMessage, stale: QuestionStale, goalId?: string): void {
+    const current = goalId ? this.deps.goalsStore?.message(id, goalId, message.id) : this.deps.store.message(id, message.id);
     // The first flag stays, except that a partial re-ask names what changed more precisely than any other.
     if (!current || !openAsk(current) || (current.askStale && stale.why !== 'partly-reasked')) return;
-    const written = this.publish(id, { ...current, askStale: { ...stale, detail: stale.detail.slice(0, 300) } }, true);
-    if (written.kind === 'assistant') this.askChanged(id, written, false);
+    const updated = { ...current, askStale: { ...stale, detail: stale.detail.slice(0, 300) } };
+    if (goalId) this.publishGoal(id, goalId, updated, true);
+    else {
+      const written = this.publish(id, updated, true);
+      if (written.kind === 'assistant') this.askChanged(id, written, false);
+    }
   }
 
   /** A chat resuming a session that already saw these cards gets their ids; `drive` restores the list for a fresh one. */
@@ -3178,26 +3261,26 @@ export class ManagerEngine {
   }
 
   /** A turn's reply: its `CEZ:ASK-CLOSE` lines first, then a new card replaces the ones it re-asks. */
-  private settleAsks(id: string, written: ManagerMessage, closes: AskCloseMarker[]): void {
-    this.closeMarked(id, closes, written.id);
+  private settleAsks(id: string, written: ManagerMessage, closes: AskCloseMarker[], goalId?: string): void {
+    this.closeMarked(id, closes, written.id, goalId);
     if (written.kind !== 'assistant' || !written.ask) return;
     const ask = written.ask;
-    for (const older of this.deps.store.messages(id).filter(openAsk)) {
+    for (const older of this.askMessages(id, goalId).filter(openAsk)) {
       if (older.id === written.id || older.seq > written.seq) continue;
       if (replaces(ask, older.ask)) {
-        this.closeCard(id, older, { reason: 'replaced', at: this.iso(), replacedBy: written.id });
+        this.closeScopedAsk(id, goalId, older, { reason: 'replaced', at: this.iso(), replacedBy: written.id });
       } else if (questionCardPartlyReasked(ask, older.ask)) {
         // Partly re-asked: its other questions still need an answer, so it stays open, flagged.
         const headers = questionCardSharedHeaders(ask, older.ask).map((header) => `«${header}»`).join(', ');
-        this.flagAsk(id, older, { why: 'partly-reasked', detail: `a newer question asked ${headers} again`.slice(0, 300), since: this.iso() });
+        this.flagAsk(id, older, { why: 'partly-reasked', detail: `a newer question asked ${headers} again`.slice(0, 300), since: this.iso() }, goalId);
       }
     }
-    this.askChanged(id, written, false);
+    if (!goalId) this.askChanged(id, written, false);
   }
 
   private closeMarked(id: string, closes: AskCloseMarker[], except?: string, goalId?: string): void {
     for (const marker of closes) {
-      const messages = goalId ? this.deps.goalsStore?.allMessages(id, goalId) ?? [] : this.deps.store.messages(id);
+      const messages = this.askMessages(id, goalId);
       const matches = messages.filter(openAsk)
         .filter((message) => message.id !== except && !message.workRouting && closeMarkerMatches(message.ask, marker.id));
       if (matches.length === 0) {
@@ -3206,8 +3289,7 @@ export class ManagerEngine {
       }
       for (const message of matches) {
         const closed: QuestionClosed = { reason: 'retracted', at: this.iso(), ...(marker.reason ? { detail: marker.reason.slice(0, 300) } : {}) };
-        if (goalId) this.publishGoal(id, goalId, { ...message, askClosed: closed }, true);
-        else this.closeCard(id, message, closed);
+        this.closeScopedAsk(id, goalId, message, closed);
       }
     }
   }
@@ -3242,8 +3324,8 @@ export class ManagerEngine {
     const key = `${projectId}/${runId}`;
     for (const manager of this.deps.store.list()) {
       if (!connectedTo(manager, projectId)) continue;
-      for (const message of this.deps.store.messages(manager.id).filter(openAsk)) {
-        if (prEnd && isReviewQuestion(message.ask)) continue;
+      for (const { message, goalId } of this.scopedOpenAsks(manager.id)) {
+        if (message.reviewPublishReceipt || (prEnd && isReviewQuestion(message.ask))) continue;
         if (replayed && endedAt !== undefined && msOf(endedAt) <= msOf(message.at)) continue;
         const named = namedWork(message);
         // The completed report is still the draft source. A relayed task question, a cancelled
@@ -3253,8 +3335,8 @@ export class ManagerEngine {
           && (message.ask.preview?.kind === 'review' && message.ask.preview.report === key
             || (run.workflow === 'review-pr' && named.aboutTasks.has(key) && taskDraftReference(message.ask) !== undefined));
         if (reportApproval) continue;
-        if (named.aboutTasks.has(key)) this.closeCard(manager.id, message, { reason: 'expired', at: this.iso(), detail: `Task ${end}` });
-        else if (named.mentionedTasks.has(key)) this.flagAsk(manager.id, message, { why: 'mentioned-work-ended', detail: `a task it mentions ${end}`, since: this.iso() });
+        if (named.aboutTasks.has(key)) this.closeScopedAsk(manager.id, goalId, message, { reason: 'expired', at: this.iso(), detail: `Task ${end}` });
+        else if (named.mentionedTasks.has(key)) this.flagAsk(manager.id, message, { why: 'mentioned-work-ended', detail: `a task it mentions ${end}`, since: this.iso() }, goalId);
       }
     }
   }
@@ -3265,7 +3347,7 @@ export class ManagerEngine {
     const named = new Set<string>();
     for (const manager of this.deps.store.list()) {
       if (!connectedTo(manager, projectId)) continue;
-      for (const message of this.deps.store.messages(manager.id).filter(openAsk)) {
+      for (const { message } of this.scopedOpenAsks(manager.id)) {
         const work = namedWork(message);
         for (const key of [...work.aboutTasks, ...work.mentionedTasks]) if (key.startsWith(`${projectId}/`)) named.add(key.slice(projectId.length + 1));
       }
@@ -3275,10 +3357,9 @@ export class ManagerEngine {
 
   /** `pullRequestClosed`'s half for cards: `about: [{pr}]` expires, a `[[pr:…]]` mention is flagged. */
   private async expireAsksForPr(root: string, number: number, state: 'merged' | 'closed', verify: boolean): Promise<void> {
-    const candidates = this.deps.store.list().flatMap((manager) => this.deps.store.messages(manager.id).filter(openAsk)
-      .filter((message) => !isReviewQuestion(message.ask))
-      .filter((message) => namesWork(message, { prs: [{ number }] }))
-      .map((message) => ({ manager, message })));
+    const candidates = this.deps.store.list().flatMap((manager) => this.scopedOpenAsks(manager.id)
+      .filter(({ message }) => !isReviewQuestion(message.ask) && namesWork(message, { prs: [{ number }] }))
+      .map((card) => ({ manager, ...card })));
     if (candidates.length === 0) return;
     const target = resolve(root);
     const all = await this.deps.projects();
@@ -3290,24 +3371,26 @@ export class ManagerEngine {
       if (!confirmed.has(projectId)) confirmed.set(projectId, (await this.prStateOf(projectId, number)) !== undefined);
       return confirmed.get(projectId)!;
     };
-    for (const { manager, message } of candidates) {
-      const reached = projects.filter((projectId) => connectedTo(manager, projectId));
+    for (const { manager, message, goalId } of candidates) {
+      const scope = goalId ? this.deps.goalsStore?.get(manager.id, goalId)?.projects ?? [] : [];
+      const inScope = (projectId: string) => connectedTo(manager, projectId) && (!scope.length || scope.includes(projectId));
+      const reached = projects.filter(inScope);
       if (reached.length === 0) continue;
       const named = namedWork(message);
       if (named.aboutPrs.has(number)) {
         // `{pr}` names no project: pin it from the card's own [[pr:…]] or its tasks, else a reach of one.
         const pinned = aboutPrProjects(message, number);
         if (!await someAsync(pinned.size > 0 ? reached.filter((projectId) => pinned.has(projectId)) : reached, closedIn)) continue;
-        if (pinned.size > 0 || all.filter((project) => connectedTo(manager, project.id)).length <= 1) {
-          this.closeCard(manager.id, message, { reason: 'expired', at: this.iso(), detail: `PR #${number} ${state}` });
+        if (pinned.size > 0 || all.filter((project) => inScope(project.id)).length <= 1) {
+          this.closeScopedAsk(manager.id, goalId, message, { reason: 'expired', at: this.iso(), detail: `PR #${number} ${state}` });
         } else {
-          this.flagAsk(manager.id, message, { why: 'mentioned-work-ended', detail: `a PR #${number} was ${state} in ${reached.join(', ')}`, since: this.iso() });
+          this.flagAsk(manager.id, message, { why: 'mentioned-work-ended', detail: `a PR #${number} was ${state} in ${reached.join(', ')}`, since: this.iso() }, goalId);
         }
         continue;
       }
       const mentioned = named.mentionedPrs.filter((ref) => ref.number === number && ref.projectId !== undefined && reached.includes(ref.projectId));
       if (mentioned.length > 0 && await someAsync(mentioned.map((ref) => ref.projectId!), closedIn)) {
-        this.flagAsk(manager.id, message, { why: 'mentioned-work-ended', detail: `PR #${number} it mentions was ${state}`, since: this.iso() });
+        this.flagAsk(manager.id, message, { why: 'mentioned-work-ended', detail: `PR #${number} it mentions was ${state}`, since: this.iso() }, goalId);
       }
     }
   }
@@ -3640,16 +3723,17 @@ export class ManagerEngine {
   }
 
   /** `at` bounds what it hears: a follow reports what happens after it, never history. */
-  private recordFollow(id: string, projectId: string, runId: string, at: string, created: boolean): void {
+  private recordFollow(id: string, projectId: string, runId: string, at: string, created: boolean, waitsOnly = false): void {
     if (!this.deps.store.get(id)) return;
     this.deps.store.updateState(id, (state) => {
       const key = followKey(projectId, runId);
       const kept = Object.entries(state.follows).filter(([other]) => other !== key)
         .sort(([, a], [, b]) => msOf(a.at) - msOf(b.at)).slice(-(FOLLOW_LIMIT - 1));
-      // Re-following keeps the entry whole: its `turns` bound must not reset.
+      // Re-following keeps the entry whole: its `turns` bound must not reset. A real follow hears everything.
+      const { waitsOnly: _waitsOnly, ...prior } = state.follows[key] ?? { at };
       return {
         ...state,
-        follows: Object.fromEntries([...kept, [key, { ...state.follows[key], at: state.follows[key]?.at ?? at, ...(created ? { created } : {}) }]]),
+        follows: Object.fromEntries([...kept, [key, { ...prior, at: prior.at ?? at, ...(created ? { created } : {}), ...(waitsOnly ? { waitsOnly } : {}) }]]),
         ...(created ? { created: withCreated(state.created, key, at) } : {}),
       };
     });
@@ -3685,7 +3769,7 @@ export class ManagerEngine {
     const prefixes = new Set(this.deps.store.list().flatMap((manager) => [
       ...Object.keys(this.deps.store.state(manager.id).follows),
       // Cards naming a task: one that ended while cezar was down expires or is flagged now.
-      ...this.deps.store.messages(manager.id).filter(openAsk).flatMap((message) => { const work = namedWork(message); return [...work.aboutTasks, ...work.mentionedTasks]; }),
+      ...this.scopedOpenAsks(manager.id).flatMap(({ message }) => { const work = namedWork(message); return [...work.aboutTasks, ...work.mentionedTasks]; }),
     ].map((key) => key.split('/')[0])));
     if (prefixes.size === 0) return;
     for (const source of await this.deps.projects()) {
@@ -3702,6 +3786,32 @@ export class ManagerEngine {
       const { follows } = this.deps.store.state(manager.id);
       return followsIn(follows, projectId, runId, rootRunId);
     });
+  }
+
+  /**
+   * A routine's task waits on someone: the manager it reports to follows it from that wait on, so the
+   * wait reaches the chat with its card and ask id whatever the report mode (unmarked-turn.ts). With no
+   * linked manager, the workspace connected to the project takes it. True when a follow was added.
+   */
+  followRoutineWait(linkedManagerId: string | undefined, projectId: string, run: RunRecord): boolean {
+    if (this.disposed || trialMode()) return false;
+    const linked = linkedManagerId ? this.deps.store.get(linkedManagerId) : undefined;
+    const viaLink = linked !== undefined && connectedTo(linked, projectId);
+    const manager = viaLink ? linked : this.workspaceFor(projectId);
+    if (!manager) return false;
+    if (followsIn(this.deps.store.state(manager.id).follows, projectId, run.id)) return false;
+    const event = taskEventOf(projectId, run);
+    if (event?.state !== 'needs-you') return false;
+    // The linked manager already hears the run's outcome as a routine report, in the mode the user picked.
+    this.recordFollow(manager.id, projectId, run.id, event.at, false, viaLink);
+    return true;
+  }
+
+  /** The workspace a project belongs to: an active one naming it first, then one connected to every project. */
+  private workspaceFor(projectId: string): Manager | undefined {
+    const connected = this.deps.store.list().filter((manager) => connectedTo(manager, projectId));
+    const rank = (manager: Manager) => (this.inactive(manager.id) ? 2 : 0) + (manager.projects === 'all' ? 1 : 0);
+    return [...connected].sort((a, b) => rank(a) - rank(b))[0];
   }
 
   /**
@@ -3733,8 +3843,26 @@ export class ManagerEngine {
   private deliverFollowed(projectId: string, dataDir: string, runs: RunRecord[], getRun: (runId: string) => RunRecord | undefined, only?: string): void {
     // A trial's tasks are mock runs: their events must not wake a manager (TRY-ON-MY-DATA.md).
     if (this.disposed || trialMode()) return;
-    const followers = this.deps.store.list().flatMap((manager) => {
-      if ((only !== undefined && manager.id !== only) || !connectedTo(manager, projectId)) return [];
+    const managers = this.deps.store.list().filter((manager) => (only === undefined || manager.id === only) && connectedTo(manager, projectId));
+    // A task filed under a goal reports its park to that goal chat even when nobody follows it.
+    const goalHeld = this.deps.goalsStore ? managers.flatMap((manager) => {
+      const held = new Set(this.deps.goalsStore!.list(manager.id).filter((goal) => goal.status !== 'done')
+        .flatMap((goal) => goal.taskRefs.filter((ref) => ref.projectId === projectId).map((ref) => ref.runId)));
+      return held.size > 0 ? [{ manager, held }] : [];
+    }) : [];
+    if (goalHeld.length > 0) {
+      const now = this.now();
+      for (const run of runs) {
+        if (run.dispatch?.parentRunId) continue;
+        const event = taskEventOf(projectId, run);
+        if (event?.state !== 'needs-you' || now - msOf(event.at) > GOAL_PARK_REPORT_WINDOW_MS) continue;
+        for (const { manager, held } of goalHeld) {
+          if (!held.has(run.id) || this.deps.store.state(manager.id).follows[followKey(projectId, run.id)]) continue;
+          this.recordFollow(manager.id, projectId, run.id, event.at, false, true);
+        }
+      }
+    }
+    const followers = managers.flatMap((manager) => {
       const { follows } = this.deps.store.state(manager.id);
       return Object.keys(follows).some((key) => key.startsWith(`${projectId}/`)) ? [{ manager, follows }] : [];
     });
@@ -3753,6 +3881,7 @@ export class ManagerEngine {
           : rootId !== run.id && event.state === 'needs-you' ? followKey(projectId, rootId) : undefined;
         const follow = key ? follows[key] : undefined;
         if (!key || !follow || msOf(event.at) < msOf(follow.at)) continue;
+        if (follow.waitsOnly && event.state !== 'needs-you') continue;
         try {
           this.postTaskEvent(manager, projectId, dataDir, run, event, key, rootId !== run.id ? getRun(rootId) ?? { id: rootId } : undefined);
         } catch (error) {
@@ -3856,6 +3985,9 @@ export class ManagerEngine {
       this.addNote(id, `Task update, posted to the chat by cezar (no follow-up turn: this task already had ${FOLLOWUP_TURNS_PER_TASK} follow-ups within the hour): ${line}`);
       return true;
     }
+    // A turn-end park goes off only once a turn really hears it (`consumeNotes`); a failed or dropped turn leaves it the user's (#3110).
+    const park = event.state === 'needs-you' && run.waitingSince !== undefined && isTurnEndPark(run)
+      ? { projectId, runId: run.id, waitingSince: run.waitingSince } : undefined;
     store.updateState(id, (current) => ({
       ...current,
       follows: current.follows[follow] ? { ...current.follows, [follow]: {
@@ -3864,7 +3996,7 @@ export class ManagerEngine {
         // This wait is the manager's now: For you reads it (`managerHandlesWait`).
         ...(plainWait ? { handedOff: [...(current.follows[follow].handedOff ?? []).filter((ledger) => ledger !== event.ledger), event.ledger].slice(-HANDED_OFF_LIMIT) } : {}),
       } } : current.follows,
-      followups: [...current.followups.filter((entry) => entry.ledger !== event.ledger), { ledger: event.ledger, line: followup, ...(goal ? { goalId: goal.id } : {}) }].slice(-PENDING_FOLLOWUP_LIMIT),
+      followups: [...current.followups.filter((entry) => entry.ledger !== event.ledger), { ledger: event.ledger, line: followup, ...(goal ? { goalId: goal.id } : {}), ...(park ? { park } : {}) }].slice(-PENDING_FOLLOWUP_LIMIT),
     }));
     this.scheduleFollowup(id);
     return true;
@@ -9071,7 +9203,7 @@ async function someAsync<T>(items: T[], test: (item: T) => Promise<boolean>): Pr
 }
 
 // An explicit PR reference: a URL, a `[[pr:…]]` chip, or "PR #N"/"pull request #N" — never a bare "#N".
-const PR_REF = String.raw`(?:\[\[pr:[^\]/\s]+\/(\d+)\]\]|https?:\/\/\S+?\/pull\/(\d+)|\b(?:PR|pull\s+request)\s*#?\s*(\d+)\b)`;
+const PR_REF = String.raw`(?:\[\[pr:[^\]/\s]+\/(\d+)\]\]|https?:\/\/\S+?${CHANGE_PATH}(\d+)|\b(?:PR|pull\s+request)\s*#?\s*(\d+)\b)`;
 // The verb must act ON the PR ("fix findings on PR #12", "rebase PR #12"), not cite it ("fix a bug from PR #12").
 const onPr = (verbs: string) =>
   new RegExp(String.raw`\b(?:${verbs})\b\s+(?:[^\n.;]*?\b(?:on|for|to|of)\s+)?(?:the\s+)?${PR_REF}`, 'i');

@@ -4,18 +4,18 @@ import { openAsk, prRefs, type AskMessage } from '../managers/questions.ts';
 import { isReviewQuestion, readTaskDrafts, taskDraftReference } from '../runs/task-drafts.ts';
 import type { RunStore } from '../runs/store.ts';
 import { prRemoteMatch } from '../workflows/pr-checkout.ts';
-import { fetchGithubRefStatus, GH_REF_STATUS_MAX, githubReadsMocked, readExactPrStatus } from './forge/github.ts';
+import { FORGE_REF_STATUS_MAX, forgeReadsMocked, forgeStatuses } from './forge/index.ts';
 
 type Pr = NonNullable<ReturnType<typeof githubReviewPrRef>>;
-/** `dataDir` is set only for a resident project (boot or a built context): only those persist a close. */
-type Project = { id: string; root: string; dataDir?: string; runs: () => readonly RunRecord[] };
+type Project = { id: string; root: string; runs: () => readonly RunRecord[] };
 type Scope = { managerId: string; goalId?: string };
 type TaskProject = { id: string; root: string; dataDir: string };
 type Card = Pick<AskMessage['ask'], 'about' | 'preview'>;
 const prKey = (pr: Pr | undefined) => pr?.url.toLowerCase();
 const repoKey = (root: string, pr: Pr) => `${root}\0${`${pr.host}/${pr.owner}/${pr.repo}`.toLowerCase()}`;
-type Ended = { closed: QuestionClosed; prEnded: QuestionPrEnded };
-/** Key of a cold task ask's `prEnded` note. */
+type Withdrawal = { closed: QuestionClosed; prEnded?: QuestionPrEnded };
+export type ColdReviewState = { prEnded: QuestionPrEnded } | { closed: QuestionClosed };
+/** Key of a cold task ask's read-time state. */
 export const coldAskKey = (runId: string, ask: Pick<TaskAskRecord, 'requestId' | 'askedAt'>) => `${runId}\0${ask.requestId}\0${ask.askedAt}`;
 
 function declaredPrMatches(card: Card, pr: Pr) {
@@ -59,27 +59,38 @@ const OPEN_CONFIRM_MS = 60_000;
 function checkedAfterOf(root: string, pr: Pr, askedAt: string, now: number): number | undefined {
   const asked = Date.parse(askedAt);
   if (!Number.isFinite(asked) || asked > now) return undefined;
-  const status = readExactPrStatus(root, pr)?.status;
+  const status = forgeStatuses(root).exact(pr)?.status;
   if (status === 'merged') return asked;
   return Math.max(asked, now - (status === 'closed' ? CLOSED_CONFIRM_MS : OPEN_CONFIRM_MS));
 }
 
-/** Accept a fresh answer for the exact URL. A cached close can be invalidated by a reopen. */
-async function confirmedEnd(root: string, pr: Pr, askedAt: string): Promise<Ended | undefined> {
+/** Check the exact repository and require a fresh read before withdrawing a card. */
+async function confirmedStatus(root: string, pr: Pr, askedAt: string) {
   const checkedAfter = checkedAfterOf(root, pr, askedAt, Date.now());
   if (checkedAfter === undefined) return undefined;
-  const result = await fetchGithubRefStatus(root, { prs: [pr.number] }, pr, checkedAfter, OPEN_CONFIRM_MS);
-  const observed = readExactPrStatus(root, pr);
-  if (!result.available || !observed || observed.checkedAt < checkedAfter
-      || result.prs[pr.number] !== observed.status || prKey(githubReviewPrRef(observed.url)) !== prKey(pr)
-      || (observed.status !== 'merged' && observed.status !== 'closed')) return undefined;
-  return {
-    closed: { reason: 'pr-ended', at: new Date().toISOString(), detail: `PR #${pr.number} ${observed.status}` },
-    prEnded: { state: observed.status },
-  };
+  const result = await forgeStatuses(root).refreshExact([pr.number], pr, { checkedAfter, acceptAgeMs: OPEN_CONFIRM_MS });
+  const observed = forgeStatuses(root).exact(pr);
+  return result.available && observed && observed.checkedAt >= checkedAfter
+    && result.prs[pr.number] === observed.status && prKey(githubReviewPrRef(observed.url)) === prKey(pr) ? observed : undefined;
 }
 
-/** One read-only GraphQL round-trip per repo, chunked at GH_REF_STATUS_MAX; `confirmedEnd` then reads the cache. */
+function withdrawal(pr: Pr, observed: Awaited<ReturnType<typeof confirmedStatus>>, reviewedHead?: string): Withdrawal | undefined {
+  if (!observed) return undefined;
+  const { status, headSha } = observed;
+  const at = new Date().toISOString();
+  if (status === 'merged' || status === 'closed') {
+    return { closed: { reason: 'pr-ended', at, detail: `PR #${pr.number} ${status}` }, prEnded: { state: status } };
+  }
+  if (reviewedHead && headSha && reviewedHead.toLowerCase() !== headSha) {
+    return { closed: { reason: 'expired', at, prHeadMoved: true, detail: `PR #${pr.number} moved to a new head` } };
+  }
+  return undefined;
+}
+
+const reviewedTaskHead = (run: RunRecord, preview: QuestionPreview) => preview.reviewHeadSha ?? reviewRunPrPin(run)?.headSha;
+const openTaskReview = (ask: TaskAskRecord) => !ask.closed && ask.reviewPublication?.receipt.status !== 'posting';
+
+/** One read-only GraphQL round-trip per repo, chunked at FORGE_REF_STATUS_MAX; `confirmedStatus` then reads the cache. */
 async function prefetchStatuses(targets: ReadonlyArray<{ root: string; pr: Pr; askedAt: string }>): Promise<void> {
   const now = Date.now();
   const groups = new Map<string, { root: string; pr: Pr; checkedAfter: number; numbers: Set<number> }>();
@@ -87,7 +98,7 @@ async function prefetchStatuses(targets: ReadonlyArray<{ root: string; pr: Pr; a
     const checkedAfter = checkedAfterOf(target.root, target.pr, target.askedAt, now);
     if (checkedAfter === undefined) continue;
     // Already fresh enough for this ask: the group's newest bound must not drag it along (a merged PR).
-    if ((readExactPrStatus(target.root, target.pr)?.checkedAt ?? -Infinity) >= checkedAfter) continue;
+    if ((forgeStatuses(target.root).exact(target.pr)?.checkedAt ?? -Infinity) >= checkedAfter) continue;
     const key = repoKey(target.root, target.pr);
     const group = groups.get(key) ?? { root: target.root, pr: target.pr, checkedAfter, numbers: new Set<number>() };
     group.checkedAfter = Math.max(group.checkedAfter, checkedAfter);
@@ -96,26 +107,11 @@ async function prefetchStatuses(targets: ReadonlyArray<{ root: string; pr: Pr; a
   }
   await Promise.allSettled([...groups.values()].map(async (group) => {
     const numbers = [...group.numbers];
-    for (let start = 0; start < numbers.length; start += GH_REF_STATUS_MAX) {
-      await fetchGithubRefStatus(group.root, { prs: numbers.slice(start, start + GH_REF_STATUS_MAX) }, group.pr, group.checkedAfter, OPEN_CONFIRM_MS)
+    for (let start = 0; start < numbers.length; start += FORGE_REF_STATUS_MAX) {
+      await forgeStatuses(group.root).refreshExact(numbers.slice(start, start + FORGE_REF_STATUS_MAX), group.pr, { checkedAfter: group.checkedAfter, acceptAgeMs: OPEN_CONFIRM_MS })
         .catch(() => undefined);
     }
   }));
-}
-
-/** Annotate a listing row; the stored message is untouched. */
-export function withPrEnded<M extends ManagerMessage>(message: M, prEnded: QuestionPrEnded | undefined): M {
-  if (!prEnded || message.kind !== 'assistant' || !message.ask || message.askClosed || message.askAnswer !== undefined) return message;
-  return { ...message, ask: { ...message.ask, prEnded } };
-}
-
-/** Carry each read-time `prEnded` from `updated` onto the page rows. */
-export function overlayPrEnded<M extends ManagerMessage>(messages: readonly M[], updated: ReadonlyMap<string, ManagerMessage> | undefined): M[] {
-  if (!updated?.size) return [...messages];
-  return messages.map((message) => {
-    const current = updated.get(message.id);
-    return withPrEnded(message, current?.kind === 'assistant' ? current.ask?.prEnded : undefined);
-  });
 }
 
 function openReview(message: ManagerMessage): message is AskMessage {
@@ -140,11 +136,11 @@ export function createReviewQuestionLifecycle(deps: {
     return { preview, pr };
   }
 
-  /** Every open review ask of `runs` whose PR was confirmed ended, read in one batch per repo. */
-  async function endedAsks(project: TaskProject, runs: readonly RunRecord[]) {
-    if (githubReadsMocked()) return [];
+  /** Task asks whose PR ended or moved past the reviewed head, read in batches by repo. */
+  async function staleAsks(project: TaskProject, runs: readonly RunRecord[]) {
+    if (forgeReadsMocked()) return [];
     const open = runs.flatMap((run) => run.archived ? [] : (run.asks ?? [])
-      .filter((ask) => !ask.closed && isReviewQuestion(ask)).map((ask) => ({ run, ask })));
+      .filter((ask) => openTaskReview(ask) && isReviewQuestion(ask)).map((ask) => ({ run, ask })));
     if (!open.length) return [];
     const resolved = await Promise.all(open.map(async (entry) => {
       const found = await reviewTarget(project, entry.run, entry.ask).catch(() => undefined);
@@ -153,31 +149,37 @@ export function createReviewQuestionLifecycle(deps: {
     const targets = resolved.filter((entry): entry is NonNullable<typeof entry> => entry !== undefined);
     await prefetchStatuses(targets.map((entry) => ({ root: project.root, pr: entry.pr, askedAt: entry.ask.askedAt })));
     const ended = await Promise.all(targets.map(async (entry) => {
-      const end = await confirmedEnd(project.root, entry.pr, entry.ask.askedAt).catch(() => undefined);
-      return end && !taskReceiptPending(project, entry.run, entry.ask) ? { ...entry, ...end } : undefined;
+      const status = await confirmedStatus(project.root, entry.pr, entry.ask.askedAt).catch(() => undefined);
+      const head = reviewedTaskHead(entry.run, entry.preview);
+      const end = withdrawal(entry.pr, status, head);
+      return end && !taskReceiptPending(project, entry.run, entry.ask) ? { ...entry, ...end, reviewedHead: head } : undefined;
     }));
     return ended.filter((entry): entry is NonNullable<typeof entry> => entry !== undefined);
   }
 
   /** A resident project (live store): persist the withdrawal. */
   async function tasks(project: TaskProject & { store: RunStore }, runs: readonly RunRecord[]): Promise<void> {
-    for (const entry of await endedAsks(project, runs)) {
+    for (const entry of await staleAsks(project, runs)) {
       const latest = project.store.getRun(entry.run.id);
       if (!latest || latest.archived || latest.createdAt !== entry.run.createdAt
           || prKey(taskPr(latest, entry.preview, project.id)) !== prKey(entry.pr)
           || taskReceiptPending(project, entry.run, entry.ask)) continue;
       try {
-        project.store.closeTaskAsks(entry.run.id, (candidate: TaskAskRecord) => candidate === entry.ask
-          || (candidate.requestId === entry.ask.requestId && candidate.askedAt === entry.ask.askedAt && !candidate.closed), entry.closed);
+        project.store.closeTaskAsks(entry.run.id, (candidate) =>
+          candidate.requestId === entry.ask.requestId && candidate.askedAt === entry.ask.askedAt
+          && openTaskReview(candidate) && JSON.stringify(candidate.preview) === JSON.stringify(entry.ask.preview)
+          && (!entry.closed.prHeadMoved || reviewedTaskHead(latest, entry.preview) === entry.reviewedHead), entry.closed);
       } catch { /* one run's failure leaves its siblings to close */ }
     }
   }
 
   const task = (project: TaskProject & { store: RunStore }, run: RunRecord) => tasks(project, [run]);
 
-  /** An unopened project: the card stays open and the listing carries `prEnded` (#2616). Nothing is written. */
-  async function coldTasks(project: TaskProject, runs: readonly RunRecord[]): Promise<Map<string, QuestionPrEnded>> {
-    return new Map((await endedAsks(project, runs)).map((entry) => [coldAskKey(entry.run.id, entry.ask), entry.prEnded]));
+  /** Report a cold task's state without opening its store. A later resident read persists it. */
+  async function coldTasks(project: TaskProject, runs: readonly RunRecord[]): Promise<Map<string, ColdReviewState>> {
+    return new Map((await staleAsks(project, runs)).map((entry) => [
+      coldAskKey(entry.run.id, entry.ask), entry.prEnded ? { prEnded: entry.prEnded } : { closed: entry.closed },
+    ]));
   }
 
   async function target(projects: readonly Project[], message: AskMessage, decorated: AskMessage) {
@@ -210,11 +212,11 @@ export function createReviewQuestionLifecycle(deps: {
     return owner ? { project: owner, pr: exact, createdAt: undefined } : undefined;
   }
 
-  /** Closed (resident project) or `prEnded`-annotated (unopened project) rows, by message id. */
+  /** Manager chat owns its cards even when the reviewed project has no live run store. */
   async function messages(scope: Scope, rows: readonly ManagerMessage[]): Promise<Map<string, ManagerMessage>> {
     const updated = new Map<string, ManagerMessage>();
     const candidates = rows.filter(openReview);
-    if (!candidates.length || githubReadsMocked()) return updated;
+    if (!candidates.length || forgeReadsMocked()) return updated;
     try {
       const [projects, decorated] = await Promise.all([deps.projects(scope), deps.decorate(scope.managerId, candidates)]);
       const resolved = await Promise.all(candidates.map(async (message, index) => {
@@ -225,19 +227,16 @@ export function createReviewQuestionLifecycle(deps: {
       const ready = resolved.filter((entry): entry is NonNullable<typeof entry> => entry !== undefined);
       await prefetchStatuses(ready.map((entry) => ({ root: entry.found.project.root, pr: entry.found.pr, askedAt: entry.message.at })));
       await Promise.allSettled(ready.map(async ({ message, draft, found }) => {
-        const ended = await confirmedEnd(found.project.root, found.pr, message.at);
-        if (!ended) return;
+        const observed = await confirmedStatus(found.project.root, found.pr, message.at);
+        const closed = withdrawal(found.pr, observed, draft.ask.preview?.reviewHeadSha)?.closed;
+        if (!closed) return;
         const latest = await target(await deps.projects(scope), message, draft);
         if (!latest || latest.project.id !== found.project.id || latest.project.root !== found.project.root
             || latest.createdAt !== found.createdAt || prKey(latest.pr) !== prKey(found.pr)) return;
         const current = deps.currentMessage(scope, message.id);
         if (!current || !openReview(current) || JSON.stringify(current.ask) !== JSON.stringify(message.ask)
             || current.at !== message.at || current.seq !== message.seq) return;
-        if (latest.project.dataDir === undefined) {
-          updated.set(message.id, withPrEnded(draft, ended.prEnded));
-          return;
-        }
-        const written = deps.closeMessage(scope, message.id, ended.closed);
+        const written = deps.closeMessage(scope, message.id, closed);
         if (written) updated.set(message.id, written);
       }));
     } catch { /* An unverified target leaves the question open. */ }

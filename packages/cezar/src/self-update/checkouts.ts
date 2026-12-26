@@ -7,6 +7,7 @@
  * switch itself is `installCheckout` in installer.ts.
  */
 
+import { changeUrlNumber } from '@open-mercato/cezar-contract';
 import { execFile } from '../core/process-launch.ts';
 import { cpSync, existsSync, readFileSync, realpathSync, renameSync, statSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
@@ -106,9 +107,7 @@ function positiveInt(value: unknown): number | null {
 }
 
 function prFromUrl(value: unknown): number | null {
-  if (typeof value !== 'string') return null;
-  const match = /\/(?:pull|merge_requests)\/(\d+)(?:[/?#]|$)/.exec(value);
-  return match ? Number(match[1]) : null;
+  return typeof value === 'string' ? changeUrlNumber(value) ?? null : null;
 }
 
 /** Exported for tests. */
