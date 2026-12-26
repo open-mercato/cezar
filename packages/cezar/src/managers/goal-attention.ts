@@ -1,4 +1,4 @@
-import { isReviewPreview, MERGE_PROPOSALS_OFF_RESULT, reviewAskIsSuccessor, reviewCardMatchesGoal, supersededAskIds, type Goal, type GoalSummary, type GoalTaskEntry, type ManagerMessage, type MergeProposalsMode } from '@open-mercato/cezar-contract';
+import { isReviewPreview, MERGE_PROPOSALS_OFF_RESULT, questionSummary, reviewAskIsSuccessor, reviewCardMatchesGoal, supersededAskIds, type Goal, type GoalSummary, type GoalTaskEntry, type ManagerMessage, type MergeProposalsMode } from '@open-mercato/cezar-contract';
 
 import { openTaskAsks } from '../runs/task-asks.ts';
 import { isReviewQuestion } from '../runs/task-drafts.ts';
@@ -131,7 +131,7 @@ export function projectGoalAttention(
     if (inGoalChat) {
       attention.decisions.push(message.kind === 'action'
         ? { messageId: message.id, kind: 'approval', title: 'Review approval' }
-        : { messageId: message.id, kind: 'question', title: message.ask.questions[0]!.question });
+        : { messageId: message.id, kind: 'question', title: questionSummary(message.ask.questions[0]!.question) });
     }
   };
   for (const message of decisions) count(message, true);

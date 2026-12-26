@@ -73,10 +73,10 @@ export function QuietClosedAsk({ closed, questions, asker, id, link, className }
 }
 
 /** A question's text below its `---` line, folded under a collapsed "Details" (#2477). */
-export function QuestionDetails({ children, className }: { children: ReactNode; className?: string }) {
+export function QuestionDetails({ children, className, summaryClassName }: { children: ReactNode; className?: string; summaryClassName?: string }) {
   return (
     <details data-slot="ask-details" className={cn('text-label text-muted-foreground', className)}>
-      <summary className="w-fit cursor-pointer rounded-sm font-medium text-foreground outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 pointer-coarse:py-2">
+      <summary className={cn('w-fit cursor-pointer rounded-sm font-medium text-foreground outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 pointer-coarse:py-2', summaryClassName)}>
         Details
       </summary>
       <p className="mt-1.5 break-words whitespace-pre-wrap">{children}</p>

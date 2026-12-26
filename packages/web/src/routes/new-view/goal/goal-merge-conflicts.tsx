@@ -1,6 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query'
-import { ExternalLinkIcon } from 'lucide-react'
-import { useContext, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useContext, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router'
 import type { GithubMergeMethod, ManagerMessage, ManagerResolveConflicts } from '@open-mercato/cezar-api-client'
 
@@ -8,10 +7,7 @@ import { refreshManagerChat, resolveManagerConflicts } from '@/api/managers'
 import { goalQueryKeys } from '@/api/goals'
 import { refreshMergeCardState, useMergeCardState } from '@/api/queries'
 import { useReferenceStatus } from '@/components/reference-status'
-import { Button } from '@/components/ui/button'
 import { toast } from '@/components/ui/toaster'
-import { cn } from '@/lib/utils'
-import { MovedHeadWarning } from '@/routes/manager/manager-approval'
 import { goalTaskPath, newViewTaskPath } from '../paths'
 import { GoalScopeContext } from './goal-panel'
 import type { GoalTask } from './goal-data'
@@ -19,8 +15,8 @@ import type { GoalTask } from './goal-data'
 type MergeCard = Extract<ManagerMessage, { kind: 'action' }> & { action: Extract<Extract<ManagerMessage, { kind: 'action' }>['action'], { type: 'merge-pr' }> }
 
 /**
- * Where a merge card stands on conflicts (design: merge-card-resolve-conflicts, variant A).
- * `normal` and `resolved` keep the merge row; the others swap it for the conflict actions.
+ * Where a merge card stands on conflicts. `normal` and `resolved` merge; the others put Resolve
+ * conflicts (or its progress) in the card's primary slot.
  */
 export type ConflictPhase = 'normal' | 'conflict' | 'fork' | 'resolving' | 'resolved' | 'failed'
 
@@ -83,52 +79,17 @@ export function useConflictPhase(decision: MergeCard) {
   return { phase: conflictPhase(resolve, live), base: state?.baseRef, defaultMethod: state?.defaultMethod ?? undefined, methods: state?.methods, statePending: query.isPending }
 }
 
-const METHOD_WORD: Record<GithubMergeMethod, string> = { squash: 'squash', merge: 'merge commit', rebase: 'rebase' }
-
-function Note({ tone, children, slot }: { tone: 'conflict' | 'success' | 'danger' | 'muted'; children: ReactNode; slot: string }) {
-  const glyph = tone === 'success' ? '✓' : tone === 'danger' ? '×' : tone === 'conflict' ? '!' : 'i'
-  return (
-    <p data-slot={slot} className={cn('flex items-start gap-2 text-ui', tone === 'danger' ? 'text-danger' : tone === 'muted' ? 'text-muted-foreground' : 'text-foreground')}>
-      <span aria-hidden="true" className={cn(
-        'mt-0.5 inline-grid size-4 shrink-0 place-items-center rounded-full border text-micro font-bold',
-        tone === 'success' ? 'border-success/40 bg-success/10 text-success'
-          : tone === 'danger' ? 'border-danger/40 bg-danger/10 text-danger'
-            : tone === 'conflict' ? 'border-conflict/40 bg-conflict/10 text-conflict' : 'border-border text-soft-foreground',
-      )}>{glyph}</span>
-      <span className="min-w-0">{children}</span>
-    </p>
-  )
-}
-
-/** The green line above the normal merge row once a resolve made the PR mergeable again. */
-export function ConflictsResolvedNote() {
-  return <Note tone="success" slot="goal-merge-resolved">Conflicts resolved — the branch merges cleanly.</Note>
-}
-
 /**
- * The conflict states of a merge card: Resolve conflicts takes the primary slot, a calm working line
- * while a task resolves them, a red line with Try again when it could not, and a note for a fork.
+ * Resolve conflicts from a merge card: start (or retry) the resolving task, and the "merge when
+ * resolved" switch — remembered before a resolve starts, stored on the card during one.
  */
-export function ConflictMergeActions({ decision, phase, base, method, managerId, tasks, prUrl, onReject, extra }: {
-  decision: MergeCard
-  phase: Exclude<ConflictPhase, 'normal'> | 'resolved-auto'
-  base: string | undefined
-  method: GithubMergeMethod | undefined
-  managerId: string
-  tasks: readonly GoalTask[]
-  prUrl: string | undefined
-  onReject: () => void
-  /** The card's Skip, kept in the same row. */
-  extra?: ReactNode
-}) {
+export function useResolveConflicts(decision: MergeCard, managerId: string) {
   const client = useQueryClient()
   const scope = useContext(GoalScopeContext)
   const [busy, setBusy] = useState(false)
   const resolve = decision.resolveConflicts
   const [checked, setChecked] = useState<boolean>()
   const autoMerge = checked ?? resolve?.mergeWhenResolved === true
-  const baseName = base ? <b className="font-[600]">{base}</b> : 'its base'
-
   const refresh = () => Promise.allSettled([
     refreshManagerChat(client, managerId),
     scope ? client.invalidateQueries({ queryKey: goalQueryKeys.messages(managerId, scope.goalId), exact: true }) : undefined,
@@ -151,98 +112,28 @@ export function ConflictMergeActions({ decision, phase, base, method, managerId,
       void refresh()
     }
   }
-  const start = () => call(
+  const start = (method: GithubMergeMethod | undefined) => call(
     // Always explicit: the server keeps the card's earlier choice when the field is absent.
     { mergeWhenResolved: autoMerge, ...(autoMerge && method ? { method } : {}) },
     (result) => (result.resolveConflicts.continued ? 'Sent to the PR’s task — resolving conflicts' : 'Started a task to resolve the conflicts'),
   )
-  const toggle = (on: boolean) => {
+  const setAutoMerge = (on: boolean, method: GithubMergeMethod | undefined, live: boolean) => {
     setChecked(on)
-    // Before a resolve starts the box is only remembered; during one the card stores it.
-    if (phase === 'resolving' || phase === 'resolved-auto') void call({ optionsOnly: true, mergeWhenResolved: on, ...(on && method ? { method } : {}) })
+    // Before a resolve starts the switch is only remembered; during one the card stores it.
+    if (live) void call({ optionsOnly: true, mergeWhenResolved: on, ...(on && method ? { method } : {}) })
   }
-
-  const taskLink = resolve ? <TaskLink resolve={resolve} tasks={tasks} scope={scope} /> : null
-  const github = prUrl ? (
-    <Button size="sm" variant="ghost" asChild className="max-md:w-full">
-      <a href={prUrl} target="_blank" rel="noreferrer" data-slot="goal-merge-github"><ExternalLinkIcon aria-hidden="true" />Open on GitHub</a>
-    </Button>
-  ) : null
-  const reject = <Button size="sm" variant="outline" disabled={busy} data-slot="goal-merge-reject" className="max-md:w-full" onClick={onReject}>Don’t merge</Button>
-  const box = (
-    <label data-slot="goal-merge-when-resolved" className="inline-flex cursor-pointer select-none items-center gap-2 text-ui text-muted-foreground">
-      <input type="checkbox" className="size-3.5 accent-foreground" checked={autoMerge} disabled={busy} onChange={(event) => toggle(event.target.checked)} />
-      <span>Merge when resolved{method ? <span className="text-soft-foreground max-md:hidden"> ({METHOD_WORD[method]})</span> : null}</span>
-    </label>
-  )
-  const row = (children: ReactNode) => (
-    <div className="flex min-w-0 flex-wrap items-center gap-2 max-md:flex-col max-md:items-stretch">{children}</div>
-  )
-
-  return (
-    <div data-slot="goal-merge-conflicts" data-phase={phase} className="flex min-w-0 max-w-full flex-col gap-2.5">
-      {phase === 'conflict' ? (
-        <>
-          <Note tone="conflict" slot="goal-merge-conflict-note">Conflicts with {baseName}.</Note>
-          {row(<>
-            <Button size="sm" disabled={busy} data-slot="goal-merge-resolve" className="max-md:w-full" onClick={() => void start()}>{busy ? 'Starting…' : 'Resolve conflicts'}</Button>
-            {reject}{github}{extra}
-          </>)}
-          {box}
-          <p data-slot="goal-merge-conflict-hint" className="text-meta text-soft-foreground">Approve and merge comes back once the branch merges cleanly.</p>
-        </>
-      ) : phase === 'resolving' ? (
-        <>
-          <p role="status" data-slot="goal-merge-resolving" className="flex flex-wrap items-center gap-x-2 text-ui">
-            <span className="shimmer font-[550]">Resolving conflicts…</span>
-            {taskLink ? <><span aria-hidden="true" className="text-soft-foreground">·</span>{taskLink}</> : null}
-          </p>
-          {box}
-          {row(<>{reject}{github}{extra}</>)}
-        </>
-      ) : phase === 'resolved-auto' ? (
-        <>
-          <Note tone="success" slot="goal-merge-resolved">
-            Conflicts resolved. {decision.status === 'running'
-              ? <span className="shimmer">Merging on GitHub as you…</span>
-              : <span className="text-muted-foreground">Merges as you once its checks pass.</span>}
-          </Note>
-          <MovedHeadWarning action={decision.action} className="text-label" />
-          {box}
-          {row(<>{reject}{github}{extra}</>)}
-        </>
-      ) : phase === 'failed' ? (
-        <>
-          <Note tone="danger" slot="goal-merge-resolve-failed">Couldn’t resolve: {resolve?.failed?.reason ?? 'the task stopped'}.</Note>
-          {row(<>
-            <Button size="sm" disabled={busy} data-slot="goal-merge-resolve-retry" className="max-md:w-full" onClick={() => void start()}>{busy ? 'Starting…' : 'Try again'}</Button>
-            {resolve ? (
-              <Button size="sm" variant="outline" asChild className="max-md:w-full">
-                <Link to={taskPath(resolve, scope)} data-slot="goal-merge-resolve-task">Open the task</Link>
-              </Button>
-            ) : null}
-            {reject}{extra}
-          </>)}
-          {box}
-        </>
-      ) : phase === 'fork' ? (
-        <>
-          <Note tone="muted" slot="goal-merge-fork-note">Conflicts with {baseName}. This PR comes from a fork cezar can’t push to — its author must resolve them.</Note>
-          {row(<>{reject}{github}{extra}</>)}
-        </>
-      ) : null}
-    </div>
-  )
+  return { busy, autoMerge, start, setAutoMerge }
 }
 
-function taskPath(resolve: ManagerResolveConflicts, scope: { workspaceId: string; goalId: string } | null) {
+export function resolveTaskPath(resolve: ManagerResolveConflicts, scope: { workspaceId: string; goalId: string } | null) {
   return scope ? goalTaskPath(scope.workspaceId, scope.goalId, resolve.projectId, resolve.runId) : newViewTaskPath(resolve.projectId, resolve.runId)
 }
 
-function TaskLink({ resolve, tasks, scope }: { resolve: ManagerResolveConflicts; tasks: readonly GoalTask[]; scope: { workspaceId: string; goalId: string } | null }) {
+/** The resolving task, by its title when the goal knows it. */
+export function ResolveTaskLink({ resolve, tasks, scope }: { resolve: ManagerResolveConflicts; tasks: readonly GoalTask[]; scope: { workspaceId: string; goalId: string } | null }) {
   const task = tasks.find((candidate) => candidate.projectId === resolve.projectId && candidate.runId === resolve.runId)
   return (
-    <Link to={taskPath(resolve, scope)} data-slot="goal-merge-resolve-task" className="min-w-0 truncate text-muted-foreground underline underline-offset-2 hover:text-foreground">
+    <Link to={resolveTaskPath(resolve, scope)} data-slot="goal-merge-resolve-task" className="min-w-0 truncate text-muted-foreground underline underline-offset-2 hover:text-foreground">
       {task?.title ?? 'the task'} →
     </Link>
   )

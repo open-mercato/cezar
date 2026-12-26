@@ -1454,7 +1454,7 @@ export const attachmentInputSchema = z.object({
   mediaType: z.string().refine(isAttachmentMediaType, {
     message: 'unsupported attachment type — send other files as application/octet-stream',
   }),
-  data: z.string().min(1).max(7_000_000),
+  data: z.string().min(1, 'attachment is empty — there is nothing to upload').max(7_000_000),
   name: z.string().max(255).optional(),
 });
 export type AttachmentInput = z.input<typeof attachmentInputSchema>;

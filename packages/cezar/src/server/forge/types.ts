@@ -1,6 +1,6 @@
 import type { RunRecord } from '../../runs/store.ts';
 import type {
-  ForgeKind, GithubAssetResponse, GithubItem, GithubMergeResponse, GithubPrMergeState, GithubReviewComment, GithubReviewCommentsData, GithubReviewThreads, ReferenceStatus, RoutineResult,
+  ForgeKind, GithubAssetResponse, GithubItem, GithubMergeResponse, GithubPrMergeState, GithubPrPeople, GithubReviewComment, GithubReviewCommentsData, GithubReviewThreads, ReferenceStatus, RoutineResult,
 } from '@open-mercato/cezar-contract';
 import type { PrWatchView } from '../../pr-watch.ts';
 
@@ -514,6 +514,8 @@ export interface ForgeDriver extends ForgeReads {
   /** The branch's open/merged PR, or null when none (or the forge is down). */
   prStatus(branch: string): Promise<ForgePrStatus | null>;
   prMergeState?(number: number, opts?: { refresh?: boolean }): Promise<ForgePrMergeStateResult>;
+  /** The PR's author, reviewers and labels. Undefined when the forge cannot say. */
+  prPeople?(number: number, opts?: { refresh?: boolean }): Promise<GithubPrPeople | undefined>;
   mergePR?(number: number, input: ForgeMergeInput, stillApproved?: () => boolean): Promise<ForgeMergeResult>;
   /** How `to` relates to `from`: new commits on top, or a rewritten branch. Undefined when the forge cannot say. */
   commitsSince?(from: string, to: string): Promise<{ newCommits: number } | { rewritten: true } | undefined>;
