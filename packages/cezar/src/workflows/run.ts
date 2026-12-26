@@ -11003,7 +11003,7 @@ export class RunManager {
     // never paired with the new runner.
     const sessionPatch = sessionId !== undefined
       ? { sessionId }
-      : existingStep?.backend !== undefined && existingStep.backend !== backend
+      : existingStep?.sessionId !== undefined && existingStep.backend !== backend
         ? { sessionId: undefined }
         : {};
     this.store.updateStep(runId, step.id, {

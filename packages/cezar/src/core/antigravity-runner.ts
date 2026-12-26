@@ -59,7 +59,7 @@ export function buildAntigravityArgs(
 
 /** True when `agy --conversation <id>` rejects a missing or pruned conversation. */
 export function isAntigravityMissingSessionError(message: string): boolean {
-  return /\bconversation\s+"[^"]+"\s+not found\b/i.test(message);
+  return /\bconversation\s+"[^"\r\n]+"\s+not found\b/i.test(message);
 }
 
 /** One stdin turn: `{"event":"user","message":{"content":"…"}}` (verified against agy 1.4.0). */
