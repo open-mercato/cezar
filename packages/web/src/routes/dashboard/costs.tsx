@@ -535,7 +535,7 @@ function CostTaskRow({
   disabled = disabled || truth === null
   const attention = deriveAttention(
     truth
-      ? { status: truth.status, awaitingAnswerSince: truth.awaitingAnswerSince, idleClosedAt: truth.idleClosedAt }
+      ? { status: truth.status, awaitingAnswerSince: truth.awaitingAnswerSince, idleClosedAt: truth.idleClosedAt, monitorHandoff: truth.monitorHandoff }
       : row,
   )
   const metrics = choices(visibility)

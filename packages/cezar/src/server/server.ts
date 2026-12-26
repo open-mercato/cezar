@@ -10409,6 +10409,7 @@ export function createAppParts(deps: ServerDeps) {
     ...(run.awaitingAnswerSince !== undefined ? { awaitingAnswerSince: run.awaitingAnswerSince } : {}),
     ...(run.idleClosedAt !== undefined ? { idleClosedAt: run.idleClosedAt } : {}),
     ...(run.parked !== undefined ? { parked: run.parked } : {}),
+    ...(run.monitorHandoff !== undefined ? { monitorHandoff: run.monitorHandoff } : {}),
     // The slim row has no `waitingSince`: carry the stamp only while it names the current park.
     ...(run.parkReportedAt !== undefined && isOffPark(run) ? { parkReportedAt: run.parkReportedAt } : {}),
     workflow: run.workflow,

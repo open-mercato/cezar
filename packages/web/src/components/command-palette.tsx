@@ -201,6 +201,7 @@ export function mergeTasks(
     autoResumeAt: run.autoResumeAt,
     awaitingAnswerSince: run.awaitingAnswerSince,
     idleClosedAt: run.idleClosedAt,
+    monitorHandoff: run.monitorHandoff,
     parked: run.parked,
     // The slim row has no `waitingSince`: carry the stamp only while it names the current park.
     parkReportedAt: isOffPark(run) ? run.parkReportedAt : undefined,

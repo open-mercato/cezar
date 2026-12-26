@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { dashboardCoverageSchema } from './dashboard.ts';
-import { runStatusSchema } from './runs.ts';
+import { runStatusSchema, runMonitorHandoffSchema } from './runs.ts';
 
 const count = z.number().int().nonnegative();
 const amount = z.number().finite().nonnegative();
@@ -36,6 +36,7 @@ export const dashboardCostTaskSchema = z.object({
   awaitingAnswerSince: z.string().optional(),
   /** The inactivity timer closed the run's session: never a failure (spec 2026-11-04-idle-closed-attention-state). */
   idleClosedAt: z.string().optional(),
+  monitorHandoff: runMonitorHandoffSchema.optional(),
   archived: z.boolean(),
   subtask: z.boolean(),
   createdAt: z.string(),
