@@ -6,7 +6,7 @@
 
 import { execFile } from '../core/process-launch.ts';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { closeSync, fstatSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { isAbsolute, join, normalize, relative, resolve, sep } from 'node:path';
 import { tmpdir } from 'node:os';
 import type { CheckReuseSpec } from './types.ts';
@@ -52,22 +52,30 @@ export async function worktreeTreeHash(cwd: string): Promise<string | null> {
 
 function hashPath(root: string, rel: string, h: ReturnType<typeof createHash>, budget: { n: number }): boolean {
   const abs = join(root, rel);
-  let st;
+  let fd: number;
   try {
-    st = statSync(abs);
+    fd = openSync(abs, 'r');
   } catch {
     return false; // a declared input that is missing is missing evidence
   }
-  if (st.isDirectory()) {
-    for (const name of readdirSync(abs).sort()) {
-      if (name === '.git') continue;
-      if (!hashPath(root, join(rel, name), h, budget)) return false;
+  try {
+    // Stat the opened descriptor, not the path, so a file swapped after the check is never read.
+    const st = fstatSync(fd);
+    if (st.isDirectory()) {
+      for (const name of readdirSync(abs).sort()) {
+        if (name === '.git') continue;
+        if (!hashPath(root, join(rel, name), h, budget)) return false;
+      }
+      return true;
     }
+    if (!st.isFile() || ++budget.n > MAX_INPUT_FILES) return false;
+    h.update(`${rel}\0${digest(readFileSync(fd).toString('latin1'))}\n`);
     return true;
+  } catch {
+    return false;
+  } finally {
+    closeSync(fd);
   }
-  if (!st.isFile() || ++budget.n > MAX_INPUT_FILES) return false;
-  h.update(`${rel}\0${digest(readFileSync(abs).toString('latin1'))}\n`);
-  return true;
 }
 
 function runFingerprint(cwd: string, command: string): Promise<string | null> {
