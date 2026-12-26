@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { createQueryClient } from '@/api/query-client'
 import type { WorkflowCatalogEntry, WorkflowsResponse } from '@open-mercato/cezar-api-client'
-import { Toaster, resetToasts } from '@/components/ui/toaster'
+import { Toaster, onDangerToast, resetToasts } from '@/components/ui/toaster'
 
 import { WorkflowGraphRoute } from './workflow-graph'
 
@@ -292,5 +292,16 @@ describe('the validity button and the palette — the text main revealed', () =>
     expect(agent.getAttribute('title')).toBe('One agent session. — drag onto the canvas, or click to add')
     const skill = await screen.findByRole('button', { name: /om-fix/ })
     expect(skill.getAttribute('title')).toBe('Fix a reported bug end to end')
+  })
+
+  it('tells a user opening a workflow that no longer exists with a plain notice, not an error toast', async () => {
+    const reported: string[] = []
+    const off = onDangerToast((m) => reported.push(m))
+    stubFetch()
+    renderAt('/workflows/gone')
+    const toast = await screen.findByText(/No workflow named/)
+    expect(toast.closest('[data-tone]')?.getAttribute('data-tone')).toBe('default')
+    expect(reported).toEqual([])
+    off()
   })
 })

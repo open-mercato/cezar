@@ -10,11 +10,11 @@ import { restoreReclaimedForPublish } from '../runs/retention.ts';
 import { RunStore } from '../runs/store.ts';
 import type { RunManager } from '../workflows/run.ts';
 import { apiRequest } from './loopback-request.testkit.ts';
-import { createDraftPr } from './pr.ts';
+import { createDraftPr } from './forge/github.ts';
 import { createApp } from './server.ts';
 
-vi.mock('./pr.ts', async (importActual) => {
-  const actual = await importActual<typeof import('./pr.ts')>();
+vi.mock('./forge/github.ts', async (importActual) => {
+  const actual = await importActual<typeof import('./forge/github.ts')>();
   return { ...actual, createDraftPr: vi.fn() };
 });
 

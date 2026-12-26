@@ -462,6 +462,19 @@ export const githubPrMergeStateSchema = z.object({
 });
 export type GithubPrMergeState = z.infer<typeof githubPrMergeStateSchema>;
 
+const githubPrPersonSchema = z.object({ login: z.string(), avatarUrl: z.string().optional() });
+/** Who a merge card shows: the PR's author, each reviewer's latest state, and its labels. */
+export const githubPrPeopleSchema = z.object({
+  author: githubPrPersonSchema,
+  reviewers: z.array(githubPrPersonSchema.extend({
+    /** A requested team; `login` is its name. */
+    team: z.literal(true).optional(),
+    state: z.enum(['approved', 'changes-requested', 'commented', 'waiting']),
+  })),
+  labels: z.array(z.object({ name: z.string(), color: z.string().optional() })),
+});
+export type GithubPrPeople = z.infer<typeof githubPrPeopleSchema>;
+
 /** `GET /api/v1/github/prs/:number/merge-state` — 200 either way; the reason is the degrade. */
 export const githubPrMergeStateResponseSchema = z.discriminatedUnion('available', [
   z.object({
@@ -471,6 +484,8 @@ export const githubPrMergeStateResponseSchema = z.discriminatedUnion('available'
     newCommits: z.number().int().nonnegative().optional(),
     /** With `?since=<sha>`: the branch was rebased or force-pushed, so a count would mislead. */
     rewritten: z.literal(true).optional(),
+    /** With `?people=1`. Absent when GitHub cannot say. */
+    people: githubPrPeopleSchema.optional(),
   }),
   z.object({ available: z.literal(false), reason: z.string() }),
 ]);
@@ -480,6 +495,8 @@ export const githubPrMergeStateQuerySchema = z.object({
   // A repeated `refresh` keeps its first value, as the route always read it.
   refresh: z.union([z.string(), z.array(z.string()).transform((value) => value[0])]).optional(),
   since: z.string().regex(/^[0-9a-f]{40}$/i).optional(),
+  /** `1` adds the author, reviewers and labels, for a merge card. */
+  people: z.string().optional(),
 });
 export type GithubPrMergeStateResponse = z.infer<typeof githubPrMergeStateResponseSchema>;
 

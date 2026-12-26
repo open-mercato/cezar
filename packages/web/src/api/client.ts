@@ -1436,7 +1436,7 @@ export async function getGithubPrMergeState(
 export async function getMergeCardState(projectId: string, number: number, opts?: ReadOptions & { refresh?: boolean }): Promise<GithubPrMergeStateResponse> {
   return unwrap(
     await cez.api.v1.p[':projectId'].github.prs[':number']['merge-state'].$get(
-      { param: { projectId, number: String(number) }, query: opts?.refresh ? { refresh: '1' } : {} },
+      { param: { projectId, number: String(number) }, query: { people: '1', ...(opts?.refresh ? { refresh: '1' } : {}) } },
       init(opts),
     ),
     `/github/prs/${number}/merge-state`,
@@ -3681,7 +3681,7 @@ export async function updateTaskReviewReceipt(
   id: string, requestId: string, input: GoalReviewReceiptInput, projectId = queryScope(),
 ): Promise<TaskReviewReceiptResponse> {
   return unwrap(await cez.api.v1.p[':projectId'].runs[':id']['review-receipts'][':requestId'].$post({
-    param: { projectId, id, requestId }, json: input,
+    param: { projectId: encodeURIComponent(projectId), id: encodeURIComponent(id), requestId: encodeURIComponent(requestId) }, json: input,
   }, desktopReviewReceiptOptions(input)), `/runs/${id}/review-receipts/${requestId}`)
 }
 

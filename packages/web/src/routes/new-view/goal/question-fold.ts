@@ -23,15 +23,35 @@ function writeFolded(decisionId: string, folded: boolean) {
   }
 }
 
+// The card last unfolded on purpose: stepping onto it must not fold it again.
+let unfoldedOnPurpose: string | undefined
+
+/**
+ * The fold a merge card takes over from the one it replaces, so a queue steps at one height. Reads
+ * only, so it is safe while rendering; `saveInheritedFold` stores it once the card is on show.
+ */
+export function inheritedFold(from: string, to: string): boolean {
+  return readFolded(unfoldedOnPurpose === to ? to : from)
+}
+
+export function saveInheritedFold(decisionId: string, folded: boolean) {
+  writeFolded(decisionId, folded)
+  unfoldedOnPurpose = undefined
+}
+
 /** Unfold a card from elsewhere (the top bar's "Open question"), mounted or not. */
 export function unfoldQuestion(decisionId: string) {
+  unfoldedOnPurpose = decisionId
   writeFolded(decisionId, false)
   globalThis.dispatchEvent?.(new CustomEvent(UNFOLD_EVENT, { detail: decisionId }))
 }
 
-/** A question card's fold, per card and kept across reloads. A card never seen starts unfolded. */
-export function useQuestionFold(decisionId: string, enabled: boolean) {
-  const [folded, setState] = useState(() => enabled && readFolded(decisionId))
+/**
+ * A question card's fold, per card and kept across reloads. A card never seen starts unfolded,
+ * unless it takes over the fold of the card it replaces (`inherited`).
+ */
+export function useQuestionFold(decisionId: string, enabled: boolean, inherited?: boolean) {
+  const [folded, setState] = useState(() => enabled && (inherited ?? readFolded(decisionId)))
   useEffect(() => {
     if (!enabled) return
     const onUnfold = (event: Event) => {

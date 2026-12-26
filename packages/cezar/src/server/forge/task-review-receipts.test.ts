@@ -10,7 +10,7 @@ import type { RunManager } from '../../workflows/run.ts';
 import { apiRequest } from '../loopback-request.testkit.ts';
 import { createApp } from '../server.ts';
 import { connectedProviderAuth } from '../provider-auth.testkit.ts';
-import { REVIEW_SESSION_UNAVAILABLE } from '../../managers/review-publish-receipts.ts';
+import { REVIEW_FORGE_UNREACHABLE } from '@open-mercato/cezar-contract';
 import { createReviewPublishTask, ReviewForgeHttpError } from './review-publish-task.ts';
 
 const projectId = 'fixture-project';
@@ -209,7 +209,7 @@ describe('task review receipts', () => {
       request.mockImplementation(async () => { throw new Error('HTTP 404: Not Found'); });
       const response = await postReceipt(run.id, { operation: 'retry', attemptId }, hostedHeaders);
       expect(response.status).toBe(403);
-      expect(await response.json()).toEqual({ error: REVIEW_SESSION_UNAVAILABLE });
+      expect(await response.json()).toEqual({ error: REVIEW_FORGE_UNREACHABLE });
       expect(savedReceipt(run.id)).toMatchObject({ status: 'failed', attemptId });
     });
 

@@ -926,6 +926,8 @@ export const managerMessageSchema = z.discriminatedUnion('kind', [
     reconnectedAt: z.string().optional(),
     /** The account whose reconnect re-ran it (`authFailure` before the resume). */
     reconnectedFrom: z.object({ provider: runnerSchema, profileId: z.string() }).optional(),
+    /** The card cleared, but the thread had moved past that turn: nothing replayed. */
+    notResumed: z.boolean().optional(),
     /** A provider usage limit ended this turn); the manager resumes it at this instant. Dropped once it does, or is cancelled. */
     resumeAt: z.string().optional(),
     costUsd: z.number().optional(),

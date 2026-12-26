@@ -89,7 +89,7 @@ import { continuePromptRefusal, messageText, queuedStackRefusal } from './queued
 // vocabulary the routes validate with is the same one the engine stores and re-reads by, so the
 // wire and the disk can never disagree about what counts as an image (#950).
 import {
-  attachmentExtension,
+  changeUrlNumber, attachmentExtension,
   isImageAttachmentName,
   isImageMediaType,
   PENDING_ASK_MAX_QUESTIONS,
@@ -107,7 +107,7 @@ import { getTeamSkillsCached, materializeSkillDir, refreshTeamSkills, waitForTea
 import { mentionsSkill, PROVISION_SKILL_DIRS, provisionSkills, skillClosure } from '../skills-provision.ts';
 import { seedAgentConfigLocalLayer } from '../agent-config/seed.ts';
 import { readAgentModelProvider, readAgentModelSettings } from '../agent-config/models.ts';
-import { antigravityModelIds, closestAntigravityEffort, resolveAntigravityEffort } from '../core/antigravity-effort.ts';
+import { antigravityModelIds, antigravityModelOptions, closestAntigravityEffort, reconcileAntigravityModel, resolveAntigravityEffort } from '../core/antigravity-effort.ts';
 import { loadConfig, resolveTaskFinish, type CezConfig } from '../config.ts';
 import { bypassPermissionsBlocked } from '../bypass-permissions.ts';
 import { isLifecycleConfigTracked } from '../worktree-lifecycle/config.ts';
@@ -132,8 +132,7 @@ import {
 import { reforkMergedBranch, reforkPromptNote, type PrEndLookup } from '../merged-branch-refork.ts';
 import { newlyHeld, prWatchKey, PrWatchHub, TASK_WAIT_CONDITIONS, type PrWatchView } from '../pr-watch.ts';
 import { listenPrEvents } from '../pr-watch-events.ts';
-import { commentOnIssue, commentOnPr, fetchPrEndState, fetchPrHeadChecks, fetchPrWatchFingerprint, fetchPrWatchView, findBranchPr, resolvePrTarget, updatePr } from '../server/forge/github.ts';
-import { createDraftPr } from '../server/pr.ts';
+import { forgeTasks } from '../server/forge/index.ts';
 import { baseDivergence, createOrSwitchBranch } from '../server/git-changes.ts';
 import { grantsFileWrites, isReadOnlyWorkflow, readOnlyWorkflowRefusal, workflowSupportsBackend } from './capabilities.ts';
 import { getHeadCommit, getRepoInfo } from '../server/git.ts';
@@ -225,7 +224,7 @@ import { MIN_SECRET_LEN } from '../core/secret-redaction.ts';
 import { track } from '../telemetry.ts';
 import { skillLabel, taskOriginOf, workflowLabel, type TaskOrigin } from '../feature-telemetry.ts';
 import { UiEventSink } from '../runs/ui-event-sink.ts';
-import { finalAssistantText } from '../managers/automation-reports.ts';
+import { automationIdOf, finalAssistantText } from '../managers/automation-reports.ts';
 import { isUnmarkedWait, UNMARKED_TURN_NUDGE, unmarkedTurnAsk } from './unmarked-turn.ts';
 import { outsideRelayScope } from '../relay/scope.ts';
 import type { UiEvent } from '../core/ui-events.ts';
@@ -388,6 +387,8 @@ const CANCEL_GRACE_MS = 1_000;
 export const MONITORING_LIVENESS_MS = 4 * DEFAULT_IDLE_TIMEOUT_MINUTES * 60_000;
 /** How long a settled task's agent CLI gets to exit on its own before its leftovers are reaped (#1411). */
 const LEFTOVER_SETTLE_GRACE_MS = 5_000;
+/** How long a parked session stays live before it closes: a quick `task say` still reaches the warm session. */
+const PARK_CLOSE_MS = 60_000;
 /** How long a live session may sit with no turn running before its dev servers, watchers and
  *  browsers are stopped. A monitoring park waits longer and loses only those (it may be watching
  *  a long command it started); a run waiting on the user also loses what left the session's tree. */
@@ -1044,7 +1045,7 @@ interface MonitoringPrWatch {
   quietChecks: number;
   check?: object;
 }
-/** Reads a PR's watch fingerprint (`fetchPrWatchFingerprint`); `null` when it cannot tell. */
+/** Reads a PR's watch fingerprint (`ForgeTasks.prWatchFingerprint`); `null` when it cannot tell. */
 export type PrWatchProbe = (repoRoot: string, pr: number) => Promise<string | null>;
 /** A parked run's CI wait on its PR: the hub's subscription and the condition keys already seen. */
 interface MonitoringPrEvents {
@@ -1915,7 +1916,7 @@ export class RunManager {
   // Order: "Run First" promotions first (newest first), then arrival — see `enqueue()`.
   private readonly queue: string[] = [];
   /** Reads a PR's state for the merged-branch refork on Continue; replaced in tests. */
-  prEndLookup: PrEndLookup = fetchPrEndState;
+  prEndLookup: PrEndLookup = (cwd, number) => forgeTasks(cwd).prEndState(number);
   private readonly starting = new Set<string>();
   // Runs cancelled inside that window: there is no `ActiveRun` to flag yet, so the starter checks
   // here once it has one to build (`abandonCancelledStart`).
@@ -2120,8 +2121,8 @@ export class RunManager {
     this.hosted = options.hosted ?? (() => false);
     this.parkOnAuth = options.parkOnAuth ?? true;
     this.branchNameWaitMs = options.branchNameWaitMs ?? BRANCH_NAME_WAIT_MS;
-    this.prWatchProbe = options.prWatchProbe ?? fetchPrWatchFingerprint;
-    this.prWatchRead = options.prWatchRead ?? fetchPrWatchView;
+    this.prWatchProbe = options.prWatchProbe ?? ((root, pr) => forgeTasks(root).prWatchFingerprint(pr));
+    this.prWatchRead = options.prWatchRead ?? ((root, pr) => forgeTasks(root).prWatchView(pr));
     this.prWatchHub = options.prWatchHub ?? new PrWatchHub();
     this.projectId = options.projectId;
     this.secrets = options.secrets ?? new SecretStore();
@@ -4442,15 +4443,15 @@ export class RunManager {
     const ask = run?.asks?.find((candidate) => candidate.requestId === requestId);
     if (!run || !ask) return { ok: false, status: 404, error: 'question not found' };
     if (ask.closed) return { ok: false, status: 409, error: QUESTION_ALREADY_CLOSED };
-    const parkedOnIt = run.status === 'waiting' && run.attentionRequest?.requestId === requestId;
     const sessionClosed = isIdleParked(run) || run.awaitingAnswerSince !== undefined;
+    const parkedOnIt = run.status === 'waiting' && run.attentionRequest?.requestId === requestId;
     this.store.closeTaskAsks(runId, (candidate) => candidate.requestId === requestId, { reason: 'dismissed', at: new Date().toISOString() });
     const note = askSkippedMessage(ask);
     if (parkedOnIt && !sessionClosed && !options.holdNote && this.deliverMessage(runId, [{ type: 'text', text: note }], false)) {
       this.store.appendEvent(runId, { type: 'note', message: 'question skipped in the Questions inbox — the agent was told' });
       return { ok: true, delivered: 'session' };
     }
-    // A parked session that refused the note (lifecycle blocked, provider unavailable) hears it on the next Continue.
+    // Closed sessions and parked agents that could not receive the note hear it on Continue.
     if (sessionClosed || parkedOnIt) {
       this.store.pushAskNote(runId, note);
       return { ok: true, delivered: 'next-continue' };
@@ -10014,8 +10015,7 @@ export class RunManager {
       const run = record();
       const ref = run?.prRefs?.find((r) => r.origin === 'created') ?? run?.prRefs?.[0];
       if (ref) return ref.number;
-      const m = run?.pullRequestUrl ? /\/pull\/(\d+)/.exec(run.pullRequestUrl) : null;
-      return m ? Number(m[1]) : undefined;
+      return changeUrlNumber(run?.pullRequestUrl);
     };
 
     switch (node.type) {
@@ -10121,22 +10121,22 @@ export class RunManager {
           // A stored URL can come from the agent's transcript. Confirm the PR belongs
           // to this task branch before changing a PR we did not just find by branch.
           if (url === run.pullRequestUrl && process.env.CEZ_DRY_RUN !== '1') {
-            const target = await resolvePrTarget(run);
-            const existing = target && run.worktreePath ? await findBranchPr(run.worktreePath, target) : null;
+            const forge = forgeTasks(this.repoRoot);
+            const target = run.worktreePath ? await forge.resolvePrTarget(run) : null;
+            const existing = target ? await forge.findBranchPr(target) : null;
             if (existing?.url !== url) {
               note('could not confirm that the existing PR belongs to this task branch', 'danger');
               return false;
             }
           }
-          const res = await updatePr(this.repoRoot, url, { ready: true });
+          const res = await forgeTasks(this.repoRoot).updatePR(url, { ready: true });
           note(res.ok ? `PR marked ready for review: ${url}` : `could not mark PR ready — ${res.error}`, res.ok ? undefined : 'danger');
           return res.ok;
         };
         // One PR per task: a PR this run already opened (a resumed walk, or a loop back through
         // this node) is reported, never opened twice.
         if (run.pullRequestUrl && !updateExistingPr) {
-          const n = /\/pull\/(\d+)/.exec(run.pullRequestUrl)?.[1];
-          outputs.set(node.id, { url: run.pullRequestUrl, number: n ? Number(n) : '' });
+          outputs.set(node.id, { url: run.pullRequestUrl, number: changeUrlNumber(run.pullRequestUrl) ?? '' });
           note(`PR already open: ${run.pullRequestUrl}`);
           return !readyPr || await markReady(run.pullRequestUrl) ? 'created' : 'failed';
         }
@@ -10153,8 +10153,7 @@ export class RunManager {
           return 'nothing';
         }
         const title = node.title ? render(node.title) : undefined;
-        const outcome = await createDraftPr({
-          repoRoot: this.repoRoot,
+        const outcome = await forgeTasks(this.repoRoot).createPR({
           run: { ...run, ...(title ? { title } : {}), task: this.store.redactRunText(runId, run.task) },
           handoffText: this.store.readPublishedHandoff(runId),
           ...(readyPr ? { draft: false } : {}),
@@ -10165,9 +10164,9 @@ export class RunManager {
           return 'failed';
         }
         this.store.updateRun(runId, { pullRequestUrl: outcome.url });
-        const number = /\/pull\/(\d+)/.exec(outcome.url)?.[1];
-        if (number) this.store.recordPrRef(runId, { number: Number(number), url: outcome.url, origin: 'created' });
-        outputs.set(node.id, { url: outcome.url, number: number ? Number(number) : '' });
+        const number = changeUrlNumber(outcome.url);
+        if (number) this.store.recordPrRef(runId, { number, url: outcome.url, origin: 'created' });
+        outputs.set(node.id, { url: outcome.url, number: number ?? '' });
         // An adopted PR (the agent opened one already) keeps its own draft state until told.
         if (readyPr && outcome.updated && !await markReady(outcome.url)) return 'failed';
         note(`${readyPr ? 'PR (ready for review)' : 'PR'} ${outcome.updated ? 'already open' : 'opened'}: ${outcome.url}`);
@@ -10179,7 +10178,7 @@ export class RunManager {
           note('no PR on this task to comment on', 'danger');
           return 'failed';
         }
-        const res = await commentOnPr(this.repoRoot, number, render(node.body));
+        const res = await forgeTasks(this.repoRoot).comment('pr', number, render(node.body));
         if (!res.ok) {
           note(`PR comment failed — ${res.error}`, 'danger');
           return 'failed';
@@ -10301,7 +10300,7 @@ export class RunManager {
           note('no PR on this task to update', 'danger');
           return 'failed';
         }
-        const res = await updatePr(this.repoRoot, number, {
+        const res = await forgeTasks(this.repoRoot).updatePR(number, {
           ...(node.ready ? { ready: true } : {}),
           ...(node.addLabels?.length ? { addLabels: node.addLabels } : {}),
           ...(node.reviewers?.length ? { reviewers: node.reviewers } : {}),
@@ -10321,7 +10320,7 @@ export class RunManager {
           note('no issue on this task to comment on (set one on the node)', 'danger');
           return 'failed';
         }
-        const res = await commentOnIssue(this.repoRoot, issue, render(node.body));
+        const res = await forgeTasks(this.repoRoot).comment('issue', issue, render(node.body));
         if (!res.ok) {
           note(`issue comment failed — ${res.error}`, 'danger');
           return 'failed';
@@ -10393,7 +10392,7 @@ export class RunManager {
           let stopped = false;
           const poll = async () => {
             if (stopped) return;
-            const v = await fetchPrHeadChecks(this.repoRoot, number, headSha);
+            const v = await forgeTasks(this.repoRoot).prHeadChecks(number, headSha);
             if (stopped) return;
             // Unavailable (offline, gh logged out) and stale are not verdicts: keep polling until the timeout.
             if (v.kind === 'conflict') {
@@ -11342,6 +11341,13 @@ export class RunManager {
       if ('error' in mapped) return `step "${step.id}": ${mapped.error}`;
       stepModel = mapped.model;
       emit({ type: 'note', stepId: step.id, message: mapped.note });
+    }
+    // agy refuses a model name it no longer lists (f2a5036b): pass only what its own list offers.
+    if (stepBackend === 'antigravity' && stepModel && !agentModelsLocked(this.repoRoot)) {
+      const reconciled = reconcileAntigravityModel(stepModel, await antigravityModelOptions());
+      if (state.cancelled) return 'cancelled';
+      stepModel = reconciled.model;
+      if (reconciled.note) emit({ type: 'note', stepId: step.id, message: reconciled.note });
     }
     try {
       const normalized = normalizeModelForBackend(
@@ -12892,7 +12898,7 @@ export class RunManager {
     const run = this.store.getRun(runId);
     const session = state.session;
     if (!run || !session?.open || state.cancelled || session.acceptsMessages === false || state.readOnly) return none;
-    if (!this.isManagedRun(run)) return none;
+    if (!this.isManagedRun(run) && !this.isRoutineRun(run)) return none;
     if (!state.unmarkedNudged) {
       state.unmarkedNudged = true;
       const supervising = this.supervisedChildCount(runId) > 0;
@@ -12913,6 +12919,15 @@ export class RunManager {
   }
 
   /**
+   * A run a routine launched, answering to no parent task: nobody reads its chat, so its waits go to
+   * the routine's manager (the report or goal link, else the workspace connected to the project) as
+   * a card. With no manager at all the card still shows it as a question rather than a bare wait.
+   */
+  private isRoutineRun(run: RunRecord): boolean {
+    return automationIdOf(run) !== undefined && run.dispatch?.parentRunId === undefined && !isReadOnlyRun(run);
+  }
+
+  /**
    * Tasks parked on prose before this rule existed (or before a manager followed them): each managed
    * one gets the same question card a live unmarked turn would, so its manager hears a question it
    * can relay and the answer resumes it. Idempotent: a wait with a card is no longer unmarked.
@@ -12922,7 +12937,7 @@ export class RunManager {
     let raised = 0;
     const runs = only === undefined ? this.store.listRuns() : [this.store.getRun(only)].filter((run): run is RunRecord => run !== undefined);
     for (const run of runs) {
-      if (!isUnmarkedWait(run) || !this.isManagedRun(run)) continue;
+      if (!isUnmarkedWait(run) || (!this.isManagedRun(run) && !this.isRoutineRun(run))) continue;
       const state = this.active.get(run.id);
       const live = state?.session?.open === true && state.session.acceptsMessages !== false && !state.cancelled;
       // Only a wait an answer can reach: a live session, or an idle park a message reopens.
@@ -12946,7 +12961,15 @@ export class RunManager {
     this.clearIdleTimer(state);
     const timeoutMinutes = this.semaphore.idleTimeoutMinutes();
     if (timeoutMinutes === null || timeoutMinutes === 0) return;
-    const timeoutMs = timeoutMinutes * 60_000;
+    // A followed task reports its park to its manager and is off: its process goes soon after, and a
+    // message or Continue reopens it. An unfollowed park is the user's, and a dispatched child's parent
+    // waits on it: both keep the full timeout.
+    const parked = this.store.getRun(runId);
+    const child = parked?.dispatch?.parentRunId !== undefined;
+    // A review park keeps its session (`parkForReview`), and a budget or Guard stop is the user's.
+    const reports = parked !== undefined && this.isManagedRun(parked) && parked.reviewParked !== true
+      && parked.dispatch?.overBudget !== true && parked.dispatch?.pendingAsk === undefined;
+    const timeoutMs = reports ? Math.min(timeoutMinutes * 60_000, PARK_CLOSE_MS) : timeoutMinutes * 60_000;
     state.idleTimer = setTimeout(() => {
       if (state.session?.open && !state.cancelled) {
         if (state.skillMessageDelivery) {
@@ -12956,7 +12979,7 @@ export class RunManager {
         state.idleClosed = true;
         // No transcript notice: the thread ends on its last real message (idle park). A child's
         // settle still records why it stopped.
-        if (this.store.getRun(runId)?.dispatch?.parentRunId !== undefined) {
+        if (child) {
           this.store.appendEvent(runId, {
             type: 'lifecycle',
             message: `session closed after ${Math.round(timeoutMs / 60_000)}m of inactivity`,

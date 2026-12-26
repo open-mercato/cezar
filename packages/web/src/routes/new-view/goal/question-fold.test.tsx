@@ -14,7 +14,7 @@ import { NewViewPhoneProvider } from '../new-view-shell'
 import type { Decision } from './goal-reply'
 import { GoalScopeContext } from './goal-panel'
 import { GoalReplyLine } from './goal-reply-line'
-import { __resetQuestionMoveForTests, unfoldQuestion } from './question-fold'
+import { __resetQuestionMoveForTests, inheritedFold, saveInheritedFold, unfoldQuestion } from './question-fold'
 
 const ask = (id: string) => ({
   id,
@@ -440,5 +440,27 @@ describe('one question at a time (new view)', () => {
     expect(screen.queryByText('Which desktop Say something variant should be built?')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: /No shortcut/ }))
     expect((screen.getByRole('button', { name: /Send answer/ }) as HTMLButtonElement).disabled).toBe(false)
+  })
+})
+
+describe('a merge card takes over the fold of the one it replaces', () => {
+  const stored = (id: string) => localStorage.getItem(`cez-goal-question-folded:${id}`)
+  beforeEach(() => localStorage.clear())
+
+  it('reads the fold without storing it, so rendering has no side effect', () => {
+    localStorage.setItem('cez-goal-question-folded:a', '1')
+    expect(inheritedFold('a', 'b')).toBe(true)
+    expect(stored('b')).toBeNull()
+    saveInheritedFold('b', true)
+    expect(stored('b')).toBe('1')
+  })
+
+  it('never folds the card Open question just unfolded, however often it renders', () => {
+    localStorage.setItem('cez-goal-question-folded:a', '1')
+    unfoldQuestion('b')
+    expect([inheritedFold('a', 'b'), inheritedFold('a', 'b')]).toEqual([false, false])
+    saveInheritedFold('b', false)
+    // Only that once: the next step inherits again.
+    expect(inheritedFold('a', 'b')).toBe(true)
   })
 })

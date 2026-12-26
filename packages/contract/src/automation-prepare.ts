@@ -85,6 +85,9 @@ export const automationPrepareSchema = prepareInputObject.extend({
   pins: z.array(preparePinSchema).max(20).optional(),
   /** A routine across projects: the pins of every covered project but the one that stores it. */
   pinsByProject: z.record(z.string().min(1).max(200), z.array(preparePinSchema).max(20)).optional(),
+  /** Server-owned, set by the repo list: `once` runs the script once, in the storing project, with
+   *  `CEZ_PROJECTS`, and starts each item in the project it names. Absent: once in each project. */
+  runsIn: z.enum(['once']).optional(),
 });
 export type AutomationPrepare = z.infer<typeof automationPrepareSchema>;
 /** An empty pins array also records approval for a command without named repository files. */
@@ -169,6 +172,66 @@ export function prepareItems(json: unknown): PrepareItem[] {
     out.push({ key, ...(title ? { title: title.slice(0, 300) } : {}), ...(url ? { url } : {}), ...(pr !== undefined ? { pr } : {}), data });
   }
   return out;
+}
+
+/** One repo of a routine's list, as `CEZ_PROJECTS` gives it to the script (`id` and `repo` only). */
+export interface PrepareRepo {
+  id: string;
+  /** `owner/name` of the PR-target (base) remote, when the project has one. */
+  repo?: string;
+  /** Its other remotes' `owner/name` (a fork clone's own fork): items naming them belong here too. */
+  also?: string[];
+  /** The forge hosts its remotes live on: a URL on one of them names a repo. */
+  hosts?: string[];
+}
+
+/** `owner/name` from `owner/name`, `owner/name.git` or a URL's first two path segments (split, no regex backtracking). */
+/** GitLab routes that follow its `/-/` separator; a bare `-` segment elsewhere is just a path. */
+const GITLAB_ROUTES = new Set(['merge_requests', 'issues', 'tree', 'blob', 'commit', 'commits', 'pipelines', 'jobs', 'tags', 'releases', 'wikis', 'compare', 'raw', 'work_items', 'milestones', 'snippets']);
+
+const slugOfPath = (value: string): { host?: string; slug: string; rest: string } | undefined => {
+  const clean = (part: string) => /^[\w.-]+$/.test(part);
+  const scheme = value.indexOf('://');
+  if (scheme > 0 && /^[a-z][a-z0-9+.-]*$/i.test(value.slice(0, scheme))) {
+    const [authority = '', ...path] = value.slice(scheme + 3).split(/[?#]/, 1)[0]!.split('/');
+    // GitLab puts `/-/` after the project path, which may be nested (group/sub/proj): its last two
+    // segments are the repo, as `parseRemote` reads a remote. Elsewhere the first two are.
+    const dash = path.findIndex((part, index) => part === '-' && GITLAB_ROUTES.has(path[index + 1] ?? ''));
+    const project = dash > 0 ? path.slice(0, dash) : path.slice(0, 2);
+    const rest = dash > 0 ? path.slice(dash) : path.slice(2);
+    const owner = project.length >= 2 ? project[project.length - 2]! : '';
+    const repo = (project[project.length - 1] ?? '').replace(/\.git$/, '');
+    if (!authority || !clean(owner) || !clean(repo)) return undefined;
+    return { host: authority.slice(authority.lastIndexOf('@') + 1).toLowerCase(), slug: `${owner}/${repo}`.toLowerCase(), rest: rest.length ? `/${rest.join('/')}` : '' };
+  }
+  const parts = value.split('/');
+  if (parts.length !== 2 || !clean(parts[0]!) || !clean(parts[1]!)) return undefined;
+  return { slug: `${parts[0]}/${parts[1]!.replace(/\.git$/, '')}`.toLowerCase(), rest: '' };
+};
+
+/**
+ * The project an item names: its `project` id, else its `repo` (`owner/name` or a repo URL), else the
+ * `owner/name` in its `url` when that is a forge link (a host one of `repos` lives on, or a pull or
+ * issue path). An item naming no repo (a tracker or docs link included) belongs to `fallback`, where
+ * the script ran; one naming a repo outside `repos` is undefined: skipped, never started elsewhere.
+ */
+export function prepareItemProject(item: Pick<PrepareItem, 'url' | 'data'>, repos: readonly PrepareRepo[], fallback?: string): string | undefined {
+  const text = (value: unknown) => (typeof value === 'string' ? value.trim() : '');
+  const project = text(item.data.project);
+  if (project) return repos.find((repo) => repo.id === project)?.id;
+  // A main (PR-target) slug wins over any repo's other remotes: a downstream copy tracking another
+  // listed project as a second remote must not take that project's items.
+  const owns = (slug: string) => repos.find((candidate) => candidate.repo?.toLowerCase() === slug)?.id
+    ?? repos.find((candidate) => candidate.also?.some((own) => own.toLowerCase() === slug))?.id;
+  const repo = text(item.data.repo);
+  if (repo) {
+    const named = slugOfPath(repo);
+    return named ? owns(named.slug) : repos.find((candidate) => candidate.id === repo)?.id;
+  }
+  const link = slugOfPath(text(item.url));
+  const hosts = new Set(repos.flatMap((candidate) => candidate.hosts ?? []).map((host) => host.toLowerCase()));
+  const forge = link?.host && (hosts.has(link.host) || /^\/(?:pull|pulls|issues|merge_requests)\/\d+/.test(link.rest) || /^\/-\/(?:merge_requests|issues)\/\d+/.test(link.rest));
+  return forge ? owns(link.slug) : fallback;
 }
 
 /**

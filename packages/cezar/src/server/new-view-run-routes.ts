@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { Hono, type Context, type Next } from 'hono';
 import {
-  BRIEF_CHANGE_LIMIT,
+  CHANGE_PATH, changeUrlNumber, BRIEF_CHANGE_LIMIT,
   BRIEF_RETENTION_MS,
   BRIEF_RUN_LIMIT,
   BRIEF_FAILED_ROUTINE_LIMIT,
@@ -87,7 +87,8 @@ function taskStateAt(run: RunRecord, state: BriefTaskChange['taskState']): strin
       return run.waitingSince ?? run.awaitingAnswerSince ?? run.parked?.at ?? run.finishedAt ??
         [...run.steps].reverse().find((step) => step.status === 'waiting')?.finishedAt ?? started;
     default:
-      return run.finishedAt ?? started;
+      // A turn-end park reads `done` from when it parked (`isOffPark`).
+      return (run.status === 'waiting' ? run.waitingSince : undefined) ?? run.finishedAt ?? started;
   }
 }
 
@@ -345,13 +346,13 @@ function briefGoalDecisions(manager: Manager, goal: Goal, messages: ManagerMessa
   });
 }
 
+const TITLE_CHANGE = new RegExp(String.raw`${CHANGE_PATH}(\d+)\b`, 'i');
 function matchesPr(run: RunRecord, number: number): boolean {
-  const fromUrl = (url: string | undefined) => Number(/\/(?:pull|merge_requests)\/(\d+)(?:[/?#]|$)/.exec(url ?? '')?.[1]);
   const title = run.titleSummary ?? run.title;
-  const fromTitle = /\/pull\/(\d+)\b/i.exec(title)?.[1] ??
+  const fromTitle = TITLE_CHANGE.exec(title)?.[1] ??
     /\bPR\s*#?(\d+)\b|#(\d+)\b|^\s*(\d+):\s*/i.exec(title)?.slice(1).find(Boolean);
   return run.prNumber === number || run.markerRefs?.pr === number || run.prRefs?.some((ref) => ref.number === number) === true ||
-    fromUrl(run.pullRequestUrl) === number || fromUrl(run.referencedPullRequestUrl) === number || Number(fromTitle) === number;
+    changeUrlNumber(run.pullRequestUrl) === number || changeUrlNumber(run.referencedPullRequestUrl) === number || Number(fromTitle) === number;
 }
 
 export function newViewRunRoutes(deps: NewViewRunsDeps) {

@@ -23,6 +23,12 @@ describe('screenFiles — the caps, mirrored from the server zod', () => {
     expect(intake.rejected).toEqual([])
   })
 
+  it('rejects an empty file with a clear message (telemetry c3274be9)', () => {
+    const intake = screenFiles([fakeFile({ size: 0, name: 'empty.txt' })], 0)
+    expect(intake.accepted).toEqual([])
+    expect(intake.rejected).toEqual(['“empty.txt” is empty, so it was not attached'])
+  })
+
   /** #950 — the three formats this widening is for. */
   it('accepts a PDF, a .txt and a .md alongside images', () => {
     const intake = screenFiles(
