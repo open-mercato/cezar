@@ -447,7 +447,7 @@ import { readLifecycleConfigOrDefault, readLifecycleConfigRaw, lifecycleConfigFr
 import { atomicLifecycleWrite, LifecycleStoreError } from '../worktree-lifecycle/store.ts';
 import { validateLifecycleCommand } from '../worktree-lifecycle/templates.ts';
 import { setConfigInputSchema, type WorktreeLifecycleInvalidation } from '@open-mercato/cezar-contract';
-import { getBranches, getCommit, getDiff, getLog, getRepoInfo, getStatus } from './git.ts';
+import { getBranches, getCommit, getDiff, getLog, getRepoInfo, getStatus, GitProbeTimeoutError } from './git.ts';
 import {
   collectBranchChanges,
   collectChanges,
@@ -2458,13 +2458,27 @@ export function createAppParts(deps: ServerDeps) {
   // hand, the handler was checked against it, and `AppType` then reported the hand-written type
   // back as if the server had proven it. Inferring here means the route says what it actually
   // sends, which is what lets the DTO be derived instead of maintained.
-  const healthSnapshot = async () => {
-    const [checks, repo, config, workspace] = await Promise.all([
-      detectEnvironment(),
-      getRepoInfo(bootRoot),
+  const HEALTH_FAST_REPO_TIMEOUT_MS = 600;
+  const healthSnapshot = async (
+    cached?: {
+      checks: () => Awaited<ReturnType<typeof detectEnvironment>>;
+      repo: Awaited<ReturnType<typeof getRepoInfo>>;
+    },
+  ) => {
+    const repoPromise = cached
+      // A slow git keeps the cached repo; a fast "not a repo" answer still clears it.
+      ? getRepoInfo(bootRoot, { timeout: HEALTH_FAST_REPO_TIMEOUT_MS }).catch((error: unknown) => {
+          if (error instanceof GitProbeTimeoutError) return cached.repo;
+          throw error;
+        })
+      : getRepoInfo(bootRoot);
+    const [probedChecks, repo, config, workspace] = await Promise.all([
+      cached ? Promise.resolve(undefined) : detectEnvironment(),
+      repoPromise,
       loadConfig(bootRoot),
       workspaceSummary(),
     ]);
+    const checks = cached ? cached.checks() : (probedChecks ?? []);
     // Additive fields only below — the pre-forge shape is the most
     // externally-depended-on JSON in the app (BACKWARD_COMPATIBILITY.md §2).
     const forge = resolveForge(repo, false, bootRoot, !isLocallyDeployed());
@@ -2554,31 +2568,86 @@ export function createAppParts(deps: ServerDeps) {
   /** Whatever `healthSnapshot` actually returns — see the note there. */
   type HealthPayload = Awaited<ReturnType<typeof healthSnapshot>>;
   let healthCache: { at: number; payload: HealthPayload; body: string } | undefined;
-  let healthInFlight: Promise<HealthPayload> | undefined;
+  let latestChecks: HealthPayload['checks'] | undefined;
+  let healthColdInFlight: Promise<HealthPayload> | undefined;
+  let healthFastInFlight: Promise<HealthPayload> | undefined;
+  let checksInFlight: Promise<HealthPayload['checks']> | undefined;
   // Set while the topic has a subscriber; a change a refresh detects is pushed
   // here (a noop when nobody is listening).
   let publishHealth: (data: unknown) => void = () => {};
 
+  const commitHealth = (payload: HealthPayload, at = Date.now()): HealthPayload => {
+    const stamped = healthForReader(payload);
+    const body = JSON.stringify(stamped);
+    const changed = body !== healthCache?.body;
+    healthCache = { at, payload, body };
+    if (changed) publishHealth(stamped); // only a real change reaches the wire
+    return payload;
+  };
+
   // Outside any relay scope, so what it publishes is always the desktop's view.
-  const refreshHealth = (): Promise<HealthPayload> => outsideRelayScope(() => {
-    // Dedupe: a GET's background revalidation and the topic's interval tick
-    // share ONE compute (and one set of CLI spawns) rather than racing two.
-    if (healthInFlight) return healthInFlight;
-    healthInFlight = (async () => {
+  const refreshCold = (): Promise<HealthPayload> => outsideRelayScope(() => {
+    if (healthColdInFlight) return healthColdInFlight;
+    healthColdInFlight = (async () => {
       try {
         const payload = await healthSnapshot();
-        const stamped = healthForReader(payload);
-        const body = JSON.stringify(stamped);
-        const changed = body !== healthCache?.body;
-        healthCache = { at: Date.now(), payload, body };
-        if (changed) publishHealth(stamped); // only a real change reaches the wire
-        return payload;
+        latestChecks = payload.checks;
+        return commitHealth(payload);
       } finally {
-        healthInFlight = undefined;
+        healthColdInFlight = undefined;
       }
     })();
-    return healthInFlight;
+    return healthColdInFlight;
   });
+
+  // Refresh `detectEnvironment()` in the background without ever stalling HTTP
+  // callers once `healthCache` is populated; merges fresh `checks` into the
+  // current cached payload without reverting fresher fast fields or bumping `at`.
+  const refreshChecks = (): Promise<HealthPayload['checks']> => outsideRelayScope(() => {
+    if (checksInFlight) return checksInFlight;
+    checksInFlight = (async () => {
+      try {
+        const checks = await detectEnvironment();
+        latestChecks = checks;
+        if (healthCache) {
+          commitHealth({ ...healthCache.payload, checks }, healthCache.at);
+        }
+        return checks;
+      } finally {
+        checksInFlight = undefined;
+      }
+    })();
+    return checksInFlight;
+  });
+
+  // Refresh only the fast fields (`repo` with short timeout, `config`,
+  // `workspaceSummary`, `diskHealth`) while reusing cached `checks`. Deduplicated
+  // so concurrent reads past the staleness ceiling share one fast compute.
+  const refreshFast = (): Promise<HealthPayload> => outsideRelayScope(() => {
+    if (healthFastInFlight) return healthFastInFlight;
+    const base = healthCache;
+    if (!base) return refreshCold();
+    healthFastInFlight = (async () => {
+      try {
+        const payload = await healthSnapshot({
+          checks: () => latestChecks ?? base.payload.checks,
+          repo: base.payload.repo,
+        });
+        return commitHealth(payload);
+      } finally {
+        healthFastInFlight = undefined;
+      }
+    })();
+    return healthFastInFlight;
+  });
+
+  // Dedupe: a GET's background revalidation and the topic's interval tick
+  // share ONE compute (and one set of CLI spawns) rather than racing two.
+  const refreshHealth = (): Promise<HealthPayload> => {
+    if (!healthCache) return refreshCold();
+    void refreshChecks().catch(() => {});
+    return refreshFast();
+  };
 
   // The read the GET and the topic snapshot share. On the live server (a hub is
   // injected) it answers from cache instantly and revalidates behind the
@@ -2586,10 +2655,16 @@ export function createAppParts(deps: ServerDeps) {
   // keeping a cache coherent, so it computes fresh, exactly as before.
   const readHealth = async (): Promise<HealthPayload> => {
     if (!deps.socketHub) return healthSnapshot();
-    if (!healthCache) return refreshHealth(); // first ever: nothing to serve yet
+    if (!healthCache) return refreshCold(); // first ever: nothing to serve yet
     const age = Date.now() - healthCache.at;
-    if (age > HEALTH_MAX_STALE_MS) return refreshHealth(); // too old to serve — wait for the truth
-    if (age > HEALTH_TTL_MS) void refreshHealth(); // stale: refresh, don't wait on it
+    if (age > HEALTH_MAX_STALE_MS) {
+      // Past staleness ceiling: refresh fast fields immediately (preserving the
+      // <800 ms bookmarklet contract with fresh `repo.branch` and config) while
+      // revalidating slow `detectEnvironment()` probes in the background.
+      void refreshChecks().catch(() => {});
+      return refreshFast();
+    }
+    if (age > HEALTH_TTL_MS) void refreshHealth().catch(() => {}); // stale: refresh, don't wait on it
     return healthCache.payload;
   };
 
@@ -2622,7 +2697,7 @@ export function createAppParts(deps: ServerDeps) {
       snapshot: async () => healthForReader(await readHealth()),
       start: (publish) => {
         publishHealth = publish;
-        const timer = setInterval(() => void refreshHealth(), HEALTH_TTL_MS);
+        const timer = setInterval(() => void refreshHealth().catch(() => {}), HEALTH_TTL_MS);
         timer.unref?.();
         return () => {
           clearInterval(timer);
@@ -2640,7 +2715,7 @@ export function createAppParts(deps: ServerDeps) {
   // app in tests does not, so tests never spawn the probes here): the cache
   // fills while the browser is still downloading the bundle, so its first
   // `GET /api/health` reads a warm value instead of the cold ~1 s compute.
-  if (deps.socketHub) void refreshHealth();
+  if (deps.socketHub) void refreshHealth().catch(() => {});
   // The Machine card's live channel (spec `.ai/specs/2026-09-20-host-resource-telemetry.md`):
   // demand-driven like every topic — the sampler's timer starts on 0→1 and stops on 1→0, so an
   // idle workspace pays nothing — and trusted-only by the DEFAULT options, deliberately: unlike

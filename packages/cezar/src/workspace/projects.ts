@@ -7,7 +7,7 @@ import {
   type TrackerKind,
 } from '@open-mercato/cezar-contract';
 import { forgeKindOfRemote, forgeWebRoot, type ForgeKind } from '../server/forge/index.ts';
-import { getRepoInfo } from '../server/git.ts';
+import { getRepoInfo, GitProbeTimeoutError } from '../server/git.ts';
 import { forgeSettingOf } from './forge-setting.ts';
 import { readTrackerAssociation } from '../tracker-association.ts';
 import { TrackerConnections } from '../server/tracker/connections.ts';
@@ -267,16 +267,37 @@ interface RootProbe {
   status: ProjectStatus;
   branch?: string;
   remote?: string;
+  tracker?: TrackerKind;
 }
 
-/** Probe TTL — long enough to coalesce a burst of sidebar renders, short
- *  enough that a deleted repo shows as `missing` on the next real look. */
-const PROBE_TTL_MS = 5_000;
+/** Probe TTL — long enough to coalesce sidebar renders without repeatedly
+ *  shelling git or decrypting tracker records; expired entries serve stale
+ *  immediately while refreshing once in the background. */
+const PROBE_TTL_MS = 30_000;
+/** Past this age a cached probe is no longer served while refreshing: the read waits. */
+const PROBE_MAX_STALE_MS = 5 * 60_000;
+/** Bounds the git read so a loaded disk cannot stall `/api/v1/projects`. */
+const PROBE_GIT_TIMEOUT_MS = 5_000;
 const probeCache = new Map<string, { at: number; probe: RootProbe }>();
+const probeInFlight = new Map<string, Promise<RootProbe>>();
+let probeGeneration = 0;
 
-/** Test hook: drop cached probes so status changes are visible immediately. */
+/** Test hook and mutation invalidator: drop cached probes and detach any
+ *  in-flight refreshes so pre-clear results cannot repopulate the cache. */
 export function clearProjectProbeCache(): void {
+  probeGeneration += 1;
   probeCache.clear();
+  probeInFlight.clear();
+}
+
+async function detectTracker(root: string): Promise<TrackerKind | undefined> {
+  const association = await readTrackerAssociation(join(root, '.ai/cezar'));
+  const connection = association && process.env.CEZ_DRY_RUN !== '1'
+    ? await new TrackerConnections().read(root) : null;
+  const connected = process.env.CEZ_DRY_RUN === '1' || (connection
+    && connection.credentials.kind === association?.kind
+    && (!association.connectionId || association.connectionId === connection.id));
+  return connected ? association?.kind : undefined;
 }
 
 async function computeProbe(root: string): Promise<RootProbe> {
@@ -285,44 +306,79 @@ async function computeProbe(root: string): Promise<RootProbe> {
   } catch {
     return { status: 'missing' };
   }
+  const trackerPromise = detectTracker(root);
+  let isGit = true;
   try {
     // `.git` may be a dir (normal clone) or a file (worktree/submodule) —
     // a bare stat covers both without shelling out.
     await stat(join(root, '.git'));
   } catch {
-    return { status: 'not-git' };
+    isGit = false;
   }
-  // Branch and forge are best-effort garnish: getRepoInfo never throws (null
-  // on e.g. an unborn HEAD), and a repo without either is still status ok.
-  const info = await getRepoInfo(root);
+  if (!isGit) {
+    const tracker = await trackerPromise;
+    return {
+      status: 'not-git',
+      ...(tracker === undefined ? {} : { tracker }),
+    };
+  }
+  // Branch and forge are best-effort garnish: null on e.g. an unborn HEAD, and a
+  // repo without either is still status ok. A timed-out read keeps the last known ones.
+  const previous = probeCache.get(root)?.probe;
+  const [info, tracker] = await Promise.all([
+    getRepoInfo(root, { timeout: PROBE_GIT_TIMEOUT_MS }).catch((error: unknown) => {
+      if (error instanceof GitProbeTimeoutError) return undefined;
+      throw error;
+    }),
+    trackerPromise,
+  ]);
+  const branch = info === undefined ? previous?.branch : info?.branch;
+  const remote = info === undefined ? previous?.remote : info?.remote;
   return {
     status: 'ok',
-    ...(info?.branch ? { branch: info.branch } : {}),
-    ...(info?.remote ? { remote: info.remote } : {}),
+    ...(branch ? { branch } : {}),
+    ...(remote ? { remote } : {}),
+    ...(tracker === undefined ? {} : { tracker }),
   };
+}
+
+function refreshProbe(root: string): Promise<RootProbe> {
+  const existing = probeInFlight.get(root);
+  if (existing) return existing;
+  const generation = probeGeneration;
+  const run = computeProbe(root)
+    .then((probe) => {
+      if (generation === probeGeneration) {
+        probeCache.set(root, { at: Date.now(), probe });
+      }
+      return probe;
+    })
+    .finally(() => {
+      if (probeInFlight.get(root) === run) probeInFlight.delete(root);
+    });
+  probeInFlight.set(root, run);
+  return run;
 }
 
 type ProjectProbe = Pick<ProjectListEntry, 'status' | 'branch' | 'forge' | 'repoUrl' | 'tracker'>;
 
-async function probeRoot(root: string): Promise<ProjectProbe> {
+async function cachedProbe(root: string): Promise<RootProbe> {
   const cached = probeCache.get(root);
-  let probe: RootProbe;
-  if (cached && Date.now() - cached.at < PROBE_TTL_MS) {
-    probe = cached.probe;
-  } else {
-    probe = await computeProbe(root);
-    probeCache.set(root, { at: Date.now(), probe });
+  if (cached) {
+    const age = Date.now() - cached.at;
+    if (age < PROBE_TTL_MS) return cached.probe;
+    if (age < PROBE_MAX_STALE_MS) {
+      void refreshProbe(root).catch(() => {});
+      return cached.probe;
+    }
   }
-  const association = await readTrackerAssociation(join(root, '.ai/cezar'));
-  const connection = association && process.env.CEZ_DRY_RUN !== '1'
-    ? await new TrackerConnections().read(root) : null;
-  const connected = process.env.CEZ_DRY_RUN === '1' || (connection
-    && connection.credentials.kind === association?.kind
-    && (!association.connectionId || association.connectionId === connection.id));
-  const tracker = connected ? association?.kind : undefined;
+  return refreshProbe(root);
+}
+
+async function probeRoot(root: string): Promise<ProjectProbe> {
   // Outside the cached probe, so a saved Code host shows at once. The remote itself stays here: it
   // can carry credentials.
-  const { remote, ...rest } = probe;
+  const { remote, ...rest } = await cachedProbe(root);
   const setting = rest.status === 'ok' ? forgeSettingOf(root) : undefined;
   const forge = forgeKindOfRemote(remote, setting);
   const repoUrl = forgeWebRoot(remote, setting);
@@ -330,7 +386,6 @@ async function probeRoot(root: string): Promise<ProjectProbe> {
     ...rest,
     ...(forge ? { forge } : {}),
     ...(repoUrl ? { repoUrl } : {}),
-    ...(tracker === undefined ? {} : { tracker }),
   };
 }
 

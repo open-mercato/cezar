@@ -26,55 +26,95 @@ export interface LogEntry {
   when: string;
 }
 
+/** Thrown by `getRepoInfo` only when the caller passed `timeout` and it ran out, so a
+ *  slow repository is never mistaken for "not a repository" (#3120 review). */
+export class GitProbeTimeoutError extends Error {
+  constructor() {
+    super('git probe timed out');
+    this.name = 'GitProbeTimeoutError';
+  }
+}
+
 async function git(
   root: string,
   args: string[],
-  options: { env?: NodeJS.ProcessEnv } = {},
+  options: { env?: NodeJS.ProcessEnv; timeout?: number } = {},
 ): Promise<string> {
-  const { stdout } = await gitSingleFlight(root, args, options.env !== undefined, () =>
-    exec('git', args, {
-      cwd: root,
-      maxBuffer: 10 * 1024 * 1024,
-      env: options.env,
-    }));
+  // A bounded probe bypasses single-flight: its timeout must not kill a shared untimed read.
+  const { stdout } = await gitSingleFlight(
+    root,
+    args,
+    options.env !== undefined || options.timeout !== undefined,
+    () =>
+      exec('git', args, {
+        cwd: root,
+        maxBuffer: 10 * 1024 * 1024,
+        env: options.env,
+        ...(options.timeout !== undefined ? { timeout: options.timeout } : {}),
+      }),
+  );
   return stdout;
 }
 
 /** Null when repository metadata cannot be read. By default a failed remote read
  * still returns root/branch; identity-sensitive callers can require a successful
- * remote read (including successful discovery of an empty remote list). */
+ * remote read (including successful discovery of an empty remote list).
+ * Untimed by default; with `timeout` (ms, whole call) it rejects with
+ * `GitProbeTimeoutError` when the budget runs out instead of returning null. */
 export async function getRepoInfo(
   dir: string,
-  options: { requireRemoteRead?: boolean; allowUnborn?: boolean } = {},
+  options: { requireRemoteRead?: boolean; allowUnborn?: boolean; timeout?: number } = {},
 ): Promise<RepoInfo | null> {
+  const budgetMs = options.timeout;
+  const startedAt = process.hrtime.bigint();
+  const probe = async (cwd: string, args: string[]): Promise<string> => {
+    if (budgetMs === undefined) return git(cwd, args);
+    const elapsedMs = Number(process.hrtime.bigint() - startedAt) / 1_000_000;
+    const left = Math.floor(budgetMs - elapsedMs);
+    // Node's execFile treats timeout: 0 as untimed, so an exhausted budget fails here.
+    if (left <= 0) throw new GitProbeTimeoutError();
+    try {
+      return await git(cwd, args, { timeout: left });
+    } catch (error) {
+      if ((error as { killed?: unknown }).killed === true) throw new GitProbeTimeoutError();
+      throw error;
+    }
+  };
+  const rethrowTimeout = (error: unknown): void => {
+    if (error instanceof GitProbeTimeoutError) throw error;
+  };
   try {
-    const root = (await git(dir, ['rev-parse', '--show-toplevel'])).trim();
+    const root = (await probe(dir, ['rev-parse', '--show-toplevel'])).trim();
     // Identity-only callers may inspect unborn repositories. Default callers (including
     // task isolation) still require a commit and use their existing null fallback.
-    const branch = (await git(root, ['rev-parse', '--abbrev-ref', 'HEAD'])
+    const branch = (await probe(root, ['rev-parse', '--abbrev-ref', 'HEAD'])
       .catch((error: unknown) => {
-        if (!options.allowUnborn) throw error;
-        return git(root, ['symbolic-ref', '--short', 'HEAD']);
+        if (!options.allowUnborn || error instanceof GitProbeTimeoutError) throw error;
+        return probe(root, ['symbolic-ref', '--short', 'HEAD']);
       })).trim();
     let remote: string | undefined;
     try {
-      remote = (await git(root, ['remote', 'get-url', 'origin'])).trim() || undefined;
-    } catch {
+      remote = (await probe(root, ['remote', 'get-url', 'origin'])).trim() || undefined;
+    } catch (error) {
+      rethrowTimeout(error);
       // No remote named `origin` — fall back to the first configured remote,
       // so repos whose only remote is named e.g. `github` or `upstream` still
       // get forge detection. An empty list confirms a remote-less repo; a failed
       // command cannot establish that the remote was removed.
       try {
-        const names = (await git(root, ['remote'])).split('\n').map((n) => n.trim()).filter(Boolean);
+        const names = (await probe(root, ['remote'])).split('\n').map((n) => n.trim()).filter(Boolean);
         if (names[0]) {
-          remote = (await git(root, ['remote', 'get-url', names[0]])).trim() || undefined;
+          remote = (await probe(root, ['remote', 'get-url', names[0]])).trim() || undefined;
         }
-      } catch {
+      } catch (fallbackError) {
+        // A timeout is not "no remote": callers keep their cached identity instead.
+        rethrowTimeout(fallbackError);
         if (options.requireRemoteRead) return null;
       }
     }
     return { root, branch, remote };
-  } catch {
+  } catch (error) {
+    rethrowTimeout(error);
     return null;
   }
 }

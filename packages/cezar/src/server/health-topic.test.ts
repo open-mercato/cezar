@@ -2,6 +2,41 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { BackendCheck } from '../core/backend-detect.ts';
+import type { RepoInfo } from './git.ts';
+
+const detectHook = vi.hoisted(() => ({
+  override: undefined as (() => Promise<BackendCheck[]>) | undefined,
+  calls: 0,
+}));
+
+vi.mock('../core/backend-detect.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../core/backend-detect.ts')>();
+  return {
+    ...actual,
+    detectEnvironment: async () => {
+      detectHook.calls += 1;
+      if (detectHook.override) return detectHook.override();
+      return actual.detectEnvironment();
+    },
+  };
+});
+
+// Fast-path repo reads are steered by hand so no case depends on how fast real git answers.
+const repoHook = vi.hoisted(() => ({
+  override: undefined as ((options?: { timeout?: number }) => Promise<RepoInfo | null>) | undefined,
+}));
+
+vi.mock('./git.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./git.ts')>();
+  return {
+    ...actual,
+    getRepoInfo: async (dir: string, options?: Parameters<typeof actual.getRepoInfo>[1]) =>
+      repoHook.override ? repoHook.override(options) : actual.getRepoInfo(dir, options),
+  };
+});
+
+import { GitProbeTimeoutError } from './git.ts';
 import { RunStore } from '../runs/store.ts';
 import type { RunManager } from '../workflows/run.ts';
 import { createApp, type ServerDeps } from './server.ts';
@@ -61,9 +96,15 @@ describe('health topic + cache (live-server path)', () => {
     // one clock, moved with `vi.setSystemTime`, consistent across `Date.now()` and `new Date()`
     // instead of a single method patched out from under the code.
     vi.useFakeTimers({ toFake: ['Date'] });
+    detectHook.override = undefined;
+    detectHook.calls = 0;
+    repoHook.override = undefined;
   });
 
   afterEach(() => {
+    detectHook.override = undefined;
+    detectHook.calls = 0;
+    repoHook.override = undefined;
     vi.useRealTimers();
     store.flush();
     rmSync(repoRoot, { recursive: true, force: true });
@@ -292,5 +333,115 @@ describe('health topic + cache (live-server path)', () => {
     expect(await runner()).toBe('claude');
     setRunner('codex');
     expect(await runner()).toBe('codex'); // no cache in the way
+  }, TEST_BUDGET_MS);
+
+  it('never blocks GET /api/v1/health on a slow detectEnvironment once warmed, while keeping repo.branch and config fresh', async () => {
+    let branch = 'main';
+    repoHook.override = async () => ({ root: repoRoot, branch });
+    setRunner('claude');
+    const initialChecks: BackendCheck[] = [{ name: 'claude', available: true, version: '1.0.0' }];
+    detectHook.override = async () => initialChecks;
+
+    const { app, topics } = build();
+    currentApp = app;
+    const warmedAt = await settle();
+    expect(detectHook.calls).toBe(1);
+
+    const health = topics.get('health');
+    if (!health) throw new Error('no health topic registered');
+    const published: Array<{ defaultRunner?: string; repo?: { branch?: string } | null; checks?: BackendCheck[] }> = [];
+    const stop = health.start((data) => published.push(data as (typeof published)[number]));
+
+    try {
+      // Simulate a stalled detectEnvironment (e.g. 10 s CLI probe under heavy I/O).
+      let resolveSlowDetect!: (checks: BackendCheck[]) => void;
+      detectHook.override = () => new Promise<BackendCheck[]>((resolve) => { resolveSlowDetect = resolve; });
+
+      // Change both git branch and config, then jump past HEALTH_MAX_STALE_MS (60 s).
+      branch = 'feat/fast-health';
+      setRunner('codex');
+      vi.setSystemTime(warmedAt + 2 * 60 * 60 * 1_000);
+
+      // Must resolve immediately without awaiting the pending detectEnvironment promise.
+      const res = await apiRequest(app, '/api/v1/health');
+      expect(res.status).toBe(200);
+      const body = await res.json() as {
+        defaultRunner?: string;
+        repo?: { branch?: string } | null;
+        checks?: BackendCheck[];
+      };
+      expect(body.defaultRunner).toBe('codex');
+      expect(body.repo?.branch).toBe('feat/fast-health');
+      expect(body.checks).toEqual(initialChecks);
+      expect(detectHook.calls).toBe(2);
+
+      // A second read past the ceiling while detectEnvironment is still pending also stays
+      // non-blocking and does not spawn another concurrent detectEnvironment round.
+      vi.setSystemTime(warmedAt + 3 * 60 * 60 * 1_000);
+      const res2 = await apiRequest(app, '/api/v1/health');
+      expect(res2.status).toBe(200);
+      expect(detectHook.calls).toBe(2);
+
+      // Once the background detectEnvironment finally resolves, updated checks land in the
+      // cache and publish to subscribers without reverting the fresher branch/config.
+      const updatedChecks: BackendCheck[] = [{ name: 'claude', available: true, version: '2.0.0' }];
+      resolveSlowDetect(updatedChecks);
+      await vi.waitFor(async () => {
+        const after = await (await apiRequest(app, '/api/v1/health')).json() as {
+          defaultRunner?: string;
+          repo?: { branch?: string } | null;
+          checks?: BackendCheck[];
+        };
+        expect(after.checks).toEqual(updatedChecks);
+        expect(after.defaultRunner).toBe('codex');
+        expect(after.repo?.branch).toBe('feat/fast-health');
+      });
+      expect(published.at(-1)?.checks).toEqual(updatedChecks);
+      expect(published.at(-1)?.defaultRunner).toBe('codex');
+    } finally {
+      stop();
+    }
+  }, TEST_BUDGET_MS);
+
+  it('keeps the cached repo when the fast-path git read times out', async () => {
+    const remote = 'git@github.com:acme/app.git';
+    repoHook.override = async () => ({ root: repoRoot, branch: 'main', remote });
+    detectHook.override = async () => [];
+    setRunner('claude');
+    const { app } = build();
+    currentApp = app;
+    const warmedAt = await settle();
+
+    const timeouts: Array<number | undefined> = [];
+    repoHook.override = async (options) => {
+      timeouts.push(options?.timeout);
+      throw new GitProbeTimeoutError();
+    };
+    vi.setSystemTime(warmedAt + 2 * 60 * 60 * 1_000);
+    const body = await (await apiRequest(app, '/api/v1/health')).json() as {
+      repo?: RepoInfo | null;
+      forge?: { kind: string } | null;
+    };
+    expect(timeouts).toEqual([600]);
+    expect(body.repo).toEqual({ root: repoRoot, branch: 'main', remote });
+    expect(body.forge?.kind).toBe('github');
+  }, TEST_BUDGET_MS);
+
+  it('drops the repo when the fast-path git read answers "not a repo"', async () => {
+    repoHook.override = async () => ({ root: repoRoot, branch: 'main', remote: 'git@github.com:acme/app.git' });
+    detectHook.override = async () => [];
+    setRunner('claude');
+    const { app } = build();
+    currentApp = app;
+    const warmedAt = await settle();
+
+    repoHook.override = async () => null;
+    vi.setSystemTime(warmedAt + 2 * 60 * 60 * 1_000);
+    const body = await (await apiRequest(app, '/api/v1/health')).json() as {
+      repo?: RepoInfo | null;
+      forge?: unknown;
+    };
+    expect(body.repo).toBeNull();
+    expect(body.forge).toBeNull();
   }, TEST_BUDGET_MS);
 });
