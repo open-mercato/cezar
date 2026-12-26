@@ -5,6 +5,7 @@ import type { BranchTracking, LogEntry, RepoSync } from '@open-mercato/cezar-con
 import { stripInheritedEndpointEnv } from '../core/agent-env.ts';
 import { isSafeGitRef } from '../git-refs.ts';
 import { resolveTaskRemotes } from '../git-remotes.ts';
+import { SHALLOW_HISTORY_HINT, isAncestryHidden } from '../git-shallow.ts';
 import { pushCurrentBranch, syncFailureReason } from './git-changes.ts';
 
 /**
@@ -196,6 +197,7 @@ async function pullUnlocked(root: string): Promise<SyncActionResult> {
   const [ahead = 0, behind = 0] = counts.stdout.trim().split(/\s+/).map(Number);
   if (behind === 0) return { ok: true, message: 'already up to date' };
   if (ahead > 0) {
+    if (await isAncestryHidden((args) => git(root, args), 'HEAD', '@{u}')) return { ok: false, error: SHALLOW_HISTORY_HINT };
     return {
       ok: false,
       error: `${upstream} has diverged (${ahead} local, ${behind} incoming) — merge or rebase it yourself`,
