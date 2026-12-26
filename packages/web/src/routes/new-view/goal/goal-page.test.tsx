@@ -185,7 +185,7 @@ vi.mock('../task-hand-off', () => ({ TaskHandOffButton: () => <button type="butt
 
 import { HOLD_RELEASE_MS, type ChatComposerBinding } from '@/components/composer/held-draft'
 import { chatDraftKey, forgetWorkspaceDrafts, readChatAttachments, readChatDraft, resetChatDraftMemory } from '@/lib/chat-drafts'
-import { GoalPage, MergeWaitsNote, mergeRunning, replyPager, useAnswered, useMergeOutcome } from './goal-page'
+import { GoalPage, MergeWaitsNote, mergeRunning, replyPager, stackEntries, useAnswered, useMergeOutcome } from './goal-page'
 
 afterEach(() => {
   mocks.phone = true
@@ -2004,5 +2004,30 @@ describe('useMergeOutcome', () => {
     expect(result.current?.id).toBe('b')
     rerender({ current: card('d', 'pending'), merges: [card('b', 'done')] })
     expect(result.current).toBeUndefined()
+  })
+})
+
+describe('stackEntries', () => {
+  const SHA = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678'
+  const mergeDecision = (id: string, status: string, headSha?: string) => ({
+    ...actionMessage(1),
+    id,
+    status,
+    action: { type: 'merge-pr', projectId: 'alpha', number: 12, title: 'Synthetic change', ...(headSha ? { headSha } : {}) },
+  }) as unknown as Parameters<typeof stackEntries>[0][number]
+
+  it('forwards headSha only on pending merge cards and omits it when absent or not pending', () => {
+    const entries = stackEntries([
+      mergeDecision('m-pending', 'pending', SHA),
+      mergeDecision('m-no-sha', 'pending'),
+      mergeDecision('m-running', 'running', SHA),
+    ])
+    expect(entries).toEqual([
+      { id: 'm-pending', kind: 'merge', projectId: 'alpha', number: 12, title: 'Synthetic change', headSha: SHA },
+      { id: 'm-no-sha', kind: 'merge', projectId: 'alpha', number: 12, title: 'Synthetic change' },
+      { id: 'm-running', kind: 'merge', projectId: 'alpha', number: 12, title: 'Synthetic change' },
+    ])
+    expect('headSha' in entries[1]!).toBe(false)
+    expect('headSha' in entries[2]!).toBe(false)
   })
 })

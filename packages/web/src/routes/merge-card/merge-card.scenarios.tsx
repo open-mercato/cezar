@@ -66,7 +66,7 @@ const state = (patch: Record<string, unknown> = {}, head?: { headSha: string; ne
 }
 
 const stack = (count: number): StackEntry[] => Array.from({ length: count }, (_, index) => ({
-  id: `merge-${PR + index}`, kind: 'merge', projectId: DESIGN_PROJECT, number: PR + index, title: TITLES[index % TITLES.length],
+  id: `merge-${PR + index}`, kind: 'merge', projectId: DESIGN_PROJECT, number: PR + index, title: TITLES[index % TITLES.length], headSha: HEAD,
 }))
 
 /** A queue steps for real: ‹ ›, ←/→, the dots and the list; Skip drops a card and the next one takes its place. */

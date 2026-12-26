@@ -1,9 +1,10 @@
+import { useQueryClient } from '@tanstack/react-query'
 import { CheckIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, ClockIcon, EllipsisIcon, ExternalLinkIcon, FileTextIcon, GitMergeIcon, GitPullRequestIcon, LoaderCircleIcon, ReplyIcon, SettingsIcon, TriangleAlertIcon, XIcon } from 'lucide-react'
 import { useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import type { GithubMergeMethod, GithubPrCheck, GithubPrMergeState } from '@open-mercato/cezar-api-client'
 
-import { useMergeCardHead, useMergeCardState } from '@/api/queries'
+import { pinnedMergeSha, prefetchMergeCard, useMergeCardHead, useMergeCardState } from '@/api/queries'
 import { ChatMessageBody } from '@/components/chat/chat-message-body'
 import { ReferenceChip } from '@/components/reference-chip'
 import { useReferenceStatus, useReferenceStatusLookup } from '@/components/reference-status'
@@ -23,7 +24,7 @@ import { ResolveTaskLink, resolveTaskPath, useConflictPhase, useResolveConflicts
 import { GoalScopeContext, taskHref } from '../new-view/goal/goal-panel'
 import { useCardFoldDrag, useCardFoldKey, useQuestionFold } from '../new-view/goal/question-fold'
 import { useNewViewPhone } from '../new-view/new-view-shell'
-import { checkCounts, mergeLabel, primaryOf, QUEUE_DOTS, queueGroupOf, statusRows, verdictOf, waitingReason, type HeadMove, type MergeCardMessage, type MergePhase, type MergeTone, type Primary, type QueueGroup, type StackEntry, type StatusRow, type StatusRowKey } from './merge-card-model'
+import { checkCounts, mergeLabel, mergeNeighbour, primaryOf, QUEUE_DOTS, queueGroupOf, statusRows, verdictOf, waitingReason, type HeadMove, type MergeCardMessage, type MergePhase, type MergeTone, type Primary, type QueueGroup, type StackEntry, type StatusRow, type StatusRowKey } from './merge-card-model'
 import { AuthorLine } from './merge-card-people'
 
 /** While checks run the card re-reads GitHub this often, so the lines and the pill follow CI. */
@@ -235,14 +236,24 @@ function baseSentence(phase: MergePhase, live: GithubPrMergeState | undefined, m
 }
 
 /** ‹ 2 of 5 ›: the stepper every card shares with an optional list at the count. */
-function Stepper({ position, total, onPrev, onNext, list, small = false, question }: { position: number; total: number; onPrev: () => void; onNext: () => void; list?: ReactNode; small?: boolean; question?: boolean | undefined }) {
+function Stepper({ position, total, onPrev, onNext, onWarmPrev, onWarmNext, list, small = false, question }: {
+  position: number
+  total: number
+  onPrev: () => void
+  onNext: () => void
+  onWarmPrev?: (() => void) | undefined
+  onWarmNext?: (() => void) | undefined
+  list?: ReactNode
+  small?: boolean
+  question?: boolean | undefined
+}) {
   const count = <span className="font-mono text-label">{position} of {total}</span>
   const arrow = question ? 'size-9 rounded-xl max-md:size-11 pointer-coarse:size-11' : undefined
   return (
     <span data-slot="merge-card-stepper" className={cn('inline-flex shrink-0 items-center', question && 'rounded-xl bg-muted')}>
-      <Button type="button" variant="ghost" size={small ? 'icon-xs' : 'icon-sm'} data-slot="question-prev" aria-label={question ? 'Previous question' : 'Previous card (←)'} title="Previous (←)" className={cn(arrow, question && small && 'max-md:hidden')} onClick={onPrev}><ChevronLeftIcon aria-hidden="true" /></Button>
+      <Button type="button" variant="ghost" size={small ? 'icon-xs' : 'icon-sm'} data-slot="question-prev" aria-label={question ? 'Previous question' : 'Previous card (←)'} title="Previous (←)" className={cn(arrow, question && small && 'max-md:hidden')} onClick={onPrev} onMouseEnter={onWarmPrev} onFocus={onWarmPrev}><ChevronLeftIcon aria-hidden="true" /></Button>
       {list ?? <span className="inline-flex min-w-[3.25rem] items-center justify-center text-soft-foreground">{count}</span>}
-      <Button type="button" variant="ghost" size={small ? 'icon-xs' : 'icon-sm'} data-slot="question-next" aria-label={question ? 'Next question' : 'Next card (→)'} title="Next (→)" className={cn(arrow, question && small && 'max-md:hidden')} onClick={onNext}><ChevronRightIcon aria-hidden="true" /></Button>
+      <Button type="button" variant="ghost" size={small ? 'icon-xs' : 'icon-sm'} data-slot="question-next" aria-label={question ? 'Next question' : 'Next card (→)'} title="Next (→)" className={cn(arrow, question && small && 'max-md:hidden')} onClick={onNext} onMouseEnter={onWarmNext} onFocus={onWarmNext}><ChevronRightIcon aria-hidden="true" /></Button>
     </span>
   )
 }
@@ -375,12 +386,30 @@ export type MergeCardQueue = {
   onJump: (id: string) => void
 }
 
+/**
+ * Prefetch the immediate next merge card once the current card has settled so paging renders its
+ * status rows from cache immediately, without competing with the first card's initial load.
+ */
+export function usePrefetchNextMergeCard(stack: readonly StackEntry[] | undefined, currentId: string, ready: boolean): void {
+  const client = useQueryClient()
+  const next = mergeNeighbour(stack, currentId, 1)
+  useEffect(() => {
+    if (!ready || !next) return
+    void prefetchMergeCard(client, next.projectId, next.number, next.headSha)
+  }, [client, ready, next?.projectId, next?.number, next?.headSha])
+}
+
 export function DecisionQueueNav({ queue, currentId, small = false, question }: { queue: MergeCardQueue; currentId: string; small?: boolean; question?: boolean }) {
   const { stack, position, total, onPrev, onNext, onJump } = queue
+  const client = useQueryClient()
   const statusOf = useStackStatuses()
   const canPick = stack.length > QUEUE_DOTS || (stack.length > 1 && (question || stack.some((entry) => entry.kind === 'review')))
+  const warm = (step: 1 | -1) => () => {
+    const neighbour = mergeNeighbour(stack, currentId, step)
+    if (neighbour) void prefetchMergeCard(client, neighbour.projectId, neighbour.number, neighbour.headSha)
+  }
   return <>
-    <Stepper position={position} total={total} onPrev={onPrev} onNext={onNext} small={small} question={question}
+    <Stepper position={position} total={total} onPrev={onPrev} onNext={onNext} onWarmPrev={warm(-1)} onWarmNext={warm(1)} small={small} question={question}
       list={canPick ? <QueueList stack={stack} position={position} total={total} currentId={currentId} statusOf={statusOf} onJump={onJump} question={question} /> : undefined} />
     {!question && !small && stack.length > 1 && stack.length <= QUEUE_DOTS ? <Dots stack={stack} currentId={currentId} statusOf={statusOf} onJump={onJump} /> : null}
   </>
@@ -453,11 +482,12 @@ export function MergeCard({ message, managerId, tasks = [], onDecide, onSkip, on
   const task = tasks.find((candidate) => candidate.projectId === action.projectId && candidate.prNumber === action.number)
   const conflicts = useConflictPhase(message)
   const resolver = useResolveConflicts(message, managerId)
-  const pinned = action.headSha && /^[0-9a-f]{40}$/i.test(action.headSha) ? action.headSha : undefined
+  const pinned = pinnedMergeSha(action.headSha)
   const head = useMergeCardHead(action.projectId, action.number, pinned, message.status === 'pending').data
   const chip = useReferenceStatus('PR', action.number, action.projectId)
   const [checksRunning, setChecksRunning] = useState(false)
   const query = useMergeCardState(action.projectId, action.number, checksRunning && message.status === 'pending' ? CHECKS_POLL_MS : false)
+  usePrefetchNextMergeCard(queue?.stack, message.id, !query.isPending)
   const live = query.data?.available && query.data.mergeState.state === 'open' ? query.data.mergeState : undefined
   const people = query.data?.available ? query.data.people : undefined
   const phone = useMediaQuery(PHONE_QUERY)

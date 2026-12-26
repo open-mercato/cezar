@@ -166,7 +166,14 @@ export function useMergeOutcome(current: Decision | undefined, merges: readonly 
 export function stackEntries(shown: readonly Decision[]): StackEntry[] {
   return shown.map((entry) => {
     if (entry.kind === 'action' && entry.action.type === 'merge-pr') {
-      return { id: entry.id, kind: 'merge', projectId: entry.action.projectId, number: entry.action.number, title: entry.action.title }
+      return {
+        id: entry.id,
+        kind: 'merge',
+        projectId: entry.action.projectId,
+        number: entry.action.number,
+        title: entry.action.title,
+        ...(entry.status === 'pending' && entry.action.headSha ? { headSha: entry.action.headSha } : {}),
+      }
     }
     const label = inlineReferenceText(decisionQuestion(entry))
     if (entry.kind === 'assistant' && (entry.reviewPublishReceipt || isReviewPreview(entry.ask?.preview))) {
