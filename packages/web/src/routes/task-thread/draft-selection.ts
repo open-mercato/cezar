@@ -13,6 +13,10 @@ export const hasPublishDrafts = (preview: QuestionPreview | undefined) => Boolea
   || hasReviewDraftBody(normalizeReviewPreview(preview))
   || (normalizeReviewPreview(preview)?.kind === 'review' && Boolean(preview?.report || githubReviewPrRef(preview?.prUrl)))
 
+/** The cards whose actions the goal's review box draws itself; any other keeps the plain card. */
+export const isBoxReview = (ask: { questions: readonly unknown[]; preview?: QuestionPreview | undefined }) =>
+  ask.questions.length === 1 && hasPublishDrafts(ask.preview) && normalizeReviewPreview(ask.preview)?.kind === 'review'
+
 /** A link to the draft set uses the same property order for authored and recovered previews. */
 export function reviewDraftVersion(preview: QuestionPreview): string {
   return previewFingerprint({

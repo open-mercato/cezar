@@ -202,9 +202,11 @@ async function main() {
         const failed = receipt.locator('[role="alert"]');
         await failed.getByText('The pull request is closed.').waitFor();
         assert.equal(writes.length, 0);
-        const buttons = await receipt.getByRole('button').allTextContents();
-        assert.deepEqual(buttons, ['Post anyway as a comment', 'Edit choices', 'Next question →']);
-        await receipt.getByRole('button', { name: 'Post anyway as a comment', exact: true }).click();
+        // The goal's review box keeps a receipt's actions in its footer.
+        const actions = goalSurface ? card.locator('[data-slot="goal-review-actions"]') : receipt;
+        const buttons = (await actions.getByRole('button').allTextContents()).filter(Boolean);
+        assert.deepEqual(buttons, ['Post anyway as a comment', 'Edit choices', goalSurface ? 'Next →' : 'Next question →']);
+        await actions.getByRole('button', { name: 'Post anyway as a comment', exact: true }).click();
       }
       const link = receipt.getByRole('link', { name: 'View on GitHub' });
       await link.waitFor();

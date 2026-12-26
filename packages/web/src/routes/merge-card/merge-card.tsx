@@ -8,7 +8,7 @@ import { ChatMessageBody } from '@/components/chat/chat-message-body'
 import { ReferenceChip } from '@/components/reference-chip'
 import { useReferenceStatus, useReferenceStatusLookup } from '@/components/reference-status'
 import { Button } from '@/components/ui/button'
-import { Dialog, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Dialog, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
 import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { toast } from '@/components/ui/toaster'
@@ -21,7 +21,8 @@ import { compareUrl, DismissWhenPrCloses, mergeChoice, MovedHeadWarning, SheetCo
 import type { GoalTask } from '../new-view/goal/goal-data'
 import { ResolveTaskLink, resolveTaskPath, useConflictPhase, useResolveConflicts } from '../new-view/goal/goal-merge-conflicts'
 import { GoalScopeContext, taskHref } from '../new-view/goal/goal-panel'
-import { useQuestionFold } from '../new-view/goal/question-fold'
+import { useCardFoldDrag, useCardFoldKey, useQuestionFold } from '../new-view/goal/question-fold'
+import { useNewViewPhone } from '../new-view/new-view-shell'
 import { checkCounts, mergeLabel, primaryOf, QUEUE_DOTS, queueGroupOf, statusRows, verdictOf, waitingReason, type HeadMove, type MergeCardMessage, type MergePhase, type MergeTone, type Primary, type QueueGroup, type StackEntry, type StatusRow, type StatusRowKey } from './merge-card-model'
 import { AuthorLine } from './merge-card-people'
 
@@ -233,23 +234,25 @@ function baseSentence(phase: MergePhase, live: GithubPrMergeState | undefined, m
   return `GitHub is still working out whether it merges cleanly into ${base}.`
 }
 
-/** ‹ 2 of 5 ›: the stepper every card shares; past QUEUE_DOTS the count opens the grouped list. */
-function Stepper({ position, total, onPrev, onNext, list, small = false }: { position: number; total: number; onPrev: () => void; onNext: () => void; list?: ReactNode; small?: boolean }) {
+/** ‹ 2 of 5 ›: the stepper every card shares with an optional list at the count. */
+function Stepper({ position, total, onPrev, onNext, list, small = false, question }: { position: number; total: number; onPrev: () => void; onNext: () => void; list?: ReactNode; small?: boolean; question?: boolean | undefined }) {
   const count = <span className="font-mono text-label">{position} of {total}</span>
+  const arrow = question ? 'size-9 rounded-xl max-md:size-11 pointer-coarse:size-11' : undefined
   return (
-    <span data-slot="merge-card-stepper" className="inline-flex shrink-0 items-center">
-      <Button type="button" variant="ghost" size={small ? 'icon-xs' : 'icon-sm'} data-slot="question-prev" aria-label="Previous card (←)" title="Previous (←)" onClick={onPrev}><ChevronLeftIcon aria-hidden="true" /></Button>
+    <span data-slot="merge-card-stepper" className={cn('inline-flex shrink-0 items-center', question && 'rounded-xl bg-muted')}>
+      <Button type="button" variant="ghost" size={small ? 'icon-xs' : 'icon-sm'} data-slot="question-prev" aria-label={question ? 'Previous question' : 'Previous card (←)'} title="Previous (←)" className={cn(arrow, question && small && 'max-md:hidden')} onClick={onPrev}><ChevronLeftIcon aria-hidden="true" /></Button>
       {list ?? <span className="inline-flex min-w-[3.25rem] items-center justify-center text-soft-foreground">{count}</span>}
-      <Button type="button" variant="ghost" size={small ? 'icon-xs' : 'icon-sm'} data-slot="question-next" aria-label="Next card (→)" title="Next (→)" onClick={onNext}><ChevronRightIcon aria-hidden="true" /></Button>
+      <Button type="button" variant="ghost" size={small ? 'icon-xs' : 'icon-sm'} data-slot="question-next" aria-label={question ? 'Next question' : 'Next card (→)'} title="Next (→)" className={cn(arrow, question && small && 'max-md:hidden')} onClick={onNext}><ChevronRightIcon aria-hidden="true" /></Button>
     </span>
   )
 }
 
 type StackStatus = { tone: MergeTone; group: QueueGroup; label: string }
 
-function useStackStatuses(stack: readonly StackEntry[]): (entry: StackEntry) => StackStatus {
+function useStackStatuses(): (entry: StackEntry) => StackStatus {
   const { lookup } = useReferenceStatusLookup()
   return (entry) => {
+    if (entry.kind === 'review') return { tone: 'neutral', group: 'review', label: entry.status }
     if (entry.kind !== 'merge') return { tone: 'neutral', group: 'other', label: entry.label }
     const read = lookup({ projectId: entry.projectId, kind: 'PR', number: entry.number })
     const conflicting = read.conflicting === true
@@ -261,7 +264,7 @@ function useStackStatuses(stack: readonly StackEntry[]): (entry: StackEntry) => 
 }
 
 const STATUS_WORD: Record<string, string> = { ready: 'Ready to merge', 'checks-failing': 'Checks failing', 'checks-pending': 'CI running', 'review-required': 'Review required', 'changes-requested': 'Changes requested', draft: 'Draft', merged: 'Merged', closed: 'Closed' }
-const GROUPS: { key: QueueGroup; label: string }[] = [{ key: 'ready', label: 'Ready to merge' }, { key: 'needs-you', label: 'Needs you' }, { key: 'waiting', label: 'Waiting' }, { key: 'other', label: 'Other questions' }]
+const GROUPS: { key: QueueGroup; label: string }[] = [{ key: 'ready', label: 'Ready to merge' }, { key: 'needs-you', label: 'Needs you' }, { key: 'waiting', label: 'Waiting' }, { key: 'review', label: 'Reviews' }, { key: 'other', label: 'Other questions' }]
 
 /** Up to QUEUE_DOTS cards: one dot per card in its status colour; click to jump. */
 function Dots({ stack, currentId, statusOf, onJump }: { stack: readonly StackEntry[]; currentId: string; statusOf: (entry: StackEntry) => StackStatus; onJump: (id: string) => void }) {
@@ -286,50 +289,78 @@ function Dots({ stack, currentId, statusOf, onJump }: { stack: readonly StackEnt
   )
 }
 
-/** Past QUEUE_DOTS: "n of N ▾" opens every waiting card, grouped Ready · Needs you · Waiting. */
-function QueueList({ stack, position, currentId, statusOf, onJump }: { stack: readonly StackEntry[]; position: number; currentId: string; statusOf: (entry: StackEntry) => StackStatus; onJump: (id: string) => void }) {
+/** "n of N ▾" opens the grouped list of waiting cards. */
+function QueueList({ stack, position, total, currentId, statusOf, onJump, question }: { stack: readonly StackEntry[]; position: number; total: number; currentId: string; statusOf: (entry: StackEntry) => StackStatus; onJump: (id: string) => void; question?: boolean | undefined }) {
   const [open, setOpen] = useState(false)
   const list = useRef<HTMLDivElement>(null)
+  const phone = useMediaQuery(PHONE_QUERY)
   const rows = stack.map((entry) => ({ entry, status: statusOf(entry) }))
   const counts = Object.fromEntries(GROUPS.map((group) => [group.key, rows.filter((row) => row.status.group === group.key).length])) as Record<QueueGroup, number>
+  const trigger = (
+    <button type="button" data-slot="merge-card-queue" aria-label={`All ${stack.length} waiting cards`} className={cn('inline-flex h-7 items-center gap-0.5 rounded-md px-1.5 font-mono text-label text-foreground outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring max-md:min-h-11',
+      question && 'h-9 gap-1 rounded-xl px-2 font-sans font-semibold whitespace-nowrap tabular-nums hover:bg-foreground/8 pointer-coarse:min-h-11')}>
+      {position} of {total}<ChevronDownIcon aria-hidden="true" className="size-3 opacity-70" />
+    </button>
+  )
+  const focusCurrent = (event: Event) => {
+    // Open on the shown card, not at the top of fifty.
+    const current = list.current?.querySelector<HTMLElement>('[aria-current]')
+    if (!current) return
+    event.preventDefault()
+    current.focus({ preventScroll: true })
+    current.scrollIntoView?.({ block: 'center' })
+  }
+  const waiting = (
+    <>
+      <p className="shrink-0 border-b px-3 py-2.5 text-label text-muted-foreground">
+        {stack.length} waiting{stack.some((entry) => entry.kind === 'merge') ? <> · <b className="text-success-strong">{counts.ready}</b> ready · {counts['needs-you']} need you · {counts.waiting} waiting</> : null}
+      </p>
+      <div ref={list} data-slot="merge-card-queue-list" className="min-h-0 overflow-y-auto p-1">
+        {GROUPS.map((group) => {
+          const members = rows.filter((row) => row.status.group === group.key)
+          if (members.length === 0) return null
+          return (
+            <div key={group.key} role="group" aria-label={group.label}>
+              <p className="sticky top-0 z-10 bg-popover px-2 pt-2 pb-1 eyebrow text-soft-foreground">{group.label} <span className="font-normal">{members.length}</span></p>
+              {members.map(({ entry, status }) => (
+                <button key={entry.id} type="button" data-slot="merge-card-queue-row" aria-current={entry.id === currentId || undefined}
+                  onClick={() => {
+                    setOpen(false)
+                    if (entry.id !== currentId) onJump(entry.id)
+                  }}
+                  className={cn('flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left text-ui outline-none hover:bg-muted focus-visible:bg-muted max-md:min-h-11', entry.id === currentId && 'bg-violet/12')}>
+                  {entry.kind === 'merge' ? <ReferenceChip reference={{ kind: 'PR', number: entry.number, url: '' }} taskTitle={entry.title ?? ''} projectId={entry.projectId} className="shrink-0" /> : <span aria-hidden="true" className={cn('size-1.5 shrink-0 rounded-full', TONE_DOT[status.tone])} />}
+                  {entry.kind === 'review' && entry.number ? <span className="shrink-0 font-mono text-label text-soft-foreground">#{entry.number}</span> : null}
+                  <span className={cn('flex min-w-0 flex-1 items-baseline gap-2', entry.kind === 'review' && 'max-md:flex-col max-md:gap-0')}>
+                    <span className="min-w-0 max-w-full flex-1 truncate">{entry.kind === 'merge' ? entry.title ?? `Pull request #${entry.number}` : entry.label}</span>
+                    {entry.kind === 'review' ? <span className="shrink-0 text-label text-muted-foreground">{status.label}</span> : null}
+                    {group.key !== 'ready' && entry.kind === 'merge' ? <span className={cn('shrink-0 text-label max-md:hidden', TONE_TEXT[status.tone])}>{status.label}</span> : null}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )
+        })}
+      </div>
+    </>
+  )
+  if (question && phone) {
+    return (
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogTrigger asChild>{trigger}</DialogTrigger>
+        <SheetContent aria-label="Waiting cards" onOpenAutoFocus={focusCurrent} className="flex flex-col gap-0 px-2 pt-2">
+          <DialogTitle className="sr-only">Waiting cards</DialogTitle>
+          <DialogDescription className="sr-only">Pick a card to open it</DialogDescription>
+          {waiting}
+        </SheetContent>
+      </Dialog>
+    )
+  }
   return (
     <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild>
-        <button type="button" data-slot="merge-card-queue" aria-label={`All ${stack.length} waiting cards`} className="inline-flex h-7 items-center gap-0.5 rounded-md px-1.5 font-mono text-label text-foreground outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring">
-          {position} of {stack.length}<ChevronDownIcon aria-hidden="true" className="size-3 opacity-70" />
-        </button>
-      </PopoverTrigger>
-      <PopoverContent side="top" align="start" aria-label="Waiting cards" onOpenAutoFocus={(event) => {
-        // Open on the shown card, not at the top of fifty.
-        const current = list.current?.querySelector<HTMLElement>('[aria-current]')
-        if (!current) return
-        event.preventDefault()
-        current.focus({ preventScroll: true })
-        current.scrollIntoView?.({ block: 'center' })
-      }} className="flex max-h-[min(26rem,70dvh)] w-[min(28rem,calc(100vw-1.5rem))] flex-col p-0">
-        <p className="shrink-0 border-b px-3 py-2.5 text-label text-muted-foreground">
-          {stack.length} waiting · <b className="text-success-strong">{counts.ready}</b> ready · {counts['needs-you']} need you · {counts.waiting} waiting
-        </p>
-        <div ref={list} data-slot="merge-card-queue-list" className="min-h-0 overflow-y-auto p-1">
-          {GROUPS.map((group) => {
-            const members = rows.filter((row) => row.status.group === group.key)
-            if (members.length === 0) return null
-            return (
-              <div key={group.key} role="group" aria-label={group.label}>
-                <p className="sticky top-0 z-10 bg-popover px-2 pt-2 pb-1 eyebrow text-soft-foreground">{group.label} <span className="font-normal">{members.length}</span></p>
-                {members.map(({ entry, status }) => (
-                  <button key={entry.id} type="button" data-slot="merge-card-queue-row" aria-current={entry.id === currentId || undefined}
-                    onClick={() => { onJump(entry.id); setOpen(false) }}
-                    className={cn('flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left text-ui outline-none hover:bg-muted focus-visible:bg-muted', entry.id === currentId && 'bg-violet/12')}>
-                    {entry.kind === 'merge' ? <ReferenceChip reference={{ kind: 'PR', number: entry.number, url: '' }} taskTitle={entry.title ?? ''} projectId={entry.projectId} className="shrink-0" /> : <span aria-hidden="true" className={cn('size-1.5 shrink-0 rounded-full', TONE_DOT[status.tone])} />}
-                    <span className="min-w-0 flex-1 truncate">{entry.kind === 'merge' ? entry.title ?? `Pull request #${entry.number}` : entry.label}</span>
-                    {group.key !== 'ready' && entry.kind === 'merge' ? <span className={cn('shrink-0 text-label max-md:hidden', TONE_TEXT[status.tone])}>{status.label}</span> : null}
-                  </button>
-                ))}
-              </div>
-            )
-          })}
-        </div>
+      <PopoverTrigger asChild>{trigger}</PopoverTrigger>
+      <PopoverContent side={question ? 'bottom' : 'top'} align="start" collisionPadding={12} aria-label="Waiting cards" onOpenAutoFocus={focusCurrent} className="flex max-h-[min(26rem,70dvh)] w-[min(28rem,calc(100vw-1.5rem))] flex-col p-0">
+        {waiting}
       </PopoverContent>
     </Popover>
   )
@@ -344,11 +375,45 @@ export type MergeCardQueue = {
   onJump: (id: string) => void
 }
 
+export function DecisionQueueNav({ queue, currentId, small = false, question }: { queue: MergeCardQueue; currentId: string; small?: boolean; question?: boolean }) {
+  const { stack, position, total, onPrev, onNext, onJump } = queue
+  const statusOf = useStackStatuses()
+  const canPick = stack.length > QUEUE_DOTS || (stack.length > 1 && (question || stack.some((entry) => entry.kind === 'review')))
+  return <>
+    <Stepper position={position} total={total} onPrev={onPrev} onNext={onNext} small={small} question={question}
+      list={canPick ? <QueueList stack={stack} position={position} total={total} currentId={currentId} statusOf={statusOf} onJump={onJump} question={question} /> : undefined} />
+    {!question && !small && stack.length > 1 && stack.length <= QUEUE_DOTS ? <Dots stack={stack} currentId={currentId} statusOf={statusOf} onJump={onJump} /> : null}
+  </>
+}
+
+/** The review box's place in a short queue: one segment per card, a click jumps to it. A phone only looks. */
+export function QueueRail({ stack, currentId, phone, onJump }: { stack: readonly StackEntry[]; currentId: string; /** Too thin to tap: there it only shows progress. */ phone: boolean; onJump: (id: string) => void }) {
+  const statusOf = useStackStatuses()
+  if (stack.length < 2 || stack.length > QUEUE_DOTS) return null
+  return (
+    <div data-slot="merge-card-dots" className="flex shrink-0 gap-1 px-5 max-md:px-4">
+      {stack.map((entry) => {
+        const current = entry.id === currentId
+        const name = `${entry.kind === 'merge' ? `#${entry.number}` : entry.label}: ${statusOf(entry).label}`
+        const bar = <span aria-hidden="true" className={cn('h-[3px] flex-1 rounded-full', current ? 'bg-violet' : 'bg-foreground/14 group-hover:bg-foreground/35')} />
+        if (phone) return <span key={entry.id} aria-hidden="true" className="flex h-3 min-w-0 flex-1 items-center">{bar}</span>
+        return (
+          <button key={entry.id} type="button" data-slot="merge-card-dot" aria-label={name} aria-current={current || undefined} title={name} onClick={() => onJump(entry.id)}
+            className="group flex h-8 min-w-0 flex-1 items-center rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring">
+            {bar}
+          </button>
+        )
+      })}
+    </div>
+  )
+}
+
 /**
  * The merge card (design v-b), shared by the goal's reply line and the manager chat: the same height
  * in every state with the primary button in one place, a chevron (or F) that folds it, the PR's chip
  * and a status pill, four quiet status lines with Details one step away, and Don't merge and Skip
- * always in sight. A queue steps with ‹ › (←/→), dots, or a grouped list past seven cards.
+ * always in sight. Use ‹ › (←/→) to step, dots to jump in short queues, or the grouped list
+ * in queues with reviews or more than seven cards.
  */
 /** The server's 403/409 on a decision: a refusal of this click (conflict, changed card, unreachable forge), never a cockpit failure. */
 export const isDecisionRefusal = (error: unknown) => {
@@ -356,7 +421,7 @@ export const isDecisionRefusal = (error: unknown) => {
   return status === 403 || status === 409
 }
 
-export function MergeCard({ message, managerId, tasks = [], onDecide, onSkip, onReply, queue, foldable = true, inheritedFold, hotkeys = false, settingsHref, details, className, ...rest }: {
+export function MergeCard({ message, managerId, tasks = [], onDecide, onSkip, onReply, queue, foldable = true, inheritedFold, hotkeys = false, publicationPaused = false, settingsHref, details, className, ...rest }: {
   message: MergeCardMessage
   managerId: string
   tasks?: readonly GoalTask[]
@@ -371,6 +436,8 @@ export function MergeCard({ message, managerId, tasks = [], onDecide, onSkip, on
   inheritedFold?: boolean | undefined
   /** F folds and unfolds; only for the one card a page docks, never for a chat of cards. */
   hotkeys?: boolean
+  /** While this card takes the place of a review's Next button, ignore a second tap. */
+  publicationPaused?: boolean
   /** Where "Stop proposing merges…" leads. */
   settingsHref?: string | undefined
   /** More for the details layer (where the card came from). */
@@ -412,7 +479,7 @@ export function MergeCard({ message, managerId, tasks = [], onDecide, onSkip, on
   // GitHub's refusal is the server's: it wins over a local error, which only covers what the card never stored (#2763).
   const error = message.mergeError?.reason ?? (failed?.verdict === 'approve' ? failed.reason : undefined)
   const decide = (verdict: 'approve' | 'reject' | 'dismiss') => {
-    if (inFlight.current) return
+    if (publicationPaused || inFlight.current) return
     if (verdict === 'approve' && (!method || checking)) return
     // Only the user's own pick is a preference: a proposal's method or a fallback is not.
     if (verdict === 'approve' && picked && picked !== remembered) remember(picked)
@@ -455,6 +522,9 @@ export function MergeCard({ message, managerId, tasks = [], onDecide, onSkip, on
     refocus.current = card.current?.contains(document.activeElement) === true
     setFoldedNow(next)
   }
+  const phoneLayout = useNewViewPhone()
+  const narrow = useMediaQuery(PHONE_QUERY)
+  useCardFoldDrag(card, foldable && (phoneLayout || narrow), folded, setFolded)
   useLayoutEffect(() => {
     if (!refocus.current) return
     refocus.current = false
@@ -464,20 +534,7 @@ export function MergeCard({ message, managerId, tasks = [], onDecide, onSkip, on
   const [focus, setFocus] = useState<StatusRowKey>()
   const openDetails = (at?: StatusRowKey) => { setFocus(at); setDetailsOpen(true) }
   const [confirming, setConfirming] = useState(false)
-  useEffect(() => {
-    if (!hotkeys || !foldable) return
-    // Re-bound each render: it reads this render's fold.
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key !== 'f' && event.key !== 'F') return
-      if (event.defaultPrevented || event.repeat || event.altKey || event.ctrlKey || event.metaKey) return
-      const target = event.target
-      if (target instanceof HTMLElement && (target.isContentEditable || target.closest('input, textarea, select, [role=dialog], [role=menu], [role=listbox]'))) return
-      event.preventDefault()
-      setFolded(!folded)
-    }
-    globalThis.addEventListener('keydown', onKey)
-    return () => globalThis.removeEventListener('keydown', onKey)
-  })
+  useCardFoldKey(hotkeys && foldable, () => setFolded(!folded))
 
   const resolveLink = message.resolveConflicts ? <ResolveTaskLink resolve={message.resolveConflicts} tasks={tasks} scope={scope} /> : null
   const changesHref = task ? taskHref(task, scope) : undefined
@@ -490,6 +547,7 @@ export function MergeCard({ message, managerId, tasks = [], onDecide, onSkip, on
     if ((phase === 'resolving' || phase === 'resolved-auto') && resolver.autoMerge) resolver.setAutoMerge(true, next, true)
   }
   const runPrimary = () => {
+    if (publicationPaused) return
     switch (primary.kind) {
       case 'merge': case 'merge-anyway': return decide('approve')
       case 'merge-now': return setConfirming(true)
@@ -505,7 +563,7 @@ export function MergeCard({ message, managerId, tasks = [], onDecide, onSkip, on
       compact={compact}
       prUrl={prUrl}
       method={method}
-      disabled={Boolean(deciding) || resolver.busy || (primary.kind.startsWith('merge') && (!method || checking))}
+      disabled={publicationPaused || Boolean(deciding) || resolver.busy || (primary.kind.startsWith('merge') && (!method || checking))}
       onRun={runPrimary}
       onPick={pickMethod}
       confirming={confirming}
@@ -519,11 +577,9 @@ export function MergeCard({ message, managerId, tasks = [], onDecide, onSkip, on
   )
 
   const chipNode = <ReferenceChip reference={{ kind: 'PR', number: action.number, ...(prUrl ? { url: prUrl } : {}) }} taskTitle={title} projectId={action.projectId} />
-  const statusOf = useStackStatuses(queue?.stack ?? [])
   const stack = queue && queue.total > 1 ? queue : undefined
   const stepper = (small: boolean) => stack ? (
-    <Stepper position={stack.position} total={stack.total} onPrev={stack.onPrev} onNext={stack.onNext} small={small}
-      list={stack.stack.length > QUEUE_DOTS ? <QueueList stack={stack.stack} position={stack.position} currentId={message.id} statusOf={statusOf} onJump={stack.onJump} /> : undefined} />
+    <DecisionQueueNav queue={stack} currentId={message.id} small={small} />
   ) : null
   const toggle = foldable ? (
     <Button type="button" variant="ghost" size="icon" data-slot={folded ? 'goal-reply-unfold' : 'goal-reply-fold'} data-fold-toggle="" aria-expanded={!folded}
@@ -561,7 +617,7 @@ export function MergeCard({ message, managerId, tasks = [], onDecide, onSkip, on
   const hidden = decided || deciding === 'approve' || message.status === 'running'
   const secondary = (
     <>
-      <Button type="button" variant="outline" disabled={Boolean(deciding)} data-slot="goal-merge-reject" onClick={() => decide('reject')}
+      <Button type="button" variant="outline" disabled={publicationPaused || Boolean(deciding)} data-slot="goal-merge-reject" onClick={() => decide('reject')}
         className={cn(PHONE_ACTION, hidden && 'invisible')} aria-hidden={hidden || undefined} tabIndex={hidden ? -1 : undefined}>Don’t merge</Button>
       {onSkip ? (
         <SkipButton onSkip={onSkip} className={cn(PHONE_ACTION, hidden && 'invisible')} hidden={hidden} />
@@ -602,7 +658,6 @@ export function MergeCard({ message, managerId, tasks = [], onDecide, onSkip, on
             <span className="shrink-0 text-ui text-muted-foreground max-md:hidden">Merge</span>
             {chipNode}
             {stepper(false)}
-            {stack && stack.stack.length > 1 && stack.stack.length <= QUEUE_DOTS ? <Dots stack={stack.stack} currentId={message.id} statusOf={statusOf} onJump={stack.onJump} /> : null}
             <span className="ml-auto flex min-w-0 items-center gap-1.5">
               <span className="inline-flex min-w-0 max-md:hidden"><Pill {...verdict} /></span>
               {toggle}
@@ -612,7 +667,7 @@ export function MergeCard({ message, managerId, tasks = [], onDecide, onSkip, on
             <div className="flex min-w-0 flex-col gap-0.5">
               <p data-slot="goal-reply-question" className="truncate text-body font-[650] tracking-[-0.01em]" title={title}>{title}</p>
               <p data-slot="merge-card-sub" className={cn('flex h-5 min-w-0 items-center gap-1.5 text-label', sub.tone ? TONE_TEXT[sub.tone] : 'text-muted-foreground')} role={sub.alert ? 'alert' : undefined}>
-                {phone && people ? <AuthorLine people={people} number={action.number} phone brief={!sub.reason} /> : null}
+                {phone && people ? <AuthorLine people={people} number={action.number} phone brief={!sub.reason} disabled={publicationPaused} /> : null}
                 {phone && people && !sub.reason ? <span aria-hidden="true">·</span> : null}
                 {phone && people && sub.reason ? null : (
                   <>
@@ -622,7 +677,7 @@ export function MergeCard({ message, managerId, tasks = [], onDecide, onSkip, on
                 )}
               </p>
             </div>
-            <StatusList rows={rows} onDetails={openDetails} corner={!phone && people ? <AuthorLine people={people} number={action.number} phone={false} /> : undefined} />
+            <StatusList rows={rows} onDetails={openDetails} corner={!phone && people ? <AuthorLine people={people} number={action.number} phone={false} disabled={publicationPaused} /> : undefined} />
             <div data-slot="goal-merge-actions" className="flex min-w-0 items-center gap-2 max-md:flex-wrap">
               <div className="w-[13.25rem] shrink-0 max-md:w-full">{primarySlot(false)}</div>
               {/* One row on a phone: Don't merge, Skip for now, Reply and ⋯. */}
