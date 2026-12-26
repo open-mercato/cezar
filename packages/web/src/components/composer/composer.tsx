@@ -27,6 +27,7 @@ import { Command, CommandItem, CommandList } from '@/components/ui/command'
 import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { toast } from '@/components/ui/toaster'
+import { isExpectedRefusal } from '@/api/expected-refusal'
 import { insertTemplate } from '@/lib/prompt-templates'
 import { isEditableTarget } from '@/lib/use-command-shortcut'
 import { bumpSkillUsage, filterSkills, fuzzyMatch, isProjectSkill } from '@/lib/skills'
@@ -617,7 +618,7 @@ export function Composer({
         releaseStaged(messageImages)
         trackAttachmentsSent(messageImages.length)
       } catch (error) {
-        toast(error instanceof Error ? error.message : String(error), { tone: 'danger' })
+        toast(error instanceof Error ? error.message : String(error), { tone: 'danger', expected: isExpectedRefusal(error) })
         // The queued follow-up would overtake the message that failed; let the user re-send both.
         setQueued(false)
         if (restoreOnError) {

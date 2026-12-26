@@ -1,5 +1,6 @@
 import { useMemo, type CSSProperties, type ReactNode, type Ref } from 'react'
 
+import { isQueueFull, MAX_QUEUED_MESSAGES } from '@/api/expected-refusal'
 import { useSkills } from '@/api/queries'
 import type { ApiRun } from '@open-mercato/cezar-api-client'
 import { Composer, type ComposerHandle } from '@/components/composer/composer'
@@ -66,6 +67,8 @@ export function TaskComposer({
   // prompt is still authorable (#472), and a closed run whose session can be reopened continues.
   const sessionOpen = run.status === 'running' || run.status === 'waiting'
   const queued = run.status === 'queued'
+  // The server refuses a 21st stacked message; say so instead of offering a send it will bounce.
+  const queueFull = isQueueFull(run)
   const hasContinuation = !sessionOpen && !queued && continueAction.available
   const continuable = hasContinuation && continueAction.canContinue
 
@@ -161,10 +164,10 @@ export function TaskComposer({
             />
           : undefined
         }
-        disabled={providerBlocked || (!sessionOpen && !queued && !continuable)}
+        disabled={providerBlocked || queueFull || (!sessionOpen && !queued && !continuable)}
         // Only reachable now by a closed run with NO session to resume — which is exactly the one
         // case where Continue is not on offer either.
-        disabledReason={providerBlocked ? providerReason : 'Session closed — no session to resume.'}
+        disabledReason={providerBlocked ? providerReason : queueFull ? `Queue full — ${MAX_QUEUED_MESSAGES} messages are waiting for this run to start.` : 'Session closed — no session to resume.'}
         // The engine chip rides the enabled control row, so the picked runner/model and the typed
         // prompt reach `POST /continue` in one request.
         footerStart={effortInline ? <>{engineChip}{continueAction.effort}</> : engineChip}
