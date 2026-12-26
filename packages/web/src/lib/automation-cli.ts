@@ -59,6 +59,7 @@ export function flagExpressible(definition: CliDefinition): boolean {
   const filters = definition.filters ?? {}
   const extra = (['assignees', 'allLabels', 'excludeLabels', 'changedLabels'] as const).some((key) => (filters[key]?.length ?? 0) > 0)
   if (extra) return false
+  if (filters.drafts !== undefined && filters.drafts !== 'include') return false
   if (filters.lookbackDays !== undefined && filters.lookbackDays !== 7) return false
   if (filters.maxRecords !== undefined && filters.maxRecords !== 25) return false
   return true

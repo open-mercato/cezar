@@ -58,6 +58,14 @@ describe('automation-cli', () => {
     expect(cliJsonOf({ name: 'S', kind: 'schedule', schedule: { type: 'daily' }, task: { prompt: 'x' }, enable: true })).toContain('"enable":true')
   })
 
+  it('falls back to JSON when filters.drafts is exclude or only, and keeps flags for include', () => {
+    const base = { name: 'Ready PRs', kind: 'github' as const, events: ['pull_request.opened' as const, 'pull_request.ready_for_review' as const], intervalSeconds: 300, task: { prompt: 'Review' } }
+    expect(flagExpressible({ ...base, filters: { drafts: 'include' } })).toBe(true)
+    expect(flagExpressible({ ...base, filters: { drafts: 'exclude' } })).toBe(false)
+    expect(flagExpressible({ ...base, filters: { drafts: 'only' } })).toBe(false)
+    expect(cliOf({ ...base, filters: { drafts: 'exclude' } })).toContain('"drafts":"exclude"')
+  })
+
   it('spells intervals', () => {
     expect(everyFlag(120)).toBe('2m')
     expect(everyFlag(7200)).toBe('2h')

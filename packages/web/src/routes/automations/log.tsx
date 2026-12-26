@@ -155,9 +155,9 @@ const RESULTS: readonly AutomationLogResult[] = [
   'manual', 'catch-up', 'skipped', 'failed', 'nothing-to-do', 'script-ok',
 ]
 
-/** The eleven bounded polls a GitHub automation can watch. */
+/** The twelve bounded polls a GitHub automation can watch. */
 const EVENTS: readonly AutomationEvent[] = [
-  'pull_request.opened', 'issue.opened', 'issue.labeled', 'issue.unlabeled',
+  'pull_request.opened', 'pull_request.ready_for_review', 'issue.opened', 'issue.labeled', 'issue.unlabeled',
   'pull_request.labeled', 'pull_request.unlabeled',
   'pull_request.reviewed', 'pull_request.review_requested', 'pull_request.rereview_requested',
   'pull_request.closed', 'pull_request.merged',

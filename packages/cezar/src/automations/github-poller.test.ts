@@ -7,6 +7,7 @@ import {
   onePerPullRequest,
   POLL_RECORD_CEILING,
   reconstructLabelEvents,
+  reconstructReadyForReviewEvents,
   reconstructReviewEvents,
 } from './github-poller.ts';
 import type { GithubCandidate } from './github-poller.ts';
@@ -499,5 +500,119 @@ describe('GithubPoller', () => {
     expect(matchesFilters(candidate, { ...definition, filters: { ...definition.filters, reviewers: ['carol'] } })).toBe(true);
     expect(matchesFilters(candidate, { ...definition, filters: { ...definition.filters, reviewers: ['dave'] } })).toBe(false);
     expect(matchesFilters(candidate, { ...definition, filters: { ...definition.filters, reviewers: ['CAROL'] } })).toBe(true);
+  });
+
+  it('reconstructs ready_for_review timeline entries and skips malformed rows', () => {
+    const prItem = { ...item, node_id: 'PR_9', number: 9, html_url: 'https://github.com/acme/demo/pull/9', pull_request: {}, draft: false };
+    const rows = reconstructReadyForReviewEvents('acme', 'demo', prItem, [
+      { id: 1, event: 'convert_to_draft', created_at: '2026-07-26T01:30:00.000Z' },
+      { id: 2, event: 'ready_for_review', created_at: 'not-a-date' },
+      { id: 3, node_id: 'RFR_1', event: 'ready_for_review', created_at: '2026-07-26T02:00:00.000Z' },
+    ] as never);
+    expect(rows).toEqual([
+      expect.objectContaining({
+        event: 'pull_request.ready_for_review',
+        eventId: 'acme/demo:PR_9:pull_request.ready_for_review:RFR_1',
+        timestamp: '2026-07-26T02:00:00.000Z',
+        tieBreaker: 'RFR_1',
+        draft: false,
+      }),
+    ]);
+  });
+
+  it('polls open updated PRs for pull_request.ready_for_review and advances cursor on non-matching updates', async () => {
+    const readyPr = { ...item, node_id: 'PR_10', number: 10, html_url: 'https://github.com/acme/demo/pull/10', pull_request: {}, draft: false, updated_at: '2026-07-26T02:00:00.000Z' };
+    const noisyPr = { ...item, node_id: 'PR_11', number: 11, html_url: 'https://github.com/acme/demo/pull/11', pull_request: {}, draft: false, updated_at: '2026-07-26T03:00:00.000Z' };
+    const run = vi.fn(async (_executable: string, args: readonly string[]) => {
+      if (args.some((arg) => arg.includes('/issues/10/timeline'))) {
+        return JSON.stringify([{ id: 10, node_id: 'RFR_10', event: 'ready_for_review', created_at: '2026-07-26T02:00:00.000Z' }]);
+      }
+      if (args.some((arg) => arg.includes('/issues/11/timeline'))) {
+        return JSON.stringify([{ id: 11, event: 'commented', created_at: '2026-07-26T03:00:00.000Z' }]);
+      }
+      return JSON.stringify({ items: [readyPr, noisyPr] });
+    });
+    const result = await new GithubPoller({ run }).poll('acme', 'demo', {
+      ...definition,
+      events: ['pull_request.ready_for_review'],
+    });
+    const query = run.mock.calls.find(([, args]) => args.includes('/search/issues'))?.[1].find((arg) => arg.startsWith('q=')) ?? '';
+    expect(query).toContain('is:pr is:open');
+    expect(result.candidates.map((candidate) => [candidate.event, candidate.number])).toEqual([
+      ['pull_request.ready_for_review', 10],
+    ]);
+    expect(result.cursor).toEqual({ timestamp: '2026-07-26T03:00:00.000Z', tieBreaker: 'activity:PR_11' });
+  });
+
+  it('adds draft:false / draft:true only on pure PR search queries', () => {
+    const excludeDef = { ...definition, filters: { ...definition.filters, drafts: 'exclude' as const } };
+    const onlyDef = { ...definition, filters: { ...definition.filters, drafts: 'only' as const } };
+    const includeDef = { ...definition, filters: { ...definition.filters, drafts: 'include' as const } };
+    expect(buildSearchQuery('acme', 'demo', excludeDef, 'prs', 'created', '2026-07-26')).toContain('draft:false');
+    expect(buildSearchQuery('acme', 'demo', onlyDef, 'prs', 'created', '2026-07-26')).toContain('draft:true');
+    expect(buildSearchQuery('acme', 'demo', includeDef, 'prs', 'created', '2026-07-26')).not.toContain('draft:');
+    expect(buildSearchQuery('acme', 'demo', excludeDef, 'mixed', 'created', '2026-07-26')).not.toContain('draft:');
+    expect(buildSearchQuery('acme', 'demo', onlyDef, 'issues', 'created', '2026-07-26')).not.toContain('draft:');
+  });
+
+  it('applies 3-state filters.drafts to pull request candidates and ignores it on issues', () => {
+    const base: GithubCandidate = {
+      eventId: 'e', event: 'pull_request.opened', timestamp: item.created_at, tieBreaker: 'PR_1',
+      repo: 'acme/demo', nodeId: 'PR_1', number: 7, title: 'x', url: item.html_url,
+      author: 'alice', assignees: [], labels: [],
+    };
+    const draftPr: GithubCandidate = { ...base, draft: true };
+    const readyPr: GithubCandidate = { ...base, draft: false };
+    const issue: GithubCandidate = { ...base, event: 'issue.opened' };
+
+    expect(matchesFilters(draftPr, { ...definition, filters: { ...definition.filters, drafts: 'include' } })).toBe(true);
+    expect(matchesFilters(readyPr, { ...definition, filters: { ...definition.filters, drafts: 'include' } })).toBe(true);
+    expect(matchesFilters(draftPr, { ...definition, filters: { ...definition.filters, drafts: 'exclude' } })).toBe(false);
+    expect(matchesFilters(readyPr, { ...definition, filters: { ...definition.filters, drafts: 'exclude' } })).toBe(true);
+    expect(matchesFilters(draftPr, { ...definition, filters: { ...definition.filters, drafts: 'only' } })).toBe(true);
+    expect(matchesFilters(readyPr, { ...definition, filters: { ...definition.filters, drafts: 'only' } })).toBe(false);
+    expect(matchesFilters(issue, { ...definition, filters: { ...definition.filters, drafts: 'exclude' } })).toBe(true);
+    expect(matchesFilters(issue, { ...definition, filters: { ...definition.filters, drafts: 'only' } })).toBe(true);
+  });
+
+  it('collapses same-poll pull_request.opened and pull_request.ready_for_review to ready_for_review', async () => {
+    const promotedPr = {
+      ...item, node_id: 'PR_20', number: 20, html_url: 'https://github.com/acme/demo/pull/20',
+      pull_request: {}, draft: false, created_at: '2026-07-26T01:00:00.000Z', updated_at: '2026-07-26T02:00:00.000Z',
+    };
+    const stillDraftPr = {
+      ...item, node_id: 'PR_21', number: 21, html_url: 'https://github.com/acme/demo/pull/21',
+      pull_request: {}, draft: true, created_at: '2026-07-26T01:10:00.000Z', updated_at: '2026-07-26T01:10:00.000Z',
+    };
+    const directReadyPr = {
+      ...item, node_id: 'PR_22', number: 22, html_url: 'https://github.com/acme/demo/pull/22',
+      pull_request: {}, draft: false, created_at: '2026-07-26T01:20:00.000Z', updated_at: '2026-07-26T01:20:00.000Z',
+    };
+    const run = vi.fn(async (_executable: string, args: readonly string[]) => {
+      if (args.some((arg) => arg.includes('/issues/20/timeline'))) {
+        return JSON.stringify([{ id: 20, node_id: 'RFR_20', event: 'ready_for_review', created_at: '2026-07-26T02:00:00.000Z' }]);
+      }
+      if (args.some((arg) => arg.includes('/timeline'))) return '[]';
+      return JSON.stringify({ items: [promotedPr, stillDraftPr, directReadyPr] });
+    });
+    const result = await new GithubPoller({ run }).poll('acme', 'demo', {
+      ...definition,
+      events: ['pull_request.opened', 'pull_request.ready_for_review'],
+      filters: { ...definition.filters, drafts: 'exclude' },
+    });
+    expect(result.candidates.map((candidate) => [candidate.number, candidate.event])).toEqual([
+      [22, 'pull_request.opened'],
+      [20, 'pull_request.ready_for_review'],
+    ]);
+
+    // Tie-timestamp edge case in onePerPullRequest: ready_for_review still wins over opened.
+    const opened: GithubCandidate = {
+      eventId: 'e1', event: 'pull_request.opened', timestamp: '2026-07-26T01:00:00.000Z', tieBreaker: 'PR_30',
+      repo: 'acme/demo', nodeId: 'PR_30', number: 30, title: 'x', url: promotedPr.html_url, author: 'alice', assignees: [], labels: [],
+    };
+    const ready: GithubCandidate = {
+      ...opened, eventId: 'e2', event: 'pull_request.ready_for_review', tieBreaker: 'RFR_30',
+    };
+    expect(onePerPullRequest([ready, opened]).map((candidate) => candidate.event)).toEqual(['pull_request.ready_for_review']);
   });
 });
