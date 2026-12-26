@@ -6,6 +6,8 @@ import { listServerInstances } from '../server-install/state.ts';
 import { resolveDeferredReset, deferredHoldUntil } from '../automations/deferred-reset.ts';
 import { deferredStartOptions, previewDeferredStart, digest, validateDeferredBinding } from '../automations/deferred-start.ts';
 import { changeUrl, repoWebUrl, deferredOptionsInputSchema, deferredPreviewInputSchema, deferredCreateInputSchema, deferredMutationQuerySchema } from '@open-mercato/cezar-contract';
+import { putRunFileBodySchema } from '@open-mercato/cezar-contract';
+import { writeWorktreeFile } from './worktree-write.ts';
 import { answerQuestionInputSchema, messageInputSchema, parseQuestionKey, questionKeyParamSchema } from '@open-mercato/cezar-contract';
 import { DEFAULT_PHONE_PUSH_PREFS, attentionOverrideClearInputSchema, attentionOverrideInputSchema, attentionSkipClearInputSchema, attentionSkipInputSchema, phonePushPrefsSchema, phonePushSettingsSchema, type AttentionResponse, type AutomationScriptNotMoved, type GitStatusResponse, type ManagerMessage } from '@open-mercato/cezar-contract';
 import { buildAttentionList, currentTaskPr, managerNeedsYou, phoneBadgeCount } from '../attention/list.ts';
@@ -458,6 +460,7 @@ import {
   isOsOpenableImage,
   listRepoPaths,
   isCommitSha,
+  FILE_CONTENT_CAP,
   readImageAtRev,
   pushCurrentBranch,
   worktreeGitStatus,
@@ -7763,6 +7766,10 @@ export function createAppParts(deps: ServerDeps) {
           });
         }
       }
+      const editableReason =
+        result.content === undefined
+          ? result.tooLarge ? 'too large to edit' : 'binary file'
+          : result.utf8 === true ? undefined : 'not valid UTF-8';
       return c.json({
         type: 'file' as const,
         path: result.path,
@@ -7770,8 +7777,52 @@ export function createAppParts(deps: ServerDeps) {
         binary: result.binary,
         tooLarge: result.tooLarge,
         ...(result.content !== undefined ? { content: result.content } : {}),
+        // Editing (#530): the version token of the BYTES, and whether a save would be accepted.
+        ...(result.hash !== undefined ? { hash: result.hash } : {}),
+        editable: result.content !== undefined && result.utf8 === true,
+        ...(editableReason !== undefined ? { editableReason } : {}),
       });
     })
+
+    // Worktree-file editing (#530, spec 2026-07-20-worktree-file-editing): overwrite one existing
+    // text file. A local-machine capability like the agent-config PUT — writing into a checkout an
+    // agent executes is code execution on a hosted cockpit — re-derived per request, and the global
+    // request-origin guard (#426) covers its Origin/Host. Containment lives in `writeWorktreeFile`.
+    .put(
+      '/runs/:id/files',
+      bodyLimit({ maxSize: FILE_CONTENT_CAP * 6 + 64 * 1024, onError: (c) => c.json({ error: 'request body too large to edit' }, 413) }),
+      queryZodValidator(z.object({ path: z.string().min(1) })),
+      jsonZodValidator(putRunFileBodySchema),
+      async (c) => {
+        const { store } = c.get('project');
+        const run = store.getRun(c.req.param('id'));
+        if (!run) return c.json({ error: 'not found' }, 404);
+        if (!capabilities().fileEdit) {
+          return c.json(
+            {
+              error: process.env.CEZ_NO_FILE_EDIT === '1'
+                ? 'file editing is disabled (CEZ_NO_FILE_EDIT)'
+                : 'file editing is disabled — this cockpit runs in hosted mode (CEZ_REMOTE)',
+            },
+            409,
+          );
+        }
+        const worktree = worktreeOf(run);
+        if (!worktree || run.worktree === false) return c.json({ error: NO_WORKTREE }, 409);
+        const { path } = c.req.valid('query');
+        const body = c.req.valid('json');
+        let out;
+        try {
+          out = await writeWorktreeFile(worktree, path, body.content, body.baseHash);
+        } catch (error) {
+          return c.json({ error: error instanceof Error ? error.message : String(error) }, 500);
+        }
+        if (!out.ok) return c.json({ error: out.error }, 409);
+        // Audit only, never content: the event path redacts and replays to every SSE client.
+        store.appendEvent(run.id, { type: 'file-edited', path: out.path, baseHash: out.baseHash, hash: out.hash, size: out.size });
+        return c.json({ path: out.path, size: out.size, hash: out.hash });
+      },
+    )
 
     .post('/runs/:id/git/commit', jsonZodValidator(gitCommitSchema), async (c) => {
       const { store } = c.get('project');

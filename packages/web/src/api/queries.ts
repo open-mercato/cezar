@@ -126,6 +126,7 @@ import {
   sendMessage,
   sendProjectRunMessage,
   putAgentConfigFile,
+  putRunFile,
   retryProviderAuth,
   searchTrackerItems,
   getRepoSync,
@@ -1660,6 +1661,20 @@ export function useRunFile(id: string | undefined, path: string | undefined) {
     queryFn: ({ signal }) => getRunFile(id as string, path as string, { signal }),
     enabled: Boolean(id) && path !== undefined,
     retry: false,
+  })
+}
+
+/** Save an edited worktree file (#530). Success refreshes that file and the run's diff views. */
+export function useSaveRunFile(id: string) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: ({ path, content, baseHash }: { path: string; content: string; baseHash: string }) =>
+      putRunFile(id, path, { content, baseHash }),
+    onSuccess: (_result, { path }) => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.runs.file(id, path) })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.runs.changes(id) })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.runs.gitStatus(id) })
+    },
   })
 }
 

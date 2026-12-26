@@ -17,7 +17,7 @@ function health(trial: boolean): HealthResponse {
     forge: null,
     projects: [],
     bootProject: 'acme-widget',
-    capabilities: { localHandoff: true, terminal: false, designMode: false, followups: true, phonePairing: false, singleProject: true, automations: false, webhooks: false, dispatch: false, trial },
+    capabilities: { localHandoff: true, terminal: false, designMode: false, followups: true, phonePairing: false, singleProject: true, automations: false, webhooks: false, dispatch: false, fileEdit: false, trial },
   } as unknown as HealthResponse
 }
 

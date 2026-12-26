@@ -177,6 +177,9 @@ import type {
   SetTelemetryConsentInput,
   TelemetryConsentPayload,
   WorktreeEntry,
+  RepoFileEntry,
+  PutRunFileBody,
+  PutRunFileResponse,
   SaveWorkflowInput,
   SaveWorkflowResponse,
   SaveWorkflowGraphInput,
@@ -1028,7 +1031,7 @@ export async function getRepoTree(opts?: ReadOptions): Promise<RepoTree> {
 /** One repository file for the Files sub-tab's viewer. Only a path the index lists is served —
  *  an ignored untracked `.env` 409s with the server's own wording, which is why this route is
  *  safe to point at the real checkout. Always the `file` member: every indexed path is a file. */
-export async function getRepoFile(path: string, opts?: ReadOptions): Promise<WorktreeEntry> {
+export async function getRepoFile(path: string, opts?: ReadOptions): Promise<RepoFileEntry | Extract<WorktreeEntry, { type: 'dir' }>> {
   return unwrap(
     await cez.api.v1.p[':projectId'].repo.files.$get(
       { param: { projectId: queryScope() }, query: { path } },
@@ -1536,6 +1539,19 @@ export async function getRunFile(id: string, path: string, opts?: ReadOptions): 
       { param: { projectId: queryScope(), id: encodeURIComponent(id) }, query: { path } },
       init(opts),
     ),
+    '/runs/:id/files',
+  )
+}
+
+/** Overwrite one worktree file (#530). 409 (ApiError) when the file changed since `baseHash`,
+ *  editing is off on this cockpit, or the target cannot be edited — the server's own words. */
+export async function putRunFile(id: string, path: string, body: PutRunFileBody): Promise<PutRunFileResponse> {
+  return unwrap(
+    await cez.api.v1.p[':projectId'].runs[':id'].files.$put({
+      param: { projectId: queryScope(), id: encodeURIComponent(id) },
+      query: { path },
+      json: body,
+    }),
     '/runs/:id/files',
   )
 }

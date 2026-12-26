@@ -93,6 +93,12 @@ export const capabilitiesSchema = z.object({
    */
   dispatch: z.boolean(),
   /**
+   * `true` means a task's worktree files may be edited from the Files tab (spec
+   * `2026-07-20-worktree-file-editing`, #530): the same local-machine predicate as `localHandoff`,
+   * and `CEZ_NO_FILE_EDIT=1` turns it off. The `PUT /runs/:id/files` route re-checks it.
+   */
+  fileEdit: z.boolean(),
+  /**
    * `false` means `CEZ_HIDE_TOKEN_METRICS=1` asks the browser to omit token counts and monetary
    * cost (#481). The telemetry itself still rides in run/event payloads — this is presentation
    * only.

@@ -189,22 +189,53 @@ export type WorktreeDirEntry = z.infer<typeof worktreeDirEntrySchema>;
  * it the property widened to `string` during Hono's route-type inference and the route lost the
  * discriminant, so a consumer narrowing on `entry.type === 'dir'` was left with `never`.
  */
+export const repoFileEntrySchema = z.object({
+  type: z.literal('file'),
+  path: z.string(),
+  size: z.number(),
+  binary: z.boolean(),
+  tooLarge: z.boolean(),
+  content: z.string().optional(),
+});
+export type RepoFileEntry = z.infer<typeof repoFileEntrySchema>;
+
+/**
+ * A run's worktree file adds the editing fields (spec 2026-07-20-worktree-file-editing, #530),
+ * which `/repo/files` — the user's real checkout, read-only — never sends: `hash` is the sha-256 of
+ * the file's BYTES (the `baseHash` a save must echo; absent when `binary` or `tooLarge`),
+ * `editable` says whether a save would be accepted, `editableReason` why not.
+ */
+export const runFileEntrySchema = repoFileEntrySchema.extend({
+  hash: z.string().optional(),
+  editable: z.boolean(),
+  editableReason: z.string().optional(),
+});
+
 export const worktreeEntrySchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('dir'),
     path: z.string(),
     entries: z.array(worktreeDirEntrySchema),
   }),
-  z.object({
-    type: z.literal('file'),
-    path: z.string(),
-    size: z.number(),
-    binary: z.boolean(),
-    tooLarge: z.boolean(),
-    content: z.string().optional(),
-  }),
+  runFileEntrySchema,
 ]);
 export type WorktreeEntry = z.infer<typeof worktreeEntrySchema>;
+
+/** `PUT /api/v1/runs/:id/files?path=` — overwrite one existing text file in the run's worktree. */
+export const putRunFileBodySchema = z.object({
+  content: z.string(),
+  /** The `hash` the editor was seeded from; a mismatch is a 409 (stale base). Required. */
+  baseHash: z.string().min(1),
+});
+export type PutRunFileBody = z.infer<typeof putRunFileBodySchema>;
+
+/** The new version token, so the editor keeps going without a refetch. */
+export const putRunFileResponseSchema = z.object({
+  path: z.string(),
+  size: z.number(),
+  hash: z.string(),
+});
+export type PutRunFileResponse = z.infer<typeof putRunFileResponseSchema>;
 
 /**
  * `GET /api/v1/p/:projectId/repo/tree` — the project repository's whole path index in one bounded
