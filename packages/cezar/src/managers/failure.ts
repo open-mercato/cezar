@@ -17,7 +17,7 @@ export type ManagerFailureKind =
 
 const NETWORK_RE = /\b(?:ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENETUNREACH)\b|can'?t reach the api|fetch failed|socket hang up|network (?:error|is unreachable)/i;
 /** A transcript the CLI cannot reopen, or one another process holds. */
-const SESSION_RE = /no conversation found|session (?:id )?(?:\S+ )?(?:is )?(?:already )?(?:in use|locked)|session not found/i;
+const SESSION_RE = /no conversation found|\bconversation\s+"[^"]+"\s+not found\b|session (?:id )?(?:\S+ )?(?:is )?(?:already )?(?:in use|locked)|session not found/i;
 const MISSING_CLI_RE = /\bspawn \S+ ENOENT\b|command not found|is not installed|not found on PATH/i;
 /** The bare exit line a CLI leaves when it printed its reason elsewhere (or nowhere). */
 const EXIT_LINE_RE = /^\S+ CLI exited with code -?\d+(?: \([^)]*\))?(?:\s+—\s+)?/;
