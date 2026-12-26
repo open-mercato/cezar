@@ -20,6 +20,7 @@ describe('check step reuse', () => {
     repoRoot = mkdtempSync(join(tmpdir(), 'cez-check-reuse-'));
     git(repoRoot, 'init', '-q');
     writeFileSync(join(repoRoot, 'a.txt'), 'one\n');
+    writeFileSync(join(repoRoot, '.gitignore'), '.runs\n.ai\nlock.json\nver\n');
     git(repoRoot, 'add', '-A');
     git(repoRoot, 'commit', '-qm', 'init');
     store = RunStore.open(join(repoRoot, '.ai/cezar'));
@@ -64,9 +65,6 @@ describe('check step reuse', () => {
     const { check } = harness();
     const reuse = { reuse: {} };
     // The check writes outside the tree (`.runs` is ignored), so the pre-run tree is stable.
-    writeFileSync(join(repoRoot, '.gitignore'), '.runs\n');
-    git(repoRoot, 'add', '-A');
-    git(repoRoot, 'commit', '-qm', 'ignore');
     const first = await check(reuse);
     const second = await check(reuse);
     expect(first.ok && second.ok).toBe(true);
@@ -79,9 +77,6 @@ describe('check step reuse', () => {
   }, 30_000);
 
   it('re-runs when a file changes, including an untracked one', async () => {
-    writeFileSync(join(repoRoot, '.gitignore'), '.runs\n');
-    git(repoRoot, 'add', '-A');
-    git(repoRoot, 'commit', '-qm', 'ignore');
     const { check } = harness();
     const reuse = { reuse: {} };
     await check(reuse);
@@ -96,9 +91,6 @@ describe('check step reuse', () => {
   }, 30_000);
 
   it('re-runs when the command changes', async () => {
-    writeFileSync(join(repoRoot, '.gitignore'), '.runs\n');
-    git(repoRoot, 'add', '-A');
-    git(repoRoot, 'commit', '-qm', 'ignore');
     const { check } = harness();
     await check({ reuse: {} });
     await check({ reuse: {}, command: `echo y >> ${runs()}` });
@@ -106,9 +98,6 @@ describe('check step reuse', () => {
   }, 30_000);
 
   it('never reuses a failure', async () => {
-    writeFileSync(join(repoRoot, '.gitignore'), '.runs\n');
-    git(repoRoot, 'add', '-A');
-    git(repoRoot, 'commit', '-qm', 'ignore');
     const { check } = harness();
     const command = `echo x >> ${runs()}; exit 1`;
     expect((await check({ reuse: {}, command })).ok).toBe(false);
@@ -117,9 +106,6 @@ describe('check step reuse', () => {
   }, 30_000);
 
   it('re-runs when a declared input or fingerprint changes, and when one cannot be read', async () => {
-    writeFileSync(join(repoRoot, '.gitignore'), '.runs\nlock.json\nver\n');
-    git(repoRoot, 'add', '-A');
-    git(repoRoot, 'commit', '-qm', 'ignore');
     writeFileSync(join(repoRoot, 'lock.json'), '1');
     writeFileSync(join(repoRoot, 'ver'), 'v1');
     const { check } = harness();
