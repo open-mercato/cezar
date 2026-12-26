@@ -480,12 +480,13 @@ function warnPartialDu(root: string, stderr: string): void {
  * Size of `path` in bytes via `du -k -d 1` — ONE scan that also reports each direct child
  * through `onChild`, so the worktrees folder's single `du` sizes every worktree in it (the panel
  * once ran one `du` per worktree, and the guard a second full scan). `null` when `du` is missing
- * (all of Windows), is killed or exceeds `DU_TIMEOUT_MS`. Never throws.
+ * (all of Windows), is killed or exceeds `DU_TIMEOUT_MS` (then SIGKILLed: a wedged `du` may
+ * ignore SIGTERM). `timeoutMs` is a test seam. Never throws.
  */
-export function folderSizeBytes(path: string, onChild?: (child: string, bytes: number) => void): Promise<number | null> {
+export function folderSizeBytes(path: string, onChild?: (child: string, bytes: number) => void, timeoutMs = DU_TIMEOUT_MS): Promise<number | null> {
   return new Promise((resolve) => {
     const root = path.replace(/\/+$/, '');
-    const child = execFile('du', ['-k', '-d', '1', root], { encoding: 'utf8', env: stripInheritedEndpointEnv(), timeout: DU_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024 }, (err, stdout, stderr) => {
+    const child = execFile('du', ['-k', '-d', '1', root], { encoding: 'utf8', env: stripInheritedEndpointEnv(), timeout: timeoutMs, killSignal: 'SIGKILL', maxBuffer: 16 * 1024 * 1024 }, (err, stdout, stderr) => {
       // `du` exits 1 when one entry is unreadable or vanishes mid-scan, yet prints every other size:
       // keep those. Only a missing `du` (ENOENT), a timeout/kill or a buffer overflow is unknown.
       const failed = err && (typeof err.code !== 'number' || err.killed || err.signal);

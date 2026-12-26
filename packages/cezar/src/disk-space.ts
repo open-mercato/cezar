@@ -211,45 +211,95 @@ type Sizer = (path: string, onChild?: (child: string, bytes: number) => void) =>
 const sizeCache = new Map<string, { at: number; bytes: number | null; sizer?: Sizer; tookMs?: number }>();
 /** In-flight `du` per dir and per sizer: deduplicates overlapping requests for the same scan. */
 const sizeInFlight = new Map<string, Map<Sizer, Promise<number | null>>>();
-/** Process-wide single-concurrency queue: at most one `du` runs at a time across all directories. */
+/** Process-wide single-concurrency queue: at most one background `du` runs at a time across all
+ *  directories. The disk guard's awaited scan skips it (`priority`), so a low-disk reclaim waits
+ *  only for its own scan, never behind every other project's. */
 let sizeActive = false;
 const sizeWaiters: Array<() => void> = [];
 let sizeQueueEpoch = 0;
+/** Starts a queued scan now, outside the queue (a priority caller found it still waiting). */
+const sizePromote = new Map<Promise<number | null>, () => void>();
+/** A slot is freed this long after its scan started even if the sizer never settles: `du` is killed
+ *  at `DU_TIMEOUT_MS` (git-worktree.ts, 2 min), but one stuck in uninterruptible I/O ignores signals. */
+export const DIR_SIZE_SLOT_DEADLINE_MS = 2 * 60_000 + 30_000;
 
-function runQueuedDirSize(epoch: number, run: () => Promise<number | null>): Promise<number | null> {
-  const execute = (): Promise<number | null> => {
-    if (epoch !== sizeQueueEpoch) return Promise.resolve(null);
-    sizeActive = true;
-    return run().finally(() => {
-      if (epoch !== sizeQueueEpoch) return;
-      sizeActive = false;
-      const next = sizeWaiters.shift();
-      if (next) next();
+function runQueuedDirSize(epoch: number, run: () => Promise<number | null>, priority: boolean): Promise<number | null> {
+  let started = false;
+  let settle!: (bytes: number | null) => void;
+  const result = new Promise<number | null>((resolvePromise) => { settle = resolvePromise; });
+  const start = (inLane: boolean) => {
+    if (started) return;
+    started = true;
+    sizePromote.delete(result);
+    if (epoch !== sizeQueueEpoch) {
+      settle(null);
+      return;
+    }
+    if (inLane) sizeActive = true;
+    let call: Promise<number | null>;
+    try {
+      call = run();
+    } catch {
+      call = Promise.resolve(null);
+    }
+    void call.catch(() => null).then((bytes) => {
+      if (inLane && epoch === sizeQueueEpoch) {
+        sizeActive = false;
+        sizeWaiters.shift()?.();
+      }
+      settle(bytes);
     });
   };
-  if (!sizeActive) return execute();
-  return new Promise<number | null>((resolvePromise) => {
-    sizeWaiters.push(() => {
-      void execute().then(resolvePromise);
+  if (priority) start(false);
+  else if (!sizeActive) start(true);
+  else {
+    const waiter = () => start(true);
+    sizeWaiters.push(waiter);
+    sizePromote.set(result, () => {
+      const at = sizeWaiters.indexOf(waiter);
+      if (at >= 0) sizeWaiters.splice(at, 1);
+      start(false);
     });
-  });
+  }
+  return result;
 }
 
-function refreshDirSize(dir: string, sizer: Sizer): Promise<number | null> {
+/** `call`, or `null` once `ms` passed: frees the slot of a sizer that never settles. */
+function withDeadline(call: Promise<number | null>, ms: number): { call: Promise<number | null>; expired: () => boolean } {
+  let expired = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<null>((resolvePromise) => {
+    timer = setTimeout(() => {
+      expired = true;
+      resolvePromise(null);
+    }, ms);
+    timer.unref?.();
+  });
+  return {
+    call: Promise.race([call.finally(() => clearTimeout(timer)), deadline]),
+    expired: () => expired,
+  };
+}
+
+function refreshDirSize(dir: string, sizer: Sizer, priority = false): Promise<number | null> {
   dir = resolve(dir);
   const runs = sizeInFlight.get(dir) ?? new Map<Sizer, Promise<number | null>>();
   const running = runs.get(sizer);
-  if (running) return running;
+  if (running) {
+    if (priority) sizePromote.get(running)?.();
+    return running;
+  }
   const epoch = sizeQueueEpoch;
   const next = runQueuedDirSize(epoch, () => {
     const started = Date.now();
     const children: Array<{ path: string; bytes: number }> = [];
+    let late = () => false;
     const onChild = (child: string, bytes: number) => {
+      // A scan past its deadline no longer owns the cache.
+      if (epoch !== sizeQueueEpoch || late()) return;
       const resolvedChild = resolve(child);
       children.push({ path: resolvedChild, bytes });
-      if (epoch === sizeQueueEpoch) {
-        sizeCache.set(resolvedChild, { at: Date.now(), bytes, sizer, tookMs: Math.max(0, Date.now() - started) });
-      }
+      sizeCache.set(resolvedChild, { at: Date.now(), bytes, sizer, tookMs: Math.max(0, Date.now() - started) });
     };
     let call: Promise<number | null>;
     try {
@@ -257,8 +307,9 @@ function refreshDirSize(dir: string, sizer: Sizer): Promise<number | null> {
     } catch {
       call = Promise.resolve(null);
     }
-    return call
-      .catch(() => null)
+    const bounded = withDeadline(call.catch(() => null), DIR_SIZE_SLOT_DEADLINE_MS);
+    late = bounded.expired;
+    return bounded.call
       .then((bytes) => {
         if (epoch !== sizeQueueEpoch) return bytes;
         const at = Date.now();
@@ -276,7 +327,7 @@ function refreshDirSize(dir: string, sizer: Sizer): Promise<number | null> {
         runs.delete(sizer);
         if (runs.size === 0 && sizeInFlight.get(dir) === runs) sizeInFlight.delete(dir);
       });
-  });
+  }, priority);
   runs.set(sizer, next);
   sizeInFlight.set(dir, runs);
   return next;
@@ -327,8 +378,9 @@ export function isDirSizePending(dir: string): boolean {
 
 /**
  * For background passes only (the disk guard): the cached size, even stale (refreshed behind),
- * else one awaited, deduped `du` when never measured. A failed `du` stays unknown until its TTL,
- * so a `du` that times out is not restarted on every pass. Never use on a request path.
+ * else one awaited, deduped `du` when never measured — started at once, ahead of the shared queue.
+ * A failed or timed-out `du` stays unknown for the longer of the TTL and ten times its own
+ * duration, so it is not restarted on every pass. Never use on a request path.
  */
 export async function dirSizeForBackground(dir: string, sizer: Sizer): Promise<number | undefined> {
   // No worktrees directory yet is a known size: nothing (the boot pass runs before the first task).
@@ -339,7 +391,7 @@ export async function dirSizeForBackground(dir: string, sizer: Sizer): Promise<n
   const measured = hit !== undefined && (hit.bytes !== null || hit.sizer === sizer);
   const cached = cachedDirSize(dir, sizer);
   if (cached !== undefined || measured) return cached;
-  return (await refreshDirSize(dir, sizer)) ?? undefined;
+  return (await refreshDirSize(dir, sizer, true)) ?? undefined;
 }
 
 /** Correct a cached size after cezar itself removed `bytes` under `dir` — so health and the guard
@@ -372,5 +424,6 @@ export function resetDirSizeCacheForTests(): void {
   shortAfterReclaim.clear();
   sizeActive = false;
   sizeQueueEpoch += 1;
+  sizePromote.clear();
   for (const wake of sizeWaiters.splice(0)) wake();
 }

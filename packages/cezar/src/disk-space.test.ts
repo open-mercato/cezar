@@ -1,6 +1,7 @@
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { DU_TIMEOUT_MS } from './git-worktree.ts';
 import {
   cachedChildSizes,
   cachedDirSize,
@@ -15,6 +16,8 @@ import {
   isLowDiskRefusal,
   setLowDiskReclaimer,
   isDirSizePending,
+  DIR_SIZE_SLOT_DEADLINE_MS,
+  knownDirSize,
   isDiskFullError,
   lowDiskSpaceMessage,
   probeDiskSpace,
@@ -112,36 +115,87 @@ describe('dirSizeForBackground', () => {
     expect(sizer).toHaveBeenCalledTimes(1);
   });
 
-  it('starts exactly one guard du behind an in-flight panel scan when nothing is cached', async () => {
+  it('starts exactly one guard du while the panel\'s run is in flight and nothing is cached', async () => {
     const dir = tmpdir();
-    let finishPanel!: (v: number | null) => void;
-    cachedDirSize(dir, () => new Promise<number | null>((resolve) => { finishPanel = resolve; }));
+    cachedDirSize(dir, () => new Promise<number | null>(() => {}));
     const guard = vi.fn(async () => 4096);
-    const pending = dirSizeForBackground(dir, guard);
-    expect(guard).not.toHaveBeenCalled();
-    finishPanel(null);
-    expect(await pending).toBe(4096);
+    expect(await dirSizeForBackground(dir, guard)).toBe(4096);
     expect(guard).toHaveBeenCalledTimes(1);
   });
 
-  it('serializes behind another sizer\'s in-flight du, and never trusts another sizer\'s failure', async () => {
+  it('never waits behind another sizer\'s queued du, nor trusts its failure', async () => {
     const dir = tmpdir();
-    let finishPanel!: (v: number | null) => void;
-    const panel = vi.fn<(path: string) => Promise<number | null>>(() => new Promise((resolve) => { finishPanel = resolve; }));
+    const panel = vi.fn<(path: string) => Promise<number | null>>(() => new Promise(() => {}));
     const guard = vi.fn(async () => 4096);
     cachedDirSize(dir, panel);
     expect(isDirSizePending(dir)).toBe(true);
-    const pending = dirSizeForBackground(dir, guard);
-    expect(guard).not.toHaveBeenCalled();
-    finishPanel(null);
-    expect(await pending).toBe(4096);
-    expect(guard).toHaveBeenCalledTimes(1);
+    expect(await dirSizeForBackground(dir, guard)).toBe(4096);
 
     resetDirSizeCacheForTests();
     const failedPanel = vi.fn(async () => null);
     cachedDirSize(dir, failedPanel);
     await vi.waitFor(() => expect(isDirSizePending(dir)).toBe(false));
     expect(await dirSizeForBackground(dir, guard)).toBe(4096);
+  });
+
+  it('never waits behind other projects\' queued scans: the guard\'s own scan starts at once', async () => {
+    const dir = tmpdir();
+    const other = vi.fn<(path: string) => Promise<number | null>>(() => new Promise(() => {}));
+    cachedDirSize('/proj-a/wts', other);
+    cachedDirSize('/proj-b/wts', other);
+    expect(other).toHaveBeenCalledTimes(1);
+    const guard = vi.fn(async () => 4096);
+    expect(await dirSizeForBackground(dir, guard)).toBe(4096);
+    expect(other).toHaveBeenCalledTimes(1); // the queue itself is untouched
+  });
+
+  it('promotes its own scan when the same sizer already queued it behind another project', async () => {
+    const dir = tmpdir();
+    const sizer = vi.fn((path: string) => (path === dir ? Promise.resolve(2048) : new Promise<number | null>(() => {})));
+    cachedDirSize('/proj-a/wts', sizer);
+    cachedDirSize(dir, sizer); // queued behind /proj-a
+    expect(sizer).toHaveBeenCalledTimes(1);
+    expect(await dirSizeForBackground(dir, sizer)).toBe(2048);
+    expect(sizer).toHaveBeenCalledTimes(2);
+  });
+
+  it('frees the slot and answers null when a sizer never settles (a du stuck in I/O)', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const stuck = vi.fn(() => new Promise<number | null>(() => {}));
+      const next = vi.fn(async () => 512);
+      cachedDirSize('/stuck', stuck);
+      cachedDirSize('/after', next);
+      expect(next).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(DIR_SIZE_SLOT_DEADLINE_MS - 1);
+      expect(next).not.toHaveBeenCalled();
+      expect(isDirSizePending('/stuck')).toBe(true);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(isDirSizePending('/stuck')).toBe(false);
+      expect(next).toHaveBeenCalledTimes(1);
+      await vi.waitFor(() => expect(cachedDirSize('/after', next)).toBe(512));
+      expect(knownDirSize('/stuck')).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the slot free when a sizer throws synchronously', async () => {
+    const throws = vi.fn(() => {
+      throw new Error('spawn failed');
+    });
+    const next = vi.fn(async () => 256);
+    cachedDirSize('/throws', throws as unknown as (path: string) => Promise<number | null>);
+    cachedDirSize('/after-throw', next);
+    await vi.waitFor(() => expect(cachedDirSize('/after-throw', next)).toBe(256));
+    expect(isDirSizePending('/throws')).toBe(false);
+    const later = vi.fn(async () => 128);
+    cachedDirSize('/later', later);
+    expect(later).toHaveBeenCalledTimes(1); // nothing active: starts at once
+  });
+
+  it('lets a slot deadline exceed du\'s own kill timeout', () => {
+    expect(DIR_SIZE_SLOT_DEADLINE_MS).toBeGreaterThan(DU_TIMEOUT_MS);
   });
 
   it('runs at most one du at a time across different directories and deduplicates queued scans', async () => {
