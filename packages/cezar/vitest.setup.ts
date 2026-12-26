@@ -117,6 +117,9 @@ const pinAutonameOff = (): void => {
 beforeEach(pinAutonameOff)
 afterEach(pinAutonameOff)
 
+// Detection tests that want to exercise the probe can opt in with a fake fetch.
+process.env.CEZ_FORGE_PROBE = '0'
+
 // mock-claude's demo pacing was most of the suite's wall clock in CI. A case that needs a
 // turn held open says `mock:pause`/`mock:slow`, which never scale.
 if (process.env.CEZ_MOCK_PACE === undefined) process.env.CEZ_MOCK_PACE = '0'

@@ -47,9 +47,18 @@ export function isConfiguredGitlabHost(host: string, env: NodeJS.ProcessEnv = pr
   return hosts.has(host);
 }
 
+export function forgetGitlabCliHosts(): void {
+  cached = undefined;
+}
+
 /** A project override or git remote can be edited over the API, so neither grants an env token. */
 export function gitlabEnvTokenAllowed(host: string, env: NodeJS.ProcessEnv = process.env): boolean {
   return namedGitlabHost(env) ? host === gitlabEnvHost(env) : host === GITLAB_COM || isConfiguredGitlabHost(host, env);
+}
+
+/** Signing in through the API must not add a recipient for an existing unscoped token. */
+export function gitlabLoginNeedsHostConfirmation(host: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  return GLAB_TOKEN_VARS.some((name) => env[name]) && !namedGitlabHost(env) && !gitlabEnvTokenAllowed(host, env);
 }
 
 export function hostedGitlabHostAllowed(host: string, remoteHost?: string): boolean {

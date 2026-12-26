@@ -4,8 +4,9 @@ import { useEffect, useState } from 'react'
 
 import { forgeHostOf, forgeHostSchema, forgeTerms } from '@open-mercato/cezar-api-client'
 import type { CodeHostCheck, CodeHostResponse, ForgeKind, ForgeSetting, ProjectListEntry } from '@open-mercato/cezar-api-client'
-import { checkCodeHost, getCodeHost } from '@/api/client'
-import { queryKeys, useUpdateProject } from '@/api/queries'
+import { checkCodeHost } from '@/api/client'
+import { useCodeHost } from '@/api/code-host'
+import { queryKeys, useHealth, useUpdateProject } from '@/api/queries'
 import { FORGE_ICONS } from '@/components/icons'
 import { LoadingState } from '@/components/loading-state'
 import { StatusDot } from '@/components/status-dot'
@@ -18,6 +19,7 @@ import { toast } from '@/components/ui/toaster'
 import { writeClipboard } from '@/lib/clipboard'
 import { cn } from '@/lib/utils'
 import { FormRow } from './form-row'
+import { GitlabSignIn } from './gitlab-sign-in'
 
 /**
  * General → Code host: one line that says where this project's issues and code reviews live and how
@@ -31,8 +33,8 @@ const GITHUB = 'github.com'
 const GITLAB = 'gitlab.com'
 const ADDRESS_DEBOUNCE_MS = 500
 
-const VIA = { remote: 'detected from remote', gh: 'detected from gh' } as const
-const VIA_LONG = { remote: 'Detected from the git remote', gh: 'Detected from your gh sign-in' } as const
+const VIA = { remote: 'detected from remote', gh: 'detected from gh', glab: 'detected from glab', server: 'detected from server', choice: 'from your choice for this server' } as const
+const VIA_LONG = { remote: 'Detected from the git remote', gh: 'Detected from your gh sign-in', glab: 'Detected from your glab sign-in', server: 'Detected from the server', choice: 'From your choice for this server' } as const
 
 const nameOf = (kind: ForgeKind) => forgeTerms(kind)?.name ?? kind
 const isHost = (host: string) => forgeHostSchema.safeParse(host).success
@@ -41,7 +43,7 @@ const problemOf = (check: CodeHostCheck | undefined) => (check && !check.ok ? ch
 
 export function CodeHostRow({ project, editable }: { project: ProjectListEntry; editable: boolean }) {
   const [open, setOpen] = useState(false)
-  const query = useQuery({ queryKey: queryKeys.codeHost(), queryFn: ({ signal }) => getCodeHost({ signal }) })
+  const query = useCodeHost()
   const info = query.data
   const setting = info?.setting ?? null
   const kind = setting ? (setting.kind === 'none' ? null : setting.kind) : (info?.detected?.kind ?? null)
@@ -70,7 +72,8 @@ export function CodeHostRow({ project, editable }: { project: ProjectListEntry; 
             <span className="block break-words">
               {!info.remote ? 'This project has no git remote.'
                 : kind ? `${info.remote.path} on ${host}`
-                : setting ? 'Commits, diffs and pushing still work.'
+                : info.question === 'checking' ? `Checking ${info.remote.host}…`
+                : setting || info.detectedNone ? 'Commits, diffs and pushing still work.'
                 : `cezar can’t tell what runs on ${info.remote.host}.`}
             </span>
             {problem ? (
@@ -92,12 +95,12 @@ export function CodeHostRow({ project, editable }: { project: ProjectListEntry; 
           </span>
         ) : (
           <span data-slot="code-host-value" className="text-ui text-muted-foreground">
-            {setting ? 'None · set by you' : 'Not set'}
+            {setting ? 'None · set by you' : info.detectedNone ? 'None · from your choice for this server' : 'Not set'}
           </span>
         )}
         {canChange ? (
           <Button type="button" variant="outline" size="sm" data-action="code-host-change" onClick={() => setOpen(true)}>
-            {problem ? 'Fix' : kind || setting ? 'Change' : 'Choose'}
+            {problem ? 'Fix' : kind || setting || info.detectedNone ? 'Change' : 'Choose'}
           </Button>
         ) : null}
       </FormRow>
@@ -147,7 +150,7 @@ function CodeHostForm({ project, info, current, host: currentHost, onClose }: {
 }) {
   const queryClient = useQueryClient()
   const update = useUpdateProject()
-  const saved: Choice | '' = current ?? (info.setting ? 'none' : '')
+  const saved: Choice | '' = current ?? (info.setting || info.detectedNone ? 'none' : '')
   const remoteHost = info.remote?.host ?? GITLAB
   const [pick, setPick] = useState<Choice | ''>(saved)
   const [editedAddress, setAddress] = useState<string>()
@@ -224,7 +227,7 @@ function CodeHostForm({ project, info, current, host: currentHost, onClose }: {
           {pick === 'gitlab' ? (
             <>
               <p className="text-meta text-muted-foreground">
-                Use this preview to choose your GitLab server and check the sign-in. Open GitLab to read issues and merge requests.
+                Browse issues and merge requests in cezar. Open GitLab to merge or comment.
               </p>
               <HowCezarSignsIn />
             </>
@@ -278,6 +281,7 @@ function SignInCheck({ host, path }: { host: string; path: string | undefined })
     mutationFn: () => checkCodeHost({ host, refresh: true }),
     onSuccess: (data) => queryClient.setQueryData<CodeHostCheck>(queryKeys.codeHostCheck(host), data),
   })
+  const localHandoff = useHealth().data?.capabilities.localHandoff === true
   const failure = again.error ?? check.error
   if (check.isPending || again.isPending) {
     return (
@@ -299,6 +303,26 @@ function SignInCheck({ host, path }: { host: string; path: string | undefined })
     )
   }
   const problem = failure ? null : problemOf(result)
+  // A refused environment token has no command: signing in would not replace it.
+  if (problem?.code === 'signed-out' && problem.command && localHandoff) {
+    return (
+      <div data-slot="code-host-check" data-state={problem.code} className="flex flex-col gap-2 text-ui">
+        <p className="flex items-start gap-2">
+          <span className="flex h-5 items-center"><StatusDot tone="pending" /></span>
+          <span className="min-w-0 break-words text-foreground">{problem.text}</span>
+        </p>
+        <GitlabSignIn
+          host={host}
+          onAgain={() => again.mutate()}
+          onDone={() => {
+            again.mutate()
+            void queryClient.invalidateQueries({ queryKey: queryKeys.health })
+            void queryClient.invalidateQueries({ queryKey: queryKeys.githubAll() })
+          }}
+        />
+      </div>
+    )
+  }
   return (
     <div data-slot="code-host-check" data-state={problem?.code ?? 'error'} className="flex flex-col gap-2 text-ui">
       <div className="flex items-start gap-2">

@@ -53,12 +53,13 @@ export function parseChangeUrl(url: string | undefined): { repoUrl: string; numb
 
 /** A code host's address: a server name (`gitlab` alone is one on an internal network), with a port when it has one. Never a path: GitLab under a subpath is not supported. */
 const FORGE_HOST = /^(?=.{1,253}$)[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*(:\d{1,5})?$/;
-export const forgeHostSchema = z.string().regex(FORGE_HOST);
+const withoutDefaultPort = (host: string): string => host.replace(/:443$/, '');
+export const forgeHostSchema = z.string().regex(FORGE_HOST).transform(withoutDefaultPort);
 
 /** The server in whatever was pasted: a full link, an SSH address or a bare host. May still not be a valid host. */
 export function forgeHostOf(input: string): string {
   const bare = input.trim().replace(/^[a-z][a-z0-9+.-]*:\/\//i, '').replace(/^[^@/]*@/, '');
-  return (/^[^/:?#]*(?::\d+(?=$|[/?#]))?/.exec(bare)?.[0] ?? '').toLowerCase();
+  return withoutDefaultPort((/^[^/:?#]*(?::\d+(?=$|[/?#]))?/.exec(bare)?.[0] ?? '').toLowerCase());
 }
 
 /** A project's own code host, kept only when it differs from what cezar detects. `none` = it has no code host. */
@@ -73,9 +74,14 @@ export type ForgeSetting = z.infer<typeof forgeSettingSchema>;
 export const codeHostResponseSchema = z.object({
   /** `null` without a remote cezar can read a server from. `path` keeps every GitLab subgroup. */
   remote: z.object({ host: z.string(), path: z.string() }).nullable(),
-  /** `remote`: the server's name says it. `gh`: this computer's `gh` is set up for that server. */
-  detected: z.object({ kind: forgeKindSchema, host: z.string(), via: z.enum(['remote', 'gh']) }).nullable(),
+  detected: z.object({ kind: forgeKindSchema, host: z.string(), via: z.enum(['remote', 'gh', 'glab', 'server', 'choice']) }).nullable(),
   setting: forgeSettingSchema.nullable(),
+  /** Another project on this server already established that it has no supported code host. */
+  detectedNone: z.literal(true).optional(),
+  /** An unknown server is checked in the background, then can be identified on the project's Now page. */
+  question: z.enum(['checking', 'ask']).optional(),
+  /** The project's remote is eligible for a new check through the guarded POST. */
+  probeNeeded: z.literal(true).optional(),
 });
 export type CodeHostResponse = z.infer<typeof codeHostResponseSchema>;
 
@@ -96,3 +102,22 @@ export const codeHostCheckSchema = z.discriminatedUnion('ok', [
   }),
 ]);
 export type CodeHostCheck = z.infer<typeof codeHostCheckSchema>;
+
+/** `POST /code-host/login`: a one-time code, or with `token` a personal access token `glab` then keeps. */
+export const codeHostLoginInputSchema = z.object({
+  host: forgeHostSchema,
+  token: z.string().trim().min(8).max(512).regex(/^\S+$/).optional(),
+});
+export type CodeHostLoginInput = z.infer<typeof codeHostLoginInputSchema>;
+
+/** `POST/GET/DELETE /code-host/login`: signing `glab` in to one GitLab server from the cockpit. */
+export const codeHostLoginStateSchema = z.discriminatedUnion('status', [
+  z.object({ status: z.literal('idle') }),
+  z.object({ status: z.literal('starting'), host: z.string() }),
+  z.object({ status: z.literal('pending'), host: z.string(), code: z.string(), url: z.string() }),
+  /** This server or `glab` has no one-time codes: create a token at `url` and paste it. */
+  z.object({ status: z.literal('token'), host: z.string(), url: z.string(), error: z.string().optional() }),
+  z.object({ status: z.literal('done'), host: z.string(), login: z.string().optional() }),
+  z.object({ status: z.literal('failed'), host: z.string(), error: z.string() }),
+]);
+export type CodeHostLoginState = z.infer<typeof codeHostLoginStateSchema>;

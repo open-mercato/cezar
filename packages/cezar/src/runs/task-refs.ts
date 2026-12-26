@@ -5,7 +5,7 @@
  * heuristic title and cross-checks the namer's structured output (the regex wins
  * every disagreement).
  */
-import { CHANGE_PATH, ISSUE_PATH } from '@open-mercato/cezar-contract';
+import { CHANGE_PATH, ISSUE_PATH, type ForgeKind } from '@open-mercato/cezar-contract';
 
 export interface TaskRefs {
   prNumber?: number;
@@ -29,6 +29,12 @@ const MAX_URL_RUN = 512;
 const REPO_LINK = String.raw`(?:https?:\/\/)?[\w-]+(?:\.[\w-]+)+(?::\d+)?\/[\w.-]+\/[\w.-]+`;
 const CHANGE_LINK = new RegExp(String.raw`${REPO_LINK}${CHANGE_PATH}(\d+)`, 'i');
 const ISSUE_LINK = new RegExp(String.raw`${REPO_LINK}${ISSUE_PATH}(\d+)`, 'i');
+const MERGE_REQUEST_WORD = /\b(?:merge\s+request|mr)(?:\s+[#!]?\s*|[#!]\s*)(\d+)\b/gi;
+
+/** GitHub's reference extractor and namer must ignore an MR number even when written as MR #12. */
+export function taskReferenceText(task: string, forge?: ForgeKind): string {
+  return forge === 'gitlab' ? task : task.replace(MERGE_REQUEST_WORD, ' ');
+}
 
 /** The URL patterns only span these characters, so no match crosses a run. */
 function urlNumber(text: string, pattern: RegExp): string | undefined {
@@ -41,9 +47,9 @@ function urlNumber(text: string, pattern: RegExp): string | undefined {
 }
 
 /** First match wins per kind, scanning the whole prompt. */
-export function extractTaskRefs(task: string): TaskRefs {
+export function extractTaskRefs(task: string, forge?: ForgeKind): TaskRefs {
   const refs: TaskRefs = {};
-  const text = task ?? '';
+  const text = taskReferenceText(task ?? '', forge);
 
   // 1. Explicit URLs — the strongest signal.
   refs.prNumber = num(urlNumber(text, CHANGE_LINK));
@@ -51,10 +57,11 @@ export function extractTaskRefs(task: string): TaskRefs {
 
   // 2. Worded references — covers the GitHub-tab templates verbatim
   //    ("Address GitHub pull request #N", "Fix GitHub issue #N") and free text
-  //    ("pr 437", "PR#437", "review pull request 437", "issue #12").
+  //    ("pr 437", "PR#437", "review pull request 437", "issue #12"), plus GitLab's
+  //    "Address GitLab merge request !N" / "MR !N", whose URLs the link patterns do not read.
   if (refs.prNumber === undefined) {
-    const pr = /\b(?:pull\s+request|pr)\s*(?:#\s*)?(\d+)/i.exec(text);
-    if (pr) refs.prNumber = num(pr[1]);
+    const pr = /\b(?:pull\s+request|pr)\s*(?:#\s*)?(\d+)|\b(?:merge\s+request|mr)(?:\s+[#!]?\s*|[#!]\s*)(\d+)\b/i.exec(text);
+    if (pr) refs.prNumber = num(pr[1] ?? pr[2]);
   }
   if (refs.issueNumber === undefined) {
     const issue = /\bissue\s*(?:#\s*)?(\d+)/i.exec(text);

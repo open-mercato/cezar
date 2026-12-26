@@ -198,14 +198,19 @@ describe('workspace projects', () => {
       expect(entry).toMatchObject({ status: 'ok', forge: 'github' });
     });
 
-    it('omits forge for a non-github remote and for a remote-less repo', async () => {
+    it('classifies gitlab.com and omits the forge for unrecognised and remote-less repos', async () => {
       const gitlab = makeRepo('lab');
       execFileSync('git', ['remote', 'add', 'origin', 'git@gitlab.com:acme/lab.git'], { cwd: gitlab });
+      const unknown = makeRepo('unknown');
+      execFileSync('git', ['remote', 'add', 'origin', 'git@forge-other.example.test:acme/unknown.git'], { cwd: unknown });
       const bare = makeRepo('loner');
       await registerProject(gitlab);
+      await registerProject(unknown);
       await registerProject(bare);
       const entries = await listProjects();
-      expect(entries.every((entry) => entry.forge === undefined)).toBe(true);
+      expect(entries.find((entry) => entry.id === 'lab')?.forge).toBe('gitlab');
+      expect(entries.find((entry) => entry.id === 'unknown')?.forge).toBeUndefined();
+      expect(entries.find((entry) => entry.id === 'loner')?.forge).toBeUndefined();
     });
 
     it('reports a deleted root as missing (after the probe TTL cache is cleared)', async () => {

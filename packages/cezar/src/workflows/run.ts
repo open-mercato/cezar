@@ -1,4 +1,4 @@
-import type { ApiKeyAccountState, QueueWaitReason, StepToolPolicy, SwitchRunAgentInput } from '@open-mercato/cezar-contract';
+import type { ApiKeyAccountState, ForgeKind, QueueWaitReason, StepToolPolicy, SwitchRunAgentInput } from '@open-mercato/cezar-contract';
 import { readOnlyEnv } from '../core/read-only-env.ts';
 import { runToken } from '../core/run-token.ts';
 import { untrustedCheckEnv } from './untrusted-check-env.ts';
@@ -2672,9 +2672,10 @@ export class RunManager {
       // A pull-request head is verified in its own worktree, never in the user's checkout.
       ...(input.forkRef && input.worktree === false ? { worktree: undefined } : {}),
     };
+    const forge = forgeTasks(this.repoRoot).kind;
     const run = this.store.createRun({
       id: input.scheduledLaunch?.id,
-      title: makeRunTitle(input.task, workflow, input.images?.length) + (group ? ` (${group.variant})` : ''),
+      title: makeRunTitle(input.task, workflow, input.images?.length, forge) + (group ? ` (${group.variant})` : ''),
       workflow: workflow.name,
       task: input.task,
       model: effectiveInput.model,
@@ -2775,7 +2776,7 @@ export class RunManager {
     // Step-0 reference extraction (task auto-naming spec): the regex layer's
     // numbers persist immediately; the namer may add the kind it verified later.
     const skillHint = workflow.steps.find((s) => stepKind(s) === 'agent' && s.skill)?.skill?.trim();
-    const refs = refineTaskRefs(extractTaskRefs(input.task), skillHint);
+    const refs = refineTaskRefs(extractTaskRefs(input.task, forge), skillHint);
     if (refs.prNumber !== undefined || refs.issueNumber !== undefined) {
       this.store.updateRun(run.id, {
         ...(refs.prNumber !== undefined ? { prNumber: refs.prNumber } : {}),
@@ -7028,13 +7029,14 @@ export class RunManager {
     if (!run) return false;
     const workflow = this.pendingJobs.get(runId)?.workflow;
     const skillHint = workflow?.steps.find((s) => stepKind(s) === 'agent' && s.skill)?.skill?.trim();
-    const refs = refineTaskRefs(extractTaskRefs(task), skillHint);
+    const forge = forgeTasks(this.repoRoot).kind;
+    const refs = refineTaskRefs(extractTaskRefs(task, forge), skillHint);
     // Hand-edited titles always win (#389): `user` beats the heuristic, and a
     // `marker` title the agent declared beats it too.
     const keepTitle = run.titleOrigin === 'user' || run.titleOrigin === 'marker';
     this.store.updateRun(runId, {
       task,
-      ...(keepTitle || !workflow ? {} : { title: makeRunTitle(task, workflow) }),
+      ...(keepTitle || !workflow ? {} : { title: makeRunTitle(task, workflow, undefined, forge) }),
       ...(refs.prNumber !== undefined ? { prNumber: refs.prNumber } : {}),
       ...(refs.issueNumber !== undefined ? { issueNumber: refs.issueNumber } : {}),
     });
@@ -11744,7 +11746,7 @@ export class RunManager {
         const profile = await this.agentEnvForStep(runId, runner, { namingOnly: true });
         execution = { runner, env: profile.env, onUsageWindows: profile.onUsageWindows, ...(profile.planUsageAccount ? { planUsageAccount: profile.planUsageAccount } : {}) };
       }
-      const result = await generateRunName(this.repoRoot, { task, skillName, skillDescription, ...live, nameBranch: !live }, execution,
+      const result = await generateRunName(this.repoRoot, { task, forge: forgeTasks(this.repoRoot).kind, skillName, skillDescription, ...live, nameBranch: !live }, execution,
         (reason) => this.store.appendEvent(runId, { type: 'note', message: `model naming unavailable — ${reason}` }));
       if (!result) return undefined;
       const run = this.store.getRun(runId);
@@ -13743,13 +13745,13 @@ function applyTemplate(template: string, task: string): string {
  * when no model is available (#432, spec 2026-07-17-task-auto-naming). When
  * the task references a PR/issue, the number leads: `469: /om-auto-review-pr`.
  */
-export function makeRunTitle(task: string, workflow: WorkflowDef, attachmentCount = 0): string {
+export function makeRunTitle(task: string, workflow: WorkflowDef, attachmentCount = 0, forge?: ForgeKind): string {
   const firstLine = task.trim().split('\n')[0] ?? '';
   const skill = workflow.steps.find((step) => stepKind(step) === 'agent' && step.skill)?.skill?.trim();
   const contextual = skill && !firstLine.startsWith(`/${skill}`)
     ? `/${skill}${firstLine ? ` ${firstLine}` : ''}`
     : firstLine;
-  const refNumber = titleRefNumber(refineTaskRefs(extractTaskRefs(task), skill));
+  const refNumber = titleRefNumber(refineTaskRefs(extractTaskRefs(task, forge), skill));
   // `469` or `/om-auto-review-pr 469` reads as `469: /om-auto-review-pr` — the
   // number leads so it survives the tasks table's narrow truncation.
   const skillArg = skill && contextual.startsWith(`/${skill}`) ? contextual.slice(skill.length + 1).trim() : null;

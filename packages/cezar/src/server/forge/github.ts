@@ -65,6 +65,7 @@ import type {
   ForgeTimelineEventKind,
   ForgeReads,
 } from './types.ts';
+import { boundPrDiff, PR_DIFF_FILE_CAP } from './pr-diff.ts';
 import { ForgePrNotFoundError } from './types.ts';
 
 /**
@@ -76,9 +77,7 @@ import { ForgePrNotFoundError } from './types.ts';
 
 const exec = promisify(execFile);
 
-export const GH_PR_DIFF_FILE_CAP = 300;
-export const GH_PR_PATCH_CAP = 512 * 1024;
-export const GH_PR_DIFF_JSON_CAP = 4 * 1024 * 1024;
+export const GH_PR_DIFF_FILE_CAP = PR_DIFF_FILE_CAP;
 
 const ghPrFileSchema = z.object({
   filename: z.string().min(1),
@@ -125,55 +124,16 @@ export async function fetchGithubPrDiff(
         gh(repoRoot, ['api', `repos/{owner}/{repo}/pulls/${number}/files?per_page=100&page=${page}`], 30_000),
       ),
     );
-    const limited = rows.slice(0, GH_PR_DIFF_FILE_CAP);
-    // A full third page may have a successor. Without fetching a 301st file, conservatively call
-    // the response partial rather than claiming completeness we cannot prove.
-    let responseTruncated = rows.length >= GH_PR_DIFF_FILE_CAP;
-    const reasons: string[] = responseTruncated ? [`Only the first ${GH_PR_DIFF_FILE_CAP} files are shown.`] : [];
-    const files = limited.map((row) => {
-      let patch = row.patch;
-      let truncated = false;
-      let patchUnavailableReason: 'binary' | 'too-large' | 'not-provided' | undefined;
-      if (patch !== undefined && Buffer.byteLength(patch, 'utf8') > GH_PR_PATCH_CAP) {
-        patch = undefined;
-        truncated = true;
-        patchUnavailableReason = 'too-large';
-        responseTruncated = true;
-      } else if (patch === undefined) {
-        patchUnavailableReason = row.additions === 0 && row.deletions === 0 ? 'binary' : 'not-provided';
-      }
-      return {
-        path: row.filename,
-        ...(row.previous_filename ? { previousPath: row.previous_filename } : {}),
-        status: row.status,
-        additions: row.additions,
-        deletions: row.deletions,
-        ...(patch !== undefined ? { patch } : {}),
-        ...(patchUnavailableReason ? { patchUnavailableReason } : {}),
-        ...(truncated ? { truncated: true } : {}),
-      };
-    });
-    let kept = files;
-    while (
-      kept.length > 0 &&
-      Buffer.byteLength(JSON.stringify({ available: true, number, headSha: head, files: kept }), 'utf8') >
-        GH_PR_DIFF_JSON_CAP
-    ) {
-      kept = kept.slice(0, -1);
-      responseTruncated = true;
-    }
-    if (kept.length < files.length) reasons.push('The response size limit omitted some files.');
-    if (files.some((file) => file.truncated)) reasons.push('One or more patches exceeded the per-file limit.');
-    const data: ForgePrDiffResult = {
-      available: true,
-      number,
-      headSha: head,
-      files: kept,
-      additions: rows.reduce((sum, row) => sum + row.additions, 0),
-      deletions: rows.reduce((sum, row) => sum + row.deletions, 0),
-      truncated: responseTruncated,
-      ...(reasons.length ? { reason: reasons.join(' ') } : {}),
-    };
+    const data = boundPrDiff(number, head, rows.map((row) => ({
+      path: row.filename,
+      ...(row.previous_filename ? { previousPath: row.previous_filename } : {}),
+      status: row.status,
+      additions: row.additions,
+      deletions: row.deletions,
+      ...(row.patch !== undefined
+        ? { patch: row.patch }
+        : { patchUnavailableReason: row.additions === 0 && row.deletions === 0 ? 'binary' as const : 'not-provided' as const }),
+    })));
     prDiffCache.set(key, { at: Date.now(), data });
     while (prDiffCache.size > 50) prDiffCache.delete(prDiffCache.keys().next().value!);
     return data;
