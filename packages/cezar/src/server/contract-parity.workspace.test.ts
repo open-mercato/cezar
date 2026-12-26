@@ -146,6 +146,7 @@ describe('src/contract projects/workspace schemas match the routes exactly', () 
   type GithubLoginRead200 = InferResponseType<typeof client.api.v1.github.login.$get, 200>;
   type GithubLoginCancel200 = InferResponseType<typeof client.api.v1.github.login.$delete, 200>;
   type CodeHost200 = InferResponseType<(typeof client.api.v1)['code-host']['$get'], 200>;
+  type CodeHostDetect200 = InferResponseType<(typeof client.api.v1)['code-host']['detect']['$post'], 200>;
   type CodeHostCheck200 = InferResponseType<(typeof client.api.v1)['code-host']['check']['$post'], 200>;
   type CodeHostLoginStart200 = InferResponseType<(typeof client.api.v1)['code-host']['login']['$post'], 200>;
   type CodeHostLoginRead200 = InferResponseType<(typeof client.api.v1)['code-host']['login']['$get'], 200>;
@@ -281,6 +282,7 @@ describe('src/contract projects/workspace schemas match the routes exactly', () 
     // the registry
     Assert<Exact<z.infer<typeof projectsResponseSchema>, Projects200>>,
     Assert<Exact<z.infer<typeof codeHostResponseSchema>, CodeHost200>>,
+    Assert<Exact<z.infer<typeof codeHostResponseSchema>, CodeHostDetect200>>,
     Assert<Exact<z.infer<typeof codeHostCheckSchema>, CodeHostCheck200>>,
     Assert<Exact<z.input<typeof codeHostCheckInputSchema>, CodeHostCheckBody>>,
     Assert<Exact<z.infer<typeof codeHostLoginStateSchema>, CodeHostLoginStart200>>,

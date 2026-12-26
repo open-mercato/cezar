@@ -4,7 +4,8 @@ import { useEffect, useState } from 'react'
 
 import { forgeHostOf, forgeHostSchema, forgeTerms } from '@open-mercato/cezar-api-client'
 import type { CodeHostCheck, CodeHostResponse, ForgeKind, ForgeSetting, ProjectListEntry } from '@open-mercato/cezar-api-client'
-import { checkCodeHost, getCodeHost } from '@/api/client'
+import { checkCodeHost } from '@/api/client'
+import { useCodeHost } from '@/api/code-host'
 import { queryKeys, useHealth, useUpdateProject } from '@/api/queries'
 import { FORGE_ICONS } from '@/components/icons'
 import { LoadingState } from '@/components/loading-state'
@@ -32,8 +33,8 @@ const GITHUB = 'github.com'
 const GITLAB = 'gitlab.com'
 const ADDRESS_DEBOUNCE_MS = 500
 
-const VIA = { remote: 'detected from remote', gh: 'detected from gh' } as const
-const VIA_LONG = { remote: 'Detected from the git remote', gh: 'Detected from your gh sign-in' } as const
+const VIA = { remote: 'detected from remote', gh: 'detected from gh', glab: 'detected from glab', server: 'detected from server', choice: 'from your choice for this server' } as const
+const VIA_LONG = { remote: 'Detected from the git remote', gh: 'Detected from your gh sign-in', glab: 'Detected from your glab sign-in', server: 'Detected from the server', choice: 'From your choice for this server' } as const
 
 const nameOf = (kind: ForgeKind) => forgeTerms(kind)?.name ?? kind
 const isHost = (host: string) => forgeHostSchema.safeParse(host).success
@@ -42,7 +43,7 @@ const problemOf = (check: CodeHostCheck | undefined) => (check && !check.ok ? ch
 
 export function CodeHostRow({ project, editable }: { project: ProjectListEntry; editable: boolean }) {
   const [open, setOpen] = useState(false)
-  const query = useQuery({ queryKey: queryKeys.codeHost(), queryFn: ({ signal }) => getCodeHost({ signal }) })
+  const query = useCodeHost()
   const info = query.data
   const setting = info?.setting ?? null
   const kind = setting ? (setting.kind === 'none' ? null : setting.kind) : (info?.detected?.kind ?? null)
@@ -71,7 +72,8 @@ export function CodeHostRow({ project, editable }: { project: ProjectListEntry; 
             <span className="block break-words">
               {!info.remote ? 'This project has no git remote.'
                 : kind ? `${info.remote.path} on ${host}`
-                : setting ? 'Commits, diffs and pushing still work.'
+                : info.question === 'checking' ? `Checking ${info.remote.host}…`
+                : setting || info.detectedNone ? 'Commits, diffs and pushing still work.'
                 : `cezar can’t tell what runs on ${info.remote.host}.`}
             </span>
             {problem ? (
@@ -93,12 +95,12 @@ export function CodeHostRow({ project, editable }: { project: ProjectListEntry; 
           </span>
         ) : (
           <span data-slot="code-host-value" className="text-ui text-muted-foreground">
-            {setting ? 'None · set by you' : 'Not set'}
+            {setting ? 'None · set by you' : info.detectedNone ? 'None · from your choice for this server' : 'Not set'}
           </span>
         )}
         {canChange ? (
           <Button type="button" variant="outline" size="sm" data-action="code-host-change" onClick={() => setOpen(true)}>
-            {problem ? 'Fix' : kind || setting ? 'Change' : 'Choose'}
+            {problem ? 'Fix' : kind || setting || info.detectedNone ? 'Change' : 'Choose'}
           </Button>
         ) : null}
       </FormRow>
@@ -148,7 +150,7 @@ function CodeHostForm({ project, info, current, host: currentHost, onClose }: {
 }) {
   const queryClient = useQueryClient()
   const update = useUpdateProject()
-  const saved: Choice | '' = current ?? (info.setting ? 'none' : '')
+  const saved: Choice | '' = current ?? (info.setting || info.detectedNone ? 'none' : '')
   const remoteHost = info.remote?.host ?? GITLAB
   const [pick, setPick] = useState<Choice | ''>(saved)
   const [editedAddress, setAddress] = useState<string>()

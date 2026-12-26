@@ -87,6 +87,7 @@ export default defineScenarios({
     { id: 'github', label: 'GitHub project', group: 'GitHub', render: () => <General /> },
     { id: 'github-dialog', label: 'Change opens the dialog', group: 'GitHub', render: () => <General dialog /> },
     { id: 'gitlab', label: 'Signed in', group: 'GitLab', render: () => <General info={gitlab} /> },
+    { id: 'gitlab-detected', label: 'Detected from the server', group: 'GitLab', render: () => <General info={{ ...unknown, detected: { kind: 'gitlab', host: 'git.example.com', via: 'server' } }} /> },
     { id: 'gitlab-dialog', label: 'Signed in, dialog', group: 'GitLab', render: () => <General info={gitlab} dialog /> },
     { id: 'gitlab-missing', label: 'glab missing', group: 'GitLab needs a fix', render: () => <General info={gitlab} check={missing} /> },
     { id: 'gitlab-missing-dialog', label: 'glab missing, dialog', group: 'GitLab needs a fix', render: () => <General info={gitlab} check={missing} dialog /> },

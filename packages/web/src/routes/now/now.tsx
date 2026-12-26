@@ -50,6 +50,7 @@ import {
   type RunningRow,
 } from './now-model'
 import { AttentionRow, type AttentionActions } from './now-attention'
+import { CodeHostQuestion } from './code-host-question'
 import { useNeedsYouActions } from './use-needs-you-actions'
 import { DismissButton, ProbablyDoneGroup, SettledReason, SwipeRow, TriageMenu, useRowMenu, type TriageActions } from './now-triage'
 import {
@@ -101,6 +102,7 @@ export function NowView({
   onRetry,
   firstRun,
   scheduledTasks,
+  codeHostQuestion,
   hasScheduledTasks = false,
   setupPill,
   welcomeBack,
@@ -142,6 +144,7 @@ export function NowView({
   firstRun?: React.ReactNode
   /** The composer's scheduled starts (#1340) — the strip the table shows; the composer lands here. */
   scheduledTasks?: React.ReactNode
+  codeHostQuestion?: React.ReactNode
   /** A scheduled start counts as a task: the first-run hero would say there are none. */
   hasScheduledTasks?: boolean
   /** What is left of setup once tasks exist — this is the landing page, so it lives here. */
@@ -241,6 +244,7 @@ export function NowView({
             </Link>
           </Button>
         </header>
+        {codeHostQuestion}
         {scheduledTasks}
 
         <div className="flex flex-1 flex-col gap-6 p-3 pb-[calc(90px+env(safe-area-inset-bottom))] md:p-6 md:pb-6">
@@ -803,6 +807,7 @@ export function NowRoute() {
         onRetry={onRetry}
         firstRun={<FirstRun gitRepo={repo.data ? repo.data.info !== null : repo.isError ? true : undefined} />}
         scheduledTasks={<ScheduledTasks enabled={scheduledGate} />}
+        codeHostQuestion={here && health.data?.capabilities?.singleProject !== true ? <CodeHostQuestion key={here} projectId={here} /> : null}
         hasScheduledTasks={hasScheduledTasks}
         setupPill={<SetupPill />}
         welcomeBack={<WelcomeBack runs={runs.data ?? NO_RUNS} />}

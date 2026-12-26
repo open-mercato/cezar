@@ -10,7 +10,7 @@ sources:
   - label: "Implementation"
     path: packages/web/src/routes/settings/code-host.tsx
 ---
-Cezar reads a project's code host from its git remote. Set it yourself only when your server's address does not say what runs on it.
+Cezar detects the code host from the git remote, from your local `gh` and `glab` settings, or by asking the server once in the background on a local cockpit. If the answer is unclear, the project's Now page asks what runs on that server. Projects on the same server can reuse your answer.
 
 ## Where to find it
 
@@ -20,7 +20,7 @@ Project settings → General → Code host
 
 1. Select **Change** or **Choose** next to Code host.
 2. Pick GitLab, GitHub Enterprise or None. For your own server, enter its address.
-3. For GitLab, check the sign-in line. If `glab` is missing, Cezar shows the command to install it. If `glab` is signed out, select **Sign in with glab** and enter the one-time code on GitLab. A server that has no one-time codes asks for a personal access token with the `read_api` scope instead. Select **Check again** after you sign in some other way.
+3. For GitLab, check the sign-in line. If `glab` is missing, Cezar shows the command to install it. If `glab` is signed out on a local cockpit, select **Sign in with glab** and enter the one-time code on GitLab. A server that has no one-time codes asks for a personal access token with the `read_api` scope instead. Select **Check again** after you sign in some other way.
 4. Save.
 
 Cezar signs in to GitLab through `glab` on the computer that runs Cezar. For an environment token, set `GITLAB_HOST` to the server that issued it. Without a named host, Cezar uses the token only for gitlab.com or a server already configured in `glab`. To authorize a new server, sign in with `glab` or name it in the host environment. The Code host setting chooses a project’s server.

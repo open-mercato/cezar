@@ -558,12 +558,13 @@ import { pickerScript } from './preview/picker-script.ts';
 import { createSocketHub, type SocketHub, type WsUpgradeVerdict } from './ws.ts';
 import { applyKeepAlive } from './keep-alive.ts';
 import { browseDirectory, isInsideBrowseRoot, isLexicallyInsideBrowseRoot, resolveBrowseRoot } from './fs-browse.ts';
-import { detectCodeHost, dryRunForge, FORGE_REF_STATUS_MAX, forgetForgeListCache, forgetForgeProject, ForgePrNotFoundError, forgeReads, forgeReviews, forgeStatuses, forgeTasks, forgeWebRoot, parseRemote, refNumberFromUrl, resolveForge, type ForgeAvailability } from './forge/index.ts';
+import { detectCodeHost, dryRunForge, FORGE_REF_STATUS_MAX, forgetForgeListCache, forgetForgeProject, ForgePrNotFoundError, forgeReads, forgeReadsForProject, forgeReviews, forgeStatuses, forgeTasks, forgeWebRoot, parseRemote, refNumberFromUrl, resolveForge, type ForgeAvailability } from './forge/index.ts';
 import { forgeSettingOf, githubHostFor, githubOverrideRefusal } from '../workspace/forge-setting.ts';
 import { HOSTED_GITHUB_HOST_REFUSAL, hostedGithubSettingAllowed, withHostedGithub } from '../github-hosts.ts';
+import { forgetForgeCliHosts, forgeHosts } from '../workspace/forge-hosts.ts';
+import { createDryRunGitlabLogin, createGitlabLogin, type GitlabLogin } from './forge/gitlab/login.ts';
 import { checkGitlab, clearGitlabChecks, HOSTED_GITLAB_HOST_REFUSAL } from './forge/gitlab/probe.ts';
 import { gitlabLoginNeedsHostConfirmation, hostedGitlabHostAllowed, hostedGitlabSettingAllowed } from '../gitlab-hosts.ts';
-import { createDryRunGitlabLogin, createGitlabLogin, type GitlabLogin } from './forge/gitlab/login.ts';
 import { clearGitlabReads } from './forge/gitlab/reads.ts';
 import { createGoalRoutineReconciler } from '../managers/goal-routine-reconcile.ts';
 import { onPrClosed, reportPrClosed, reportPrObservation } from './forge/pr-closed.ts';
@@ -1842,6 +1843,7 @@ export function createAppParts(deps: ServerDeps) {
   const gitlabLogin = deps.gitlabLogin ?? (process.env.CEZ_DRY_RUN === '1' ? createDryRunGitlabLogin() : createGitlabLogin({
     // Everything read before was read as nobody, or as someone else.
     onDone: () => {
+      forgetForgeCliHosts();
       clearGitlabChecks();
       clearGitlabReads();
       healthCache = undefined;
@@ -2183,6 +2185,7 @@ export function createAppParts(deps: ServerDeps) {
   const isLocallyDeployed = () => outsideRelayScope(() => !isHostedMode());
   app.use('/api/*', (_c, next) => withHostedGithub(!isLocallyDeployed(), next));
   const projectForgeReads = (root: string) => forgeReads(root, !isLocallyDeployed());
+  const loadProjectForgeReads = (root: string) => forgeReadsForProject(root, !isLocallyDeployed());
   const isLocalReviewTrial = () => trialMode() && process.env.CEZ_DRY_RUN === '1'
     && isLocallyDeployed();
   const isManagerRequest = (c: Context) =>
@@ -4147,7 +4150,7 @@ export function createAppParts(deps: ServerDeps) {
       const parsed = { data: c.req.valid('json') };
       // `default` is the boot alias the cockpit is allowed to use everywhere else.
       const id = raw === 'default' ? await resolveBootProject() : raw;
-      const { maxParallel, tags, forge } = parsed.data;
+      const { maxParallel, tags, forge, rememberForgeFor } = parsed.data;
 
       // Read-first (mirroring DELETE, server.ts:1252-1258): a well-formed but
       // unknown id must 404 WITHOUT rewriting the config — otherwise it would both
@@ -4162,8 +4165,11 @@ export function createAppParts(deps: ServerDeps) {
       }
       if (!known) return c.json({ error: `unknown project: ${id}` }, 404);
       // Choosing what cezar detects anyway is not an override: nothing is stored.
-      const remoteUrl = forge && forge.kind !== 'none' ? (await getRepoInfo(known.root, { allowUnborn: true }))?.remote : undefined;
+      const remoteUrl = forge ? (await getRepoInfo(known.root, { allowUnborn: true }))?.remote : undefined;
       const { remote, detected } = detectCodeHost(remoteUrl);
+      if (rememberForgeFor && rememberForgeFor !== remote?.host) {
+        return c.json({ error: 'The git remote changed. Check the code host again.' }, 409);
+      }
       if (!isLocallyDeployed()) {
         if (forge?.kind === 'gitlab' && !hostedGitlabSettingAllowed(forge.host, remote?.host)) {
           return c.json({ error: HOSTED_GITLAB_HOST_REFUSAL }, 403);
@@ -4214,6 +4220,7 @@ export function createAppParts(deps: ServerDeps) {
       // `PUT /api/workspace/config` fires for a workspace-cap change.
       await deps.semaphore?.refresh();
       if (forge !== undefined) {
+        if (forge && rememberForgeFor) await forgeHosts.remember(rememberForgeFor, forge);
         healthCache = undefined; // health names the boot project's code host
         forgetForgeProject(known.root);
         workspaceEvents.emit('project-updated', { id });
@@ -5047,6 +5054,7 @@ export function createAppParts(deps: ServerDeps) {
     .get('/github/login', (c) => {
       const state = githubLogin.read();
       if (state.status === 'done') {
+        forgetForgeCliHosts();
         forgetForgeListCache();
         clearProjectProbeCache();
         invalidateGithubProbe();
@@ -9197,6 +9205,42 @@ export function createAppParts(deps: ServerDeps) {
       return c.json(result, 200);
     });
 
+  const pendingHostUpdates = new Set<string>();
+  const projectCodeHost = async ({ root, id }: Pick<ProjectContext, 'root' | 'id'>, probe?: { refresh: boolean }) => {
+    const remoteUrl = (await getRepoInfo(root, { allowUnborn: true }))?.remote;
+    const before = detectCodeHost(remoteUrl);
+    if (probe?.refresh) forgetForgeCliHosts();
+    const info = probe?.refresh ? detectCodeHost(remoteUrl) : before;
+    const setting = forgeSettingOf(root) ?? null;
+    if (!info.remote || setting) return { ...info, setting };
+    const { host } = info.remote;
+    const publishDetection = (old: typeof info.detected, updated: typeof info.detected, settled = false): void => {
+      const changed = updated?.kind !== old?.kind || updated?.host !== old?.host;
+      if (changed) {
+        healthCache = undefined;
+        forgetForgeProject(root);
+      }
+      if (changed || settled) workspaceEvents.emit('project-updated', { id });
+    };
+    if (probe?.refresh) publishDetection(before.detected, info.detected);
+    // A hosted client can edit its git remote. Only a local cockpit can probe an unknown server.
+    const canCheckRemote = isLocallyDeployed() && (!info.detected || info.detected.via === 'server');
+    const pending = probe && canCheckRemote ? forgeHosts.check(host, probe.refresh) : undefined;
+    const key = `${id}\0${host}`;
+    if (pending && !pendingHostUpdates.has(key)) {
+      pendingHostUpdates.add(key);
+      void pending.then(() => publishDetection(info.detected, forgeHosts.detect(host), true)).finally(() => pendingHostUpdates.delete(key));
+    }
+    const detectedNone = !info.detected && forgeHosts.isNeither(host);
+    const question = capabilities().singleProject ? undefined : forgeHosts.question(host);
+    const probeNeeded = canCheckRemote && forgeHosts.needsCheck(host);
+    return {
+      ...info, setting,
+      ...(detectedNone ? { detectedNone: true as const } : {}),
+      ...(question ? { question } : {}),
+      ...(probeNeeded ? { probeNeeded: true as const } : {}),
+    };
+  };
   const codeHostLoginBody = (state: CodeHostLoginState): CodeHostLoginState => state;
   // Same rule as `/github/login`: it changes a sign-in on the computer cezar runs on.
   const codeHostLoginRefusal = () =>
@@ -9206,10 +9250,9 @@ export function createAppParts(deps: ServerDeps) {
         ? { error: 'Sign in to GitLab on the machine hosting cezar: run glab auth login there.' }
         : null;
   const codeHostRoutes = new Hono<ProjectApiEnv>()
-    .get('/code-host', async (c) => {
-      const { root } = c.get('project');
-      return c.json({ ...detectCodeHost((await getRepoInfo(root, { allowUnborn: true }))?.remote), setting: forgeSettingOf(root) ?? null });
-    })
+    .get('/code-host', async (c) => c.json(await projectCodeHost(c.get('project'))))
+    .post('/code-host/detect', queryZodValidator(refreshQuery), async (c) =>
+      c.json(await projectCodeHost(c.get('project'), { refresh: c.req.valid('query').refresh === '1' })))
     // A POST, so the origin guard covers it: it runs `glab` against the server the caller names.
     .post('/code-host/check', jsonZodValidator(codeHostCheckInputSchema), async (c) => {
       const { root } = c.get('project');
@@ -9219,6 +9262,7 @@ export function createAppParts(deps: ServerDeps) {
         const { remote } = detectCodeHost((await getRepoInfo(root, { allowUnborn: true }))?.remote);
         if (!hostedGitlabHostAllowed(host, remote?.host)) return c.json({ error: HOSTED_GITLAB_HOST_REFUSAL }, 403);
       }
+      if (refresh && !forgeSettingOf(root)) await projectCodeHost(c.get('project'), { refresh: true });
       return c.json(await checkGitlab({ root, host, refresh, hosted }));
     })
     .post('/code-host/login', jsonZodValidator(codeHostLoginInputSchema), async (c) => {
@@ -9249,7 +9293,7 @@ export function createAppParts(deps: ServerDeps) {
     .post('/github/asset', jsonZodValidator(githubAssetInputSchema), async (c) => {
       c.header('Cache-Control', 'no-store');
       c.header('X-Content-Type-Options', 'nosniff');
-      return c.json(await projectForgeReads(c.get('project').root).asset(c.req.valid('json').url));
+      return c.json(await (await loadProjectForgeReads(c.get('project').root)).asset(c.req.valid('json').url));
     })
     .get(
       '/github',
@@ -9260,7 +9304,7 @@ export function createAppParts(deps: ServerDeps) {
         const { root: repoRoot } = c.get('project');
         const query = c.req.valid('query');
         const limit = Number.parseInt(query.limit ?? '', 10);
-        return c.json(await projectForgeReads(repoRoot).listItems({
+        return c.json(await (await loadProjectForgeReads(repoRoot)).listItems({
           refresh: query.refresh === '1',
           limit: Number.isFinite(limit) ? limit : 50,
           cursors: {
@@ -9281,7 +9325,7 @@ export function createAppParts(deps: ServerDeps) {
       });
       if (!parsed.success) return c.json({ error: 'invalid kind or number' }, 400);
       return c.json(
-        await projectForgeReads(repoRoot).comments(parsed.data.kind, parsed.data.number, { refresh: c.req.valid('query').refresh === '1' }),
+        await (await loadProjectForgeReads(repoRoot)).comments(parsed.data.kind, parsed.data.number, { refresh: c.req.valid('query').refresh === '1' }),
       );
     })
 
@@ -9303,7 +9347,7 @@ export function createAppParts(deps: ServerDeps) {
         if (!Number.isInteger(n) || n <= 0 || String(n) !== part) return c.json({ error: 'invalid prs query' }, 400);
         numbers.push(n);
       }
-      return c.json(await projectForgeReads(repoRoot).prChecks(numbers));
+      return c.json(await (await loadProjectForgeReads(repoRoot)).prChecks(numbers));
     })
 
     // Search across ALL states (#730). Additive sibling of `/github`, which lists the OPEN set
@@ -9324,7 +9368,7 @@ export function createAppParts(deps: ServerDeps) {
       async (c) => {
         const { root: repoRoot } = c.get('project');
         const { kind, q, limit } = c.req.valid('query');
-        return c.json(await projectForgeReads(repoRoot).searchItems(kind, q, { limit }));
+        return c.json(await (await loadProjectForgeReads(repoRoot)).searchItems(kind, q, { limit }));
       },
     )
 
@@ -9345,7 +9389,7 @@ export function createAppParts(deps: ServerDeps) {
         if (parsedPrs.length === 0 && parsedIssues.length === 0) {
           return c.json({ error: 'missing prs or issues query' }, 400);
         }
-        return c.json(await projectForgeReads(repoRoot).refStatuses({ prs: parsedPrs, issues: parsedIssues }));
+        return c.json(await (await loadProjectForgeReads(repoRoot)).refStatuses({ prs: parsedPrs, issues: parsedIssues }));
       },
     )
 
@@ -9427,7 +9471,7 @@ export function createAppParts(deps: ServerDeps) {
         const parsed = { data: c.req.valid('param') };
         try {
           return c.json(
-            await projectForgeReads(repoRoot).prDiff(parsed.data.number, { refresh: c.req.valid('query').refresh === '1' }),
+            await (await loadProjectForgeReads(repoRoot)).prDiff(parsed.data.number, { refresh: c.req.valid('query').refresh === '1' }),
           );
         } catch (err) {
           if (err instanceof ForgePrNotFoundError) return c.json({ error: err.message }, 404);
@@ -10996,7 +11040,7 @@ export function createAppParts(deps: ServerDeps) {
     emit: (event, data) => workspaceEvents.emit(event, data),
     projects: workspaceProjectSources,
     github: {
-      list: (root) => projectForgeReads(root).listItems({ limit: 30 }),
+      list: async (root) => (await loadProjectForgeReads(root)).listItems({ limit: 30 }),
       refStatus: (root, prs, checkedAfter) => projectForgeReads(root).refStatuses({ prs: prs.slice(0, FORGE_REF_STATUS_MAX), issues: [] }, { checkedAfter }),
     },
     workPullRequest: (root, number) => forgeTasks(root).prRoutingInfo(number),

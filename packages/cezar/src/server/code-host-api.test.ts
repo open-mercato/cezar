@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WorkspaceAutomationScheduler, type ProjectAutomationHandle } from '../automations/scheduler.ts';
 import { AutomationStore } from '../automations/store.ts';
 import { workspaceConfigPath } from '../paths.ts';
+import { forgeHosts } from '../workspace/forge-hosts.ts';
 import { RunStore } from '../runs/store.ts';
 import { clearProjectProbeCache, registerProject } from '../workspace/projects.ts';
 import type { RunManager } from '../workflows/run.ts';
@@ -20,7 +21,7 @@ vi.mock('./forge/gitlab/probe.ts', async (importOriginal) => ({
   checkGitlab: vi.fn(async () => ({ ok: true, text: 'Signed in as sam' })),
 }));
 
-const VARS = ['CEZ_HOME', 'CEZ_DRY_RUN', 'CEZ_REMOTE', 'CEZ_SINGLE_PROJECT', 'CEZ_AUTOMATIONS', 'GH_CONFIG_DIR', 'GH_HOST',
+const VARS = ['CEZ_HOME', 'CEZ_DRY_RUN', 'CEZ_FORGE_PROBE', 'CEZ_REMOTE', 'CEZ_SINGLE_PROJECT', 'CEZ_AUTOMATIONS', 'GH_CONFIG_DIR', 'GH_HOST',
   'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN', 'GH_TOKEN', 'GITHUB_TOKEN', 'GLAB_CONFIG_DIR',
   'GLAB_TOKEN', 'GITLAB_TOKEN', 'GITLAB_ACCESS_TOKEN', 'OAUTH_TOKEN', 'GLAB_HOST', 'GITLAB_HOST', 'GITLAB_URI', 'GITLAB_URL', 'GL_HOST'] as const;
 const GITLAB = { kind: 'gitlab', host: 'git.example.com' } as const;
@@ -39,6 +40,7 @@ describe('the Code host routes', () => {
     for (const name of VARS) delete process.env[name];
     process.env.CEZ_HOME = mkdtempSync(join(dir, 'home-'));
     process.env.CEZ_DRY_RUN = '1';
+    process.env.CEZ_FORGE_PROBE = '0';
     process.env.GLAB_CONFIG_DIR = dir;
     process.env.GH_CONFIG_DIR = dir;
     clearProjectProbeCache();
@@ -69,6 +71,78 @@ describe('the Code host routes', () => {
     expect(await read()).toEqual({ ...detected, setting: null });
     expect((await apiRequest(app, `/api/v1/projects/${id}`, json('PATCH', { forge: GITLAB }))).status).toBe(200);
     expect(await read()).toEqual({ ...detected, setting: GITLAB });
+  });
+
+  it('only starts detection from the guarded POST and emits an update when an unknown probe settles', async () => {
+    delete process.env.CEZ_DRY_RUN;
+    process.env.CEZ_FORGE_PROBE = '1';
+    const host = 'probe.example.test';
+    execFileSync('git', ['remote', 'set-url', 'origin', `git@${host}:acme/widget.git`], { cwd: root });
+    const workspaceEvents = new WorkspaceEventBus();
+    const events: unknown[] = [];
+    workspaceEvents.on((event, data) => events.push([event, data]));
+    const app = createApp({ ...deps(), workspaceEvents });
+    let finish!: (response: Response) => void;
+    const pending = new Promise<Response>((resolve) => { finish = resolve; });
+    const fetcher = vi.spyOn(globalThis, 'fetch').mockReturnValue(pending);
+    const foreign = { origin: 'https://other.example.test' };
+    const read = await apiRequest(app, '/api/v1/code-host', { headers: foreign });
+    expect(read.status).toBe(200);
+    expect(await read.json()).toMatchObject({ probeNeeded: true });
+    expect((await apiRequest(app, '/api/v1/code-host/detect', { method: 'POST', headers: foreign })).status).toBe(403);
+    expect(fetcher).not.toHaveBeenCalled();
+
+    const response = await apiRequest(app, '/api/v1/code-host/detect', { method: 'POST' });
+    const checking = await response.json();
+    expect(checking).toMatchObject({ question: 'checking' });
+    expect(checking).not.toHaveProperty('probeNeeded');
+    expect(fetcher).toHaveBeenCalledExactlyOnceWith(`https://${host}/api/v4/version`, expect.any(Object));
+    finish(new Response(null, { status: 404 }));
+    await vi.waitFor(() => expect(events).toContainEqual(['project-updated', { id }]));
+    const after = await apiRequest(app, '/api/v1/code-host');
+    const settled = await after.json();
+    expect(settled).toMatchObject({ question: 'ask' });
+    expect(settled).not.toHaveProperty('probeNeeded');
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses the GitLab read driver for a changed remote and drops an equivalent override', async () => {
+    const app = createApp(deps());
+    execFileSync('git', ['remote', 'set-url', 'origin', 'git@gitlab.com:acme/platform/widget.git'], { cwd: root });
+    const read = async () => (await (await apiRequest(app, '/api/v1/code-host')).json()) as CodeHostResponse;
+    expect(await (await apiRequest(app, '/api/v1/github')).json()).toMatchObject({
+      available: true, prs: expect.arrayContaining([expect.objectContaining({ url: expect.stringContaining('/-/merge_requests/') })]),
+    });
+    expect(await read()).toEqual({
+      remote: { host: 'gitlab.com', path: 'acme/platform/widget' },
+      detected: { kind: 'gitlab', host: 'gitlab.com', via: 'remote' },
+      setting: null,
+    });
+    expect((await apiRequest(app, `/api/v1/projects/${id}`, json('PATCH', { forge: { kind: 'gitlab', host: 'gitlab.com' } }))).status).toBe(200);
+    expect((await read()).setting).toBeNull();
+  });
+
+  it('asks about an unknown remote once and reuses the saved answer for that host', async () => {
+    execFileSync('git', ['remote', 'set-url', 'origin', 'git@unrecognised.example.test:acme/widget.git'], { cwd: root });
+    const app = createApp(deps());
+    const read = async () => (await (await apiRequest(app, '/api/v1/code-host')).json()) as CodeHostResponse;
+    expect((await read()).question).toBe('ask');
+    const answer = { forge: { kind: 'none' }, rememberForgeFor: 'unrecognised.example.test' };
+    expect((await apiRequest(app, `/api/v1/projects/${id}`, json('PATCH', { ...answer, rememberForgeFor: 'previous.example.test' }))).status).toBe(409);
+    expect((await apiRequest(app, `/api/v1/projects/${id}`, json('PATCH', answer))).status).toBe(200);
+    expect(await read()).toMatchObject({ setting: { kind: 'none' } });
+    expect((await read()).question).toBeUndefined();
+    const other = mkdtempSync(join(dir, 'other-'));
+    execFileSync('git', ['init', '-q'], { cwd: other });
+    execFileSync('git', ['remote', 'add', 'origin', 'git@unrecognised.example.test:acme/other.git'], { cwd: other });
+    const otherStore = RunStore.open(join(other, '.ai/cezar'));
+    try {
+      const otherApp = createApp({ ...deps(), repoRoot: other, store: otherStore });
+      const info = await (await apiRequest(otherApp, '/api/v1/code-host')).json() as CodeHostResponse;
+      expect(info).toEqual({ remote: { host: 'unrecognised.example.test', path: 'acme/other' }, detected: null, setting: null, detectedNone: true });
+    } finally {
+      otherStore.flush();
+    }
   });
 
   it('check refuses what is not a server name, and asks nobody', async () => {
@@ -167,6 +241,32 @@ describe('the Code host routes', () => {
     expect(await (await apiRequest(app, '/api/v1/github')).json()).toMatchObject({
       available: false, reason: expect.stringContaining('GH_HOST'),
     });
+  });
+
+  it('does not start anonymous detection from a hosted cockpit', async () => {
+    delete process.env.CEZ_DRY_RUN;
+    process.env.CEZ_FORGE_PROBE = '1';
+    process.env.CEZ_REMOTE = '1';
+    execFileSync('git', ['remote', 'set-url', 'origin', 'https://127.0.0.1:6379/acme/widget.git'], { cwd: root });
+    const check = vi.spyOn(forgeHosts, 'check').mockImplementation(() => undefined);
+    const app = createApp(deps());
+    const state = await apiRequest(app, '/api/v1/code-host');
+    expect(await state.json()).not.toHaveProperty('probeNeeded');
+    expect((await apiRequest(app, '/api/v1/code-host/detect?refresh=1', { method: 'POST' })).status).toBe(200);
+    expect(check).not.toHaveBeenCalled();
+  });
+
+  it('checking a GitLab host discovered by the anonymous probe does not trust its remote for an environment token', async () => {
+    const app = createApp(deps());
+    execFileSync('git', ['remote', 'set-url', 'origin', 'git@git.example.test:acme/widget.git'], { cwd: root });
+    const host = 'git.example.test';
+    const detected = vi.spyOn(forgeHosts, 'detect').mockReturnValue({ kind: 'gitlab', host, via: 'server' });
+    try {
+      expect((await apiRequest(app, '/api/v1/code-host/check', json('POST', { host }))).status).toBe(200);
+      expect(checkGitlab).toHaveBeenLastCalledWith({ root, host, refresh: undefined, hosted: false });
+    } finally {
+      detected.mockRestore();
+    }
   });
 
   it('starts, reads and cancels a GitLab sign-in without opening a browser', async () => {

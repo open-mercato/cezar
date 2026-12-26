@@ -325,7 +325,7 @@ export const queryKeys = {
   get worktrees() {
     return [queryScope(), 'worktrees'] as const
   },
-  codeHost: () => [queryScope(), 'code-host'] as const,
+  codeHost: (projectId = queryScope()) => [projectId, 'code-host'] as const,
   codeHostLogin: (host: string) => [queryScope(), 'code-host-login', host] as const,
   /** Under `codeHost`, so saving a choice also asks the sign-in again. */
   codeHostCheck: (host: string) => [queryScope(), 'code-host', 'check', host] as const,

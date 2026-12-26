@@ -74,9 +74,14 @@ export type ForgeSetting = z.infer<typeof forgeSettingSchema>;
 export const codeHostResponseSchema = z.object({
   /** `null` without a remote cezar can read a server from. `path` keeps every GitLab subgroup. */
   remote: z.object({ host: z.string(), path: z.string() }).nullable(),
-  /** `remote`: the server's name says it. `gh`: this computer's `gh` is set up for that server. */
-  detected: z.object({ kind: forgeKindSchema, host: z.string(), via: z.enum(['remote', 'gh']) }).nullable(),
+  detected: z.object({ kind: forgeKindSchema, host: z.string(), via: z.enum(['remote', 'gh', 'glab', 'server', 'choice']) }).nullable(),
   setting: forgeSettingSchema.nullable(),
+  /** Another project on this server already established that it has no supported code host. */
+  detectedNone: z.literal(true).optional(),
+  /** An unknown server is checked in the background, then can be identified on the project's Now page. */
+  question: z.enum(['checking', 'ask']).optional(),
+  /** The project's remote is eligible for a new check through the guarded POST. */
+  probeNeeded: z.literal(true).optional(),
 });
 export type CodeHostResponse = z.infer<typeof codeHostResponseSchema>;
 

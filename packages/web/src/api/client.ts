@@ -2281,10 +2281,20 @@ export async function openRunInCli(id: string): Promise<OpenInCliResponse> {
 }
 
 /** What the project's git remote says about its code host, and the user's own choice. */
-export async function getCodeHost(opts?: ReadOptions): Promise<CodeHostResponse> {
+export async function getCodeHost(opts?: ReadOptions, projectScope = queryScope()): Promise<CodeHostResponse> {
   return unwrap(
-    await cez.api.v1.p[':projectId']['code-host'].$get({ param: { projectId: queryScope() } }, init(opts)),
+    await cez.api.v1.p[':projectId']['code-host'].$get({ param: { projectId: projectScope } }, init(opts)),
     '/code-host',
+  )
+}
+
+/** Ask the cockpit to check its configured remote, reusing a fresh answer unless requested. */
+export async function detectCodeHost(refresh = false, opts?: ReadOptions, projectScope = queryScope()): Promise<CodeHostResponse> {
+  return unwrap(
+    await cez.api.v1.p[':projectId']['code-host'].detect.$post({
+      param: { projectId: projectScope }, query: refresh ? { refresh: '1' } : {},
+    }, init(opts)),
+    '/code-host/detect',
   )
 }
 
