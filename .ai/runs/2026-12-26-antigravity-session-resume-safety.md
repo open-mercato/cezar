@@ -45,7 +45,7 @@ Prevent backend-minted session runners (such as `antigravity`, `codex`, `opencod
 
 ### Phase 2: Avoid pre-persisting phantom session IDs for backend-minted runners
 
-- [ ] 2.1 Guard fresh sessionId persistence in runAgentStep and runContinuation for backend-minted runners
+- [x] 2.1 Guard fresh sessionId persistence in runAgentStep and runContinuation for backend-minted runners — 5950a8db6
 
 ### Phase 3: Regression tests & full validation
 
