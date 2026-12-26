@@ -1,4 +1,5 @@
 import { agentBackendName, classifyAgentFailure } from '../core/agent-failure-class.ts';
+import { isAntigravityMissingSessionError } from '../core/antigravity-runner.ts';
 
 /**
  * Why a manager turn failed, read from the agent's own error (spec 2026-10-31-managers § Turns).
@@ -59,7 +60,7 @@ export function classifyManagerFailure(cause: string): ManagerFailureKind {
     default:
       break;
   }
-  if (SESSION_RE.test(cause)) return 'session';
+  if (SESSION_RE.test(cause) || isAntigravityMissingSessionError(cause)) return 'session';
   if (MISSING_CLI_RE.test(cause)) return 'missing-cli';
   if (NETWORK_RE.test(cause)) return 'network';
   return 'unknown';
