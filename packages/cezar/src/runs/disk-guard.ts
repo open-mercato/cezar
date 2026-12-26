@@ -138,7 +138,8 @@ export interface DiskGuardDeps {
   size?: (dir: string) => Promise<number | undefined>;
   /** A candidate tree's size as already known (its folder's scan), never starting a `du`: the tree
    *  is about to be removed, and a stale entry used to spawn one `du` per candidate, unbounded.
-   *  Unknown: `size` measures that one tree, awaited. */
+   *  Unknown: the free space its removal gave back stands in for it this pass, and the folder's
+   *  cached total is dropped so the next pass rescans it once. */
   treeSize?: (path: string) => number | undefined;
   /** Reclaim these runs' trees; returns the ids reclaimed. Defaults to `reclaimSelectedWorktrees`.
    *  `diskShort`: the candidate's volume is below its floor (not merely over `maxWorktreesGb`). */
@@ -249,14 +250,20 @@ export async function runDiskGuard(deps: DiskGuardDeps): Promise<DiskGuardPass> 
       remaining = remaining.filter((candidate) => candidate !== picked);
       const project = opened.get(picked.projectId)!;
       const path = project.store.listRuns().find((run) => run.id === picked.runId)?.worktreePath;
-      // A tree newer than the folder's last scan is measured alone (one awaited `du`) before it goes.
-      const bytes = path ? treeSize(path) ?? await size(path).catch(() => undefined) : undefined;
+      // Never spawn a single-worktree `du` for a tree about to be removed (#3121): a tree the folder
+      // scan does not know is measured by the free space its removal gave back, a `statfs` each side.
+      const known = path ? treeSize(path) : undefined;
+      const dir = dirOfProject.get(picked.projectId)!;
+      const freeBefore = known === undefined ? probe(dir)?.freeBytes : undefined;
       const diskShort = picked.volume !== undefined && guardTriggers(state(), thresholds).shortVolumes.has(picked.volume);
       const done = await reclaim(project, [picked.runId], { diskShort }).catch(() => [] as string[]);
       if (!done.includes(picked.runId)) continue;
       reclaimed.push({ projectId: picked.projectId, runId: picked.runId });
-      const dir = dirOfProject.get(picked.projectId)!;
-      if (path) onReclaimed(dir, path, bytes);
+      const freeAfter = freeBefore !== undefined ? probe(dir)?.freeBytes : undefined;
+      // No gain seen says nothing (another writer, a deferred free): unknown, never "freed 0".
+      const bytes = known ?? (freeBefore !== undefined && freeAfter !== undefined && freeAfter > freeBefore ? freeAfter - freeBefore : undefined);
+      // The cached folder total is corrected only by a measured size; an estimate drops it to a rescan.
+      if (path) onReclaimed(dir, path, known);
       if (bytes !== undefined) {
         freedBytes = (freedBytes ?? 0) + bytes;
         if (worktreesBytes !== undefined) worktreesBytes = Math.max(0, worktreesBytes - bytes);

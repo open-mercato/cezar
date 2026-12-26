@@ -168,7 +168,7 @@ describe('runDiskGuard', () => {
     expect(size.mock.calls.map(([dir]) => dir)).toEqual([join('/repo', '.ai/cezar/worktrees')]);
   });
 
-  it('measures a tree its folder scan does not know, once, before removing it', async () => {
+  it('measures a tree its folder scan does not know by the free space its removal gave back, never a du', async () => {
     const w = world({
       runs: [run('a', 'done', '2026-01-01T00:00:00Z'), run('b', 'done', '2026-02-01T00:00:00Z'), run('c', 'done', '2026-03-01T00:00:00Z')],
       sizes: { a: 2 * GIB, b: 2 * GIB, c: 18 * GIB },
@@ -176,11 +176,15 @@ describe('runDiskGuard', () => {
       totalBytes: 1000 * GIB,
     });
     const size = vi.fn(w.deps.size!);
-    const pass = await runDiskGuard({ ...w.deps, size, treeSize: () => undefined });
-    expect(size.mock.calls.map(([dir]) => dir)).toEqual([join('/repo', '.ai/cezar/worktrees'), '/repo/.ai/cezar/worktrees/a']);
+    const reclaimed = vi.fn();
+    const pass = await runDiskGuard({ ...w.deps, size, treeSize: () => undefined, reclaimed });
+    expect(size.mock.calls.map(([dir]) => dir)).toEqual([join('/repo', '.ai/cezar/worktrees')]);
+    // One pass recovers: 22 GiB over a 20 GiB cap stops after the 2 GiB tree, not one tree per interval.
     expect(pass.reclaimed.map((r) => r.runId)).toEqual(['a']);
     expect(pass.status.worktreesBytes).toBe(20 * GIB);
     expect(pass.status.lastAction?.freedBytes).toBe(2 * GIB);
+    // An estimate never corrects the cached folder total: it is dropped for a rescan.
+    expect(reclaimed).toHaveBeenCalledWith(join('/repo', '.ai/cezar/worktrees'), '/repo/.ai/cezar/worktrees/a', undefined);
   });
 
   it('an unmeasurable tree drops the folder\'s cached total so the next pass rescans, and the warning says it reclaimed', async () => {
@@ -190,7 +194,7 @@ describe('runDiskGuard', () => {
       mkdirSync(folder, { recursive: true });
       const tree = join(folder, 'a');
       mkdirSync(tree);
-      const sizer = async (dir: string) => (dir === folder ? 30 * GIB : null);
+      const sizer = vi.fn(async (dir: string) => (dir === folder ? 30 * GIB : null));
       await dirSizeForBackground(folder, sizer);
       expect(knownDirSize(folder)).toBe(30 * GIB);
       const runs = [run('a', 'done', '2026-01-01T00:00:00Z', { worktreePath: tree })];
@@ -207,6 +211,8 @@ describe('runDiskGuard', () => {
         now: () => Date.parse('2026-11-19T12:00:00Z'),
       });
       expect(pass.reclaimed.map((r) => r.runId)).toEqual(['a']);
+      expect(sizer).toHaveBeenCalledTimes(1);
+      expect(sizer).toHaveBeenCalledWith(folder, expect.any(Function));
       expect(knownDirSize(folder)).toBeUndefined();
       expect(pass.status.warning).toBe('Disk almost full — still short after reclaiming 1 task worktree');
     } finally {
@@ -214,7 +220,7 @@ describe('runDiskGuard', () => {
     }
   });
 
-  it('an unmeasurable tree makes the total unknown: no freedBytes, and the total stops driving removals', async () => {
+  it('an unmeasurable tree (no folder entry, no free-space gain) makes the total unknown and stops driving removals', async () => {
     const w = world({
       runs: [run('a', 'done', '2026-01-01T00:00:00Z'), run('b', 'done', '2026-02-01T00:00:00Z'), run('c', 'done', '2026-03-01T00:00:00Z')],
       sizes: { a: 2 * GIB, b: 2 * GIB, c: 18 * GIB },
@@ -223,7 +229,9 @@ describe('runDiskGuard', () => {
     });
     const folder = join('/repo', '.ai/cezar/worktrees');
     const size = async (dir: string) => (dir === folder ? w.deps.size!(dir) : undefined);
-    const pass = await runDiskGuard({ ...w.deps, size, treeSize: () => undefined });
+    // The volume shows no gain (another writer, a deferred free): "freed 0" would keep removing.
+    const probe = () => ({ freeBytes: 500 * GIB, totalBytes: 1000 * GIB });
+    const pass = await runDiskGuard({ ...w.deps, size, treeSize: () => undefined, probe });
     // Without the stop, the stale 22 GB total would remove every candidate.
     expect(pass.reclaimed.map((r) => r.runId)).toEqual(['a']);
     expect(pass.status.lastAction).toEqual({ at: '2026-11-19T12:00:00.000Z', reclaimed: 1 });
