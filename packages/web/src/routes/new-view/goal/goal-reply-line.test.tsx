@@ -1157,6 +1157,86 @@ describe('merge proposal card (#2616 item-168879, design v-b)', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Next card (→)' }))
       expect(onNext).toHaveBeenCalled()
     })
+
+    it('prefetches only the immediate next merge card after the current one loads, so paging renders without Checking…', async () => {
+      const sha = (n: number) => `${String(n).padStart(4, '0')}${'a'.repeat(36)}`
+      const payload = (n: number) => ({
+        available: true,
+        mergeState: {
+          number: n, title: `Change ${n}`, url: `https://example.test/acme/widget/pull/${n}`,
+          state: 'open', isDraft: false, mergeable: 'mergeable', baseRef: 'main', headRef: `feat/${n}`,
+          headSha: sha(n), reviewDecision: 'approved',
+          checks: [{ name: 'unit', state: 'passing', required: true }],
+          checksTier: 'full', methods: ['squash'], defaultMethod: 'squash', pushable: true,
+        },
+      })
+      let releaseFirst!: () => void
+      const requested: string[] = []
+      vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+        const url = String(input)
+        requested.push(url)
+        const match = url.match(/\/github\/prs\/(\d+)\/merge-state/)
+        if (!match) return new Promise<never>(() => {})
+        const pr = Number(match[1])
+        const body = JSON.stringify(payload(pr))
+        const ok = () => new Response(body, { status: 200, headers: { 'Content-Type': 'application/json' } })
+        if (pr === 41 && url.includes('people=1') && !releaseFirst) {
+          return new Promise<Response>((resolve) => { releaseFirst = () => resolve(ok()) })
+        }
+        return Promise.resolve(ok())
+      }))
+
+      const cards = [41, 42, 43, 44].map((number) => ({
+        ...merge,
+        id: `merge-${number}`,
+        action: { ...(merge as { action: object }).action, number, title: `Change ${number}`, headSha: sha(number) },
+      }) as unknown as Decision)
+      const entries = [41, 42, 43, 44].map((number) => ({
+        id: `merge-${number}`, kind: 'merge' as const, projectId: 'p', number, title: `Change ${number}`, headSha: sha(number),
+      }))
+      const client = createQueryClient()
+      const tree = (index: number) => (
+        <QueryClientProvider client={client}>
+          <MemoryRouter>
+            <GoalScopeContext.Provider value={{ workspaceId: 'ws', goalId: 'g1' }}>
+              <GoalReplyLine decision={cards[index]!} position={index + 1} total={cards.length} stack={entries} tasks={[]} ownerId="ws" onDecide={vi.fn()} onAnswerSplit={vi.fn()} onAnswerAsk={vi.fn()} onSend={vi.fn()} onPrev={vi.fn()} onNext={vi.fn()} onJump={vi.fn()} />
+            </GoalScopeContext.Provider>
+          </MemoryRouter>
+        </QueryClientProvider>
+      )
+      const { rerender } = render(tree(0))
+
+      // While card #41 is still loading, no neighbour is prefetched (initial render is not delayed).
+      await waitFor(() => expect(requested.some((u) => u.includes('/prs/41/merge-state?people=1'))).toBe(true))
+      expect(requested.some((u) => u.includes('/prs/42/'))).toBe(false)
+      expect(requested.some((u) => u.includes('/prs/43/'))).toBe(false)
+      expect(requested.some((u) => u.includes('/prs/44/'))).toBe(false)
+
+      // Once card #41 loads, ONLY immediate next (#42) is prefetched — never #43 or #44.
+      releaseFirst()
+      await waitFor(() => expect(client.getQueryData(['merge-card-state', 'p', 42])).toBeDefined())
+      await waitFor(() => expect(client.getQueryData(['merge-card-head', 'p', 42, sha(42)])).toBeDefined())
+      expect(requested.some((u) => u.includes('/prs/43/'))).toBe(false)
+      expect(requested.some((u) => u.includes('/prs/44/'))).toBe(false)
+
+      // Switching to #42 renders every status row immediately from cache — zero "Checking…" rows.
+      rerender(tree(1))
+      const rows = Array.from(document.querySelectorAll('[data-slot="merge-card-row"]'), (el) => el.textContent).join(' | ')
+      expect(rows).not.toContain('Checking')
+      expect(rows).toContain('1 passed')
+      expect(rows).toContain('Approved')
+      expect(rows).toContain('Merges cleanly')
+      expect(rows).toContain('No changes')
+
+      // And #43 starts prefetching automatically while #44 stays untouched.
+      await waitFor(() => expect(client.getQueryData(['merge-card-state', 'p', 43])).toBeDefined())
+      expect(requested.some((u) => u.includes('/prs/44/'))).toBe(false)
+
+      // Hovering Prev on card #41 warms #44 (wrapped previous neighbour) on intent.
+      rerender(tree(0))
+      fireEvent.mouseEnter(screen.getByRole('button', { name: 'Previous card (←)' }))
+      await waitFor(() => expect(client.getQueryData(['merge-card-state', 'p', 44])).toBeDefined())
+    })
   })
 
   describe('the free composer under the card', () => {

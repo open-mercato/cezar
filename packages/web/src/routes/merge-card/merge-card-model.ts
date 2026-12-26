@@ -193,9 +193,22 @@ export function waitingReason(live: GithubPrMergeState | undefined): string | un
 
 /** One entry of the stack the card steps through. */
 export type StackEntry =
-  | { id: string; kind: 'merge'; projectId: string; number: number; title?: string | undefined }
+  | { id: string; kind: 'merge'; projectId: string; number: number; title?: string | undefined; headSha?: string | undefined }
   | { id: string; kind: 'review'; label: string; number?: number | undefined; status: string }
   | { id: string; kind: 'other'; label: string }
+
+/** The immediate next (`1`) or previous (`-1`) stack entry when it is a distinct merge card. */
+export function mergeNeighbour(
+  stack: readonly StackEntry[] | undefined,
+  currentId: string,
+  step: 1 | -1,
+): Extract<StackEntry, { kind: 'merge' }> | undefined {
+  if (!stack || stack.length < 2) return undefined
+  const at = stack.findIndex((entry) => entry.id === currentId)
+  if (at < 0) return undefined
+  const candidate = stack[(at + step + stack.length) % stack.length]
+  return candidate && candidate.id !== currentId && candidate.kind === 'merge' ? candidate : undefined
+}
 
 /** Past this many cards dots stop being readable. */
 export const QUEUE_DOTS = 7

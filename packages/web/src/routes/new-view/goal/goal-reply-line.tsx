@@ -22,7 +22,7 @@ import { cn } from '@/lib/utils'
 import { PHONE_QUERY, useMediaQuery } from '@/lib/use-media-query'
 import { actionTitle, askedQuestion, handoffQuestion, inlineReferenceText } from '@/lib/managers'
 import type { DecideAction } from '@/routes/manager/manager-approval'
-import { DecisionQueueNav, QueueRail, MergeCard } from '@/routes/merge-card/merge-card'
+import { DecisionQueueNav, QueueRail, MergeCard, usePrefetchNextMergeCard } from '@/routes/merge-card/merge-card'
 import type { MergeCardMessage, StackEntry } from '@/routes/merge-card/merge-card-model'
 import { AuthorLine } from '@/routes/merge-card/merge-card-people'
 import { ManagerAskText, ManagerReferenceText } from '@/routes/manager/manager-reference'
@@ -792,6 +792,7 @@ function CardReplyLine({ decision, position, total, waiting, movable, tasks, own
   const box = useRef<HTMLDivElement>(null)
   const reviewWrapper = useRef<HTMLDivElement>(null)
   const canMove = Boolean(onPrev && onNext) && (movable ?? total > 1)
+  usePrefetchNextMergeCard(canMove ? stack : undefined, decision.id, canMove)
   const prev = () => { if (!canMove) return; noteQuestionStep(decision.id, -1); onPrev?.() }
   const next = () => { if (!canMove) return; noteQuestionStep(decision.id, 1); onNext?.() }
   const publicationPaused = useQuestionEnter(box, decision.id)
