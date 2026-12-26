@@ -1101,6 +1101,45 @@ describe('ManagerEngine', () => {
         expect(backend.specs).toHaveLength(0);
       });
 
+      it('a goal chat: the card clears and its turn re-runs once', async () => {
+        const goals = new GoalsStore(() => {});
+        const engine = makeEngine({ goalsStore: goals });
+        const id = await create(engine, 0);
+        const goal = goals.create(id, { title: 'Demo goal' }, new Date().toISOString());
+        backend.scripts.push(cliFails(SIGNED_OUT));
+        engine.sendGoalMessage(id, goal.id, 'summarise the open items');
+        await settled(engine);
+        const replies = () => goals.allMessages(id, goal.id).filter((m) => m.kind === 'assistant');
+        expect(replies()[0]).toHaveProperty('authFailure');
+        expect(engine.hasAuthFailed('claude', 'default')).toBe(true);
+
+        backend.scripts.push(say('Done'));
+        expect(engine.resumeAuthFailed('claude', 'default')).toHaveLength(1);
+        expect(engine.resumeAuthFailed('claude', 'default')).toEqual([]);
+        await settled(engine);
+        expect(backend.specs).toHaveLength(2);
+        expect(replies()[0]).not.toHaveProperty('authFailure');
+        expect(replies()[0]).not.toHaveProperty('notResumed');
+        expect(engine.hasAuthFailed('claude', 'default')).toBe(false);
+      });
+
+      it('a card the chat has moved past clears without replaying', async () => {
+        const engine = makeEngine();
+        const id = await create(engine, 0);
+        backend.scripts.push(cliFails(SIGNED_OUT), say('Done'));
+        engine.send(id, 'first');
+        await settled(engine);
+        engine.send(id, 'second');
+        await settled(engine);
+        expect(engine.hasAuthFailed('claude', 'default')).toBe(true);
+
+        expect(engine.resumeAuthFailed('claude', 'default')).toEqual([]);
+        await settled(engine);
+        expect(backend.specs).toHaveLength(2);
+        expect(assistants(id)[0]).toMatchObject({ notResumed: true, reconnectedFrom: { provider: 'claude', profileId: 'default' } });
+        expect(assistants(id)[0]).not.toHaveProperty('authFailure');
+      });
+
       it('switching the account re-runs the failed chat turn on the new one', async () => {
         const engine = makeEngine();
         const id = await create(engine, 0);
@@ -2274,7 +2313,7 @@ describe('ManagerEngine', () => {
 
     it('the goal chat prompt lists the goal\'s branches, needs-you first, and the newest-request rule', async () => {
       const { goals, runs, engine, id, goal } = await setup();
-      runs.push({ ...runRecord('waiting'), title: 'Phone row', status: 'waiting', waitingSince: at } as RunRecord);
+      runs.push({ ...runRecord('waiting'), title: 'Phone row', status: 'waiting', waitingSince: at, parked: { kind: 'auth', provider: 'claude', profileId: 'main', at } } as RunRecord);
       goals.linkTask(id, goal.id, { projectId: 'alpha', runId: 'theirs' }, at);
       goals.linkTask(id, goal.id, { projectId: 'alpha', runId: 'waiting' }, at);
       backend.scripts.push(say('ok'));
@@ -2792,6 +2831,67 @@ describe('ManagerEngine', () => {
         expect(byId(id, 'failed')?.askClosed).toBeUndefined();
         expect(byId(id, 'mention')?.askClosed).toBeUndefined();
         expect(byId(id, 'mention')?.askStale).toMatchObject({ why: 'mentioned-work-ended' });
+      });
+
+      it('closes goal cards when their declared task ends or their PR closes', async () => {
+        const goalsStore = new GoalsStore(() => {});
+        const engine = makeEngine({ goalsStore });
+        const id = await create(engine, 0);
+        const at = new Date().toISOString();
+        const goal = goalsStore.create(id, { title: 'Print samples', projects: ['alpha'] }, at);
+        for (const [seq, ref] of [{ task: 'alpha/finished' }, { task: 'alpha/cancelled' }, { pr: 7 }, { pr: 8 }].entries()) {
+          goalsStore.persistMessage(id, goal.id, {
+            id: `question-${seq}`, seq, at, kind: 'assistant', turn: 'chat', streaming: false, text: '', commands: [],
+            ask: ask(`Question ${seq}`, { about: [ref] }),
+          });
+        }
+        const closed = (seq: number) => goalsStore.message(id, goal.id, `question-${seq}`);
+        engine.taskEnded('alpha', 'finished', { status: 'done' } as RunRecord);
+        engine.taskEnded('alpha', 'cancelled', { status: 'cancelled' } as RunRecord);
+        await engine.pullRequestClosed('/alpha', 7, 'closed');
+        expect(closed(0)).toMatchObject({ askClosed: { reason: 'expired', detail: 'Task finished' } });
+        expect(closed(1)).toMatchObject({ askClosed: { reason: 'expired', detail: 'Task was cancelled' } });
+        expect(closed(2)).toMatchObject({ askClosed: { reason: 'expired', detail: 'PR #7 closed' } });
+        expect(closed(3)).not.toHaveProperty('askClosed');
+      });
+
+      it('persists goal card replacement and tells the next goal turn when the review was dismissed', async () => {
+        const goalsStore = new GoalsStore(() => {});
+        const engine = makeEngine({ goalsStore });
+        const id = await create(engine, 0);
+        const at = new Date().toISOString();
+        const goal = goalsStore.create(id, { title: 'Print samples' }, at);
+        const review = ask('Review', { id: 'proof', preview: { kind: 'review', body: 'The proof looks good.' } });
+        goalsStore.persistMessage(id, goal.id, {
+          id: 'old-proof', seq: 1, at, kind: 'assistant', turn: 'chat', streaming: false, text: '', commands: [], ask: review,
+        });
+        backend.scripts.push(say(marker(review)));
+        expect(await engine.sendGoalUserMessage(id, goal.id, 'Show the revised proof')).toHaveProperty('message');
+        await settled(engine);
+        const next = goalsStore.allMessages(id, goal.id).find((message) => message.kind === 'assistant' && message.id !== 'old-proof' && message.ask);
+        expect(next).toBeDefined();
+        expect(goalsStore.message(id, goal.id, 'old-proof')).toMatchObject({ askClosed: { reason: 'replaced', replacedBy: next!.id } });
+
+        expect(engine.dismissGoalAsk(id, goal.id, next!.id)).toMatchObject({ ok: true, card: { message: { askClosed: { reason: 'dismissed' } } } });
+        expect(backend.specs).toHaveLength(1);
+        backend.scripts.push(say('I will leave the review unpublished.'));
+        expect(await engine.sendGoalUserMessage(id, goal.id, 'What is next?')).toHaveProperty('message');
+        await settled(engine);
+        expect(backend.specs.at(-1)?.userPrompt).toContain('The user dismissed your question «Review» (proof)');
+        expect(backend.specs.at(-1)?.userPrompt).toContain('Do not publish or re-ask it unless the user requests it.');
+
+        backend.scripts.push(say('The next proof is ready.'));
+        expect(await engine.sendGoalUserMessage(id, goal.id, 'Show the next proof')).toHaveProperty('message');
+        await settled(engine);
+        expect(backend.specs.at(-1)?.userPrompt).not.toContain('The user dismissed your question');
+
+        backend.scripts.push(say('I will leave the drafts in that goal.'));
+        engine.send(id, 'Check on the print samples');
+        await settled(engine);
+        expect(backend.specs.at(-1)?.userPrompt).toContain('The user dismissed your question «Review» (proof)');
+        expect(backend.specs.at(-1)?.userPrompt).toContain('Print samples');
+        expect(store.state(id).notes).toEqual([]);
+
       });
 
       it('at attach, a card about a task that ended or vanished meanwhile expires', async () => {
@@ -8773,7 +8873,7 @@ describe('ManagerEngine', () => {
       }), () => undefined);
       expect(cards(id).map((message) => [message.taskReport?.state, message.important, message.headline])).toEqual([
         ['failed', true, 'Task new-run: failed (Not logged in)'],
-        ['needs-you', true, 'Task new-run: needs you (Which base branch?)'],
+        ['needs-you', true, 'Task new-run: stopped, waiting for a reply (Which base branch?)'],
       ]);
       expect(cards(id)[0]?.text).toBe('[[task:alpha/new-run]]\n\n**Failed: Not logged in**');
       expect(await engine.summary(id)).toMatchObject({ important: 2 });
@@ -8896,7 +8996,7 @@ describe('ManagerEngine', () => {
       expect(cards(id).map((message) => [message.taskReport, message.text])).toEqual([[
         { projectId: 'alpha', runId: 'child', state: 'needs-you', rootRunId: 'new-run' },
         // Follow-ups are off: nobody would act on a quiet line, so the wait stays the user's.
-        '[[task:alpha/child]]\n\n**Needs you (dispatched under "Big refactor"): its turn ended without a question, and its manager won\'t follow up.**',
+        '[[task:alpha/child]]\n\n**Stopped, waiting for a reply (dispatched under "Big refactor"): its turn ended without a question, and its manager won\'t follow up.**',
       ]]);
       engine.taskChanged('alpha', dataDir(), { ...root, status: 'done', finishedAt: later(4) }, () => undefined);
       expect(cards(id).map((message) => message.taskReport?.state)).toEqual(['needs-you', 'done']);

@@ -1,4 +1,3 @@
-import { loadGithubAsset } from './forge/github-assets.ts';
 import { createWebhookRoutes } from './webhooks.ts';
 import { builtProjectContext, surfaceUnmarkedWaitIn, wireUnmarkedWaits } from './unmarked-waits-wiring.ts';
 import { WebhookCoordinator } from '../webhooks/coordinator.ts';
@@ -6,7 +5,7 @@ import { webhooksEnabled } from '../webhooks/service.ts';
 import { listServerInstances } from '../server-install/state.ts';
 import { resolveDeferredReset, deferredHoldUntil } from '../automations/deferred-reset.ts';
 import { deferredStartOptions, previewDeferredStart, digest, validateDeferredBinding } from '../automations/deferred-start.ts';
-import { deferredOptionsInputSchema, deferredPreviewInputSchema, deferredCreateInputSchema, deferredMutationQuerySchema } from '@open-mercato/cezar-contract';
+import { changeUrl, repoWebUrl, deferredOptionsInputSchema, deferredPreviewInputSchema, deferredCreateInputSchema, deferredMutationQuerySchema } from '@open-mercato/cezar-contract';
 import { answerQuestionInputSchema, messageInputSchema, parseQuestionKey, questionKeyParamSchema } from '@open-mercato/cezar-contract';
 import { DEFAULT_PHONE_PUSH_PREFS, attentionOverrideClearInputSchema, attentionOverrideInputSchema, attentionSkipClearInputSchema, attentionSkipInputSchema, phonePushPrefsSchema, phonePushSettingsSchema, type AttentionResponse, type AutomationScriptNotMoved, type GitStatusResponse, type ManagerMessage } from '@open-mercato/cezar-contract';
 import { buildAttentionList, currentTaskPr, managerNeedsYou, phoneBadgeCount } from '../attention/list.ts';
@@ -15,7 +14,7 @@ import { createAttentionSkipStore, skippedCard, type AttentionSkipStore } from '
 import { createFailureCallStore, type FailureCallStore } from '../attention/failure-calls.ts';
 import { createPrEndMemory, prEndLookup, type PrEndMemory } from '../attention/pr-ends.ts';
 import { createAttentionAnnouncer, createAttentionService } from '../attention/service.ts';
-import { bulkRunsInputSchema, deleteExpiredArchivedInputSchema, deriveTaskState, reclaimWorktreesInputSchema } from '@open-mercato/cezar-contract';
+import { bulkRunsInputSchema, deleteExpiredArchivedInputSchema, deriveTaskState, isOffPark, reclaimWorktreesInputSchema } from '@open-mercato/cezar-contract';
 import { bulkArchive, bulkCancel, bulkDelete, waitUntilIdle, type BulkRunDeps } from './bulk-runs.ts';
 import { deleteExpiredArchivedTasks } from '../runs/archived-cleanup.ts';
 import { effectiveHistoryPools } from '../runs/history-pools.ts';
@@ -118,8 +117,7 @@ import {
   resolveReviewPublishTarget, reviewRemoteTargets, reviewDraftsAskRequest, reviewRunsForPr, reviseStaleCommentsRequest, type PrepareReviewWrite, type ReviseDraft,
 } from './forge/review-publish-task.ts';
 import { createTaskReviewReceipts } from './forge/task-review-receipts.ts';
-import { fetchGithubReviewThreads } from './forge/github-review-threads.ts';
-import { createReviewQuestionLifecycle, overlayPrEnded } from './review-question-lifecycle.ts';
+import { createReviewQuestionLifecycle } from './review-question-lifecycle.ts';
 import { createGoalRunWatch } from '../managers/goal-run-watch.ts';
 import { WorkspaceReorg } from '../managers/reorg.ts';
 import { attachWorkspaceRoutinesToGoals } from '../managers/routine-goal-attach.ts';
@@ -163,7 +161,9 @@ import { fanOutHandles } from './fan-out-handles.ts';
 import { changedPin, createPrepareExecutor, pinPrepare, prepareBaseRef, prepareFilesNow, sweepPrepareWorktrees } from '../automations/prepare.ts';
 import { PrepareLifecycle, samePrepareRun, sweepPreparePreviews } from '../automations/prepare-lifecycle.ts';
 import { combineRoutines } from '../automations/combine.ts';
-import { routineIdOf, type CombineGoalRoutinesInput, type CombineGoalRoutinesResponse } from '@open-mercato/cezar-contract';
+import { changeRoutineRepos } from '../automations/repos.ts';
+import { checkoutRepoIdentity } from '../automations/repo-identity.ts';
+import { routineIdOf, type CombineGoalRoutinesInput, type CombineGoalRoutinesResponse, type RoutineReposInput, type RoutineReposResponse } from '@open-mercato/cezar-contract';
 import { AGENT_HEADER, createPrepareTrier, fromAgent, prepareAutomationRoutes, SCRIPT_REMOTE_REFUSAL } from './prepare-automation-routes.ts';
 import { routineScriptsRoutes, scriptAuthor, type RoutineScriptsRoutes } from './routine-scripts-routes.ts';
 import { STORE_PIN_PREFIX, adoptPrepareScripts, runsProjectScript } from '../automations/script-store.ts';
@@ -555,13 +555,12 @@ import { pickerScript } from './preview/picker-script.ts';
 import { createSocketHub, type SocketHub, type WsUpgradeVerdict } from './ws.ts';
 import { applyKeepAlive } from './keep-alive.ts';
 import { browseDirectory, isInsideBrowseRoot, isLexicallyInsideBrowseRoot, resolveBrowseRoot } from './fs-browse.ts';
-import { parseRemote, resolveForge, type ForgeAvailability } from './forge/index.ts';
+import { dryRunForge, FORGE_REF_STATUS_MAX, forgetForgeListCache, ForgePrNotFoundError, forgeReads, forgeReviews, forgeStatuses, forgeTasks, parseRemote, refNumberFromUrl, resolveForge, type ForgeAvailability } from './forge/index.ts';
 import { isGithubHost } from '../github-hosts.ts';
-import { createGithubDriver } from './forge/github.ts';
 import { createGoalRoutineReconciler } from '../managers/goal-routine-reconcile.ts';
 import { onPrClosed, reportPrClosed, reportPrObservation } from './forge/pr-closed.ts';
 import { stampEndedPr } from './pr-ended-runs.ts';
-import { fetchGithub, fetchGithubChecks, fetchGithubComments, fetchGithubPrDiff, fetchGithubReviewComments, replyToReviewComment, fetchGithubRefStatus, forgetRefStatus, readCachedPrEnds, readCachedRefStatuses, refNumberFromUrl, searchGithubItems, GithubPrNotFoundError, GH_CHECKS_MAX, GH_SEARCH_MAX, GH_REF_STATUS_MAX, forgetGithubListCache } from './github.ts';
+import { GH_CHECKS_MAX, GH_SEARCH_MAX } from './github.ts';
 import { ensureLaunchKey } from './launch-key.ts';
 import { openInTerminal } from './open-in-terminal.ts';
 import { AGENT_SETUP_OWNER, agentSetupRoutes, withoutHostPaths } from './agent-setup-routes.ts';
@@ -574,8 +573,7 @@ import {
   openInApp,
   withResolvedClaudeBin,
 } from './open-in-app.ts';
-import { createDraftPr, type DraftPrOutcome } from './pr.ts';
-import { fetchPrRoutingInfo, findBranchPr, peekPrHeadSha, resolvePrTarget } from './forge/github.ts';
+import type { DraftPrOutcome } from './forge/types.ts';
 import {
   DEFAULT_TELEMETRY_URL,
   TELEMETRY_POLICY_VERSION,
@@ -597,6 +595,7 @@ import {
 } from '@open-mercato/cezar-contract';
 import { ProviderRuntimeAuthObserver } from './provider-auth-runtime.ts';
 import { registerAuthResume } from './auth-resume.ts';
+import { accountWorkedGate, onAccountWorked } from '../core/account-reconnected.ts';
 import { MessageReceipts } from './message-receipts.ts';
 import type { MessageResponse } from '@open-mercato/cezar-contract';
 import {
@@ -938,6 +937,9 @@ function automationScriptNeedsApproval(definition: AutomationDefinition, store: 
   const change = store.state(definition.id)?.scriptChange;
   return scriptNeedsApproval(definition.prepare, change) || Boolean(change && stepsRunCommands(definition.task.steps));
 }
+
+/** A checkout's forge identity for a one-run routine's `CEZ_PROJECTS` and item routing. */
+const repoSlugOf = checkoutRepoIdentity;
 
 function editableAutomation(definition: AutomationDefinition) {
   return {
@@ -2834,8 +2836,7 @@ export function createAppParts(deps: ServerDeps) {
     // is lifted before the fresh probe that must answer connected.
     confirmConnected: async (provider, profile) => {
       if (profile.isDefault) {
-        const latched = providerAuth.peekStatus()?.providers.find((row) => row.provider === provider)?.authFailureId;
-        if (latched) providerAuth.clearRuntimeAuthFailure(provider, latched);
+        liftDefaultIncident(provider);
         const row = (await providerStatus({ refresh: true })).providers.find((candidate) => candidate.provider === provider);
         if (row) workspaceEvents.emit('provider-status', row);
         return loginConfirmation(row);
@@ -2863,6 +2864,28 @@ export function createAppParts(deps: ServerDeps) {
   deps.onDispose?.(() => loginSessions.dispose());
   // Accounts added from the cockpit whose sign-in never finished (spec 2026-11-24-add-account-in-cockpit).
   void sweepPendingAccounts({ isLive: (provider, id) => loginSessions.isLive?.(provider, id) ?? false }).catch(() => []);
+  // The user's own action (a sign-in, Check again) or a turn that answered: lift the latched
+  // incident, so the next probe and the resume are not refused by it.
+  const liftDefaultIncident = (provider: ProviderId): void => {
+    const latched = providerAuth.peekStatus()?.providers.find((row) => row.provider === provider)?.authFailureId;
+    if (latched) providerAuth.clearRuntimeAuthFailure(provider, latched);
+  };
+  // A long-lived session can still answer on a login new sessions are refused: one resume per
+  // 10 minutes, and at most one check a minute while nothing waits on the account.
+  const workedGate = accountWorkedGate(60_000, 10 * 60_000);
+  const onWorked = async (provider: ProviderId, profileId: string): Promise<void> => {
+    if (!workedGate.take({ provider, profileId })) return;
+    if (!(await blockedOnAccount(provider, profileId))) return;
+    workedGate.resumed({ provider, profileId });
+    if (profileId === DEFAULT_AGENT_ACCOUNT_ID) liftDefaultIncident(provider);
+    else {
+      providerAuth.recheckProfileAuthFailure(provider, profileId);
+      providerAuth.forgetProfileStatus(provider, profileId);
+    }
+    await loginSessions.accountConnected(provider, profileId);
+  };
+  const offWorked = onAccountWorked(({ provider, profileId }) => void onWorked(provider, profileId).catch(() => {}));
+  deps.onDispose?.(offWorked);
   const blockedOnAccount = async (provider: ProviderId, profileId: string): Promise<boolean> =>
     (capabilities().managers !== false && managerEngine.hasAuthFailed(provider, profileId))
     || (await workspaceProjectSources({ salvageColdRuns: true })).some((project) => project.available
@@ -3607,6 +3630,7 @@ export function createAppParts(deps: ServerDeps) {
         // The discovered account's row is the one `GET /api/v1/providers/status` owns, so it comes
         // from there — enablement included, which a bare probe does not know about.
         if (account.isDefault) {
+          if (recheck) liftDefaultIncident(account.provider);
           const all = await providerStatus(refresh ? { refresh: true } : undefined);
           const row = all.providers.find((candidate) => candidate.provider === account.provider);
           if (recheck && account.provider === 'cursor') await modelCatalog.refresh('cursor');
@@ -5005,7 +5029,7 @@ export function createAppParts(deps: ServerDeps) {
     .get('/github/login', (c) => {
       const state = githubLogin.read();
       if (state.status === 'done') {
-        forgetGithubListCache();
+        forgetForgeListCache();
         clearProjectProbeCache();
         invalidateGithubProbe();
       }
@@ -5414,7 +5438,7 @@ export function createAppParts(deps: ServerDeps) {
             : changedPin(leg, target.root);
           let change = await changeIn(project, prepare);
           // A routine across projects re-checks every covered project's pins before it runs again.
-          for (const other of (current.projects ?? []).filter(other => other !== project.id)) {
+          for (const other of (prepare.runsIn === 'once' ? [] : current.projects ?? []).filter(other => other !== project.id)) {
             if (change) break;
             const target = await automationContextById(other);
             const pins = prepare.pinsByProject?.[other];
@@ -5457,7 +5481,7 @@ export function createAppParts(deps: ServerDeps) {
           return seen.size === reviewed.length && approved.length === seen.size && approved.every(pin => seen.get(pin.path) === pin.sha256);
         };
         // A routine across projects: every other project's files must be the ones the user saw (spec 2026-12-16 § 5).
-        const others = (current.projects ?? []).filter(other => other !== project.id);
+        const others = current.prepare?.runsIn === 'once' ? [] : (current.projects ?? []).filter(other => other !== project.id);
         if (store.get(id)?.revision !== review.revision || !samePins(prepare?.pins, review.pins)
           || others.some(other => !samePins(prepare?.pinsByProject?.[other], review.pinsByProject?.[other]))) {
           return { error: reviewConflict, status: 409 };
@@ -5498,7 +5522,8 @@ export function createAppParts(deps: ServerDeps) {
   /** Approve a script in every project the routine covers: the storing project's pins, and each other's. */
   const approveScriptAcross = async (project: ProjectContext, prepare: Parameters<typeof pinPrepare>[0], projects: readonly string[] | undefined) => {
     const pinned = await approveScript(project, prepare);
-    const others = (projects ?? []).filter((id) => id !== project.id);
+    // A one-run routine runs its script only in its own project (`prepare.runsIn`).
+    const others = prepare.runsIn === 'once' ? [] : (projects ?? []).filter((id) => id !== project.id);
     if (!others.length) return pinned;
     const pinsByProject: Record<string, NonNullable<typeof pinned.pins>> = {};
     for (const id of others) {
@@ -5548,6 +5573,7 @@ export function createAppParts(deps: ServerDeps) {
       root: project.root, dataDir: project.automationStore.dataDir, baseRef: () => scriptBaseRef(project), projectId: project.id,
       apiUrl: () => deps.apiUrl?.() ?? process.env.CEZ_API_URL,
       resolveProject: fanOut.resolveProject,
+      repoOf: repoSlugOf,
     }),
     prepareLifecycle,
   };
@@ -5925,10 +5951,12 @@ export function createAppParts(deps: ServerDeps) {
       const enabledAfter = pausedByAgent ? false : body.enabled ?? false;
       const approving = Boolean(body.prepare) && enabledAfter && (enabling || prepareChanged);
       try {
-        const prepare = !body.prepare ? undefined
-          : approving ? await approveScriptAcross(c.get('project'), body.prepare, current.projects)
-            : !prepareChanged && current.prepare?.pins ? { ...body.prepare, pins: current.prepare.pins, ...(current.prepare.pinsByProject ? { pinsByProject: current.prepare.pinsByProject } : {}) }
-              : body.prepare;
+        // `runsIn` is server-owned (the repo list sets it): an edit keeps it.
+        const edited = body.prepare && current.prepare?.runsIn ? { ...body.prepare, runsIn: current.prepare.runsIn } : body.prepare;
+        const prepare = !edited ? undefined
+          : approving ? await approveScriptAcross(c.get('project'), edited, current.projects)
+            : !prepareChanged && current.prepare?.pins ? { ...edited, pins: current.prepare.pins, ...(current.prepare.pinsByProject ? { pinsByProject: current.prepare.pinsByProject } : {}) }
+              : edited;
         const retainedStepPins = current.stepPins?.filter(pin => nextStepFiles.has(pin.path));
         const stepPins = agent || !(stepsChanged || enabling)
           ? retainedStepPins
@@ -6968,7 +6996,11 @@ export function createAppParts(deps: ServerDeps) {
       const id = c.req.param('id');
       if (!store.getRun(id)) return c.json({ error: 'not found' }, 404);
       const outcome = await manager.startNow(id);
-      if (outcome === 'not-queued') return c.json({ error: 'run is not queued' }, 409);
+      // A double click or a stale card: the run already started, which is what was asked.
+      if (outcome === 'not-queued') {
+        if (store.getRun(id)?.status === 'running') return c.json({ started: true as const });
+        return c.json({ error: 'run is not queued' }, 409);
+      }
       if (outcome === 'held') return c.json({ error: 'the agent account is on hold' }, 409);
       return c.json({ started: true as const });
     })
@@ -7628,7 +7660,7 @@ export function createAppParts(deps: ServerDeps) {
     .get('/assets', async (c) => {
       const { root: repoRoot, dataDir, store } = c.get('project');
       const listing = await listProjectAssets(dataDir, store.listRuns(), (subject) =>
-        subjectStale(repoRoot, subject, { prHeadSha: async (root, number) => peekPrHeadSha(root, number) ?? null }),
+        subjectStale(repoRoot, subject, { prHeadSha: async (root, number) => forgeTasks(root).peekPrHeadSha(number) ?? null }),
       );
       return c.json(listing);
     })
@@ -7770,7 +7802,7 @@ export function createAppParts(deps: ServerDeps) {
       // per number, so without this the cockpit would keep showing the pre-push answer (up to a
       // minute of "Ready to merge" for a branch that has just been rewritten) about a push the
       // user watched this server make.
-      for (const number of runPrNumbers(run)) forgetRefStatus(repoRoot, number);
+      for (const number of runPrNumbers(run)) forgeStatuses(repoRoot).forgetRef(number);
       return c.json({
         pushed: true,
         branch: result.branch,
@@ -7846,14 +7878,14 @@ export function createAppParts(deps: ServerDeps) {
         const branch = run.branch;
         publish = (async () => {
           const outcome = await withWorktreeMutation(c.get('project'), id, () =>
-            createDraftPr({ repoRoot, run: { ...run, task: store.redactRunText(id, run.task) }, handoffText: store.readPublishedHandoff(id), draft }),
+            forgeTasks(repoRoot).createPR({ run: { ...run, task: store.redactRunText(id, run.task) }, handoffText: store.readPublishedHandoff(id), draft }),
           );
           if (!outcome.ok) return outcome;
           // A number the cockpit asked about BEFORE the pull request existed is cached as "this
           // repository has no such number" — which is exactly what a `CEZ:PR=901` marker declared
           // ahead of the push looks like. It exists now.
           const createdNumber = refNumberFromUrl(outcome.url);
-          if (createdNumber !== null) forgetRefStatus(repoRoot, createdNumber);
+          if (createdNumber !== null) forgeStatuses(repoRoot).forgetRef(createdNumber);
           track('pr_opened', { label: draft ? 'draft' : 'ready' }, { sid });
           store.updateRun(id, {
             pullRequestUrl: outcome.url,
@@ -7890,12 +7922,13 @@ export function createAppParts(deps: ServerDeps) {
       const run = store.getRun(id);
       if (!run) return c.json({ error: 'not found' }, 404);
       if (run.pullRequestUrl) return c.json({ found: true as const, url: run.pullRequestUrl });
-      // A reclaimed task's branch is still in the repo: its remotes and `gh` answer from the root.
-      const worktree = worktreeOf(run) ?? (await reclaimedBranchOf(run, repoRoot) ? repoRoot : null);
-      const target = worktree ? await resolvePrTarget({ ...run, worktreePath: worktree }) : null;
-      const pr = worktree && target ? await findBranchPr(worktree, target) : null;
+      // A reclaimed task's branch is still in the repo, so its PR can be found without a worktree.
+      const hasBranch = Boolean(worktreeOf(run) ?? (await reclaimedBranchOf(run, repoRoot)));
+      const forge = forgeTasks(repoRoot);
+      const target = hasBranch ? await forge.resolvePrTarget(run) : null;
+      const pr = target ? await forge.findBranchPr(target) : null;
       if (!pr) return c.json({ found: false as const });
-      forgetRefStatus(repoRoot, pr.number);
+      forgeStatuses(repoRoot).forgetRef(pr.number);
       // Unlike `POST /pr`, the status stays: the agent's session, not the cockpit, owns the run.
       store.updateRun(id, { pullRequestUrl: pr.url });
       store.appendEvent(id, { type: 'note', message: `PR opened by the agent: ${pr.url}` });
@@ -8006,7 +8039,7 @@ export function createAppParts(deps: ServerDeps) {
         const { root, store } = c.get('project');
         const run = store.getRun(c.req.valid('param').id);
         if (!run) return c.json({ error: 'not found' }, 404);
-        return c.json(await fetchGithubReviewThreads(root, run, c.req.valid('query').prUrl));
+        return c.json(await forgeReviews(root).threads(run, c.req.valid('query').prUrl));
       },
     )
 
@@ -8760,7 +8793,7 @@ export function createAppParts(deps: ServerDeps) {
    *  for". Absent and empty are the same request — neither names a number. */
   const parseRefNumbers = (raw: string | undefined): number[] | null => {
     const parts = (raw ?? '').split(',').map((p) => p.trim()).filter(Boolean);
-    if (parts.length > GH_REF_STATUS_MAX) return null;
+    if (parts.length > FORGE_REF_STATUS_MAX) return null;
     const numbers: number[] = [];
     for (const part of parts) {
       const n = Number(part);
@@ -8769,12 +8802,11 @@ export function createAppParts(deps: ServerDeps) {
     }
     return numbers;
   };
-  // The dry-run catalog answers without a remote, so its merge panel must too.
   const trialMerge = () => isLocalReviewTrial() && deps.devMergeEnabled === true && /^[a-f0-9]{64}$/.test(deps.devReviewSecret ?? '');
   const mergeForge = async (root: string) => {
     const liveInTrial = trialMerge();
     return resolveForge(await getRepoInfo(root), liveInTrial)
-      ?? (process.env.CEZ_DRY_RUN === '1' && !liveInTrial ? createGithubDriver(root, { host: 'github.com', owner: 'mock', repo: 'repo' }) : null);
+      ?? (process.env.CEZ_DRY_RUN === '1' && !liveInTrial ? dryRunForge(root) : null);
   };
   const canWriteForge = (c: Context, prUrl?: ReviewTarget) => reviewApproval.canWrite(c, prUrl);
   // The merge panel's PR, from the project's own remote: a hosted check never reads a client-chosen URL.
@@ -8782,7 +8814,7 @@ export function createAppParts(deps: ServerDeps) {
   const projectPrUrl = async (root: string, number: number) => {
     const remote = (await getRepoInfo(root))?.remote;
     const parsed = remote ? parseRemote(remote) : null;
-    return parsed ? `https://${parsed.host}/${parsed.owner}/${parsed.repo}/pull/${number}` : undefined;
+    return parsed ? changeUrl(repoWebUrl(parsed), number) : undefined;
   };
   const prChangesParams = z.object({ number: z.coerce.number().int().positive().safe() });
   const prChangesQuery = z.object({ refresh: queryValue.refine((v) => v === undefined || v === '1') });
@@ -9153,22 +9185,26 @@ export function createAppParts(deps: ServerDeps) {
     .post('/github/asset', jsonZodValidator(githubAssetInputSchema), async (c) => {
       c.header('Cache-Control', 'no-store');
       c.header('X-Content-Type-Options', 'nosniff');
-      return c.json(await loadGithubAsset(c.get('project').root, c.req.valid('json').url));
+      return c.json(await forgeReads(c.get('project').root).asset(c.req.valid('json').url));
     })
     .get(
       '/github',
       // `limit` stays a bare string: the handler's `Number.parseInt`/`Number.isFinite` fallback to
-      // 30 already accepts `?limit=banana`, and a numeric schema would 400 it instead.
+      // 50 already accepts `?limit=banana`, and a numeric schema would 400 it instead.
       queryZodValidator(githubListQuerySchema),
       async (c) => {
         const { root: repoRoot } = c.get('project');
         const query = c.req.valid('query');
         const limit = Number.parseInt(query.limit ?? '', 10);
-        return c.json(await fetchGithub(repoRoot, query.refresh === '1', Number.isFinite(limit) ? limit : 50, {
-          issuesCursor: query.issuesCursor,
-          prsCursor: query.prsCursor,
-          issuesDone: query.issuesDone === '1',
-          prsDone: query.prsDone === '1',
+        return c.json(await forgeReads(repoRoot).listItems({
+          refresh: query.refresh === '1',
+          limit: Number.isFinite(limit) ? limit : 50,
+          cursors: {
+            issuesCursor: query.issuesCursor,
+            prsCursor: query.prsCursor,
+            issuesDone: query.issuesDone === '1',
+            prsDone: query.prsDone === '1',
+          },
         }));
       },
     )
@@ -9181,7 +9217,7 @@ export function createAppParts(deps: ServerDeps) {
       });
       if (!parsed.success) return c.json({ error: 'invalid kind or number' }, 400);
       return c.json(
-        await fetchGithubComments(repoRoot, parsed.data.kind, parsed.data.number, c.req.valid('query').refresh === '1'),
+        await forgeReads(repoRoot).comments(parsed.data.kind, parsed.data.number, { refresh: c.req.valid('query').refresh === '1' }),
       );
     })
 
@@ -9203,7 +9239,7 @@ export function createAppParts(deps: ServerDeps) {
         if (!Number.isInteger(n) || n <= 0 || String(n) !== part) return c.json({ error: 'invalid prs query' }, 400);
         numbers.push(n);
       }
-      return c.json(await fetchGithubChecks(repoRoot, numbers));
+      return c.json(await forgeReads(repoRoot).prChecks(numbers));
     })
 
     // Search across ALL states (#730). Additive sibling of `/github`, which lists the OPEN set
@@ -9224,13 +9260,13 @@ export function createAppParts(deps: ServerDeps) {
       async (c) => {
         const { root: repoRoot } = c.get('project');
         const { kind, q, limit } = c.req.valid('query');
-        return c.json(await searchGithubItems(repoRoot, kind, q, limit));
+        return c.json(await forgeReads(repoRoot).searchItems(kind, q, { limit }));
       },
     )
 
     // Batched status for the PR/issue chips a task table paints. Additive sibling of
     // /github/checks and shaped like it: comma-separated positive integers, capped at
-    // GH_REF_STATUS_MAX per kind, malformed input is a 400, and an unreachable forge degrades in
+    // FORGE_REF_STATUS_MAX per kind, malformed input is a 400, and an unreachable forge degrades in
     // the payload. Unlike /github/checks BOTH keys are optional — a table may hold only issues —
     // but at least one must name something, or the request asks for nothing.
     .get(
@@ -9245,7 +9281,7 @@ export function createAppParts(deps: ServerDeps) {
         if (parsedPrs.length === 0 && parsedIssues.length === 0) {
           return c.json({ error: 'missing prs or issues query' }, 400);
         }
-        return c.json(await fetchGithubRefStatus(repoRoot, { prs: parsedPrs, issues: parsedIssues }));
+        return c.json(await forgeReads(repoRoot).refStatuses({ prs: parsedPrs, issues: parsedIssues }));
       },
     )
 
@@ -9259,7 +9295,12 @@ export function createAppParts(deps: ServerDeps) {
         const query = c.req.valid('query');
         const forge = await mergeForge(repoRoot);
         if (!forge?.prMergeState) return c.json({ available: false, reason: 'GitHub merge state is unavailable' });
-        const state = await forge.prMergeState(parsed.data.number, { refresh: query.refresh === '1' });
+        const refresh = query.refresh === '1';
+        const [read, people] = await Promise.all([
+          forge.prMergeState(parsed.data.number, { refresh }),
+          query.people === '1' ? forge.prPeople?.(parsed.data.number, { refresh }) : undefined,
+        ]);
+        const state = read.available && people ? { ...read, people } : read;
         // A merge card's pinned head: how many commits landed since, for its warning.
         if (!state.available || !query.since || state.mergeState.headSha.toLowerCase() === query.since.toLowerCase()) return c.json(state);
         const since = await forge.commitsSince?.(query.since, state.mergeState.headSha);
@@ -9295,7 +9336,7 @@ export function createAppParts(deps: ServerDeps) {
           // known-stale — and its TTL would keep every chip showing the PRE-merge status for up to
           // a minute after the user watched this server merge it. Forget it; the next reader asks
           // the forge, gets `merged`, and then stops polling it at all.
-          forgetRefStatus(repoRoot, parsedNumber.data.number);
+          forgeStatuses(repoRoot).forgetRef(parsedNumber.data.number);
           if ('outcome' in result && result.outcome === 'merged' && capabilities().managers !== false) {
             managerEngine.pullRequestMerged(projectId, parsedNumber.data.number, mergeBase);
           }
@@ -9325,10 +9366,10 @@ export function createAppParts(deps: ServerDeps) {
         const parsed = { data: c.req.valid('param') };
         try {
           return c.json(
-            await fetchGithubPrDiff(repoRoot, parsed.data.number, c.req.valid('query').refresh === '1'),
+            await forgeReads(repoRoot).prDiff(parsed.data.number, { refresh: c.req.valid('query').refresh === '1' }),
           );
         } catch (err) {
-          if (err instanceof GithubPrNotFoundError) return c.json({ error: err.message }, 404);
+          if (err instanceof ForgePrNotFoundError) return c.json({ error: err.message }, 404);
           throw err;
         }
       },
@@ -9344,7 +9385,7 @@ export function createAppParts(deps: ServerDeps) {
         const { root: repoRoot } = c.get('project');
         const { refresh, head } = c.req.valid('query');
         // `head`: a PR the task only declared; its comments are fetched only when that is its head.
-        return c.json(await fetchGithubReviewComments(repoRoot, c.req.valid('param').number, refresh === '1', head));
+        return c.json(await forgeReviews(repoRoot).comments(c.req.valid('param').number, { refresh: refresh === '1', head }));
       },
     )
     // A reply in one of those threads, typed in the Changes tab and posted with the user's own `gh`.
@@ -9355,7 +9396,7 @@ export function createAppParts(deps: ServerDeps) {
       jsonZodValidator(githubReviewReplyInputSchema, { message: 'invalid reply' }),
       async (c) => {
         const { number, commentId } = c.req.valid('param');
-        const result = await replyToReviewComment(c.get('project').root, number, commentId, c.req.valid('json').body);
+        const result = await forgeReviews(c.get('project').root).reply(number, commentId, c.req.valid('json').body);
         if (!result.ok) return c.json({ error: result.error }, result.status);
         return c.json({ comment: result.comment }, 200);
       },
@@ -10368,6 +10409,8 @@ export function createAppParts(deps: ServerDeps) {
     ...(run.awaitingAnswerSince !== undefined ? { awaitingAnswerSince: run.awaitingAnswerSince } : {}),
     ...(run.idleClosedAt !== undefined ? { idleClosedAt: run.idleClosedAt } : {}),
     ...(run.parked !== undefined ? { parked: run.parked } : {}),
+    // The slim row has no `waitingSince`: carry the stamp only while it names the current park.
+    ...(run.parkReportedAt !== undefined && isOffPark(run) ? { parkReportedAt: run.parkReportedAt } : {}),
     workflow: run.workflow,
     ...(run.tags !== undefined && run.tags.length > 0 ? { tags: run.tags } : {}),
     ...(run.branch !== undefined ? { branch: run.branch } : {}),
@@ -10651,7 +10694,7 @@ export function createAppParts(deps: ServerDeps) {
       for (const [projectId, mentioned] of mentionedByProject) {
         const root = roots.get(projectId);
         if (!root) continue;
-        const { prs, issues, prChecks } = readCachedRefStatuses(root, mentioned);
+        const { prs, issues, prChecks } = forgeStatuses(root).cachedRefs(mentioned);
         // A project key appears only when something about it is warm: a status, or (paged mode
         // only) a CI rollup. Absent still means nothing is known; `prs`/`issues` may then be
         // empty beside a `prChecks` that is not. The unfiltered ⌘K answer never carries `prChecks`.
@@ -10868,6 +10911,10 @@ export function createAppParts(deps: ServerDeps) {
   const managerEngine = new ManagerEngine({
     // A followed wait in a project not opened yet loads it, and the card reports once it is up.
     surfaceUnmarkedWait: (projectId, runId) => surfaceUnmarkedWaitIn({ built: builtContext, load: (id) => contexts.context(id) }, projectId, runId),
+    parkReported: (projectId, runId, waitingSince) => {
+      const store = builtContext(projectId)?.store;
+      if (store?.getRun(runId)?.waitingSince === waitingSince) store.updateRun(runId, { parkReportedAt: waitingSince });
+    },
     merge: async (projectId, number, input, stillApproved) => {
       const project = (await workspaceProjectSources()).find((entry) => entry.id === projectId && entry.available);
       if (!project || (capabilities().singleProject && projectId !== await resolveBootProject())) {
@@ -10878,7 +10925,7 @@ export function createAppParts(deps: ServerDeps) {
       if (!forge?.mergePR) return { merged: false, status: 409, error: 'GitHub merge is unavailable.' };
       const result = await forge.mergePR(number, input,
         () => stillApproved() && relayApprovalCurrent() && projectStillMatches());
-      if (result.merged) forgetRefStatus(project.root, number);
+      if (result.merged) forgeStatuses(project.root).forgetRef(number);
       return result;
     },
     store: managerStore,
@@ -10887,10 +10934,10 @@ export function createAppParts(deps: ServerDeps) {
     emit: (event, data) => workspaceEvents.emit(event, data),
     projects: workspaceProjectSources,
     github: {
-      list: (root) => fetchGithub(root, false, 30),
-      refStatus: (root, prs, checkedAfter) => fetchGithubRefStatus(root, { prs: prs.slice(0, GH_REF_STATUS_MAX), issues: [] }, undefined, checkedAfter),
+      list: (root) => forgeReads(root).listItems({ limit: 30 }),
+      refStatus: (root, prs, checkedAfter) => forgeReads(root).refStatuses({ prs: prs.slice(0, FORGE_REF_STATUS_MAX), issues: [] }, { checkedAfter }),
     },
-    workPullRequest: fetchPrRoutingInfo,
+    workPullRequest: (root, number) => forgeTasks(root).prRoutingInfo(number),
     defaultRunner: async () => (await loadConfig(bootRoot)).defaultRunner,
     accountError: async (runner, agentProfile) => {
       const account = await resolveWorkspaceProfile(runner, agentProfile);
@@ -11048,9 +11095,9 @@ export function createAppParts(deps: ServerDeps) {
     armSnoozeWake(overrides);
     // Fresh forge answers first; what the cache has forgotten, from what cezar saw end (review 2, finding 1).
     const ends = prEndLookup(await prEnds.load().catch(() => new Map()), {
-      end: (root, number) => readCachedPrEnds(root, [number])[number],
+      end: (root, number) => forgeStatuses(root).cachedPrEnds([number])[number],
       isOpen: (root, number) => {
-        const status = readCachedRefStatuses(root, [number]).prs[number];
+        const status = forgeStatuses(root).cachedRefs([number]).prs[number];
         return status !== undefined && status !== 'merged' && status !== 'closed';
       },
     });
@@ -11074,7 +11121,6 @@ export function createAppParts(deps: ServerDeps) {
         };
       })(),
       failureCalls: calls,
-      managerHandles: (projectId, run) => managersOn && managerEngine.managerHandlesWait(projectId, run),
       prState: (projectId, number) => {
         const root = roots.get(projectId);
         return root ? ends.lookup(root, number) : undefined;
@@ -11405,12 +11451,11 @@ export function createAppParts(deps: ServerDeps) {
       const { id } = c.req.valid('param');
       if (!managerStore.get(id)) return c.json(MANAGER_NOT_FOUND, 404);
       const query = c.req.valid('query');
-      let reviewed: Awaited<ReturnType<typeof reviewQuestions.messages>> | undefined;
       if (query.kind === undefined && query.pending === undefined) {
-        reviewed = await reviewQuestions.messages({ managerId: id }, managerStore.messages(id));
+        await reviewQuestions.messages({ managerId: id }, managerStore.messages(id));
       }
       const page = managerEngine.messages(id, query);
-      const messages = await Promise.all(overlayPrEnded(page.messages, reviewed).map(async (message) => {
+      const messages = await Promise.all(page.messages.map(async (message) => {
         if (message.kind !== 'assistant' || !message.reviewPublishReceipt) return message;
         const refreshed = await reviewReceipts.refresh({ managerId: id, messageId: message.id });
         return 'message' in refreshed ? refreshed.message : message;
@@ -11719,6 +11764,54 @@ export function createAppParts(deps: ServerDeps) {
     if (!('error' in result)) {
       automationsChanged();
       await reportRoutineToGoal(managerId, result.projectId, result.automationId);
+    }
+    return result;
+  };
+
+  /** A routine's repo list: add or remove one repo (one script checks them all). */
+  const changeGoalRoutineRepos = async (managerId: string, input: RoutineReposInput): Promise<RoutineReposResponse | { error: string; status: 400 | 403 | 404 | 409 }> => {
+    const manager = managerStore.get(managerId);
+    if (!manager) return { error: 'manager not found', status: 404 };
+    if (input.add && !scriptWritesAllowed()) return { error: SCRIPT_REMOTE_REFUSAL, status: 409 };
+    const contextsById = new Map<string, ProjectContext>();
+    const change = input.add
+      ? { projectId: input.projectId, automationId: input.automationId, add: input.add, ...(input.foldIn ? { foldIn: input.foldIn } : {}) }
+      : { projectId: input.projectId, automationId: input.automationId, remove: input.remove! };
+    const result = await changeRoutineRepos(change, {
+      inScope: (projectId) => (manager.projects === 'all' || manager.projects.includes(projectId)) && managerAccessOf(manager, projectId) === 'write',
+      project: async (projectId) => {
+        const ctx = await automationContextById(projectId);
+        if (!ctx) return undefined;
+        contextsById.set(projectId, ctx);
+        return {
+          projectId, dataDir: ctx.dataDir, store: ctx.automationStore,
+          runs: () => ctx.store.listPersistedRuns(),
+          repoUrl: async () => {
+            const remote = parseRemote((await getRepoInfo(ctx.root))?.remote ?? '');
+            return remote ? `https://${remote.host}/${remote.owner}/${remote.repo}` : undefined;
+          },
+        };
+      },
+      pause: (project, id) => { const ctx = contextsById.get(project.projectId); return !!ctx && !('error' in pauseAutomation(ctx, id)); },
+      resume: async (project, id) => { const ctx = contextsById.get(project.projectId); return !!ctx && !('error' in await enableAutomation(ctx, id, { resume: true })); },
+      editable: editableAutomation,
+      changed: (project, id, revision) => { const ctx = contextsById.get(project.projectId); if (ctx) emitAutomationChange(ctx, id, revision); },
+      unlink: (projectId, automationId) => {
+        const routineId = routineIdOf({ kind: 'automation', projectId, automationId });
+        for (const goal of goalsStore.list(managerId)) {
+          if (goal.routineRefs.some((ref) => routineIdOf(ref) === routineId)) goalsStore.unlinkRoutine(managerId, goal.id, routineId, new Date().toISOString());
+        }
+      },
+    });
+    if (!('error' in result)) {
+      // The goal filing this routine learns the projects its tasks now start in.
+      const routineId = routineIdOf({ kind: 'automation', projectId: input.projectId, automationId: input.automationId });
+      for (const goal of goalsStore.list(managerId)) {
+        if (goal.routineRefs.some((ref) => routineIdOf(ref) === routineId)) {
+          goalsStore.linkRoutine(managerId, goal.id, { kind: 'automation', projectId: input.projectId, automationId: input.automationId, projectIds: result.projects }, new Date().toISOString());
+        }
+      }
+      automationsChanged();
     }
     return result;
   };
@@ -12137,6 +12230,7 @@ export function createAppParts(deps: ServerDeps) {
     routineChecklist,
     setAutomationEnabled: setGoalAutomationEnabled,
     combineRoutines: combineGoalRoutines,
+    changeRoutineRepos: changeGoalRoutineRepos,
     routineLinked: reportRoutineToGoal,
     onManagerJobsChanged: (managerId) => managerEngine.jobsChanged(managerId),
     goalWriteRefusal: (managerId, token) => managerEngine.goalWriteRefusal(managerId, token),
@@ -12892,6 +12986,7 @@ export function startServer(deps: ServerDeps, port: number): ServerType & { shut
           root: project.root, dataDir: join(project.root, '.ai/cezar'), baseRef: async () => prepareBaseRef(project.root, (await loadConfig(project.root)).baseBranch), projectId,
           apiUrl: () => listeningApiUrl ?? process.env.CEZ_API_URL,
           resolveProject: fanOut.resolveProject,
+          repoOf: repoSlugOf,
         }),
         prepareLifecycle,
         launchTracker: async (definition, candidate, receiptId) => {

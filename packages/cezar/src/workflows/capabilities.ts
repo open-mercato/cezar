@@ -1,5 +1,6 @@
 import type { WorkflowCapabilities } from '@open-mercato/cezar-contract';
 import type { AgentBackend } from '../core/agent-runner.ts';
+import { TASK_READ_PREFIXES } from '../core/agent-tools.ts';
 import type { GraphNode } from './graph.ts';
 import { DEFAULT_ALLOWED_TOOLS, stepKind, type WorkflowDef, type WorkflowStepDef } from './types.ts';
 
@@ -22,19 +23,7 @@ const LOCAL_TOOLS = new Set(['Read', 'Grep', 'Glob', 'LS', 'Edit', 'Write', 'Mul
  * (`-O` runs a pager command) and `git log/diff/show/blame` (`--output` writes any file,
  * `.git/config` included). The PR itself is read through `gh pr diff`.
  */
-export const READ_ONLY_BASH_PREFIXES = [
-  'gh pr view',
-  'gh pr diff',
-  'gh pr checks',
-  'gh pr list',
-  'gh issue view',
-  'gh issue list',
-  'gh repo view',
-  'git status',
-  'git ls-files',
-  'git rev-parse',
-  'git merge-base',
-] as const;
+export const READ_ONLY_BASH_PREFIXES = TASK_READ_PREFIXES;
 
 function isReadOnlyCommand(command: string): boolean {
   const c = command.trim().replace(/\s+/g, ' ');

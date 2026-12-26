@@ -471,6 +471,9 @@ export const runRecordSchema = z.object({
   lastTurnAt: z.string().optional(),
   /** ISO-8601 instant the stall watchdog restarted the run on its own; cleared by the next completed turn. */
   stalledAt: z.string().optional(),
+  /** The `waitingSince` of the park a manager took: its report queued a follow-up turn, so the park
+   *  is off (`isOffPark`). A later park has a newer `waitingSince` and needs the user again. */
+  parkReportedAt: z.string().optional(),
   /** The manager that started the task (spec 2026-10-31-managers). */
   startedByManager: runStartedByManagerSchema.optional(),
   /** Why a `cancelled` run was stopped, and who stopped it, when the canceller said so. */
@@ -710,6 +713,8 @@ export const runIndexEntrySchema = z.object({
   /** The run waits on an expired agent login, so a cross-project row can say "needs sign-in"
    *  (spec 2026-11-18-inline-account-reconnect). */
   parked: runParkedSchema.optional(),
+  /** Set only while the current park is the one a manager took (`isOffPark`). */
+  parkReportedAt: z.string().optional(),
   /** The workflow the run executes — the global Tasks page shows it in a column and groups by
    *  it. Always present on the record (`RunRecord.workflow`), so required here; the display
    *  refinement `workflowLabel` applies needs `steps[]`, which this row deliberately omits, so
@@ -1449,7 +1454,7 @@ export const attachmentInputSchema = z.object({
   mediaType: z.string().refine(isAttachmentMediaType, {
     message: 'unsupported attachment type — send other files as application/octet-stream',
   }),
-  data: z.string().min(1).max(7_000_000),
+  data: z.string().min(1, 'attachment is empty — there is nothing to upload').max(7_000_000),
   name: z.string().max(255).optional(),
 });
 export type AttachmentInput = z.input<typeof attachmentInputSchema>;

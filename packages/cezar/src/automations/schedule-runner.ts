@@ -52,8 +52,9 @@ export interface ScheduleOccurrence {
 export type PrepareRound =
   | { kind: 'ran'; outcome: PrepareOutcome }
   | { kind: 'changed'; change: Omit<AutomationScriptChange, 'at'> }
-  /** A fan-out script (spec 2026-12-16-multi-project-automations § 5): one leg per covered project. */
-  | { kind: 'items'; legs: PrepareLeg[] };
+  /** A fan-out script (spec 2026-12-16-multi-project-automations § 5): one leg per covered project.
+   *  `skipped`: items of a one-run script that named none of the routine's repos. */
+  | { kind: 'items'; legs: PrepareLeg[]; skipped?: PrepareItem[] };
 
 /** One project's run of a fan-out script: its outcome, why it could not run, or a changed pin. */
 export interface PrepareLeg {
@@ -411,7 +412,7 @@ export class ScheduleRunner {
       if (changed?.change) return this.pauseForChange(definition, receipt, { ...changed.change, path: `${changed.projectId}: ${changed.change.path}` });
       const stepChange = changedStepPin(definition);
       if (stepChange) return this.pauseForChange(definition, receipt, stepChange);
-      return this.launchItems(definition, occurrence, receipt, now, options, round.legs, signal);
+      return this.launchItems(definition, occurrence, receipt, now, options, round.legs, signal, round.skipped ?? []);
     }
     const { outcome } = round;
     if (!outcome.agentStarts) {
@@ -477,8 +478,15 @@ export class ScheduleRunner {
     options: RoundOptions,
     legs: PrepareLeg[],
     signal: AbortSignal,
+    skipped: readonly PrepareItem[] = [],
   ): Promise<ScheduleFireOutcome> {
     const { store } = this.handle;
+    // Never started in another repo: said once a round, so the script's author can fix the item.
+    if (skipped.length) {
+      const names = skipped.slice(0, 5).map((item) => item.title ?? item.key).join(', ');
+      store.appendLog({ automationId: definition.id, revision: definition.revision, result: 'skipped', receiptId: receipt.receiptId,
+        reason: `Skipped ${skipped.length === 1 ? '1 item' : `${skipped.length} items`} (${names}${skipped.length > 5 ? ', …' : ''}): ${skipped.length === 1 ? 'it names' : 'they name'} no repo of this routine.`.slice(0, 2_000) });
+    }
     const cap = definition.prepare?.maxItemsPerRound ?? PREPARE_ITEMS_DEFAULT_PER_ROUND;
     const at = new Date(this.now()).toISOString();
     const perLeg: Array<Array<{ projectId: string; item: PrepareItem; outcome: PrepareOutcome; eventId: string; relaunch?: AutomationReceipt }>> = [];

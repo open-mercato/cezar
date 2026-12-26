@@ -901,6 +901,7 @@ describe('refreshMergeCardState', () => {
     const url = String(fetchMock.mock.calls[0]![0])
     expect(url).toContain('/github/prs/42/merge-state')
     expect(url).toContain('refresh=1')
+    expect(url).toContain('people=1')
     expect(client.getQueryData(key)).toEqual(answer)
     expect(client.getQueryState(key)!.dataUpdatedAt).toBeGreaterThan(before)
   })

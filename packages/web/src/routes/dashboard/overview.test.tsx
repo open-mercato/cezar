@@ -7,6 +7,10 @@ import { DashboardEntryContext } from './state'
 import { dashboardTransition, dashboardProjectTransition } from '@/api/dashboard-truth'
 import { Overview } from './overview'
 import type { DashboardOverview } from '@open-mercato/cezar-api-client'
+
+/** A sign-in park: the wait that still needs the user (a turn-end park is off, `isOffPark`). */
+const SIGN_IN = { kind: 'auth' as const, provider: 'claude' as const, profileId: 'main', at: '2026-07-14T05:00:00.000Z' }
+
 const at = '2026-09-19T12:00:00.000Z'
 const metrics = {
   running: 1,
@@ -222,7 +226,7 @@ it.each([
   ['running', 'Running now', 'running', 'waiting', false, 'No longer running'],
   ['running', 'Running now', 'running', 'running', true, 'No longer running'],
 ] as const)('reconciles %s project rows after %s status %s becomes %s (archived %s)', async (group, label, status, nextStatus, archived, message) => {
-  const row = { projectId: 'alpha', id: `live-${group}-${status}-${archived}`, title: 'Operational task', status, archived: false, createdAt: at }
+  const row = { projectId: 'alpha', id: `live-${group}-${status}-${archived}`, title: 'Operational task', status, archived: false, createdAt: at, ...(status === 'waiting' ? { parked: SIGN_IN } : {}) }
   setup(true, '', { ...fixture, page: { total: 1, nextOffset: null, rows: [row] } })
   fireEvent.click(await screen.findByRole('button', { name: new RegExp(`^alpha: ${label}`) }))
   const link = await screen.findByRole('link', { name: row.title })

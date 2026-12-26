@@ -2,7 +2,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { CheckIcon } from 'lucide-react'
 import { type ReactNode, useCallback, useContext, useEffect, useId, useRef, useState } from 'react'
 
-import { githubReviewPrRef, hasReviewDraftBody, isReviewPreview, parsePreviewKept, parseReviewDraftEdits, parseReviewThreadSelection, previewItemIds, questionKey, REVIEW_DRAFTS_CHANGED, reviewPublishChoice, reviewRefusalStep, splitQuestionText, type ApiRun, type GoalReviewReceiptInput, type QuestionPrEnded, type QuestionAbout, type QuestionAsset, type QuestionPreview, type QuestionReviewState, type TaskReviewPublication } from '@open-mercato/cezar-api-client'
+import { changeUrlNumber, githubReviewPrRef, hasReviewDraftBody, isReviewPreview, parsePreviewKept, parseReviewDraftEdits, parseReviewThreadSelection, previewItemIds, questionKey, REVIEW_DRAFTS_CHANGED, reviewPublishChoice, reviewRefusalStep, splitQuestionText, type ApiRun, type GoalReviewReceiptInput, type QuestionPrEnded, type QuestionAbout, type QuestionAsset, type QuestionPreview, type QuestionReviewState, type TaskReviewPublication } from '@open-mercato/cezar-api-client'
 import { updateTaskReviewReceipt } from '@/api/client'
 import { markAnswering, questionKeys, scheduleDismiss, undoDismiss, usePendingDismissals, useQuestions } from '@/api/questions'
 import { queryKeys, useGithubPrMergeState } from '@/api/queries'
@@ -22,6 +22,7 @@ import { Link, useActiveProjectId } from '@/lib/project-router'
 import { cn } from '@/lib/utils'
 import { PHONE_QUERY, useMediaQuery } from '@/lib/use-media-query'
 
+import { DismissQuestionButton } from '@/routes/questions/dismiss-question-button'
 import { DismissingNote, QuestionDetails, QuietClosedAsk, StaleNote } from '@/routes/questions/question-states'
 
 import { useAskAnswer, type AskAnswerDelivery } from './ask-answer'
@@ -231,6 +232,7 @@ function PendingAsk({ ask, run, publication }: { ask: ThreadAsk; run: ApiRun; pu
   const projectId = useActiveProjectId()
   const questions = useQuestions(isReviewPreview(ask.preview) || (!ask.preview && /\breview\b/i.test(`${run.workflow} ${run.titleSummary ?? run.title}`))).data
   const listed = key ? questions?.open.find((item) => item.key === key || item.linked?.key === key) : undefined
+  const closed = key ? questions?.closed.find((item) => item.key === key)?.closed : undefined
   const preview = ask.preview ?? listed?.preview
   const [submitted, setSubmitted] = useState<TaskReviewPublication>()
   const [editing, setEditing] = useState<string>()
@@ -257,6 +259,7 @@ function PendingAsk({ ask, run, publication }: { ask: ThreadAsk; run: ApiRun; pu
   // The card's own id survives a re-ask, so a revised card is the next version of this one.
   const cardId = run.asks?.find((record) => record.requestId === ask.id)?.cardId ?? ask.id
   if (key && dismissing) return <DismissingNote label={dismissing.label} onUndo={() => undoDismiss(key)} />
+  if (closed?.reason === 'dismissed') return <QuietClosedAsk closed={closed} questions={ask.questions} asker="agent" />
   const draft = saved?.preview ?? (preview && withTaskReport(preview, projectId, run))
   const record = run.asks?.find((entry) => entry.requestId === ask.id)
   const assets = ask.assets ?? record?.assets
@@ -285,6 +288,7 @@ function PendingAsk({ ask, run, publication }: { ask: ThreadAsk; run: ApiRun; pu
         taskStatus={run.status}
         rereviewAskId={cardId}
         staleDrafts={staleReceipt ? staleDraftsOf(staleReceipt) : undefined}
+        extraActions={key && !ask.closed && !stale ? <DismissQuestionButton questionKey={key} disabled={delivery.isPending} /> : undefined}
       /> : null}
     </>
   )
@@ -293,9 +297,9 @@ function PendingAsk({ ask, run, publication }: { ask: ThreadAsk; run: ApiRun; pu
 /** The pull request a publishing card posts to, as the cockpit's PR chip. */
 function publishPrChip(preview: QuestionPreview | undefined, title: string): ReactNode {
   const url = preview?.prUrl
-  const number = url ? /\/pull\/(\d+)/.exec(url)?.[1] : undefined
+  const number = changeUrlNumber(url)
   if (!url || !number) return null
-  return <ReferenceChip reference={{ kind: 'PR', number: Number(number), url }} taskTitle={title} lookupStatus={false} className="h-5" />
+  return <ReferenceChip reference={{ kind: 'PR', number, url }} taskTitle={title} lookupStatus={false} className="h-5" />
 }
 
 /** Every answered question only asked for more information: nothing is decided, so nothing is kept. */

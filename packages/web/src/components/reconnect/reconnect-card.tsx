@@ -5,6 +5,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import type { AgentProfile, LoginMethod, LoginSession, ProviderId, ReconnectResumed } from '@open-mercato/cezar-api-client'
 
 import { sendLoginSessionInput } from '@/api/client'
+import { resumedCount } from '@/api/agent-login'
 import { useAgentProfiles, writeLoginSession } from '@/api/queries'
 import { useAddAccount } from '@/components/add-account/add-account-host'
 import { Button } from '@/components/ui/button'
@@ -44,6 +45,8 @@ export interface ReconnectCardProps {
   compact?: boolean
   /** Already inside a sheet or dialog: never opens its own. */
   inSheet?: boolean
+  /** When the failure this card shows happened: a reconnect after it settles the card. */
+  since?: string | undefined
   /** "Also waiting on Work: 2 tasks · 1 manager" under the actions. */
   blocked?: ReactNode
   className?: string
@@ -70,8 +73,8 @@ function ApiKeyReconnect({ profile, who, className, switchMenu, blocked }: {
   )
 }
 
-export function ReconnectCard({ provider, profileId, place, compact = false, inSheet = false, blocked, className }: ReconnectCardProps) {
-  const { session, news, profiles, profile, account, who, remote, narrow, view, startError, start, recheck, reconnect: begin, checkAgain, stop } = useReconnect(provider, profileId)
+export function ReconnectCard({ provider, profileId, place, compact = false, inSheet = false, since, blocked, className }: ReconnectCardProps) {
+  const { session, news, profiles, profile, account, who, remote, narrow, view, startError, start, recheck, reconnect: begin, checkAgain, stop } = useReconnect(provider, profileId, since)
   const surface = useReconnectSurface()
   const [more, setMore] = useState(false)
   // Only the card that started the sign-in opens its sheet: two cards for one account must not stack two.
@@ -171,7 +174,7 @@ export function ReconnectCard({ provider, profileId, place, compact = false, inS
           <CheckIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-success-strong" />
           <div className="min-w-0 flex-1">
             <div className={TITLE}>{who} is signed in again</div>
-            {place === 'task' && surface?.parked === null ? (
+            {resumed && resumedCount(resumed) === 0 ? null : place === 'task' && surface?.parked === null ? (
               <div className={SUB}>Continue the task to pick up where it stopped.</div>
             ) : (
               <div className={cn(SUB, 'flex items-center gap-1.5')}>
@@ -258,11 +261,13 @@ const PILL = 'inline-flex h-[18px] items-center rounded-full border px-1.5 text-
 
 /** The quiet line every other blocked surface shows once the account is back, or, for an older
  *  occurrence of a still-signed-out account, where the live card is (design: one card per account). */
-export function ReconnectedLine({ provider, profileId, at, signedOutHere = false }: {
+export function ReconnectedLine({ provider, profileId, at, signedOutHere = false, resumed = true }: {
   provider?: ProviderId
   profileId?: string
   at?: string | undefined
   signedOutHere?: boolean
+  /** False when the thread had moved past the failed turn, so nothing replayed. */
+  resumed?: boolean
 }) {
   const label = useAccountLabel(provider, profileId ?? 'default')
   const who = provider ? ` ${agentName(provider)} · ${label}` : ''
@@ -273,7 +278,7 @@ export function ReconnectedLine({ provider, profileId, at, signedOutHere = false
       {signedOutHere ? (
         <><span aria-hidden="true">·</span>{who.trim()} was signed out here</>
       ) : (
-        <><CheckIcon aria-hidden="true" className="size-3.5 text-success-strong" />Reconnected{who} · resumed{clock ? <> at <time dateTime={at}>{clock}</time></> : null}</>
+        <><CheckIcon aria-hidden="true" className="size-3.5 text-success-strong" />Reconnected{who}{resumed ? ' · resumed' : ''}{clock ? <> at <time dateTime={at}>{clock}</time></> : null}</>
       )}
     </p>
   )

@@ -334,7 +334,7 @@ function WorkflowGraphEditor() {
     // for the ~350ms before the debounced validation below re-runs against the new graph.
     setIssues([])
     setValidating(true)
-    if (routeName && !def) toast(`No workflow named “${routeName}” — starting a new one.`, { tone: 'danger' })
+    if (routeName && !def) toast(`No workflow named “${routeName}” — starting a new one.`)
     pendingFit.current = true
   }, [routeName, workflows.data])
 

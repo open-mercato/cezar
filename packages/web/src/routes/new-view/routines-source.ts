@@ -10,7 +10,7 @@ import { useMutation, useMutationState, useQuery, useQueryClient } from '@tansta
 import { useEffect, useMemo, useRef } from 'react'
 
 import { cez, runManagerJobNow, unwrap } from '@/api/client'
-import { goalQueryKeys, linkRoutineToGoal, unlinkRoutineFromGoal, useWorkspaceRoutines as useRoutineReadModel } from '@/api/goals'
+import { changeRoutineRepos, goalQueryKeys, linkRoutineToGoal, unlinkRoutineFromGoal, useWorkspaceRoutines as useRoutineReadModel } from '@/api/goals'
 import { onWorkspaceEvent } from '@/api/global-events'
 import { managerKeys, updateManager } from '@/api/managers'
 import { useHealth, useProjects } from '@/api/queries'
@@ -35,6 +35,7 @@ import type {
   Routine as ReadModelRoutine,
   RoutineConversionSummary,
   RoutineResult,
+  RoutineReposResponse,
   RoutineRunDestination,
   RoutinesResponse,
   WorkflowsResponse,
@@ -113,6 +114,9 @@ export type RoutineSource =
 /** An automation's inline step (no workflow name), as the read model lists it. */
 export type RoutineStep = NonNullable<Extract<ReadModelRoutine['target'], { kind: 'run-task' }>['steps']>[number]
 
+/** One repo on a script routine's list: `joining` starts from the next round, `approval` waits for its script approval. */
+export interface RoutineRepo { projectId: string; state?: 'joining' | 'approval' }
+
 export interface Routine {
   /** The read model's id: `job:<jobId>` or `automation:<projectId>:<automationId>`. */
   id: string
@@ -147,6 +151,10 @@ export interface Routine {
   canRunNow: boolean
   /** A routine across projects (spec 2026-12-16-multi-project-automations): every project it covers. */
   projectIds?: string[]
+  /** A script routine that prints items: the repos its script checks, home first, with each one's state. */
+  repos?: RoutineRepo[]
+  /** `once`: one script run checks every repo; `each`: Combine's routine runs the script in each repo. */
+  reposRunIn?: 'once' | 'each'
   /** The script it runs, so Combine can offer routines that run the same one. */
   prepareRun?: string
   /** Its script prints JSON items, so Combine may keep it. */
@@ -369,6 +377,8 @@ export function routineFromReadModel(routine: ReadModelRoutine, workspace: Manag
     // Jobs run through the manager, schedules launch, event automations check now (Classic's Run now).
     canRunNow: target.kind === 'ask-manager' || target.scriptApprovalRequired !== true,
     ...(target.kind === 'run-task' && target.projectIds && target.projectIds.length > 1 ? { projectIds: target.projectIds } : {}),
+    ...(target.kind === 'run-task' && target.repos?.length ? { repos: target.repos } : {}),
+    ...(target.kind === 'run-task' && target.reposRunIn ? { reposRunIn: target.reposRunIn } : {}),
     ...(target.kind === 'run-task' && target.prepareRun ? { prepareRun: target.prepareRun } : {}),
     ...(target.kind === 'run-task' && target.prepareJson ? { prepareJson: true } : {}),
     ...(routine.replacedBy ? { replacedBy: routine.replacedBy } : {}),
@@ -516,6 +526,8 @@ export interface RoutineActions {
   setReport: (routine: Routine, report: RoutineReport) => Promise<void>
   /** Change one part of the sentence: the automation PUT with its revision, or the manager's job list. */
   edit: (routine: Routine, change: RoutineChange) => Promise<void>
+  /** Add or remove one repo on a script routine's list. */
+  changeRepos: (routine: Routine, change: { add: string; foldIn?: string } | { remove: string }) => Promise<RoutineReposResponse>
   /** Move an automation to another project (an automation lives in one); answers its new routine id. */
   moveToProject: (routine: Routine, projectId: string) => Promise<string>
   busy: boolean
@@ -717,6 +729,15 @@ export function useRoutineActions(workspace: ManagerSummary): RoutineActions {
         await refreshAutomation(projectId, automationId)
       }
       await refresh()
+    }),
+    changeRepos: (routine, change) => run(async () => {
+      if (routine.source.kind !== 'automation') throw new Error('Only a project routine checks repos.')
+      const { projectId, automationId } = routine.source
+      const result = await changeRoutineRepos(workspace.id, { projectId, automationId, ...change })
+      await refreshAutomation(projectId, automationId)
+      if ('foldIn' in change && change.foldIn && 'add' in change) await refreshAutomation(change.add, change.foldIn)
+      await refresh()
+      return result
     }),
     moveToProject: (routine, projectId) => run(async () => {
       if (routine.source.kind !== 'automation') throw new Error('Only a project routine can move to another project.')

@@ -104,6 +104,8 @@ const stateSchema = z
     watchNoticeId: z.string().optional().catch(undefined),
     /** What the chat session has not heard yet (a decision, a question asked elsewhere). */
     notes: z.array(z.string()).catch([]),
+    /** Dismissals the owning goal thread has yet to hear. Workspace chat keeps its own copy. */
+    goalDismissals: z.array(z.object({ goalId: z.string(), messageId: z.string(), text: z.string() })).catch([]),
     /** Tasks this manager hears about, `<projectId>/<runId>` → since when (spec § Followed tasks). */
     follows: z.record(z.string(), z.object({
       at: z.string(),
@@ -121,7 +123,11 @@ const stateSchema = z
     created: z.record(z.string(), z.string()).catch({}),
     /** Followed-task events the follow-up turn has not taken up yet; `ledger` is the event's identity. */
     /** `goalId`: the goal that tracks the task, whose thread takes the turn (#2616 follow-up routing). */
-    followups: z.array(z.object({ ledger: z.string(), line: z.string(), goalId: z.string().optional().catch(undefined) })).catch([]),
+    followups: z.array(z.object({
+      ledger: z.string(), line: z.string(), goalId: z.string().optional().catch(undefined),
+      // A turn-end park this follow-up takes: stamped `parkReportedAt` only once a turn really heard it (#3110).
+      park: z.object({ projectId: z.string(), runId: z.string(), waitingSince: z.string() }).optional().catch(undefined),
+    })).catch([]),
     /** Merges held while their PR's checks run (Merges › Wait for checks); survive a restart. */
     /** Per-entry salvage: one unreadable hold is dropped, the rest survive. */
     checksHolds: z.array(z.unknown()).catch([]).transform((entries) => entries.flatMap((entry) => {
@@ -178,6 +184,15 @@ const stateSchema = z
         messageId: z.string(),
         chat: z.object({ text: z.string(), paths: z.array(z.string()), messageIds: z.array(z.string()) }),
       })
+      .optional()
+      .catch(undefined),
+    /** `authRetry` for goal chats: one per goal. */
+    goalAuthRetries: z
+      .array(z.object({
+        goalId: z.string(),
+        messageId: z.string(),
+        chat: z.object({ text: z.string(), paths: z.array(z.string()), messageIds: z.array(z.string()) }),
+      }))
       .optional()
       .catch(undefined),
     /** The agent chain (spec 2026-11-25-manager-agent-chain): the row answering now and the rows that cannot. */
