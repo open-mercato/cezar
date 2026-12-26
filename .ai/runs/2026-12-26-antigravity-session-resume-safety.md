@@ -37,6 +37,8 @@ Prevent backend-minted session runners (such as `antigravity`, `codex`, `opencod
 
 ## Progress
 
+PR: #3161
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Antigravity missing-session detection & ResumeFallback guard
@@ -52,3 +54,4 @@ Prevent backend-minted session runners (such as `antigravity`, `codex`, `opencod
 - [x] 3.1 Add unit tests for Antigravity missing-session detection, ResumeFallback, and manager failure classification — 6a986f8d4
 - [x] 3.2 Add workflow regression tests for Antigravity stall-restart session preservation and missing-conversation fallback — 6a986f8d4
 - [x] 3.3 Run full validation gate — 53f50c7d3
+- [x] Post-review fix: tighten missing-conversation regex, reuse helper in manager failure, clear untyped legacy sessionId on backend switch — 0e639db54
