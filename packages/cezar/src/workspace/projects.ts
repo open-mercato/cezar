@@ -7,7 +7,7 @@ import {
   type TrackerKind,
 } from '@open-mercato/cezar-contract';
 import { forgeKindOfRemote, forgeWebRoot, type ForgeKind } from '../server/forge/index.ts';
-import { getRepoInfo } from '../server/git.ts';
+import { getRepoInfo, GitProbeTimeoutError } from '../server/git.ts';
 import { readTrackerAssociation } from '../tracker-association.ts';
 import { TrackerConnections } from '../server/tracker/connections.ts';
 import {
@@ -270,6 +270,10 @@ interface RootProbe {
  *  shelling git or decrypting tracker records; expired entries serve stale
  *  immediately while refreshing once in the background. */
 const PROBE_TTL_MS = 30_000;
+/** Past this age a cached probe is no longer served while refreshing: the read waits. */
+const PROBE_MAX_STALE_MS = 5 * 60_000;
+/** Bounds the git read so a loaded disk cannot stall `/api/v1/projects`. */
+const PROBE_GIT_TIMEOUT_MS = 5_000;
 const probeCache = new Map<string, { at: number; probe: RootProbe }>();
 const probeInFlight = new Map<string, Promise<RootProbe>>();
 let probeGeneration = 0;
@@ -314,15 +318,23 @@ async function computeProbe(root: string): Promise<RootProbe> {
       ...(tracker === undefined ? {} : { tracker }),
     };
   }
-  // Branch and forge are best-effort garnish: getRepoInfo never throws (null
-  // on e.g. an unborn HEAD), and a repo without either is still status ok.
-  const [info, tracker] = await Promise.all([getRepoInfo(root), trackerPromise]);
-  const forge = forgeKindOfRemote(info?.remote);
+  // Branch and forge are best-effort garnish: null on e.g. an unborn HEAD, and a
+  // repo without either is still status ok. A timed-out read keeps the last known ones.
+  const previous = probeCache.get(root)?.probe;
+  const [info, tracker] = await Promise.all([
+    getRepoInfo(root, { timeout: PROBE_GIT_TIMEOUT_MS }).catch((error: unknown) => {
+      if (error instanceof GitProbeTimeoutError) return undefined;
+      throw error;
+    }),
+    trackerPromise,
+  ]);
+  const branch = info === undefined ? previous?.branch : info?.branch;
+  const forge = info === undefined ? previous?.forge : forgeKindOfRemote(info?.remote);
   // Free: `getRepoInfo` already ran for the branch, and the remote is already parsed for `forge`.
-  const repoUrl = forgeWebRoot(info?.remote);
+  const repoUrl = info === undefined ? previous?.repoUrl : forgeWebRoot(info?.remote);
   return {
     status: 'ok',
-    ...(info?.branch ? { branch: info.branch } : {}),
+    ...(branch ? { branch } : {}),
     ...(forge ? { forge } : {}),
     ...(repoUrl ? { repoUrl } : {}),
     ...(tracker === undefined ? {} : { tracker }),
@@ -350,10 +362,12 @@ function refreshProbe(root: string): Promise<RootProbe> {
 async function probeRoot(root: string): Promise<RootProbe> {
   const cached = probeCache.get(root);
   if (cached) {
-    if (Date.now() - cached.at >= PROBE_TTL_MS) {
+    const age = Date.now() - cached.at;
+    if (age < PROBE_TTL_MS) return cached.probe;
+    if (age < PROBE_MAX_STALE_MS) {
       void refreshProbe(root).catch(() => {});
+      return cached.probe;
     }
-    return cached.probe;
   }
   return refreshProbe(root);
 }

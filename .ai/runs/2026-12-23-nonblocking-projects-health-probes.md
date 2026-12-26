@@ -8,7 +8,7 @@ Prevent `GET /api/v1/projects` and `GET /api/v1/health` from stalling under heav
 
 ## Scope
 
-- `packages/cezar/src/server/git.ts` and `packages/cezar/src/server/git.test.ts` — bounded 5 s default timeout (`GIT_PROBE_TIMEOUT_MS`) and caller-provided `timeout` override for `getRepoInfo`, `getHeadCommit`, and `isNonRepositoryDirectory`.
+- `packages/cezar/src/server/git.ts` and `packages/cezar/src/server/git.test.ts` — opt-in `timeout` for `getRepoInfo` (untimed by default); a timeout rejects with `GitProbeTimeoutError` so callers keep their cached repo instead of reading "not a repo".
 - `packages/cezar/src/workspace/projects.ts` and `packages/cezar/src/workspace/projects.test.ts` — 30 s `PROBE_TTL_MS`, single-flight `probeInFlight`, stale-while-revalidate, cached tracker classification inside the per-root probe, and generation-detaching `clearProjectProbeCache()`.
 - `packages/cezar/src/server/server.ts` (health section `:2450-2635`) and `packages/cezar/src/server/health-topic.test.ts` — non-blocking `detectEnvironment()` refresh once `healthCache` is warm, fast-field refresh with short `getRepoInfo` timeout past `HEALTH_MAX_STALE_MS`.
 
@@ -18,7 +18,7 @@ Non-goals: `disk-space.ts`, `provider-auth.ts`, `git-worktree.ts`, `runs/store.t
 
 ### Phase 1: Bounded probes and non-blocking endpoints
 
-1.1 Add bounded timeouts (`GIT_PROBE_TIMEOUT_MS = 5_000`, optional `timeout`) to lightweight git metadata probes in `packages/cezar/src/server/git.ts` with tests.
+1.1 Add an opt-in `timeout` (rejecting with `GitProbeTimeoutError`) to `getRepoInfo`, passed only by the health fast path and the project probe, in `packages/cezar/src/server/git.ts` with tests.
 1.2 Add 30 s TTL, single-flight, stale-while-revalidate, cached tracker detection, and generation-detaching `clearProjectProbeCache()` in `packages/cezar/src/workspace/projects.ts` with tests.
 1.3 Keep `GET /api/v1/health` non-blocking on slow `detectEnvironment()` once `healthCache` is populated while refreshing fast fields (`repo`, `config`, `workspaceSummary`, `diskHealth`) past `HEALTH_MAX_STALE_MS`, with tests.
 

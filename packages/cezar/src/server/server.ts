@@ -446,7 +446,7 @@ import { readLifecycleConfigOrDefault, readLifecycleConfigRaw, lifecycleConfigFr
 import { atomicLifecycleWrite, LifecycleStoreError } from '../worktree-lifecycle/store.ts';
 import { validateLifecycleCommand } from '../worktree-lifecycle/templates.ts';
 import { setConfigInputSchema, type WorktreeLifecycleInvalidation } from '@open-mercato/cezar-contract';
-import { getBranches, getCommit, getDiff, getLog, getRepoInfo, getStatus } from './git.ts';
+import { getBranches, getCommit, getDiff, getLog, getRepoInfo, getStatus, GitProbeTimeoutError } from './git.ts';
 import {
   collectBranchChanges,
   collectChanges,
@@ -2450,7 +2450,6 @@ export function createAppParts(deps: ServerDeps) {
   // back as if the server had proven it. Inferring here means the route says what it actually
   // sends, which is what lets the DTO be derived instead of maintained.
   const HEALTH_FAST_REPO_TIMEOUT_MS = 600;
-  const HEALTH_FAST_REPO_TIMEOUT_JITTER_MS = 25;
   const healthSnapshot = async (
     cached?: {
       checks: () => Awaited<ReturnType<typeof detectEnvironment>>;
@@ -2458,15 +2457,11 @@ export function createAppParts(deps: ServerDeps) {
     },
   ) => {
     const repoPromise = cached
-      ? (async () => {
-          const startedAt = process.hrtime.bigint();
-          const fresh = await getRepoInfo(bootRoot, { timeout: HEALTH_FAST_REPO_TIMEOUT_MS });
-          if (fresh !== null || !cached.repo) return fresh;
-          const elapsedMs = Number(process.hrtime.bigint() - startedAt) / 1_000_000;
-          return elapsedMs >= HEALTH_FAST_REPO_TIMEOUT_MS - HEALTH_FAST_REPO_TIMEOUT_JITTER_MS
-            ? cached.repo
-            : null;
-        })()
+      // A slow git keeps the cached repo; a fast "not a repo" answer still clears it.
+      ? getRepoInfo(bootRoot, { timeout: HEALTH_FAST_REPO_TIMEOUT_MS }).catch((error: unknown) => {
+          if (error instanceof GitProbeTimeoutError) return cached.repo;
+          throw error;
+        })
       : getRepoInfo(bootRoot);
     const [probedChecks, repo, config, workspace] = await Promise.all([
       cached ? Promise.resolve(undefined) : detectEnvironment(),

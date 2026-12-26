@@ -4,7 +4,7 @@ import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PROJECT_TAGS_MAX, PROJECT_TAG_MAX_LENGTH } from '@open-mercato/cezar-contract';
-import type { RepoInfo } from '../server/git.ts';
+import { GitProbeTimeoutError, type RepoInfo } from '../server/git.ts';
 import { loadWorkspaceConfig, mergeWriteWorkspaceConfig } from './config.ts';
 import { TrackerConnections } from '../server/tracker/connections.ts';
 import { writeTrackerAssociation } from '../tracker-association.ts';
@@ -369,6 +369,38 @@ describe('workspace projects', () => {
         expect((await probeProjectStatus(root)).branch).toBe('feat/refreshed');
       });
       expect(gitHook.calls).toBe(2);
+    });
+
+    it('keeps the last known branch and forge when a refresh times out', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      const baseTime = 1_700_000_000_000;
+      vi.setSystemTime(baseTime);
+      const root = makeRepo('timeout-keeps');
+      gitHook.override = async () => ({ root, branch: 'main', remote: 'git@github.com:acme/app.git' });
+      const first = await probeProjectStatus(root);
+      expect(first).toMatchObject({ status: 'ok', branch: 'main', forge: 'github' });
+
+      gitHook.override = async () => { throw new GitProbeTimeoutError(); };
+      vi.setSystemTime(baseTime + 31_000);
+      expect(await probeProjectStatus(root)).toEqual(first);
+      await vi.waitFor(() => expect(gitHook.calls).toBe(2));
+      // The timed-out refresh re-cached the last known identity rather than dropping it.
+      vi.setSystemTime(baseTime + 50_000);
+      await vi.waitFor(async () => expect(await probeProjectStatus(root)).toEqual(first));
+      expect(gitHook.calls).toBe(2);
+    });
+
+    it('waits for a fresh probe once the cached one is past the max stale age', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      const baseTime = 1_700_000_000_000;
+      vi.setSystemTime(baseTime);
+      const root = makeRepo('max-stale');
+      gitHook.override = async () => ({ root, branch: 'main' });
+      expect((await probeProjectStatus(root)).branch).toBe('main');
+
+      gitHook.override = async () => ({ root, branch: 'feat/later' });
+      vi.setSystemTime(baseTime + 6 * 60_000);
+      expect((await probeProjectStatus(root)).branch).toBe('feat/later');
     });
 
     it('detaches in-flight refreshes on clearProjectProbeCache so stale results never repopulate', async () => {

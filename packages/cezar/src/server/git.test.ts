@@ -3,14 +3,7 @@ import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import {
-  GIT_PROBE_TIMEOUT_MS,
-  getBranches,
-  getHeadCommit,
-  getLog,
-  getRepoInfo,
-  isNonRepositoryDirectory,
-} from './git.ts';
+import { GitProbeTimeoutError, getBranches, getHeadCommit, getLog, getRepoInfo } from './git.ts';
 
 /**
  * getRepoInfo remote discovery: the forge seam (and so the GitHub tab) hangs
@@ -139,48 +132,62 @@ it('reads an unborn repository with allowUnborn and logs an empty history', asyn
 });
 
 describe('git metadata probe timeouts', () => {
-  it('defaults lightweight probes to a bounded 5 s ceiling and honors a zero budget', async () => {
-    expect(GIT_PROBE_TIMEOUT_MS).toBe(5_000);
-    const dir = mkdtempSync(join(tmpdir(), 'cez-git-zero-timeout-'));
-    try {
-      g(dir, 'init', '-q', '-b', 'main');
-      g(dir, '-c', 'user.email=t@test', '-c', 'user.name=t', 'commit', '--allow-empty', '-q', '-m', 'init');
-      expect(await getRepoInfo(dir, { timeout: 0 })).toBeNull();
-      expect(await getHeadCommit(dir, { timeout: 0 })).toBeNull();
-      expect(await isNonRepositoryDirectory(dir, { timeout: 0 })).toBe(false);
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  it.skipIf(process.platform === 'win32')('aborts hung git metadata probes once timeout elapses', async () => {
+  const withFakeGit = async (script: string, body: (dir: string) => Promise<void>): Promise<void> => {
     const dir = mkdtempSync(join(tmpdir(), 'cez-git-hang-'));
     const binDir = mkdtempSync(join(tmpdir(), 'cez-git-bin-'));
     const savedPath = process.env.PATH;
     try {
       const fakeGit = join(binDir, 'git');
-      writeFileSync(fakeGit, '#!/bin/sh\nexec sleep 5\n', 'utf8');
+      writeFileSync(fakeGit, `#!/bin/sh\n${script}\n`, 'utf8');
       chmodSync(fakeGit, 0o755);
       process.env.PATH = `${binDir}${delimiter}${savedPath ?? ''}`;
-
-      const startedAt = Date.now();
-      const [info, head, nonRepo] = await Promise.all([
-        getRepoInfo(dir, { timeout: 100 }),
-        getHeadCommit(dir, { timeout: 100 }),
-        isNonRepositoryDirectory(dir, { timeout: 100 }),
-      ]);
-      const elapsedMs = Date.now() - startedAt;
-
-      expect(info).toBeNull();
-      expect(head).toBeNull();
-      // Fails closed: a timed-out probe must never misclassify a repo as non-git.
-      expect(nonRepo).toBe(false);
-      expect(elapsedMs).toBeLessThan(2_000);
+      await body(dir);
     } finally {
       if (savedPath === undefined) delete process.env.PATH;
       else process.env.PATH = savedPath;
       rmSync(dir, { recursive: true, force: true });
       rmSync(binDir, { recursive: true, force: true });
     }
+  };
+
+  it('rejects an exhausted budget instead of running git untimed (execFile treats 0 as no limit)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cez-git-zero-timeout-'));
+    try {
+      g(dir, 'init', '-q', '-b', 'main');
+      g(dir, '-c', 'user.email=t@test', '-c', 'user.name=t', 'commit', '--allow-empty', '-q', '-m', 'init');
+      await expect(getRepoInfo(dir, { timeout: 0 })).rejects.toBeInstanceOf(GitProbeTimeoutError);
+      // Without a timeout the same repo reads normally: callers get no limit by default.
+      expect((await getRepoInfo(dir))?.branch).toBe('main');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(process.platform === 'win32')('rejects with GitProbeTimeoutError when git hangs', async () => {
+    await withFakeGit('exec sleep 5', async (dir) => {
+      const startedAt = Date.now();
+      await expect(getRepoInfo(dir, { timeout: 100 })).rejects.toBeInstanceOf(GitProbeTimeoutError);
+      expect(Date.now() - startedAt).toBeLessThan(2_000);
+    });
+  });
+
+  it.skipIf(process.platform === 'win32')('a timeout in the remote fallback rejects instead of dropping the remote', async () => {
+    const script = [
+      'case "$1 $2" in',
+      '  "rev-parse --show-toplevel") pwd; exit 0 ;;',
+      '  "rev-parse --abbrev-ref") echo main; exit 0 ;;',
+      '  "remote get-url") exit 2 ;;',
+      'esac',
+      'exec sleep 5',
+    ].join('\n');
+    await withFakeGit(script, async (dir) => {
+      await expect(getRepoInfo(dir, { timeout: 300 })).rejects.toBeInstanceOf(GitProbeTimeoutError);
+    });
+  });
+
+  it.skipIf(process.platform === 'win32')('a fast git failure still resolves null under a timeout', async () => {
+    await withFakeGit('exit 128', async (dir) => {
+      expect(await getRepoInfo(dir, { timeout: 1_000 })).toBeNull();
+    });
   });
 });
