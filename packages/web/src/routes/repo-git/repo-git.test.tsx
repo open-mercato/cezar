@@ -588,6 +588,17 @@ describe('the repo view Branches segment', () => {
     expect(sent.some((r) => r.path.startsWith('/api/v1/github'))).toBe(false)
   })
 
+  it('a signed-in GitLab project shows no pull requests section, since cezar cannot list them yet', async () => {
+    const sent = stubFetch({
+      'GET /api/v1/health': () => jsonResponse({ ...HEALTH, forge: { kind: 'gitlab', available: true } }),
+    })
+    renderAt('/git/branches')
+    await waitFor(() => expect(document.querySelector('[data-slot="repo-branch-list"]')).not.toBeNull())
+    await waitFor(() => expect(sent.some((r) => r.path === '/api/v1/health')).toBe(true))
+    expect(document.querySelector('[data-slot="repo-prs"]')).toBeNull()
+    expect(sent.some((r) => r.path.startsWith('/api/v1/github'))).toBe(false)
+  })
+
   // #1410: health describes the boot folder. A cloned GitHub project served from a non-repo boot
   // (health `forge: null`) must still list its PRs — the gate is the PROJECT's registry entry.
   it('a non-boot GitHub project lists its PRs even when the boot folder has no forge', async () => {

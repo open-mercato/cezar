@@ -173,7 +173,7 @@ export class WebhookService extends EventEmitter {
         identity.resetPending = true; identity.resetReason = 'integrity_reset';
         await atomicWrite(directory, 'identity.json', identity);
       };
-      const admissions = await AdmissionRepository.open(directory, { now: options.now ?? Date.now, assertOwner, repository: options.repository,
+      const admissions = await AdmissionRepository.open(directory, { now: options.now ?? Date.now, assertOwner, get repository() { return options.repository; },
         limits: options.admissionLimits, beforeQuarantine: markReset,
         secrets: () => registry.live().flatMap(receiverSecretValues) });
       // Provenance of persisted diagnostics is not retained (and receivers can be

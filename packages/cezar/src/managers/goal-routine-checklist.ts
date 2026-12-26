@@ -20,7 +20,7 @@ import {
   type ReviewPublishReceipt,
 } from '@open-mercato/cezar-contract';
 import type { RunRecord } from '../runs/store.ts';
-import { isGithubHost } from '../github-hosts.ts';
+import { isKnownGithubHost } from '../workspace/forge-setting.ts';
 import { parsePrUrls } from '../workflows/pr-checkout.ts';
 import { forgeStatuses, type ForgeStatuses } from '../server/forge/index.ts';
 import type { RoutinePrCheck, RoutinePrEnd } from './goal-tick-history.ts';
@@ -58,7 +58,7 @@ export function routinePrRef(url: string | undefined): RoutinePrRef | undefined 
   clean.hash = '';
   clean.search = '';
   const ref = githubReviewPrRef(clean.href);
-  return ref && isGithubHost(ref.host) ? ref : undefined;
+  return ref && isKnownGithubHost(ref.host) ? ref : undefined;
 }
 
 export function routinePrItemId(pr: RoutinePrRef): string {

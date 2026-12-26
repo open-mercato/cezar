@@ -187,3 +187,13 @@ describe('visibleNavItems', () => {
     }
   })
 })
+
+describe('the code host item', () => {
+  const item = (forgeKind?: 'github' | 'gitlab') => visibleNavItems({ forge: true, forgeKind }).find((i) => i.forge)
+  it('keeps GitHub’s name and address unless the project is on GitLab', () => {
+    expect(item()).toBe(NAV_ITEMS.find((i) => i.forge))
+    expect(item('github')).toMatchObject({ label: 'GitHub', to: item()!.to, icon: item()!.icon })
+    expect(item('gitlab')).toMatchObject({ label: 'GitLab', to: item()!.to })
+    expect(item('gitlab')!.icon).not.toBe(item()!.icon)
+  })
+})

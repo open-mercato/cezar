@@ -22,6 +22,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState, type DragEvent
 import { useParams } from 'react-router'
 import { Virtualizer } from 'virtua'
 
+import { useActiveForge } from '@/lib/active-forge'
 import { Link, Navigate } from '@/lib/project-router'
 
 import { getGithub, getGithubComments, getGithubPrChanges, getGithubPrMergeState, mergeGithubPr, putUiState } from '@/api/client'
@@ -41,7 +42,7 @@ import { CenteredState } from '@/components/centered-state'
 import { Chip } from '@/components/chip'
 import { Diff, type DiffFileChange } from '@/components/diff'
 import { useRememberedEnginePick } from '@/components/engine-pills'
-import { GithubIcon } from '@/components/icons'
+import { GithubIcon, GitlabIcon } from '@/components/icons'
 import { Segmented } from '@/components/segmented'
 import { TabLink } from '@/components/tab-link'
 import { Button } from '@/components/ui/button'
@@ -212,6 +213,7 @@ export function GithubRoute({
   // those are. Anything but the stored `oldest` — absent key, old ui-state.json, a value from a
   // newer cockpit — means the default, which is the order `gh` already returns.
   const uiState = useUiState()
+  const forgeKind = useActiveForge()?.kind
   const sort: GithubSort = uiState.data?.githubSort === 'oldest' ? 'oldest' : 'newest'
   const sortedPrs = useMemo(
     () => (gh?.available ? sortGithubItems(gh.prs, sort) : []),
@@ -447,6 +449,20 @@ export function GithubRoute({
 
   // No thread is mounted on the unavailable path — keep the ref honest rather than stale.
   openThreadRef.current = null
+
+  if (!gh.available && forgeKind === 'gitlab') {
+    return (
+      <div data-route="github" className="flex min-h-full flex-col">
+        <CenteredState
+          icon={<GitlabIcon />}
+          tone="neutral"
+          title="Merge requests will show here"
+          subtitle={gh.reason}
+          actions={<Button asChild variant="outline"><Link to="/settings">Code host settings</Link></Button>}
+        />
+      </div>
+    )
+  }
 
   if (!gh.available) {
     return (

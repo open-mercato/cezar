@@ -27,6 +27,9 @@ import type {
   githubLoginStateSchema,
   launchKeyResponseSchema,
   repoSuggestionsResponseSchema,
+  codeHostCheckInputSchema,
+  codeHostCheckSchema,
+  codeHostResponseSchema,
   projectsResponseSchema,
   registerProjectResponseSchema,
   removeProjectResponseSchema,
@@ -140,6 +143,9 @@ describe('src/contract projects/workspace schemas match the routes exactly', () 
   type GithubLoginStart200 = InferResponseType<typeof client.api.v1.github.login.$post, 200>;
   type GithubLoginRead200 = InferResponseType<typeof client.api.v1.github.login.$get, 200>;
   type GithubLoginCancel200 = InferResponseType<typeof client.api.v1.github.login.$delete, 200>;
+  type CodeHost200 = InferResponseType<(typeof client.api.v1)['code-host']['$get'], 200>;
+  type CodeHostCheck200 = InferResponseType<(typeof client.api.v1)['code-host']['check']['$post'], 200>;
+  type CodeHostCheckBody = InferRequestType<(typeof client.api.v1)['code-host']['check']['$post']>['json'];
   type LaunchKey200 = InferResponseType<(typeof client.api.v1)['launch-key']['$get'], 200>;
 
   // ---- workspace settings + the per-repo agent knobs ---------------------------------------
@@ -268,6 +274,9 @@ describe('src/contract projects/workspace schemas match the routes exactly', () 
   type _Checks = [
     // the registry
     Assert<Exact<z.infer<typeof projectsResponseSchema>, Projects200>>,
+    Assert<Exact<z.infer<typeof codeHostResponseSchema>, CodeHost200>>,
+    Assert<Exact<z.infer<typeof codeHostCheckSchema>, CodeHostCheck200>>,
+    Assert<Exact<z.input<typeof codeHostCheckInputSchema>, CodeHostCheckBody>>,
     // the cross-project task index behind ⌘K
     Assert<Exact<z.infer<typeof runsIndexResponseSchema>, RunsIndex200>>,
     Assert<Exact<z.infer<typeof registerProjectResponseSchema>, RegisterProject200>>,

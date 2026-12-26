@@ -325,6 +325,11 @@ export const queryKeys = {
   get worktrees() {
     return [queryScope(), 'worktrees'] as const
   },
+  codeHost: () => [queryScope(), 'code-host'] as const,
+  /** Under `codeHost`, so saving a choice also asks the sign-in again. */
+  codeHostCheck: (host: string) => [queryScope(), 'code-host', 'check', host] as const,
+  /** Every forge read of this project. */
+  githubAll: () => [queryScope(), 'github'] as const,
   github: (params: { limit?: number } = {}) => [queryScope(), 'github', params.limit ?? null] as const,
   githubPages: (limit = 50) => [queryScope(), 'github', 'pages', limit] as const,
   /** Lazy PR checks glyphs (`GET /api/github/checks`, #664), keyed by the sorted PR numbers so the

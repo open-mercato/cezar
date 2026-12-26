@@ -15,7 +15,7 @@ import { IconTooltip } from '@/components/ui/icon-tooltip'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { toast } from '@/components/ui/toaster'
-import { useActiveForge } from '@/lib/active-forge'
+import { useActiveForge, writableForge } from '@/lib/active-forge'
 import { cn, isHttpUrl } from '@/lib/utils'
 
 /**
@@ -230,7 +230,7 @@ export function RepoBranchesSection({ repo, info }: { repo: RepoResponse; info: 
         <p className="mt-1 text-label text-muted-foreground">New task worktrees branch from this.</p>
       </div>
 
-      {forge?.available ? <ForgePullRequests /> : null}
+      {writableForge(forge)?.available ? <ForgePullRequests /> : null}
     </section>
   )
 }

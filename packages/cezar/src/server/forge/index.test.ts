@@ -1,10 +1,13 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { resetGithubHostsCache } from '../../github-hosts.ts';
 import type { RepoInfo } from '../git.ts';
-import { forgeKindOfRemote, forgeWebRoot, parseRemote, resolveForge } from './index.ts';
+import { forgeHostSchema, type ForgeSetting } from '@open-mercato/cezar-contract';
+import { workspaceConfigPath } from '../../paths.ts';
+import { forgeSettingOf, githubHostFor } from '../../workspace/forge-setting.ts';
+import { detectCodeHost, forgeKindOfRemote, forgeReads, forgeWebRoot, parseRemote, resolveForge } from './index.ts';
 
 /** Forge resolution (spec §"Forge-driver seam"): remote host → driver | null. */
 
@@ -148,5 +151,93 @@ describe('GitHub Enterprise', () => {
     const driver = resolveForge(info(remote))!;
     expect(driver.viewUrl('pr', 7)).toBe('https://company.ghe.com/acme/demo/pull/7');
     expect(driver.viewUrl('issue', 3)).toBe('https://company.ghe.com/acme/demo/issues/3');
+  });
+});
+
+describe('the Code host setting', () => {
+  const savedHome = process.env.CEZ_HOME;
+  let home: string;
+  const save = (forge?: ForgeSetting | Record<string, unknown>) => {
+    mkdirSync(home, { recursive: true });
+    writeFileSync(workspaceConfigPath(), JSON.stringify({ projects: [{ id: 'repo', root: '/repo', ...(forge ? { forge } : {}) }] }));
+  };
+  beforeEach(() => {
+    home = mkdtempSync(join(tmpdir(), 'cez-forge-setting-'));
+    process.env.CEZ_HOME = home;
+  });
+  afterEach(() => {
+    if (savedHome === undefined) delete process.env.CEZ_HOME;
+    else process.env.CEZ_HOME = savedHome;
+    rmSync(home, { recursive: true, force: true });
+  });
+  const GITHUB = 'git@github.com:acme/demo.git';
+  const OWN = 'git@git.example.com:acme/platform/demo.git';
+
+  it('without one, the remote alone decides, as before', () => {
+    save();
+    expect(resolveForge(info(GITHUB))?.kind).toBe('github');
+    expect(resolveForge(info(OWN))).toBeNull();
+    expect(githubHostFor('/repo', 'github.com')).toBe('github.com');
+    expect(githubHostFor('/repo', 'git.example.com')).toBeNull();
+    expect(forgeReads('/repo').kind).toBe('github');
+  });
+
+  it('an unknown kind, written by a newer cezar, counts as no setting', () => {
+    save({ kind: 'forgejo', host: 'git.example.com' });
+    expect(forgeSettingOf('/repo')).toBeUndefined();
+    expect(resolveForge(info(GITHUB))?.kind).toBe('github');
+  });
+
+  it('GitLab wins over the remote, for the project and its task worktrees only', () => {
+    save({ kind: 'gitlab', host: 'git.example.com' });
+    expect(resolveForge(info(OWN))?.kind).toBe('gitlab');
+    expect(resolveForge({ ...info(OWN), root: '/repo/.ai/cezar/worktrees/0a1b' })?.kind).toBe('gitlab');
+    expect(resolveForge({ ...info(GITHUB), root: '/repo-two' })?.kind).toBe('github');
+    expect(githubHostFor('/repo', 'github.com')).toBeNull();
+    expect(forgeWebRoot(OWN, forgeSettingOf('/repo'))).toBeNull();
+  });
+
+  it('GitLab reads answer unavailable instead of asking gh', async () => {
+    save({ kind: 'gitlab', host: 'git.example.com' });
+    const reads = forgeReads('/repo');
+    expect(reads.kind).toBe('gitlab');
+    expect(await reads.prChecks([7])).toMatchObject({ available: false });
+  });
+
+  it('GitHub on another server uses the server the user named', () => {
+    save({ kind: 'github', host: 'github.example.com' });
+    expect(resolveForge(info('git@ssh.example.com:acme/demo.git'))?.kind).toBe('github');
+    expect(githubHostFor('/repo', 'ssh.example.com')).toBe('github.example.com');
+    expect(forgeWebRoot('git@ssh.example.com:acme/demo.git', forgeSettingOf('/repo'))).toBe('https://github.example.com/acme/demo');
+  });
+
+  it('omits a GitHub override from both the registry and health when there is no remote', () => {
+    save({ kind: 'github', host: 'github.example.com' });
+    expect(forgeKindOfRemote(undefined, forgeSettingOf('/repo'))).toBeNull();
+    expect(resolveForge(info())).toBeNull();
+  });
+
+  it('None turns a github.com project off', () => {
+    save({ kind: 'none' });
+    expect(resolveForge(info(GITHUB))).toBeNull();
+    expect(forgeKindOfRemote(GITHUB, { kind: 'none' })).toBeNull();
+  });
+
+  it('takes any server name, with or without a dot, and nothing else', () => {
+    for (const host of ['gitlab', 'ghe', 'git.example.com', 'git.example.com:8443', 'gitlab:8080']) expect(forgeHostSchema.safeParse(host).success, host).toBe(true);
+    for (const host of ['', 'a b', '-git', 'git-', 'git..example', 'git.', 'git/acme', 'https://git', 'git;id']) expect(forgeHostSchema.safeParse(host).success, host).toBe(false);
+  });
+
+  it('picks up an edit without a restart', () => {
+    save({ kind: 'none' });
+    expect(forgeSettingOf('/repo')).toEqual({ kind: 'none' });
+    save({ kind: 'gitlab', host: 'git.example.com' });
+    expect(forgeSettingOf('/repo')).toEqual({ kind: 'gitlab', host: 'git.example.com' });
+  });
+
+  it('detection reports the remote with its whole path', () => {
+    expect(detectCodeHost(OWN)).toEqual({ remote: { host: 'git.example.com', path: 'acme/platform/demo' }, detected: null });
+    expect(detectCodeHost(GITHUB).detected).toEqual({ kind: 'github', host: 'github.com', via: 'remote' });
+    expect(detectCodeHost(undefined)).toEqual({ remote: null, detected: null });
   });
 });

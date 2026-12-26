@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -12,6 +13,19 @@ import { join } from 'node:path';
  */
 
 export const GITHUB_COM = 'github.com';
+export const HOSTED_GITHUB_HOST_REFUSAL =
+  'A hosted cockpit accepts github.com and its GH_HOST. Other hosts must be in gh hosts.yml and require both GH_ENTERPRISE_TOKEN and GITHUB_ENTERPRISE_TOKEN to be unset. With GH_TOKEN or GITHUB_TOKEN set, hosts on ghe.com, github.localhost, and github.com subdomains also require GH_HOST.';
+
+const hostedScope = new AsyncLocalStorage<boolean>();
+
+/** Covers HTTP and background work in a cockpit hosted by its bind address as well as CEZ_REMOTE. */
+export function withHostedGithub<T>(hosted: boolean, work: () => T): T {
+  return hostedScope.run(hosted, work);
+}
+
+export function isHostedGithub(): boolean {
+  return process.env.CEZ_REMOTE === '1' || hostedScope.getStore() === true;
+}
 
 const HOSTS_TTL_MS = 30_000;
 let cached: { at: number; key: string; hosts: Set<string> } | null = null;
@@ -53,6 +67,22 @@ export function isGithubHost(host: string | undefined, env: NodeJS.ProcessEnv = 
   if (!isSafeHostname(h)) return false;
   if (h === GITHUB_COM || h.endsWith('.ghe.com')) return true;
   return ghConfiguredHosts(env).has(h);
+}
+
+/** gh uses its public token for ghe.com tenancies and normalizes github.com and github.localhost subdomains. */
+export function hostedGithubTokenAllowed(host: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  if (host === GITHUB_COM || host === env.GH_HOST?.trim().toLowerCase()) return true;
+  // An enterprise environment token takes precedence over credentials in hosts.yml.
+  if (env.GH_ENTERPRISE_TOKEN || env.GITHUB_ENTERPRISE_TOKEN) return false;
+  const usesPublicToken = host.endsWith('.ghe.com') || host.endsWith('.github.com')
+    || host === 'github.localhost' || host.endsWith('.github.localhost');
+  return !usesPublicToken || (!env.GH_TOKEN && !env.GITHUB_TOKEN);
+}
+
+/** Project remotes are editable. A hosted override cannot use one to authorize a new server. */
+export function hostedGithubSettingAllowed(host: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  return isSafeHostname(host) && hostedGithubTokenAllowed(host, env)
+    && (host === GITHUB_COM || ghConfiguredHosts(env).has(host));
 }
 
 /** Test seam: forget the cached `hosts.yml` read. */
