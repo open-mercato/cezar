@@ -5113,6 +5113,8 @@ export class RunManager {
     this.store.updateRun(runId, {
       ...(patch.error !== undefined ? { error: patch.error } : {}),
       status: 'waiting', activity: undefined, finishedAt: undefined, currentStepId: undefined,
+      // The dead session's unanswered ask is not answerable any more (#2296); the park is the only wait.
+      askParked: undefined, attentionRequest: undefined,
       idleClosedAt: parked.at, parked,
     });
     this.store.appendEvent(runId, {
@@ -11539,6 +11541,7 @@ export class RunManager {
       planUsage?.close();
       this.recordUsagePeaks(runId, state);
       this.clearIdleTimer(state);
+      this.clearDeadNativeAsk(runId, state);
       if (this.active.get(runId) === state) {
         this.leaveMonitoring(runId);
         this.waiting.delete(runId);
@@ -11564,6 +11567,16 @@ export class RunManager {
       persist: (event) => this.store.appendEvent(runId, { ...event, stepId }),
       emitLive: (event) => this.store.emitEphemeral(runId, { ...event, stepId }),
     });
+  }
+
+  /** A session that ended with its native ask unanswered (#2296): the workflow moves on by
+   *  itself, so drop the stale `waiting` + card — nobody can answer a session that is gone. */
+  private clearDeadNativeAsk(runId: string, state: ActiveRun): void {
+    if (this.active.get(runId) !== state || state.cancelled) return;
+    const run = this.store.getRun(runId);
+    if (run?.status !== 'waiting' || run.askParked || !run.attentionRequest) return;
+    this.waiting.delete(runId);
+    this.store.updateRun(runId, { status: 'running', activity: undefined, attentionRequest: undefined });
   }
 
   /** Native backend asks arrive before turn-end. Persist and park immediately
