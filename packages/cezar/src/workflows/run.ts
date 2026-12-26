@@ -142,6 +142,7 @@ import { matchesRunAccountBinding, runAccountBinding, selectedApiKeyBinding, swi
 import { GLOBAL_INSTRUCTIONS_HEADING, LEGACY_GLOBAL_HEADINGS, readGlobalInstructions } from '../core/global-instructions.ts';
 import { instructionsConcernChecks, npmTestRunner, packageScriptReader, resolveCheckCommand, rewritableCheck, type CheckCommandResolution } from './check-instructions.ts';
 import { QUIET_WAIT_NOTES, quietWaitSettle, readOnlyRun as isReadOnlyRun } from '../runs/quiet-waits.ts';
+import { computeCheckReuseKey, digest as digestText, type CheckReuseEntry } from './check-reuse.ts';
 import { artifactsDir, authParkForAccount, FRESH_PROMPT_MAX, isIdleParked, prCheckoutDir, testCommandFile } from '../runs/store.ts';
 import { checkoutPr, existingPrCheckout, parsePrUrls, pickPr, prCheckoutPromptNote, remotePrHead, type PrCheckoutResult, type PrRef } from './pr-checkout.ts';
 import { artifactsPromptPart, scanArtifacts, watchArtifacts } from '../runs/artifacts.ts';
@@ -712,6 +713,8 @@ interface ActiveRun extends AgentOutputTracker {
   stallParked?: true;
   /** `instructedCheckCommand`'s answers this session; lazily created, so neither construction site has to know. */
   checkResolutions?: Map<string, CheckCommandResolution>;
+  /** Passing opt-in check results this session, by input key (#3027); never persisted or shared. */
+  checkReuse?: Map<string, CheckReuseEntry>;
   /** The actual definition this owner is walking, including the dequeue-time refresh. */
   workflow?: WorkflowDef;
   /** A successor already recorded and waiting for this owner to release its session and lease. */
@@ -13519,6 +13522,19 @@ export class RunManager {
     emit({ type: 'note', stepId: step.id, message: `$ ${command}` });
     // A cancel that landed during the read had no child to interrupt; do not spawn one now.
     if (state.cancelled) return { ok: false, output: 'cancelled', failure: 'cancelled', exitCode: -1, timedOut: false, recordedTests };
+    // Opt-in (#3027): an earlier PASS of this very step on identical inputs, in this task only.
+    const reuseKey = step.reuse
+      ? await computeCheckReuseKey({ cwd: state.cwd, command, declaredCommand: step.command as string, timeoutMs: step.timeoutMs, secrets: step.secrets, spec: step.reuse, env }).catch(() => null)
+      : null;
+    if (step.reuse && !reuseKey) emit({ type: 'note', stepId: step.id, message: 'check reuse: inputs could not be fingerprinted — running the check' });
+    const reused = reuseKey ? state.checkReuse?.get(reuseKey) : undefined;
+    if (reused && reuseKey) {
+      const reason = `check reuse: skipped re-running — reused the passing result of step "${reused.stepId}" from ${reused.finishedAt} (key ${reuseKey}, exit ${reused.exitCode}, output sha256 ${reused.outputDigest})`;
+      const text = `${reason}\n${reused.output}`;
+      emit({ type: 'note', stepId: step.id, message: reason });
+      emit({ type: 'check-output', stepId: step.id, command, text, exitCode: 0, reused: true, reuseKey });
+      return { ok: true, output: text, failure: '', exitCode: 0, timedOut: false, recordedTests };
+    }
     const slot = await this.takeHeavySlot(runId, state, step.id, emit);
     if (slot.outcome === 'aborted' || state.cancelled) {
       slot.release();
@@ -13552,6 +13568,10 @@ export class RunManager {
       // or unspawnable check reports -1 too.
       const exitCode = result.timedOut ? -1 : result.exitCode;
       emit({ type: 'check-output', stepId: step.id, command, text, exitCode });
+      if (reuseKey && result.ok && !result.timedOut && exitCode === 0 && !state.cancelled) {
+        (state.checkReuse ??= new Map()).set(reuseKey, { key: reuseKey, stepId: step.id, finishedAt: new Date().toISOString(), exitCode, outputDigest: digestText(shown), output: shown });
+        emit({ type: 'note', stepId: step.id, message: `check reuse: recorded this pass (key ${reuseKey}) for identical retries` });
+      }
       return {
         ok: result.ok,
         output: shown,

@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { stepSecretsSchema } from '@open-mercato/cezar-contract';
+import { checkReuseSchema, stepSecretsSchema } from '@open-mercato/cezar-contract';
 import { RUNNER_IDS } from '../core/agent-runner.ts';
 import { workflowGraphSchema } from './graph.ts';
 
@@ -70,9 +70,14 @@ export const workflowStepSchema = z
      *  Omitted means every secret whose audiences include `checks`. Refused on an agent step at
      *  load time — the one place YAML could try to route a secret to a backend. */
     secrets: stepSecretsSchema.optional(),
+    /** Check steps only (#3027): reuse an earlier pass of this step in the same task when all inputs match. Off by default. */
+    reuse: checkReuseSchema.optional(),
   })
   .refine((s) => Boolean(s.command) !== Boolean(s.prompt ?? s.skill ?? s.skills), {
     message: 'a step is either an agent step (prompt/skill) or a check step (command), not both',
+  })
+  .refine((s) => !s.reuse || Boolean(s.command), {
+    message: 'reuse: is for check steps only — an agent step is never reused',
   })
   .refine((s) => s.timeoutMs === undefined || Boolean(s.command), {
     message: 'timeoutMs applies only to a check step (command)',
@@ -97,6 +102,7 @@ export const workflowFileSchema = z
     message: 'a workflow lists either "steps" or "skills", not both',
   });
 
+export type CheckReuseSpec = z.infer<typeof checkReuseSchema>;
 export type WorkflowStepDef = z.infer<typeof workflowStepSchema>;
 export type WorkflowDoc = z.infer<typeof workflowFileSchema>;
 

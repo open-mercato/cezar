@@ -411,7 +411,19 @@ killed 5 seconds later (SIGTERM, then SIGKILL after 2 s), so a daemon a check
 starts for a later step (`npm run dev &`) does not survive it — start it in the
 step that uses it. A process that escapes the group into its own session is
 beyond every signal, but the step still fails at the bound. Every non-zero
-exit's failure text names `CEZ_ENV_PASSTHROUGH` (fork-head checks excepted, which it cannot widen); exit 127 points at PATH. A secret has a scope — the project (Settings → *Secrets*,
+exit's failure text names `CEZ_ENV_PASSTHROUGH` (fork-head checks excepted, which it cannot widen); exit 127 points at PATH. 
+
+**Reusing a pass (opt-in).** A check step with `reuse:` skips re-running when this same task already
+passed the same step on identical inputs (a loop retry in the same
+running session). Off unless the step carries `reuse`; an agent step is never reused. The key always covers the worktree
+tree (tracked, modified and untracked, non-ignored files), the command that would run, `timeoutMs`,
+`secrets:` bindings and the Node/OS runtime; `reuse.inputs` (files or folders inside the worktree),
+`reuse.fingerprint` (a command whose stdout joins the key, e.g. tool versions) and `reuse.env`
+(variable names) add what cezar cannot see. A failed check, a missing input or a failing fingerprint never
+reuses. Results live in memory for the task's session only: no other task, host or CI. A reused pass says so in
+a step note and on the `check-output` event (`reused: true`, the key, the source step and its original time).
+
+A secret has a scope — the project (Settings → *Secrets*,
 `cezar secrets …`) or the whole workspace (Settings → Global → *Secrets*,
 `cezar secrets … --workspace`) — and audiences: `checks` (check steps) and/or
 `cezar` (cezar's own features). By default a check step gets every
