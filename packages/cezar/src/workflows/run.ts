@@ -271,6 +271,15 @@ import { resolveContinuationModel } from './run-continuation-model.ts';
  *  resumes through ACP `session/load` (#581); OpenCode reopens its server-side session (#2543). */
 const RESUMABLE_BACKENDS: ReadonlySet<RunnerId> = new Set<RunnerId>(['claude', 'codex', 'pi', 'omp', 'gemini', 'opencode']);
 /**
+ * Backends that accept a caller-chosen `sessionId` on a fresh start (`--session-id`). Every other
+ * backend mints its own conversation/thread id and announces it in a `session` event — persisting
+ * a generated UUID before that event records a handle the backend never created if startup fails,
+ * and clobbers an earlier iteration's real handle across a restart.
+ */
+function acceptsCallerSessionId(backend: RunnerId): boolean {
+  return backend === 'claude' || backend === 'pi';
+}
+/**
  * The reply to a one-question ask card without the card's own framing: a click on an option
  * sends `<header>: <label>` (`web/src/routes/task-thread/ask-card.tsx` `formatAnswer`), a typed
  * reply arrives as written. Gates and questions read the label, not the header.
@@ -8043,13 +8052,12 @@ export class RunManager {
     const recordBeforeTurn = record && sessionId !== undefined
       ? { ...record, steps: record.steps.map((step) => ({ ...step })) }
       : undefined;
-    // A fresh session is pinned and recorded up front, exactly like a workflow step's
-    // (`runAgentStep`): Claude emits no `session` event of its own, so an unpinned fresh
-    // continuation left its step without a session id, and the NEXT Continue resumed the last
-    // step that had one — an older session under whatever account created it, silently undoing
-    // the account switch this continuation was opened for. Runners that mint their own id still
-    // overwrite it through the `session` event.
-    const spawnSessionId = sessionId ?? randomUUID();
+    // A fresh session is pinned and recorded up front ONLY for backends that accept cezar's
+    // `--session-id` (Claude emits no `session` event of its own; without an up-front id, the next
+    // Continue would find an earlier step's session). Backends that mint their own conversation/
+    // thread id (Antigravity, Codex, OpenCode, …) persist it only when their `session` event
+    // confirms it, so a failed startup never leaves a phantom UUID on the step.
+    const spawnSessionId = sessionId ?? (acceptsCallerSessionId(backend) ? randomUUID() : undefined);
     // The env is a live ceiling: a run created while the inbox was on must not keep writing
     // follow-ups after it is switched off.
     const generateFollowups = followupsEnabled() && record?.generateFollowups !== false;
@@ -8265,7 +8273,8 @@ export class RunManager {
       }
       if (sessionError) return;
       if (event.type === 'session') {
-        this.store.updateStep(runId, stepId, { sessionId: resumeHandle ?? event.sessionId, backend });
+        const confirmed = resumeHandle ?? event.sessionId;
+        if (confirmed) this.store.updateStep(runId, stepId, { sessionId: confirmed, backend });
         resumeHandle = undefined;
       }
       if (event.type === 'token-usage') {
@@ -8673,7 +8682,7 @@ export class RunManager {
     state.grantedAttachmentLibrary = this.prepareAttachmentLibrary();
     this.clearTestCommandRecord(runId);
     const planUsage = this.planUsageTracker(runId, continueProfile.planUsageAccount);
-    const launch = (launchSessionId: string, resume: boolean, context: string | undefined): AgentSession => {
+    const launch = (launchSessionId: string | undefined, resume: boolean, context: string | undefined): AgentSession => {
       const contextualOpeningPrompt = withContext(context);
       const started = runner.startSession(
         {
@@ -8754,7 +8763,7 @@ export class RunManager {
         if (!replay || !recordBeforeTurn || sessionId === undefined) throw err;
         sessionError = undefined;
         turnText = '';
-        const freshId = randomUUID();
+        const freshId = acceptsCallerSessionId(continueBackend) ? randomUUID() : undefined;
         this.store.updateStep(runId, stepId, { sessionId: freshId });
         this.store.appendEvent(runId, { type: 'note', stepId, message: MISSING_SESSION_NOTE });
         const context = freshContinuationContext(
@@ -10983,13 +10992,22 @@ export class RunManager {
       userPrompt = `${graphHooks.portableContext}\n\n${SWITCH_AGENT_PROMPT}\n\n## Current workflow step\n${userPrompt}`;
     }
 
-    const sessionId = graphHooks?.resumeSessionId ?? randomUUID();
     const backend = step.runner ?? taskBackend;
+    const existingStep = this.store.getRun(runId)?.steps.find((s) => s.id === step.id);
+    const sessionId = graphHooks?.resumeSessionId ?? (acceptsCallerSessionId(backend) ? randomUUID() : undefined);
     const reasoningEffort = agentModelsLocked(this.repoRoot)
       ? undefined
       : resolveStepReasoningEffort(step, taskBackend, input.reasoningEffort);
+    // Keep a same-backend earlier iteration's real handle intact until a backend-minted restart
+    // announces its own `session` event; clear it when switching backends so an old handle is
+    // never paired with the new runner.
+    const sessionPatch = sessionId !== undefined
+      ? { sessionId }
+      : existingStep?.backend !== undefined && existingStep.backend !== backend
+        ? { sessionId: undefined }
+        : {};
     this.store.updateStep(runId, step.id, {
-      sessionId,
+      ...sessionPatch,
       backend,
       ...(reasoningEffort ? { reasoningEffort } : {}),
       ...(graphHooks?.workflowAgent ? { reasoningEffort, model: step.model, actualModel: undefined, modelIdentity: undefined } : {}),
@@ -11061,8 +11079,9 @@ export class RunManager {
       }
       if (sessionError) return;
       if (event.type === 'session') {
-        // Codex/OpenCode mint their own session id — persist it so resume works.
-        this.store.updateStep(runId, step.id, { sessionId: resumeHandle ?? event.sessionId, backend });
+        // Backends that mint their own session id persist it here so resume works.
+        const confirmed = resumeHandle ?? event.sessionId;
+        if (confirmed) this.store.updateStep(runId, step.id, { sessionId: confirmed, backend });
         resumeHandle = undefined;
       }
       if (event.type === 'token-usage') {
@@ -11320,7 +11339,14 @@ export class RunManager {
       throw err;
     }
     if (state.cancelled) return 'cancelled';
-    this.store.updateStep(runId, step.id, { profileId: stepProfile.profileId });
+    const clearStaleSession = !graphHooks?.resumeSessionId
+      && !acceptsCallerSessionId(stepBackend)
+      && existingStep?.sessionId !== undefined
+      && (existingStep.profileId ?? DEFAULT_AGENT_ACCOUNT_ID) !== stepProfile.profileId;
+    this.store.updateStep(runId, step.id, {
+      profileId: stepProfile.profileId,
+      ...(clearStaleSession ? { sessionId: undefined } : {}),
+    });
 
     // Normalise the selected model to canonical `provider/model` and back to the
     // backend's own wire form via the ONE shared mapper (#405). Fail-loud: an
@@ -11391,7 +11417,7 @@ export class RunManager {
     this.beginUsageInvocation(runId, state, step.id);
     if (state.cancelled) return 'cancelled';
     const planUsage = this.planUsageTracker(runId, stepProfile.planUsageAccount);
-    const launch = (launchSessionId: string, resume: boolean, prompt: string): AgentSession => {
+    const launch = (launchSessionId: string | undefined, resume: boolean, prompt: string): AgentSession => {
       // Resolve the launch goal here so a queued task sees the current rules and lifecycle.
       const routineRun = this.store.getRun(runId);
       const owner = routineRun?.startedByManager;
@@ -11507,7 +11533,7 @@ export class RunManager {
         if (!replay || resumedId === undefined || !record) throw err;
         sessionError = undefined;
         turnText = '';
-        const freshId = randomUUID();
+        const freshId = acceptsCallerSessionId(backend) ? randomUUID() : undefined;
         this.store.updateStep(runId, step.id, { sessionId: freshId, backend });
         emit({ type: 'note', stepId: step.id, message: MISSING_SESSION_NOTE });
         const context = freshContinuationContext(record, this.store.readEvents(runId), this.attachmentsDir(runId));
