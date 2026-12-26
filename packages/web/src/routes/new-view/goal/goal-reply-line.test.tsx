@@ -922,6 +922,18 @@ describe('merge proposal card (#2616 item-168879, design v-b)', () => {
       expect(sub().textContent).toContain('Merging on GitHub as you…')
     })
 
+    it('counts and lists every hidden team that was asked', async () => {
+      const errors = vi.spyOn(console, 'error')
+      const hidden = { login: 'a team', team: true, state: 'waiting' }
+      renderLine(merge, undefined, seeded({ reviewers: [hidden, hidden], labels: [] }))
+      expect(line().textContent).toBe('mmira-dev·waiting for 2 reviews')
+      fireEvent.click(line())
+      const list = await screen.findByRole('dialog', { name: 'People and labels of #42' })
+      expect(list.querySelectorAll('[data-slot="merge-card-reviewer"]')).toHaveLength(2)
+      expect(errors.mock.calls.filter(([message]) => String(message).includes('same key'))).toEqual([])
+      errors.mockRestore()
+    })
+
     it('says so without reviewers or labels, and leaves the card as it was until GitHub answers', async () => {
       renderLine(merge, undefined, seeded({ reviewers: [], labels: [] }))
       expect(line().textContent).toBe('mmira-dev·no reviewers')

@@ -9296,15 +9296,15 @@ export function createAppParts(deps: ServerDeps) {
         const forge = await mergeForge(repoRoot);
         if (!forge?.prMergeState) return c.json({ available: false, reason: 'GitHub merge state is unavailable' });
         const refresh = query.refresh === '1';
-        const [read, people] = await Promise.all([
-          forge.prMergeState(parsed.data.number, { refresh }),
+        const state = await forge.prMergeState(parsed.data.number, { refresh });
+        if (!state.available) return c.json(state);
+        const { headSha } = state.mergeState;
+        const [people, since] = await Promise.all([
           query.people === '1' ? forge.prPeople?.(parsed.data.number, { refresh }) : undefined,
+          // A merge card's pinned head: how many commits landed since, for its warning.
+          query.since && headSha.toLowerCase() !== query.since.toLowerCase() ? forge.commitsSince?.(query.since, headSha) : undefined,
         ]);
-        const state = read.available && people ? { ...read, people } : read;
-        // A merge card's pinned head: how many commits landed since, for its warning.
-        if (!state.available || !query.since || state.mergeState.headSha.toLowerCase() === query.since.toLowerCase()) return c.json(state);
-        const since = await forge.commitsSince?.(query.since, state.mergeState.headSha);
-        return c.json({ ...state, ...(since && 'newCommits' in since ? { newCommits: since.newCommits } : {}), ...(since && 'rewritten' in since ? { rewritten: true as const } : {}) });
+        return c.json({ ...state, ...(people ? { people } : {}), ...(since && 'newCommits' in since ? { newCommits: since.newCommits } : {}), ...(since && 'rewritten' in since ? { rewritten: true as const } : {}) });
       },
     )
 
