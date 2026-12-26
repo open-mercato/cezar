@@ -4,7 +4,7 @@ import { useContext, useEffect, useId, useLayoutEffect, useRef, useState, type R
 import { Link } from 'react-router'
 import type { GithubMergeMethod, GithubPrCheck, GithubPrMergeState } from '@open-mercato/cezar-api-client'
 
-import { prefetchMergeCard, useMergeCardHead, useMergeCardState } from '@/api/queries'
+import { pinnedMergeSha, prefetchMergeCard, useMergeCardHead, useMergeCardState } from '@/api/queries'
 import { ChatMessageBody } from '@/components/chat/chat-message-body'
 import { ReferenceChip } from '@/components/reference-chip'
 import { useReferenceStatus, useReferenceStatusLookup } from '@/components/reference-status'
@@ -482,7 +482,7 @@ export function MergeCard({ message, managerId, tasks = [], onDecide, onSkip, on
   const task = tasks.find((candidate) => candidate.projectId === action.projectId && candidate.prNumber === action.number)
   const conflicts = useConflictPhase(message)
   const resolver = useResolveConflicts(message, managerId)
-  const pinned = action.headSha && /^[0-9a-f]{40}$/i.test(action.headSha) ? action.headSha : undefined
+  const pinned = pinnedMergeSha(action.headSha)
   const head = useMergeCardHead(action.projectId, action.number, pinned, message.status === 'pending').data
   const chip = useReferenceStatus('PR', action.number, action.projectId)
   const [checksRunning, setChecksRunning] = useState(false)

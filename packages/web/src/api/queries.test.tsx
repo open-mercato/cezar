@@ -1041,8 +1041,9 @@ describe('prefetchMergeCard', () => {
     expect(stateHook.result.current.data).toEqual(statePayload)
     expect(headHook.result.current.isPending).toBe(false)
     expect(headHook.result.current.data).toEqual(statePayload)
-    // Background stale-while-revalidate updates the cache.
+    // Background stale-while-revalidate updates both caches.
     await waitFor(() => expect(stateHook.result.current.data).toEqual(refreshed))
+    await waitFor(() => expect(headHook.result.current.data).toEqual(refreshed))
     expect(calls).toBe(4)
   })
 

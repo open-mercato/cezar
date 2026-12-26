@@ -2640,6 +2640,10 @@ export function useGithubPrMergeState(number: number | undefined, enabled = true
 const MERGE_CARD_STALE_MS = 30_000
 const PINNED_SHA = /^[0-9a-f]{40}$/i
 
+/** A merge card's pinned 40-hex commit SHA, or undefined when absent/malformed. */
+export const pinnedMergeSha = (sha: string | undefined): string | undefined =>
+  sha && PINNED_SHA.test(sha) ? sha : undefined
+
 /** A merge card's conflicts and push access; polled while a resolve runs (`everyMs`). Failure is silent. */
 export function useMergeCardState(projectId: string, number: number, everyMs: number | false = false, enabled = true) {
   return useQuery({
@@ -2669,7 +2673,7 @@ export function prefetchMergeCard(
   number: number,
   headSha?: string | undefined,
 ): Promise<void> {
-  const pinned = headSha && PINNED_SHA.test(headSha) ? headSha : undefined
+  const pinned = pinnedMergeSha(headSha)
   const reads: Promise<unknown>[] = [
     client.prefetchQuery({
       queryKey: mergeCardStateKey(projectId, number),

@@ -1237,6 +1237,60 @@ describe('merge proposal card (#2616 item-168879, design v-b)', () => {
       fireEvent.mouseEnter(screen.getByRole('button', { name: 'Previous card (←)' }))
       await waitFor(() => expect(client.getQueryData(['merge-card-state', 'p', 44])).toBeDefined())
     })
+
+    it('prefetches the next merge card from a question card in a mixed queue only when movable', async () => {
+      const sha = 'b'.repeat(40)
+      const requested: string[] = []
+      vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+        const url = String(input)
+        requested.push(url)
+        if (url.includes('/github/prs/52/merge-state')) {
+          return Promise.resolve(new Response(JSON.stringify({
+            available: true,
+            mergeState: { number: 52, title: 'Next merge', url: 'https://example.test/acme/widget/pull/52', state: 'open', mergeable: 'mergeable', baseRef: 'main', headSha: sha, checks: [] },
+          }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+        }
+        return new Promise<never>(() => {})
+      }))
+
+      const questionCard = {
+        id: 'ask-1', seq: 1, at: '2026-12-04T09:00:00.000Z', kind: 'assistant', text: '', turn: 'chat', streaming: false, commands: [],
+        ask: { questions: [{ header: 'Choice', question: 'Pick a path?', multiSelect: false, options: [{ label: 'Alpha' }, { label: 'Beta' }] }] },
+      } as unknown as Decision
+      const mixedStack = [
+        { id: 'ask-1', kind: 'other' as const, label: 'Pick a path?' },
+        { id: 'merge-52', kind: 'merge' as const, projectId: 'p', number: 52, title: 'Next merge', headSha: sha },
+      ]
+
+      // When movable is false (canMove = false), CardReplyLine must not prefetch the next merge card.
+      const staticClient = createQueryClient()
+      const { unmount } = render(
+        <QueryClientProvider client={staticClient}>
+          <MemoryRouter>
+            <GoalScopeContext.Provider value={{ workspaceId: 'ws', goalId: 'g1' }}>
+              <GoalReplyLine decision={questionCard} position={1} total={2} movable={false} stack={mixedStack} tasks={[]} ownerId="ws" onDecide={vi.fn()} onAnswerSplit={vi.fn()} onAnswerAsk={vi.fn()} onSend={vi.fn()} onPrev={vi.fn()} onNext={vi.fn()} onJump={vi.fn()} />
+            </GoalScopeContext.Provider>
+          </MemoryRouter>
+        </QueryClientProvider>,
+      )
+      await new Promise((r) => setTimeout(r, 30))
+      expect(requested.some((u) => u.includes('/prs/52/merge-state'))).toBe(false)
+      unmount()
+
+      // When movable (canMove = true), CardReplyLine prefetches the immediate next merge card.
+      const movableClient = createQueryClient()
+      render(
+        <QueryClientProvider client={movableClient}>
+          <MemoryRouter>
+            <GoalScopeContext.Provider value={{ workspaceId: 'ws', goalId: 'g1' }}>
+              <GoalReplyLine decision={questionCard} position={1} total={2} movable stack={mixedStack} tasks={[]} ownerId="ws" onDecide={vi.fn()} onAnswerSplit={vi.fn()} onAnswerAsk={vi.fn()} onSend={vi.fn()} onPrev={vi.fn()} onNext={vi.fn()} onJump={vi.fn()} />
+            </GoalScopeContext.Provider>
+          </MemoryRouter>
+        </QueryClientProvider>,
+      )
+      await waitFor(() => expect(movableClient.getQueryData(['merge-card-state', 'p', 52])).toBeDefined())
+      await waitFor(() => expect(movableClient.getQueryData(['merge-card-head', 'p', 52, sha])).toBeDefined())
+    })
   })
 
   describe('the free composer under the card', () => {

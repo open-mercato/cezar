@@ -172,7 +172,7 @@ export function stackEntries(shown: readonly Decision[]): StackEntry[] {
         projectId: entry.action.projectId,
         number: entry.action.number,
         title: entry.action.title,
-        ...(entry.action.headSha ? { headSha: entry.action.headSha } : {}),
+        ...(entry.status === 'pending' && entry.action.headSha ? { headSha: entry.action.headSha } : {}),
       }
     }
     const label = inlineReferenceText(decisionQuestion(entry))
