@@ -5,9 +5,11 @@ import type { BackendCheck, ForgeInfo, HealthResponse, ProjectsResponse } from '
 import { useHealth, useProjects } from '@/api/queries'
 import { useActiveProjectId } from '@/lib/project-router'
 
-/** The host CLI health probes for each forge kind. A kind this build does not know has none. */
+/** The host CLI health probes for each forge kind. GitLab has none: its sign-in is per server, so
+ *  the project's own Code host check answers it. A kind this build does not know has none either. */
 export function cliFor(kind: ForgeInfo['kind']): BackendCheck['name'] | undefined {
-  return forgeTerms(kind)?.cli
+  const cli = forgeTerms(kind)?.cli
+  return cli === 'glab' ? undefined : cli
 }
 
 /** Shown for a non-boot project while the host check for its forge's CLI fails. */
@@ -57,4 +59,10 @@ export function useActiveForge(): ForgeInfo | null | undefined {
   const registry = useProjects().data
   const projectId = useActiveProjectId()
   return useMemo(() => activeForgeOf(health, registry, projectId), [health, registry, projectId])
+}
+
+/** The forge a pull request can be opened on. GitLab is read-only for now, so its projects get the
+ *  plain git actions a project without a code host gets. */
+export function writableForge(forge: ForgeInfo | null | undefined): ForgeInfo | null {
+  return forge && forge.kind !== 'gitlab' ? forge : null
 }

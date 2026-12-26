@@ -278,6 +278,11 @@ describe('forgeNote', () => {
     expect(note).not.toContain('hidden')
   })
 
+  it('sends GitLab to the Code host setting, where its sign-in is shown', () => {
+    const note = forgeNote({ kind: 'gitlab', available: false, reason: 'glab isn’t installed' })
+    expect(note).toBe('cezar can’t read GitLab — glab isn’t installed. The project’s Code host setting shows how to fix it.')
+  })
+
   it('says nothing while a recognized forge has not been probed yet', () => {
     expect(forgeNote({ kind: 'github' })).toBeNull()
   })

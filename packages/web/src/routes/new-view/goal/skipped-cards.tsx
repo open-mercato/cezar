@@ -5,7 +5,7 @@ import { useMemo } from 'react'
 import { useAttentionSkips } from '@/api/attention-skips'
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
-import { inlineReferenceText } from '@/lib/managers'
+import { askedQuestion, inlineReferenceText } from '@/lib/managers'
 import { cn } from '@/lib/utils'
 
 /**
@@ -35,7 +35,7 @@ export function useSkippedDecisions<T extends ManagerMessage>(managerId: string,
 }
 
 export function decisionTitle(decision: ManagerMessage): string {
-  if (decision.kind === 'assistant') return decision.ask?.questions[0]?.question ?? 'A question'
+  if (decision.kind === 'assistant') return askedQuestion(decision)
   if (decision.kind === 'action' && decision.action.type === 'merge-pr') return `Merge ${decision.action.title ? `“${decision.action.title}”` : `#${decision.action.number}`}?`
   return 'An approval'
 }

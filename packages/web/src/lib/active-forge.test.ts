@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import type { HealthResponse, ProjectListEntry, ProjectsResponse } from '@open-mercato/cezar-api-client'
-import { activeForgeOf, cliFor, forgeCliUnavailableReason } from './active-forge'
+import { activeForgeOf, cliFor, forgeCliUnavailableReason, writableForge } from './active-forge'
 
 const GH_OK = { name: 'gh' as const, available: true, version: 'authenticated' }
 
@@ -56,7 +56,7 @@ describe('activeForgeOf', () => {
 
   // Review on #1465: a fork with a second forge (GitLab via `glab`, #847 / #1226) hit this.
   it('never lends gh\'s answer to a forge kind with another CLI', () => {
-    const gitlab = { ...ONE_CLONE, projects: [entry('shop', { forge: 'gitlab' as unknown as 'github' })] }
+    const gitlab = { ...ONE_CLONE, projects: [entry('shop', { forge: 'gitlab' })] }
     for (const available of [true, false]) {
       const health = { ...HOME_HEALTH, checks: [{ name: 'gh', available }] } as HealthResponse
       expect(activeForgeOf(health, gitlab, 'shop')).toEqual({ kind: 'gitlab' })
@@ -84,5 +84,14 @@ describe('activeForgeOf', () => {
   it('is unknown, not "no remote", while the registry or health has not answered', () => {
     expect(activeForgeOf(HOME_HEALTH, undefined, 'cezar')).toBeUndefined()
     expect(activeForgeOf(undefined, ONE_CLONE, 'cezar')).toBeUndefined()
+  })
+})
+
+describe('writableForge', () => {
+  it('offers pull request actions on GitHub only while GitLab is read-only', () => {
+    expect(writableForge({ kind: 'github', available: true })).toEqual({ kind: 'github', available: true })
+    expect(writableForge({ kind: 'gitlab' })).toBeNull()
+    expect(writableForge(null)).toBeNull()
+    expect(writableForge(undefined)).toBeNull()
   })
 })

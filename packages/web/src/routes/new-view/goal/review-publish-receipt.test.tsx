@@ -1,12 +1,14 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import type { ReviewPublishReceipt } from '@open-mercato/cezar-api-client'
+import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 const updateManagerReviewReceipt = vi.fn(async () => undefined)
 vi.mock('@/api/managers', () => ({ updateManagerReviewReceipt: (...args: unknown[]) => updateManagerReviewReceipt(...(args as [])) }))
 vi.mock('@/api/goals', () => ({ updateGoalReviewReceipt: vi.fn(async () => undefined) }))
 
+import { ReviewBoxContext } from '@/routes/task-thread/review-box'
 import { ReviewPublishReceiptLine } from './review-publish-receipt'
 
 afterEach(() => {
@@ -109,5 +111,48 @@ describe('a review the cockpit could not settle (item-99a08a)', () => {
     renderLine({ receipt: { ...unsure, failure: 'moved', retryable: true, redoHeadSha: 'b'.repeat(40) } })
     expect(screen.getByText('The pull request changed')).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Re-review the new changes' })).toBeTruthy()
+  })
+})
+
+describe('a failed publish inside the review box', () => {
+  const footer = document.createElement('div')
+  const renderBoxed = (receipt: Partial<Extract<ReviewPublishReceipt, { status: 'failed' }>>, props: { onEdit?: () => void; publicationPaused?: boolean } = {}) => {
+    document.body.append(footer)
+    return render(
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter>
+          <ReviewBoxContext.Provider value={{ phone: false, title: 'Post the widget review?' }}>
+            <ReviewPublishReceiptLine id="card" managerId="manager" receipt={{ ...stale, staleComments: undefined, headMoved: undefined, redoHeadSha: undefined, ...receipt }} nextSlot={footer} {...props} />
+          </ReviewBoxContext.Provider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+  }
+  const press = (name: string) => fireEvent.click(within(footer).getByRole('button', { name }))
+  const sent = (operation: string) => waitFor(() => expect(updateManagerReviewReceipt).toHaveBeenCalledWith(expect.anything(), 'manager', 'card', { operation, attemptId: stale.attemptId }))
+
+  it('refused: Post again and Edit choices sit in the footer', async () => {
+    const onEdit = vi.fn()
+    renderBoxed({ failure: 'transient' }, { onEdit })
+    expect(screen.getByRole('alert').textContent).toContain('Review not posted')
+    press('Edit choices')
+    expect(onEdit).toHaveBeenCalledOnce()
+    press('Post again')
+    await sent('retry')
+  })
+
+  it('unconfirmed: only Check status, never a second post', async () => {
+    renderBoxed({ retryable: false })
+    expect(screen.getByRole('alert').textContent).toContain('Not sure the review was posted')
+    expect(within(footer).queryByRole('button', { name: 'Post again' })).toBeNull()
+    press('Check status')
+    await sent('check')
+  })
+
+  it('head moved: Re-review the new changes', async () => {
+    renderBoxed({ failure: 'moved', redoHeadSha: 'b'.repeat(40) })
+    expect(screen.getByRole('alert').textContent).toContain('The pull request changed')
+    press('Re-review the new changes')
+    await sent('redo')
   })
 })

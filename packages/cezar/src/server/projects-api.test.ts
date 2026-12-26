@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import {
   mkdirSync,
   mkdtempSync,
@@ -1031,6 +1032,52 @@ describe('workspace projects API', () => {
         expect(status, JSON.stringify(bad)).toBe(400);
       }
       expect((await getProjects()).projects.find((p) => p.id === other.id)?.tags).toBeUndefined();
+    });
+
+    describe('forge — the Code host setting', () => {
+      const gitlab = { kind: 'gitlab', host: 'git.example.com' } as const;
+      const stored = (id: string) =>
+        (JSON.parse(readFileSync(workspaceConfigPath(), 'utf8')) as { projects: Array<{ id: string; forge?: unknown }> })
+          .projects.find((entry) => entry.id === id)?.forge;
+      const addRemote = (url: string) => {
+        execFileSync('git', ['init', '-q'], { cwd: otherRoot });
+        execFileSync('git', ['remote', 'add', 'origin', url], { cwd: otherRoot });
+        execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '--allow-empty', '-m', 'init'], { cwd: otherRoot });
+      };
+
+      it('stores it, lists the kind and never the raw setting, and clears it on null', async () => {
+        addRemote('git@git.example.com:acme/platform/widget.git');
+        const other = await registerProject(otherRoot);
+        const { status, body } = await patch(other.id, { forge: gitlab });
+        expect(status).toBe(200);
+        expect(body.project.forge).toBe('gitlab');
+        expect(stored(other.id)).toEqual(gitlab);
+        expect((await getProjects()).projects.find((p) => p.id === other.id)?.forge).toBe('gitlab');
+
+        const cleared = await patch(other.id, { forge: null });
+        expect(cleared.body.project.forge).toBeUndefined();
+        expect(stored(other.id)).toBeUndefined();
+      });
+
+      it('stores nothing when it equals what cezar detects', async () => {
+        addRemote('git@github.com:acme/widget.git');
+        const other = await registerProject(otherRoot);
+        await patch(other.id, { forge: { kind: 'none' } });
+        expect(stored(other.id)).toEqual({ kind: 'none' });
+        const { body } = await patch(other.id, { forge: { kind: 'github', host: 'github.com' } });
+        expect(body.project.forge).toBe('github');
+        expect(stored(other.id)).toBeUndefined();
+      });
+
+      it('leaves it alone for a maxParallel-only body, and rejects a bad one', async () => {
+        const other = await registerProject(otherRoot);
+        await patch(other.id, { forge: gitlab });
+        await patch(other.id, { maxParallel: 1 });
+        for (const bad of [{ kind: 'gitlab' }, { kind: 'forgejo', host: 'git.example.com' }, { kind: 'gitlab', host: 'https://git.example.com/x' }]) {
+          expect((await patch(other.id, { forge: bad })).status, JSON.stringify(bad)).toBe(400);
+        }
+        expect(stored(other.id)).toEqual(gitlab);
+      });
     });
 
     it('404s an unknown id and a malformed one, and rewrites nothing (read-first, like DELETE)', async () => {

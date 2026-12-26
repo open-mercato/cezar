@@ -222,6 +222,7 @@ import {
   previewHeartbeatRequestSchema,
   type WorkspaceConfigResponse,
   workspaceBrandingLogoResponseSchema,
+  codeHostCheckInputSchema,
   githubAssetInputSchema,
   githubReviewReplyInputSchema,
   githubReviewReplyParamsSchema,
@@ -514,6 +515,7 @@ import {
   listProjects,
   normalizeProjectTags,
   probeProjectStatus,
+  projectListEntry,
   registerProject,
   removeProject,
   shouldRegisterProject,
@@ -555,8 +557,11 @@ import { pickerScript } from './preview/picker-script.ts';
 import { createSocketHub, type SocketHub, type WsUpgradeVerdict } from './ws.ts';
 import { applyKeepAlive } from './keep-alive.ts';
 import { browseDirectory, isInsideBrowseRoot, isLexicallyInsideBrowseRoot, resolveBrowseRoot } from './fs-browse.ts';
-import { dryRunForge, FORGE_REF_STATUS_MAX, forgetForgeListCache, ForgePrNotFoundError, forgeReads, forgeReviews, forgeStatuses, forgeTasks, parseRemote, refNumberFromUrl, resolveForge, type ForgeAvailability } from './forge/index.ts';
-import { isGithubHost } from '../github-hosts.ts';
+import { detectCodeHost, dryRunForge, FORGE_REF_STATUS_MAX, forgetForgeListCache, forgetForgeProject, ForgePrNotFoundError, forgeReads, forgeReviews, forgeStatuses, forgeTasks, forgeWebRoot, parseRemote, refNumberFromUrl, resolveForge, type ForgeAvailability } from './forge/index.ts';
+import { forgeSettingOf, githubHostFor, githubOverrideRefusal } from '../workspace/forge-setting.ts';
+import { HOSTED_GITHUB_HOST_REFUSAL, hostedGithubSettingAllowed, withHostedGithub } from '../github-hosts.ts';
+import { checkGitlab, HOSTED_GITLAB_HOST_REFUSAL } from './forge/gitlab/probe.ts';
+import { hostedGitlabHostAllowed, hostedGitlabSettingAllowed } from '../gitlab-hosts.ts';
 import { createGoalRoutineReconciler } from '../managers/goal-routine-reconcile.ts';
 import { onPrClosed, reportPrClosed, reportPrObservation } from './forge/pr-closed.ts';
 import { stampEndedPr } from './pr-ended-runs.ts';
@@ -595,6 +600,7 @@ import {
 } from '@open-mercato/cezar-contract';
 import { ProviderRuntimeAuthObserver } from './provider-auth-runtime.ts';
 import { registerAuthResume } from './auth-resume.ts';
+import { accountWorkedGate, onAccountWorked } from '../core/account-reconnected.ts';
 import { MessageReceipts } from './message-receipts.ts';
 import type { MessageResponse } from '@open-mercato/cezar-contract';
 import {
@@ -1082,6 +1088,8 @@ function loginSessionReply(c: Context, result: LoginSessionResult, phone: boolea
 export type WorkspaceEventName =
   | 'project-added'
   | 'project-removed'
+  /** A project's Code host changed: payload `{ id }`, re-read the registry. */
+  | 'project-updated'
   | 'checkout-progress'
   | 'provider-status'
   | 'agent-login'
@@ -1874,9 +1882,9 @@ export function createAppParts(deps: ServerDeps) {
   // quietly serve the boot folder under a sidebar row pointing somewhere else.
   let bootProjectCache = bootProjectId;
   let bootProjectFallback: string | undefined;
-  const resolveBootProject = async (projects?: readonly WorkspaceProject[]): Promise<string> => {
+  const resolveBootProject = async (projects?: readonly { id: string; root: string }[]): Promise<string> => {
     if (bootProjectCache) return bootProjectCache;
-    let registry = projects ?? [];
+    let registry: readonly { id: string; root: string }[] = projects ?? [];
     try {
       registry = projects ?? (await loadWorkspaceConfig()).projects;
       const real = await realpath(bootRoot).catch(() => bootRoot);
@@ -2161,6 +2169,7 @@ export function createAppParts(deps: ServerDeps) {
   const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
   const isHostedMode = () => !capabilities().localHandoff;
   const isLocallyDeployed = () => outsideRelayScope(() => !isHostedMode());
+  app.use('/api/*', (_c, next) => withHostedGithub(!isLocallyDeployed(), next));
   const isLocalReviewTrial = () => trialMode() && process.env.CEZ_DRY_RUN === '1'
     && isLocallyDeployed();
   const isManagerRequest = (c: Context) =>
@@ -2472,7 +2481,7 @@ export function createAppParts(deps: ServerDeps) {
     const checks = cached ? cached.checks() : (probedChecks ?? []);
     // Additive fields only below — the pre-forge shape is the most
     // externally-depended-on JSON in the app (BACKWARD_COMPATIBILITY.md §2).
-    const forge = resolveForge(repo);
+    const forge = resolveForge(repo, false, bootRoot, !isLocallyDeployed());
     return {
       version,
       runtimeId,
@@ -2910,8 +2919,7 @@ export function createAppParts(deps: ServerDeps) {
     // is lifted before the fresh probe that must answer connected.
     confirmConnected: async (provider, profile) => {
       if (profile.isDefault) {
-        const latched = providerAuth.peekStatus()?.providers.find((row) => row.provider === provider)?.authFailureId;
-        if (latched) providerAuth.clearRuntimeAuthFailure(provider, latched);
+        liftDefaultIncident(provider);
         const row = (await providerStatus({ refresh: true })).providers.find((candidate) => candidate.provider === provider);
         if (row) workspaceEvents.emit('provider-status', row);
         return loginConfirmation(row);
@@ -2939,6 +2947,28 @@ export function createAppParts(deps: ServerDeps) {
   deps.onDispose?.(() => loginSessions.dispose());
   // Accounts added from the cockpit whose sign-in never finished (spec 2026-11-24-add-account-in-cockpit).
   void sweepPendingAccounts({ isLive: (provider, id) => loginSessions.isLive?.(provider, id) ?? false }).catch(() => []);
+  // The user's own action (a sign-in, Check again) or a turn that answered: lift the latched
+  // incident, so the next probe and the resume are not refused by it.
+  const liftDefaultIncident = (provider: ProviderId): void => {
+    const latched = providerAuth.peekStatus()?.providers.find((row) => row.provider === provider)?.authFailureId;
+    if (latched) providerAuth.clearRuntimeAuthFailure(provider, latched);
+  };
+  // A long-lived session can still answer on a login new sessions are refused: one resume per
+  // 10 minutes, and at most one check a minute while nothing waits on the account.
+  const workedGate = accountWorkedGate(60_000, 10 * 60_000);
+  const onWorked = async (provider: ProviderId, profileId: string): Promise<void> => {
+    if (!workedGate.take({ provider, profileId })) return;
+    if (!(await blockedOnAccount(provider, profileId))) return;
+    workedGate.resumed({ provider, profileId });
+    if (profileId === DEFAULT_AGENT_ACCOUNT_ID) liftDefaultIncident(provider);
+    else {
+      providerAuth.recheckProfileAuthFailure(provider, profileId);
+      providerAuth.forgetProfileStatus(provider, profileId);
+    }
+    await loginSessions.accountConnected(provider, profileId);
+  };
+  const offWorked = onAccountWorked(({ provider, profileId }) => void onWorked(provider, profileId).catch(() => {}));
+  deps.onDispose?.(offWorked);
   const blockedOnAccount = async (provider: ProviderId, profileId: string): Promise<boolean> =>
     (capabilities().managers !== false && managerEngine.hasAuthFailed(provider, profileId))
     || (await workspaceProjectSources({ salvageColdRuns: true })).some((project) => project.available
@@ -3683,6 +3713,7 @@ export function createAppParts(deps: ServerDeps) {
         // The discovered account's row is the one `GET /api/v1/providers/status` owns, so it comes
         // from there — enablement included, which a bare probe does not know about.
         if (account.isDefault) {
+          if (recheck) liftDefaultIncident(account.provider);
           const all = await providerStatus(refresh ? { refresh: true } : undefined);
           const row = all.providers.find((candidate) => candidate.provider === account.provider);
           if (recheck && account.provider === 'cursor') await modelCatalog.refresh('cursor');
@@ -4200,20 +4231,32 @@ export function createAppParts(deps: ServerDeps) {
       const parsed = { data: c.req.valid('json') };
       // `default` is the boot alias the cockpit is allowed to use everywhere else.
       const id = raw === 'default' ? await resolveBootProject() : raw;
-      const { maxParallel, tags } = parsed.data;
+      const { maxParallel, tags, forge } = parsed.data;
 
       // Read-first (mirroring DELETE, server.ts:1252-1258): a well-formed but
       // unknown id must 404 WITHOUT rewriting the config — otherwise it would both
       // do a needless full-config tmp+rename and, on a read-only home, surface the
       // write failure as a 500 where the honest answer is 404.
-      let known = false;
+      let known: WorkspaceProject | undefined;
       try {
-        known = (await loadWorkspaceConfig()).projects.some((p) => p.id === id);
+        known = (await loadWorkspaceConfig()).projects.find((p) => p.id === id);
       } catch {
         // unreadable workspace — treat as unknown; the read-only case answers 404,
         // not a 500 the caller cannot act on (same reasoning as DELETE).
       }
       if (!known) return c.json({ error: `unknown project: ${id}` }, 404);
+      // Choosing what cezar detects anyway is not an override: nothing is stored.
+      const remoteUrl = forge && forge.kind !== 'none' ? (await getRepoInfo(known.root, { allowUnborn: true }))?.remote : undefined;
+      const { remote, detected } = detectCodeHost(remoteUrl);
+      if (!isLocallyDeployed()) {
+        if (forge?.kind === 'gitlab' && !hostedGitlabSettingAllowed(forge.host, remote?.host)) {
+          return c.json({ error: HOSTED_GITLAB_HOST_REFUSAL }, 403);
+        }
+        if (forge?.kind === 'github' && !hostedGithubSettingAllowed(forge.host)) {
+          return c.json({ error: HOSTED_GITHUB_HOST_REFUSAL }, 403);
+        }
+      }
+      const override = forge && forge.kind !== 'none' && forge.kind === detected?.kind && forge.host === detected.host ? null : forge;
 
       let updated: WorkspaceProject | undefined;
       try {
@@ -4237,6 +4280,10 @@ export function createAppParts(deps: ServerDeps) {
             if (normalized === undefined) delete entry.tags;
             else entry.tags = normalized;
           }
+          if (override !== undefined) {
+            if (override === null) delete entry.forge;
+            else entry.forge = override;
+          }
           updated = entry;
         });
       } catch (err) {
@@ -4250,9 +4297,12 @@ export function createAppParts(deps: ServerDeps) {
       // semaphore's snapshot and pump every manager — the same live-apply hook
       // `PUT /api/workspace/config` fires for a workspace-cap change.
       await deps.semaphore?.refresh();
-      const body: UpdateProjectResponse = {
-        project: { ...updated, ...(await probeProjectStatus(updated.root)) },
-      };
+      if (forge !== undefined) {
+        healthCache = undefined; // health names the boot project's code host
+        forgetForgeProject(known.root);
+        workspaceEvents.emit('project-updated', { id });
+      }
+      const body: UpdateProjectResponse = { project: await projectListEntry(updated) };
       return c.json(body);
     })
 
@@ -4455,7 +4505,7 @@ export function createAppParts(deps: ServerDeps) {
     let project: ProjectListEntry;
     try {
       const entry = await registerProject(requested, source, reserved);
-      project = { ...entry, ...(await probeProjectStatus(entry.root)) };
+      project = await projectListEntry(entry);
     } catch (err) {
       // e.g. a read-only home — nothing was persisted (atomic tmp+rename).
       return {
@@ -5759,14 +5809,14 @@ export function createAppParts(deps: ServerDeps) {
     })
     .get('/automations', async (c) => {
       const { root, automationStore } = c.get('project');
-      const forge = resolveForge(await getRepoInfo(root));
+      const forge = resolveForge(await getRepoInfo(root), false, root, !isLocallyDeployed());
       // Annotated, so the two branches are ONE shape rather than a union of two: the fallback
       // literal always carries `reason`, the cached answer only sometimes does, and the route
       // type is what `contract/src/automations.ts` has to describe.
       // A cold cache (first read after boot) waits for the probe instead of answering "still being
       // checked": nothing re-reads this page when the background probe lands, so that answer
       // would lock the editor's GitHub trigger off. Only `/api/health` has a latency budget.
-      const availability: ForgeAvailability = forge
+      const availability: ForgeAvailability = forge?.kind === 'github'
         ? forge.detectCached() ?? (await forge.detect())
         : { available: false, reason: 'No GitHub remote is configured' };
       const definitions = automationStore.list();
@@ -6197,14 +6247,17 @@ export function createAppParts(deps: ServerDeps) {
             Object.assign(check, { status: 'complete', completedAt: new Date().toISOString(), matches: result.candidates.length, truncated: result.truncated });
             return;
           }
+          const refusal = githubOverrideRefusal(forgeSettingOf(project.root));
+          if (refusal) throw new Error(refusal);
           const remote = parseRemote((await getRepoInfo(project.root))?.remote ?? '');
-          if (!remote || !isGithubHost(remote.host)) throw new Error('No GitHub remote is configured');
+          const host = remote && githubHostFor(project.root, remote.host);
+          if (!remote || !host) throw new Error('No GitHub remote is configured');
           const scheduler = new ProjectAutomationScheduler({
             projectId: project.id,
             timeZone: localTimeZone(),
             store,
             github: {
-              owner: remote.owner, repo: remote.repo, poller: new GithubPoller({ host: remote.host }),
+              owner: remote.owner, repo: remote.repo, poller: new GithubPoller({ host }),
               onPullRequestClosed: (number, state) => reportPrClosed(project.root, number, state, { verify: true }),
               onPullRequestObserved: ({ url, timestamp }) => reportPrObservation(project.root, url, { at: timestamp }),
             },
@@ -7048,7 +7101,11 @@ export function createAppParts(deps: ServerDeps) {
       const id = c.req.param('id');
       if (!store.getRun(id)) return c.json({ error: 'not found' }, 404);
       const outcome = await manager.startNow(id);
-      if (outcome === 'not-queued') return c.json({ error: 'run is not queued' }, 409);
+      // A double click or a stale card: the run already started, which is what was asked.
+      if (outcome === 'not-queued') {
+        if (store.getRun(id)?.status === 'running') return c.json({ started: true as const });
+        return c.json({ error: 'run is not queued' }, 409);
+      }
       if (outcome === 'held') return c.json({ error: 'the agent account is on hold' }, 409);
       return c.json({ started: true as const });
     })
@@ -8853,16 +8910,17 @@ export function createAppParts(deps: ServerDeps) {
   const trialMerge = () => isLocalReviewTrial() && deps.devMergeEnabled === true && /^[a-f0-9]{64}$/.test(deps.devReviewSecret ?? '');
   const mergeForge = async (root: string) => {
     const liveInTrial = trialMerge();
-    return resolveForge(await getRepoInfo(root), liveInTrial)
-      ?? (process.env.CEZ_DRY_RUN === '1' && !liveInTrial ? dryRunForge(root) : null);
+    return resolveForge(await getRepoInfo(root), liveInTrial, root, !isLocallyDeployed())
+      ?? (process.env.CEZ_DRY_RUN === '1' && !liveInTrial && !forgeSettingOf(root) ? dryRunForge(root) : null);
   };
   const canWriteForge = (c: Context, prUrl?: ReviewTarget) => reviewApproval.canWrite(c, prUrl);
   // The merge panel's PR, from the project's own remote: a hosted check never reads a client-chosen URL.
   // Same remote `mergeForge` merges through; move both together if the merge route adopts resolveTaskRemotes.
   const projectPrUrl = async (root: string, number: number) => {
-    const remote = (await getRepoInfo(root))?.remote;
-    const parsed = remote ? parseRemote(remote) : null;
-    return parsed ? changeUrl(repoWebUrl(parsed), number) : undefined;
+    const setting = forgeSettingOf(root);
+    if (githubOverrideRefusal(setting)) return undefined;
+    const web = forgeWebRoot((await getRepoInfo(root))?.remote, setting);
+    return web ? changeUrl(web, number) : undefined;
   };
   const prChangesParams = z.object({ number: z.coerce.number().int().positive().safe() });
   const prChangesQuery = z.object({ refresh: queryValue.refine((v) => v === undefined || v === '1') });
@@ -9227,6 +9285,23 @@ export function createAppParts(deps: ServerDeps) {
       return c.json(result, 200);
     });
 
+  const codeHostRoutes = new Hono<ProjectApiEnv>()
+    .get('/code-host', async (c) => {
+      const { root } = c.get('project');
+      return c.json({ ...detectCodeHost((await getRepoInfo(root, { allowUnborn: true }))?.remote), setting: forgeSettingOf(root) ?? null });
+    })
+    // A POST, so the origin guard covers it: it runs `glab` against the server the caller names.
+    .post('/code-host/check', jsonZodValidator(codeHostCheckInputSchema), async (c) => {
+      const { root } = c.get('project');
+      const { host, refresh } = c.req.valid('json');
+      const hosted = !isLocallyDeployed();
+      if (hosted) {
+        const { remote } = detectCodeHost((await getRepoInfo(root, { allowUnborn: true }))?.remote);
+        if (!hostedGitlabHostAllowed(host, remote?.host)) return c.json({ error: HOSTED_GITLAB_HOST_REFUSAL }, 403);
+      }
+      return c.json(await checkGitlab({ root, host, refresh, hosted }));
+    });
+
   const githubRoutes = new Hono<ProjectApiEnv>()
     // POST deliberately uses the existing CSRF guard and the API client's hosted credentials.
     // JSON raster data cannot execute on the cockpit origin or leak signed redirect URLs.
@@ -9343,11 +9418,16 @@ export function createAppParts(deps: ServerDeps) {
         const query = c.req.valid('query');
         const forge = await mergeForge(repoRoot);
         if (!forge?.prMergeState) return c.json({ available: false, reason: 'GitHub merge state is unavailable' });
-        const state = await forge.prMergeState(parsed.data.number, { refresh: query.refresh === '1' });
-        // A merge card's pinned head: how many commits landed since, for its warning.
-        if (!state.available || !query.since || state.mergeState.headSha.toLowerCase() === query.since.toLowerCase()) return c.json(state);
-        const since = await forge.commitsSince?.(query.since, state.mergeState.headSha);
-        return c.json({ ...state, ...(since && 'newCommits' in since ? { newCommits: since.newCommits } : {}), ...(since && 'rewritten' in since ? { rewritten: true as const } : {}) });
+        const refresh = query.refresh === '1';
+        const state = await forge.prMergeState(parsed.data.number, { refresh });
+        if (!state.available) return c.json(state);
+        const { headSha } = state.mergeState;
+        const [people, since] = await Promise.all([
+          query.people === '1' ? forge.prPeople?.(parsed.data.number, { refresh }) : undefined,
+          // A merge card's pinned head: how many commits landed since, for its warning.
+          query.since && headSha.toLowerCase() !== query.since.toLowerCase() ? forge.commitsSince?.(query.since, headSha) : undefined,
+        ]);
+        return c.json({ ...state, ...(people ? { people } : {}), ...(since && 'newCommits' in since ? { newCommits: since.newCommits } : {}), ...(since && 'rewritten' in since ? { rewritten: true as const } : {}) });
       },
     )
 
@@ -9356,10 +9436,12 @@ export function createAppParts(deps: ServerDeps) {
       paramZodValidator(mergeNumberParams, { message: 'invalid pull request number' }),
       jsonZodValidator(githubMergeInputSchema, { message: 'invalid merge request' }),
       async (c) => {
-        if (!await canWriteForge(c, () => projectPrUrl(c.get('project').root, c.req.valid('param').number))) return c.json({ error: 'Your computer is unavailable to merge this pull request.' }, 403);
-        if (isLocalReviewTrial() && !trialMerge()) return c.json({ error: 'Merging is unavailable in this preview.' }, 409);
         const project = c.get('project');
         const repoRoot = project.root;
+        const refusal = githubOverrideRefusal(forgeSettingOf(repoRoot));
+        if (refusal) return c.json({ error: refusal }, 403);
+        if (!await canWriteForge(c, () => projectPrUrl(repoRoot, c.req.valid('param').number))) return c.json({ error: 'Your computer is unavailable to merge this pull request.' }, 403);
+        if (isLocalReviewTrial() && !trialMerge()) return c.json({ error: 'Merging is unavailable in this preview.' }, 409);
         const parsedNumber = { data: c.req.valid('param') };
         const body = { data: c.req.valid('json') };
         const projectId = project === bootContext ? await resolveBootProject() : project.id;
@@ -10378,6 +10460,7 @@ export function createAppParts(deps: ServerDeps) {
     .route('/', worktreeLifecycleRoutes({ stopTaskProcesses }))
     .route('/', todosRoutes)
     .route('/', sseRoutes)
+    .route('/', codeHostRoutes)
     .route('/', githubRoutes)
     .route('/', trackerRoutes)
     .route('/', secretsRoutes)
@@ -11772,6 +11855,13 @@ export function createAppParts(deps: ServerDeps) {
     } catch { /* The link stands; the report stays as it was. */ }
   };
 
+  const routineRepoUrl = async (root: string): Promise<string | undefined> => {
+    const remote = parseRemote((await getRepoInfo(root))?.remote ?? '');
+    const setting = forgeSettingOf(root);
+    if (!remote || (setting && setting.kind !== 'github')) return undefined;
+    return repoWebUrl(setting ? { ...remote, host: setting.host } : remote);
+  };
+
   /** Combine (spec 2026-12-16-multi-project-automations § 6): one routine for the goal, the originals paused, never deleted. */
   const combineGoalRoutines = async (managerId: string, goalId: string, input: CombineGoalRoutinesInput): Promise<CombineGoalRoutinesResponse | { error: string; status: 400 | 403 | 404 | 409 }> => {
     const manager = managerStore.get(managerId);
@@ -11791,10 +11881,7 @@ export function createAppParts(deps: ServerDeps) {
         return {
           projectId, dataDir: ctx.dataDir, store: ctx.automationStore,
           runs: () => ctx.store.listPersistedRuns(),
-          repoUrl: async () => {
-            const remote = parseRemote((await getRepoInfo(ctx.root))?.remote ?? '');
-            return remote ? `https://${remote.host}/${remote.owner}/${remote.repo}` : undefined;
-          },
+          repoUrl: () => routineRepoUrl(ctx.root),
         };
       },
       pause: (project, id) => { const ctx = contextsById.get(project.projectId); return !!ctx && !('error' in pauseAutomation(ctx, id)); },
@@ -11829,10 +11916,7 @@ export function createAppParts(deps: ServerDeps) {
         return {
           projectId, dataDir: ctx.dataDir, store: ctx.automationStore,
           runs: () => ctx.store.listPersistedRuns(),
-          repoUrl: async () => {
-            const remote = parseRemote((await getRepoInfo(ctx.root))?.remote ?? '');
-            return remote ? `https://${remote.host}/${remote.owner}/${remote.repo}` : undefined;
-          },
+          repoUrl: () => routineRepoUrl(ctx.root),
         };
       },
       pause: (project, id) => { const ctx = contextsById.get(project.projectId); return !!ctx && !('error' in pauseAutomation(ctx, id)); },
@@ -12869,6 +12953,11 @@ function diskGuardStatusBody(status: DiskGuardStatus, thresholds: { minFreePerce
 }
 
 export function startServer(deps: ServerDeps, port: number): ServerType & { shutdownLifecycle(): Promise<void> } {
+  const hosted = () => !resolveCapabilities(process.env, deps.bindHost).localHandoff;
+  return withHostedGithub(hosted(), () => startServerInGithubScope(deps, port, hosted));
+}
+
+function startServerInGithubScope(deps: ServerDeps, port: number, hosted: () => boolean): ServerType & { shutdownLifecycle(): Promise<void> } {
   let shutdownPromise: Promise<void> | undefined;
   const prepareLifecycle = deps.prepareLifecycle ?? new PrepareLifecycle();
   const workspaceEvents = deps.workspaceEvents ?? new WorkspaceEventBus();
@@ -12890,7 +12979,7 @@ export function startServer(deps: ServerDeps, port: number): ServerType & { shut
   const sharedContexts = deps.contexts ?? new ProjectContexts({
     listProjects,
     semaphore: deps.semaphore,
-    hosted: () => !resolveCapabilities(process.env, deps.bindHost).localHandoff,
+    hosted,
     automationStore: (projectId, root) => {
       const store = automationCoordinator.store(projectId, root)!;
       // A project registered out of process with automations already enabled has no other
@@ -12944,14 +13033,15 @@ export function startServer(deps: ServerDeps, port: number): ServerType & { shut
     effectiveSkillsAutoUpdate(await loadWorkspaceConfig()));
   // Every registered project gets a handle (spec 2026-09-14): `github` only when the remote is
   // on GitHub (github.com or Enterprise) — a project without one still fires its scheduled automations.
-  const automationProjects = new Map<string, { root: string; github?: { owner: string; repo: string; host: string } }>();
+  const automationProjects = new Map<string, { root: string; github?: { owner: string; repo: string; host: string }; githubRefusalReported?: true }>();
   // A second instance from the one the HTTP routes use (out of scope here, built inside the app
   // function) — cheap: `createTrackerService` performs no I/O at construction, only a small
   // per-connection provider cache that duplicating costs nothing correctness-wise.
   const automationTrackers = createTrackerService();
   const registerAutomationProject = async (id: string, root: string): Promise<void> => {
     const parsed = parseRemote((await getRepoInfo(root))?.remote ?? '');
-    automationProjects.set(id, { root, ...(parsed && isGithubHost(parsed.host) ? { github: { owner: parsed.owner, repo: parsed.repo, host: parsed.host } } : {}) });
+    const host = parsed && githubHostFor(root, parsed.host);
+    automationProjects.set(id, { root, ...(parsed && host ? { github: { owner: parsed.owner, repo: parsed.repo, host } } : {}) });
   };
   const automationScheduler = new WorkspaceAutomationScheduler({
     coordinator: automationCoordinator,
@@ -12973,7 +13063,13 @@ export function startServer(deps: ServerDeps, port: number): ServerType & { shut
       };
       const contextOf = () => sharedContextOf(projectId);
       // One boundary read per handle (relay/authorization.test.ts source walk): both flags are process-level.
-      const { dispatch: dispatchEnabled, managers: managersEnabled } = resolveCapabilities(process.env, deps.bindHost);
+      const { dispatch: dispatchEnabled, managers: managersEnabled, localHandoff } = resolveCapabilities(process.env, deps.bindHost);
+      const githubRefusal = !localHandoff ? githubOverrideRefusal(forgeSettingOf(project.root), true) : undefined;
+      if (!githubRefusal) delete project.githubRefusalReported;
+      else if (!project.githubRefusalReported && store.list().some((definition) => definition.enabled && isGithubAutomation(definition))) {
+        warnAutomations(`GitHub polls for project ${projectId} cannot be scheduled. ${githubRefusal}`);
+        project.githubRefusalReported = true;
+      }
       const resolveAgent: ResolveAutomationAgent = async ({ definition, workflow, root }) => {
         if (!managersEnabled || !managerEngine) return undefined;
         const bootId = deps.bootProjectId ?? 'default';
@@ -12995,7 +13091,7 @@ export function startServer(deps: ServerDeps, port: number): ServerType & { shut
         projectId,
         store,
         timeZone: localTimeZone(),
-        ...(project.github ? {
+        ...(project.github && !githubRefusal ? {
           github: {
             ...project.github, poller: new GithubPoller({ host: project.github.host }),
             onPullRequestClosed: (number, state) => reportPrClosed(project.root, number, state, { verify: true }),
@@ -13053,6 +13149,10 @@ export function startServer(deps: ServerDeps, port: number): ServerType & { shut
         coordinator.add(project.id, project.root);
         void registerAutomationProject(project.id, project.root).then(() => rescheduleAutomations());
       }
+    } else if (event === 'project-updated') {
+      const { id } = data as { id?: unknown };
+      const known = typeof id === 'string' ? automationProjects.get(id) : undefined;
+      if (typeof id === 'string' && known) void registerAutomationProject(id, known.root).then(() => rescheduleAutomations());
     } else if (event === 'project-removed') {
       const id = (data as { id?: unknown }).id;
       if (typeof id === 'string') coordinator.remove(id);

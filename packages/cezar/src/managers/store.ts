@@ -186,6 +186,15 @@ const stateSchema = z
       })
       .optional()
       .catch(undefined),
+    /** `authRetry` for goal chats: one per goal. */
+    goalAuthRetries: z
+      .array(z.object({
+        goalId: z.string(),
+        messageId: z.string(),
+        chat: z.object({ text: z.string(), paths: z.array(z.string()), messageIds: z.array(z.string()) }),
+      }))
+      .optional()
+      .catch(undefined),
     /** The agent chain (spec 2026-11-25-manager-agent-chain): the row answering now and the rows that cannot. */
     chain: z
       .object({

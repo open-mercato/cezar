@@ -48,13 +48,6 @@ const args = process.argv.slice(2);
 const root = path.dirname(__dirname);
 fs.appendFileSync(path.join(root, 'gh.log'), JSON.stringify(args) + '\\n');
 const reply = JSON.parse(fs.readFileSync(path.join(root, 'forge.json'), 'utf8'));
-// HANG: answer nothing until the test drops a \`release\` file (bounded, so no stray process).
-if (reply.state === 'HANG') {
-  const started = Date.now();
-  const wait = () => fs.existsSync(path.join(root, 'release')) || Date.now() - started > 10000
-    ? (fs.writeFileSync(path.join(root, 'released'), ''), process.exit(1)) : setTimeout(wait, 20);
-  return wait();
-}
 if (reply.state === 'FAIL' || args[0] !== 'api' || args[1] !== 'graphql') process.exit(1);
 const query = args.find(arg => arg.startsWith('query='));
 if (!query?.startsWith('query=query') || query.includes('mutation')) process.exit(1);
@@ -64,12 +57,24 @@ if (query.includes('reviewThreads(')) {
 }
 const vars = Object.fromEntries(args.filter(arg => /^(owner|name)=/.test(arg)).map(arg => arg.split('=')));
 if (reply.fail && vars.name === reply.fail) process.exit(1);
-const repository = {};
-for (const [, alias, number] of query.matchAll(/(r\\d+): issueOrPullRequest\\(number: (\\d+)\\)/g)) {
-  repository[alias] = { __typename: 'PullRequest', state: reply.states?.[number] ?? reply.state, mergeable: 'MERGEABLE', headRefOid: reply.head,
-    url: reply.url ?? \`https://github.com/\${vars.owner}/\${vars.name}/pull/\${number}\` };
+function respond(state) {
+  const repository = {};
+  for (const [, alias, number] of query.matchAll(/(r\\d+): issueOrPullRequest\\(number: (\\d+)\\)/g)) {
+    repository[alias] = { __typename: 'PullRequest', state: reply.states?.[number] ?? state, mergeable: 'MERGEABLE', headRefOid: reply.head,
+      url: reply.url ?? \`https://github.com/\${vars.owner}/\${vars.name}/pull/\${number}\` };
+  }
+  process.stdout.write(JSON.stringify({ data: { repository } }));
 }
-process.stdout.write(JSON.stringify({ data: { repository } }));
+// Finish the delayed read with an open PR, so reconciliation can serve the result from cache.
+if (reply.state === 'HANG') {
+  const started = Date.now();
+  const wait = () => {
+    if (fs.existsSync(path.join(root, 'release'))) return respond('OPEN');
+    if (Date.now() - started > 10000) process.exit(1);
+    setTimeout(wait, 20);
+  };
+  wait();
+} else respond(reply.state);
 `, { mode: 0o755 });
     vi.stubEnv('PATH', `${bin}:${process.env.PATH}`);
     vi.stubEnv('CEZ_HOME', join(root, 'home'));
@@ -175,19 +180,24 @@ process.stdout.write(JSON.stringify({ data: { repository } }));
     answer('HANG');
     const read = get(`/p/project/runs/${id}`, runRecordSchema);
     const timeout = new Promise<'timeout'>((resolve) => setTimeout(() => resolve('timeout'), 2000));
-    const run = await Promise.race([read, timeout]);
-    expect(run).not.toBe('timeout');
-    expect(run === 'timeout' ? undefined : run.asks?.[0]).not.toHaveProperty('closed');
-    // The check did start, in the background.
-    await vi.waitFor(() => expect(readFileSync(join(root, 'gh.log'), 'utf8')).toContain('graphql'));
-    // Reads while it is still out (hover, mount, poll) join the pending `gh` read (`fetchSharedRefStatuses`).
-    await get(`/p/project/runs/${id}`, runRecordSchema);
-    await get(`/p/project/runs/${id}`, runRecordSchema);
-    await new Promise((resolve) => setTimeout(resolve, 1000));
-    expect(readFileSync(join(root, 'gh.log'), 'utf8').match(/graphql/g)).toHaveLength(1);
-    writeFileSync(join(root, 'release'), '');
-    await vi.waitFor(() => expect(existsSync(join(root, 'released'))).toBe(true));
-    await read;
+    try {
+      const run = await Promise.race([read, timeout]);
+      expect(run).not.toBe('timeout');
+      expect(run === 'timeout' ? undefined : run.asks?.[0]).not.toHaveProperty('closed');
+      // The check did start, in the background.
+      await vi.waitFor(() => expect(graphqlCalls()).toHaveLength(1));
+      // Reads while it is still out (hover, mount, poll) join the pending GitHub read.
+      await get(`/p/project/runs/${id}`, runRecordSchema);
+      await get(`/p/project/runs/${id}`, runRecordSchema);
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      expect(graphqlCalls()).toHaveLength(1);
+    } finally {
+      // Join the same exact-repo read and wait for the fixture process before removing its directory.
+      writeFileSync(join(root, 'release'), '');
+      await fetchGithubRefStatus(root, { prs: [42] }, githubReviewPrRef(pr)!);
+      await read;
+    }
+    expect(graphqlCalls()).toHaveLength(1);
   });
 
   it('reconciles an initially closed PR from the inbox without closing a fork PR or a posting receipt', async () => {

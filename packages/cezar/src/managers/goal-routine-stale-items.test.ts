@@ -60,6 +60,13 @@ describe('routine checklist: stale rows settle themselves (item-226b11)', () => 
     expect(open(project([run]).routine.items)).toEqual([]);
   });
 
+  it('titles a reply row with the question alone, never the details under it', () => {
+    const run = review('a4', 23331, { askParked: true, waitingSince: parked, asks: [], attentionRequest: {
+      requestId: 'q4', questions: [{ header: 'Colour', question: 'Which widget\ncolour?\n---\nBlue matches the sample page.', options: [{ label: 'Red' }] }],
+    } } as never);
+    expect(open(project([run]).routine.items).map((item) => item.title)).toEqual(['Which widget colour?']);
+  });
+
   it('names the PR on a reply row that truly waits, never "the routine task"', () => {
     const run = review('a2', 23331, { askParked: true, waitingSince: parked, asks: [] });
     const rows = open(project([run]).routine.items);

@@ -2,7 +2,7 @@ import { worktreeLifecycleInvalidationSchema } from '@open-mercato/cezar-api-cli
 import { lifecycleQueryKeys } from './worktree-lifecycle'
 import { applyAccountReconnectedEvent, applyAgentLoginEvent } from './agent-login'
 import { newViewRunKeys } from './new-view-runs'
-import { applyGoalChange, isRoutinesQueryKey, noteGoalTaskChanged, noteRoutineTaskChanged } from './goals'
+import { applyGoalChange, isRoutinesQueryKey, noteGoalTaskChanged, noteRoutineTaskChanged, refreshGoals } from './goals'
 import { applyManagerEvent, managerKeys, MANAGER_EVENT_NAMES, refreshManagerApprovalLists, refreshManagerChats } from './managers'
 import { dashboardProjectTransition, dashboardTransition } from './dashboard-truth'
 import { dashboardWorkspaceUsageSchema } from '@open-mercato/cezar-api-client'
@@ -110,7 +110,7 @@ const EVENT_NAMES = ['run', 'run-deleted', 'todos', 'usage', 'ping'] as const
  * projects query (the sidebar grows/loses a group without a reload) and fan out to whoever
  * subscribed via `onWorkspaceEvent`.
  */
-const WORKSPACE_EVENT_NAMES = ['project-added', 'project-removed', 'checkout-progress', 'automation-change', 'tracker-changed', 'phone-pairing'] as const
+const WORKSPACE_EVENT_NAMES = ['project-added', 'project-removed', 'project-updated', 'checkout-progress', 'automation-change', 'tracker-changed', 'phone-pairing'] as const
 
 type WorkspaceEventName = (typeof WORKSPACE_EVENT_NAMES)[number]
 
@@ -544,6 +544,8 @@ async function reconcile(queryClient: QueryClient): Promise<void> {
       queryClient.invalidateQueries({queryKey: ['worktree-lifecycle'], refetchType: 'none'}),
       // Only each chat's newest page: invalidating the infinite query re-reads every loaded one.
       refreshManagerChats(queryClient),
+      // Goal threads are their own caches: a reply that settled while away stayed "Thinking".
+      refreshGoals(queryClient),
       refreshManagerApprovalLists(queryClient),
       // Routine cards: a scheduled fire missed while away left "next" in the past (Last run stale).
       queryClient.invalidateQueries({ predicate: (query) => isRoutinesQueryKey(query.queryKey) }),
@@ -981,6 +983,11 @@ export function useGlobalEvents(usage: UsageStore, url: string = SSE_URL): void 
             void queryClient.invalidateQueries({ queryKey: workspaceQueryKeys.projects })
             void queryClient.invalidateQueries({ queryKey: workspaceQueryKeys.dashboard, refetchType: document.visibilityState === 'hidden' ? 'none' : 'active' })
           }
+          if (name === 'project-updated') {
+            // The code host changed, maybe in another tab. Any scope: the boot project is also `default`.
+            void queryClient.invalidateQueries({ predicate: ({ queryKey }) => queryKey[1] === 'code-host' || queryKey[1] === 'github' })
+            void queryClient.invalidateQueries({ queryKey: queryKeys.health })
+          }
           if (name === 'automation-change' || name === 'project-added' || name === 'project-removed') {
             void queryClient.invalidateQueries({ queryKey: newViewRunKeys.now })
             void queryClient.invalidateQueries({ queryKey: newViewRunKeys.briefs })
@@ -1122,6 +1129,9 @@ export function useGlobalEvents(usage: UsageStore, url: string = SSE_URL): void 
       connect()
     }
 
+    const streamUntrusted = (): boolean =>
+      !source || source.readyState === CLOSED || Date.now() - lastFrameAt > RETURN_SILENCE_MS
+
     const onVisibilityChange = (): void => {
       if (document.visibilityState === 'hidden') {
         armHiddenTimer()
@@ -1133,11 +1143,17 @@ export function useGlobalEvents(usage: UsageStore, url: string = SSE_URL): void 
       // been dead for an hour with no error handler ever running. Whatever is on screen right now
       // is what the reader is about to trust, so ask the server before they read it. A stream
       // silent past a ping is not trusted to recover on its own schedule.
-      if (!source || source.readyState === CLOSED || Date.now() - lastFrameAt > RETURN_SILENCE_MS) {
+      if (streamUntrusted()) {
         reconnectNow()
         return
       }
       reconcileNow()
+    }
+
+    // A window refocused without ever being hidden (a laptop woke, another app covered it). A live
+    // stream costs nothing here; a silent one is replaced and reconciles on open.
+    const onFocus = (): void => {
+      if (document.visibilityState === 'visible' && streamUntrusted()) reconnectNow()
     }
 
     // The network came back (a Wi-Fi handover, airplane mode off): don't wait out a backoff.
@@ -1188,6 +1204,7 @@ export function useGlobalEvents(usage: UsageStore, url: string = SSE_URL): void 
     }, LIVENESS_CHECK_MS)
 
     document.addEventListener('visibilitychange', onVisibilityChange)
+    window.addEventListener('focus', onFocus)
     window.addEventListener('online', onOnline)
     window.addEventListener('pagehide', onPageHide)
     window.addEventListener('pageshow', onPageShow)
@@ -1211,6 +1228,7 @@ export function useGlobalEvents(usage: UsageStore, url: string = SSE_URL): void 
       pendingTodos.clear()
       pendingProviderRows = []
       document.removeEventListener('visibilitychange', onVisibilityChange)
+      window.removeEventListener('focus', onFocus)
       window.removeEventListener('online', onOnline)
       unregisterReconnect()
       window.removeEventListener('pagehide', onPageHide)
