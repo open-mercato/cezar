@@ -1,6 +1,6 @@
-import { accessSync, constants, existsSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { delimiter, dirname, join } from 'node:path'
 import { afterAll, afterEach, beforeEach } from 'vitest'
 import { settleRunStores, trackRunStores } from './src/test-utils/track-run-stores.ts'
 import { RUN_SCOPED_ENV } from './src/workflows/run-env-keys.ts'
@@ -129,6 +129,19 @@ const pinSandboxHome = (): void => {
 
 pinSandboxHome()
 beforeEach(pinSandboxHome)
+
+// #2887: no case may start the developer's own agent CLIs (a real `agy --version` raised macOS
+// dialogs). Every agent CLI name resolves, ahead of the host's, to a stub that exits 127 and says
+// so, so a leaked probe fails loudly instead of running the install. Fixtures reached through a
+// `CEZ_*_BIN` override or a PATH the case builds are unaffected.
+if (process.platform !== 'win32' && process.env.CEZ_REAL_AGENT_CLIS !== '1') {
+  const guardDir = join(sandboxHome, 'agent-cli-guard')
+  mkdirSync(guardDir, { recursive: true })
+  for (const name of ['claude', 'codex', 'opencode', 'cursor-agent', 'cursor', 'pi', 'junie', 'agy', 'antigravity', 'copilot', 'omp', 'gemini', 'kimi']) {
+    writeFileSync(join(guardDir, name), `#!/bin/sh\necho "cezar test isolation (#2887): refused to run the host's ${name}; point CEZ_*_BIN at a fixture" >&2\nexit 127\n`, { mode: 0o755 })
+  }
+  process.env.PATH = [guardDir, process.env.PATH].filter(Boolean).join(delimiter)
+}
 
 // Gemini CLI has no `auth status`: cezar reads its credentials from the environment and from
 // `<GEMINI_CLI_HOME or ~>/.gemini/.env` (`src/core/gemini-credentials.ts`). Pin that home to the

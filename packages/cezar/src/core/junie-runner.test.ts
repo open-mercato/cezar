@@ -1,4 +1,6 @@
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
@@ -170,7 +172,7 @@ describe('SIGTERM→SIGKILL escalation for a junie process that survives SIGTERM
 
   it('hard-stops a SIGTERM-ignoring junie process within the bounded grace', () => {
     withFakeChild((fake) => {
-      const session = new JunieRunner({ bin: 'junie', timeoutMs: 0 }).startSession({
+      const session = new JunieRunner({ bin: join(tmpdir(), 'cez-no-such-junie'), timeoutMs: 0 }).startSession({
         userPrompt: 'do it',
         cwd: process.cwd(),
       });
@@ -185,7 +187,7 @@ describe('SIGTERM→SIGKILL escalation for a junie process that survives SIGTERM
 
   it('escalates on the wall-clock timeout even after Node flagged the child as killed', () => {
     withFakeChild((fake) => {
-      const session = new JunieRunner({ bin: 'junie', timeoutMs: 20 }).startSession({
+      const session = new JunieRunner({ bin: join(tmpdir(), 'cez-no-such-junie'), timeoutMs: 20 }).startSession({
         userPrompt: 'do it',
         cwd: process.cwd(),
       });
@@ -203,7 +205,7 @@ describe('SIGTERM→SIGKILL escalation for a junie process that survives SIGTERM
 
   it('does not signal a second time once interrupt() saw the child exit', () => {
     withFakeChild((fake) => {
-      const session = new JunieRunner({ bin: 'junie', timeoutMs: 0 }).startSession({
+      const session = new JunieRunner({ bin: join(tmpdir(), 'cez-no-such-junie'), timeoutMs: 0 }).startSession({
         userPrompt: 'do it',
         cwd: process.cwd(),
       });

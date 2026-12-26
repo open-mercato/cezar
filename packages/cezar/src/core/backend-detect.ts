@@ -80,11 +80,11 @@ export function sharedRound<T>(probe: () => Promise<T>): { get(): Promise<T>; in
 export const FOUND_PROBE_TTL_MS = 10 * 60_000;
 export const MISSING_PROBE_TTL_MS = 60_000;
 
-/** What decides a probe's answer besides the binary itself: PATH, the `CEZ_*` overrides and gh's
- *  auth env. Hashed, so a token never sits in the key itself. */
+/** What decides a probe's answer besides the binary itself: PATH, test mode, the `CEZ_*` overrides and
+ *  gh's auth env. Hashed, so a token never sits in the key itself. */
 function probeEnvKey(env: NodeJS.ProcessEnv = process.env): string {
   const keys = Object.keys(env).filter((key) => key.startsWith('CEZ_') || GH_AUTH_ENV.includes(key)).sort();
-  return createHash('sha256').update(JSON.stringify([env.PATH ?? '', ...keys.map((key) => [key, env[key]])])).digest('hex');
+  return createHash('sha256').update(JSON.stringify([env.PATH ?? '', env.VITEST ?? '', ...keys.map((key) => [key, env[key]])])).digest('hex');
 }
 const GH_AUTH_ENV = ['GH_TOKEN', 'GITHUB_TOKEN', 'GH_HOST'];
 
@@ -128,10 +128,17 @@ export function cachedProbe(
 // gh's "available" means signed in: a logout or a revoked token shows within a minute.
 const ghProbe = cachedProbe(probeGh, () => Date.now(), MISSING_PROBE_TTL_MS);
 const cachedProbes = [
-  ...[
-    probeClaude, probeCodex, probeOpencode, probeCursor, probePi, probeJunie, probeAntigravity,
-    probeCopilot, probeOmp, probeGemini, probeKimi,
-  ].map((probe) => cachedProbe(probe)),
+  cachedAgentProbe('claude', 'claude', probeClaude),
+  cachedAgentProbe('codex', 'codex', probeCodex),
+  cachedAgentProbe('opencode', 'opencode', probeOpencode),
+  cachedAgentProbe('cursor', 'cursor-agent', probeCursor),
+  cachedAgentProbe('pi', 'pi', probePi),
+  cachedAgentProbe('junie', 'junie', probeJunie),
+  cachedAgentProbe('antigravity', 'agy', probeAntigravity),
+  cachedAgentProbe('copilot', 'copilot', probeCopilot),
+  cachedAgentProbe('omp', 'omp', probeOmp),
+  cachedAgentProbe('gemini', 'gemini', probeGemini),
+  cachedAgentProbe('kimi', 'kimi', probeKimi),
   ghProbe,
   cachedProbe(probeGit),
 ];
@@ -144,10 +151,20 @@ export function invalidateGithubProbe(): void {
 
 const environmentRound = sharedRound(() => Promise.all(cachedProbes.map((probe) => probe.get())));
 
+function cachedAgentProbe(name: RunnerId, command: string, probe: () => Promise<BackendCheck>) {
+  return cachedProbe(async () => {
+    if (process.env.CEZ_DRY_RUN === '1') {
+      return { name, available: true, version: 'mock (CEZ_DRY_RUN=1)' };
+    }
+    // Stop before looking up an install, including overrides inherited from the host.
+    if (process.env.VITEST) {
+      return { name, available: false, hint: `Skipped \`${command} --version\` under Vitest.` };
+    }
+    return probe();
+  });
+}
+
 async function probeClaude(): Promise<BackendCheck> {
-  if (process.env.CEZ_DRY_RUN === '1') {
-    return { name: 'claude', available: true, version: 'mock (CEZ_DRY_RUN=1)' };
-  }
   // Resolve the binary like every other claude call site (the runner, provider-auth,
   // open-in-app): `CEZ_CLAUDE_BIN`, PATH, then the installers' known locations. Probing a
   // bare `claude` reported "not installed" for a host whose only install is at a custom
@@ -184,9 +201,6 @@ async function probeClaude(): Promise<BackendCheck> {
 }
 
 async function probeCodex(): Promise<BackendCheck> {
-  if (process.env.CEZ_DRY_RUN === '1') {
-    return { name: 'codex', available: true, version: 'mock (CEZ_DRY_RUN=1)' };
-  }
   const bin = process.env.CEZ_CODEX_BIN ?? 'codex';
   const quarantined = quarantinedCheck('codex', bin);
   if (quarantined) return quarantined;
@@ -208,9 +222,6 @@ async function probeCodex(): Promise<BackendCheck> {
 }
 
 async function probeOpencode(): Promise<BackendCheck> {
-  if (process.env.CEZ_DRY_RUN === '1') {
-    return { name: 'opencode', available: true, version: 'mock (CEZ_DRY_RUN=1)' };
-  }
   const bin = process.env.CEZ_OPENCODE_BIN ?? 'opencode';
   const quarantined = quarantinedCheck('opencode', bin);
   if (quarantined) return quarantined;
@@ -232,9 +243,6 @@ async function probeOpencode(): Promise<BackendCheck> {
 }
 
 async function probeCursor(): Promise<BackendCheck> {
-  if (process.env.CEZ_DRY_RUN === '1') {
-    return { name: 'cursor', available: true, version: 'mock (CEZ_DRY_RUN=1)' };
-  }
   const bin = resolveCursorAgentBin();
   const quarantined = quarantinedCheck('cursor', bin);
   if (quarantined) return quarantined;
@@ -264,10 +272,6 @@ async function probeCursor(): Promise<BackendCheck> {
 }
 
 async function probePi(): Promise<BackendCheck> {
-  // Dry-run stands the runner up on the shared mock, so report it present.
-  if (process.env.CEZ_DRY_RUN === '1') {
-    return { name: 'pi', available: true, version: 'mock (CEZ_DRY_RUN=1)' };
-  }
   const bin = process.env.CEZ_PI_BIN ?? 'pi';
   const quarantined = quarantinedCheck('pi', bin);
   if (quarantined) return quarantined;
@@ -291,10 +295,6 @@ async function probePi(): Promise<BackendCheck> {
 }
 
 async function probeJunie(): Promise<BackendCheck> {
-  // Dry-run stands the runner up on the shared mock, so report it present.
-  if (process.env.CEZ_DRY_RUN === '1') {
-    return { name: 'junie', available: true, version: 'mock (CEZ_DRY_RUN=1)' };
-  }
   const bin = process.env.CEZ_JUNIE_BIN ?? 'junie';
   const quarantined = quarantinedCheck('junie', bin);
   if (quarantined) return quarantined;
@@ -324,10 +324,6 @@ async function probeJunie(): Promise<BackendCheck> {
 }
 
 async function probeAntigravity(): Promise<BackendCheck> {
-  // Dry-run stands the runner up on the shared mock, so report it present.
-  if (process.env.CEZ_DRY_RUN === '1') {
-    return { name: 'antigravity', available: true, version: 'mock (CEZ_DRY_RUN=1)' };
-  }
   const bin = resolveAntigravityBin();
   const quarantined = quarantinedCheck('antigravity', bin);
   if (quarantined) return quarantined;
@@ -360,10 +356,6 @@ async function probeAntigravity(): Promise<BackendCheck> {
 }
 
 async function probeCopilot(): Promise<BackendCheck> {
-  // Dry-run stands the runner up on the shared mock, so report it present.
-  if (process.env.CEZ_DRY_RUN === '1') {
-    return { name: 'copilot', available: true, version: 'mock (CEZ_DRY_RUN=1)' };
-  }
   const bin = process.env.CEZ_COPILOT_BIN ?? 'copilot';
   const quarantined = quarantinedCheck('copilot', bin);
   if (quarantined) return quarantined;
@@ -388,10 +380,6 @@ async function probeCopilot(): Promise<BackendCheck> {
 }
 
 async function probeOmp(): Promise<BackendCheck> {
-  // Dry-run stands the runner up on the bundled mock (`scripts/mock-omp-rpc.mjs`).
-  if (process.env.CEZ_DRY_RUN === '1') {
-    return { name: 'omp', available: true, version: 'mock (CEZ_DRY_RUN=1)' };
-  }
   const bin = process.env.CEZ_OMP_BIN ?? 'omp';
   const quarantined = quarantinedCheck('omp', bin);
   if (quarantined) return quarantined;
@@ -417,10 +405,6 @@ async function probeOmp(): Promise<BackendCheck> {
 }
 
 async function probeGemini(): Promise<BackendCheck> {
-  // Dry-run stands the runner up on the bundled ACP mock (`scripts/mock-gemini-acp.mjs`).
-  if (process.env.CEZ_DRY_RUN === '1') {
-    return { name: 'gemini', available: true, version: 'mock (CEZ_DRY_RUN=1)' };
-  }
   const bin = process.env.CEZ_GEMINI_BIN ?? 'gemini';
   const quarantined = quarantinedCheck('gemini', bin);
   if (quarantined) return quarantined;
@@ -443,9 +427,6 @@ async function probeGemini(): Promise<BackendCheck> {
 }
 
 async function probeKimi(): Promise<BackendCheck> {
-  if (process.env.CEZ_DRY_RUN === '1') {
-    return { name: 'kimi', available: true, version: 'mock (CEZ_DRY_RUN=1)' };
-  }
   const bin = resolveKimiExecutable();
   const quarantined = quarantinedCheck('kimi', bin);
   if (quarantined) return quarantined;
