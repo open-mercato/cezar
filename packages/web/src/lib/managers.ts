@@ -8,6 +8,8 @@ import type {
   ManagerConfirm,
   ManagerProjects,
   ManagerSummary,
+  ManagerIdleReason,
+  ManagerIdleStatus,
 } from '@open-mercato/cezar-api-client'
 
 import { parseChatMessage, REFERENCE_TOKEN } from '@/components/chat/chat-message-parser'
@@ -416,6 +418,41 @@ export function nextCheckLabel(nextCheckAt: string | undefined, now: Date): stri
   if (minutes < 60) return `in ${minutes} min`
   if (minutes < 1440) return `in ${Math.round(minutes / 60)} h`
   return `in ${Math.round(minutes / 1440)} d`
+}
+
+const IDLE_REASON_LABEL: Record<ManagerIdleReason, string> = {
+  deactivated: 'Deactivated',
+  'usage-limit': 'Held by a usage limit',
+  'waiting-for-you': 'Waiting for you',
+  queued: 'Tasks queued behind capacity',
+  monitoring: 'Monitoring an external event',
+  scheduled: 'Waiting for its next scheduled check',
+  'no-runnable-routine': 'No runnable routine',
+  'event-driven': 'Wakes on a message or a task change',
+  unknown: 'Unknown',
+}
+
+const WAKE_SOURCE_LABEL = { watch: 'check', job: 'job', 'goal-routine': 'goal routine', 'usage-limit-reset': 'limit reset' } as const
+
+export const idleReasonLabel = (reason: ManagerIdleReason): string => IDLE_REASON_LABEL[reason]
+
+/** "check in 9 min", "Event-driven, no set time" or "Unknown": the server's own value, never inferred here. */
+export function nextWakeLabel(wake: ManagerIdleStatus['nextWake'], now: Date): string {
+  if (wake.source === 'unknown') return 'Unknown'
+  if (wake.source === 'event-driven') return 'Event-driven, no set time'
+  const when = nextCheckLabel(wake.at, now)
+  return when ? `${WAKE_SOURCE_LABEL[wake.source]} ${when}` : 'Unknown'
+}
+
+/** The followed-task counts worth a row, in the order they block: nothing at zero. */
+export function followedCountRows(followed: ManagerIdleStatus['followed']): Array<{ label: string; count: number }> {
+  return ([
+    ['Waiting for a human', followed.waitingForHuman],
+    ['Monitoring an external event', followed.monitoring],
+    ['Queued or held', followed.queued],
+    ['Running', followed.running],
+    ['Unknown', followed.unknown],
+  ] as const).flatMap(([label, count]) => (count > 0 ? [{ label, count }] : []))
 }
 
 /** "write", "read-only" or "mixed" across the projects a manager reaches. */
