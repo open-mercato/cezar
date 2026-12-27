@@ -70,6 +70,7 @@ jobs:
   # One place decides the version and creates the draft release; the matrix only uploads.
   prepare:
     name: Prepare release
+    if: ${{ !github.event.repository.fork }} # every later job needs this one, so a fork skips them all
     runs-on: ubuntu-latest
     permissions:
       contents: write # create the draft release
@@ -94,11 +95,13 @@ jobs:
 
       - name: Resolve and verify the version
         id: version
+        env:
+          EVENT: ${{ github.event_name }}
         run: |
           # tauri.conf.json is the version. A manual run releases what it says; a tag can
           # disagree with it, so a tag is checked against it.
           VERSION=$(node -p "require('./$DESKTOP_DIR/src-tauri/tauri.conf.json').version")
-          if [ "${{ github.event_name }}" = "push" ] && [ "${GITHUB_REF_NAME#desktop-v}" != "$VERSION" ]; then
+          if [ "$EVENT" = "push" ] && [ "${GITHUB_REF_NAME#desktop-v}" != "$VERSION" ]; then
             echo "::error::tag $GITHUB_REF_NAME does not match tauri.conf.json version $VERSION"
             exit 1
           fi

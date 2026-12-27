@@ -57,6 +57,7 @@ env:
 jobs:
   version:
     name: Resolve the version
+    if: ${{ !github.event.repository.fork }} # every later job needs this one, so a fork skips them all
     runs-on: ubuntu-latest
     outputs:
       name: ${{ steps.v.outputs.name }}
