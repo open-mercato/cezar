@@ -10,6 +10,8 @@ import { MERGE_PROPOSALS_OFF_RESULT, type ManagerMessage } from '@open-mercato/c
 import { MergeLine, selectGoalMerges, type Decision } from './goal-reply'
 import { AskedLine, GoalReplyLine } from './goal-reply-line'
 import { GoalScopeContext } from './goal-panel'
+import { skippedRows } from './skipped-cards'
+import { chatNavItems } from '../chat-nav-items'
 
 beforeEach(() => vi.stubGlobal('fetch', vi.fn(() => new Promise<never>(() => {}))))
 afterEach(() => {
@@ -45,27 +47,27 @@ function renderLine(decision: Decision, opts: { withTask?: boolean; position?: n
 }
 const renderCard = (withTask = false) => renderLine(merge, { withTask })
 
+const openMore = () => fireEvent.pointerDown(screen.getByRole('button', { name: 'More for this merge' }), { button: 0, ctrlKey: false })
+
 describe('the Propose merge question in the reply line', () => {
-  it('asks the question with the manager’s reason, in the reply line', () => {
+  it('shows the merge card with its title and the manager’s reason on one line', () => {
     renderCard()
-    expect(screen.getByText('Propose merge')).toBeTruthy()
-    expect(screen.getByPlaceholderText('Or say what should change before it merges…')).toBeTruthy()
-    expect(screen.getByText('Merge “Checkout v2 summary step”?')).toBeTruthy()
-    expect(screen.getByText('CI is green and the review comments are resolved.')).toBeTruthy()
+    expect(document.querySelector('[data-slot="goal-reply-question"]')?.textContent).toBe('Checkout v2 summary step')
+    expect(document.querySelector('[data-slot="merge-card-sub"]')?.textContent).toBe('CI is green and the review comments are resolved.')
+    expect(screen.getByPlaceholderText('Reply about #212: what should change first…')).toBeTruthy()
   })
 
   it('merges on the first press with the selected method and keeps rejection', async () => {
     const { onDecide } = renderCard()
-    fireEvent.click(screen.getByRole('button', { name: 'Approve and merge' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Squash and merge' }))
     expect(onDecide).toHaveBeenCalledWith('a1', 'approve', { mergeMethod: 'squash' })
     expect(screen.queryByRole('dialog')).toBeNull()
     await waitFor(() => expect((screen.getByRole('button', { name: 'Don’t merge' }) as HTMLButtonElement).disabled).toBe(false))
     fireEvent.click(screen.getByRole('button', { name: 'Don’t merge' }))
     expect(onDecide).toHaveBeenLastCalledWith('a1', 'reject', undefined)
-    expect(screen.queryByRole('button', { name: 'Dismiss' })).toBeNull()
   })
 
-  it('links quietly to the Propose merges switch, without turning it off', () => {
+  it('links quietly to the Propose merges switch from the ⋯ menu, without turning it off', async () => {
     const onDecide = vi.fn(() => Promise.resolve())
     render(
       <QueryClientProvider client={createQueryClient()}>
@@ -76,17 +78,16 @@ describe('the Propose merge question in the reply line', () => {
         </MemoryRouter>
       </QueryClientProvider>,
     )
-    const link = screen.getByRole('link', { name: 'Stop proposing merges…' })
+    openMore()
+    const link = await screen.findByRole('menuitem', { name: 'Stop proposing merges…' })
     expect(link.getAttribute('href')).toBe('/ws/delivery/settings#merges')
-    expect(link.className).toContain('ml-auto')
-    expect(link.className).toContain('whitespace-nowrap')
-    expect(link.textContent).toBe('Stop proposing merges…')
     expect(onDecide).not.toHaveBeenCalled()
   })
 
-  it('offers Merge on GitHub when the pull request is known', () => {
+  it('offers Open on GitHub when the pull request is known', async () => {
     renderCard(true)
-    expect(screen.getByRole('link', { name: 'Open on GitHub' }).getAttribute('href')).toBe(task.prUrl)
+    openMore()
+    expect((await screen.findByRole('menuitem', { name: 'Open on GitHub' })).getAttribute('href')).toBe(task.prUrl)
   })
 })
 
@@ -156,8 +157,14 @@ describe('selectGoalMerges', () => {
 
 describe('the reply line for the rest', () => {
   it('counts its place among several open ones', () => {
-    renderLine(merge, { position: 2, total: 3 })
-    expect(screen.getByText('Propose merge · 2 of 3')).toBeTruthy()
+    render(
+      <QueryClientProvider client={createQueryClient()}>
+        <MemoryRouter>
+          <GoalReplyLine decision={merge} position={2} total={3} tasks={[]} ownerId="ws" onDecide={vi.fn()} onAnswerSplit={vi.fn()} onAnswerAsk={vi.fn()} onSend={vi.fn()} onPrev={vi.fn()} onNext={vi.fn()} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    expect(document.querySelector('[data-slot="merge-card-stepper"]')?.textContent).toContain('2 of 3')
   })
 
   it('approves an enable on the second press, rejects or dismisses it', async () => {
@@ -181,6 +188,17 @@ describe('the reply line for the rest', () => {
     fireEvent.change(screen.getByPlaceholderText('Or answer in your own words…'), { target: { value: 'Yes, alone' } })
     fireEvent.keyDown(screen.getByPlaceholderText('Or answer in your own words…'), { key: 'Enter' })
     await waitFor(() => expect(onAnswerAsk).toHaveBeenCalledWith(ask, 'Yes, alone', []))
+  })
+
+  it('shows only the question, on one line, in the stream, the message steps and the skipped list', () => {
+    const asked = {
+      id: 'q-details', seq: 1, at: '2026-12-01T10:00:00.000Z', kind: 'assistant', text: '', turn: 'chat', streaming: false, commands: [],
+      ask: { questions: [{ header: 'Colour', question: 'Which widget\ncolour?\n---\nBlue matches the sample page.', options: [{ label: 'Red' }, { label: 'Blue' }] }] },
+    } as unknown as Decision
+    render(<AskedLine decision={asked} />)
+    expect(screen.getByText(/Asked you:/).textContent).toBe('Asked you: Which widget colour? · in the reply box')
+    expect(chatNavItems([asked]).map((item) => item.text)).toEqual(['Asked you: Which widget colour?'])
+    expect(skippedRows('ws', [asked]).map((row) => row.title)).toEqual(['Which widget colour?'])
   })
 
   it('leaves a quiet marker in the stream', () => {

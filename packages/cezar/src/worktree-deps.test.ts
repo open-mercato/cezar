@@ -446,18 +446,32 @@ describe('the default clone', { timeout: 30_000 }, () => {
 
   it('time spent queued counts against the budget', async () => {
     const { worktree, base } = await populated('darwin');
-    const slow = fakeExec('ok', { delayMs: 800 });
+    const b = worktree('b');
+    const c = worktree('c');
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const slow = fakeExec('ok', { barrier: () => held });
     const quick = fakeExec('ok');
-    const started = Date.now();
-    let cTookMs = 0;
-    const [b, c] = await Promise.all([
-      cloneWorktreeDeps(worktree('b'), { ...base, exec: slow.exec }),
-      cloneWorktreeDeps(worktree('c'), { ...base, exec: quick.exec, budgetMs: 150 }).finally(() => { cTookMs = Date.now() - started; }),
-    ]);
-    expect(b).toMatchObject({ status: 'cloned' });
-    // Gave up at its own deadline while still queued, not when the 800 ms clone ahead of it ended.
-    expect(cTookMs).toBeLessThan(600);
-    expect(c).toEqual({ status: 'skipped', reason: 'time budget exhausted' });
+    const budgetMs = 150;
+    // Let Git and filesystem work finish without advancing the fake clock between polls.
+    const poll = { interval: 0, timeout: 5_000 };
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    const first = cloneWorktreeDeps(b, { ...base, exec: slow.exec });
+    let queued: Promise<void> | undefined;
+    try {
+      await expect.poll(() => slow.calls.length, poll).toBe(1);
+      let outcome: Awaited<ReturnType<typeof cloneWorktreeDeps>> | undefined;
+      queued = cloneWorktreeDeps(c, { ...base, exec: quick.exec, budgetMs }).then((result) => { outcome = result; });
+      // The second timer confirms the clone is queued behind the held clone.
+      await expect.poll(() => vi.getTimerCount(), poll).toBe(2);
+      await vi.advanceTimersByTimeAsync(budgetMs);
+      await expect.poll(() => outcome, poll).toEqual({ status: 'skipped', reason: 'time budget exhausted' });
+    } finally {
+      release();
+      await Promise.allSettled([first, queued]);
+      vi.useRealTimers();
+    }
+    expect(await first).toMatchObject({ status: 'cloned' });
     expect(quick.calls).toEqual([]);
   });
 

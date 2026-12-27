@@ -78,6 +78,11 @@ import type {
   StartImpactInput,
   StartImpactResponse,
   CheckoutProjectInput,
+  CodeHostCheck,
+  CodeHostCheckInput,
+  CodeHostLoginInput,
+  CodeHostLoginState,
+  CodeHostResponse,
   CreateProjectInput,
   GithubOwnersResponse,
   ConfigResponse,
@@ -1436,7 +1441,7 @@ export async function getGithubPrMergeState(
 export async function getMergeCardState(projectId: string, number: number, opts?: ReadOptions & { refresh?: boolean }): Promise<GithubPrMergeStateResponse> {
   return unwrap(
     await cez.api.v1.p[':projectId'].github.prs[':number']['merge-state'].$get(
-      { param: { projectId, number: String(number) }, query: opts?.refresh ? { refresh: '1' } : {} },
+      { param: { projectId, number: String(number) }, query: { people: '1', ...(opts?.refresh ? { refresh: '1' } : {}) } },
       init(opts),
     ),
     `/github/prs/${number}/merge-state`,
@@ -2272,6 +2277,54 @@ export async function openRunInCli(id: string): Promise<OpenInCliResponse> {
       param: { projectId: queryScope(), id: encodeURIComponent(id) },
     }),
     runPath(id, '/open-in-cli'),
+  )
+}
+
+/** What the project's git remote says about its code host, and the user's own choice. */
+export async function getCodeHost(opts?: ReadOptions, projectScope = queryScope()): Promise<CodeHostResponse> {
+  return unwrap(
+    await cez.api.v1.p[':projectId']['code-host'].$get({ param: { projectId: projectScope } }, init(opts)),
+    '/code-host',
+  )
+}
+
+/** Ask the cockpit to check its configured remote, reusing a fresh answer unless requested. */
+export async function detectCodeHost(refresh = false, opts?: ReadOptions, projectScope = queryScope()): Promise<CodeHostResponse> {
+  return unwrap(
+    await cez.api.v1.p[':projectId']['code-host'].detect.$post({
+      param: { projectId: projectScope }, query: refresh ? { refresh: '1' } : {},
+    }, init(opts)),
+    '/code-host/detect',
+  )
+}
+
+/** Can cezar read this project on that GitLab server? Cached by the server unless `refresh`. */
+export async function checkCodeHost(input: CodeHostCheckInput, opts?: ReadOptions): Promise<CodeHostCheck> {
+  return unwrap(
+    await cez.api.v1.p[':projectId']['code-host'].check.$post({ param: { projectId: queryScope() }, json: input }, init(opts)),
+    '/code-host/check',
+  )
+}
+
+/** Signs `glab` in to one GitLab server: starts a one-time code, or hands it a pasted token. */
+export async function startCodeHostLogin(input: CodeHostLoginInput): Promise<CodeHostLoginState> {
+  return unwrap(
+    await cez.api.v1.p[':projectId']['code-host'].login.$post({ param: { projectId: queryScope() }, json: input }),
+    '/code-host/login',
+  )
+}
+
+export async function getCodeHostLogin(opts?: ReadOptions): Promise<CodeHostLoginState> {
+  return unwrap(
+    await cez.api.v1.p[':projectId']['code-host'].login.$get({ param: { projectId: queryScope() } }, init(opts)),
+    '/code-host/login',
+  )
+}
+
+export async function cancelCodeHostLogin(): Promise<CodeHostLoginState> {
+  return unwrap(
+    await cez.api.v1.p[':projectId']['code-host'].login.$delete({ param: { projectId: queryScope() } }),
+    '/code-host/login',
   )
 }
 

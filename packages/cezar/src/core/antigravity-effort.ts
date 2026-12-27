@@ -1,4 +1,4 @@
-import type { RunnerModelCatalogResult } from './runner-model-catalog.ts';
+import type { ModelOption, RunnerModelCatalogResult } from './runner-model-catalog.ts';
 
 /**
  * Antigravity has no effort flag: `agy models` lists one id per effort variant
@@ -129,4 +129,41 @@ export function setAntigravityEffortCatalog(next: typeof catalog): void {
 export async function antigravityModelIds(): Promise<string[] | undefined> {
   const result = await catalog?.get('antigravity').catch(() => undefined);
   return result && result.models.length > 0 ? result.models.map((model) => model.id) : undefined;
+}
+
+/** The discovered `agy models` entries (id + display label); undefined when discovery failed. */
+export async function antigravityModelOptions(): Promise<ModelOption[] | undefined> {
+  const result = await catalog?.get('antigravity').catch(() => undefined);
+  return result && result.models.length > 0 ? result.models : undefined;
+}
+
+/** Lowercase, drop version numbers and punctuation: `Gemini 4 Neon (High)` and `gemini-neon-high` both → `gemini neon high`. */
+function modelKey(name: string): string {
+  return name
+    .toLowerCase()
+    .split(/[^a-z0-9.]+/)
+    .filter((token) => token !== '' && !/^\d+(\.\d+)*$/.test(token))
+    .join(' ');
+}
+
+/**
+ * agy renames models as new ones ship (`Gemini 4 Neon (High)` → `Gemini Neon (High)`) and refuses a
+ * name it no longer lists (f2a5036b). With the list known, a saved model resolves to the listed id
+ * it names (by id, label or version-less name); one that matches nothing is dropped, so agy uses
+ * its own default. With no list, the model is passed as saved.
+ */
+export function reconcileAntigravityModel(
+  model: string | undefined,
+  options: readonly ModelOption[] | undefined,
+): { model?: string; note?: string } {
+  const wanted = model?.trim();
+  if (!wanted || !options || options.length === 0) return model === undefined ? {} : { model };
+  const lower = wanted.toLowerCase();
+  if (options.some((option) => option.id === wanted)) return { model: wanted };
+  const exact = options.find((option) => option.id.toLowerCase() === lower || option.label.toLowerCase() === lower);
+  const key = modelKey(wanted);
+  const versionless = options.filter((option) => modelKey(option.id) === key || modelKey(option.label) === key);
+  const loose = exact ?? (versionless.length === 1 ? versionless[0] : undefined);
+  if (loose) return { model: loose.id, ...(loose.id === wanted ? {} : { note: `antigravity model "${wanted}" -> ${loose.id}` }) };
+  return { note: `antigravity no longer lists "${wanted}"; using agy's default model` };
 }

@@ -251,6 +251,29 @@ describe('automation API: a routine across projects', () => {
     expect(brief).toContain('- Total tokens: 22000');
   });
 
+  it('adds and removes a repo on a routine, and its routine row shows the repo joining next round', async () => {
+    AutomationStore.open(join(web, '.ai/cezar')).create({
+      name: 'Self-review', enabled: false, kind: 'schedule', schedule: { type: 'daily', hour: 4, minute: 0 },
+      task: { prompt: 'Review {{item.key}}' }, prepare: { run: 'bash scripts/items.sh', output: 'json', fanOut: 'items' },
+    }, 'solo');
+    const managers = new ManagerStore(() => {});
+    managers.mutate(() => [{
+      id: 'm1', name: 'Sample workspace', instructions: '', avatar: 0, projects: [webId, apiId], cronMinutes: 0, mergeProposals: 'chip', jobs: [],
+      createdAt: '2026-12-01T08:00:00.000Z', updatedAt: '2026-12-01T08:00:00.000Z',
+    }]);
+    const server = app();
+    const added = await read(server, '/api/v1/workspace/managers/m1/routines/repos', json({ projectId: webId, automationId: 'solo', add: apiId }, 'PUT'));
+    expect(added).toEqual({ status: 200, body: { projects: [webId, apiId] } });
+    const routines = (await read(server, '/api/v1/workspace/managers/m1/routines?goalId=__workspace')).body.routines as Array<{ source: { automationId?: string }; target: { repos?: unknown; reposRunIn?: string } }>;
+    expect(routines.find((routine) => routine.source.automationId === 'solo')?.target).toMatchObject({
+      repos: [{ projectId: webId }, { projectId: apiId, state: 'joining' }], reposRunIn: 'once',
+    });
+    const both = await read(server, '/api/v1/workspace/managers/m1/routines/repos', json({ projectId: webId, automationId: 'solo', add: apiId, remove: apiId }, 'PUT'));
+    expect(both.status).toBe(400);
+    const removed = await read(server, '/api/v1/workspace/managers/m1/routines/repos', json({ projectId: webId, automationId: 'solo', remove: apiId }, 'PUT'));
+    expect(removed).toEqual({ status: 200, body: { projects: [webId] } });
+  });
+
   it('refuses Combine from a hosted cockpit, where scripts cannot be written', async () => {
     const managers = new ManagerStore(() => {});
     managers.mutate(() => [{

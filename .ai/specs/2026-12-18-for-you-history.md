@@ -69,7 +69,7 @@ decision that was not reopened locks it in (`closed: kept`).
 - `POST /api/v1/workspace/for-you/history/:actionId/{reopen,keep,change}` returns
   `{actionId, entry}`. A decision that can no longer change gets `409`.
 - For you's response gains `history: {today, changeable}`. Items gain `reopenedFrom` (and
-  `options` on a reopened answer).
+  `options` and `questionDetails` on a reopened answer).
 
 ## Decided
 

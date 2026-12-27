@@ -361,6 +361,13 @@ describe('goal routine checklist', () => {
     ]);
   });
 
+  it('titles a question row without the details under it', () => {
+    const asking = { ...jobMessage, jobStartedTasks: [], text: 'Today’s read-only notes brief.', id: 'ask-details', seq: 2, at: drafted, ask: { id: 'date', questions: [
+      { header: 'Date', question: 'Choose a date for\nthe pickup?\n---\nThe sample library closes early.', options: [{ label: 'Friday', description: '' }] },
+    ] } };
+    expect(project([], goal, [asking]).routine.items.map((item) => item.title)).toEqual(['Choose a date for the pickup?']);
+  });
+
   describe('a question the chat shows as replaced (#2616 item-3f0607)', () => {
     const base = { ...jobMessage, jobStartedTasks: [], text: 'Today’s review digest.' };
     const card = (id: string, seq: number, question: string, patch: Partial<Extract<ManagerMessage, { kind: 'assistant' }>> = {}) => ({

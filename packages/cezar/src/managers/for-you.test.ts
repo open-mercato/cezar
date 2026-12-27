@@ -83,6 +83,16 @@ describe('buildForYou', () => {
     expect(briefing).toEqual({ since, merged: [{ projectId: 'p1', number: 409, title: 'Image sizes' }], goalsDone: 1, goalsMoving: 0 });
   });
 
+  it('titles a reopened answer with its question, without the details under it', () => {
+    const history = [{
+      id: 'h1', at: since, itemKey: 'question:q', kind: 'ask', title: 'Pick a colour', workspace: ws, reopened: true, outcomes: [],
+      decision: { question: 'Which widget\ncolour?\n---\nBlue matches the sample page.', text: 'Red' }, change: { changeable: true },
+    }] as unknown as Parameters<typeof buildForYou>[0]['history'];
+    expect(buildForYou({ attention: { items: [] }, goals: [], managers: [ws], since, history }).items).toEqual([
+      expect.objectContaining({ title: 'Which widget colour?', questionDetails: 'Blue matches the sample page.' }),
+    ]);
+  });
+
   it('splits the briefing per workspace, listing a workspace with nothing for the user too', () => {
     const docs = { id: 'w2', name: 'Docs site' };
     const quiet = { id: 'w3', name: 'Infra' };

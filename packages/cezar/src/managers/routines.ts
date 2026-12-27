@@ -3,7 +3,7 @@ import { AUTOMATION_ACTIONS, AUTOMATION_DEFINITIONS, definitionRows } from '../a
 import { routineSteps, settleDeclaredOnDonePrs } from './goal-routine-settle.ts';
 import { dirname, join } from 'node:path';
 import {
-  goalChecklistOutcome,
+  changeUrlNumber, goalChecklistOutcome,
   routineOutcomeOfTask,
   localTimeZone,
   routineIdOf,
@@ -66,7 +66,20 @@ const MAX_RUNS_PER_ROUTINE = 20;
 const WEEK_MS = 7 * 24 * 60 * 60 * 1_000;
 const PR_TOKEN_RE = /\[\[pr:([^/\]]+)\/(\d+)\]\]/g;
 const TASK_TOKEN_RE = /\[\[task:([^/\]]+)\/([^\]]+)\]\]/g;
-const PR_URL_NUMBER_RE = /\/pull\/(\d+)(?:[/?#]|$)/;
+
+/** A script routine's repo list, home first: who joins next round, who waits for script approval. */
+function routineRepos(def: AutomationDefinition, home: string, baseline: AutomationRuntimeState['itemsBaseline']) {
+  const listed = def.projects?.length ? def.projects : [home];
+  const once = def.prepare?.runsIn === 'once';
+  const each = !once && listed.length > 1;
+  const joining = new Set(Array.isArray(baseline) ? baseline : []);
+  const repos = [home, ...listed.filter((projectId) => projectId !== home)].map((projectId) => {
+    const state = projectId !== home && each && !def.prepare?.pinsByProject?.[projectId] ? 'approval' as const
+      : projectId !== home && joining.has(projectId) ? 'joining' as const : undefined;
+    return { projectId, ...(state ? { state } : {}) };
+  });
+  return { repos, ...(once ? { reposRunIn: 'once' as const } : each ? { reposRunIn: 'each' as const } : {}) };
+}
 
 export interface ProjectRoutineSource {
   projectId: string;
@@ -347,7 +360,7 @@ function prInfoOfRun(run: RunRecord): { number?: number; url?: string } {
   const url = primary?.url ?? run.pullRequestUrl;
   const number =
     primary?.number ??
-    (url ? Number(PR_URL_NUMBER_RE.exec(url)?.[1]) || undefined : undefined) ??
+    changeUrlNumber(url) ??
     run.markerRefs?.pr;
   return {
     ...(number !== undefined ? { number } : {}),
@@ -407,7 +420,7 @@ function mapAutomationLogToRoutineRun(
 
   const refs: RoutineRunRef[] = [];
   if (log.githubNumber !== undefined) {
-    const isPr = log.event?.startsWith('pull_request.') || (log.githubUrl?.includes('/pull/') ?? false);
+    const isPr = log.event?.startsWith('pull_request.') || changeUrlNumber(log.githubUrl) !== undefined;
     refs.push({
       kind: isPr ? 'pr' : 'issue',
       label: `#${log.githubNumber}`,
@@ -457,7 +470,7 @@ function mapAutomationLogToRoutineRun(
       ...(refs.length > 0 ? { refs } : {}),
     };
   } else if (log.githubNumber !== undefined) {
-    const isPr = log.event?.startsWith('pull_request.') || (log.githubUrl?.includes('/pull/') ?? false);
+    const isPr = log.event?.startsWith('pull_request.') || changeUrlNumber(log.githubUrl) !== undefined;
     destination = {
       kind: isPr ? 'pr' : 'issue',
       label: `${isPr ? 'PR' : 'Issue'} #${log.githubNumber}`,
@@ -928,6 +941,7 @@ export function buildWorkspaceRoutines(params: {
           prompt: def.task.prompt,
           ...(def.prepare ? { prepareMode: def.prepare.agentWhen === 'never' ? 'script' as const : 'script-agent' as const, prepareRun: def.prepare.run, ...(def.prepare.output === 'json' ? { prepareJson: true as const } : {}) } : {}),
           ...(def.projects && def.projects.length > 1 ? { projectIds: [project.projectId, ...def.projects.filter((other) => other !== project.projectId)] } : {}),
+          ...(def.prepare?.fanOut === 'items' ? routineRepos(def, project.projectId, state?.itemsBaseline) : {}),
           ...(scriptNeedsApproval(def.prepare, state?.scriptChange) || (!def.prepare && state?.scriptChange) ? { scriptApprovalRequired: true as const } : {}),
           ...(def.task.runner !== undefined ? { runner: def.task.runner } : {}),
           ...(def.task.model !== undefined ? { model: def.task.model } : {}),

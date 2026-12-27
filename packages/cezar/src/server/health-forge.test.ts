@@ -164,8 +164,14 @@ describe('GET /api/v1/health — forge + capabilities', () => {
     expect(body.forge).toEqual({ kind: 'github', available: true });
   });
 
-  it('reports forge:null for a non-GitHub remote', async () => {
+  it('reports GitLab for a gitlab.com remote', async () => {
     initRepo('git@gitlab.com:acme/demo.git');
+    const body = await health();
+    expect(body.forge).toMatchObject({ kind: 'gitlab' });
+  });
+
+  it('reports forge:null for an unrecognised remote', async () => {
+    initRepo('git@forge.example.test:acme/demo.git');
     const body = await health();
     expect(body.forge).toBeNull();
   });

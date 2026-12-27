@@ -6,7 +6,7 @@ import { queryKeys, useConfig, useRepo, useRunGitStatus } from '@/api/queries'
 import type { ApiRun } from '@open-mercato/cezar-api-client'
 import { useReferenceStatus } from '@/components/reference-status'
 import { toast } from '@/components/ui/toaster'
-import { useActiveForge } from '@/lib/active-forge'
+import { useActiveForge, writableForge } from '@/lib/active-forge'
 import {
   gitActionPolicy,
   trunkBranchGitActionPolicy,
@@ -287,7 +287,7 @@ export function useRunGitStep(run: ApiRun): RunGitStep {
         uncommitted: status.data?.uncommitted,
         unpushed: status.data?.unpushed,
         behind: status.data?.behind,
-        forge: forge ?? null,
+        forge: writableForge(forge),
         agentBlocked,
         assessment: run.subject !== undefined,
       })
@@ -301,7 +301,7 @@ export function useRunGitStep(run: ApiRun): RunGitStep {
     behind: status.data?.behind,
     ahead: status.data?.ahead,
     remote: repo.data?.info?.remote,
-    forge: forge ?? null,
+    forge: writableForge(forge),
     prUrl,
     prStatus,
     prConflicting: prEntry.conflicting,

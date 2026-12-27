@@ -173,7 +173,7 @@ describe('a followed task waiting on prose surfaces as a question', () => {
     }],
   ];
   for (const [why, block, unblock] of blocks) {
-    it(`keeps a plain wait "needs you" when ${why}, and For you keeps its row even after that changes`, async () => {
+    it(`reports a plain wait as important when ${why}, and the manager never takes it on nothing`, async () => {
       raises = false;
       const created = await engine.create({ instructions: 'Watch my tasks', projects: 'all', cronMinutes: 0 });
       if ('error' in created) throw new Error(created.error);
@@ -186,7 +186,7 @@ describe('a followed task waiting on prose surfaces as a question', () => {
       expect(reports).toHaveLength(1);
       const report = reports[0]?.kind === 'assistant' ? reports[0] : undefined;
       expect(report?.important).toBe(true);
-      expect(report?.text).toContain("Needs you: its turn ended without a question, and its manager won't follow up.");
+      expect(report?.text).toContain("Stopped, waiting for a reply: its turn ended without a question, and its manager won't follow up.");
       expect(engine.managerHandlesWait('alpha', current)).toBe(false);
       // No turn ever took this wait: it stays the user's once the gate reopens.
       await unblock(id);

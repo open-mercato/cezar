@@ -268,6 +268,16 @@ describe('POST /api/v1/runs/:id/continue override', () => {
     return ((await res.json()) as { uploadId: string }).uploadId;
   };
 
+  it('answers 400 with a precise message for an empty upload (telemetry c3274be9)', async () => {
+    const res = await apiRequest(app, '/api/v1/workspace/uploads', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ mediaType: 'text/plain', data: '', name: 'empty.txt' }),
+    });
+    expect(res.status).toBe(400);
+    expect(JSON.stringify(await res.json())).toContain('attachment is empty');
+  });
+
   it('resolves staged uploads, past the inline size budget', async () => {
     // Five of these inline would exceed the budget; each alone is a valid attachment.
     const big = 'A'.repeat(MAX_ATTACHMENTS_TOTAL_BASE64 / 5 + 4);

@@ -7,7 +7,9 @@ import {
   FOR_YOU_RANK,
   forYouActionVerb,
   parseQuestionKey,
+  questionSummary,
   reviewDraftPreview,
+  splitQuestionText,
   type AttentionItem,
   type AttentionResponse,
   type ForYouHistoryEntry,
@@ -181,16 +183,18 @@ export function buildForYou(input: ForYouInput): ForYouResponse {
       continue;
     }
     if (entry.kind !== 'ask') continue;
+    const { details } = splitQuestionText(entry.decision.question ?? entry.title);
     items.push({
       key: `reopen:${entry.id}`,
       kind: 'ask',
-      title: entry.decision.question ?? entry.title,
+      title: questionSummary(entry.decision.question ?? entry.title),
       since: entry.at,
       ...(entry.workspace ? { workspace: entry.workspace } : {}),
       ...(entry.goal ? { goal: entry.goal } : {}),
       ...(entry.source ? { source: entry.source } : {}),
       reopenedFrom,
       options: entry.decision.options ?? [],
+      ...(details ? { questionDetails: details } : {}),
     });
   }
 

@@ -68,6 +68,9 @@ const workspaceProjectSchema = z
       .max(PROJECT_TAGS_MAX)
       .optional()
       .catch(undefined),
+    /** The user's code host, when it differs from the detected one. Checked where it is read
+     *  (`forgeSettingOf`), not here, so a kind a newer cezar wrote survives this one. */
+    forge: z.unknown().optional(),
   })
   .passthrough();
 
