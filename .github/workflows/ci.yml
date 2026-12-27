@@ -312,8 +312,8 @@ jobs:
   # skipped:
   # same-repo PRs → dist-tag pr-<N>, develop pushes → @develop. `main` pushes do
   # NOT publish — stable `latest` releases are owner-driven and manual via
-  # release.yml, so CI never moves `latest`. Without the NPM_TOKEN secret the
-  # script degrades to a loud dry run, so this job stays green on unconfigured forks.
+  # release.yml, so CI never moves `latest`. Publishing uses npm Trusted Publishing (OIDC, no
+  # token) and is a loud dry run until the repository variable NPM_PUBLISH_PREVIEWS is `true`.
   publish-snapshot:
     name: Publish npm snapshot
     needs: [scope, verify, vitest, webhooks-cross-platform, packaged-cli]
@@ -332,7 +332,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: write # sticky preview comment on PRs
-      id-token: write # npm provenance attestation
+      id-token: write # npm Trusted Publishing and provenance
     # Never cancel mid-publish: an interrupted run could leave the scoped
     # package on the registry without its alias.
     concurrency:
@@ -359,10 +359,9 @@ jobs:
       - name: Publish snapshot
         id: snapshot
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
-        run: node scripts/release-snapshot.mjs
+        run: node scripts/release-snapshot.mjs ${{ vars.NPM_PUBLISH_PREVIEWS != 'true' && '--dry-run' || '' }}
 
       - name: Write workflow summary
         if: steps.snapshot.outputs.attempted == 'true'
@@ -371,7 +370,7 @@ jobs:
         run: |
           node - <<'EOF' >> "$GITHUB_STEP_SUMMARY"
           const r = JSON.parse(process.env.RESULT);
-          console.log(`## 📦 npm preview ${r.dryRun ? 'dry run (NPM_TOKEN not configured)' : 'published'}`);
+          console.log(`## 📦 npm preview ${r.dryRun ? 'dry run — nothing published (repository variable NPM_PUBLISH_PREVIEWS is not true)' : 'published'}`);
           console.log('');
           console.log(`- Version: \`${r.version}\``);
           console.log(`- Dist-tag: \`${r.distTag}\``);
@@ -393,7 +392,7 @@ jobs:
             const r = JSON.parse(process.env.RESULT);
             const lines = r.installLines.map((l) => `    ${l}`).join('\n');
             const banner = r.dryRun
-              ? '\n> ⚠️ **Dry run** — the `NPM_TOKEN` secret is not configured, so nothing was actually published. See `docs/publishing.md` for the one-time admin setup.\n'
+              ? '\n> ⚠️ **Dry run** — nothing was published, because the repository variable `NPM_PUBLISH_PREVIEWS` is not `true`. The commands below will not resolve. See `docs/publishing.md`.\n'
               : '';
             const body = [
               marker,
