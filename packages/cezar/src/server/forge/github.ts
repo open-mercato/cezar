@@ -4332,8 +4332,27 @@ async function readPrMergeState(
     // `whyLine`, not `firstLine`: a reason of "Command failed: gh pr view 353 --json …" is the
     // command echoed back, and reads like an outage. The line after it says what actually went
     // wrong (#969).
-    return { available: false, reason: whyLine(error instanceof Error ? error.message : String(error)) };
+    return { available: false, reason: mergeStateFailureReason(error) };
   }
+}
+
+/**
+ * Why a merge-state read failed, in words for a toast: gh's own stderr line ("gh: … (HTTP n)"), not
+ * the argv Node echoes first, and never the raw `gh:` prefix the merge card would pass on as-is.
+ */
+export function mergeStateFailureReason(error: unknown): string {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  const stderr = ghStderr(error);
+  const message = error instanceof Error ? error.message : String(error);
+  if (code === 'ENOENT' || /ENOENT/.test(message)) return 'GitHub CLI (gh) was not found. Install it and run `gh auth login`.';
+  const said = whyLine(stderr ?? message)
+    .replace(/^gh:\s*/i, '')
+    .replace(/\s*\(HTTP (\d{3})\)\s*$/, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 240)
+    .replace(/[.\s]+$/, '');
+  return said ? `GitHub could not read this pull request's merge state: ${said}.` : 'GitHub could not read this pull request’s merge state.';
 }
 
 const prHeadCache = new Map<string, { at: number; sha: string | null }>();
