@@ -1,10 +1,11 @@
 import { execFile } from 'node:child_process';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AgentRunResult, AgentRunSpec } from '../core/agent-runner.ts';
+import type { AgentEvent, AgentRunResult, AgentRunSpec, SessionOptions } from '../core/agent-runner.ts';
+import type { UiEvent } from '../core/ui-events.ts';
 import { RunStore } from '../runs/store.ts';
 import { heavySlotsDir } from '../workspace/heavy-slots.ts';
 import { RunManager } from './run.ts';
@@ -16,6 +17,8 @@ const GIT_ID = ['-c', 'user.name=test', '-c', 'user.email=test@local'];
 const agent = vi.hoisted(() => ({
   specs: [] as AgentRunSpec[],
   ends: [] as Array<() => void>,
+  emits: [] as Array<(event: AgentEvent) => void>,
+  uiEmits: [] as Array<(event: UiEvent) => void>,
   oneShot: false,
 }));
 
@@ -29,8 +32,10 @@ vi.mock('../core/runner-factory.ts', () => ({
   createRunner: () => ({
     backend: 'claude' as const,
     run: async () => ({ text: '', toolCalls: [], tokensUsed: 0 }),
-    startSession: (spec: AgentRunSpec) => {
+    startSession: (spec: AgentRunSpec, onEvent?: (event: AgentEvent) => void, opts?: SessionOptions) => {
       agent.specs.push(spec);
+      agent.emits.push((event) => onEvent?.(event));
+      agent.uiEmits.push((event) => opts?.onUiEvent?.(event));
       let open = true;
       let finish!: (result: AgentRunResult) => void;
       const result = new Promise<AgentRunResult>((resolve) => { finish = resolve; });
@@ -61,6 +66,8 @@ describe('a running task that goes silent (live run 78b662fd)', () => {
   beforeEach(async () => {
     agent.specs.length = 0;
     agent.ends.length = 0;
+    agent.emits.length = 0;
+    agent.uiEmits.length = 0;
     agent.oneShot = false;
     repoRoot = realpathSync(mkdtempSync(join(tmpdir(), 'cez-stalled-run-')));
     await run('git', ['init', '-q', '-b', 'main'], { cwd: repoRoot });
@@ -227,5 +234,93 @@ describe('a running task that goes silent (live run 78b662fd)', () => {
     expect(store.getRun(runId)?.stalledAt).toBeUndefined();
     manager!.checkStalls(t0 + 36 * MIN);
     await expect.poll(() => agent.specs.length, { timeout: 15_000 }).toBe(2);
+  });
+
+  it('gives an Antigravity async subagent 6x room, reads its transcript heartbeat, and logs the effective 60m window', async () => {
+    const subagentId = '8b8414f9-1a44-488c-80cd-fc448c105df9';
+    const agyHome = mkdtempSync(join(tmpdir(), 'cez-stalled-agy-'));
+    const logDir = join(agyHome, 'brain', subagentId, '.system_generated', 'logs');
+    mkdirSync(logDir, { recursive: true });
+    const transcript = join(logDir, 'transcript.jsonl');
+    writeFileSync(transcript, '{}\n');
+
+    try {
+      const runId = await busyRun();
+      agent.emits[0]!({ type: 'tool-call', id: 'step_101', tool: 'Task', input: { description: 'Auto QA' } });
+      agent.emits[0]!({ type: 'tool-result', toolCallId: 'step_101', result: `Round 1 Auto QA: conversation ${subagentId}`, isError: false });
+      agent.emits[0]!({ type: 'text', text: 'Waiting for QA subagent.' });
+
+      const t0 = Date.now();
+      utimesSync(transcript, new Date(t0), new Date(t0));
+      manager!.checkStalls(t0, { antigravityHome: agyHome });
+      // Past the base 10m window, still protected by the 6x async window.
+      manager!.checkStalls(t0 + 15 * MIN, { antigravityHome: agyHome });
+      expect(store.getRun(runId)?.stalledAt).toBeUndefined();
+
+      // Active transcript writes keep the parent alive even beyond the 60m window.
+      utimesSync(transcript, new Date(t0 + 65 * MIN), new Date(t0 + 65 * MIN));
+      manager!.checkStalls(t0 + 70 * MIN, { antigravityHome: agyHome });
+      expect(store.getRun(runId)?.stalledAt).toBeUndefined();
+
+      // Once the subagent goes completely silent for a full 60m window, the watchdog restarts and reports 60m.
+      manager!.checkStalls(t0 + 126 * MIN, { antigravityHome: agyHome });
+      await expect.poll(() => agent.specs.length, { timeout: 15_000 }).toBe(2);
+      expect(lifecycle(runId).some((m) => m.startsWith('stalled: no agent output for 60m'))).toBe(true);
+    } finally {
+      rmSync(agyHome, { recursive: true, force: true });
+    }
+  });
+
+  it('treats streamed UI deltas as live agent output', async () => {
+    const runId = await busyRun();
+    const t0 = Date.now();
+    manager!.checkStalls(t0);
+    // Stream a UI delta without emitting a v1 AgentEvent — keeps the turn alive at +9m.
+    vi.spyOn(Date, 'now').mockReturnValue(t0 + 9 * MIN);
+    try {
+      agent.uiEmits[0]!({ type: 'item.delta', itemId: 'msg_1', field: 'text', delta: 'thinking...' });
+    } finally {
+      vi.restoreAllMocks();
+    }
+    manager!.checkStalls(t0 + 15 * MIN);
+    expect(store.getRun(runId)?.stalledAt).toBeUndefined();
+    expect(agent.specs).toHaveLength(1);
+  });
+
+  it('clears stalledAt after real tool progress in a long turn, while still capping hourly restarts', async () => {
+    const runId = await busyRun();
+    const t0 = Date.now();
+    manager!.checkStalls(t0);
+    // 1st stall -> automatic restart #1.
+    manager!.checkStalls(t0 + 11 * MIN);
+    await expect.poll(() => agent.specs.length, { timeout: 15_000 }).toBe(2);
+    expect(store.getRun(runId)?.stalledAt).toBeDefined();
+
+    // An error tool-result does NOT clear stalledAt.
+    agent.emits[1]!({ type: 'tool-call', id: 'e1', tool: 'Bash', input: {} });
+    agent.emits[1]!({ type: 'tool-result', toolCallId: 'e1', result: 'failed', isError: true });
+    expect(store.getRun(runId)?.stalledAt).toBeDefined();
+
+    // A successful tool-result proves recovery inside the long turn and clears stalledAt.
+    agent.emits[1]!({ type: 'tool-call', id: 'ok1', tool: 'Bash', input: {} });
+    agent.emits[1]!({ type: 'tool-result', toolCallId: 'ok1', result: 'ok', isError: false });
+    expect(store.getRun(runId)?.stalledAt).toBeUndefined();
+
+    // 2nd stall after recovery -> automatic restart #2 (still within the 2/hour cap).
+    manager!.checkStalls(t0 + 12 * MIN);
+    manager!.checkStalls(t0 + 23 * MIN);
+    await expect.poll(() => agent.specs.length, { timeout: 15_000 }).toBe(3);
+
+    // Another recovery followed by a 3rd stall within the hour -> hits cap and parks needs-you.
+    agent.emits[2]!({ type: 'tool-call', id: 'ok2', tool: 'Bash', input: {} });
+    agent.emits[2]!({ type: 'tool-result', toolCallId: 'ok2', result: 'ok', isError: false });
+    expect(store.getRun(runId)?.stalledAt).toBeUndefined();
+
+    manager!.checkStalls(t0 + 24 * MIN);
+    manager!.checkStalls(t0 + 35 * MIN);
+    await expect.poll(() => store.getRun(runId)?.idleClosedAt, { timeout: 15_000 }).toBeDefined();
+    expect(store.getRun(runId)?.status).toBe('waiting');
+    expect(agent.specs).toHaveLength(3);
+    expect(lifecycle(runId).some((m) => m.startsWith('needs you: stalled'))).toBe(true);
   });
 });

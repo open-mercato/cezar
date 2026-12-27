@@ -326,12 +326,19 @@ import { buildCheckEnv } from '../core/agent-env.ts';
 import { laterInstructions, resumeWithContext } from './resume-prompt.ts';
 import {
   isStalled,
+  latestAntigravitySubagentActivityMs,
+  MAX_STALL_RESTARTS_PER_HOUR,
   noteAgentOutput,
+  noteUiEvent,
+  resetAgentOutputTracker,
   STALL_CHECK_INTERVAL_MS,
+  STALL_RESTART_WINDOW_MS,
   STALL_RESUME_PROMPT,
   stalledNeedsYouNote,
   stalledNote,
+  stallWindowMs,
   type AgentOutputTracker,
+  type StallProbe,
 } from './stall-watchdog.ts';
 import { heavySlotWaiterTaskIds } from '../workspace/heavy-slots.ts';
 
@@ -2029,6 +2036,8 @@ export class RunManager {
   private readonly queueWatchdog: ReturnType<typeof setInterval>;
   /** The stall watchdog's scan (`checkStalls`). */
   private readonly stallWatchdog: ReturnType<typeof setInterval>;
+  /** Timestamps of automatic stall restarts per run within `STALL_RESTART_WINDOW_MS` (cost brake). */
+  private readonly stallRestartTimes = new Map<string, number[]>();
   /** Hourly retention sweep (age retention); cleared by dispose(). */
   private readonly retentionTimer: ReturnType<typeof setInterval>;
 
@@ -2241,6 +2250,7 @@ export class RunManager {
     this.offSemaphore();
     clearInterval(this.queueWatchdog);
     clearInterval(this.stallWatchdog);
+    this.stallRestartTimes.clear();
     clearInterval(this.retentionTimer);
     for (const runId of [...this.idleStops.keys()]) this.clearIdleProcessStop(runId);
     for (const [runId, state] of this.active) {
@@ -5747,6 +5757,7 @@ export class RunManager {
   private readonly onRunDeletedHolds = (id: string) => {
     this.holdInputs.delete(id);
     this.rerouteRefusals.delete(id);
+    this.stallRestartTimes.delete(id);
     this.onQueueHoldChange();
   };
 
@@ -7117,6 +7128,7 @@ export class RunManager {
         }
         state.unmarkedNudged = false;
         state.monitoringWakeups = 0;
+        this.stallRestartTimes.delete(runId);
         // A human message is attention: the run gets fresh breaker and supervised allowances,
         // as the empty-turn breaker's park note promises.
         state.emptyTurnStreak = 0;
@@ -7609,6 +7621,7 @@ export class RunManager {
   ): { ok: boolean; error?: string } {
     const result = this.startContinuation(runId, opts, deferForCapacity, internal);
     if (result.ok && resetLowDiskRetriesOnUserTurn(this.store, runId, opts.userTurn)) this.lowDiskRetryNoted.delete(runId);
+    if (result.ok && opts.userTurn !== false && !deferForCapacity) this.stallRestartTimes.delete(runId);
     // Recorded only once accepted (a refused Continue answers nothing), and still before the
     // continuation's opening prompt lists the open cards: that prompt is built after its awaits.
     if (result.ok && opts.reply) this.noteAskReply(runId, opts.text ?? '', opts.reply.askRequestId);
@@ -8720,7 +8733,7 @@ export class RunManager {
           resume,
           timeoutMs: 0,
         },
-        (event) => { noteAgentOutput(state, event); planUsage?.event(event); onEvent(event); },
+        (event) => { this.noteRunAgentOutput(runId, state, event); planUsage?.event(event); onEvent(event); },
         {
           onResumeSession: ({ sessionId }) => { resumeHandle = sessionId; },
           onUiEvent: (event) => {
@@ -8732,8 +8745,7 @@ export class RunManager {
       );
       state.session = resume ? resumeGuard.track(started) : started;
       state.sessionEverOpened = true;
-      state.lastOutputAt = Date.now();
-      state.openToolCalls = undefined;
+      resetAgentOutputTracker(state);
       // Set before the flush: `session.started` arrives later, and a buffered `/command` picks its variant by it.
       state.sessionBackend = continueBackend;
       this.flushDeferred(runId);
@@ -11456,7 +11468,7 @@ export class RunManager {
           // ceiling over both. A park whose session closes unanswered settles `failed` (#917).
           timeoutMs: interactive ? 0 : undefined,
         },
-        (event) => { noteAgentOutput(state, event); planUsage?.event(event); onEvent(event); },
+        (event) => { this.noteRunAgentOutput(runId, state, event); planUsage?.event(event); onEvent(event); },
         {
           // Ordinary intermediate sessions are closed explicitly at turn-end
           // instead (with the same delay the runners apply). That is what lets
@@ -11475,8 +11487,7 @@ export class RunManager {
     const attach = (started: AgentSession, resume: boolean): AgentSession => {
       state.session = resume ? resumeGuard.track(started) : started;
       state.sessionEverOpened = true;
-      state.lastOutputAt = Date.now();
-      state.openToolCalls = undefined;
+      resetAgentOutputTracker(state);
       // A Finish pressed on an earlier step's session is not a repeat of one on this session.
       state.finishRequested = undefined;
       state.acceptReviewOnDrop = undefined;
@@ -11572,6 +11583,7 @@ export class RunManager {
    * so the cockpit shows attention and the run releases its workspace slot. */
   private handleRunnerUiEvent(runId: string, state: ActiveRun, sink: UiEventSink, event: UiEvent): void {
     if (state.cancelled || (this.active.has(runId) && this.active.get(runId) !== state)) return;
+    noteUiEvent(state, event);
     this.recordUsageUiEvent(runId, state, event);
     if (event.type === 'session.started') state.sessionBackend = event.backend;
     if (!state.skillMissingReported && isUnknownSkillFailure(event)) {
@@ -11817,6 +11829,7 @@ export class RunManager {
       if (!run) return;
       if (owner && this.active.get(runId) !== owner) return;
       // A completed turn is activity, and the proof a watchdog restart worked.
+      this.stallRestartTimes.delete(runId);
       this.store.updateRun(runId, { lastTurnAt: new Date().toISOString(), stalledAt: undefined });
       this.applyTurnMarkers(runId, run, turnText);
       const { followUps } = readRoutineFollowUps(turnText);
@@ -13215,14 +13228,41 @@ export class RunManager {
     return inFlightChildren(this.store.listRuns(), runId).length > 0;
   }
 
+  private noteRunAgentOutput(runId: string, state: ActiveRun, event: AgentEvent): void {
+    noteAgentOutput(state, event);
+    // Completing a non-error tool call proves a stall-restarted agent actually recovered inside a
+    // long multi-tool turn (where `turn-end` may not arrive for 30+ minutes). Clear `stalledAt`
+    // so the healthy run is no longer marked stalled; `stallRestartTimes` still bounds restarts.
+    if (event.type === 'tool-result' && !event.isError && this.store.getRun(runId)?.stalledAt !== undefined) {
+      this.store.updateRun(runId, { stalledAt: undefined });
+    }
+  }
+
+  private canAutoRestartStall(runId: string, now: number): boolean {
+    const recent = this.stallRestartTimes.get(runId)?.filter((at) => now - at < STALL_RESTART_WINDOW_MS);
+    if (!recent || recent.length === 0) {
+      this.stallRestartTimes.delete(runId);
+      return true;
+    }
+    this.stallRestartTimes.set(runId, recent);
+    return recent.length < MAX_STALL_RESTARTS_PER_HOUR;
+  }
+
+  private recordStallRestart(runId: string, now: number): void {
+    const recent = (this.stallRestartTimes.get(runId) ?? []).filter((at) => now - at < STALL_RESTART_WINDOW_MS);
+    recent.push(now);
+    this.stallRestartTimes.set(runId, recent);
+  }
+
   /**
    * The stall watchdog (live run 78b662fd): a `running` turn with no agent output for the window,
    * no children in flight and no check running is restarted once on the same agent; a second stall
-   * before any turn completes parks it `waiting` ("needs you: stalled") — never `failed`. Silence
-   * counts from the later of the last output and the moment the run became eligible, so a run that
-   * just left a `waiting` park is not judged on the time it spent there.
+   * without tool progress (or past the hourly restart cap) parks it `waiting` ("needs you: stalled")
+   * — never `failed`. Silence counts from the latest of agent output, live Antigravity subagent
+   * transcripts and the moment the run became eligible, so a run that just left a `waiting` park
+   * or is waiting on an active subagent is not judged falsely silent.
    */
-  checkStalls(now: number = Date.now()): void {
+  checkStalls(now: number = Date.now(), opts?: { antigravityHome?: string }): void {
     if (this.disposed) return;
     const minutes = this.semaphore.stallTimeoutMinutes();
     if (!minutes) return;
@@ -13242,24 +13282,27 @@ export class RunManager {
       // Time queued for a machine-wide heavy slot is not silence (`cez heavy` waits up to 30m).
       if (heavyWaiters === undefined) heavyWaiters = heavySlotWaiterTaskIds();
       if (heavyWaiters.has(runId)) state.lastOutputAt = now;
-      const stalled = isStalled({
+      const subagentActivityAt = latestAntigravitySubagentActivityMs(state.antigravitySubagents, opts?.antigravityHome);
+      const probe: StallProbe = {
         runningTurn,
         sessionLive,
         // `waiting` children are parked on a human (a stall park included): the parent is not waiting on them.
         inFlightChildren: progressingChildren(this.store.listRuns(), runId).length > 0,
         checkInProgress: state.checkInProgress,
-        lastOutputAt: Math.max(state.lastOutputAt ?? 0, state.stallEligibleSince),
+        lastOutputAt: Math.max(state.lastOutputAt ?? 0, state.stallEligibleSince, subagentActivityAt ?? 0),
         openToolCalls: state.openToolCalls?.size ?? 0,
-      }, limitMs, now);
-      if (!stalled) continue;
+        pendingAsyncWork: state.pendingAsyncWork === true,
+      };
+      if (!isStalled(probe, limitMs, now)) continue;
+      const effectiveMinutes = Math.round(stallWindowMs(probe, limitMs) / 60_000);
       state.stallEligibleSince = undefined;
-      if (run.stalledAt === undefined && this.restartStalled(runId, run, minutes)) continue;
-      this.parkStalled(runId, state, minutes);
+      if (run.stalledAt === undefined && this.canAutoRestartStall(runId, now) && this.restartStalled(runId, run, effectiveMinutes, now)) continue;
+      this.parkStalled(runId, state, effectiveMinutes);
     }
   }
 
   /** Restart the stalled agent through the agent-switch handoff, same agent and account. */
-  private restartStalled(runId: string, run: RunRecord, minutes: number): boolean {
+  private restartStalled(runId: string, run: RunRecord, minutes: number, now: number = Date.now()): boolean {
     const current = taskAgentSelection(run);
     this.store.appendEvent(runId, { type: 'lifecycle', tone: 'info', message: stalledNote(minutes) });
     const restarted = this.switchAgent(runId, {
@@ -13275,6 +13318,7 @@ export class RunManager {
       this.store.appendEvent(runId, { type: 'lifecycle', message: `the stalled agent could not be restarted — ${restarted.error}` });
       return false;
     }
+    this.recordStallRestart(runId, now);
     this.store.updateRun(runId, { stalledAt: new Date().toISOString() });
     return true;
   }
