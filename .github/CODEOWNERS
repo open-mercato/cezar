@@ -1,11 +1,11 @@
 # A workflow change can reach secrets and write tokens, so an owner reviews it, and so does a change
 # to the scripts those workflows run. The last matching rule wins: keep these at the end.
 # Enforced only while the branch rulesets require review from Code Owners.
-/.github/workflows/          @patzick @pkarw @dominikpalatynski
-/.github/actions/            @patzick @pkarw @dominikpalatynski
-/.github/CODEOWNERS          @patzick @pkarw @dominikpalatynski
-/scripts/                    @patzick @pkarw @dominikpalatynski
-/packages/cezar/scripts/     @patzick @pkarw @dominikpalatynski
-/packages/cezar/src/release/ @patzick @pkarw @dominikpalatynski
-/packages/desktop/scripts/   @patzick @pkarw @dominikpalatynski
-/packages/mobile/scripts/    @patzick @pkarw @dominikpalatynski
+/.github/workflows/          @open-mercato/deploy-admins
+/.github/actions/            @open-mercato/deploy-admins
+/.github/CODEOWNERS          @open-mercato/deploy-admins
+/scripts/                    @open-mercato/deploy-admins
+/packages/cezar/scripts/     @open-mercato/deploy-admins
+/packages/cezar/src/release/ @open-mercato/deploy-admins
+/packages/desktop/scripts/   @open-mercato/deploy-admins
+/packages/mobile/scripts/    @open-mercato/deploy-admins

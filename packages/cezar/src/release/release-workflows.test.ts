@@ -172,7 +172,7 @@ describe('workflow hardening', () => {
   });
 
   it('gives every script a privileged job runs the workflow owners', () => {
-    const owners = '@patzick @pkarw @dominikpalatynski';
+    const owners = '@open-mercato/deploy-admins';
     const rules = text('.github/CODEOWNERS').split('\n').filter((l) => l && !l.startsWith('#')).map((l) => l.split(/\s+/));
     // Every rule is an anchored path; the last match wins.
     const ownersOf = (path: string) => rules.filter(([p]) => `/${path}`.startsWith(p!)).at(-1)?.slice(1).join(' ');
