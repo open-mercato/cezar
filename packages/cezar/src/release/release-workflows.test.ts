@@ -121,6 +121,8 @@ describe('npm trusted publishing', () => {
     const job = wf.jobs['drop-dist-tag'];
     expect(job.permissions).toBeUndefined();
     expect(job.environment).toBe('npm-cleanup');
+    // The environment is limited to `main`: a release-line PR would fail the job instead of skipping.
+    expect(job.if).toContain('github.event.pull_request.base.ref == github.event.repository.default_branch');
     const checkouts = job.steps.filter((s: any) => String(s.uses).startsWith('actions/checkout@'));
     expect(checkouts.map((s: any) => s.with.ref)).toEqual(['${{ github.event.repository.default_branch }}']);
     // Everything after the token check skips when the secret is missing.
