@@ -31,6 +31,10 @@ jobs:
     # Dispatch from the BRANCH: workflow_dispatch reads this file from the ref it runs on.
     # `main` is never released directly — cut a line from it with release-cut.yml.
     if: startsWith(github.ref, 'refs/heads/release/v')
+    # Holds RELEASE_APP_PRIVATE_KEY; only main and release/v* may use it (docs/publishing.md).
+    environment:
+      name: release-automation
+      deployment: false
 
     steps:
       - name: Check out repository

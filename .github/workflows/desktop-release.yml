@@ -53,7 +53,7 @@ on:
         type: boolean
 
 permissions:
-  contents: write # create the release + upload assets
+  contents: read
 
 # Every run that writes a release shares one group: a tag push and a manual run of the same
 # version must never overlap, or one could publish while the other removes a failed leg's assets.
@@ -71,6 +71,8 @@ jobs:
   prepare:
     name: Prepare release
     runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the draft release
     outputs:
       version: ${{ steps.version.outputs.version }}
       tag: ${{ steps.version.outputs.tag }}
@@ -132,6 +134,8 @@ jobs:
     needs: prepare
     # Reads the Apple, updater and SignPath secrets.
     environment: desktop-release
+    permissions:
+      contents: write # upload release assets
     # How each leg was signed, one key per leg: a matrix job's outputs are shared, and a leg
     # sets only its own key, so none overwrites another. `publish` treats a missing key as
     # untrusted.
@@ -575,6 +579,8 @@ jobs:
     needs: [prepare, build]
     runs-on: ubuntu-latest
     container: archlinux:latest
+    permissions:
+      contents: write # upload release assets
     timeout-minutes: 20
     env:
       STABLE: cezar-linux-x86_64.pkg.tar.zst
@@ -644,6 +650,8 @@ jobs:
     runs-on: ubuntu-latest
     # Reads the updater key's presence and is the gate in front of every public surface.
     environment: desktop-release
+    permissions:
+      contents: write # publish the release
     outputs:
       trusted: ${{ steps.trust.outputs.trusted }}
       excluded: ${{ steps.trust.outputs.excluded }}

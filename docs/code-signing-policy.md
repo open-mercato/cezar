@@ -39,8 +39,8 @@ below, the signing secrets are repository secrets, and the ref check only stops 
 - [ ] Move the signing secrets from repository secrets to environment secrets:
       `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`,
       `APPLE_PASSWORD`, `APPLE_TEAM_ID`, `TAURI_SIGNING_PRIVATE_KEY`,
-      `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, `SIGNPATH_API_TOKEN`, `SIGNPATH_ORGANIZATION_ID` and
-      `RELEASE_APP_PRIVATE_KEY`.
+      `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, `SIGNPATH_API_TOKEN`, `SIGNPATH_ORGANIZATION_ID`,
+      `CEZ_TELEMETRY_SERVICE` and `RELEASE_APP_PRIVATE_KEY`.
 - [ ] Add a tag ruleset that limits who can create `desktop-v*` tags.
 
 ## Privacy policy

@@ -1,0 +1,5 @@
+# A workflow change can reach secrets and write tokens, so an owner reviews it.
+# Enforced only while the branch rulesets require review from Code Owners.
+/.github/workflows/ @patzick @pkarw
+/.github/actions/   @patzick @pkarw
+/.github/CODEOWNERS @patzick @pkarw

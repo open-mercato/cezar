@@ -40,6 +40,10 @@ jobs:
     # Publishes are canonical to upstream: forks skip this job so scheduled runs
     # do not fail on missing release secrets.
     if: github.repository == 'open-mercato/cezar' && github.ref == 'refs/heads/main'
+    # Holds CEZ_TELEMETRY_SERVICE; only main may use it.
+    environment:
+      name: nightly
+      deployment: false
     permissions:
       contents: read
       actions: read # verify main's tip passed ci.yml before publishing

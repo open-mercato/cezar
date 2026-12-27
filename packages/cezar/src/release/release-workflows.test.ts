@@ -26,13 +26,14 @@ describe('release workflows', () => {
     const checkout = steps(wf).find((s) => String(s.uses).startsWith('actions/checkout@'));
     // npm provenance attests the run's own commit; checking anything else out would lie.
     expect(checkout.with?.ref).toBeUndefined();
-    expect(wf.permissions['id-token']).toBe('write');
+    expect(wf.jobs.publish.permissions['id-token']).toBe('write');
     expect(wf.jobs.publish.environment).toBe('production');
   });
 
   it('keeps publishing out of the Release workflow', () => {
     const wf = load('.github/workflows/release.yml');
     expect(wf.permissions['id-token']).toBeUndefined();
+    expect(wf.jobs.release.permissions).toBeUndefined();
     expect(text('.github/workflows/release.yml')).not.toMatch(/scripts\/release\.mjs/);
     // "Re-run jobs" replays the dispatch SHA; the line's tip is what an earlier attempt bumped.
     const checkout = steps(wf).find((s) => String(s.uses).startsWith('actions/checkout@'));
@@ -127,6 +128,34 @@ describe('npm trusted publishing', () => {
     expect(checkouts.map((s: any) => s.with.ref)).toEqual(['${{ github.event.repository.default_branch }}']);
     // Everything after the token check skips when the secret is missing.
     for (const step of job.steps.slice(1)) expect(step.if).toBe("steps.token.outputs.configured == 'true'");
+  });
+});
+
+describe('workflow hardening', () => {
+  const all = readdirSync(new URL('.github/workflows/', root)).filter((f) => /\.ya?ml$/.test(f));
+
+  it.each(all)('%s: read-only by default, secrets behind an environment, actions pinned', (file) => {
+    const wf = load(`.github/workflows/${file}`);
+    expect(wf.permissions).toEqual({ contents: 'read' });
+    // `workflow_run` hands a privileged token to a run a pull request started.
+    expect(Object.keys(wf.on)).not.toContain('workflow_run');
+    if (file !== 'npm-preview-cleanup.yml') expect(Object.keys(wf.on)).not.toContain('pull_request_target');
+    for (const [id, job] of Object.entries(wf.jobs as Record<string, any>)) {
+      // A repository secret is readable by an edited workflow on any branch; an environment's is not.
+      if (/secrets\s*[.[](?!GITHUB_TOKEN)/.test(JSON.stringify(job))) expect(job.environment, id).toBeTruthy();
+    }
+    for (const line of text(`.github/workflows/${file}`).match(/^\s*(?:- )?uses: \S+@.*$/gm) ?? []) {
+      expect(line).toMatch(/@[0-9a-f]{40} # \S+/);
+    }
+  });
+
+  it('keeps the release App key on main and the release lines', () => {
+    for (const [file, ids] of [['release.yml', ['release']], ['release-cut.yml', ['cut']], ['backport.yml', ['queue', 'backport']]] as const) {
+      const { jobs } = load(`.github/workflows/${file}`);
+      for (const id of ids) expect(jobs[id].environment).toEqual({ name: 'release-automation', deployment: false });
+    }
+    // The environment refuses other branches, so a merge into one must skip instead of failing.
+    expect(String(load('.github/workflows/backport.yml').jobs.queue.if)).toMatch(/base\.ref == 'main' \|\|\s+startsWith\(github\.event\.pull_request\.base\.ref, 'release\/v'\)/);
   });
 });
 
