@@ -30,7 +30,11 @@ jobs:
     timeout-minutes: 30
     # Dispatch from the BRANCH: workflow_dispatch reads this file from the ref it runs on.
     # `main` is never released directly — cut a line from it with release-cut.yml.
-    if: startsWith(github.ref, 'refs/heads/release/v')
+    if: startsWith(github.ref, 'refs/heads/release/v') && !github.event.repository.fork
+    # Holds RELEASE_APP_PRIVATE_KEY; only main and release/v* may use it (docs/publishing.md).
+    environment:
+      name: release-automation
+      deployment: false
 
     steps:
       - name: Check out repository
@@ -63,7 +67,8 @@ jobs:
         id: prepare
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
-        run: node scripts/release-line.mts prepare ${{ inputs.dry_run && '--dry-run' || '' }}
+          DRY_RUN_FLAG: ${{ inputs.dry_run && '--dry-run' || '' }}
+        run: node scripts/release-line.mts prepare ${DRY_RUN_FLAG:+"$DRY_RUN_FLAG"}
 
       # The bump commit was made through the API (signed); verify and tag exactly that commit.
       - name: Check out the bump commit

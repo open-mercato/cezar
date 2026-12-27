@@ -21,8 +21,10 @@ jobs:
   drop-dist-tag:
     name: Remove pr-<N> dist-tag
     # Fork PRs never published a preview (see ci.yml publish-snapshot guard). Only PRs into the
-    # default branch: `npm-cleanup` refuses any other ref, which would fail the job.
+    # default branch: a release-line PR keeps its dist-tag. The run's ref is the default branch
+    # whatever the PR's base is, so `npm-cleanup` can stay limited to it.
     if: >-
+      !github.event.repository.fork &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.event.pull_request.base.ref == github.event.repository.default_branch
     runs-on: ubuntu-latest

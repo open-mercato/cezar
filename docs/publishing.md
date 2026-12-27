@@ -325,7 +325,9 @@ On **GitHub** (this repository):
      read & write**. Install it on this repository only.
    - Store its **Client ID** (`Iv23…`, not the numeric App ID) as the
      repository *variable* `RELEASE_APP_CLIENT_ID`, and a generated private key
-     (the whole `.pem`) as the *secret* `RELEASE_APP_PRIVATE_KEY`.
+     (the whole `.pem`) as the *environment* secret `RELEASE_APP_PRIVATE_KEY` in
+     `release-automation`, `production` and `desktop-release`, never as a repository
+     secret: an edited workflow on any branch can read those.
    - Why an App: nothing expires, PRs it opens are authored by the App (so any
      maintainer can approve them), its tags and PRs start workflows, and its
      API commits are GitHub-signed.
@@ -337,7 +339,13 @@ On **GitHub** (this repository):
 8. Tag ruleset on `v*`: restrict creations, updates and deletions, App on its
    bypass list. Anyone who can push a `v*` tag would otherwise start a publish.
 9. Environment **`production`**: required reviewers, and a deployment tag rule
-   `v*` so only release tags can deploy to it.
+   `v*` so only release tags can deploy to it. Secrets: `RELEASE_APP_PRIVATE_KEY`,
+   `CEZ_TELEMETRY_SERVICE`.
+   Environment **`release-automation`** (*Release*, *Release cut*, *Backport*):
+   deployment branches `main` and `release/v*`, no required reviewers (Backport runs
+   every 15 minutes), secret `RELEASE_APP_PRIVATE_KEY`. Environment **`nightly`**:
+   deployment branch `main`, secret `CEZ_TELEMETRY_SERVICE`. Both rely on `main` and
+   `release/v*` taking only reviewed pull requests.
 10. Optional: environment **`npm-cleanup`**, deployment branches limited to
    `main`, with the secret **`NPM_CLEANUP_TOKEN`**: a granular token, *Read and
    write*, *Bypass 2FA* on, limited to those three packages, short expiry. Store
