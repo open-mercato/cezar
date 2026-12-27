@@ -48,6 +48,16 @@ describe('goal attention projection', () => {
     expect(projectGoalAttention(goal, taskRefs, sources, undefined, []).unread).toBe(false);
   });
 
+  it('titles a question without the details under it', () => {
+    const goal: Goal = {
+      id: 'print', managerId: 'stamps', title: 'Print samples', kind: 'once', status: 'active', projects: ['paper'],
+      taskRefs: [], routineRefs: [], createdAt: at, updatedAt: at,
+    };
+    const ask = makeAsk('details-ask', 1);
+    const decisions = openGoalDecisions([{ ...ask, ask: { ...ask.ask!, questions: [{ ...question[0]!, question: 'Which\nfinish?\n---\nMatte hides fingerprints.' }] } }], 'card');
+    expect(projectGoalAttention(goal, [], new Map(), undefined, decisions).decisions).toEqual([{ messageId: 'details-ask', kind: 'question', title: 'Which finish?' }]);
+  });
+
   it('ignores a report, closed question and a withdrawn merge proposal', () => {
     const report: ManagerMessage = { kind: 'assistant', id: 'review-report', seq: 0, at, text: 'Approve. Review report complete.', commands: [], turn: 'chat', streaming: false };
     const ask: ManagerMessage = { ...makeAsk('closed-ask', 1), askClosed: { reason: 'dismissed', at } };

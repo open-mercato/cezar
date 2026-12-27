@@ -119,6 +119,16 @@ function renderLine(decision: Decision = blind, onDecide = vi.fn(() => Promise.r
 }
 
 describe('a card asked without its drafts (#2616)', () => {
+  it('folds the details under a question that offers nothing to pick', () => {
+    renderLine({ ...blind, id: 'm-details', ask: { about: [{ task: 'p/r1' }, { pr: 466 }], questions: [{
+      header: '466 POST', question: 'Post the\ndrafts?\n---\nTwo sample comments.', options: [{ label: 'Post them' }],
+    }] } } as unknown as Decision)
+    expect(document.querySelector('[data-slot="goal-blind-question"]')?.textContent).toBe('Post the drafts?')
+    const details = document.querySelector<HTMLDetailsElement>('[data-slot="ask-details"]')!
+    expect(details.open).toBe(false)
+    expect(details.querySelector('p')?.textContent).toBe('Two sample comments.')
+  })
+
   it('never locks: nothing inert, the rest of the view clickable, the publishing picks absent', () => {
     const { elsewhere, view } = renderLine()
     expect(view.container.querySelector('[inert]')).toBeNull()
@@ -389,15 +399,18 @@ describe('a publish-review card with its preview (PR 4242)', () => {
     },
   } as unknown as Decision
 
-  it('shows the summary, the recommendation, each item with file:line and severity, tickable, and the PR link', () => {
+  it('shows the summary, the recommended state picked, each item with file:line and severity, tickable, and the PR link', () => {
     const { view } = renderLine(reviewed)
     expect(screen.queryByText('Drafts not attached.')).toBeNull()
     expect(screen.getByText(/APPROVE on 4242/)).toBeTruthy()
-    expect(view.container.querySelector('[data-slot="ask-preview-recommendation"]')?.textContent).toMatch(/Recommended: Approve — All five earlier points are fixed/)
+    // The switcher starts on the recommended state; no banner repeats it.
+    expect(screen.getByRole('radio', { name: 'Approve' }).getAttribute('aria-checked')).toBe('true')
+    expect(view.container.querySelector('[data-slot="ask-preview-recommendation"]')).toBeNull()
     const where = [...view.container.querySelectorAll('[data-slot="ask-preview-where"]')].map((node) => node.textContent)
     expect(where).toEqual(['src/WidgetRoute.php:249', 'src/widget.json:1339', 'src/widget.json:1364'])
     expect([...view.container.querySelectorAll('[data-slot="ask-preview-severity"]')].map((node) => node.textContent)).toEqual(['non-blocking', 'non-blocking', 'nit'])
-    expect(screen.getAllByRole('checkbox')).toHaveLength(3)
+    expect(screen.getAllByRole('checkbox', { name: 'Post' })).toHaveLength(3)
+    fireEvent.click(screen.getByRole('button', { name: 'More actions' }))
     expect(screen.getByRole('link', { name: /PR diff/ }).getAttribute('href')).toBe('https://github.com/acme/shop/pull/4242/files')
   })
 })
@@ -667,6 +680,7 @@ describe('Post selected on a stacked review card (#4009d7)', () => {
     const preview = { ...reviewAsk.preview, kind: 'review' as const }
     const kinded = { ...review, ask: { ...reviewAsk, preview } } as unknown as Decision
     const { onSend } = renderLine(kinded)
+    fireEvent.click(screen.getByRole('button', { name: 'More actions' }))
     fireEvent.click(screen.getByRole('button', { name: 'Re-review at the current PR head' }))
     await waitFor(() => expect(onSend).toHaveBeenCalledWith(expect.stringContaining('SAME card id "review-card"')))
     await waitFor(() => expect(isRereviewingAskId('review-card', preview)).toBe(true))
@@ -908,6 +922,18 @@ describe('merge proposal card (#2616 item-168879, design v-b)', () => {
       expect(sub().textContent).toContain('Merging on GitHub as you…')
     })
 
+    it('counts and lists every hidden team that was asked', async () => {
+      const errors = vi.spyOn(console, 'error')
+      const hidden = { login: 'a team', team: true, state: 'waiting' }
+      renderLine(merge, undefined, seeded({ reviewers: [hidden, hidden], labels: [] }))
+      expect(line().textContent).toBe('mmira-dev·waiting for 2 reviews')
+      fireEvent.click(line())
+      const list = await screen.findByRole('dialog', { name: 'People and labels of #42' })
+      expect(list.querySelectorAll('[data-slot="merge-card-reviewer"]')).toHaveLength(2)
+      expect(errors.mock.calls.filter(([message]) => String(message).includes('same key'))).toEqual([])
+      errors.mockRestore()
+    })
+
     it('says so without reviewers or labels, and leaves the card as it was until GitHub answers', async () => {
       renderLine(merge, undefined, seeded({ reviewers: [], labels: [] }))
       expect(line().textContent).toBe('mmira-dev·no reviewers')
@@ -1131,6 +1157,140 @@ describe('merge proposal card (#2616 item-168879, design v-b)', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Next card (→)' }))
       expect(onNext).toHaveBeenCalled()
     })
+
+    it('prefetches only the immediate next merge card after the current one loads, so paging renders without Checking…', async () => {
+      const sha = (n: number) => `${String(n).padStart(4, '0')}${'a'.repeat(36)}`
+      const payload = (n: number) => ({
+        available: true,
+        mergeState: {
+          number: n, title: `Change ${n}`, url: `https://example.test/acme/widget/pull/${n}`,
+          state: 'open', isDraft: false, mergeable: 'mergeable', baseRef: 'main', headRef: `feat/${n}`,
+          headSha: sha(n), reviewDecision: 'approved',
+          checks: [{ name: 'unit', state: 'passing', required: true }],
+          checksTier: 'full', methods: ['squash'], defaultMethod: 'squash', pushable: true,
+        },
+      })
+      let releaseFirst!: () => void
+      const requested: string[] = []
+      vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+        const url = String(input)
+        requested.push(url)
+        const match = url.match(/\/github\/prs\/(\d+)\/merge-state/)
+        if (!match) return new Promise<never>(() => {})
+        const pr = Number(match[1])
+        const body = JSON.stringify(payload(pr))
+        const ok = () => new Response(body, { status: 200, headers: { 'Content-Type': 'application/json' } })
+        if (pr === 41 && url.includes('people=1') && !releaseFirst) {
+          return new Promise<Response>((resolve) => { releaseFirst = () => resolve(ok()) })
+        }
+        return Promise.resolve(ok())
+      }))
+
+      const cards = [41, 42, 43, 44].map((number) => ({
+        ...merge,
+        id: `merge-${number}`,
+        action: { ...(merge as { action: object }).action, number, title: `Change ${number}`, headSha: sha(number) },
+      }) as unknown as Decision)
+      const entries = [41, 42, 43, 44].map((number) => ({
+        id: `merge-${number}`, kind: 'merge' as const, projectId: 'p', number, title: `Change ${number}`, headSha: sha(number),
+      }))
+      const client = createQueryClient()
+      const tree = (index: number) => (
+        <QueryClientProvider client={client}>
+          <MemoryRouter>
+            <GoalScopeContext.Provider value={{ workspaceId: 'ws', goalId: 'g1' }}>
+              <GoalReplyLine decision={cards[index]!} position={index + 1} total={cards.length} stack={entries} tasks={[]} ownerId="ws" onDecide={vi.fn()} onAnswerSplit={vi.fn()} onAnswerAsk={vi.fn()} onSend={vi.fn()} onPrev={vi.fn()} onNext={vi.fn()} onJump={vi.fn()} />
+            </GoalScopeContext.Provider>
+          </MemoryRouter>
+        </QueryClientProvider>
+      )
+      const { rerender } = render(tree(0))
+
+      // While card #41 is still loading, no neighbour is prefetched (initial render is not delayed).
+      await waitFor(() => expect(requested.some((u) => u.includes('/prs/41/merge-state?people=1'))).toBe(true))
+      expect(requested.some((u) => u.includes('/prs/42/'))).toBe(false)
+      expect(requested.some((u) => u.includes('/prs/43/'))).toBe(false)
+      expect(requested.some((u) => u.includes('/prs/44/'))).toBe(false)
+
+      // Once card #41 loads, ONLY immediate next (#42) is prefetched — never #43 or #44.
+      releaseFirst()
+      await waitFor(() => expect(client.getQueryData(['merge-card-state', 'p', 42])).toBeDefined())
+      await waitFor(() => expect(client.getQueryData(['merge-card-head', 'p', 42, sha(42)])).toBeDefined())
+      expect(requested.some((u) => u.includes('/prs/43/'))).toBe(false)
+      expect(requested.some((u) => u.includes('/prs/44/'))).toBe(false)
+
+      // Switching to #42 renders every status row immediately from cache — zero "Checking…" rows.
+      rerender(tree(1))
+      const rows = Array.from(document.querySelectorAll('[data-slot="merge-card-row"]'), (el) => el.textContent).join(' | ')
+      expect(rows).not.toContain('Checking')
+      expect(rows).toContain('1 passed')
+      expect(rows).toContain('Approved')
+      expect(rows).toContain('Merges cleanly')
+      expect(rows).toContain('No changes')
+
+      // And #43 starts prefetching automatically while #44 stays untouched.
+      await waitFor(() => expect(client.getQueryData(['merge-card-state', 'p', 43])).toBeDefined())
+      expect(requested.some((u) => u.includes('/prs/44/'))).toBe(false)
+
+      // Hovering Prev on card #41 warms #44 (wrapped previous neighbour) on intent.
+      rerender(tree(0))
+      fireEvent.mouseEnter(screen.getByRole('button', { name: 'Previous card (←)' }))
+      await waitFor(() => expect(client.getQueryData(['merge-card-state', 'p', 44])).toBeDefined())
+    })
+
+    it('prefetches the next merge card from a question card in a mixed queue only when movable', async () => {
+      const sha = 'b'.repeat(40)
+      const requested: string[] = []
+      vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+        const url = String(input)
+        requested.push(url)
+        if (url.includes('/github/prs/52/merge-state')) {
+          return Promise.resolve(new Response(JSON.stringify({
+            available: true,
+            mergeState: { number: 52, title: 'Next merge', url: 'https://example.test/acme/widget/pull/52', state: 'open', mergeable: 'mergeable', baseRef: 'main', headSha: sha, checks: [] },
+          }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+        }
+        return new Promise<never>(() => {})
+      }))
+
+      const questionCard = {
+        id: 'ask-1', seq: 1, at: '2026-12-04T09:00:00.000Z', kind: 'assistant', text: '', turn: 'chat', streaming: false, commands: [],
+        ask: { questions: [{ header: 'Choice', question: 'Pick a path?', multiSelect: false, options: [{ label: 'Alpha' }, { label: 'Beta' }] }] },
+      } as unknown as Decision
+      const mixedStack = [
+        { id: 'ask-1', kind: 'other' as const, label: 'Pick a path?' },
+        { id: 'merge-52', kind: 'merge' as const, projectId: 'p', number: 52, title: 'Next merge', headSha: sha },
+      ]
+
+      // When movable is false (canMove = false), CardReplyLine must not prefetch the next merge card.
+      const staticClient = createQueryClient()
+      const { unmount } = render(
+        <QueryClientProvider client={staticClient}>
+          <MemoryRouter>
+            <GoalScopeContext.Provider value={{ workspaceId: 'ws', goalId: 'g1' }}>
+              <GoalReplyLine decision={questionCard} position={1} total={2} movable={false} stack={mixedStack} tasks={[]} ownerId="ws" onDecide={vi.fn()} onAnswerSplit={vi.fn()} onAnswerAsk={vi.fn()} onSend={vi.fn()} onPrev={vi.fn()} onNext={vi.fn()} onJump={vi.fn()} />
+            </GoalScopeContext.Provider>
+          </MemoryRouter>
+        </QueryClientProvider>,
+      )
+      await new Promise((r) => setTimeout(r, 30))
+      expect(requested.some((u) => u.includes('/prs/52/merge-state'))).toBe(false)
+      unmount()
+
+      // When movable (canMove = true), CardReplyLine prefetches the immediate next merge card.
+      const movableClient = createQueryClient()
+      render(
+        <QueryClientProvider client={movableClient}>
+          <MemoryRouter>
+            <GoalScopeContext.Provider value={{ workspaceId: 'ws', goalId: 'g1' }}>
+              <GoalReplyLine decision={questionCard} position={1} total={2} movable stack={mixedStack} tasks={[]} ownerId="ws" onDecide={vi.fn()} onAnswerSplit={vi.fn()} onAnswerAsk={vi.fn()} onSend={vi.fn()} onPrev={vi.fn()} onNext={vi.fn()} onJump={vi.fn()} />
+            </GoalScopeContext.Provider>
+          </MemoryRouter>
+        </QueryClientProvider>,
+      )
+      await waitFor(() => expect(movableClient.getQueryData(['merge-card-state', 'p', 52])).toBeDefined())
+      await waitFor(() => expect(movableClient.getQueryData(['merge-card-head', 'p', 52, sha])).toBeDefined())
+    })
   })
 
   describe('the free composer under the card', () => {
@@ -1315,6 +1475,7 @@ describe('a publish refused for stale comments (#2818)', () => {
     const { onSkipAsk } = renderLine(stale)
     fireEvent.click(screen.getByRole('button', { name: 'Next question →' }))
     await waitFor(() => expect(api.goalReceipt).toHaveBeenCalledWith(expect.anything(), 'ws', 'g1', 'm-stale', { operation: 'next' }))
+    fireEvent.click(screen.getByRole('button', { name: 'More actions' }))
     fireEvent.click(document.querySelector('[data-slot="goal-ask-skip"]')!)
     await waitFor(() => expect(onSkipAsk).toHaveBeenCalledTimes(1))
   })
@@ -1328,9 +1489,11 @@ describe('a publish refused for stale comments (#2818)', () => {
     expect(status.querySelector('.shimmer')?.textContent).toBe('Revising the comments for the new changes')
     expect(status.textContent).toContain('this card comes back here with the revised comments when they are ready')
     expect(screen.queryByRole('button', { name: 'Revise comments for the new changes' })).toBeNull()
-    const locked = document.querySelector('[data-slot="goal-review-revising"] fieldset')!
-    expect(locked.hasAttribute('disabled')).toBe(true)
-    expect(locked.querySelector('[data-slot="ask-publish-buttons"]')).not.toBeNull()
+    const locked = document.querySelector('[data-slot="goal-review-revising"] [role="group"]')!
+    const ticks = [...locked.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')]
+    expect(ticks.length).toBeGreaterThan(0)
+    expect(ticks.every((tick) => tick.disabled)).toBe(true)
+    expect(document.querySelector('[data-slot="ask-post-selected"]')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Next question →' }))
     await waitFor(() => expect(api.goalReceipt).toHaveBeenCalledWith(expect.anything(), 'ws', 'g1', 'm-stale', { operation: 'next' }))
     fireEvent.click(document.querySelector('[data-slot="goal-ask-skip"]')!)
@@ -1349,14 +1512,13 @@ describe('a publish refused for stale comments (#2818)', () => {
 describe('cardReplyAccepts: what a card’s reply box can take a lent draft into', () => {
   const ask = { questions: [{ header: 'Pick', question: 'Ship it?', options: [{ label: 'Yes' }, { label: 'No' }] }] }
   const base = { id: 'd1', seq: 1, at: '2026-12-03T08:00:00.000Z' }
-  it('has no box on a goal’s old-style review receipt, or a goal completion without its controls', () => {
+  it('accepts a full draft on a review receipt and no draft on goal completion without controls', () => {
     const receipt = { ...base, kind: 'assistant', turn: 'chat', streaming: false, commands: [], text: 'Synthetic.', ask, reviewPublishReceipt: { status: 'posted' } } as unknown as Decision
-    expect(cardReplyAccepts(receipt, { inGoal: true, completion: false })).toBe('none')
-    expect(cardReplyAccepts(receipt, { inGoal: false, completion: false })).toBe('full')
+    expect(cardReplyAccepts(receipt, { completion: false })).toBe('full')
     const completion = { ...base, kind: 'action', status: 'pending', action: { type: 'complete-goal', goalTitle: 'Ship it', evidence: 'Done.' } } as unknown as Decision
-    expect(cardReplyAccepts(completion, { inGoal: true, completion: false })).toBe('none')
-    expect(cardReplyAccepts(completion, { inGoal: true, completion: true })).toBe('text')
+    expect(cardReplyAccepts(completion, { completion: false })).toBe('none')
+    expect(cardReplyAccepts(completion, { completion: true })).toBe('text')
     const merge = { ...base, kind: 'action', status: 'pending', action: { type: 'merge-pr', projectId: 'p1', number: 7 } } as unknown as Decision
-    expect(cardReplyAccepts(merge, { inGoal: true, completion: false })).toBe('full')
+    expect(cardReplyAccepts(merge, { completion: false })).toBe('full')
   })
 })

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { GithubPrMergeState } from '@open-mercato/cezar-api-client'
 
-import { checkCounts, mergeLabel, primaryOf, queueGroupOf, reviewWords, statusRows, verdictOf, waitingReason, type MergeCardMessage } from './merge-card-model'
+import { checkCounts, mergeLabel, mergeNeighbour, primaryOf, queueGroupOf, reviewWords, statusRows, verdictOf, waitingReason, type MergeCardMessage, type StackEntry } from './merge-card-model'
 
 const message = (patch: Partial<MergeCardMessage> = {}) => ({
   id: 'a1', seq: 1, at: '2026-12-04T08:00:00.000Z', kind: 'action', status: 'pending',
@@ -125,5 +125,19 @@ describe('merge card model', () => {
     expect(primary({ live: undefined, chip: 'draft' })).toMatchObject({ kind: 'github' })
     expect(primary({ chip: 'checks-pending' })).toMatchObject({ kind: 'merge' })
     expect(primary({ live: live({ reviewDecision: 'changes-requested' }) })).toMatchObject({ kind: 'merge-anyway' })
+  })
+
+  it('picks only the immediate merge neighbour and wraps at the ends', () => {
+    const stack: StackEntry[] = [
+      { id: 'm1', kind: 'merge', projectId: 'p', number: 10, headSha: 'a'.repeat(40) },
+      { id: 'r1', kind: 'review', label: 'Review #11', number: 11, status: 'Needs your answer' },
+      { id: 'm2', kind: 'merge', projectId: 'p', number: 12 },
+    ]
+    expect(mergeNeighbour(stack, 'm1', 1)).toBeUndefined()
+    expect(mergeNeighbour(stack, 'm1', -1)?.id).toBe('m2')
+    expect(mergeNeighbour(stack, 'r1', 1)?.id).toBe('m2')
+    expect(mergeNeighbour(stack, 'm2', 1)?.id).toBe('m1')
+    expect(mergeNeighbour([stack[0]!], 'm1', 1)).toBeUndefined()
+    expect(mergeNeighbour(stack, 'missing', 1)).toBeUndefined()
   })
 })

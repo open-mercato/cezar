@@ -490,13 +490,15 @@ export const githubPrMergeStateResponseSchema = z.discriminatedUnion('available'
   z.object({ available: z.literal(false), reason: z.string() }),
 ]);
 
+/** A repeated flag keeps its first value, as the route always read `refresh`. */
+const firstQueryValueSchema = z.union([z.string(), z.array(z.string()).transform((value) => value[0])]).optional();
+
 /** `GET …/merge-state` query: `since` is the head a merge card pinned. */
 export const githubPrMergeStateQuerySchema = z.object({
-  // A repeated `refresh` keeps its first value, as the route always read it.
-  refresh: z.union([z.string(), z.array(z.string()).transform((value) => value[0])]).optional(),
+  refresh: firstQueryValueSchema,
   since: z.string().regex(/^[0-9a-f]{40}$/i).optional(),
   /** `1` adds the author, reviewers and labels, for a merge card. */
-  people: z.string().optional(),
+  people: firstQueryValueSchema,
 });
 export type GithubPrMergeStateResponse = z.infer<typeof githubPrMergeStateResponseSchema>;
 

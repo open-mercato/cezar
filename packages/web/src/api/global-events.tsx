@@ -110,7 +110,7 @@ const EVENT_NAMES = ['run', 'run-deleted', 'todos', 'usage', 'ping'] as const
  * projects query (the sidebar grows/loses a group without a reload) and fan out to whoever
  * subscribed via `onWorkspaceEvent`.
  */
-const WORKSPACE_EVENT_NAMES = ['project-added', 'project-removed', 'checkout-progress', 'automation-change', 'tracker-changed', 'phone-pairing'] as const
+const WORKSPACE_EVENT_NAMES = ['project-added', 'project-removed', 'project-updated', 'checkout-progress', 'automation-change', 'tracker-changed', 'phone-pairing'] as const
 
 type WorkspaceEventName = (typeof WORKSPACE_EVENT_NAMES)[number]
 
@@ -982,6 +982,11 @@ export function useGlobalEvents(usage: UsageStore, url: string = SSE_URL): void 
             }
             void queryClient.invalidateQueries({ queryKey: workspaceQueryKeys.projects })
             void queryClient.invalidateQueries({ queryKey: workspaceQueryKeys.dashboard, refetchType: document.visibilityState === 'hidden' ? 'none' : 'active' })
+          }
+          if (name === 'project-updated') {
+            // The code host changed, maybe in another tab. Any scope: the boot project is also `default`.
+            void queryClient.invalidateQueries({ predicate: ({ queryKey }) => queryKey[1] === 'code-host' || queryKey[1] === 'github' })
+            void queryClient.invalidateQueries({ queryKey: queryKeys.health })
           }
           if (name === 'automation-change' || name === 'project-added' || name === 'project-removed') {
             void queryClient.invalidateQueries({ queryKey: newViewRunKeys.now })

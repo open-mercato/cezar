@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { CHANGE_PATH, changeUrlNumber, deriveTaskState, isOffPark, type GoalRoutineItem, type ManagerMessage, type RoutineFollowUp } from '@open-mercato/cezar-contract';
+import { CHANGE_PATH, changeUrlNumber, deriveTaskState, isOffPark, questionSummary, type GoalRoutineItem, type ManagerMessage, type RoutineFollowUp } from '@open-mercato/cezar-contract';
 import { answeredPark } from '../runs/task-asks.ts';
 import type { MatchedRoutineRun } from './goal-routine-checklist.ts';
 
@@ -50,7 +50,7 @@ export function dismissedPrs(questions: readonly { header?: string; question: st
 
 /** A parked run's reply row names what it waits on, never just "the routine task" (item-226b11). */
 function replyTitle(run: Match['run'], subject: Match['subject']): string {
-  const asked = run.attentionRequest?.questions[0]?.question.trim();
+  const asked = questionSummary(run.attentionRequest?.questions[0]?.question ?? '');
   if (asked && !run.asks?.some((ask) => ask.requestId === run.attentionRequest!.requestId && ask.closed)) return asked.slice(0, 200);
   const number = subject?.kind === 'pr' ? subject.number : run.prNumber ?? changeUrlNumber(run.referencedPullRequestUrl);
   if (number !== undefined) return `Reply to the task on PR ${number}`;
@@ -75,7 +75,7 @@ function workSignature(routine: string, entry: Extract<RoutineFollowUp, { state:
 }
 
 function questionTitle(questions: readonly { question: string }[]) {
-  const question = questions[0]?.question.trim();
+  const question = questionSummary(questions[0]?.question ?? '');
   return question ? question.slice(0, 200) : 'Answer the routine’s question';
 }
 

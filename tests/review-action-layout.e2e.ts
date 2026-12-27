@@ -1,8 +1,11 @@
 import { test } from '@e2e-dev/web'
-import type { GoalDetailResponse, HealthResponse, ManagerMessage, ManagerSummary, ProjectsResponse } from '@open-mercato/cezar-contract'
+import type { GoalDetailResponse, GoalReviewReceiptInput, HealthResponse, ManagerMessage, ManagerSummary, ProjectsResponse } from '@open-mercato/cezar-contract'
 import { expect } from 'e2e'
 
+import { reviewPeopleFixture } from '../packages/web/src/routes/new-view/goal/review-people.fixture'
+
 const at = '2026-12-01T10:00:00.000Z'
+const prUrl = 'https://github.com/example/widgets/pull/42'
 const project = { id: 'sample', name: 'Sample' }
 const manager = {
   id: 'workspace', name: 'Sample workspace', instructions: '', avatar: 0, projects: [project.id],
@@ -34,9 +37,12 @@ const detail = {
 const decision = {
   id: 'review-actions', seq: 1, at, kind: 'assistant', turn: 'chat', streaming: false, text: '', commands: [],
   ask: {
-    questions: [{ header: 'Publish', question: 'Publish the review drafts?', options: [{ label: 'Post selected' }] }],
+    about: [{ pr: 42 }],
+    questions: [{ header: 'Publish', question: 'Publish the review drafts?\n---\nPosts to the sample pull request.', options: [{ label: 'Post selected' }] }],
     preview: {
       kind: 'review',
+      prUrl,
+      report: `${project.id}/widget-review`,
       recommendation: { state: 'request-changes', reason: 'Four findings need attention.' },
       body: 'Please fix these issues before we merge.',
       items: [
@@ -53,6 +59,12 @@ test('review actions fit the goal decision card', async ({ app, browser, screen 
   const managerApi = `/workspace/managers/${manager.id}`
   const goalApi = `${managerApi}/goals/${detail.goal.id}`
   const origin = new URL(app.baseUrl!).origin
+  const second = { ...decision, id: 'review-second', seq: 2, at: '2026-12-01T10:01:00.000Z',
+    ask: { about: [{ pr: 43 }], questions: [{ header: 'Guide', question: 'Approve the widget guide?', options: [{ label: 'Post selected' }] }],
+      preview: { kind: 'review', prUrl: 'https://github.com/example/widgets/pull/43', recommendation: { state: 'approve', reason: 'The examples are clear.' }, items: [] } } } satisfies ManagerMessage
+  let first: ManagerMessage = decision
+  let releasePeople!: () => void
+  const peopleReady = new Promise<void>((resolve) => { releasePeople = resolve })
   const responses: Record<string, unknown> = {
     '/health': health,
     '/projects': projects,
@@ -61,35 +73,87 @@ test('review actions fit the goal decision card', async ({ app, browser, screen 
     [managerApi]: manager,
     [`${managerApi}/goals`]: { goals: [detail.goal] },
     [goalApi]: detail,
-    [`${goalApi}/messages`]: { messages: [decision], hasMore: false },
     [`${managerApi}/messages`]: { messages: [], hasMore: false },
     '/telemetry/consent': { enabled: false, asked: true, state: 'disabled', policyVersion: 1 },
   }
   await browser.route(/^https?:\/\//, async (route) => {
     const url = new URL(route.request.url)
-    if (url.origin !== origin || route.request.method !== 'GET') return route.abort()
+    if (url.origin !== origin) return route.abort()
     if (!url.pathname.startsWith('/api/')) return route.continue()
+    const path = url.pathname.replace(/^\/api\/v1(?:\/p\/[^/]+)?/, '')
+    if (path === `${goalApi}/review-receipts/${decision.id}` && route.request.method === 'POST') {
+      const input = JSON.parse(route.request.postData ?? '{}') as GoalReviewReceiptInput
+      if (input.operation === 'submit') {
+        first = { ...decision, askAnswer: input.answer, reviewPublishReceipt: {
+          status: 'posted', action: 'request-changes', prNumber: 42, commentCount: 4, includesBody: true,
+          startedAt: at, attemptId: '00000000-0000-4000-8000-000000000042',
+          reviewUrl: 'https://github.com/example/widgets/pull/42#pullrequestreview-1',
+        } }
+      } else if (input.operation === 'next' && first.kind === 'assistant') first = { ...first, reviewPublishAdvanced: true }
+      else return route.abort()
+      return route.fulfill({ json: { message: first } })
+    }
+    if (route.request.method !== 'GET') return route.abort()
     if (route.request.headers.accept?.includes('text/event-stream')) {
       return route.fulfill({ contentType: 'text/event-stream', body: 'retry: 60000\n: fixture\n\n' })
     }
-    const path = url.pathname.replace(/^\/api\/v1(?:\/p\/[^/]+)?/, '')
+    if (path === '/github/prs/42/merge-state') {
+      await peopleReady
+      return route.fulfill({ json: reviewPeopleFixture(42, prUrl) })
+    }
+    if (path === `${goalApi}/messages`) return route.fulfill({ json: { messages: [first, second], hasMore: false } })
     return route.fulfill({ json: responses[path] ?? {} })
   })
 
-  await app.open(`/ws/${manager.id}/goals/${detail.goal.id}#decision-${decision.id}`)
   const details = screen.getByRole('region', 'Decision details')
-  await expect(details.getByRole('checkbox', 'Post')).toHaveCount(4)
-  await expect(details.getByRole('button', 'Request changes with summary and 4 comments')).toBeVisible()
-  await expect(details.getByRole('button', 'Discard review (post nothing)')).toBeVisible()
+  const draftTop = () => browser.evaluate(async () => {
+    await document.fonts.ready
+    return document.querySelector('[data-slot="goal-reply-content"]')!.getBoundingClientRect().top
+  })
+  let draftTopWhileLoading: number
+  try {
+    await app.open(`/ws/${manager.id}/goals/${detail.goal.id}#decision-${decision.id}`)
+    await expect(details.getByRole('checkbox', 'Post')).toHaveCount(4)
+    draftTopWhileLoading = await draftTop()
+  } finally {
+    releasePeople()
+  }
+  const people = screen.getByRole('button', 'People and labels: by the-widget-workshop-contributor, 1 asks for changes, 16 labels')
+  await expect(people).toBeVisible()
+  expect(await draftTop()).toBe(draftTopWhileLoading)
+  await people.click()
+  await expect(screen.getByRole('dialog')).toBeVisible()
+  const peopleLayout = await browser.evaluate(() => {
+    const list = document.querySelector('[data-slot="merge-card-people-list"]')!
+    const row = document.querySelector('[data-slot="goal-review-people"]')!
+    return {
+      reviewers: list.querySelectorAll('[data-slot="merge-card-reviewer"]').length,
+      labels: list.querySelectorAll('[data-slot="merge-card-label"]').length,
+      overflow: [row, list].map((element) => element.scrollWidth - element.clientWidth),
+    }
+  })
+  expect(peopleLayout).toEqual({ reviewers: 7, labels: 16, overflow: [0, 0] })
+  await browser.keyboard.press('Escape')
+  await expect(screen.getByRole('dialog')).toBeHidden()
+  await expect(screen.getByRole('button', 'Request changes with summary and 4 comments')).toBeVisible()
+  const phone = await browser.evaluate(() => window.innerWidth < 768)
+  if (phone) {
+    await screen.getByRole('button', 'More actions').click()
+    await expect(screen.getByRole('button', 'Discard review (post nothing)')).toBeVisible()
+    await browser.keyboard.press('Escape')
+    await expect(screen.getByRole('dialog')).toBeHidden()
+  }
 
   const layout = await browser.evaluate(async () => {
     await document.fonts.ready
     const card = document.querySelector<HTMLElement>('[data-slot="goal-reply"]')!
     const pane = card.querySelector<HTMLElement>('[data-slot="goal-reply-content"]')!
     const ask = pane.querySelector<HTMLElement>('[data-slot="ask-card"]')!
-    const primary = ask.querySelector<HTMLButtonElement>('[data-slot="ask-post-selected"]')!
-    const discard = ask.querySelector<HTMLButtonElement>('[data-slot="ask-dont-post"]')!
-    const row = ask.querySelector<HTMLElement>('[data-slot="ask-publish-actions"] > div:last-of-type')!
+    const actions = card.querySelector<HTMLElement>('[data-slot="goal-review-actions"]')!
+    const primary = actions.querySelector<HTMLButtonElement>('[data-slot="ask-post-selected"]')!
+    const discard = actions.querySelector<HTMLButtonElement>('[data-slot="ask-dont-post"]')
+    const row = actions.querySelector<HTMLElement>('[data-slot="ask-publish-buttons"]')!
+    const postBeforeScroll = primary.getBoundingClientRect().top
     pane.scrollTo(0, pane.scrollHeight)
     const bounds = (element: HTMLElement) => {
       const { left, right, top, bottom } = element.getBoundingClientRect()
@@ -105,29 +169,55 @@ test('review actions fit the goal decision card', async ({ app, browser, screen 
       viewport: window.innerWidth,
       overflow: [card, pane, ask, row].map((element) => element.scrollWidth - element.clientWidth),
       primary: bounds(primary), primaryLabel: labelBounds(primary),
-      discard: bounds(discard), discardLabel: labelBounds(discard), discardText: discard.textContent,
-      pane: bounds(pane),
+      discard: discard && { ...bounds(discard), label: labelBounds(discard), text: discard.textContent },
+      targets: [...actions.querySelectorAll<HTMLElement>('button'), ...pane.querySelectorAll<HTMLElement>('summary, button')].map((target) => target.getBoundingClientRect().height),
+      details: Boolean(pane.querySelector('[data-slot="ask-details"] summary')),
+      actions: bounds(actions),
+      cardHeight: card.getBoundingClientRect().height,
+      postBeforeScroll,
     }
   })
 
   await app.screenshot(`review-actions-${layout.viewport}`)
-  expect(layout.overflow).toEqual([0, 0, 0, 0])
-  expect(layout.discardText).toBe('Discard')
-  for (const [button, label] of [[layout.primary, layout.primaryLabel], [layout.discard, layout.discardLabel]] as const) {
-    expect(button.left).toBeGreaterThanOrEqual(layout.pane.left)
-    expect(button.right).toBeLessThanOrEqual(layout.pane.right)
-    expect(button.top).toBeGreaterThanOrEqual(layout.pane.top)
-    expect(button.bottom).toBeLessThanOrEqual(layout.pane.bottom)
+  const queueCounter = screen.getByRole('button', 'All 2 waiting cards')
+  await queueCounter.click()
+  let reviewQueue = screen.getByRole('group', 'Reviews')
+  await reviewQueue.getByRole('button', '#43 Approve the widget guide? Needs your answer').click()
+  await expect(screen.getByRole('button', 'Approve, no comments')).toBeVisible()
+  await expect(queueCounter).toBeFocused()
+  await queueCounter.click()
+  reviewQueue = screen.getByRole('group', 'Reviews')
+  await reviewQueue.getByRole('button', /^#42 Publish the review drafts\?/).click()
+  const postReview = screen.getByRole('button', 'Request changes with summary and 4 comments')
+  await expect(postReview).toBeVisible()
+  await expect(queueCounter).toBeFocused()
+  expect(layout.primary.top).toBe(layout.postBeforeScroll)
+  expect(layout.details).toBe(true)
+  expect(Math.min(...layout.targets)).toBeGreaterThanOrEqual(phone ? 44 : 32)
+  for (const [button, label] of [[layout.primary, layout.primaryLabel] as const, ...(layout.discard ? [[layout.discard, layout.discard.label] as const] : [])]) {
+    expect(button.left).toBeGreaterThanOrEqual(layout.actions.left)
+    expect(button.right).toBeLessThanOrEqual(layout.actions.right)
+    expect(button.top).toBeGreaterThanOrEqual(layout.actions.top)
+    expect(button.bottom).toBeLessThanOrEqual(layout.actions.bottom)
     expect(label.left).toBeGreaterThanOrEqual(button.left)
     expect(label.right).toBeLessThanOrEqual(button.right)
     expect(label.top).toBeGreaterThanOrEqual(button.top)
     expect(label.bottom).toBeLessThanOrEqual(button.bottom)
   }
-  if (layout.viewport === 390) {
-    expect(layout.discard.top).toBeGreaterThanOrEqual(layout.primary.bottom)
-    expect(layout.discard.left).toBe(layout.primary.left)
-  } else {
-    expect(layout.discard.top).toBe(layout.primary.top)
+  // A phone keeps the post button alone beside ⋯; a wide box shows Discard next to it.
+  expect(layout.discard === null).toBe(phone)
+  if (layout.discard) {
+    expect(layout.discard.text).toBe('Discard')
+    expect((layout.discard.top + layout.discard.bottom) / 2).toBe((layout.primary.top + layout.primary.bottom) / 2)
     expect(layout.discard.left).toBeGreaterThan(layout.primary.right)
   }
+  await expect(postReview).toBeEnabled()
+  await postReview.click()
+  await expect(screen.getByRole('button', 'Next →', { exact: true })).toBeVisible()
+  const postedHeight = await browser.evaluate(() => document.querySelector('[data-slot="goal-reply"]')!.getBoundingClientRect().height)
+  expect(postedHeight).toBe(layout.cardHeight)
+  await screen.getByRole('button', 'Next →', { exact: true }).click()
+  await expect(screen.getByRole('button', 'Approve, no comments')).toBeVisible()
+  expect(await browser.evaluate(() => document.querySelector('[data-slot="goal-reply"]')!.getBoundingClientRect().height)).toBe(postedHeight)
+  expect(layout.overflow).toEqual([0, 0, 0, 0])
 })

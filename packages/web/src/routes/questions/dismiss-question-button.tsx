@@ -10,6 +10,7 @@ import { queryKeys } from '@/api/queries'
 import { DropdownMenuItem } from '@/components/ui/dropdown-menu'
 import { Button } from '@/components/ui/button'
 import { toast } from '@/components/ui/toaster'
+import { MENU_ROW, MenuText } from '@/routes/task-thread/review-box'
 
 const itemKeys = (item: QuestionItem) => item.linked ? [item.key, item.linked.key] : [item.key]
 
@@ -53,12 +54,21 @@ function useDismissQuestion() {
   })
 }
 
-export function DismissQuestionButton({ questionKey, compact = false, disabled = false }: {
+export function DismissQuestionButton({ questionKey, compact = false, disabled = false, menu = false }: {
   questionKey: string
   compact?: boolean
   disabled?: boolean
+  /** A row of the review box's ⋯ menu. */
+  menu?: boolean
 }) {
   const dismiss = useDismissQuestion()
+  if (menu) {
+    return (
+      <button type="button" aria-label="Dismiss question" className={MENU_ROW} disabled={disabled || dismiss.isPending} onClick={() => dismiss.mutate(questionKey)}>
+        <XIcon aria-hidden="true" /><MenuText>Dismiss question</MenuText>
+      </button>
+    )
+  }
   return (
     <Button
       type="button"

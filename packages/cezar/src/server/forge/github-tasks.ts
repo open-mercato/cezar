@@ -13,11 +13,13 @@ import {
   fetchPrWatchFingerprint,
   fetchPrWatchView,
   findBranchPr,
+  ghTarget,
   peekPrHeadSha,
   resolvePrTarget,
   resolveRepoHandle,
   updatePr,
 } from './github.ts';
+import { changeHeadRef } from './closed.ts';
 import type { ForgeTasks } from './types.ts';
 
 const exec = promisify(execFile);
@@ -40,15 +42,16 @@ export function createGithubTasks(repoRoot: string): ForgeTasks {
     prRoutingInfo: (number) => fetchPrRoutingInfo(repoRoot, number),
     prHeadSha: (number) => fetchPrHeadSha(repoRoot, number),
     peekPrHeadSha: (number) => peekPrHeadSha(repoRoot, number),
-    prHeadRef: (number) => `refs/pull/${number}/head`,
+    prHeadRef: (number) => changeHeadRef('github', number),
   };
 }
 
 async function branchHasOpenPr(repoRoot: string, branch: string): Promise<boolean | null> {
   if (process.env.CEZ_DRY_RUN === '1' || !isSafeGitRef(branch)) return null;
   try {
-    const { stdout } = await exec('gh', ['pr', 'list', '--head', branch, '--state', 'open', '--json', 'number', '--limit', '1'], {
-      cwd: repoRoot, env: ghEnv(), timeout: 20_000,
+    const target = await ghTarget(repoRoot, ['pr', 'list', '--head', branch, '--state', 'open', '--json', 'number', '--limit', '1']);
+    const { stdout } = await exec('gh', target.args, {
+      cwd: repoRoot, env: { ...ghEnv(), ...target.env }, timeout: 20_000,
     });
     const parsed: unknown = JSON.parse(stdout);
     return Array.isArray(parsed) ? parsed.length > 0 : null;

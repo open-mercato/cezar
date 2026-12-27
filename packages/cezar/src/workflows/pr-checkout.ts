@@ -6,8 +6,8 @@ import { join } from 'node:path';
 import { ghEnv } from '../core/gh-env.ts';
 import { parseRemote } from '../git-remotes.ts';
 import { isSafeGitRef } from '../git-refs.ts';
-import { isGithubHost } from '../github-hosts.ts';
-import { forgeTasks } from '../server/forge/index.ts';
+import { changeHeadRef } from '../server/forge/index.ts';
+import { forgeSettingOf, githubOverrideRefusal, isKnownGithubHost } from '../workspace/forge-setting.ts';
 
 /**
  * The `github.pr-checkout` node: export the PR's head into its own folder beside the task —
@@ -31,7 +31,7 @@ export function parsePrUrls(text: string): PrRef[] {
   const out: PrRef[] = [];
   for (const m of text.matchAll(CHANGE_LINK)) {
     const [url, host = '', owner = '', repo = '', n = ''] = m;
-    if (isGithubHost(host.toLowerCase())) out.push({ host: host.toLowerCase(), owner, repo: repo.replace(/\.git$/i, ''), number: Number(n), url });
+    if (isKnownGithubHost(host)) out.push({ host: host.toLowerCase(), owner, repo: repo.replace(/\.git$/i, ''), number: Number(n), url });
   }
   return out;
 }
@@ -147,7 +147,7 @@ export async function remotePrHead(cwd: string, pr: PrRef, run: Exec = exec): Pr
   const match = await prRemoteMatch(cwd, pr, run);
   if (!match) return undefined;
   const env = await batchSshEnv(cwd, run);
-  const ref = forgeTasks(cwd).prHeadRef(pr.number);
+  const ref = changeHeadRef('github', pr.number); // `PrRef` is a GitHub pull request, whatever the project is on
   const res = await run('git', ['ls-remote', match.name, ref], { cwd, timeoutMs: 30_000, ...(env ? { env } : {}) });
   if (!res.ok) return undefined;
   const line = res.stdout.split('\n').find((l) => l.endsWith(`\t${ref}`));
@@ -194,7 +194,7 @@ export function remoteHoldsRepo(url: string, repo: { host: string; owner: string
   const host = parsed?.host.toLowerCase();
   if (!parsed || !host || parsed.owner.toLowerCase() !== repo.owner.toLowerCase() || parsed.repo.toLowerCase() !== repo.repo.toLowerCase()) return undefined;
   if (host === repo.host.toLowerCase()) return 'exact';
-  return isSshUrl(url.trim()) && !isGithubHost(host) && !OTHER_FORGE.test(host) ? 'alias' : undefined;
+  return isSshUrl(url.trim()) && !isKnownGithubHost(host) && !OTHER_FORGE.test(host) ? 'alias' : undefined;
 }
 
 /** The name of `prRemoteMatch`'s remote. */
@@ -281,6 +281,8 @@ async function checkoutPrOrThrow(input: PrCheckoutInput): Promise<PrCheckoutResu
   let diff: string | undefined;
   let diffBase = 'github';
   if (!input.offline) {
+    const refusal = githubOverrideRefusal(forgeSettingOf(cwd));
+    if (refusal) throw new Error(refusal);
     const repo = pr.host === 'github.com' ? `${pr.owner}/${pr.repo}` : `${pr.host}/${pr.owner}/${pr.repo}`;
     const gh = (args: string[]) => run('gh', args, { cwd, timeoutMs: 60_000, env: ghEnv() });
     const view = await gh(['pr', 'view', String(pr.number), '--repo', repo, '--json',
@@ -310,7 +312,7 @@ async function checkoutPrOrThrow(input: PrCheckoutInput): Promise<PrCheckoutResu
     const r = await git(['rev-parse', '--verify', `${into}^{commit}`]);
     return r.ok && r.stdout.trim() ? { sha: r.stdout.trim() } : { error: `could not read it — ${lastLine(r.stderr)}` };
   };
-  const pullRef = forgeTasks(cwd).prHeadRef(pr.number);
+  const pullRef = changeHeadRef('github', pr.number);
   try {
     if (input.offline) problems.push('CEZ_DRY_RUN=1: the PR was not fetched or checked out');
     else if (match && !remote) problems.push(`the remote ${match.name} is an SSH alias and GitHub did not confirm the PR's head; the PR was not fetched`);

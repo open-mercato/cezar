@@ -10,6 +10,8 @@ import { MERGE_PROPOSALS_OFF_RESULT, type ManagerMessage } from '@open-mercato/c
 import { MergeLine, selectGoalMerges, type Decision } from './goal-reply'
 import { AskedLine, GoalReplyLine } from './goal-reply-line'
 import { GoalScopeContext } from './goal-panel'
+import { skippedRows } from './skipped-cards'
+import { chatNavItems } from '../chat-nav-items'
 
 beforeEach(() => vi.stubGlobal('fetch', vi.fn(() => new Promise<never>(() => {}))))
 afterEach(() => {
@@ -186,6 +188,17 @@ describe('the reply line for the rest', () => {
     fireEvent.change(screen.getByPlaceholderText('Or answer in your own words…'), { target: { value: 'Yes, alone' } })
     fireEvent.keyDown(screen.getByPlaceholderText('Or answer in your own words…'), { key: 'Enter' })
     await waitFor(() => expect(onAnswerAsk).toHaveBeenCalledWith(ask, 'Yes, alone', []))
+  })
+
+  it('shows only the question, on one line, in the stream, the message steps and the skipped list', () => {
+    const asked = {
+      id: 'q-details', seq: 1, at: '2026-12-01T10:00:00.000Z', kind: 'assistant', text: '', turn: 'chat', streaming: false, commands: [],
+      ask: { questions: [{ header: 'Colour', question: 'Which widget\ncolour?\n---\nBlue matches the sample page.', options: [{ label: 'Red' }, { label: 'Blue' }] }] },
+    } as unknown as Decision
+    render(<AskedLine decision={asked} />)
+    expect(screen.getByText(/Asked you:/).textContent).toBe('Asked you: Which widget colour? · in the reply box')
+    expect(chatNavItems([asked]).map((item) => item.text)).toEqual(['Asked you: Which widget colour?'])
+    expect(skippedRows('ws', [asked]).map((row) => row.title)).toEqual(['Which widget colour?'])
   })
 
   it('leaves a quiet marker in the stream', () => {

@@ -146,12 +146,19 @@ export function useGoalDecisions(manager: ManagerSummary, tasks: readonly GoalTa
   }, [openQuestions])
   // Cards this page saw posting: their result stays in the reply line until Next.
   const settling = useRef(new Set<string>())
+  const pendingReviews = useRef(new Set<string>())
   const selected = useMemo(() => {
     // The chat first: the approvals list is the fresher read of a pending card.
     const workspace = [...chat.messages, ...(manager.pendingActions > 0 ? pending.data ?? [] : [])]
-    for (const message of [...goalMessages, ...workspace]) {
-      if (message.kind === 'assistant' && message.reviewPublishReceipt?.status === 'posting') settling.current.add(message.id)
+    const reviews = new Set<string>()
+    for (const message of [...workspace, ...goalMessages]) {
+      if (message.kind !== 'assistant') continue
+      const state = message.reviewPublishReceipt?.status
+      if (!state && openAsk(message) && (isReviewPreview(message.ask?.preview) || (message.ask && publishesBlind(message.ask)))) reviews.add(message.id)
+      // A fast publish can arrive already settled in the same refetch as the submit response.
+      if (state === 'posting' || ((state === 'posted' || state === 'discarded') && pendingReviews.current.has(message.id))) settling.current.add(message.id)
     }
+    pendingReviews.current = reviews
     const withdrawn = new Set(workspace.flatMap((message) => (isMergeAction(message) && message.result === MERGE_PROPOSALS_OFF_RESULT ? [message.id] : [])))
     const hidden = closedQuestionKeys(questionList, pendingDismissals)
     const goalIds = new Set(goalMessages.map((message) => message.id))

@@ -1,17 +1,19 @@
 import { useQueryClient } from '@tanstack/react-query'
-import { CheckIcon } from 'lucide-react'
+import { CheckIcon, ChevronDownIcon } from 'lucide-react'
 import { type ReactNode, useCallback, useContext, useEffect, useId, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 
-import { changeUrlNumber, githubReviewPrRef, hasReviewDraftBody, isReviewPreview, parsePreviewKept, parseReviewDraftEdits, parseReviewThreadSelection, previewItemIds, questionKey, REVIEW_DRAFTS_CHANGED, reviewPublishChoice, reviewRefusalStep, splitQuestionText, type ApiRun, type GoalReviewReceiptInput, type QuestionPrEnded, type QuestionAbout, type QuestionAsset, type QuestionPreview, type QuestionReviewState, type TaskReviewPublication } from '@open-mercato/cezar-api-client'
+import { changeUrlNumber, githubReviewPrRef, hasReviewDraftBody, isReviewPreview, parsePreviewKept, parseReviewDraftEdits, parseReviewThreadSelection, previewItemIds, questionKey, REVIEW_DRAFTS_CHANGED, reviewPublishChoice, reviewRefusalStep, questionSummary, splitQuestionText, type ApiRun, type GoalReviewReceiptInput, type QuestionPrEnded, type QuestionAbout, type QuestionAsset, type QuestionPreview, type QuestionReviewState, type TaskReviewPublication } from '@open-mercato/cezar-api-client'
 import { updateTaskReviewReceipt } from '@/api/client'
 import { markAnswering, questionKeys, scheduleDismiss, undoDismiss, usePendingDismissals, useQuestions } from '@/api/questions'
 import { queryKeys, useGithubPrMergeState } from '@/api/queries'
 import { reviewReceiptError } from '@/api/review-receipts'
 import { ReviewPublishReceiptLine } from '@/routes/new-view/goal/review-publish-receipt'
-import { useInNewViewShell } from '@/routes/new-view/new-view-shell'
+import { useInNewViewShell, useNewViewPhone } from '@/routes/new-view/new-view-shell'
 import { isNewViewPathname } from '@/routes/new-view/paths'
 import { StatusDot } from '@/components/status-dot'
 import { Button } from '@/components/ui/button'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Textarea } from '@/components/ui/textarea'
 import { ReferenceChip } from '@/components/reference-chip'
 import { deriveAttention } from '@/lib/attention'
@@ -22,6 +24,11 @@ import { Link, useActiveProjectId } from '@/lib/project-router'
 import { cn } from '@/lib/utils'
 import { PHONE_QUERY, useMediaQuery } from '@/lib/use-media-query'
 
+import { BoxPublishActions } from './review-box-actions'
+import { BoxPreview, BoxThreads } from './review-box-preview'
+import { BOX_FOOTER, BOX_TARGET, useReviewBox } from './review-box'
+import { reviewPostLabel } from './review-state'
+import { ReviewStateGroup } from './review-state-group'
 import { DismissQuestionButton } from '@/routes/questions/dismiss-question-button'
 import { DismissingNote, QuestionDetails, QuietClosedAsk, StaleNote } from '@/routes/questions/question-states'
 
@@ -30,7 +37,7 @@ import { ManagerAskText } from '@/routes/manager/manager-reference'
 
 import { AskPreview, staleDraftsOf, type StaleDrafts } from './ask-preview'
 import { PlacedStatus, RevisionStatus, revisingIds, revisionChanges } from './ask-revision'
-import { formatDraftSelection, hasPublishDrafts, normalizeReviewPreview, reviewSelectionTarget, withTaskReport } from './draft-selection'
+import { formatDraftSelection, hasPublishDrafts, isBoxReview, normalizeReviewPreview, reviewSelectionTarget, withTaskReport } from './draft-selection'
 import { useReviewDraftDecisions, useReviewDraftReset, type ReviewDraftDecision, type ReviewDraftReset } from './review-draft-decisions'
 import { ReviewThreadCard, ReviewThreadsStatus, SelectedReviewThreads, useReviewThreads } from './review-threads'
 import { continueExistingPrRun, continueFromReviewReport } from '@/routes/new-view/pr-task-reuse'
@@ -344,6 +351,11 @@ type AskFormProps = {
   newerCardHref?: string | undefined
   /** Quiet actions beside the card's own (a stack's Skip): in the publish action bar, else their own row. */
   extraActions?: ReactNode
+  /** The goal review dock keeps publication controls outside the scrolling drafts. */
+  publishFooterSlot?: HTMLElement | null | undefined
+  publicationPaused?: boolean | undefined
+  /** Posting or revising: the drafts stay readable, nothing in them can change. */
+  locked?: boolean | undefined
   /** Several questions: show one, and move on to the next as it is answered (the new view). */
   oneAtATime?: boolean
   /**
@@ -422,6 +434,9 @@ function AskFormBody({
   rereviewAskId,
   newerCardHref,
   extraActions,
+  publishFooterSlot,
+  publicationPaused = false,
+  locked = false,
   oneAtATime = false,
   staleDrafts,
   askingTask,
@@ -436,12 +451,20 @@ function AskFormBody({
   onDraftsUpdatedAck: () => void
 }) {
   const queryClient = useQueryClient()
-  const blocked = delivery.blockedBy !== undefined
+  const blocked = locked || delivery.blockedBy !== undefined
   const questions = ask.questions
   // With exact drafts available, show publishing controls in place of the task's own options.
   const publish = questions.length === 1 && hasPublishDrafts(ask.preview)
   const preview = publish ? normalizeReviewPreview(ask.preview) : ask.preview
-  const review = publish && preview?.kind === 'review'
+  const review = isBoxReview(ask)
+  const dockedFooter = review ? publishFooterSlot : null
+  // The goal's review box shows the title itself and keeps the actions in its own footer, or none while locked.
+  const reviewBox = useReviewBox()
+  const box = review ? reviewBox : null
+  // A review box around a card it does not draw: that card's own bar takes Skip and Dismiss.
+  const extras = reviewBox && !box && !locked && (reviewBox.skip || reviewBox.dismiss)
+    ? <>{extraActions}{reviewBox.skip?.('box')}{reviewBox.dismiss?.('box')}</> : extraActions
+  const placeFooter = (footer: ReactNode) => dockedFooter ? createPortal(footer, dockedFooter) : box ? null : footer
   // The shared rule the poster applies (`reviewDraftPreview`): a recommendation makes these drafts a review.
   const reviewState = publish && (review || isReviewPreview(preview))
   // One-tap only when there is a single single-select question; every other
@@ -493,6 +516,7 @@ function AskFormBody({
     setLocalSkips(next)
   }
   const toggleKept = (id: string) => {
+    if (publicationPaused) return
     const wasKept = id === REVIEW_BODY_DRAFT ? bodyKept : kept.has(id)
     const decision = decisions.get(id)
     updateSkipped(wasKept ? [...new Set([...skipped, id])] : skipped.filter((other) => other !== id))
@@ -501,6 +525,7 @@ function AskFormBody({
     }
   }
   const selectAll = (selected: boolean) => {
+    if (publicationPaused) return
     const status = selected ? 'accepted' : 'dismissed'
     updateSkipped(selected ? [] : [...itemIds, ...(reviewBody ? [REVIEW_BODY_DRAFT] : [])])
     updateDecisions(new Map(itemIds.flatMap((id): [string, ReviewDraftDecision][] => {
@@ -556,7 +581,7 @@ function AskFormBody({
   const [viewing, setViewing] = useState<number | undefined>(undefined)
   const older = viewing !== undefined && viewing !== current ? versions[viewing] : undefined
   const sendRereview = (staleComments?: readonly string[]) => {
-    if (older || rereviewSending) return
+    if (older || rereviewSending || locked || publicationPaused) return
     const askId = rereviewAskId ?? revise?.askId ?? ask.id
     const send = staleDrafts?.onRevise
       ? () => staleDrafts.onRevise!()
@@ -632,7 +657,7 @@ function AskFormBody({
               aria-pressed={shown}
               data-slot="ask-preview-version"
               onClick={() => setViewing(index === current ? undefined : index)}
-              className={cn('rounded px-1 py-px font-medium outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 pointer-coarse:min-h-11', shown ? 'bg-muted text-foreground' : 'hover:text-foreground')}
+              className={cn('rounded px-1 py-px font-medium outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 pointer-coarse:min-h-11', box && 'min-h-8 min-w-8 max-md:min-h-11 max-md:min-w-11 pointer-coarse:min-w-11', shown ? 'bg-muted text-foreground' : 'hover:text-foreground')}
             >
               v{index + 1}
             </button>
@@ -650,11 +675,12 @@ function AskFormBody({
   const status = statusState ? (
     <RevisionStatus state={statusState} error={reviseError} count={statusState === 'revising' ? beingRevised?.size ?? 0 : changes?.size ?? 0} />
   ) : null
+  const Preview = box ? BoxPreview : AskPreview
   const previewBlock = older
-    ? <AskPreview preview={older} kept={new Set(previewItemIds(older))} onToggle={() => {}} disabled header={versionSwitch} fold={fold} />
+    ? <Preview preview={older} kept={new Set(previewItemIds(older))} onToggle={() => {}} disabled header={versionSwitch} fold={fold} />
     : preview
       ? (
-        <AskPreview
+        <Preview
           key={reviseRound}
           preview={preview}
           kept={kept}
@@ -666,14 +692,14 @@ function AskFormBody({
           fold={fold}
           header={versionSwitch}
           revisions={review && !older ? { revising: beingRevised, previous: changes } : undefined}
-          earlierThreads={review ? (
+          earlierThreads={box ? <BoxThreads earlier={earlier} startOpen={itemIds.length === 0} disabled={delivery.isPending || blocked || publicationPaused} /> : review ? (
             <section aria-label="Earlier review threads" className="flex min-w-0 flex-col gap-2">
               <ReviewThreadsStatus loading={earlier.loading} reason={earlier.reason} />
               {earlier.threads.length > 0 ? (
                 <details open={itemIds.length === 0 || undefined}>
                   <summary className="cursor-pointer font-semibold text-foreground">Earlier review threads ({earlier.threads.length})</summary>
                   <div className="mt-2 flex min-w-0 flex-col gap-2">
-                    {earlier.threads.map((thread) => <ReviewThreadCard key={thread.id} thread={thread} showLocation selected={earlier.selection?.ids.includes(thread.id) ?? false} disabled={delivery.isPending || blocked} onToggle={() => earlier.toggle(thread.id)} />)}
+                    {earlier.threads.map((thread) => <ReviewThreadCard key={thread.id} thread={thread} showLocation selected={earlier.selection?.ids.includes(thread.id) ?? false} disabled={delivery.isPending || blocked || publicationPaused} onToggle={() => earlier.toggle(thread.id)} />)}
                   </div>
                 </details>
               ) : null}
@@ -696,7 +722,7 @@ function AskFormBody({
   const selection = preview && publish ? formatDraftSelection(preview, kept, reviewState ? state : undefined, bodyKept ? 'keep' : 'skip', edits, earlier.selection) : undefined
   const postText = selection ? `${questions[0]!.header}: Post selected\n${selection}` : undefined
   const submitPublication = (text: string | undefined) => {
-    if (older || postingLock.current || posting || !text) return
+    if (publicationPaused || locked || older || postingLock.current || posting || !text) return
     if (text.length > 100_000) {
       setPublishError('The selected edits exceed the message limit. Shorten an edit or select fewer comments.')
       return
@@ -729,27 +755,26 @@ function AskFormBody({
   const declineText = questions[0] ? `${questions[0].header}: ${DONT_POST_ANSWER}` : undefined
   const resend = refusedText && (refusedText === postText || refusedText === declineText)
     ? () => submitPublication(refusedText) : undefined
-  const fixed = publish && preview && !reviewRefusal ? (
-    <PublishActions
-      review={review}
-      reviewState={reviewState}
-      state={state}
-      onState={setState}
-      keptCount={kept.size}
-      body={review ? reviewBody && bodyKept : Boolean(preview.body?.trim())}
-      total={itemIds.length}
-      threadCount={earlier.selected.length}
-      disabled={posting || (!(reviewSubmit && (review || reviewState)) && (delivery.isPending || blocked)) || Boolean(older)}
-      posting={posting}
-      onPost={() => submitPublication(postText)}
-      onDecline={() => submitPublication(declineText)}
-      onRereview={review ? () => sendRereview() : undefined}
-      onReviseStale={review && staleDrafts?.items.length ? () => sendRereview(staleDrafts.items) : undefined}
-      rereviewBusy={rereviewSending || rereviewMark?.state === 'inflight'}
-      rereviewDisabled={rereviewSending || rereviewMark?.state === 'inflight' || Boolean(older)}
-      extra={extraActions}
-    />
-  ) : undefined
+  const actions = {
+    state,
+    onState: setState,
+    keptCount: kept.size,
+    body: review ? reviewBody && bodyKept : Boolean(preview?.body?.trim()),
+    threadCount: earlier.selected.length,
+    disabled: posting || locked || (!(reviewSubmit && (review || reviewState)) && (delivery.isPending || blocked)) || Boolean(older),
+    posting,
+    publicationPaused,
+    onPost: () => submitPublication(postText),
+    onDecline: () => submitPublication(declineText),
+    onRereview: review ? () => sendRereview() : undefined,
+    onReviseStale: review && staleDrafts?.items.length ? () => sendRereview(staleDrafts.items) : undefined,
+    rereviewBusy: rereviewSending || rereviewMark?.state === 'inflight',
+    rereviewDisabled: locked || publicationPaused || rereviewSending || rereviewMark?.state === 'inflight' || Boolean(older),
+    extra: extras,
+  }
+  const fixed = !publish || !preview || reviewRefusal ? undefined
+    : box ? <BoxPublishActions preview={older ?? preview} older={Boolean(older)} {...actions} />
+      : <PublishActions review={review} phone={phone} reviewState={reviewState} total={itemIds.length} {...actions} />
 
   const answerOf = (index: number) => selections[index] ?? EMPTY_ANSWER
   const answered = (index: number) => isAnswered(answerOf(index))
@@ -819,7 +844,7 @@ function AskFormBody({
   const [focusSelections, setFocusSelections] = useState(false)
   useEffect(() => {
     if (!focusSelections) return
-    card.current?.querySelector<HTMLElement>('[data-slot="ask-preview"] [role="group"] input[type="checkbox"]:not(:disabled)')?.focus()
+    card.current?.querySelector<HTMLElement>('[data-slot="ask-preview"] :is([role="group"], [data-slot="ask-preview-items"]) input[type="checkbox"]:not(:disabled)')?.focus()
     setFocusSelections(false)
   }, [focusSelections])
   useEffect(() => {
@@ -880,13 +905,13 @@ function AskFormBody({
         </div>
       ) : null}
       <div className="flex flex-col gap-4">
-        {questions.map((question, index) => stepped && index !== step ? null : (
+        {box && questions[0] ? <BoxQuestion question={questions[0].question} title={box.title} cut={box.titleCut ?? false} /> : questions.map((question, index) => stepped && index !== step ? null : (
           <AskQuestionBlock
             key={question.id ?? index}
             question={question}
             disabled={delivery.isPending || blocked}
             oneTap={oneTap}
-            {...(publish ? { fixed: null, extrasBelow: true, prChip: publishPrChip(preview, question.question) } : {})}
+            {...(publish ? { fixed: null, extrasBelow: true, prChip: publishPrChip(preview, questionSummary(question.question)) } : {})}
             answer={answerOf(index)}
             assetRow={showsAssetRow(index) ? <QuestionAssetRow ask={ask} index={index} askingTask={askingTask} infer={inferAsset} onLook={() => setPeek({ index })} /> : undefined}
             onView={publish || !declaredAsset(ask, index, askingTask) ? undefined : (view) => setPeek({ index, anchor: view })}
@@ -952,20 +977,22 @@ function AskFormBody({
       ) : null}
       {/* A publishing card: the question, then every draft, then its actions in a footer that stays
           in sight however long the drafts run. A phone answers any other card first, drafts folded under. */}
-      {publish ? <div className="mt-3">{previewBlock}</div> : null}
-      {review && !older && !reviewRefusal && earlier.selected.length > 0 ? (
+      {publish ? <div className={box ? undefined : 'mt-3'}>{previewBlock}</div> : null}
+      {review && !box && !older && !reviewRefusal && earlier.selected.length > 0 ? (
         <div className="mt-3"><SelectedReviewThreads threads={earlier.selected} /></div>
       ) : null}
-      {publish ? (
+      {publish ? placeFooter(
         <div
           data-slot="ask-publish-footer"
           className={cn(
             // Framed (task thread): stick so long drafts never hide Post selected. Inline
             // manager/workspace cards keep the footer in the card — sticky there floats it
             // onto the page chrome (#2616 walk).
-            'mt-3 min-w-0 max-w-full border-t border-border/60 pt-3 pb-3',
+            'min-w-0 max-w-full border-t border-border/60 py-3',
+            dockedFooter ? 'px-4' : 'mt-3',
             framed && 'sticky -bottom-2.5 z-20 bg-[color-mix(in_oklab,var(--info)_5%,var(--background))]',
             !framed && 'bg-card',
+            box && BOX_FOOTER,
           )}
         >
           {framed && status ? <div className="mb-2">{status}</div> : null}
@@ -974,7 +1001,7 @@ function AskFormBody({
               <p data-slot="ask-review-stale-head" className="mb-1.5 text-label text-muted-foreground" title={`${(older ?? preview)?.reviewHeadSha} → ${liveHead}`}>
                 {staleReviewHeadLine((older ?? preview)?.reviewHeadSha, liveHead)}
               </p>
-            ) : (
+            ) : box ? null : (
               <p className="mb-1.5 text-label text-muted-foreground" title={(older ?? preview)?.reviewHeadSha}>Reviewed commit <code>{(older ?? preview)?.reviewHeadSha?.slice(0, 12)}</code></p>
             )
           ) : null}
@@ -983,7 +1010,7 @@ function AskFormBody({
               <p role="status">{draftSelection.reason === 'target-changed'
                 ? 'The review target changed, so your selections were cleared.'
                 : 'Saved selections are unavailable. Review what to include before posting.'}</p>
-              <button type="button" className="rounded font-medium text-foreground underline underline-offset-4 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 pointer-coarse:min-h-11" onClick={() => {
+              <button type="button" className={cn('rounded font-medium text-foreground underline underline-offset-4 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 pointer-coarse:min-h-11', box && BOX_TARGET)} onClick={() => {
                 setFoldOpen(true)
                 setViewing(undefined)
                 setFocusSelections(true)
@@ -1009,7 +1036,7 @@ function AskFormBody({
           {rereviewFailed ? <p role="alert" data-slot="ask-rereview-error" className="mt-2 text-label text-danger">{rereviewFailed}</p> : null}
         </div>
       ) : null}
-      {extraActions && !fixed ? <div data-slot="ask-extra-actions" className="mt-3 flex flex-wrap items-center gap-2">{extraActions}</div> : null}
+      {extras && !fixed ? <div data-slot="ask-extra-actions" className="mt-3 flex flex-wrap items-center gap-2">{extras}</div> : null}
       {/* A review card's reply field and Revise already answer in words and ask for more (#2818). */}
       {publish && !review && questions[0] ? (
         <div className="mt-1 flex flex-col gap-2">
@@ -1060,6 +1087,18 @@ function AskFormBody({
       ) : null}
     </div>
     </WithAskChips>
+  )
+}
+
+/** What the box's title leaves out: the details, and a question it cuts short or that a newer card reworded. */
+function BoxQuestion({ question, title, cut }: { question: string; title: string; cut: boolean }) {
+  const text = useContext(AskTextContext)
+  const { main, details } = splitQuestionText(question)
+  return (
+    <>
+      {questionSummary(question) !== title || cut ? <p data-slot="ask-question" className="text-body font-semibold wrap-anywhere whitespace-pre-wrap">{text.render(main)}</p> : null}
+      {details !== undefined ? <QuestionDetails summaryClassName={cn(BOX_TARGET, 'content-center')}>{text.render(details)}</QuestionDetails> : null}
+    </>
   )
 }
 
@@ -1242,14 +1281,9 @@ function QuestionExtras({ question, disabled, oneTap, answer, onChange, onSubmit
   )
 }
 
-const REVIEW_STATES: ReadonlyArray<{ value: QuestionReviewState; label: string }> = [
-  { value: 'comment', label: 'Comment' },
-  { value: 'approve', label: 'Approve' },
-  { value: 'request-changes', label: 'Request changes' },
-]
-
-function PublishActions({ review, reviewState, state, onState, keptCount, body, total, threadCount, disabled, posting, onPost, onDecline, onRereview, onReviseStale, rereviewBusy, rereviewDisabled, extra }: {
+function PublishActions({ review, phone, reviewState, state, onState, keptCount, body, total, threadCount, disabled, posting, publicationPaused, onPost, onDecline, onRereview, onReviseStale, rereviewBusy, rereviewDisabled, extra }: {
   review: boolean
+  phone: boolean
   reviewState: boolean
   state: QuestionReviewState
   onState: (state: QuestionReviewState) => void
@@ -1260,6 +1294,7 @@ function PublishActions({ review, reviewState, state, onState, keptCount, body, 
   threadCount: number
   disabled: boolean
   posting: boolean
+  publicationPaused: boolean
   onPost: () => void
   onDecline: () => void
   onRereview?: (() => void) | undefined
@@ -1269,35 +1304,28 @@ function PublishActions({ review, reviewState, state, onState, keptCount, body, 
   rereviewDisabled?: boolean
   extra?: ReactNode
 }) {
-  const group = useRef<HTMLDivElement>(null)
   const hintId = useId()
-  const move = (delta: number) => {
-    const index = REVIEW_STATES.findIndex((entry) => entry.value === state)
-    const next = REVIEW_STATES[(index + delta + REVIEW_STATES.length) % REVIEW_STATES.length]!
-    onState(next.value)
-    group.current?.querySelector<HTMLElement>(`[data-state="${next.value}"]`)?.focus()
-  }
+  const [moreOpen, setMoreOpen] = useState(false)
+  const compactActions = useNewViewPhone() || phone
+  const stateDisabled = disabled || publicationPaused
   const postable = keptCount > 0 || body || (reviewState && state === 'approve')
-  const stateLabel = REVIEW_STATES.find((entry) => entry.value === state)!.label
-  const included = [body ? 'summary' : '', keptCount > 0 ? `${keptCount} ${keptCount === 1 ? 'comment' : 'comments'}` : ''].filter(Boolean).join(' and ')
-  const postLabel = included ? `${stateLabel} with ${included}` : state === 'approve' ? 'Approve, no comments' : stateLabel
   const primary = (
     <Button
       type="button"
       size="sm"
       data-slot="ask-post-selected"
-      disabled={disabled || !postable}
+      disabled={disabled || publicationPaused || !postable}
       aria-busy={posting || undefined}
       aria-describedby={review && !postable ? hintId : undefined}
       variant={onReviseStale ? 'outline' : undefined}
       className={cn(
         // Never squeezed: its own full row on a phone, its natural width beside the quiet actions on desktop.
         'pointer-coarse:min-h-11 min-w-0 max-w-full shrink-0 max-md:w-full max-md:justify-center disabled:bg-muted disabled:text-muted-foreground disabled:opacity-100 disabled:shadow-[inset_0_0_0_1px_var(--border)]',
-        review && 'h-auto min-h-8 px-3.5 py-1.5 max-md:whitespace-normal max-md:text-center',
+        review && 'h-auto min-h-8 px-3.5 py-1.5 max-md:min-h-11 max-md:whitespace-normal max-md:text-center',
       )}
       onClick={onPost}
     >
-      {posting ? 'Posting…' : review ? `${postLabel}${threadCount ? ` · resolve ${threadCount} ${threadCount === 1 ? 'thread' : 'threads'}` : ''}` : 'Post selected'}
+      {posting ? 'Posting…' : review ? reviewPostLabel(state, keptCount, body, threadCount) : 'Post selected'}
     </Button>
   )
   const decline = (
@@ -1306,7 +1334,7 @@ function PublishActions({ review, reviewState, state, onState, keptCount, body, 
       size="sm"
       variant={review ? 'ghost' : 'outline'}
       data-slot="ask-dont-post"
-      disabled={disabled}
+      disabled={disabled || publicationPaused}
       aria-label={review ? 'Discard review (post nothing)' : undefined}
       className={cn('pointer-coarse:min-h-11 shrink-0 whitespace-nowrap', review ? 'text-muted-foreground' : 'max-md:w-full')}
       onClick={onDecline}
@@ -1342,44 +1370,35 @@ function PublishActions({ review, reviewState, state, onState, keptCount, body, 
       Re-review
     </Button>
   ) : null
+  // A stale review's extra controls can include Next question, which needs to stay in reach.
+  const more = compactActions && !onReviseStale && (rereview || extra) ? (
+    <Popover open={moreOpen} onOpenChange={setMoreOpen}>
+      <PopoverTrigger asChild>
+        <Button type="button" variant="outline" className="min-h-11" disabled={posting}>
+          More actions <ChevronDownIcon aria-hidden="true" />
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent aria-label="More review actions" side="top" align="end" className="w-56 p-1.5">
+        <div className="grid gap-0.5 [&_button]:min-h-11 [&_button]:w-full [&_button]:justify-start" onClick={(event) => {
+          if (event.target instanceof Element && event.target.closest('button:not(:disabled)')) setMoreOpen(false)
+        }}>
+          {rereview}
+          {extra}
+        </div>
+      </PopoverContent>
+    </Popover>
+  ) : null
   return (
     <div data-slot="ask-publish-actions" className="flex min-w-0 max-w-full flex-col gap-3">
       {reviewState ? (
         <div className="flex min-w-0 max-w-full flex-wrap items-center gap-x-3 gap-y-1.5 max-md:flex-col max-md:items-stretch">
           {review ? <span aria-hidden="true" className="text-label text-muted-foreground">Review state</span> : null}
-          <div
-            ref={group}
-            role="radiogroup"
-            aria-label="Review state"
-            data-slot="ask-review-state"
-            className="flex w-fit max-w-full rounded-lg bg-muted p-0.5 max-md:w-full"
-            onKeyDown={(event) => {
-              if (event.key === 'ArrowRight' || event.key === 'ArrowDown') { event.preventDefault(); move(1) }
-              if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') { event.preventDefault(); move(-1) }
-            }}
-          >
-            {REVIEW_STATES.map((entry) => {
-              const checked = entry.value === state
-              return (
-                <button
-                  key={entry.value}
-                  type="button"
-                  role="radio"
-                  aria-checked={checked}
-                  tabIndex={checked ? 0 : -1}
-                  data-state={entry.value}
-                  disabled={disabled}
-                  onClick={() => onState(entry.value)}
-                  className={cn(
-                    'shrink-0 rounded-md px-3 py-1 text-label font-medium whitespace-nowrap outline-none transition-colors motion-reduce:transition-none focus-visible:ring-[3px] focus-visible:ring-ring/50 pointer-coarse:min-h-11 max-md:flex-1 max-md:px-2',
-                    checked ? 'bg-card text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground',
-                  )}
-                >
-                  {entry.label}
-                </button>
-              )
-            })}
-          </div>
+          <ReviewStateGroup state={state} onState={onState} disabled={stateDisabled} className="flex w-fit max-w-full rounded-lg bg-muted p-0.5 max-md:w-full"
+            buttonClass={(_, checked) => cn(
+              'shrink-0 rounded-md px-3 py-1 text-label font-medium whitespace-nowrap outline-none transition-colors motion-reduce:transition-none focus-visible:ring-[3px] focus-visible:ring-ring/50 pointer-coarse:min-h-11 max-md:flex-1 max-md:px-2',
+              checked ? 'bg-card text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground',
+            )}
+            label={({ label }) => label} />
         </div>
       ) : null}
       {review ? (
@@ -1388,10 +1407,9 @@ function PublishActions({ review, reviewState, state, onState, keptCount, body, 
           <div data-slot="ask-publish-buttons" className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5">
             {reviseStale}
             {primary}
-            <div data-slot="ask-publish-secondary" className="flex min-w-0 flex-wrap items-center gap-1 max-md:w-full max-md:justify-center">
+            <div data-slot="ask-publish-secondary" className={cn('flex min-w-0 flex-wrap items-center gap-1 max-md:w-full', more ? 'justify-between' : 'max-md:justify-center')}>
               {decline}
-              {rereview}
-              {extra}
+              {more ?? <>{rereview}{extra}</>}
             </div>
           </div>
           {postable || onReviseStale ? null : <p id={hintId} className="text-meta text-muted-foreground">Select the review summary or a comment to submit this review.</p>}

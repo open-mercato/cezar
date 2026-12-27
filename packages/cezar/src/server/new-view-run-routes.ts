@@ -16,6 +16,7 @@ import {
   briefRunsQuerySchema,
   briefRunsSelectionSchema,
   managerIdParamSchema,
+  questionSummary,
   runReferenceQuerySchema,
   type BriefChange,
   type BriefFailedRoutine,
@@ -341,7 +342,7 @@ function briefGoalDecisions(manager: Manager, goal: Goal, messages: ManagerMessa
   if (manager.inactive || goal.status === 'done') return [];
   const mergeStyle = effectiveMergeProposals(manager, goal);
   return openGoalDecisions(messages, mergeStyle, skipped).flatMap((message) => {
-    const title = message.kind === 'action' ? describeAction(message.action) : message.ask.questions[0]?.question;
+    const title = message.kind === 'action' ? describeAction(message.action) : questionSummary(message.ask.questions[0]?.question ?? '');
     return title ? [{ goalId: goal.id, goalTitle: goal.title, messageId: message.id, title: title.slice(0, 512), at: message.at }] : [];
   });
 }
