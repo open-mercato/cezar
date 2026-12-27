@@ -5,11 +5,12 @@ import { queryKeys } from '@/api/queries'
 import { toast } from '@/components/ui/toaster'
 
 /** A 409 means the run left the queue under the click (it started, or was cancelled): refresh
- *  the list and say so quietly. It is an expected outcome, not a crash report. */
+ *  the list and say so calmly (no danger tone). It is an expected outcome, not a crash report. */
 export function queueRaceToast(error: Error, refresh: () => void) {
   const raced = error instanceof ApiError && error.status === 409
   if (raced) refresh()
-  toast(error.message, { tone: 'danger', ...(raced ? { expected: true } : {}) })
+  if (raced) toast('This task already left the queue.', { expected: true })
+  else toast(error.message, { tone: 'danger' })
 }
 
 /** The queued placeholder's "Start now" (`POST /runs/:id/start-now`): skip the `maxParallel` cap. */
