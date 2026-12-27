@@ -803,6 +803,7 @@ describe('mergeStateFailureReason', () => {
   it('names a missing gh and survives an unreadable error', async () => {
     const { mergeStateFailureReason } = await import('./github.ts');
     expect(mergeStateFailureReason(Object.assign(new Error('spawn gh ENOENT'), { code: 'ENOENT' }))).toMatch(/not found/);
-    expect(mergeStateFailureReason(new Error('Command failed: gh pr view\n'))).not.toMatch(/^gh:/);
+    expect(mergeStateFailureReason(new Error('Command failed: gh pr view 42 --json mergeable\n'))).toBe("GitHub could not read this pull request's merge state.");
+    expect(mergeStateFailureReason(new Error("ENOENT: no such file or directory, open 'x'"))).not.toMatch(/not found/);
   });
 });

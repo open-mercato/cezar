@@ -4344,15 +4344,17 @@ export function mergeStateFailureReason(error: unknown): string {
   const code = (error as NodeJS.ErrnoException | undefined)?.code;
   const stderr = ghStderr(error);
   const message = error instanceof Error ? error.message : String(error);
-  if (code === 'ENOENT' || /ENOENT/.test(message)) return 'GitHub CLI (gh) was not found. Install it and run `gh auth login`.';
-  const said = whyLine(stderr ?? message)
+  if (code === 'ENOENT' || /\bspawn\b.*\bENOENT\b/.test(message)) return 'GitHub CLI (gh) was not found. Install it and run `gh auth login`.';
+  const line = whyLine(stderr ?? message);
+  // With no stderr, whyLine falls back to Node's echoed argv; that is no reason at all.
+  const said = (/^Command failed:/i.test(line) ? '' : line)
     .replace(/^gh:\s*/i, '')
     .replace(/\s*\(HTTP (\d{3})\)\s*$/, '')
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, 240)
     .replace(/[.\s]+$/, '');
-  return said ? `GitHub could not read this pull request's merge state: ${said}.` : 'GitHub could not read this pull request’s merge state.';
+  return said ? `GitHub could not read this pull request's merge state: ${said}.` : "GitHub could not read this pull request's merge state.";
 }
 
 const prHeadCache = new Map<string, { at: number; sha: string | null }>();
