@@ -55,5 +55,5 @@ Prevent `GithubPoller` and `ProjectAutomationScheduler` from permanently advanci
 
 ### Phase 2: Scheduler overlap window and incomplete-search handling
 
-- [ ] 2.1 Update ProjectAutomationScheduler overlap window and incomplete-search handling
-- [ ] 2.2 Update and add ProjectAutomationScheduler regression tests
+- [x] 2.1 Update ProjectAutomationScheduler overlap window and incomplete-search handling — d2630b4cb
+- [x] 2.2 Update and add ProjectAutomationScheduler regression tests — d2630b4cb
