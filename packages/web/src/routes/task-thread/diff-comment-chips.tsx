@@ -8,6 +8,7 @@ import {
   isAssetComment,
   isQuoteComment,
   linesLabel,
+  quoteSnippet,
   sortReviewComments,
   type AssetComment,
   type DiffComment,
@@ -181,12 +182,6 @@ export function QuoteChips({ comments, onRemove }: { comments: readonly QuoteCom
       ))}
     </TooltipProvider>
   )
-}
-
-/** The passage on one line, for a chip label: whitespace folded, cut at `max` characters. */
-export function quoteSnippet(excerpt: string, max = 32): string {
-  const flat = excerpt.replace(/\s+/g, ' ').trim()
-  return flat.length <= max ? flat : `${flat.slice(0, max).trimEnd()}…`
 }
 
 /** A reply quote's chip: the passage's start, with the whole passage (and any note) as its tooltip. */
