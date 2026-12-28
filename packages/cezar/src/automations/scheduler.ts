@@ -10,6 +10,11 @@ import { TrackerPoller, type TrackerAutomationCandidate } from './tracker-poller
 import { isGithubAutomation, isScheduleAutomation, isTrackerAutomation, type AutomationRuntimeState, type GithubAutomationDefinition, type TrackerAutomationDefinition } from './types.ts';
 
 const CURSOR_OVERLAP_MS = 120_000;
+const MAX_CURSOR_OVERLAP_MS = 600_000;
+
+function cursorOverlapMs(definition: GithubAutomationDefinition): number {
+  return Math.min(MAX_CURSOR_OVERLAP_MS, Math.max(CURSOR_OVERLAP_MS, definition.intervalSeconds * 1_000));
+}
 
 export { LeaseHeldError } from './event-poll-cycle.ts';
 
@@ -99,16 +104,17 @@ export class ProjectAutomationScheduler {
     let exhausted = false;
     let stillPinned = false;
     let polledState: AutomationRuntimeState = {};
+    const overlapMs = cursorOverlapMs(definition);
     return runEventPollCycle({
       store, definition, mode, scheduled, onChange: this.handle.onChange,
       poll: async state => {
         polledState = state;
         const since = state.cursor?.timestamp ?? state.baselineAt;
-        const overlapSince = since ? new Date(Date.parse(since) - CURSOR_OVERLAP_MS).toISOString() : undefined;
+        const overlapSince = since ? new Date(Date.parse(since) - overlapMs).toISOString() : undefined;
         const drain = (maxRecords?: number) => githubRequests.run(() => github.poller.poll(github.owner, github.repo, definition,
           maxRecords === undefined ? { since: overlapSince } : { since: overlapSince, maxRecords }));
         const pinned = (observed: GithubPollResult): boolean =>
-          observed.truncated && laterCursor(state.cursor, observed.cursor) === state.cursor;
+          !observed.incomplete && observed.truncated && laterCursor(state.cursor, observed.cursor) === state.cursor;
         let result = await drain();
         let budget = Math.min(definition.filters.maxRecords, POLL_RECORD_CEILING);
         /**
@@ -134,13 +140,15 @@ export class ProjectAutomationScheduler {
         }
         return result;
       },
-      eligible: (candidate, state) => !state.cursor || Date.parse(candidate.timestamp) >= Date.parse(state.cursor.timestamp) - CURSOR_OVERLAP_MS,
+      eligible: (candidate, state) => !state.cursor || Date.parse(candidate.timestamp) >= Date.parse(state.cursor.timestamp) - overlapMs,
       launch: (candidate: GithubCandidate) => this.launch(definition, candidate),
       persist: (result, current) => {
-        const cursor = laterCursor(current.cursor, result.cursor);
+        const cursor = result.incomplete ? current.cursor : laterCursor(current.cursor, result.cursor);
         return {
           ...current, revision: definition.revision, cursor,
-          frozenHighWatermark: result.truncated && cursor?.tieBreaker ? { timestamp: cursor.timestamp, tieBreaker: cursor.tieBreaker } : undefined,
+          frozenHighWatermark: result.truncated && !result.incomplete && cursor?.tieBreaker
+            ? { timestamp: cursor.timestamp, tieBreaker: cursor.tieBreaker }
+            : undefined,
           pinnedCursor: exhausted
             ? cursor
             : sameCursor(current.pinnedCursor, cursor) ? current.pinnedCursor : undefined,
@@ -153,9 +161,11 @@ export class ProjectAutomationScheduler {
       reason: result => pollReason({
         climbedTo,
         exhausted,
+        incomplete: Boolean(result.incomplete),
         // The marker only still describes this poll if the cursor did not move after all.
-        stillPinned: stillPinned && laterCursor(polledState.cursor, result.cursor) === polledState.cursor,
+        stillPinned: !result.incomplete && stillPinned && laterCursor(polledState.cursor, result.cursor) === polledState.cursor,
         cursor: polledState.cursor,
+        overlapSeconds: Math.round(overlapMs / 1_000),
       }),
     }).then(result => {
       if (detectionOnly && store.get(definition.id)?.revision === definition.revision) {
@@ -292,11 +302,16 @@ function isReviewRequestEvent(event: GithubCandidate['event']): boolean {
 function pollReason(poll: {
   climbedTo?: number;
   exhausted: boolean;
+  incomplete?: boolean;
   stillPinned: boolean;
   cursor?: { timestamp: string };
+  overlapSeconds: number;
 }): string {
+  if (poll.incomplete) {
+    return 'GitHub search returned incomplete results; cursor was held so omitted items are retried next poll.';
+  }
   if (poll.exhausted || poll.stillPinned) {
-    return `The 120-second overlap band at ${poll.cursor?.timestamp} holds ${POLL_RECORD_CEILING} or more records, `
+    return `The ${poll.overlapSeconds}-second overlap band at ${poll.cursor?.timestamp} holds ${POLL_RECORD_CEILING} or more records, `
       + 'so the cursor cannot advance past it. Narrow the automation\'s filter to let it move again; '
       + 'until it does, the widening re-poll is skipped.';
   }
@@ -321,8 +336,12 @@ function laterCursor(
 ): { timestamp: string; tieBreaker?: string } | undefined {
   if (!observed) return current;
   if (!current) return observed;
-  const order = observed.timestamp.localeCompare(current.timestamp)
-    || observed.tieBreaker.localeCompare(current.tieBreaker ?? '');
+  const ot = Date.parse(observed.timestamp);
+  const ct = Date.parse(current.timestamp);
+  const timeOrder = Number.isFinite(ot) && Number.isFinite(ct)
+    ? ot - ct
+    : observed.timestamp.localeCompare(current.timestamp);
+  const order = timeOrder || observed.tieBreaker.localeCompare(current.tieBreaker ?? '');
   return order > 0 ? observed : current;
 }
 
