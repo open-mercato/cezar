@@ -594,23 +594,26 @@ describe('provider auth parsers', () => {
     expect(vi.mocked(run).mock.calls.filter(([executable]) => executable === 'opencode')).toHaveLength(1);
   });
 
-  // Telemetry 107e44a9: OpenCode 2.x answers `auth list` through its background service; one that
-  // cannot start fails with exit 1 and a one-line stderr. A private server still answers.
+  // OpenCode 2.x routes plain `auth list` through its persistent background daemon
+  // (`opencode serve --service`), so Cezar probes with `--standalone --format json` first and
+  // never touches the daemon.
   it.each([
     ['[]', 'disconnected'],
     [JSON.stringify([{ id: 'opencode-go', name: 'OpenCode Go', connections: [{ type: 'credential', label: 'OpenCode Go' }] }]), 'connected'],
-  ])('asks OpenCode 2.x with a private server when its background service fails: %s', async (json, status) => {
+  ])('probes OpenCode 2.x with --standalone --format json without falling back: %s', async (json, status) => {
     const onInconclusive = vi.fn();
     const run = runner((executable, args) => {
       if (executable !== 'opencode') return { stdout: 'unrecognized', stderr: '', exitCode: 0 };
-      return args.includes('--standalone')
+      return args.includes('--standalone') && args.includes('--format')
         ? { stdout: `${json}\n`, stderr: '', exitCode: 0 }
-        : { stdout: '', stderr: 'Error: Server process exited with code 1\n', exitCode: 1 };
+        : { stdout: '', stderr: 'unexpected plain auth list call\n', exitCode: 1 };
     });
     const service = new ProviderAuthService({ runCommand: run, onInconclusive });
 
     await expect(statuses(service)).resolves.toMatchObject({ opencode: { status } });
-    expect(run).toHaveBeenCalledWith('opencode', ['auth', 'list', '--standalone', '--format', 'json'], expect.any(Number));
+    expect(vi.mocked(run).mock.calls.filter(([executable]) => executable === 'opencode')).toEqual([
+      ['opencode', ['auth', 'list', '--standalone', '--format', 'json'], 10_000],
+    ]);
     expect(onInconclusive).not.toHaveBeenCalledWith(expect.objectContaining({ provider: 'opencode' }));
   });
 
@@ -618,40 +621,145 @@ describe('provider auth parsers', () => {
     '{"connections":[]}',
     '[{"id":"x","connections":[]}]',
     '[null]',
-  ])('does not guess from malformed OpenCode JSON %s', async (json) => {
-    const service = new ProviderAuthService({
-      runCommand: runner((executable, args) => {
-        if (executable !== 'opencode') return { stdout: 'unrecognized', stderr: '', exitCode: 0 };
-        return args.includes('--standalone')
-          ? { stdout: json, stderr: '', exitCode: 0 }
-          : { stdout: '', stderr: 'Error: Server process exited with code 1\n', exitCode: 1 };
-      }),
+  ])('does not guess from malformed OpenCode JSON %s and does not fall back', async (json) => {
+    const run = runner((executable, args) => {
+      if (executable !== 'opencode') return { stdout: 'unrecognized', stderr: '', exitCode: 0 };
+      return args.includes('--standalone')
+        ? { stdout: json, stderr: '', exitCode: 0 }
+        : { stdout: '', stderr: 'unexpected plain auth list call\n', exitCode: 1 };
     });
+    const service = new ProviderAuthService({ runCommand: run });
 
     await expect(statuses(service)).resolves.toMatchObject({ opencode: { status: 'unknown' } });
+    expect(vi.mocked(run).mock.calls.filter(([executable]) => executable === 'opencode')).toEqual([
+      ['opencode', ['auth', 'list', '--standalone', '--format', 'json'], 10_000],
+    ]);
   });
 
   it.each([
     ['not installed', { stdout: '', stderr: '', exitCode: null, errorCode: 'ENOENT' }, 'not-installed', 1],
     ['hung', { stdout: '', stderr: '', exitCode: null, timedOut: true }, 'unknown', 2],
-  ] as const)('does not ask OpenCode with a private server when it is %s', async (_name, answer, status, calls) => {
+  ] as const)('does not fall back to plain `auth list` when OpenCode is %s', async (_name, answer, status, calls) => {
     const run = runner((executable) => executable === 'opencode'
       ? answer
       : { stdout: 'unrecognized', stderr: '', exitCode: 0 });
     const service = new ProviderAuthService({ runCommand: run });
 
     await expect(statuses(service)).resolves.toMatchObject({ opencode: { status } });
-    expect(vi.mocked(run).mock.calls.filter(([executable]) => executable === 'opencode')).toHaveLength(calls);
+    const opencodeCalls = vi.mocked(run).mock.calls.filter(([executable]) => executable === 'opencode');
+    expect(opencodeCalls).toHaveLength(calls);
+    expect(opencodeCalls.every(([, args]) => args.includes('--standalone'))).toBe(true);
   });
 
-  it('does not re-ask OpenCode 1.x, which answered but rejects the 2.x flags', async () => {
-    const run = runner((executable) => executable === 'opencode'
-      ? { stdout: ['┌  Credentials ~/.local/share/opencode/auth.json', '└  credentials: many'].join('\n'), stderr: '', exitCode: 0 }
-      : { stdout: 'unrecognized', stderr: '', exitCode: 0 });
+  it.each([
+    ['error: unknown flag --standalone\n', connectedResults.opencode!.stdout, 'connected'],
+    ["error: unknown option '--standalone'\n", '┌  Credentials ~/.local/share/opencode/auth.json\n│\n└  0 credentials\n', 'disconnected'],
+    ['Unknown arguments: standalone, format\n', connectedResults.opencode!.stdout, 'connected'],
+    ['Unknown argument: format\n', connectedResults.opencode!.stdout, 'connected'],
+    ["error: unexpected argument '--format' found\n", '┌  Credentials ~/.local/share/opencode/auth.json\n│\n└  0 credentials\n', 'disconnected'],
+    ['\u001B[31mUnrecognized flag:\u001B[0m --standalone\n', connectedResults.opencode!.stdout, 'connected'],
+    ['Error: invalid option --format\n', connectedResults.opencode!.stdout, 'connected'],
+  ])('falls back to plain `auth list` for OpenCode 1.x when flags are rejected as %j', async (stderr, stdout, expected) => {
+    const onInconclusive = vi.fn();
+    const run = runner((executable, args) => {
+      if (executable !== 'opencode') return resultFor(executable);
+      return args.includes('--standalone')
+        ? { stdout: '', stderr, exitCode: 1 }
+        : { stdout, stderr: '', exitCode: 0 };
+    });
+    const service = new ProviderAuthService({ runCommand: run, onInconclusive });
+
+    await expect(statuses(service)).resolves.toMatchObject({ opencode: { status: expected } });
+    expect(vi.mocked(run).mock.calls.filter(([executable]) => executable === 'opencode')).toEqual([
+      ['opencode', ['auth', 'list', '--standalone', '--format', 'json'], 10_000],
+      ['opencode', ['auth', 'list'], 10_000],
+    ]);
+    expect(onInconclusive).not.toHaveBeenCalled();
+  });
+
+  it('memoizes OpenCode 1.x rejected-flag detection per executable and clears it after an in-place upgrade to 2.x', async () => {
+    let upgradedToV2 = false;
+    const run = runner((executable, args) => {
+      if (executable === 'opencode') {
+        if (upgradedToV2) {
+          return args.includes('--standalone')
+            ? { stdout: JSON.stringify([{ id: 'anthropic', connections: [{ type: 'credential' }] }]), stderr: '', exitCode: 0 }
+            : { stdout: 'No authenticated integrations\n', stderr: '', exitCode: 0 };
+        }
+        return args.includes('--standalone')
+          ? { stdout: '', stderr: 'Unknown arguments: standalone, format\n', exitCode: 1 }
+          : connectedResults.opencode!;
+      }
+      if (executable === '/opt/opencode-v2') {
+        return args.includes('--standalone')
+          ? { stdout: '[]\n', stderr: '', exitCode: 0 }
+          : { stdout: '', stderr: 'unexpected plain auth list call\n', exitCode: 1 };
+      }
+      return resultFor(executable);
+    });
     const service = new ProviderAuthService({ runCommand: run });
 
+    // First probe detects OpenCode 1.x via fallback.
+    await expect(statuses(service)).resolves.toMatchObject({ opencode: { status: 'connected' } });
+    expect(vi.mocked(run).mock.calls.filter(([executable]) => executable === 'opencode')).toEqual([
+      ['opencode', ['auth', 'list', '--standalone', '--format', 'json'], 10_000],
+      ['opencode', ['auth', 'list'], 10_000],
+    ]);
+
+    // Subsequent probe on the same executable skips the rejected 2.x flags.
+    vi.mocked(run).mockClear();
+    await expect(service.status({ refresh: true }).then(({ providers }) =>
+      providers.find((p) => p.provider === 'opencode'))).resolves.toMatchObject({ status: 'connected' });
+    expect(vi.mocked(run).mock.calls.filter(([executable]) => executable === 'opencode')).toEqual([
+      ['opencode', ['auth', 'list'], 10_000],
+    ]);
+
+    // A different executable path is tracked independently and still starts with `--standalone --format json`.
+    vi.mocked(run).mockClear();
+    process.env.CEZ_OPENCODE_BIN = '/opt/opencode-v2';
+    await expect(service.status({ refresh: true }).then(({ providers }) =>
+      providers.find((p) => p.provider === 'opencode'))).resolves.toMatchObject({ status: 'disconnected' });
+    expect(vi.mocked(run).mock.calls.filter(([executable]) => executable === '/opt/opencode-v2')).toEqual([
+      ['/opt/opencode-v2', ['auth', 'list', '--standalone', '--format', 'json'], 10_000],
+    ]);
+    delete process.env.CEZ_OPENCODE_BIN;
+
+    // After an in-place upgrade to 2.x, non-1.x output clears the memoization so future probes return to `--standalone`.
+    upgradedToV2 = true;
+    vi.mocked(run).mockClear();
+    await service.status({ refresh: true });
+    vi.mocked(run).mockClear();
+    await expect(service.status({ refresh: true }).then(({ providers }) =>
+      providers.find((p) => p.provider === 'opencode'))).resolves.toMatchObject({ status: 'connected' });
+    expect(vi.mocked(run).mock.calls.filter(([executable]) => executable === 'opencode')).toEqual([
+      ['opencode', ['auth', 'list', '--standalone', '--format', 'json'], 10_000],
+    ]);
+  });
+
+  it.each([
+    ['service failure (exit 1)', { stdout: '', stderr: 'Error: Server process exited with code 1\n', exitCode: 1 }, false],
+    ['auth failure (exit 1)', { stdout: '', stderr: 'Error: failed to read credentials\n', exitCode: 1 }, false],
+    ['generic failure (exit 2)', { stdout: '', stderr: 'Error: unexpected format in config\n', exitCode: 2 }, true],
+    ['unrelated flag word (exit 1)', { stdout: '', stderr: 'Error: unknown option --reformat\n', exitCode: 1 }, false],
+  ])('does not fall back to plain `auth list` when OpenCode 2.x fails with %s', async (_label, failure, reportsInconclusive) => {
+    const onInconclusive = vi.fn();
+    const run = runner((executable, args) => {
+      if (executable !== 'opencode') return resultFor(executable);
+      return args.includes('--standalone')
+        ? failure
+        : { stdout: '[]\n', stderr: '', exitCode: 0 };
+    });
+    const service = new ProviderAuthService({ runCommand: run, onInconclusive });
+
     await expect(statuses(service)).resolves.toMatchObject({ opencode: { status: 'unknown' } });
-    expect(vi.mocked(run).mock.calls.filter(([executable]) => executable === 'opencode')).toHaveLength(1);
+    expect(vi.mocked(run).mock.calls.filter(([executable]) => executable === 'opencode')).toEqual([
+      ['opencode', ['auth', 'list', '--standalone', '--format', 'json'], 10_000],
+    ]);
+    if (reportsInconclusive) {
+      expect(onInconclusive).toHaveBeenCalledWith(expect.objectContaining({ provider: 'opencode' }));
+    } else {
+      expect(onInconclusive).not.toHaveBeenCalledWith(expect.objectContaining({ provider: 'opencode' }));
+    }
   });
 
   it('keeps OpenCode stderr-only CLI failures out of unrecognized-output telemetry', async () => {
@@ -1098,7 +1206,7 @@ describe('ProviderAuthService', () => {
     expect(calls).toEqual([
       { executable: 'claude', args: ['auth', 'status', '--json'], timeoutMs: 10_000 },
       { executable: 'codex', args: ['login', 'status'], timeoutMs: 10_000 },
-      { executable: 'opencode', args: ['auth', 'list'], timeoutMs: 10_000 },
+      { executable: 'opencode', args: ['auth', 'list', '--standalone', '--format', 'json'], timeoutMs: 10_000 },
       { executable: 'agent', args: ['status', '--format', 'json'], timeoutMs: 10_000 },
       { executable: 'pi', args: ['--list-models'], timeoutMs: 10_000 },
       { executable: 'copilot', args: ['--acp', '--no-auto-update'], timeoutMs: 10_000 },
@@ -1701,7 +1809,7 @@ describe('ProviderAuthService', () => {
 
     await service.status();
     expect(runCommand).toHaveBeenCalledWith('/tools/codex custom', ['login', 'status'], 10_000);
-    expect(runCommand).toHaveBeenCalledWith('/tools/opencode custom', ['auth', 'list'], 10_000);
+    expect(runCommand).toHaveBeenCalledWith('/tools/opencode custom', ['auth', 'list', '--standalone', '--format', 'json'], 10_000);
     expect(service.loginCommand('codex')).toBe("'/tools/codex custom' login");
     expect(service.loginCommand('opencode')).toBe("'/tools/opencode custom' auth login");
   });
