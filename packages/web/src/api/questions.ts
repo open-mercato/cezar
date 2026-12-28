@@ -1,13 +1,16 @@
 import {
+  isReviewPreview,
   questionMutationResponseSchema,
   questionsResponseSchema,
   questionsTopicFrameSchema,
+  type ForYouActionContext,
   type HealthResponse,
   type ManagerListResponse,
   type QuestionCounts,
   type QuestionItem,
   type QuestionsResponse,
 } from '@open-mercato/cezar-api-client'
+import { REVIEW_PROPOSAL_REFRESH_MS } from './review-proposal-refresh'
 import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useSyncExternalStore } from 'react'
 
@@ -41,9 +44,9 @@ export async function getQuestions(opts?: { signal?: AbortSignal }): Promise<Que
 }
 
 /** `reactivate`: the card's manager is inactive and the user confirmed waking it (spec 2026-11-19-manager-deactivate). */
-export async function answerQuestion(key: string, text: string, opts?: { reactivate?: boolean }): Promise<QuestionItem> {
+export async function answerQuestion(key: string, text: string, opts?: { reactivate?: boolean; forYou?: ForYouActionContext }): Promise<QuestionItem> {
   const path = '/workspace/questions/:key/answer'
-  const json = { text, ...(opts?.reactivate ? { reactivate: true as const } : {}) }
+  const json = { text, ...(opts?.reactivate ? { reactivate: true as const } : {}), ...(opts?.forYou ? { forYou: opts.forYou } : {}) }
   return checked(questionMutationResponseSchema, path, await unwrap(await questions()[':key'].answer.$post({ param: { key: encodeURIComponent(key) }, json }), path)).item
 }
 
@@ -54,7 +57,11 @@ export async function dismissQuestion(key: string): Promise<QuestionItem> {
 
 /** Every reader shares one cache: the sidebar badge keeps it observed, the topic keeps it fresh. */
 export function useQuestions(enabled = true) {
-  return useQuery({ queryKey: questionKeys.all, queryFn: ({ signal }) => getQuestions({ signal }), enabled })
+  return useQuery({
+    queryKey: questionKeys.all, queryFn: ({ signal }) => getQuestions({ signal }), enabled,
+    refetchInterval: (query) => query.state.data?.open.some((item) =>
+      isReviewPreview(item.preview)) ? REVIEW_PROPOSAL_REFRESH_MS : false,
+  })
 }
 
 /** Move a closed item out of the open list now; the refetch that follows confirms it. */

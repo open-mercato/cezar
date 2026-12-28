@@ -4,6 +4,7 @@ import {
   nextOccurrence,
   type AutomationListEntry,
   type AutomationListPreferences,
+  scheduleZoneOf,
 } from '@open-mercato/cezar-api-client'
 
 export type AutomationSort = NonNullable<AutomationListPreferences['sort']>
@@ -35,11 +36,12 @@ export function nextAutomationRun(automation: AutomationListEntry, timeZone: str
   // A newer server may send multiple schedules before this client's response type knows
   // that optional field. Validate each shape with the contract and use the shared clock math.
   const raw: unknown = 'schedules' in automation ? automation.schedules : undefined
+  const zone = scheduleZoneOf(automation, timeZone)
   let earliest: number | null = null
   for (const candidate of Array.isArray(raw) ? raw : [automation.schedule]) {
     const schedule = automationScheduleSchema.safeParse(candidate)
     if (!schedule.success) continue
-    const next = nextOccurrence(schedule.data, now, timeZone)
+    const next = nextOccurrence(schedule.data, now, zone)
     if (next !== null && Number.isFinite(next) && (earliest === null || next < earliest)) earliest = next
   }
   return earliest

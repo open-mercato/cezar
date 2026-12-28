@@ -239,6 +239,7 @@ class OpencodeSession implements AgentSession {
   private sseConnected = false;
   /** In-flight teardown of this task's session tree; `terminate()` waits for it (#2468). */
   private drain: Promise<void> | undefined;
+  private drainSettled = false;
   private sseClosed = false;
   /** Protocol v2 emission — additive alongside v1 (`onEvent` keeps flowing
    *  byte-identical); the channel is `opts.onUiEvent` (RunManager wiring
@@ -339,6 +340,7 @@ class OpencodeSession implements AgentSession {
     if (!text) return true;
     const permission = this.pendingPermissions.shift();
     if (permission) {
+      this.deadline.resume();
       // The next card waits for the reply: raised inside this send(), its park would be
       // overwritten by the caller's own "resumed" write that follows the send.
       void this.replyPermission(permission.id, permission.props, permissionAnswer(text)).then(() => this.askNextPermission());
@@ -347,6 +349,7 @@ class OpencodeSession implements AgentSession {
     if (this.pendingQuestion) {
       const pending = this.pendingQuestion;
       this.pendingQuestion = undefined;
+      this.deadline.resume();
       void this.replyQuestion(pending, text);
       return true;
     }
@@ -406,10 +409,10 @@ class OpencodeSession implements AgentSession {
     if (this.signalled || this.hasExited()) return;
     // Abort requests need the server alive: killing it first leaves the execution claims unreleased,
     // which the next server start resumes (#2468).
-    if (this.drain) {
-      const drain = this.drain;
-      this.drain = undefined;
-      void drain.then(() => this.terminate());
+    // Every caller waits: `interrupt()` and the run loop's `finally` both land here, and the second
+    // one must not SIGTERM while the first one's drain is still listing sessions (#2765).
+    if (this.drain && !this.drainSettled) {
+      void this.drain.then(() => this.terminate());
       return;
     }
     this.signalled = true;
@@ -437,7 +440,11 @@ class OpencodeSession implements AgentSession {
       const ids = await this.listDescendants(root, signal);
       // Children first: aborting a parent can make it spawn or notify its children again.
       await Promise.all([...ids.reverse(), root].map((id) => this.abortSession(id, signal)));
-    })().catch(() => undefined);
+    })()
+      .catch(() => undefined)
+      .finally(() => {
+        this.drainSettled = true;
+      });
   }
 
   private async abortSession(id: string, signal: AbortSignal): Promise<void> {
@@ -795,6 +802,7 @@ class OpencodeSession implements AgentSession {
       this.autoEndTimer = undefined;
     }
     this.turnInFlight = true;
+    this.deadline.resume();
     this.turnPostSettled = false;
     this.turnDropped = undefined;
     const turnEnded = new Promise<void>((resolve) => {
@@ -877,6 +885,8 @@ class OpencodeSession implements AgentSession {
       this.emitUi((state) => mapOpencodeEvent({ type: 'session.idle', properties: { sessionID: this.sessionId } }, state));
     }
     this.turnInFlight = false;
+    // A session held open between turns (a parked step) is silent by design.
+    this.deadline.pause();
     if (this.turnGraceTimer) {
       clearTimeout(this.turnGraceTimer);
       this.turnGraceTimer = undefined;
@@ -985,6 +995,8 @@ class OpencodeSession implements AgentSession {
       this.absorbUsage(info);
       this.armTurnGrace();
     } else if (type === 'message.part.updated' || type === 'message.part.created') {
+      // Parts outside a prompted turn: the session picked up work by itself.
+      if (!this.turnInFlight) this.deadline.resume();
       this.handlePart((props.part as Record<string, unknown>) ?? props);
       this.armTurnGrace();
     } else if (type === 'permission.asked' || type === 'permission.updated') {
@@ -1046,9 +1058,11 @@ class OpencodeSession implements AgentSession {
   private askNextPermission(): void {
     const head = this.pendingPermissions[0];
     if (!head || !this.serverOpen) return;
+    this.deadline.pause();
     this.opts.onUiEvent?.({
       type: 'ask.requested',
       requestId: `opencode-permission-${head.id}`,
+      source: 'permission',
       questions: [{
         header: 'Permission',
         question: `OpenCode asks for ${permissionSubject(head.props)}. Allow it?`,
@@ -1079,10 +1093,17 @@ class OpencodeSession implements AgentSession {
   /** OpenCode's native `question` tool blocks the session until it is answered; show it as an
    *  ask card and hold the next message back as the answer (#1652). */
   private handleQuestion(props: Record<string, unknown>): void {
-    const id = stringField(props, 'id');
-    if (!id) return;
+    const id = stringField(props, 'id') ?? stringField(props, 'requestID');
+    if (!id) {
+      // A silent drop left the run waiting on a tool call with no trace (#3002).
+      this.emit({ type: 'note', message: 'opencode: ignored a question event with no id' });
+      return;
+    }
     const sid = stringField(props, 'sessionID');
-    if (sid !== undefined && sid !== this.sessionId) return;
+    if (sid !== undefined && sid !== this.sessionId) {
+      this.emit({ type: 'note', message: 'opencode: a sub-agent session asked a question the cockpit cannot answer' });
+      return;
+    }
     const raw = Array.isArray(props.questions) ? props.questions : [];
     const questions = parseAskRequest({
       questions: raw.map((q, i) => {
@@ -1107,6 +1128,8 @@ class OpencodeSession implements AgentSession {
       return;
     }
     this.pendingQuestion = { id, questions };
+    // Only for a run someone can answer: otherwise the deadline is this park's one exit (#2296).
+    if (this.opts.canAskPermission?.() === true) this.deadline.pause();
     this.opts.onUiEvent?.({ type: 'ask.requested', requestId: `opencode-${id}`, questions });
   }
 

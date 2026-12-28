@@ -5,7 +5,8 @@
 // recoverable) and the thin I/O enforcer that performs the reclaim. The selector
 // is pure and unit-testable; the enforcer never throws (helper discipline).
 import { execFile } from '../core/process-launch.ts';
-import { existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { branchFor, createWorktree, localBranchExists, pruneOrphans, removeWorktree, worktreeHasUnpreservedWork, WORKTREES_DIR, type OrphanKeptReason } from '../git-worktree.ts';
@@ -68,6 +69,8 @@ export interface RetentionStore {
   setEventsMtimeMs?(id: string, ms: number): void;
   /** Where a run's PR review export lives (`prCheckoutDir`). Optional for test fakes. */
   prCheckoutDir?(id: string): string;
+  /** One run by id (a Map lookup on RunStore). Optional for test fakes, which fall back to listRuns. */
+  getRun?(id: string): RunRecord | undefined;
   /** The run's artifacts (`artifactsDir`), which hold the user's copy of `pr-N.json`. Optional for test fakes. */
   artifactsDir?(id: string): string;
 }
@@ -173,6 +176,8 @@ export interface ReclaimOptions {
   /** The user asked for exactly this now (`cez worktrees reclaim`, Reclaim now): no grace period and
    *  allowed under never-reclaim. Every content and in-use check still applies. */
   explicit?: boolean;
+  /** True once the caller is gone (a disposed project): no further tree is removed. */
+  aborted?: () => boolean;
 }
 
 /** The finished worktrees a running process uses right now, run id → reason. Only probes when
@@ -202,7 +207,7 @@ export async function reclaimWorktrees(
   const over = Number.isFinite(keep) && keep > 0 && runs.filter(isReclaimable).length > keep;
   const inUse = over ? await worktreesInUse(runs.filter(isReclaimable), opts.holders) : new Map<string, string>();
   const reclaimed = await reclaimRunWorktrees(repoRoot, store, selectReclaimableWorktrees(runs, keep, new Set(inUse.keys())), isReclaimable, opts);
-  await sweepPrHeadRefs(repoRoot, store);
+  if (!opts.aborted?.()) await sweepPrHeadRefs(repoRoot, store);
   return reclaimed;
 }
 
@@ -292,7 +297,7 @@ export async function reclaimSelectedWorktrees(
   opts: IdleReclaimOptions,
 ): Promise<string[]> {
   if (ids.length === 0) return [];
-  freePrCheckoutsOf(store, ids, opts.isLive);
+  await freePrCheckoutsOf(store, ids, opts.isLive);
   try {
     const wanted = new Set(ids);
     const inUse = await worktreesInUse(store.listRuns().filter((run) => wanted.has(run.id)), opts.holders);
@@ -300,7 +305,7 @@ export async function reclaimSelectedWorktrees(
       repoRoot, store, ids.filter((id) => !inUse.has(id)),
       (run) => isIdleReclaimable(run) && !opts.isLive(run.id), opts,
     );
-    if (reclaimed.length > 0) await sweepPrHeadRefs(repoRoot, store);
+    if (reclaimed.length > 0 && !opts.aborted?.()) await sweepPrHeadRefs(repoRoot, store);
     return reclaimed;
   } catch {
     return [];
@@ -329,6 +334,7 @@ export async function reclaimRunWorktrees(
   const verdictOf = opts.verdict ?? worktreeRemovalVerdict;
   const reclaimed: string[] = [];
   for (const id of ids) {
+    if (opts.aborted?.()) break;
     // A snapshot taken by the caller is seconds old by now; a run Continued since must keep its tree.
     const runs = store.listRuns();
     const run = runs.find((candidate) => candidate.id === id);
@@ -353,10 +359,14 @@ export async function reclaimRunWorktrees(
         ...(opts.nowMs ? { nowMs: opts.nowMs() } : {}),
         ...(opts.holders ? { holders: opts.holders } : {}),
       });
+      // The verdict takes several git calls: a caller gone meanwhile neither removes nor records.
+      if (opts.aborted?.()) break;
       if (!verdict.remove) { flagKept(store, run, verdict); continue; }
       const branch = run.branch ?? branchFor(id);
-      if (opts.lifecycle && await opts.lifecycle.requiresGate(id)) {
-        await opts.lifecycle.reclaim(id); // the coordinator removes it and records the operation
+      const gated = opts.lifecycle ? await opts.lifecycle.requiresGate(id) : false;
+      if (opts.aborted?.()) break;
+      if (gated) {
+        await opts.lifecycle!.reclaim(id); // the coordinator removes it and records the operation
         continue;
       }
       await remove(repoRoot, run.worktreePath);
@@ -412,18 +422,29 @@ function prCheckoutReclaimable(run: RunRecord, isLive: (runId: string) => boolea
     && !isLive(run.id) && !claimedForResume(run.id);
 }
 
+const RECLAIMED_TREE_PREFIX = '.tree-reclaimed-';
+
 /**
  * Remove a run's exported PR `tree/` and say so in its `pr-N.json` (`checkedOut: false`), so a
  * Continue reads no path to a deleted tree. Its diff stays; a re-run exports the tree again.
  * Never throws; true when a tree was removed.
  */
-export function freePrCheckoutTree(store: RetentionStore, runId: string, now = () => new Date().toISOString()): boolean {
+export async function freePrCheckoutTree(store: RetentionStore, runId: string, now = () => new Date().toISOString()): Promise<boolean> {
   if (!store.prCheckoutDir) return false;
   const dir = store.prCheckoutDir(runId);
   const tree = join(dir, 'tree');
+  // A leftover of a removal the process did not live to finish.
+  const aside = (name: string) => name.startsWith(RECLAIMED_TREE_PREFIX);
   try {
-    if (!existsSync(tree)) return false;
-    rmSync(tree, { recursive: true, force: true });
+    if (!existsSync(tree)) {
+      const leftovers = existsSync(dir) ? readdirSync(dir).filter(aside) : [];
+      await Promise.all(leftovers.map((name) => rm(join(dir, name), { recursive: true, force: true }).catch(() => undefined)));
+      return false;
+    }
+    // A full repository copy: renamed aside at once (the run reads no tree from here on), then
+    // deleted off the event loop.
+    const parked = join(dir, `${RECLAIMED_TREE_PREFIX}${process.pid}-${Date.now()}`);
+    renameSync(tree, parked);
     const reclaimedAt = now();
     for (const name of readdirSync(dir)) {
       if (!/^pr-\d+\.json$/.test(name)) continue;
@@ -442,6 +463,7 @@ export function freePrCheckoutTree(store: RetentionStore, runId: string, now = (
         }
       }
     }
+    await rm(parked, { recursive: true, force: true }).catch(() => undefined); // the next pass retries a leftover
     return true;
   } catch {
     return false; // retried on the next pass
@@ -453,28 +475,38 @@ export function freePrCheckoutTree(store: RetentionStore, runId: string, now = (
  * worktree schedule: removed once its run has been idle `days` (0 = off). In-place runs too, which
  * have no worktree. Never throws; returns the run ids whose tree was removed.
  */
-export function reclaimIdlePrCheckouts(
+export async function reclaimIdlePrCheckouts(
   store: RetentionStore,
   days: number,
   opts: { isLive: (runId: string) => boolean; activity?: (run: RunRecord) => string; nowMs?: () => number },
-): string[] {
+): Promise<string[]> {
   if (!store.prCheckoutDir || !Number.isFinite(days) || days <= 0) return [];
   const cutoff = (opts.nowMs ?? Date.now)() - days * 86_400_000;
   const activity = opts.activity ?? ((run: RunRecord) => lastActivityAt(run));
-  return store.listRuns()
-    .filter((run) => prCheckoutReclaimable(run, opts.isLive) && Date.parse(activity(run)) < cutoff)
-    .filter((run) => freePrCheckoutTree(store, run.id))
-    .map((run) => run.id);
+  const eligible = (run: RunRecord) => prCheckoutReclaimable(run, opts.isLive) && Date.parse(activity(run)) < cutoff;
+  return freeEach(store, store.listRuns().filter(eligible).map((run) => run.id), eligible);
+}
+
+/**
+ * One run at a time: each removal is a whole repository copy. `ids` come pre-filtered from one
+ * snapshot; each is re-checked right before its free, since a Continue may claim a run (or it may
+ * go live) while an earlier one is deleted.
+ */
+async function freeEach(store: RetentionStore, ids: readonly string[], eligible: (run: RunRecord) => boolean): Promise<string[]> {
+  const freed: string[] = [];
+  for (const id of ids) {
+    const run = store.getRun ? store.getRun(id) : store.listRuns().find((r) => r.id === id);
+    if (run && eligible(run) && await freePrCheckoutTree(store, id)) freed.push(id);
+  }
+  return freed;
 }
 
 /** Archive and a manual reclaim free these runs' PR exports whatever their age. Never throws. */
-export function freePrCheckoutsOf(store: RetentionStore, ids: readonly string[], isLive: (runId: string) => boolean): string[] {
+export async function freePrCheckoutsOf(store: RetentionStore, ids: readonly string[], isLive: (runId: string) => boolean): Promise<string[]> {
   if (!store.prCheckoutDir || ids.length === 0) return [];
   const wanted = new Set(ids);
-  return store.listRuns()
-    .filter((run) => wanted.has(run.id) && prCheckoutReclaimable(run, isLive))
-    .filter((run) => freePrCheckoutTree(store, run.id))
-    .map((run) => run.id);
+  const eligible = (run: RunRecord) => prCheckoutReclaimable(run, isLive);
+  return freeEach(store, store.listRuns().filter((run) => wanted.has(run.id) && eligible(run)).map((run) => run.id), eligible);
 }
 
 /** A store's last-activity function: record stamps plus the event-log mtime when it has one. */
@@ -583,11 +615,13 @@ export async function reclaimLandedWorktrees(
     const landing = opts.landing ?? worktreeLanding;
     const ids: string[] = [];
     for (const run of candidates) {
+      if (opts.aborted?.()) return [];
       if (inUse.has(run.id)) continue;
       const parent = run.dispatch?.parentRunId ? byId.get(run.dispatch.parentRunId) : undefined;
       const ended = FINISHED.has(run.status);
       const into = ended ? [parent?.branch, run.baseBranch] : [parent?.branch ?? run.baseBranch];
       const verdict = await landing(repoRoot, run, into, { remotes: ended, hasUnpreservedWork: opts.hasUnpreservedWork });
+      if (opts.aborted?.()) return [];
       if (verdict.safe) { ids.push(run.id); continue; }
       if (!ended || !verdict.reason || run.worktreeKeptReason === verdict.reason) continue;
       store.updateRun(run.id, { worktreeKeptReason: verdict.reason });
@@ -595,7 +629,7 @@ export async function reclaimLandedWorktrees(
     }
     if (ids.length === 0) return [];
     const reclaimed = await reclaimRunWorktrees(repoRoot, store, ids, (run) => landedCandidate(run, opts.isLive), opts);
-    if (reclaimed.length > 0) await sweepPrHeadRefs(repoRoot, store);
+    if (reclaimed.length > 0 && !opts.aborted?.()) await sweepPrHeadRefs(repoRoot, store);
     return reclaimed;
   } catch {
     return [];
@@ -634,14 +668,17 @@ export async function enforceWorktreeRetention(
   let byLanding: string[] = [];
   if (keep > 0) byLanding = await reclaimLandedWorktrees(repoRoot, store, opts);
   else clearKeptFlags(store);
+  if (opts.aborted?.()) return byLanding;
   const byCount = await reclaimWorktrees(repoRoot, store, keep, opts).catch(() => [] as string[]);
+  if (opts.aborted?.()) return [...byLanding, ...byCount];
   const days = await resolveWorktreeIdleDays(repoRoot).catch(() => 0);
   const byAge = await reclaimIdleWorktrees(repoRoot, store, days, { activity: storeActivity(store), ...opts });
-  reclaimIdlePrCheckouts(store, days, { activity: storeActivity(store), isLive: opts.isLive });
+  if (opts.aborted?.()) return [...byLanding, ...byCount, ...byAge];
+  await reclaimIdlePrCheckouts(store, days, { activity: storeActivity(store), isLive: opts.isLive });
   // An archived task's tree goes whatever its age (archive frees disk); this retries one that was
   // still in use when it was archived.
   // In-place archived runs have no worktree, but may have a PR export.
-  freePrCheckoutsOf(store, store.listRuns().filter((run) => run.archived).map((run) => run.id), opts.isLive);
+  await freePrCheckoutsOf(store, store.listRuns().filter((run) => run.archived).map((run) => run.id), opts.isLive);
   const archived = store.listRuns().filter((run) => run.archived && isIdleReclaimable(run) && !opts.isLive(run.id));
   const byArchive = await reclaimSelectedWorktrees(repoRoot, store, archived.map((run) => run.id), opts);
   return [...byLanding, ...byCount, ...byAge, ...byArchive];
@@ -908,6 +945,13 @@ function slimmable(run: RunRecord, isLive: (runId: string) => boolean): boolean 
   return isIdleReclaimable(run) && !isLive(run.id) && !claimedForResume(run.id) && !reclaimsInFlight.has(run.id);
 }
 
+/** Count and distinct names only: a monorepo has hundreds of these paths, and this is a thread line. */
+function slimNote(removed: string[]): string {
+  const names = [...new Set(removed.map((path) => path.slice(path.lastIndexOf('/') + 1)))].sort();
+  const [noun, them] = removed.length === 1 ? ['directory', 'it'] : ['directories', 'them'];
+  return `worktree slimmed: removed ${removed.length} regenerable ${noun} (${names.join(', ')}) — a rebuild restores ${them}`;
+}
+
 async function slimSettledWorktrees(store: RetentionStore, opts: BacklogSweepOptions): Promise<{ runId: string; removed: string[] }[]> {
   const now = (opts.nowMs ?? Date.now)();
   const idleMs = opts.slimIdleMs ?? SLIM_IDLE_MS;
@@ -930,7 +974,7 @@ async function slimSettledWorktrees(store: RetentionStore, opts: BacklogSweepOpt
       const removed = await slim(run.worktreePath, { canRecloneNodeModules: opts.canRecloneNodeModules }).catch(() => [] as string[]);
       if (removed.length > 0) {
         out.push({ runId: run.id, removed });
-        store.appendEvent?.(run.id, { type: 'note', message: `worktree slimmed: removed regenerable ignored output (${removed.join(', ')}) — a rebuild restores it` });
+        store.appendEvent?.(run.id, { type: 'note', message: slimNote(removed) });
       }
       slimmedAt.set(run.id, activity(run));
     } finally {

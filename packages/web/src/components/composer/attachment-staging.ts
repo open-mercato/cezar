@@ -4,6 +4,7 @@ import { reportAttachmentStagingFailed, trackAttachmentsRestaged } from '@/lib/t
 import { ATTACHMENT_UPLOAD_MISSING, type AttachmentEntry } from '@open-mercato/cezar-api-client'
 
 import { toAttachmentInput, type PendingAttachment } from './composer-attachments'
+import { clearStagedPreviews, rememberStagedPreview } from './staged-previews'
 
 /**
  * Staged attachments (telemetry 7054e5f2): each attachment is uploaded once, when it is attached,
@@ -17,6 +18,15 @@ import { toAttachmentInput, type PendingAttachment } from './composer-attachment
 const staged = new Map<string, Promise<string | null>>()
 /** Uploads a size limit refused (#1735): sending the same bytes inline would meet the same wall. */
 const tooLarge = new Map<string, Error>()
+export { getStagedPreview } from './staged-previews'
+
+function rememberPreview(uploadId: string, attachment: PendingAttachment): void {
+  rememberStagedPreview(uploadId, {
+    name: attachment.originalName ?? attachment.name,
+    mediaType: attachment.mediaType,
+    ...(attachment.preview ? { previewUrl: attachment.preview } : {}),
+  })
+}
 
 function isPayloadTooLarge(error: unknown): error is Error {
   return error instanceof Error && (error as { status?: unknown }).status === 413
@@ -61,6 +71,7 @@ export async function toWireAttachment(attachment: PendingAttachment): Promise<A
   const refused = tooLarge.get(attachment.data)
   if (uploadId === null && refused) throw refused
   if (uploadId === null) return toAttachmentInput(attachment)
+  rememberPreview(uploadId, attachment)
   return { uploadId, ...(attachment.originalName ? { name: attachment.originalName } : {}) }
 }
 
@@ -117,4 +128,5 @@ export async function sendWithStaged<T>(
 export function resetStaging(): void {
   staged.clear()
   tooLarge.clear()
+  clearStagedPreviews()
 }

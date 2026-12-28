@@ -164,6 +164,8 @@ export type AppShellProps = {
   managerRail?: ReactNode
   /** The manager heads overlay (`ManagerHeads`), mounted in the main column in Projects mode only. */
   managerHeads?: ReactNode
+  /** Classic's "Try new view" menu item inside the footer `⋯` settings/more popover. */
+  newViewMenuItem?: ReactNode
   /** Feeds the header shown while the sidebar is an icon rail. Absent: the header names the repo
    *  and offers no switch. */
   projectSwitcher?: ProjectSwitcher | null
@@ -293,6 +295,7 @@ export const AppShell = React.memo(function AppShell({
   managerSidebar,
   managerRail,
   managerHeads,
+  newViewMenuItem,
   projectSwitcher = null,
 }: AppShellProps) {
   const { pathname, search } = useLocation()
@@ -413,6 +416,7 @@ export const AppShell = React.memo(function AppShell({
     managerSwitchTo: managerMode ? `${pathname}${search}` : managerTo,
     managerSidebar,
     managerRail,
+    newViewMenuItem,
   }
 
   const desktop = useDesktopShell()
@@ -615,6 +619,7 @@ type NavProps = {
   managerSwitchTo: string
   managerSidebar?: ReactNode
   managerRail?: ReactNode
+  newViewMenuItem?: ReactNode
 }
 
 /** The switch's props from the nav's: one place decides what each half carries. */
@@ -965,7 +970,7 @@ function SidebarContent({
     activeTo, globalTasks, items, repo, inboxCount, unreadCount, nowCount, runningCount, healthStatus, skillsUpdateAvailable,
     newNavItems, version, latestVersion, starCount, currentTasks, workspaceQuestions, switcher, hostWidget, whatsNew, whatsNewUnseen, healthReason,
     offerAddProject, toolsMenu, extensionPanels, connectPhone, phonesLink, brandName, brandLogoUrl, managersAvailable, managerMode, managerSidebar,
-    computerName,
+    computerName, newViewMenuItem,
   } = props
   const areas = items.filter((item) => item.group !== 'workspace')
   const workspace = items.filter((item) => item.group === 'workspace')
@@ -1079,6 +1084,7 @@ function SidebarContent({
         phonesLink={phonesLink}
         whatsNew={whatsNew}
         whatsNewUnseen={whatsNewUnseen}
+        tryNewView={managersAvailable && newViewMenuItem ? <SidebarNavigateContext.Provider value={onNavigate}>{newViewMenuItem}</SidebarNavigateContext.Provider> : undefined}
         healthReason={healthReason}
       />
     </div>

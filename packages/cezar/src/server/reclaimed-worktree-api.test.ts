@@ -81,12 +81,14 @@ describe('a reclaimed review run', () => {
     expect(commits.commits.map((c) => c.subject)).toEqual(['work']);
     const commit = await apiRequest(app, `/api/v1/runs/${id}/commit/${commits.commits[0]!.sha}`);
     expect(commit.status).toBe(200);
+    // The Changes tab too: the kept branch's committed changes, so its count matches its body.
     const changes = await apiRequest(app, `/api/v1/runs/${id}/changes`);
-    expect(changes.status).toBe(409);
-    const error = ((await changes.json()) as { error: string }).error;
-    expect(error).toContain('was reclaimed');
-    expect(error).toContain('Continue restores it');
-    expect(error).not.toContain('could not be restored');
+    expect(changes.status).toBe(200);
+    const body = (await changes.json()) as { files: Array<{ path: string; patch: string }>; stat: { files: number }; fromBranch?: string };
+    expect(body.files.map((file) => file.path)).toEqual(['feature.txt']);
+    expect(body.files[0]!.patch).toContain('+the work');
+    expect(body.stat.files).toBe(1);
+    expect(body.fromBranch).toBe(store.getRun(id)!.branch);
     expect(existsSync(store.getRun(id)!.worktreePath!)).toBe(false);
     expect(store.getRun(id)?.worktreeReclaimedAt).toBeDefined();
   });
@@ -99,6 +101,12 @@ describe('a reclaimed review run', () => {
     expect(createDraftPr).not.toHaveBeenCalled();
     expect(existsSync(store.getRun(id)!.worktreePath!)).toBe(false);
     expect(await (await apiRequest(app, `/api/v1/runs/${id}/diff`)).text()).toContain('reclaimed');
+    // No branch left to read: the Changes tab says why, and the cockpit hides its count.
+    const changes = await apiRequest(app, `/api/v1/runs/${id}/changes`);
+    expect(changes.status).toBe(409);
+    const error = ((await changes.json()) as { error: string }).error;
+    expect(error).toContain('was reclaimed');
+    expect(error).toContain('Continue restores it');
   });
 
   it('still opens its pull request, restoring the tree from the kept branch', async () => {
@@ -136,5 +144,24 @@ describe('a reclaimed review run', () => {
     store.updateRun(two.id, { status: 'failed' });
     await apiRequest(app, '/api/v1/runs/archive-finished', { method: 'POST', headers: ORIGIN });
     expect(reclaimOf).toHaveBeenLastCalledWith([two.id]);
+  });
+
+  it('archiving a parent task cascades to unarchived dispatched descendants without touching already-archived ones', async () => {
+    const parent = store.createRun({ title: 'parent', workflow: 'w', task: 't', steps: [] });
+    const child = store.createRun({ title: 'child', workflow: 'w', task: 't', steps: [] });
+    const grandchild = store.createRun({ title: 'grandchild', workflow: 'w', task: 't', steps: [] });
+    const alreadyArchived = store.createRun({ title: 'already-archived', workflow: 'w', task: 't', steps: [] });
+    store.updateRun(parent.id, { status: 'done' });
+    store.updateRun(child.id, { status: 'done', dispatch: { rootRunId: parent.id, parentRunId: parent.id, kind: 'implement' } });
+    store.updateRun(grandchild.id, { status: 'done', dispatch: { rootRunId: parent.id, parentRunId: child.id, kind: 'review' } });
+    store.updateRun(alreadyArchived.id, { status: 'done', dispatch: { rootRunId: parent.id, parentRunId: parent.id, kind: 'review' } });
+    store.setArchived(alreadyArchived.id, true);
+
+    const res = await apiRequest(app, `/api/v1/runs/${parent.id}/archive`, { method: 'POST', headers: ORIGIN });
+    expect(res.status).toBe(200);
+    expect(store.getRun(parent.id)?.archived).toBe(true);
+    expect(store.getRun(child.id)?.archived).toBe(true);
+    expect(store.getRun(grandchild.id)?.archived).toBe(true);
+    expect(reclaimOf).toHaveBeenLastCalledWith([parent.id, grandchild.id, child.id]);
   });
 });

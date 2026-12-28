@@ -19,7 +19,7 @@ import { ManagerNewRoute, applySetupPatch, MANAGER_PRESETS, managerNameFrom } fr
 import { ManagerSidebar } from './manager-sidebar'
 
 interface Page { messages: ManagerMessage[]; hasMore: boolean }
-let server: { managers: ManagerSummary[]; messages: ManagerMessage[]; hasMore: boolean; pending: Page; pages?: (path: string) => Page }
+let server: { managers: ManagerSummary[]; messages: ManagerMessage[]; hasMore: boolean; pending: Page; pages?: (path: string) => Page; patchGate?: Promise<void> }
 const calls: Array<{ method: string; path: string; body?: unknown }> = []
 
 const json = (body: unknown, status = 200) =>
@@ -44,6 +44,7 @@ function stubServer() {
     const body = init?.body ? JSON.parse(init.body as string) : undefined
     if (input.includes('/workspace/managers')) {
       calls.push({ method, path: input, body })
+      if (method === 'PATCH' && server.patchGate) await server.patchGate
       return route(input, method, body)
     }
     return json({})
@@ -1463,7 +1464,7 @@ describe('/manager/:id', () => {
     seedChat({ pendingActions: 1, quickPrompts: [{ label: 'Standup', prompt: 'Write my standup.' }] })
     server.messages = [actionMessage(3)]
     renderAt('/manager/global')
-    await screen.findByRole('button', { name: 'Approve' })
+    await screen.findByRole('button', { name: 'Merge' })
     fireEvent.change(composer(), { target: { value: '' } })
     expect(chips()).toBeNull()
   })
@@ -1487,27 +1488,32 @@ describe('/manager/:id', () => {
   it('approves through the decision route, never as a chat message', async () => {
     server.messages = [actionMessage(3)]
     renderAt('/manager/global')
-    fireEvent.click(await screen.findByRole('button', { name: 'Approve' }))
-    expect(posted('/global/actions/a3/decision')).toEqual([])
     fireEvent.click(await screen.findByRole('button', { name: 'Merge' }))
     await waitFor(() => {
-      expect(posted('/global/actions/a3/decision')[0]?.body).toEqual({ decision: 'approve' })
+      expect(posted('/global/actions/a3/decision')[0]?.body).toMatchObject({ decision: 'approve' })
     })
     expect(posted('/global/messages')).toEqual([])
+  })
+
+  it('settles the card after a decision without the live stream', async () => {
+    server.messages = [actionMessage(3)]
+    renderAt('/manager/global')
+    fireEvent.click(await screen.findByRole('button', { name: 'Merge' }))
+    server.messages = [actionMessage(3, { status: 'done', result: 'Merged #12.' })]
+    await waitFor(() => expect(document.querySelector('[data-action-id="a3"]')?.getAttribute('data-status')).toBe('done'))
   })
 
   it('sends the identical decision request with the step switched off', async () => {
     const seed = (managerConfirm?: object) => (client: QueryClient) => client.setQueryData(workspaceQueryKeys.uiState, { managerConfirm })
     server.messages = [actionMessage(3)]
     renderAt('/manager/global', seed())
-    fireEvent.click(await screen.findByRole('button', { name: 'Approve' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Merge' }))
     await waitFor(() => expect(posted('/global/actions/a3/decision')).toHaveLength(1))
     const confirmed = posted('/global/actions/a3/decision')[0]
     cleanup()
     calls.length = 0
     renderAt('/manager/global', seed({ 'merge-pr': false }))
-    fireEvent.click(await screen.findByRole('button', { name: 'Approve' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Merge' }))
     await waitFor(() => expect(posted('/global/actions/a3/decision')).toHaveLength(1))
     expect(posted('/global/actions/a3/decision')[0]).toEqual(confirmed)
   })
@@ -1516,7 +1522,7 @@ describe('/manager/:id', () => {
     server.messages = [actionMessage(3), actionMessage(4)]
     renderAt('/manager/global')
     vi.mocked(fetch).mockImplementationOnce(() => new Promise(() => {}))
-    const rejects = await screen.findAllByRole('button', { name: 'Reject' }) as HTMLButtonElement[]
+    const rejects = await screen.findAllByRole('button', { name: 'Don’t merge' }) as HTMLButtonElement[]
     fireEvent.click(rejects[0]!)
     expect(rejects[0]!.disabled).toBe(true)
     expect(rejects[1]!.disabled).toBe(false)
@@ -1554,7 +1560,7 @@ describe('/manager/:id', () => {
       server.managers = [managerFixture({ pendingActions: 2, pendingQuestions: 1 })]
       server.messages = [actionMessage(3)]
       renderAt('/manager/global')
-      await screen.findByRole('button', { name: 'Approve' })
+      await screen.findByRole('button', { name: 'Merge' })
       expect(strip()!.querySelector('[data-slot="manager-needs-you-count"]')?.textContent).toBe('2 approvals · 1 question')
       expect(strip()!.querySelector('[data-slot="status-dot"]')?.className).toContain('bg-info')
       expect(strip()!.className).toContain('border-b')
@@ -1674,7 +1680,8 @@ describe('/manager/:id', () => {
     await waitFor(() => expect(announcer()).toBe('Global Manager replied: Work is done'))
   })
 
-  it('keeps the floating jump button off the last lines by exactly its measured height', async () => {
+  /** Scroll the reader off the tail with the floating row laid out as `position` (md+ overlays it). */
+  async function leaveTailWithFloatingRow(position: 'absolute' | 'static') {
     const observed: Array<{ target: Element; options: ResizeObserverOptions | undefined; fire: () => void }> = []
     vi.stubGlobal('ResizeObserver', class {
       constructor(private callback: () => void) {}
@@ -1686,23 +1693,43 @@ describe('/manager/:id', () => {
       const height = this.dataset.slot === 'manager-floating' && this.childElementCount > 0 ? 52 : 0
       return { height, width: 0, top: 0, bottom: height, left: 0, right: 0, x: 0, y: 0, toJSON: () => ({}) } as DOMRect
     })
-    onTestFinished(() => rect.mockRestore())
+    const real = window.getComputedStyle.bind(window)
+    const style = vi.spyOn(window, 'getComputedStyle').mockImplementation((element, pseudo) => {
+      const computed = real(element, pseudo)
+      return (element as HTMLElement).dataset?.slot === 'manager-floating'
+        ? new Proxy(computed, { get: (target, key) => (key === 'position' ? position : Reflect.get(target, key)) })
+        : computed
+    })
+    onTestFinished(() => {
+      rect.mockRestore()
+      style.mockRestore()
+    })
     seedChat()
     renderAt('/manager/global')
     await screen.findByText('jak progres prac')
     const body = document.querySelector<HTMLElement>('[data-slot="manager-transcript-body"]')!
     expect(body.style.paddingBottom).toBe('')
-    // The reader scrolls up: the jump button appears over the tail.
     const box = document.querySelector<HTMLElement>('[data-slot="manager-transcript"]')!
     Object.defineProperty(box, 'scrollHeight', { value: 900, configurable: true })
     Object.defineProperty(box, 'clientHeight', { value: 300, configurable: true })
-    // Once at the tail, then up: only a scroll that moved up counts as the reader leaving.
     box.scrollTop = 600
     fireEvent.scroll(box)
     box.scrollTop = 0
     fireEvent.scroll(box)
     await waitFor(() => expect(document.querySelector('[data-slot="manager-scroll-bottom"]')).not.toBeNull())
     act(() => observed.filter(({ target }) => target.getAttribute('data-slot') === 'manager-floating').forEach(({ fire }) => fire()))
+    return { body, observed, row: document.querySelector<HTMLElement>('[data-slot="manager-floating"]')! }
+  }
+
+  it('lays the jump button out in flow on a phone, so it never sits on a card button', async () => {
+    const { body, row } = await leaveTailWithFloatingRow('static')
+    // Below md the row is its own strip above the composer (item 7f84e6) and reserves nothing.
+    expect(row.className).toMatch(/(^|\s)max-md:static(\s|$)/)
+    expect(body.style.paddingBottom).toBe('')
+  })
+
+  it('keeps the floating jump button off the last lines by exactly its measured height', async () => {
+    const { body, observed } = await leaveTailWithFloatingRow('absolute')
     expect(body.style.paddingBottom).toMatch(/^calc\((1\.5rem \+ 52px|52px \+ 1\.5rem)\)$/)
     // The padding grows under a pinned reader: the box watches the border box so it re-pins.
     expect(observed.find(({ target }) => target === body)?.options).toEqual({ box: 'border-box' })
@@ -1969,6 +1996,95 @@ describe('/manager/:id', () => {
       fireEvent.pointerDown(within(dialog).getByRole('button', { name: 'When it’s available' }))
       fireEvent.click(await screen.findByRole('menuitemradio', { name: 'Only when I switch' }))
       await waitFor(() => expect(patches()).toContainEqual({ failback: 'manual' }))
+    })
+
+    it('removes any row from the list in one PATCH, #1 included, but never the last one', async () => {
+      seedChat({ runner: 'claude', model: 'opus', backups: [{ runner: 'codex', model: 'gpt-5.5' }, { runner: 'opencode' }] })
+      renderAt('/manager/global')
+      fireEvent.click(await screen.findByRole('button', { name: 'Manager settings' }))
+      fireEvent.click(within(await waitFor(() => document.querySelector<HTMLElement>('[data-slot="manager-settings-menu"]')!)).getByRole('button', { name: 'Manager agent…' }))
+      const dialog = await screen.findByRole('dialog', { name: 'Manager agent' })
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Remove agent #2' }))
+      await waitFor(() => expect(patches()).toContainEqual({
+        runner: 'claude', agentProfile: null, model: 'opus', effort: null,
+        backups: [{ runner: 'opencode' }],
+      }))
+      await waitFor(() => expect(dialog.querySelectorAll('[data-slot="manager-chain-row"]')).toHaveLength(2))
+      // #1 removed: the next row becomes primary; the last row has no remove control.
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Remove agent #1' }))
+      await waitFor(() => expect(patches()).toContainEqual({
+        runner: 'opencode', agentProfile: null, model: null, effort: null, backups: [],
+      }))
+      await waitFor(() => expect(dialog.querySelectorAll('[data-slot="manager-chain-row"]')).toHaveLength(1))
+      expect(dialog.querySelector('[data-slot="manager-chain-remove"]')).toBeNull()
+    })
+
+    it('a second remove while the first is saving cannot bring the removed agent back', async () => {
+      seedChat({ runner: 'claude', model: 'opus', backups: [{ runner: 'codex', model: 'gpt-5.5' }, { runner: 'opencode' }] })
+      let release!: () => void
+      server.patchGate = new Promise((resolve) => { release = resolve })
+      renderAt('/manager/global')
+      fireEvent.click(await screen.findByRole('button', { name: 'Manager settings' }))
+      fireEvent.click(within(await waitFor(() => document.querySelector<HTMLElement>('[data-slot="manager-settings-menu"]')!)).getByRole('button', { name: 'Manager agent…' }))
+      const dialog = await screen.findByRole('dialog', { name: 'Manager agent' })
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Remove agent #2' }))
+      await waitFor(() => expect(patches()).toHaveLength(1))
+      const third = within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Remove agent #3' })
+      await waitFor(() => expect(third.disabled).toBe(true))
+      fireEvent.click(third)
+      release()
+      await waitFor(() => expect(dialog.querySelectorAll('[data-slot="manager-chain-row"]')).toHaveLength(2))
+      expect(patches()).toEqual([{ runner: 'claude', agentProfile: null, model: 'opus', effort: null, backups: [{ runner: 'opencode' }] }])
+      expect(dialog.textContent).not.toContain('codex')
+    })
+
+    it('a backup’s own edit while a move is saving cannot resend the old list', async () => {
+      seedChat({ runner: 'claude', model: 'opus', backups: [{ runner: 'codex', model: 'gpt-5.5' }, { runner: 'opencode' }] })
+      let release!: () => void
+      server.patchGate = new Promise((resolve) => { release = resolve })
+      renderAt('/manager/global', (client) => {
+        client.setQueryData(workspaceQueryKeys.providerStatus, { providers: ['claude', 'codex', 'opencode'].map((provider) => ({ provider, status: 'connected', enabled: true })) })
+      })
+      fireEvent.click(await screen.findByRole('button', { name: 'Manager settings' }))
+      fireEvent.click(within(await waitFor(() => document.querySelector<HTMLElement>('[data-slot="manager-settings-menu"]')!)).getByRole('button', { name: 'Manager agent…' }))
+      const dialog = await screen.findByRole('dialog', { name: 'Manager agent' })
+      fireEvent.click(dialog.querySelectorAll<HTMLElement>('[data-slot="manager-chain-row"]')[2]!)
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Move up' }))
+      await waitFor(() => expect(patches()).toHaveLength(1))
+      // Until the move lands, #2's editor still shows codex: switching it would resend the list from before the move.
+      fireEvent.pointerDown(within(dialog).getByRole('button', { name: 'Manager agent' }))
+      fireEvent.click(await screen.findByRole('menuitemradio', { name: 'opencode' }))
+      release()
+      await waitFor(() => expect(dialog.querySelectorAll('[data-slot="manager-chain-row"]')[1]!.textContent).toContain('opencode'))
+      expect(patches()).toEqual([{
+        runner: 'claude', agentProfile: null, model: 'opus', effort: null,
+        backups: [{ runner: 'opencode' }, { runner: 'codex', model: 'gpt-5.5' }],
+      }])
+    })
+
+    it('Remove in #1’s editor promotes the backup, like the row (x)', async () => {
+      seedChat({ runner: 'claude', model: 'opus', backups: [{ runner: 'opencode' }] })
+      renderAt('/manager/global')
+      fireEvent.click(await screen.findByRole('button', { name: 'Manager settings' }))
+      fireEvent.click(within(await waitFor(() => document.querySelector<HTMLElement>('[data-slot="manager-settings-menu"]')!)).getByRole('button', { name: 'Manager agent…' }))
+      const dialog = await screen.findByRole('dialog', { name: 'Manager agent' })
+      fireEvent.click(dialog.querySelector<HTMLElement>('[data-slot="manager-chain-row"]')!)
+      fireEvent.click(dialog.querySelector<HTMLElement>('[data-action="manager-chain-remove"]')!)
+      await waitFor(() => expect(patches()).toContainEqual({
+        runner: 'opencode', agentProfile: null, model: null, effort: null, backups: [],
+      }))
+    })
+
+    it('the only agent has no remove control and says why', async () => {
+      seedChat({ runner: 'claude' })
+      renderAt('/manager/global')
+      fireEvent.click(await screen.findByRole('button', { name: 'Manager settings' }))
+      fireEvent.click(within(await waitFor(() => document.querySelector<HTMLElement>('[data-slot="manager-settings-menu"]')!)).getByRole('button', { name: 'Manager agent…' }))
+      const dialog = await screen.findByRole('dialog', { name: 'Manager agent' })
+      expect(dialog.querySelector('[data-slot="manager-chain-remove"]')).toBeNull()
+      fireEvent.click(dialog.querySelector<HTMLElement>('[data-slot="manager-chain-row"]')!)
+      expect(dialog.querySelector('[data-action="manager-chain-remove"]')).toBeNull()
+      expect(within(dialog).getByText('The Manager needs one agent to reply.')).toBeTruthy()
     })
 
     it('a backup answering shows a quiet (i) whose popover explains it and switches back', async () => {
