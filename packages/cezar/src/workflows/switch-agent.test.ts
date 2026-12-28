@@ -19,6 +19,7 @@ import { DEFAULT_ALLOWED_TOOLS, type WorkflowDef } from './types.ts';
 const sessions = vi.hoisted(() => [] as Array<{
   backend: RunnerId;
   spec: AgentRunSpec;
+  sessionId: string;
   emit: (event: AgentEvent) => void;
   interrupt: () => void;
   hardStop: () => void;
@@ -32,13 +33,16 @@ vi.mock('../core/runner-factory.ts', () => ({
       let open = true;
       let resolve!: (result: AgentRunResult) => void;
       const promise = new Promise<AgentRunResult>((done) => { resolve = done; });
+      // Backends other than claude/pi mint their own session id and emit a `session` event.
+      const sessionId = spec.sessionId ?? `${backend}-${randomUUID()}`;
+      if (!spec.sessionId) emit({ type: 'session', sessionId });
       const settle = () => {
         open = false;
-        resolve({ text: '', tokensUsed: 0, toolCalls: [] });
+        resolve({ text: '', tokensUsed: 0, toolCalls: [], sessionId });
       };
       const interrupt = vi.fn();
       const hardStop = vi.fn(settle);
-      sessions.push({ backend, spec, emit, interrupt, hardStop, settle });
+      sessions.push({ backend, spec, sessionId, emit, interrupt, hardStop, settle });
       return { get open() { return open; }, result: promise, sendMessage: vi.fn(() => true), end: settle, interrupt, hardStop };
     },
   }),
@@ -342,7 +346,7 @@ describe('switching a task agent', { timeout: 20_000 }, () => {
     await vi.waitFor(() => expect(sessions).toHaveLength(3), wait);
     const gate = sessions[2]!;
     expect(gate).toMatchObject({ backend: 'codex', spec: {
-      resume: true, sessionId: worker.spec.sessionId, model: selection.model, reasoningEffort: selection.reasoningEffort,
+      resume: true, sessionId: worker.sessionId, model: selection.model, reasoningEffort: selection.reasoningEffort,
     } });
     expect(gate.spec.userPrompt).toContain('Update the release note first.');
     expect(store.getRun(id)?.steps.find((step) => step.id === 'approval')?.profileId).toBe('work');
@@ -401,7 +405,7 @@ describe('switching a task agent', { timeout: 20_000 }, () => {
     sessions[2]!.settle();
     await vi.waitFor(() => expect(sessions).toHaveLength(4), wait);
     expect(store.getRun(id)?.agentSwitch?.workflowSelection?.overrides.codex).toBeUndefined();
-    expect(sessions[3]).toMatchObject({ backend: 'codex', spec: { resume: true, sessionId: original.spec.sessionId } });
+    expect(sessions[3]).toMatchObject({ backend: 'codex', spec: { resume: true, sessionId: original.sessionId } });
     sessions[3]!.settle();
     await expectFinished(id, ['prepare', 'work', 'review']);
     expect(store.getRun(id)?.steps.map((step) => step.profileId)).toEqual(['default', 'work', 'default']);
@@ -427,7 +431,7 @@ describe('switching a task agent', { timeout: 20_000 }, () => {
     sessions[1]!.settle();
     await restartWithQueuedUsageLimitResume(id);
     await vi.waitFor(() => expect(sessions).toHaveLength(3), wait);
-    expect(sessions[2]).toMatchObject({ backend: 'codex', spec: { resume: true, sessionId: sessions[1]!.spec.sessionId, model: selection.model } });
+    expect(sessions[2]).toMatchObject({ backend: 'codex', spec: { resume: true, sessionId: sessions[1]!.sessionId, model: selection.model } });
     if (repair) writeFileSync(join(sessions[2]!.spec.cwd, 'ready'), '');
     sessions[2]!.settle();
     await vi.waitFor(() => expect(sessions).toHaveLength(4), wait);
@@ -462,7 +466,7 @@ describe('switching a task agent', { timeout: 20_000 }, () => {
     await restartWithQueuedUsageLimitResume(id);
     await vi.waitFor(() => expect(sessions).toHaveLength(4), wait);
     expect(sessions[3]).toMatchObject({
-      backend: 'codex', spec: { resume: true, sessionId: pinned.spec.sessionId, model: pinnedModel, reasoningEffort: 'medium' },
+      backend: 'codex', spec: { resume: true, sessionId: pinned.sessionId, model: pinnedModel, reasoningEffort: 'medium' },
     });
     sessions[3]!.settle();
     await expectFinished(id, ['work', 'review', 'verify']);
