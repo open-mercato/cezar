@@ -49,7 +49,7 @@ const named = (title: string) => `“${title}”`
 /**
  * The say line's chips, from the workspace's own state (prototype `SAY_EX`: a question about a goal,
  * a routine, upkeep in a repository). A workspace with no goals yet gets none: nothing to point at.
- * `skip` names goals that are not the user's own (the Quick tasks catch-all).
+ * `skip` names goals to leave out.
  */
 export function saySuggestions(goals: readonly SuggestionGoal[], projects: readonly SayProject[], skip: readonly string[] = []): string[] {
   const live = goals.filter((goal) => goal.status !== 'done' && !skip.includes(goal.title))
@@ -67,14 +67,6 @@ export function saySuggestions(goals: readonly SuggestionGoal[], projects: reado
   if (repo) out.push(`Keep dependencies up to date in ${repo.name} every night`)
   return out.slice(0, 4)
 }
-
-/** The intervals a routine's Adjust offers; a manager job runs on an interval, not a clock time. */
-export const INTERVALS: readonly { minutes: number; label: string }[] = [
-  { minutes: 60, label: 'Every hour' },
-  { minutes: 240, label: 'Every 4 hours' },
-  { minutes: 1440, label: 'Every day' },
-  { minutes: 10_080, label: 'Every week' },
-]
 
 const ROUTINE = /\b(every|each|nightly|daily|weekly|hourly|weekdays?)\b/
 const EVENT = /^(when|whenever)\b/

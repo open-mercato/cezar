@@ -12,6 +12,8 @@ export type When =
   | { k: 'every'; minutes: number }
   | { k: 'daily' | 'weekdays'; at: string }
   | { k: 'weekly'; day: number; at: string }
+  /** Any schedule list from the Builder (spec 2026-12-15-cron-schedules), with its pinned zone. */
+  | { k: 'schedule'; schedules: AutomationSchedule[]; timeZone?: string }
 
 /** Manager jobs run every N minutes; automations every 1–12 hours (`automationScheduleSchema.every`). */
 export const ASK_EVERY = [15, 30, 60, 120, 240, 360, 720, 1440]
@@ -31,9 +33,16 @@ export function askEvery(minutes: number): number {
 }
 
 export function scheduleOf(when: When): AutomationSchedule {
+  if (when.k === 'schedule') return when.schedules[0] ?? { type: 'daily', hour: 9, minute: 0 }
   if (when.k === 'every') return { type: 'hours', every: (taskEvery(when.minutes) / 60) as AutomationSchedule['every'] }
   const [hour = 9, minute = 0] = when.at.split(':').map(Number)
   return when.k === 'weekly' ? { type: 'weekly', day: when.day, hour, minute } : { type: when.k, hour, minute }
+}
+
+/** The schedules a "when" stores, and its pinned zone: what the Builder edits. */
+export function schedulesOf(when: When): { schedules: AutomationSchedule[]; timeZone?: string } {
+  if (when.k === 'schedule') return { schedules: when.schedules, ...(when.timeZone ? { timeZone: when.timeZone } : {}) }
+  return { schedules: [scheduleOf(when)] }
 }
 
 const pad = (n: number | undefined, fallback: number) => String(n ?? fallback).padStart(2, '0')
@@ -98,7 +107,7 @@ export function achievedLine(routine: Routine, now = Date.now()): string {
 // ---- the Runs log: what happened, not every idle tick ------------------------------------------
 
 /** A check that started nothing: nothing to do, skipped, or an item already handled. */
-export const isQuiet = (run: RoutineRun): boolean => run.state === 'nothing'
+export const isQuiet = (run: RoutineRun): boolean => run.state === 'nothing' && !run.retryReceiptId
 
 /** The runs with an already-handled item listed once, at its newest read (older servers logged one per tick). */
 export function distinctRuns(runs: readonly RoutineRun[]): RoutineRun[] {
@@ -161,18 +170,74 @@ export interface Overlap {
   goalId: string | null
 }
 
-const lastFinished = (routine: Routine): RoutineRun | undefined => routine.runs.find((run) => run.state !== 'queued' && run.state !== 'running')
+/** A waiting run whose task a card puts in front of the user; any other waiting run is its manager's. */
+export const needsYou = (run: Pick<RoutineRun, 'state' | 'waitingOn'>): boolean => run.state === 'waiting' && run.waitingOn === 'you'
+
+/** A waiting run's words: who has it now. */
+export const waitingWords = (run: Pick<RoutineRun, 'state' | 'waitingOn'>): string => (needsYou(run) ? 'Needs you' : 'With manager')
+
+const lastFinished = (routine: Pick<Routine, 'runs'>): RoutineRun | undefined => routine.runs.find((run) => run.state !== 'queued' && run.state !== 'running')
+
+/** The server's script-change pause row (`pauseForChange`); once the routine is on again, it was approved. */
+const SCRIPT_PAUSE_RE = /^Paused: .+ (?:changed|is gone) since this automation was enabled\./
+
+/**
+ * A script-change pause the user has answered: the routine is on again (enabling approved the
+ * script) or a newer run followed. Its row stays in the log, drawn as resolved, not failed.
+ */
+export function answeredPause(routine: Pick<Routine, 'on' | 'runs'> | undefined, run: RoutineRun): boolean {
+  if (!routine || run.state !== 'failed' || !SCRIPT_PAUSE_RE.test(run.why ?? run.text)) return false
+  return !!routine.on || (routine.runs?.findIndex((other) => other.id === run.id) ?? -1) > 0
+}
+
+/** An answered pause's line, in place of the server's "review it and enable it again". */
+export const answeredPauseText = (run: RoutineRun): string =>
+  / is gone since /.test(run.why ?? run.text) ? 'Paused: script missing · fixed, resumed' : 'Paused: script changed · approved, resumed'
+
+/** The last finished run failed, and nothing since has answered it: no newer run, no approval of a paused script. */
+export function openFailure(routine: Pick<Routine, 'runs' | 'on'>): RoutineRun | undefined {
+  const last = lastFinished(routine)
+  if (last?.state !== 'failed' || routine.runs[0] !== last) return undefined
+  return answeredPause(routine, last) ? undefined : last
+}
 
 export function attentionOf(routine: Routine, overlaps: readonly Overlap[], now = Date.now()): Attention | null {
   if (routine.pending) return { tone: 'ask', short: 'Waiting for your yes', text: 'Off until you turn it on.', fix: { label: 'Turn on', action: 'turn-on' } }
+  const conv = routine.conversion
+  if (conv?.status === 'proposal' && conv.proposalChoice !== 'keep') {
+    return {
+      tone: 'ask',
+      short: conv.pctSaved ? `Optimization ready · ~${conv.pctSaved} % fewer tokens` : 'Optimization ready',
+      text: 'An optimization is ready to review in Cost.',
+    }
+  }
+  if (conv?.status === 'waitfile') {
+    return {
+      tone: 'warn',
+      short: 'Waiting for script file',
+      text: `Waiting for ${conv.scriptFile ?? 'the script file'} to land on main.`,
+    }
+  }
+  if (conv && (conv.consecutiveScriptFailures ?? 0) >= 3) {
+    return {
+      tone: 'bad',
+      short: 'Script failing',
+      text: `The script failed ${conv.consecutiveScriptFailures} rounds in a row.`,
+    }
+  }
   if (!routine.on) return null
   const running = routine.runs.find((run) => run.state === 'running')
   if (running && now - Date.parse(running.at) > STUCK_MS) {
     const hours = Math.floor((now - Date.parse(running.at)) / 3_600_000)
     return { tone: 'bad', short: `Running for ${hours} hours`, text: `This run started ${hours} hours ago. It may be stuck.`, ...(running.dest.to ? { fix: { label: 'Open its task', action: 'open-task' as const } } : {}) }
   }
-  const last = lastFinished(routine)
-  if (last?.state === 'failed') {
+  // With its manager it needs nothing from the user; only a card put to them does.
+  const parked = lastFinished(routine)
+  if (parked && needsYou(parked)) {
+    return { tone: 'ask', short: 'Needs you', text: 'A question from its task is waiting for your answer.', ...(parked.dest.to ? { fix: { label: 'Open its task', action: 'open-task' as const } } : {}) }
+  }
+  const last = openFailure(routine)
+  if (last) {
     return { tone: 'bad', short: 'Last run failed', text: last.why ?? 'The last run failed.', fix: routine.canRunNow ? { label: 'Run it again', action: 'run-now' } : last.dest.to ? { label: 'Open its task', action: 'open-task' } : undefined }
   }
   const week = weekOf(routine, now)
@@ -201,7 +266,7 @@ export function rowActions(routine: Routine, phone: boolean): RowActions | null 
   if (routine.pending) return null
   const last = lastFinished(routine)
   if (!last) return null
-  const failed = last.state === 'failed'
+  const failed = last.state === 'failed' && !answeredPause(routine, last)
   if (!failed && phone) return null
   const inFlight = routine.runs.some((run) => run.state === 'running' || run.state === 'queued')
   const rerun = routine.canRunNow && !inFlight
@@ -264,6 +329,8 @@ export function findOverlaps(routines: readonly Routine[], keptApart: ReadonlySe
 
 function overlapKey(routine: Routine): string | null {
   if (routine.what.kind === 'ask') return `ask|${routine.what.prompt.trim().toLowerCase()}`
+  // The workflow and prompt alone do not describe the work a script does.
+  if (routine.what.prepareMode) return null
   const prompt = routine.what.workflow === 'quick-task' ? `|${routine.what.prompt.trim().toLowerCase()}` : ''
   if (routine.triggerKind === 'github-event' || routine.triggerKind === 'tracker-event') return `${routine.triggerKind}|${routine.raw.split(', ').sort().join(',')}|${routine.what.workflow}${prompt}`
   return `timer|${routine.what.workflow}${prompt}`
@@ -308,7 +375,8 @@ export function subscribeKeptApart(listener: () => void): () => void {
 export interface RoutineGroup {
   key: string
   title: string
-  kind: 'goal' | 'workspace' | 'project'
+  /** `unlinked`: project routines in no goal, once the workspace has goals (spec 2026-12-16 § 3). */
+  kind: 'goal' | 'workspace' | 'project' | 'unlinked'
   goalId: string | null
   routines: Routine[]
 }
@@ -328,12 +396,14 @@ export function groupRoutines(routines: readonly Routine[], goals: ReadonlyArray
   for (const routine of routines) {
     const goal = routine.goalId ? goals.find((candidate) => candidate.id === routine.goalId) : undefined
     if (goal) add(`goal:${goal.id}`, () => ({ key: `goal:${goal.id}`, title: goal.title, kind: 'goal', goalId: goal.id }), routine)
-    else if (routine.source.kind === 'automation') {
+    else if (routine.source.kind === 'automation' && goals.some((candidate) => !candidate.done)) {
+      add('unlinked', () => ({ key: 'unlinked', title: 'Not in a goal yet', kind: 'unlinked', goalId: null }), routine)
+    } else if (routine.source.kind === 'automation') {
       const { projectId, projectName } = routine.source
       add(`project:${projectId}`, () => ({ key: `project:${projectId}`, title: `${projectName}`, kind: 'project', goalId: null }), routine)
     } else add('workspace', () => ({ key: 'workspace', title: 'The workspace itself', kind: 'workspace', goalId: null }), routine)
   }
-  const order = (group: RoutineGroup) => (group.kind === 'goal' ? goals.findIndex((goal) => goal.id === group.goalId) : group.kind === 'project' ? 1000 : 2000)
+  const order = (group: RoutineGroup) => (group.kind === 'goal' ? goals.findIndex((goal) => goal.id === group.goalId) : group.kind === 'unlinked' ? 900 : group.kind === 'project' ? 1000 : 2000)
   return [...groups.values()].sort((a, b) => order(a) - order(b) || a.title.localeCompare(b.title))
 }
 

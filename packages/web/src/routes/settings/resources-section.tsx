@@ -13,6 +13,7 @@ import { Switch } from '@/components/ui/switch'
 import { toast } from '@/components/ui/toaster'
 import { LoadingState, SettingsSkeleton } from '@/components/loading-state'
 import { CardNote, FormRow, SettingsCard, useSavedFlash } from './form-row'
+import { TASK_FINISH_DESCRIPTION, TASK_FINISH_OPTIONS } from './task-finish'
 
 /**
  * Settings → Behaviour → Limits, Monitoring and New task defaults: how hard the MACHINE works.
@@ -114,6 +115,8 @@ function ResourcesForm({ config }: { config: WorkspaceConfigResponse }) {
   // Shipped ON: a server that predates the key answers without it, and reading that as "off"
   // would silently disable the feature on the one client that cannot tell the difference.
   const autoResume = config.resources.autoResumeOnUsageLimit ?? true
+  // Shipped ON, like auto-resume: a server predating the key answers without it.
+  const autoReclaim = config.resources.autoReclaimOnLowDisk ?? true
   const composerDefaults = config.composerDefaults ?? {
     autonomous: null,
     worktree: null,
@@ -125,6 +128,8 @@ function ResourcesForm({ config }: { config: WorkspaceConfigResponse }) {
   const triState = (value: boolean | null) => (value === null ? 'inherit' : value ? 'on' : 'off')
   const idleDaysDefault = config.resources.worktreeIdleDaysDefault ?? IDLE_DAYS_DEFAULT
   const archivedDeleteDaysDefault = config.resources.archivedTaskDeleteDaysDefault ?? ARCHIVED_DELETE_DAYS_DEFAULT
+  // A server predating the key answers without it: `stop` is what it does.
+  const taskFinishDefault = config.resources.taskFinishDefault ?? 'stop'
   const removeGraceHours = config.resources.worktreeRemoveGraceHours ?? REMOVE_GRACE_HOURS_DEFAULT
   const diskGuard = config.resources.diskGuard ?? DISK_GUARD_DEFAULTS
   const runsKept = config.resources.runsKept ?? RUNS_KEPT_DEFAULT
@@ -402,6 +407,21 @@ function ResourcesForm({ config }: { config: WorkspaceConfigResponse }) {
           />
           <span className="text-label text-muted-foreground">GB</span>
         </FormRow>
+        <FormRow
+          id="auto-reclaim"
+          saved={savedFor('autoReclaimOnLowDisk')}
+          htmlFor="resources-auto-reclaim"
+          label="Reclaim automatically when the disk runs low"
+          description="Before a task would be refused for a nearly full disk, cezar removes finished tasks' worktrees, oldest first, until there is room again. While the minimum-free-space trigger above is on, the guard also keeps 4 GB above the refusal floor. Running, queued and waiting tasks, pinned tasks and trees with uncommitted or unpushed work are never touched. A task stopped for low disk is retried once there is room, at most twice. Off: tasks are refused as before and nothing is retried; the guard still reclaims at the thresholds above."
+        >
+          <Switch
+            id="resources-auto-reclaim"
+            data-slot="resources-auto-reclaim"
+            checked={autoReclaim}
+            disabled={save.isPending}
+            onCheckedChange={(on) => save.mutate({ resources: { autoReclaimOnLowDisk: on } })}
+          />
+        </FormRow>
         <CardNote>
           Reclaiming removes only the directory: the branch stays, and Continue on the task restores
           it. A worktree with uncommitted changes is never reclaimed. Archiving a task frees its
@@ -478,6 +498,26 @@ function ResourcesForm({ config }: { config: WorkspaceConfigResponse }) {
             disabled={save.isPending}
             onChange={(value) => saveComposerDefault('worktree', value)}
           />
+        </FormRow>
+        <FormRow
+          saved={savedFor('taskFinishDefault')}
+          label="When a task finishes"
+          description={`${TASK_FINISH_DESCRIPTION} Projects that set their own value in Project settings → Tasks keep it.`}
+        >
+          <Select
+            value={taskFinishDefault}
+            disabled={save.isPending}
+            onValueChange={(value) => save.mutate({ resources: { taskFinishDefault: value as typeof taskFinishDefault } })}
+          >
+            <SelectTrigger size="sm" aria-label="When a task finishes" data-slot="resources-task-finish" data-value={taskFinishDefault} className="w-44">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent position="popper">
+              {TASK_FINISH_OPTIONS.map((option) => (
+                <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         </FormRow>
         <CardNote>Set stable composer defaults across projects; a project's own Agents settings can still differ.</CardNote>
       </SettingsCard>

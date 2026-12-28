@@ -99,7 +99,7 @@ const projects = [{ id: 'p1', name: 'storefront' }, { id: 'p2', name: 'orders-ap
 describe('saySuggestions', () => {
   it('suggests nothing for a workspace with no goals yet', () => {
     expect(saySuggestions([], projects)).toEqual([])
-    expect(saySuggestions([goal({ title: 'Quick tasks', kind: 'ongoing' })], projects, ['Quick tasks'])).toEqual([])
+    expect(saySuggestions([goal({ title: 'Small fixes', kind: 'ongoing' })], projects, ['Small fixes'])).toEqual([])
     expect(saySuggestions([goal({ status: 'done' })], projects)).toEqual([])
   })
 

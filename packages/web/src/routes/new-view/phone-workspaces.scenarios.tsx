@@ -1,4 +1,4 @@
-import type { GoalListResponse, GoalSummary, HealthResponse, ManagerSummary } from '@open-mercato/cezar-api-client'
+import type { GoalListResponse, GoalSummary, GoalTaskEntry, HealthResponse, ManagerSummary } from '@open-mercato/cezar-api-client'
 import { z } from 'zod'
 
 import { goalQueryKeys } from '@/api/goals'
@@ -19,8 +19,8 @@ const dataSchema = z.object({
     name: z.string(),
     avatar: z.number().int().min(0).max(63),
     goals: z.number().int().nonnegative(),
-    /** Open checklist items across its goals. */
-    open: z.number().int().nonnegative(),
+    /** Branches across its goals that need you. */
+    needYou: z.number().int().nonnegative(),
     running: z.number().int().nonnegative(),
     closed: z.boolean(),
   })),
@@ -30,13 +30,13 @@ const dataSchema = z.object({
 type Data = z.infer<typeof dataSchema>
 type Row = Data['workspaces'][number]
 
-const row = (name: string, avatar: number, extra: Partial<Row> = {}): Row => ({ name, avatar, goals: 2, open: 0, running: 0, closed: false, ...extra })
+const row = (name: string, avatar: number, extra: Partial<Row> = {}): Row => ({ name, avatar, goals: 2, needYou: 0, running: 0, closed: false, ...extra })
 
 const base: Data = {
   loading: false,
   workspaces: [
-    row('Widget storefront', 7, { goals: 3, open: 4, running: 2 }),
-    row('Billing service', 21, { goals: 1, open: 1 }),
+    row('Widget storefront', 7, { goals: 3, needYou: 2, running: 2 }),
+    row('Billing service', 21, { goals: 1, needYou: 1 }),
     row('Docs site', 40, { goals: 2 }),
     row('Legacy importer', 12, { goals: 0, closed: true }),
   ],
@@ -62,9 +62,13 @@ function goals(r: Row, i: number): GoalListResponse {
   return {
     goals: Array.from({ length: r.goals }, (_, n) => ({
       id: `goal-${n}`, managerId: idOf(i), title: `Goal ${n + 1}`, kind: 'once', status: 'active', taskRefs: [], routineRefs: [], createdAt: ago(9000), updatedAt: ago(60),
-      checklist: { mine: n === 0 ? Array.from({ length: r.open }, (_, k) => ({ id: `item-${k}`, title: `Step ${k + 1}`, done: false })) : [] },
       taskCount: n === 0 ? r.running : 0, activeTaskCount: n === 0 ? r.running : 0, waitingTaskCount: 0, routineCount: 0, memoryCount: 0, effectiveMergeProposals: 'off',
     })) as unknown as GoalSummary[],
+    // The first goal's branches waiting on you: "N need you".
+    checklistTasks: r.goals > 0 ? { 'goal-0': Array.from({ length: r.needYou }, (_, k): GoalTaskEntry => ({
+      projectId: 'design-project', runId: `run-${k}`, linkedAt: ago(120), title: `Branch ${k + 1}`, status: 'review', taskState: 'waiting_on_you',
+      workflow: 'quick-task', branch: `cez/design-${k}`, hasBranchChanges: true, lastActivityAt: ago(30 + k), createdAt: ago(120),
+    })) } : {},
   }
 }
 
@@ -95,8 +99,8 @@ export default defineScenarios<Data>({
     },
   },
   scenarios: [
-    { id: 'workspaces', label: 'Workspaces · goals, open items, running', group: 'Workspaces', data: base },
-    { id: 'long-names', label: 'Long names truncate', group: 'Workspaces', data: { ...base, workspaces: [row('Widget storefront and the partner integrations platform', 7, { goals: 12, open: 31, running: 4 }), ...base.workspaces.slice(1)] } },
+    { id: 'workspaces', label: 'Workspaces · goals, need you, running', group: 'Workspaces', data: base },
+    { id: 'long-names', label: 'Long names truncate', group: 'Workspaces', data: { ...base, workspaces: [row('Widget storefront and the partner integrations platform', 7, { goals: 12, needYou: 5, running: 4 }), ...base.workspaces.slice(1)] } },
     { id: 'one-workspace', label: 'Only one workspace', group: 'Workspaces', data: { ...base, workspaces: [row('Widget storefront', 7, { goals: 1 })] } },
     { id: 'no-workspaces', label: 'No workspaces yet', group: 'Empty', data: { ...base, workspaces: [] } },
   ],

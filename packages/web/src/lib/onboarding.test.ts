@@ -55,6 +55,10 @@ describe('first-run onboarding state (spec 2026-10-26-first-run-onboarding)', ()
     expect(pendingSetupSteps({ worktreeSetupConfigured: false, forge: null }).map((s) => s.id)).toEqual(['worktrees'])
   })
 
+  it('does not ask a GitLab project to connect GitHub', () => {
+    expect(pendingSetupSteps({ worktreeSetupConfigured: false, forge: { kind: 'gitlab', available: false } }).map((s) => s.id)).toEqual(['worktrees'])
+  })
+
   it('announces Design Mode only where it works, and never again once closed', () => {
     expect(currentAnnouncement({ dismissed: [], designMode: true })?.id).toBe('design-mode-2026-10')
     expect(currentAnnouncement({ dismissed: [], designMode: false })).toBeNull()

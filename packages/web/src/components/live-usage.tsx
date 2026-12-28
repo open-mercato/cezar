@@ -17,7 +17,7 @@ export interface LiveUsagePart {
   title?: string
 }
 
-const TONE_CLASS: Record<LiveUsageTone, string> = {
+export const LIVE_USAGE_TONE_CLASS: Record<LiveUsageTone, string> = {
   neutral: 'text-foreground',
   success: 'text-success',
   warning: 'text-warning',
@@ -25,7 +25,7 @@ const TONE_CLASS: Record<LiveUsageTone, string> = {
 }
 
 /** Green below half used, amber from half, red from 80%. */
-function toneFor(usedFraction: number): LiveUsageTone {
+export function liveUsageTone(usedFraction: number): LiveUsageTone {
   if (usedFraction >= 0.8) return 'danger'
   if (usedFraction >= 0.5) return 'warning'
   return 'success'
@@ -65,14 +65,14 @@ export function liveUsageParts(usage: RunLiveUsage | undefined, now = Date.now()
     const label = WINDOW_LABELS[limit.window] ?? limit.window.replace(/_/g, ' ')
     parts.push({
       text: `${label} ${Math.round((1 - limit.utilization) * 100)}% left ${timeLeft(resetsIn)}`,
-      tone: toneFor(limit.utilization),
+      tone: liveUsageTone(limit.utilization),
     })
   }
   if (usage.contextTokens !== undefined) {
     const fill = usage.contextWindow ? usage.contextTokens / usage.contextWindow : undefined
     parts.push({
       text: `CTX ${compactTokens(usage.contextTokens)}${fill === undefined ? '' : ` ${Math.round(fill * 100)}%`}`,
-      tone: toneFor(fill ?? 0),
+      tone: liveUsageTone(fill ?? 0),
     })
   }
   return parts
@@ -103,7 +103,7 @@ export function LiveUsage({
             data-tone={part.tone}
             data-stale={stale && part !== account ? '' : undefined}
             title={part !== account && stale ? `as of ${new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : part.title}
-            className={cn(TONE_CLASS[part.tone], part !== account && stale && 'opacity-50')}
+            className={cn(LIVE_USAGE_TONE_CLASS[part.tone], part !== account && stale && 'opacity-50')}
           >
             {part.text}
           </span>

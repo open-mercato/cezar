@@ -22,6 +22,10 @@ import { orderSkills } from '@/lib/skills'
 import { ThemeProvider } from '@/components/theme-provider'
 import { THEME_STORAGE_KEY, type Theme } from '@/lib/theme'
 
+/** A sign-in park: the wait that still needs the user (a turn-end park is off, `isOffPark`). */
+const SIGN_IN = { kind: 'auth' as const, provider: 'claude' as const, profileId: 'main', at: '2026-07-14T05:00:00.000Z' }
+
+
 afterEach(cleanup)
 
 const fetchMock = vi.fn<typeof fetch>()
@@ -522,7 +526,7 @@ describe('Tasks group', () => {
       projects: [project({ id: 'cezar' })],
       runs: [
         run({ id: 'r-old', title: 'Old fix', status: 'done', createdAt: '2026-07-13T10:00:00Z' }),
-        run({ id: 'r-new', title: 'Fix the flaky test', status: 'waiting', createdAt: '2026-07-14T10:00:00Z' }),
+        run({ id: 'r-new', title: 'Fix the flaky test', status: 'waiting', parked: SIGN_IN, createdAt: '2026-07-14T10:00:00Z' }),
       ],
     })
     openWith({ metaKey: true })
@@ -530,8 +534,8 @@ describe('Tasks group', () => {
 
     const tasks = [...document.querySelectorAll('[data-slot="palette-task"]')]
     expect(tasks.map((task) => task.getAttribute('data-run-id'))).toEqual(['r-new', 'r-old'])
-    // The dot is deriveAttention's, not a re-derivation: waiting → info, done → success.
-    expect(tasks[0]?.querySelector('[data-slot="status-dot"]')?.getAttribute('data-tone')).toBe('info')
+    // The dot is deriveAttention's, not a re-derivation: a sign-in park → pending, done → success.
+    expect(tasks[0]?.querySelector('[data-slot="status-dot"]')?.getAttribute('data-tone')).toBe('pending')
     expect(tasks[1]?.querySelector('[data-slot="status-dot"]')?.getAttribute('data-tone')).toBe('success')
 
     fireEvent.click(tasks[0] as HTMLElement)

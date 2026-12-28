@@ -1,11 +1,10 @@
 import { useMemo } from 'react'
 
-import { useAttention } from '@/api/attention'
+import { useForYouList } from '@/api/for-you'
 import { usePendingDismissals } from '@/api/questions'
 
-import { forYouRows, type ForYouRows } from './for-you-model'
-import { useForYouState } from './for-you-store'
-import type { WorkspaceIndex } from './workspace-index'
+import { forYouQueue, type ForYouQueue } from './for-you-queue'
+import { actedToday, briefingSince, useForYouState } from './for-you-store'
 
 /** Questions being closed (an undo toast is up): their rows stay out until the close lands or fails. */
 export function usePendingQuestionKeys(): ReadonlySet<string> {
@@ -13,16 +12,30 @@ export function usePendingQuestionKeys(): ReadonlySet<string> {
   return useMemo(() => new Set(pending.filter((entry) => !entry.error).map((entry) => entry.key)), [pending])
 }
 
-/** For you's acting rows (item-a18b49): one memo for the page, the sidebar and the bar, so the badge is the rows. */
-export function useForYou(index: WorkspaceIndex): ForYouRows & { count: number; loading: boolean; error: Error | null } {
-  const attention = useAttention()
+/** For you's queue (spec 2026-12-18-for-you-next-up): one read for the page, the sidebar and the tab bar, so the badge is the queue. */
+export function useForYou(): ForYouQueue & {
+  count: number
+  data: ReturnType<typeof useForYouList>['data']
+  since: string
+  loading: boolean
+  error: Error | null
+  refetch: () => void
+} {
+  const state = useForYouState()
+  const since = briefingSince(state)
+  const list = useForYouList(since)
   const pendingQuestions = usePendingQuestionKeys()
-  const { verdicts } = useForYouState()
-  const rows = useMemo(() => forYouRows(index, attention.data, pendingQuestions, verdicts), [index, attention.data, pendingQuestions, verdicts])
+  const queue = useMemo(
+    () => forYouQueue(list.data?.items ?? [], state, pendingQuestions, actedToday(state).length),
+    [list.data, state, pendingQuestions],
+  )
   return {
-    ...rows,
-    count: rows.decide.length + rows.tryIt.length,
-    loading: index.loading || (attention.isPending && !attention.isError),
-    error: attention.isError && !attention.data ? (attention.error as Error) : null,
+    ...queue,
+    count: queue.items.length,
+    data: list.data,
+    since,
+    loading: list.isPending && !list.isError,
+    error: list.isError && !list.data ? (list.error as Error) : null,
+    refetch: () => { void list.refetch() },
   }
 }

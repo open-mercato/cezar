@@ -7,7 +7,6 @@ import {
   NEW_VIEW_WORKSPACES,
   newViewHomeTarget,
   phoneGoalContext,
-  phoneGoalTodoPath,
   phonePlaceTab,
   phoneStackBack,
   phoneStackLabel,
@@ -49,7 +48,7 @@ describe('currentTab', () => {
     ['/w/now', 'todos'],
     ['/w/tasks', 'tasks'],
     ['/w/tasks/p1/run', 'tasks'],
-    ['/ws/m1/goals/g1/todo', 'tasks'],
+    ['/ws/m1/goals/g1/todo', 'workspaces'],
     ['/w/workspaces', 'workspaces'],
     ['/w', null],
     ['/ws/m1/chat', 'workspaces'],
@@ -98,12 +97,10 @@ describe('per-tab back stacks', () => {
     expect(phoneStackBack(state)).toBe(NEW_VIEW_WORKSPACES)
   })
 
-  it('gives the Tasks tab the goal’s Checklist stack inside a goal, and a fresh one for another goal', () => {
-    let state = walk([['/ws/m1/goals/g1'], [phoneGoalTodoPath('m1', 'g1'), 'tab'], ['/w/tasks']])
-    expect(state.stacks.goalTodo).toEqual(['/ws/m1/goals/g1/todo', '/w/tasks'])
-    expect(state.stacks.tasks).toEqual([])
-    state = walk([['/ws/m1/goals/g2']], state)
-    expect(phoneTabHref('tasks', state, '/ws/m1/goals/g2')).toBe('/ws/m1/goals/g2/todo')
+  it('keeps the Tasks tab’s own stack inside a goal (the goal’s branches are a sheet, not a stack)', () => {
+    const state = walk([['/ws/m1/goals/g1'], ['/w/tasks', 'tab'], ['/w/tasks/p1/r1']])
+    expect(state.stacks.tasks).toEqual(['/w/tasks', '/w/tasks/p1/r1'])
+    expect(phoneTabHref('tasks', walk([['/ws/m1/goals/g2']], state), '/ws/m1/goals/g2')).toBe('/w/tasks/p1/r1')
   })
 
   it('a tab’s root has nothing to go back to', () => {
@@ -157,7 +154,6 @@ describe('phoneStackLabel', () => {
   it.each([
     ['/w/for-you', 'For you'],
     ['/w/tasks', 'Tasks'],
-    ['/ws/m1/goals/g1/todo', 'Checklist'],
     [NEW_VIEW_WORKSPACES, 'Workspaces'],
     ['/ws/m1/goals', 'cezar'],
     ['/ws/m1/chat', 'cezar'],
@@ -175,5 +171,19 @@ describe('phonePlaceTab', () => {
   it('sends a task with no goal to its workspace goals list, a goal task to its goal', () => {
     expect(phonePlaceTab(emptyPhoneTabs(), '/w/tasks/p1/r1', names, () => ({ workspaceId: 'm1' }))).toEqual({ href: '/ws/m1/goals', label: 'cezar' })
     expect(phonePlaceTab(emptyPhoneTabs(), '/w/tasks/p1/r1', names, () => ({ workspaceId: 'm1', goalId: 'g1' }))).toEqual({ href: '/ws/m1/goals/g1', label: 'New view on phones' })
+  })
+})
+
+describe('For you\'s workspace stack', () => {
+  it('reopens on the stack, never on the workspace last opened, from another tab or its own', () => {
+    let state = walk([['/w/for-you', 'tab'], ['/w/for-you?workspace=m1'], ['/ws/m1/goals/g1', 'push']])
+    expect(phoneTabHref('todos', state, '/ws/m1/goals/g1')).toBe('/w/for-you')
+    state = walk([['/w/for-you', 'tab'], ['/w/for-you?workspace=m1']])
+    expect(phoneTabHref('todos', state, '/w/for-you?workspace=m1')).toBe('/w/for-you')
+  })
+
+  it('keeps the history page when For you is left from there', () => {
+    const state = walk([['/w/for-you', 'tab'], ['/w/for-you?workspace=m1'], ['/w/for-you/history'], ['/w/tasks', 'tab']])
+    expect(phoneTabHref('todos', state, '/w/tasks')).toBe('/w/for-you/history')
   })
 })

@@ -104,6 +104,27 @@ describe('question-nav: moving between open questions', () => {
     expect(label()).toBe('Belongs elsewhere? · 2 of 3')
   })
 
+  it('question-nav-keyboard: an empty review composer pages and a draft protects the current card', () => {
+    const review = (id: string, pr: number): Decision => ({
+      id, seq: pr, kind: 'assistant', at: '2026-12-01T10:00:00Z', turn: 'chat', streaming: false, text: '', commands: [],
+      ask: {
+        questions: [{ header: 'Publish', question: `Post review of #${pr}?`, options: [{ label: 'Post selected' }] }],
+        preview: { kind: 'review', body: 'Synthetic summary.', prUrl: `https://github.com/example/widgets/pull/${pr}` },
+      },
+    })
+    mount([review('review-a', 41), review('review-b', 42)])
+    const active = () => document.querySelector<HTMLElement>('[data-slot="goal-reply"]')?.dataset.decision
+    const reply = () => screen.getByRole('textbox', { name: /^Answer:/ })
+    fireEvent.keyDown(reply(), { key: 'ArrowRight' })
+    expect(active()).toBe('review-b')
+    fireEvent.keyDown(reply(), { key: 'ArrowLeft' })
+    expect(active()).toBe('review-a')
+    fireEvent.change(reply(), { target: { value: 'Adjust the examples' } })
+    fireEvent.keyDown(reply(), { key: 'ArrowRight' })
+    fireEvent.keyDown(document.body, { key: 'ArrowLeft' })
+    expect(active()).toBe('review-a')
+  })
+
   it('question-nav-swipe: a horizontal swipe moves, a vertical one does not', () => {
     mount()
     // Each question is its own line (keyed): find the one on screen for every swipe.

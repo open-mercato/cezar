@@ -1,8 +1,7 @@
 import { z } from 'zod';
-import { goalItemRemovalIdSchema, goalItemRemovalSchema } from './goal-item-removal.ts';
+import { queueWaitReasonSchema } from './deferred-start-state.ts';
 import {
   goalCompletionEvidenceSchema,
-  goalMessageAboutItemSchema,
   managerMemoryKeySchema,
   managerMessageSchema,
   type ManagerMessage,
@@ -11,6 +10,7 @@ import {
   workspaceAutonomySchema,
   workspaceNotifyModeSchema,
 } from './managers.ts';
+import { forYouActionContextSchema } from './for-you-history.ts';
 import { githubReviewPrRef, referenceStatusSchema } from './github.ts';
 import { goalAttentionSchema } from './goal-attention.ts';
 import { questionPreviewSchema, taskReviewPublicationSchema } from './questions.ts';
@@ -39,6 +39,9 @@ export type GoalMergeProposalsSetting = z.infer<typeof goalMergeProposalsSetting
 export const goalAutonomySettingSchema = z.union([z.literal('inherit'), workspaceAutonomySchema]);
 export type GoalAutonomySetting = z.infer<typeof goalAutonomySettingSchema>;
 
+export const goalMergeWaitForChecksSettingSchema = z.enum(['inherit', 'on', 'off']);
+export type GoalMergeWaitForChecksSetting = z.infer<typeof goalMergeWaitForChecksSettingSchema>;
+
 export const goalNotifyModeSettingSchema = z.union([z.literal('inherit'), workspaceNotifyModeSchema]);
 export type GoalNotifyModeSetting = z.infer<typeof goalNotifyModeSettingSchema>;
 
@@ -51,10 +54,78 @@ export const goalSettingsSchema = z.object({
   mergeProposals: goalMergeProposalsSettingSchema.optional(),
   /** Overrides the workspace's `mergeWithoutReview` for this goal's merges. Absent = inherit. */
   mergeWithoutReview: z.boolean().optional(),
+  /** Overrides the workspace's `mergeWaitForChecks` for this goal's merges. Absent = `inherit`. */
+  mergeWaitForChecks: goalMergeWaitForChecksSettingSchema.optional(),
   autonomy: goalAutonomySettingSchema.optional(),
   notifyMode: goalNotifyModeSettingSchema.optional(),
 });
 export type GoalSettings = z.infer<typeof goalSettingsSchema>;
+
+/** "Ready to try" (item-a18b49, spec 2026-12-10-for-you): a manager points the user at the exact place to check. */
+export const goalTryItSchema = z.object({
+  /** An in-app path (`/ws/…`, `/w/…`) or an http(s) URL: the one button opens it. */
+  target: z.string().trim().min(1).max(500),
+  /** The button's words, e.g. "Open the workspace home". */
+  label: z.string().trim().min(1).max(80).optional(),
+  /** One line on what to look at. */
+  note: z.string().trim().min(1).max(300).optional(),
+  at: z.string(),
+});
+export type GoalTryIt = z.infer<typeof goalTryItSchema>;
+
+/** A Try it target: an in-app path (`/…`, never protocol-relative `//host`) or an http(s) URL. */
+export function isGoalTryItTarget(target: string): boolean {
+  // No `URL` here: the contract is lib-only, bundled into the browser and the service alike.
+  if (/\s/.test(target)) return false;
+  if (target.startsWith('/')) return !/^\/[/\\]/.test(target);
+  return /^https?:\/\/[^/?#\\]+/i.test(target);
+}
+
+/** What the manager sends; the server stamps `at`. */
+export const goalTryItInputSchema = goalTryItSchema.omit({ at: true }).refine(
+  (input) => isGoalTryItTarget(input.target),
+  { message: 'target must be an in-app path starting with / or an http(s) URL', path: ['target'] },
+);
+export type GoalTryItInput = z.infer<typeof goalTryItInputSchema>;
+
+/** The user's answer to a Try it row. The manager reads it and confirms with the user. */
+export const goalTryVerdictSchema = z.object({
+  verdict: z.enum(['good', 'not-yet']),
+  note: z.string().trim().min(1).max(1000).optional(),
+  at: z.string(),
+});
+export type GoalTryVerdict = z.infer<typeof goalTryVerdictSchema>;
+
+/**
+ * "Preview ready" (spec 2026-12-18-for-you-next-up): the manager rebuilt a preview the user should
+ * Restart. For you shows a Restart preview row; Restart asks the manager to do it, and its Try it
+ * (`cez manager goal task try`) replaces this.
+ */
+export const goalPreviewReadySchema = z.object({
+  /** What was rebuilt, e.g. "Preview with the dark mode toggle". */
+  label: z.string().trim().min(1).max(120).optional(),
+  /** One line on what to check after the restart. */
+  note: z.string().trim().min(1).max(300).optional(),
+  at: z.string(),
+  /** The user pressed Restart: the manager has it, and For you leaves it out until its Try it. */
+  restartRequestedAt: z.string().optional(),
+});
+export type GoalPreviewReady = z.infer<typeof goalPreviewReadySchema>;
+
+/** The user handed a branch's need back to the manager from For you; newer activity on the task asks again. */
+export const goalHandedBackSchema = z.object({
+  need: z.enum(['fix-checks', 'resolve-conflicts', 'create-pr', 'failed', 'waiting']),
+  at: z.string(),
+});
+export type GoalHandedBack = z.infer<typeof goalHandedBackSchema>;
+
+/** Pre-removal names, kept so old readers compile (spec 2026-12-17-goal-checklist-removal). */
+export const goalChecklistTryItSchema = goalTryItSchema;
+export type GoalChecklistTryIt = GoalTryIt;
+export const goalChecklistTryItInputSchema = goalTryItInputSchema;
+export type GoalChecklistTryItInput = GoalTryItInput;
+export const goalChecklistTryVerdictSchema = goalTryVerdictSchema;
+export type GoalChecklistTryVerdict = GoalTryVerdict;
 
 /** Link from an existing task (`projectId`/`runId`) to a goal. */
 export const goalTaskRefSchema = z.object({
@@ -63,6 +134,14 @@ export const goalTaskRefSchema = z.object({
   linkedAt: z.string(),
   /** Latest successful create or continuation from a manager job serving this goal. */
   job: z.object({ id: z.string().min(1).max(64), requestedAt: z.string() }).optional(),
+  /** The goal-chat user messages whose turn started this task (spec 2026-12-17-goal-checklist-removal, R1). */
+  fromMessageIds: z.array(z.string().min(1).max(200)).max(20).optional(),
+  /** Set by the manager: ready for the user to check (For you › Try it, R3). */
+  tryIt: goalTryItSchema.optional(),
+  /** The user's Looks good / Not yet on the current `tryIt`; a newer `tryIt` asks again. */
+  tryVerdict: goalTryVerdictSchema.optional(),
+  previewReady: goalPreviewReadySchema.optional(),
+  handedBack: goalHandedBackSchema.optional(),
 });
 export type GoalTaskRef = z.infer<typeof goalTaskRefSchema>;
 
@@ -79,23 +158,33 @@ export const goalRoutineRefSchema = z.discriminatedUnion('kind', [
     kind: z.literal('automation'),
     projectId: boundedId,
     automationId: boundedId,
+    /** A routine across projects: every project its tasks start in (spec 2026-12-16 § 2). */
+    projectIds: z.array(boundedId).max(20).optional(),
     pausedWithGoal: z.boolean().optional(),
     linkedAt: z.string(),
   }),
 ]);
 export type GoalRoutineRef = z.infer<typeof goalRoutineRefSchema>;
 
+/**
+ * A project automation that once served this goal and left it (deleted, moved to another project
+ * or another goal). Its runs up to `unlinkedAt` stay in the goal's thread: history is never hidden.
+ */
+export const goalPastRoutineRefSchema = z.object({
+  kind: z.literal('automation'),
+  projectId: boundedId,
+  automationId: boundedId,
+  /** Its name when it left, for the rows once the automation itself is gone. */
+  name: z.string().max(200).optional(),
+  linkedAt: z.string().optional(),
+  unlinkedAt: z.string(),
+});
+export type GoalPastRoutineRef = z.infer<typeof goalPastRoutineRefSchema>;
+export const GOAL_PAST_ROUTINE_REFS_MAX = 100;
+
 /** Stable composite routine id used across routine read model and unlink routes. */
 export function routineIdOf(ref: { kind: 'manager-job'; jobId: string } | { kind: 'automation'; projectId: string; automationId: string }): string {
   return ref.kind === 'manager-job' ? `job:${ref.jobId}` : `automation:${ref.projectId}:${ref.automationId}`;
-}
-
-/** Every workspace's pinned catch-all for small one-off requests (item-3ce5f2). */
-export const QUICK_TASKS_GOAL = { id: 'quick-tasks', title: 'Quick tasks', purpose: 'Small one-off tasks you asked for.' } as const;
-
-/** The pinned id, or a goal titled `Quick tasks` from before the id was pinned. */
-export function isQuickTasksGoal(goal: { id: string; title: string }): boolean {
-  return goal.id === QUICK_TASKS_GOAL.id || goal.title.trim() === QUICK_TASKS_GOAL.title;
 }
 
 export const goalChecklistGapSchema = z.object({
@@ -119,51 +208,14 @@ export type GoalChecklistFinalRole = z.infer<typeof goalChecklistFinalRoleSchema
 /** Who ticked an item. `landed` and `goal-pr` are automatic: work landed, or work waits in the goal PR. */
 export const goalChecklistDoneBySchema = z.enum(['user', 'manager', 'landed', 'goal-pr']);
 export type GoalChecklistDoneBy = z.infer<typeof goalChecklistDoneBySchema>;
-export function isAutomaticDoneBy(doneBy: GoalChecklistDoneBy | undefined): doneBy is 'landed' | 'goal-pr' {
-  return doneBy === 'landed' || doneBy === 'goal-pr';
-}
 
 /**
- * An item the user or the manager added. `task` and `fromMessageId` link the work that fixes it
+ * Read-only since the checklist was removed (spec 2026-12-17-goal-checklist-removal): old goals
+ * still parse, the carry-over reads it once, and nothing writes it. An item the user or the manager added. `task` and `fromMessageId` link the work that fixes it
  * and the goal-chat message that raised it; `doneBy: 'landed'` is the tick its task's landed work
  * gave it, `doneBy: 'goal-pr'` the tick for work pushed into the goal's still-open PR, and
  * `reopened` keeps an automatically ticked item open once the user unticks it.
  */
-/** "Ready to try" (item-a18b49, spec 2026-12-10-for-you): a manager points the user at the exact place to check. */
-export const goalChecklistTryItSchema = z.object({
-  /** An in-app path (`/ws/…`, `/w/…`) or an http(s) URL: the one button opens it. */
-  target: z.string().trim().min(1).max(500),
-  /** The button's words, e.g. "Open the workspace home". */
-  label: z.string().trim().min(1).max(80).optional(),
-  /** One line on what to look at. */
-  note: z.string().trim().min(1).max(300).optional(),
-  at: z.string(),
-});
-export type GoalChecklistTryIt = z.infer<typeof goalChecklistTryItSchema>;
-
-/** A Try it target: an in-app path (`/…`, never protocol-relative `//host`) or an http(s) URL. */
-export function isGoalTryItTarget(target: string): boolean {
-  // No `URL` here: the contract is lib-only, bundled into the browser and the service alike.
-  if (/\s/.test(target)) return false;
-  if (target.startsWith('/')) return !/^\/[/\\]/.test(target);
-  return /^https?:\/\/[^/?#\\]+/i.test(target);
-}
-
-/** What the manager sends; the server stamps `at`. */
-export const goalChecklistTryItInputSchema = goalChecklistTryItSchema.omit({ at: true }).refine(
-  (input) => isGoalTryItTarget(input.target),
-  { message: 'target must be an in-app path starting with / or an http(s) URL', path: ['target'] },
-);
-export type GoalChecklistTryItInput = z.infer<typeof goalChecklistTryItInputSchema>;
-
-/** The user's answer to a Try it row. Never ticks the item: the manager reads it and confirms with the user. */
-export const goalChecklistTryVerdictSchema = z.object({
-  verdict: z.enum(['good', 'not-yet']),
-  note: z.string().trim().min(1).max(1000).optional(),
-  at: z.string(),
-});
-export type GoalChecklistTryVerdict = z.infer<typeof goalChecklistTryVerdictSchema>;
-
 export const goalChecklistUserItemSchema = z.object({
   id: z.string().min(1).max(80),
   title: z.string().trim().min(1).max(200),
@@ -203,42 +255,13 @@ export const goalChecklistSchema = z.object({
   ticked: z.record(z.string().max(120), z.boolean()).optional(),
   /** Server-stamped ticks on derived rows. Legacy ticks can lack dates. */
   tickedAt: z.record(z.string().max(120), z.string()).optional(),
-  dismissed: z.record(goalItemRemovalIdSchema, z.boolean()).optional(),
+  dismissed: z.record(z.string().max(406), z.boolean()).optional(),
 });
 export type GoalChecklist = z.infer<typeof goalChecklistSchema>;
 
 // `task:` plus the two bounded project/run ids and their separator is the longest derived id.
 const goalChecklistRowIdSchema = z.string().min(1).max(406);
-export const GOAL_CHECKLIST_ORDER_MAX = 4096;
-const goalChecklistOrderSchema = z.array(goalChecklistRowIdSchema).max(GOAL_CHECKLIST_ORDER_MAX);
-
-const goalChecklistPlacementSchema = z.union([
-  z.strictObject({ before: goalChecklistRowIdSchema }),
-  z.strictObject({ after: goalChecklistRowIdSchema }),
-  z.strictObject({ top: z.literal(true) }),
-  z.strictObject({ position: z.number().int().min(1).max(GOAL_CHECKLIST_ORDER_MAX) }),
-]);
-export type GoalChecklistPlacement = z.infer<typeof goalChecklistPlacementSchema>;
-
-const moveGoalChecklistPlacementSchema = z.union([goalChecklistPlacementSchema, z.strictObject({ bottom: z.literal(true) })]);
-export type MoveGoalChecklistPlacement = z.infer<typeof moveGoalChecklistPlacementSchema>;
-
-/** `PATCH …/goals/:goalId/checklist-order`: submit open ranks or move one open row. */
-export const reorderGoalChecklistInputSchema = z.strictObject({
-  order: goalChecklistOrderSchema.min(2).refine((ids) => new Set(ids).size === ids.length, 'Duplicate checklist row id'),
-}).or(z.strictObject({
-  itemId: goalChecklistRowIdSchema,
-  placement: moveGoalChecklistPlacementSchema,
-}));
-export type ReorderGoalChecklistInput = z.infer<typeof reorderGoalChecklistInputSchema>;
-
-/** The goal manager's read-only list uses the stored item shape and identifies derived rows. */
-export const goalChecklistPriorityItemSchema = goalChecklistUserItemSchema.extend({
-  id: goalChecklistRowIdSchema,
-  title: z.string(),
-  kind: z.enum(['pr', 'task', 'gap']).optional(),
-});
-export type GoalChecklistPriorityItem = z.infer<typeof goalChecklistPriorityItemSchema>;
+const goalChecklistOrderSchema = z.array(goalChecklistRowIdSchema).max(4096);
 
 /** An approved handoff (#uc=handoff): the goal and task it started in another workspace. */
 export const goalHandoffSchema = z.object({
@@ -326,13 +349,20 @@ export const goalSchema = z.object({
   /** Project ids this goal scopes to; empty/absent inherits all projects connected to the workspace. */
   projects: z.array(boundedId).max(200).optional(),
   settings: goalSettingsSchema.optional(),
+  /** Read-only, never written (spec 2026-12-17-goal-checklist-removal): kept so a downgrade still shows it. */
   checklist: goalChecklistSchema.optional(),
-  /** Ranks checklist row ids independently of the rows and their completion state. */
+  /** Read-only, as `checklist`. */
   checklistOrder: goalChecklistOrderSchema.optional().catch(undefined),
-  /** One-time archive of generated checklist rows from before routine follow-up was explicit. */
+  /** Read-only, as `checklist`: generated routine rows from before routine follow-up was explicit. */
   routineChecklistHistory: z.object({ version: z.literal(1), items: z.array(goalRoutineItemSchema) }).optional().catch(undefined),
+  /** When the one-time checklist carry-over ran; `checklist` and friends are read-only after it. */
+  checklistCarriedAt: z.string().optional(),
+  /** When links the first carry-over added for non-goal tasks (children, other goals' tasks) were dropped. */
+  checklistCarryRepairedAt: z.string().optional(),
   taskRefs: z.array(goalTaskRefSchema).max(2000),
   routineRefs: z.array(goalRoutineRefSchema).max(500),
+  /** Automations that left this goal, newest last; an unreadable list is dropped, never the goal. */
+  pastRoutineRefs: z.array(goalPastRoutineRefSchema).max(GOAL_PAST_ROUTINE_REFS_MAX).optional().catch(undefined),
   /** Fixes this goal handed to another workspace; shown as handed off until their task finishes. */
   handoffs: z.array(goalHandoffSchema).max(50).optional(),
   handedFrom: goalHandedFromSchema.optional(),
@@ -341,41 +371,8 @@ export const goalSchema = z.object({
 });
 export type Goal =z.infer<typeof goalSchema>;
 
-/** A task an item's linked task dispatched: enough to show and open it without the goal linking it. */
-export const goalItemChildTaskSchema = z.object({
-  projectId: z.string(),
-  runId: z.string(),
-  title: z.string(),
-  status: runStatusSchema,
-  taskState: taskStateSchema,
-  workflow: z.string(),
-  createdAt: z.string(),
-  lastActivityAt: z.string(),
-});
-export type GoalItemChildTask = z.infer<typeof goalItemChildTaskSchema>;
-
-/**
- * Where one checklist item's own work stands (derived, never stored): `worker` is the task doing it,
- * `prs` the pull requests it lands in, best first, known-closed ones left out, and `children` the
- * tasks `worker` dispatched (descendants, oldest first).
- */
-export const goalItemWorkSchema = z.object({
-  state: z.enum(['none', 'queued', 'working', 'waiting', 'failed', 'finished', 'fixed', 'done']),
-  sha: z.string().optional(),
-  worker: z
-    .object({ projectId: z.string(), runId: z.string(), title: z.string(), taskState: taskStateSchema })
-    .optional(),
-  prs: z
-    .array(z.object({ projectId: z.string(), number: z.number().int().positive(), url: z.string().optional() }))
-    .max(8)
-    .optional(),
-  children: z.array(goalItemChildTaskSchema).max(20).optional(),
-});
-export type GoalItemWork = z.infer<typeof goalItemWorkSchema>;
-
 /** A goal plus derived counts and effective settings for lists and headers. */
-export const goalSummarySchema = goalSchema.omit({ routineChecklistHistory: true }).extend({
-  checklistRemovals: z.array(goalItemRemovalSchema).optional(),
+export const goalSummarySchema = goalSchema.omit({ checklist: true, checklistOrder: true, routineChecklistHistory: true, pastRoutineRefs: true }).extend({
   taskCount: z.number().int().min(0),
   activeTaskCount: z.number().int().min(0),
   waitingTaskCount: z.number().int().min(0),
@@ -383,9 +380,7 @@ export const goalSummarySchema = goalSchema.omit({ routineChecklistHistory: true
   routineCount: z.number().int().min(0),
   memoryCount: z.number().int().min(0),
   effectiveMergeProposals: mergeProposalsModeSchema,
-  /** Per checklist item (`checklist.mine`), keyed by item id. */
-  itemWork: z.record(z.string(), goalItemWorkSchema).optional(),
-  /** One checklist row per identified routine subject, backed by durable launch and result evidence. */
+  /** One routine step per identified routine subject, backed by durable launch and result evidence. */
   routineItems: z.array(goalRoutineItemSchema).optional(),
   /** When the goal's next enabled routine run is due, for "All caught up · next run at …" (item-e188be). */
   nextRoutineRunAt: z.string().optional(),
@@ -401,10 +396,16 @@ export const goalTaskEntrySchema = z.object({
   status: runStatusSchema,
   taskState: taskStateSchema,
   workflow: z.string(),
+  /** The run is archived: the new view's branch list leaves it out (item-879fef). */
+  archived: z.literal(true).optional(),
   viaRoutine: z.literal(true).optional(),
   landed: z.literal(true).optional(),
   landedAt: z.string().optional(),
   branch: z.string().optional(),
+  /** Whether the run's recorded diffStat (commits ahead of its base plus uncommitted worktree changes) is non-empty; `false` when known empty or read-only. */
+  hasBranchChanges: z.boolean().optional(),
+  /** Whether the task still has a live isolated worktree on disk (not reclaimed, in-place, or read-only). */
+  hasWorktree: z.literal(true).optional(),
   prNumber: z.number().int().positive().optional(),
   prUrl: z.string().optional(),
   prStatus: referenceStatusSchema.optional(),
@@ -414,20 +415,36 @@ export const goalTaskEntrySchema = z.object({
   prTitle: z.string().optional(),
   /** The unique open PR whose head is this PR's base ref, verified in the same repository. */
   prBase: z.object({ number: z.number().int().positive(), url: z.string().url() }).optional(),
-  /** A short task objective for checklist rows when the PR title is unavailable. */
+  /** The task's other own PRs, newest first: a task continued after its PR merged keeps it here. */
+  earlierPrs: z.array(z.object({
+    number: z.number().int().positive(),
+    url: z.string().optional(),
+    status: referenceStatusSchema.optional(),
+    title: z.string().optional(),
+  })).optional(),
+  /** A short task objective for branch rows when the PR title is unavailable. */
   taskOutcome: z.string().optional(),
   lastActivityAt: z.string(),
   createdAt: z.string(),
   finishedAt: z.string().optional(),
   idleClosedAt: z.string().optional(),
   awaitingAnswerSince: z.string().optional(),
+  /** When the run's current wait began; dates a wait against its PR's end (`liveAfterPrEnd`). */
+  waitingSince: z.string().optional(),
+  /** Why a queued task has not started yet; only while `status` is `queued`. */
+  queueWaitReason: queueWaitReasonSchema.optional(),
   costUsd: z.number().optional(),
-  /** The checklist items (`checklist.mine`) this task works on. */
-  items: z.array(z.object({ id: z.string(), title: z.string() })).optional(),
-  /** Reached the goal only through a checklist item, never linked itself. */
-  viaItem: z.literal(true).optional(),
-  /** The goal's own task (in `taskRefs`) that dispatched it, nearest first, for a `viaItem` task. */
+  /** The goal's own task (in `taskRefs`) that dispatched it, nearest first: the branch it folds under. */
   leadRunId: z.string().optional(),
+  /**
+   * The goal-chat user messages whose turn started it, oldest first: stored, or derived from old
+   * replies' `startedTasks`. Show it under the LAST one. A dispatched child (`leadRunId`) has none.
+   */
+  fromMessageIds: z.array(z.string()).optional(),
+  tryIt: goalTryItSchema.optional(),
+  tryVerdict: goalTryVerdictSchema.optional(),
+  previewReady: goalPreviewReadySchema.optional(),
+  handedBack: goalHandedBackSchema.optional(),
 });
 export type GoalTaskEntry = z.infer<typeof goalTaskEntrySchema>;
 
@@ -524,61 +541,42 @@ export const goalTaskLinkParamSchema = z.object({
   runId: boundedId,
 });
 
-export const goalItemRemovalParamSchema = goalParamSchema.extend({ itemId: goalItemRemovalIdSchema });
-
-export const goalChecklistItemParamSchema = z.object({
-  id: managerIdParam,
-  goalId: goalIdSchema,
-  itemId: z.string().min(1).max(80),
+/** `POST …/goals/:goalId/tasks/:projectId/:runId/try` (`cez manager goal task try`): `null` clears it. */
+export const setGoalTaskTryInputSchema = z.object({
+  tryIt: goalTryItInputSchema.nullable(),
 });
+export type SetGoalTaskTryInput = z.infer<typeof setGoalTaskTryInputSchema>;
 
-/** `POST …/goals/:goalId/items/:itemId/try-verdict` (user only): answers `{ goal, item }` like the other item routes. */
+/** `POST …/goals/:goalId/tasks/:projectId/:runId/try-verdict` (user only): Looks good / Not yet on a task's Try it. */
 export const goalTryVerdictInputSchema = z.object({
   verdict: z.enum(['good', 'not-yet']),
   note: z.string().trim().min(1).max(1000).optional(),
+  forYou: forYouActionContextSchema.optional(),
 });
 export type GoalTryVerdictInput = z.infer<typeof goalTryVerdictInputSchema>;
 
-/** How long Mark as done's Undo is offered; the manager hears of the tick only after it (plus a grace). */
-export const GOAL_ITEM_DONE_UNDO_MS = 5_000;
-
-/**
- * `POST …/items/:itemId/mark-done` and `…/reopen` (user only): `title` is the row as the user saw it,
- * for the goal-chat notice. Mark as done ticks now and tells the manager after the Undo window;
- * reopen unticks, and cancels that notice when it has not gone out yet.
- */
-export const goalItemDoneInputSchema = z.object({
-  title: z.string().trim().min(1).max(500),
+/** `POST …/goals/:goalId/tasks/:projectId/:runId/preview-ready` (manager): set or clear (`null`) "preview ready". */
+export const setGoalTaskPreviewReadyInputSchema = z.object({
+  previewReady: goalPreviewReadySchema.pick({ label: true, note: true }).nullable(),
 });
-export type GoalItemDoneInput = z.infer<typeof goalItemDoneInputSchema>;
+export type SetGoalTaskPreviewReadyInput = z.infer<typeof setGoalTaskPreviewReadyInputSchema>;
 
-
-/** `POST …/goals/:goalId/items`: `fromMessageId` is a user message of this goal's chat, or `last`. */
-export const addGoalChecklistItemInputSchema = z.object({
-  title: z.string().trim().min(1).max(200),
-  task: goalChecklistItemTaskSchema.optional(),
-  fromMessageId: z.string().min(1).max(200).optional(),
-  addedBy: goalChecklistItemSourceSchema.optional(),
-  placement: goalChecklistPlacementSchema.optional(),
-});
-export type AddGoalChecklistItemInput = z.infer<typeof addGoalChecklistItemInputSchema>;
-
-/** `PATCH …/goals/:goalId/items/:itemId`: tick or untick, rename, or (un)link its task. */
-export const updateGoalChecklistItemInputSchema = z.object({
-  title: z.string().trim().min(1).max(200).optional(),
-  done: z.boolean().optional(),
-  task: goalChecklistItemTaskSchema.nullable().optional(),
-  by: goalChecklistItemSourceSchema.optional(),
-  /** `cez manager goal item try`: sets "ready to try" (and drops an old verdict); `null` clears both. */
-  tryIt: goalChecklistTryItInputSchema.nullable().optional(),
-});
-export type UpdateGoalChecklistItemInput = z.infer<typeof updateGoalChecklistItemInputSchema>;
+/** What every removed checklist route answers, 410, for one release. */
+export const GOAL_CHECKLIST_REMOVED = 'goal checklists were removed; branches replace them';
 
 export const goalRoutineLinkParamSchema = z.object({
   id: managerIdParam,
   goalId: goalIdSchema,
   routineId: z.string().min(1).max(500),
 });
+
+const openingLines = z.array(z.string().trim().min(1).max(300)).max(10).optional();
+/** A new goal's opening summary: its first steps, what the user will be asked, what done means. */
+export const goalOpeningSchema = z.object({ steps: openingLines, asks: openingLines, done: openingLines });
+export type GoalOpening = z.infer<typeof goalOpeningSchema>;
+
+/** Id prefix of a goal's server-written opening message (#2779). */
+export const OPENING_BRIEF_ID_PREFIX = 'opening-brief:';
 
 export const createGoalInputSchema = z.object({
   title: z.string().trim().min(1).max(160),
@@ -588,6 +586,8 @@ export const createGoalInputSchema = z.object({
   settings: goalSettingsSchema.optional(),
   /** A manager turn's `cez-manager goal create --from-message`: the user's message the goal files (item-a7bf0f). */
   fromMessage: z.string().trim().min(1).max(200).optional(),
+  /** A manager turn's `--step/--ask/--done`: the goal's opening message, in one fixed shape. */
+  opening: goalOpeningSchema.optional(),
 });
 export type CreateGoalInput = z.infer<typeof createGoalInputSchema>;
 
@@ -597,7 +597,6 @@ export const updateGoalInputSchema = z.object({
   kind: goalKindSchema.optional(),
   projects: z.array(boundedId).max(200).nullable().optional(),
   settings: goalSettingsSchema.optional(),
-  checklist: goalChecklistSchema.omit({ tickedAt: true }).nullable().optional(),
   /** `null` goes back to the default color. */
   color: goalColorSchema.nullable().optional(),
 });
@@ -642,7 +641,9 @@ export const undoMoveGoalResponseSchema = z.object({
 export type UndoMoveGoalResponse = z.infer<typeof undoMoveGoalResponseSchema>;
 
 export const completeGoalInputSchema = z.object({
-  /** Titles of checklist items that were still open when the user chose "Mark done anyway". */
+  /** The branches still open when the user chose "Mark done anyway": named in the goal chat. */
+  openBranches: z.array(z.string().trim().min(1).max(200)).max(200).optional(),
+  /** Pre-removal clients' list of open checklist items: accepted and ignored for one release. */
   openChecklistItems: z.array(z.string().trim().min(1).max(200)).optional(),
 });
 export type CompleteGoalInput = z.infer<typeof completeGoalInputSchema>;
@@ -680,6 +681,8 @@ export const linkGoalRoutineInputSchema = z.discriminatedUnion('kind', [
     kind: z.literal('automation'),
     projectId: boundedId,
     automationId: boundedId,
+    /** A routine across projects: the projects its tasks start in, so the goal reads their runs. */
+    projectIds: z.array(boundedId).max(20).optional(),
   }),
 ]);
 export type LinkGoalRoutineInput = z.infer<typeof linkGoalRoutineInputSchema>;
@@ -695,8 +698,6 @@ export const sendGoalMessageInputSchema = z.object({
   // Sent to a paused workspace: stored and held for Resume, never resuming it (item-7d3375).
   hold: z.literal(true).optional(),
   taskDefaults: sayTaskDefaultsSchema.optional(),
-  // A checklist row's Ask for status or Mark as done notice: the message links to that item.
-  aboutItem: goalMessageAboutItemSchema.optional(),
 }).refine((input) => input.text !== '' || (input.images?.length ?? 0) > 0, {
   message: 'write a message or attach a file',
   path: ['text'],
@@ -707,9 +708,9 @@ export type SendGoalMessageInput = z.infer<typeof sendGoalMessageInputSchema>;
 
 export const goalListResponseSchema = z.object({
   goals: z.array(goalSummarySchema),
-  /** Per open goal id, the tasks its checklist derives PR and live-task rows from (the goal
-   *  detail's `tasks`, trimmed to those), so the phone To-dos need no detail read per goal
-   *  (spec 2026-12-04-phone-bottom-nav). Absent on older servers. */
+  /** Per open goal id, its branch tasks (the goal detail's `tasks`, without routine runs and
+   *  archived tasks), so phone lists need no detail read per goal. Absent on older servers. The wire
+   *  name predates the checklist removal and stays for compatibility; readers call it goal tasks. */
   checklistTasks: z.record(z.string(), z.array(goalTaskEntrySchema)).optional(),
 });
 export type GoalListResponse = z.infer<typeof goalListResponseSchema>;
@@ -718,19 +719,9 @@ export const goalResponseSchema = z.object({
   goal: goalSummarySchema,
 });
 export type GoalResponse = z.infer<typeof goalResponseSchema>;
-
-/** `…/reopen`: `undone` when it cancelled a Mark as done notice still waiting, so the manager never heard of it. */
-export const goalItemReopenResponseSchema = z.object({
-  goal: goalSummarySchema,
-  undone: z.boolean(),
-});
-export type GoalItemReopenResponse = z.infer<typeof goalItemReopenResponseSchema>;
-
-export const goalChecklistItemResponseSchema = z.object({
-  goal: goalSummarySchema,
-  item: goalChecklistUserItemSchema,
-});
-export type GoalChecklistItemResponse = z.infer<typeof goalChecklistItemResponseSchema>;
+/** `POST …/try-verdict`: the goal, and the For you history action when For you sent it. */
+export const goalTryVerdictResponseSchema = goalResponseSchema.extend({ actionId: z.string().optional() });
+export type GoalTryVerdictResponse = z.infer<typeof goalTryVerdictResponseSchema>;
 
 export const goalLifecycleResponseSchema = z.object({
   goal: goalSummarySchema,
@@ -745,7 +736,7 @@ export const goalMessageResponseSchema = z.object({
 });
 export type GoalMessageResponse = z.infer<typeof goalMessageResponseSchema>;
 
-/** `GET …/managers/:id/chat-messages/:messageId`: where a checklist item's `fromMessageId` lives. */
+/** `GET …/managers/:id/chat-messages/:messageId`: where a task's starting message (`fromMessageIds`) lives. */
 export const chatMessageLocationSchema = z.object({
   message: managerMessageSchema,
   thread: z.discriminatedUnion('kind', [
@@ -755,31 +746,63 @@ export const chatMessageLocationSchema = z.object({
 });
 export type ChatMessageLocation = z.infer<typeof chatMessageLocationSchema>;
 
-// ---- a task's own goal items (`cez task items`, `cez task item link`, `cez task create --goal-item`) ----
-
-/** `GET /workspace/goal-items`: the goal the run's dispatch root is filed under, and its items. */
-export const taskGoalItemsQuerySchema = z.object({ projectId: boundedId, runId: boundedId });
-export const taskGoalItemsResponseSchema = z.object({
-  goal: z.object({ managerId: z.string(), id: z.string(), title: z.string() }).nullable(),
-  items: z.array(goalChecklistUserItemSchema),
-});
-export type TaskGoalItemsResponse = z.infer<typeof taskGoalItemsResponseSchema>;
-
-/**
- * `POST /workspace/goal-items/link`: run `callerRunId` links an item of its root's goal to
- * `runId`, itself or a task of its own dispatch tree.
- */
-export const linkTaskGoalItemInputSchema = z.object({
+/** `GET …/managers/:id/goals/:goalId/branch-sessions?projectId=…&runId=…` */
+export const goalBranchSessionsQuerySchema = z.object({
   projectId: boundedId,
-  callerRunId: boundedId,
-  goalId: goalIdSchema,
-  itemId: z.string().min(1).max(80),
   runId: boundedId,
 });
-export type LinkTaskGoalItemInput = z.infer<typeof linkTaskGoalItemInputSchema>;
-export const linkTaskGoalItemResponseSchema = z.object({
-  managerId: z.string(),
-  goalId: z.string(),
-  item: goalChecklistUserItemSchema,
+export type GoalBranchSessionsQuery = z.infer<typeof goalBranchSessionsQuerySchema>;
+
+export const branchSessionRoleSchema = z.enum(['main', 'review', 'fix', 'child']);
+export type BranchSessionRole = z.infer<typeof branchSessionRoleSchema>;
+
+export const branchSessionStateSchema = z.enum(['running', 'waiting', 'done', 'failed', 'idle']);
+export type BranchSessionState = z.infer<typeof branchSessionStateSchema>;
+
+export const branchSessionEntrySchema = z.object({
+  projectId: z.string(),
+  runId: z.string(),
+  role: branchSessionRoleSchema,
+  parentRunId: z.string().optional(),
+  title: z.string(),
+  state: branchSessionStateSchema,
+  runner: z.string().optional(),
+  model: z.string().optional(),
+  account: z.string().optional(),
+  inputTokens: z.number().optional(),
+  outputTokens: z.number().optional(),
+  cacheReadTokens: z.number().optional(),
+  cacheCreationTokens: z.number().optional(),
+  costUsd: z.number().optional(),
+  /** Summed active time across finished steps in milliseconds (never `finishedAt - startedAt`). */
+  activeMs: z.number().min(0),
+  /** ISO-8601 start of the currently running step, so the UI ticks live elapsed active time. */
+  runningSince: z.string().optional(),
+  /** Count of started agent steps / continuations (at least 1 once started). */
+  runs: z.number().int().min(1),
+  startedAt: z.string().optional(),
+  lastFinishedAt: z.string().optional(),
+  lastActivityAt: z.string(),
+  /** Short 1–2 line summary of what a running session is doing right now. */
+  currentActivity: z.string().optional(),
+  error: z.string().optional(),
+  note: z.string().optional(),
 });
-export type LinkTaskGoalItemResponse = z.infer<typeof linkTaskGoalItemResponseSchema>;
+export type BranchSessionEntry = z.infer<typeof branchSessionEntrySchema>;
+
+export const goalBranchSessionsResponseSchema = z.object({
+  branch: z.string().optional(),
+  prNumber: z.number().int().positive().optional(),
+  prUrl: z.string().optional(),
+  prStatus: referenceStatusSchema.optional(),
+  sessions: z.array(branchSessionEntrySchema),
+  totals: z.object({
+    activeMs: z.number().min(0),
+    inputTokens: z.number().optional(),
+    outputTokens: z.number().optional(),
+    cacheReadTokens: z.number().optional(),
+    cacheCreationTokens: z.number().optional(),
+    costUsd: z.number().optional(),
+  }),
+});
+export type GoalBranchSessionsResponse = z.infer<typeof goalBranchSessionsResponseSchema>;

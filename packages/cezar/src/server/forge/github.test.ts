@@ -31,6 +31,7 @@ import {
   fetchCommentCounts,
   fetchCommitChecks,
   fetchPrHeadChecks,
+  fetchPrEndState,
   fetchPrWatchFingerprint,
   fetchPrChecks,
   fetchPrMergeState,
@@ -3013,6 +3014,41 @@ describe('fetchGithubRefStatus', () => {
     expect(out.conflicts).toEqual([7]);
   });
 
+  it('lists the open pull requests GitHub is still computing in mergeUnknown, and omits the key when none are', async () => {
+    // The manager re-checks only these after a base-branch merge (#2978); the producer is pinned here,
+    // not only through the engine's faked payload.
+    stubGh(
+      JSON.stringify({
+        data: {
+          repository: {
+            r0: { __typename: 'PullRequest', state: 'OPEN', isDraft: false, reviewDecision: null, mergeable: 'UNKNOWN', commits: { nodes: [] } },
+            r1: { __typename: 'PullRequest', state: 'OPEN', isDraft: false, reviewDecision: null, mergeable: 'MERGEABLE', commits: { nodes: [] } },
+            r2: { __typename: 'PullRequest', state: 'OPEN', isDraft: false, reviewDecision: null, mergeable: 'CONFLICTING', commits: { nodes: [] } },
+          },
+        },
+      }),
+    );
+    const out = await fetchGithubRefStatus('/repo/ref-status-merge-unknown', { prs: [7, 8, 9] });
+    expect(out.available).toBe(true);
+    if (!out.available) throw new Error('expected available');
+    expect(out.mergeUnknown).toEqual([7]);
+    expect(out.conflicts).toEqual([9]);
+
+    stubGh(
+      JSON.stringify({
+        data: {
+          repository: {
+            r0: { __typename: 'PullRequest', state: 'OPEN', isDraft: false, reviewDecision: null, mergeable: 'MERGEABLE', commits: { nodes: [] } },
+          },
+        },
+      }),
+    );
+    const settled = await fetchGithubRefStatus('/repo/ref-status-merge-known', { prs: [7] });
+    expect(settled.available).toBe(true);
+    if (!settled.available) throw new Error('expected available');
+    expect('mergeUnknown' in settled).toBe(false);
+  });
+
   it('remembers the conflict alongside the status, so a cached answer still carries both', async () => {
     // The cache stores the resolved reference, not the payload — a second read that spawns
     // nothing must not quietly lose the axis the first one learned.
@@ -4250,5 +4286,28 @@ describe('fetchPrWatchFingerprint (#2040)', () => {
     const calls = execFileMock.mock.calls.length;
     expect(await fetchPrWatchFingerprint('/r', 7)).toBeNull();
     expect(execFileMock.mock.calls.length).toBe(calls);
+  });
+});
+
+describe('fetchPrEndState', () => {
+  const route = (pr: unknown) =>
+    execFileMock.mockImplementation((...args: unknown[]) => {
+      const cb = args[args.length - 1] as (e: unknown, r: unknown) => void;
+      cb(null, { stdout: JSON.stringify(pr), stderr: '' });
+    });
+  beforeEach(() => {
+    vi.stubEnv('CEZ_DRY_RUN', '');
+    execFileMock.mockReset();
+  });
+  afterEach(() => vi.unstubAllEnvs());
+
+  it('accepts only a full sha as the head, since it is passed to git fetch', async () => {
+    const head = 'a'.repeat(40);
+    route({ state: 'MERGED', headRefName: 'cez/feedbeef', headRefOid: head });
+    expect(await fetchPrEndState('/r', 7)).toEqual({ state: 'MERGED', headRefName: 'cez/feedbeef', headRefOid: head });
+    for (const bad of ['--upload-pack=touch pwned', 'abc123', '']) {
+      route({ state: 'MERGED', headRefName: 'cez/feedbeef', headRefOid: bad });
+      expect(await fetchPrEndState('/r', 7)).toBeNull();
+    }
   });
 });

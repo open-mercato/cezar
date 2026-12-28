@@ -43,6 +43,10 @@ export const queueWaitReasonSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('account-busy') }),
   /** Machine-wide live-worktree cap is full (spec 2026-12-04-machine-resource-caps). */
   z.object({ kind: z.literal('worktree-slot'), limit: z.number() }),
+  /** Every parallel-task slot is taken: `running` of `limit`, across the workspace or this project. */
+  z.object({ kind: z.literal('parallel-slot'), running: z.number(), limit: z.number(), scope: z.enum(['workspace', 'project']) }),
+  /** A pending "restart when idle" holds new tasks until the restart. */
+  z.object({ kind: z.literal('restart-pending') }),
   /** A running check step waits for one of the machine's heavy-run slots. */
   z.object({ kind: z.literal('heavy-slot'), limit: z.number() }),
   z.object({ kind: z.literal('api-key-hold'), reason: z.enum(['no-credit', 'key-rejected', 'signed-out']) }),

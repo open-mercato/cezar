@@ -5,7 +5,7 @@ import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { serve } from '@hono/node-server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { QUICK_TASKS_GOAL, type GoalDetailResponse, type GoalListResponse, type ManagerGoalProposalChoice, type ManagerMessage, type ManagerSendResponse, type ProjectListEntry, type SayRouteResponse } from '@open-mercato/cezar-contract';
+import { type GoalDetailResponse, type GoalListResponse, type ManagerGoalProposalChoice, type ManagerMessage, type ManagerSendResponse, type ProjectListEntry, type SayRouteResponse } from '@open-mercato/cezar-contract';
 import type { ManagerEngine } from '../managers/engine.ts';
 import { RunStore } from '../runs/store.ts';
 import type { RunManager } from '../workflows/run.ts';
@@ -151,20 +151,24 @@ await import(${JSON.stringify(join(root, 'packages', 'cezar', 'src', 'index.ts')
     expect(made).toBeDefined();
     expect(made!.taskRefs.map((ref) => ref.runId)).toEqual(['run-1']);
     expect((await userMessage(id, text)).landed).toEqual({ kind: 'new-goal', goalId: made!.id, goalTitle: 'Make search faster', task: { projectId: made!.taskRefs[0]!.projectId, runId: 'run-1' } });
-    // The new goal says where it came from.
+    // The new goal opens with the user's request, where they said it.
     const thread = await messages(id, made!.id);
-    expect(thread.some((message) => message.kind === 'notice' && message.text === 'Started from the workspace chat.')).toBe(true);
+    expect(thread[0]).toMatchObject({ kind: 'user', text, via: 'the workspace chat' });
   }, 120_000);
 
-  it('files one small request in Quick tasks, even when the manager names no goal', async () => {
+  it('files one small request in a small goal of its own, even when the manager names no goal', async () => {
     const id = await workspace();
     const text = 'Quick task: bump the date library';
     await api(`/${id}/messages`, { text });
     const answer = await reply(id);
     expect(answer.commands.map((command) => command.summary).join('\n')).not.toContain('--goal');
-    const quick = (await goals(id)).find((goal) => goal.id === QUICK_TASKS_GOAL.id)!;
-    expect(quick.taskRefs.map((ref) => ref.runId)).toEqual(['run-1']);
-    expect((await userMessage(id, text)).landed).toMatchObject({ kind: 'quick-task', goalId: QUICK_TASKS_GOAL.id, task: { runId: 'run-1' } });
+    const all = await goals(id);
+    expect(all.map((goal) => goal.title)).toEqual(['Bump the date library']);
+    expect(all[0]).toMatchObject({ kind: 'once', status: 'active' });
+    expect(all[0]!.taskRefs.map((ref) => ref.runId)).toEqual(['run-1']);
+    expect((await userMessage(id, text)).landed).toMatchObject({ kind: 'new-goal', goalId: all[0]!.id, task: { runId: 'run-1' } });
+    // It opens with the user's request, like any goal the manager creates.
+    expect((await messages(id, all[0]!.id))[0]).toMatchObject({ kind: 'user', text, via: 'the workspace chat' });
   }, 120_000);
 
   it('files work for an existing goal under that goal', async () => {
@@ -198,11 +202,10 @@ await import(${JSON.stringify(join(root, 'packages', 'cezar', 'src', 'index.ts')
     const thread = await messages(id);
     expect(thread.filter((message) => message.kind === 'action')).toEqual([]);
     expect(thread.filter((message) => message.kind === 'assistant' && message.workRouting)).toEqual([]);
-    // Do something still decides and starts the work (the run after any the manager's turn started).
-    const before = runs;
+    // Do something still decides and files the work: a small request gets a small goal of its own.
     await doSomething('Bump the date library', id);
     await noCardWaits(id);
-    expect((await goals(id)).find((goal) => goal.id === QUICK_TASKS_GOAL.id)!.taskRefs.map((ref) => ref.runId)).toContain(`run-${before + 1}`);
+    expect((await goals(id)).map((goal) => goal.title)).toContain('Bump the date library');
   }, 120_000);
 
   it('takes a follow-up typed in a goal chat as conversation, with no routing card (item-61b916)', async () => {
@@ -283,7 +286,6 @@ await import(${JSON.stringify(join(root, 'packages', 'cezar', 'src', 'index.ts')
     expect(asked.ask?.choices).toEqual([
       { label: 'Start a new goal', choice: 'new-goal' },
       { label: 'Add it to “Improve the dashboard for the framework team”', choice: 'add-to-goal' },
-      { label: 'Make it a quick task', choice: 'quick-task' },
     ]);
     // Asking sent nothing: no message and no card in the workspace chat.
     expect(await messages(id)).toEqual([]);
@@ -309,7 +311,10 @@ await import(${JSON.stringify(join(root, 'packages', 'cezar', 'src', 'index.ts')
     expect((await register(shopRoot)).project.id).not.toBe(widgets.id);
     const id = await workspace();
     const { body: { goal: picker } } = await api<GoalDetailResponse>(`/${id}/goals`, { title: 'Ship the widget picker', projects: [widgets.id] });
-    expect((await api(`/${id}/goals/${picker.id}/items`, { title: 'Land the picker in #42' })).status).toBeLessThan(300);
+    // The goal owns PR #42 through its task (the checklist that could name it is gone, spec 2026-12-17).
+    const landing = store.createRun({ title: 'Land the picker', task: 'Fixture task', workflow: 'quick-task', runner: 'claude', steps: [] });
+    store.updateRun(landing.id, { status: 'done', prNumber: 42 });
+    expect((await api(`/${id}/goals/${picker.id}/tasks`, { projectId: widgets.id, runId: landing.id })).status).toBeLessThan(300);
     // A review goal exists too: the owning goal wins over it.
     const { body: { goal: reviews } } = await api<GoalDetailResponse>(`/${id}/goals`, { title: 'Keep pull requests reviewed' });
 
@@ -321,7 +326,11 @@ await import(${JSON.stringify(join(root, 'packages', 'cezar', 'src', 'index.ts')
     }
     // Started at once (no model turn), filed in the owning goal, in the PR's project, with the review workflow.
     const owner = (await goals(id)).find((goal) => goal.id === picker.id)!;
-    expect(owner.taskRefs).toEqual([expect.objectContaining({ projectId: widgets.id, runId: 'run-1' }), expect.objectContaining({ projectId: widgets.id, runId: 'run-2' })]);
+    expect(owner.taskRefs).toEqual([
+      expect.objectContaining({ projectId: widgets.id, runId: landing.id }),
+      expect.objectContaining({ projectId: widgets.id, runId: 'run-1' }),
+      expect.objectContaining({ projectId: widgets.id, runId: 'run-2' }),
+    ]);
     expect((await goals(id)).find((goal) => goal.id === reviews.id)!.taskRefs).toEqual([]);
     expect(startRun.mock.calls.map(([workflow, input]) => [(workflow as { name: string }).name, (input as { task: string }).task]))
       .toEqual([['review-pr', 'https://github.com/acme/widgets/pull/42'], ['review-pr', 'https://github.com/acme/widgets/pull/42']]);

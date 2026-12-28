@@ -1,4 +1,5 @@
 import type { AgentRunSpec, RunnerId } from '../core/agent-runner.ts';
+import type { ForgeKind } from '@open-mercato/cezar-contract';
 import { z } from 'zod';
 import { loadConfig } from '../config.ts';
 import { createRunner } from '../core/runner-factory.ts';
@@ -8,7 +9,7 @@ import { resolveProfileEnvForRoot } from '../workspace/agent-profiles.ts';
 import { INTERNAL_CONSUMERS, trackOneShot, type LedgerAccountRef } from '../usage-ledger/recorder.ts';
 import { oneShotAccountRef } from '../usage-ledger/identity.ts';
 import { resolveNamerModel } from './namer-model.ts';
-import { extractTaskRefs, refineTaskRefs, titleRefNumber, type TaskRefs } from './task-refs.ts';
+import { extractTaskRefs, refineTaskRefs, taskReferenceText, titleRefNumber, type TaskRefs } from './task-refs.ts';
 
 /**
  * The one-shot LLM namer (spec 2026-07-17-task-auto-naming): turns a task's
@@ -77,6 +78,7 @@ const namerResponseSchema = z.object({
 
 export interface NamerContext {
   task: string;
+  forge?: ForgeKind;
   skillName?: string;
   skillDescription?: string;
   /** Live refresh only (spec step 3): the just-finished turn's text. */
@@ -150,7 +152,7 @@ export function buildNamerPrompt(ctx: NamerContext): string {
 }
 
 function advisoryRefs(ctx: NamerContext): string[] {
-  const refs = refineTaskRefs(extractTaskRefs(ctx.task), ctx.skillName);
+  const refs = refineTaskRefs(extractTaskRefs(ctx.task, ctx.forge), ctx.skillName);
   const out: string[] = [];
   if (refs.prNumber !== undefined) out.push(`pr ${refs.prNumber}`);
   if (refs.issueNumber !== undefined) out.push(`issue ${refs.issueNumber}`);
@@ -270,8 +272,8 @@ export function composeNameResult(rawText: string, ctx: NamerContext): NameResul
   // shape) and keep the honest heuristic title instead of trying to guess
   // where a model's prose should have been split.
   if (/[.!?][A-Z]/.test(parsed.title)) return null;
-  const refs = refineTaskRefs(extractTaskRefs(ctx.task), ctx.skillName);
-  const checked = crossCheckRefs(parsed, ctx.task, refs);
+  const refs = refineTaskRefs(extractTaskRefs(ctx.task, ctx.forge), ctx.skillName);
+  const checked = crossCheckRefs(parsed, taskReferenceText(ctx.task, ctx.forge), refs);
   const refNumber = checked.prNumber ?? checked.issueNumber ?? titleRefNumber(refs);
   const titleSummary = postValidateTitle(parsed.title, refNumber);
   if (!titleSummary || titleSummary === String(refNumber ?? '')) return null;
