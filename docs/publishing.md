@@ -248,12 +248,19 @@ section declares it, so moving a dependency between `dependencies` and
 `devDependencies` needs no change here.
 
 On every PR snapshot the job upserts one sticky comment (marker
-`<!-- cezar-npm-preview -->`) with the exact copy-pasteable commands. When a PR
-closes, [`npm-preview-cleanup.yml`](../.github/workflows/npm-preview-cleanup.yml)
-best-effort removes its `pr-<N>` dist-tag from every published package (the versions
-themselves stay — npm allows unpublish only within 72 hours, and untagged
-prereleases are inert). It is the only workflow with an npm token
-(`NPM_CLEANUP_TOKEN`) and skips when that secret is missing.
+`<!-- cezar-npm-preview -->`) with the exact copy-pasteable commands.
+
+A closed PR keeps its `pr-<N>` dist-tag: trusted publishing covers `npm publish`
+only, and no workflow holds an npm token. A leftover tag is harmless, since a plain
+`npx cezar-run` never resolves it. To remove one, a package owner runs this locally,
+confirming with 2FA:
+
+```bash
+npm login
+for pkg in @open-mercato/cezar cezar-cli cezar-run; do
+  npm dist-tag rm "$pkg" pr-<N>
+done
+```
 
 ## Pieces
 
@@ -269,7 +276,6 @@ prereleases are inert). It is the only workflow with an npm token
 | `scripts/release-snapshot.mjs` | orchestrator: stamps manifests, `npm publish --tag <channel> --provenance`, emits result JSON (`--dry-run` supported; e2e-tested) |
 | `ci.yml` → `publish-snapshot` | gate (`needs: [verify, vitest, webhooks-cross-platform]`), same-repo guard, provenance permissions, sticky PR comment, step summary |
 | `nightly.yml` | the 03:17 UTC cron + manual dispatch: main-only guard, "did main move?" check, green-CI gate (`scripts/nightly-ci-gate.mjs`), build + `test:package`, then the same orchestrator with `CEZ_RELEASE_CHANNEL=nightly` |
-| `npm-preview-cleanup.yml` | dist-tag removal on PR close |
 
 Guards: the job runs only for pushes and same-repo PRs (fork PRs get no
 secrets, and `computeSnapshot` re-checks the head repo as defense in depth);
@@ -310,8 +316,8 @@ On **npmjs.com** (as an owner of the npm org and of the `cezar-cli` and `cezar-r
    that workflow file for all three packages; earlier, the job fails.
 5. After one release has published this way, for every package: Settings →
    *Publishing access* → **"Require two-factor authentication and disallow
-   tokens"**. This may also refuse `NPM_CLEANUP_TOKEN`; the cleanup then logs a
-   notice and leaves the tags in place.
+   tokens"**. No workflow needs an npm token, so revoke any granular token that
+   still covers these packages.
 
 On **GitHub** (this repository):
 
@@ -346,18 +352,13 @@ On **GitHub** (this repository):
    every 15 minutes), secret `RELEASE_APP_PRIVATE_KEY`. Environment **`nightly`**:
    deployment branch `main`, secret `CEZ_TELEMETRY_SERVICE`. Both rely on `main` and
    `release/v*` taking only reviewed pull requests.
-10. Optional: environment **`npm-cleanup`**, deployment branches limited to
-   `main`, with the secret **`NPM_CLEANUP_TOKEN`**: a granular token, *Read and
-   write*, *Bypass 2FA* on, limited to those three packages, short expiry. Store
-   it in the environment, not the repository: a repository secret is readable by
-   a workflow on any branch. Without it, closed PRs keep their dist-tag.
-11. Delete the old `NPM_TOKEN` secret. Nothing else — the workflows declare their own `permissions:` blocks, so
+10. Nothing else — the workflows declare their own `permissions:` blocks, so
    repo-level Actions defaults can stay read-only. `RELEASE_TOKEN` is no longer
    read and can be deleted.
 
 After the first stable publish under a new package name (post-rename only):
 
-12. Publish a final forwarding patch of the old scoped package and deprecate
+11. Publish a final forwarding patch of the old scoped package and deprecate
    it: `npm deprecate <old-name> "moved to <new-name> — npx cezar-run still works"`.
 
 ## Verifying a preview
