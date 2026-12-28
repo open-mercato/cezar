@@ -12,7 +12,7 @@
 // already published only gets desktop-latest finished.
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -171,13 +171,15 @@ function sign(payloads, version, file, key, pubkey) {
   return signatures
 }
 
-/** Publishes only when every file on the draft is still the one verified or written here. */
+/** Publishes only when the draft still holds exactly the files verified or written here. */
 function publish(tag, release, file, flags) {
   const now = viewRelease(tag, 'isDraft,targetCommitish,assets')
   if (!now.isDraft || now.targetCommitish !== release.targetCommitish) fail(`${tag} changed while it was being signed; run this again`)
   for (const { name, digest } of now.assets) {
     if (!existsSync(file(name)) || digest !== `sha256:${sha256(file(name))}`) fail(`${name} on ${tag} changed while it was being signed; run this again`)
   }
+  const present = new Set(now.assets.map(asset => asset.name))
+  for (const name of readdirSync(file(''))) if (!present.has(name)) fail(`${name} disappeared from ${tag} while it was being signed; run this again`)
   gh('release', 'edit', tag, '--draft=false', ...flags, '--latest=false', '--repo', REPO)
   console.log(`Published ${tag}.`)
 }

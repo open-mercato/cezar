@@ -52,6 +52,7 @@ if (tool === 'npx') {
   const line = Buffer.concat([Buffer.from('ED'), Buffer.from(id), signature]).toString('base64')
   fs.writeFileSync(file + '.sig', Buffer.from('untrusted comment: test\\n' + line + '\\ntrusted comment: test\\n' + global.toString('base64') + '\\n').toString('base64'))
   if (state.swapWhileSigning) fs.writeFileSync(home + '/desktop-v9.9.9/' + state.swapWhileSigning, 'swapped')
+  if (state.dropWhileSigning) fs.rmSync(home + '/desktop-v9.9.9/' + state.dropWhileSigning, { force: true })
   process.exit(0)
 }
 const [group, verb, target] = args, release = home + '/' + target
@@ -194,10 +195,11 @@ describe.skipIf(process.platform === 'win32')('desktop-sign-release', { timeout:
     for (const [release, message] of cases) expect(expectRefused(release, message).log).not.toMatch(/^op /m)
   })
 
-  it('refuses a placeholder public key, a key installed shells do not trust, and a file swapped meanwhile', () => {
+  it('refuses a placeholder public key, a key installed shells do not trust, and a file swapped or removed meanwhile', () => {
     expect(expectRefused(draft({ pubkeys: { [COMMIT]: 'PASTE_ME', 'desktop-v9.9.8': OLD.pubkey } }), /not a Tauri updater public key/).log).not.toMatch(/^op /m)
     expectRefused(draft({ pubkeys: { [COMMIT]: OLD.pubkey, 'desktop-v9.9.8': OLD.pubkey } }), /signed with key/)
     expectRefused(draft({ swapWhileSigning: 'cezar-macos-aarch64.dmg' }), /cezar-macos-aarch64\.dmg on desktop-v9\.9\.9 changed/)
+    expectRefused(draft({ dropWhileSigning: 'cezar-macos-aarch64.dmg' }), /cezar-macos-aarch64\.dmg disappeared from desktop-v9\.9\.9/)
   })
 
   it('ships without a left-out platform, whose rolling installer stays', () => {
