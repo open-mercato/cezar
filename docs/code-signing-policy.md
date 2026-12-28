@@ -20,7 +20,7 @@ developer's machine is ever signed.
 | Role | Who |
 | --- | --- |
 | Committers and reviewers | [Members of the open-mercato organization with write access](https://github.com/orgs/open-mercato/people) |
-| Approvers | [@pat-lewczuk](https://github.com/pat-lewczuk), [@patzick](https://github.com/patzick) |
+| Approvers | [@patzick](https://github.com/patzick) |
 
 Every change reaches `main` through a pull request. A desktop release is started either by an
 approver running the **Desktop release** workflow from GitHub Actions or by pushing a
