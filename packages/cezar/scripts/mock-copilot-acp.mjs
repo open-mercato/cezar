@@ -170,6 +170,12 @@ async function handle(frame) {
       sessionUpdate: 'agent_message_chunk',
       content: { type: 'text', text: `[CEZ_DRY_RUN] Copilot mock answering turn ${turn}: ${text.slice(0, 120)}` },
     });
+    // Real Copilot streams a reply in token-sized chunks, the turn-end marker included.
+    if (process.env.CEZ_MOCK_COPILOT_SPLIT_DONE === '1') {
+      for (const chunk of ['\n\n', 'CE', 'Z', ':D', 'ONE']) {
+        update(sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: chunk } });
+      }
+    }
     update(sessionId, { sessionUpdate: 'usage_update', used: 120 * turn, size: 128000 });
     answer(id, {
       stopReason: 'end_turn',

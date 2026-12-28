@@ -82,12 +82,12 @@ function LocationProbe() {
   return <span data-testid="location">{useLocation().pathname}</span>
 }
 
-function renderDialog() {
+function renderDialog(onAdded?: (projectId: string) => void) {
   const onOpenChange = vi.fn()
   render(
     <QueryClientProvider client={createQueryClient()}>
       <MemoryRouter initialEntries={['/p/cezar/']}>
-        <CreateProjectDialog open onOpenChange={onOpenChange} />
+        <CreateProjectDialog open onOpenChange={onOpenChange} {...(onAdded ? { onAdded } : {})} />
         <LocationProbe />
       </MemoryRouter>
     </QueryClientProvider>,
@@ -302,5 +302,18 @@ describe('CreateProjectDialog', () => {
     await waitFor(() => expect(slot('create-progress')?.textContent).toBe('Creating private repository octo/fresh…'))
     finish(json({ error: 'GraphQL: Name already exists on this account' }, 500))
     await waitFor(() => expect(slot('create-error')?.textContent).toBe('GraphQL: Name already exists on this account'))
+  })
+})
+
+describe('CreateProjectDialog with onAdded (the first run)', () => {
+  it('hands the new project id to onAdded and does not navigate', async () => {
+    serve()
+    const onAdded = vi.fn()
+    renderDialog(onAdded)
+    await waitFor(() => expect(slot('create-owner')).toBeTruthy())
+    fireEvent.change(nameInput(), { target: { value: 'fresh' } })
+    fireEvent.click(createButton())
+    await waitFor(() => expect(onAdded).toHaveBeenCalledWith('fresh', 'fresh'))
+    expect(document.querySelector('[data-testid="location"]')?.textContent).toBe('/p/cezar/')
   })
 })

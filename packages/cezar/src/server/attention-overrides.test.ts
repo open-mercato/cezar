@@ -86,12 +86,13 @@ describe('attention override routes', () => {
   it('snoozes until a time, and wakes the cockpit when the snooze ends', async () => {
     const { list, post, events } = build();
     const task = (await list()).items.find((item) => item.kind === 'task' && !item.settled)!;
-    const until = new Date(Date.now() + 200).toISOString();
+    // Long enough that a slow CI runner still reads before it ends (run 50490194377 read after 200 ms).
+    const until = new Date(Date.now() + 1_500).toISOString();
     expect((await post('/api/v1/workspace/attention/overrides', { key: task.key, mode: 'dismiss', until })).status).toBe(200);
     expect((await list()).items.some((item) => item.key === task.key)).toBe(false);
     events.length = 0;
     // The wake fires a second after the snooze ends, with no read in between.
-    await vi.waitFor(() => expect(events.length).toBeGreaterThan(0), { timeout: 4_000, interval: 50 });
+    await vi.waitFor(() => expect(events.length).toBeGreaterThan(0), { timeout: 8_000, interval: 50 });
     expect((await list()).items.some((item) => item.key === task.key)).toBe(true);
   }, 30_000);
 

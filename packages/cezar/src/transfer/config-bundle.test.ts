@@ -148,6 +148,80 @@ describe('configuration bundle', () => {
     expect(imported).toEqual([expect.objectContaining({ name: 'Nightly', enabled: false })]);
   });
 
+  it('carries the response style with the global instructions: exported, previewed, applied', async () => {
+    process.env.CEZ_HOME = homeA;
+    const a = project();
+    writeJson(join(homeA, 'config.json'), { systemPrompt: 'Be brief', responseStyle: 'native' });
+    const bundle = configBundleSchema.parse(JSON.parse(JSON.stringify(await buildConfigBundle([a], envFor(homeA)))));
+    expect(bundle.workspace).toEqual({ systemPrompt: 'Be brief', responseStyle: 'native' });
+    expect(Object.keys(bundle.workspace!)).toEqual(['systemPrompt', 'responseStyle']);
+
+    process.env.CEZ_HOME = homeB;
+    const b = project('mine');
+    writeJson(join(homeB, 'config.json'), { responseStyle: 'short' });
+    const kept = await planConfigBundle(bundle, {}, [b], planEnv);
+    expect(kept.preview.sections[0]!.changes).toEqual([
+      { key: 'systemPrompt', to: 'Be brief', action: 'take', conflict: false },
+      { key: 'responseStyle', from: 'short', to: 'native', action: 'keep', conflict: true },
+    ]);
+    const taken = await planConfigBundle(bundle, { resolutions: { workspace: { keys: { responseStyle: 'take' } } } }, [b], planEnv);
+    await applyConfigBundle(taken);
+    expect(readJson(join(homeB, 'config.json'))).toMatchObject({ systemPrompt: 'Be brief', responseStyle: 'native' });
+
+    // A home that never chose gets it as a plain addition.
+    rmSync(join(homeB, 'config.json'));
+    const fresh = await planConfigBundle(bundle, {}, [b], planEnv);
+    expect(fresh.preview.sections[0]!.changes.find((c) => c.key === 'responseStyle')).toEqual({ key: 'responseStyle', to: 'native', action: 'take', conflict: false });
+  });
+
+  it('imports an older bundle without a response style and leaves the current one alone', async () => {
+    process.env.CEZ_HOME = homeB;
+    const b = project();
+    writeJson(join(homeB, 'config.json'), { responseStyle: 'native' });
+    const bundle = configBundleSchema.parse({
+      format: 'cezar-config-bundle', version: 1, exportedAt: 'x', reminders: { workspaceSecretNames: [] },
+      workspace: { systemPrompt: 'Be brief' }, projects: [],
+    });
+    const plan = await planConfigBundle(bundle, {}, [b], planEnv);
+    expect(plan.preview.sections[0]!.changes.map((c) => c.key)).toEqual(['systemPrompt']);
+    await applyConfigBundle(plan);
+    expect(readJson(join(homeB, 'config.json'))).toMatchObject({ systemPrompt: 'Be brief', responseStyle: 'native' });
+  });
+
+  it('carries the work style with the global instructions and flags an unknown one', async () => {
+    process.env.CEZ_HOME = homeA;
+    const a = project();
+    writeJson(join(homeA, 'config.json'), { systemPrompt: 'Be brief', workStyle: 'native' });
+    const bundle = configBundleSchema.parse(JSON.parse(JSON.stringify(await buildConfigBundle([a], envFor(homeA)))));
+    expect(bundle.workspace).toEqual({ systemPrompt: 'Be brief', workStyle: 'native' });
+
+    process.env.CEZ_HOME = homeB;
+    const b = project('mine');
+    writeJson(join(homeB, 'config.json'), { workStyle: 'lean' });
+    const kept = await planConfigBundle(bundle, {}, [b], planEnv);
+    expect(kept.preview.sections[0]!.changes).toContainEqual({ key: 'workStyle', from: 'lean', to: 'native', action: 'keep', conflict: true });
+    const taken = await planConfigBundle(bundle, { resolutions: { workspace: { keys: { workStyle: 'take' } } } }, [b], planEnv);
+    await applyConfigBundle(taken);
+    expect(readJson(join(homeB, 'config.json'))).toMatchObject({ systemPrompt: 'Be brief', workStyle: 'native' });
+
+    const unknown = configBundleSchema.parse({
+      format: 'cezar-config-bundle', version: 1, exportedAt: 'x', reminders: { workspaceSecretNames: [] },
+      workspace: { workStyle: 'heavy' }, projects: [],
+    });
+    expect((await planConfigBundle(unknown, {}, [b], planEnv)).preview.sections[0]!.issues).toEqual(['workStyle: not a valid value on this cezar']);
+  });
+
+  it('flags a response style this cezar does not know instead of writing it', async () => {
+    process.env.CEZ_HOME = homeB;
+    const b = project();
+    const bundle = configBundleSchema.parse({
+      format: 'cezar-config-bundle', version: 1, exportedAt: 'x', reminders: { workspaceSecretNames: [] },
+      workspace: { responseStyle: 'verbose' }, projects: [],
+    });
+    const plan = await planConfigBundle(bundle, {}, [b], planEnv);
+    expect(plan.preview.sections[0]!.issues).toEqual(['responseStyle: not a valid value on this cezar']);
+  });
+
   it('keeps the target value on a conflicting key unless the user takes the imported one', async () => {
     process.env.CEZ_HOME = homeB;
     const b = project();

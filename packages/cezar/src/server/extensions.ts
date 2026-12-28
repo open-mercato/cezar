@@ -211,3 +211,7 @@ export function globalExtensionRoutes(project: ProjectContext, unavailable: Exte
 }
 
 export const subscribeExtensionChanges = (listener: () => void) => ExtensionManager.subscribe(listener)
+
+// Named so `ServerApp` references them instead of `createAppParts` inlining their route tables (TS7056).
+export type ExtensionRoutes = ReturnType<typeof extensionRoutes>
+export type GlobalExtensionRoutes = ReturnType<typeof globalExtensionRoutes>

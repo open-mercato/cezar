@@ -473,6 +473,14 @@ describe('RunManager.recordTurnEnd', () => {
     expect(after?.titleOrigin).toBe('marker');
   });
 
+  it('hands each CEZ:NOTIFY line of the turn to RunStore.notifyManager', async () => {
+    const record = store.createRun({ title: 't', workflow: 'w', task: 'task', steps: [] });
+    const notified: unknown[] = [];
+    store.on('notify', (_run, input) => notified.push(input));
+    await manager.recordTurnEnd(record.id, 'Pushed.\nCEZ:NOTIFY {"kind":"conflict-free","pr":12,"head":"abc1234"}\nCEZ:NOTIFY {"kind":"bogus"}\nCEZ:MONITORING');
+    expect(notified).toEqual([{ kind: 'conflict-free', pr: 12, head: 'abc1234' }]);
+  });
+
   it('a marker title never overwrites a user rename — but the numbers still land', async () => {
     const record = store.createRun({ title: 't', workflow: 'w', task: 'task', steps: [] });
     store.updateRun(record.id, { title: 'My name', titleSummary: 'My name', titleOrigin: 'user' });
@@ -1635,6 +1643,13 @@ describe('endsWithMonitoringMarker tolerates trailing task-reference lines (#933
       'CEZ:PR=42\nand then I kept working',
     );
     expect(turnEndMarkerText('done\nCEZ:PR=42')).toBe('done');
+  });
+
+  it('peels a trailing CEZ:NOTIFY line too, so the end marker before it still counts', () => {
+    const notify = 'CEZ:NOTIFY {"kind":"ready-for-merge","pr":12,"head":"abc1234"}';
+    expect(turnEndMarkerText(`pushed\nCEZ:MONITORING\n${notify}`)).toBe('pushed\nCEZ:MONITORING');
+    expect(turnEndMarkerText(`merged\nCEZ:DONE\n${notify}\nCEZ:PR=12`)).toBe('merged\nCEZ:DONE');
+    expect(endsWithMonitoringMarker(`pushed\nCEZ:MONITORING\n${notify}`)).toBe(true);
   });
 });
 
@@ -2890,6 +2905,25 @@ describe('CEZ:ASK parks as waiting and emits ask.requested (#473)', () => {
     expect(events.some((e) => e.type === 'note' && String(e.message).includes('structured question'))).toBe(false);
     const assistantText = events.filter((e) => e.type === 'text').map((e) => String(e.text));
     expect(assistantText.some((text) => text.includes('I wrote CEZ:ASK {"questions":[]} by mistake'))).toBe(true);
+  }, 30_000);
+
+  // Review of #2616: a task run used to raise only the last stacked card, and a broken middle
+  // line or a `CEZ:ASK` inside a question's own text lost the cards above it.
+  it('stacked CEZ:ASK lines raise one card with every question; a broken line is stripped and noted', async () => {
+    const record = manager.startRun(SINGLE_STEP, { task: 'mock:ask-stack choose', worktree: false });
+    currentId = record.id;
+    await waitFor(record.id, (r) => r?.status === 'waiting');
+    const events = readEvents(record.id);
+    const asks = events.filter((e) => e.type === 'ask.requested');
+    expect(asks).toHaveLength(1);
+    expect((asks[0]!.questions as Array<{ question: string }>).map((q) => q.question)).toEqual([
+      'Ship the scope fix? It says CEZ:ASK in passing.',
+      'Update the docs too?',
+    ]);
+    expect(events.filter((e) => e.type === 'note' && String(e.message).includes('not valid JSON'))).toHaveLength(1);
+    const assistantText = events.filter((e) => e.type === 'text').map((e) => String(e.text)).join('\n');
+    expect(assistantText).not.toContain('CEZ:ASK');
+    expect(assistantText).not.toContain('"questions"');
   }, 30_000);
 
   // #936 — a payload one closing brace short used to die at `JSON.parse` and

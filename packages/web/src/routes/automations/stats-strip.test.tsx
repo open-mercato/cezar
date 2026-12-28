@@ -6,7 +6,7 @@ import { StatsStrip } from './stats-strip'
 
 afterEach(cleanup)
 
-const STATS = { runs: 66, failed: 2, agentSeconds: 4 * 3600 + 12 * 60, costUsd: 13.4 }
+const STATS = { runs: 66, failed: 2, agentSeconds: 4 * 3600 + 12 * 60, agentRunsAvoided: 0, scriptSeconds: 0, costUsd: 13.4 }
 const UPCOMING = [
   { automation: STALE_PR, at: Date.parse('2026-09-16T12:00:00.000Z') },
   { automation: NIGHTLY, at: Date.parse('2026-09-17T04:00:00.000Z') },
@@ -43,7 +43,7 @@ describe('StatsStrip', () => {
   })
 
   it('hides the spend when the server reports no cost', () => {
-    renderStrip({ stats: { runs: 3, failed: 0, agentSeconds: 90 } })
+    renderStrip({ stats: { runs: 3, failed: 0, agentSeconds: 90, agentRunsAvoided: 0, scriptSeconds: 0 } })
 
     expect(stat('spent')).toBeNull()
     expect(stat('runs')?.textContent).toBe('3runs')
@@ -95,5 +95,16 @@ describe('StatsStrip', () => {
 
     // 10:24 UTC is 12:24 in Warsaw in September.
     expect(document.querySelector('[data-slot="stats-next"] b')?.textContent).toBe('12:24')
+  })
+})
+
+describe('StatsStrip — prepare scripts', () => {
+  it('shows agent runs avoided and script time only when a script ran', () => {
+    renderStrip({ stats: { ...STATS, agentRunsAvoided: 5, scriptSeconds: 120 } })
+    expect(stat('agent runs avoided')?.textContent).toBe('5agent runs avoided')
+    expect(stat('in scripts')?.textContent).toBe('2min scripts')
+    cleanup()
+    renderStrip()
+    expect(stat('agent runs avoided')).toBeNull()
   })
 })

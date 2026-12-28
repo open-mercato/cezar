@@ -6,7 +6,7 @@ import { openSyncWithRetry, openWithRetry, readFileWithRetry, renameSyncWithRetr
 // Contract VALUES, like `workspaceUiStateSchema` in workspace/migrations.ts: the tag bounds this
 // file must not `.catch` away are the same constants the PATCH route validates against, so they
 // are imported rather than repeated.
-import { PROJECT_TAGS_MAX, PROJECT_TAG_MAX_LENGTH, perRunner } from '@open-mercato/cezar-contract';
+import { DEFAULT_TASK_FINISH, PROJECT_TAGS_MAX, PROJECT_TAG_MAX_LENGTH, perRunner, taskFinishSchema } from '@open-mercato/cezar-contract';
 import { PROVIDER_IDS, type ProviderId } from '../core/provider-auth.ts';
 import { assertCezarHomeWriteIsSandboxed, isAbsolutePath, workspaceConfigPath } from '../paths.ts';
 import { RUNS_KEPT_MAX } from '../runs/history-pools.ts';
@@ -158,6 +158,9 @@ const resourcesSchema = z
      * it off leaves the run `failed` with its Continue button, exactly as before the feature.
      */
     autoResumeOnUsageLimit: z.boolean().default(true).catch(true),
+    /** Reclaim finished tasks' worktrees (branches kept) when the disk runs low, before a task is
+     *  refused for it, and retry the tasks it refused. Default `true`; Settings → Behaviour → Worktrees. */
+    autoReclaimOnLowDisk: z.boolean().default(true).catch(true),
     /** Per-task memory ceiling in MiB; null = no limit (matches the file's
      *  literal `"memoryLimitMb": null` in the spec's Data Model). */
     memoryLimitMb: z.number().int().min(0).max(1_048_576).nullable().default(null).catch(null),
@@ -172,6 +175,8 @@ const resourcesSchema = z
     /** Delete archived tasks after this many days (record, files, worktree and a branch holding
      *  nothing unique); 0 = never. Seeds projects that set no `archivedTaskDeleteDays`. */
     archivedTaskDeleteDaysDefault: z.number().int().min(0).max(3650).default(DEFAULT_ARCHIVED_TASK_DELETE_DAYS).catch(DEFAULT_ARCHIVED_TASK_DELETE_DAYS),
+    /** "When a task finishes" for projects that set no `taskFinish` (spec 2026-12-11 §3). */
+    taskFinishDefault: taskFinishSchema.default(DEFAULT_TASK_FINISH).catch(DEFAULT_TASK_FINISH),
     /** Settled tasks each project's index keeps, per origin (runs/history-pools.ts). Absent =
      *  `CEZ_RUNS_KEEP` / `CEZ_AUTOMATION_RUNS_KEEP`, else 300. */
     runsKept: z.number().int().min(1).max(RUNS_KEPT_MAX).optional().catch(undefined),
@@ -296,6 +301,10 @@ export const workspaceConfigSchema = z
     /** Global instructions: read by every agent step in every project and take precedence over
      *  repository, project and workflow instructions (`resolveExtraSystemPrompt`). */
     systemPrompt: z.string().trim().min(1).max(20_000).optional().catch(undefined),
+    /** Response style for every agent (`core/global-instructions.ts`); absent = `short`. */
+    responseStyle: z.enum(['short', 'native']).optional().catch(undefined),
+    /** Work style for every agent (`core/global-instructions.ts`); absent = `lean`. */
+    workStyle: z.enum(['lean', 'native']).optional().catch(undefined),
     /** A custom phone relay, from Settings. Absent means the default, so a new default reaches
      *  whoever never chose. `CEZ_RELAY_URL` wins over it. Checked where it is
      *  read (`resolveRelayAddress`), not here, so a form a newer cezar accepts survives this one. */

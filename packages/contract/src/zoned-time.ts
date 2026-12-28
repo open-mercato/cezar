@@ -80,6 +80,54 @@ export function timeZoneOffsetMs(timeZone: string, utcMs: number): number | null
   return asUtc - utcMs;
 }
 
+const DAY_MS = 86_400_000;
+const MINUTE_MS = 60_000;
+const clockChanges = new Map<string, ReadonlyArray<{ at: number; before: number; after: number }>>();
+
+/**
+ * Representative forward clock changes in the zone's current tzdata. A full Gregorian cycle
+ * after its explicit modern rules covers every date of its repeating future rules. Keep one
+ * example per calendar date pattern, transition time and offset pair.
+ */
+export function forwardClockChanges(timeZone: string, year: number): ReadonlyArray<{ at: number; before: number; after: number }> {
+  const key = `${timeZone}|${year}`;
+  const cached = clockChanges.get(key);
+  if (cached) return cached;
+  if (/^(?:UTC|Etc\/UTC|(?:Etc\/)?GMT[+-]?\d*|[+-]\d\d(?::?\d\d)?)$/.test(timeZone)) return [];
+
+  // Using format rather than formatToParts keeps the daily offset walk cheap. Modern tzdata
+  // transitions in any one zone are separated by more than a day and occur on minute boundaries.
+  const offsets = new Intl.DateTimeFormat('en-US', { timeZone, day: 'numeric', timeZoneName: 'longOffset' });
+  const offsetKey = (at: number) => offsets.format(at).split('GMT')[1];
+  const changes = new Map<string, { at: number; before: number; after: number }>();
+  const start = Date.UTC(year, 0, 1);
+  const end = Date.UTC(Math.max(2100, year) + 400, 0, 1);
+  let prior = offsetKey(start - DAY_MS);
+  for (let at = start; at <= end; at += DAY_MS) {
+    const current = offsetKey(at);
+    if (current === prior) continue;
+    let low = at - DAY_MS;
+    let high = at;
+    while (high - low > MINUTE_MS) {
+      const mid = low + Math.floor((high - low) / (2 * MINUTE_MS)) * MINUTE_MS;
+      if (offsetKey(mid) === prior) low = mid;
+      else high = mid;
+    }
+    prior = current;
+    const before = timeZoneOffsetMs(timeZone, low);
+    const after = timeZoneOffsetMs(timeZone, high);
+    if (before === null || after === null || after <= before) continue;
+    const date = new Date(high);
+    const leap = new Date(Date.UTC(date.getUTCFullYear(), 1, 29)).getUTCMonth() === 1;
+    const signature = [date.getUTCMonth(), date.getUTCDate(), date.getUTCDay(), leap, high % DAY_MS, before, after].join(',');
+    changes.set(signature, { at: high, before, after });
+  }
+  const result = [...changes.values()];
+  if (clockChanges.size >= 32) clockChanges.clear();
+  clockChanges.set(key, result);
+  return result;
+}
+
 /** The instant at which a zone's clock reads the given wall time. See the header for DST. */
 export function zonedWallTimeToUtc(
   year: number,

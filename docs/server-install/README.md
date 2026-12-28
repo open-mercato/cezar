@@ -87,3 +87,9 @@ or track a branch with `npx cezar-run@develop server-deploy --platform <id>`.
 ---
 
 Guides: **[Ubuntu / Debian VPS](./ubuntu-vps.md)** · **[macOS + ngrok](./macosx-ngrok.md)**
+
+## Review and merge actions
+
+The desktop cockpit and phones connected to that computer can publish reviews and merge
+from their action cards. An authenticated hosted cockpit has no connection to a user's
+desktop executor, so its cards keep the selection and decline the write.

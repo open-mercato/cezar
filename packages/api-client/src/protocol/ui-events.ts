@@ -249,6 +249,8 @@ export interface UiPermissionResolvedEvent {
 export interface UiAskOption {
   label: string
   description?: string
+  /** Where the option sits in its question's asset (an element id): the card's View. */
+  view?: string
 }
 
 /** One structured multiple-choice question (modeled on `AskUserQuestion`). */
@@ -258,6 +260,20 @@ export interface UiAskQuestion {
   question: string
   options: UiAskOption[]
   multiSelect?: boolean
+  /** 1-based index into the card's `assets`; the first when absent. */
+  asset?: number
+}
+
+/** What a publishing question would publish, shown in its card (contract `questionPreviewSchema`). */
+export interface UiAskPreview {
+  kind?: 'review' | 'comment' | 'pr-body' | 'release-note' | 'other'
+  summary?: string
+  recommendation?: { state?: 'comment' | 'approve' | 'request-changes'; reason: string }
+  body?: string
+  items?: Array<{ id?: string; file?: string; line?: number; body: string; hunk?: string; severity?: string }>
+  prUrl?: string
+  report?: string
+  links?: Array<{ label: string; url: string }>
 }
 
 /**
@@ -270,8 +286,12 @@ export interface UiAskRequestedEvent {
   type: 'ask.requested'
   requestId: string
   questions: UiAskQuestion[]
-  /** Who asks: absent = the agent; `'workflow'` = a graph gate or question node. */
-  source?: 'workflow'
+  /** The task assets the card asks about; `task` absent = the asking task. */
+  assets?: Array<{ file: string; task?: string; label?: string }>
+  /** What the card would publish; absent on an ordinary question. */
+  preview?: UiAskPreview
+  /** Who asks: absent = the agent; `'workflow'` = a graph gate or question node; `'permission'` = a backend permission prompt. */
+  source?: 'workflow' | 'permission'
 }
 
 /**
@@ -281,7 +301,7 @@ export interface UiAskRequestedEvent {
 export interface UiAskClosedEvent {
   type: 'ask.closed'
   requestId: string
-  reason: 'answered' | 'dismissed' | 'replaced' | 'retracted' | 'expired' | 'ended'
+  reason: 'answered' | 'dismissed' | 'replaced' | 'retracted' | 'expired' | 'ended' | 'pr-ended'
   detail?: string
   replacedBy?: string
   answer?: string
