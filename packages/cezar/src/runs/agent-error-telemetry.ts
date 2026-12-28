@@ -1,5 +1,6 @@
 import { classifyAgentFailure } from '../core/agent-failure-class.ts';
 import {
+  isAntigravityModelError,
   isCodexChatGptModelError,
   isOutdatedBackendError,
   isResetlessLimitMessage,
@@ -81,7 +82,7 @@ export function reportAgentError(
   const failure = classifyAgentFailure(event.message);
   if (failure === 'auth' || failure === 'billing' || failure === 'context_too_large' || failure === 'disk_full' || failure === 'credential_store' || failure === 'content_flagged') return;
   // A model the login cannot use: the thread already says which knob to turn (81bdc692).
-  if (isCodexChatGptModelError(event.message)) return;
+  if (isCodexChatGptModelError(event.message) || isAntigravityModelError(event.message)) return;
   // A limit auto-resume can schedule is the account's state (#1438), and so is one whose provider
   // names no reset by design; any other lands in ONE coded group — a parser gap to close.
   const unparsedLimit = failure === 'usage_limit' && parseUsageLimit(event.message) === null;

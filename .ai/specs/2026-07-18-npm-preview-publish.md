@@ -21,7 +21,14 @@ the comment is generated from the published manifests, so if the package or bin 
 changes, the comment stays correct automatically. Alongside, the real package moves to the
 open-mercato npm org: `@pat-lewczuk/cezar` → `@open-mercato/cezar`, with the unscoped
 `cezar-cli` alias (the name users actually type) unchanged. An admin runbook lists exactly
-what to configure on npmjs.com and GitHub (one secret: `NPM_TOKEN`).
+what to configure on npmjs.com and GitHub.
+
+> **Superseded (2026-12-27): no npm publish token.** Every `NPM_TOKEN` / `NODE_AUTH_TOKEN`
+> reference below is history. Publishing uses npm Trusted Publishing (GitHub OIDC); the
+> snapshot job is a dry run unless the repository variable `NPM_PUBLISH_PREVIEWS` is `true`
+> (`NPM_PUBLISH_NIGHTLY` for nightlies), and the dist-tag cleanup runs on
+> `pull_request_target: closed` with its own `NPM_CLEANUP_TOKEN`. Current setup:
+> `docs/publishing.md` § One-time admin setup.
 
 Precedent: `open-mercato/open-mercato`'s `npm-snapshot-preview.yml` — this spec adopts its
 same-repo guard, explicit dist-tag channels, npm provenance, and PR-comment pattern, but
@@ -148,7 +155,7 @@ jobs:
     steps:
       - checkout / setup-node (registry-url: https://registry.npmjs.org)
       - npm ci && npm run build
-      - node scripts/release-snapshot.mjs   # NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      - node scripts/release-snapshot.mjs   # OIDC, no token (superseded note above)
       - sticky PR comment (pull_request only)
       - $GITHUB_STEP_SUMMARY with the same copy-paste block (all events)
 ```
@@ -156,9 +163,9 @@ jobs:
 Guards, in order: `needs: verify` (nothing publishes on red), same-repo check (no
 secret exposure to forks — `pull_request` already withholds secrets from forks; the `if`
 is defense in depth), explicit `--tag` (never `latest`), unique version per run/attempt
-(no collision failures), `NPM_TOKEN` referenced only in this job, `cancel-in-progress:
+(no collision failures), `cancel-in-progress:
 false` (a cancelled half-publish would leave the scoped package without its alias).
-If `NPM_TOKEN` is absent (e.g. a fresh fork of the whole repo), the job runs
+If `NPM_PUBLISH_PREVIEWS` is not `true` (e.g. a fresh fork of the whole repo), the job runs
 `--dry-run` and says so, instead of failing CI.
 
 **Sticky PR comment** (marker `<!-- cezar-npm-preview -->`, updated in place on every
@@ -178,7 +185,7 @@ Also tagged: `npm install -g cezar-cli@pr-482` (moving tag for this PR).
 Packages: `cezar-cli@0.1.5-pr482.123` → `@open-mercato/cezar@0.1.5-pr482.123` (provenance attested).
 ```
 
-**Dist-tag cleanup**: a small separate workflow on `pull_request: [closed]` best-effort
+**Dist-tag cleanup**: a small separate workflow on `pull_request_target: [closed]` best-effort
 runs `npm dist-tag rm {cezar-cli,@open-mercato/cezar} pr-<N>`. Snapshot *versions* stay
 on the registry (npm allows unpublish only within 72 h and forbids it with dependents —
 we don't try); untagged prerelease versions are inert and never resolved by `npx cezar-cli`.
@@ -208,7 +215,7 @@ All other `cezar-cli` references (`src/server-install/*`, `src/server/capabiliti
 2. Give the org control of the unscoped alias (unscoped packages attach to orgs via
    teams): `npm access grant read-write open-mercato:developers cezar-cli` — run by the
    current `cezar-cli` owner.
-3. Create a **granular access token**: *Read and write*; **Packages and scopes** →
+3. *(Superseded: trusted publisher instead.)* Create a **granular access token**: *Read and write*; **Packages and scopes** →
    select the `@open-mercato` scope (with "new packages" allowed — the first
    `@open-mercato/cezar` publish comes from CI) **and** the `cezar-cli` package;
    expiry per your policy (set a calendar reminder; CI fails loudly with `E401/E404`
@@ -219,7 +226,7 @@ All other `cezar-cli` references (`src/server-install/*`, `src/server/capabiliti
 
 **On GitHub** (`open-mercato/cezar`):
 
-5. Settings → Secrets and variables → Actions → **New repository secret** `NPM_TOKEN`
+5. *(Superseded: no publish secret.)* Settings → Secrets and variables → Actions → **New repository secret** `NPM_TOKEN`
    with the token from step 3. (Optional hardening: put it in an *environment* named
    `npm` restricted to `main`/`develop`, and reference the environment from the
    publish job — but PR snapshots then need the secret at repo level anyway, so the

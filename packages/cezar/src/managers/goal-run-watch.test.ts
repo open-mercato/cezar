@@ -39,10 +39,10 @@ describe('goal-run watch: a linked run settling re-announces its goal (live chec
     rmSync(home, { recursive: true, force: true });
   });
 
-  it('emits once per burst when a checklist-linked run settles and later sees its PR merged', () => {
+  it('emits once per burst when a linked run settles and later sees its PR merged', () => {
     const run = runs.createRun({ title: 'Fix it', workflow: 'quick-task', task: 'fix', steps: [] });
     const goal = goals.create('m1', { title: 'Ship it' }, '2026-12-01T10:00:00Z');
-    goals.addChecklistItem('m1', goal.id, { title: 'Fix the bug', task: { projectId: 'p1', runId: run.id } }, '2026-12-01T10:01:00Z');
+    goals.linkTask('m1', goal.id, { projectId: 'p1', runId: run.id }, '2026-12-01T10:01:00Z');
     runs.updateRun(run.id, { status: 'running' });
     // Same state again, a token tick: publish only on change.
     runs.updateRun(run.id, { costUsd: 0.1 });

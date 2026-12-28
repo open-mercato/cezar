@@ -27,7 +27,11 @@ jobs:
     name: Cut a release line from main
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && !github.event.repository.fork
+    # Holds RELEASE_APP_PRIVATE_KEY; only main and release/v* may use it (docs/publishing.md).
+    environment:
+      name: release-automation
+      deployment: false
 
     steps:
       - name: Check out repository
@@ -53,7 +57,8 @@ jobs:
         id: cut
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
-        run: node scripts/release-line.mts cut ${{ inputs.dry_run && '--dry-run' || '' }}
+          DRY_RUN_FLAG: ${{ inputs.dry_run && '--dry-run' || '' }}
+        run: node scripts/release-line.mts cut ${DRY_RUN_FLAG:+"$DRY_RUN_FLAG"}
 
       - name: Write workflow summary
         if: always() && steps.cut.outputs.releaseBranch != ''

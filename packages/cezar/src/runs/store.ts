@@ -1,4 +1,4 @@
-import { RUN_PR_REF_RANK, isReviewPreview, reviewRunPrPin, runPrEndedSchema, stepToolPolicySchema, deferredBindingSchema, modelUsageSchema, queueWaitReasonSchema, runAgentSwitchSchema, taskAskRecordSchema, trackerAccessSchema, type QuestionClosed, type QuestionStale, type TaskAskRecord } from '@open-mercato/cezar-contract';
+import { CHANGE_PATH, ISSUE_PATH, RUN_PR_REF_RANK, isReviewPreview, reviewRunPrPin, runPrEndedSchema, stepToolPolicySchema, deferredBindingSchema, modelUsageSchema, queueWaitReasonSchema, runAgentSwitchSchema, taskAskRecordSchema, trackerAccessSchema, type QuestionClosed, type QuestionStale, type TaskAskRecord } from '@open-mercato/cezar-contract';
 import { EventEmitter } from 'node:events';
 import { runLifecycleSnapshot, type RunLifecycleObserver, type RunLifecycleSnapshot } from './lifecycle.ts';
 import { createHash, randomUUID } from 'node:crypto';
@@ -41,11 +41,12 @@ import { reportAgentError } from './agent-error-telemetry.ts';
 import { MAX_REF } from './task-refs.ts';
 import { ASK_ENDING_STATUSES, asksReplacedBy, asksPartlyReasked, capTaskAsks, isOpenAsk, isParkedRereview, mergeTaskAskRecords, REREVIEW_PARK_DETAIL, redactPreview, withoutPreview } from './task-asks.ts';
 import { askClosedEvent } from '../core/ui-events.ts';
+import { forgetRunToken } from '../core/run-token.ts';
 // Type-only module (zod + nothing else), so this cannot cycle back into the store.
 import { workflowDefSchema } from '../workflows/types.ts';
 // A contract VALUE, like `workspaceUiStateSchema` in `workspace/migrations.ts`: the persisted
 // `dispatch` object and its wire half are literally the same schema, so they cannot drift.
-import type { DispatchReport, RunArtifact, RunArtifactVersion } from '@open-mercato/cezar-contract';
+import type { DispatchReport, RunArtifact, RunArtifactVersion, TaskNotifyInput } from '@open-mercato/cezar-contract';
 import { ROUTINE_FOLLOW_UPS_MAX, RUN_TAGS_MAX, routineFollowUpSchema, routineResultSchema, runStartedByManagerSchema, runTagSchema } from '@open-mercato/cezar-contract';
 import { dispatchSchema, runParkedSchema, runSubjectSchema, trackerAssociationSchema, trackerAutomationEventSchema, webhookAttentionRequestSchema, webhookCompletionReasonSchema, worktreeLifecycleProjectionSchema } from '@open-mercato/cezar-contract';
 
@@ -115,6 +116,8 @@ const stepStateSchema = z.object({
   tokensUsed: z.number(),
   inputTokens: usageCounterSchema.optional(),
   outputTokens: usageCounterSchema.optional(),
+  cacheReadTokens: usageCounterSchema.optional(),
+  cacheCreationTokens: usageCounterSchema.optional(),
   usageInvocationsStarted: usageCounterSchema.optional(),
   usageInvocationsObserved: usageCounterSchema.optional(),
   usageTurnsStarted: usageCounterSchema.optional(),
@@ -300,6 +303,9 @@ export const runRecordSchema = z.object({
   /** Account/workflow confirmed for a composer-scheduled start (#1340); checked at launch. */
   deferredBinding: deferredBindingSchema.optional(),
   queueWaitReason: queueWaitReasonSchema.optional(),
+  /** Set when the user Continued this run from a settled state (review, done, failed,
+   *  cancelled): it resumes old work, so it no longer holds its automation's schedule. */
+  continuedFromSettledAt: z.string().optional(),
   /** Provenance for a task a scheduled automation launched (spec 2026-09-14). Its own key so a
    *  pre-schedule cezar strips it instead of failing the whole index on a missing `githubUrl`. */
   automationTrigger: z
@@ -381,6 +387,9 @@ export const runRecordSchema = z.object({
    *  parked. Invariant: only a `waiting` run carries it — `updateRun` and
    *  `reconcileLoadedRun` retire it on any other status, so no caller has to. */
   askParked: z.boolean().optional(),
+  /** An interactive auto-land run said `CEZ:DONE` and waits for review (`parkForReview`): finished, not
+   *  stopped on prose (unmarked-turn.ts). Only a `waiting` run carries it. */
+  reviewParked: z.literal(true).optional().catch(undefined),
   /**
    * When the run's session ended — the inactivity timer, a crash, a cezar restart — while a
    * `CEZ:ASK` question was still unanswered. The run is `failed` on the record (no process, no
@@ -398,12 +407,16 @@ export const runRecordSchema = z.object({
    * it on a `failed` run. Only a `waiting` or `failed` run carries it.
    */
   idleClosedAt: z.string().datetime().optional().catch(undefined),
+  /** When cezar settled an idle park `done` on its own (`runs/quiet-waits.ts`): housekeeping, so no
+   *  manager hears it as news. Only a `done` run carries it. */
+  quietSettledAt: z.string().datetime().optional().catch(undefined),
   /** The last turn the agent finished inside a session. Steps stamp only their start, so a long
    *  Continue step otherwise reads idle since it opened (`lastActivityAt`, live run 78b662fd). */
   lastTurnAt: z.string().datetime().optional().catch(undefined),
   /** When the stall watchdog restarted this run on its own; a completed turn clears it, and a
    *  second stall while it is set parks the run for the user instead (`RunManager.checkStalls`). */
   stalledAt: z.string().datetime().optional().catch(undefined),
+  parkReportedAt: z.string().optional().catch(undefined),
   /** The manager whose `task create` started this run (spec 2026-10-31-managers). */
   startedByManager: runStartedByManagerSchema.optional().catch(undefined),
   /** Why a `cancelled` run was stopped and who stopped it, when the canceller said (`POST /runs/:id/cancel`). */
@@ -449,6 +462,9 @@ export const runRecordSchema = z.object({
   /** Consecutive automatic resumes since the last human turn — the safety cap's counter.
    *  Persisted so a restart cannot reset a loop back to zero. */
   autoResumeAttempts: z.number().int().min(0).optional().catch(undefined),
+  /** Automatic retries after a low-disk refusal (runs/disk-guard.ts `LOW_DISK_RETRY_LIMIT`).
+   *  Persisted so a restart cannot reset the cap. */
+  lowDiskRetries: z.number().int().min(0).optional().catch(undefined),
   /** Accounts this run exhausted before a fallback moved it on (spec 2026-10-20-agent-usage-limit-fallback):
    *  known reset times also persist in the workspace hold store, independently of this run. */
   usageLimitHolds: z.array(z.object({ account: z.string().min(1), until: z.string().datetime() })).max(20).optional().catch(undefined),
@@ -476,6 +492,8 @@ export const runRecordSchema = z.object({
   tokensUsed: z.number(),
   inputTokens: usageCounterSchema.optional(),
   outputTokens: usageCounterSchema.optional(),
+  cacheReadTokens: usageCounterSchema.optional(),
+  cacheCreationTokens: usageCounterSchema.optional(),
   costUsd: z.number().optional(),
   /** Latest context fill and plan usage windows the agent reported (the header's live gauges). */
   liveUsage: z
@@ -729,8 +747,9 @@ const salvageHeaderSchema = z.object({
 });
 
 // Any host: GitHub Enterprise lives on arbitrary domains (`isGithubHost` can't be asked from a regex).
-const PR_URL_RE = /https:\/\/[^/\s]+\/[^/\s]+\/[^/\s]+\/pull\/\d+/;
-const ISSUE_URL_RE = /https:\/\/[^/\s]+\/[^/\s]+\/[^/\s]+\/issues\/\d+/;
+const REPO_LINK = String.raw`https:\/\/[^/\s]+\/[^/\s]+\/[^/\s]+`;
+const PR_URL_RE = new RegExp(String.raw`${REPO_LINK}${CHANGE_PATH}\d+`);
+const ISSUE_URL_RE = new RegExp(String.raw`${REPO_LINK}${ISSUE_PATH}\d+`);
 // The transcript auto-link is convenience only (the cockpit's own `gh pr create` path sets the
 // URL authoritatively). Adopt a PR URL ONLY when the agent actually CREATED one — a task that
 // reviews or merely references an existing PR must not get mislabeled with its number (#fake-pr).
@@ -1191,6 +1210,7 @@ export function reconcileLoadedRun(run: RunRecord, opts?: { keepLive?: boolean }
   // Likewise an unanswered question only means anything on the `failed` run it stopped.
   if (run.status !== 'failed') run.awaitingAnswerSince = undefined;
   if (run.status !== 'failed' && run.status !== 'waiting') run.idleClosedAt = undefined;
+  if (run.status !== 'done') run.quietSettledAt = undefined;
   if (run.status !== 'waiting') run.parked = undefined;
   if (run.status !== 'waiting' && run.awaitingAnswerSince === undefined) run.waitingSince = undefined;
   // The wake counter is intentionally process-local, so a restarted process
@@ -1199,6 +1219,7 @@ export function reconcileLoadedRun(run: RunRecord, opts?: { keepLive?: boolean }
   // A mid-workflow ask park (#917) means nothing off a `waiting` run — including
   // the `failed` written just above for readers that do not recover.
   if (run.status !== 'waiting') run.askParked = undefined;
+  if (run.status !== 'waiting') run.reviewParked = undefined;
   // A "Run First" place is a place in the QUEUE — the `failed` written above for readers that do
   // not recover gives it up, exactly as `updateRun` retires it on any other status. Left behind,
   // a later Continue would re-queue the run carrying a mark the user never renewed.
@@ -1609,12 +1630,7 @@ export class RunStore extends EventEmitter {
 
   /** Fresh durable evidence for receipt reconciliation; never replaces live in-memory runs. */
   listPersistedRuns(): RunRecord[] {
-    try {
-      return z.array(runRecordSchema).parse(JSON.parse(readFileSync(join(this.dataDir, 'runs.json'), 'utf8')));
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
-      throw new Error('Could not read persisted runs to verify automation delivery.');
-    }
+    return listPersistedRunsIn(this.dataDir);
   }
 
   getRun(id: string): RunRecord | undefined {
@@ -1702,6 +1718,7 @@ export class RunStore extends EventEmitter {
     const resultingStatus = normalized.status ?? run.status;
     if (resultingStatus !== 'waiting') normalized.attentionRequest = undefined;
     if (resultingStatus !== 'done') normalized.completionReason = undefined;
+    if (normalized.status && normalized.status !== 'done') normalized.quietSettledAt = undefined;
     if (normalized.status && !['running', 'waiting', 'queued'].includes(normalized.status)) {
       normalized.activity = undefined;
       normalized.monitoringWakeAt = undefined;
@@ -1719,6 +1736,7 @@ export class RunStore extends EventEmitter {
     // enforcing the invariant here spares every one of those callers the bookkeeping.
     if (normalized.status && normalized.status !== 'waiting') {
       normalized.askParked = undefined;
+      normalized.reviewParked = undefined;
     }
     // "Run First" (brief 2026-09-23-queued-task-run-next) is a place in the QUEUE, so any run
     // leaving it — starting, cancelled, failed — gives the place up. A run that later comes back
@@ -1778,7 +1796,10 @@ export class RunStore extends EventEmitter {
     this.touch(run);
     // A run joins its retention pool when it settles (provenance is written by then).
     // Spared this pass: the settle path still writes to it.
-    if (wasLive && !LIVE_STATUSES.has(run.status)) this.pruneOldRuns(id);
+    if (wasLive && !LIVE_STATUSES.has(run.status)) {
+      forgetRunToken(id);
+      this.pruneOldRuns(id);
+    }
     return run;
   }
 
@@ -1918,6 +1939,13 @@ export class RunStore extends EventEmitter {
       : undefined;
     run.outputTokens = directionalComplete
       ? startedAgentSteps.reduce((sum, candidate) => sum + (candidate.outputTokens ?? 0), 0)
+      : undefined;
+    // Same completeness gate as input/output: a partial cache sum would undercount silently.
+    run.cacheReadTokens = directionalComplete && startedAgentSteps.some((candidate) => candidate.cacheReadTokens !== undefined)
+      ? startedAgentSteps.reduce((sum, candidate) => sum + (candidate.cacheReadTokens ?? 0), 0)
+      : undefined;
+    run.cacheCreationTokens = directionalComplete && startedAgentSteps.some((candidate) => candidate.cacheCreationTokens !== undefined)
+      ? startedAgentSteps.reduce((sum, candidate) => sum + (candidate.cacheCreationTokens ?? 0), 0)
       : undefined;
     const cost = run.steps.reduce((sum, s) => sum + (s.costUsd ?? 0), 0);
     // A reported zero is still a measurement; an unreported run is not free.
@@ -2172,7 +2200,7 @@ export class RunStore extends EventEmitter {
       ...(closed.detail ? { detail: this.redactText(closed.detail, runId).slice(0, 300) } : {}),
       ...(closed.answer ? { answer: this.redactText(closed.answer, runId).slice(0, 4000) } : {}),
     };
-    const keepPreview = bounded.reason === 'pr-ended' || bounded.detail === REREVIEW_PARK_DETAIL;
+    const keepPreview = bounded.reason === 'pr-ended' || bounded.prHeadMoved === true || bounded.detail === REREVIEW_PARK_DETAIL;
     const silent = options?.emitEvent === false;
     const done: TaskAskRecord[] = [];
     run.asks = run.asks.map((ask) => {
@@ -2571,6 +2599,11 @@ export class RunStore extends EventEmitter {
     if (values.length > 0) this.managedPublicationForRun(runId).registerAmbient(values);
   }
 
+  /** cezar's own per-run secret (the run token): redacted, while the run still has no registered credentials. */
+  registerRunInternalSecret(runId: string, value: string): void {
+    if (value) this.managedPublicationForRun(runId).registerInternal([value]);
+  }
+
   registerManagedRunSecret(runId: string, key: string): void {
     const publication = this.managedPublicationForRun(runId);
     publication.register([key]);
@@ -2631,9 +2664,10 @@ export class RunStore extends EventEmitter {
   deleteRun(id: string): boolean {
     // A record this version cannot read is still the user's to delete, prompt text included.
     const root = this.runs.get(id)?.dispatch?.rootRunId;
+    const receiptId = this.runs.get(id)?.automationTrigger?.receiptId;
     const existed = this.forget(id) || this.salvaged.delete(id);
     if (existed) {
-      this.deleteRunFiles(id, root);
+      this.deleteRunFiles(id, root, receiptId);
       this.seqs.delete(id);
       this.scheduleSave();
     }
@@ -2782,6 +2816,20 @@ export class RunStore extends EventEmitter {
     this.emit('run', run);
   }
 
+  /**
+   * A running task told the manager that follows it something (`cez task notify`, `CEZ:NOTIFY`):
+   * noted on the run's log, and emitted as `('notify', run, input)` for the manager bridge
+   * (`managers/task-reports.ts`). False when the run is unknown.
+   */
+  notifyManager(runId: string, input: TaskNotifyInput): boolean {
+    const run = this.runs.get(runId);
+    if (!run) return false;
+    const what = [input.kind, input.pr !== undefined ? `PR #${input.pr}` : undefined, input.head ? `head ${input.head}` : undefined].filter(Boolean).join(', ');
+    this.appendEvent(runId, { type: 'note', message: `notified its manager: ${what}${input.note ? ` — ${input.note}` : ''}` });
+    this.emit('notify', run, input);
+    return true;
+  }
+
   /** Forget a run, and remember that we did. Every removal path funnels through this boundary,
    * including retention pruning, so lifecycle subscribers cannot miss cleanup. Dropping it from
    * the map is no longer enough on its
@@ -2840,9 +2888,10 @@ export class RunStore extends EventEmitter {
     ].filter((r) => !pinned.has(r.id));
     for (const stale of stalePool) {
       const root = this.runs.get(stale.id)?.dispatch?.rootRunId;
+      const receiptId = this.runs.get(stale.id)?.automationTrigger?.receiptId;
       this.forget(stale.id);
       this.salvaged.delete(stale.id);
-      this.deleteRunFiles(stale.id, root);
+      this.deleteRunFiles(stale.id, root, receiptId);
     }
   }
 
@@ -2871,8 +2920,12 @@ export class RunStore extends EventEmitter {
   }
 
   /** Per-run files die on EVERY path a task leaves the store by: deletion and retention. */
-  private deleteRunFiles(id: string, root?: string): void {
+  private deleteRunFiles(id: string, root?: string, receiptId?: string): void {
     try {
+      // A prepare script's full output (`scriptOutputPath`), once no variant of the launch is left.
+      if (receiptId && /^[\w-]+$/.test(receiptId) && ![...this.runs.values()].some((run) => run.automationTrigger?.receiptId === receiptId)) {
+        rmSync(join(this.dataDir, 'runs', `${receiptId}.script-output.txt`), { force: true });
+      }
       // A dispatch tree outlives its root while a member remains (they share CEZ_TREE_DIR).
       const tree = root ?? id;
       if (![...this.runs.values()].some((run) => run.id === tree || run.dispatch?.rootRunId === tree)) {
@@ -3040,5 +3093,15 @@ export class RunStore extends EventEmitter {
     return entries
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id))
       .map((entry) => entry.value);
+  }
+}
+
+/** The durable runs of a project's data dir, read without opening its store (fan-out receipt reconcile, spec 2026-12-16 § 5). */
+export function listPersistedRunsIn(dataDir: string): RunRecord[] {
+  try {
+    return z.array(runRecordSchema).parse(JSON.parse(readFileSync(join(dataDir, 'runs.json'), 'utf8')));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw new Error('Could not read persisted runs to verify automation delivery.');
   }
 }

@@ -12,7 +12,10 @@ import { ManagerStore } from './store.ts';
 /** The goal page orders its thread by `at` (goal-page.tsx `byTime`). */
 const byTime = (a: ManagerMessage, b: ManagerMessage) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0);
 
-describe('merge proposal re-homing and re-surfacing', () => {
+/** A turn spawns through the whole engine path; a loaded CI runner can take seconds (run 50764869965). */
+const SLOW_CI = { timeout: 10_000 };
+
+describe('merge proposal re-homing and re-surfacing', { timeout: 30_000 }, () => {
   let home: string;
   let engine: ManagerEngine | undefined;
   let clock: number;
@@ -140,7 +143,7 @@ describe('merge proposal re-homing and re-surfacing', () => {
     holdTurn = true;
     const before = turnSpecs.length;
     await start();
-    await vi.waitFor(() => expect(turnSpecs.length).toBeGreaterThan(before));
+    await vi.waitFor(() => expect(turnSpecs.length).toBeGreaterThan(before), SLOW_CI);
     const spec = turnSpecs.at(-1);
     if (!spec?.env?.CEZ_MANAGER_TURN_TOKEN) throw new Error('turn has no token');
     return spec;
@@ -196,7 +199,7 @@ describe('merge proposal re-homing and re-surfacing', () => {
     const expectedSkip = messageSkipCard(id, surfaced);
     expect(clearedSkips).toContainEqual({ key: expectedSkip!.key, managerId: id });
     heldTurns.at(-1)?.finish();
-    await vi.waitFor(() => expect(engine.inFlight()).toBe(0));
+    await vi.waitFor(() => expect(engine.inFlight()).toBe(0), SLOW_CI);
   });
 
   it('re-surfaces a skipped or scrolled-up pending merge card on the user\'s turn and keeps the proposal time', async () => {
@@ -229,7 +232,7 @@ describe('merge proposal re-homing and re-surfacing', () => {
     expect(after).toMatchObject({ reason: 'Ready now' });
     expect(clearedSkips).toHaveLength(1);
     heldTurns.at(-1)?.finish();
-    await vi.waitFor(() => expect(engine.inFlight()).toBe(0));
+    await vi.waitFor(() => expect(engine.inFlight()).toBe(0), SLOW_CI);
 
     const decided = await engine.decide(id, first.actionId, 'approve', undefined, false, undefined, undefined, 'squash');
     expect('error' in decided).toBe(false);
@@ -265,7 +268,7 @@ describe('merge proposal re-homing and re-surfacing', () => {
     const thread = [...goalsStore.allMessages(id, goalA.id), card].sort(byTime);
     expect(thread.at(-1)?.id).toBe(card.id);
     heldTurns.at(-1)?.finish();
-    await vi.waitFor(() => expect(engine.inFlight()).toBe(0));
+    await vi.waitFor(() => expect(engine.inFlight()).toBe(0), SLOW_CI);
   });
 
   it('a routine or job turn does not un-skip, move, or re-home a merge card', async () => {
@@ -311,7 +314,7 @@ describe('merge proposal re-homing and re-surfacing', () => {
     expect(card.kind === 'action' && card.action.type === 'merge-pr' ? card.action.goalId : undefined).toBe(goalA.id);
     expect(clearedSkips).toHaveLength(0);
     heldTurns.at(-1)?.finish();
-    await vi.waitFor(() => expect(engine.inFlight()).toBe(0));
+    await vi.waitFor(() => expect(engine.inFlight()).toBe(0), SLOW_CI);
   });
 
   it('a routine follow-up turn does not un-skip a merge card', async () => {
@@ -352,7 +355,7 @@ describe('merge proposal re-homing and re-surfacing', () => {
     expect(stayed).toMatchObject({ reason: 'Asked earlier' });
     expect(clearedSkips).toHaveLength(0);
     heldTurns.at(-1)?.finish();
-    await vi.waitFor(() => expect(engine.inFlight()).toBe(0));
+    await vi.waitFor(() => expect(engine.inFlight()).toBe(0), SLOW_CI);
   });
 
   it('a goal routine re-calling merge leaves seq, at, reason and the skip untouched', async () => {
@@ -388,7 +391,7 @@ describe('merge proposal re-homing and re-surfacing', () => {
     expect(stayed).not.toHaveProperty('proposedAt');
     expect(clearedSkips).toHaveLength(0);
     heldTurns.at(-1)?.finish();
-    await vi.waitFor(() => expect(engine.inFlight()).toBe(0));
+    await vi.waitFor(() => expect(engine.inFlight()).toBe(0), SLOW_CI);
   });
 
   it('re-homes a pending merge card from one goal thread to another when the user asks there', async () => {
@@ -417,7 +420,7 @@ describe('merge proposal re-homing and re-surfacing', () => {
     expect(card.proposedAt).toBe(proposedAt);
     expect(card.at > (proposedAt ?? '')).toBe(true);
     heldTurns.at(-1)?.finish();
-    await vi.waitFor(() => expect(engine.inFlight()).toBe(0));
+    await vi.waitFor(() => expect(engine.inFlight()).toBe(0), SLOW_CI);
   });
 
   it("keeps the merge settings of the goal holding the PR's task when another goal's thread asks", async () => {

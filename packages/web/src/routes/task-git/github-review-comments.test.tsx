@@ -418,7 +418,8 @@ describe('GitHub review comments on the Changes tab', () => {
     const reviewer: ApiRun = { ...RUN, pullRequestUrl: undefined, markerRefs: { pr: 9 } }
     const paths = stubFetch(reviewer, { ...REVIEW, headRef: 'feature/someone-else' })
     renderRoute()
-    await waitFor(() => expect(paths.some((p) => p.includes('/github/prs/9/review-comments'))).toBe(true))
+    // The task branch rides along, so the server checks the head before fetching any comment.
+    await waitFor(() => expect(paths.some((p) => p.includes('/github/prs/9/review-comments?head=cez%2Fabc12345'))).toBe(true))
     await waitFor(() => expect(document.querySelector('[data-slot="diff-file"]')).not.toBeNull())
     expect(document.querySelector('[data-slot="gh-review-thread"]')).toBeNull()
     expect(document.querySelector('[data-slot="gh-review-off-diff"]')).toBeNull()

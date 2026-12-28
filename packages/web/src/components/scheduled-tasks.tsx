@@ -61,7 +61,7 @@ function ScheduledTask({ item, onAlreadyStarted }: { item: AutomationListEntry; 
       document.getElementById(anchor)?.scrollIntoView?.({ block: 'nearest' })
     }
   }, [anchor, location.hash, location.key])
-  const inlineSkills = item.task.steps?.flatMap(step => step.skill ? [step.skill] : []) ?? []
+  const inlineSkills = item.task.steps?.flatMap(step => 'skill' in step && step.skill ? [step.skill] : []) ?? []
   const workflowLabel = item.task.workflow ?? (inlineSkills.length ? `Skills: ${inlineSkills.join(', ')}` : 'Inline steps')
   const modelLabel = state.binding.models?.map(m => `${m.step ? `${m.step}: ` : ''}${m.runner} / ${m.model ?? 'Provider default'}`).join('; ') ?? item.task.model ?? 'Resolved step models unavailable'
   const label = state.status === 'failed' ? "Couldn't start" : state.status === 'missed' ? 'Missed' : state.status === 'launching' ? 'Starting…' : state.holdUntil ? 'Waiting for reset' : 'Scheduled'
@@ -77,7 +77,7 @@ function ScheduledTask({ item, onAlreadyStarted }: { item: AutomationListEntry; 
       {state.runIds.map((id, index) => <Link key={id} to={`/tasks/${id}`} className="mr-3 underline">Check run {index + 1}</Link>)}
       <div className="flex flex-wrap gap-2">
         <Button size="sm" variant="ghost" disabled={busy} onClick={() => void act(() => writeClipboard(item.task.prompt))}>Copy prompt</Button>
-        <Button size="sm" variant="outline" disabled={busy || (claimed && !ambiguous)} onClick={() => void act(async () => { const result = await runAutomationNow(item.id, item.revision); navigate(`/tasks/${result.runId}`) })}>{ambiguous ? 'Start missing runs' : state.status === 'failed' ? 'Retry' : 'Run now'}</Button>
+        <Button size="sm" variant="outline" disabled={busy || (claimed && !ambiguous)} onClick={() => void act(async () => { const result = await runAutomationNow(item.id, item.revision); if ('runId' in result) navigate(`/tasks/${result.runId}`) })}>{ambiguous ? 'Start missing runs' : state.status === 'failed' ? 'Retry' : 'Run now'}</Button>
         <Button size="sm" variant="ghost" disabled={busy || claimed || bindingInvalid} onClick={toggleEditing}>Change time</Button>
         <Button size="sm" variant="ghost" disabled={busy || (claimed && !ambiguous)} onClick={() => void act(() => deleteAutomation(item.id, item.revision))}>{ambiguous ? 'Dismiss' : 'Cancel'}</Button>
       </div>

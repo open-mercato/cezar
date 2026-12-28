@@ -49,6 +49,23 @@ describe('armInactivityDeadline (cf2191f1)', () => {
     expect(onExpire).toHaveBeenCalledTimes(1);
   });
 
+  it('stops the window while paused and starts a full one on resume, under the same ceiling', () => {
+    vi.useFakeTimers();
+    const onExpire = vi.fn();
+    const deadline = armInactivityDeadline(1_000, onExpire, 10_000);
+    deadline.pause();
+    deadline.touch();
+    vi.advanceTimersByTime(5_000);
+    expect(onExpire).not.toHaveBeenCalled();
+    deadline.resume();
+    vi.advanceTimersByTime(999);
+    expect(onExpire).not.toHaveBeenCalled();
+    deadline.pause();
+    vi.advanceTimersByTime(4_001);
+    expect(onExpire).toHaveBeenCalledTimes(1);
+    expect(deadline.expiredBy).toBe('ceiling');
+  });
+
   it('says which bound fired', () => {
     expect(inactivityTimeoutMessage('claude CLI', 30 * 60_000, 'ceiling')).toMatch(/^claude CLI timed out after 4h and was killed/);
     expect(failureKind(inactivityTimeoutMessage('claude CLI', 30 * 60_000, 'ceiling'))).toBe('timeout');

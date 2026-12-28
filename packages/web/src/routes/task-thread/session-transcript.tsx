@@ -629,6 +629,7 @@ const ASK_COMPARE_FIELDS = {
   fromWorkflow: true,
   // The wire object itself, kept across reduces like `questions`.
   preview: true,
+  assets: true,
 } satisfies Record<Exclude<keyof ThreadAsk, 'closed'>, true>
 
 // `closed` is a fresh object per reduce, so it is compared by its fields.
@@ -650,6 +651,7 @@ const PROVIDER_AUTH_COMPARE_FIELDS = {
   profileId: true,
   state: true,
   reconnectedAt: true,
+  at: true,
 } satisfies Record<keyof ThreadProviderAuthRequired, true>
 
 const AGENT_UPDATE_COMPARE_FIELDS = {

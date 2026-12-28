@@ -6,6 +6,7 @@ import { promisify } from 'node:util';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import {
   branchFor,
+  checkedOutWorktreeBranches,
   chooseForkBase,
   createWorktree,
   parseShortstat,
@@ -196,6 +197,77 @@ describe('createWorktree recovery (real git)', () => {
       'managed worktree path already exists and could not be repaired',
     );
     expect(readFileSync(marker, 'utf8')).toBe('do not delete\n');
+  });
+});
+
+describe('createWorktree on a run whose agent switched branches (real git)', () => {
+  /** A task worktree whose agent then checked out a PR branch, as `gh pr checkout` does. */
+  async function switchedTask(prefix: string, runId: string) {
+    const repo = await fixtureRepo(prefix);
+    await run('git', ['branch', 'pr-7'], { cwd: repo });
+    const first = await createWorktree(repo, runId, 'main');
+    await run('git', ['checkout', '-q', 'pr-7'], { cwd: first.path });
+    return { repo, first };
+  }
+  const head = async (dir: string) => (await run('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: dir })).stdout.trim();
+
+  it('matching ref: reuses the worktree unchanged', async () => {
+    const repo = await fixtureRepo('cez-worktree-match-');
+    const runId = '77777777-7777-4777-8777-777777777777';
+    const first = await createWorktree(repo, runId, 'main');
+    expect(await createWorktree(repo, runId, 'main')).toEqual(first);
+    expect(await head(first.path)).toBe(branchFor(runId));
+  });
+
+  it('clean, on another branch: a restart reuses it in place and keeps the recorded branch', async () => {
+    const runId = '88888888-8888-4888-8888-888888888888';
+    const { repo, first } = await switchedTask('cez-worktree-switched-clean-', runId);
+
+    const resumed = await createWorktree(repo, runId, 'main');
+
+    expect(resumed).toEqual(first);
+    expect(resumed.branch).toBe(branchFor(runId));
+    expect(await head(resumed.path)).toBe('pr-7');
+    expect((await checkedOutWorktreeBranches(repo, [resumed.path])).get(resumed.path)).toBe('pr-7');
+  });
+
+  it('dirty, on another branch: never discards the uncommitted work', async () => {
+    const runId = '99999999-9999-4999-8999-999999999999';
+    const { repo, first } = await switchedTask('cez-worktree-switched-dirty-', runId);
+    writeFileSync(join(first.path, 'base.txt'), 'edited by the agent\n');
+    writeFileSync(join(first.path, 'untracked.txt'), 'new file\n');
+
+    const resumed = await createWorktree(repo, runId, 'main');
+
+    expect(resumed.path).toBe(first.path);
+    expect(await head(resumed.path)).toBe('pr-7');
+    expect(readFileSync(join(resumed.path, 'base.txt'), 'utf8')).toBe('edited by the agent\n');
+    expect(readFileSync(join(resumed.path, 'untracked.txt'), 'utf8')).toBe('new file\n');
+  });
+
+  it('detached HEAD: reuses it too', async () => {
+    const repo = await fixtureRepo('cez-worktree-switched-detached-');
+    const runId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const first = await createWorktree(repo, runId, 'main');
+    await run('git', ['checkout', '-q', '--detach'], { cwd: first.path });
+
+    expect(await createWorktree(repo, runId, 'main')).toEqual(first);
+    expect(await head(first.path)).toBe('HEAD');
+  });
+
+  it('live owner: a second task on the same PR gets its own path and branch and leaves the first alone', async () => {
+    const runId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const otherId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+    const { repo, first } = await switchedTask('cez-worktree-switched-live-', runId);
+    writeFileSync(join(first.path, 'base.txt'), 'in progress\n');
+
+    const second = await createWorktree(repo, otherId, 'main');
+
+    expect(second.path).not.toBe(first.path);
+    expect(second.branch).toBe(branchFor(otherId));
+    expect(await head(second.path)).toBe(branchFor(otherId));
+    expect(await head(first.path)).toBe('pr-7');
+    expect(readFileSync(join(first.path, 'base.txt'), 'utf8')).toBe('in progress\n');
   });
 });
 

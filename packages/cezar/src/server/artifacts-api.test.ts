@@ -8,7 +8,7 @@ import { MAX_ARTIFACT_BYTES } from '../runs/artifacts.ts';
 import { runInRelayScope } from '../relay/scope.ts';
 import { artifactsDir, RunStore } from '../runs/store.ts';
 import type { RunManager } from '../workflows/run.ts';
-import { artifactCsp, artifactPickerOrigins, artifactPickerTag, artifactsBaseUrl, artifactsFrame, openArtifact, sameFileInside } from './artifacts.ts';
+import { artifactCsp, artifactFocusTag, artifactPickerOrigins, artifactPickerTag, artifactsBaseUrl, artifactsFrame, openArtifact, sameFileInside } from './artifacts.ts';
 import { artifactPickerScript } from './preview/picker-script.ts';
 import { apiRequest } from './loopback-request.testkit.ts';
 import { createApp } from './server.ts';
@@ -282,6 +282,20 @@ describe('GET /runs/:id/artifacts[/:name]', () => {
     expect(res.status).toBe(404);
     expect(await res.text()).not.toContain('secret</p>');
     expect(runArtifactsResponseSchema.parse(await (await get('')).json()).versions).toBeUndefined();
+  });
+
+  // `?focus=<id>`: a question card's View scrolls an HTML page to that element (design question-card-asset-link).
+  describe('?focus=<id>', () => {
+    it('appends the focus script to HTML only, with the id as data, and refuses anything but an id', async () => {
+      const page = '<!doctype html><section id="variant-b">B</section>';
+      writeFileSync(join(dir, 'layouts.html'), page);
+      writeFileSync(join(dir, 'notes.md'), '# n\n');
+      const body = await (await get('/layouts.html?focus=variant-b')).text();
+      expect(body).toBe(page + artifactFocusTag('variant-b'));
+      expect(body).toContain('var id="variant-b"');
+      expect(await (await get('/notes.md?focus=variant-b')).text()).toBe('# n\n');
+      expect((await get(`/layouts.html?focus=${encodeURIComponent('"><script>')}`)).status).toBe(400);
+    });
   });
 
   // `?picker=1`: the Assets view's element picker, appended to HTML only, headers untouched.

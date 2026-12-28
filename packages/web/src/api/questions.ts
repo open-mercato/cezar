@@ -3,6 +3,7 @@ import {
   questionMutationResponseSchema,
   questionsResponseSchema,
   questionsTopicFrameSchema,
+  type ForYouActionContext,
   type HealthResponse,
   type ManagerListResponse,
   type QuestionCounts,
@@ -43,9 +44,9 @@ export async function getQuestions(opts?: { signal?: AbortSignal }): Promise<Que
 }
 
 /** `reactivate`: the card's manager is inactive and the user confirmed waking it (spec 2026-11-19-manager-deactivate). */
-export async function answerQuestion(key: string, text: string, opts?: { reactivate?: boolean }): Promise<QuestionItem> {
+export async function answerQuestion(key: string, text: string, opts?: { reactivate?: boolean; forYou?: ForYouActionContext }): Promise<QuestionItem> {
   const path = '/workspace/questions/:key/answer'
-  const json = { text, ...(opts?.reactivate ? { reactivate: true as const } : {}) }
+  const json = { text, ...(opts?.reactivate ? { reactivate: true as const } : {}), ...(opts?.forYou ? { forYou: opts.forYou } : {}) }
   return checked(questionMutationResponseSchema, path, await unwrap(await questions()[':key'].answer.$post({ param: { key: encodeURIComponent(key) }, json }), path)).item
 }
 

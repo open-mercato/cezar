@@ -28,7 +28,7 @@ export function ViewSection() {
     <div className="flex flex-col gap-4" data-slot="settings-view-section">
       <SettingsCard
         title="Cockpit view"
-        description="The new view is in preview. You can switch back to Classic at any time: both show the same tasks, workflows and automations."
+        description="The new view is experimental. You can switch back to Classic at any time: both show the same tasks, workflows and automations."
       >
         <FormRow
           label="View"

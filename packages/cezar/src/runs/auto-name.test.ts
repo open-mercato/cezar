@@ -140,6 +140,13 @@ describe('composeNameResult', () => {
       titleSummary: 'renaming the settings page',
     });
   });
+
+  it('accepts a model-supplied MR reference only on a GitLab project', () => {
+    const raw = '{"title":"checking the schema", "pr":12}';
+    const task = 'Review MR 12';
+    expect(composeNameResult(raw, { task, forge: 'github' })).toEqual({ titleSummary: 'checking the schema' });
+    expect(composeNameResult(raw, { task, forge: 'gitlab' })).toEqual({ titleSummary: '12: checking the schema', prNumber: 12 });
+  });
 });
 
 describe('composeNameResult — branch (spec 2026-10-11-branch-naming-instructions)', () => {

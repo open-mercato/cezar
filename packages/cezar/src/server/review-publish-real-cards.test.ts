@@ -501,7 +501,7 @@ describe('publish card on the real stored cards', () => {
     expect(latest.body).toBe('Updated review summary (v2).');
     expect(latest.items?.map((item) => item.id)).toEqual(v3.preview.items!.map((item) => item.id));
     const inbox = questionsResponseSchema.parse(await (await app.request('/api/v1/workspace/questions', { headers: sameOrigin }, incoming)).json());
-    const inboxCard = inbox.open.find((item) => item.key.includes(`:${id}`));
+    const inboxCard = inbox.open.find((item) => item.linked?.key.includes(`:${id}`));
     expect(inboxCard?.preview?.body).toBe('Updated review summary (v2).');
 
     // Acting with the stale v1 preview returns REVIEW_DRAFTS_CHANGED (never "Open the task’s card").

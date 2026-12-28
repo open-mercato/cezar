@@ -1,13 +1,14 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { formatPreviewKept, githubReviewPrRef, parsePreviewKept, type GithubReviewThreads } from '@open-mercato/cezar-contract';
 import type { ApprovedReview } from '../../managers/review-publish-receipts.ts';
+import { workspaceConfigPath } from '../../paths.ts';
 import { reviewPublishDir, RunStore } from '../../runs/store.ts';
-import { createReviewPublishTask, matchesReviewPublishState, resolveReviewPublishTarget, ReviewForgeHttpError, ReviewForgeNetworkError } from './review-publish-task.ts';
+import { createReviewPublishTask, matchesReviewPublishState, resolveReviewPublishTarget, reviewRemoteTargets, ReviewForgeHttpError, ReviewForgeNetworkError } from './review-publish-task.ts';
 
 const prUrl = 'https://github.com/fixture-owner/review-fixture/pull/42';
 const reviewUrl = `${prUrl}#pullrequestreview-88`;
@@ -463,6 +464,25 @@ describe('user-approved review posting action', () => {
     expect(posts()).toEqual([['github.com', 'POST', `${endpoint}/reviews`, { commit_id: head, event: 'APPROVE' }]]);
   });
 
+  it('uses the selected web host for the fork and upstream on the same SSH alias', async () => {
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, timeout: 5000 });
+    git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'Fixture', '--allow-empty');
+    git('remote', 'set-url', 'origin', 'git@enterprise-ssh:contributor/widget.git');
+    git('remote', 'add', 'upstream', 'git@enterprise-ssh:example/widget.git');
+    git('remote', 'add', 'public', 'git@github.com:example/tools.git');
+    const home = join(dir, '.test-home');
+    mkdirSync(home);
+    vi.stubEnv('CEZ_HOME', home);
+    writeFileSync(workspaceConfigPath(), JSON.stringify({
+      projects: [{ root: realpathSync(dir), forge: { kind: 'github', host: 'github.example.test' } }],
+    }));
+    expect((await reviewRemoteTargets(dir, 42)).map((target) => target.url).sort()).toEqual([
+      'https://github.com/example/tools/pull/42',
+      'https://github.example.test/contributor/widget/pull/42',
+      'https://github.example.test/example/widget/pull/42',
+    ]);
+  });
+
   it('publishes to the PR’s own repository whatever the project’s remotes say (item-2d27cf)', async () => {
     const { task, authorized, request, posting, posts } = fixture();
     const target = githubReviewPrRef(prUrl);
@@ -610,9 +630,13 @@ describe('moved and closed pull requests', () => {
     expect(resume).not.toHaveBeenCalled();
     liveUrl = prUrl;
     await expect(posting.redo(task, receipt, authorized, resume)).resolves.toEqual({ headSha: newHead });
-    expect(resume).toHaveBeenCalledExactlyOnceWith({ prUrl, headSha: newHead });
-    await expect(posting.redo(task, receipt, authorized, resume)).resolves.toHaveProperty('error');
-    expect(resume).toHaveBeenCalledTimes(1);
+    expect(resume).toHaveBeenCalledExactlyOnceWith({ prUrl, headSha: newHead, fromHeadSha: movedApproval.receipt.headSha });
+    // Revise again after a failed revision: the same attempt continues the task again.
+    await expect(posting.redo(task, receipt, authorized, resume)).resolves.toEqual({ headSha: newHead });
+    expect(resume).toHaveBeenCalledTimes(2);
+    // Another attempt on this commit still meets the redo claim.
+    await expect(posting.redo(task, { ...receipt, attemptId: 'bd6a518a-9eba-4cab-b57e-d6f58a9138c1' }, authorized, resume)).resolves.toHaveProperty('error');
+    expect(resume).toHaveBeenCalledTimes(2);
     expect(posts()).toHaveLength(0);
   });
 
@@ -828,5 +852,25 @@ describe('an earlier try’s claim on the same commit never dead-ends a card (it
     await expect(posting.reconcile(task, blocked)).resolves.toMatchObject({ failure: 'moved', retryable: true, redoHeadSha: moved });
     // A card that may have written keeps its readback: a known review ID is never offered as not posted.
     await expect(posting.reconcile(task, { ...blocked, forgeReviewId: 88 })).resolves.toBeUndefined();
+  });
+});
+
+describe('hosted credentials check', () => {
+  const read = (answer: () => string) => createReviewPublishTask(vi.fn(async () => answer()), undefined, async () => undefined);
+  const live = () => JSON.stringify({ html_url: prUrl, state: 'open', head: { sha: head } });
+
+  it('reports whether this process can read the exact pull request', async () => {
+    expect(await read(live).canRead(prUrl)).toBe(true);
+    expect(await read(() => { throw new ReviewForgeHttpError('not found', 404); }).canRead(prUrl)).toBe(false);
+    expect(await read(() => JSON.stringify({ html_url: 'https://github.com/other-owner/other/pull/1', head: { sha: head } })).canRead(prUrl)).toBe(false);
+    expect(await read(live).canRead(undefined)).toBe(false);
+    expect(await read(live).canRead('https://example.invalid/not-a-pr')).toBe(false);
+  });
+
+  it('never reaches GitHub in dry-run mode', async () => {
+    vi.stubEnv('CEZ_DRY_RUN', '1');
+    const request = vi.fn(async () => live());
+    expect(await createReviewPublishTask(request).canRead(prUrl)).toBe(false);
+    expect(request).not.toHaveBeenCalled();
   });
 });

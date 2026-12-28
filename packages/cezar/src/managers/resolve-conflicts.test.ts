@@ -224,6 +224,25 @@ describe('resolve conflicts on a merge card', () => {
     expect(card().status).toBe('done');
   });
 
+  it('a Propose merge click during a resolve-then-merge surfaces the card and the merge still happens', async () => {
+    runs = [run({ id: 'owner', status: 'running', pullRequestUrl: PR })];
+    const { engine, store, id, actionId, card } = await setup();
+    await engine.resolveConflicts(id, actionId, { mergeWhenResolved: true, method: 'merge' });
+    const pushed = ownerEnded();
+    // The task pushed: GitHub's head moved, so the click stamps a newer head than the card's.
+    githubHead = pushed;
+    const before = card();
+    const clicked = await engine.propose(id, { action: { type: 'merge-pr', projectId: 'demo', number: 7 } }, undefined, { holdAutoMerge: 'Approve this merge in the cockpit' });
+    expect(clicked).toEqual({ actionId, status: 'pending' });
+    expect(card()).toEqual(before);
+    expect(store.messages(id).filter((message) => message.kind === 'action' && message.status === 'pending')).toHaveLength(1);
+
+    mergeable = 'MERGEABLE';
+    await engine.checkResolve(id, actionId, true);
+    await vi.waitFor(() => expect(merges).toEqual([{ number: 7, method: 'merge', expectedHeadSha: pushed }]));
+    expect(card().status).toBe('done');
+  });
+
   it('holds the card instead of merging a head the task did not push (#2769)', async () => {
     runs = [run({ id: 'owner', status: 'running', pullRequestUrl: PR })];
     const { engine, store, id, actionId, card } = await setup();

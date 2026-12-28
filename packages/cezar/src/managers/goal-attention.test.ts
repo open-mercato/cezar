@@ -48,6 +48,16 @@ describe('goal attention projection', () => {
     expect(projectGoalAttention(goal, taskRefs, sources, undefined, []).unread).toBe(false);
   });
 
+  it('titles a question without the details under it', () => {
+    const goal: Goal = {
+      id: 'print', managerId: 'stamps', title: 'Print samples', kind: 'once', status: 'active', projects: ['paper'],
+      taskRefs: [], routineRefs: [], createdAt: at, updatedAt: at,
+    };
+    const ask = makeAsk('details-ask', 1);
+    const decisions = openGoalDecisions([{ ...ask, ask: { ...ask.ask!, questions: [{ ...question[0]!, question: 'Which\nfinish?\n---\nMatte hides fingerprints.' }] } }], 'card');
+    expect(projectGoalAttention(goal, [], new Map(), undefined, decisions).decisions).toEqual([{ messageId: 'details-ask', kind: 'question', title: 'Which finish?' }]);
+  });
+
   it('ignores a report, closed question and a withdrawn merge proposal', () => {
     const report: ManagerMessage = { kind: 'assistant', id: 'review-report', seq: 0, at, text: 'Approve. Review report complete.', commands: [], turn: 'chat', streaming: false };
     const ask: ManagerMessage = { ...makeAsk('closed-ask', 1), askClosed: { reason: 'dismissed', at } };
@@ -120,13 +130,14 @@ describe('goal attention projection', () => {
     );
 
     expect(project('card').openCards).toEqual({ questions: 2, approvals: 1, messageIds: ['direct', 'linked', 'merge'] });
+    expect(project('card').decisions.map(({ messageId }) => messageId)).toEqual(['direct']);
     press.asks = [{ ...taskAsk, closed: { reason: 'answered', at } }];
     expect(project('off').openCards).toEqual({ questions: 1, approvals: 0, messageIds: ['direct'] });
     expect(project('off', [{ ...makeAsk('direct', 1), askClosed: { reason: 'retracted', at } }]).openCards)
       .toEqual({ questions: 0, approvals: 0, messageIds: [] });
   });
 
-  it('counts pending merge proposals matched via action.goalId or checklist fixedIn.goalPr, and excludes ones homed to another goal', () => {
+  it('counts pending merge proposals matched via action.goalId, never through the removed checklist, and excludes ones homed to another goal', () => {
     const goal: Goal = {
       id: 'print', managerId: 'stamps', title: 'Print samples', kind: 'once', status: 'active', projects: ['paper'],
       taskRefs: [], routineRefs: [], createdAt: at, updatedAt: at,
@@ -143,6 +154,6 @@ describe('goal attention projection', () => {
     const projected = projectGoalAttention(goal, [], runs, undefined, [], undefined, {
       decisions: openGoalDecisions(workspaceMessages, 'card'), mergeStyle: 'card', projects: ['paper'],
     });
-    expect(projected.openCards).toEqual({ questions: 0, approvals: 2, messageIds: ['by-goal-id', 'by-checklist'] });
+    expect(projected.openCards).toEqual({ questions: 0, approvals: 1, messageIds: ['by-goal-id'] });
   });
 });

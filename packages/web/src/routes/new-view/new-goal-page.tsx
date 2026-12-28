@@ -1,4 +1,4 @@
-import { PlusIcon, RepeatIcon, TargetIcon, XIcon } from 'lucide-react'
+import { ChevronRightIcon, PlusIcon, RepeatIcon, TargetIcon, XIcon } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { Navigate, useLocation, useNavigate, useSearchParams } from 'react-router'
 
@@ -6,20 +6,25 @@ import { linkRoutineToGoal } from '@/api/goals'
 import { useUpdateManager } from '@/api/managers'
 import { useProjects } from '@/api/queries'
 import { Button } from '@/components/ui/button'
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { toast } from '@/components/ui/toaster'
+import { DEFAULT_BUILDER_SCHEDULE } from '@/lib/schedule-builder'
 import { cn } from '@/lib/utils'
-import type { ManagerSummary } from '@open-mercato/cezar-api-client'
+import { scheduleTimingIssue, type ManagerSummary } from '@open-mercato/cezar-api-client'
 
 import { GoalFirstMessageRecovery, useGoalFirstMessage } from './goal-first-message'
 import { useNewViewPhone } from './new-view-shell'
 import { goalPath, workspaceHomePath, type NewGoalDraftState } from './paths'
-import { INTERVALS, routineName } from './say-route'
+import { RoutineWhen, whenText } from './routine-detail'
+import { schedulesOf, type When } from './routines-model'
+import { jobSchedule } from './routines-source'
+import { routineName } from './say-route'
 
 interface JobDraft {
   prompt: string
-  everyMinutes: number
+  when: When
 }
+
+const newJob = (): JobDraft => ({ prompt: '', when: { k: 'schedule', schedules: [{ ...DEFAULT_BUILDER_SCHEDULE }] } })
 
 /**
  * The full New goal page (prototype `newGoalPage`, #uc=newgoal): what you want done, when it is
@@ -55,6 +60,9 @@ function NewGoalForm({ workspace }: { workspace: ManagerSummary }) {
   const said = typeof draft?.purpose === 'string' ? draft.purpose : params.get('purpose') ?? ''
 
   const allPicked = picked.length === 0
+  const updateJob = (index: number, patch: Partial<JobDraft>) => {
+    setJobs((current) => current.map((job, at) => at === index ? { ...job, ...patch } : job))
+  }
   const toggleProject = (id: string) =>
     setPicked((current) => {
       const base = current.length === 0 ? projects.map((project) => project.id) : current
@@ -69,6 +77,15 @@ function NewGoalForm({ workspace }: { workspace: ManagerSummary }) {
       return
     }
     const ready = jobs.filter((job) => job.prompt.trim())
+    for (const { when } of ready) {
+      if (when.k === 'every') continue
+      const schedule = schedulesOf(when)
+      const issue = scheduleTimingIssue(schedule, schedule.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone)
+      if (issue) {
+        toast(issue, { tone: 'danger' })
+        return
+      }
+    }
     try {
       const purpose = [said, outcome.trim() ? `Done when: ${outcome.trim()}` : ''].filter(Boolean).join('\n\n')
       const delivered = await firstMessage.start({
@@ -82,9 +99,12 @@ function NewGoalForm({ workspace }: { workspace: ManagerSummary }) {
         afterCreate: async (goal) => {
           if (!ready.length) return
           try {
-            const existing = workspace.jobs.map(({ id, name, prompt, everyMinutes, enabled }) => ({ id, name, prompt, everyMinutes, enabled }))
+            const existing = workspace.jobs.map(({ lastRunAt: _last, scheduledSince: _since, ...job }) => job)
             const before = new Set(existing.map((job) => job.id))
-            const added = ready.map((job) => ({ name: routineName(job.prompt), prompt: job.prompt.trim(), everyMinutes: job.everyMinutes, enabled: true }))
+            const added = ready.map(({ prompt, when }) => ({
+              name: routineName(prompt), prompt: prompt.trim(), enabled: true,
+              ...(when.k === 'every' ? { everyMinutes: when.minutes } : jobSchedule(when)),
+            }))
             const manager = await updateManager.mutateAsync({ jobs: [...existing, ...added] })
             let unlinked = 0
             for (const job of manager.jobs.filter((candidate) => !before.has(candidate.id))) {
@@ -159,7 +179,7 @@ function NewGoalForm({ workspace }: { workspace: ManagerSummary }) {
           className={seg(kind === 'ongoing')}
           onClick={() => {
             setKind('ongoing')
-            if (!jobs.length) setJobs([{ prompt: '', everyMinutes: 1440 }])
+            if (!jobs.length) setJobs([newJob()])
           }}
         >
           <RepeatIcon className="size-3" aria-hidden="true" />Recurring
@@ -181,31 +201,31 @@ function NewGoalForm({ workspace }: { workspace: ManagerSummary }) {
       <span className={label}>Routines <span className="font-normal text-soft-foreground">· optional{kind === 'ongoing' && !jobs.length ? ', but a recurring goal usually has one' : ''}</span></span>
       <div className="flex flex-col gap-1.5">
         {jobs.map((job, index) => (
-          <div key={index} className="flex items-center gap-2">
-            <Select
-              value={String(job.everyMinutes)}
-              onValueChange={(value) => setJobs((current) => current.map((candidate, at) => (at === index ? { ...candidate, everyMinutes: Number(value) } : candidate)))}
-            >
-              <SelectTrigger aria-label="How often" className="rounded-lg">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {INTERVALS.map((interval) => <SelectItem key={interval.minutes} value={String(interval.minutes)}>{interval.label}</SelectItem>)}
-              </SelectContent>
-            </Select>
-            <input
-              aria-label="What the manager does each time"
-              className={cn(input, 'h-9 py-1')}
-              value={job.prompt}
-              placeholder="what the manager does each time, e.g. check dependencies for advisories"
-              onChange={(event) => setJobs((current) => current.map((candidate, at) => (at === index ? { ...candidate, prompt: event.target.value } : candidate)))}
-            />
-            <Button variant="ghost" size="icon-sm" aria-label="Remove this routine" onClick={() => setJobs((current) => current.filter((_, at) => at !== index))}>
-              <XIcon aria-hidden="true" />
-            </Button>
+          <div key={index} className="flex min-w-0 flex-col gap-2 rounded-xl border border-border p-3">
+            <div className="flex items-center gap-2">
+              <input
+                aria-label="What the manager does each time"
+                className={cn(input, 'h-9 min-w-0 py-1')}
+                value={job.prompt}
+                placeholder="what the manager does each time, e.g. check dependencies for advisories"
+                onChange={(event) => updateJob(index, { prompt: event.target.value })}
+              />
+              <Button variant="ghost" size="icon-sm" aria-label="Remove this routine" onClick={() => setJobs((current) => current.filter((_, at) => at !== index))}>
+                <XIcon aria-hidden="true" />
+              </Button>
+            </div>
+            <details className="group">
+              <summary className="flex cursor-pointer list-none items-center gap-1.5 text-meta text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
+                <ChevronRightIcon aria-hidden="true" className="size-3 shrink-0 group-open:rotate-90" />
+                {whenText(job.when)}
+              </summary>
+              <div className="mt-2 border-t border-border pt-3">
+                <RoutineWhen value={job.when} ask onChange={(when) => updateJob(index, { when })} />
+              </div>
+            </details>
           </div>
         ))}
-        <button type="button" className="inline-flex items-center gap-1 self-start text-meta text-muted-foreground hover:text-foreground" onClick={() => setJobs((current) => [...current, { prompt: '', everyMinutes: 1440 }])}>
+        <button type="button" className="inline-flex items-center gap-1 self-start text-meta text-muted-foreground hover:text-foreground" onClick={() => setJobs((current) => [...current, newJob()])}>
           <PlusIcon className="size-3" aria-hidden="true" />Add a routine
         </button>
       </div>
