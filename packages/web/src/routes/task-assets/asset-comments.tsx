@@ -14,9 +14,14 @@ import type { AssetComment, DiffComments } from '../task-thread/diff-comments'
  * origin cannot be named) and carry only selectors and numbers, never a comment's text.
  */
 
-/** What the frame is asked for so it runs the picker. */
-export function withPicker(url: string): string {
-  return `${url}${url.includes('?') ? '&' : '?'}picker=1`
+/** The phone app's loopback page; the server honours `parent` only for a relayed request. */
+const LOOPBACK_PARENT = /^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}$/
+
+/** What the frame is asked for so it runs the picker. Through the phone relay the server cannot
+ *  see the page's origin, so a loopback cockpit names it (`artifactPickerOrigins`). */
+export function withPicker(url: string, origin: string = typeof location === 'undefined' ? '' : location.origin): string {
+  const parent = LOOPBACK_PARENT.test(origin) ? `&parent=${encodeURIComponent(origin)}` : ''
+  return `${url}${url.includes('?') ? '&' : '?'}picker=1${parent}`
 }
 
 /** A saved comment as the popup's pick: the popup reads only the selector and the element's tag. */

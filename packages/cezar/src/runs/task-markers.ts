@@ -1,3 +1,4 @@
+import { taskNotifyInputSchema, type TaskNotifyInput } from '@open-mercato/cezar-contract';
 import { MAX_REF } from './task-refs.ts';
 
 /**
@@ -70,7 +71,24 @@ export function parseTaskMarkers(text: string): TaskMarkers {
   return markers;
 }
 
-const MARKER_LINE = /^CEZ:(?:PR=\d+|ISSUE=\d+|TITLE=.+)\s*$/;
+const NOTIFY_MARKER_RE = /^CEZ:NOTIFY (\{.*\})\s*$/gm;
+
+/**
+ * The turn's `CEZ:NOTIFY {"kind":…,"pr":…,"head":…}` lines, the marker twin of `cez task notify`
+ * (same body, same path). An invalid line is ignored; duplicates collapse.
+ */
+export function parseNotifyMarkers(text: string): TaskNotifyInput[] {
+  const found = new Map<string, TaskNotifyInput>();
+  for (const match of (text ?? '').matchAll(NOTIFY_MARKER_RE)) {
+    let raw: unknown;
+    try { raw = JSON.parse(match[1]!); } catch { continue; }
+    const parsed = taskNotifyInputSchema.safeParse(raw);
+    if (parsed.success) found.set(JSON.stringify(parsed.data), parsed.data);
+  }
+  return [...found.values()];
+}
+
+const MARKER_LINE = /^CEZ:(?:PR=\d+|ISSUE=\d+|TITLE=.+|NOTIFY \{.*\})\s*$/;
 
 /**
  * Remove complete marker lines from display text — the `stripDoneMarker`

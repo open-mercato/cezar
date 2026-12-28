@@ -1,0 +1,176 @@
+import { useQueryClient } from '@tanstack/react-query'
+import { reviewReceiptError } from '@/api/review-receipts'
+import type { GoalReviewReceiptInput, ReviewPublishReceipt } from '@open-mercato/cezar-api-client'
+import { ExternalLinkIcon, LoaderCircleIcon } from 'lucide-react'
+import { useEffect, useState } from 'react'
+
+import { updateGoalReviewReceipt } from '@/api/goals'
+import { updateManagerReviewReceipt } from '@/api/managers'
+import { Button } from '@/components/ui/button'
+import { noteQuestionMove, settleQuestionMove } from './question-fold'
+
+const ACTION = { approve: 'Approve', comment: 'Comment', 'request-changes': 'Request changes' }
+const POSTED = { approve: 'Approved', comment: 'Commented', 'request-changes': 'Requested changes' }
+
+export function ReviewPublishReceiptLine({ id, managerId, goalId, receipt, onNext, onEdit, showNext, taskOperation }: {
+  id: string
+  receipt: ReviewPublishReceipt
+  showNext?: boolean
+  onNext?: () => void
+  onEdit?: (() => void) | undefined
+} & ({ managerId: string; goalId?: string | undefined; taskOperation?: never }
+  | { managerId?: never; goalId?: never; taskOperation: (input: GoalReviewReceiptInput) => Promise<void> })) {
+  const client = useQueryClient()
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string>()
+  const [checking, setChecking] = useState(false)
+  // What an explicit Check status found when the card itself did not change (item-99a08a).
+  const [checked, setChecked] = useState<{ before: string; at: number }>()
+  const attempt = receipt.status === 'posting' ? receipt.attemptId : undefined
+  useEffect(() => {
+    // The manager transcript is paginated. Reconcile this receipt without re-reading its pages.
+    if (goalId || !attempt) return
+    let cancelled = false
+    const poll = async () => {
+      const input = { operation: 'check', attemptId: attempt } as const
+      await (taskOperation ? taskOperation(input) : updateManagerReviewReceipt(client, managerId!, id, input)).catch(() => undefined)
+      if (!cancelled) timer = window.setTimeout(poll, 3_000)
+    }
+    let timer = window.setTimeout(poll, 3_000)
+    return () => { cancelled = true; window.clearTimeout(timer) }
+  }, [attempt, client, goalId, id, managerId, taskOperation])
+  const operation = async (input: GoalReviewReceiptInput) => {
+    if (busy) return
+    setBusy(true)
+    setError(undefined)
+    // Next slides the card it brings in; a refused Next slides nothing.
+    if (input.operation === 'next') noteQuestionMove(id, 1)
+    const checkingStatus = input.operation === 'check' && receipt.status === 'failed'
+    if (checkingStatus) {
+      setChecking(true)
+      setChecked(undefined)
+    }
+    try {
+      if (taskOperation) await taskOperation(input)
+      else if (goalId) await updateGoalReviewReceipt(client, managerId!, goalId, id, input)
+      else await updateManagerReviewReceipt(client, managerId!, id, input)
+      if (input.operation === 'next') {
+        settleQuestionMove(id, true)
+        onNext?.()
+      }
+      if (checkingStatus) setChecked({ before: JSON.stringify(receipt), at: Date.now() })
+    } catch (failure) {
+      if (input.operation === 'next') settleQuestionMove(id, false)
+      setError(reviewReceiptError(failure))
+    } finally {
+      setBusy(false)
+      setChecking(false)
+    }
+  }
+  const stale = receipt.status === 'failed' && receipt.staleComments?.length ? receipt.staleComments : undefined
+  // A task card and a goal card show stale comments in the card itself; a workspace chat's receipt keeps the redo here.
+  const revising = receipt.status === 'failed' && receipt.revising !== undefined
+  const canRevise = stale && receipt.status === 'failed' && receipt.retryable && !revising && !taskOperation
+  const includes = receipt.status === 'discarded' ? [] : [
+    ...(receipt.includesBody ? ['summary'] : []),
+    ...(receipt.commentCount ? [`${receipt.commentCount} ${receipt.commentCount === 1 ? 'comment' : 'comments'}`] : []),
+  ]
+  const closureAttempt = (receipt.status === 'posted' || receipt.status === 'discarded') && receipt.taskQuestionKey
+    && !receipt.taskQuestionSettled ? receipt.attemptId : undefined
+  const status = receipt.status === 'discarded' ? 'Discarded, nothing posted.'
+    : receipt.status === 'redone' ? 'Review restarted at the current head.'
+      : receipt.status === 'posting' ? receipt.publication ? 'Posting a pull request comment…'
+        : `Posting: ${ACTION[receipt.action]}${includes.length ? ` with ${includes.join(' and ')}` : ''}…`
+        : receipt.status === 'posted' ? receipt.publication ? `Posted ✓ Commented on closed PR ${receipt.prNumber}`
+          : `Posted ✓ ${POSTED[receipt.action]} on PR ${receipt.prNumber}${includes.length ? ` · ${includes.join(' + ')}` : ''}`
+          : revising ? 'Revising the comments for the new changes' : stale ? 'Comments no longer match the pull request' : failedTitle(receipt)
+  // The check answered and the card stayed as it was: say so instead of looking like nothing happened.
+  const checkedNote = checked && receipt.status === 'failed' && checked.before === JSON.stringify(receipt)
+    ? `Checked GitHub at ${new Date(checked.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}: this review is not on the pull request yet. Open the pull request to look, or check again in a minute.`
+    : undefined
+
+  return (
+    <div id={`decision-${id}`} data-slot="goal-review-receipt" data-message-id={id} data-status={receipt.status} className="flex min-w-0 max-w-full flex-wrap items-center gap-x-3 gap-y-1 overflow-x-hidden wrap-anywhere rounded-xl border bg-card px-3 py-2 text-ui">
+      <div role={receipt.status === 'failed' ? 'alert' : 'status'} className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+        {receipt.status === 'posting' ? <LoaderCircleIcon aria-hidden="true" className="size-4 shrink-0 animate-spin" /> : null}
+        <strong className={revising ? 'shimmer font-semibold' : 'font-semibold'}>{status}</strong>
+        {revising ? (
+          <span className="basis-full break-words text-muted-foreground">You can move on; this card comes back here with the revised comments when they are ready.</span>
+        ) : receipt.status === 'failed' && stale ? (
+          <span data-slot="review-stale-comments" className="basis-full break-words text-muted-foreground">
+            {receipt.headMoved ? 'The pull request changed since this review. ' : ''}
+            {stale.length === 1 ? 'This selected comment no longer matches the diff' : 'These selected comments no longer match the diff'}
+            {': '}{stale.map((item, index) => <span key={item}>{index ? ', ' : ''}<code className="font-mono text-label break-all">{item}</code></span>)}.
+            {' '}Nothing was posted.
+          </span>
+        ) : receipt.status === 'failed' ? <span className="basis-full break-words text-muted-foreground">{receipt.error}</span> : null}
+        {receipt.status === 'failed' && receipt.revisionError && !revising ? (
+          <span className="basis-full break-words text-destructive">Revising failed: {receipt.revisionError}</span>
+        ) : null}
+      </div>
+      {receipt.status === 'posted' ? (
+        <a href={receipt.reviewUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 underline underline-offset-2">
+          View on GitHub <ExternalLinkIcon aria-hidden="true" className="size-3" />
+        </a>
+      ) : null}
+      {receipt.status === 'posted' && receipt.threads ? (
+        <details className="basis-full break-all text-muted-foreground" open={receipt.threads.unconfirmed.length > 0}>
+          <summary className="cursor-pointer">Earlier review threads</summary>
+          {receipt.threads.resolved.length ? <p>Resolved · {receipt.threads.resolved.join(', ')}</p> : null}
+          {receipt.threads.unconfirmed.length ? (
+            <>
+              <p>Unconfirmed · {receipt.threads.unconfirmed.join(', ')}</p>
+              {receipt.publication ? null : <Button size="sm" variant="outline" type="button" disabled={busy}
+                onClick={() => void operation({ operation: 'check', attemptId: receipt.attemptId })}>Check thread status</Button>}
+            </>
+          ) : null}
+        </details>
+      ) : null}
+      {closureAttempt ? (
+        <Button size="sm" variant="outline" type="button" disabled={busy}
+          onClick={() => void operation({ operation: 'check', attemptId: closureAttempt })}>Check linked question closure</Button>
+      ) : null}
+      {receipt.status === 'failed' && !revising ? (
+        <>
+          {canRevise ? <Button size="sm" type="button" disabled={busy}
+            onClick={() => void operation({ operation: 'redo', attemptId: receipt.attemptId })}>Revise comments for the new changes</Button> : null}
+          {receipt.redoHeadSha && !taskOperation && !stale ? <Button size="sm" type="button" disabled={busy}
+            onClick={() => void operation({ operation: 'redo', attemptId: receipt.attemptId })}>Re-review the new changes</Button> : null}
+          {receipt.canPostComment ? <Button size="sm" variant="outline" type="button" disabled={busy}
+            onClick={() => void operation({ operation: 'post-comment', attemptId: receipt.attemptId })}>Post anyway as a comment</Button> : null}
+          {receipt.retryable && receipt.failure === 'transient' ? (
+            <Button size="sm" type="button" disabled={busy}
+              onClick={() => void operation({ operation: 'retry', attemptId: receipt.attemptId })}>Post again</Button>
+          ) : null}
+          {receipt.retryable && onEdit ? <Button size="sm" variant="outline" type="button" disabled={busy} onClick={onEdit}>Edit choices</Button> : null}
+        </>
+      ) : null}
+      {receipt.status === 'failed' && !receipt.retryable ? (
+        <Button size="sm" variant="outline" type="button" disabled={busy} data-slot="receipt-check"
+          onClick={() => void operation({ operation: 'check', attemptId: receipt.attemptId })}>
+          {checking ? <LoaderCircleIcon aria-hidden="true" className="size-3.5 animate-spin" /> : null}
+          {checking ? 'Checking GitHub…' : 'Check status'}
+        </Button>
+      ) : null}
+      {receipt.status === 'failed' && !receipt.retryable && receipt.prUrl ? (
+        <a href={receipt.prUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 underline underline-offset-2">
+          Open pull request <ExternalLinkIcon aria-hidden="true" className="size-3" />
+        </a>
+      ) : null}
+      {/* The way on once the review settled; a failure's own fix leads instead. */}
+      {showNext ? <Button size="sm" variant={receipt.status === 'failed' ? 'ghost' : 'primary'} type="button" disabled={busy} data-slot="receipt-next"
+        onClick={() => void operation({ operation: 'next' })}>Next question →</Button> : null}
+      {checkedNote ? <span role="status" data-slot="receipt-checked" className="basis-full text-muted-foreground">{checkedNote}</span> : null}
+      {error ? <span role="alert" className="basis-full text-destructive">{error}</span> : null}
+    </div>
+  )
+}
+
+/** A failure's heading says what happened, not only that something failed. */
+function failedTitle(receipt: Extract<ReviewPublishReceipt, { status: 'failed' }>) {
+  if (receipt.failure === 'moved') return 'The pull request changed'
+  if (receipt.failure === 'merged') return 'The pull request was merged'
+  if (receipt.failure === 'closed') return 'The pull request is closed'
+  if (!receipt.retryable) return 'Not sure the review was posted'
+  return 'Review not posted'
+}

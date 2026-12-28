@@ -39,14 +39,14 @@ export function useNeedsYouActions(): {
     queryClient.invalidateQueries({ queryKey: managerKeys.list }),
   ]), [queryClient])
   const attentionActions = React.useMemo<AttentionActions>(() => ({
-    answer: async (item, text) => {
+    answer: async (item, text, opts) => {
       if (!item.questionKey) return
-      await answerQuestion(item.questionKey, text)
+      await answerQuestion(item.questionKey, text, opts?.forYou ? { forYou: opts.forYou } : undefined)
       await settle()
     },
-    decide: async (item, decision) => {
+    decide: async (item, decision, opts) => {
       if (!item.managerId || !item.actionId) return
-      await decideManagerAction(item.managerId, item.actionId, decision)
+      await decideManagerAction(item.managerId, item.actionId, decision, opts?.forYou ? { forYou: opts.forYou } : undefined)
       await settle()
     },
     markRead: async (item) => {

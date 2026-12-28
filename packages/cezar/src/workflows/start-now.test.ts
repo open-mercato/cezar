@@ -89,4 +89,19 @@ describe('RunManager.startNow', () => {
     await new Promise((r) => setTimeout(r, 300));
     expect(store.getRun(queued.id)?.status).toBe('queued');
   });
+  it('re-routes a queued run that never started onto a workspace account list (the Cost converter)', async () => {
+    const queued = manager.startRun(QUICK_TASK_WORKFLOW, { task: 'mock:done pinned', worktree: false, runner: 'claude', model: 'opus' });
+    await new Promise((r) => setTimeout(r, 100));
+    expect(store.getRun(queued.id)?.fallbackPolicy).toBeUndefined();
+
+    expect(manager.rerouteQueued(queued.id, {
+      runner: 'codex',
+      model: 'gpt-5.2',
+      managerAgent: { managerId: 'sample', note: 'Agent chosen by workspace Sample', fallback: [{ provider: 'codex', profileId: 'default', model: 'gpt-5.2' }, { provider: 'claude', profileId: 'default' }] },
+    })).toBe(true);
+    const moved = store.getRun(queued.id)!;
+    expect(moved).toMatchObject({ status: 'queued', runner: 'codex', model: 'gpt-5.2' });
+    expect(moved.fallbackPolicy).toMatchObject({ source: 'manager', enabled: true });
+    expect(manager.rerouteQueued('no-such-run', { runner: 'codex' })).toBe(false);
+  });
 });

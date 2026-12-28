@@ -1,5 +1,5 @@
 import { CalendarClockIcon } from 'lucide-react'
-import { scheduleOccurrencesBetween, zonedParts, type AutomationListEntry } from '@open-mercato/cezar-api-client'
+import { scheduleOccurrencesBetween, scheduleZoneOf, zonedParts, type AutomationListEntry } from '@open-mercato/cezar-api-client'
 
 import { StatusDot } from '@/components/status-dot'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
@@ -28,7 +28,8 @@ export function nextRuns(
   const out: NextRun[] = []
   for (const automation of automations) {
     if (!automation.enabled || automation.kind !== 'schedule' || !automation.schedule) continue
-    for (const at of scheduleOccurrencesBetween(automation, now, now + 14 * 86_400_000, timeZone, limit)) {
+    // A pinned automation runs on its own zone's clock (spec 2026-12-15-cron-schedules).
+    for (const at of scheduleOccurrencesBetween(automation, now, now + 14 * 86_400_000, scheduleZoneOf(automation, timeZone), limit)) {
       out.push({ automation, at })
     }
   }

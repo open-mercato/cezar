@@ -53,6 +53,15 @@ describe('automationTemplatesOf', () => {
     ]);
   });
 
+  it('copies a cron schedule with its pinned zone (spec 2026-12-15-cron-schedules)', async () => {
+    const other = await project('reports');
+    AutomationStore.open(join(other, '.ai/cezar')).create({
+      name: 'Month-end report', enabled: false, kind: 'schedule', schedule: { type: 'cron', expr: '0 18 L * *' }, timeZone: 'Asia/Tokyo', task: { prompt: 'Summarise the month' },
+    }, 'month-end');
+    const [template] = automationTemplatesOf([{ id: 'reports', root: other, name: 'reports', status: 'ok' }], 'me');
+    expect(template).toMatchObject({ schedule: { type: 'cron', expr: '0 18 L * *' }, timeZone: 'Asia/Tokyo' });
+  });
+
   it('skips projects that are missing, have no definitions, or cannot be read', async () => {
     const empty = await project('empty');
     const corrupt = await project('corrupt');

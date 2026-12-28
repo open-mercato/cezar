@@ -35,6 +35,8 @@ describe('managerToolKind', () => {
     expect(bash('cez-manager task abc123 --project cezar')).toBe('look');
     expect(bash('cez-manager history --since 2h')).toBe('look');
     expect(bash('cez-manager memory list')).toBe('look');
+    expect(bash('cez-manager goal tasks --goal g1')).toBe('look');
+    expect(bash('cez-manager goal task try --goal g1 abc --target /x')).toBe('route');
   });
 
   it('counts everything else as its own work, and files as writing', () => {

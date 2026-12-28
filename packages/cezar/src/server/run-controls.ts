@@ -17,6 +17,8 @@ export interface ContinueDependencies {
   resolveAttachments(entries: AttachmentEntry[] | undefined): PastedContent[] | string;
   /** HTTP leaves this absent; remote adapters revalidate after asynchronous gates. */
   beforeEffect?(): string | undefined;
+  /** The user's own Continue, not one a manager forwarded: resets the low-disk retry cap. */
+  userTurn?: boolean;
 }
 type ContinueProfile = Pick<ResolvedAgentProfile, 'id' | 'addedAt' | 'apiKeyIncarnation' | 'apiKeyAccount'>;
 
@@ -59,6 +61,7 @@ Promise<{ status: 200; body: ContinueResponse } | { status: 400 | 409; body: { e
     ...(input.freshContext ? { freshContext: true } : {}),
     // The user's own Continue: answers its card, or flags open cards as replied in chat.
     reply: input.askRequestId ? { askRequestId: input.askRequestId } : {},
+    ...(deps.userTurn ? { userTurn: true } : {}),
   });
   return result.ok ? { status: 200, body: { continued: true } } : { status: 409, body: { error: result.error } };
 }
