@@ -132,7 +132,7 @@ expression, an unknown flag, or a list that runs more often than every 5 minutes
   credentials-unavailable. Slack/Discord bot attachments similarly persist `chatSecret` and
   authenticated `chatBotId`, with credentials stored only in the project vault. Webhook-only
   Slack/Discord receivers keep their released format and delivery path. Webhooks shipped opt-in
-  in 0.17.0, and 0.17.x–0.20.x read `endpoints.json` and the outbox with strict schemas. A project
+  in 0.17.0, and 0.17.x–0.21.x read `endpoints.json` and the outbox with strict schemas. A project
   with a `telegram.v1` receiver, a Slack/Discord bot attachment, a retained deleted-Telegram
   history row, or `includeAgentExcerpt`
   consent cannot be opened by those builds: their webhook service for that project stays
@@ -232,7 +232,7 @@ expression, an unknown flag, or a list that runs more often than every 5 minutes
   Receivers accept an optional `includeAgentExcerpt` (additive): `true` requires
   `profile: 'standard'` (400 otherwise); the receiver response carries `includeAgentExcerpt: true`
   only while it is on, and the registry stores the key only then, so a registry without consent
-  stays readable by 0.17.x–0.20.x (for any format, see the downgrade note above). Edits are full submissions: omitting it turns consent off.
+  stays readable by 0.17.x–0.21.x (for any format, see the downgrade note above). Edits are full submissions: omitting it turns consent off.
   Delivery/history pages are bounded to 100 with opaque scope-bound cursors. Deleted receiver IDs
   serve a read-only `kind: history` identity until retained history expires; mutations return 404.
   Project SSE emits `change`/`resync` invalidations with `{changeSequence}` and `ping` keepalives
@@ -519,7 +519,7 @@ of the field and must not be used for automation runs that require Dispatch off.
   additive, `schemaVersion` stays 1), only for a Standard receiver with `includeAgentExcerpt` and
   `reason: 'turn_end'`. Without that consent every format's body is byte-identical to before.
   A question may carry the additive `multiSelect: true` in cockpit and run responses only
-  (`attentionRequest`); the webhook payload and the outbox never carry it, so 0.17.x–0.20.x can
+  (`attentionRequest`); the webhook payload and the outbox never carry it, so 0.17.x–0.21.x can
   still read the outbox. The guide, JSON
   Schema are repository documentation assets, not service runtime imports.
 
@@ -1376,7 +1376,7 @@ transient failure, not an invalid binding.
 
 Slack/Discord incoming-webhook receivers keep their released shapes: absent bot fields are not
 emitted. A bot-connected Slack/Discord receiver, or a `telegram.v1` receiver, writes optional bot
-fields (`chatId`, `chatSecret`, `chatBotId`) that the strict 0.17.x–0.20.x endpoint schemas
+fields (`chatId`, `chatSecret`, `chatBotId`) that the strict 0.17.x–0.21.x endpoint schemas
 cannot read; see the webhook `format` entry in §2 for the downgrade path. The provider id
 recorded on a run's `chatSource` and the per-bot ownership directories under
 `~/.cezar/chat/<encodedProvider>/[dry-run/]bots/` (§9) are written state. See
