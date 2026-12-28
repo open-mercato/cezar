@@ -11,6 +11,7 @@ import {
 } from 'lucide-react'
 import { hasWorkflowGraph } from '@/lib/has-workflow-graph'
 import { ManagerBackLink } from '../manager/manager-back-link'
+import { RunModeControl } from './run-mode-control'
 import { cloneElement, Fragment, isValidElement, memo, useEffect, useId, useMemo, useReducer, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { RunTagChips, RunTagsEditor } from '@/components/run-tags'
 import { Link as RouterLink, useLocation, useNavigate as useRouterNavigate } from 'react-router'
@@ -1088,6 +1089,9 @@ function MetaRow({
       ),
     )
   }
+
+  // A subtask stays autonomous: its parent waits for its report.
+  if (!run.dispatch?.parentRunId) parts.push(<RunModeControl key="mode" run={run} className={desktopOnly} />)
 
   parts.push(tags)
 
