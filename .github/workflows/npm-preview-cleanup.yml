@@ -64,7 +64,7 @@ jobs:
         run: |
           # Names come from the manifests, never hardcoded, so a rename cannot orphan a tag;
           # `private` packages are never published, so they carry no tag.
-          for dir in packages/extension-sdk packages/chat-plugins/telegram packages/cezar packages/api-client alias-cezar alias-cezar-run; do
+          for dir in packages/extension-sdk packages/chat-plugins/telegram packages/chat-plugins/slack packages/chat-plugins/discord packages/cezar packages/api-client alias-cezar alias-cezar-run; do
             pkg=$(node -p "const p = require('./$dir/package.json'); p.private ? '' : p.name")
             [ -n "$pkg" ] || continue
             # Best effort: the tag may never have existed (PR closed before its first green run).

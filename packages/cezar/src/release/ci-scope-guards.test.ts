@@ -113,6 +113,7 @@ const NOT_SOURCE_READERS = new Set([
   'packages/cezar/src/extensions/store.test.ts',
   'packages/cezar/src/workspace/heavy-slots.test.ts',
   // Read or build from `packages/chat-plugins/`, outside the graph: a change there runs the full suite.
+  'packages/cezar/src/extensions/chat-bridge-slack.test.ts',
   'packages/cezar/src/extensions/chat-selection-lifetime.test.ts',
   'packages/cezar/src/extensions/chat-selection-policy.test.ts',
   'packages/cezar/src/extensions/chat-selection-recovery.test.ts',

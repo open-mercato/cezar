@@ -6,11 +6,9 @@ import { chatProviderDescriptors } from '@/lib/chat-providers'
 import { Navigate, useActiveProjectId } from '@/lib/project-router'
 
 // Its own module: the route table imports it at startup, and the gallery itself loads lazily.
-const tileByFormat: Partial<Record<string, string>> = {
-  'slack.v1': 'slack',
-  'discord.v1': 'discord',
-  ...Object.fromEntries(chatProviderDescriptors.map(provider => [provider.format, provider.id])),
-}
+const tileByFormat: Partial<Record<string, string>> = Object.fromEntries(
+  chatProviderDescriptors.map(provider => [provider.format, provider.id]),
+)
 
 /**
  * Old `/settings/webhooks` bookmarks land on the gallery; receiver/history links land on the
