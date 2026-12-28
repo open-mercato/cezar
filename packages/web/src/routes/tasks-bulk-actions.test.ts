@@ -54,3 +54,15 @@ describe('bulkAcrossProjects', () => {
     ])
   })
 })
+
+describe('a gateway timeout on the bulk call', () => {
+  it('reports one unconfirmed line instead of "0 deleted, N failed: 504"', async () => {
+    const { ApiError } = await import('@/api/client')
+    const runs = [run('a'), run('b'), run('c')]
+    const response = await bulkAcrossProjects('delete', runs, async () => { throw new ApiError(504, '504 Gateway Timeout') })
+    const { message, failed } = bulkResultMessage('delete', response, runs)
+    expect(failed).toBe(true)
+    expect(message).toBe('Deleted 0 tasks, 3 not confirmed: the connection timed out before cezar answered, so some of them may still have been done; the list is refreshing.')
+    expect(message).not.toContain('504')
+  })
+})

@@ -1,4 +1,4 @@
-import type { AttentionItem, AttentionKind, RunRecord } from '@open-mercato/cezar-api-client'
+import type { AttentionItem, AttentionKind, ForYouActionContext, RunRecord } from '@open-mercato/cezar-api-client'
 import * as React from 'react'
 import { Link } from 'react-router'
 
@@ -17,8 +17,9 @@ import { itemTarget } from './now-triage-model'
 
 /** What a row can do in place; each one is the same call its own page makes. */
 export interface AttentionActions {
-  answer: (item: AttentionItem, text: string) => Promise<unknown>
-  decide: (item: AttentionItem, decision: 'approve' | 'reject') => Promise<unknown>
+  /** `forYou`: sent from For you, so the action is logged in its history (spec 2026-12-18-for-you-history). */
+  answer: (item: AttentionItem, text: string, opts?: { forYou?: ForYouActionContext }) => Promise<unknown>
+  decide: (item: AttentionItem, decision: 'approve' | 'reject', opts?: { forYou?: ForYouActionContext }) => Promise<unknown>
   markRead: (item: AttentionItem) => Promise<unknown>
 }
 

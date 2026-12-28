@@ -490,6 +490,36 @@ describe('SelfUpdateDialog', () => {
     fireEvent.click(await screen.findByRole('button', { name: /close/i }))
     expect(onOpenChange).not.toHaveBeenCalled()
   })
+
+  it('shows folded review status on the PR worktree row and matches folded review branch/title in the filter', async () => {
+    const devWithReviews: SelfUpdateDevelopment = {
+      ...development,
+      checkouts: [
+        {
+          ...development.checkouts[0]!,
+          reviews: [
+            { id: 'rev-2', title: '1170: re-reviewing switch worktree', status: 'done', branch: 'cez/rev-two' },
+            { id: 'rev-1', title: 'Review PR 1170 switch worktree', status: 'done', branch: 'cez/rev-one' },
+          ],
+        },
+        development.checkouts[1]!,
+      ],
+    }
+    renderDialog({ channel: 'development' }, { development: devWithReviews })
+    const listbox = await screen.findByRole('listbox', { name: 'Worktrees' })
+    const options = within(listbox).getAllByRole('option')
+    expect(options).toHaveLength(2)
+    expect(options[0]!.querySelector('[data-slot="checkout-review-status"]')?.textContent).toBe('2 reviews')
+
+    const filter = screen.getByRole('textbox', { name: 'Filter' })
+    fireEvent.change(filter, { target: { value: 'cez/rev-two' } })
+    expect(within(listbox).getAllByRole('option')).toHaveLength(1)
+    expect(within(listbox).getByRole('option').textContent).toContain('Switch the desktop app to a worktree')
+
+    fireEvent.change(filter, { target: { value: 're-reviewing' } })
+    expect(within(listbox).getAllByRole('option')).toHaveLength(1)
+    expect(within(listbox).getByRole('option').textContent).toContain('#1170')
+  })
 })
 
 describe('pullOfVersion', () => {

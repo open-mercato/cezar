@@ -29,12 +29,6 @@ const input = (over: Partial<PredictionInput>): PredictionInput => ({ workspaceI
 const predict = (over: Partial<PredictionInput>) => predictWorkspaceActions(input(over), NOW)
 const ids = (over: Partial<PredictionInput>) => predict(over).map((row) => row.id)
 
-/** A goal whose task landed `hours` ago, with the given open checklist titles. */
-const landedGoal = (id: string, titles: string[], hours = 3) => ({
-  goal: goal({ id, checklist: { mine: titles.map((title, i) => ({ id: `i${i}`, title, done: false })) } }),
-  tasks: [task({ runId: `${id}-r`, landed: true, landedAt: ago(hours), taskState: 'done' })],
-})
-
 describe('predictWorkspaceActions', () => {
   it('returns nothing for an empty workspace', () => {
     expect(predict({})).toEqual([])
@@ -78,53 +72,13 @@ describe('predictWorkspaceActions', () => {
     } })).toEqual(['fix-ci:p1/7', 'fix-ci:p2/7'])
   })
 
-  it('offers the open follow-up item of a goal whose task just landed', () => {
-    const { goal: g, tasks } = landedGoal('g1', ['Cut a snapshot release.', 'Polish the copy'])
-    expect(predict({ goals: [g], tasks: { g1: tasks } })).toEqual([{
-      id: 'follow-up:g1/i0', icon: 'release', label: 'Next', title: 'Cut a snapshot release',
-      detail: 'Prefills the request; you press Send', action: { kind: 'prefill', text: 'Cut a snapshot release' },
-    }])
-  })
-
-  it('counts a done task as finished and offers a deploy or backport as a start row', () => {
-    const g = goal({ id: 'g1', checklist: { gaps: [{ id: 'gap1', title: 'Backport the fix to the 1.2 line' }] } })
-    expect(predict({ goals: [g], tasks: { g1: [task({ runId: 'r1', taskState: 'done', finishedAt: ago(10) })] } })).toMatchObject([
-      { id: 'follow-up:g1/gap1', icon: 'start', title: 'Backport the fix to the 1.2 line' },
-    ])
-  })
-
-  it('needs both halves of the evidence for a follow-up', () => {
-    const fresh = landedGoal('g1', ['Publish the docs'])
-    // Nothing landed within two days.
-    expect(predict({ goals: [landedGoal('g1', ['Publish the docs'], 60).goal], tasks: { g1: landedGoal('g1', [], 60).tasks } })).toEqual([])
-    // No follow-up item.
-    expect(predict({ goals: [landedGoal('g1', ['Polish the copy']).goal], tasks: { g1: fresh.tasks } })).toEqual([])
-    // The item is done, dismissed, already has a task, or the goal is not active.
-    const closed = goal({ id: 'g1', checklist: {
-      mine: [
-        { id: 'a', title: 'Publish the docs', done: true },
-        { id: 'b', title: 'Deploy staging', done: false },
-        { id: 'c', title: 'Cut a release', done: false, task: { projectId: 'p1', runId: 'x' } },
-      ],
-      gaps: [{ id: 'd', title: 'Release notes' }],
-      dismissed: { b: true },
-      ticked: { d: true },
-    } })
-    expect(predict({ goals: [closed], tasks: { g1: fresh.tasks } })).toEqual([])
-    expect(predict({ goals: [{ ...fresh.goal, status: 'paused' }], tasks: { g1: fresh.tasks } })).toEqual([])
-    // A task of the goal still working.
-    expect(predict({ goals: [fresh.goal], tasks: { g1: [...fresh.tasks, task({ runId: 'w', taskState: 'in_progress' })] } })).toEqual([])
-    // A task that failed or was cancelled did not finish.
-    expect(predict({ goals: [fresh.goal], tasks: { g1: [task({ runId: 'f', taskState: 'failed', finishedAt: ago(1) })] } })).toEqual([])
-  })
-
-  it('never offers Continue, Open or Again rows, even with active goals, open items and repeated requests', () => {
+  it('never offers Continue, Open, Next or Again rows, even with active goals, a fresh landing and repeated requests', () => {
     const rows = predict({
-      goals: [
-        goal({ id: 'g1', checklist: { mine: [{ id: 'o', title: 'Write the tests', done: false }] } }),
-        goal({ id: 'g2', updatedAt: ago(0.5) }),
-      ],
-      tasks: { g1: [task({ runId: 'r1', taskState: 'waiting_on_you' })] },
+      goals: [goal({ id: 'g1' }), goal({ id: 'g2', updatedAt: ago(0.5) })],
+      tasks: {
+        g1: [task({ runId: 'r1', taskState: 'waiting_on_you' })],
+        g2: [task({ runId: 'r2', landed: true, landedAt: ago(1), taskState: 'done' })],
+      },
     })
     expect(rows).toEqual([])
   })
@@ -140,18 +94,17 @@ describe('predictWorkspaceActions', () => {
     expect(ids({ tasks, exclude: ['failing CI on PR 5'] })).toEqual(['fix-review:p1/6'])
     // A few typed letters hide nothing; the PR number tells the rows apart.
     expect(ids({ tasks, exclude: ['fix', 'Fix the failing CI on PR 50'] })).toEqual(['fix-ci:p1/5', 'fix-review:p1/6'])
-    const { goal: g, tasks: landed } = landedGoal('g1', ['Cut a snapshot release'])
-    expect(predict({ goals: [g], tasks: { g1: landed }, exclude: [undefined, 'cut a snapshot release.'] })).toEqual([])
   })
 
-  it('ranks CI, then requested changes, then follow-ups, capped at three', () => {
-    const { goal: g, tasks } = landedGoal('g1', ['Cut a release', 'Deploy it'])
-    const rows = ids({ goals: [g], tasks: { g1: tasks, g2: [
+  it('ranks CI, then requested changes, capped at three', () => {
+    const rows = ids({ tasks: { g2: [
       task({ runId: 'r1', prNumber: 1, prStatus: 'changes-requested' }),
       task({ runId: 'r2', prNumber: 2, prStatus: 'checks-failing' }),
+      task({ runId: 'r3', prNumber: 3, prStatus: 'changes-requested', lastActivityAt: ago(4) }),
+      task({ runId: 'r4', prNumber: 4, prStatus: 'checks-failing', lastActivityAt: ago(5) }),
     ] } })
     expect(rows).toHaveLength(MAX_PREDICTIONS)
-    expect(rows).toEqual(['fix-ci:p1/2', 'fix-review:p1/1', 'follow-up:g1/i0'])
+    expect(rows).toEqual(['fix-ci:p1/2', 'fix-ci:p1/4', 'fix-review:p1/1'])
   })
 
   it('keeps ids stable across input order', () => {

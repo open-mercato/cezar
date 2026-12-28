@@ -51,6 +51,14 @@ function renderAt(url: string) {
   )
 }
 
+describe('a goal\'s old Checklist URL', () => {
+  it('opens the goal page, where its branches are', async () => {
+    mocks.phone = true
+    renderAt('/ws/ws-alpha/goals/g1/todo')
+    await waitFor(() => expect(screen.getByTestId('where').textContent).toBe('/ws/ws-alpha/goals/g1'))
+  })
+})
+
 describe('a workspace opens its goals list on a phone, its chat on desktop', () => {
   it.each([
     [false, '/ws/ws-alpha/chat?goals=all#needs-you', 'chat-route'],

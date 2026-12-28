@@ -177,7 +177,8 @@ function WorktreeChangesView({ run, embedded = false, stateKey }: ChangesViewPro
   // The task PR's GitHub review threads: read-only, drawn beside the user's own self-review
   // comments; one enters them only through its "Add to chat" button.
   // A PR only declared with `CEZ:PR` counts once GitHub confirms its head is this task's branch: a
-  // review task declares the PR it reviews the same way. A mismatch is checked once, then dropped.
+  // review task declares the PR it reviews the same way. The server checks the head before fetching
+  // any comment, and a mismatch is never asked again.
   const taskPr = taskReviewPr(run)
   const reviewPr = taskPr?.number
   const reviewComments = useGithubReviewComments(reviewPr, taskPr?.requireHead)
@@ -211,7 +212,7 @@ function WorktreeChangesView({ run, embedded = false, stateKey }: ChangesViewPro
   )
   // "Reply": posted to the GitHub thread with the user's own `gh` (always under the thread's root —
   // GitHub threads no deeper). A refusal keeps the text in the box and says why.
-  const { mutateAsync: postReply } = useReplyToGithubReviewComment(reviewPr)
+  const { mutateAsync: postReply } = useReplyToGithubReviewComment(reviewPr, taskPr?.requireHead)
   const replyToThread = useCallback(
     (thread: ReviewThread) => async (body: string) => {
       try {

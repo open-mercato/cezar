@@ -1,5 +1,5 @@
 import { RunManager } from '../workflows/run.ts';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -101,6 +101,22 @@ describe('ProjectContexts', () => {
     const context = await contexts.context('a');
     expect(context.automationStore).toBe(automationStore);
     expect(resolveAutomationStore).toHaveBeenCalledWith('a', rootA);
+    contexts.disposeAll();
+  });
+
+  it('settles a fan-out item receipt against the runs of a project that is not open yet', async () => {
+    // b's task for the item exists on disk only; b's context is never built here (spec 2026-12-16 § 5).
+    mkdirSync(join(rootB, '.ai/cezar'), { recursive: true });
+    writeFileSync(join(rootB, '.ai/cezar/runs.json'), JSON.stringify([{
+      id: 'b-run', title: 'Self-review', task: 'Review', workflow: 'quick-task', status: 'done', steps: [], tokensUsed: 0,
+      createdAt: '2026-12-01T10:00:00.000Z', automationTrigger: { automationId: 'one', automationRevision: 1, receiptId: 'in-b', occurrenceAt: '2026-12-01T10:00:00.000Z', trigger: 'schedule' },
+    }]));
+    const automationStore = AutomationStore.open(join(rootA, '.ai/cezar'));
+    automationStore.appendReceipt({ receiptId: 'in-b', receiptKey: 'one:item:b:k1', eventId: 'item:b:k1', automationId: 'one', revision: 1, status: 'reserved', observedAt: '2026-12-01T10:00:00.000Z', updatedAt: '2026-12-01T10:00:00.000Z' });
+    const contexts = makeContexts([{ id: 'a', root: rootA, status: 'not-git' }, { id: 'b', root: rootB, status: 'not-git' }]);
+    const context = await contexts.context('a');
+    expect(contexts.peek('b')).toBeUndefined();
+    expect(context.automationStore.receiptFor('one', 'item:b:k1')).toMatchObject({ status: 'launched', runId: 'b-run' });
     contexts.disposeAll();
   });
 

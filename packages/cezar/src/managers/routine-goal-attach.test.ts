@@ -127,21 +127,19 @@ describe('linkLooseJobsToRoutineGoals', () => {
     expect(goalsStore.get('ws1', busy.id)?.routineRefs.map((ref) => ref.kind === 'manager-job' && ref.jobId)).toEqual(['j-other']);
   });
 
-  it('links at most one job per goal and skips paused, done and quick-tasks goals', () => {
+  it('links at most one job per goal and skips paused and done goals', () => {
     seed([
       job('j-a', 'Dependency updates', 'Open one pull request per outdated dependency update'),
       job('j-b', 'Dependency updates nightly', 'Open one pull request per outdated dependency update'),
-      job('j-quick', 'Quick tasks', 'Small one-off tasks'),
     ]);
     const deps = goalsStore.create('ws1', { title: 'Dependency updates', kind: 'ongoing' }, NOW);
     const paused = goalsStore.create('ws1', { title: 'Dependency updates paused', kind: 'ongoing' }, NOW);
     goalsStore.setLifecycle('ws1', paused.id, 'paused', NOW);
     const done = goalsStore.create('ws1', { title: 'Dependency updates done', kind: 'ongoing' }, NOW);
     goalsStore.setLifecycle('ws1', done.id, 'done', NOW);
-    const quick = goalsStore.ensureQuickTasks('ws1', NOW);
 
     expect(linkLooseJobsToRoutineGoals(managerStore, goalsStore, 'ws1', NOW)).toEqual([{ jobId: 'j-a', goalId: deps.id }]);
-    for (const skipped of [paused, done, quick]) expect(goalsStore.get('ws1', skipped.id)?.routineRefs).toEqual([]);
+    for (const skipped of [paused, done]) expect(goalsStore.get('ws1', skipped.id)?.routineRefs).toEqual([]);
   });
 
   describe('repairLooseJobsOnce (boot)', () => {

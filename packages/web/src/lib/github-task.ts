@@ -1,4 +1,6 @@
-import type { CreateRunInput, GithubItem, WorkflowStepDef } from '@open-mercato/cezar-api-client'
+import type { CreateRunInput, ForgeKind, GithubItem, WorkflowStepDef } from '@open-mercato/cezar-api-client'
+
+import { itemRef, itemTerms } from './forge-item'
 
 /**
  * The GitHub tab's hand-to-agent contract, ported verbatim from the legacy tab
@@ -20,8 +22,9 @@ export const MAX_CHAIN_STEPS = 8
  * match "Address GitHub pull request #N" / "Fix GitHub issue #N" verbatim. Rewording this without
  * updating those regexes silently costs every run its PR/issue chip and its `#N` title prefix.
  */
-export function githubTaskRef(item: GithubItem): string {
-  return `${item.kind === 'pr' ? 'Address GitHub pull request' : 'Fix GitHub issue'} #${item.number}: ${item.title}\n\n${item.url}`
+export function githubTaskRef(item: GithubItem, forgeKind?: ForgeKind | null): string {
+  const { name, change } = itemTerms(item, forgeKind)
+  return `${item.kind === 'pr' ? `Address ${name} ${change}` : `Fix ${name} issue`} ${itemRef(item, forgeKind)}: ${item.title}\n\n${item.url}`
 }
 
 /**
@@ -34,8 +37,8 @@ export function githubTaskRef(item: GithubItem): string {
  * `githubTaskRef` alone, per #524: a wall of quoted issue body is unreadable in a textarea the
  * user is meant to edit, and the agent can read the item itself from the URL.
  */
-export function githubTaskPrompt(item: GithubItem, skillNames: readonly string[] = []): string {
-  let task = githubTaskRef(item)
+export function githubTaskPrompt(item: GithubItem, skillNames: readonly string[] = [], forgeKind?: ForgeKind | null): string {
+  let task = githubTaskRef(item, forgeKind)
   if (item.body?.trim()) task += `\n\n---\n\n${item.body.trim()}`
   if (skillNames.length) task += skillsHint(skillNames)
   return task
@@ -52,12 +55,12 @@ function skillsHint(skillNames: readonly string[]): string {
  * attaches the ref block regardless, because a user who was never told a token exists cannot be
  * expected to reach for one (#524).
  */
-export function applyItemTokens(text: string, item: GithubItem): string {
+export function applyItemTokens(text: string, item: GithubItem, forgeKind?: ForgeKind | null): string {
   // Replacer FUNCTIONS, not replacement strings: a `$` sequence in a replacement string is
   // special (`$&`, `` $` ``, `$'`, `$$`, `$1`), and an issue title is arbitrary user text — a
   // title like "Cost $$ doubled" would otherwise substitute as "Cost $ doubled".
   return text
-    .replace(/\{\{\s*number\s*\}\}/gi, () => `#${item.number}`)
+    .replace(/\{\{\s*number\s*\}\}/gi, () => itemRef(item, forgeKind))
     .replace(/\{\{\s*title\s*\}\}/gi, () => item.title)
     .replace(/\{\{\s*url\s*\}\}/gi, () => item.url)
 }
@@ -75,13 +78,14 @@ export function applyItemTokens(text: string, item: GithubItem): string {
  * `\b` after the digits keeps `#142` from being satisfied by `#1420` (digits are word characters,
  * so there is no boundary between "142" and "0").
  */
-export function mentionsItem(text: string, item: GithubItem): boolean {
+export function mentionsItem(text: string, item: GithubItem, forgeKind?: ForgeKind | null): boolean {
   if (text.includes(item.url)) return true
+  const gitlabMr = item.kind === 'pr' && itemTerms(item, forgeKind).name === 'GitLab'
   const worded =
     item.kind === 'pr'
-      ? String.raw`(?:pull\s+request|pr)`
+      ? gitlabMr ? String.raw`(?:merge\s+request|mr)` : String.raw`(?:pull\s+request|pr)`
       : String.raw`issue`
-  return new RegExp(String.raw`\b${worded}\s*#?\s*${item.number}\b`, 'i').test(text)
+  return new RegExp(String.raw`\b${worded}\s*${gitlabMr ? '[#!]?' : '#?'}\s*${item.number}\b`, 'i').test(text)
 }
 
 /**
@@ -100,17 +104,18 @@ export function composeGithubTask(
   item: GithubItem,
   skillNames: readonly string[],
   customPrompt?: string,
+  forgeKind?: ForgeKind | null,
 ): string {
   const raw = (customPrompt ?? '').trim()
-  if (!raw) return githubTaskPrompt(item, skillNames)
-  const ref = githubTaskRef(item)
+  if (!raw) return githubTaskPrompt(item, skillNames, forgeKind)
+  const ref = githubTaskRef(item, forgeKind)
   // Substitute tokens only in what the USER contributed. The box is pre-filled with `ref`, which
   // embeds `item.title` — and a title may itself contain a token ("Support {{url}} in prompt
   // templates"), which would otherwise be rewritten inside our own reference block.
   const custom = raw.startsWith(ref)
-    ? ref + applyItemTokens(raw.slice(ref.length), item)
-    : applyItemTokens(raw, item)
-  const task = mentionsItem(custom, item) ? custom : `${ref}\n\n${custom}`
+    ? ref + applyItemTokens(raw.slice(ref.length), item, forgeKind)
+    : applyItemTokens(raw, item, forgeKind)
+  const task = mentionsItem(custom, item, forgeKind) ? custom : `${ref}\n\n${custom}`
   return skillNames.length ? task + skillsHint(skillNames) : task
 }
 
@@ -146,17 +151,18 @@ export function githubRunBody(
   skills: readonly string[],
   customPrompt?: string,
   backend: Pick<CreateRunInput, 'model' | 'runner' | 'agentProfile'> = {},
+  forgeKind?: ForgeKind | null,
 ): CreateRunInput {
   // A custom prompt EXTENDS the item context rather than replacing it (#524) — see
   // `composeGithubTask`. The workflow/skill routing and the #401 `backend` spread are unchanged;
   // only the task text is.
-  if (workflow) return { ...backend, workflow, task: composeGithubTask(item, skills, customPrompt) }
+  if (workflow) return { ...backend, workflow, task: composeGithubTask(item, skills, customPrompt, forgeKind) }
   if (skills.length) {
     return {
       ...backend,
       steps: skillChainSteps(skills),
-      task: composeGithubTask(item, [], customPrompt),
+      task: composeGithubTask(item, [], customPrompt, forgeKind),
     }
   }
-  return { ...backend, workflow: 'quick-task', task: composeGithubTask(item, [], customPrompt) }
+  return { ...backend, workflow: 'quick-task', task: composeGithubTask(item, [], customPrompt, forgeKind) }
 }

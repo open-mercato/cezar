@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -33,6 +33,37 @@ describe('goal lifecycle against the real server', () => {
       .map((line) => JSON.parse(line) as { automationId: string; result: string })
       .filter((row) => row.automationId === automationId && row.result === 'baseline').length;
   };
+
+  it.each(['project', 'worktree'] as const)('leaves a changed %s script paused when its goal resumes', async (cwd) => {
+    const script = join(root, 'audit.sh');
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: root, timeout: 10_000 });
+    const writeScript = (contents: string) => {
+      writeFileSync(script, contents);
+      git('add', 'audit.sh');
+      git('-c', 'user.name=Test', '-c', 'user.email=test@example.test', '-c', 'commit.gpgSign=false', 'commit', '-qm', contents.trim());
+    };
+    writeScript('echo approved\n');
+    const created = await request('/automations', { method: 'POST', body: {
+      name: 'Nightly audit', kind: 'schedule', schedule: { type: 'daily', hour: 5 },
+      task: { prompt: '' }, prepare: { run: 'bash audit.sh', cwd, agentWhen: 'never' }, enable: true,
+    } });
+    expect(created.status).toBe(201);
+    const { automation } = await created.json() as { automation: AutomationDefinition };
+    const manager = await request('/workspace/managers', { method: 'POST', body: { instructions: 'Watch', projects: 'all', cronMinutes: 0 } });
+    const { id: managerId } = await manager.json() as ManagerSummary;
+    const projects = await request('/projects');
+    const projectId = (await projects.json() as { projects: Array<{ id: string }> }).projects[0]!.id;
+    const goal = await request(`/workspace/managers/${managerId}/goals`, { method: 'POST', body: { title: 'Triage' } });
+    const path = `/workspace/managers/${managerId}/goals/${(await goal.json() as { goal: { id: string } }).goal.id}`;
+    expect((await request(`${path}/routines`, { method: 'POST', body: { kind: 'automation', projectId, automationId: automation.id } })).status).toBe(200);
+    expect((await request(`${path}/pause`, { method: 'POST' })).status).toBe(200);
+    writeScript('echo changed\n');
+    expect((await request(`${path}/resume`, { method: 'POST', body: { resumeRoutines: true } })).status).toBe(200);
+    expect(await (await request(`/automations/${automation.id}`)).json()).toMatchObject({
+      automation: { enabled: false, prepare: { pins: automation.prepare?.pins } },
+      state: { scriptChange: { path: 'audit.sh', currentSha256: expect.any(String) } },
+    });
+  });
 
   beforeEach(() => {
     root = mkdtempSync(join(tmpdir(), 'cez-goals-lifecycle-'));

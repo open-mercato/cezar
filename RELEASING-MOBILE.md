@@ -98,7 +98,8 @@ Keep the `.jks` file and both passwords in the team password manager.
 
 ### 2.4 GitHub secrets
 
-Repository **Settings > Secrets and variables > Actions > New repository secret**:
+Repository **Settings > Environments > mobile-release > Add environment secret** (not a repository
+secret, which an edited workflow on any branch can read). The environment needs required reviewers:
 
 | Secret | Value |
 | --- | --- |
@@ -139,7 +140,7 @@ be updated by one. Say that wherever the APK is linked. Publish the draft GitHub
    and profile, which needs Admin). Download the `.p8` once. Note the **Key ID** and the **Issuer ID**
    above the table.
 4. **Team ID**: https://developer.apple.com/account > Membership details.
-5. **GitHub**: secrets `ASC_KEY_ID`, `ASC_ISSUER_ID`, `ASC_KEY_P8` (the whole `.p8` file, including the
+5. **GitHub**: `mobile-release` environment secrets `ASC_KEY_ID`, `ASC_ISSUER_ID`, `ASC_KEY_P8` (the whole `.p8` file, including the
    BEGIN and END lines); **variable** `APPLE_TEAM_ID` (Settings > Secrets and variables > Actions >
    Variables).
 6. **Xcode**: App Store Connect accepts only builds made with the **iOS 27 SDK or later, from Xcode 27

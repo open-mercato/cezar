@@ -23,7 +23,7 @@ vi.mock('../workflow-graph/task-graph', () => ({
   TaskGraphView: ({ run }: { run: { id: string } }) => <div data-testid="graph-view" data-run={run.id} />,
 }))
 
-const { TaskWorkspaceRoute, classifyReference } = await import('./task-workspace')
+const { TaskWorkspaceRoute, classifyReference, RUN_STALLED_MS } = await import('./task-workspace')
 
 let hostLayouts: Record<string, unknown> = {}
 /** `GET /runs/r1/artifacts` (spec 2026-10-22-html-artifacts-and-impact). */
@@ -252,6 +252,53 @@ describe('the finished task header on Changes', () => {
 })
 
 describe('a task record that does not arrive', () => {
+  it('draws the caller\'s summary from the first frame while the record loads, then the task (#2924 loading)', async () => {
+    stubFetch({ run: RUN })
+    const answered = vi.mocked(fetch).getMockImplementation()!
+    let release: () => void = () => {}
+    const held = new Promise<void>((resolve) => { release = resolve })
+    vi.mocked(fetch).mockImplementation((input, init) =>
+      String(input) === `/api/v1/runs/${RUN.id}` ? held.then(() => answered(input, init)) : answered(input, init))
+    render(
+      <QueryClientProvider client={createQueryClient()}>
+        <MemoryRouter initialEntries={['/tasks/r1']}>
+          <Routes>
+            <Route path="/tasks/:id" element={<TaskWorkspaceRoute pending={(notice) => <div data-testid="summary">{notice ?? 'no notice'}</div>} />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    expect(screen.getByTestId('summary').textContent).toBe('no notice')
+    expect(document.querySelector('[data-slot="loading-state"]')).toBeNull()
+    release()
+    await waitFor(() => expect(document.querySelector('[data-route="task-workspace"][data-run-id="r1"]')).not.toBeNull())
+    expect(screen.queryByTestId('summary')).toBeNull()
+  })
+
+  it('a slow record keeps the summary and adds the slow line with Retry under it', async () => {
+    stubFetch({ run: RUN })
+    const answered = vi.mocked(fetch).getMockImplementation()!
+    vi.mocked(fetch).mockImplementation((input, init) =>
+      String(input) === `/api/v1/runs/${RUN.id}` ? new Promise<Response>(() => {}) : answered(input, init))
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      render(
+        <QueryClientProvider client={createQueryClient()}>
+          <MemoryRouter initialEntries={['/tasks/r1']}>
+            <Routes>
+              <Route path="/tasks/:id" element={<TaskWorkspaceRoute pending={(notice) => <div data-testid="summary">{notice}</div>} />} />
+            </Routes>
+          </MemoryRouter>
+        </QueryClientProvider>,
+      )
+      await act(async () => { await vi.advanceTimersByTimeAsync(8_000) })
+      expect(within(screen.getByTestId('summary')).getByText(/Still loading this task/)).toBeTruthy()
+      expect(within(screen.getByTestId('summary')).getByRole('button', { name: 'Retry' })).toBeTruthy()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('replaces the skeleton with a message and Retry, and opens once the record answers', async () => {
     stubFetch({ run: { ...RUN, status: 'queued' } })
     const answered = vi.mocked(fetch).getMockImplementation()!
@@ -267,6 +314,63 @@ describe('a task record that does not arrive', () => {
       vi.useRealTimers()
     }
     hold = false
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    await waitFor(() => expect(document.querySelector('[data-route="task-workspace"][data-run-id="r1"]')).not.toBeNull())
+  })
+
+  it('in the new view a read that never answers turns into an error with Retry instead of spinning forever', async () => {
+    stubFetch({ run: RUN })
+    const answered = vi.mocked(fetch).getMockImplementation()!
+    let hold = true
+    vi.mocked(fetch).mockImplementation((input, init) =>
+      hold && String(input) === `/api/v1/runs/${RUN.id}` ? new Promise<Response>(() => {}) : answered(input, init))
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      render(
+        <QueryClientProvider client={createQueryClient()}>
+          <MemoryRouter initialEntries={['/tasks/r1']}>
+            <Routes>
+              <Route path="/tasks/:id" element={<TaskWorkspaceRoute pending={(notice) => <div data-testid="summary">{notice}</div>} />} />
+            </Routes>
+          </MemoryRouter>
+        </QueryClientProvider>,
+      )
+      await act(async () => { await vi.advanceTimersByTimeAsync(RUN_STALLED_MS) })
+      expect(screen.getByText('Could not load this task')).toBeTruthy()
+      expect(screen.queryByText(/Still loading/)).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+    hold = false
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    await waitFor(() => expect(document.querySelector('[data-route="task-workspace"][data-run-id="r1"]')).not.toBeNull())
+  })
+
+  it('Classic keeps the slow-start line past the stall window (#2847)', async () => {
+    stubFetch({ run: RUN })
+    const answered = vi.mocked(fetch).getMockImplementation()!
+    vi.mocked(fetch).mockImplementation((input, init) =>
+      String(input) === `/api/v1/runs/${RUN.id}` ? new Promise<Response>(() => {}) : answered(input, init))
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      renderWorkspace()
+      await act(async () => { await vi.advanceTimersByTimeAsync(RUN_STALLED_MS) })
+      expect(screen.getByText(/Still loading this task — it may be starting or switching agents/)).toBeTruthy()
+      expect(screen.queryByText('Could not load this task')).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a failed read says so and offers Retry', async () => {
+    stubFetch({ run: RUN })
+    const answered = vi.mocked(fetch).getMockImplementation()!
+    let fail = true
+    vi.mocked(fetch).mockImplementation((input, init) =>
+      fail && String(input) === `/api/v1/runs/${RUN.id}` ? Promise.resolve(new Response(JSON.stringify({ error: 'boom' }), { status: 500, headers: { 'content-type': 'application/json' } })) : answered(input, init))
+    renderWorkspace()
+    expect(await screen.findByText('Could not load this task', undefined, { timeout: 5_000 })).toBeTruthy()
+    fail = false
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
     await waitFor(() => expect(document.querySelector('[data-route="task-workspace"][data-run-id="r1"]')).not.toBeNull())
   })

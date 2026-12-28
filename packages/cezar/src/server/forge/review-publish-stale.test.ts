@@ -210,9 +210,42 @@ describe('stale review comments', () => {
     expect(posts()).toHaveLength(1);
   });
 
+  it('a card posted through its project still offers Revise for its review task, and a stored one without a head revises (item-c419f8)', async () => {
+    const { task, authorized, posting, posts } = fixture(newHead);
+    const project = { root: task.root, dataDir: task.dataDir, projectId: 'review-project' };
+    const chosen = approval([{ id: 'out', file: 'src/kept.ts', line: 40 }]);
+    const viaProject = { ...chosen, receipt: { ...chosen.receipt, report: undefined, projectId: 'review-project', reviewer: 'review-project/review-run' } };
+    const failed = await posting.run(project, viaProject, authorized);
+    expect(failed).toMatchObject({ staleComments: ['src/kept.ts:40'], headMoved: true, redoHeadSha: newHead });
+    // A card with no review task has nothing to continue.
+    const orphan = { ...chosen, receipt: { ...viaProject.receipt, reviewer: undefined, attemptId: 'bd6a518a-9eba-4cab-b57e-d6f58a9138c1' } };
+    expect(await posting.run(project, orphan, authorized)).not.toHaveProperty('redoHeadSha');
+    // Stored before this fix: the failure has no head, and the live read supplies it.
+    if (!('staleComments' in failed)) throw new Error('expected a stale-comments failure');
+    const { redoHeadSha: _head, ...stored } = failed;
+    const receipt = { ...viaProject.receipt, commentCount: 1, ...stored, status: 'failed' as const, retryable: true };
+    const resume = vi.fn((_head: { prUrl: string; headSha: string; staleComments?: string[] }) => undefined);
+    await expect(posting.redo(task, receipt, authorized, resume)).resolves.toEqual({ headSha: newHead });
+    // Only the diff since the reviewed head is re-reviewed.
+    expect(resume).toHaveBeenCalledExactlyOnceWith({ prUrl, headSha: newHead, fromHeadSha: head, staleComments: ['src/kept.ts:40'] });
+    expect(posts()).toEqual([]);
+  });
+
   it('asks the task to re-ask on the same card with only still-valid drafts and to post nothing', () => {
-    const text = reviseStaleCommentsRequest({ prUrl, headSha: newHead, staleComments: ['src/kept.ts:40'], cardId: 'synthetic-card' });
+    const text = reviseStaleCommentsRequest({ prUrl, headSha: newHead, fromHeadSha: head, staleComments: ['src/kept.ts:40'], cardId: 'synthetic-card',
+      drafts: [{ id: 'kept', file: 'src/kept.ts', line: 40, body: 'Synthetic draft' }] });
     expect(text).toContain('src/kept.ts:40');
+    expect(text).toContain(`git diff ${head}..${newHead}`);
+    expect(text).toContain('[kept] src/kept.ts:40: Synthetic draft');
+    expect(text).toMatch(/drop one .* add new comments/);
+    // The exact one-line card shape: a continued session that wrote a code block re-asked nothing.
+    const line = text.split('\n').find((row) => row.startsWith('CEZ:ASK '))!;
+    expect(JSON.parse(line.slice('CEZ:ASK '.length))).toMatchObject({ id: 'synthetic-card', preview: { kind: 'review', prUrl, reviewHeadSha: newHead } });
+    // A new review task's objective reaches every step: only its final step asks, so no reviewer step parks on a card.
+    const objective = reviseStaleCommentsRequest({ prUrl, headSha: newHead, fromHeadSha: head, cardId: 'synthetic-card', workflowAsks: true });
+    expect(objective).not.toContain('CEZ:ASK');
+    expect(objective).not.toMatch(/\bask/i);
+    expect(objective).toContain('Each reviewer reports findings only.');
     expect(text).toContain('SAME card id "synthetic-card"');
     expect(text).toContain('Do not post anything to GitHub.');
   });

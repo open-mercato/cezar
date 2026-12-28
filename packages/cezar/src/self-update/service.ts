@@ -11,7 +11,7 @@ import { loadWorkspaceConfig, mergeWriteWorkspaceConfig } from '../workspace/con
 import { describeRestartBlocker, type RestartGate } from '../workspace/restart-gate.ts';
 import type { WorkspaceSemaphore } from '../workspace/semaphore.ts';
 import { installCheckout, installFromLocal, installFromRegistry, type runNpm } from './installer.ts';
-import { buildCheckout, discoverCheckouts } from './checkouts.ts';
+import { buildCheckout, discoverCheckouts, foldDevelopmentCheckouts } from './checkouts.ts';
 import { activate, detectInstallKind, findInstalled, listInstalled, packageRootOf, type InstallKind } from './layout.ts';
 import { CEZAR_REPO, fetchOpenPulls, OpenPullsCache, type OpenPulls } from './pulls.ts';
 import { distTagFor, RegistryCache, type PackageDocument } from './registry.ts';
@@ -190,20 +190,7 @@ export class SelfUpdateService {
     const publishedAt = (version: string) => doc?.versions.find((entry) => entry.version === version)?.publishedAt ?? null;
     const prByBranch = new Map(pulls.items.map((pull) => [pull.branch, pull.number]));
     return {
-      checkouts: checkouts.map((checkout) => ({
-        id: checkout.id,
-        branch: checkout.branch,
-        version: checkout.version,
-        worktree: checkout.worktree,
-        built: checkout.built,
-        linked: checkout.linked,
-        commit: checkout.commit,
-        builtAt: checkout.builtAt,
-        stale: checkout.stale,
-        outdated: checkout.outdated,
-        task: checkout.task,
-        pr: prByBranch.get(checkout.branch) ?? null,
-      })),
+      checkouts: foldDevelopmentCheckouts(checkouts, prByBranch),
       pulls: {
         available: pulls.available,
         ...(pulls.reason ? { reason: pulls.reason } : {}),

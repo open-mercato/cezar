@@ -1,3 +1,4 @@
+import { issueUrl } from '@open-mercato/cezar-api-client'
 import type {
   ProcessUsage,
   ReferenceStatus,
@@ -145,6 +146,8 @@ export interface TaskPrRef {
   number: number
   url?: string
   origin: 'created' | 'marker' | 'legacy' | 'derived'
+  /** When the task linked it; orders the PRs it created, newest first. */
+  at?: string
 }
 
 /**
@@ -178,7 +181,9 @@ export function taskPrRefs(run: TaskReferenceInput, repoBase?: string): TaskPrRe
       .filter((ref) => Number.isInteger(ref.number) && ref.number > 0)
   }
   const rank = { created: 0, marker: 1, legacy: 2, derived: 3 } as const
-  const refs = [...run.prRefs].sort((a, b) => rank[a.origin] - rank[b.origin])
+  // Of the PRs it created the newest leads: a task continued after its PR merged opens its current one last.
+  const refs = [...run.prRefs].sort((a, b) => rank[a.origin] - rank[b.origin]
+    || (a.origin === 'created' && b.origin === 'created' ? (b.at ?? '').localeCompare(a.at ?? '') : 0))
   return refs.map((ref) => ({
     number: ref.number,
     url: ref.url ?? synthesizeUrl('PR', ref.number, repoBase, run.referencedPrCandidates),
@@ -228,7 +233,7 @@ export function taskIssueUrl(run: TaskReferenceInput, repoBase?: string): string
   // matching candidate is deliberately not promoted — a coincidental `#4143` in an unrelated repo
   // would just be a different wrong link. No chip beats a wrong chip.
   if (namesNumberElsewhere(run.referencedIssueCandidates, number, repoBase)) return undefined
-  return `${repoBase}/issues/${number}`
+  return issueUrl(repoBase, number)
 }
 
 /** True when a discovered candidate URL carries `number` under a repository other than `repoBase`

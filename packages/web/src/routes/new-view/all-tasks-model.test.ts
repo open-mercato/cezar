@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import type { RunIndexEntry } from '@open-mercato/cezar-api-client'
 
-import { agentLine, buildTaskNodes, codeChangeOf, dayLabel, groupByDay, mergeStatuses, prStateOf, treeNeedsYou } from './all-tasks-model'
+import { agentLine, buildTaskNodes, codeChangeOf, dayLabel, groupByDay, liveTaskNote, mergeStatuses, prStateOf, treeNeedsYou } from './all-tasks-model'
+
+/** A sign-in park: the wait that still needs the user (a turn-end park is off, `isOffPark`). */
+const SIGN_IN = { kind: 'auth' as const, provider: 'claude' as const, profileId: 'main', at: '2026-07-14T05:00:00.000Z' }
+
 
 const run = (id: string, extra: Partial<RunIndexEntry> = {}): RunIndexEntry => ({
   projectId: 'shop', id, title: `Synthetic ${id}`, status: 'done', taskState: 'done', archived: false, workflow: 'quick-task',
@@ -79,7 +83,7 @@ describe('review fixes', () => {
   it('lifts a tree whose child waits on the user', () => {
     const [node] = buildTaskNodes([
       run('lead', { status: 'running', taskState: 'in_progress' }),
-      run('kid', { status: 'waiting', taskState: 'waiting_on_you', dispatch: { rootRunId: 'lead', parentRunId: 'lead' } }),
+      run('kid', { status: 'waiting', parked: SIGN_IN, taskState: 'waiting_on_you', dispatch: { rootRunId: 'lead', parentRunId: 'lead' } }),
     ], { tab: 'needs', q: '', projectNames: names })
     expect(treeNeedsYou(node!)).toBe(true)
     expect(node!.childHits.map((child) => child.run.id)).toEqual(['kid'])
@@ -111,5 +115,25 @@ describe('review fixes', () => {
 
   it('names a legacy claude-cli runner Claude', () => {
     expect(agentLine({ runner: 'claude-cli' as never, model: 'opus' })).toBe('Claude · opus')
+  })
+})
+
+describe('liveTaskNote', () => {
+  const running = (extra: Partial<RunIndexEntry> = {}) => ({ run: run('r', { status: 'running', taskState: 'in_progress', ...extra }), state: 'in_progress' as const })
+  const queued = { run: run('q', { status: 'queued', taskState: 'queued' }), state: 'queued' as const }
+
+  it('names the step a running task is on, "Running checks" on a check step', () => {
+    expect(liveTaskNote(running({ currentStep: { name: 'tests', kind: 'check', index: 2, total: 3 } }))).toBe('Running checks')
+    expect(liveTaskNote(running({ currentStep: { name: 'review', kind: 'agent', index: 3, total: 3 } }))).toBe('Review')
+    expect(liveTaskNote(running({ currentStep: { name: 'task', kind: 'agent', index: 1, total: 1 } }))).toBe('Working')
+    expect(liveTaskNote(running({ activity: 'monitoring' }))).toBe('Watching checks')
+    // An older server sends no step.
+    expect(liveTaskNote(running())).toBe('Working')
+  })
+
+  it('counts the slots while every one is busy', () => {
+    expect(liveTaskNote(queued, { busy: 4, total: 4 })).toBe('Waits for a free slot (4 of 4 busy)')
+    expect(liveTaskNote(queued, { busy: 2, total: 4 })).toBe('Waits for a free slot')
+    expect(liveTaskNote(queued)).toBe('Waits for a free slot')
   })
 })

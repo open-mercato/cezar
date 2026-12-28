@@ -18,9 +18,10 @@ describe('the dispatch prompt', () => {
     // the cockpit's own entrypoint.
     expect(DISPATCH_PROMPT).toContain('node "$CEZ_BIN" task');
     expect(DISPATCH_PROMPT).toContain('cez task report');
-    expect(DISPATCH_PROMPT).toContain('--goal-item <goalId>/<itemId>');
-    expect(DISPATCH_PROMPT).toContain('Goal-Item: <goalId>/<itemId> trailer');
-    expect(DISPATCH_PROMPT).toContain('cez task item link');
+    // The goal checklist went away (spec 2026-12-17-goal-checklist-removal).
+    expect(DISPATCH_PROMPT).not.toContain('--goal-item');
+    expect(DISPATCH_PROMPT).not.toContain('Goal-Item');
+    expect(DISPATCH_PROMPT).not.toContain('cez task item');
     expect(DISPATCH_PROMPT).toContain('--verdict');
     expect(DISPATCH_PROMPT).toContain('--suggestions');
   });

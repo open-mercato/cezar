@@ -5,10 +5,10 @@
 import { execFile } from '../core/process-launch.ts';
 import { existsSync } from 'node:fs';
 import { promisify } from 'node:util';
-import { ghEnv } from '../core/gh-env.ts';
 import { localBranchExists, removeWorktree } from '../git-worktree.ts';
 import { worktreeHoldsUserWork } from '../worktree-removal.ts';
 import { isSafeGitRef } from '../git-refs.ts';
+import { forgeTasks } from '../server/forge/index.ts';
 import { resolveArchivedTaskDeleteDays } from '../config.ts';
 import { lastActivityAt } from './retention.ts';
 import type { RunRecord } from './store.ts';
@@ -71,20 +71,6 @@ export async function unpreservedCommits(repoRoot: string, branch: string): Prom
   return Number.isFinite(n) ? n : null;
 }
 
-/** Does `branch` have an open pull request? `null` when `gh` cannot answer. */
-export async function hasOpenPr(repoRoot: string, branch: string): Promise<boolean | null> {
-  if (process.env.CEZ_DRY_RUN === '1' || !isSafeGitRef(branch)) return null;
-  try {
-    const { stdout } = await exec('gh', ['pr', 'list', '--head', branch, '--state', 'open', '--json', 'number', '--limit', '1'], {
-      cwd: repoRoot, env: ghEnv(), timeout: 20_000,
-    });
-    const parsed: unknown = JSON.parse(stdout);
-    return Array.isArray(parsed) ? parsed.length > 0 : null;
-  } catch {
-    return null;
-  }
-}
-
 export interface ArchivedCleanupOptions {
   isLive: (runId: string) => boolean;
   dryRun?: boolean;
@@ -118,7 +104,7 @@ export interface ArchivedCleanupResult {
 async function branchKeepReason(repoRoot: string, run: RunRecord, opts: ArchivedCleanupOptions): Promise<string | null> {
   const branch = run.branch;
   if (!branch || !await localBranchExists(repoRoot, branch)) return null;
-  const open = await (opts.openPr ?? hasOpenPr)(repoRoot, branch);
+  const open = await (opts.openPr ? opts.openPr(repoRoot, branch) : forgeTasks(repoRoot).branchHasOpenPr(branch));
   if (open === true) return 'open pull request';
   // `gh` could not answer for a task that opened one: assume it may still be open.
   if (open === null && run.pullRequestUrl) return 'pull request state unknown';
