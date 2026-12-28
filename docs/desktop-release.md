@@ -88,8 +88,8 @@ Once the token is in GitHub, every reference a job loads must exist, or the job 
 
    Store the private key and password in `cezar-updater`, put the contents of
    `/tmp/cezar-updater.key.pub` into `plugins.updater.pubkey` in
-   `packages/desktop/src-tauri/tauri.conf.json` (it says `PASTE_THE_NEW_UPDATER_PUBLIC_KEY_HERE`; the
-   workflow refuses to release until it is a key), and delete both files.
+   `packages/desktop/src-tauri/tauri.conf.json` (the workflow refuses to release unless it is a valid
+   key), and delete both files.
 
 ### Delete these repository secrets
 
