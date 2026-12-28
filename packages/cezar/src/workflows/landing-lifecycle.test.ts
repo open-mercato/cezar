@@ -100,7 +100,9 @@ for (const action of ['commit', 'finish'] as const) {
         writeFileSync(release, '');
         await work;
         expect(run.status).toBe('cancelled');
-        expect(statuses).toEqual(defer ? ['queued', 'cancelled'] : ['cancelled']);
+        // A direct Continue reads `running` (starting) the moment it is accepted; the cancel then
+        // settles it. Neither the landing nor anything else may write another status.
+        expect(statuses).toEqual(defer ? ['queued', 'cancelled'] : ['running', 'cancelled']);
         expect(continueSpy).not.toHaveBeenCalled();
         expect(run.landing).toBeUndefined();
       } finally {
