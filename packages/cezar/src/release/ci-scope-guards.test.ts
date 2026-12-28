@@ -97,6 +97,7 @@ const NOT_SOURCE_READERS = new Set([
   'packages/cezar/src/webhooks/schema.test.ts',
   'packages/desktop/scripts/bump-homebrew-cask.test.mjs',
   'packages/desktop/scripts/desktop-release-workflow.test.mjs',
+  'packages/desktop/scripts/desktop-sign-release.test.mjs',
   'packages/web/src/boot-guard.test.ts',
   // Temp dirs only, or a child that starts a module the test imports itself.
   'packages/cezar/src/core/secret-redaction.test.ts',

@@ -15,7 +15,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IENDM0VCMjJDMzRDMUQ2MjIKUldRaTFzRTBMTEkrekI2dlJrYmU1Qjl1clB4TDZ5TWo3VTdJVy9oYkJZZU1yRXlYSllIdEthbVEK",
+      "pubkey": "PASTE_THE_NEW_UPDATER_PUBLIC_KEY_HERE",
       "endpoints": [
         "https://github.com/open-mercato/cezar/releases/download/desktop-latest/desktop-latest.json"
       ]
