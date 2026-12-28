@@ -6,6 +6,10 @@ import { RunStore } from '../runs/store.ts';
 import * as usage from '../core/process-usage.ts';
 import { DashboardReader } from './dashboard.ts';
 
+/** A sign-in park: the wait that still needs the user (a turn-end park is off, `isOffPark`). */
+const SIGN_IN = { kind: 'auth' as const, provider: 'claude' as const, profileId: 'main', at: '2026-09-01T00:00:00Z' };
+
+
 const roots: string[] = [];
 const root = () => {
   const p = mkdtempSync(join(tmpdir(), 'cez-dashboard-'));
@@ -23,6 +27,7 @@ const record = (id: string, status = 'waiting') => ({
   workflow: 'build',
   task: 't',
   status,
+  ...(status === 'waiting' ? { parked: SIGN_IN } : {}),
   createdAt: '2026-09-01T00:00:00Z',
   tokensUsed: 0,
   archived: false,
@@ -86,7 +91,7 @@ describe('dashboard complete summary snapshots', () => {
     const store = RunStore.open(join(p, '.ai/cezar'));
     const before = store.listenerCount('run');
     const r = store.createRun({ title: 'q', workflow: 'build', task: 't', steps: [] });
-    store.updateRun(r.id, { status: 'waiting' });
+    store.updateRun(r.id, { status: 'waiting', parked: SIGN_IN });
     const reader = new DashboardReader({ projects: async () => [{ id: 'p', root: p, store }] });
     await reader.snapshot();
     store.updateRun(r.id, { status: 'review' });
@@ -105,7 +110,7 @@ describe('dashboard complete summary snapshots', () => {
     const store = RunStore.open(join(p, '.ai/cezar'));
     const before = store.listenerCount('run');
     const r = store.createRun({ title: 'q', workflow: 'build', task: 't', steps: [] });
-    store.updateRun(r.id, { status: 'waiting' });
+    store.updateRun(r.id, { status: 'waiting', parked: SIGN_IN });
     let projects = [{ id: 'p', root: p, store }];
     const reader = new DashboardReader({ projects: async () => projects });
     const first = await reader.snapshot();
@@ -148,7 +153,7 @@ describe('dashboard complete summary snapshots', () => {
     const p = root();
     const store = RunStore.open(join(p, '.ai/cezar'));
     const r = store.createRun({ title: 'q', workflow: 'build', task: 't', steps: [] });
-    store.updateRun(r.id, { status: 'waiting' });
+    store.updateRun(r.id, { status: 'waiting', parked: SIGN_IN });
     const reader = new DashboardReader({ projects: async () => [{ id: 'p', root: p, store }] });
     await reader.snapshot();
     store.updateRun(r.id, { status: 'review' });
@@ -242,7 +247,7 @@ describe('dashboard complete summary snapshots', () => {
     }
     for (let n = 0; n < 8; n++) {
       const r = store.createRun({ title: `${n}`, workflow: 'build', task: 't', steps: [] });
-      store.updateRun(r.id, { status: 'waiting', createdAt: `2026-09-0${n + 1}T00:00:00Z` });
+      store.updateRun(r.id, { status: 'waiting', parked: SIGN_IN, createdAt: `2026-09-0${n + 1}T00:00:00Z` });
     }
     const reader = new DashboardReader({ projects: async () => [{ id: 'p', root: p, store }] });
     const s = await reader.snapshot();
@@ -261,7 +266,7 @@ describe('dashboard complete summary snapshots', () => {
     for (let i = 0; i < 27; i++) {
       const r = store.createRun({ title: `${i}`, workflow: 'build', task: 't', steps: [] });
       ids.push(r.id);
-      store.updateRun(r.id, { status: 'waiting', createdAt: new Date(1000 + i).toISOString() });
+      store.updateRun(r.id, { status: 'waiting', parked: SIGN_IN, createdAt: new Date(1000 + i).toISOString() });
     }
     const reader = new DashboardReader({ projects: async () => [{ id: 'p', root: p, store }] });
     const s = await reader.snapshot();
@@ -284,7 +289,7 @@ describe('dashboard complete summary snapshots', () => {
     const p = root();
     const store = RunStore.open(join(p, '.ai/cezar'));
     const r = store.createRun({ title: 'before', workflow: 'build', task: 't', steps: [] });
-    store.updateRun(r.id, { status: 'waiting' });
+    store.updateRun(r.id, { status: 'waiting', parked: SIGN_IN });
     let now = Date.parse('2026-09-18T10:00:00Z');
     let projects = [{ id: 'p', root: p, store }];
     const reader = new DashboardReader({ projects: async () => projects, now: () => now });

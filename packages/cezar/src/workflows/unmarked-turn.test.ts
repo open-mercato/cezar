@@ -340,6 +340,64 @@ describe('a followed task never waits on prose (unmarked turns)', { timeout: 20_
     expect(store.getRun(id)?.asks?.find((entry) => entry.requestId === ask.requestId)?.closed?.reason).toBe('answered');
   });
 
+  describe('routine runs', () => {
+    const TRIGGER = { automationId: 'auto-1', automationRevision: 1, receiptId: 'receipt-1', trigger: 'schedule' as const, occurrenceAt: '2026-01-01T00:00:00.000Z' };
+    /** A run a routine launched (provenance lands before the first turn ends); no manager follows it. */
+    const startRoutine = async (script: Turn[], opts: { autonomous?: boolean; routine?: boolean; prepare?: (state: NonNullable<ReturnType<Internals['active']['get']>>) => void } = {}): Promise<string> => {
+      followed = false;
+      let release!: () => void;
+      scripted.hold = new Promise<void>((done) => { release = done; });
+      scripted.script = script;
+      scripted.turn = 0;
+      const id = manager.startRun(DEF, { task: 'synthetic routine task', worktree: false, runner: 'claude', autonomous: opts.autonomous === true }).id;
+      if (opts.routine !== false) store.updateRun(id, { automationTrigger: TRIGGER });
+      if (opts.prepare) {
+        await expect.poll(() => (manager as unknown as Internals).active.get(id), { timeout: 15_000 }).toBeDefined();
+        opts.prepare((manager as unknown as Internals).active.get(id)!);
+      }
+      release();
+      return id;
+    };
+
+    it('routine: a prose turn is nudged once, a second raises the Next step card, and its answer resumes the task', async () => {
+      const id = await startRoutine([PROSE, PROSE, 'Split it.\nCEZ:DONE']);
+      await parkedOnCard(id);
+      expect(scripted.received).toEqual([UNMARKED_TURN_NUDGE]);
+      const record = store.getRun(id);
+      expect(record?.status).toBe('waiting');
+      const ask = openAsk(record);
+      expect(ask?.cardId).toBe(UNMARKED_TURN_CARD_ID);
+      expect(record?.attentionRequest?.requestId).toBe(ask?.requestId);
+      expect(manager.sendMessage(id, [{ type: 'text', text: UNMARKED_CONTINUE_LABEL }], { askRequestId: ask!.requestId })).toBe(true);
+      await settled(id);
+      expect(scripted.received).toEqual([UNMARKED_TURN_NUDGE, UNMARKED_CONTINUE_LABEL]);
+    });
+
+    it('routine: an autonomous task out of continues raises the card instead of a bare wait', async () => {
+      const id = await startRoutine([PROSE], { autonomous: true, prepare: (state) => { state.autoContinues = MAX_AUTO_CONTINUES; } });
+      await parkedOnCard(id);
+      expect(scripted.received).toEqual([]);
+      expect(openAsk(store.getRun(id))?.cardId).toBe(UNMARKED_TURN_CARD_ID);
+    });
+
+    it('routine: the boot sweep raises the card for a routine task already parked on prose', async () => {
+      const id = await startRoutine([PROSE], { routine: false });
+      await expect.poll(() => status(id), { timeout: 15_000 }).toBe('waiting');
+      await idleClose(id);
+      store.updateRun(id, { automationTrigger: TRIGGER });
+      expect(manager.surfaceUnmarkedWaits()).toBe(1);
+      expect(openAsk(store.getRun(id))?.cardId).toBe(UNMARKED_TURN_CARD_ID);
+    });
+
+    it('routine: control — a task with no manager and no routine still waits in its own chat', async () => {
+      const id = await startRoutine([PROSE], { routine: false });
+      await expect.poll(() => status(id), { timeout: 15_000 }).toBe('waiting');
+      expect(scripted.received).toEqual([]);
+      expect(store.getRun(id)?.asks ?? []).toHaveLength(0);
+      expect(manager.surfaceUnmarkedWaits()).toBe(0);
+    });
+  });
+
   it('a dispatched subtask is never carded, even when its root is followed', async () => {
     followed = false;
     const id = start('claude', [PROSE]);

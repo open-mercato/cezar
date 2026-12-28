@@ -7,6 +7,7 @@ import {
   REVIEW_DRAFTS_CHANGED,
   REVIEW_DRAFTS_MISSING,
   REVIEW_HEAD_MOVED,
+  REVIEW_SESSION_UNAVAILABLE,
   reviewDraftPreview,
   githubReviewPrRef,
   hasReviewDraftBody,
@@ -56,7 +57,7 @@ export type ReviewPostingOutcome = { reviewUrl: string; submittedAt?: string; th
 export type ApprovedReview = { receipt: Attempt; answer: string; preview: QuestionPreview; requireCurrentHead?: true };
 /** Approves just this saved draft and answer. A string is a refusal shown on the receipt. */
 export type AuthorizeReview = ((approved: ApprovedReview) => Promise<string | undefined>) & { queued?: true };
-export const REVIEW_SESSION_UNAVAILABLE = 'Your computer is unavailable to publish this review. Your selection is still on this card.';
+export { REVIEW_SESSION_UNAVAILABLE };
 export type ReviewTargetHint = { number?: number | undefined; url?: string | undefined; headSha?: string | undefined };
 export type ReviseCard = { candidates: string[]; preview: QuestionPreview; cardId?: string | undefined; projectIds: string[] };
 export type RevisionStart = { task: string; headSha: string; started?: true } | { error: string };
@@ -76,6 +77,7 @@ export interface ReviewPublishDeps {
   persist(scope: Scope, message: Assistant): ManagerMessage;
   closeWorkspace(scope: Scope): void;
   closeTask(key: string): Promise<QuestionResult>;
+  /** Binds through the run's own PR pin, else its dispatch tree root's (a child records none). */
   pin?(scope: Scope, report: string, hint: ReviewTargetHint): Promise<ReviewBinding | { error: string; missingTask?: true }>;
   locate?(scope: Scope, hint: ReviewTargetHint, projectHint?: string): Promise<ReviewBinding | { error: string }>;
   publish?(scope: Scope, approved: ApprovedReview, exactApproval: () => boolean): Promise<ReviewPostingOutcome>;
@@ -479,14 +481,14 @@ export function createReviewPublishReceipts(deps: ReviewPublishDeps) {
     if (trees.size > 1) {
       return { error: 'This card names more than one review. Open the latest card.', status: 409 };
     }
-    // The run that wrote the drafts holds the reviewed commit, so it is the one pinned.
+    // The run that wrote the drafts is pinned; `pin` falls back to its tree root's PR pin when it has none.
     const report = structured[0];
     const proposedUrl = pr?.url ?? threadPr?.url;
     if (!report && declaredNumber === undefined && !proposedUrl) return NO_TARGET;
     // Only structured data picks the project: the task report, else locate matches the prUrl or searches all.
     const projectId = report?.split('/')[0];
-    // The task may provide evidence of the exact reviewed commit. When it no
-    // longer exists, an independent saved draft can still pin its own commit.
+    // The review task may pin the exact reviewed commit. When it no longer
+    // exists, an independent saved draft can still pin its own commit.
     const hint = { number: declaredNumber, url: proposedUrl, headSha: review.reviewHeadSha };
     const taskPin = report ? await deps.pin?.(scope, report, hint) : undefined;
     const fallback = !report || (taskPin && 'error' in taskPin && taskPin.missingTask && !taskQuestionKey && !linked && !threads && !authorize?.queued);

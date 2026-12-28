@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button'
 import { LoadingState, RowsSkeleton } from '@/components/loading-state'
 import { useActiveProjectId } from '@/lib/project-router'
 import { withServedBootProject } from '@/lib/served-boot-project'
+import { CodeHostRow } from './code-host'
 import { FormRow, SettingsCard } from './form-row'
 import { ProjectFolderField } from './project-location'
 import { AddBootProjectButton, MaxParallelStepper, ProjectTagsEditor, STATUS_LABEL } from './projects-section'
@@ -91,6 +92,7 @@ export function ProjectGeneral({ capabilities }: { capabilities?: Partial<Pick<C
     <div data-slot="project-general" className="flex w-full flex-col gap-5">
       <SettingsCard id="project" title="Project">
         <ProjectFolderField />
+        {project.status === 'ok' ? <CodeHostRow project={project} editable={managesRegistry} /> : null}
         <ProjectFacts project={project} canRemove={managesRegistry} />
         {project.unregistered ? (
           <FormRow

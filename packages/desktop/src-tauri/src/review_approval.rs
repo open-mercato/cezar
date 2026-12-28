@@ -101,13 +101,33 @@ fn nonce() -> Option<String> {
 
 fn review_receipt_path(path: &str) -> bool {
     let parts: Vec<_> = path.split('/').collect();
+    // Card ids may carry `/` and `:` (a task's question), so the cockpit percent-encodes them.
+    // An escape keeps one segment; only an escaped dot could act as a path step, so it is refused.
     let safe_id = |id: &str| {
-        !id.is_empty()
-            && id != "."
-            && id != ".."
-            && id
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.'))
+        let bytes = id.as_bytes();
+        let mut index = 0;
+        while index < bytes.len() {
+            let c = bytes[index];
+            if c == b'%' {
+                let escaped = bytes.get(index + 1..index + 3);
+                let Some(value) = escaped
+                    .filter(|hex| hex.iter().all(u8::is_ascii_hexdigit))
+                    .and_then(|hex| std::str::from_utf8(hex).ok())
+                    .and_then(|hex| u8::from_str_radix(hex, 16).ok())
+                else {
+                    return false;
+                };
+                if value == b'.' || value == b'%' {
+                    return false;
+                }
+                index += 3;
+            } else if c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.') {
+                index += 1;
+            } else {
+                return false;
+            }
+        }
+        !id.is_empty() && id != "." && id != ".."
     };
     let number = |value: &str| {
         value.bytes().all(|c| c.is_ascii_digit())
@@ -266,10 +286,18 @@ mod tests {
         assert!(review_receipt_path(
             "/api/v1/p/project/runs/run-1/review-receipts/draft"
         ));
+        assert!(review_receipt_path(
+            "/api/v1/workspace/managers/m/goals/g/review-receipts/task-report%3Aproject%2Frun-1%3Aasked"
+        ));
         for path in [
             "https://example.invalid/api/v1/workspace/managers/m/review-receipts/msg",
             "/api/v1/workspace/managers/m/goals/../review-receipts/msg",
             "/api/v1/workspace/managers/m/review-receipts/%2e%2e",
+            "/api/v1/workspace/managers/m/review-receipts/%2E",
+            "/api/v1/workspace/managers/m/review-receipts/%252e%252e",
+            "/api/v1/workspace/managers/m/review-receipts/msg%2",
+            "/api/v1/workspace/managers/m/review-receipts/msg%zz",
+            "/api/v1/workspace/managers/m/review-receipts/msg%+5",
             "/api/v1/workspace/managers/m/review-receipts/msg?redirect=1",
             "/api/v1/workspace/managers/m/messages",
             "/api/v1/workspace/managers/../actions",

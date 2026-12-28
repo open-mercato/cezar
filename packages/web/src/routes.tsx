@@ -1,4 +1,3 @@
-import { LegacyWebhooksRedirect } from './routes/settings/integrations-section'
 import { ProjectWebhookNotifications } from './hooks/use-webhook-toasts'
 import { useQueryClient } from '@tanstack/react-query'
 import { lazy, memo, Suspense, useEffect, type ReactNode } from 'react'
@@ -13,6 +12,7 @@ import {
 } from 'react-router'
 
 import { useHealth, useProjects, useProviderStatus, useTrackerAssociation, useWorkspaceUiState } from './api/queries'
+import { LegacyWebhooksRedirect } from './routes/settings/legacy-webhooks-redirect'
 import { ProjectScopeProvider } from './api/project-scope-context'
 import { lazyRoute, preloadableRoute } from './lib/telemetry'
 import { bareRootLanding, locationToRestore, readStoredLastLocation } from './lib/last-location'

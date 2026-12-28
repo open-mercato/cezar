@@ -4,6 +4,7 @@
  * The candidates come from a cheap pass with no AI: shared title words within a project. Naming
  * is heuristic too (the shared words); the prototype's AI naming step is a later refinement.
  */
+import { CHANGE_PATH } from '@open-mercato/cezar-api-client'
 import type { TaskState } from '@/lib/task-state'
 
 export type HintKind = 'loose' | 'split' | 'other'
@@ -60,7 +61,8 @@ const STOP = new Set(
 )
 
 /** Matches a PR number explicitly referenced in a task title (`PR #2463`, `#2463`, `/pull/2463`, or leading `2463: …`). */
-const TITLE_PR_RE = /(?:\/pull\/\d+|\bpr\s*#?\s*\d+\b|#\d{2,}\b|^\s*\d{3,6}\s*[:\-–—])/i
+const TITLE_PR_RE = new RegExp(String.raw`(?:${CHANGE_PATH}\d+|\bpr\s*#?\s*\d+\b|#\d{2,}\b|^\s*\d{3,6}\s*[:\-–—])`, 'i')
+const CHANGES_IN_TITLE = new RegExp(String.raw`${CHANGE_PATH}\d+`, 'gi')
 
 /** True when a task is tied to a pull request (either via metadata or its title). */
 export function isPrTiedItem(item: Pick<HintItem, 'title' | 'prNumber'>): boolean {
@@ -77,7 +79,7 @@ function stripNonTopicNoise(title: string): string {
     .replace(/\bat\s+[0-9a-f]{7,40}\b/gi, ' ')
     .replace(/\b(?=[0-9a-f]{7,40}\b)(?=.*\d)(?=.*[a-f])[0-9a-f]{7,40}\b/gi, ' ')
     // Pull request references and leading PR numbers.
-    .replace(/\/pull\/\d+/gi, ' ')
+    .replace(CHANGES_IN_TITLE, ' ')
     .replace(/\bpr\s*#?\s*\d+\b/gi, ' ')
     .replace(/#\d+\b/g, ' ')
     .replace(/^\s*\d{2,6}\s*[:\-–—]\s*/, ' ')

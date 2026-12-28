@@ -1,15 +1,28 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { HttpBindings } from '@hono/node-server';
 import type { Context } from 'hono';
-import { reviewPublishChoice, type GoalReviewReceiptInput } from '@open-mercato/cezar-contract';
+import {
+  REVIEW_COCKPIT_ERROR, REVIEW_FORGE_UNREACHABLE, REVIEW_NOT_DIRECT, REVIEW_PREVIEW_ONLY, REVIEW_QUEUE_EXPIRED,
+  reviewPublishChoice, type GoalReviewReceiptInput,
+} from '@open-mercato/cezar-contract';
 import { relayApprovalCurrent, relayDeviceId } from '../relay/scope.ts';
-import { REVIEW_SESSION_UNAVAILABLE, type AuthorizeReview } from '../managers/review-publish-receipts.ts';
+import type { AuthorizeReview } from '../managers/review-publish-receipts.ts';
 import { isLoopbackHostHeader } from './capabilities.ts';
 
 const approved: AuthorizeReview = async () => undefined;
 const queuedApproval: AuthorizeReview = Object.assign(async () => undefined, { queued: true as const });
-const statusOnly: AuthorizeReview = async () => REVIEW_SESSION_UNAVAILABLE;
-export const REVIEW_COCKPIT_ERROR = 'Open this review in the cockpit to use its publish controls.';
+// A lease that only reads status. Each names why this click cannot publish, so the card can say so.
+const refusals = new Map<AuthorizeReview, string>();
+const statusOnly = (reason: string): AuthorizeReview => {
+  const lease: AuthorizeReview = async () => reason;
+  refusals.set(lease, reason);
+  return lease;
+};
+const previewOnlyLease = statusOnly(REVIEW_PREVIEW_ONLY);
+const unreachableForge = statusOnly(REVIEW_FORGE_UNREACHABLE);
+const notDirect = statusOnly(REVIEW_NOT_DIRECT);
+const queueExpired = statusOnly(REVIEW_QUEUE_EXPIRED);
+export { REVIEW_COCKPIT_ERROR };
 export const FORGE_QUEUED_AT_HEADER = 'x-cezar-forge-queued-at';
 
 function matchesSecret(received: string | undefined, expected: string | undefined) {
@@ -48,7 +61,7 @@ export function createReviewApproval(
   // A hosted process acts with its own GitHub credentials, only when they reach the card's pull request.
   const hostedAuthority = async (target: ReviewTarget, lease: AuthorizeReview) => {
     const url = typeof target === 'function' ? await target().catch(() => undefined) : target;
-    return url && await sessions.hostedForge?.(url).catch(() => false) ? lease : statusOnly;
+    return url && await sessions.hostedForge?.(url).catch(() => false) ? lease : unreachableForge;
   };
   const approval = {
     /** `target` is the pull request the action is about, resolved by the server and only on a hosted
@@ -60,11 +73,11 @@ export function createReviewApproval(
       const queuedAt = c.req.header(FORGE_QUEUED_AT_HEADER);
       if (relayDeviceId()) {
         if (!relayApprovalCurrent()) return undefined;
-        if (previewOnly) return statusOnly;
+        if (previewOnly) return previewOnlyLease;
         if (queuedAt === undefined) return hosted ? hostedAuthority(target, approved) : approved;
         const age = Date.now() - Number(queuedAt);
         const lease = /^\d{13}$/.test(queuedAt) && age >= -60_000 && age <= 15 * 60_000 ? queuedApproval : undefined;
-        if (hosted) return lease ? hostedAuthority(target, lease) : statusOnly;
+        if (hosted) return lease ? hostedAuthority(target, lease) : queueExpired;
         return lease;
       }
       if (queuedAt !== undefined) return undefined;
@@ -74,15 +87,15 @@ export function createReviewApproval(
       if (!hosted && c.req.header('sec-fetch-site') === undefined && sessions.desktopSecret && signature) {
         const signed = createHmac('sha256', sessions.desktopSecret)
           .update('review-receipt\n').update(c.req.path).update('\n').update(await c.req.text()).digest('hex');
-        if (matchesSecret(signature, signed)) return previewOnly ? statusOnly : approved;
+        if (matchesSecret(signature, signed)) return previewOnly ? previewOnlyLease : approved;
       }
       if (c.req.header('sec-fetch-site') !== 'same-origin'
         || !['cors', 'same-origin'].includes(c.req.header('sec-fetch-mode') ?? '')) return undefined;
       // The ingress authenticates access to the hosted cockpit, not the user's computer: a hosted
       // process acts only with its own GitHub credentials, the same ones its tasks already use.
-      if (hosted) return previewOnly ? statusOnly : hostedAuthority(target, approved);
-      if (!directLoopback(c)) return statusOnly;
-      if (previewOnly && (sessions.desktopSecret || !matchesSecret(c.req.header('x-cezar-dev-review'), sessions.previewSecret))) return statusOnly;
+      if (hosted) return previewOnly ? previewOnlyLease : hostedAuthority(target, approved);
+      if (!directLoopback(c)) return notDirect;
+      if (previewOnly && (sessions.desktopSecret || !matchesSecret(c.req.header('x-cezar-dev-review'), sessions.previewSecret))) return previewOnlyLease;
       return approved;
     },
   };
@@ -107,13 +120,14 @@ export function reviewActionTarget(
   return choice && choice.action !== 'discard' ? async () => stored.cardPrUrl?.() : undefined;
 }
 
-/** Keep an unverified click on the original card, with its exact selection available to retry. */
+/** Keep an unverified click on the original card, with its exact selection available to retry, and say why. */
 export function reviewApprovalError(authority: AuthorizeReview, input: GoalReviewReceiptInput): string | undefined {
-  if (authority !== statusOnly) return undefined;
+  const reason = refusals.get(authority);
+  if (!reason) return undefined;
   if (input.operation === 'check' || input.operation === 'next') return undefined;
   if (input.operation === 'submit') {
     const choice = reviewPublishChoice(input.answer);
     if (!choice || choice.action === 'discard') return undefined;
   }
-  return REVIEW_SESSION_UNAVAILABLE;
+  return reason;
 }

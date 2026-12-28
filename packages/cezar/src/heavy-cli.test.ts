@@ -2,7 +2,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { acquireHeavyLock, heavyLockKey, reclaimStale, runHeavyCommand, type HeavyIo } from './heavy-cli.ts';
 
@@ -133,14 +133,30 @@ describe('cez heavy', () => {
   it('keeps a held lock fresh past the age bound, so a long run is never taken over', async () => {
     const dir = tempDir();
     const path = join(dir, 'x.lock');
-    const body = { pid: process.pid, kind: 'test' as const, cwd: dir, startedAt: new Date().toISOString() };
-    const release = await acquireHeavyLock(path, body, { pollMs: 10, maxWaitMs: 5_000, staleAfterMs: 150, heartbeatMs: 30, io: quietIo() });
-    await new Promise((r) => setTimeout(r, 400));
-    expect(Date.now() - Date.parse(JSON.parse(readFileSync(path, 'utf8')).startedAt)).toBeLessThan(150);
-    const lines: string[] = [];
-    await acquireHeavyLock(path, { ...body, startedAt: new Date().toISOString() }, { pollMs: 10, maxWaitMs: 100, staleAfterMs: 150, heartbeatMs: 30, io: quietIo(lines) });
-    expect(lines.join('\n')).toMatch(/running anyway/);
-    release();
+    const options = { pollMs: 10, staleAfterMs: 150, heartbeatMs: 30 };
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'] });
+    let release: (() => void) | undefined;
+    try {
+      const body = { pid: process.pid, kind: 'test' as const, cwd: dir, startedAt: new Date().toISOString() };
+      release = await acquireHeavyLock(path, body, { ...options, maxWaitMs: 5_000, io: quietIo() });
+      const { token } = JSON.parse(readFileSync(path, 'utf8'));
+      await vi.advanceTimersByTimeAsync(400);
+      expect(Date.now() - Date.parse(JSON.parse(readFileSync(path, 'utf8')).startedAt)).toBeLessThan(options.staleAfterMs);
+
+      const lines: string[] = [];
+      const waiter = acquireHeavyLock(path, { ...body, startedAt: new Date().toISOString() }, { ...options, maxWaitMs: 100, io: quietIo(lines) });
+      await vi.advanceTimersByTimeAsync(100);
+      const releaseWaiter = await waiter;
+      try {
+        expect(lines.join('\n')).toMatch(/running anyway/);
+        expect(JSON.parse(readFileSync(path, 'utf8')).token).toBe(token);
+      } finally {
+        releaseWaiter();
+      }
+    } finally {
+      release?.();
+      vi.useRealTimers();
+    }
     expect(existsSync(path)).toBe(false);
   });
 
