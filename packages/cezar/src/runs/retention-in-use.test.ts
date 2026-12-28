@@ -133,6 +133,20 @@ describe('retention skips a worktree a running cezar uses', () => {
     expect(await reclaimWorktrees(repo, store, 1)).toEqual([A]);
   });
 
+  it('an installed copy of a linked worktree does not hold the worktree', async () => {
+    const { repo, store, path } = await fixture();
+    const checkout = join(path(A), 'packages', 'cezar');
+    mkdirSync(checkout, { recursive: true });
+    const versions = join(cezarHomeDir(), 'versions');
+    const id = '0.19.0+cez-aaaaaaaa';
+    mkdirSync(join(versions, id, 'node_modules', '@open-mercato', 'cezar', 'dist'), { recursive: true });
+    writeFileSync(join(versions, id, '.cezar-install.json'), JSON.stringify({ version: '0.19.0', source: 'link', installedAt: '2026-07-01T00:00:00Z', checkout, branch: 'cez/aaaaaaaa' }));
+    symlinkSync(id, join(versions, 'current'), 'dir');
+
+    expect(await worktreeInUse(path(A))).toBeNull();
+    expect(await reclaimWorktrees(repo, store, 1)).toContain(A);
+  });
+
   it('removeWorktree leaves a worktree this process runs from on disk', async () => {
     const { repo, path } = await fixture();
     process.chdir(path(A));

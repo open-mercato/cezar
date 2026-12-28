@@ -1,13 +1,15 @@
 import { QueryClientProvider } from '@tanstack/react-query'
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter, Route, Routes, useNavigate } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { createQueryClient } from '@/api/query-client'
 import { queryKeys } from '@/api/queries'
+import { LinkScope } from '@/lib/project-router'
 import { resetViewMemory } from '@/lib/view-memory'
 import type { ApiRun, HealthResponse } from '@open-mercato/cezar-api-client'
 
+import { TaskNotesRoute } from '../task-thread/task-notes'
 import { reviveState, type ViewId } from './layout-state'
 
 // The terminal needs xterm and a PTY; this suite is about the layout, so the view stands in and
@@ -21,7 +23,7 @@ vi.mock('../workflow-graph/task-graph', () => ({
   TaskGraphView: ({ run }: { run: { id: string } }) => <div data-testid="graph-view" data-run={run.id} />,
 }))
 
-const { TaskWorkspaceRoute, classifyReference } = await import('./task-workspace')
+const { TaskWorkspaceRoute, classifyReference, RUN_STALLED_MS } = await import('./task-workspace')
 
 let hostLayouts: Record<string, unknown> = {}
 /** `GET /runs/r1/artifacts` (spec 2026-10-22-html-artifacts-and-impact). */
@@ -94,14 +96,18 @@ const health = (terminal: boolean): HealthResponse => ({
 const jsonResponse = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
 
-function stubFetch({ terminal = true }: { terminal?: boolean } = {}) {
+function stubFetch({ terminal = true, run = RUN }: { terminal?: boolean; run?: ApiRun } = {}) {
   vi.stubGlobal(
     'fetch',
     vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
       const path = String(input)
       const method = init.method ?? 'GET'
-      if (method === 'GET' && path === `/api/v1/runs/${RUN.id}`) return jsonResponse(RUN)
+      if (method === 'GET' && path === `/api/v1/runs/${RUN.id}`) return jsonResponse(run)
       if (method === 'GET' && path === '/api/v1/health') return jsonResponse(health(terminal))
+      if (method === 'GET' && path === '/api/v1/providers/status') {
+        return jsonResponse({ providers: [{ provider: 'claude', status: 'connected', enabled: true }] })
+      }
+      if (method === 'GET' && path === `/api/v1/runs/${RUN.id}/handoff`) return new Response('Synthetic handoff notes')
       if (method === 'GET' && path.startsWith(`/api/v1/runs/${RUN.id}/history`)) {
         return jsonResponse({ events: [], olderCursor: null, newerCursor: null })
       }
@@ -128,7 +134,7 @@ function stubFetch({ terminal = true }: { terminal?: boolean } = {}) {
         if (method === 'PUT') hostUiState = { ...hostUiState, ...JSON.parse(String(init.body ?? '{}')) }
         return jsonResponse(hostUiState)
       }
-      if (method === 'GET' && path === '/api/v1/runs') return jsonResponse([RUN])
+      if (method === 'GET' && path === '/api/v1/runs') return jsonResponse([run])
       if (method === 'GET' && path === '/api/v1/repo') return jsonResponse(health(terminal).repo)
       return jsonResponse({ error: `unstubbed: ${path}` }, 404)
     }),
@@ -165,6 +171,7 @@ const columnViews = () =>
 async function ready() {
   await waitFor(() => expect(document.querySelector('[data-route="task-workspace"]')).not.toBeNull())
   await waitFor(() => expect(activeCard()).toBeDefined())
+  expect(document.querySelector('[data-route="task-workspace"]')?.className).toContain('min-w-0')
 }
 
 async function pickTile(view: ViewId) {
@@ -172,6 +179,202 @@ async function pickTile(view: ViewId) {
   await waitFor(() => expect(tile()).not.toBeNull())
   fireEvent.click(tile()!)
 }
+
+describe('the finished task header on Changes', () => {
+  const prUrl = 'https://github.com/acme/demo/pull/2636'
+  const finished: ApiRun = {
+    ...RUN,
+    titleSummary: 'Auto-reviewing PR with autofix',
+    status: 'done',
+    finishedAt: RUN.seenAt,
+    pullRequestUrl: prUrl,
+    steps: [...RUN.steps, { ...RUN.steps[0]!, id: 'continue', name: 'Continue' }],
+  }
+  const visibleTabs = ['Chat', 'Changes', 'Commits', 'Files', 'Preview', 'Assets', 'Terminal']
+
+  it.each([
+    { layout: 'Classic', entry: '/tasks/r1/changes', path: '/tasks/:id/changes', newView: false },
+    { layout: 'standalone New View', entry: '/w/tasks/demo/r1/changes', path: '/w/tasks/:projectId/:id/changes', newView: true },
+    {
+      layout: 'goal-embedded New View',
+      entry: '/ws/work/goals/goal/tasks/demo/r1/changes',
+      path: '/ws/:workspaceId/goals/:goalId/tasks/:projectId/:id/changes',
+      newView: true,
+    },
+  ])('shows the expected task controls in $layout', async ({ entry, path, newView }) => {
+    if (newView) localStorage.setItem('cez:run-header-collapsed', '1')
+    stubFetch({ run: finished })
+    render(
+      <QueryClientProvider client={createQueryClient()}>
+        <MemoryRouter initialEntries={[entry]}>
+          <LinkScope projectId="demo">
+            <Routes>
+              <Route path={path} element={<TaskWorkspaceRoute view="changes" />} />
+              <Route path="/w/tasks/:projectId/:id/notes" element={<TaskNotesRoute />} />
+            </Routes>
+          </LinkScope>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    await waitFor(() => expect(activeCard()).toBe('Changes'))
+    const header = within(document.querySelector<HTMLElement>('[data-slot="run-header"]')!)
+    const controls = [
+      header.queryByRole('button', { name: 'Full view' }),
+      header.queryByRole('button', { name: /^(Collapse|Expand) header$/ }),
+      header.queryByRole('button', { name: 'Open PR' }),
+      header.queryByRole('button', { name: /^Continue$/ }),
+      header.queryByRole('button', { name: 'Workflow: Continue, step 2 of 2' }),
+      header.queryByRole('link', { name: 'Notes' }),
+    ]
+    expect(controls.map(Boolean)).toEqual(Array(6).fill(!newView))
+    expect(Boolean(header.queryByRole('button', { name: /^(Show|Hide) run details$/ }))).toBe(!newView)
+    expect(cardNames()).toEqual(visibleTabs)
+    expect(await header.findByRole('button', { name: 'Open in…' })).toBeTruthy()
+    const more = header.getByRole('button', { name: 'More actions' })
+    expect(header.getByRole('link', { name: /^Open the pull request for Auto-reviewing PR with autofix/ }).getAttribute('href')).toBe(prUrl)
+    expect(document.querySelector('[data-slot="run-header-details"]')?.className).not.toContain('md:hidden')
+
+    if (!newView) return
+    fireEvent.pointerDown(more)
+    let menu = within(await screen.findByRole('menu'))
+    fireEvent.click(menu.getByRole('menuitem', { name: /^Continue$/ }))
+    await waitFor(() => expect(activeCard()).toBe('Chat'))
+    expect(columnViews()).toContain('session')
+
+    fireEvent.pointerDown(more)
+    menu = within(await screen.findByRole('menu'))
+    fireEvent.click(menu.getByRole('menuitem', { name: /^Notes$/ }))
+    expect(await screen.findByText('Synthetic handoff notes')).toBeTruthy()
+    expect(screen.queryByRole('link', { name: 'Notes' })).toBeNull()
+    expect(localStorage.getItem('cez:run-header-collapsed')).toBe('1')
+    expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).endsWith('/continue'))).toBe(false)
+  })
+})
+
+describe('a task record that does not arrive', () => {
+  it('draws the caller\'s summary from the first frame while the record loads, then the task (#2924 loading)', async () => {
+    stubFetch({ run: RUN })
+    const answered = vi.mocked(fetch).getMockImplementation()!
+    let release: () => void = () => {}
+    const held = new Promise<void>((resolve) => { release = resolve })
+    vi.mocked(fetch).mockImplementation((input, init) =>
+      String(input) === `/api/v1/runs/${RUN.id}` ? held.then(() => answered(input, init)) : answered(input, init))
+    render(
+      <QueryClientProvider client={createQueryClient()}>
+        <MemoryRouter initialEntries={['/tasks/r1']}>
+          <Routes>
+            <Route path="/tasks/:id" element={<TaskWorkspaceRoute pending={(notice) => <div data-testid="summary">{notice ?? 'no notice'}</div>} />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    expect(screen.getByTestId('summary').textContent).toBe('no notice')
+    expect(document.querySelector('[data-slot="loading-state"]')).toBeNull()
+    release()
+    await waitFor(() => expect(document.querySelector('[data-route="task-workspace"][data-run-id="r1"]')).not.toBeNull())
+    expect(screen.queryByTestId('summary')).toBeNull()
+  })
+
+  it('a slow record keeps the summary and adds the slow line with Retry under it', async () => {
+    stubFetch({ run: RUN })
+    const answered = vi.mocked(fetch).getMockImplementation()!
+    vi.mocked(fetch).mockImplementation((input, init) =>
+      String(input) === `/api/v1/runs/${RUN.id}` ? new Promise<Response>(() => {}) : answered(input, init))
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      render(
+        <QueryClientProvider client={createQueryClient()}>
+          <MemoryRouter initialEntries={['/tasks/r1']}>
+            <Routes>
+              <Route path="/tasks/:id" element={<TaskWorkspaceRoute pending={(notice) => <div data-testid="summary">{notice}</div>} />} />
+            </Routes>
+          </MemoryRouter>
+        </QueryClientProvider>,
+      )
+      await act(async () => { await vi.advanceTimersByTimeAsync(8_000) })
+      expect(within(screen.getByTestId('summary')).getByText(/Still loading this task/)).toBeTruthy()
+      expect(within(screen.getByTestId('summary')).getByRole('button', { name: 'Retry' })).toBeTruthy()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('replaces the skeleton with a message and Retry, and opens once the record answers', async () => {
+    stubFetch({ run: { ...RUN, status: 'queued' } })
+    const answered = vi.mocked(fetch).getMockImplementation()!
+    let hold = true
+    vi.mocked(fetch).mockImplementation((input, init) =>
+      hold && String(input) === `/api/v1/runs/${RUN.id}` ? new Promise<Response>(() => {}) : answered(input, init))
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      renderWorkspace()
+      await act(async () => { await vi.advanceTimersByTimeAsync(8_000) })
+      expect(screen.getByText(/Still loading this task — it may be starting or switching agents/)).toBeTruthy()
+    } finally {
+      vi.useRealTimers()
+    }
+    hold = false
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    await waitFor(() => expect(document.querySelector('[data-route="task-workspace"][data-run-id="r1"]')).not.toBeNull())
+  })
+
+  it('in the new view a read that never answers turns into an error with Retry instead of spinning forever', async () => {
+    stubFetch({ run: RUN })
+    const answered = vi.mocked(fetch).getMockImplementation()!
+    let hold = true
+    vi.mocked(fetch).mockImplementation((input, init) =>
+      hold && String(input) === `/api/v1/runs/${RUN.id}` ? new Promise<Response>(() => {}) : answered(input, init))
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      render(
+        <QueryClientProvider client={createQueryClient()}>
+          <MemoryRouter initialEntries={['/tasks/r1']}>
+            <Routes>
+              <Route path="/tasks/:id" element={<TaskWorkspaceRoute pending={(notice) => <div data-testid="summary">{notice}</div>} />} />
+            </Routes>
+          </MemoryRouter>
+        </QueryClientProvider>,
+      )
+      await act(async () => { await vi.advanceTimersByTimeAsync(RUN_STALLED_MS) })
+      expect(screen.getByText('Could not load this task')).toBeTruthy()
+      expect(screen.queryByText(/Still loading/)).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+    hold = false
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    await waitFor(() => expect(document.querySelector('[data-route="task-workspace"][data-run-id="r1"]')).not.toBeNull())
+  })
+
+  it('Classic keeps the slow-start line past the stall window (#2847)', async () => {
+    stubFetch({ run: RUN })
+    const answered = vi.mocked(fetch).getMockImplementation()!
+    vi.mocked(fetch).mockImplementation((input, init) =>
+      String(input) === `/api/v1/runs/${RUN.id}` ? new Promise<Response>(() => {}) : answered(input, init))
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      renderWorkspace()
+      await act(async () => { await vi.advanceTimersByTimeAsync(RUN_STALLED_MS) })
+      expect(screen.getByText(/Still loading this task — it may be starting or switching agents/)).toBeTruthy()
+      expect(screen.queryByText('Could not load this task')).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a failed read says so and offers Retry', async () => {
+    stubFetch({ run: RUN })
+    const answered = vi.mocked(fetch).getMockImplementation()!
+    let fail = true
+    vi.mocked(fetch).mockImplementation((input, init) =>
+      fail && String(input) === `/api/v1/runs/${RUN.id}` ? Promise.resolve(new Response(JSON.stringify({ error: 'boom' }), { status: 500, headers: { 'content-type': 'application/json' } })) : answered(input, init))
+    renderWorkspace()
+    expect(await screen.findByText('Could not load this task', undefined, { timeout: 5_000 })).toBeTruthy()
+    fail = false
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    await waitFor(() => expect(document.querySelector('[data-route="task-workspace"][data-run-id="r1"]')).not.toBeNull())
+  })
+})
 
 describe('the task workspace (main)', () => {
   it('opens on Chat, with the layout strip in place of the route tabs', async () => {

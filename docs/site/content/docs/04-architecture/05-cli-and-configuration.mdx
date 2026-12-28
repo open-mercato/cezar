@@ -105,6 +105,15 @@ The example below is part of an optional project configuration. `reviewGate` is 
 
 `bypassPermissions` is also disabled by default. Setting it to true (Settings → Agents → **Skip all permission prompts**) runs the project's Claude Code tasks with `--permission-mode bypassPermissions`: every tool call is approved without asking, including commands outside the Claude Code Bash sandbox. Read-only tasks and a manager's own turns are never affected. cezar ignores the key while `.ai/cezar/config.json` is tracked by git, so a cloned repository cannot turn approvals off, and while it runs as root, because Claude Code refuses bypass mode for root. It is local-only: a hosted cockpit refuses to turn it on and ignores it.
 
+## When a task finishes
+
+| Key | File | Default | Meaning |
+| --- | --- | --- | --- |
+| `taskFinish` | project | inherits | `stop`, `draft-pr` or `pr`. Unset inherits the global default. |
+| `resources.taskFinishDefault` | global | `stop` | The value for projects that set none. |
+
+It applies when a workflow reaches its "Open a PR?" question: a human gate whose approve leads straight to the draft-PR step. `stop` asks, as before, and pushes nothing. `draft-pr` skips the question and opens a draft PR, and `pr` opens a PR ready for review. Workflows without a PR step are not affected. Edit it in Project settings → Tasks and Settings → Behaviour → New task defaults.
+
 ## Worktree disk limits
 
 Each task worktree is a full checkout. Reclaiming one removes the directory only; the branch stays and Continue restores it. A worktree with uncommitted changes is never reclaimed.

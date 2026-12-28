@@ -7,7 +7,7 @@
 // prompt; `die:<code>` starts a tool and exits with <code> mid-turn; `mcp?` echoes the MCP server
 // names the session was opened with; image blocks are counted in the reply. Resuming
 // `session_gone` fails the way Kimi does for an id it no longer knows.
-import { appendFileSync, mkdirSync } from 'node:fs';
+import { appendFileSync, mkdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import readline from 'node:readline';
 
@@ -53,6 +53,14 @@ const configOptions = () => [
 
 readline.createInterface({ input: process.stdin }).on('line', (line) => void handle(line));
 
+// Real Kimi refuses a session whose additional directory is not there (#2800).
+function refusedDir(id, params) {
+  const bad = (params.additionalDirectories ?? []).find((d) => !statSync(d, { throwIfNoEntry: false })?.isDirectory());
+  if (bad === undefined) return false;
+  send({ id, error: { code: -32603, message: `Internal error: workspace.additional_dir must exist and be a directory: ${bad}` } });
+  return true;
+}
+
 async function handle(line) {
   const msg = JSON.parse(line);
   const { id, method, params = {} } = msg;
@@ -69,9 +77,11 @@ async function handle(line) {
       },
     });
   } else if (method === 'session/new') {
+    if (refusedDir(id, params)) return;
     mcpNames = (params.mcpServers ?? []).map((s) => s.name);
     send({ id, result: { sessionId: 'session_00000000-0000-4000-8000-00000000kimi', configOptions: configOptions() } });
   } else if (method === 'session/resume') {
+    if (refusedDir(id, params)) return;
     if (params.sessionId === 'session_gone') {
       send({ id, error: { code: -32603, message: 'Internal error', data: { details: `Unknown sessionId: ${params.sessionId}` } } });
       return;

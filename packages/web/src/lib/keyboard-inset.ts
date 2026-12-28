@@ -127,16 +127,18 @@ export function watchKeyboardOpen(
 ): () => void {
   const tallest = new Map<number, number>()
   const onChange = () => {
-    const tall = Math.max(tallest.get(win.innerWidth) ?? 0, win.innerHeight)
-    tallest.set(win.innerWidth, tall)
+    const { innerWidth, innerHeight } = win
+    const tall = Math.max(tallest.get(innerWidth) ?? 0, innerHeight)
+    tallest.set(innerWidth, tall)
+    // Keep the baseline without forcing a visual viewport measurement while nothing is typing.
+    if (!isEditableTarget(doc.activeElement)) {
+      apply(false)
+      return
+    }
     // Not `keyboardInset`: iOS pans to reveal the field, and `offsetTop` hides the keyboard from it.
-    const shrunk = win.visualViewport ? win.innerHeight - win.visualViewport.height : 0
-    const covered = Math.max(shrunk, tall - win.innerHeight)
-    apply(
-      covered >= KEYBOARD_MIN_PX &&
-        isEditableTarget(doc.activeElement) &&
-        (win.matchMedia?.('(pointer: coarse)').matches ?? false),
-    )
+    const shrunk = win.visualViewport ? innerHeight - win.visualViewport.height : 0
+    const covered = Math.max(shrunk, tall - innerHeight)
+    apply(covered >= KEYBOARD_MIN_PX && (win.matchMedia?.('(pointer: coarse)').matches ?? false))
   }
   // A blur does not close it at once: a tap blurs the field on mousedown, and chrome coming back
   // before the click moved the tapped button from under the finger. The keyboard leaving resizes

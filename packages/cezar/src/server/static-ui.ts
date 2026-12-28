@@ -123,7 +123,7 @@ export function isSafeAssetFilename(file: string): boolean {
 /** The bytes of a regular file, or `null` when there is none to serve (missing, a directory,
  *  unreadable). Checked and read through ONE descriptor, so the file the check saw is the file
  *  that is read (CodeQL js/file-system-race); O_NONBLOCK keeps a FIFO from hanging the open. */
-export function readRegularFile(path: string): Buffer | null {
+export function readRegularFile(path: string): Buffer<ArrayBuffer> | null {
   let fd: number | undefined;
   try {
     fd = openSync(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));

@@ -8,8 +8,8 @@ import type {
   ManagerSnapshotTask,
   ManagerTaskReportState,
 } from '@open-mercato/cezar-contract';
-import { questionSummary, taskAskRecordSchema } from '@open-mercato/cezar-contract';
-import { existsSync, readFileSync } from 'node:fs';
+import { deriveTaskState, questionSummary, taskAskRecordSchema } from '@open-mercato/cezar-contract';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { byLastActivityDesc, lastActivityAt } from '../runs/run-index.ts';
@@ -27,6 +27,7 @@ export interface ManagerProjectSource {
   id: string;
   name: string;
   root: string;
+  dataDir?: string;
   available: boolean;
   runs(): RunRecord[];
   /** Enabled automations whose newest log line is an error. Empty for a project not open here. */
@@ -48,9 +49,48 @@ export function readColdRuns(dataDir: string): RunRecord[] {
   }
 }
 
+/**
+ * Workspace pages can read several models over the same cold project in one paint. Reuse its
+ * validated snapshot until runs.json changes. Live stores still take precedence in the caller.
+ */
+export function cachedColdRunsReader(): (dataDir: string) => RunRecord[] {
+  const maxBytes = 32 * 1024 * 1024;
+  const cache = new Map<string, { signature: string; size: number; runs: RunRecord[] }>();
+  let bytes = 0;
+  const remove = (path: string) => {
+    bytes -= cache.get(path)?.size ?? 0;
+    cache.delete(path);
+  };
+  return (dataDir) => {
+    const path = join(dataDir, 'runs.json');
+    let stats;
+    try {
+      stats = statSync(path);
+    } catch {
+      remove(path);
+      return [];
+    }
+    const signature = `${stats.ino}:${stats.size}:${stats.mtimeMs}:${stats.ctimeMs}`;
+    const previous = cache.get(path);
+    remove(path);
+    if (previous?.signature === signature) {
+      cache.set(path, previous);
+      bytes += previous.size;
+      return [...previous.runs];
+    }
+    const runs = readColdRuns(dataDir);
+    if (stats.size > maxBytes || runs.length === 0) return runs;
+    while (bytes + stats.size > maxBytes) remove(cache.keys().next().value!);
+    cache.set(path, { signature, size: stats.size, runs });
+    bytes += stats.size;
+    return [...runs];
+  };
+}
+
 export interface ManagerGithubFacts {
   list(root: string): Promise<GithubData>;
-  refStatus(root: string, prs: number[]): Promise<GithubRefStatusData>;
+  /** `checkedAfter`: ignore cached answers older than this (ms epoch). */
+  refStatus(root: string, prs: number[], checkedAfter?: number): Promise<GithubRefStatusData>;
 }
 
 const TASK_LIMIT = 50;
@@ -63,6 +103,7 @@ function taskRow(run: RunRecord, childCount: number): ManagerSnapshotTask {
     runId: run.id,
     title: run.titleSummary ?? run.title,
     status: run.status,
+    taskState: deriveTaskState(run),
     workflow: run.workflow,
     ...(run.branch !== undefined ? { branch: run.branch } : {}),
     ...(run.dispatch?.parentRunId !== undefined ? { parentRunId: run.dispatch.parentRunId } : {}),
@@ -91,6 +132,11 @@ function pullRequestOf(run: RunRecord): { prNumber?: number; prUrl?: string } {
   const url = opened?.url ?? run.pullRequestUrl;
   const number = opened?.number ?? (url ? Number(PR_NUMBER.exec(url)?.[1]) || undefined : undefined) ?? run.markerRefs?.pr;
   return { ...(number !== undefined ? { prNumber: number } : {}), ...(url ? { prUrl: url } : {}) };
+}
+
+/** Any PR number tied to a run (opened, declared via CEZ:PR, or referenced in prRefs). */
+export function runPrNumber(run: RunRecord): number | undefined {
+  return pullRequestOf(run).prNumber ?? run.prRefs?.[0]?.number;
 }
 
 /**
@@ -208,7 +254,7 @@ export function taskAttention(projectId: string, runs: RunRecord[], now: number)
       items.push({ ...base, key: settledKey('task-failed', projectId, run), kind: 'task-failed', since: finished });
     } else if (run.status === 'review' && unseenSince(run, finished)) {
       items.push({ ...base, key: settledKey('task-review', projectId, run), kind: 'task-review', since: finished });
-    } else if (run.status === 'done' && unseenSince(run, finished) && now - Date.parse(finished ?? '') < RECENT_FAILURE_MS) {
+    } else if (run.status === 'done' && run.quietSettledAt === undefined && unseenSince(run, finished) && now - Date.parse(finished ?? '') < RECENT_FAILURE_MS) {
       items.push({ ...base, key: settledKey('task-finished', projectId, run), kind: 'task-finished', since: finished });
     } else if (run.status === 'running' && now - Date.parse(lastActivityAt(run)) > STALLED_MS) {
       const since = lastActivityAt(run);
@@ -262,7 +308,8 @@ export function taskEventOf(projectId: string, run: RunRecord): TaskEvent | unde
   // `review → done` keeps `finishedAt`: one success, reported once.
   const success = [settledKey('task-review', projectId, run), settledKey('task-finished', projectId, run)];
   if (run.status === 'review') return event('review', 'success', success);
-  if (run.status === 'done') return event('done', 'success', success);
+  // cezar settling a wait nobody answered is housekeeping, as an idle close is: no card, no turn.
+  if (run.status === 'done') return run.quietSettledAt !== undefined ? undefined : event('done', 'success', success);
   if (run.status === 'failed') return idleClosedFailure(run) ? undefined : event('failed', 'failed', [settledKey('task-failed', projectId, run)]);
   if (run.status === 'cancelled') return event('cancelled', 'cancelled', []);
   return undefined;
@@ -306,6 +353,7 @@ async function projectPrs(
           // Absent list = nothing known about mergeability, never "no conflicts".
           ...(reference !== undefined ? { status: reference } : pr.checks === 'failing' ? { status: 'checks-failing' } : {}),
           ...(conflicts ? { mergeable: !conflicts.includes(pr.number) } : {}),
+          ...(pr.pushable !== undefined ? { pushable: pr.pushable } : {}),
         };
       }),
     };

@@ -8,6 +8,7 @@ import { createWorktree, localBranchExists, pruneOrphans, WORKTREES_DIR } from '
 import { SPOTLIGHT_MARKER } from '../spotlight-exclusion.ts';
 import { enforceWorktreeRetention, sweepWorktreeBacklog } from './retention.ts';
 import { RunStore, type RunRecord } from './store.ts';
+import { ignoredUserFiles } from '../worktree-removal.ts';
 import { slimWorktree } from './worktree-slim.ts';
 
 // Resource-caution goal: the EXISTING backlog of trees is swept on a timer, orphans with nothing
@@ -104,15 +105,17 @@ describe('sweepWorktreeBacklog', () => {
     const review = await seed('review', { commit: true });
     const live = await seed('waiting', { commit: true });
     for (const dir of [review.worktreePath!, live.worktreePath!]) {
-      mkdirSync(join(dir, 'dist'), { recursive: true });
-      writeFileSync(join(dir, 'dist/app.js'), 'x');
+      for (const out of ['dist', 'packages/a/dist']) {
+        mkdirSync(join(dir, out), { recursive: true });
+        writeFileSync(join(dir, out, 'app.js'), 'x');
+      }
     }
     const result = await sweepWorktreeBacklog(repo, store, { ...base, isLive: (id) => id === live.id });
-    expect(result.slimmed).toEqual([{ runId: review.id, removed: ['dist'] }]);
+    expect(result.slimmed).toEqual([{ runId: review.id, removed: expect.arrayContaining(['dist', 'packages/a/dist']) }]);
     expect(existsSync(join(review.worktreePath!, 'dist'))).toBe(false);
     expect(existsSync(join(live.worktreePath!, 'dist/app.js'))).toBe(true);
     const notes = store.readEvents(review.id).filter((e) => e.type === 'note').map((e) => String((e as { message?: string }).message));
-    expect(notes.some((n) => n.startsWith('worktree slimmed'))).toBe(true);
+    expect(notes).toContain('worktree slimmed: removed 2 regenerable directories (dist) — a rebuild restores them');
     // Not recently idle enough: left alone.
     mkdirSync(join(review.worktreePath!, 'coverage'));
     const fresh = await sweepWorktreeBacklog(repo, store, { ...base, slimIdleMs: 60 * 60_000 });
@@ -198,6 +201,21 @@ describe('pruneOrphans guards', () => {
 });
 
 describe('slimWorktree', () => {
+  it('removes ignored Swift and Xcode build output (#842)', async () => {
+    const run = await seed('review', { commit: true });
+    const dir = run.worktreePath!;
+    writeFileSync(join(dir, '.gitignore'), '.build/\nDerivedData/\n');
+    await exec('git', ['add', '.gitignore'], { cwd: dir });
+    await exec('git', [...GIT_ID, 'commit', '-q', '-m', 'ignore'], { cwd: dir });
+    for (const rel of ['.build/debug', 'ios/DerivedData/Build']) {
+      mkdirSync(join(dir, rel), { recursive: true });
+      writeFileSync(join(dir, rel, 'app.o'), 'o');
+    }
+
+    expect(await ignoredUserFiles(dir, repo)).toEqual([]);
+    expect((await slimWorktree(dir)).sort()).toEqual(['.build', 'ios/DerivedData']);
+  });
+
   it('removes only ignored regenerable dirs, never tracked files', async () => {
     const run = await seed('review', { commit: true });
     const dir = run.worktreePath!;

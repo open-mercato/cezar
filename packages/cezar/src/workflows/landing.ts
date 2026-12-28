@@ -1,6 +1,6 @@
 import { execFile } from '../core/process-launch.ts';
 import { signalCheck, spawnCheck } from './check-process.ts';
-import { inheritedEndpointEnvFilter } from '../core/agent-env.ts';
+import { inheritedEndpointEnvFilter, parentOnlyEnv } from '../core/agent-env.ts';
 import { CEZAR_DATA_EXCLUDE } from '../data-gitignore.ts';
 import { gitHasIdentity, unresolvedConflicts } from '../git-worktree.ts';
 
@@ -46,7 +46,7 @@ function landingChildEnv(source: NodeJS.ProcessEnv = process.env): NodeJS.Proces
   // A nested cockpit can inherit an account and tracker grant from its parent task.
   const accountOnly = inheritedEndpointEnvFilter(source);
   return Object.fromEntries(Object.entries(source).filter(([name]) =>
-    !accountOnly(name) && name.toUpperCase() !== 'CEZ_TRACKER_CAPABILITY',
+    !accountOnly(name) && !parentOnlyEnv(name),
   ));
 }
 

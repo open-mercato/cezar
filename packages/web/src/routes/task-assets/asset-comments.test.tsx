@@ -86,6 +86,9 @@ describe('asset comment mode', () => {
   it('asks the server for the picker without disturbing the rest of the URL', () => {
     expect(withPicker('/api/v1/runs/r/artifacts/a.html')).toBe('/api/v1/runs/r/artifacts/a.html?picker=1')
     expect(withPicker('/api/v1/runs/r/artifacts/a.html?v=2')).toBe('/api/v1/runs/r/artifacts/a.html?v=2&picker=1')
+    // The phone app's loopback page names itself: the relayed request cannot say where it came from.
+    expect(withPicker('/a.html', 'http://127.0.0.1:51234')).toBe('/a.html?picker=1&parent=http%3A%2F%2F127.0.0.1%3A51234')
+    expect(withPicker('/a.html', 'http://localhost:4321')).toBe('/a.html?picker=1')
   })
 
   it('switches the picker on and frames every saved comment with its number once the page is ready', () => {
