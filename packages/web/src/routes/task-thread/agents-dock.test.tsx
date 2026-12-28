@@ -165,6 +165,17 @@ describe('AgentsDock — expanded rows', () => {
     expect(document.querySelector('[data-slot="agent-activity"]')!.textContent).toBe('Ran npm test')
   })
 
+  it('caps a long list with its own scroll so the toggle above it stays reachable', () => {
+    const many = Array.from({ length: 24 }, (_, i) => agent({ id: `a${i}`, title: `Cluster ${i} Analyzer` }))
+    render(<AgentsDock runId={freshRun()} agents={many} />)
+    expand()
+    const list = document.querySelector('[data-slot="agents-list"]')!
+    expect(rows()).toHaveLength(24)
+    // jsdom has no layout, so pin the classes that bound the height and scroll the overflow.
+    expect(list.className).toMatch(/\bmax-h-\[/)
+    expect(list.classList.contains('overflow-y-auto')).toBe(true)
+  })
+
   it('exposes each status on the row for styling and tests', () => {
     render(<AgentsDock runId={freshRun()} agents={[agent({ status: 'declined' })]} />)
     expand()
