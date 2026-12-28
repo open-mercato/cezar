@@ -18,6 +18,7 @@ import type { TrackerAutomationCandidate } from './tracker-poller.ts';
 import { resolvePrHead, type CommandRunner } from './pr-head.ts';
 import { automationLabel, automationTaskOrigin } from '../feature-telemetry.ts';
 import { track } from '../telemetry.ts';
+import { resolveAutomationTags } from '../workspace/task-tags.ts';
 import type { AutomationDefinition, GithubAutomationDefinition, ScheduleAutomationDefinition, TrackerAutomationDefinition } from './types.ts';
 
 const GITHUB_PLACEHOLDERS = new Set([
@@ -195,6 +196,19 @@ function startInput(definition: AutomationDefinition, task: string, dispatchEnab
   };
 }
 
+/** Tags resolve at launch, never refuse it (spec 2026-11-23-automation-task-tags). */
+async function applyAutomationTags(input: StartRunInput, definition: AutomationDefinition, root: string): Promise<{ dropped: string[] }> {
+  const { tags, dropped } = await resolveAutomationTags(definition.task.tags, root);
+  if (tags.length > 0) input.tags = tags;
+  return { dropped };
+}
+
+function noteDroppedTags(store: RunStore, runIds: readonly string[], dropped: readonly string[]): void {
+  if (dropped.length === 0) return;
+  const message = `Task tag${dropped.length > 1 ? 's' : ''} not found, so not applied: ${dropped.map((name) => `"${name}"`).join(', ')}`;
+  for (const runId of runIds) store.appendEvent(runId, { type: 'note', message });
+}
+
 export type AutomationAgentResolution = Pick<StartRunInput, 'runner' | 'agentProfile' | 'model' | 'reasoningEffort' | 'managerAgent'>;
 export type ResolveAutomationAgent = (input: {
   definition: AutomationDefinition;
@@ -239,6 +253,7 @@ export async function launchAutomationRun(options: {
     options.root,
     options.resolveAgent,
   );
+  const tagged = await applyAutomationTags(input, definition, options.root);
   // `checkout: 'pr-head'` (spec 2026-10-06-agentic-e2e-checks Phase 3): resolve the PR's head
   // BEFORE any run exists. A closed PR, an unadmitted fork or an unreachable head ends here, as
   // a receipt — never as a run that tests the wrong tree.
@@ -267,9 +282,12 @@ export async function launchAutomationRun(options: {
     if (resolution.note) {
       for (const runId of launched.runIds) options.store.appendEvent(runId, { type: 'note', message: resolution.note });
     }
+    noteDroppedTags(options.store, launched.runIds, tagged.dropped);
     return { runId: launched.runId };
   }
-  return { runId: (await launchRuns(options, workflow, input)).runId };
+  const launched = await launchRuns(options, workflow, input);
+  noteDroppedTags(options.store, launched.runIds, tagged.dropped);
+  return { runId: launched.runId };
 }
 
 /**
@@ -350,6 +368,7 @@ export async function launchScheduledRun(options: {
     options.root,
     options.resolveAgent,
   );
+  const tagged = await applyAutomationTags(input, definition, options.root);
   const provenance = {
     automationId: definition.id,
     automationRevision: definition.revision,
@@ -378,6 +397,7 @@ export async function launchScheduledRun(options: {
   for (const run of runs) {
     if (!persisted?.has(run.id)) options.store.updateRun(run.id, { automationTrigger: provenance });
   }
+  noteDroppedTags(options.store, runs.filter((run) => !persisted?.has(run.id)).map((run) => run.id), tagged.dropped);
   // A composer "schedule send" is a task (`task_origin: scheduled_task`), not an automation firing.
   if (!definition.deferredStart) track('automation_fired', { label: automationLabel(definition), value: runs.length });
   const first = runs[0];
@@ -410,6 +430,7 @@ export async function launchTrackerAutomationRun(options: {
     options.root,
     options.resolveAgent,
   );
+  const tagged = await applyAutomationTags(input, definition, options.root);
   const runs = (definition.task.variants ?? 1) > 1
     ? options.manager.startVariants(workflow, input, definition.task.variants ?? 1)
     : [options.manager.startRun(workflow, input)];
@@ -429,6 +450,7 @@ export async function launchTrackerAutomationRun(options: {
     url: candidate.url,
   };
   for (const [index, run] of runs.entries()) options.store.updateRun(run.id, { automationTracker: { ...provenance, access: index === 0 ? provenance.access : { version: 1, writes: [] } } });
+  noteDroppedTags(options.store, runs.map((run) => run.id), tagged.dropped);
   track('automation_fired', { label: `tracker:${candidate.provider}`, value: runs.length });
   const first = runs[0];
   if (!first) throw new Error('run manager did not create a run');
