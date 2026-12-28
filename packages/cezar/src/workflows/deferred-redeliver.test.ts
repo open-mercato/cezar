@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -9,6 +9,10 @@ import { RunStore } from '../runs/store.ts';
 import { RunManager } from './run.ts';
 
 const run = promisify(execFile);
+// The cockpit's pending bubbles parse these (`pending-messages.server-contract.test.ts`, #2668).
+const golden = JSON.parse(readFileSync(new URL('./__fixtures__/held-messages.expected.json', import.meta.url), 'utf8')) as {
+  heldTexts: string[]; resentText: string; lostOne: string; lostSeveral: string;
+};
 const GIT_ID = ['-c', 'user.name=test', '-c', 'user.email=test@local'];
 
 // Same harness as session-gap-message.test.ts: the review gate's diff is held open, which is the
@@ -148,6 +152,7 @@ describe('a message deferred while a run settles (telemetry 1408d7cb follow-up)'
     internals().active.get(runId)!.finishRequested = true;
     releaseGate();
     await undelivered(runId, 'the task was finished');
+    expect(lifecycle(runId)).toContain(golden.lostOne);
     await settled(runId);
     expect(gate.specs).toHaveLength(1);
     expect(store.getRun(runId)?.steps.some((s) => s.id === 'continue-2')).toBe(false);
@@ -244,8 +249,16 @@ describe('a message deferred while a run settles (telemetry 1408d7cb follow-up)'
     mkdirSync(join(repoRoot, '.ai/cezar/runs'), { recursive: true });
     manager = new RunManager(store, repoRoot);
     await manager.recover();
-    expect(lifecycle(runId).some((m) => m.includes('2 messages sent while the session was closing could not be delivered — cezar restarted'))).toBe(true);
+    expect(lifecycle(runId)).toContain(golden.lostSeveral);
     expect(existsSync(marker)).toBe(false);
+  });
+
+  it('re-sends several held messages as one `user-message`, joined by blank lines', async () => {
+    const runId = await deferInSettleTail(golden.heldTexts);
+    releaseGate();
+    const sent = () => store.readEvents(runId).filter((e) => e.type === 'user-message');
+    await expect.poll(() => sent().length, { timeout: 15_000 }).toBe(2);
+    expect(sent()[1]).toMatchObject({ text: golden.resentText, seq: expect.any(Number), ts: expect.any(String) });
   });
 
   it('removes the marker once the deferred message is delivered', async () => {
