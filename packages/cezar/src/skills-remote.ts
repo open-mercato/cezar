@@ -1,4 +1,5 @@
 import { execFile } from './core/process-launch.ts';
+import { TASK_SKILL_IGNORE_MARK } from './skill-dirs.ts';
 import { constants, existsSync, readFileSync } from 'node:fs';
 import { lstat, mkdir, mkdtemp, open, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
@@ -364,7 +365,7 @@ export async function listRemoteSkills(
 
 // ---- materialization (directory skills) ---------------------------------------
 
-export const TASK_SKILL_IGNORE_MARK = '# cezar: skills installed for this task, not part of the repository';
+export { TASK_SKILL_IGNORE_MARK };
 const MATERIALIZATION_MARK = '.cezar-skill';
 
 async function regularFileText(path: string): Promise<string> {

@@ -1,5 +1,6 @@
-import { copyFile, cp, lstat, mkdir, readFile, realpath, symlink, unlink, writeFile } from 'node:fs/promises';
-import { PROVISION_SKILL_DIRS } from './skill-dirs.ts';
+import { createHash } from 'node:crypto';
+import { copyFile, cp, lstat, mkdir, readdir, readFile, realpath, symlink, unlink, writeFile } from 'node:fs/promises';
+import { PROVISION_SKILL_DIRS, SKILL_COPY_MANIFEST } from './skill-dirs.ts';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import type { Skill } from './skills.ts';
 import { excludeFromGit, materializeSkillDir, skillPathIsUntracked, TASK_SKILL_IGNORE_MARK } from './skills-remote.ts';
@@ -102,6 +103,20 @@ async function ignoreProvisioned(cwd: string, skillsDir: string, name: string): 
   await writeFile(file, [...lines, `/${name}`].join('\n') + '\n', 'utf8');
 }
 
+/** Record what a fresh copy holds, so the removal verdict can tell it from later edits and additions. */
+async function writeCopyManifest(dest: string): Promise<void> {
+  const lines: string[] = [];
+  const walk = async (rel: string): Promise<void> => {
+    for (const entry of await readdir(join(dest, rel), { withFileTypes: true })) {
+      const path = rel ? `${rel}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) await walk(path);
+      else if (entry.isFile()) lines.push(`${createHash('sha256').update(await readFile(join(dest, path))).digest('hex')}  ${path}`);
+    }
+  };
+  await walk('');
+  if (lines.length) await writeFile(join(dest, SKILL_COPY_MANIFEST), `${lines.join('\n')}\n`, 'utf8');
+}
+
 /** One skill into one skills dir. An existing entry (tracked, or the user's own) is never touched. */
 async function provisionOne(cwd: string, skillsDir: string, skill: Skill): Promise<boolean> {
   // The name is frontmatter verbatim; it becomes a path segment, so it must be exactly one.
@@ -156,6 +171,8 @@ async function provisionOne(cwd: string, skillsDir: string, skill: Skill): Promi
     await mkdir(dest);
     await writeFile(join(dest, 'SKILL.md'), skillMarkdown(skill), 'utf8');
   }
+  // A link holds nothing to lose; a copy gets its manifest. Best-effort: without one the tree is just kept.
+  if (!(await lstat(dest)).isSymbolicLink()) await writeCopyManifest(dest).catch(() => undefined);
   // No trailing slash: a symlink is a file to git, and `name/` would not match it.
   await ignoreProvisioned(cwd, skillsDir, skill.name).catch(() => excludeFromGit(cwd, `${skillsDir}/${skill.name}`));
   return true;
