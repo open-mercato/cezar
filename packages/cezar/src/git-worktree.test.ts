@@ -15,6 +15,7 @@ import {
   uniqueBranchName,
   worktreeChangedPaths,
   worktreeShortstat,
+  DU_TIMEOUT_MS,
   folderSizeBytes,
 } from './git-worktree.ts';
 
@@ -104,6 +105,28 @@ describe('folderSizeBytes (#483)', () => {
 
   it('degrades to null for a path that does not exist (du errors)', async () => {
     expect(await folderSizeBytes(join(tmpdir(), 'cez-du-nope-does-not-exist-12345'))).toBeNull();
+  });
+
+  it('caps du timeout at 2 minutes so a wedged scan cannot thrash disk I/O', () => {
+    expect(DU_TIMEOUT_MS).toBe(2 * 60_000);
+  });
+
+  it.skipIf(process.platform === 'win32')('SIGKILLs a du that ignores SIGTERM at the limit and answers null', async () => {
+    const bin = mkdtempSync(join(tmpdir(), 'cez-fake-du-'));
+    const pidFile = join(bin, 'pid');
+    writeFileSync(join(bin, 'du'), `#!/bin/sh\ntrap '' TERM\necho $$ > '${pidFile}'\nexec sleep 30\n`, { mode: 0o755 });
+    const path = process.env.PATH;
+    process.env.PATH = `${bin}:${path ?? ''}`;
+    try {
+      const started = Date.now();
+      expect(await folderSizeBytes(bin, undefined, 500)).toBeNull();
+      expect(Date.now() - started).toBeLessThan(10_000);
+      const pid = Number(readFileSync(pidFile, 'utf8').trim());
+      expect(() => process.kill(pid, 0)).toThrow();
+    } finally {
+      process.env.PATH = path;
+      rmSync(bin, { recursive: true, force: true });
+    }
   });
 });
 

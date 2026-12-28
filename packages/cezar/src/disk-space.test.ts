@@ -1,6 +1,7 @@
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { DU_TIMEOUT_MS } from './git-worktree.ts';
 import {
   cachedChildSizes,
   cachedDirSize,
@@ -15,6 +16,8 @@ import {
   isLowDiskRefusal,
   setLowDiskReclaimer,
   isDirSizePending,
+  DIR_SIZE_SLOT_DEADLINE_MS,
+  knownDirSize,
   isDiskFullError,
   lowDiskSpaceMessage,
   probeDiskSpace,
@@ -134,6 +137,118 @@ describe('dirSizeForBackground', () => {
     await vi.waitFor(() => expect(isDirSizePending(dir)).toBe(false));
     expect(await dirSizeForBackground(dir, guard)).toBe(4096);
   });
+
+  it('never waits behind other projects\' queued scans: the guard\'s own scan starts at once', async () => {
+    const dir = tmpdir();
+    const other = vi.fn<(path: string) => Promise<number | null>>(() => new Promise(() => {}));
+    cachedDirSize('/proj-a/wts', other);
+    cachedDirSize('/proj-b/wts', other);
+    expect(other).toHaveBeenCalledTimes(1);
+    const guard = vi.fn(async () => 4096);
+    expect(await dirSizeForBackground(dir, guard)).toBe(4096);
+    expect(other).toHaveBeenCalledTimes(1); // the queue itself is untouched
+  });
+
+  it('promotes its own scan when the same sizer already queued it behind another project', async () => {
+    const dir = tmpdir();
+    const sizer = vi.fn((path: string) => (path === dir ? Promise.resolve(2048) : new Promise<number | null>(() => {})));
+    cachedDirSize('/proj-a/wts', sizer);
+    cachedDirSize(dir, sizer); // queued behind /proj-a
+    expect(sizer).toHaveBeenCalledTimes(1);
+    expect(await dirSizeForBackground(dir, sizer)).toBe(2048);
+    expect(sizer).toHaveBeenCalledTimes(2);
+  });
+
+  it('frees the slot and answers null when a sizer never settles (a du stuck in I/O)', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const stuck = vi.fn(() => new Promise<number | null>(() => {}));
+      const next = vi.fn(async () => 512);
+      cachedDirSize('/stuck', stuck);
+      cachedDirSize('/after', next);
+      expect(next).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(DIR_SIZE_SLOT_DEADLINE_MS - 1);
+      expect(next).not.toHaveBeenCalled();
+      expect(isDirSizePending('/stuck')).toBe(true);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(isDirSizePending('/stuck')).toBe(false);
+      expect(next).toHaveBeenCalledTimes(1);
+      await vi.waitFor(() => expect(cachedDirSize('/after', next)).toBe(512));
+      expect(knownDirSize('/stuck')).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the slot free when a sizer throws synchronously', async () => {
+    const throws = vi.fn(() => {
+      throw new Error('spawn failed');
+    });
+    const next = vi.fn(async () => 256);
+    cachedDirSize('/throws', throws as unknown as (path: string) => Promise<number | null>);
+    cachedDirSize('/after-throw', next);
+    await vi.waitFor(() => expect(cachedDirSize('/after-throw', next)).toBe(256));
+    expect(isDirSizePending('/throws')).toBe(false);
+    const later = vi.fn(async () => 128);
+    cachedDirSize('/later', later);
+    expect(later).toHaveBeenCalledTimes(1); // nothing active: starts at once
+  });
+
+  it('lets a slot deadline exceed du\'s own kill timeout', () => {
+    expect(DIR_SIZE_SLOT_DEADLINE_MS).toBeGreaterThan(DU_TIMEOUT_MS);
+  });
+
+  it('runs at most one du at a time across different directories and deduplicates queued scans', async () => {
+    let active = 0;
+    let maxActive = 0;
+    const resolvers = new Map<string, (bytes: number | null) => void>();
+    const sizer = vi.fn((dir: string) => {
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      return new Promise<number | null>((resolve) => {
+        resolvers.set(dir, (bytes) => {
+          active -= 1;
+          resolve(bytes);
+        });
+      });
+    });
+
+    cachedDirSize('/proj-a/wts', sizer);
+    cachedDirSize('/proj-b/wts', sizer);
+    cachedDirSize('/proj-b/wts', sizer); // duplicate while queued
+    cachedDirSize('/proj-c/wts', sizer);
+
+    expect(sizer).toHaveBeenCalledTimes(1);
+    expect(maxActive).toBe(1);
+    expect(isDirSizePending('/proj-a/wts')).toBe(true);
+    expect(isDirSizePending('/proj-b/wts')).toBe(true);
+    expect(isDirSizePending('/proj-c/wts')).toBe(true);
+
+    resolvers.get('/proj-a/wts')!(100);
+    await vi.waitFor(() => expect(sizer).toHaveBeenCalledTimes(2));
+    expect(maxActive).toBe(1);
+    expect(cachedDirSize('/proj-a/wts', sizer)).toBe(100);
+
+    resolvers.get('/proj-b/wts')!(200);
+    await vi.waitFor(() => expect(sizer).toHaveBeenCalledTimes(3));
+    expect(maxActive).toBe(1);
+    expect(cachedDirSize('/proj-b/wts', sizer)).toBe(200);
+
+    resolvers.get('/proj-c/wts')!(300);
+    await vi.waitFor(() => expect(isDirSizePending('/proj-c/wts')).toBe(false));
+    expect(maxActive).toBe(1);
+    expect(sizer).toHaveBeenCalledTimes(3);
+    expect(cachedDirSize('/proj-c/wts', sizer)).toBe(300);
+  });
+
+  it('resetDirSizeCacheForTests clears a stuck queue so subsequent scans proceed', async () => {
+    cachedDirSize('/stuck', () => new Promise<number | null>(() => {}));
+    resetDirSizeCacheForTests();
+    const fresh = vi.fn(async () => 512);
+    cachedDirSize('/fresh', fresh);
+    await vi.waitFor(() => expect(cachedDirSize('/fresh', fresh)).toBe(512));
+    expect(fresh).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('cachedChildSizes rescan rule', () => {
@@ -194,21 +309,63 @@ describe('cachedChildSizes rescan rule', () => {
     expect(sizer).toHaveBeenCalledTimes(2);
   });
 
-  it('retries a slow scan that failed after the plain TTL, not ten times its duration', async () => {
+  it('backs off a slow scan that timed out or failed by ten times its duration', async () => {
     let clock = 1_000_000;
     vi.spyOn(Date, 'now').mockImplementation(() => clock);
     const sizer = vi.fn(async () => {
-      clock += 15 * 60_000; // a du that ran into its timeout
+      clock += 2 * 60_000; // a du that ran into its 2-minute timeout
       return null;
     });
     cachedChildSizes(folder, [a], sizer, clock);
     await vi.waitFor(() => expect(isDirSizePending(folder)).toBe(false));
     const done = clock;
 
-    cachedChildSizes(folder, [a], sizer, done + 9 * 60_000);
-    expect(sizer).toHaveBeenCalledTimes(1);
     cachedChildSizes(folder, [a], sizer, done + 10 * 60_000 + 1_000);
+    cachedChildSizes(folder, [a], sizer, done + 19 * 60_000);
+    expect(sizer).toHaveBeenCalledTimes(1);
+    cachedChildSizes(folder, [a], sizer, done + 20 * 60_000 + 1_000);
     expect(sizer).toHaveBeenCalledTimes(2);
+  });
+
+  it('propagates parent scan duration to child cache entries so they honor idle backoff', async () => {
+    let clock = 1_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => clock);
+    const sizer = vi.fn(async (dir: string, onChild?: (child: string, bytes: number) => void) => {
+      onChild?.(`${dir}/run-a`, 1024);
+      clock += 5 * 60_000; // a five-minute scan
+      return 1024;
+    });
+    cachedChildSizes(folder, [a], sizer, clock);
+    await vi.waitFor(() => expect(isDirSizePending(folder)).toBe(false));
+    const done = clock;
+
+    expect(cachedDirSize(a, sizer, done + 20 * 60_000)).toBe(1024);
+    expect(cachedDirSize(a, sizer, done + 49 * 60_000)).toBe(1024);
+    expect(sizer).toHaveBeenCalledTimes(1);
+    expect(cachedDirSize(a, sizer, done + 51 * 60_000)).toBe(1024);
+    expect(sizer).toHaveBeenCalledTimes(2);
+  });
+
+  it('measures tookMs from when a queued scan actually starts, not queue wait time', async () => {
+    let clock = 1_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => clock);
+    let finishSlow!: (bytes: number | null) => void;
+    const slowSizer = vi.fn(() => new Promise<number | null>((resolve) => { finishSlow = resolve; }));
+    const fastSizer = vi.fn(async () => {
+      clock += 100; // fast scan
+      return 2048;
+    });
+
+    cachedDirSize('/slow-dir', slowSizer, clock);
+    cachedDirSize('/fast-dir', fastSizer, clock);
+    clock += 5 * 60_000; // slow scan holds the queue for 5 minutes
+    finishSlow(4096);
+    await vi.waitFor(() => expect(isDirSizePending('/fast-dir')).toBe(false));
+    const doneFast = clock;
+
+    // Fast scan should use the plain 10-minute TTL, not 50 minutes from the slow scan's queue wait.
+    expect(cachedDirSize('/fast-dir', fastSizer, doneFast + 10 * 60_000 + 1_000)).toBe(2048);
+    expect(fastSizer).toHaveBeenCalledTimes(2);
   });
 });
 
