@@ -50,8 +50,8 @@ Prevent `GithubPoller` and `ProjectAutomationScheduler` from permanently advanci
 
 ### Phase 1: GithubPoller cursor safety and non-matching timeline filtering
 
-- [ ] 1.1 Harden GithubPoller incomplete_results, filtering, and truncated cursor clamping
-- [ ] 1.2 Add GithubPoller regression tests
+- [x] 1.1 Harden GithubPoller incomplete_results, filtering, and truncated cursor clamping — 826643fa6
+- [x] 1.2 Add GithubPoller regression tests — 826643fa6
 
 ### Phase 2: Scheduler overlap window and incomplete-search handling
 
