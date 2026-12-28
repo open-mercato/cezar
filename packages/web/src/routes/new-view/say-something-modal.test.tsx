@@ -216,7 +216,6 @@ describe('SaySomethingModal', () => {
     routeTo({ target: beta, sure: true, alternative: null, ask: { question: 'Where should “Improve the dashboard” go?', choices: [
       { label: 'Start a new goal', choice: 'new-goal' },
       { label: 'Add it to “Search speed”', choice: 'add-to-goal' },
-      { label: 'Make it a quick task', choice: 'quick-task' },
     ] } })
     renderModal()
     await open()
@@ -225,9 +224,9 @@ describe('SaySomethingModal', () => {
     // Nothing sent yet: the choices wait in the modal, never as a card in a chat.
     expect(api.sendManagerMessage).not.toHaveBeenCalled()
     const ask = screen.getByRole('group', { name: 'Where should “Improve the dashboard” go?' })
-    fireEvent.click(within(ask).getByRole('button', { name: 'Make it a quick task' }))
+    fireEvent.click(within(ask).getByRole('button', { name: 'Add it to “Search speed”' }))
     await act(async () => { await vi.advanceTimersByTimeAsync(4_100) })
-    expect(api.sendManagerMessage).toHaveBeenCalledWith('beta', 'Improve the dashboard', [], undefined, { propose: true, decide: { always: true, choice: 'quick-task' } })
+    expect(api.sendManagerMessage).toHaveBeenCalledWith('beta', 'Improve the dashboard', [], undefined, { propose: true, decide: { always: true, choice: 'add-to-goal' } })
     expect(screen.queryByRole('group', { name: /Where should/ })).toBeNull()
   })
 
@@ -419,9 +418,9 @@ describe('SaySomethingModal', () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(10) })
     expect(card.querySelector('.bg-goal-teal')).toBeTruthy()
     api.linkTask.mockResolvedValue({ goal: { id: 'search', title: 'Search speed' } })
-    // The menu: the workspace's other open goals, then Quick tasks and a new goal (item-a7bf0f).
+    // The menu: the workspace's other open goals, then a new goal (item-a7bf0f).
     fireEvent.pointerDown(screen.getByRole('button', { name: 'Move this task to another goal' }), { button: 0, ctrlKey: false })
-    expect(screen.getAllByRole('menuitem').map((item) => item.textContent)).toEqual(['Search speed', 'Quick tasks', 'New goal'])
+    expect(screen.getAllByRole('menuitem').map((item) => item.textContent)).toEqual(['Search speed', 'New goal'])
     fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
     await pickMove(/Search speed/)
     expect(api.linkTask).toHaveBeenCalledWith('alpha', 'search', { projectId: 'sample', runId: 'r1' })
@@ -432,7 +431,7 @@ describe('SaySomethingModal', () => {
     expect(screen.queryByRole('dialog')).toBeNull()
   })
 
-  it('Move files the started task in Quick tasks or a new goal named after the request (item-a7bf0f)', async () => {
+  it('Move files the started task in a new goal named after the request (item-a7bf0f)', async () => {
     api.sendGoalMessage.mockResolvedValue({ routing: { kind: 'assistant', text: 'Started.', sourceTasks: [{ projectId: 'sample', runId: 'r1' }] } })
     api.getGoals.mockImplementation(async () => ({ goals: [{ id: 'login', title: 'Login flow', status: 'active', taskRefs: [] }] }))
     api.linkTask.mockImplementation(async (_ws: string, goalId: string) => ({ goal: { id: goalId, title: goalId } }))
@@ -440,10 +439,6 @@ describe('SaySomethingModal', () => {
     await open()
     await type('Fix the login redirect')
     await sendAndWait()
-    await pickMove(/Quick tasks/)
-    expect(api.linkTask).toHaveBeenLastCalledWith('alpha', 'quick-tasks', { projectId: 'sample', runId: 'r1' })
-    expect(screen.getByRole('status').textContent).toBe('Moved to Quick tasks')
-
     api.createGoal.mockResolvedValue({ goal: { id: 'g-new', title: 'Fix the login redirect' } })
     await pickMove(/New goal/)
     expect(api.createGoal).toHaveBeenCalledWith('alpha', { title: 'Fix the login redirect', kind: 'once' })
@@ -475,14 +470,14 @@ describe('SaySomethingModal', () => {
     routeTo({ target: beta, sure: true, alternative: null })
     api.sendManagerMessage.mockResolvedValue({ ok: true, attachments: 0, messageId: 'u1' })
     const said = { id: 'u1', seq: 1, at: '2026-12-10T10:00:00.000Z', kind: 'user', text: 'Bump the date library' }
-    api.chat = [said, { id: 'p2', seq: 2, at: said.at, kind: 'action', status: 'done', result: 'Started as a quick task', reason: 'r', action: { type: 'goal-proposal', proposalKind: 'quick-task', sourceMessageId: 'u1', title: 'Bump the date library', projectId: 'sample', runId: 'r7', resultGoalId: 'quick-tasks' } }]
+    api.chat = [said, { id: 'p2', seq: 2, at: said.at, kind: 'action', status: 'done', result: 'New goal “Bump the date library”, tracking it', reason: 'r', action: { type: 'goal-proposal', proposalKind: 'new-goal', sourceMessageId: 'u1', title: 'Bump the date library', projectId: 'sample', runId: 'r7', resultGoalId: 'date-library' } }]
     renderModal()
     await open()
     await type('Bump the date library')
     await sendAndWait()
     const card = () => document.querySelector<HTMLElement>('[data-slot="say-answer"]')!
-    expect(within(card()).getByRole('status').textContent).toBe('Started as a quick task')
-    expect(within(card()).getByRole('link', { name: 'Open' }).getAttribute('href')).toBe('/ws/beta/goals/quick-tasks/tasks/sample/r7')
+    expect(within(card()).getByRole('status').textContent).toBe('New goal “Bump the date library”, tracking it')
+    expect(within(card()).getByRole('link', { name: 'Open' }).getAttribute('href')).toBe('/ws/beta/goals/date-library/tasks/sample/r7')
     expect(within(card()).getByRole('button', { name: 'Move this task to another goal' })).toBeTruthy()
   })
 

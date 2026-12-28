@@ -4,6 +4,7 @@
  * The candidates come from a cheap pass with no AI: shared title words within a project. Naming
  * is heuristic too (the shared words); the prototype's AI naming step is a later refinement.
  */
+import { CHANGE_PATH } from '@open-mercato/cezar-api-client'
 import type { TaskState } from '@/lib/task-state'
 
 export type HintKind = 'loose' | 'split' | 'other'
@@ -32,7 +33,7 @@ export interface Hint {
   /** `kind:from:keys`, stable while the item set is. */
   id: string
   kind: HintKind
-  /** The goal the items leave (Quick tasks, the split goal, Other work); `undefined` = no goal. */
+  /** The goal the items leave (the split goal, Other work); `undefined` = no goal. */
   from?: HintGoal
   /** The new goal's name. */
   title: string
@@ -41,7 +42,6 @@ export interface Hint {
   items: HintItem[]
 }
 
-export const QUICK_TASKS = 'Quick tasks'
 export const OTHER_WORK = 'Other work'
 /** AI-SORTING § 2: only clusters of 3+ items are proposed. */
 const MIN_CLUSTER = 3
@@ -61,7 +61,8 @@ const STOP = new Set(
 )
 
 /** Matches a PR number explicitly referenced in a task title (`PR #2463`, `#2463`, `/pull/2463`, or leading `2463: …`). */
-const TITLE_PR_RE = /(?:\/pull\/\d+|\bpr\s*#?\s*\d+\b|#\d{2,}\b|^\s*\d{3,6}\s*[:\-–—])/i
+const TITLE_PR_RE = new RegExp(String.raw`(?:${CHANGE_PATH}\d+|\bpr\s*#?\s*\d+\b|#\d{2,}\b|^\s*\d{3,6}\s*[:\-–—])`, 'i')
+const CHANGES_IN_TITLE = new RegExp(String.raw`${CHANGE_PATH}\d+`, 'gi')
 
 /** True when a task is tied to a pull request (either via metadata or its title). */
 export function isPrTiedItem(item: Pick<HintItem, 'title' | 'prNumber'>): boolean {
@@ -78,7 +79,7 @@ function stripNonTopicNoise(title: string): string {
     .replace(/\bat\s+[0-9a-f]{7,40}\b/gi, ' ')
     .replace(/\b(?=[0-9a-f]{7,40}\b)(?=.*\d)(?=.*[a-f])[0-9a-f]{7,40}\b/gi, ' ')
     // Pull request references and leading PR numbers.
-    .replace(/\/pull\/\d+/gi, ' ')
+    .replace(CHANGES_IN_TITLE, ' ')
     .replace(/\bpr\s*#?\s*\d+\b/gi, ' ')
     .replace(/#\d+\b/g, ' ')
     .replace(/^\s*\d{2,6}\s*[:\-–—]\s*/, ' ')
@@ -169,7 +170,7 @@ function reasons(cluster: Cluster & { topic: string }, kind: HintKind, from: Hin
   if (failed || running) {
     out.push(capital([failed ? `${word(failed)} failed` : '', running ? `${word(running)} ${running === 1 ? 'is' : 'are'} still going` : ''].filter(Boolean).join(' and ')) + '.')
   }
-  if (kind === 'loose') out.push(from ? `They sit in ${from.title}, which is for small one-off work.` : 'None of them belongs to a goal yet.')
+  if (kind === 'loose') out.push('None of them belongs to a goal yet.')
   else if (kind === 'split') out.push(`None of their titles shares a word with “${from?.title ?? ''}”, so they read as a second topic.`)
   else out.push(`They landed in “${from?.title ?? OTHER_WORK}” because no goal fit; together they look like one.`)
   return out
@@ -178,7 +179,7 @@ function reasons(cluster: Cluster & { topic: string }, kind: HintKind, from: Hin
 function hintOf(cluster: Cluster & { topic: string }, kind: HintKind, from: HintGoal | undefined): Hint {
   const n = cluster.items.length
   const text = kind === 'loose'
-    ? from ? `${Word(n)} quick tasks are about “${cluster.topic}”.` : `${Word(n)} tasks without a goal are about “${cluster.topic}”.`
+    ? `${Word(n)} tasks without a goal are about “${cluster.topic}”.`
     : kind === 'split'
       ? `“${from?.title ?? ''}” has grown a second topic: ${cluster.topic}.`
       : `“${from?.title ?? OTHER_WORK}” has ${word(n)} tasks about ${cluster.topic}.`
@@ -194,7 +195,7 @@ function hintOf(cluster: Cluster & { topic: string }, kind: HintKind, from: Hint
 }
 
 /**
- * Every hint for a workspace: loose work first (no goal, then Quick tasks), then second topics,
+ * Every hint for a workspace: loose work first (no goal), then second topics,
  * then "Other work". `goals` are the workspace's open goals with their items.
  */
 export function findHints(loose: readonly HintItem[], goals: ReadonlyArray<{ goal: HintGoal; items: readonly HintItem[] }>): Hint[] {
@@ -202,9 +203,7 @@ export function findHints(loose: readonly HintItem[], goals: ReadonlyArray<{ goa
   for (const cluster of clusterItems(loose)) hints.push(hintOf(cluster, 'loose', undefined))
   for (const { goal, items } of goals) {
     const name = goal.title.trim().toLowerCase()
-    if (name === QUICK_TASKS.toLowerCase()) {
-      for (const cluster of clusterItems(items)) hints.push(hintOf(cluster, 'loose', goal))
-    } else if (name === OTHER_WORK.toLowerCase()) {
+    if (name === OTHER_WORK.toLowerCase()) {
       for (const cluster of clusterItems(items)) hints.push(hintOf(cluster, 'other', goal))
     } else if (items.length >= MIN_CLUSTER + MIN_LEFT) {
       const own = titleWords(goal.title)

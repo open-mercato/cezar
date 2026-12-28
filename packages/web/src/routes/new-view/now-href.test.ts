@@ -36,9 +36,9 @@ describe('Now decision destinations', () => {
   })
 
   it('opens a goal-chat question at its exact card, keyed with its goal (item-cfec0d)', () => {
-    const quick = item({ key: 'question:m:delivery:msg-31:quick-tasks', questionKey: 'm:delivery:msg-31:quick-tasks', goalId: 'quick-tasks', goalTitle: 'Quick tasks' })
-    expect(nowItemHref(quick)).toBe('/ws/delivery/goals/quick-tasks#decision-msg-31')
-    expect(nowItemHref(quick, true)).toBe('/ws/delivery/goals/quick-tasks#decision-msg-31')
+    const keyed = item({ key: 'question:m:delivery:msg-31:ship-checkout', questionKey: 'm:delivery:msg-31:ship-checkout', goalId: 'ship-checkout', goalTitle: 'Ship checkout' })
+    expect(nowItemHref(keyed)).toBe('/ws/delivery/goals/ship-checkout#decision-msg-31')
+    expect(nowItemHref(keyed, true)).toBe('/ws/delivery/goals/ship-checkout#decision-msg-31')
   })
 
   it('opens a workspace message in its goal, else the workspace', () => {

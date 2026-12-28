@@ -18,6 +18,7 @@ import { createRunner } from './runner-factory.ts';
 import { buildChildEnv } from './agent-env.ts';
 import { parseAntigravityModelsOutput } from './antigravity-model-catalog.ts';
 import { isRuntimeProviderAuthFailure } from './provider-auth.ts';
+import { classifyAgentFailure } from './agent-failure-class.ts';
 
 const dirs: string[] = [];
 afterEach(async () => {
@@ -227,6 +228,48 @@ describe('Antigravity runner', () => {
       'invalid model selection',
     );
     expect(v1.filter((e) => e.type === 'error')).toHaveLength(1);
+  });
+
+  describe('a model agy no longer offers (5e8a4cbb)', () => {
+    const refusal = 'invalid model selection (--model "gemini-3.8-flash-high" --effort ""): model gemini-3.8-flash-high is not recognized as a known model or custom model in settings\nAvailable models:\n  Gemini 4 Neon (High)\n  Gemini 4 Carbon (Medium)';
+    const run = async (model: string | undefined) => {
+      const bin = await script(
+        `console.log(JSON.stringify({event:'result',result:{conversation_id:'',status:'ERROR',response:'',error:${JSON.stringify(refusal)}}}));process.exitCode=1;`,
+      );
+      const v1: AgentEvent[] = [];
+      const v2: UiEvent[] = [];
+      const session = new AntigravityRunner({ bin }).startSession(
+        { cwd: tmpdir(), userPrompt: 'x', ...(model ? { model } : {}) },
+        (e) => v1.push(e),
+        { onUiEvent: (e) => v2.push(e), autoEndAfterFirstTurn: true },
+      );
+      const thrown = await session.result.then(() => '', (error: Error) => error.message);
+      return {
+        thrown,
+        v1: v1.flatMap((e) => (e.type === 'error' ? [e.message] : [])),
+        v2: v2.flatMap((e) => (e.type === 'session.error' ? [e.message] : [])),
+      };
+    };
+
+    it('names the model cezar sent and where to change it, on both protocols', async () => {
+      const { thrown, v1, v2 } = await run('gemini-3.8-flash-high');
+      expect(thrown).toContain('does not offer the model "gemini-3.8-flash-high"');
+      expect(thrown).toContain('Settings → Agents');
+      expect(thrown).toContain('agy models');
+      // agy's own text, with the list of what it does offer, stays.
+      expect(thrown).toContain(refusal);
+      expect(v1).toEqual([thrown]);
+      expect(new Set(v2)).toEqual(new Set([thrown]));
+      expect(classifyAgentFailure(thrown)).toBe('other');
+    });
+
+    it("points at agy's own default when cezar sent no --model", async () => {
+      const { thrown } = await run(undefined);
+      expect(thrown).toContain('its own default model');
+      expect(thrown).toContain('/model');
+      expect(thrown).toContain(refusal);
+      expect(thrown).not.toContain('does not offer the model "');
+    });
   });
 
   it('reports a later exit with its own stderr, not an earlier turn error', async () => {

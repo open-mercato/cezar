@@ -4,6 +4,10 @@ import type { RunRecord } from '@open-mercato/cezar-api-client'
 
 import { CURRENT_TASKS_LIMIT, currentTasks } from './current-tasks'
 
+/** A sign-in park: the wait that still needs the user (a turn-end park is off, `isOffPark`). */
+const SIGN_IN = { kind: 'auth' as const, provider: 'claude' as const, profileId: 'main', at: '2026-07-14T05:00:00.000Z' }
+
+
 let seq = 0
 function run(over: Partial<RunRecord> = {}): RunRecord {
   seq += 1
@@ -30,7 +34,7 @@ describe('currentTasks', () => {
     const running = run({ id: 'running', status: 'running', startedAt: '2026-07-14T08:00:00.000Z' })
     const review = run({ id: 'review', status: 'review', finishedAt: '2026-07-14T07:00:00.000Z' })
     const failed = run({ id: 'failed', status: 'failed', finishedAt: '2026-07-14T06:00:00.000Z' })
-    const waiting = run({ id: 'waiting', status: 'waiting', finishedAt: '2026-07-14T05:00:00.000Z' })
+    const waiting = run({ id: 'waiting', status: 'waiting', parked: SIGN_IN, finishedAt: '2026-07-14T05:00:00.000Z' })
     expect(currentTasks([older, done, running, review, failed, waiting]).map((r) => r.id)).toEqual([
       // Inside the needs-you tier the attention ladder decides: error outranks waiting/review.
       'failed',

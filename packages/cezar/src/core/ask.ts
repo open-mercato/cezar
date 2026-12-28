@@ -15,8 +15,11 @@
 import { z } from 'zod';
 import {
   QUESTION_ABOUT_MAX,
+  QUESTION_ASSETS_MAX,
   QUESTION_PREVIEW_ITEMS_MAX,
   questionAboutSchema,
+  questionAssetsSchema,
+  questionAssetViewSchema,
   questionCardIdSchema,
   questionPreviewItemSchema,
   questionPreviewSchema,
@@ -97,6 +100,8 @@ export const askOptionSchema = z
   .object({
     label: cardText(1, ASK_OPTION_LABEL_MAX),
     description: cardText(0, 280).optional(),
+    /** Where the option sits in its question's asset: the card's per-option View. */
+    view: questionAssetViewSchema.optional(),
   })
   .strict();
 
@@ -123,6 +128,9 @@ export const askQuestionSchema = z
         message: 'option labels must be unique within a question',
       }),
     multiSelect: z.boolean().optional(),
+    /** 1-based index into the card's `assets`; the first when absent. 0: none (what `mergeAskRequests`
+     *  writes for a question whose own card had no asset), so a merged card re-validates. */
+    asset: z.number().int().min(0).max(QUESTION_ASSETS_MAX).optional(),
   })
   .strict();
 
@@ -132,6 +140,8 @@ export const askRequestSchema = z
     id: questionCardIdSchema.optional(),
     /** The PR, issue or task the card is about; its end expires the card. */
     about: questionAboutSchema.optional(),
+    /** The task assets the card asks about (files in that task's Assets), shown beside the options. */
+    assets: questionAssetsSchema.optional(),
     /** What a publishing question would publish, shown in the card before the user picks. */
     preview: questionPreviewSchema.optional(),
     questions: z
@@ -416,6 +426,8 @@ function normalizeAskRequest(value: unknown, clipped: string[] = []): unknown {
   // An invalid id or about is dropped, never the card: they only help close it later.
   if (questionCardIdSchema.safeParse(value.id).success) request.id = value.id;
   if (questionAboutSchema.safeParse(value.about).success) request.about = value.about;
+  // Assets only point at what to look at: a bad one is dropped, never the card.
+  if (questionAssetsSchema.safeParse(value.assets).success) request.assets = value.assets;
   // A malformed preview is salvaged field by field, never the card: `"body":""` once cost PR 4242 its drafts.
   const preview = salvagePreview(value.preview);
   if (preview) request.preview = preview;
@@ -426,6 +438,9 @@ function normalizeAskRequest(value: unknown, clipped: string[] = []): unknown {
         const normalized: Record<string, unknown> = {};
         for (const key of ['id', 'question', 'multiSelect'] as const) {
           if (hasOwn(question, key)) normalized[key] = question[key];
+        }
+        if (typeof question.asset === 'number' && Number.isInteger(question.asset) && question.asset >= 0 && question.asset <= QUESTION_ASSETS_MAX) {
+          normalized.asset = question.asset;
         }
         if (typeof question.question === 'string' && askVisibleText(question.question).length > ASK_QUESTION_MAX) {
           normalized.question = `${clipVisible(question.question, ASK_QUESTION_MAX - 1).trimEnd()}…`;
@@ -441,6 +456,7 @@ function normalizeAskRequest(value: unknown, clipped: string[] = []): unknown {
                 if (!isRecord(option)) return option;
                 const next: Record<string, unknown> = {};
                 if (hasOwn(option, 'label')) next.label = option.label;
+                if (questionAssetViewSchema.safeParse(option.view).success) next.view = option.view;
                 if (hasOwn(option, 'description')) {
                   next.description =
                     typeof option.description === 'string'
@@ -500,6 +516,38 @@ function closeUnbalancedJson(src: string): string | null {
   }
   if (inString || stack.length === 0) return null;
   return text + stack.reverse().join('');
+}
+
+/**
+ * Escape a `"` inside a string value that is not followed by what ends a string (`:`, `}`, `]`,
+ * or `,` then the next value): a weak model closing `„text"` with an ASCII quote. Syntax only; the
+ * caller keeps the result only when the ask schema accepts it.
+ */
+function escapeInnerQuotes(src: string): string | null {
+  let out = '';
+  let inString = false;
+  let changed = false;
+  for (let i = 0; i < src.length; i += 1) {
+    const ch = src[i];
+    if (!inString) {
+      if (ch === '"') inString = true;
+      out += ch;
+    } else if (ch === '\\') {
+      out += ch + (src[i + 1] ?? '');
+      i += 1;
+    } else if (ch === '"') {
+      const m = /^\s*(.?)\s*(.?)/.exec(src.slice(i + 1, i + 40));
+      const n1 = m?.[1] ?? '';
+      const n2 = m?.[2] ?? '';
+      const closes = n1 === '' || n1 === ':' || n1 === '}' || n1 === ']' || (n1 === ',' && (n2 === '"' || n2 === '{' || n2 === '['));
+      if (!closes) {
+        out += '\\';
+        changed = true;
+      } else inString = false;
+      out += ch;
+    } else out += ch;
+  }
+  return changed ? out : null;
 }
 
 function issuesOf(error: z.ZodError): AskParseIssue[] {
@@ -574,10 +622,28 @@ function parseMarker(turnText: string): { result: AskMarkerParseResult; raw?: un
       raw = JSON.parse(closed);
       repaired = true;
     } catch {
-      return {
-        result: { kind: 'invalid-json', message: error instanceof Error ? error.message : 'invalid JSON' },
-        clipped,
-      };
+      // Trailing junk after the balanced object (a stray `|`) and/or an unescaped inner quote;
+      // kept only when the ask schema accepts the result.
+      const body = /^(\{[\s\S]*\})\s*[^\p{L}\p{N}{}\s]{1,8}$/u.exec(payload)?.[1] ?? payload;
+      for (const attempt of [body, escapeInnerQuotes(body)]) {
+        if (attempt === null || attempt === payload) continue;
+        try {
+          const parsed: unknown = JSON.parse(attempt);
+          if (!isRecord(parsed)) continue;
+          if (!askRequestSchema.safeParse(parsed).success && !askRequestSchema.safeParse(normalizeAskRequest(parsed, [])).success) continue;
+          raw = parsed;
+          repaired = true;
+          break;
+        } catch {
+          // next repair
+        }
+      }
+      if (!repaired) {
+        return {
+          result: { kind: 'invalid-json', message: error instanceof Error ? error.message : 'invalid JSON' },
+          clipped,
+        };
+      }
     }
   }
 
@@ -736,7 +802,8 @@ export function splitAskMarkers(turnText: string): { text: string; results: AskM
  * The stacked cards of one task turn as the ONE card a run can raise: every valid card's
  * questions in order (a repeated question text once), up to `ASK_MAX_QUESTIONS`. `about` is the
  * union of every card's (the last card's first when it overflows `QUESTION_ABOUT_MAX`), so the merged
- * card still closes when any of their work ends. The preview is the last card's that has one.
+ * card still closes when any of their work ends. The preview is the last card's that has one, and
+ * the assets are every card's, up to `QUESTION_ASSETS_MAX`.
  *
  * The `id` is the LAST card's alone: a run holds one card, so an earlier card's id names nothing
  * once merged, and a later `CEZ:ASK-CLOSE` or re-ask with it does not reach the merged card.
@@ -746,8 +813,20 @@ export function mergeAskRequests(requests: readonly AskRequest[]): AskRequest | 
   const questions: AskQuestion[] = [];
   const texts = new Set<string>();
   const ids = new Set<string>();
+  // Every card's assets, once each; a question's `asset` is re-pointed into the merged list.
+  const assets: NonNullable<AskRequest['assets']> = [];
   for (const request of requests) {
-    for (const question of request.questions) {
+    const at = (request.assets ?? []).map((asset) => {
+      const key = JSON.stringify(asset);
+      let index = assets.findIndex((entry) => JSON.stringify(entry) === key);
+      if (index < 0 && assets.length < QUESTION_ASSETS_MAX) index = assets.push(asset) - 1;
+      return index;
+    });
+    for (const original of request.questions) {
+      const own = at[(original.asset ?? 1) - 1];
+      const { asset: _asset, ...base } = original;
+      // `asset: 0` (merged cards only): this question has none here, so the cockpit never shows another card's.
+      const question: AskQuestion = own === 0 ? base : { ...base, asset: own === undefined || own < 0 ? 0 : own + 1 };
       if (texts.has(question.question) || questions.length >= ASK_MAX_QUESTIONS) continue;
       texts.add(question.question);
       // Two cards may both name a question `scope`: the second answers by position instead.
@@ -772,8 +851,9 @@ export function mergeAskRequests(requests: readonly AskRequest[]): AskRequest | 
   return {
     ...(last.id ? { id: last.id } : {}),
     ...(about.length > 0 ? { about } : {}),
+    ...(assets.length > 0 ? { assets } : {}),
     ...(preview ? { preview } : {}),
-    questions,
+    questions: assets.length > 0 ? questions : questions.map(({ asset: _asset, ...question }) => question),
   };
 }
 

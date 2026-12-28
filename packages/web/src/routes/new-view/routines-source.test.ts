@@ -3,7 +3,7 @@ import { act, cleanup, renderHook } from '@testing-library/react'
 import { createElement, type ReactNode } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { linkRoutineToGoal, unlinkRoutineFromGoal } from '@/api/goals'
+import { linkRoutineToGoal, ROUTINE_DUE_SETTLE_MS, unlinkRoutineFromGoal } from '@/api/goals'
 import { updateManager } from '@/api/managers'
 import { createQueryClient } from '@/api/query-client'
 import type { AutomationDefinition, ManagerJob, ManagerSummary, Routine as ReadModelRoutine } from '@open-mercato/cezar-api-client'
@@ -12,14 +12,15 @@ import { fromDefinition } from '@/routes/automations/editor-draft'
 
 import { subscribeKeptApart, writeKeptApart } from './routines-model'
 import { routinesNavLabel } from './routines-nav'
-import { applyChange, applyJobChange, editableWhen, routineFromReadModel, useRoutineActions } from './routines-source'
+import { scheduleLine } from './goal/goal-routine-model'
+import { applyChange, applyJobChange, editableWhen, routineFromReadModel, useRoutineActions, useWorkspaceRoutines } from './routines-source'
 
 vi.mock('@/api/managers', async (importOriginal) => ({ ...(await importOriginal<object>()), updateManager: vi.fn(async () => ({})) }))
 vi.mock('@/api/goals', async (importOriginal) => ({ ...(await importOriginal<object>()), unlinkRoutineFromGoal: vi.fn(async () => ({})), linkRoutineToGoal: vi.fn(async () => ({})) }))
 
 const workspace = { id: 'm1', name: 'Shop', jobs: [], connectedProjectIds: ['p1'] } as unknown as ManagerSummary
 const names = new Map([['p1', 'Shop']])
-const WEEK = { runs: 0, done: 0, nothing: 0, cancelled: 0, failed: 0, running: 0, queued: 0 }
+const WEEK = { runs: 0, done: 0, nothing: 0, cancelled: 0, failed: 0, running: 0, queued: 0, waiting: 0 }
 
 function jobRoutine(extra: Partial<ReadModelRoutine> = {}): ReadModelRoutine {
   return {
@@ -77,6 +78,16 @@ describe('routineFromReadModel pending', () => {
     const dest = routineFromReadModel(automationRoutine({ runs: [run] }), workspace, names).runs[0]!.dest
     expect(dest).toMatchObject({ href: url, openLabel: 'Open it on GitHub', reference: { kind: 'PR', number: 212, projectId: 'p1', url } })
     expect(dest.extra?.map((ref) => ref.reference)).toEqual([{ kind: 'PR', number: 57, projectId: 'p1' }, undefined])
+  })
+
+  it('keeps a queued run’s wait reason, and only on a queued run', () => {
+    const reason = { kind: 'parallel-slot' as const, running: 2, limit: 2, scope: 'workspace' as const }
+    const [queued, done] = routineFromReadModel(automationRoutine({ runs: [
+      { ...doneRun, id: 'r2', outcome: 'queued', queueWaitReason: reason },
+      { ...doneRun, queueWaitReason: reason },
+    ] }), workspace, names).runs
+    expect(queued).toMatchObject({ state: 'queued', queueWaitReason: reason })
+    expect(done).not.toHaveProperty('queueWaitReason')
   })
 
   it('reads a run’s markers as words, keeping them for the sheet’s chips', () => {
@@ -140,6 +151,46 @@ describe('useRoutineActions', () => {
     const wrapper = ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client }, children)
     return renderHook(() => useRoutineActions(withJobs), { wrapper }).result.current
   }
+
+  it('changes and removes a project routine’s script without approving it implicitly', async () => {
+    const definition = { id: 'a1', revision: 3, name: 'Sample audit', kind: 'schedule', enabled: true,
+      schedule: { type: 'daily', hour: 5 }, task: { prompt: 'Review the samples', workflow: 'triage', autonomous: true } }
+    const writes: unknown[] = []
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const request = input instanceof Request ? input : new Request(new URL(String(input), 'http://cockpit.test'), init)
+      expect(new URL(request.url).pathname).toBe('/api/v1/p/p1/automations/a1')
+      if (request.method === 'PUT') writes.push(await request.json())
+      return Response.json({ automation: definition })
+    })
+    try {
+      const { edit } = actions()
+      const routine = routineFromReadModel(automationRoutine(), workspace, names)
+      const prepare = { run: 'bash scripts/sample-audit.sh', agentWhen: 'never' as const }
+      await act(async () => { await edit(routine, { prepare }) })
+      await act(async () => { await edit(routine, { prepare: null }) })
+      expect(writes[0]).toMatchObject({ enabled: false, expectedRevision: 3, prepare, task: definition.task })
+      expect(writes[1]).toMatchObject({ enabled: true, expectedRevision: 3, task: definition.task })
+      expect(writes[1]).not.toHaveProperty('prepare')
+    } finally { fetchMock.mockRestore() }
+  })
+
+  it('leaves an enabled script routine on when editing just its prompt and workflow', async () => {
+    const prepare = { run: 'bash scripts/sample-audit.sh', pins: [] }
+    const definition = { id: 'a1', revision: 3, name: 'Sample audit', kind: 'schedule', enabled: true,
+      schedule: { type: 'daily', hour: 5 }, task: { prompt: 'Review the samples' }, prepare }
+    const writes: unknown[] = []
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const request = input instanceof Request ? input : new Request(new URL(String(input), 'http://cockpit.test'), init)
+      if (request.method === 'PUT') writes.push(await request.json())
+      return Response.json({ automation: definition })
+    })
+    try {
+      const { edit } = actions()
+      await act(async () => edit(routineFromReadModel(automationRoutine(), workspace, names), { prompt: 'Review the latest samples', workflow: 'triage' }))
+      expect(writes).toMatchObject([{ enabled: true, prepare: { run: prepare.run }, task: { workflow: 'triage', prompt: 'Review the latest samples' } }])
+      expect(writes[0]).not.toHaveProperty('prepare.pins')
+    } finally { fetchMock.mockRestore() }
+  })
 
   it('keeps every pause when a merge pauses several jobs from one render', async () => {
     const { setOn } = actions()
@@ -329,18 +380,57 @@ describe('sheet edits on the Classic editor’s draft', () => {
     expect(applyChange(draft, { prompt: 'q' })).toEqual({ ...draft, prompt: 'q' })
   })
 
-  it('changes only a job’s interval and prompt', () => {
+  it('changes a job’s interval, schedule and prompt; an interval drops the schedule', () => {
     const job = { id: 'j', name: 'j', prompt: 'p', everyMinutes: 60, enabled: true }
-    expect(applyJobChange(job, { when: { k: 'daily', at: '09:00' } })).toEqual(job)
-    expect(applyJobChange(job, { when: { k: 'every', minutes: 30 }, prompt: 'q' })).toEqual({ ...job, everyMinutes: 30, prompt: 'q' })
+    const scheduled = applyJobChange(job, { when: { k: 'schedule', schedules: [{ type: 'cron', expr: '0 9 L * *' }], timeZone: 'Asia/Tokyo' } })
+    expect(scheduled).toMatchObject({ schedules: [{ type: 'cron', expr: '0 9 L * *' }], timeZone: 'Asia/Tokyo' })
+    expect(scheduled.everyMinutes).toBeGreaterThanOrEqual(5)
+    expect(applyJobChange(scheduled, { when: { k: 'every', minutes: 30 }, prompt: 'q' })).toEqual({ ...job, everyMinutes: 30, prompt: 'q' })
   })
 
-  it('reads the picker’s value from the read model, and offers it only for one schedule or a job', () => {
+  it('stores the Builder’s list and zone on the draft, and unpins without one', () => {
+    const next = applyChange({ ...draft, timeZone: 'Asia/Tokyo' }, { when: { k: 'schedule', schedules: [{ type: 'daily', hour: 7, minute: 0 }, { type: 'cron', expr: '0 19 L * *' }] } })
+    expect(next).toMatchObject({ schedule: { type: 'daily', hour: 7, minute: 0 }, schedules: [{ type: 'daily', hour: 7, minute: 0 }, { type: 'cron', expr: '0 19 L * *' }] })
+    expect(next.timeZone).toBeUndefined()
+  })
+
+  it('reads the picker’s value from the read model, for any schedule list or a job', () => {
     const daily = routineFromReadModel(automationRoutine({ trigger: { kind: 'schedule', schedules: [{ type: 'daily', hour: 7, minute: 45 }], label: 'every day at 07:45' } }), workspace, names)
     expect(daily.whenValue).toEqual({ k: 'daily', at: '07:45' })
     expect(editableWhen(daily)).toBe(true)
     const twice = routineFromReadModel(automationRoutine({ trigger: { kind: 'schedule', schedules: [{ type: 'daily', hour: 7 }, { type: 'daily', hour: 19 }], label: 'twice a day' } }), workspace, names)
-    expect(editableWhen(twice)).toBe(false)
+    expect(twice.whenValue).toEqual({ k: 'schedule', schedules: [{ type: 'daily', hour: 7 }, { type: 'daily', hour: 19 }] })
+    expect(editableWhen(twice)).toBe(true)
     expect(editableWhen(routineFromReadModel(jobRoutine(), workspace, names))).toBe(true)
+  })
+})
+
+describe('useWorkspaceRoutines repaint', () => {
+  afterEach(() => {
+    cleanup()
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+  })
+
+  it('an unchanged re-read still repaints a slot that came due as "due now"', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(Date.parse('2026-12-11T12:00:00.000Z'))
+    const body = JSON.stringify({ routines: [jobRoutine({ enabled: true, nextRunAt: '2026-12-11T12:00:05.000Z' })] })
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => String(input).includes('/routines')
+      ? new Response(body, { headers: { 'content-type': 'application/json' } })
+      : new Response('{}', { status: 404, headers: { 'content-type': 'application/json' } })))
+    const client = createQueryClient()
+    const wrapper = ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client }, children)
+    const hook = renderHook(() => {
+      const { routines } = useWorkspaceRoutines({ ...workspace, connectedProjectIds: [] } as ManagerSummary)
+      return routines[0] ? scheduleLine(routines[0], new Date()) : null
+    }, { wrapper })
+    await act(() => vi.advanceTimersByTimeAsync(0))
+    expect(hook.result.current).toMatch(/· next /)
+    // The re-read answers the same data: only dataUpdatedAt moves, and that must repaint.
+    await act(() => vi.advanceTimersByTimeAsync(5_000 + ROUTINE_DUE_SETTLE_MS + 100))
+    expect(hook.result.current).toMatch(/· due now$/)
+    hook.unmount()
+    client.clear()
   })
 })

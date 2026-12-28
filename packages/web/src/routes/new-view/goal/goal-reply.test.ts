@@ -1,11 +1,15 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { QueryClientProvider } from '@tanstack/react-query'
+import { cleanup, renderHook } from '@testing-library/react'
+import { createElement, type ReactNode } from 'react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { ManagerMessage } from '@open-mercato/cezar-api-client'
 
-import { actionMessage, assistantMessage } from '@/routes/manager/manager-fixtures'
+import { createQueryClient } from '@/api/query-client'
+import { actionMessage, assistantMessage, managerFixture } from '@/routes/manager/manager-fixtures'
 
 import type { GoalTask } from './goal-data'
-import { decisionSuccessor, selectGoalDecisions, selectGoalMerges } from './goal-reply'
+import { decisionSuccessor, selectGoalDecisions, selectGoalMerges, useGoalDecisions } from './goal-reply'
 
 const task = (overrides: Partial<GoalTask> = {}): GoalTask => ({
   projectId: 'alpha', runId: 'run1', linkedAt: 't', title: 'Fix it', status: 'running', taskState: 'in_progress', workflow: 'quick-task',
@@ -19,6 +23,43 @@ const merge = (seq: number, number: number, at = `2026-11-30T10:0${seq}:00.000Z`
   actionMessage(seq, { at, action: { type: 'merge-pr', projectId: 'alpha', number, title: `PR ${number}`, method: 'squash' } })
 
 const tasks = [task({ prNumber: 12 }), task({ runId: 'run2' })]
+
+describe('useGoalDecisions review receipt transitions', () => {
+  const pending = ask(1, [{ pr: 12 }], { ask: { questions: [], preview: { kind: 'review', body: 'Synthetic summary' } } })
+  const posted = ask(1, [{ pr: 12 }], { askAnswer: 'Post selected', reviewPublishReceipt: {
+    status: 'posted', action: 'approve', prNumber: 12, commentCount: 0, attemptId: '00000000-0000-4000-8000-000000000012',
+    startedAt: '2026-11-30T10:01:00Z', reviewUrl: 'https://github.com/example/widgets/pull/12#pullrequestreview-1',
+  } })
+  const discarded = ask(1, [{ pr: 12 }], { askAnswer: "Don't post", reviewPublishReceipt: { status: 'discarded', prNumber: 12 } })
+  const next = ask(2, undefined)
+  const manager = managerFixture({ pendingActions: 0 })
+
+  beforeEach(() => vi.stubGlobal('fetch', vi.fn(() => new Promise<never>(() => {}))))
+  afterEach(() => { cleanup(); vi.unstubAllGlobals() })
+
+  function mountDecision(first: ManagerMessage) {
+    const client = createQueryClient()
+    const wrapper = ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client, children })
+    return renderHook(({ message }: { message: ManagerMessage }) =>
+      useGoalDecisions(manager, tasks, [message, next], 'card', 'g1'), { wrapper, initialProps: { message: first } })
+  }
+
+  it.each([['posted', posted], ['discarded', discarded]] as const)('holds an open review that becomes %s until advanced', (_status, receipt) => {
+    if (receipt.kind !== 'assistant') throw new Error('Expected an assistant review receipt')
+    const { result, rerender } = mountDecision(pending)
+    const ids = () => result.current.decisions.map((message) => message.id)
+    expect(ids()).toEqual([pending.id, next.id])
+    rerender({ message: receipt })
+    expect(ids()).toEqual([pending.id, next.id])
+    rerender({ message: { ...receipt, reviewPublishAdvanced: true } })
+    expect(ids()).toEqual([next.id])
+  })
+
+  it('leaves a review already posted on first load in the transcript', () => {
+    const { result } = mountDecision(posted)
+    expect(result.current.decisions.map((message) => message.id)).toEqual([next.id])
+  })
+})
 
 describe('selectGoalDecisions', () => {
   it('a blind publishing card is superseded by a later card with the drafts from the same task (#2616)', () => {
@@ -157,15 +198,13 @@ describe('selectGoalDecisions', () => {
     expect(selectGoalDecisions(tasks, [], [handoff(1, 'login'), handoff(2, 'search')], 'card', 'login').map((m) => m.id)).toEqual(['a1'])
   })
 
-  it('surfaces merge cards matched via action.goalId or checklist fixedIn.goalPr, and excludes ones homed to another goal', () => {
+  it('surfaces merge cards matched via action.goalId or one of its tasks’ PRs, and excludes ones homed to another goal', () => {
     const homed = actionMessage(1, { at: '2026-11-30T10:01:00.000Z', action: { type: 'merge-pr', projectId: 'alpha', number: 88, goalId: 'goal-a' } })
     const otherGoal = actionMessage(2, { at: '2026-11-30T10:02:00.000Z', action: { type: 'merge-pr', projectId: 'alpha', number: 12, goalId: 'goal-b' } })
-    const checklistMerge = actionMessage(3, { at: '2026-11-30T10:03:00.000Z', action: { type: 'merge-pr', projectId: 'alpha', number: 55 } })
-    const checklist = { mine: [{ id: 'i1', title: 'Checklist PR', done: false, fixedIn: { at: '2026-11-30T09:00:00.000Z', goalPr: { projectId: 'alpha', number: 55 } } }] }
-    expect(selectGoalDecisions(tasks, [], [homed, otherGoal, checklistMerge], 'card', 'goal-a', undefined, checklist).map((m) => m.id))
-      .toEqual(['a1', 'a3'])
-    expect(selectGoalMerges(tasks, [homed, otherGoal, checklistMerge], 'goal-a', checklist).map((m) => m.id))
-      .toEqual(['a1', 'a3'])
+    // A PR only a former checklist item named (never a task's) no longer reaches the goal.
+    const unlinked = actionMessage(3, { at: '2026-11-30T10:03:00.000Z', action: { type: 'merge-pr', projectId: 'alpha', number: 55 } })
+    expect(selectGoalDecisions(tasks, [], [homed, otherGoal, unlinked], 'card', 'goal-a').map((m) => m.id)).toEqual(['a1'])
+    expect(selectGoalMerges(tasks, [homed, otherGoal, unlinked], 'goal-a').map((m) => m.id)).toEqual(['a1'])
   })
 })
 

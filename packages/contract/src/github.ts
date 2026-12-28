@@ -233,6 +233,8 @@ export const githubRefStatusDataSchema = z.discriminatedUnion('available', [
      * also what it answers while it is still computing) is never listed.
      */
     conflicts: z.array(z.number()).optional(),
+    /** Open PRs whose mergeability GitHub is still computing (UNKNOWN); absent when none or unknown. */
+    mergeUnknown: z.array(z.number()).optional(),
     /** Open PRs GitHub reports clean and mergeable in a repository the viewer can write to. */
     mergeReady: z.record(z.number(), z.string()).optional(),
     recheckAfterMs: recheckAfterMsSchema,
@@ -455,8 +457,23 @@ export const githubPrMergeStateSchema = z.object({
   blockers: z.array(z.object({ code: z.string(), message: z.string() })),
   canMerge: z.boolean(),
   canOverride: z.boolean(),
+  /** The user's gh can push to the head branch: its own repo, or a fork maintainers may edit. Absent: unknown. */
+  pushable: z.boolean().optional(),
 });
 export type GithubPrMergeState = z.infer<typeof githubPrMergeStateSchema>;
+
+const githubPrPersonSchema = z.object({ login: z.string(), avatarUrl: z.string().optional() });
+/** Who a merge card shows: the PR's author, each reviewer's latest state, and its labels. */
+export const githubPrPeopleSchema = z.object({
+  author: githubPrPersonSchema,
+  reviewers: z.array(githubPrPersonSchema.extend({
+    /** A requested team; `login` is its name. */
+    team: z.literal(true).optional(),
+    state: z.enum(['approved', 'changes-requested', 'commented', 'waiting']),
+  })),
+  labels: z.array(z.object({ name: z.string(), color: z.string().optional() })),
+});
+export type GithubPrPeople = z.infer<typeof githubPrPeopleSchema>;
 
 /** `GET /api/v1/github/prs/:number/merge-state` — 200 either way; the reason is the degrade. */
 export const githubPrMergeStateResponseSchema = z.discriminatedUnion('available', [
@@ -467,15 +484,21 @@ export const githubPrMergeStateResponseSchema = z.discriminatedUnion('available'
     newCommits: z.number().int().nonnegative().optional(),
     /** With `?since=<sha>`: the branch was rebased or force-pushed, so a count would mislead. */
     rewritten: z.literal(true).optional(),
+    /** With `?people=1`. Absent when GitHub cannot say. */
+    people: githubPrPeopleSchema.optional(),
   }),
   z.object({ available: z.literal(false), reason: z.string() }),
 ]);
 
+/** A repeated flag keeps its first value, as the route always read `refresh`. */
+const firstQueryValueSchema = z.union([z.string(), z.array(z.string()).transform((value) => value[0])]).optional();
+
 /** `GET …/merge-state` query: `since` is the head a merge card pinned. */
 export const githubPrMergeStateQuerySchema = z.object({
-  // A repeated `refresh` keeps its first value, as the route always read it.
-  refresh: z.union([z.string(), z.array(z.string()).transform((value) => value[0])]).optional(),
+  refresh: firstQueryValueSchema,
   since: z.string().regex(/^[0-9a-f]{40}$/i).optional(),
+  /** `1` adds the author, reviewers and labels, for a merge card. */
+  people: firstQueryValueSchema,
 });
 export type GithubPrMergeStateResponse = z.infer<typeof githubPrMergeStateResponseSchema>;
 

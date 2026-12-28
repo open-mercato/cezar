@@ -4,15 +4,18 @@
  */
 import type { ManagerActionRequest, ManagerMessage } from '@open-mercato/cezar-api-client'
 
+import { needsYou, openFailure } from '../routines-model'
 import type { Routine, RoutineRun } from '../routines-source'
 
-export type GoalRoutineState = 'pending' | 'running' | 'queued' | 'paused' | 'inactive' | 'failed' | 'active'
+export type GoalRoutineState = 'pending' | 'running' | 'queued' | 'with-manager' | 'needs-you' | 'paused' | 'inactive' | 'failed' | 'active'
 export type GoalRoutinePrimary = 'approve' | 'resume' | 'run-again' | 'run-now' | null
 
 export const STATE_WORDS: Record<GoalRoutineState, string> = {
   pending: 'Waiting for your approval',
   running: 'Running now',
   queued: 'Queued',
+  'with-manager': 'With manager',
+  'needs-you': 'Needs you',
   paused: 'Paused',
   inactive: 'Workspace inactive',
   failed: 'Last run failed',
@@ -42,7 +45,12 @@ export function goalRoutineState(routine: StateInput, inactive = false): GoalRou
   if (!routine.on) return 'paused'
   const live = liveRun(routine)
   if (live) return live.state === 'queued' ? 'queued' : 'running'
-  return lastFinishedRun(routine)?.state === 'failed' ? 'failed' : 'active'
+  // An approved script-change pause is answered, as in the routine sheet (#3087).
+  if (openFailure(routine)) return 'failed'
+  const last = lastFinishedRun(routine)
+  // A parked task is its manager's until a card asks the user (#3090).
+  if (last?.state === 'waiting') return needsYou(last) ? 'needs-you' : 'with-manager'
+  return 'active'
 }
 
 /** The one visible button; Pause, Edit schedule, Remove and Open in Routines stay in the ⋯ menu. */
@@ -78,7 +86,24 @@ export function scheduleLine(routine: Pick<Routine, 'when' | 'nextRunAt' | 'pend
   if (routine.pending) return `${routine.when} · after approval`
   if (blockedByInactive(routine, inactive)) return `${routine.when} · not while the workspace is inactive`
   if (!routine.on) return `${routine.when} · not scheduled`
-  return routine.nextRunAt ? `${routine.when} · next ${shortTime(routine.nextRunAt, now)}` : routine.when
+  if (!routine.nextRunAt) return routine.when
+  if (nextRunDue(routine.nextRunAt, now)) return `${routine.when} · due now`
+  return `${routine.when} · next ${shortTime(routine.nextRunAt, now)}`
+}
+
+/** A slot that already came due is starting (or its refresh is on the way), never "next" in the past.
+ *  A malformed date is not due. */
+export function nextRunDue(nextRunAt: string, now: Date = new Date()): boolean {
+  const due = Date.parse(nextRunAt)
+  return Number.isFinite(due) && due <= now.getTime()
+}
+
+/** The routine sheet's status line: "Next run: Tue 14:00", "Next run: due now", or plain "On" for a malformed date. */
+export function nextRunStatus(nextRunAt: string, now: Date = new Date()): string {
+  if (nextRunDue(nextRunAt, now)) return 'Next run: due now'
+  const at = new Date(nextRunAt)
+  if (!Number.isFinite(at.getTime())) return 'On'
+  return `Next run: ${at.toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}`
 }
 
 /** A pending `add-job` card filed under this goal (#2761 gave the card its goal). */
@@ -100,6 +125,7 @@ export function goalRoutineStatus(routines: ReadonlyArray<StateInput>, proposals
   const states = routines.map((routine) => goalRoutineState(routine, inactive))
   if (states.includes('inactive')) return 'inactive'
   if (states.includes('failed')) return 'failed'
+  if (states.includes('needs-you')) return 'needs-you'
   if (states.length && states.every((state) => state === 'paused')) return 'paused'
   return states.length ? 'active' : null
 }

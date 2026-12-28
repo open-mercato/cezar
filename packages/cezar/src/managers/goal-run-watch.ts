@@ -13,7 +13,7 @@ export interface GoalRunWatchDeps {
   debounceMs?: number;
 }
 
-/** What a goal reads from a run: its task state (counts, dots) and its landing (checklist auto-tick). */
+/** What a goal reads from a run: its task state (counts, dots) and its landing (branch state). */
 function runGoalKey(run: RunRecord): string {
   return JSON.stringify([
     deriveTaskState(run), taskWorkLandedAt(run), run.prEnded, run.finishedAt,
@@ -27,7 +27,7 @@ function runGoalKey(run: RunRecord): string {
 
 function linksRun(goal: Goal, projectId: string, runId: string): boolean {
   const same = (ref: { projectId: string; runId: string }) => ref.projectId === projectId && ref.runId === runId;
-  return goal.taskRefs.some(same) || (goal.checklist?.mine?.some((item) => item.task !== undefined && same(item.task)) ?? false);
+  return goal.taskRefs.some(same);
 }
 
 function linksAutomation(goal: Goal, projectId: string, automationId: string | undefined): boolean {
@@ -36,8 +36,8 @@ function linksAutomation(goal: Goal, projectId: string, automationId: string | u
 }
 
 /**
- * A goal-linked run settled, landed or saw its PR end: checklist items tick at read time
- * (`withLandedChecklist`), so nothing wrote the goal. Re-announce it over `goal-change`, only when
+ * A goal-linked run settled, landed or saw its PR end: branch state is derived at read time,
+ * so nothing wrote the goal. Re-announce it over `goal-change`, only when
  * what the goal reads changed, and once per workspace per burst.
  */
 export function createGoalRunWatch(deps: GoalRunWatchDeps) {

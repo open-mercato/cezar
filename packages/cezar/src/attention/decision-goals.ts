@@ -50,10 +50,6 @@ export function attentionDecisionGoals(
       }
       const matched = goalsOf(managerId).filter((goal) => {
         if (!enabled(goal)) return false;
-        if (goal.checklist?.mine?.some((item) =>
-          item.fixedIn?.goalPr?.projectId === action.projectId && item.fixedIn.goalPr.number === action.number)) {
-          return true;
-        }
         return goalRunRefs(goal).some(({ projectId, runId }) => {
           const run = runs.get(`${projectId}/${runId}`);
           return run && action.projectId === projectId && action.number === goalTaskPr(run, prContext?.get(projectId))?.number;

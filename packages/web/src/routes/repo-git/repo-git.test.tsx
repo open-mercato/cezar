@@ -588,6 +588,21 @@ describe('the repo view Branches segment', () => {
     expect(sent.some((r) => r.path.startsWith('/api/v1/github'))).toBe(false)
   })
 
+  it('a signed-in GitLab project lists merge requests with their GitLab references', async () => {
+    const url = 'https://gitlab.example.com/acme/demo/-/merge_requests/7'
+    stubFetch({
+      'GET /api/v1/health': () => jsonResponse({ ...HEALTH, forge: { kind: 'gitlab', available: true } }),
+      'GET /api/v1/github?limit=20': () => jsonResponse({
+        ...GITHUB, prs: [{ ...GITHUB.prs[0]!, checks: null, url }],
+      }),
+    })
+    renderAt('/git/branches')
+    await screen.findByRole('heading', { name: 'Open merge requests' })
+    const link = await screen.findByRole('link', { name: /!7.*Improve everything/ })
+    expect(link.getAttribute('href')).toBe(url)
+    expect(document.querySelector('[data-slot="pr-checks"]')).toBeNull()
+  })
+
   // #1410: health describes the boot folder. A cloned GitHub project served from a non-repo boot
   // (health `forge: null`) must still list its PRs — the gate is the PROJECT's registry entry.
   it('a non-boot GitHub project lists its PRs even when the boot folder has no forge', async () => {

@@ -83,6 +83,7 @@ const NOT_SOURCE_READERS = new Set([
   'packages/cezar/src/workflows/lifecycle-settlement.test.ts',
   'packages/cezar/src/workflows/opencode-v2-failure.test.ts',
   'packages/cezar/src/workflows/recover-session-failure.test.ts',
+  'packages/cezar/src/workflows/quiet-waits.test.ts',
   // JSON data in `src`, `skills/`, `test-vectors/`, `docs/`, root scripts, workflows, desktop
   // assets, `index.html`: none of it is graph source.
   'packages/cezar/src/impact/publish.test.ts',

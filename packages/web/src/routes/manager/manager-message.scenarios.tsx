@@ -50,10 +50,44 @@ const MESSAGES: Record<string, ManagerMessage> = {
     taskReport: { projectId: PROJECT, runId: 'run-cache', state: 'needs-you', title: 'Choose a cache for the gadget API', goal: { id: 'goal-gadget', title: 'Faster gadget API' } },
     text: `[[task:${PROJECT}/run-cache]] needs your answer on which cache to use.`,
   }),
+  taskWaitQuiet: assistant('report-wait', {
+    turn: 'watch',
+    taskReport: { projectId: PROJECT, runId: 'run-cache', state: 'needs-you', title: 'Choose a cache for the gadget API' },
+    text: `[[task:${PROJECT}/run-cache]]\n\n**Waiting: its turn ended without a question for you.**\n\nI'll wait until the sync task pushes, then compare both caches.`,
+  }),
+  taskQuestion: assistant('report-question', {
+    turn: 'watch', important: true, headline: 'Choose a cache for the gadget API: needs you (Which cache should the gadget API use?)',
+    taskReport: { projectId: PROJECT, runId: 'run-cache', state: 'needs-you', title: 'Choose a cache for the gadget API' },
+    text: `[[task:${PROJECT}/run-cache]]\n\n**Needs you: Which cache should the gadget API use?**`,
+    ask: {
+      about: [{ task: `${PROJECT}/run-cache`, ask: 'cache-choice' }],
+      questions: [{ header: 'Cache', question: 'Which cache should the gadget API use?', options: [{ label: 'In-memory LRU', description: 'Per process, no new service.' }, { label: 'Redis', description: 'Shared across instances.' }] }],
+    },
+  }),
   taskReportLong: assistant('report-long', {
     turn: 'watch',
     taskReport: { projectId: PROJECT, runId: 'run-sync', state: 'done' },
     text: [`[[task:${PROJECT}/run-sync]]`, '', ...Array.from({ length: 14 }, (_, i) => `- Step ${i + 1}: adjusted the widget sync client and its tests for case ${i + 1}.`)].join('\n'),
+  }),
+  taskNotify: assistant('task-notify:sync', {
+    turn: 'watch',
+    taskNotify: { projectId: PROJECT, runId: 'run-sync', kind: 'ready-for-merge', pr: 4821, head: 'a1b2c3d4' },
+    text: `[[task:${PROJECT}/run-sync]]\n\n**Ready for merge: [[pr:${PROJECT}/4821]] at head a1b2c3d4** (still running)`,
+  }),
+  taskNotifyGoal: assistant('task-notify:cache', {
+    turn: 'watch', important: true, headline: 'Choose a cache for the gadget API: needs a decision',
+    taskNotify: { projectId: PROJECT, runId: 'run-cache', kind: 'needs-decision', goal: { id: 'goal-gadget', title: 'Faster gadget API' } },
+    text: '"Choose a cache for the gadget API" needs a decision: the update is in the goal chat "Faster gadget API".',
+  }),
+  prWatch: assistant('pr-watch:green', {
+    turn: 'watch',
+    prWatch: { projectId: PROJECT, watchId: 'w1', pr: 4822, conditions: ['ci-green', 'mergeable'], head: 'c0ffee00c0ffee00' },
+    text: `[[pr:${PROJECT}/4822]]\n\n**CI green, Mergeable** at head c0ffee00c0ff`,
+  }),
+  prWatchEnded: assistant('pr-watch:merged', {
+    turn: 'watch',
+    prWatch: { projectId: PROJECT, watchId: 'w2', pr: 4823, conditions: ['merged-or-closed'], head: 'facade00facade00', ended: 'merged' },
+    text: `[[pr:${PROJECT}/4823]]\n\n**Merged or closed** at head facade00faca (merged: the watch ended)`,
   }),
   question: assistant('question', {
     text: 'Before I start the cache task I need one decision.',
@@ -75,7 +109,25 @@ const MESSAGES: Record<string, ManagerMessage> = {
   thinking: assistant('thinking', { streaming: true, text: '' }),
   user: { id: 'user', seq: 1, at: AT, kind: 'user', text: `How is the release going? Anything blocking [[pr:${PROJECT}/4821]]?` },
   notice: { id: 'notice', seq: 1, at: AT, kind: 'notice', text: 'Watching widget every 15 minutes' },
+  // Goal opening variant B: the request where it was said, then the summary in its fixed shape.
+  openingRequest: { id: 'opening-request', seq: 1, at: AT, kind: 'user', text: 'Can we email team leads every Monday with last week’s merged PRs and anything still blocked? Keep it to one screen.', via: 'the workspace chat' },
+  openingSummary: assistant('opening-brief:design', {
+    text: [
+      '**Goal:** Team leads get a short Monday email with last week’s merged PRs and open blockers.',
+      '**Plan**\n1. Collect merged PRs and open blockers per team\n2. Draft the email template\n3. Send you a test digest',
+      '**I’ll ask you to**\n- Approve the test email before it goes out',
+      '**Done when**\n- Leads receive it every Monday at 08:00',
+      'Started “Collect weekly PR and blocker data”. I’ll report back here when it settles, or sooner if a decision comes up.',
+    ].join('\n\n'),
+  }),
 }
+
+const opening = () => (
+  <div className="flex max-w-3xl flex-col gap-5">
+    <ManagerMessageRow message={MESSAGES.openingRequest!} origin={ORIGIN} onDecide={async () => {}} />
+    <ManagerMessageRow message={MESSAGES.openingSummary!} origin={ORIGIN} onDecide={async () => {}} />
+  </div>
+)
 
 const row = (key: keyof typeof MESSAGES, retry = false) => (
   <div className="max-w-3xl">
@@ -98,12 +150,19 @@ export default defineScenarios({
     { id: 'status-cards', label: 'Reply with task status cards', group: 'Task cards', seed, render: () => row('status') },
     { id: 'task-report', label: 'Task update: ready for review', group: 'Task cards', seed, render: () => row('taskReport') },
     { id: 'task-report-goal', label: 'Task update filed in a goal', group: 'Task cards', seed, render: () => row('taskReportGoal') },
+    { id: 'task-wait-quiet', label: 'Task waiting on its manager, quiet', group: 'Task cards', seed, render: () => row('taskWaitQuiet') },
+    { id: 'task-question', label: 'Task question, answerable here', group: 'Task cards', seed, render: () => row('taskQuestion') },
     { id: 'task-report-long', label: 'Long task update, clamped', group: 'Task cards', seed, render: () => row('taskReportLong') },
+    { id: 'task-notify', label: 'Task notify while running', group: 'Task cards', seed, render: () => row('taskNotify') },
+    { id: 'task-notify-goal', label: 'Task notify pointing to a goal', group: 'Task cards', seed, render: () => row('taskNotifyGoal') },
+    { id: 'pr-watch', label: 'PR watch: CI green and mergeable', group: 'Task cards', seed, render: () => row('prWatch') },
+    { id: 'pr-watch-ended', label: 'PR watch ended on merge', group: 'Task cards', seed, render: () => row('prWatchEnded') },
     { id: 'watch-important', label: 'Important watch check', group: 'Task cards', seed, render: () => row('watch') },
     { id: 'question', label: 'Question card', group: 'Questions', seed, render: () => row('question') },
     { id: 'answered', label: 'Answered question', group: 'Questions', seed, render: () => row('answered') },
     { id: 'user', label: 'Your message', group: 'Conversation', seed, render: () => row('user') },
     { id: 'notice', label: 'Notice line', group: 'Conversation', seed, render: () => row('notice') },
+    { id: 'goal-opening', label: 'New goal: request and opening summary', group: 'Conversation', seed, render: opening },
     { id: 'thinking', label: 'Thinking…', group: 'Conversation', seed, render: () => row('thinking') },
     { id: 'check-failed', label: 'Watch check failed', group: 'Errors', seed, render: () => row('checkFailed') },
     { id: 'chat-error', label: 'Reply failed, try again', group: 'Errors', seed, render: () => row('chatError', true) },

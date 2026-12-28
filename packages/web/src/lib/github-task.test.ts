@@ -192,6 +192,35 @@ describe('applyItemTokens', () => {
   })
 })
 
+describe('GitLab items', () => {
+  const mr = item({ kind: 'pr', number: 28, url: 'https://gitlab.example.com/shop/widget/-/merge_requests/28' })
+  const issue = item({ number: 42, url: 'https://gitlab.example.com/shop/widget/-/issues/42' })
+
+  it('the hand-off names GitLab and a merge request by `!N`', () => {
+    expect(githubTaskRef(mr)).toBe(
+      'Address GitLab merge request !28: Login form drops session on refresh\n\n' +
+        'https://gitlab.example.com/shop/widget/-/merge_requests/28',
+    )
+    expect(githubTaskRef(issue)).toContain('Fix GitLab issue #42:')
+  })
+
+  it('the run still learns its change and issue numbers, from the URL', () => {
+    expect(extractTaskRefs(githubTaskRef(mr), 'gitlab').prNumber).toBe(28)
+    expect(extractTaskRefs(githubTaskRef(issue), 'gitlab').issueNumber).toBe(42)
+  })
+
+  it('{{number}} becomes `!N` for a merge request', () => {
+    expect(applyItemTokens('rebase {{number}}', mr)).toBe('rebase !28')
+    expect(applyItemTokens('fix {{number}}', issue)).toBe('fix #42')
+  })
+
+  it('mentionsItem knows merge-request wording', () => {
+    expect(mentionsItem('rebase MR !28', mr)).toBe(true)
+    expect(mentionsItem('rebase merge request 28', mr)).toBe(true)
+    expect(mentionsItem('port issue #42', issue)).toBe(true)
+  })
+})
+
 describe('composeGithubTask', () => {
   it('prepends the ref block when the prompt does not carry the reference', () => {
     expect(composeGithubTask(item(), [], 'Port this one to develop and close original PR')).toBe(

@@ -18,6 +18,7 @@ import { Link, useActiveProjectId, useNavigate } from '@/lib/project-router'
 import { useInNewViewShell } from '@/routes/new-view/new-view-shell'
 import { isNewViewPathname, newViewTaskPath, runWorkflowChipTarget } from '@/routes/new-view/paths'
 import { storedView } from '@/routes/new-view/view-preference'
+import { TOOL_BAND } from '@/routes/new-view/layout-bands'
 
 import {
   useConfig,
@@ -25,6 +26,7 @@ import {
   useWorkspaceUiState,
   usePatchRun,
   useProjectRepoBase,
+  useProjects,
   useReferenceProjectId,
   useRuns,
 } from '@/api/queries'
@@ -80,6 +82,10 @@ import {
 } from './run-actions'
 import { GitActions } from '../task-git/git-toolbar'
 import { useRunGitStep } from '../task-git/run-git-step'
+import { useHeaderGitSlot } from '../task-git/header-git-slot'
+import { useRunHeaderChrome } from './run-header-chrome'
+import { RunUsage } from './run-usage'
+import { TaskDetailsCard } from './task-details-card'
 import { ImpactChip } from '../task-assets/impact-chip'
 import { RunConfirmDialog } from './run-confirm-dialog'
 import { TaskWorktreeRemovalDialog } from './task-worktree-removal'
@@ -125,6 +131,13 @@ interface RunHeaderProps {
   headerActions?: ReactNode
   /** Span the whole window, like the workspace columns under it, instead of the reading measure. */
   wide?: boolean
+  /** The new view's chat-first task page (spec 2026-12-11-chat-first-task-view): the title row
+   *  alone, with the branch — no status word, meta line, tags, Subtasks or tab row. */
+  simple?: boolean
+  /** The goal view's open branch (item-879fef): one compact row under the goal's header — `start`
+   *  (its tools), then `lead` (the terminal toggle), Open in… and `end` (the branch ⋯, close). Its git
+   *  steps live on the branch list's rows (item-5a5a86). No title, crumb or status lines. */
+  strip?: { start?: ReactNode; lead?: ReactNode; end?: ReactNode }
 }
 
 // Every prop must participate: adding one without a comparator is a compile error.
@@ -135,6 +148,8 @@ const headerPropComparators = {
   tabs: (before, after) => before.tabs === after.tabs,
   headerActions: (before, after) => before.headerActions === after.headerActions,
   wide: (before, after) => before.wide === after.wide,
+  simple: (before, after) => before.simple === after.simple,
+  strip: (before, after) => before.strip === after.strip,
   planTally: (before, after) => before.planTally?.done === after.planTally?.done &&
     before.planTally?.total === after.planTally?.total,
 } satisfies Record<keyof RunHeaderProps, (before: RunHeaderProps, after: RunHeaderProps) => boolean>
@@ -152,9 +167,12 @@ function RunHeaderView({
   tabs,
   headerActions,
   wide = false,
+  simple = false,
+  strip,
 }: RunHeaderProps) {
   const attention = headerAttention(run)
   const budget = budgetStop(run)
+  const chrome = useRunHeaderChrome()
   const actions = useRunActions(run, { onMarkedUnread })
   // The ⋯ menu's Rename… opens the title's own editor.
   const beginRename = useRef<() => void>(() => {})
@@ -169,6 +187,8 @@ function RunHeaderView({
         run.status === 'queued' ? queuePositions(runs).get(run.id) : undefined,
       [run.id, run.status],
     ),
+    // The whole list is megabytes in a long-lived project: only a queued run needs it.
+    run.status === 'queued',
   ).data
   const health = useHealth()
   const refs = useRunReferences(run)
@@ -192,30 +212,56 @@ function RunHeaderView({
     <ReferenceStatusProvider projectId={refs.projectId} requests={refs.requests}>
       <header
         data-slot="run-header"
-        className="relative z-20 border-b border-border bg-background/95 px-3 pt-2 backdrop-blur md:sticky md:top-0 md:px-6 md:pt-3"
+        data-tauri-drag-region={simple ? '' : undefined}
+        data-strip={strip ? '' : undefined}
+        className={strip
+          ? cn('relative z-20 flex shrink-0 items-center gap-2 border-b border-border bg-background px-3', TOOL_BAND)
+          : simple
+          ? 'relative z-20 border-b border-border bg-background/95 px-3 py-3 backdrop-blur md:sticky md:top-0 md:px-6 md:py-4'
+          : 'relative z-20 border-b border-border bg-background/95 px-3 pt-2 backdrop-blur md:sticky md:top-0 md:px-6 md:pt-3'}
       >
-        <div className={cn('mx-auto w-full', !wide && 'max-w-[var(--measure)]')}>
+        {strip ? (
+          <>
+            {/* No title: the branch list's highlighted row names the open branch (item-879fef). The tools
+                give way (scroll) on a narrow pane; the right end, Close included, never does (item-5a5a86). */}
+            <span data-slot="strip-tools" className="flex min-w-0 flex-1 items-center overflow-x-auto [scrollbar-width:none]">{strip.start}</span>
+            <span data-slot="strip-end" className="flex shrink-0 items-center gap-1">
+              {strip.lead}
+              <HeaderActions run={run} actions={actions} newView={newView} changesShowing={tab === 'changes'} menu={false} openInOnly onRename={() => beginRename.current()} onTags={() => setTagsOpen(true)} />
+              {strip.end}
+            </span>
+            {tagsOpen ? <span className="text-xs text-muted-foreground"><RunTagsEditor run={run} open onOpenChange={setTagsOpen} /></span> : null}
+          </>
+        ) : <div className={cn('mx-auto w-full', !wide && 'max-w-[var(--measure)]')}>
           <ManagerBackLink runId={run.id} />
           {/* `min-h-[30px]` is a `size="sm"` button's height: the row keeps it whether or not an
               action is on offer, so the header — and the work under it — never jumps. */}
           <div data-slot="run-title-row" className="flex min-h-[30px] min-w-0 items-center gap-2.5">
-            <StatusDot
+            {/* The new-view goal task drops the dot: the goal crumb leads the header instead. */}
+            {simple && chrome?.lead ? null : <StatusDot
               tone={attention.tone}
               pulse={attention.pulse}
               role="img"
               aria-label={attention.label}
               data-slot="run-status-dot"
-            />
-            <span data-slot="run-identity" className="flex min-w-0 flex-1 items-center gap-2.5">
-              <EditableTitle run={run} beginRename={beginRename} />
+            />}
+            {/* New-view goal task: the goal crumb sits on a small line above the title (one column). */}
+            <span data-slot="run-identity-column" className="flex min-w-0 flex-1 flex-col">
+            {simple && chrome?.lead ? chrome.lead : null}
+            <span data-slot="run-identity" className="flex min-w-0 items-center gap-2.5">
+              <EditableTitle run={run} beginRename={beginRename} details={simple} />
               {/* The status word, open states only (Proposal 7). On phones it leads line 2. */}
-              {statusLabel ? <StatusChip label={statusLabel} className="max-md:hidden" /> : null}
+              {statusLabel && !simple ? <StatusChip label={statusLabel} className="max-md:hidden" /> : null}
               {/* A closed task keeps a word too — quiet text, not a pill (calm when done). */}
-              {quietWord ? <QuietStatusWord word={quietWord} title={idleClosedDetail(run)} className="max-md:hidden" /> : null}
+              {quietWord && !simple ? <QuietStatusWord word={quietWord} title={idleClosedDetail(run)} className="max-md:hidden" /> : null}
+              {simple && run.branch && !chrome?.lead ? <span className="min-w-0 shrink text-xs text-muted-foreground"><CopyBranchChip branch={run.branch} /></span> : null}
+              {/* No "+ Tag" in the simple header: the ⋯ menu's Tags… mounts the picker for as long as it is open. */}
+              {simple && tagsOpen ? <span className="text-xs text-muted-foreground"><RunTagsEditor run={run} open onOpenChange={setTagsOpen} /></span> : null}
               {/* In the title row so a folded header still shows it (main had it here). */}
               <ImpactChip run={run} />
               {/* A folded desktop header hides the meta line that holds the tag editor: keep the tags in sight. */}
               {collapsed ? <RunTagChips tags={run.tags} max={3} className="max-md:hidden shrink-0" /> : null}
+            </span>
             </span>
             <span className="ml-auto flex shrink-0 items-center gap-2">
               <HeaderActions run={run} actions={actions} newView={newView} changesShowing={tab === 'changes'} onRename={() => beginRename.current()} onTags={() => {
@@ -240,6 +286,7 @@ function RunHeaderView({
                 </IconTooltip>
               ) : null}
               {!newView ? headerActions : null}
+              {simple && chrome?.trail ? chrome.trail : null}
               {/* On a Classic phone the chevron reveals the rest of the metadata (#765). */}
               {!newView ? (
                 <Button
@@ -260,7 +307,7 @@ function RunHeaderView({
 
           {/* `md:hidden` rather than unmounting: the phone line is unaffected, and the folded rows
               leave the desktop accessibility tree instead of lingering as invisible chips. */}
-          <div id={detailsId} data-slot="run-header-details" className={collapsed ? 'md:hidden' : undefined}>
+          {simple ? null : <div id={detailsId} data-slot="run-header-details" className={collapsed ? 'md:hidden' : undefined}>
             <MetaRow
               run={run}
               references={refs.references}
@@ -276,16 +323,16 @@ function RunHeaderView({
               automationsAvailable={health.data?.capabilities?.automations === true}
               tags={<RunTagsEditor run={run} open={tagsOpen} onOpenChange={setTagsOpen} />}
             />
-          </div>
+          </div>}
           {/* Status, not metadata: "this run wakes itself up at 14:20" belongs with the chip. */}
           <MonitoringSchedule run={run} />
           {/* Who ordered this task, and what it dispatched, are what the run IS doing right now. */}
           <DispatchParentLine run={run} />
-          <DispatchChildrenLine run={run} />
+          {simple ? null : <DispatchChildrenLine run={run} />}
 
-          <div data-slot="run-tabs" className="mt-1.5 flex items-end gap-1 md:mt-2.5">
+          {simple ? null : <div data-slot="run-tabs" className="mt-1.5 flex items-end gap-1 md:mt-2.5">
             {tabs ?? <FallbackTabs run={run} tab={tab} notesTab={!newView} terminalAvailable={health.data?.capabilities?.terminal === true} />}
-          </div>
+          </div>}
 
           {/* The rail earns its row only when it has more to say than "k of n done" (line 2). */}
           {!newView && railWanted(run.steps) ? (
@@ -293,7 +340,7 @@ function RunHeaderView({
               <WorkflowSteps runId={run.id} steps={run.steps} closedAs={runClosure(run)} />
             </div>
           ) : null}
-        </div>
+        </div>}
 
         <RunConfirmDialog
           run={run}
@@ -409,16 +456,23 @@ function HeaderActions({
   changesShowing,
   onRename,
   onTags,
+  menu = true,
+  openInOnly = false,
 }: {
   run: ApiRun
   actions: RunActions
   newView: boolean
   changesShowing: boolean
+  /** The ⋯ menu; off in the goal view's branch strip. */
+  menu?: boolean
+  /** The branch strip: Open in… alone; the git steps sit on the branch list's rows (item-5a5a86). */
+  openInOnly?: boolean
   onRename: () => void
   /** Opens the header's tag picker (spec 2026-11-23-task-tags § 7.3). */
   onTags: () => void
 }) {
   const git = useRunGitStep(run)
+  const chromeMenu = useRunHeaderChrome()?.menu
   const canTerminal = useCanOpenTerminal(run)
   const { choices, canResumeHere, open: openIn } = useRunOpenChoices(run, canTerminal)
   const terminalAvailable = useHealth().data?.capabilities?.terminal === true
@@ -488,8 +542,12 @@ function HeaderActions({
     'remove-worktree': actions.removeWorktree.isPending,
   }
 
-  const primary = primaryRunAction(run, { git: git.action, ...(prUrl ? { prUrl } : {}), changesShowing })
-  const secondary = secondaryRunAction(run, primary, git.action)
+  // A surface that paints the git step itself (the new view's header button) takes it out of the
+  // primary/secondary pair; unset, the header is unchanged.
+  const GitSlot = useHeaderGitSlot()
+  const headerGit = GitSlot ? null : git.action
+  const primary = primaryRunAction(run, { git: headerGit, ...(prUrl ? { prUrl } : {}), changesShowing })
+  const secondary = secondaryRunAction(run, primary, headerGit)
   // The composer when a Chat column shows one; else bring the chat up (the workspace) or go there.
   const toComposer = (fromMenu = false) => {
     const bridge = taskWorkspaceFor(run.id)
@@ -544,10 +602,14 @@ function HeaderActions({
   return (
     <>
       {/* Desktop only: a phone's line 1 is the title and the ⋯, which carries all of this. */}
+      {/* The new view stops from the chat composer's Stop, so the header has none; and it answers a
+          question in the chat, so no Answer either (item-21aa1d). */}
       <span data-slot="run-primary-actions" className="hidden items-center gap-2 md:flex">
+        {openInOnly ? null : <>
+        {GitSlot ? <GitSlot run={run} git={git} /> : null}
         {primary?.kind === 'git' ? (
           <GitActions action={primary.action} pending={git.pending} variant="primary" onAction={git.onAction} />
-        ) : primary && (!newView || primary.kind !== 'open-pr') ? (
+        ) : primary && (!newView || (primary.kind !== 'open-pr' && primary.kind !== 'stop' && primary.kind !== 'answer')) ? (
           <Button
             size="sm"
             variant={primary.kind === 'stop' ? 'outline' : 'primary'}
@@ -562,7 +624,7 @@ function HeaderActions({
         ) : null}
         {secondary?.kind === 'git' ? (
           <GitActions action={secondary.action} pending={git.pending} onAction={git.onAction} />
-        ) : secondary && (!newView || secondary.kind !== 'continue') ? (
+        ) : secondary && (!newView || (secondary.kind !== 'continue' && secondary.kind !== 'stop')) ? (
           <Button
             size="sm"
             variant="outline"
@@ -574,9 +636,11 @@ function HeaderActions({
             {secondary.kind === 'stop' ? 'Stop' : 'Continue'}
           </Button>
         ) : null}
+        </>}
         <OpenInMenuForRun run={run} choices={choices} canResume={canResumeHere} onPick={openIn} onResume={() => actions.terminal.mutate()} />
       </span>
-      <DropdownMenu>
+      {/* The goal view's branch strip has no ⋯: the branch list's row menu acts on the task (item-879fef). */}
+      {menu ? <DropdownMenu>
         <IconTooltip label="More actions">
           <DropdownMenuTrigger asChild>
             <Button variant="ghost" size="icon-sm" aria-label="More actions" data-slot="run-menu-trigger">
@@ -587,7 +651,8 @@ function HeaderActions({
         <DropdownMenuContent
           align="end"
           data-slot="run-actions-menu"
-          className="min-w-56"
+          // Classic keeps its content-sized menu; the new view's fixed width lets prose details wrap.
+          className={newView ? 'w-72 max-w-[calc(100vw-2rem)]' : 'min-w-56'}
           onCloseAutoFocus={(event) => {
             if (!focusElsewhere.current) return
             focusElsewhere.current = false
@@ -602,14 +667,21 @@ function HeaderActions({
                 <MenuCommand
                   key={command.id}
                   command={command}
+                  wrapDetail={newView}
                   pending={pending[command.id] === true}
                   shortcut={shortcutOf(command, bindings)}
                 />
               ))}
             </Fragment>
           ))}
+          {chromeMenu ? (
+            <>
+              <DropdownMenuSeparator />
+              {chromeMenu}
+            </>
+          ) : null}
         </DropdownMenuContent>
-      </DropdownMenu>
+      </DropdownMenu> : null}
       {git.dialogs}
     </>
   )
@@ -624,11 +696,11 @@ function shortcutOf(command: TaskCommand, bindings: ReadonlyMap<string, string>)
 /** One palette command as a menu row — its label, its icon (filled when the toggle is ON), its
  *  shortcut, and a second line: why a greyed row is unavailable (a `title` never shows on a
  *  disabled item), else the command's own detail. Git steps keep `data-action`. */
-function MenuCommand({ command, pending, shortcut }: { command: TaskCommand; pending: boolean; shortcut: string | undefined }) {
+function MenuCommand({ command, pending, shortcut, wrapDetail = false }: { command: TaskCommand; pending: boolean; shortcut: string | undefined; wrapDetail?: boolean }) {
   const blocked = command.unavailable !== undefined
   const detail = command.unavailable ?? (command.detail ? (
-    // `title` reveals a command the menu's width truncates.
-    <span className={cn('block truncate', command.detail.mono && 'font-mono')} title={command.detail.text}>
+    // A command line truncates (its `title` shows it whole); prose wraps in the new view's fixed-width menu.
+    <span className={cn('block', command.detail.mono || !wrapDetail ? 'truncate' : 'text-pretty', command.detail.mono && 'font-mono')} title={command.detail.text}>
       {command.detail.text}
     </span>
   ) : undefined)
@@ -751,7 +823,7 @@ function FallbackTabs({ run, tab, notesTab, terminalAvailable }: { run: ApiRun; 
  * (the server stores it as both `title` and `titleSummary`), Escape abandons the draft.
  * The rename machine itself is shared with the Tasks table (`components/editable-title.tsx`).
  */
-function EditableTitle({ run, beginRename }: { run: ApiRun; beginRename: RefObject<() => void> }) {
+function EditableTitle({ run, beginRename, details = false }: { run: ApiRun; beginRename: RefObject<() => void>; details?: boolean }) {
   const patch = usePatchRun(run.id)
   const title = runTitle(run)
   const draft = useDraft(run.id, 'title')
@@ -786,6 +858,9 @@ function EditableTitle({ run, beginRename }: { run: ApiRun; beginRename: RefObje
   if (editor.editing) {
     return <TitleEditInput editor={drafted} className="flex-1 text-lead font-semibold" />
   }
+
+  // New-view goal task: the title opens the task's details (branch, project, rename, usage).
+  if (details) return <TaskDetailsCard run={run} title={title} onRename={editor.begin} />
 
   return (
     <span className="group flex min-w-0 items-center gap-1">
@@ -1146,8 +1221,8 @@ function prChipNodes(run: ApiRun, references: ReturnType<typeof taskReferences>)
  * or pruned) still gets its link, labelled by its id.
  */
 function DispatchParentLine({ run }: { run: ApiRun }) {
-  const runs = useRuns()
   const parentRunId = run.dispatch?.parentRunId
+  const runs = useRuns(undefined, parentRunId !== undefined)
   if (parentRunId === undefined) return null
   const parent = (runs.data ?? []).find((candidate) => candidate.id === parentRunId)
   const attention = parent ? deriveAttention(parent) : null

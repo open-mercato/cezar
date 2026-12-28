@@ -1,4 +1,4 @@
-import { githubReviewPrRef, parseQuestionKey, type AttentionItem, type GoalSummary } from '@open-mercato/cezar-api-client'
+import { githubReviewPrRef, parseQuestionKey, questionKey, type AttentionItem, type GoalSummary } from '@open-mercato/cezar-api-client'
 import { useMemo } from 'react'
 
 import { useAttention } from '@/api/attention'
@@ -12,6 +12,7 @@ export type GoalAction = {
   href: string
   /** A goal chat card: opening it unfolds a folded phone card (item-f45f3b). */
   decisionId?: string
+  questionKey?: string
 }
 
 const runKey = (projectId: string, runId: string) => JSON.stringify([projectId, runId])
@@ -26,11 +27,14 @@ export function goalActions(
   const { tasks, decisions, pullRequests } = goal.attention
   const linked = new Map(tasks.map((task) => [runKey(task.projectId, task.runId), task]))
   const actions = new Map<string, GoalAction>()
-  const addDecision = (messageId: string, kind: 'question' | 'approval', title: string) => {
+  const addDecision = (messageId: string, kind: 'question' | 'approval', title: string, key?: string) => {
     const href = goalDecisionPath(workspaceId, goal.id, messageId)
-    actions.set(href, { kind, title, href, decisionId: messageId })
+    actions.set(href, { kind, title, href, decisionId: messageId, ...(key ? { questionKey: key } : {}) })
   }
-  for (const decision of decisions) addDecision(decision.messageId, decision.kind, decision.title)
+  for (const decision of decisions) {
+    const key = decision.kind === 'question' ? questionKey({ kind: 'manager', managerId: workspaceId, messageId: decision.messageId, goalId: goal.id }) : undefined
+    addDecision(decision.messageId, decision.kind, decision.title, key)
+  }
   for (const item of items) {
     if (item.settled) continue
     if (item.projectId && item.runId) {
@@ -42,7 +46,7 @@ export function goalActions(
         if (source?.kind === 'task' && source.projectId === item.projectId && source.runId === item.runId &&
             (task.routineQuestionId === undefined || source.requestId === task.routineQuestionId)) {
           const questionHref = href + (task.routineQuestionId ? `#ask-${encodeURIComponent(task.routineQuestionId)}` : '#ask')
-          actions.set(questionHref, { kind: 'question', title: item.title, href: questionHref })
+          actions.set(questionHref, { kind: 'question', title: item.title, href: questionHref, questionKey: item.questionKey })
         }
       }
       if ((task.failure === 'failed' && item.kind === 'failed') || (task.failure === 'worktree' && item.kind === 'task')) {
@@ -54,7 +58,7 @@ export function goalActions(
     if (item.kind === 'approval' && item.actionId) addDecision(item.actionId, 'approval', item.title)
     if (item.kind === 'question' && item.questionKey) {
       const source = parseQuestionKey(item.questionKey)
-      if (source?.kind === 'manager' && source.managerId === workspaceId) addDecision(source.messageId, 'question', item.title)
+      if (source?.kind === 'manager' && source.managerId === workspaceId) addDecision(source.messageId, 'question', item.title, item.questionKey)
     }
   }
   for (const pr of pullRequests) {
@@ -85,7 +89,7 @@ export function goalAttentionReason(
 
 export function goalSidebarAttention(attention: GoalSummary['attention'], actions: readonly GoalAction[]) {
   const cards = attention?.openCards ?? { questions: 0, approvals: 0 }
-  // Routine rows waiting on the user bold the goal too, from the same rule as its checklist line (item-e188be).
+  // Routine rows waiting on the user bold the goal too (item-e188be).
   const steps = attention?.routineSteps?.length ?? 0
   const reason = goalAttentionReason(actions, cards)
   return {

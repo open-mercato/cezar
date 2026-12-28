@@ -137,6 +137,15 @@ export const checkoutTaskSchema = z.object({
 });
 export type CheckoutTask = z.infer<typeof checkoutTaskSchema>;
 
+/** A read-only review task worktree folded under the checkout that made the changes on its PR. */
+export const checkoutReviewSchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  status: z.string(),
+  branch: z.string(),
+});
+export type CheckoutReview = z.infer<typeof checkoutReviewSchema>;
+
 /** A cezar checkout (a worktree of a registered cezar repo) the cockpit can switch to by
  *  applying its `id` — linked on the spot, no copy, no publish. Only built ones can be applied.
  *  Everything past `linked` is there to tell forty task branches apart: what the task was, what
@@ -160,6 +169,8 @@ export const cezarCheckoutSchema = z.object({
   task: checkoutTaskSchema.nullable(),
   /** The open pull request whose head is this branch, when one is known. */
   pr: z.number().int().nullable(),
+  /** Read-only review worktrees folded under this PR's checkout, newest first. */
+  reviews: z.array(checkoutReviewSchema).optional(),
 });
 export type CezarCheckout = z.infer<typeof cezarCheckoutSchema>;
 

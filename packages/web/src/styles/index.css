@@ -207,7 +207,7 @@
   --syn-key: #c4b5fd;
   --syn-str: #86efac;
   --syn-fn: #93c5fd;
-  --syn-com: #6b7280;
+  --syn-com: #8b929e;
   --syn-num: #fca5a5;
   --syn-punc: #9ca3af;
   --syn-var: #e5e7eb;
@@ -288,7 +288,7 @@
   --syn-key: #7c3aed;
   --syn-str: #15803d;
   --syn-fn: #1d4ed8;
-  --syn-com: #9ca3af;
+  --syn-com: #5f6673;
   --syn-num: #b91c1c;
   --syn-punc: #6b7280;
   --syn-var: #111827;
@@ -584,25 +584,53 @@
   }
 }
 
-/* A working goal checklist title (goal-checklist-sidebar-item, with `.shimmer`): a slower, wider
+/* Work in progress (a working goal title, a Working… chip, with `.shimmer`): a slower, wider
  * neutral "thinking" band, lighter than the gray text. */
-.checklist-shimmer {
+.working-shimmer {
   --shimmer-from: 35%;
   --shimmer-to: 65%;
   --shimmer-duration: 2.4s;
 }
 /* On white a white band would erase the text: light mode peaks at a mid gray that stays readable. */
-.light .checklist-shimmer {
+.light .working-shimmer {
   --shimmer-highlight: color-mix(in oklab, var(--muted-foreground) 70%, var(--background));
+}
+/* A working title that must still stand out (a sidebar goal with an open card): the text keeps
+ * the foreground and a dimmer band sweeps it; reduced motion shows the plain foreground title. */
+.working-shimmer.shimmer-emphasis {
+  --muted-foreground: var(--foreground);
+  --shimmer-highlight: color-mix(in oklab, var(--foreground) 45%, var(--background));
 }
 /* A reference chip is its own positioned layer the text-clipped fill does not reach: it takes the
  * same muted gray as the title around it, so the title reads as one piece while work runs. */
-.checklist-shimmer [data-slot='manager-inline-reference'] {
+.working-shimmer [data-slot='manager-inline-reference'] {
   filter: grayscale(1);
 }
-.checklist-shimmer [data-slot='manager-inline-reference'],
-.checklist-shimmer [data-slot='manager-inline-reference'] * {
+.working-shimmer [data-slot='manager-inline-reference'],
+.working-shimmer [data-slot='manager-inline-reference'] * {
   color: var(--muted-foreground);
+}
+
+/* A progress fill that is still moving: a soft light band crosses it (the Cost converter steps). */
+.progress-active {
+  background-image: linear-gradient(90deg, transparent 0%, color-mix(in oklab, white 35%, transparent) 50%, transparent 100%);
+  background-size: 50% 100%;
+  background-repeat: no-repeat;
+  animation: progress-sweep 1.6s ease-in-out infinite;
+}
+@keyframes progress-sweep {
+  from {
+    background-position: -100% 0;
+  }
+  to {
+    background-position: 200% 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .progress-active {
+    animation: none;
+    background-image: none;
+  }
 }
 
 /* ---------- thread markdown (mockup `.msg-assist`) ----------
@@ -663,6 +691,7 @@
 .thread-markdown [data-streamdown='code-block'] pre {
   font-size: 12px;
   line-height: 1.55;
+  font-variant-ligatures: none;
 }
 /* Streamdown emits one span per line with no newline between them and makes them `block` only
  * when line numbers are on; we turn those off, so without this every fence collapses to one line. */
@@ -897,4 +926,12 @@
   [data-jump-highlight] {
     animation: none;
   }
+}
+
+/* A question card's asset pane (ask-asset-peek.tsx): the card's scroller makes room beside it on
+   desktop, as wide as the pane. The shell keeps its width, so it stays desktop. */
+[data-slot="main"][data-ask-pane-open] {
+  padding-right: clamp(360px, 40vw, 640px);
+  /* The column's left edge as it was before the pane opened (set by the pane). */
+  padding-left: var(--ask-pane-hold, 0px);
 }

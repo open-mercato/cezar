@@ -277,6 +277,7 @@ describe('RunManager agent-profile resolution', () => {
       'CEZ_HOME_ID',
       'CEZ_INSTANCE_PID',
       'CEZ_INSTANCE_START',
+      'CEZ_RUN_TOKEN',
       'CEZ_TASK_ID',
       'CEZ_TEST_COMMAND_FILE',
       'CEZ_TODOS_FILE',
@@ -290,11 +291,27 @@ describe('RunManager agent-profile resolution', () => {
     expect(env.CODEX_HOME).toBeUndefined();
   });
 
+  it('keeps the run token out of the transcript', async () => {
+    const run = newRun();
+    const { env } = await seam().agentEnvForStep(run.id, 'claude');
+    expect(env.CEZ_RUN_TOKEN).toMatch(/^[0-9a-f]{64}$/);
+    const event = store.appendEvent(run.id, { type: 'note', message: `token ${env.CEZ_RUN_TOKEN}` });
+    expect(JSON.stringify(event)).not.toContain(env.CEZ_RUN_TOKEN);
+    // The token alone is no credential: the session is not wrapped as an API-key session.
+    expect(store.publicationForRun(run.id)?.hasRegisteredCredentials).toBe(false);
+  });
+
   it('every CEZ_* key a run hands its agent is one the test suite drops at load', async () => {
     // Else a suite run inside a task inherits it and a spawned mock writes into the outer run.
     const { env } = await seam().agentEnvForStep(newRun().id, 'claude');
     const keys = Object.keys(env).filter((key) => key.startsWith('CEZ_'));
     expect(keys.filter((key) => !RUN_SCOPED_ENV.includes(key))).toEqual([]);
+    // A routine's run adds its manager's env: those keys must be dropped too.
+    manager.setRoutineManagerProbe(() => ({ managerId: 'm1', goalId: 'g1' }));
+    const routine = (await seam().agentEnvForStep(newRun().id, 'claude')).env;
+    expect(routine.CEZ_MANAGER_ID).toBe('m1');
+    const routineKeys = Object.keys(routine).filter((key) => key.startsWith('CEZ_'));
+    expect(routineKeys.filter((key) => !RUN_SCOPED_ENV.includes(key))).toEqual([]);
   });
 
   it('points the CLI at the project\'s account and reports the id to record', async () => {

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { managerMessageSchema, reviewCardMatchesGoal, type ManagerMessage } from '@open-mercato/cezar-contract';
+import { managerMessageSchema, REVIEW_HEAD_MOVED, reviewCardMatchesGoal, type ManagerMessage } from '@open-mercato/cezar-contract';
 import { createReviewPublishReceipts, unconfirmedReviewReceiptIds, type ReviewPublishDeps } from './review-publish-receipts.ts';
 import { verifyPublishedReview } from '../server/forge/review-publish-result.ts';
 
@@ -102,6 +102,82 @@ describe('review publish receipt', () => {
     expect(posting).toMatchObject({ status: 'posting', commentCount: 1, includesBody: false });
     expect(deps.goalMessage(scope)).toMatchObject({ askAnswer: answer });
     expect(deliver).toHaveBeenCalledWith(scope, posting, answer, expect.any(String));
+  });
+
+  it('posts to its own review when the question mentions another task, and refuses disagreeing structured refs', async () => {
+    const questions = [{ header: 'Publish', question: 'Post the review? It builds on [[task:gadget/other]].', options: [{ label: 'Post' }, { label: 'Discard' }] }];
+    const mentions = fixture();
+    const card = { ...asked, ask: { ...asked.ask!, questions } };
+    let disk: ManagerMessage = card;
+    mentions.deps.goalMessage = () => disk;
+    mentions.deps.persist = (_scope, message) => (disk = message);
+    const item = (await mentions.deps.taskQuestions(scope.managerId))[0]!;
+    mentions.deps.taskQuestions = async () => [{ ...item, questions }];
+    const service = createReviewPublishReceipts(mentions.deps);
+    expect(receiptFrom(await service.mutate(scope, { operation: 'submit', answer: approval })))
+      .toMatchObject({ status: 'posting', prNumber: 42, report: 'widget/run' });
+    expect(mentions.deliver).toHaveBeenCalledOnce();
+
+    // A structured `about` task that disagrees with the draft's report still refuses.
+    const conflict = fixture();
+    conflict.deps.goalMessage = () => ({ ...asked, ask: { ...asked.ask!, about: [{ pr: 42 }, { task: 'widget/other' }] } });
+    conflict.deps.taskQuestions = async () => [];
+    expect(await createReviewPublishReceipts(conflict.deps).mutate(scope, { operation: 'submit', answer: approval }))
+      .toMatchObject({ status: 409, error: 'This card names more than one review. Open the latest card.' });
+    expect(conflict.deliver).not.toHaveBeenCalled();
+  });
+
+  it('lets no [[task:…]] chip tie a card to a task question', async () => {
+    const { deps, deliver } = fixture();
+    const questions = [{ header: 'Publish', question: 'Post the review from [[task:widget/run]]?', options: [{ label: 'Post' }, { label: 'Discard' }] }];
+    const { report: _report, ...preview } = asked.ask!.preview!;
+    deps.goalMessage = () => ({ ...asked, ask: { questions, about: [{ pr: 42 }], preview } });
+    const item = (await deps.taskQuestions(scope.managerId))[0]!;
+    deps.taskQuestions = async () => [{ ...item, questions, preview }];
+    expect(await createReviewPublishReceipts(deps).mutate(scope, { operation: 'submit', answer: approval, taskQuestionKey: taskKey }))
+      .toMatchObject({ status: 409, error: expect.stringContaining('does not name its review task') });
+    expect(deliver).not.toHaveBeenCalled();
+  });
+
+  it('treats drafts from a dispatched child of the card’s review task as the same review', async () => {
+    const trees: Record<string, string> = { 'widget/child': 'widget/root', 'widget/root': 'widget/root', 'widget/other': 'widget/other' };
+    const reviewTree = async (ref: string) => trees[ref];
+    const preview = { ...asked.ask!.preview!, report: 'widget/child' };
+    const card = (task: string): ManagerMessage => ({ ...asked, ask: { ...asked.ask!, about: [{ pr: 42 }, { task }], preview } });
+    const child = fixture();
+    let disk = card('widget/root');
+    child.deps.goalMessage = () => disk;
+    child.deps.persist = (_scope, message) => (disk = message);
+    child.deps.taskQuestions = async () => [];
+    expect(receiptFrom(await createReviewPublishReceipts({ ...child.deps, reviewTree }).mutate(scope, { operation: 'submit', answer: approval })))
+      .toMatchObject({ status: 'posting', prNumber: 42, report: 'widget/child' });
+    expect(child.deliver).toHaveBeenCalledOnce();
+
+    // Two unrelated review trees still refuse.
+    const unrelated = fixture();
+    unrelated.deps.goalMessage = () => card('widget/other');
+    unrelated.deps.taskQuestions = async () => [];
+    expect(await createReviewPublishReceipts({ ...unrelated.deps, reviewTree }).mutate(scope, { operation: 'submit', answer: approval }))
+      .toMatchObject({ status: 409, error: 'This card names more than one review. Open the latest card.' });
+    expect(unrelated.deliver).not.toHaveBeenCalled();
+  });
+
+  it('pins drafts a dispatched child wrote, through its root’s PR pin, so a moved PR head is refused', async () => {
+    const reviewed = 'a'.repeat(40);
+    const moved = 'b'.repeat(40);
+    // Like the server's pin: the run's own PR pin, else its tree root's, else the drafted head.
+    const pins: Record<string, string | undefined> = { 'widget/root': moved, 'widget/child': undefined };
+    const pin = vi.fn<NonNullable<ReviewPublishDeps['pin']>>(async (_scope, report, hint) =>
+      ({ prUrl, headSha: pins[report] ?? (report === 'widget/child' ? pins['widget/root'] : undefined) ?? hint.headSha ?? moved, projectId: 'widget' }));
+    const reviewTree = async (ref: string) => (ref === 'widget/child' || ref === 'widget/root' ? 'widget/root' : undefined);
+    const { deps, deliver } = fixture();
+    const preview = { ...asked.ask!.preview!, report: 'widget/child', reviewHeadSha: reviewed };
+    deps.goalMessage = () => ({ ...asked, ask: { ...asked.ask!, about: [{ pr: 42 }, { task: 'widget/root' }], preview } });
+    deps.taskQuestions = async () => [];
+    expect(await createReviewPublishReceipts({ ...deps, pin, reviewTree }).mutate(scope, { operation: 'submit', answer: approval }))
+      .toMatchObject({ status: 409, error: REVIEW_HEAD_MOVED });
+    expect(pin).toHaveBeenCalledWith(scope, 'widget/child', expect.anything());
+    expect(deliver).not.toHaveBeenCalled();
   });
 
   it('refuses a linked draft with the same comments but a different pull request', async () => {
@@ -428,6 +504,128 @@ describe('review publish receipt', () => {
     expect(publish.mock.calls[0]?.[1]).toMatchObject({ answer, receipt: expect.objectContaining({ liveHead: true, headSha }) });
   });
 
+  it('posts to the declared PR when the question mentions another repository’s PR', async () => {
+    const { deps } = fixture();
+    const preview = { kind: 'review' as const, prUrl, body: 'Exact synthetic summary.' };
+    const questions = [{
+      header: 'Publish',
+      question: 'Approve [[pr:widget/42]]? Note: pinned 5 commits newer than [[pr:gadget/9001]].',
+      options: [{ label: 'Post' }, { label: 'Discard' }],
+    }];
+    let card: ManagerMessage = { ...asked, ask: { questions, about: [{ pr: 42 }], preview } };
+    deps.goalMessage = () => card;
+    deps.persist = (_scope, message) => (card = message);
+    deps.taskQuestions = async () => [];
+    deps.pin = undefined;
+    const locate = vi.fn(async (_scope: unknown, hint: unknown, project?: string) => {
+      expect(hint).toEqual({ number: 42, url: prUrl, headSha: undefined });
+      // The prUrl's repository decides the project, never a chip in the text.
+      expect(project).toBeUndefined();
+      return { prUrl, headSha: 'a'.repeat(40), liveHead: true as const, projectId: 'widget' };
+    });
+    const publish = vi.fn<NonNullable<ReviewPublishDeps['publish']>>(async () => ({ reviewUrl, submittedAt: '2026-12-03T10:01:07.000Z' }));
+    const service = createReviewPublishReceipts({ ...deps, locate, publish });
+    const answer = 'Publish: Post selected\nPost items: none · state: approve · body: skip';
+    expect(receiptFrom(await service.mutate(scope, { operation: 'submit', answer, preview }, async () => undefined)))
+      .toMatchObject({ status: 'posting', action: 'approve', prNumber: 42, prUrl });
+    expect(locate).toHaveBeenCalledOnce();
+  });
+
+  it('lets no text chip pick the project for a same-numbered PR', async () => {
+    const { deps } = fixture();
+    const questions = [{
+      header: 'Publish',
+      question: 'Approve [[pr:gadget/42]]? It mirrors [[pr:widget/42]].',
+      options: [{ label: 'Post' }, { label: 'Discard' }],
+    }];
+    const ambiguous = 'This pull request number matches more than one GitHub repository. The card needs a repository link.';
+    const projects: (string | undefined)[] = [];
+    const locate = vi.fn(async (_scope: unknown, hint: { url?: string }, project?: string) => {
+      projects.push(project);
+      return hint.url ? { prUrl, headSha: 'a'.repeat(40), liveHead: true as const, projectId: 'widget' } : { error: ambiguous };
+    });
+    const publish = vi.fn<NonNullable<ReviewPublishDeps['publish']>>(async () => ({ reviewUrl, submittedAt: '2026-12-03T10:01:07.000Z' }));
+    deps.taskQuestions = async () => [];
+    deps.pin = undefined;
+    const answer = 'Publish: Post selected\nPost items: none · state: approve · body: skip';
+    // A chip from another project with the same number: the prUrl's repository still decides.
+    const linked = { kind: 'review' as const, prUrl, body: 'Exact synthetic summary.' };
+    let card: ManagerMessage = { ...asked, ask: { questions, about: [{ pr: 42 }], preview: linked } };
+    deps.goalMessage = () => card;
+    deps.persist = (_scope, message) => (card = message);
+    const service = createReviewPublishReceipts({ ...deps, locate, publish });
+    expect(receiptFrom(await service.mutate(scope, { operation: 'submit', answer, preview: linked }, async () => undefined)))
+      .toMatchObject({ status: 'posting', prNumber: 42, prUrl, projectId: 'widget' });
+    // No prUrl and no task: every project is searched, and an ambiguous number refuses.
+    const unlinked = { kind: 'review' as const, body: 'Exact synthetic summary.' };
+    card = { ...asked, ask: { questions, about: [{ pr: 42 }], preview: unlinked } };
+    const second = fixture();
+    second.deps.taskQuestions = async () => [];
+    second.deps.pin = undefined;
+    second.deps.goalMessage = () => card;
+    expect(await createReviewPublishReceipts({ ...second.deps, locate, publish })
+      .mutate(scope, { operation: 'submit', answer, preview: unlinked }))
+      .toMatchObject({ status: 409, error: ambiguous });
+    expect(projects).toEqual([undefined, undefined]);
+  });
+
+  it('lets no chip pick the project of an unlinked {pr} card, and treats a PR link in the text as a reference', async () => {
+    const { deps } = fixture();
+    const questions = [{
+      header: 'Publish',
+      question: 'Approve [[pr:gadget/42]]? It follows [[pr:widget/9]].',
+      options: [{ label: 'Post' }, { label: 'Discard' }],
+    }];
+    const preview = { kind: 'review' as const, body: 'Exact synthetic summary.' };
+    let card: ManagerMessage = { ...asked, ask: { questions, about: [{ pr: 42 }], preview } };
+    deps.goalMessage = () => card;
+    deps.persist = (_scope, message) => (card = message);
+    deps.taskQuestions = async () => [];
+    deps.pin = undefined;
+    const locate = vi.fn(async (_scope: unknown, _hint: unknown, project?: string) => {
+      // No prUrl and no task: locate searches every project rather than trusting the chip.
+      expect(project).toBeUndefined();
+      return { prUrl, headSha: 'a'.repeat(40), liveHead: true as const, projectId: 'widget' };
+    });
+    const publish = vi.fn<NonNullable<ReviewPublishDeps['publish']>>(async () => ({ reviewUrl, submittedAt: '2026-12-03T10:01:07.000Z' }));
+    const answer = 'Publish: Post selected\nPost items: none · state: approve · body: skip';
+    expect(receiptFrom(await createReviewPublishReceipts({ ...deps, locate, publish })
+      .mutate(scope, { operation: 'submit', answer, preview }, async () => undefined)))
+      .toMatchObject({ status: 'posting', prNumber: 42, prUrl, projectId: 'widget' });
+    expect(locate).toHaveBeenCalledOnce();
+
+    // A full PR link only in the question text: refused, nothing located or posted.
+    const second = fixture();
+    second.deps.taskQuestions = async () => [];
+    second.deps.pin = undefined;
+    second.deps.goalMessage = () => ({
+      ...asked, ask: { questions: [{ ...questions[0]!, question: `Approve ${prUrl}?` }], preview },
+    });
+    const otherLocate = vi.fn();
+    const otherPublish = vi.fn();
+    expect(await createReviewPublishReceipts({ ...second.deps, locate: otherLocate, publish: otherPublish })
+      .mutate(scope, { operation: 'submit', answer, preview }))
+      .toMatchObject({ status: 409, error: expect.stringContaining('Links in the question text do not count') });
+    expect(otherLocate).not.toHaveBeenCalled();
+    expect(otherPublish).not.toHaveBeenCalled();
+  });
+
+  it('refuses a card whose about and prUrl conflict without locating or posting', async () => {
+    const { deps } = fixture();
+    const preview = { kind: 'review' as const, prUrl, body: 'Exact synthetic summary.' };
+    deps.goalMessage = () => ({ ...asked, ask: { questions: asked.ask!.questions, about: [{ pr: 41 }], preview } });
+    deps.taskQuestions = async () => [];
+    deps.pin = undefined;
+    const locate = vi.fn();
+    const publish = vi.fn();
+    const service = createReviewPublishReceipts({ ...deps, locate, publish });
+    expect(await service.mutate(scope, {
+      operation: 'submit', answer: 'Publish: Post selected\nPost items: none · state: approve · body: skip', preview,
+    })).toMatchObject({ status: 409, error: expect.stringContaining('#41') });
+    expect(locate).not.toHaveBeenCalled();
+    expect(publish).not.toHaveBeenCalled();
+  });
+
   it('refuses empty Comment and Request changes without posting, and discards without GitHub work', async () => {
     const { deps, deliver } = fixture();
     const preview = { kind: 'review' as const, prUrl, body: 'Exact synthetic summary.', items: asked.ask!.preview!.items };
@@ -469,14 +667,14 @@ describe('review publish receipt', () => {
       operation: 'submit',
       answer: 'Publish: Post selected\nPost items: none · state: approve · body: skip',
       preview: { kind: 'review', body: 'Exact synthetic summary.' },
-    })).toMatchObject({ status: 409, error: 'This review card does not identify a GitHub pull request.' });
+    })).toMatchObject({ status: 409, error: expect.stringContaining('This review card does not identify a GitHub pull request.') });
     card = { ...asked, ask: { questions: asked.ask!.questions, about: [{ pr: 42 }], preview: { kind: 'review', prUrl, body: 'Exact synthetic summary.' } } };
     expect(await service.mutate(scope, {
       operation: 'submit',
       answer: 'Publish: Post selected\nPost items: none · state: approve · body: skip',
       preview: { kind: 'review', prUrl, body: 'Exact synthetic summary.' },
     })).toMatchObject({ status: 409, error: 'This pull request does not match a writable project in this chat.' });
-    expect(locate).toHaveBeenCalledTimes(2);
+    expect(locate).toHaveBeenCalledOnce();
     expect(deliver).not.toHaveBeenCalled();
   });
 
@@ -516,6 +714,81 @@ describe('review recovery actions', () => {
     }
   });
 
+  it('revises stale comments a failure saved without a new head, instead of a generic refusal (item-c419f8)', async () => {
+    const { deps } = fixture();
+    const headSha = 'b'.repeat(40);
+    const publish = vi.fn(async () => ({ error: 'Synthetic stale text.', failure: 'refused' as const, retryable: true, staleComments: ['src/a.ts:3'] }));
+    const redo = vi.fn<NonNullable<ReviewPublishDeps['redo']>>(async () => ({ task: 'widget/run', headSha }));
+    const service = createReviewPublishReceipts({ ...deps, publish, redo });
+    const current = receiptFrom(await service.mutate(scope, preset, authorize));
+    await vi.waitFor(() => expect(receiptFrom({ message: deps.goalMessage(scope)! })).toMatchObject({ status: 'failed' }));
+    expect(receiptFrom(await service.mutate(scope, { operation: 'redo', attemptId: current.attemptId! }, authorize)))
+      .toMatchObject({ status: 'failed', staleComments: ['src/a.ts:3'], revising: { task: 'widget/run', headSha } });
+    expect(redo).toHaveBeenCalledTimes(1);
+    expect(publish).toHaveBeenCalledTimes(1);
+  });
+
+  it('finds the review task a manager-asked card only quotes, and keeps the card in place while it revises (item-c419f8)', async () => {
+    const { deps } = fixture();
+    const headSha = 'b'.repeat(40);
+    const quoted = { ...asked, sourceTasks: [{ projectId: 'widget', runId: 'quoted-review' }], ask: { ...asked.ask!, id: 'pr-42-review' } };
+    const publish = vi.fn(async () => ({ error: 'Synthetic stale text.', failure: 'refused' as const, retryable: true, staleComments: ['src/a.ts:3'] }));
+    const redo = vi.fn<NonNullable<ReviewPublishDeps['redo']>>(async (_scope, _receipt, _exact, card) => {
+      expect(card.candidates).toEqual(['widget/run', 'widget/quoted-review']);
+      expect(card.projectIds).toEqual(['widget']);
+      expect(card.cardId).toBe(quoted.ask.id);
+      return { task: 'widget/quoted-review', headSha };
+    });
+    const service = createReviewPublishReceipts({ ...deps, publish, redo });
+    deps.persist(scope, managerMessageSchema.parse(quoted) as Parameters<ReviewPublishDeps['persist']>[1]);
+    const current = receiptFrom(await service.mutate(scope, preset, authorize));
+    await vi.waitFor(() => expect(receiptFrom({ message: deps.goalMessage(scope)! })).toMatchObject({ status: 'failed' }));
+    const op = { operation: 'redo', attemptId: current.attemptId! } as const;
+    const replies = await Promise.all([service.mutate(scope, op, authorize), service.mutate(scope, op, authorize)]);
+    expect(replies.map(receiptFrom)).toEqual([
+      expect.objectContaining({ revising: expect.objectContaining({ task: 'widget/quoted-review' }) }),
+      expect.objectContaining({ revising: expect.objectContaining({ task: 'widget/quoted-review' }) }),
+    ]);
+    expect(redo).toHaveBeenCalledTimes(1);
+    expect(deps.goalMessage(scope)).not.toHaveProperty('reviewPublishAdvanced');
+    // Posting the old drafts waits for the revision; moving on does not.
+    expect(await service.mutate(scope, { operation: 'retry', attemptId: current.attemptId! }, authorize)).toMatchObject({ status: 409 });
+    expect(await service.mutate(scope, { ...preset, replaceAttemptId: current.attemptId! }, authorize)).toMatchObject({ status: 409 });
+    expect(publish).toHaveBeenCalledTimes(1);
+  });
+
+  it('puts the revised preview on the same card and reopens it, or says what failed and offers Revise again (item-c419f8)', async () => {
+    const { deps } = fixture();
+    const headSha = 'b'.repeat(40);
+    const publish = vi.fn(async () => ({ error: 'Synthetic stale text.', failure: 'refused' as const, retryable: true, staleComments: ['src/a.ts:3'] }));
+    const redo = vi.fn<NonNullable<ReviewPublishDeps['redo']>>(async () => ({ task: 'widget/run', headSha }));
+    let state: Awaited<ReturnType<NonNullable<ReviewPublishDeps['revision']>>>;
+    const revision = vi.fn<NonNullable<ReviewPublishDeps['revision']>>(async () => state);
+    const service = createReviewPublishReceipts({ ...deps, publish, redo, revision });
+    const current = receiptFrom(await service.mutate(scope, preset, authorize));
+    await vi.waitFor(() => expect(receiptFrom({ message: deps.goalMessage(scope)! })).toMatchObject({ status: 'failed' }));
+    const op = { operation: 'redo', attemptId: current.attemptId! } as const;
+    await service.mutate(scope, op, authorize);
+    state = undefined;
+    expect(receiptFrom(await service.refresh(scope))).toHaveProperty('revising');
+    state = { error: 'The review task failed: synthetic crash. Revise again to retry.' };
+    expect(receiptFrom(await service.refresh(scope))).toMatchObject({ status: 'failed', revisionError: state.error, staleComments: ['src/a.ts:3'] });
+    expect(receiptFrom(await service.refresh(scope))).not.toHaveProperty('revising');
+    expect(receiptFrom(await service.mutate(scope, op, authorize))).not.toHaveProperty('revisionError');
+    expect(redo).toHaveBeenCalledTimes(2);
+    state = { requestId: 'revised', preview: { kind: 'review', items: [{ id: 'first', file: 'src/a.ts', line: 9, body: 'Moved comment' }, { id: 'third', body: 'New comment' }] } };
+    const reopened = await service.refresh(scope);
+    if (!('message' in reopened) || reopened.message.kind !== 'assistant') throw new Error('no card');
+    expect(reopened.message).not.toHaveProperty('reviewPublishReceipt');
+    expect(reopened.message).not.toHaveProperty('askAnswer');
+    expect(reopened.message.id).toBe(scope.messageId);
+    expect(reopened.message.ask).toMatchObject({
+      about: [{ pr: 42 }, { task: 'widget/run', ask: 'revised' }],
+      preview: { report: 'widget/run', reviewHeadSha: headSha, prUrl, items: state.preview.items },
+    });
+    expect(publish).toHaveBeenCalledTimes(1);
+  });
+
   it('only continues the exact existing task after a proven moved head and current approval', async () => {
     const { deps, closeTask } = fixture();
     const headSha = 'b'.repeat(40);
@@ -523,7 +796,7 @@ describe('review recovery actions', () => {
     const redo = vi.fn<NonNullable<ReviewPublishDeps['redo']>>(async (_scope, receipt, exactApproval) => {
       expect(exactApproval()).toBe(true);
       expect(receipt).toMatchObject({ report: 'widget/run', taskQuestionKey: taskKey, prUrl, redoHeadSha: headSha });
-      return { headSha };
+      return { task: 'widget/run', headSha };
     });
     const service = createReviewPublishReceipts({ ...deps, publish, redo });
     const current = receiptFrom(await service.mutate(scope, preset, authorize));
@@ -532,11 +805,12 @@ describe('review recovery actions', () => {
     expect(await service.mutate(scope, op, async () => 'Synthetic approval refusal')).toMatchObject({ status: 409 });
     expect(redo).not.toHaveBeenCalled();
     const replies = await Promise.all([service.mutate(scope, op, authorize), service.mutate(scope, op, authorize)]);
-    expect(replies.map(receiptFrom)).toEqual([expect.objectContaining({ status: 'redone', newHeadSha: headSha }), expect.objectContaining({ status: 'redone' })]);
+    expect(replies.map(receiptFrom)).toEqual([
+      expect.objectContaining({ revising: expect.objectContaining({ headSha }) }), expect.objectContaining({ revising: expect.objectContaining({ headSha }) }),
+    ]);
     expect(redo).toHaveBeenCalledTimes(1);
     expect(publish).toHaveBeenCalledTimes(1);
     expect(closeTask).not.toHaveBeenCalled();
-    expect(deps.goalMessage(scope)).toMatchObject({ reviewPublishAdvanced: true });
   });
 
   it('re-approves the saved exact selection for the closed-PR comment and fences repeated clicks', async () => {

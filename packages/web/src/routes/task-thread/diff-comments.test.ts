@@ -235,6 +235,7 @@ describe('diff comments', () => {
   it('refuses, with a reason, a message the review would push past the server cap', () => {
     const huge: DiffComment = { ...A, body: 'x'.repeat(4000) }
     expect(() => messageWithReview('y'.repeat(MESSAGE_TEXT_MAX - 100), [huge])).toThrow(/Too long with the diff comment attached/)
+    expect(() => messageWithReview('y'.repeat(MESSAGE_TEXT_MAX + 1), [])).toThrow(/^Too long — shorten the message\.$/)
     expect(messageWithReview('fits', [A])).toBe(withDiffComments('fits', [A]))
   })
 })

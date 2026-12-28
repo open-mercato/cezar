@@ -4,7 +4,7 @@ import type { QuestionChange, QuestionProvider, QuestionResult } from './types.t
 /** An in-memory `QuestionProvider` for the inbox's tests: records every call, fires onChange like a real one. */
 export interface FakeProvider extends QuestionProvider {
   items: Map<string, QuestionItem>;
-  calls: Array<{ op: 'answer' | 'dismiss' | 'close'; key: string; text?: string; closed?: QuestionClosed }>;
+  calls: Array<{ op: 'answer' | 'dismiss' | 'close'; key: string; text?: string; closed?: QuestionClosed; userTurn?: boolean }>;
   /** Close from inside the source (the agent replaced it, the task ended…), firing onChange. */
   closeFromSource(key: string, closed: Omit<QuestionClosed, 'at'> & { at?: string }): void;
   /** Make the next `list()` throw. */
@@ -33,8 +33,8 @@ export function fakeProvider(prefix: 'm' | 'r', seed: QuestionItem[] = []): Fake
       return [...items.values()];
     },
     owns: (key) => key.startsWith(`${prefix}:`),
-    async answer(key, text) {
-      calls.push({ op: 'answer', key, text });
+    async answer(key, text, options) {
+      calls.push({ op: 'answer', key, text, ...(options?.userTurn ? { userTurn: true } : {}) });
       return closeWith(key, { reason: 'answered', at: new Date().toISOString(), answer: text });
     },
     async dismiss(key) {
