@@ -1,6 +1,8 @@
 import { worktreeLifecycleInvalidationSchema } from '@open-mercato/cezar-api-client'
 import { lifecycleQueryKeys } from './worktree-lifecycle'
 import { applyAccountReconnectedEvent, applyAgentLoginEvent } from './agent-login'
+import { newViewRunKeys } from './new-view-runs'
+import { applyGoalChange, isRoutinesQueryKey, noteGoalTaskChanged, noteRoutineTaskChanged, refreshGoals } from './goals'
 import { applyManagerEvent, managerKeys, MANAGER_EVENT_NAMES, refreshManagerApprovalLists, refreshManagerChats } from './managers'
 import { dashboardProjectTransition, dashboardTransition } from './dashboard-truth'
 import { dashboardWorkspaceUsageSchema } from '@open-mercato/cezar-api-client'
@@ -34,9 +36,10 @@ import {
   type UsageStore,
 } from './events'
 import { apiPath, getApiScope, queryScope } from '@open-mercato/cezar-api-client'
-import { queryKeys, useHealthSubscription, workspaceQueryKeys } from './queries'
+import { createAllTasksRefresher, queryKeys, useHealthSubscription, workspaceQueryKeys } from './queries'
 import { noteQuestionsMaybeChanged, questionKeys, useQuestionsSubscription } from './questions'
 import { attentionKeys, noteAttentionMaybeChanged } from './attention'
+import { attentionSkipKeys } from './attention-skips'
 import { ApiError, getHealth, getProjectRun } from './client'
 import { HIDDEN_STREAM_GRACE_MS, RUN_EVENT_BATCH_MS } from './run-events'
 import { hiddenTabAwaitsUiState, hiddenTabNeedsWorkspaceStream } from './hidden-stream'
@@ -107,7 +110,7 @@ const EVENT_NAMES = ['run', 'run-deleted', 'todos', 'usage', 'ping'] as const
  * projects query (the sidebar grows/loses a group without a reload) and fan out to whoever
  * subscribed via `onWorkspaceEvent`.
  */
-const WORKSPACE_EVENT_NAMES = ['project-added', 'project-removed', 'checkout-progress', 'automation-change', 'tracker-changed', 'phone-pairing'] as const
+const WORKSPACE_EVENT_NAMES = ['project-added', 'project-removed', 'project-updated', 'checkout-progress', 'automation-change', 'tracker-changed', 'phone-pairing'] as const
 
 type WorkspaceEventName = (typeof WORKSPACE_EVENT_NAMES)[number]
 
@@ -152,22 +155,49 @@ export const RECONCILE_TIMEOUT_MS = 15_000
  *  and one that outlives its provider would invalidate a cache nobody is reading. `cancel` runs
  *  in the effect cleanup. */
 function createRunsIndexRefresher(queryClient: QueryClient): {
-  onEvent: (event: GlobalEvent) => void
+  onEvent: (event: GlobalEvent, project?: string) => void
   cancel: () => void
 } {
   let pending: ReturnType<typeof setTimeout> | undefined
+  const allTasks = createAllTasksRefresher(queryClient)
+  const changed = new Map<string, Set<string>>()
+  let unknownProject = false
   return {
-    onEvent(event) {
+    onEvent(event, project) {
       if (event.type !== 'run' && event.type !== 'run-deleted') return
+      if (project) {
+        const ids = changed.get(project) ?? new Set<string>()
+        ids.add(event.type === 'run' ? event.run.id : event.id)
+        changed.set(project, ids)
+      } else unknownProject = true
       if (pending !== undefined) return
       pending = setTimeout(() => {
         pending = undefined
         void queryClient.invalidateQueries({ queryKey: workspaceQueryKeys.runsIndex })
+        allTasks.poke()
+        void queryClient.invalidateQueries({ queryKey: newViewRunKeys.now })
+        void queryClient.invalidateQueries({ queryKey: newViewRunKeys.briefs })
+        void queryClient.invalidateQueries({
+          queryKey: newViewRunKeys.references,
+          predicate: ({ queryKey }) => {
+            if (unknownProject) return true
+            const projectId = queryKey[3]
+            const ids = typeof projectId === 'string' ? changed.get(projectId) : undefined
+            if (!ids) return false
+            const target = queryKey[4] as { runId?: string } | undefined
+            return !target?.runId || ids.has(target.runId)
+          },
+        })
+        changed.clear()
+        unknownProject = false
       }, RUNS_INDEX_REFRESH_DEBOUNCE_MS)
     },
     cancel() {
       clearTimeout(pending)
       pending = undefined
+      allTasks.cancel()
+      changed.clear()
+      unknownProject = false
     },
   }
 }
@@ -476,6 +506,8 @@ async function reconcile(queryClient: QueryClient): Promise<void> {
     // Events happened while we were disconnected, and the index is cross-project — nothing else
     // here covers it.
     workspaceQueryKeys.runsIndex,
+    workspaceQueryKeys.allTasks,
+    newViewRunKeys.all,
     workspaceQueryKeys.dashboard,
     queryKeys.todos,
     queryKeys.health,
@@ -512,7 +544,11 @@ async function reconcile(queryClient: QueryClient): Promise<void> {
       queryClient.invalidateQueries({queryKey: ['worktree-lifecycle'], refetchType: 'none'}),
       // Only each chat's newest page: invalidating the infinite query re-reads every loaded one.
       refreshManagerChats(queryClient),
+      // Goal threads are their own caches: a reply that settled while away stayed "Thinking".
+      refreshGoals(queryClient),
       refreshManagerApprovalLists(queryClient),
+      // Routine cards: a scheduled fire missed while away left "next" in the past (Last run stale).
+      queryClient.invalidateQueries({ predicate: (query) => isRoutinesQueryKey(query.queryKey) }),
       ...cachedProjectScopes(queryClient)
         .filter((scope) => scope !== activeScope)
         .flatMap((scope) => eventQueryKeys(scope).map((queryKey) =>
@@ -830,8 +866,18 @@ export function useGlobalEvents(usage: UsageStore, url: string = SSE_URL): void 
           // for. Dropping those events left the global Tasks page entirely poll-driven: a title
           // the namer had rewritten stayed stale until the next tick, and the tick does not run
           // in a background tab, so coming back to one showed yesterday's rows until a reload.
-          runsIndexRefresher.onEvent(parsed.event)
+          runsIndexRefresher.onEvent(parsed.event, parsed.project ?? undefined)
           if (parsed.event.type === 'run' || parsed.event.type === 'run-deleted') {
+            // Goal task details and relayed cards span projects too.
+            if (parsed.project) {
+              if (parsed.event.type === 'run-deleted') {
+                noteGoalTaskChanged(queryClient, parsed.project, parsed.event.id)
+                noteRoutineTaskChanged(queryClient, parsed.project, parsed.event.id, undefined)
+              } else {
+                noteGoalTaskChanged(queryClient, parsed.project, parsed.event.run.id, [parsed.event.run.dispatch?.parentRunId, parsed.event.run.dispatch?.rootRunId])
+                noteRoutineTaskChanged(queryClient, parsed.project, parsed.event.run.id, parsed.event.run)
+              }
+            }
             noteQuestionsMaybeChanged(queryClient)
             noteAttentionMaybeChanged(queryClient)
             stageDashboardRefresh()
@@ -937,6 +983,15 @@ export function useGlobalEvents(usage: UsageStore, url: string = SSE_URL): void 
             void queryClient.invalidateQueries({ queryKey: workspaceQueryKeys.projects })
             void queryClient.invalidateQueries({ queryKey: workspaceQueryKeys.dashboard, refetchType: document.visibilityState === 'hidden' ? 'none' : 'active' })
           }
+          if (name === 'project-updated') {
+            // The code host changed, maybe in another tab. Any scope: the boot project is also `default`.
+            void queryClient.invalidateQueries({ predicate: ({ queryKey }) => queryKey[1] === 'code-host' || queryKey[1] === 'github' })
+            void queryClient.invalidateQueries({ queryKey: queryKeys.health })
+          }
+          if (name === 'automation-change' || name === 'project-added' || name === 'project-removed') {
+            void queryClient.invalidateQueries({ queryKey: newViewRunKeys.now })
+            void queryClient.invalidateQueries({ queryKey: newViewRunKeys.briefs })
+          }
           for (const listener of [...workspaceListeners]) listener(name, payload)
         })
       }
@@ -948,6 +1003,10 @@ export function useGlobalEvents(usage: UsageStore, url: string = SSE_URL): void 
           if (disposed || source !== current) return
           lastFrameAt = Date.now()
           applyManagerEvent(queryClient, name, (event as MessageEvent<string>).data)
+          if (name === 'manager-change') {
+            void queryClient.invalidateQueries({ queryKey: newViewRunKeys.now })
+            void queryClient.invalidateQueries({ queryKey: newViewRunKeys.briefs })
+          }
           if (name !== 'manager-delta') {
             noteQuestionsMaybeChanged(queryClient)
             noteAttentionMaybeChanged(queryClient)
@@ -957,10 +1016,21 @@ export function useGlobalEvents(usage: UsageStore, url: string = SSE_URL): void 
 
       // A snooze ending, a phone's dismissal, a PR closing: nothing else on the stream says so
       // (spec 2026-11-23-needs-you-triage).
+      current.addEventListener('goal-change', (event) => {
+        if (disposed || source !== current) return
+        lastFrameAt = Date.now()
+        applyGoalChange(queryClient, (event as MessageEvent<string>).data)
+        noteAttentionMaybeChanged(queryClient)
+        void queryClient.invalidateQueries({ queryKey: newViewRunKeys.briefs })
+      })
+
       current.addEventListener('attention-change', () => {
         if (disposed || source !== current) return
         lastFrameAt = Date.now()
         noteAttentionMaybeChanged(queryClient)
+        if (queryClient.getQueryData(attentionSkipKeys.all) !== undefined) {
+          void queryClient.invalidateQueries({ queryKey: attentionSkipKeys.all })
+        }
       })
 
       current.addEventListener('provider-status', (event) => {
@@ -1059,6 +1129,9 @@ export function useGlobalEvents(usage: UsageStore, url: string = SSE_URL): void 
       connect()
     }
 
+    const streamUntrusted = (): boolean =>
+      !source || source.readyState === CLOSED || Date.now() - lastFrameAt > RETURN_SILENCE_MS
+
     const onVisibilityChange = (): void => {
       if (document.visibilityState === 'hidden') {
         armHiddenTimer()
@@ -1070,11 +1143,17 @@ export function useGlobalEvents(usage: UsageStore, url: string = SSE_URL): void 
       // been dead for an hour with no error handler ever running. Whatever is on screen right now
       // is what the reader is about to trust, so ask the server before they read it. A stream
       // silent past a ping is not trusted to recover on its own schedule.
-      if (!source || source.readyState === CLOSED || Date.now() - lastFrameAt > RETURN_SILENCE_MS) {
+      if (streamUntrusted()) {
         reconnectNow()
         return
       }
       reconcileNow()
+    }
+
+    // A window refocused without ever being hidden (a laptop woke, another app covered it). A live
+    // stream costs nothing here; a silent one is replaced and reconciles on open.
+    const onFocus = (): void => {
+      if (document.visibilityState === 'visible' && streamUntrusted()) reconnectNow()
     }
 
     // The network came back (a Wi-Fi handover, airplane mode off): don't wait out a backoff.
@@ -1125,6 +1204,7 @@ export function useGlobalEvents(usage: UsageStore, url: string = SSE_URL): void 
     }, LIVENESS_CHECK_MS)
 
     document.addEventListener('visibilitychange', onVisibilityChange)
+    window.addEventListener('focus', onFocus)
     window.addEventListener('online', onOnline)
     window.addEventListener('pagehide', onPageHide)
     window.addEventListener('pageshow', onPageShow)
@@ -1148,6 +1228,7 @@ export function useGlobalEvents(usage: UsageStore, url: string = SSE_URL): void 
       pendingTodos.clear()
       pendingProviderRows = []
       document.removeEventListener('visibilitychange', onVisibilityChange)
+      window.removeEventListener('focus', onFocus)
       window.removeEventListener('online', onOnline)
       unregisterReconnect()
       window.removeEventListener('pagehide', onPageHide)

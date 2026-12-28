@@ -156,6 +156,8 @@ describe('the regenerable allowlist', () => {
   it('matches build output and dependencies, never user files', () => {
     expect(isRegenerablePath('packages/web/node_modules/x/y.js')).toBe(true);
     expect(isRegenerablePath('apps/site/.next')).toBe(true);
+    expect(isRegenerablePath('ios/.build')).toBe(true);
+    expect(isRegenerablePath('DerivedData/Build/Products')).toBe(true);
     expect(isRegenerablePath('tsconfig.tsbuildinfo')).toBe(true);
     expect(isRegenerablePath('.env')).toBe(false);
     expect(isRegenerablePath('.env.local')).toBe(false);

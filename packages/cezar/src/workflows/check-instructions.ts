@@ -110,6 +110,14 @@ export function testRunnerKind(command: string, readScript: (name: string) => st
   return body && !SHELL_CONTROL.test(body) && !PASS_WITH_NO_TESTS.test(body) ? runnerKind(body) : undefined;
 }
 
+/** `npm test`'s runner when its script is ONE direct vitest or jest command, by the same rule as
+ *  `testRunnerKind`: `"vitest run && playwright test"` is no runner, so nothing is appended to it. */
+export function npmTestRunner(readScript: (name: string) => string | undefined): 'vitest' | 'jest' | undefined {
+  if (testRunnerKind('npm test', readScript) !== 'js') return undefined;
+  const body = readScript('test') ?? '';
+  return /\bvitest\b/.test(body) ? 'vitest' : /\bjest\b/.test(body) ? 'jest' : undefined;
+}
+
 export function directTestRunner(command: string, readScript: (name: string) => string | undefined): boolean {
   return testRunnerKind(command, readScript) !== undefined;
 }
@@ -306,7 +314,9 @@ export async function resolveCheckCommand(input: {
     let result: Awaited<ReturnType<typeof runner.run>> | undefined;
     try {
       result = await runner.run({
-        // Named here so the call is self-contained; `createRunner` sees the block and adds none.
+        // Named here so the call is self-contained; `createRunner` sees the block and adds none, and
+        // `format-bound` keeps the response and work style off a JSON answer.
+        globalInstructions: 'format-bound',
         systemPrompt: `${FORMAT_BOUND_GLOBAL_HEADING}\n\n${instructions}\n\n---\n\n${CHECK_INSTRUCTIONS_SYSTEM_PROMPT}`,
         userPrompt: buildCheckInstructionsPrompt(input.command, changedFiles),
         cwd: input.repoRoot,

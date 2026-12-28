@@ -28,6 +28,23 @@ export interface DiffComment extends DiffLineComment {
   excerpt: string
   /** A removed line of a renamed file: the path its line number belongs to. */
   oldPath?: string
+  /** Set when the comment is a GitHub review thread the user added to the chat: it rides the
+   *  review like any other comment, but the diff draws the GitHub thread itself, not this. */
+  github?: GithubCommentSource
+}
+
+/** Where an added GitHub review thread came from. */
+export interface GithubCommentSource {
+  author: string
+  url: string
+}
+
+/** A line comment to add, optionally marked as a GitHub thread the user added to the chat. */
+export type NewDiffComment = DiffNewLineComment & { github?: GithubCommentSource }
+
+/** The comments the diff draws as the user's own — GitHub threads added to the chat are not. */
+export function isOwnLineComment(comment: DiffComment): boolean {
+  return comment.github === undefined
 }
 
 /**
@@ -192,9 +209,16 @@ export function parseDiffComments(text: string): ReviewComment[] {
       excerpt: typeof c.excerpt === 'string' ? c.excerpt : '',
       ...(typeof c.oldPath === 'string' && c.oldPath !== '' ? { oldPath: c.oldPath } : {}),
       ...(isLineEnd(c.start) ? { start: { side: c.start.side, line: c.start.line } } : {}),
+      ...(isGithubSource(c.github) ? { github: { author: c.github.author, url: c.github.url } } : {}),
     })
   }
   return out
+}
+
+function isGithubSource(value: unknown): value is GithubCommentSource {
+  if (value === null || typeof value !== 'object') return false
+  const source = value as Record<string, unknown>
+  return typeof source.author === 'string' && typeof source.url === 'string'
 }
 
 function isLineEnd(value: unknown): value is DiffLineEnd {
@@ -478,13 +502,15 @@ export const MESSAGE_TEXT_MAX = 100_000
  *  typed message and the comments (a failed send drops neither). */
 export function messageWithReview(text: string, comments: readonly ReviewComment[]): string {
   const message = withDiffComments(text, comments)
-  if (message.length > MESSAGE_TEXT_MAX) {
-    const noun = comments.every(isLineComment) ? 'diff comment' : 'comment'
-    throw new Error(
-      `Too long with the ${comments.length === 1 ? noun : `${comments.length} ${noun}s`} attached — shorten the message or remove some comments.`,
-    )
-  }
+  if (message.length > MESSAGE_TEXT_MAX) throw new Error(tooLongMessage(comments, 'message'))
   return message
+}
+
+/** The refusal's wording: with no comments attached the message itself is the culprit (telemetry fd31e4ea). */
+export function tooLongMessage(comments: readonly ReviewComment[], what: 'message' | 'notes'): string {
+  if (comments.length === 0) return `Too long — shorten the ${what}.`
+  const noun = comments.every(isLineComment) ? 'diff comment' : 'comment'
+  return `Too long with the ${comments.length === 1 ? noun : `${comments.length} ${noun}s`} attached — shorten the ${what} or remove some comments.`
 }
 
 function newId(): string {
@@ -561,7 +587,7 @@ export interface DiffComments {
   /** Every kind, as stored — what the composer shows as chips and a send carries. */
   all: ReviewComment[]
   /** `false` when the comment could not be kept (the list would outgrow the draft cap). */
-  add: (comment: DiffNewLineComment) => boolean
+  add: (comment: NewDiffComment) => boolean
   /** The new comment's id, or `undefined` when it could not be kept. */
   addAsset: (comment: NewAssetComment) => string | undefined
   /** A passage of the agent's reply, with a note (Reply) or without (Add to chat); `false` when it could not be kept. */
@@ -771,7 +797,7 @@ export function useDiffComments(runId: string): DiffComments {
   )
 
   const add = useCallback(
-    (comment: DiffNewLineComment) =>
+    (comment: NewDiffComment) =>
       write([
         ...current(),
         {

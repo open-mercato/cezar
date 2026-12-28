@@ -150,6 +150,10 @@ describe('shouldTriggerKeyShortcut — bare key, no modifiers', () => {
     expect(shouldTriggerKeyShortcut(keyEvent({ key: 'c', ...event }), 'c')).toBe(false)
   })
 
+  it('stays quiet when a view already claimed the key', () => {
+    expect(shouldTriggerKeyShortcut({ ...keyEvent({ key: 'c' }), defaultPrevented: true }, 'c')).toBe(false)
+  })
+
   it('is case-insensitive', () => {
     expect(shouldTriggerKeyShortcut(keyEvent({ key: 'C' }), 'c')).toBe(true)
   })

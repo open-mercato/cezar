@@ -36,6 +36,9 @@ afterEach(() => {
   if (savedHome === undefined) delete process.env.CEZ_HOME;
   else process.env.CEZ_HOME = savedHome;
 });
+/** A sign-in park: the wait that still needs the user (a turn-end park is off, `isOffPark`). */
+const SIGN_IN = { kind: 'auth' as const, provider: 'claude' as const, profileId: 'main', at: new Date().toISOString() };
+
 describe('dashboard workspace routes', () => {
   it('reads cold project automations without opening contexts or changing persisted state', async () => {
     const root = mkdtempSync(join(tmpdir(), 'cez-dashboard-auto-boot-'));
@@ -248,7 +251,7 @@ describe('dashboard workspace routes', () => {
         workflow: 'build',
         steps: [],
       });
-      store.updateRun(question.id, { status: 'waiting' });
+      store.updateRun(question.id, { status: 'waiting', parked: SIGN_IN });
       const result = store.createRun({
         title: 'Boot result',
         task: 't',
@@ -412,7 +415,7 @@ describe('dashboard workspace routes', () => {
     stores.push(store);
     await registerProject(root);
     const run = store.createRun({ title: 'Question', task: 't', workflow: 'build', steps: [] });
-    store.updateRun(run.id, { status: 'waiting' });
+    store.updateRun(run.id, { status: 'waiting', parked: SIGN_IN });
     const app = createApp({
       repoRoot: root,
       store,

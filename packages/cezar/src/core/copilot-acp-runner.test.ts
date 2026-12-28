@@ -12,6 +12,7 @@ import { createRunner } from './runner-factory.ts';
 import { COPILOT_AUTH_FAILURE_MESSAGE } from './copilot-ui-mapper.ts';
 import { CopilotAcpRunner, buildCopilotArgs, copilotExitMessage } from './copilot-acp-runner.ts';
 import type { UiEvent } from './ui-events.ts';
+import { appendTurnText, endsWithDoneMarker } from '../workflows/run.ts';
 
 /**
  * The `copilot` runner (#582, spec 2026-09-19-runner-seam-native-backends Phase 3 Step 3) over the
@@ -160,6 +161,29 @@ describe('CopilotAcpRunner — one turn over the mock', () => {
       (e.type === 'item.started' || e.type === 'item.completed') && e.item.kind === 'tool' ? [e.item.status] : []);
     expect(toolStates).toEqual(['running', 'completed']);
     expect(c.ui.filter((e) => e.type === 'plan.updated')).toHaveLength(2);
+  });
+
+  it('emits one v1 text per message, so a marker streamed in chunks still ends the turn', async () => {
+    process.env.CEZ_DRY_RUN = '1';
+    const c = collect();
+    const session = new CopilotAcpRunner().startSession(
+      { userPrompt: 'say done', cwd, env: { CEZ_MOCK_COPILOT_SPLIT_DONE: '1' } },
+      c.onEvent,
+      { autoEndAfterFirstTurn: true, onUiEvent: c.onUiEvent },
+    );
+    const result = await session.result;
+
+    const texts = c.events.flatMap((e) => (e.type === 'text' ? [e.text] : []));
+    expect(texts).toHaveLength(1);
+    expect(texts[0]).toMatch(/CEZ:DONE$/);
+    // run.ts folds v1 text events with appendTurnText (`\n` between events) before the marker test.
+    expect(endsWithDoneMarker(texts.reduce(appendTurnText, ''))).toBe(true);
+    // The text lands before the boundary run.ts reads it at.
+    const types = c.events.map((e) => e.type);
+    expect(types.lastIndexOf('text')).toBeLessThan(types.indexOf('turn-end'));
+    expect(result.text.endsWith('CEZ:DONE')).toBe(true);
+    // Streaming display is unchanged: v2 still carries every delta.
+    expect(c.ui.filter((e) => e.type === 'item.delta' && e.delta === 'CE')).toHaveLength(1);
   });
 
   it('is what the factory builds for `copilot` — never Claude by fallthrough', () => {

@@ -13,6 +13,10 @@ import { ListViewProvider } from '@/components/list-view'
 import { RepoBaseContext, TaskQuickListContainer } from '@/components/task-quick-list'
 import { TasksOverview, TasksOverviewRoute } from '@/routes/tasks-overview'
 
+/** A sign-in park: the wait that still needs the user (a turn-end park is off, `isOffPark`). */
+const SIGN_IN = { kind: 'auth' as const, provider: 'claude' as const, profileId: 'main', at: '2026-07-14T05:00:00.000Z' }
+
+
 const NOW = Date.parse('2026-07-14T12:00:00.000Z')
 const ago = (ms: number) => new Date(NOW - ms).toISOString()
 
@@ -144,7 +148,7 @@ describe('TasksOverview — the table reads in time order', () => {
     run({ id: 'pinned-old', pinned: true, createdAt: ago(9 * 86_400_000), finishedAt: ago(5 * 86_400_000) }),
     run({ id: 'running', status: 'running', createdAt: ago(3 * 3_600_000), startedAt: ago(3 * 3_600_000) }),
     run({ id: 'done-now', createdAt: ago(2 * 86_400_000), finishedAt: ago(60_000) }),
-    run({ id: 'waiting', status: 'waiting', createdAt: ago(30 * 60_000), startedAt: ago(30 * 60_000) }),
+    run({ id: 'waiting', status: 'waiting', parked: SIGN_IN, createdAt: ago(30 * 60_000), startedAt: ago(30 * 60_000) }),
     run({ id: 'failed-old', status: 'failed', createdAt: ago(86_400_000), finishedAt: ago(6 * 3_600_000) }),
   ]
   const ids = () =>
@@ -235,33 +239,35 @@ describe('TasksOverview — the table', () => {
     expect(ids).toEqual(['rev1', 'run1', 'done1'])
   })
 
-  it('says the run status through the attention pill', () => {
+  it('says the run status through the canonical task-state pill', () => {
     renderOverview({
       runs: [
-        run({ id: 'w', status: 'waiting' }),
+        run({ id: 'w', status: 'waiting', parked: SIGN_IN }),
         run({ id: 'v', status: 'review' }),
         run({ id: 'd', status: 'done' }),
         run({ id: 'f', status: 'failed' }),
       ],
     })
     const pillOf = (id: string) => tableRow(id)?.querySelector('[data-slot="pill"]')
-    expect(pillOf('w')?.textContent).toBe('needs you')
-    expect(pillOf('v')?.textContent).toBe('needs review')
-    expect(pillOf('f')?.textContent).toBe('failed')
-    expect(pillOf('w')?.querySelector('[data-slot="status-dot"]')?.getAttribute('data-tone')).toBe('info')
+    expect(pillOf('w')?.textContent).toBe('Waiting on you')
+    expect(pillOf('v')?.textContent).toBe('Waiting on you')
+    expect(pillOf('f')?.textContent).toBe('Failed')
+    expect(pillOf('w')?.querySelector('[data-slot="task-state-dot"]')?.getAttribute('data-task-state')).toBe('waiting_on_you')
+    // The pill already says the word, so its dot is decorative — said once to assistive tech.
+    expect(pillOf('w')?.querySelector('[data-slot="task-state-dot"]')?.getAttribute('aria-hidden')).toBe('true')
     // The status grammar (spec: attention-first cockpit, Proposal 7): a finished row wears its
-    // dot and no word — the word only where the state is still open, the colour always.
+    // dot and no word — the word only where the state is still open.
     expect(pillOf('d')).toBeNull()
     const quiet = tableRow('d')?.querySelector('[data-slot="status-quiet"]')
     expect(quiet?.textContent).toBe('')
-    expect(quiet?.querySelector('[data-slot="status-mark"]')?.getAttribute('data-tone')).toBe('success')
-    expect(quiet?.querySelector('[data-slot="status-mark"]')?.getAttribute('aria-label')).toBe('done')
+    expect(quiet?.querySelector('[data-slot="task-state-dot"]')?.getAttribute('data-task-state')).toBe('done')
+    expect(quiet?.querySelector('[data-slot="task-state-dot"]')?.getAttribute('aria-label')).toBe('Done')
   })
 
-  it('shows a usage-limit wait as "scheduled" with its time, not as a red failure', () => {
+  it('shows a usage-limit wait as in progress with its time, not as a red failure', () => {
     // The record is `failed`, but the task has an appointment (spec
-    // 2026-08-03-auto-resume-after-usage-limit): amber, still, and carrying the instant the way
-    // a queued row carries its position.
+    // 2026-08-03-auto-resume-after-usage-limit): the canonical rule calls it in progress, and the
+    // pill carries the instant the way a queued row carries its position.
     renderOverview({
       runs: [
         run({ id: 'sched', status: 'failed', autoResumeAt: new Date(NOW + 45 * 60_000).toISOString() }),
@@ -269,13 +275,13 @@ describe('TasksOverview — the table', () => {
       ],
     })
     const pillOf = (id: string) => tableRow(id)?.querySelector('[data-slot="pill"]')
-    expect(pillOf('sched')?.textContent).toContain('scheduled')
+    expect(pillOf('sched')?.textContent).toContain('In progress')
     // The time itself, locale-formatted — assert it is there rather than its spelling.
     expect(pillOf('sched')?.querySelector('.tabular-nums')?.textContent).toMatch(/\d{1,2}[:.]\d{2}/)
-    expect(pillOf('sched')?.querySelector('[data-slot="status-dot"]')?.getAttribute('data-tone')).toBe('pending')
+    expect(pillOf('sched')?.querySelector('[data-slot="task-state-dot"]')?.getAttribute('data-task-state')).toBe('in_progress')
     // …and an ordinary failure is untouched.
-    expect(pillOf('broke')?.textContent).toBe('failed')
-    expect(pillOf('broke')?.querySelector('[data-slot="status-dot"]')?.getAttribute('data-tone')).toBe('danger')
+    expect(pillOf('broke')?.textContent).toBe('Failed')
+    expect(pillOf('broke')?.querySelector('[data-slot="task-state-dot"]')?.getAttribute('data-task-state')).toBe('failed')
   })
 
   it('shows a queued issue reference before the agent starts', () => {
@@ -312,13 +318,13 @@ describe('TasksOverview — the table', () => {
           createdAt: ago(40 * 60_000),
           startedAt: ago(12 * 60_000),
         }),
-        run({ id: 'bare', title: 'Bare minimum', status: 'waiting', createdAt: ago(26 * 60_000) }),
+        run({ id: 'bare', title: 'Bare minimum', status: 'waiting', parked: SIGN_IN, createdAt: ago(26 * 60_000) }),
       ],
     })
 
     // Status | Task | Workflow | Branch | ± | PR | IN/OUT | Cost | Plan limit (folded) | CPU | Mem | Started
     expect(cellsOf('full')).toEqual([
-      'needs review',
+      'Waiting on you',
       'Structured changes endpoint',
       'feat',
       'cez/8f31ab02',
@@ -334,7 +340,7 @@ describe('TasksOverview — the table', () => {
     // No branch, no PR, no diff recorded, no cost yet — dashes, not zeros (a pre-R2 record has
     // no diffStat, and `+0 −0` would claim a measurement that never happened). Started falls
     // back to createdAt.
-    expect(cellsOf('bare')).toEqual(['needs you', 'Bare minimum', 'default', '—', '—', '—', '— / —', '—', '', '—', '—', '26m'])
+    expect(cellsOf('bare')).toEqual(['Waiting on you', 'Bare minimum', 'default', '—', '—', '—', '— / —', '—', '', '—', '—', '26m'])
     // The pair is two colored halves, not one string — green adds, red dels (design tokens).
     const diff = tableRow('full')?.querySelector('[data-slot="diff-stat"]')
     expect(diff?.querySelector('.text-success')?.textContent).toBe('+128')
@@ -382,8 +388,8 @@ describe('TasksOverview — the table', () => {
     )
     expect(headers).toEqual(['Status', 'Task', 'Workflow', 'Branch', '±', 'Ref', '', 'CPU', 'Mem', 'Updated'])
     expect(cellsOf('hidden')).toEqual([
-      '', // done: a mark, no word (Proposal 7)
-      'Hidden metricsdone', // + the link's hidden aria-describedby state
+      '', // done: a dot, no word (Proposal 7)
+      'Hidden metricsDone', // + the link's hidden aria-describedby state
       'default',
       '—',
       '—',
@@ -683,7 +689,7 @@ describe('TasksOverview — pinned tasks (#935)', () => {
     const onTogglePin = vi.fn()
     renderOverview({
       runs: [
-        run({ id: 'waiting', status: 'waiting' }),
+        run({ id: 'waiting', status: 'waiting', parked: SIGN_IN }),
         run({ id: 'kept', status: 'done', pinned: true }),
         run({ id: 'running', status: 'running' }),
       ],
@@ -754,7 +760,7 @@ describe('TasksOverview — pinned tasks (#935)', () => {
   it('divides pinned rows from the rest with header rows, in the table and the cards', () => {
     renderOverview({
       runs: [
-        run({ id: 'waiting', status: 'waiting' }),
+        run({ id: 'waiting', status: 'waiting', parked: SIGN_IN }),
         run({ id: 'kept', status: 'done', pinned: true }),
         run({ id: 'running', status: 'running' }),
       ],
@@ -954,7 +960,7 @@ describe('TasksOverview — header', () => {
     unmount()
 
     // Nothing finished → no broom.
-    renderOverview({ runs: [run({ status: 'running' }), run({ status: 'waiting' })] })
+    renderOverview({ runs: [run({ status: 'running' }), run({ status: 'waiting', parked: SIGN_IN })] })
     expect(screen.queryByRole('button', { name: /Archive finished/ })).toBeNull()
     cleanup()
 
@@ -1127,7 +1133,7 @@ describe('TasksOverview — mobile cards and FAB', () => {
       ],
     })
     const c = card('c1') as HTMLElement
-    expect(c.querySelector('[data-slot="pill"]')?.textContent).toBe('needs review')
+    expect(c.querySelector('[data-slot="pill"]')?.textContent).toBe('Waiting on you')
     // The card names the run by the summary too — every surface reads through runTitle.
     expect(within(c).getByRole('link', { name: 'Structured changes endpoint' }).getAttribute('href')).toBe(
       '/tasks/c1'
@@ -1185,9 +1191,9 @@ describe('TasksOverview — mobile cards and FAB', () => {
     expect(location()).toBe('/tasks/c1')
   })
 
-  it('lets Manager own mobile task creation while retaining the capability fallback', () => {
+  it('keeps the New task FAB when Manager is available', () => {
     renderOverview({ runs: [run()], managersAvailable: true })
-    expect(document.querySelector('[data-slot="new-task-fab"]')).toBeNull()
+    expect(document.querySelector('[data-slot="new-task-fab"]')?.getAttribute('href')).toBe('/new')
   })
 
   it('gives a phone card title its own full-width line under the status pill and age', () => {

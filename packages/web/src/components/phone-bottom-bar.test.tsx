@@ -430,7 +430,7 @@ describe('PhoneBottomBar', () => {
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(() => ({ width }) as DOMRect)
     vi.stubGlobal('ResizeObserver', class {
       constructor(callback: () => void) { observeResize = callback }
-      observe() {}
+      observe() { observeResize() }
       disconnect() {}
     })
     renderShell('/manager')

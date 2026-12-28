@@ -1,12 +1,28 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { buildCheckout, cezarPackageRoot, discoverCheckouts } from './checkouts.ts';
+import { installCheckout, type InstallOptions } from './installer.ts';
 import { SelfUpdateService } from './service.ts';
-import { activate, activeId, branchSlug, currentEntry, linkCheckout, linkId, listInstalled, listLinks, removeInstalled, versionDir, versionsDir } from './layout.ts';
+import { activate, activeId, branchSlug, currentEntry, linkId, listInstalled, listLinks, removeInstalled, versionDir, versionsDir } from './layout.ts';
+
+/** npm without the network: `pack` remembers the package it packed, `install` copies it into the
+ *  staging prefix, the way a real tarball install would. */
+function fakeNpm(): NonNullable<InstallOptions['runNpm']> {
+  let packed = '';
+  return async (args, cwd) => {
+    if (args[0] === 'pack') {
+      packed = cwd;
+      writeFileSync(join(args[args.indexOf('--pack-destination') + 1]!, 'pkg.tgz'), '');
+      return;
+    }
+    const staging = args[args.indexOf('--prefix') + 1]!;
+    cpSync(packed, join(staging, 'node_modules', '@open-mercato', 'cezar'), { recursive: true });
+  };
+}
 
 /** A built cezar monorepo checkout: packages/cezar with dist/index.js and web/dist/index.html. */
 function fakeCheckout(root: string, version = '0.13.0', built = true): string {
@@ -43,13 +59,16 @@ describe('linked checkouts', () => {
     expect(linkId('0.13.0', '///')).toBe('0.13.0+checkout');
   });
 
-  it('links a built checkout in place, lists it, activates it, and unlinks without touching it', () => {
-    const pkg = fakeCheckout(join(home, 'wt'));
-    const result = linkCheckout(pkg, 'cez/cb28888e', env);
+  const link = (pkg: string, branch: string) => installCheckout(pkg, branch, { env, runNpm: fakeNpm() });
+
+  it('installs a built checkout as a self-contained copy that outlives its worktree', async () => {
+    const tree = join(home, 'wt');
+    const pkg = fakeCheckout(tree);
+    const result = await link(pkg, 'cez/cb28888e');
     expect(result.id).toBe('0.13.0+cez-cb28888e');
-    const link = join(versionDir(result.id, env), 'node_modules', '@open-mercato', 'cezar');
-    expect(lstatSync(link).isSymbolicLink()).toBe(true);
-    expect(realpathSync(link)).toBe(pkg);
+    const installed = join(versionDir(result.id, env), 'node_modules', '@open-mercato', 'cezar');
+    expect(lstatSync(installed).isSymbolicLink()).toBe(false);
+    expect(realpathSync(installed).startsWith(realpathSync(versionsDir(env)))).toBe(true);
 
     const [entry] = listInstalled(env);
     expect(entry).toMatchObject({ id: result.id, source: 'link', branch: 'cez/cb28888e', checkout: pkg, version: '0.13.0' });
@@ -59,43 +78,38 @@ describe('linked checkouts', () => {
     expect(readFileSync(currentEntry(env), 'utf8')).toBe('// entry\n');
 
     expect(() => removeInstalled(result.id, env)).toThrow(/is active/);
+
+    rmSync(tree, { recursive: true, force: true });
+    expect(readFileSync(currentEntry(env), 'utf8')).toBe('// entry\n');
+    expect(listInstalled(env).map((entry) => entry.id)).toEqual([result.id]);
   });
 
-  it('removes the link, never the checkout', () => {
+  it('removes the install, never the checkout', async () => {
     const pkg = fakeCheckout(join(home, 'wt'));
-    const { id } = linkCheckout(pkg, 'main', env);
+    const { id } = await link(pkg, 'main');
     removeInstalled(id, env);
     expect(existsSync(versionDir(id, env))).toBe(false);
     expect(existsSync(join(pkg, 'dist', 'index.js'))).toBe(true);
   });
 
-  it('re-linking a checkout replaces its old entry; another checkout with the same id gets its own', () => {
+  it('re-linking a checkout replaces its old entry; another checkout with the same id gets its own', async () => {
     const pkg = fakeCheckout(join(home, 'a'));
-    linkCheckout(pkg, 'feature', env);
+    await link(pkg, 'feature');
     writeFileSync(join(pkg, 'package.json'), JSON.stringify({ name: '@open-mercato/cezar', version: '0.14.0' }));
-    const again = linkCheckout(pkg, 'feature', env);
+    const again = await link(pkg, 'feature');
     expect(again.id).toBe('0.14.0+feature');
     expect(listLinks(env).map((entry) => entry.id)).toEqual(['0.14.0+feature']);
 
     const other = fakeCheckout(join(home, 'b'), '0.14.0');
-    const second = linkCheckout(other, 'feature', env);
+    const second = await link(other, 'feature');
     expect(second.id).toMatch(/^0\.14\.0\+feature\.[0-9a-z]+$/);
     expect(listLinks(env)).toHaveLength(2);
   });
 
-  it('refuses what is not a built cezar package', () => {
-    expect(() => linkCheckout(join(home, 'nothing'), 'x', env)).toThrow(/is not a @open-mercato\/cezar package/);
+  it('refuses what is not a built cezar package', async () => {
+    await expect(link(join(home, 'nothing'), 'x')).rejects.toThrow(/is not a @open-mercato\/cezar package/);
     const unbuilt = fakeCheckout(join(home, 'raw'), '0.13.0', false);
-    expect(() => linkCheckout(unbuilt, 'x', env)).toThrow(/not built/);
-  });
-
-  it('hides a link whose worktree is gone, but still finds it to prune', () => {
-    const tree = join(home, 'gone');
-    const { id } = linkCheckout(fakeCheckout(tree), 'gone', env);
-    rmSync(tree, { recursive: true, force: true });
-    expect(listInstalled(env)).toEqual([]);
-    expect(listLinks(env).map((entry) => entry.id)).toEqual([id]);
-    expect(existsSync(versionsDir(env))).toBe(true);
+    await expect(link(unbuilt, 'x')).rejects.toThrow(/not built/);
   });
 
   it('finds the cezar package root in the monorepo layout and the single-package one', () => {
@@ -126,8 +140,13 @@ describe('linked checkouts', () => {
       ['cez/abc12345', false, false, '0.13.0+cez-abc12345'],
     ]);
 
-    linkCheckout(found[0]!.packageRoot, 'main', env);
-    expect((await discoverCheckouts(env))[0]).toMatchObject({ linked: true, id: '0.13.0+main' });
+    await link(found[0]!.packageRoot, 'main');
+    expect((await discoverCheckouts(env))[0]).toMatchObject({ linked: true, id: '0.13.0+main', outdated: false });
+
+    // A link is a copy: a rebuild after the install is not running until it is installed again.
+    const later = new Date(Date.now() + 60_000);
+    utimesSync(join(found[0]!.packageRoot, 'dist', 'index.js'), later, later);
+    expect((await discoverCheckouts(env))[0]).toMatchObject({ linked: true, outdated: true });
   });
 
   // Forty `cez/<id8>` branches read the same: discovery names each by the task that owns it, its
@@ -216,6 +235,24 @@ describe('linked checkouts', () => {
     expect(existsSync(join(pkg, 'web', '.dist-before-build'))).toBe(false);
   });
 
+  it('a successful rebuild replaces a stale backup and leaves none behind', async () => {
+    const worktree = join(home, 'wt');
+    const pkg = fakeCheckout(worktree, '0.13.0', true);
+    writeFileSync(join(worktree, 'package.json'), JSON.stringify({ scripts: { 'build:server': 'x', 'build:web': 'x' } }));
+    mkdirSync(join(worktree, 'node_modules'), { recursive: true });
+    writeFileSync(join(worktree, 'node_modules', '.package-lock.json'), '{}');
+    const backup = join(pkg, 'web', '.dist-before-build');
+    mkdirSync(backup, { recursive: true });
+    writeFileSync(join(backup, 'stale.js'), '// stale');
+    const npm = async (args: string[]) => {
+      // The stale backup was removed (awaited) before the fresh copy was taken.
+      if (args[1] === 'build:server') expect(existsSync(join(backup, 'stale.js'))).toBe(false);
+    };
+    await buildCheckout({ worktree, packageRoot: pkg }, () => {}, npm);
+    expect(existsSync(backup)).toBe(false);
+    expect(existsSync(join(pkg, 'web', 'dist', 'index.html'))).toBe(true);
+  });
+
   // Two clones on `main` both slug to `0.13.0+main`; `apply` resolves by id, so a shared id let a
   // pick of one clone build and run the other.
   it('gives two checkouts on the same branch distinct ids, and apply() runs the one picked', async () => {
@@ -243,6 +280,7 @@ describe('linked checkouts', () => {
       entry: join(versionsDir(env), 'current', 'node_modules', '@open-mercato', 'cezar', 'dist', 'index.js'),
       restart: () => {},
       env,
+      runNpm: fakeNpm(),
       // The clones are built, but a commit landing in a later second than the build reads as
       // stale; never let that reach a real npm run.
       buildCheckout: async (checkout) => {
@@ -279,6 +317,7 @@ describe('linked checkouts', () => {
       entry: join(versionsDir(env), 'current', 'node_modules', '@open-mercato', 'cezar', 'dist', 'index.js'),
       restart: () => (restarted = true),
       env,
+      runNpm: fakeNpm(),
       buildCheckout: async (checkout, log) => {
         log('built');
         built.push(checkout.worktree);

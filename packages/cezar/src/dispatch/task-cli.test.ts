@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { RUNNER_IDS } from '../core/agent-runner.ts';
-import { runTaskCommand, type TaskCliIo } from './task-cli.ts';
+import { runTaskCommand, TASK_ITEMS_REMOVED, type TaskCliIo } from './task-cli.ts';
 
 function containsRunnerToken(text: string, runner: string): boolean {
   return new RegExp(`(?:^|[^A-Za-z0-9_-])${runner}(?=$|[^A-Za-z0-9_-])`).test(text);
@@ -45,6 +45,45 @@ describe('cez task', () => {
       allowed_tools: ['Read', 'Bash'],
     });
     expect(h.out[0]).toContain('dispatched child-1 on branch cez/child1');
+  });
+
+  describe('goal items (removed, spec 2026-12-17-goal-checklist-removal)', () => {
+    const routed = (routes: Record<string, { status: number; body: unknown }>) => {
+      const calls: Array<{ url: string; body?: unknown }> = [];
+      const out: string[] = [];
+      const err: string[] = [];
+      const io: TaskCliIo = {
+        fetch: (async (url: string | URL | Request, init?: RequestInit) => {
+          calls.push({ url: String(url), ...(init?.body ? { body: JSON.parse(String(init.body)) } : {}) });
+          const key = Object.keys(routes).find((path) => String(url).includes(path))!;
+          return new Response(JSON.stringify(routes[key]!.body), { status: routes[key]!.status, headers: { 'content-type': 'application/json' } });
+        }) as typeof fetch,
+        log: (line) => out.push(line),
+        error: (line) => err.push(line),
+      };
+      return { calls, out, err, io };
+    };
+    it('create --goal-item warns that it is ignored and dispatches without it', async () => {
+      const h = routed({ '/dispatch': { status: 201, body: { id: 'child-1', branch: 'cez/child1' } } });
+      expect(await runTaskCommand(['create', 'Fix the badge', '--goal-item', 'g1/item-a1', '--kind', 'review'], env, h.io)).toBe(0);
+      expect(h.calls.map((call) => call.url)).toEqual(['http://127.0.0.1:4321/api/v1/p/proj/runs/run-1/dispatch']);
+      expect(h.calls[0]?.body).toEqual({ objective: 'Fix the badge', kind: 'review' });
+      expect(h.err.join('\n')).toContain('--goal-item is ignored');
+    });
+
+    it('sends verification intent with a dispatch', async () => {
+      const h = routed({ '/dispatch': { status: 201, body: { id: 'child-1' } } });
+      expect(await runTaskCommand(['create', 'Check the outcome', '--verify'], env, h.io)).toBe(0);
+      expect(h.calls[0]?.body).toEqual({ objective: 'Check the outcome', verification: true });
+    });
+
+    it('items and item link say they were removed and exit non-zero without a request', async () => {
+      const h = routed({});
+      expect(await runTaskCommand(['items'], env, h.io)).toBe(1);
+      expect(await runTaskCommand(['item', 'link', 'item-a1'], env, h.io)).toBe(1);
+      expect(h.err).toEqual([`cez task: ${TASK_ITEMS_REMOVED}`, `cez task: ${TASK_ITEMS_REMOVED}`]);
+      expect(h.calls).toEqual([]);
+    });
   });
 
   it('create surfaces a refusal with the server’s reason and a non-zero exit', async () => {

@@ -45,7 +45,7 @@ it('delivers a durable failure through disk fallback after lazy context recovery
     expect(service.deliveries(receiver.id)[0]?.status).toBe('delivered');
     expect(prepared!.store.hasLifecycleObserver).toBe(false);
     expect(await coordinator.get('fixture', root)).toBe(service);
-  } finally { await coordinator.dispose(); contexts.disposeAll(); store.flush(); vi.restoreAllMocks(); vi.useRealTimers(); vi.unstubAllEnvs(); rmSync(root, { recursive: true, force: true }); }
+  } finally { await coordinator.dispose(); await contexts.shutdownAll(); store.flush(); vi.restoreAllMocks(); vi.useRealTimers(); vi.unstubAllEnvs(); rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
 });
 
 it('keeps a successfully recovered context attached until disposal, despite optional hook failures', async () => {
@@ -88,7 +88,7 @@ it('keeps a successfully recovered context attached until disposal, despite opti
     expect(contexts.dispose('fixture')).toBe(false);
     expect(cleanup).toHaveBeenCalledOnce();
   } finally {
-    contexts.disposeAll(); await coordinator.dispose(); vi.restoreAllMocks(); vi.useRealTimers(); vi.unstubAllEnvs(); rmSync(root, { recursive: true, force: true });
+    await contexts.shutdownAll(); await coordinator.dispose(); vi.restoreAllMocks(); vi.useRealTimers(); vi.unstubAllEnvs(); rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
@@ -139,7 +139,7 @@ it('fences delayed attachment, readiness and teardown against a newer context', 
     finish(); await abandoned;
     expect(oldStore.hasLifecycleObserver).toBe(false);
   } finally {
-    await coordinator.dispose(); oldStore.flush(); newStore.flush(); vi.restoreAllMocks(); vi.useRealTimers(); vi.unstubAllEnvs(); rmSync(root, { recursive: true, force: true });
+    await coordinator.dispose(); oldStore.flush(); newStore.flush(); vi.restoreAllMocks(); vi.useRealTimers(); vi.unstubAllEnvs(); rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
@@ -161,6 +161,6 @@ it('keeps preparation and rollback inert with webhooks disabled', async () => {
     expect(get).not.toHaveBeenCalled();
     expect(coordinator.count()).toBe(0);
   } finally {
-    contexts.disposeAll(); await coordinator.dispose(); vi.restoreAllMocks(); vi.useRealTimers(); vi.unstubAllEnvs(); rmSync(root, { recursive: true, force: true });
+    await contexts.shutdownAll(); await coordinator.dispose(); vi.restoreAllMocks(); vi.useRealTimers(); vi.unstubAllEnvs(); rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });

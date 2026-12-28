@@ -27,6 +27,8 @@ const row = (id: string, status: 'waiting' | 'review' = 'waiting'): DashboardTas
   id,
   title: `Task ${id}`,
   status,
+  // A sign-in park: a turn-end park is off and leaves the Needs you queue (`isOffPark`).
+  ...(status === 'waiting' ? { parked: { kind: 'auth' as const, provider: 'claude' as const, profileId: 'main', at } } : {}),
   createdAt: at,
   lastActivityAt: at,
   archived: false,

@@ -37,6 +37,7 @@ export function automationTemplatesOf(
         kind: definition.kind,
         ...(definition.schedule ? { schedule: definition.schedule } : {}),
         ...(definition.schedules ? { schedules: definition.schedules } : {}),
+        ...(definition.timeZone ? { timeZone: definition.timeZone } : {}),
         ...(definition.events ? { events: definition.events } : {}),
         ...(definition.intervalSeconds !== undefined ? { intervalSeconds: definition.intervalSeconds } : {}),
         // The filters decide WHICH items launch; a copy without them launches for every item.

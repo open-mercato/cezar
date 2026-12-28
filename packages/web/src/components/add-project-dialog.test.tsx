@@ -96,12 +96,12 @@ function LocationProbe() {
   return <span data-testid="location">{useLocation().pathname}</span>
 }
 
-function renderDialog() {
+function renderDialog(onAdded?: (projectId: string) => void) {
   const onOpenChange = vi.fn()
   render(
     <QueryClientProvider client={createQueryClient()}>
       <MemoryRouter initialEntries={['/p/cezar/']}>
-        <AddProjectDialog open onOpenChange={onOpenChange} />
+        <AddProjectDialog open onOpenChange={onOpenChange} {...(onAdded ? { onAdded } : {})} />
         <LocationProbe />
       </MemoryRouter>
     </QueryClientProvider>,
@@ -327,5 +327,18 @@ describe('AddProjectDialog', () => {
     const before = listCalls()
     fireEvent.click(addButton())
     await waitFor(() => expect(listCalls()).toBeGreaterThan(before))
+  })
+})
+
+describe('AddProjectDialog with onAdded (the first run)', () => {
+  it('hands the new project id to onAdded and does not navigate', async () => {
+    serve({ browse: { '': json(PROJECTS) }, register: (root) => json({ project: project({ id: 'notes', name: 'notes', root }) }) })
+    const onAdded = vi.fn()
+    renderDialog(onAdded)
+    await waitFor(() => expect(rows().getByText('notes')).toBeTruthy())
+    fireEvent.click(rows().getByText('notes'))
+    fireEvent.click(addButton())
+    await waitFor(() => expect(onAdded).toHaveBeenCalledWith('notes', 'notes'))
+    expect(screen.getByTestId('location').textContent).toBe('/p/cezar/')
   })
 })

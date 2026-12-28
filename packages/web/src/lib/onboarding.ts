@@ -44,7 +44,7 @@ export function pendingSetupSteps(input: {
     steps.push({ id: 'worktrees', label: 'Prepare worktrees', description: 'Install dependencies and copy env files into every task worktree.', action: 'Set up', to: '/settings/worktrees' })
   }
   // Only a GitHub-hosted project needs `gh`, and only a probe that has answered says it is missing.
-  if (input.forge?.available === false) {
+  if (input.forge?.kind === 'github' && input.forge.available === false) {
     steps.push({ id: 'github', label: 'Connect GitHub', description: 'Pull requests and issues need the GitHub CLI.', action: 'Connect', to: '/github' })
   }
   return steps

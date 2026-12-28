@@ -11,7 +11,6 @@ import * as React from 'react'
 import type { ReactNode } from 'react'
 import { Link as RouterLink, NavLink, matchPath, useLocation } from 'react-router'
 
-import { TRACKER_PROVIDERS } from '@/lib/tracker-providers'
 import { Link, LinkScope, pathnameProjectId, stripProjectPrefix } from '@/lib/project-router'
 import { formatChord, shortcutsBlocked } from '@/lib/keybindings'
 import { useCommandShortcut } from '@/lib/use-command-shortcut'
@@ -38,8 +37,8 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { Sheet, SheetTrigger } from '@/components/ui/sheet'
-import { activeNavItem, activeNavPath, visibleNavItems, type NavItem } from '@/components/nav-items'
-import type { TrackerKind } from '@open-mercato/cezar-api-client'
+import { activeNavItem, activeNavPath, namedNavItem, visibleNavItems, type NavItem } from '@/components/nav-items'
+import type { ForgeKind, TrackerKind } from '@open-mercato/cezar-api-client'
 import { FOLD_ARIA_KEYS, SidebarDrawer, SidebarFoldButton, SidebarFrame, useDesktopShell, useSidebarFolded, useSidebarWidth, type SidebarResize } from '@/components/sidebar-frame'
 import { cn } from '@/lib/utils'
 import { exitSidebarRail, useSidebarRail } from '@/lib/sidebar-rail'
@@ -123,6 +122,8 @@ export type AppShellProps = {
    *  Defaults to shown so the presentational shell stays renderable alone; the container
    *  passes the health payload's truth. */
   forgeAvailable?: boolean
+  /** Names the code host item: GitHub or GitLab. */
+  forgeKind?: ForgeKind
   /** Inbox gating (#471): `false` drops the Inbox nav item and its badge — the global inbox is
    *  opt-in via `CEZ_FOLLOWUPS=1`. Defaults to shown for the same reason as `forgeAvailable`. */
   inboxAvailable?: boolean
@@ -161,6 +162,8 @@ export type AppShellProps = {
   managerRail?: ReactNode
   /** The manager heads overlay (`ManagerHeads`), mounted in the main column in Projects mode only. */
   managerHeads?: ReactNode
+  /** Classic's "Try new view" menu item inside the footer `⋯` settings/more popover. */
+  newViewMenuItem?: ReactNode
   /** Feeds the header shown while the sidebar is an icon rail. Absent: the header names the repo
    *  and offers no switch. */
   projectSwitcher?: ProjectSwitcher | null
@@ -273,6 +276,7 @@ export const AppShell = React.memo(function AppShell({
   phonesLink,
   phonesRail,
   forgeAvailable = true,
+  forgeKind,
   inboxAvailable = true,
   automationsAvailable = true,
   terminalAvailable = false,
@@ -289,6 +293,7 @@ export const AppShell = React.memo(function AppShell({
   managerSidebar,
   managerRail,
   managerHeads,
+  newViewMenuItem,
   projectSwitcher = null,
 }: AppShellProps) {
   const { pathname, search } = useLocation()
@@ -299,9 +304,7 @@ export const AppShell = React.memo(function AppShell({
   const globalTasks = pathname === '/tasks'
   const activeTo = globalTasks ? null : activeNavPath(areaPathname)
   const currentBase = globalTasks ? null : activeNavItem(areaPathname)
-  const current = currentBase?.to === '/tracker' && tracker
-    ? { ...currentBase, label: TRACKER_PROVIDERS[tracker].label }
-    : currentBase
+  const current = currentBase && namedNavItem(currentBase, { forgeKind, tracker })
   // Settings is CHROMELESS (spec 2026-10-13-unified-settings): on any settings URL the sidebar
   // column, the drawer and the mobile top bar are not rendered at all — the settings frame
   // supplies its own header, nav and way back. The banner row stays (provider failures link
@@ -359,12 +362,13 @@ export const AppShell = React.memo(function AppShell({
   const items = React.useMemo(
     () => visibleNavItems({
       forge: forgeAvailable,
+      forgeKind,
       inbox: inboxAvailable,
       automations: automationsAvailable,
       terminal: terminalAvailable,
       tracker,
     }),
-    [forgeAvailable, inboxAvailable, automationsAvailable, terminalAvailable, tracker],
+    [forgeAvailable, forgeKind, inboxAvailable, automationsAvailable, terminalAvailable, tracker],
   )
 
   const nav = {
@@ -408,6 +412,7 @@ export const AppShell = React.memo(function AppShell({
     managerSwitchTo: managerMode ? `${pathname}${search}` : managerTo,
     managerSidebar,
     managerRail,
+    newViewMenuItem,
   }
 
   const desktop = useDesktopShell()
@@ -609,6 +614,7 @@ type NavProps = {
   managerSwitchTo: string
   managerSidebar?: ReactNode
   managerRail?: ReactNode
+  newViewMenuItem?: ReactNode
 }
 
 /** The switch's props from the nav's: one place decides what each half carries. */
@@ -959,7 +965,7 @@ function SidebarContent({
     activeTo, globalTasks, items, repo, inboxCount, unreadCount, nowCount, runningCount, healthStatus, skillsUpdateAvailable,
     newNavItems, version, latestVersion, starCount, currentTasks, workspaceQuestions, switcher, hostWidget, whatsNew, whatsNewUnseen, healthReason,
     offerAddProject, toolsMenu, connectPhone, phonesLink, brandName, brandLogoUrl, managersAvailable, managerMode, managerSidebar,
-    computerName,
+    computerName, newViewMenuItem,
   } = props
   const areas = items.filter((item) => item.group !== 'workspace')
   const workspace = items.filter((item) => item.group === 'workspace')
@@ -1071,6 +1077,7 @@ function SidebarContent({
         phonesLink={phonesLink}
         whatsNew={whatsNew}
         whatsNewUnseen={whatsNewUnseen}
+        tryNewView={managersAvailable && newViewMenuItem ? <SidebarNavigateContext.Provider value={onNavigate}>{newViewMenuItem}</SidebarNavigateContext.Provider> : undefined}
         healthReason={healthReason}
       />
     </div>

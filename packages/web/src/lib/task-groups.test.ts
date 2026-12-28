@@ -20,6 +20,10 @@ import {
   type QuickListBucket,
 } from '@/lib/task-groups'
 
+/** A sign-in park: the wait that still needs the user (a turn-end park is off, `isOffPark`). */
+const SIGN_IN = { kind: 'auth' as const, provider: 'claude' as const, profileId: 'main', at: '2026-07-14T05:00:00.000Z' }
+
+
 let seq = 0
 
 function run(over: Partial<RunRecord> = {}): RunRecord {
@@ -83,6 +87,12 @@ describe('bucketOf', () => {
     expect(bucketOf(run({ status, archived: true }), 'archived')).toBe('Archived')
   })
 
+  it('a park its manager took sits with the finished work; a sign-in park is still Needs you', () => {
+    const since = '2026-07-14T05:00:00.000Z'
+    expect(bucketOf(run({ status: 'waiting', waitingSince: since, parkReportedAt: since }), 'active')).toBe('Recent')
+    expect(bucketOf(run({ status: 'waiting', parked: SIGN_IN }), 'active')).toBe('Needs you')
+  })
+
   it("a monitoring run stays in Working, not Needs you (#490)", () => {
     expect(bucketOf(run({ status: 'running', activity: 'monitoring' }), 'active')).toBe('Working')
   })
@@ -129,7 +139,7 @@ describe('sortRuns', () => {
       run({ id: 'done-new', status: 'done', createdAt: '2026-07-14T11:00:00.000Z' }),
       run({ id: 'review', status: 'review', createdAt: '2026-07-14T07:00:00.000Z' }),
       run({ id: 'queued', status: 'queued', createdAt: '2026-07-14T12:00:00.000Z' }),
-      run({ id: 'waiting', status: 'waiting', createdAt: '2026-07-14T06:00:00.000Z' }),
+      run({ id: 'waiting', status: 'waiting', parked: SIGN_IN, createdAt: '2026-07-14T06:00:00.000Z' }),
     ]
     // Needs-you first even though it is the oldest run in the list; a fresh `done` never
     // outranks a run that is blocked on you.
@@ -202,7 +212,7 @@ describe('sortRuns', () => {
         createdAt: '2026-07-14T08:00:00.000Z',
       }),
       run({ id: 'running', status: 'running', createdAt: '2026-07-14T07:00:00.000Z' }),
-      run({ id: 'waiting', status: 'waiting', createdAt: '2026-07-14T06:00:00.000Z' }),
+      run({ id: 'waiting', status: 'waiting', parked: SIGN_IN, createdAt: '2026-07-14T06:00:00.000Z' }),
     ]
     expect(sortRuns(runs, 'active').map((r) => r.id)).toEqual([
       'waiting',
@@ -220,7 +230,7 @@ describe('sortRuns', () => {
   })
 
   it('does not reorder its input', () => {
-    const runs = [run({ id: 'done', status: 'done' }), run({ id: 'waiting', status: 'waiting' })]
+    const runs = [run({ id: 'done', status: 'done' }), run({ id: 'waiting', status: 'waiting', parked: SIGN_IN })]
     sortRuns(runs, 'active')
     expect(runs.map((r) => r.id)).toEqual(['done', 'waiting'])
   })
@@ -333,7 +343,7 @@ describe('groupRuns', () => {
   it('emits the buckets in the mockup order, and omits empty ones', () => {
     const runs = [
       run({ id: 'done', status: 'done' }),
-      run({ id: 'waiting', status: 'waiting' }),
+      run({ id: 'waiting', status: 'waiting', parked: SIGN_IN }),
       run({ id: 'running', status: 'running' }),
     ]
     expect(shape(groupRuns(runs, 'active'))).toEqual(['Needs you: waiting', 'Working: running', 'Recent: done'])
@@ -348,7 +358,7 @@ describe('groupRuns', () => {
 
   it('puts every archived run under one Archived bucket regardless of status', () => {
     const runs = [
-      run({ id: 'w', status: 'waiting', archived: true }),
+      run({ id: 'w', status: 'waiting', parked: SIGN_IN, archived: true }),
       run({ id: 'd', status: 'done', archived: true, createdAt: '2026-07-14T11:00:00.000Z' }),
       run({ id: 'active', status: 'running' }),
     ]
@@ -397,7 +407,7 @@ describe('groupRuns', () => {
       const runs = [
         ...group([
           { id: 'a', variant: 'A', status: 'running', title: 'Add autocomplete (A)' },
-          { id: 'b', variant: 'B', status: 'waiting', title: 'Add autocomplete (B)' },
+          { id: 'b', variant: 'B', status: 'waiting', parked: SIGN_IN, title: 'Add autocomplete (B)' },
         ]),
         run({ id: 'other', status: 'running' }),
       ]
@@ -509,11 +519,11 @@ describe('listCounts', () => {
   it('counts active, archived, and the runs that want you', () => {
     const runs = [
       run({ status: 'running' }),
-      run({ status: 'waiting' }),
+      run({ status: 'waiting', parked: SIGN_IN }),
       run({ status: 'review' }),
       run({ status: 'failed' }),
       run({ status: 'done', archived: true }),
-      run({ status: 'waiting', archived: true }),
+      run({ status: 'waiting', parked: SIGN_IN, archived: true }),
     ]
     // The archived `waiting` counts as archived only — an archived run is not asking for you.
     expect(listCounts(runs)).toEqual({ active: 4, archived: 2, waiting: 2 })
@@ -546,14 +556,14 @@ describe('pinned tasks (#935)', () => {
     it('the archived view still collapses everything, pin or no pin', () => {
       // Archiving retires the pin server-side, so this is a hand-edited record — and in that
       // view the answer is history either way.
-      expect(bucketOf(pinned({ status: 'waiting', archived: true }), 'archived')).toBe('Archived')
+      expect(bucketOf(pinned({ status: 'waiting', parked: SIGN_IN, archived: true }), 'archived')).toBe('Archived')
     })
   })
 
   describe('sortRuns', () => {
     it('puts pinned runs first, ahead of every status weight', () => {
       const runs = [
-        run({ id: 'waiting', status: 'waiting' }),
+        run({ id: 'waiting', status: 'waiting', parked: SIGN_IN }),
         pinned({ id: 'pinned-done', status: 'done' }),
         run({ id: 'running', status: 'running' }),
       ]
@@ -563,8 +573,8 @@ describe('pinned tasks (#935)', () => {
     it('keeps the ordinary rules INSIDE the pinned block', () => {
       const runs = [
         pinned({ id: 'pinned-done', status: 'done' }),
-        pinned({ id: 'pinned-waiting', status: 'waiting' }),
-        run({ id: 'plain-waiting', status: 'waiting' }),
+        pinned({ id: 'pinned-waiting', status: 'waiting', parked: SIGN_IN }),
+        run({ id: 'plain-waiting', status: 'waiting', parked: SIGN_IN }),
       ]
       expect(sortRuns(runs, 'active').map((r) => r.id)).toEqual([
         'pinned-waiting',
@@ -585,8 +595,8 @@ describe('pinned tasks (#935)', () => {
   describe('groupRuns', () => {
     it('emits Pinned at the head, and each pinned run exactly once', () => {
       const runs = [
-        run({ id: 'waiting', status: 'waiting' }),
-        pinned({ id: 'p-waiting', status: 'waiting' }),
+        run({ id: 'waiting', status: 'waiting', parked: SIGN_IN }),
+        pinned({ id: 'p-waiting', status: 'waiting', parked: SIGN_IN }),
         run({ id: 'running', status: 'running' }),
         pinned({ id: 'p-done', status: 'done' }),
       ]
@@ -654,7 +664,7 @@ describe('pinned tasks (#935)', () => {
   })
 
   it('does not change the tab counts — those count by status, never by bucket', () => {
-    const runs = [pinned({ status: 'waiting' }), run({ status: 'done' }), run({ archived: true })]
+    const runs = [pinned({ status: 'waiting', parked: SIGN_IN }), run({ status: 'done' }), run({ archived: true })]
     expect(listCounts(runs)).toEqual({ active: 2, archived: 1, waiting: 1 })
   })
 })
@@ -662,7 +672,7 @@ describe('pinned tasks (#935)', () => {
 describe('lastActivityAt', () => {
   it('counts the newest step, because a Continue never moves the run’s own startedAt (#2h-ago)', () => {
     const continued = run({
-      status: 'waiting',
+      status: 'waiting', parked: SIGN_IN,
       createdAt: '2026-10-13T17:54:44.000Z',
       startedAt: '2026-10-13T17:54:44.000Z',
       steps: [
@@ -680,10 +690,10 @@ describe('lastActivityAt', () => {
   })
 
   it('sorts a long-lived task continued just now above a fresher one that went quiet', () => {
-    const quiet = run({ id: 'quiet', status: 'waiting', createdAt: '2026-10-13T20:00:00.000Z' })
+    const quiet = run({ id: 'quiet', status: 'waiting', parked: SIGN_IN, createdAt: '2026-10-13T20:00:00.000Z' })
     const continued = run({
       id: 'continued',
-      status: 'waiting',
+      status: 'waiting', parked: SIGN_IN,
       createdAt: '2026-10-13T10:00:00.000Z',
       steps: [{ id: 's', name: 's', kind: 'agent', status: 'waiting', iterations: 1, tokensUsed: 0, startedAt: '2026-10-13T20:30:00.000Z' }],
     })
