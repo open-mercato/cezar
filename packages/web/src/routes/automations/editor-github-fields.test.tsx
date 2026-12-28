@@ -9,16 +9,23 @@ import { EditorGithubFields } from './editor-github-fields'
 
 afterEach(cleanup)
 
-function Harness({ events: initial = ['issue.opened'] }: { events?: AutomationEvent[] }) {
+function Harness({
+  events: initial = ['issue.opened'],
+  filters: initialFilters,
+}: {
+  events?: AutomationEvent[]
+  filters?: Partial<DraftFilters>
+}) {
   const [state, setState] = useState<{ events: AutomationEvent[]; intervalSeconds: number; filters: DraftFilters }>({
     events: initial,
     intervalSeconds: 300,
-    filters: { ...DEFAULT_FILTERS },
+    filters: { ...DEFAULT_FILTERS, ...initialFilters },
   })
   return (
     <>
       <EditorGithubFields {...state} onChange={(patch) => setState((current) => ({ ...current, ...patch }))} />
       <output data-testid="events">{state.events.join(',')}</output>
+      <output data-testid="drafts">{state.filters.drafts}</output>
     </>
   )
 }
@@ -32,9 +39,19 @@ describe('EditorGithubFields', () => {
     expect(chips[0]?.textContent).toBe('An issue opensissue.opened')
     fireEvent.click(screen.getByRole('button', { name: 'pull_request.opened' }))
     expect(screen.getByTestId('events').textContent).toBe('pull_request.opened,issue.opened')
+    fireEvent.click(screen.getByRole('button', { name: 'pull_request.ready_for_review' }))
+    expect(screen.getByTestId('events').textContent).toBe('pull_request.opened,pull_request.ready_for_review,issue.opened')
+    fireEvent.click(screen.getByRole('button', { name: 'pull_request.ready_for_review' }))
     fireEvent.click(screen.getByRole('button', { name: 'issue.opened' }))
     expect(screen.getByTestId('events').textContent).toBe('pull_request.opened')
     expect(screen.queryByRole('button', { name: 'release.published' })).toBeNull()
+  })
+
+  it('counts a non-default draft PR filter as active and opens filters with the selector', () => {
+    render(<Harness events={['pull_request.opened', 'pull_request.ready_for_review']} filters={{ drafts: 'exclude' }} />)
+    expect(screen.getByText('· 1 set')).not.toBeNull()
+    expect(screen.getByLabelText('Draft pull requests').textContent).toContain('Exclude drafts')
+    expect(screen.getByTestId('drafts').textContent).toBe('exclude')
   })
 
   it('shows the poll line from the filters', () => {
