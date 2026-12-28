@@ -246,6 +246,30 @@ export class GithubPoller {
       let lastItemCeiling: { timestamp: string; tieBreaker: string } | undefined;
       const pageFull = !closedSource && items.length >= maxRecords;
       truncated ||= items.length >= maxRecords;
+      const recordTimelineItem = (
+        item: z.infer<typeof githubItemSchema>,
+        itemComplete: boolean,
+        lastMatched: { timestamp: string; tieBreaker: string } | undefined,
+        lastEvent: GithubCandidate | undefined,
+      ) => {
+        const itemActivity = item.updated_at && atOrAfter(item.updated_at, options.since)
+          ? { timestamp: item.updated_at, tieBreaker: `activity:${item.node_id}` }
+          : undefined;
+        if (itemComplete) {
+          if (itemActivity) {
+            sourceWatermarks.push(itemActivity);
+            lastItemCeiling = itemActivity;
+          } else if (!lastMatched && lastEvent) {
+            sourceWatermarks.push({ timestamp: lastEvent.timestamp, tieBreaker: lastEvent.tieBreaker });
+          }
+          return;
+        }
+        if (itemActivity && lastMatched) {
+          lastItemCeiling = compareObservation(lastMatched, itemActivity) < 0 ? lastMatched : itemActivity;
+        } else if (itemActivity ?? lastMatched) {
+          lastItemCeiling = itemActivity ?? lastMatched;
+        }
+      };
       for (const item of closedSource ? items : items.slice(0, HARD_CANDIDATE_CAP)) {
         const itemRepoUrl = item.repository_url.toLowerCase();
         if (this.host ? !itemRepoUrl.endsWith(expectedRepoPath) : itemRepoUrl !== expectedRepoUrl) continue;
@@ -303,23 +327,7 @@ export class GithubPoller {
               }
             }
           }
-          const itemActivity = item.updated_at && atOrAfter(item.updated_at, options.since)
-            ? { timestamp: item.updated_at, tieBreaker: `activity:${item.node_id}` }
-            : undefined;
-          if (itemComplete) {
-            if (itemActivity) {
-              sourceWatermarks.push(itemActivity);
-            } else if (!lastMatched && lastEvent) {
-              sourceWatermarks.push({ timestamp: lastEvent.timestamp, tieBreaker: lastEvent.tieBreaker });
-            }
-          }
-          if (itemComplete) {
-            if (itemActivity) lastItemCeiling = itemActivity;
-          } else if (itemActivity && lastMatched) {
-            lastItemCeiling = compareObservation(lastMatched, itemActivity) < 0 ? lastMatched : itemActivity;
-          } else if (itemActivity ?? lastMatched) {
-            lastItemCeiling = itemActivity ?? lastMatched;
-          }
+          recordTimelineItem(item, itemComplete, lastMatched, lastEvent);
         }
         if (source.reviews && item.pull_request) {
           const timeline = await this.timeline(owner, repo, item.number);
@@ -353,23 +361,7 @@ export class GithubPoller {
               }
             }
           }
-          const itemActivity = item.updated_at && atOrAfter(item.updated_at, options.since)
-            ? { timestamp: item.updated_at, tieBreaker: `activity:${item.node_id}` }
-            : undefined;
-          if (itemComplete) {
-            if (itemActivity) {
-              sourceWatermarks.push(itemActivity);
-            } else if (!lastMatched && lastEvent) {
-              sourceWatermarks.push({ timestamp: lastEvent.timestamp, tieBreaker: lastEvent.tieBreaker });
-            }
-          }
-          if (itemComplete) {
-            if (itemActivity) lastItemCeiling = itemActivity;
-          } else if (itemActivity && lastMatched) {
-            lastItemCeiling = compareObservation(lastMatched, itemActivity) < 0 ? lastMatched : itemActivity;
-          } else if (itemActivity ?? lastMatched) {
-            lastItemCeiling = itemActivity ?? lastMatched;
-          }
+          recordTimelineItem(item, itemComplete, lastMatched, lastEvent);
         }
         if (!closedSource && sourceObservations.length >= maxRecords) break;
       }
@@ -390,9 +382,10 @@ export class GithubPoller {
       clampCeiling(evaluated.at(-1));
     }
     const cursorPoints = [...evaluated, ...watermarks].sort(compareObservation);
-    const boundedCursor = truncatedCursorCeiling
-      ? cursorPoints.filter((point) => compareObservation(point, truncatedCursorCeiling!) <= 0).at(-1)
-        ?? truncatedCursorCeiling
+    const ceiling = truncatedCursorCeiling;
+    const boundedCursor = ceiling
+      ? cursorPoints.filter((point) => compareObservation(point, ceiling) <= 0).at(-1)
+        ?? ceiling
       : cursorPoints.at(-1);
     const cursor = incompleteResults ? undefined : boundedCursor;
     return {

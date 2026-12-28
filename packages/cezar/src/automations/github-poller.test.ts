@@ -692,4 +692,39 @@ describe('GithubPoller', () => {
     expect(result.truncated).toBe(false);
     expect(result.cursor).toEqual({ timestamp: '2026-12-28T13:18:04Z', tieBreaker: 'activity:PR_4' });
   });
+
+  it('clamps the shared cursor to a truncated label source even when a sibling opened source is newer', async () => {
+    const openedPr = {
+      ...item,
+      node_id: 'PR_opened',
+      number: 99,
+      created_at: '2026-12-28T13:25:00Z',
+      updated_at: '2026-12-28T13:25:00Z',
+      html_url: 'https://github.com/acme/demo/pull/99',
+      pull_request: {},
+    };
+    const labelPrs = [1, 2].map((number) => ({
+      ...item,
+      node_id: `PR_lbl_${number}`,
+      number,
+      updated_at: `2026-12-28T13:20:0${number}Z`,
+      html_url: `https://github.com/acme/demo/pull/${number}`,
+      pull_request: {},
+    }));
+    const run = vi.fn(async (_executable: string, args: readonly string[]) => {
+      if (args.some((arg) => arg.includes('/timeline'))) return JSON.stringify([]);
+      const query = args.find((arg) => arg.startsWith('q=')) ?? '';
+      return JSON.stringify({ items: query.includes('created:') ? [openedPr] : labelPrs });
+    });
+
+    const result = await new GithubPoller({ run }).poll('acme', 'demo', {
+      ...definition,
+      events: ['pull_request.opened', 'pull_request.unlabeled'],
+      filters: { ...definition.filters, changedLabels: ['in-progress'], maxRecords: 2 },
+    }, { since: '2026-12-28T13:16:00.000Z' });
+
+    expect(result.candidates.map((c) => c.number)).toEqual([99]);
+    expect(result.truncated).toBe(true);
+    expect(result.cursor).toEqual({ timestamp: '2026-12-28T13:20:02Z', tieBreaker: 'activity:PR_lbl_2' });
+  });
 });
