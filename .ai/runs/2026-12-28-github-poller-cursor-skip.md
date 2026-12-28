@@ -46,12 +46,15 @@ Prevent `GithubPoller` and `ProjectAutomationScheduler` from permanently advanci
 
 ## Progress
 
+PR: #3171
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: GithubPoller cursor safety and non-matching timeline filtering
 
 - [x] 1.1 Harden GithubPoller incomplete_results, filtering, and truncated cursor clamping — 826643fa6
 - [x] 1.2 Add GithubPoller regression tests — 826643fa6
+- [x] Post-review fix: remove non-null assertion, deduplicate timeline watermark helper, add multi-source truncation ceiling test — 8b8030ce2
 
 ### Phase 2: Scheduler overlap window and incomplete-search handling
 
