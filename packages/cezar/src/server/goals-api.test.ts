@@ -327,7 +327,8 @@ describe('goalsRoutinesRoutes HTTP API', () => {
     const wait = { workflow: 'quick-task', status: 'waiting', waitingSince: '2026-10-14T10:00:00.000Z', archived: false, steps: [], tokensUsed: 0, createdAt: '2026-10-14T09:00:00.000Z' };
     const runs = [
       { ...wait, id: 'merged', title: 'Shepherd #17', task: 't', pullRequestUrl: 'https://github.com/o/r/pull/17', prEnded: { number: 17, state: 'merged', at: '2026-12-01T09:00:00.000Z' } },
-      { ...wait, id: 'open', title: 'Shepherd #18', task: 't', pullRequestUrl: 'https://github.com/o/r/pull/18' },
+      // A sign-in park still needs the user; a turn-end park would read done (off) either way.
+      { ...wait, id: 'open', title: 'Shepherd #18', task: 't', pullRequestUrl: 'https://github.com/o/r/pull/18', parked: { kind: 'auth', provider: 'claude', profileId: 'main', at: '2026-10-14T10:00:00.000Z' } },
     ] as RunRecord[];
     app = goalsRoutinesRoutes({
       requireManagers: async (_c, next) => { await next(); },

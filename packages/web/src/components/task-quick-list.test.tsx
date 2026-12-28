@@ -10,6 +10,10 @@ import { ListViewProvider } from '@/components/list-view'
 import { RepoBaseContext, TaskQuickList, TaskQuickListContainer } from '@/components/task-quick-list'
 import { markScheduledTasks, resetScheduledTasksGate } from '@/lib/scheduled-tasks-gate'
 
+/** A sign-in park: the wait that still needs the user (a turn-end park is off, `isOffPark`). */
+const SIGN_IN = { kind: 'auth' as const, provider: 'claude' as const, profileId: 'main', at: '2026-07-14T05:00:00.000Z' }
+
+
 const NOW = Date.parse('2026-07-14T12:00:00.000Z')
 const ago = (ms: number) => new Date(NOW - ms).toISOString()
 const HEALTH: HealthResponse = {
@@ -197,7 +201,7 @@ describe('TaskQuickList', () => {
     it('paints one dot per row, from the canonical task state', () => {
       renderList({
         runs: [
-          run({ id: 'w', status: 'waiting' }),
+          run({ id: 'w', status: 'waiting', parked: SIGN_IN }),
           run({ id: 'v', status: 'review' }),
           run({ id: 'r', status: 'running' }),
           run({ id: 'd', status: 'done' }),
@@ -569,7 +573,7 @@ describe('TaskQuickList', () => {
     it('renders pinned runs under a Pinned header at the top, once', () => {
       renderList({
         runs: [
-          run({ id: 'waiting', title: 'Wants you', status: 'waiting' }),
+          run({ id: 'waiting', title: 'Wants you', status: 'waiting', parked: SIGN_IN }),
           run({ id: 'kept', title: 'The one I live in', status: 'done', pinned: true }),
         ],
         onTogglePin: vi.fn(),
@@ -644,7 +648,7 @@ describe('TaskQuickList', () => {
     })
 
     it('keeps the status dot on a pinned row — Pinned says where it is, not how it is', () => {
-      renderList({ runs: [run({ id: 'kept', status: 'waiting', pinned: true })], onTogglePin: vi.fn() })
+      renderList({ runs: [run({ id: 'kept', status: 'waiting', parked: SIGN_IN, pinned: true })], onTogglePin: vi.fn() })
       expect(dotOf('kept')?.getAttribute('data-task-state')).toBe('waiting_on_you')
     })
   })
@@ -694,7 +698,7 @@ describe('TaskQuickList', () => {
   describe('the Active/Archived tabs', () => {
     const runs = () => [
       run({ id: 'a', status: 'running' }),
-      run({ id: 'b', status: 'waiting' }),
+      run({ id: 'b', status: 'waiting', parked: SIGN_IN }),
       run({ id: 'c', status: 'done', archived: true }),
     ]
 
@@ -885,7 +889,7 @@ describe('dispatched subtasks in the quick-list', () => {
     renderList({
       runs: [
         run({ id: 'p', status: 'running' }),
-        run({ id: 'c', status: 'waiting', dispatch: { rootRunId: 'p', parentRunId: 'p' } }),
+        run({ id: 'c', status: 'waiting', parked: SIGN_IN, dispatch: { rootRunId: 'p', parentRunId: 'p' } }),
       ],
     })
     expect(idsIn('Working')).toEqual(['p'])

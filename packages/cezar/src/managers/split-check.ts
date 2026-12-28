@@ -2,6 +2,7 @@
  * The cheap first pass before a goal manager suggests a split (AI-SORTING.md §3): topic words, no
  * model call. Only when it flags something does the goal turn hear the split guidance.
  */
+import { CHANGE_PATH } from '@open-mercato/cezar-contract';
 
 /** Words that say nothing about a topic: filler, and activity words (review, fix, test, QA, retry, rebase, merge, findings…). */
 const STOP = new Set([
@@ -24,11 +25,14 @@ const STOP = new Set([
 /** Leads that mark a message as separate work, whatever its words (AI-SORTING.md §3). */
 const SEPARATE_LEAD = /^\s*(also|separately|and also|btw|by the way|another thing|unrelated)\b/i;
 
+const CHANGE_IN_TEXT = new RegExp(String.raw`${CHANGE_PATH}(\d+)`, 'i');
+const CHANGES_IN_TEXT = new RegExp(String.raw`${CHANGE_PATH}\d+`, 'gi');
+
 /** Pull request number referenced in text (`[[pr:p/123]]`, `/pull/123`, `PR #123`, `#123`, or leading `123:`). */
 export function extractPrNumber(text: string): number | undefined {
   const m =
     text.match(/\[\[pr:[^\]/\s]+\/(\d+)\]\]/) ??
-    text.match(/\/pull\/(\d+)/i) ??
+    text.match(CHANGE_IN_TEXT) ??
     text.match(/\bpr\s*#?\s*(\d+)\b/i) ??
     text.match(/#(\d{2,})\b/) ??
     text.match(/^\s*(\d{3,6})\s*[:\-–—]/);
@@ -48,7 +52,7 @@ function stripNonTopicNoise(text: string): string {
     .replace(/\b(?=[0-9a-f]{7,40}\b)(?=.*\d)(?=.*[a-f])[0-9a-f]{7,40}\b/gi, ' ')
     // Pull request references and leading PR numbers.
     .replace(/\[\[pr:[^\]/\s]+\/\d+\]\]/g, ' ')
-    .replace(/\/pull\/\d+/gi, ' ')
+    .replace(CHANGES_IN_TEXT, ' ')
     .replace(/\bpr\s*#?\s*\d+\b/gi, ' ')
     .replace(/#\d+\b/g, ' ')
     .replace(/^\s*\d{2,6}\s*[:\-–—]\s*/, ' ')

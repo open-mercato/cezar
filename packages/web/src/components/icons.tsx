@@ -1,4 +1,6 @@
-import type { SVGProps } from 'react'
+import type { ComponentType, SVGProps } from 'react'
+
+import type { ForgeKind } from '@open-mercato/cezar-api-client'
 
 /** Brand marks that lucide does not ship.
  *
@@ -13,3 +15,13 @@ export function GithubIcon(props: SVGProps<SVGSVGElement>) {
     </svg>
   )
 }
+
+export function GitlabIcon(props: SVGProps<SVGSVGElement>) {
+  return (
+    <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" {...props}>
+      <path d="M12 21.4 15.9 9.3H8.1L12 21.4zM12 21.4 8.1 9.3H2.7L12 21.4zM2.7 9.3 1.5 12.9c-.1.3 0 .7.3.9L12 21.4 2.7 9.3zM2.7 9.3h5.4L5.8 2.2c-.1-.4-.7-.4-.8 0L2.7 9.3zM12 21.4l3.9-12.1h5.4L12 21.4zM21.3 9.3l1.2 3.6c.1.3 0 .7-.3.9L12 21.4l9.3-12.1zM21.3 9.3h-5.4l2.3-7.1c.1-.4.7-.4.8 0l2.3 7.1z" />
+    </svg>
+  )
+}
+
+export const FORGE_ICONS: Record<ForgeKind, ComponentType<SVGProps<SVGSVGElement>>> = { github: GithubIcon, gitlab: GitlabIcon }

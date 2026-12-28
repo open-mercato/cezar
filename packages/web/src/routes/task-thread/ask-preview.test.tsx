@@ -248,6 +248,22 @@ describe('a publishing question shows what it would post', () => {
     expect(send).toHaveBeenLastCalledWith('466 POST: Post selected\nPost items: 1, 2, 3 · state: comment · body: skip')
   })
 
+  it('names the PR chip by the question alone, never the details under it', () => {
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter>
+          <AskForm ownerId="chip-details" asker="The agent" delivery={{ mode: 'live', isPending: false, send: vi.fn() }} ask={{
+            id: 'chip-details', preview: PREVIEW,
+            questions: [{ header: 'Publish', question: 'Post the\nwidget review?\n---\nTwo sample comments.', options: [{ label: 'Post' }] }],
+          }} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    const label = document.querySelector('[data-slot="pr-chip"]')?.getAttribute('aria-label')
+    expect(label).toContain('for Post the widget review?')
+    expect(label).not.toContain('sample comments')
+  })
+
   it('an old card without a preview renders and answers as before', () => {
     mount(undefined)
     expect(section()).toBeNull()

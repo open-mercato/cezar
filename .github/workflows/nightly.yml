@@ -40,10 +40,14 @@ jobs:
     # Publishes are canonical to upstream: forks skip this job so scheduled runs
     # do not fail on missing release secrets.
     if: github.repository == 'open-mercato/cezar' && github.ref == 'refs/heads/main'
+    # Holds CEZ_TELEMETRY_SERVICE; only main may use it.
+    environment:
+      name: nightly
+      deployment: false
     permissions:
       contents: read
       actions: read # verify main's tip passed ci.yml before publishing
-      id-token: write # npm provenance attestation
+      id-token: write # npm Trusted Publishing and provenance
 
     steps:
       - name: Check out repository
@@ -123,11 +127,12 @@ jobs:
         id: nightly
         if: steps.decide.outputs.publish == 'true' && steps.ci.outputs.ok == 'true'
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           # The channel is requested BY NAME, never inferred from the event — that is
           # what keeps any other workflow_dispatch from cutting a nightly by accident.
           CEZ_RELEASE_CHANNEL: nightly
-        run: node scripts/release-snapshot.mjs
+          DRY_RUN_FLAG: ${{ vars.NPM_PUBLISH_NIGHTLY != 'true' && '--dry-run' || '' }}
+        # Dry run until npm's trusted publisher covers this file (docs/publishing.md).
+        run: node scripts/release-snapshot.mjs ${DRY_RUN_FLAG:+"$DRY_RUN_FLAG"}
 
       # `always()` so a skipped night still explains itself, but only once the
       # decision actually ran — a job that died before it has nothing to report.
@@ -188,7 +193,7 @@ jobs:
           node - <<'EOF' >> "$GITHUB_STEP_SUMMARY"
           const r = JSON.parse(process.env.RESULT);
           const shortSha = (process.env.GITHUB_SHA || '').slice(0, 12);
-          console.log(`## 🌙 Nightly ${r.dryRun ? 'dry run (NPM_TOKEN not configured)' : 'published'}`);
+          console.log(`## 🌙 Nightly ${r.dryRun ? 'dry run — nothing published (repository variable NPM_PUBLISH_NIGHTLY is not true)' : 'published'}`);
           console.log('');
           console.log(`- Version: \`${r.version}\``);
           console.log(`- Dist-tag: \`${r.distTag}\``);

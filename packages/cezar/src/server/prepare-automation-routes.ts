@@ -25,6 +25,7 @@ import {
 } from '../automations/prepare.ts';
 import { AutomationConversionStore } from '../automations/conversion-store.ts';
 import type { AutomationDefinition } from '../automations/types.ts';
+import { scriptOutputPath } from '../automations/task-template.ts';
 import { copyPrepareState, preparePreviewState, type PrepareLifecycle } from '../automations/prepare-lifecycle.ts';
 import type { ProjectContext } from './project-context.ts';
 import { jsonZodValidator } from './validators.ts';
@@ -35,7 +36,8 @@ const PREPARE_TRY_TIMEOUT_SEC = 300;
 /** The prompt "Try it" shows: the template filled as a scheduled run would fill it. */
 function tryPrompt(template: string, context: Parameters<typeof preparePrompt>[1], project: string, automation: string, now: string): string {
   const values: Record<string, string> = { date: now.slice(0, 10), time: now.slice(11, 16), project, automation };
-  return preparePrompt(template, context, (key, whole) => values[key] ?? whole);
+  // A real launch saves a shortened output whole; the preview names where, without writing it.
+  return preparePrompt(template, context, (key, whole) => values[key] ?? whole, () => scriptOutputPath('.ai/cezar', '<launch>'));
 }
 
 /** Prepare scripts (spec 2026-12-15-automation-prepare-scripts § Safety). */
@@ -257,7 +259,8 @@ export function prepareAutomationRoutes(
         const prepare = automation.prepare;
         const ref = prepare?.cwd === 'worktree' ? await scriptBaseRef(project) : undefined;
         const files = prepare ? await prepareFilesNow(prepare, project.root, ref) : [];
-        const others = prepare ? (automation.projects ?? []).filter((id) => id !== project.id) : [];
+        // A one-run routine's script runs only here: its other repos have no files to review.
+        const others = prepare && prepare.runsIn !== 'once' ? (automation.projects ?? []).filter((id) => id !== project.id) : [];
         if (!others.length) return c.json({ files });
         // Every covered project's files are shown before one approval pins them all.
         const projects = await Promise.all(others.map(async (projectId) => {

@@ -3,7 +3,7 @@ import type { Routine } from '@open-mercato/cezar-contract';
 import { pickRoutine, runManagerCommand, type ManagerCliIo } from './manager-cli.ts';
 
 // `cez manager goal routine link|unlink` (spec 2026-12-16-multi-project-automations § 3).
-const week = { runs: 0, done: 0, nothing: 0, cancelled: 0, failed: 0, running: 0, queued: 0 };
+const week = { runs: 0, done: 0, nothing: 0, cancelled: 0, failed: 0, running: 0, queued: 0, waiting: 0 };
 const routine = (id: string, name: string, extra: Partial<Routine> = {}): Routine => ({
   id, name, managerId: 'm1', goalId: null, enabled: true, pausedWithGoal: false,
   source: { kind: 'automation', projectId: 'web', automationId: id.split(':').at(-1)!, automationKind: 'schedule' },

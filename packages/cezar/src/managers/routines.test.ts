@@ -196,6 +196,39 @@ describe('routine read model & goal projections', () => {
     expect(sweep?.runs.find((run) => run.id === 'run:live-run')).not.toHaveProperty('finishedAt');
   });
 
+  it('a parked run is its manager’s, its own Next step ask included, and needs the user only once a chat card asks them (#3090)', () => {
+    const now = new Date('2026-12-01T12:00:00.000Z');
+    const store = AutomationStore.open(dataDir, { now: () => now });
+    store.create({ name: 'Sample sweep', kind: 'schedule', enabled: true, schedule: { type: 'daily', hour: 5 }, task: { prompt: 'Sweep' } }, 'sweep');
+    for (const id of ['with-manager', 'own-card', 'chat-card', 'answered-card']) store.appendLog({ automationId: 'sweep', revision: 1, result: 'launched', runId: id, reason: 'Started a task' });
+    const question = { header: 'Next step', question: 'How should the sample task go on?', options: [{ label: 'A' }, { label: 'B' }] };
+    const nextStep = { requestId: 'q1', cardId: 'cezar-next-step', askedAt: now.toISOString(), questions: [question] };
+    const runs = [
+      makeRun({ id: 'with-manager', status: 'waiting', title: 'Sample parked task' }),
+      // #3090's park: the task's own Next step card, followed by its manager.
+      makeRun({ id: 'own-card', status: 'waiting', askParked: true, asks: [nextStep] } as Partial<RunRecord>),
+      makeRun({ id: 'chat-card', status: 'waiting', askParked: true, asks: [nextStep] } as Partial<RunRecord>),
+      makeRun({ id: 'answered-card', status: 'waiting' }),
+    ];
+    const card = (id: string, runId: string, extra: Partial<ManagerMessage> = {}) => ({
+      id, kind: 'assistant', seq: 1, at: now.toISOString(), text: 'Sample card.', streaming: false, commands: [],
+      // As postTaskEvent copies it: `about` names the task and its ask.
+      ask: { about: [{ task: `p1/${runId}`, ask: 'cezar-next-step' }], questions: [question] }, ...extra,
+    } as ManagerMessage);
+    const routines = buildWorkspaceRoutines({
+      manager: makeManager(), goals: [], messages: [], projects: [{ projectId: 'p1', dataDir, runs }], now,
+      cardMessages: () => [card('c1', 'chat-card'), card('c2', 'answered-card', { askAnswer: 'A' })],
+    });
+    const sweep = routines.find((routine) => routine.id === 'automation:p1:sweep');
+    const of = (id: string) => sweep?.runs.find((run) => run.id === `run:${id}`);
+    expect(of('with-manager')).toMatchObject({ outcome: 'waiting', waitingOn: 'manager' });
+    // The task's own ask (#3090's Next step card) is the manager's until cezar or the manager puts it in the chat.
+    expect(of('own-card')).toMatchObject({ outcome: 'waiting', waitingOn: 'manager' });
+    expect(of('chat-card')).toMatchObject({ outcome: 'waiting', waitingOn: 'you' });
+    expect(of('answered-card')).toMatchObject({ outcome: 'waiting', waitingOn: 'manager' });
+    expect(sweep?.week).toMatchObject({ runs: 4, running: 0, waiting: 4 });
+  });
+
   it('a finished task run carries its result line and the fire that launched it', () => {
     const now = new Date('2026-12-01T12:00:00.000Z');
     const store = AutomationStore.open(dataDir, { now: () => now });

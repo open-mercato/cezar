@@ -11,7 +11,6 @@ on:
 
 permissions:
   contents: read
-  id-token: write # npm provenance attestation
 
 # One publish at a time across every line: two lines racing could move `latest` out of order.
 concurrency:
@@ -23,9 +22,13 @@ jobs:
     name: Publish ${{ github.ref_name }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') && !github.event.repository.fork
+    # npm's trusted publisher names this file and this environment; renaming either stops publishing.
     # Required reviewers and a `v*` deployment tag rule live on this environment.
     environment: production
+    permissions:
+      contents: read
+      id-token: write # npm Trusted Publishing and provenance
 
     steps:
       # No `ref:` — the tagged commit is the one provenance attests (release-workflows.test.ts).
@@ -74,9 +77,8 @@ jobs:
         if: steps.verify.outputs.released != 'true'
         id: release
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           DIST_TAG: ${{ steps.verify.outputs.distTag }}
-        run: node scripts/release.mts existing --dist-tag "$DIST_TAG" --reconcile-tag
+        run: node scripts/release.mts existing --dist-tag "$DIST_TAG" --verify-tag
 
       - name: Mint a fresh release token
         if: steps.release.outputs.published == 'true'
@@ -115,6 +117,6 @@ jobs:
               echo "Published \`${RUN_ALIAS_NAME}@${VERSION}\` under \`${DIST_TAG}\`."
               [ -n "$CHANGELOG_PR" ] && echo "" && echo "Changelog entry carried to main: ${CHANGELOG_PR}"
             else
-              echo "⚠️ Not published (\`NPM_TOKEN\` missing → dry run, or a step failed). Fix it, then **Re-run jobs** on this run."
+              echo "⚠️ Not published (a step failed: see the job log, and check npm's trusted publisher names \`release-publish.yml\`). Fix it, then **Re-run jobs** on this run."
             fi
           } >> "$GITHUB_STEP_SUMMARY"

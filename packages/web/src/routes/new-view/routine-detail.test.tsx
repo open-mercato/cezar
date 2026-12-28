@@ -53,7 +53,7 @@ vi.mock('./routines-source', async (importOriginal) => ({
 
 const workspace = { id: 'm1', name: 'Personal', jobs: [{ id: 'j1', name: 'Check', prompt: 'check my PRs', everyMinutes: 240, enabled: true }], connectedProjectIds: ['notes', 'site'] } as unknown as ManagerSummary
 const names = new Map([['notes', 'notes'], ['site', 'site']])
-const WEEK = { runs: 0, done: 0, nothing: 0, cancelled: 0, failed: 0, running: 0, queued: 0 }
+const WEEK = { runs: 0, done: 0, nothing: 0, cancelled: 0, failed: 0, running: 0, queued: 0, waiting: 0 }
 const scriptDefinition = (prepare: NonNullable<AutomationDetailResponse['automation']['prepare']>, prompt = '', enabled = true): AutomationDetailResponse => ({
   automation: { id: 'a1', revision: 1, name: 'Sample audit', kind: 'schedule', enabled, prepare,
     task: { prompt }, schedule: { type: 'daily', hour: 5 }, createdAt: '2026-12-01T04:00:00.000Z', updatedAt: '2026-12-01T04:00:00.000Z' },
@@ -95,6 +95,7 @@ function mockActions(): RoutineActions {
     setReport: vi.fn(async () => {}),
     edit: vi.fn(async () => {}),
     moveToProject: vi.fn(async () => 'automation:site:b9'),
+    changeRepos: vi.fn(async () => ({ projects: ['notes'] })),
   }
 }
 
@@ -129,6 +130,13 @@ function open(routine: Routine, actions = mockActions(), onOpen = vi.fn(), selec
 
 describe('routine sheet: every chip of the sentence is editable', () => {
   afterEach(cleanup)
+
+  it('says a slot that came due is due now, and never prints a malformed next run', () => {
+    expect(open(brief({ nextRunAt: '2026-01-01T08:00:00.000Z' })).chip('routine-status').textContent).toBe('Next run: due now')
+    cleanup()
+    expect(open(brief({ nextRunAt: 'not-a-date' })).chip('routine-status').textContent).toBe('On')
+    expect(screen.queryByText(/Invalid Date/)).toBeNull()
+  })
 
   it('edits the inline Prompt with several skills and keeps the edit on a failed save', async () => {
     const definition = scriptDefinition({ run: 'echo sample' }, 'Summarise the notes.').automation
@@ -224,6 +232,55 @@ describe('routine sheet: every chip of the sentence is editable', () => {
     await pick('Project', 'site')
     expect(actions.moveToProject).toHaveBeenCalledWith(expect.objectContaining({ id: 'automation:notes:a1' }), 'site')
     await waitFor(() => expect(onOpen).toHaveBeenCalledWith('automation:site:b9'))
+  })
+
+  describe('its repos', () => {
+    const across = (repos: Array<{ projectId: string; state?: 'joining' | 'approval' }>) => brief({
+      target: { kind: 'run-task', projectId: 'notes', workflow: 'quick-task', prompt: 'Review {{item.url}}', prepareMode: 'script-agent', prepareJson: true,
+        projectIds: repos.map((repo) => repo.projectId), repos, reposRunIn: 'once' },
+    } as Partial<ReadModelRoutine>)
+
+    it('stays closed until the “in …” chip opens it, and the chip closes it again', () => {
+      const { chip } = open(across([{ projectId: 'notes' }, { projectId: 'site', state: 'joining' }]))
+      expect(chip('routine-chip-project').textContent).toBe('notes, site')
+      expect(chip('routine-repos')).toBeNull()
+      fireEvent.click(chip('routine-chip-project'))
+      expect(chip('routine-repos')).not.toBeNull()
+      expect(chip('routine-part-editor')).toBeNull()
+      expect(screen.getByText('Script runs here')).toBeTruthy()
+      expect(screen.getByText('Joins next round · open PRs today count as seen')).toBeTruthy()
+      fireEvent.click(chip('routine-chip-project'))
+      expect(chip('routine-repos')).toBeNull()
+    })
+
+    it('removes a repo after a confirm, and never offers to remove the home repo', async () => {
+      const { actions, chip } = open(across([{ projectId: 'notes' }, { projectId: 'site' }]))
+      fireEvent.click(chip('routine-chip-project'))
+      expect(screen.queryByRole('button', { name: 'Remove notes' })).toBeNull()
+      fireEvent.click(screen.getByRole('button', { name: 'Remove site' }))
+      expect(screen.getByText(/Stop checking site\?/)).toBeTruthy()
+      fireEvent.click(chip('routine-repo-remove-confirm'))
+      await waitFor(() => expect(actions.changeRepos).toHaveBeenCalledWith(expect.objectContaining({ id: 'automation:notes:a1' }), { remove: 'site' }))
+    })
+
+    it('keeps a single-repo routine\'s move picker, and adds a repo from it after a confirm', async () => {
+      const { actions, chip } = open(across([{ projectId: 'notes' }]))
+      expect(chip('routine-chip-project').textContent).toBe('notes')
+      fireEvent.click(chip('routine-chip-project'))
+      expect(screen.getByLabelText('Project')).toBeTruthy()
+      expect(chip('routine-repos')).toBeNull()
+      fireEvent.click(chip('routine-repo-start'))
+      expect(chip('routine-repos')).not.toBeNull()
+      fireEvent.click(document.querySelector('[data-slot="routine-repo-pick"][data-project="site"]') as HTMLElement)
+      expect(screen.getByText(/From the next round the script checks site too/)).toBeTruthy()
+      fireEvent.click(chip('routine-repo-add-confirm'))
+      await waitFor(() => expect(actions.changeRepos).toHaveBeenCalledWith(expect.objectContaining({ id: 'automation:notes:a1' }), { add: 'site' }))
+    })
+
+    it('counts three or more repos on the chip', () => {
+      const { chip } = open(across([{ projectId: 'notes' }, { projectId: 'site' }, { projectId: 'docs' }]))
+      expect(chip('routine-chip-project').textContent).toBe('3 repos')
+    })
   })
 
   it('changes how it reports through the row’s report save', () => {
@@ -674,6 +731,31 @@ describe('goal routine scripts', () => {
     } else {
       await screen.findByText('No repository files to pin.')
       expect(screen.queryByRole('button', { name: 'Run it again' })).toBeNull()
+    }
+  })
+
+  it('drops the failure banner as soon as Run it again starts a run', async () => {
+    vi.mocked(readRoutineAutomation).mockResolvedValueOnce(scriptDefinition({ run: 'bash scripts/sample.sh', agentWhen: 'output', pins: [] }))
+    const failed = { id: 'log:f1', at: new Date().toISOString(), outcome: 'failed' as const, summary: 'Sample check failed.', destination: { kind: 'none' as const, label: 'Nothing posted' } }
+    const routine = brief({ runs: [failed], target: { kind: 'run-task', projectId: 'notes', workflow: 'quick-task', prompt: '', prepareMode: 'script' } })
+    const attention = { tone: 'bad', short: 'Last run failed', text: 'Sample check failed.', fix: { action: 'run-now', label: 'Run it again' } } as const
+    const { actions } = open(routine, mockActions(), vi.fn(), routine.id, { attention })
+    fireEvent.click(await screen.findByRole('button', { name: 'Run it again' }))
+    await waitFor(() => expect(actions.runNow).toHaveBeenCalledWith(routine))
+    await waitFor(() => expect(document.querySelector('[data-slot="routine-attention"]')).toBeNull())
+  })
+
+  it('shows the approval, not a plain On, while a script-change pause holds', async () => {
+    const change = { path: 'scripts/sample.sh', approvedSha256: 'a'.repeat(64), currentSha256: 'b'.repeat(64), at: '2026-12-01T05:00:00.000Z' }
+    vi.mocked(readRoutineAutomation).mockResolvedValue({ ...scriptDefinition({ run: 'bash scripts/sample.sh', agentWhen: 'output', pins: [] }), state: { scriptChange: change } } as AutomationDetailResponse)
+    try {
+      const routine = brief({ enabled: true, target: { kind: 'run-task', projectId: 'notes', workflow: 'quick-task', prompt: '', prepareMode: 'script' } })
+      open(routine)
+      expect(await screen.findByText('scripts/sample.sh changed since approval.')).toBeTruthy()
+      expect(screen.getByRole('button', { name: 'Approve script' })).toBeTruthy()
+      expect(screen.queryByRole('switch', { name: 'On or paused' })).toBeNull()
+    } finally {
+      vi.mocked(readRoutineAutomation).mockReset()
     }
   })
 
