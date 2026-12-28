@@ -1655,10 +1655,10 @@ describe('useGlobalEvents — reconcile doctrine', () => {
     source.open()
 
     expect(invalidatedKeys(invalidate)).toContainEqual(['extensions'])
-    const predicate = invalidate.mock.calls
-      .map(([filters]) => filters)
-      .find(filters => filters !== undefined && 'predicate' in filters && !('queryKey' in filters))?.predicate
-    expect(predicate?.({ queryKey: ['project-a', 'discord-inbound'] } as never)).toBe(true)
+    // Other predicate-only invalidations run on reconnect too, so ask whether any of them covers it.
+    const covered = invalidate.mock.calls.some(([filters]) =>
+      filters !== undefined && !('queryKey' in filters) && filters.predicate?.({ queryKey: ['project-a', 'discord-inbound'] } as never) === true)
+    expect(covered).toBe(true)
   })
 
   it('marks cached inactive project and transcript queries stale on reconnect', async () => {
