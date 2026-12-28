@@ -1,8 +1,11 @@
-# CezarBot 0.1.1: proposed export answers
+# CezarBot 0.1.1 and 0.1.2: proposed export answers
 
 Prepared 2026-11-16 for PR #2261, native-source inventory at `05934ef62`.
 The user chose **worldwide except France** and, on 2026-11-17, signed off this route and the plist
 value below. The App Store availability setting is still applied by the owner in App Store Connect.
+
+`0.1.2` (build 10299) adds no cryptography, dependency or network destination over `0.1.1` (checked
+2026-12-07; see RELEASING-MOBILE.md, "Production 0.1.2"), so these answers carry over.
 
 ## Recommendation and its limits
 
@@ -123,8 +126,8 @@ document exemption does not establish US jurisdiction, an ECCN or permission in 
       questionnaire evidence. No French App Store declaration upload is expected for this plan under Apple's
       table; this is not a conclusion about every French supply/import scenario.
 - [x] Signing/TestFlight proven: `Mobile release` uploaded builds 10099 and 10101–10104 (latest run
-      43825027385, 2026-11-16); 0.1.1 is build 10199.
-- [ ] Store QA on the 0.1.1 TestFlight build before submission.
+      43825027385, 2026-11-16); 0.1.1 is build 10199, 0.1.2 is build 10299.
+- [ ] Store QA on the 0.1.2 TestFlight build (10299) before submission.
 
 Adding France, changing crypto/dependencies or shipping a different private build requires a fresh
 review. “Worldwide” means supported and lawfully available markets, not authorization to bypass

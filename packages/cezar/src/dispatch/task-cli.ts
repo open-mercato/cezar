@@ -10,7 +10,7 @@
  */
 import { parseArgs } from 'node:util';
 import { missingCockpitMessage } from '../cockpit-address.ts';
-import { TASK_TAG_ID_RE } from '@open-mercato/cezar-contract';
+import { TASK_NOTIFY_KINDS, TASK_TAG_ID_RE } from '@open-mercato/cezar-contract';
 import { RUNNER_IDS } from '../core/agent-runner.ts';
 
 export interface TaskCliEnv {
@@ -27,13 +27,16 @@ export interface TaskCliIo {
 
 const USAGE = `cez task — dispatch cezar tasks from inside a task (on by default; CEZ_DISPATCH=0 on the cockpit turns it off)
 
-  cez task create "<objective>" [--title "…"] [--kind implement|review] [--review-of <branch|run>]
+  cez task create "<objective>" [--title "…"] [--kind implement|review] [--review-of <branch|run>] [--verify]
                   [--scope "…"] [--budget <usd>] [--success "…"] [--evidence "…"] [--tools A,B]
                   [--runner ${RUNNER_IDS.join('|')}] [--model <model>] [--account <profile>] [--retry-limit <0-3>]
                   [--tag <name|id>]…
+                                      --verify marks a check or QA task that reports its findings
   cez task report --status done|partial|failed|blocked --result "…" [--evidence "…"]…
                   [--verdict approve|changes|reject] [--suggestions "…"]… [--confidence <0-1>]
                   [--side-effect "…"]… [--error "…"]… [--next "…"]
+  cez task notify --kind ${TASK_NOTIFY_KINDS.join('|')} [--pr <n>] [--head <sha>] [--note "…"]
+                                      wake the manager following this task now; the task keeps running
   cez task tag [<run id>] [--add <name|id>]… [--remove <name|id>]…
                                       edit a task's tags (default: this task); prints the result
   cez task list                       the tree this task belongs to, with status and cost
@@ -69,6 +72,9 @@ function number(value: string | undefined, name: string): number | undefined {
   return parsed;
 }
 
+/** `cez task items` / `item link` after the goal checklist was removed (spec 2026-12-17-goal-checklist-removal). */
+export const TASK_ITEMS_REMOVED = "removed: goal checklists are gone; a goal's branches are its list, so there is no item to link";
+
 export async function runTaskCommand(
   args: string[],
   env: TaskCliEnv = process.env,
@@ -103,6 +109,7 @@ export async function runTaskCommand(
           options: {
             title: { type: 'string' },
             kind: { type: 'string' },
+            verify: { type: 'boolean' },
             'review-of': { type: 'string', multiple: true },
             scope: { type: 'string' },
             budget: { type: 'string' },
@@ -114,15 +121,22 @@ export async function runTaskCommand(
             account: { type: 'string' },
             'retry-limit': { type: 'string' },
             tag: { type: 'string', multiple: true },
+            'goal-item': { type: 'string' },
+            item: { type: 'string' },
           },
         });
         const objective = positionals.join(' ').trim();
         if (!objective) throw new Error('an objective is required: cez task create "<objective>"');
         if (!env.CEZ_TASK_ID) throw new Error('CEZ_TASK_ID is not set — only a running task can dispatch');
+        // Accepted and ignored for one release, so an older prompt in flight still dispatches.
+        if (values['goal-item'] !== undefined || values.item !== undefined) {
+          io.error('cez task: --goal-item is ignored: goal checklists were removed, the child shows as a branch of its lead');
+        }
         const body = {
           objective,
           ...(values.title ? { title: values.title } : {}),
           ...(values.kind ? { kind: values.kind } : {}),
+          ...(values.verify ? { verification: true as const } : {}),
           ...(values['review-of']?.length ? { review_of: values['review-of'] } : {}),
           ...(values.scope ? { scope: values.scope } : {}),
           ...(values.budget !== undefined ? { max_cost: number(values.budget, 'budget') } : {}),
@@ -184,6 +198,31 @@ export async function runTaskCommand(
         io.log(`report recorded — status ${values.status}${values.verdict ? `, verdict ${values.verdict}` : ''}. It is delivered to your parent when this task settles.`);
         return 0;
       }
+      case 'notify': {
+        const { values } = parseArgs({
+          args: rest,
+          allowPositionals: false,
+          options: { kind: { type: 'string' }, pr: { type: 'string' }, head: { type: 'string' }, note: { type: 'string' } },
+        });
+        if (!values.kind || !(TASK_NOTIFY_KINDS as readonly string[]).includes(values.kind)) {
+          throw new Error(`--kind is required: one of ${TASK_NOTIFY_KINDS.join(', ')}`);
+        }
+        if (!env.CEZ_TASK_ID) throw new Error('CEZ_TASK_ID is not set — only a running task can notify');
+        const body = {
+          kind: values.kind,
+          ...(values.pr !== undefined ? { pr: number(values.pr.replace(/^#/, ''), 'pr') } : {}),
+          ...(values.head ? { head: values.head.trim() } : {}),
+          ...(values.note ? { note: values.note } : {}),
+        };
+        const response = await io.fetch(`${api.scope}/runs/${encodeURIComponent(env.CEZ_TASK_ID)}/notify`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+        if (!response.ok) throw new Error(`notify refused — ${await readError(response)}`);
+        io.log(`notified — ${values.kind}${values.pr ? ` for PR ${values.pr}` : ''}. A manager following this task, if any, hears it now; keep working.`);
+        return 0;
+      }
       case 'tag': {
         const { values, positionals } = parseArgs({
           args: rest,
@@ -225,6 +264,10 @@ export async function runTaskCommand(
         io.log(tags.length > 0 ? tags.map((t) => t.name).join(', ') : '(no tags)');
         return 0;
       }
+      case 'items':
+      case 'item':
+        io.error(`cez task: ${TASK_ITEMS_REMOVED}`);
+        return 1;
       case 'list':
       case 'tree': {
         const anchor = command === 'tree' ? rest[0] : env.CEZ_TASK_ID;

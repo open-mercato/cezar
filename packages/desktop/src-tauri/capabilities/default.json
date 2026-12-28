@@ -17,6 +17,7 @@
     "core:window:allow-internal-toggle-maximize",
     "allow-update-cezar-command",
     "allow-restart-app",
+    "allow-restart-to-update",
     "allow-show-versions-menu",
     "allow-send-error-report",
     "allow-notch-enabled",

@@ -62,7 +62,7 @@ export function useRunActions(
   }
   const config = useConfig()
   const configured = config.data?.worktreeLifecycle
-  const lifecycleDelete = !!run.worktreeLifecycle || (!!run.worktreePath && !!((configured?.afterCreate.length ?? 0) + (configured?.beforeRemove.length ?? 0)))
+  const lifecycleDelete = deleteRunsCleanup(run, configured)
 
   const invalidate = () => queryClient.invalidateQueries({ queryKey: queryKeys.runs.all })
   const onError = (error: Error) => {
@@ -144,18 +144,7 @@ export function useRunActions(
     mutateAsync: () => removalMutation.mutateAsync(removalTarget),
   }
   const deleteMutation = useMutation({
-    mutationFn: async () => {
-      // The projection covers existing managed generations. A fresh config read also
-      // protects a legacy worktree when scripts were configured after its creation.
-      const current = run.worktreePath && !run.worktreeLifecycle ? await getConfig() : undefined
-      const scripts = current?.worktreeLifecycle
-      if (run.worktreeLifecycle || (run.worktreePath && ((scripts?.afterCreate.length ?? 0) + (scripts?.beforeRemove.length ?? 0) > 0))) {
-        const response = await startLifecycleRemoval({requestId: crypto.randomUUID(), runId: run.id, intent: 'delete-task'})
-        return {kind: 'lifecycle' as const, operation: response.operation}
-      }
-      await deleteRun(run.id)
-      return {kind: 'deleted' as const}
-    },
+    mutationFn: () => deleteTaskRun(run),
     onSuccess: result => {
       void invalidate()
       if (result.kind === 'lifecycle') {
@@ -208,6 +197,27 @@ export function useRunActions(
 }
 
 export type RunActions = ReturnType<typeof useRunActions>
+
+/** Whether deleting this run runs worktree cleanup first (the confirmation says so). */
+export function deleteRunsCleanup(run: ApiRun, configured: { afterCreate: readonly unknown[]; beforeRemove: readonly unknown[] } | undefined): boolean {
+  return !!run.worktreeLifecycle || (!!run.worktreePath && !!((configured?.afterCreate.length ?? 0) + (configured?.beforeRemove.length ?? 0)))
+}
+
+/**
+ * Delete a task: through worktree cleanup when it has some, else the plain delete. One
+ * implementation for the task page and the goal view's branch list, which names the run's project.
+ */
+export async function deleteTaskRun(run: ApiRun, projectScope = queryScope()) {
+  // The projection covers existing managed generations. A fresh config read also
+  // protects a legacy worktree when scripts were configured after its creation.
+  const current = run.worktreePath && !run.worktreeLifecycle ? await getConfig(undefined, projectScope) : undefined
+  if (deleteRunsCleanup(run, current?.worktreeLifecycle)) {
+    const response = await startLifecycleRemoval({requestId: crypto.randomUUID(), runId: run.id, intent: 'delete-task'}, projectScope)
+    return {kind: 'lifecycle' as const, operation: response.operation}
+  }
+  await deleteRun(run.id, projectScope)
+  return {kind: 'deleted' as const}
+}
 
 export async function copyToClipboard(text: string, doneMessage: string): Promise<void> {
   try {

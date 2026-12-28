@@ -1,0 +1,46 @@
+/* Migration sort review (prototype goals.css `srt-*`, scenarios sort-list, sort-unsure, sort-noai). */
+.nvob .srt { max-width: 760px; }
+.nvob .srt-steps { list-style: none; padding: 0; margin: 14px 0; display: flex; flex-direction: column; gap: 10px; font-size: 14px; }
+.nvob .srt-steps li { display: flex; align-items: center; gap: 10px; color: var(--muted-foreground); }
+.nvob .srt-steps li > span { width: 18px; display: inline-flex; justify-content: center; }
+.nvob .srt-steps li.done { color: var(--foreground); }
+.nvob .srt-steps li.now { color: var(--foreground); font-weight: 500; }
+.nvob .srt-note { display: flex; gap: 8px; align-items: flex-start; padding: 10px 12px; margin: 12px 0; border-radius: 10px; background: color-mix(in srgb, var(--pending) 12%, transparent); font-size: 13.5px; }
+.nvob .srt-note svg { flex: none; margin-top: 2px; color: var(--pending-strong); }
+.nvob .srt-g { border-top: 1px solid var(--border); }
+.nvob .srt-gr { display: flex; align-items: center; gap: 10px; padding: 8px 2px; }
+.nvob .srt-gh { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; border: 0; background: transparent; text-align: left; cursor: pointer; color: var(--foreground); padding: 4px 0; font: inherit; }
+.nvob .srt-why { display: block; font-size: 12.5px; color: var(--muted-foreground); }
+.nvob .srt-tools { display: flex; align-items: center; gap: 8px; }
+.nvob .srt-tools .tbtn { font-size: 12.5px; }
+.nvob .srt-b { padding: 0 0 10px 26px; }
+.nvob .srt-i { display: flex; align-items: center; gap: 10px; padding: 5px 0; font-size: 13.5px; }
+.nvob .srt-t { min-width: 0; }
+.nvob .srt-add { display: flex; gap: 8px; margin: 12px 0; }
+.nvob .srt-add .inp { height: 34px; font-size: 13.5px; flex: 1; }
+.nvob .srt-acts { margin-top: 20px; }
+.nvob .srt-ns { font-size: 11px; color: var(--pending-strong); border: 1px solid color-mix(in srgb, var(--pending) 40%, var(--border)); border-radius: 99px; padding: 0 6px; margin-left: 4px; white-space: nowrap; }
+.nvob .srt-acc { margin: 12px 0 4px; font-size: 13px; color: var(--muted-foreground); display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+/* Live sort progress (prototype goals.css `.srp-*`, #uc=prep) */
+.nvob .srp-read { margin: 4px 0 8px; font-size: 14px; color: var(--foreground); }
+.nvob .srp-bar { height: 3px; border-radius: 2px; background: var(--muted); overflow: hidden; margin: 0 0 14px; }
+.nvob .srp-bar i { display: block; height: 100%; background: var(--violet); transition: width .6s ease; }
+.nvob .srp-list { display: flex; flex-direction: column; gap: 2px; min-height: 100px; }
+.nvob .srp-compact .srp-list { max-height: 280px; overflow-y: auto; min-height: 60px; }
+.nvob .srp-g { display: flex; align-items: center; gap: 10px; padding: 7px 2px; border-bottom: 1px solid var(--border); font-size: 13.5px; }
+.nvob .srp-g.born, .nvob .srp-m.born { animation: srpIn .4s ease; }
+.nvob .srp-g.new b { color: var(--foreground); font-weight: 600; }
+.nvob .srp-g:not(.new) b { font-weight: 500; color: var(--muted-foreground); }
+.nvob .srp-recent { display: flex; flex-direction: column; gap: 2px; padding: 4px 0 8px 24px; font-size: 12.5px; color: var(--muted-foreground); animation: srpFade 2.6s ease forwards; }
+.nvob .srp-recent span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.nvob .srp-m { display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--muted-foreground); margin: 8px 0 0; }
+.nvob .srp-foot { margin: 14px 0 0; }
+@keyframes srpIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+@keyframes srpFade { 0% { opacity: 0; } 15% { opacity: 1; } 75% { opacity: 1; } 100% { opacity: .45; } }
+.nvob .rflag { flex: none; font-size: 11.5px; border-radius: 99px; padding: 2px 8px; border: 1px solid var(--border); }
+.nvob .rflag.warn { color: var(--pending-strong); border-color: color-mix(in srgb, var(--pending) 45%, var(--border)); }
+.nvob.is-phone .srt-gr, .nvob.is-phone .srt-tools { flex-wrap: wrap; }
+.nvob.is-phone .srt-gh { flex-basis: 100%; }
+.nvob.is-phone .srt-tools { padding-left: 24px; }
+.nvob.is-phone .srt-b { padding-left: 8px; }
+.nvob.is-phone .srt-i { flex-wrap: wrap; }

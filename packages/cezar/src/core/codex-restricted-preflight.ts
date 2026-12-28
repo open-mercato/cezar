@@ -60,9 +60,16 @@ export function codexFeaturesToDisable(features: readonly CodexFeature[]): strin
   return features.filter(feature => feature.enabled && controllable(feature)).map(feature => feature.name);
 }
 
-export function verifyRestrictedCodexFeatures(features: readonly CodexFeature[]): void {
+// Still asked off, but allowed to stay on: `daemon_updates` only lets the shared daemon update
+// itself, grants no model-facing tool, and since openai/codex 0f3a4756 (Codex 0.174) only managed
+// requirements or MDM policy can turn it off, so user config and `-c` overrides are ignored.
+export const CODEX_ALLOWED_TO_STAY_ON: ReadonlySet<string> = new Set(['daemon_updates']);
+
+/** `allowedOn` never covers CODEX_DISABLED_FEATURES: those must report off, whatever the list says. */
+export function verifyRestrictedCodexFeatures(features: readonly CodexFeature[], allowedOn: ReadonlySet<string> = CODEX_ALLOWED_TO_STAY_ON): void {
   if (!features.length) fail('Codex cannot report its native features');
-  const on = features.filter(feature => feature.enabled && (controllable(feature) || (CODEX_DISABLED_FEATURES as readonly string[]).includes(feature.name)));
+  const required = (name: string) => (CODEX_DISABLED_FEATURES as readonly string[]).includes(name);
+  const on = features.filter(feature => feature.enabled && (required(feature.name) || (controllable(feature) && !allowedOn.has(feature.name))));
   if (on.length) fail(`native Codex features stayed enabled (${on.map(feature => feature.name).slice(0, 5).join(', ')})`);
 }
 

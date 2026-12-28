@@ -152,9 +152,52 @@ query ($owner: String!, $name: String!, $endCursor: String) {
 
 ## Out of scope
 
-- Posting, editing, or reacting to comments from Cezar (read-only view).
-- Inline diff-anchored PR review comments and review-thread resolution state (belongs in a future diff-view integration; the flat thread notes review summaries only).
+- Editing, deleting, reacting to or resolving comments from Cezar. (Replying in an inline review thread was added by the follow-up below.)
+- ~~Inline diff-anchored PR review comments and review-thread resolution state~~ — shipped in the task Changes tab; see the follow-up note below. The flat GitHub-tab thread still shows review summaries only.
 - Background polling/webhooks for live comment updates — the 60 s TTL + manual refresh matches the tab's existing sync model.
 - A `gh`-authenticated server-side image proxy for private-repo attachments (named follow-up; revisit if private-repo usage shows up).
 - Tightening Streamdown's allow-all image/link origins to an allow-list — a separate security-hardening decision affecting every markdown surface in the app (task threads included), to be specced on its own if pursued.
 - Timeline events (labels, assignments, cross-references, commits).
+
+## Follow-up (2026-11-25): inline review comments in the Changes tab
+
+The Changes tab is the diff view this spec waited for. `GET /api/v1/github/prs/:number/review-comments`
+(additive; contract `githubReviewCommentsDataSchema`) fetches `pulls/{n}/comments` through the forge
+seam — bounded page loop under one time budget (the 300-row cap's 3 pages plus one, so exactly 300
+comments end on an empty page and are not flagged `truncated`), zod boundary, 60 s LRU, `refresh=1`, in-payload
+degrade, `CEZ_DRY_RUN=1` fixtures anchored on the mock agent's `notes.md`. Resolved state comes from
+one best-effort GraphQL `reviewThreads(first: 100)` call and is absent when it fails or the thread
+is past the first 100. The same call reads the PR's `state` and `updatedAt`, which set
+`recheckAfterMs` (the `/github/ref-status` pattern): 2 min after activity in the last hour, 10 min
+within a day, 30 min after that, 5 min when the state is unknown or GitHub blipped, and `null` for a
+merged or closed PR, no `gh` or a 404 (read from gh's stderr, never the command line, whose URL
+holds the PR number), which stops the cockpit asking. The Changes tab re-fetches on
+that cadence and on window focus; there is no refresh button.
+
+- Which PR: the one cezar recorded the task opening (`pullRequestUrl`); else the one it declared with
+  `CEZ:PR`, but only when the answer's `headRef` (the PR's head branch, read by the same GraphQL
+  call) is the task's own branch. A review task declares the PR it reviews the same way, and that
+  PR's line numbers belong to another diff; such an answer is dropped after one check and not polled.
+- Anchor: `path` + side (`RIGHT` → new, `LEFT` → old) + `line`. Replies group under their root by
+  `in_reply_to_id`.
+- A comment with no current line (outdated), a file-level comment, or one whose line is outside the
+  task's displayed hunks is listed in a "not on this diff" group with its original line and a GitHub
+  link — never dropped.
+- Read-only: never editable or deletable, and never part of the user's self-review draft on their
+  own. A thread's **Add to chat** button adds it, once, as a chip in the message box like any other
+  comment: a line comment marked `github: {author, url}` (the thread quoted with its authors and link,
+  the code from its hunk) that goes with the next message. The diff draws no card for it, since the
+  GitHub thread is already on that line, and the tree's own-comment count leaves it out. The chip's ✕
+  removes it. A file-level thread has no line and offers no button.
+- **Reply** posts to the thread on GitHub with the user's own `gh` login:
+  `POST /api/v1/github/prs/:number/review-comments/:commentId/replies` (additive) calls
+  `pulls/{n}/comments/{root}/replies` with a raw `-f body=` field, forgets the cached list, and the
+  cockpit appends the returned reply at once. GitHub threads replies under the root only. Offered
+  only while the list is `available`; a refusal keeps the text and says why (409 no `gh`, 502 GitHub).
+  Editing, deleting, reacting and resolving stay out of scope. Dry run keeps replies in memory.
+- The file tree and each diff file header badge the file's GitHub comment count (GitHub mark,
+  neutral tone) beside the user's own count, replies and off-diff comments included.
+- Line numbers are the PR head's. When the worktree has unpushed edits, a comment can sit on a
+  shifted line; the GitHub link is the source of truth.
+- A reclaimed worktree leaves the Changes tab empty (known gap, unchanged here), so the GitHub
+  comments are not shown there either; the GitHub tab still shows the PR's conversation thread.

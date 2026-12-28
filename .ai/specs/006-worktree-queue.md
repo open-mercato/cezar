@@ -102,7 +102,12 @@ For a Git repository, an isolated task now has a fail-closed contract:
   survived while its worktree directory did not, cezar reattaches that branch
   instead of trying `-b` again and failing with “branch already exists”.
 - An existing managed path is repaired when Git can recover it. Cezar never
-  repurposes a worktree registered to another branch.
+  repurposes a worktree registered to another branch for another task.
+  Amended 2026-12-21: the managed path is named after the run, so a worktree
+  registered there on another branch (the agent ran `gh pr checkout`, or
+  detached HEAD) is that run's own work. A resume or restart reuses it as-is,
+  clean or dirty, without switching branches; the run keeps its recorded
+  branch. Failing there stranded every PR-review task that cezar restarted.
 - If isolation still cannot be established, the task fails before any workflow
   step or agent process starts. It does not run in the repository root.
 - The explicit `worktree: false` opt-out and non-Git degradation remain

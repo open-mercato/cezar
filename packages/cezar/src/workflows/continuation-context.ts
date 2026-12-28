@@ -9,7 +9,7 @@ const CONVERSATION_CONTEXT_CHARS = 60_000;
 function cleanText(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;
   const text = value
-    .replace(/^CEZ:(?:PR=\d+|ISSUE=\d+|TITLE=.+)\s*$/gm, '')
+    .replace(/^CEZ:(?:PR=\d+|ISSUE=\d+|TITLE=.+|NOTIFY[ \t]+\{.*\})\s*$/gm, '')
     .replace(/\s*CEZ:(?:DONE|MONITORING)\s*$/g, '')
     .replace(/\s*CEZ:ASK[ \t]+\{[\s\S]*\}\s*$/g, '')
     .trim();

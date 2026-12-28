@@ -5,7 +5,8 @@
  *
  * Every signal is a resolved real path, never a guess:
  *   - this process: its own module file, `argv[1]` and its working directory;
- *   - the desktop shell's selection: `~/.cezar/versions/current` when it is a `link` install;
+ *   - the desktop shell's selection: `~/.cezar/versions/current` when its package resolves into a
+ *     worktree (a `link` install made before links became copies);
  *   - other cezar servers on this machine: `~/.cezar/instances/<pid>.json`, written by `serve`;
  *   - any other node process (an older cezar that never registers, `node …/dist/index.js serve`
  *     started from inside a worktree): its cwd and script path, from `/proc` or `ps` + `lsof`;
@@ -21,7 +22,7 @@ import { z } from 'zod';
 
 import { assertCezarHomeWriteIsSandboxed, cezarHomeDir } from './paths.ts';
 import { processStarts } from './runtime/process-identity.ts';
-import { activeId, readManifest, versionDir } from './self-update/layout.ts';
+import { activeId, versionDir } from './self-update/layout.ts';
 
 /** A path some process runs from, and the human reason shown in the cockpit and in refusals. */
 export interface WorktreeHolder {
@@ -55,17 +56,13 @@ function selfHolders(): WorktreeHolder[] {
   return out;
 }
 
-/** The desktop shell runs `versions/current` — a `link` install is a worktree checked out in place. */
+/** The desktop shell runs `versions/current`. A copied install holds no worktree; an older `link`
+ *  install is a symlink into one, and its realpath says which. */
 function desktopHolders(env: NodeJS.ProcessEnv): WorktreeHolder[] {
   const out: WorktreeHolder[] = [];
   const reason = 'selected as the active cezar version (desktop app / cezar link)';
   const id = activeId(env);
   if (id) {
-    const manifest = readManifest(id, env);
-    if (manifest?.source === 'link' && manifest.checkout) {
-      const checkout = real(manifest.checkout);
-      if (checkout) out.push({ path: checkout, reason });
-    }
     const pkg = real(join(versionDir(id, env), 'node_modules', '@open-mercato', 'cezar'));
     if (pkg) out.push({ path: pkg, reason });
   }

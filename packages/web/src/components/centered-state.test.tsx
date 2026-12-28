@@ -1,6 +1,6 @@
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { SearchXIcon } from 'lucide-react'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { CenteredState, TwinkleBackdrop } from './centered-state'
 
@@ -63,6 +63,11 @@ describe('CenteredState', () => {
     expect(cause.className).toContain('font-mono')
     expect(cause.className).toContain('text-label')
     expect(cause.className).toContain('text-muted-foreground')
+    // A long cause wraps (clamped) instead of a nowrap line that widens the state past a phone screen.
+    expect(cause.className).not.toContain('truncate')
+    expect(cause.className).toContain('wrap-anywhere')
+    expect(cause.className).toContain('line-clamp-3')
+    expect(cause.getAttribute('title')).toContain('ENOENT')
     const actions = document.querySelector('[data-slot="centered-state-actions"]') as HTMLElement
     expect(actions.querySelectorAll('button')).toHaveLength(1)
     expect(screen.getByRole('button', { name: 'Retry' })).not.toBeNull()
@@ -124,5 +129,27 @@ describe('TwinkleBackdrop', () => {
       expect(square.className).toContain('motion-safe:animate-pulse')
       expect(square.className).not.toMatch(/(?<!motion-safe:)animate-pulse/)
     }
+  })
+
+  it('offers the full cause behind a toggle when it is clamped, for touch screens', () => {
+    const scroll = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(120)
+    const client = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(48)
+    try {
+      render(<CenteredState icon={<SearchXIcon />} tone="danger" title="T" cause={'Error:' + 'x'.repeat(400)} />)
+      const cause = document.querySelector('[data-slot="centered-state-cause"]') as HTMLElement
+      const toggle = screen.getByRole('button', { name: 'Show full error' })
+      expect(toggle.getAttribute('aria-expanded')).toBe('false')
+      fireEvent.click(toggle)
+      expect(cause.className).not.toContain('line-clamp-3')
+      expect(screen.getByRole('button', { name: 'Show less' }).getAttribute('aria-expanded')).toBe('true')
+    } finally {
+      scroll.mockRestore()
+      client.mockRestore()
+    }
+  })
+
+  it('shows no toggle when the cause fits', () => {
+    render(<CenteredState icon={<SearchXIcon />} title="T" cause="ENOENT" />)
+    expect(document.querySelector('[data-slot="centered-state-cause-toggle"]')).toBeNull()
   })
 })
