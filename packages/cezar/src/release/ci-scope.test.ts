@@ -161,11 +161,11 @@ describe('ci scope', () => {
     expect(decideScope(['packages/cezar/docs/webhooks.schema.json']).related).toContain('packages/cezar/src/webhooks/schema.test.ts');
     for (const path of ['README.md', 'docs/reference.md', 'docs/site/content/docs/index.mdx'])
       expect(decideScope([path]), path).toMatchObject({ code: true, tests: 'none', platform: false });
-    // design-guardian scans e2e/ as well as src/.
+    // design-guardian scans e2e/ as well as src/; e2e-runner-wiring reads its configs.
     expect(decideScope(['packages/web/e2e/x/flow.e2e.ts'])).toMatchObject({
       tests: 'related',
       platform: false,
-      related: ['packages/web/src/design-guardian.test.ts'],
+      related: ['packages/web/src/design-guardian.test.ts', 'packages/web/src/e2e-guard/e2e-runner-wiring.test.ts'],
     });
   });
 

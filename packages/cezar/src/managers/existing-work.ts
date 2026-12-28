@@ -99,7 +99,7 @@ export interface WorkPr {
   state: 'open' | 'closed' | 'merged';
 }
 
-export function isReviewRun(run: RunRecord): boolean {
+export function isReviewRun(run: Pick<RunRecord, 'workflow' | 'dispatch' | 'title' | 'titleSummary'>): boolean {
   if (/review/i.test(run.workflow) || run.dispatch?.kind === 'review') return true;
   const label = run.titleSummary ?? run.title;
   return PR_REVIEW.test(label) && !PR_FIX.test(label);

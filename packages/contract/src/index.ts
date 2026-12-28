@@ -59,8 +59,11 @@ export * from './review-preview.ts';
 export * from './attention.ts';
 export * from './usage-windows.ts';
 export * from './plan-usage.ts';
-
+export * from './telegram.ts';
+export * from './chat-tasks.ts';
 export * from './tracker-operations.ts';
+export * from './chat.ts';
+
 export * from './extensions.ts';
 export * from './transfer.ts';
 export * from './managers.ts';

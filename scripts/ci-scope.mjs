@@ -51,6 +51,8 @@ export const TREE_GUARDS = {
   'packages/cezar/src/index-env.test.ts': [CEZAR],
   'packages/cezar/src/unclean-exit.test.ts': [CEZAR],
   'packages/cezar/src/cez-bin-source.test.ts': [CEZAR],
+  'packages/cezar/src/chat/registry.test.ts': [CEZAR],
+  'packages/cezar/src/esm-import-specifiers.test.ts': [CEZAR],
   'packages/cezar/src/server/managers-api.test.ts': [CEZAR],
   'packages/cezar/src/server/manager-routing-e2e.test.ts': [CEZAR],
   'packages/cezar/src/core/runner-union.test.ts': ['packages/contract/src/', 'packages/api-client/src/', CEZAR, WEB],
@@ -81,6 +83,7 @@ export const TREE_GUARDS = {
   'packages/cezar/src/workspace/home-safety-isolation.test.ts': [`${CEZAR}workspace/`, `${CEZAR}paths.ts`],
   // Cockpit sweeps over source text.
   'packages/web/src/design-guardian.test.ts': [WEB, 'packages/web/e2e/'],
+  'packages/web/src/e2e-guard/e2e-runner-wiring.test.ts': ['packages/web/e2e/'],
   // Design mode: discover every `*.scenarios.tsx` on disk, and run or read the `design/` CLI and fixtures.
   'packages/web/src/design-mode-exclusion.test.ts': [WEB, 'packages/web/design/'],
   'packages/web/src/design-html-build.test.ts': [WEB, 'packages/web/design/'],

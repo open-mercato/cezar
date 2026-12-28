@@ -24,12 +24,12 @@ it('a source-run `cezar run` hands out a CEZ_BIN plain node can run', () => {
     git('add', '-A');
     git('-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-m', 'init');
 
-    const tsx = pathToFileURL(createRequire(import.meta.url).resolve('tsx')).href;
+    const tsxUrl = pathToFileURL(createRequire(import.meta.url).resolve('tsx')).href;
     const env: NodeJS.ProcessEnv = { ...process.env, CEZ_HOME: join(dir, 'home'), CEZ_DRY_RUN: '1', CEZ_TELEMETRY: '0', CEZ_SKILLS_AUTO_UPDATE: '0' };
     delete env.CEZ_BIN;
     const result = spawnSync(
       process.execPath,
-      ['--import', tsx, fileURLToPath(new URL('./index.ts', import.meta.url)), 'run', 'probe', '--workflow', 'probe', '--repo', repo],
+      ['--import', tsxUrl, fileURLToPath(new URL('./index.ts', import.meta.url)), 'run', 'probe', '--workflow', 'probe', '--repo', repo],
       { cwd: repo, env, encoding: 'utf8', timeout: 60_000 },
     );
 

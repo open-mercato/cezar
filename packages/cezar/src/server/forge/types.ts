@@ -1,3 +1,4 @@
+import type { RunRecord as PublishedRunRecord } from '@open-mercato/cezar-contract';
 import type { RunRecord } from '../../runs/store.ts';
 import type {
   ForgeKind, GithubAssetResponse, GithubItem, GithubMergeResponse, GithubPrMergeState, GithubPrPeople, GithubReviewComment, GithubReviewCommentsData, GithubReviewThreads, ReferenceStatus, RoutineResult,
@@ -491,7 +492,7 @@ export interface ForgeReviews {
   comments(number: number, opts?: { refresh?: boolean; head?: string | undefined }): Promise<ForgeReviewCommentsData>;
   reply(number: number, commentId: number, body: string): Promise<{ ok: true; comment: ForgeReviewComment } | { ok: false; status: 409 | 502; error: string }>;
   /** Earlier threads of the PR this review task is about. */
-  threads(run: RunRecord, prUrl?: string): Promise<ForgeReviewThreads>;
+  threads(run: PublishedRunRecord, prUrl?: string): Promise<ForgeReviewThreads>;
   /** The one review this text links that was posted on the attempt's PR, head and time window. */
   findPosted(run: RunRecord, text: string, attempt: ReviewAttempt): Promise<Extract<RoutineResult, { kind: 'review-posted' }> | undefined>;
 }

@@ -2,7 +2,8 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Goal, Manager, RunRecord } from '@open-mercato/cezar-contract';
+import type { Goal, Manager } from '@open-mercato/cezar-contract';
+import type { RunRecord } from '../runs/store.ts';
 import { reportPrObservation } from '../server/forge/pr-closed.ts';
 import { type GithubRepoRef, type readExactPrStatus } from '../server/forge/github.ts';
 import { cachedGoalPrContext } from './goal-prs.ts';

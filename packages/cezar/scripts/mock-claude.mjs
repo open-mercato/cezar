@@ -601,6 +601,15 @@ async function respond(userText, imageCount) {
     ? '\n\nLast time I wrote CEZ:ASK {"questions":[]} by mistake; nothing to ask now.'
     : userText.includes('mock:ask-stack')
     ? `\n\n${stackCard('scope', 'Ship the scope fix? It says CEZ:ASK in passing.')}\nCEZ:ASK {broken\n${stackCard('docs', 'Update the docs too?')}`
+    // `mock:ask-multi` → one single-choice and one multi-select question, so the record keeps `multiSelect`.
+    : userText.includes('mock:ask-multi')
+    ? '\n\nCEZ:ASK ' +
+      JSON.stringify({
+        questions: [
+          { header: 'Library', question: 'Which library?', multiSelect: false, options: [{ label: 'zod' }, { label: 'valibot' }] },
+          { header: 'Targets', question: 'Which targets?', multiSelect: true, options: [{ label: 'web' }, { label: 'cli' }] },
+        ],
+      })
     : userText.includes('mock:ask-many')
     ? '\n\nCEZ:ASK ' +
       JSON.stringify({
