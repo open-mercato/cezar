@@ -2,7 +2,7 @@
 
 CI builds and code-signs the installers into a **draft** release. You sign the updater payloads and
 publish, from your own machine. GitHub holds one secret for this, a 1Password service account token
-behind an environment that needs your approval, and never the updater key.
+behind an environment that the `open-mercato/deploy-admins` team approves, and never the updater key.
 
 ## Every release
 
@@ -72,13 +72,13 @@ Once the token is in GitHub, every reference a job loads must exist, or the job 
 
    Copy the token once; it is not shown again.
 3. **Environment.** GitHub → Settings → Environments → `desktop-release`:
-   - Required reviewers: [@patzick](https://github.com/patzick). Leave "Prevent self-review" off,
-     or you cannot approve your own release. Turn "Allow administrators to bypass" off.
+   - Required reviewers: the `open-mercato/deploy-admins` team, never individual people. With
+     "Prevent self-review" on, another member of the team has to approve a release you start. Turn "Allow administrators to bypass" off.
    - Deployment branches and tags → Selected: branch `main`, tags `desktop-v*` and `mobile-v*` (the
      iOS release uses the same token).
    - Environment secret `OP_SERVICE_ACCOUNT_TOKEN`: the token. Nothing else.
 
-   Set the reviewer and the refs **before** adding the token.
+   Set the reviewers and the refs **before** adding the token.
 4. **Tag ruleset.** Limit who can create `desktop-v*` and `mobile-v*` tags.
 5. **Updater key.** On your machine:
 
