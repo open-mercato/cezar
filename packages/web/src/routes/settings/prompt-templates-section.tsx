@@ -74,6 +74,9 @@ export function PromptTemplatesSection({ embedded = false }: { embedded?: boolea
   return <PromptTemplatesForm initial={normalizePromptTemplates(uiState.data.promptTemplates)} embedded={embedded} />
 }
 
+/** A New-template draft sent with Save: the row it became, and the raw input it came from. */
+type SubmittedDraft = { template: PromptTemplate; rawLabel: string; rawText: string }
+
 function PromptTemplatesForm({ initial, embedded }: { initial: PromptTemplate[]; embedded: boolean }) {
   const queryClient = useQueryClient()
   const skills = useSkills()
@@ -86,29 +89,76 @@ function PromptTemplatesForm({ initial, embedded }: { initial: PromptTemplate[];
   const [newLabel, setNewLabel] = useState('')
   const [newText, setNewText] = useState('')
   const [saved, flash] = useSavedFlash()
+  // Read in onSuccess: the inputs stay editable while a save is in flight, and that input must survive.
+  const draftRef = useRef({ label: newLabel, text: newText })
+  draftRef.current = { label: newLabel, text: newText }
+  const savingRef = useRef(false)
 
   const save = useMutation({
     // #2749: send this session's edits; the server merges them into what is stored now.
-    mutationFn: (next: PromptTemplate[]) => patchPromptTemplates(diffPromptTemplates(base, next)),
-    onSuccess: (merged, sent) => {
-      // Adopt templates another session saved meanwhile; keep anything typed during the save.
+    mutationFn: ({ next }: { next: PromptTemplate[]; draft?: SubmittedDraft }) =>
+      patchPromptTemplates(diffPromptTemplates(base, next)),
+    onSuccess: (merged, { next, draft }) => {
+      // Adopt templates another session saved meanwhile; keep anything edited, added or removed
+      // in flight, and take the server's normalized copy for rows still untouched since Save.
       const stored = normalizePromptTemplates(merged.promptTemplates)
+      const server = new Map(stored.map((t) => [t.id, t]))
+      const sent = new Set(next)
+      const sentIds = new Set(next.map((t) => t.id))
+      const removed = new Set(base.filter((t) => !sentIds.has(t.id)).map((t) => t.id))
+      const expected = draft ? next.slice(0, -1) : next
       setTemplates((current) => {
-        if (JSON.stringify(current) === JSON.stringify(sent)) return stored
-        const have = new Set(current.map((t) => t.id))
-        const removed = new Set(base.filter((t) => !sent.some((s) => s.id === t.id)).map((t) => t.id))
-        return [...current, ...stored.filter((t) => !have.has(t.id) && !removed.has(t.id))]
+        if (current.length === expected.length && current.every((t, i) => t === expected[i])) return stored
+        const rebased = current.map((t) => (sent.has(t) ? (server.get(t.id) ?? t) : t))
+        const withDraft =
+          !draft || rebased.some((t) => t.id === draft.template.id)
+            ? rebased
+            : [
+                ...rebased.slice(0, Math.min(next.length - 1, rebased.length)),
+                server.get(draft.template.id) ?? draft.template,
+                ...rebased.slice(Math.min(next.length - 1, rebased.length)),
+              ]
+        const have = new Set(withDraft.map((t) => t.id))
+        return [...withDraft, ...stored.filter((t) => !have.has(t.id) && !sentIds.has(t.id) && !removed.has(t.id))]
       })
       setBase(stored)
       queryClient.setQueryData(queryKeys.uiState, merged)
+      if (draft) {
+        const live = draftRef.current
+        if (live.label === draft.rawLabel && live.text === draft.rawText) {
+          setNewLabel('')
+          setNewText('')
+        }
+      }
       flash()
       toast('Prompt templates saved')
     },
     onError: (error: Error) => toast(error.message, { tone: 'danger' }),
+    onSettled: () => {
+      savingRef.current = false
+    },
   })
 
-  const dirty = JSON.stringify(templates) !== JSON.stringify(initial)
-  const invalid = templates.some((t) => t.label.trim() === '' || t.text.trim() === '')
+  const trimmedNewLabel = newLabel.trim()
+  const trimmedNewText = newText.trim()
+  const hasCompleteDraft = trimmedNewLabel !== '' && trimmedNewText !== ''
+  const hasPartialDraft = (trimmedNewLabel !== '') !== (trimmedNewText !== '')
+
+  const dirty = JSON.stringify(templates) !== JSON.stringify(initial) || hasCompleteDraft
+  const hasIncompleteTemplate = templates.some((t) => t.label.trim() === '' || t.text.trim() === '')
+  const invalid = hasIncompleteTemplate || hasPartialDraft
+
+  const handleSave = () => {
+    // `save.isPending` lands a render late; two clicks in one tick would each mint a draft id.
+    if (invalid || savingRef.current) return
+    savingRef.current = true
+    if (!hasCompleteDraft) {
+      save.mutate({ next: templates })
+      return
+    }
+    const template = { id: makeTemplateId(), label: trimmedNewLabel, text: trimmedNewText }
+    save.mutate({ next: [...templates, template], draft: { template, rawLabel: newLabel, rawText: newText } })
+  }
 
   const updateTemplate = (id: string, patch: Partial<Pick<PromptTemplate, 'label' | 'text'>>) =>
     setTemplates((current) => current.map((t) => (t.id === id ? { ...t, ...patch } : t)))
@@ -277,7 +327,9 @@ function PromptTemplatesForm({ initial, embedded }: { initial: PromptTemplate[];
         <FormRow saved={saved} label="Save templates" description={invalid ? undefined : 'The composers read it at once.'}>
           {invalid ? (
             <p data-slot="prompt-templates-invalid" className="text-meta text-danger">
-              Every template needs both a label and text.
+              {hasIncompleteTemplate
+                ? 'Every template needs both a label and text.'
+                : 'Finish or clear the new template to save.'}
             </p>
           ) : null}
           <Button
@@ -286,7 +338,7 @@ function PromptTemplatesForm({ initial, embedded }: { initial: PromptTemplate[];
             size="sm"
             data-action="prompt-templates-save"
             disabled={!dirty || invalid || save.isPending}
-            onClick={() => save.mutate(templates)}
+            onClick={handleSave}
           >
             Save
           </Button>
