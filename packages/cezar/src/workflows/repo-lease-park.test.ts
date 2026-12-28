@@ -164,7 +164,9 @@ describe('a parked in-place run releases the working-tree lease', () => {
     it('shows the message, runs the task and names the holder while it waits, then announces the start', async () => {
       const { first, holder } = await finishedAndBlocked();
       expect(manager.continueRun(first.id, { text: 'one more thing' })).toEqual({ ok: true });
-      await waitFor(first.id, (r) => r?.status === 'running');
+      // `running` alone is written at acceptance now (`starting`); the message lands with the
+      // session-start write that clears the mark.
+      await waitFor(first.id, (r) => r?.status === 'running' && r.activity !== 'starting');
       expect(
         store.readEvents(first.id).filter((e) => e.type === 'user-message' && e.text === 'one more thing'),
       ).toHaveLength(1);
@@ -181,6 +183,7 @@ describe('a parked in-place run releases the working-tree lease', () => {
       expect(manager.cancel(first.id)).toBe(true);
       await waitFor(first.id, (r) => r?.status === 'done');
       expect(store.getRun(first.id)?.finishedAt).toBeDefined();
+      expect(store.getRun(first.id)?.activity).toBeUndefined();
       expect(manager.isActive(first.id)).toBe(false);
     }, 40_000);
   });

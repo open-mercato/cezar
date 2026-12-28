@@ -319,6 +319,11 @@ export function useHasHeldMessages(runId: string): boolean {
   return useSyncExternalStore(subscribe, () => read(runId).some((entry) => entry.deferred))
 }
 
+/** Whether this tab has an unaccepted send in flight for `runId` (before the server answers). */
+export function useHasSendingMessage(runId: string): boolean {
+  return useSyncExternalStore(subscribe, () => read(runId).some((entry) => !entry.accepted))
+}
+
 /** The thread's side: publishes its newest event, retires finished entries, returns what to draw. */
 export function usePendingMessages(
   runId: string,
