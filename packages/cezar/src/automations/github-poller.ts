@@ -35,7 +35,10 @@ const githubItemSchema = z.object({
 /** `merged_at` on a search hit's `pull_request` stub — the only place `/search/issues` says "merged". */
 const pullRequestStubSchema = z.object({ merged_at: z.string().datetime().nullable().optional() }).passthrough();
 
-const searchResponseSchema = z.object({ items: z.array(githubItemSchema) });
+const searchResponseSchema = z.object({
+  items: z.array(githubItemSchema),
+  incomplete_results: z.boolean().optional(),
+});
 const labelTimelineEventSchema = z.object({
   id: z.number().int().positive().optional(),
   node_id: z.string().optional(),
@@ -92,6 +95,7 @@ export interface GithubCandidate {
 export interface GithubPollResult {
   candidates: GithubCandidate[];
   truncated: boolean;
+  incomplete?: boolean;
   pages: number;
   cursor?: { timestamp: string; tieBreaker: string };
 }
@@ -205,7 +209,16 @@ export class GithubPoller {
       tieBreaker: string;
       candidate?: GithubCandidate;
     }> = [];
+    const watermarks: Array<{ timestamp: string; tieBreaker: string }> = [];
     let truncated = false;
+    let incompleteResults = false;
+    let truncatedCursorCeiling: { timestamp: string; tieBreaker: string } | undefined;
+    const clampCeiling = (candidate: { timestamp: string; tieBreaker: string } | undefined) => {
+      if (!candidate) return;
+      if (!truncatedCursorCeiling || compareObservation(candidate, truncatedCursorCeiling) < 0) {
+        truncatedCursorCeiling = candidate;
+      }
+    };
     for (const source of sources) {
       const query = buildSearchQuery(
         owner,
@@ -228,7 +241,9 @@ export class GithubPoller {
           '-f', 'order=asc',
           ...(page > 1 ? ['-f', `page=${page}`] : []),
         ];
-        return searchResponseSchema.parse(JSON.parse(await this.run('gh', args))).items;
+        const parsed = searchResponseSchema.parse(JSON.parse(await this.run('gh', args)));
+        if (parsed.incomplete_results) incompleteResults = true;
+        return parsed.items;
       };
       let items = await search(1);
       if (closedSource) {
@@ -241,7 +256,36 @@ export class GithubPoller {
         }
       }
       const sourceObservations: typeof observations = [];
+      const sourceWatermarks: typeof watermarks = [];
+      const timelineSource = source.labels || source.reviews;
+      let stoppedEarly = false;
+      let lastItemCeiling: { timestamp: string; tieBreaker: string } | undefined;
+      const pageFull = !closedSource && items.length >= maxRecords;
       truncated ||= items.length >= maxRecords;
+      const recordTimelineItem = (
+        item: z.infer<typeof githubItemSchema>,
+        itemComplete: boolean,
+        lastMatched: { timestamp: string; tieBreaker: string } | undefined,
+        lastEvent: GithubCandidate | undefined,
+      ) => {
+        const itemActivity = item.updated_at && atOrAfter(item.updated_at, options.since)
+          ? { timestamp: item.updated_at, tieBreaker: `activity:${item.node_id}` }
+          : undefined;
+        if (itemComplete) {
+          if (itemActivity) {
+            sourceWatermarks.push(itemActivity);
+            lastItemCeiling = itemActivity;
+          } else if (!lastMatched && lastEvent) {
+            sourceWatermarks.push({ timestamp: lastEvent.timestamp, tieBreaker: lastEvent.tieBreaker });
+          }
+          return;
+        }
+        if (itemActivity && lastMatched) {
+          lastItemCeiling = compareObservation(lastMatched, itemActivity) < 0 ? lastMatched : itemActivity;
+        } else if (itemActivity ?? lastMatched) {
+          lastItemCeiling = itemActivity ?? lastMatched;
+        }
+      };
       for (const item of closedSource ? items : items.slice(0, HARD_CANDIDATE_CAP)) {
         const itemRepoUrl = item.repository_url.toLowerCase();
         if (this.host ? !itemRepoUrl.endsWith(expectedRepoPath) : itemRepoUrl !== expectedRepoUrl) continue;
@@ -279,29 +323,27 @@ export class GithubPoller {
         if (source.labels) {
           const timeline = await this.timeline(owner, repo, item.number);
           const events = reconstructLabelEvents(owner, repo, item, timeline);
+          let lastMatched: { timestamp: string; tieBreaker: string } | undefined;
+          let lastEvent: GithubCandidate | undefined;
+          let itemComplete = true;
           for (const event of events) {
             if (!atOrAfter(event.timestamp, options.since)) continue;
-            sourceObservations.push({
-              timestamp: event.timestamp,
-              tieBreaker: event.tieBreaker,
-              candidate: definition.events.includes(event.event) && matchesFilters(event, definition)
-                ? event
-                : undefined,
-            });
-            if (sourceObservations.length >= maxRecords) break;
+            lastEvent = event;
+            if (definition.events.includes(event.event) && matchesFilters(event, definition)) {
+              sourceObservations.push({
+                timestamp: event.timestamp,
+                tieBreaker: event.tieBreaker,
+                candidate: event,
+              });
+              lastMatched = { timestamp: event.timestamp, tieBreaker: event.tieBreaker };
+              if (sourceObservations.length >= maxRecords) {
+                stoppedEarly = true;
+                itemComplete = false;
+                break;
+              }
+            }
           }
-          const lastEventAt = events.at(-1)?.timestamp;
-          if (
-            sourceObservations.length < maxRecords
-            && item.updated_at
-            && atOrAfter(item.updated_at, options.since)
-            && (!lastEventAt || item.updated_at > lastEventAt)
-          ) {
-            sourceObservations.push({
-              timestamp: item.updated_at,
-              tieBreaker: `activity:${item.node_id}`,
-            });
-          }
+          recordTimelineItem(item, itemComplete, lastMatched, lastEvent);
         }
         if (source.reviews && item.pull_request) {
           const timeline = await this.timeline(owner, repo, item.number);
@@ -312,32 +354,30 @@ export class GithubPoller {
           const rereviewed = new Set(events
             .filter((event) => event.event === 'pull_request.rereview_requested')
             .map((event) => event.tieBreaker));
+          let lastMatched: { timestamp: string; tieBreaker: string } | undefined;
+          let lastEvent: GithubCandidate | undefined;
+          let itemComplete = true;
           for (const event of events) {
             if (!atOrAfter(event.timestamp, options.since)) continue;
+            lastEvent = event;
             const superseded = mergeRereview
               && event.event === 'pull_request.review_requested'
               && rereviewed.has(`${event.tieBreaker}:rereview`);
-            sourceObservations.push({
-              timestamp: event.timestamp,
-              tieBreaker: event.tieBreaker,
-              candidate: !superseded && definition.events.includes(event.event) && matchesFilters(event, definition)
-                ? event
-                : undefined,
-            });
-            if (sourceObservations.length >= maxRecords) break;
+            if (!superseded && definition.events.includes(event.event) && matchesFilters(event, definition)) {
+              sourceObservations.push({
+                timestamp: event.timestamp,
+                tieBreaker: event.tieBreaker,
+                candidate: event,
+              });
+              lastMatched = { timestamp: event.timestamp, tieBreaker: event.tieBreaker };
+              if (sourceObservations.length >= maxRecords) {
+                stoppedEarly = true;
+                itemComplete = false;
+                break;
+              }
+            }
           }
-          const lastEventAt = events.at(-1)?.timestamp;
-          if (
-            sourceObservations.length < maxRecords
-            && item.updated_at
-            && atOrAfter(item.updated_at, options.since)
-            && (!lastEventAt || item.updated_at > lastEventAt)
-          ) {
-            sourceObservations.push({
-              timestamp: item.updated_at,
-              tieBreaker: `activity:${item.node_id}`,
-            });
-          }
+          recordTimelineItem(item, itemComplete, lastMatched, lastEvent);
         }
         if (source.readyForReview && item.pull_request) {
           const timeline = await this.timeline(owner, repo, item.number);
@@ -369,15 +409,38 @@ export class GithubPoller {
         if (!closedSource && sourceObservations.length >= maxRecords) break;
       }
       sourceObservations.sort(compareObservation);
-      truncated ||= sourceObservations.length >= maxRecords;
+      const sourceTruncated = pageFull || stoppedEarly || sourceObservations.length >= maxRecords;
+      truncated ||= sourceTruncated;
+      if (timelineSource && (pageFull || stoppedEarly)) {
+        clampCeiling(lastItemCeiling);
+      } else if (
+        (source.opened && pageFull)
+        || (source.closed && (
+          sourceObservations.length > maxRecords
+          || items.length >= CLOSED_SEARCH_MAX_PAGES * HARD_CANDIDATE_CAP
+        ))
+      ) {
+        clampCeiling(sourceObservations.slice(0, maxRecords).at(-1));
+      }
       observations.push(...sourceObservations.slice(0, maxRecords));
+      watermarks.push(...sourceWatermarks);
     }
     observations.sort(compareObservation);
     const evaluated = observations.slice(0, maxRecords);
-    const cursor = evaluated.at(-1);
+    if (observations.length > maxRecords) {
+      clampCeiling(evaluated.at(-1));
+    }
+    const cursorPoints = [...evaluated, ...watermarks].sort(compareObservation);
+    const ceiling = truncatedCursorCeiling;
+    const boundedCursor = ceiling
+      ? cursorPoints.filter((point) => compareObservation(point, ceiling) <= 0).at(-1)
+        ?? ceiling
+      : cursorPoints.at(-1);
+    const cursor = incompleteResults ? undefined : boundedCursor;
     return {
       candidates: onePerPullRequest(evaluated.flatMap((observation) => observation.candidate ? [observation.candidate] : [])),
-      truncated: truncated || observations.length > maxRecords,
+      truncated: incompleteResults || truncated || observations.length > maxRecords,
+      ...(incompleteResults ? { incomplete: true } : {}),
       pages: sources.length,
       cursor: cursor ? { timestamp: cursor.timestamp, tieBreaker: cursor.tieBreaker } : undefined,
     };
@@ -712,9 +775,18 @@ function compareObservation(
   a: { timestamp: string; tieBreaker: string },
   b: { timestamp: string; tieBreaker: string },
 ): number {
-  return a.timestamp.localeCompare(b.timestamp) || a.tieBreaker.localeCompare(b.tieBreaker);
+  const at = Date.parse(a.timestamp);
+  const bt = Date.parse(b.timestamp);
+  const timeOrder = Number.isFinite(at) && Number.isFinite(bt)
+    ? at - bt
+    : a.timestamp.localeCompare(b.timestamp);
+  return timeOrder || a.tieBreaker.localeCompare(b.tieBreaker);
 }
 
 function atOrAfter(timestamp: string, since: string | undefined): boolean {
-  return !since || timestamp >= since;
+  if (!since) return true;
+  const ts = Date.parse(timestamp);
+  const boundary = Date.parse(since);
+  if (Number.isFinite(ts) && Number.isFinite(boundary)) return ts >= boundary;
+  return timestamp >= since;
 }
