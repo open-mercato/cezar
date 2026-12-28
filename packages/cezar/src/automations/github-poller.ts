@@ -370,7 +370,13 @@ export class GithubPoller {
       truncated ||= sourceTruncated;
       if (timelineSource && (pageFull || stoppedEarly)) {
         clampCeiling(lastItemCeiling);
-      } else if (source.opened && pageFull) {
+      } else if (
+        (source.opened && pageFull)
+        || (source.closed && (
+          sourceObservations.length > maxRecords
+          || items.length >= CLOSED_SEARCH_MAX_PAGES * HARD_CANDIDATE_CAP
+        ))
+      ) {
         clampCeiling(sourceObservations.slice(0, maxRecords).at(-1));
       }
       observations.push(...sourceObservations.slice(0, maxRecords));

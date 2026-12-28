@@ -727,4 +727,40 @@ describe('GithubPoller', () => {
     expect(result.truncated).toBe(true);
     expect(result.cursor).toEqual({ timestamp: '2026-12-28T13:20:02Z', tieBreaker: 'activity:PR_lbl_2' });
   });
+
+  it('clamps the shared cursor to a truncated closed source even when a sibling label watermark is newer', async () => {
+    const labelPr = {
+      ...item,
+      node_id: 'PR_lbl_new',
+      number: 50,
+      updated_at: '2026-12-28T13:25:00Z',
+      html_url: 'https://github.com/acme/demo/pull/50',
+      pull_request: {},
+    };
+    const closedPrs = [1, 2, 3].map((number) => ({
+      ...item,
+      node_id: `PR_closed_${number}`,
+      number,
+      created_at: '2026-12-28T12:00:00Z',
+      updated_at: `2026-12-28T13:1${number}:00Z`,
+      closed_at: `2026-12-28T13:1${number}:00Z`,
+      html_url: `https://github.com/acme/demo/pull/${number}`,
+      pull_request: { merged_at: null },
+    }));
+    const run = vi.fn(async (_executable: string, args: readonly string[]) => {
+      if (args.some((arg) => arg.includes('/timeline'))) return JSON.stringify([]);
+      const query = args.find((arg) => arg.startsWith('q=')) ?? '';
+      return JSON.stringify({ items: query.includes('closed:') ? closedPrs : [labelPr] });
+    });
+
+    const result = await new GithubPoller({ run }).poll('acme', 'demo', {
+      ...definition,
+      events: ['pull_request.closed', 'pull_request.unlabeled'],
+      filters: { ...definition.filters, changedLabels: ['in-progress'], maxRecords: 2 },
+    }, { since: '2026-12-28T13:05:00.000Z' });
+
+    expect(result.candidates.map((c) => c.number)).toEqual([1, 2]);
+    expect(result.truncated).toBe(true);
+    expect(result.cursor).toEqual({ timestamp: '2026-12-28T13:12:00Z', tieBreaker: 'PR_closed_2:pull_request.closed' });
+  });
 });

@@ -93,12 +93,12 @@ export class ProjectAutomationScheduler {
     const scheduled = mode === 'execute' || detectionOnly;
     const { store } = this.handle;
     /**
-     * A poll whose whole budget lands inside the 120-second overlap band hands back the cursor it
-     * was given, and the next interval derives the identical window from that same cursor: the
-     * automation is pinned, logs `no-match` forever, and never fires again (#982). Only the
-     * scheduler holds the stored cursor, so only it can tell "this poll made no progress" from
-     * "this poll found nothing new" — and `laterCursor` answers that by reference, returning its
-     * `current` argument unchanged when the observation is not later.
+     * A poll whose whole budget lands inside the overlap band (120–600s, sized from the poll
+     * interval) hands back the cursor it was given, and the next interval derives the identical
+     * window from that same cursor: the automation is pinned, logs `no-match` forever, and never
+     * fires again (#982). Only the scheduler holds the stored cursor, so only it can tell "this
+     * poll made no progress" from "this poll found nothing new" — and `laterCursor` answers that
+     * by reference, returning its `current` argument unchanged when the observation is not later.
      */
     let climbedTo: number | undefined;
     let exhausted = false;
