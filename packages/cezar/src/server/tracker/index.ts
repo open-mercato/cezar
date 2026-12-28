@@ -14,7 +14,7 @@ import type { TrackerProvider, TrackerDriver } from './types.ts';
 
 const missing = (): TrackerFailure => ({
   available: false, code: 'credentials_missing',
-  reason: 'Configure a connection for this project in Settings → Issue tracker. Server-wide credentials are not used.',
+  reason: 'Configure a connection for this project in Settings → Integrations. Server-wide credentials are not used.',
 });
 /** Per provider, so a new tracker must name what identifies its shared connection (no secrets). */
 const sharedLabels: Record<TrackerKind, (item: SharedConnectionSummary) => string> = {

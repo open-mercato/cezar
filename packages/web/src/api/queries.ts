@@ -387,10 +387,11 @@ export function useTrackerSharedConnections(enabled: boolean) {
   return useQuery({ queryKey: queryKeys.tracker.shared(), queryFn: ({ signal }) => getTrackerSharedConnections({ signal }), enabled })
 }
 
-export function useTrackerAssociation() {
+export function useTrackerAssociation({ enabled = true }: { enabled?: boolean } = {}) {
   return useQuery({
     queryKey: queryKeys.tracker.association(),
     queryFn: ({ signal }) => getTrackerAssociation({ signal }),
+    enabled,
   })
 }
 
