@@ -3,7 +3,7 @@ import { CircleAlertIcon, CircleCheckIcon, ClockIcon, ExternalLinkIcon, GitMerge
 import { useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react'
 import { Link } from 'react-router'
 
-import { useMergeCardHead, useProjects, useWorkspaceUiState } from '@/api/queries'
+import { pinnedMergeSha, useMergeCardHead, useProjects, useWorkspaceUiState } from '@/api/queries'
 import { ChatMessageBody } from '@/components/chat/chat-message-body'
 import { ChatOriginContext } from '@/components/chat/chat-reference-scope'
 import { chipClass } from '@/components/chip'
@@ -31,9 +31,10 @@ import type { MergeCardMessage } from '../merge-card/merge-card-model'
 export type DecideAction = (actionId: string, decision: 'approve' | 'reject' | 'dismiss', opts?: Omit<ManagerActionDecisionInput, 'decision'>) => Promise<unknown>
 
 export function mergeChoice(action: Extract<ManagerActionRequest, { type: 'merge-pr' }>, mergeMethod: GithubMergeMethod) {
+  const pinned = pinnedMergeSha(action.headSha)
   return {
     mergeMethod,
-    ...(action.headSha && /^[0-9a-f]{40}$/i.test(action.headSha) ? { mergeHeadSha: action.headSha } : {}),
+    ...(pinned ? { mergeHeadSha: pinned } : {}),
     ...(action.prUrl ? { mergePrUrl: action.prUrl } : {}),
   }
 }
@@ -217,7 +218,7 @@ export function compareUrl(prUrl: string | undefined, from: string, to: string):
  * current head; the read refreshes each time the card mounts.
  */
 export function MovedHeadWarning({ action, className }: { action: Extract<ManagerActionRequest, { type: 'merge-pr' }>; className?: string }) {
-  const pinned = action.headSha && /^[0-9a-f]{40}$/i.test(action.headSha) ? action.headSha : undefined
+  const pinned = pinnedMergeSha(action.headSha)
   const { data } = useMergeCardHead(action.projectId, action.number, pinned)
   if (!pinned || data?.available !== true || data.mergeState.state !== 'open') return null
   const live = data.mergeState.headSha
