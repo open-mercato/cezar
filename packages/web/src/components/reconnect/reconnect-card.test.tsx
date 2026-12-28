@@ -305,6 +305,38 @@ describe('ReconnectCard — outcomes', () => {
     expect(screen.getByRole('alert').textContent).toContain(copy)
     expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy()
   })
+
+  it('failed (rejected) after the browser: the server\'s reason instead of the generic line', async () => {
+    renderCard()
+    await seedSession(session({ phase: 'failed', method: 'browser', reason: 'rejected', detail: 'Timed out checking the login.' }))
+    expect(screen.getByRole('alert').textContent).toContain('Timed out checking the login.')
+    expect(screen.getByRole('alert').textContent).not.toContain('did not accept the sign-in')
+  })
+})
+
+describe('ReconnectCard — connected again', () => {
+  const since = '2026-01-01T00:00:00.000Z'
+  const back = () => act(async () => {
+    applyAccountReconnectedEvent(client, { provider: 'claude', profileId: 'work', resumed: { runs: [], managers: [] } })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  })
+
+  it('Check again on an account that is already signed in moves the card itself', async () => {
+    api.getAgentAccountStatus.mockResolvedValue({ status: { provider: 'claude', status: 'connected' } })
+    renderCard({ since })
+    fireEvent.click(screen.getByRole('button', { name: 'More options' }))
+    fireEvent.click(screen.getByRole('button', { name: /Check again/ }))
+    await waitFor(() => expect(screen.getByRole('status').textContent).toContain('signed in again'))
+  })
+
+  it('a reconnect done elsewhere settles the card, but not a later rejection', async () => {
+    const view = renderCard({ since })
+    await back()
+    expect(screen.getByRole('status').textContent).toContain('signed in again')
+    view.unmount()
+    renderCard({ since: new Date(Date.now() + 60_000).toISOString() })
+    expect(screen.getByRole('group', { name: 'Claude Code · Work is signed out' })).toBeTruthy()
+  })
 })
 
 describe('SSE patching', () => {
@@ -327,6 +359,8 @@ describe('SSE patching', () => {
     expect(keys).toContain(JSON.stringify(workspaceQueryKeys.providerStatus))
     expect(keys).toContain(JSON.stringify(workspaceQueryKeys.agentProfiles))
     expect(keys).toContain(JSON.stringify(queryKeys.runs.all))
+    // Resumed tasks change All tasks too.
+    expect(keys).toContain(JSON.stringify([...workspaceQueryKeys.allTasks, 'pages']))
     expect(toasts).toHaveBeenCalledWith('Claude Code · Work is back — resumed 1', { action: { label: 'Review', href: '/p/acme/tasks/r2' } })
   })
 })

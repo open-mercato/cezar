@@ -49,6 +49,11 @@ describe('Settings › View', () => {
     expect(screen.getByRole('radio', { name: 'Classic' }).getAttribute('aria-checked')).toBe('false')
   })
 
+  it('calls the new view experimental', () => {
+    renderSection('new')
+    expect(screen.getByText(/^The new view is experimental\./)).toBeTruthy()
+  })
+
   it('falls back to the local mirror before the server answers', () => {
     localStorage.setItem('cez-view', 'new')
     renderSection()

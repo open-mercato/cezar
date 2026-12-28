@@ -1,5 +1,8 @@
 import { z } from 'zod';
 
+import { ARTIFACT_PATH_RE } from './artifacts.ts';
+import { forYouActionContextSchema } from './for-you-history.ts';
+
 /**
  * The Questions inbox (spec `.ai/specs/2026-11-17-questions-inbox.md`): every open question from
  * managers (`CEZ:ASK` decision cards) and tasks (ask cards) in one list, with the reason each one
@@ -23,6 +26,22 @@ export const QUESTION_ABOUT_MAX = 5;
 export const questionAboutSchema = z.array(questionAboutRefSchema).min(1).max(QUESTION_ABOUT_MAX);
 export type QuestionAbout = z.infer<typeof questionAboutSchema>;
 
+/**
+ * The task asset a card asks about (design `question-card-asset-link.html`, Variant A): a file in
+ * that task's Assets, so the card can show it beside the options. `task` (`<projectId>/<runId>`)
+ * defaults to the task that asked; a manager relaying a task's question fills it in.
+ */
+export const QUESTION_ASSETS_MAX = 3;
+export const questionAssetSchema = z.strictObject({
+  file: z.string().regex(ARTIFACT_PATH_RE),
+  task: z.string().min(3).max(300).regex(/^[^/\s]+\/[^/\s]+$/).optional(),
+  label: z.string().min(1).max(40).optional(),
+});
+export type QuestionAsset = z.infer<typeof questionAssetSchema>;
+export const questionAssetsSchema = z.array(questionAssetSchema).min(1).max(QUESTION_ASSETS_MAX);
+/** An option's place in its question's asset: an element id (`variant-a`). */
+export const questionAssetViewSchema = z.string().min(1).max(80).regex(/^[A-Za-z][A-Za-z0-9_.:-]*$/);
+
 /** A card's stable name: asking again with it replaces the older card, `CEZ:ASK-CLOSE <id>` withdraws it. */
 export const questionCardIdSchema = z.string().min(1).max(64).regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/);
 
@@ -34,6 +53,8 @@ export const questionClosedSchema = z.object({
   at: z.string(),
   /** One line for the Closed row: the agent's reason, "PR #2891 merged", how the task ended. */
   detail: z.string().max(300).optional(),
+  /** This review expired after the forge confirmed that the PR head changed. */
+  prHeadMoved: z.literal(true).optional(),
   /** The newer card's id in the same chat or run (`replaced`). */
   replacedBy: z.string().optional(),
   /** Exact task request that replaced this ask, even when both share a stable card id. */
@@ -151,11 +172,32 @@ export const reviewPublishReceiptSchema = z.discriminatedUnion('status', [
     failure: reviewPublishFailureSchema.optional(),
     redoHeadSha: z.string().regex(/^[a-f0-9]{40}$/i).optional(),
     canPostComment: z.literal(true).optional(),
+    /** Selected inline comments (`file:line`) the PR diff no longer resolves. Nothing was posted. */
+    staleComments: z.array(z.string().max(520)).max(QUESTION_PREVIEW_ITEMS_MAX).optional(),
+    /** The PR head moved past the reviewed commit. */
+    headMoved: z.literal(true).optional(),
+    /** GitHub refused the review (422) without naming the comment: each of `staleComments` is only a suspect. */
+    staleUnsure: z.literal(true).optional(),
+    /** Revise is running: this review task re-reviews the diff since the reviewed head; its new preview replaces the card (item-c419f8). */
+    revising: z.object({
+      task: z.string().min(3).max(300),
+      since: z.string(),
+      headSha: z.string().regex(/^[a-f0-9]{40}$/i),
+      started: z.literal(true).optional(),
+    }).optional(),
+    /** The last Revise failed; the card offers it again. */
+    revisionError: z.string().max(600).optional(),
     /** True only when it is safe to show the draft for a new explicit approval. */
     retryable: z.boolean(),
   }),
 ]);
 export type ReviewPublishReceipt = z.infer<typeof reviewPublishReceiptSchema>;
+
+/** The failed receipt's text when selected comments no longer match the PR diff (PR #2818). */
+export function staleCommentsMessage(stale: readonly string[], headMoved: boolean): string {
+  const count = stale.length === 1 ? 'A selected comment no longer matches' : `${stale.length} selected comments no longer match`;
+  return `${count} the pull request diff: ${stale.join(', ')}.${headMoved ? ' The pull request changed since this review.' : ''} Nothing was posted.`;
+}
 
 export const REVIEW_DISCARD_ANSWER = 'Don’t post. Publish nothing; keep the drafts local.';
 export const REVIEW_DRAFT_EDITS_PREFIX = 'Review draft edits: ';
@@ -236,13 +278,36 @@ export const REVIEW_DRAFTS_MISSING = 'This card has no review drafts to post. Re
 export const REVIEW_HEAD_MOVED = 'The pull request moved past the reviewed commit. Redo the review on the new head.';
 export const REVIEW_DRAFTS_CHANGED = 'The drafts changed since this card loaded. Retry to load them, then choose again.';
 export const REVIEW_ATTEMPT_UNCONFIRMED = 'GitHub has not confirmed the earlier posting attempt. Check its status on the card before posting again.';
-export type ReviewRefusalStep = 'open-newer' | 'redo' | 'retry' | 'check';
+// Why a click could not publish, before anything reached GitHub. The card keeps the selection,
+// and the server answers a resend of the same answer with the saved receipt, so Retry never posts twice.
+const KEPT = 'Your selection is still on this card.';
+export const REVIEW_SESSION_UNAVAILABLE = `Your computer is unavailable to publish this review. ${KEPT}`;
+export const REVIEW_PREVIEW_ONLY = `This trial cockpit only previews publishing and cannot post to GitHub. ${KEPT}`;
+export const REVIEW_FORGE_UNREACHABLE = `This cockpit’s GitHub sign-in cannot reach this pull request. Check its GitHub access, then retry. ${KEPT}`;
+export const REVIEW_NOT_DIRECT = `This request reached cezar through a proxy, so it cannot use this computer’s GitHub sign-in. Open the cockpit directly on this computer. ${KEPT}`;
+export const REVIEW_QUEUE_EXPIRED = `This queued approval expired before it reached your computer. Retry to send it now. ${KEPT}`;
+export const REVIEW_DESKTOP_LINK_LOST = `The desktop app lost its link to the local cezar server, so nothing was posted. Retry, or reload the window if it keeps failing. ${KEPT}`;
+export const REVIEW_SERVER_UNREACHABLE = `The local cezar server did not answer. Check that cezar is running, then retry; a retry never posts the review twice. ${KEPT}`;
+export const REVIEW_SIGNED_OUT = `This cockpit’s sign-in expired. Reload the page, then retry. ${KEPT}`;
+export const REVIEW_ROUTE_MISSING = `The cockpit sent this review to an address the local cezar server does not know, so nothing was posted. Reload the page, then retry. ${KEPT}`;
+export const REVIEW_ORIGIN_REFUSED = `The local cezar server refused this request because it did not come from this cockpit page. Reload the page, then retry. ${KEPT}`;
+// The server's answer to a request that carried no publish authority at all; the desktop hop reads it.
+export const REVIEW_COCKPIT_ERROR = 'Open this review in the cockpit to use its publish controls.';
+// A malformed call the cockpit refuses itself: a resend would fail the same way, so no Retry.
+export const REVIEW_DESKTOP_CALL_INVALID = 'The desktop app could not send this request. Reload the window, then choose again.';
+export type ReviewRefusalStep = 'open-newer' | 'redo' | 'retry' | 'check' | 'resend';
+
+const RESENDABLE: readonly string[] = [
+  REVIEW_SESSION_UNAVAILABLE, REVIEW_FORGE_UNREACHABLE, REVIEW_QUEUE_EXPIRED, REVIEW_DESKTOP_LINK_LOST,
+  REVIEW_SERVER_UNREACHABLE, REVIEW_SIGNED_OUT, REVIEW_ORIGIN_REFUSED, REVIEW_ROUTE_MISSING,
+];
 
 export function reviewRefusalStep(error: string | undefined): ReviewRefusalStep | undefined {
   if (error === REVIEW_CARD_REPLACED) return 'open-newer';
   if (error === REVIEW_DRAFTS_MISSING || error === REVIEW_HEAD_MOVED) return 'redo';
   if (error === REVIEW_DRAFTS_CHANGED) return 'retry';
   if (error === REVIEW_ATTEMPT_UNCONFIRMED) return 'check';
+  if (error !== undefined && RESENDABLE.includes(error)) return 'resend';
   return undefined;
 }
 
@@ -302,12 +367,19 @@ export function parsePreviewKept(answer: string): { kept: string[]; skipped: str
   return { kept, skipped, ...(state ? { state } : {}), ...(body ? { body } : {}) };
 }
 
-export const questionOptionSchema = z.object({ label: z.string(), description: z.string().optional() });
+export const questionOptionSchema = z.object({
+  label: z.string(),
+  description: z.string().optional(),
+  /** Where this option sits in the question's asset (`questionAssetViewSchema`). */
+  view: z.string().optional(),
+});
 export const questionQuestionSchema = z.object({
   id: z.string().optional(),
   header: z.string(),
   question: z.string(),
   multiSelect: z.boolean().optional(),
+  /** 1-based index into the card's `assets`; the first when absent, none when 0 (a merged card). */
+  asset: z.number().int().nonnegative().optional(),
   options: z.array(questionOptionSchema),
 });
 export type QuestionQuestion = z.infer<typeof questionQuestionSchema>;
@@ -329,13 +401,15 @@ export const questionItemSchema = z.object({
   /** `m:<managerId>:<messageId>[:<goalId>]` or `r:<projectId>:<runId>:<requestId>` (`questionKey`). */
   key: z.string(),
   source: questionSourceSchema,
-  /** A manager card asked in a goal's chat (Quick tasks included), and that goal's title (item-cfec0d). */
+  /** A manager card asked in a goal's chat, and that goal's title (item-cfec0d). */
   goalId: z.string().optional(),
   goalTitle: z.string().optional(),
   cardId: z.string().optional(),
   askedAt: z.string(),
   questions: z.array(questionQuestionSchema),
   about: questionAboutSchema.optional(),
+  /** The task assets the card asks about, each with its task filled in. */
+  assets: questionAssetsSchema.optional(),
   /** What the card would publish, shown before the user picks. */
   preview: questionPreviewSchema.optional(),
   /** Tasks the card names (`[[task:…]]`), for the Source task block. */
@@ -379,9 +453,11 @@ export const answerQuestionInputSchema = z.strictObject({
   text: z.string().trim().min(1).max(100_000),
   /** A manager's card whose manager is inactive: the user confirmed reactivating it (spec 2026-11-19-manager-deactivate). */
   reactivate: z.literal(true).optional(),
+  /** Sent from For you: the answer is logged in its history (spec 2026-12-18-for-you-history). */
+  forYou: forYouActionContextSchema.optional(),
 });
 export type AnswerQuestionInput = z.infer<typeof answerQuestionInputSchema>;
-export const questionMutationResponseSchema = z.object({ ok: z.literal(true), item: questionItemSchema });
+export const questionMutationResponseSchema = z.object({ ok: z.literal(true), item: questionItemSchema, actionId: z.string().optional() });
 export type QuestionMutationResponse = z.infer<typeof questionMutationResponseSchema>;
 
 export const taskReviewPublicationSchema = z.object({
@@ -397,6 +473,8 @@ export const taskAskRecordSchema = z.object({
   askedAt: z.string(),
   cardId: z.string().optional(),
   about: questionAboutSchema.optional(),
+  /** Never costs the record: a bad value is dropped. */
+  assets: questionAssetsSchema.optional().catch(undefined),
   questions: z.array(questionQuestionSchema).max(20),
   /** Dropped once the card closes: runs.json keeps no drafts nobody can act on. */
   preview: questionPreviewSchema.optional(),

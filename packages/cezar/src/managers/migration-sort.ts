@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import {
-  deriveTaskState,
+  changeUrlNumber, deriveTaskState,
   goalMergeSchema,
   goalProposalSchema,
   migrationProposalSchema,
@@ -204,8 +204,7 @@ function homeOf(managers: readonly Manager[], projectId: string, total: number):
 function prOf(run: RunRecord): number | undefined {
   const ref = run.prRefs?.find((r) => r.origin === 'created') ?? run.prRefs?.[0];
   if (ref?.number) return ref.number;
-  const fromUrl = Number(/\/pull\/(\d+)/.exec(run.pullRequestUrl ?? '')?.[1]);
-  return Number.isFinite(fromUrl) && fromUrl > 0 ? fromUrl : run.markerRefs?.pr;
+  return changeUrlNumber(run.pullRequestUrl) ?? run.markerRefs?.pr;
 }
 
 export const taskItemId = (projectId: string, runId: string): string => `task:${projectId}/${runId}`;

@@ -15,7 +15,7 @@ import { ThemeToggle } from '@/components/theme-toggle'
 import { AddRepoMenu } from './add-repo'
 import { NewViewPage } from './new-view-shell'
 import { useWorkspaces } from './new-view-sidebar'
-import { doneGoalsPath, NEW_VIEW_SETUP, NEW_VIEW_TASKS, NEW_VIEW_WELCOME, routinesPath, workspaceChatPath, workspaceIdOf, workspaceSettingsPath } from './paths'
+import { doneGoalsPath, NEW_VIEW_SETUP, NEW_VIEW_WELCOME, routinesPath, workspaceChatPath, workspaceIdOf, workspaceSettingsPath } from './paths'
 import { activePhoneWorkspace, phoneMoreOrigin } from './phone-navigation'
 import { openServers, useServerSwitching } from './phone-servers'
 import { useSwitchView } from './view-preference'
@@ -88,7 +88,6 @@ export function PhoneMore() {
           <PhoneHostUsageWidget />
         </div>
       ) : null}
-      <Row icon={<ListChecksIcon aria-hidden="true" />} to={NEW_VIEW_TASKS}>All tasks</Row>
       <Row icon={<BotIcon aria-hidden="true" />} to="/settings/global/agents">Agents and accounts</Row>
       <Row icon={<SearchIcon aria-hidden="true" />} onClick={() => openCommandPalette()}>Search everything</Row>
       {workspace ? (

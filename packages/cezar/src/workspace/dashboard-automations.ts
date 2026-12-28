@@ -6,6 +6,7 @@ import {
   automationDefinitionsFileSchema,
   automationStateFileSchema,
 } from '../automations/types.ts';
+import { AUTOMATION_ACTIONS, AUTOMATION_DEFINITIONS, definitionRows } from '../automations/store.ts';
 
 /** Only ENOENT means empty. Corrupt/unreadable state must not masquerade as no automations. */
 async function readJson(path: string, fallback: unknown): Promise<unknown> {
@@ -17,17 +18,19 @@ async function readJson(path: string, fallback: unknown): Promise<unknown> {
   }
 }
 
-/** Reads only the two existing files. Never opens a store/context, arms timers, or probes GitHub. */
+/** Reads automation snapshots without opening a context, arming timers, or probing GitHub. */
 export async function readDashboardAutomations(root: string): Promise<DashboardAutomations> {
   if (!(await stat(root)).isDirectory()) throw new Error('Project folder unavailable');
   const dir = join(root, '.ai/cezar');
-  const [rawDefinitions, rawState] = await Promise.all([
-    readJson(join(dir, 'automations.json'), { version: 1, automations: [] }),
+  const empty = { version: 1, automations: [] };
+  const [rawDefinitions, rawMirror, rawState] = await Promise.all([
+    readJson(join(dir, AUTOMATION_DEFINITIONS), empty),
+    readJson(join(dir, AUTOMATION_ACTIONS), empty).catch(() => undefined),
     readJson(join(dir, 'automation-state.json'), { version: 1, states: {} }),
   ]);
-  const definitions = automationDefinitionsFileSchema.parse(rawDefinitions).automations.map(
-    (definition) => automationDefinitionSchema.parse(definition),
-  );
+  const mirror = automationDefinitionsFileSchema.safeParse(rawMirror);
+  const definitions = definitionRows(automationDefinitionsFileSchema.parse(rawDefinitions), mirror.data)
+    .map(definition => automationDefinitionSchema.parse(definition));
   const states = automationStateFileSchema.parse(rawState).states;
   return {
     timeZone: localTimeZone(),

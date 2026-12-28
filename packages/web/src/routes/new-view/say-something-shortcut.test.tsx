@@ -8,6 +8,8 @@ vi.mock('./say-something-store', () => ({
   useSayFlash: () => undefined,
 }))
 
+import { useKeyShortcut } from '@/lib/use-command-shortcut'
+
 import { SaySomethingButton, SaySomethingHost } from './say-something-button'
 
 afterEach(() => { cleanup(); store.openSaySomething.mockReset() })
@@ -27,6 +29,16 @@ describe('Do something shortcut (item-7d3375)', () => {
       fireEvent.keyDown(field, { key: 'c' })
     }
     expect(store.openSaySomething).not.toHaveBeenCalled()
+  })
+
+  it('C opens the composer in place: the global new-task `c` does not also navigate', () => {
+    const navigate = vi.fn()
+    function GlobalNewTask() { useKeyShortcut('c', navigate); return null }
+    // The global shortcut mounts first, as the command palette does above the new view.
+    render(<><GlobalNewTask /><SaySomethingHost /></>)
+    fireEvent.keyDown(document.body, { key: 'c' })
+    expect(store.openSaySomething).toHaveBeenCalledTimes(1)
+    expect(navigate).not.toHaveBeenCalled()
   })
 
   it('does nothing with a modifier held', () => {

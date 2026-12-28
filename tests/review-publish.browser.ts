@@ -19,7 +19,7 @@ import { GoalsStore } from '../packages/cezar/src/managers/goals-store.ts';
 import { ManagerStore } from '../packages/cezar/src/managers/store.ts';
 import { runInRelayScope } from '../packages/cezar/src/relay/scope.ts';
 import { artifactsDir, RunStore } from '../packages/cezar/src/runs/store.ts';
-import { createReviewPublishTask, ReviewForgeNetworkError } from '../packages/cezar/src/server/forge/review-publish-task.ts';
+import { createReviewPublishTask, ReviewForgeHttpError, ReviewForgeNetworkError } from '../packages/cezar/src/server/forge/review-publish-task.ts';
 import { connectedProviderAuth } from '../packages/cezar/src/server/provider-auth.testkit.ts';
 import { createApp } from '../packages/cezar/src/server/server.ts';
 import { registerProject } from '../packages/cezar/src/workspace/projects.ts';
@@ -124,7 +124,7 @@ async function main() {
     });
     if (taskCard) reviewStore.updateRun(run.id, { idleClosedAt: at });
     const draft: QuestionPreview = {
-      kind: 'review', prUrl: pr, report, reviewHeadSha: head, body: 'Exact synthetic summary.',
+      kind: 'review', prUrl: pr, report, reviewHeadSha: head, body: `Exact synthetic summary ${index}.`,
       recommendation: { state: 'request-changes', reason: 'Four synthetic findings.' },
       items: ['one', 'two', 'three', 'four'].map((id, i) => ({ id, file: 'sample.ts', side: 'RIGHT', line: 2 + i, body: `Exact finding ${i + 1}.` })),
     };
@@ -203,7 +203,7 @@ async function main() {
   const task = createReviewPublishTask(async (forge, method, path, body) => {
     assert.equal(forge, 'github.com');
     if (method === 'GET' && path === endpoint) {
-      if (active === 'refused') throw new Error('Synthetic preflight refusal');
+      if (active === 'refused') throw new ReviewForgeHttpError('Synthetic preflight refusal', 403);
       if (active === 'transient') throw new ReviewForgeNetworkError('Synthetic network error');
       return JSON.stringify({ html_url: pr, state: 'open', head: { sha: head } });
     }
@@ -215,8 +215,12 @@ async function main() {
       return JSON.stringify({ id: 88, html_url: reviewUrl });
     }
     assert.equal(method, 'GET');
+    const posted = writes.at(-1) as { body?: string; comments?: Array<{ line: number }> };
+    if (path.startsWith(`${endpoint}/reviews/88/comments`)) {
+      return JSON.stringify((posted.comments ?? []).map(({ line, ...comment }) => ({ ...comment, original_line: line })));
+    }
     assert.equal(path, `${endpoint}/reviews/88`);
-    return JSON.stringify({ id: 88, state: postedState, submitted_at: readbackAt, commit_id: head, html_url: reviewUrl });
+    return JSON.stringify({ id: 88, state: postedState, body: posted.body ?? '', submitted_at: readbackAt, commit_id: head, html_url: reviewUrl });
   });
   const app = createApp({
     repoRoot: boot, bootProjectId: bootProject.id, store: bootStore,
@@ -352,14 +356,14 @@ async function main() {
       const otherAsk = questionKey({ kind: 'task', projectId, runId, requestId: 'unrelated' });
       const unrelated = await phoneRequest(sample.receipts, { ...sign, taskQuestionKey: otherAsk });
       assert.equal(unrelated.status, 409);
-      assert.match(await unrelated.text(), /not the linked review/);
+      assert.match(await unrelated.text(), /different review/);
       assert.equal((await phoneRequest(sample.receipts, {
         operation: 'submit', answer: 'Publish: Don’t post. Publish nothing; keep the drafts local.', taskQuestionKey: otherAsk,
       })).status, 409);
       const taskKey = questionKey({ kind: 'task', projectId, runId, requestId: 'ask' });
       const inbox = await request(`/api/v1/workspace/questions/${encodeURIComponent(taskKey)}/answer`, { text: approveText });
       assert.equal(inbox.status, 409);
-      assert.match(await inbox.text(), /goal or manager chat/);
+      assert.match(await inbox.text(), /Use Post selected or Discard on the review card/);
     }
 
     if (sample.showDrafts) {
@@ -382,8 +386,17 @@ async function main() {
       throw error;
     }
     await status().waitFor();
-    await box.getByText('Reviewed commit').waitFor();
-    assert.equal(await box.getByRole('button', { name: initial, exact: true }).isDisabled(), true);
+    if (sample.surface === 'goal') {
+      // The box swaps its actions for one busy button; nothing is left to post twice with.
+      await box.getByRole('button', { name: 'Posting…', exact: true }).waitFor();
+      assert.equal(await box.getByRole('button', { name: initial, exact: true }).count(), 0);
+      await box.getByRole('button', { name: 'More actions' }).click();
+      await page.getByText('Reviewed commit').waitFor();
+      await page.keyboard.press('Escape');
+    } else {
+      await box.getByText('Reviewed commit').waitFor();
+      assert.equal(await box.getByRole('button', { name: initial, exact: true }).isDisabled(), true);
+    }
     await poll(() => delivery.length === before + 1);
     const clickedSource = clickedApprovals[0]!;
     const clicked = clickedSource.answer!;
@@ -418,16 +431,16 @@ async function main() {
     }
     failFirst.open(sample.mode === 'edit' ? 'refused' : 'transient');
     const receipt = page.locator('[data-slot="goal-review-receipt"][data-message-id="publish"]');
-    await receipt.getByText(sample.mode === 'edit' ? 'Synthetic preflight refusal' : 'Synthetic network error').waitFor();
+    await receipt.getByText(sample.mode === 'edit' ? 'GitHub refused access. Check the cockpit’s GitHub permissions.' : 'GitHub did not answer. Check your connection.').waitFor();
     const succeed = next;
     const priorWrites = writes.length;
     if (sample.mode === 'retry') {
-      await receipt.getByRole('button', { name: 'Retry', exact: true }).click();
+      await receipt.getByRole('button', { name: 'Post again', exact: true }).click();
       await receipt.getByText(matchesPosting, { exact: true }).waitFor();
       await phoneRequest(sample.receipts, { operation: 'retry', attemptId: attempt });
       assert.equal(delivery.at(-1)?.answer, clicked);
     } else {
-      await receipt.getByRole('button', { name: 'Edit choices', exact: true }).click();
+      await (sample.surface === 'goal' ? box : receipt).getByRole('button', { name: 'Edit choices', exact: true }).click();
       await box.getByRole('radio', { name: 'Approve', exact: true }).click();
       assert.equal(delivery.length, before + 1);
       await box.getByRole('button', { name: 'Approve with summary and 4 comments', exact: true }).click();
@@ -438,7 +451,10 @@ async function main() {
     await poll(() => delivery.length === before + 2);
     succeed.open('ready');
     try {
-      await receipt.getByText(sample.mode === 'edit' ? confirmed.replace('Requested changes', 'Approved') : confirmed, { exact: true }).waitFor();
+      const text = sample.mode === 'edit' ? confirmed.replace('Requested changes', 'Approved') : confirmed;
+      // The box splits the line: what was posted, then how much.
+      const parts = sample.surface === 'goal' && await box.count() ? text.split(' · ') : [text];
+      for (const part of parts) await receipt.getByText(part, { exact: true }).waitFor();
     } catch (error) {
       console.error('Fixture receipt:', await receipt.allTextContents(), 'writes:', writes.length);
       console.error('Fixture chat:', await (await request(sample.messages)).text());
@@ -458,8 +474,10 @@ async function main() {
     });
 
     if (sample.mode === 'edit') {
-      await receipt.getByRole('button', { name: 'Next question →' }).waitFor();
-      await receipt.getByRole('button', { name: 'Next question →' }).click();
+      const advance = sample.surface === 'goal'
+        ? box.getByRole('button', { name: 'Next →' })
+        : receipt.getByRole('button', { name: 'Next question →' });
+      await advance.click();
     }
     if (sample.showDrafts) {
       console.log(`Pass Show drafts from ${sample.showDrafts} at ${sample.size.width}x${sample.size.height}: exact source, refusal for unmatched bytes, verified publication`);
@@ -468,7 +486,10 @@ async function main() {
     }
     if (sample.surface === 'goal') await page.locator('[data-slot="goal-reply"][data-decision="next"]').getByRole('button', { name: 'Next question', exact: true }).click();
     const discard = sample.surface === 'goal' ? page.locator('[data-slot="goal-reply"][data-decision="discard"]') : page.locator('[data-message-id="discard"]').first();
-    await discard.getByRole('button', { name: /Don.t post|Discard review/i }).click();
+    if (sample.surface === 'goal' && sample.size.width < 768) {
+      await discard.getByRole('button', { name: 'More actions' }).click();
+      await page.getByRole('dialog', { name: 'More review actions' }).getByRole('button', { name: /Discard review/i }).click();
+    } else await discard.getByRole('button', { name: /Don.t post|Discard review/i }).click();
     await discard.getByText('Discarded, nothing posted.', { exact: true }).waitFor();
     assert.equal(writes.length, priorWrites + 1);
     assert.equal(liveTurns, 0);

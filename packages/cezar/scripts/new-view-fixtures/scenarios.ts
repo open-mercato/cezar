@@ -421,10 +421,10 @@ export function buildManagers(ids: RunIds, projects: Record<string, FixtureProje
   return [delivery, mobile, reviews, docs];
 }
 
-// ---- Quick tasks (full only) -------------------------------------------------------------------
+// ---- a small one-off goal (full only) ----------------------------------------------------------
 
-/** The Quick tasks chat's own open question, so For you and the phone stack list one (item-cfec0d). */
-export function buildQuickTasksChat(): MessageSpec[] {
+/** A small goal's own open question, so For you and the phone stack list one (item-cfec0d). */
+export function buildSmallGoalChat(): MessageSpec[] {
   return [
     say(5 * H, 'Bump the footer year to 2027.'),
     reply(5 * H - 2, 'One thing first.', {

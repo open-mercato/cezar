@@ -82,9 +82,9 @@ describe('PhoneMore', () => {
     expect(link('New workspace')?.getAttribute('href')).toBe('/w/welcome')
   })
 
-  it('keeps the cross-workspace task list in More', () => {
+  it('has no All tasks row: All tasks opens from a goal\'s task list and the Tasks tab', () => {
     render(<PhoneMore />, { wrapper: MemoryRouter })
-    expect(link('All tasks')?.getAttribute('href')).toBe('/w/tasks')
+    expect(link('All tasks')).toBeFalsy()
   })
 
   it('offers the first-visit setup only while it can run (F7)', () => {

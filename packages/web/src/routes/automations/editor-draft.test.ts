@@ -100,12 +100,12 @@ const GITHUB_DEF: AutomationDefinition = {
 }
 
 describe('newDraft', () => {
-  it('starts paused, daily at 04:00, quick-task, autonomous, no dispatch, empty prompt', () => {
+  it('starts paused, daily at 09:00, quick-task, autonomous, no dispatch, empty prompt', () => {
     const draft = newDraft()
     expect(draft).toMatchObject({
       name: '',
       kind: 'schedule',
-      schedule: { type: 'daily', hour: 4, minute: 0 },
+      schedule: { type: 'daily', hour: 9, minute: 0 },
       workflow: 'quick-task',
       autonomous: true,
       dispatch: false,
@@ -360,5 +360,24 @@ describe('tracker event draft', () => {
     const draft = fromDefinition({ ...GITHUB_DEF, kind: 'tracker' })
     expect(draft.kind).toBe('tracker')
     expect(draft.trackerTrigger).toBeUndefined()
+  })
+})
+
+describe('prepare scripts', () => {
+  it('round-trips a pinned cron and its prepare block without the server-owned pins', () => {
+    const draft = fromDefinition({
+      ...SCHEDULE_DEF,
+      schedule: { type: 'cron', expr: '0 18 L * *' },
+      timeZone: 'Asia/Tokyo',
+      prepare: { run: 'bash scripts/audit.sh', agentWhen: 'always', pins: [{ path: 'scripts/audit.sh', sha256: 'a'.repeat(64) }] },
+    })
+    expect(draft.prepare).toEqual({ run: 'bash scripts/audit.sh', agentWhen: 'always' })
+    expect(toBody(draft)).toMatchObject({
+      schedule: { type: 'cron', expr: '0 18 L * *' },
+      timeZone: 'Asia/Tokyo',
+      prepare: { run: 'bash scripts/audit.sh', agentWhen: 'always' },
+    })
+    expect(toBody({ ...draft, kind: 'github' })).not.toHaveProperty('prepare')
+    expect(toBody(fromDefinition(SCHEDULE_DEF))).not.toHaveProperty('prepare')
   })
 })

@@ -3,7 +3,9 @@ import { useState, useSyncExternalStore } from 'react'
 
 import { githubReviewPrRef, isReviewPreview, type GithubReviewThread, type GithubReviewThreads, type QuestionPreview, type ReviewThreadSelection } from '@open-mercato/cezar-api-client'
 import { getReviewThreads } from '@/api/client'
+import { cn } from '@/lib/utils'
 
+import { BoxCheck, useReviewBox } from './review-box'
 import { ReviewDraftText } from './review-draft-presentation'
 
 const choices = new Map<string, ReadonlySet<string>>()
@@ -92,9 +94,10 @@ export function ReviewThreadCard({ thread, selected, disabled, onToggle, showLoc
   onToggle: () => void
   showLocation?: boolean | undefined
 }) {
+  const box = useReviewBox()
   const hasAuthorReply = thread.comments.slice(1).some((comment) => comment.fromPrAuthor)
   return (
-    <article data-slot="earlier-review-thread" data-thread-id={thread.id} className="flex min-w-0 flex-col gap-2 rounded-md border border-border bg-card p-3 whitespace-normal">
+    <article data-slot="earlier-review-thread" data-thread-id={thread.id} className={cn('flex min-w-0 flex-col gap-2 rounded-md border border-border bg-card p-3 whitespace-normal', box && 'rounded-xl border-0 bg-foreground/4 px-3.5')}>
       <header className="flex flex-wrap items-baseline gap-x-2 gap-y-1 text-meta text-muted-foreground">
         <h4 className="font-semibold text-foreground">Earlier thread</h4>
         {showLocation ? <code className="[overflow-wrap:anywhere]">{location(thread)}</code> : null}
@@ -111,7 +114,9 @@ export function ReviewThreadCard({ thread, selected, disabled, onToggle, showLoc
         </div>
       ))}
       {thread.moreReplies ? <p className="text-label text-muted-foreground">More replies are available on GitHub.</p> : null}
-      {thread.canResolve ? (
+      {thread.canResolve ? box ? (
+        <BoxCheck className="-ml-2 w-fit flex-row-reverse px-2 text-label font-medium" checked={selected} disabled={disabled} onChange={onToggle}>Resolve after posting</BoxCheck>
+      ) : (
         <label className="inline-flex w-fit items-center gap-2 text-label font-medium pointer-coarse:min-h-11">
           <input type="checkbox" className="size-4 accent-primary" checked={selected} disabled={disabled} onChange={onToggle} />
           Resolve after posting

@@ -7,7 +7,7 @@ import { getGoalMessages, goalQueryKeys, useChatMessageLocation } from '@/api/go
 
 import { chatMessageHref } from './chat-message-href'
 
-/** A goal chat longer than this is not walked from a checklist link. */
+/** A goal chat longer than this is not walked from a branch link. */
 const PAGE_CAP = 40
 
 /** Older pages sit above the ones already shown. A page that adds nothing ends the walk. */

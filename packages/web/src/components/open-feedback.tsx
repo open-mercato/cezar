@@ -30,10 +30,10 @@ export function useOpenFeedback(loading: boolean, onRetry?: () => unknown, after
 }
 
 /** The calm line that replaces a skeleton after the wait ran long. */
-export function StillLoading({ onRetry, className }: { onRetry: () => void; className?: string }) {
+export function StillLoading({ onRetry, message, className }: { onRetry: () => void; message?: string; className?: string }) {
   return (
-    <div role="status" data-slot="still-loading" className={cn('flex items-center justify-center gap-3 py-3 text-ui text-muted-foreground', className)}>
-      <span>Still loading…</span>
+    <div role="status" data-slot="still-loading" className={cn('flex flex-wrap items-center justify-center gap-3 py-3 text-ui text-muted-foreground', className)}>
+      <span>{message ?? 'Still loading…'}</span>
       <Button type="button" size="sm" variant="outline" onClick={onRetry} data-slot="still-loading-retry">Retry</Button>
     </div>
   )

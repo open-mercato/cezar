@@ -1,9 +1,10 @@
 import { execFile } from './core/process-launch.ts';
+import type { ChildProcess } from 'node:child_process';
 import { existsSync, realpathSync, type Dirent } from 'node:fs';
 import { lstat, open, readdir, readFile, rm, stat, unlink } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
 import { stripInheritedEndpointEnv } from './core/agent-env.ts';
-import { diskFloorRefusal } from './disk-space.ts';
+import { diskFloorRefusal, ensureDiskRoom } from './disk-space.ts';
 import { resolveTaskDiffBase } from './git-diff-base.ts';
 import { gitSingleFlight } from './git-single-flight.ts';
 import { PROVISION_SKILL_DIRS } from './skill-dirs.ts';
@@ -318,7 +319,9 @@ function canonicalPath(path: string): string {
 
 /** A checkout (and its lifecycle install) on a near-full disk dies half-written with ENOSPC —
  *  refuse up front with the same reclaim hint the agent spawn guard gives (9cdcedc3). */
-function refuseBelowDiskFloor(worktreePath: string): void {
+async function refuseBelowDiskFloor(worktreePath: string): Promise<void> {
+  // Reclaim finished trees first (disk-space.ts `ensureDiskRoom`); refuse only if still short.
+  await ensureDiskRoom(worktreePath);
   const refusal = diskFloorRefusal('worktree', worktreePath);
   if (refusal) throw new Error(refusal);
 }
@@ -389,14 +392,11 @@ async function materializeWorktree(
   const canonicalTarget = canonicalPath(absolutePath);
   let registered = await registeredWorktrees(repoRoot);
   let atPath = registered.find((item) => canonicalPath(item.path) === canonicalTarget);
-  if (atPath) {
-    if (atPath.branch !== branchRef) {
-      throw new Error(
-        `managed worktree path is registered to ${atPath.branch ?? 'a detached HEAD'}, expected ${branchRef}`,
-      );
-    }
-    return {...worktreeInfo(atPath.path, branch, base), materialized: false};
-  }
+  // The path is named after this run, so whatever is checked out there is this run's own work —
+  // typically its agent ran `gh pr checkout` and the task is now resuming. Reuse it untouched
+  // (never switch back: that would strand or clobber the agent's work); the run keeps its recorded
+  // branch and `checkedOutWorktreeBranches` reports the live checkout.
+  if (atPath) return {...worktreeInfo(atPath.path, branch, base), materialized: false};
 
   // If the directory survived but its administrative entry did not, let Git
   // repair it. This is non-destructive; an unrepairable non-empty directory is
@@ -405,14 +405,7 @@ async function materializeWorktree(
     await git(repoRoot, ['worktree', 'repair', absolutePath]);
     registered = await registeredWorktrees(repoRoot);
     atPath = registered.find((item) => canonicalPath(item.path) === canonicalTarget);
-    if (atPath) {
-      if (atPath.branch !== branchRef) {
-        throw new Error(
-          `managed worktree path is registered to ${atPath.branch ?? 'a detached HEAD'}, expected ${branchRef}`,
-        );
-      }
-      return {...worktreeInfo(atPath.path, branch, base), materialized: false};
-    }
+    if (atPath) return {...worktreeInfo(atPath.path, branch, base), materialized: false};
     const entries = await readdir(absolutePath).catch(() => ['unreadable']);
     if (entries.length > 0) {
       throw new Error(`managed worktree path already exists and could not be repaired: ${absolutePath}`);
@@ -431,7 +424,7 @@ async function materializeWorktree(
       }
       return {...worktreeInfo(byBranch.path, branch, base), materialized: false};
     }
-    refuseBelowDiskFloor(absolutePath);
+    await refuseBelowDiskFloor(absolutePath);
     const attach = await git(repoRoot, ['worktree', 'add', absolutePath, branch]);
     if (!attach.ok) {
       throw new Error(`git worktree reattach failed: ${attach.stderr.trim() || attach.stdout.trim()}`);
@@ -443,7 +436,7 @@ async function materializeWorktree(
   // the resolved ref explicitly. `git worktree add` otherwise writes branch.*
   // tracking keys to the repository-wide config when `base` is origin/<name>,
   // making concurrent task launches contend on the shared config.lock.
-  refuseBelowDiskFloor(absolutePath);
+  await refuseBelowDiskFloor(absolutePath);
   const create = await git(repoRoot, ['worktree', 'add', '--no-track', '-b', branch, absolutePath, base]);
   if (!create.ok) {
     throw new Error(`git worktree add failed: ${create.stderr.trim() || create.stdout.trim()}`);
@@ -451,23 +444,68 @@ async function materializeWorktree(
   return {...worktreeInfo(absolutePath, branch, base), materialized: true};
 }
 
+export const DU_TIMEOUT_MS = 15 * 60_000;
+const liveDu = new Set<ChildProcess>();
+let duExitHook = false;
+
+/** A server that exits (restart, update) takes its running `du`s with it instead of orphaning them. */
+function trackDu(child: ChildProcess | undefined): void {
+  if (!child) return;
+  liveDu.add(child);
+  child.once('exit', () => liveDu.delete(child));
+  if (duExitHook) return;
+  duExitHook = true;
+  process.once('exit', killLiveDu);
+}
+
+/** Kill every `du` this process still runs (the exit hook; exported for its test). */
+export function killLiveDu(): number {
+  const killed = liveDu.size;
+  for (const du of liveDu) du.kill('SIGKILL');
+  liveDu.clear();
+  return killed;
+}
+
+const partialDuWarned = new Map<string, string>();
+
+/** A partial `du` undercounts: say why once per folder and reason, not on every 10-minute scan. */
+function warnPartialDu(root: string, stderr: string): void {
+  const reason = stderr.split('\n').find((line) => line.trim())?.trim() ?? 'du exited non-zero';
+  if (partialDuWarned.get(root) === reason) return;
+  partialDuWarned.set(root, reason);
+  console.warn(`[cezar] worktree sizes under ${root} are undercounts: ${reason}`);
+}
+
 /**
- * Best-effort on-disk size of a worktree directory in bytes, via POSIX
- * `du -sk` (kibibytes → bytes). Returns `null` when `du` is unavailable —
- * including all of Windows, where `du` is not a command — or on any error.
- * Never throws and never blocks: worktree retention is count-based, so a null
- * size only blanks the panel's size column, it does not affect reclamation.
+ * Size of `path` in bytes via `du -k -d 1` — ONE scan that also reports each direct child
+ * through `onChild`, so the worktrees folder's single `du` sizes every worktree in it (the panel
+ * once ran one `du` per worktree, and the guard a second full scan). `null` when `du` is missing
+ * (all of Windows), is killed or exceeds `DU_TIMEOUT_MS`. Never throws.
  */
-export function worktreeSizeBytes(path: string): Promise<number | null> {
+export function folderSizeBytes(path: string, onChild?: (child: string, bytes: number) => void): Promise<number | null> {
   return new Promise((resolve) => {
-    execFile('du', ['-sk', path], { encoding: 'utf8', env: stripInheritedEndpointEnv() }, (err, stdout) => {
-      if (err) {
+    const root = path.replace(/\/+$/, '');
+    const child = execFile('du', ['-k', '-d', '1', root], { encoding: 'utf8', env: stripInheritedEndpointEnv(), timeout: DU_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024 }, (err, stdout, stderr) => {
+      // `du` exits 1 when one entry is unreadable or vanishes mid-scan, yet prints every other size:
+      // keep those. Only a missing `du` (ENOENT), a timeout/kill or a buffer overflow is unknown.
+      const failed = err && (typeof err.code !== 'number' || err.killed || err.signal);
+      if (failed) {
         resolve(null);
         return;
       }
-      const kib = Number.parseInt(stdout.trim().split(/\s+/)[0] ?? '', 10);
-      resolve(Number.isFinite(kib) ? kib * 1024 : null);
+      if (err) warnPartialDu(root, String(stderr));
+      let total: number | null = null;
+      for (const line of stdout.split('\n')) {
+        const match = /^(\d+)\s+(.+)$/.exec(line);
+        if (!match) continue;
+        const bytes = Number(match[1]) * 1024;
+        const entry = match[2]!.replace(/\/+$/, '');
+        if (entry === root) total = bytes;
+        else onChild?.(entry, bytes);
+      }
+      resolve(total);
     });
+    trackDu(child);
   });
 }
 
@@ -991,6 +1029,68 @@ export async function worktreeChangedFiles(
   return res.stdout.split('\n').map((l) => l.trim()).filter(Boolean);
 }
 
+export interface WorktreeFileChange {
+  path: string;
+  /** git's name-status letter (A, M, D, R, …); `?` for an untracked file. */
+  status: string;
+}
+
+/** Like `worktreeChangedFiles`, but never writes: no `add -N`, no optional index locks, so a
+ *  manager can look at a live task's tree. Untracked files come from `ls-files`. Null on git failure. */
+export async function worktreeFileChanges(
+  worktreePath: string,
+  baseBranch: string,
+  opts: { taskBranch?: string; runStartedAt?: string } = {},
+): Promise<{ base: string; head?: string; files: WorktreeFileChange[] } | null> {
+  if (!isSafeGitRef(baseBranch)) return null;
+  const env = { GIT_OPTIONAL_LOCKS: '0' };
+  const run = (args: string[]) => git(worktreePath, args, { env });
+  const { base } = await resolveTaskDiffBase(run, baseBranch, opts);
+  const [diff, untracked, head] = await Promise.all([
+    run(['diff', '--name-status', '-z', '--no-renames', base]),
+    run(['ls-files', '--others', '--exclude-standard', '-z']),
+    run(['rev-parse', 'HEAD']),
+  ]);
+  if (!diff.ok) return null;
+  const files: WorktreeFileChange[] = [];
+  const fields = diff.stdout.split('\0');
+  for (let index = 0; index + 1 < fields.length; index += 2) {
+    const status = fields[index]!.trim();
+    const path = fields[index + 1]!;
+    if (status && path) files.push({ path, status: status[0]! });
+  }
+  if (untracked.ok) for (const path of untracked.stdout.split('\0')) if (path) files.push({ path, status: '?' });
+  const sha = head.ok ? head.stdout.trim() : '';
+  return { base, ...(sha ? { head: sha } : {}), files };
+}
+
+/** The commit a worktree sits on, or undefined. Read-only (no optional index locks). */
+export async function worktreeHead(worktreePath: string): Promise<string | undefined> {
+  const head = await git(worktreePath, ['rev-parse', 'HEAD'], { env: { GIT_OPTIONAL_LOCKS: '0' } });
+  return head.ok && head.stdout.trim() ? head.stdout.trim() : undefined;
+}
+
+/** A commit of `commitsSince`: enough to tell whether a task made it. */
+export interface CommitOrigin { sha: string; parents: number; committerEmail: string; committedAt: number }
+
+/** The commits `from..to`, oldest first, when `to` descends from `from`; `undefined` when it does not, or git fails. */
+export async function commitsSince(dir: string, from: string, to: string): Promise<CommitOrigin[] | undefined> {
+  const env = { GIT_OPTIONAL_LOCKS: '0' };
+  if (!(await git(dir, ['merge-base', '--is-ancestor', from, to], { env })).ok) return undefined;
+  const log = await git(dir, ['log', '--reverse', '--format=%H%x00%P%x00%ce%x00%ct', `${from}..${to}`], { env });
+  if (!log.ok) return undefined;
+  return log.stdout.split('\n').filter(Boolean).map((line) => {
+    const [sha = '', parents = '', committerEmail = '', at = '0'] = line.split('\0');
+    return { sha, parents: parents.split(' ').filter(Boolean).length, committerEmail, committedAt: Number(at) * 1000 };
+  });
+}
+
+/** The committer email git would write in `dir`; `undefined` without an identity. */
+export async function committerEmail(dir: string): Promise<string | undefined> {
+  const ident = await git(dir, ['var', 'GIT_COMMITTER_IDENT'], { env: { GIT_OPTIONAL_LOCKS: '0' } });
+  return ident.ok ? /<([^>]*)>/.exec(ident.stdout)?.[1] || undefined : undefined;
+}
+
 export async function worktreeShortstat(
   worktreePath: string,
   baseBranch: string,
@@ -1060,7 +1160,7 @@ export async function pruneOrphans(
   }
   // Dot-prefixed entries are cezar's own, never a run id: a crashed `.cez-deps-*` clone stage goes
   // quietly once its owner is gone, and nothing else there is ever reported as a removed task.
-  for (const entry of entries) if (entry.isDirectory() && isStaleDepsStage(entry.name)) removeStaleDepsStage(join(repoRoot, WORKTREES_DIR, entry.name));
+  for (const entry of entries) if (entry.isDirectory() && isStaleDepsStage(entry.name)) await removeStaleDepsStage(join(repoRoot, WORKTREES_DIR, entry.name));
   const orphans = entries.filter((entry) => entry.isDirectory() && !entry.name.startsWith('.') && !validIds.has(entry.name));
   if (orphans.length === 0) return [];
   // Lazy: config.ts reaches the agent runners, which must not load with this module.

@@ -80,7 +80,7 @@ const NO_WORKTREE_REASON = 'no worktree — this task ran directly in the repo w
 /** No agent to ask: the server runs the step itself, and refuses while the engine owns the run. */
 const byServer = (state: GitActionState): boolean => state.agentBlocked !== undefined
 
-function commitAction(state: GitActionState): GitAction {
+export function commitAction(state: GitActionState): GitAction {
   const disabled = (reason: string): GitAction => ({ id: 'commit', label: 'Commit', enabled: false, reason })
   if (!state.hasWorktree) return disabled(`Commit unavailable — ${NO_WORKTREE_REASON}`)
   if (byServer(state) && state.status === 'running') {
@@ -97,7 +97,7 @@ function commitAction(state: GitActionState): GitAction {
  * to plain Commit only when a push could not follow (no remote, no branch), so the work can still
  * be saved locally. Its availability is the commit's: the push is the part that can wait.
  */
-function commitAndPushAction(state: GitActionState): GitAction {
+export function commitAndPushAction(state: GitActionState): GitAction {
   const commit = commitAction(state)
   // Could a push follow at all? Asked of the remote and branch only — the commit has not
   // produced the commits yet, so neither `unpushed` nor the run's status should decide it.
@@ -124,7 +124,7 @@ function pushAction(state: GitActionState): GitAction {
   return { id: 'push', label: state.prUrl ? 'Push update' : 'Push', enabled: true }
 }
 
-function createPrAction(state: GitActionState): GitAction {
+export function createPrAction(state: GitActionState): GitAction {
   const disabled = (reason: string): GitAction => ({
     id: 'create-pr',
     label: 'Create PR',
@@ -285,7 +285,7 @@ export function trunkGitActionPolicy(state: TrunkGitActionState): GitAction | nu
     ? 'no supported forge remote (GitHub) detected'
     : state.forge.available === false
       ? (state.forge.reason ?? 'the forge is unreachable')
-      : state.agentBlocked
+      : (state.forge.available === undefined ? state.forge.reason : undefined) ?? state.agentBlocked
   const prStep = (id: GitActionId, label: string): GitAction =>
     prReason ? { id, label, enabled: false, reason: `${label} unavailable — ${prReason}` } : { id, label, enabled: true }
   const prSteps = state.assessment ? [] : [prStep('create-pr', 'Create PR'), prStep('create-draft-pr', 'Create draft PR')]

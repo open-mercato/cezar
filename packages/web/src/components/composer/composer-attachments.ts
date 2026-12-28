@@ -105,7 +105,7 @@ export function attachmentMediaType(file: File): string {
 export interface PendingAttachment extends AttachmentInput {
   /** Server-minted id when this attachment is backed by the in-task draft store. */
   id?: string
-  /** Data-URL for the thumbnail — images only; a file has nothing to preview. */
+  /** Data-URL for the thumbnail — images only; a file shows its name (and a text file previews its contents). */
   preview?: string
   /** What the chip shows. Always present, because a chip with no label is worse than a generic
    *  one — so for an upload that carried no name of its own this is a FALLBACK (`pasted image`,
@@ -194,6 +194,11 @@ export function screenFiles(
     // Quoted, so telemetry's toast scrub masks the whole name — spaces and all — and every
     // refusal of one kind lands in one error group (telemetry 0f1255b6).
     const label = file.name ? `“${file.name}”` : 'attachment'
+    // A zero-byte file encodes to "" and the server refuses it (telemetry c3274be9).
+    if (file.size === 0) {
+      rejected.push(`${label} is empty, so it was not attached`)
+      continue
+    }
     if (file.size > MAX_ATTACHMENT_BYTES) {
       rejected.push(`${label} is too large (max 5 MB)`)
       continue

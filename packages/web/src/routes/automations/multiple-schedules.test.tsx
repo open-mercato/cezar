@@ -2,8 +2,9 @@ import { cleanup, render } from '@testing-library/react'
 import { afterEach, describe, expect, it } from 'vitest'
 import { type AutomationListEntry } from '@open-mercato/cezar-api-client'
 import { nextRuns } from './next-runs-rail'
-import { NextRunsPreview } from './next-runs-preview'
+import { ScheduleEditor } from '@/components/schedule-editor'
 import { occurrencesIn } from './calendar-parts'
+import { nextAutomationRun } from './automation-order'
 import { cliDefinitionOf, fromDefinition, toBody } from './editor-draft'
 import { cliOf } from '@/lib/automation-cli'
 import { triggerLabel } from '@/lib/automation-format'
@@ -20,16 +21,24 @@ describe('#1818 union consumers', () => {
     const draft = fromDefinition(definition)
     expect(toBody(draft).schedules).toEqual(schedules)
     const cli = cliOf(cliDefinitionOf(draft))
-    expect(cli).toContain('automation create --json')
-    expect(JSON.parse(cli.slice(cli.indexOf("'") + 1, -1)).schedules).toEqual(schedules)
+    // Several recurring schedules are one repeated --cron (spec 2026-12-15-cron-schedules).
+    expect(cli.match(/--cron "[^"]+"/g)).toEqual(['--cron "0 9 * * 1-5"', '--cron "0 16 * * 5"', '--cron "0 9 * * *"'])
     expect(triggerLabel(definition)).toContain('Fridays at 16:00')
   })
   it('preview and rail show both distinct times, with coincident entries deduplicated', () => {
-    render(<NextRunsPreview kind="schedule" schedule={schedule} schedules={schedules} intervalSeconds={300} timeZone="UTC" now={at} />)
-    const labels = [...document.querySelectorAll('[data-slot="next-run"]')].map(row => row.textContent)
-    expect(labels[0]).toContain('Fri 09:00'); expect(labels[1]).toContain('Fri 16:00')
-    expect(document.querySelectorAll('[data-slot="next-run"]')).toHaveLength(5)
+    render(<ScheduleEditor value={{ schedules }} onChange={() => {}} machineTimeZone="UTC" now={at} />)
+    const labels = [...document.querySelectorAll('[data-slot="schedule-run"]')].map(row => row.textContent)
+    expect(labels[0]).toContain('Fri 30 Oct, 09:00'); expect(labels[1]).toContain('Fri 30 Oct, 16:00')
+    expect(document.querySelectorAll('[data-slot="schedule-run"]')).toHaveLength(5)
     expect(nextRuns([definition], at, 'UTC', 2).map(row => row.at)).toEqual([at + 9 * 3_600_000, at + 16 * 3_600_000])
     expect(occurrencesIn([definition], at, at + 86_400_000, 'UTC').map(row => row.at)).toEqual([at + 9 * 3_600_000, at + 16 * 3_600_000])
+  })
+  it('rail, calendar and sort run a pinned automation on its own clock, placed in the viewer\'s zone', () => {
+    const tokyo: AutomationListEntry = { ...definition, id: 't', schedule: { type: 'daily', hour: 9, minute: 0 }, schedules: undefined, timeZone: 'Asia/Tokyo' }
+    // 09:00 in Tokyo is 00:00 UTC.
+    const next = at + 86_400_000
+    expect(nextRuns([tokyo], at + 1, 'UTC', 1).map(row => row.at)).toEqual([next])
+    expect(occurrencesIn([tokyo], at + 1, at + 2 * 86_400_000, 'UTC').map(row => [row.at, row.parts.hour])).toEqual([[next, 0]])
+    expect(nextAutomationRun(tokyo, 'UTC', at + 1)).toBe(next)
   })
 })

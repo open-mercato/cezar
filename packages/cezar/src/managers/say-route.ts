@@ -1,4 +1,4 @@
-import { QUICK_TASKS_GOAL, type Goal, type Manager, type SayRouteInput, type SayRouteResponse, type SayTarget } from '@open-mercato/cezar-contract';
+import { type Goal, type Manager, type SayRouteInput, type SayRouteResponse, type SayTarget } from '@open-mercato/cezar-contract';
 
 import { existingWorkInstruction, goalsNamed } from './existing-work.ts';
 import { clearGoal, namesGoal } from './goal-match.ts';
@@ -22,7 +22,7 @@ const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const mentions = (text: string, name: string) => name.trim().length > 1
   && new RegExp(`(?:^|[^\\p{L}\\p{N}])${escape(name.trim().toLowerCase()).replace(/[-_\s]+/g, '[-_\\s]+')}(?=$|[^\\p{L}\\p{N}])`, 'iu').test(text);
 
-const routable = (goal: Goal) => goal.status === 'active' && goal.title !== QUICK_TASKS_GOAL.title;
+const routable = (goal: Goal) => goal.status === 'active';
 
 function target({ workspace: { manager }, goal }: Choice): SayTarget {
   return {

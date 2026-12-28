@@ -1,26 +1,28 @@
 import { join } from 'node:path';
-import type { Goal, GoalRoutineItem, Manager, ManagerMessage } from '@open-mercato/cezar-contract';
-import {
-  fetchGithubRefStatus, forgetExactPrStatus, GH_REF_STATUS_MAX, githubReadsMocked, readExactPrStatus,
-  resolveGithubProjectRepo, type GithubRepoRef,
-} from '../server/forge/github.ts';
+import { changeUrl, repoWebUrl, type Goal, type GoalRoutineItem, type Manager, type ManagerMessage } from '@open-mercato/cezar-contract';
+import type { ForgeRepoRef } from '../server/forge/types.ts';
+import { FORGE_REF_STATUS_MAX, forgeReadsMocked, forgeStatuses, type ForgePrRef } from '../server/forge/index.ts';
 import { onPrObservation } from '../server/forge/pr-closed.ts';
 import { cachedGoalPrContext, type GoalPrContext, type GoalRunsByProject } from './goal-prs.ts';
 import { projectGoalRoutineWork, routinePrItemId, routinePrRef, type RoutinePrOptions, type RoutinePrRef } from './goal-routine-checklist.ts';
 import { goalRoutineReads, type GoalRoutineMatch } from './goal-routine-reads.ts';
 import type { GoalsStore } from './goals-store.ts';
 import { routineSteps, settleDeclaredOnDonePrs } from './goal-routine-settle.ts';
-import { mergeRoutineChecklistHistory, skippedRoutineItems, type ProjectRoutineSource } from './routines.ts';
+import { skippedRoutineItems, type ProjectRoutineSource } from './routines.ts';
+import { managerNotifyTarget, type NotifyTarget } from './system-notify.ts';
 
 const OPEN_RECHECK_MS = 60_000;
 const CLOSED_RECHECK_MS = 10 * 60_000;
 const UNAVAILABLE_RECHECK_MS = 5 * 60_000;
 const BATCH_DELAY_MS = 50;
-const github = {
-  fetch: fetchGithubRefStatus, read: readExactPrStatus, forget: forgetExactPrStatus, resolve: resolveGithubProjectRepo,
+const statuses = {
+  fetch: (root: string, refs: { prs: number[] }, repo: ForgeRepoRef) => forgeStatuses(root).refreshExact(refs.prs, repo),
+  read: (root: string, pr: ForgePrRef) => forgeStatuses(root).exact(pr),
+  forget: (root: string, pr: ForgePrRef) => forgeStatuses(root).forgetExact(pr),
+  resolve: (root: string) => forgeStatuses(root).projectRepo(),
 };
 
-type Observation = ReturnType<typeof readExactPrStatus>;
+type Observation = ReturnType<typeof statuses.read>;
 type Target = {
   root: string;
   pr?: RoutinePrRef;
@@ -39,9 +41,9 @@ interface Deps {
   sources: (manager: Manager, ids: ReadonlySet<string>) => Promise<readonly ProjectRoutineSource[]>;
   emit: (managerId: string) => void;
   enabled: () => boolean;
-  forge?: typeof github;
+  forge?: typeof statuses;
   /** The OS notification for a routine step newly waiting on the user (item-e188be). */
-  notify?: (title: string, body: string) => void;
+  notify?: (title: string, body: string, target?: NotifyTarget) => void;
   /** A card the user skipped in For you: its row is settled. */
   skipped?: (managerId: string) => ((message: ManagerMessage) => boolean) | undefined;
 }
@@ -54,10 +56,10 @@ const repoKey = (root: string, pr: RoutinePrRef) => `${root}\0${`${pr.host}/${pr
 
 /** One workspace worker batches exact PR reads, shares the forge cache, and publishes changed goals over SSE. */
 export function createGoalRoutineReconciler(deps: Deps) {
-  const forge = deps.forge ?? github;
-  const enabled = () => deps.enabled() && (deps.forge !== undefined || !githubReadsMocked());
+  const forge = deps.forge ?? statuses;
+  const enabled = () => deps.enabled() && (deps.forge !== undefined || !forgeReadsMocked());
   const targets = new Map<string, Target>();
-  const repos = new Map<string, GithubRepoRef>();
+  const repos = new Map<string, ForgeRepoRef>();
   const pending = new Set<string>();
   let timer: ReturnType<typeof setTimeout> | undefined;
   let timerDue = Infinity;
@@ -96,7 +98,7 @@ export function createGoalRoutineReconciler(deps: Deps) {
         if (!root) return undefined;
         const repo = repos.get(root);
         if (!repo) { watch?.(root); return undefined; }
-        return `https://${repo.host}/${repo.owner}/${repo.repo}/pull/${number}`;
+        return changeUrl(repoWebUrl({ ...repo, host: repo.host ?? 'github.com' }), number);
       },
       checking: (projectId, pr) => {
         const root = context.get(projectId)?.root;
@@ -169,13 +171,13 @@ export function createGoalRoutineReconciler(deps: Deps) {
   function announce(manager: Manager, goal: Goal, items: readonly GoalRoutineItem[]): void {
     if (goal.status === 'done' || manager.inactive) return;
     const skipped = deps.skipped?.(manager.id);
-    const rows = settleDeclaredOnDonePrs(skippedRoutineItems(mergeRoutineChecklistHistory(items, goal.routineChecklistHistory?.items),
+    const rows = settleDeclaredOnDonePrs(skippedRoutineItems([...items],
       skipped && deps.store.allMessages(manager.id, goal.id), skipped));
     const steps = routineSteps(rows);
     const fresh = new Set(deps.store.claimRoutineSteps(manager.id, goal.id, steps.map((step) => step.itemId)));
     const news = steps.filter((step) => fresh.has(step.itemId));
     if (!news.length || manager.notify === false || !deps.notify) return;
-    deps.notify(goal.title, news.length === 1 ? news[0]!.title : `${news[0]!.title} (+${news.length - 1} more need you)`);
+    deps.notify(goal.title, news.length === 1 ? news[0]!.title : `${news[0]!.title} (+${news.length - 1} more need you)`, managerNotifyTarget(manager.id));
   }
 
   async function discover(managerId: string, managers: ReadonlyMap<string, Manager>): Promise<void> {
@@ -202,7 +204,6 @@ export function createGoalRoutineReconciler(deps: Deps) {
             wanted.add(target);
             return target;
           });
-          if (reads.ready(goal.id, runs)) deps.store.migrateRoutineChecklist(goal, projection.legacy, new Date().toISOString());
           deps.store.observeRoutinePrs(managerId, goal.id, projection.checks, projection.aliases);
           if (manager && reads.ready(goal.id, runs)) announce(manager, goal, projection.items);
         }
@@ -240,7 +241,7 @@ export function createGoalRoutineReconciler(deps: Deps) {
     // other repositories still wait to be probed.
     const key = repoKey(root, pr);
     const group = due.filter((target) => target.pr && repoKey(target.root, target.pr) === key);
-    const batch = group.slice(0, GH_REF_STATUS_MAX);
+    const batch = group.slice(0, FORGE_REF_STATUS_MAX);
     const answer = await forge.fetch(root, { prs: batch.map((target) => target.pr!.number) }, pr).catch(() => undefined);
     if (disposed) return;
     for (const target of batch) update(target, forge.read(root, target.pr!));

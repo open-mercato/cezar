@@ -204,3 +204,16 @@ There is a single phase. The engine stamp without the UI rung would change nothi
 **Trade-off.** This brings back what #1290 avoided: a markerless wait the user abandons stays under "Needs you" until they archive, finish or cancel it. That is the pre-close state the user asked to keep, and the session's resources are still freed.
 
 **Related PRs.** It supersedes the presentation half of #1935. PR #2055 ("Mark as done for idle-closed tasks") targets the `failed` + `idleClosedAt` form; for new idle parks, Finish already settles them, so #2055 matters only for older records and children. PR #2020 rewrites this spec's original sections; this revision is appended, so the two merge cleanly in content, but whichever lands second must keep the banner at the top.
+
+## 📝 Revision 2026-12-18: a wait that waits on nobody settles
+
+**Problem.** An idle park had no exit but a user action, and `recover()` skipped it, so it outlived every restart. Managers reuse one read-only review task per PR and re-review it with `task say`; each markerless verdict parked `waiting`, idle-closed, and stayed there after the PR merged. Users cancelled 20+ of them by hand.
+
+**Rule.** An idle park that waits on nobody (`runs/quiet-waits.ts`: no open ask, ask park, attention request, auth park, stall, worktree gate or dispatch Guard ask; not a dispatched child, nor a parent with children in flight) settles `done`:
+- at its idle close, when the run is read-only (`readOnly`, `enforceReadOnly` or a read-only workflow): nothing to land, nothing pending;
+- when its own PR ended after the wait began (`supersedingPrEnd`), right after `stampEndedPr`;
+- after `TASK_CLOSE_AFTER_DAYS` (7) since `waitingSince`, the cockpit's existing "Closed after 7 days".
+
+`RunManager.settleQuietWaits()` runs at boot (inside `recover()`), on the 15-minute retention cadence and on a PR end; the idle close itself goes through `parkIdleClosed`, the one helper both turn-end paths share. The settle marks the parked step `done`, writes `completionReason: 'completed'` and `quietSettledAt`, and appends one lifecycle line. No landing and no review gate. The session id and history stay; a message reopens it like any `done` task.
+
+**Not news.** `quietSettledAt` keeps the settle out of manager follow-ups and attention items (`managers/snapshot.ts`), as an idle close is. The webhook still reports a finished task.

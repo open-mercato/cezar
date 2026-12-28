@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { Hono, type Context, type Next } from 'hono';
 import {
-  BRIEF_CHANGE_LIMIT,
+  CHANGE_PATH, changeUrlNumber, BRIEF_CHANGE_LIMIT,
   BRIEF_RETENTION_MS,
   BRIEF_RUN_LIMIT,
   BRIEF_FAILED_ROUTINE_LIMIT,
@@ -16,6 +16,7 @@ import {
   briefRunsQuerySchema,
   briefRunsSelectionSchema,
   managerIdParamSchema,
+  questionSummary,
   runReferenceQuerySchema,
   type BriefChange,
   type BriefFailedRoutine,
@@ -35,7 +36,7 @@ import {
 } from '@open-mercato/cezar-contract';
 
 import { describeAction } from '../managers/engine.ts';
-import { canFixChecklistItem } from '../managers/goal-items.ts';
+import { runCanImplement } from '../managers/run-can-implement.ts';
 import { cachedGoalPrContext, goalRunTaskState, goalTaskPr, ownedGoalPrs } from '../managers/goal-prs.ts';
 import { openGoalDecisions } from '../managers/goal-attention.ts';
 import { buildWorkspaceRoutines, effectiveMergeProposals, goalRunRefs } from '../managers/routines.ts';
@@ -87,7 +88,8 @@ function taskStateAt(run: RunRecord, state: BriefTaskChange['taskState']): strin
       return run.waitingSince ?? run.awaitingAnswerSince ?? run.parked?.at ?? run.finishedAt ??
         [...run.steps].reverse().find((step) => step.status === 'waiting')?.finishedAt ?? started;
     default:
-      return run.finishedAt ?? started;
+      // A turn-end park reads `done` from when it parked (`isOffPark`).
+      return (run.status === 'waiting' ? run.waitingSince : undefined) ?? run.finishedAt ?? started;
   }
 }
 
@@ -98,7 +100,6 @@ function briefRuns(
   now: number,
 ): Omit<BriefRunsResponse, 'goalDecisions' | 'goalDecisionCount'> {
   const goalByRun = new Map<string, Goal>();
-  const landedItems = new Map<string, { at: string; sha?: string | undefined }>();
   const automationIdsByProject = new Map<string, Set<string>>();
   for (const goal of goals) {
     for (const ref of goal.routineRefs) {
@@ -111,9 +112,6 @@ function briefRuns(
       const key = keyOf(ref.projectId, ref.runId);
       const current = goalByRun.get(key);
       if (!current || (current.status === 'done' && goal.status !== 'done')) goalByRun.set(key, goal);
-    }
-    for (const { task, fixedIn } of goal.checklist?.mine ?? []) {
-      if (task && fixedIn) landedItems.set(keyOf(task.projectId, task.runId), fixedIn);
     }
   }
   const relevant = new Set([...followed, ...goalByRun.keys()]);
@@ -180,7 +178,7 @@ function briefRuns(
         ...(goal ? { goalId: goal.id, goalTitle: goal.title } : {}),
       };
       let landedAt = 0;
-      if (canFixChecklistItem(run)) {
+      if (runCanImplement(run)) {
         // An old task can have a newly cached merge. Keep checking its PR evidence,
         // even when the task itself has had no recent activity.
         const created = Date.parse(run.createdAt);
@@ -196,7 +194,7 @@ function briefRuns(
             ...(prUrl ? { prUrl } : {}),
           });
         }
-        const local = run.landing?.status === 'landed' ? run.landing : landedItems.get(key);
+        const local = run.landing?.status === 'landed' ? run.landing : undefined;
         if (!merged.length && local && Date.parse(local.at) >= created) {
           landedAt = Date.parse(local.at);
           addLanding(local.sha ? `commit:${projectId}/${local.sha}` : key, { ...task, taskState: 'landed', at: local.at });
@@ -344,18 +342,18 @@ function briefGoalDecisions(manager: Manager, goal: Goal, messages: ManagerMessa
   if (manager.inactive || goal.status === 'done') return [];
   const mergeStyle = effectiveMergeProposals(manager, goal);
   return openGoalDecisions(messages, mergeStyle, skipped).flatMap((message) => {
-    const title = message.kind === 'action' ? describeAction(message.action) : message.ask.questions[0]?.question;
+    const title = message.kind === 'action' ? describeAction(message.action) : questionSummary(message.ask.questions[0]?.question ?? '');
     return title ? [{ goalId: goal.id, goalTitle: goal.title, messageId: message.id, title: title.slice(0, 512), at: message.at }] : [];
   });
 }
 
+const TITLE_CHANGE = new RegExp(String.raw`${CHANGE_PATH}(\d+)\b`, 'i');
 function matchesPr(run: RunRecord, number: number): boolean {
-  const fromUrl = (url: string | undefined) => Number(/\/(?:pull|merge_requests)\/(\d+)(?:[/?#]|$)/.exec(url ?? '')?.[1]);
   const title = run.titleSummary ?? run.title;
-  const fromTitle = /\/pull\/(\d+)\b/i.exec(title)?.[1] ??
+  const fromTitle = TITLE_CHANGE.exec(title)?.[1] ??
     /\bPR\s*#?(\d+)\b|#(\d+)\b|^\s*(\d+):\s*/i.exec(title)?.slice(1).find(Boolean);
   return run.prNumber === number || run.markerRefs?.pr === number || run.prRefs?.some((ref) => ref.number === number) === true ||
-    fromUrl(run.pullRequestUrl) === number || fromUrl(run.referencedPullRequestUrl) === number || Number(fromTitle) === number;
+    changeUrlNumber(run.pullRequestUrl) === number || changeUrlNumber(run.referencedPullRequestUrl) === number || Number(fromTitle) === number;
 }
 
 export function newViewRunRoutes(deps: NewViewRunsDeps) {

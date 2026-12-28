@@ -12,6 +12,7 @@ import { createPortal } from 'react-dom'
 
 import type { ComposerHandle } from '@/components/composer/composer'
 import { Kbd } from '@/components/kbd'
+import { usePortalContainer } from '@/components/ui/portal-container'
 import { toast } from '@/components/ui/toaster'
 import { isApplePlatform } from '@/lib/keybindings'
 import { cn } from '@/lib/utils'
@@ -151,6 +152,7 @@ export function ReplySelection({
   /** The review comment list has loaded. */
   canComment?: boolean
 }) {
+  const portalContainer = usePortalContainer()
   const { within, replies } = scope
   const [anchor, setAnchor] = useState<Anchor | null>(null)
   const [mode, setMode] = useState<'toolbar' | 'reply'>('toolbar')
@@ -318,7 +320,7 @@ export function ReplySelection({
           }
         }}
       />,
-    document.body,
+    portalContainer ?? document.body,
   )
 }
 

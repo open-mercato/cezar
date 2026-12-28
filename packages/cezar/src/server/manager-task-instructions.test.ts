@@ -12,7 +12,7 @@ import { mergeWriteWorkspaceConfig } from '../workspace/config.ts';
 import { WorkspaceSemaphore } from '../workspace/semaphore.ts';
 import { composeDispatchPrompt } from '../dispatch/prompts.ts';
 import { RunManager } from '../workflows/run.ts';
-import * as pullRequests from './pr.ts';
+import * as pullRequests from './forge/github.ts';
 import { createApp } from './server.ts';
 
 const GLOBAL = 'Do not run the full test suite. Run only focused tests.';

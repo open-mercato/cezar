@@ -2,6 +2,7 @@ import { QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { ReactNode } from 'react'
 
 import { ProjectScopeProvider } from '@/api/project-scope-context'
 import { queryKeys } from '@/api/queries'
@@ -23,6 +24,10 @@ import {
   updateBranchPrompt,
 } from './run-actions'
 import { __resetGitStepFlights } from '../task-git/run-git-step'
+
+/** A sign-in park: the wait that still needs the user (a turn-end park is off, `isOffPark`). */
+const SIGN_IN = { kind: 'auth' as const, provider: 'claude' as const, profileId: 'main', at: '2026-07-14T05:00:00.000Z' }
+
 
 beforeEach(() => {
   // Radix's tooltip arrow measures itself with a ResizeObserver; jsdom has no layout observer.
@@ -2577,7 +2582,7 @@ describe('dispatch lines', () => {
         jsonResponse([
           ...kids('many', 8, 'done'),
           ...kids('many-run', 2), // a different parent: not this run's children, not in the tally
-          run('waiting', { id: 'many-ask', titleSummary: 'Asks', dispatch: { rootRunId: 'many', parentRunId: 'many' } }),
+          run('review', { id: 'many-ask', titleSummary: 'Asks', dispatch: { rootRunId: 'many', parentRunId: 'many' } }),
         ]),
     })
     renderHeader(run('running', { id: 'many', dispatch: { rootRunId: 'many' } }))
@@ -2588,9 +2593,9 @@ describe('dispatch lines', () => {
     expect(childList()).toBeNull()
     const summary = toggle().textContent ?? ''
     expect(summary).toContain('9')
-    // Attention order: the child that stopped to ask is read before the done pile.
-    expect(summary.indexOf('needs you')).toBeGreaterThan(-1)
-    expect(summary.indexOf('needs you')).toBeLessThan(summary.indexOf('done'))
+    // Attention order: the child waiting on a review is read before the done pile.
+    expect(summary.indexOf('needs review')).toBeGreaterThan(-1)
+    expect(summary.indexOf('needs review')).toBeLessThan(summary.indexOf('done'))
     expect(summary).toContain('8')
   })
 
@@ -2763,5 +2768,81 @@ describe('the facts line reads cleanly on both sides of the breakpoint', () => {
     // The tag editor closes the line on both breakpoints (its "Tag" add button when untagged).
     expect(reads('desktop')).toEqual(['quick-task', '·', '1 of 1 done', '·', 'cez/r1', '·', '+1 −0', '·', 'Tag'])
     expect(reads('phone')).toEqual(['Needs review', '·', '1 of 1 done', '·', '+1 −0', '·', 'Tag'])
+  })
+})
+
+describe('the runs list (#2924 loading)', () => {
+  const renderSimple = (record: ApiRun) => render(
+    <QueryClientProvider client={createQueryClient()}>
+      <MemoryRouter initialEntries={[`/tasks/${record.id}`]}>
+        <Routes>
+          <Route path="/tasks/:id" element={<RunHeader run={record} simple />} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  )
+  const listReads = (sent: SentRequest[]) => sent.filter((request) => request.method === 'GET' && request.path === '/api/v1/runs')
+
+  it('a branch header never downloads every run for a task that is neither queued nor dispatched', async () => {
+    const sent = stubFetch()
+    renderSimple(run('running'))
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)) })
+    expect(listReads(sent)).toHaveLength(0)
+  })
+
+  it('a queued task still reads it, for its place in the queue', async () => {
+    const sent = stubFetch()
+    renderSimple(run('queued'))
+    await waitFor(() => expect(listReads(sent)).toHaveLength(1))
+  })
+})
+
+describe('the goal view\'s branch strip, and Classic beside it (#2924 review)', () => {
+  const pushable = () => run('done', { worktreePath: '/tmp/wt/r1', branch: 'cez/r1', pullRequestUrl: 'https://github.com/open-mercato/cezar/pull/1311' })
+  const stubPushable = () => stubFetch({
+    '/api/v1/runs/r1/git/status': () => jsonResponse({ uncommitted: 0, unpushed: 1 }),
+    '/api/v1/health': () => jsonResponse({ forge: { kind: 'github', available: true } }),
+  })
+  const renderAt = (path: string, pattern: string, header: ReactNode) => render(
+    <QueryClientProvider client={createQueryClient()}>
+      <MemoryRouter initialEntries={[path]}>
+        <Routes>
+          <Route path={pattern} element={header} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  )
+
+  it('the strip draws its own tools and end, with no git step and no ⋯ menu', async () => {
+    const sent = stubPushable()
+    renderAt('/tasks/r1', '/tasks/:id', <RunHeader run={pushable()} strip={{ start: <span data-testid="strip-start" />, end: <button type="button">Close branch</button> }} />)
+    expect(document.querySelector('[data-slot="run-header"]')?.hasAttribute('data-strip')).toBe(true)
+    expect(document.querySelector('[data-slot="strip-tools"] [data-testid="strip-start"]')).not.toBeNull()
+    expect(within(document.querySelector('[data-slot="strip-end"]') as HTMLElement).getByRole('button', { name: 'Close branch' })).toBeTruthy()
+    await waitFor(() => expect(sent.some((request) => request.path === '/api/v1/runs/r1/git/status')).toBe(true))
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)) })
+    expect(document.querySelector('[data-slot="git-button"]')).toBeNull()
+    expect(document.querySelector('[data-slot="run-primary"]')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'More actions' })).toBeNull()
+    expect(document.querySelector('[data-slot="run-title-row"]')).toBeNull()
+  })
+
+  it('Classic, with no strip, keeps the git step and its content-sized ⋯ menu', async () => {
+    stubPushable()
+    renderAt('/tasks/r1', '/tasks/:id', <RunHeader run={pushable()} />)
+    await waitFor(() => expect(document.querySelector('[data-slot="git-button"] [data-action="push"]')).not.toBeNull())
+    await openMenu()
+    const menu = document.querySelector('[data-slot="run-actions-menu"]')!
+    expect(menu.className).toContain('min-w-56')
+    expect(menu.className).not.toContain('w-72')
+  })
+
+  it('the new view\'s ⋯ menu takes the fixed width', async () => {
+    stubPushable()
+    renderAt('/w/tasks/r1', '/w/tasks/:id', <RunHeader run={pushable()} simple />)
+    await openMenu()
+    const menu = document.querySelector('[data-slot="run-actions-menu"]')!
+    expect(menu.className).toContain('w-72')
+    expect(menu.className).not.toContain('min-w-56')
   })
 })

@@ -1,3 +1,4 @@
+import { onAccountWorked } from '../core/account-reconnected.ts';
 import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -125,6 +126,18 @@ describe('watchProviderRuntimeAuthFailures', () => {
     return onInvalidated;
   };
 
+  it('reports the account of a turn that answered, and of no other', () => {
+    watch();
+    const worked = vi.fn();
+    unwatchers.push(onAccountWorked(worked));
+    const run = store.createRun({ title: 't', workflow: 'quick-task', task: 'work', runner: 'codex', steps: [] });
+
+    store.appendEvent(run.id, { type: 'turn.completed', turnId: 't1', stopReason: 'error' });
+    expect(worked).not.toHaveBeenCalled();
+    store.appendEvent(run.id, { type: 'turn.completed', turnId: 't2', stopReason: 'end_turn' });
+    expect(worked).toHaveBeenCalledWith({ provider: 'codex', profileId: 'default' });
+  });
+
   it('invalidates the step backend for an auth error in a mixed-provider run', () => {
     const onInvalidated = watch();
     const run = store.createRun({
@@ -248,6 +261,19 @@ describe('watchProviderRuntimeAuthFailures', () => {
     });
 
     expect(onInvalidated).not.toHaveBeenCalled();
+  });
+
+  it('leaves the login connected when parallel Claude runs race on the OAuth refresh', () => {
+    const onInvalidated = watch();
+    const run = store.createRun({ title: 'race', workflow: 'quick-task', task: 'work', runner: 'claude', steps: [] });
+
+    store.appendEvent(run.id, {
+      type: 'error',
+      message: 'Failed to authenticate: OAuth access token could not be refreshed: another Claude Code process is holding the refresh lock',
+    });
+
+    expect(onInvalidated).not.toHaveBeenCalled();
+    expect(store.readEvents(run.id).some((event) => event.type === 'provider-auth-required')).toBe(false);
   });
 
   it('appends one safe task event when v1 and v2 report the same provider failure', () => {
