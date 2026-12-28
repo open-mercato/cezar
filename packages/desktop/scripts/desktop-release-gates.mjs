@@ -6,6 +6,7 @@
 //   node desktop-release-gates.mjs publish-trust <windows> <macos aarch64> <macos x86_64>
 //   node desktop-release-gates.mjs publish-plan <windows> <macos aarch64> <macos x86_64> <skip untrusted platforms>
 //   node desktop-release-gates.mjs platform-assets <windows|macos>           → grep -E pattern
+//   node desktop-release-gates.mjs release-plan <version> <commit> <stable> <excluded platforms>  → JSON
 //   node desktop-release-gates.mjs rolling-assets [excluded platform ...]
 //   node desktop-release-gates.mjs rolling-title <version>
 //   node desktop-release-gates.mjs rolling-decision <version> <current desktop-latest title>
@@ -68,6 +69,18 @@ export function platformAssets(platform) {
   return PLATFORM_ASSETS[platform]
 }
 
+// What CI decided about a draft, for scripts/desktop-sign-release.mjs to act on.
+export const RELEASE_PLAN = 'desktop-release-plan.json'
+
+export function releasePlan({ version, commit, stable, excluded }) {
+  if (!/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(version)) throw new Error(`not a version: ${JSON.stringify(version)}`)
+  if (!/^[0-9a-f]{40}$/.test(commit)) throw new Error(`not a commit: ${JSON.stringify(commit)}`)
+  if (typeof stable !== 'boolean') throw new Error(`stable must be true or false, not ${JSON.stringify(stable)}`)
+  if (!Array.isArray(excluded)) throw new Error('excluded must be a list of platforms')
+  for (const platform of excluded) platformAssets(platform)
+  return { version, commit, stable, excluded }
+}
+
 // The versionless installers desktop-latest serves, by platform.
 export const ROLLING_ASSETS = {
   macos: ['cezar-macos-aarch64.dmg', 'cezar-macos-x86_64.dmg'],
@@ -104,6 +117,8 @@ const COMMANDS = {
   'publish-trust': ([windows, arm, intel]) => String(publishTrusted(windows, arm, intel)),
   'publish-plan': ([windows, arm, intel, skip = 'false']) => publishPlan(windows, arm, intel, skip),
   'platform-assets': ([platform]) => platformAssets(platform),
+  'release-plan': ([version = '', commit = '', stable = '', excluded = '']) =>
+    JSON.stringify(releasePlan({ version, commit, stable: { true: true, false: false }[stable], excluded: excluded.split(' ').filter(Boolean) })),
   'rolling-assets': excluded => rollingAssets(excluded.flatMap(item => item.split(' ')).filter(Boolean)).join(' '),
   'rolling-title': ([version = '']) => rollingTitle(version),
   'rolling-decision': ([version = '', title = '']) => rollingDecision(version, title),

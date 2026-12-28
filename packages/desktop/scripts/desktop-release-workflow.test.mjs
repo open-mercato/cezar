@@ -12,6 +12,7 @@ import {
   platformAssets,
   publishPlan,
   publishTrusted,
+  releasePlan,
   rollingAssets,
   rollingDecision,
   rollingTitle,
@@ -22,6 +23,7 @@ import {
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..')
 const workflowPath = path.join(root, '.github/workflows/desktop-release.yml')
+const homebrewPath = path.join(root, '.github/workflows/desktop-homebrew.yml')
 const gatesPath = path.join(root, 'packages/desktop/scripts/desktop-release-gates.mjs')
 
 function gate(...args) {
@@ -46,8 +48,8 @@ const ADHOC_CODESIGN = [
 const NOTARIZED = 'Cezar.app: accepted\nsource=Notarized Developer ID\norigin=Developer ID Application: Open Mercato (ABCDE12345)'
 const SIGNED_NOT_NOTARIZED = 'Cezar.app: rejected\nsource=Unnotarized Developer ID\norigin=Developer ID Application: Open Mercato (ABCDE12345)'
 
-function workflow() {
-  return parse(readFileSync(workflowPath, 'utf8'))
+function workflow(file = workflowPath) {
+  return parse(readFileSync(file, 'utf8'))
 }
 
 function step(steps, name) {
@@ -64,17 +66,16 @@ describe('desktop release workflow signing path', () => {
     const signPathStep = step(buildSteps, 'Sign the installer with SignPath')
     const replaceStep = step(buildSteps, 'Put the signed installer in place')
 
-    expect(signing.env.HAS_SIGNPATH).toContain('secrets.SIGNPATH_API_TOKEN')
-    expect(signing.env.HAS_SIGNPATH).toContain('secrets.SIGNPATH_ORGANIZATION_ID')
-    expect(signPathStep.if).toBe("runner.os == 'Windows' && steps.signing.outputs.signpath == 'true'")
+    expect(signing.env).toEqual({ HAS_OP: "${{ secrets.OP_SERVICE_ACCOUNT_TOKEN != '' }}" })
+    expect(signPathStep.if).toBe("runner.os == 'Windows' && steps.signing.outputs.op == 'true'")
     expect(signPathStep.with['github-artifact-id']).toBe('${{ steps.unsigned.outputs.artifact-id }}')
     expect(replaceStep.env.DRY_RUN).toBe('${{ inputs.dry_run }}')
     expect(replaceStep.run).toContain('if [ "$DRY_RUN" != "true" ]; then')
     expect(doc.jobs.prepare.steps.some(item => item.name === 'Create the draft release' && item.if === '${{ !inputs.dry_run }}')).toBe(true)
-    expect(doc.jobs.publish.if).toBe('${{ !inputs.dry_run }}')
+    expect(doc.jobs.draft.if).toBe('${{ !inputs.dry_run }}')
   })
 
-  it('rejects a missing or invalid signed installer before upload and re-signs for the updater', () => {
+  it('rejects a missing or invalid signed installer before upload', () => {
     const replaceRun = step(workflow().jobs.build.steps, 'Put the signed installer in place').run
 
     const missingCheck = replaceRun.indexOf('test -f "signed/$NAME"')
@@ -94,22 +95,64 @@ describe('desktop release workflow signing path', () => {
     expect(replaceRun).toContain('echo "authenticode=$(cat authenticode-status.txt)" >> "$GITHUB_OUTPUT"')
     expect(replaceRun).toContain('$signature.Status -ne \'Valid\'')
     expect(replaceRun).toContain('The installer is signed but not trusted by Windows under policy')
-    expect(replaceRun).toContain('rm -f "$INSTALLER.sig"')
-    expect(replaceRun).toContain('npx tauri signer sign "$INSTALLER"')
     expect(upload).toBeGreaterThan(authenticode)
   })
 
-  it('uploads the re-made updater signature after re-signing the signed installer', () => {
-    const replaceRun = step(workflow().jobs.build.steps, 'Put the signed installer in place').run
+  it('never sees the updater key, and leaves the release a draft', () => {
+    const source = readFileSync(workflowPath, 'utf8')
+    expect(source).not.toMatch(/TAURI_SIGNING|signer sign|--draft=false|createUpdaterArtifacts"/)
+    expect(source).not.toMatch(/gh release (upload|edit|create) "?desktop-latest/)
+    expect(source).not.toMatch(/desktop-latest\.json --clobber/)
+  })
 
-    // A stale `.sig` next to the SignPath-signed installer fails every Windows auto-update.
-    const removeSig = replaceRun.indexOf('rm -f "$INSTALLER.sig"')
-    const resign = replaceRun.indexOf('npx tauri signer sign "$INSTALLER"')
-    const sigUpload = replaceRun.indexOf('gh release upload "$TAG" "$INSTALLER.sig" --clobber')
+  it('loads each credential from 1Password in the step before the one that uses it, never into the job environment', () => {
+    for (const file of [workflowPath, homebrewPath, path.join(root, '.github/workflows/mobile-release.yml')]) {
+      const loads = Object.values(workflow(file).jobs).flatMap(job => job.steps).filter(item => item.uses?.startsWith('1password/'))
+      expect(loads.length).toBeGreaterThan(0)
+      for (const load of loads) {
+        expect(load.uses).toMatch(/^1password\/load-secrets-action@[0-9a-f]{40}$/)
+        expect(load.with).toEqual({ 'export-env': false, version: '2.44.0' })
+        const { OP_SERVICE_ACCOUNT_TOKEN: token, ...references } = load.env
+        expect(token).toBe('${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}')
+        // Never the updater's vault: the token above must not be able to read it.
+        for (const reference of Object.values(references)) expect(reference).toMatch(/^op:\/\/cezar-release\/[a-z-]+\/[a-z-]+$/)
+      }
+    }
+    const { steps } = workflow().jobs.build
+    const source = JSON.stringify(steps)
+    expect(source).not.toMatch(/secrets\.(?!GITHUB_TOKEN|OP_SERVICE_ACCOUNT_TOKEN)/)
+    const readers = output => steps.filter(item => JSON.stringify(item).includes(`steps.${output}.outputs`)).map(item => item.name)
+    expect(readers('apple')).toEqual(['Build, notarize and upload with tauri-action (macOS)'])
+    expect(readers('signpath_credentials')).toEqual(['Sign the installer with SignPath'])
+  })
 
-    expect(removeSig).toBeGreaterThanOrEqual(0)
-    expect(resign).toBeGreaterThan(removeSig)
-    expect(sigUpload).toBeGreaterThan(resign)
+  it('builds macOS with exactly one of its two steps, from the same inputs', () => {
+    const { steps } = workflow().jobs.build
+    const plain = step(steps, 'Build and upload with tauri-action')
+    const apple = step(steps, 'Build, notarize and upload with tauri-action (macOS)')
+    expect(plain.if).toBe("runner.os != 'macOS' || steps.signing.outputs.op != 'true'")
+    expect(apple.if).toBe("runner.os == 'macOS' && steps.signing.outputs.op == 'true'")
+    expect(apple.uses).toBe(plain.uses)
+    expect(apple.with).toEqual(plain.with)
+    // An empty APPLE_CERTIFICATE fails the bundler.
+    expect(Object.keys(plain.env).filter(name => name.startsWith('APPLE_'))).toEqual([])
+  })
+
+  it('attests every file it uploads, and packs the updater payload from the verified bundle', () => {
+    const doc = workflow()
+    const { steps } = doc.jobs.build
+    const pack = step(steps, 'Pack the macOS updater payload')
+    expect(steps.indexOf(pack)).toBeGreaterThan(steps.indexOf(step(steps, "Verify the macOS bundle's icons")))
+    expect(pack.run).toContain('COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata')
+    expect(pack.run.indexOf('codesign --verify')).toBeLessThan(pack.run.indexOf('gh release upload'))
+    expect(doc.jobs.build.strategy.matrix.include.map(leg => leg.payload)).toEqual(['Cezar_aarch64.app.tar.gz', 'Cezar_x64.app.tar.gz', undefined, undefined])
+
+    const attest = step(steps, 'Attest what this leg built')
+    for (const file of ['matrix.stable', 'matrix.payload', 'cezar-linux-x86_64.deb']) expect(attest.with['subject-path']).toContain(file)
+    for (const [id, name] of [['build', 'Attest what this leg built'], ['arch', 'Attest the package'], ['draft', 'Attest the release plan']]) {
+      expect(doc.jobs[id].permissions).toEqual({ contents: 'write', 'id-token': 'write', attestations: 'write' })
+      expect(step(doc.jobs[id].steps, name).uses).toMatch(/^actions\/attest@[0-9a-f]{40}$/)
+    }
   })
 
   it('falls back to the unsigned installer only under the exact test-signing policy', () => {
@@ -135,47 +178,38 @@ describe('desktop release workflow signing path', () => {
     expect(replaceStep.if).toContain("steps.signpath.outcome == 'success'")
   })
 
-  it('writes desktop-latest.json once, in the publish job, never from the parallel build legs', () => {
-    const doc = workflow()
-    const tauri = step(doc.jobs.build.steps, 'Build and upload with tauri-action')
-    const checkout = step(doc.jobs.publish.steps, 'Check out repository')
-    const publishRun = step(doc.jobs.publish.steps, 'Write the updater manifest and publish').run
-
+  it('uploads no updater manifest from the parallel build legs', () => {
     // Every leg read-merge-replaced the same latest.json: desktop-v0.1.12's Intel leg 404'd.
-    expect(tauri.with.includeUpdaterJson).toBe(false)
-    expect(doc.jobs.publish.steps.indexOf(checkout)).toBe(0)
-    expect(checkout.with['sparse-checkout']).toContain('packages/desktop/scripts')
-    expect(publishRun).toContain("gh release download \"$TAG\" --repo \"$REPO\" --pattern '*.sig' --dir sigs")
-    expect(publishRun).toContain('node packages/desktop/scripts/build-updater-manifest.mjs desktop-latest.json sigs "$VERSION"')
-    expect(publishRun).toContain('gh release upload "$TAG" desktop-latest.json --clobber --repo "$REPO"')
-    expect(publishRun.indexOf('delete-asset "$TAG" latest.json')).toBeLessThan(publishRun.indexOf('--draft=false'))
+    expect(step(workflow().jobs.build.steps, 'Build and upload with tauri-action').with.includeUpdaterJson).toBe(false)
   })
 
   it('bumps the Homebrew tap only after a real publish, with a tap-scoped release-app token, and skips with a warning without one', () => {
-    const doc = workflow()
+    const doc = workflow(homebrewPath)
     const job = doc.jobs['homebrew-tap']
     const mint = step(job.steps, 'Mint the tap token')
     const status = step(job.steps, 'Homebrew tap status')
     const bump = step(job.steps, 'Bump Casks/cezar.rb')
     const releasePin = readFileSync(path.join(root, '.github/workflows/release.yml'), 'utf8').match(/uses: (actions\/create-github-app-token@\S+)/)[1]
 
-    expect(job.needs).toEqual(['prepare', 'publish'])
-    expect(job.if).toBe("${{ !inputs.dry_run && needs.publish.outputs.trusted == 'true' && !contains(needs.publish.outputs.excluded, 'macos') }}")
-    expect(job.permissions).toEqual({ contents: 'read' })
+    expect(doc.on).toEqual({ release: { types: ['published'] } })
+    expect(job.environment).toBe('desktop-release')
+    expect(job.if).toBe("${{ !github.event.repository.fork && startsWith(github.event.release.tag_name, 'desktop-v') && !github.event.release.prerelease && contains(github.event.release.assets.*.name, 'cezar-macos-aarch64.dmg') }}")
+    expect(doc.permissions).toEqual({ contents: 'read' })
+    expect(job.permissions).toBeUndefined()
     expect(mint.uses).toBe(releasePin)
     expect(mint['continue-on-error']).toBe(true)
     expect(mint.with).toEqual({
       'client-id': '${{ vars.RELEASE_APP_CLIENT_ID }}',
-      'private-key': '${{ secrets.RELEASE_APP_PRIVATE_KEY }}',
+      'private-key': '${{ steps.release_app.outputs.RELEASE_APP_PRIVATE_KEY }}',
       owner: 'open-mercato',
       repositories: 'homebrew-tap',
       'permission-contents': 'write',
     })
     expect(status.env.MINTED).toBe("${{ steps.app-token.outputs.token != '' }}")
     expect(status.run).toContain('install the release app on open-mercato/homebrew-tap')
-    for (const s of job.steps.slice(2)) expect(s.if).toBe("steps.tap.outputs.token == 'true'")
+    for (const s of job.steps.slice(3)) expect(s.if).toBe("steps.tap.outputs.token == 'true'")
     expect(bump.env.TAP_TOKEN).toBe('${{ steps.app-token.outputs.token }}')
-    expect(readFileSync(workflowPath, 'utf8')).not.toContain('HOMEBREW_TAP_TOKEN')
+    expect(readFileSync(homebrewPath, 'utf8')).not.toContain('HOMEBREW_TAP_TOKEN')
     expect(bump.run).toContain('--branch main')
     expect(bump.run).toContain('open-mercato/homebrew-tap.git')
     expect(bump.run).toContain('node packages/desktop/scripts/bump-homebrew-cask.mjs tap/Casks/cezar.rb "$VERSION" "$ARM" "$INTEL" $BINARIES')
@@ -214,15 +248,12 @@ describe('desktop release workflow signing path', () => {
 
   it('refuses to publish an untrusted build, and keeps an allowed one off every public surface', () => {
     const doc = workflow()
-    const publish = doc.jobs.publish
+    const publish = doc.jobs.draft
     const trust = step(publish.steps, 'Check how every installer was signed')
-    const release = step(publish.steps, 'Write the updater manifest and publish')
-    const rolling = step(publish.steps, 'Refresh the rolling desktop-latest release')
+    const release = step(publish.steps, 'Take left-out platforms off the draft and write the release plan')
 
     expect(doc.on.workflow_dispatch.inputs.allow_untrusted).toMatchObject({ type: 'boolean', default: false })
     expect(doc.on.workflow_dispatch.inputs.skip_untrusted_platforms).toMatchObject({ type: 'boolean', default: true })
-    expect(publish.outputs.trusted).toBe('${{ steps.trust.outputs.trusted }}')
-    expect(publish.outputs.excluded).toBe('${{ steps.trust.outputs.excluded }}')
     expect(publish.steps.indexOf(trust)).toBe(1)
     expect(trust.env).toMatchObject({
       WINDOWS: '${{ needs.build.outputs.windows }}',
@@ -240,49 +271,13 @@ describe('desktop release workflow signing path', () => {
     expect(trust.run).toContain('GITHUB_STEP_SUMMARY')
     expect(trust.run).toContain('| Windows | ${WINDOWS:-unknown} |')
 
-    // An allowed untrusted build is a prerelease with no manifest, published before the manifest is written.
+    // The plan, the only thing the signing script publishes from, comes after the refusal.
+    expect(publish.steps.indexOf(release)).toBeGreaterThan(publish.steps.indexOf(trust))
     expect(release.env.TRUSTED).toBe('${{ steps.trust.outputs.trusted }}')
-    const untrustedBranch = release.run.indexOf('if [ "$TRUSTED" != "true" ]; then')
-    expect(untrustedBranch).toBeGreaterThanOrEqual(0)
-    expect(release.run).toContain('--draft=false --prerelease --latest=false')
-    expect(untrustedBranch).toBeLessThan(release.run.indexOf('build-updater-manifest.mjs'))
-    expect(untrustedBranch).toBeLessThan(release.run.indexOf('gh release upload "$TAG" desktop-latest.json'))
-    // The untrusted branch ENDS the step: without this exit a prerelease would still get the manifest.
-    const untrusted = release.run.slice(untrustedBranch, release.run.indexOf('build-updater-manifest.mjs'))
-    expect(untrusted).toMatch(/--prerelease[^\n]*\n[^\n]*\n\s*exit 0\n\s*fi/)
-    expect(rolling.if).toBe("steps.trust.outputs.trusted == 'true'")
-  })
-
-  it('takes a platform skip_untrusted_platforms left out off the release, the manifest and desktop-latest', () => {
-    const publish = workflow().jobs.publish
-    const release = step(publish.steps, 'Write the updater manifest and publish')
-    const rolling = step(publish.steps, 'Refresh the rolling desktop-latest release')
-    const summary = step(publish.steps, 'Write workflow summary')
-
-    for (const s of [release, rolling, summary]) expect(s.env.EXCLUDED).toBe('${{ steps.trust.outputs.excluded }}')
-    // Its assets go before the manifest is built and before the draft is published.
-    const remove = release.run.indexOf('gh release delete-asset "$TAG" "$asset" --yes --repo "$REPO"')
-    expect(release.run).toContain('PATTERN=$(node packages/desktop/scripts/desktop-release-gates.mjs platform-assets "$p")')
-    expect(remove).toBeGreaterThanOrEqual(0)
-    expect(remove).toBeLessThan(release.run.indexOf('build-updater-manifest.mjs'))
-    expect(remove).toBeLessThan(release.run.indexOf('--draft=false'))
-    // A failed listing stops the step instead of feeding an empty pipe, and a platform
-    // asset still listed after the deletions fails the step before the draft is published.
-    expect(release.run).not.toMatch(/gh release view[^\n]*\\\n\s*\|/)
-    expect(release.run).toContain('ASSETS=$(gh release view "$TAG" --repo "$REPO" --json assets -q \'.assets[].name\')')
-    const relist = release.run.indexOf('REMAINING=$(gh release view "$TAG" --repo "$REPO" --json assets -q \'.assets[].name\')')
-    const leftover = release.run.slice(relist, release.run.indexOf('done', relist))
-    expect(relist).toBeGreaterThan(remove)
-    expect(leftover).toMatch(/LEFT=\$\(matching "\$PATTERN" "\$REMAINING"\)\n\s*if \[ -n "\$LEFT" \]; then\n\s*echo "::error::[^\n]*\n\s*exit 1\n\s*fi/)
-    // grep's exit 2 (an error) never reads as "nothing matched".
-    expect(release.run).toContain('matching() { grep -E "$1" <<<"$2" || [ $? -eq 1 ]; }')
-    expect(release.run).not.toContain('|| true); do')
-    expect(relist).toBeLessThan(release.run.indexOf('--draft=false'))
-    expect(relist).toBeLessThan(release.run.indexOf('build-updater-manifest.mjs'))
-    expect(release.run).toContain('"https://github.com/$REPO/releases/download/$TAG" --omit "$EXCLUDED"')
-    expect(rolling.run).toContain('for f in $(node "$GATES" rolling-assets "$EXCLUDED"); do')
-    expect(rolling.run).not.toContain('cezar-windows-x86_64-setup.exe')
-    expect(summary.run).toContain('rolling-assets "$EXCLUDED"')
+    expect(release.env.EXCLUDED).toBe('${{ steps.trust.outputs.excluded }}')
+    expect(release.run).toContain('release-plan "$VERSION" "$GITHUB_SHA" "$TRUSTED" "$EXCLUDED" > desktop-release-plan.json')
+    const names = publish.steps.map(item => item.name)
+    expect(names.slice(-3)).toEqual(['Attest the release plan', 'Upload the release plan', 'Write workflow summary'])
   })
 
   // The step's own script, run as Actions runs it (`bash -e`), against a stub `gh` on PATH.
@@ -297,7 +292,7 @@ esac
 `
     const ASSETS = ['Cezar_9.9.9_x64-setup.exe', 'Cezar_9.9.9_x64-setup.exe.sig', 'cezar-windows-x86_64-setup.exe', 'cezar-windows-x86_64-setup.exe.sha256', 'Cezar_9.9.9_aarch64.dmg', 'cezar-macos-aarch64.dmg', 'Cezar_9.9.9_amd64.AppImage']
 
-    function publishStep({ failView = false, sticky = '', node } = {}) {
+    function planStep({ failView = false, sticky = '', node } = {}) {
       const dir = mkdtempSync(path.join(tmpdir(), 'desktop-publish-'))
       try {
         const bin = path.join(dir, 'bin')
@@ -307,55 +302,55 @@ esac
         writeFileSync(path.join(dir, 'assets'), `${ASSETS.join('\n')}\n`)
         writeFileSync(path.join(dir, 'log'), '')
         const script = path.join(dir, 'step.sh')
-        writeFileSync(script, step(workflow().jobs.publish.steps, 'Write the updater manifest and publish').run)
+        writeFileSync(script, step(workflow().jobs.draft.steps, 'Take left-out platforms off the draft and write the release plan').run.replaceAll('desktop-release-plan.json', '"$PLAN"'))
         const result = spawnSync('bash', ['-e', script], {
           cwd: root,
           encoding: 'utf8',
           env: {
             PATH: `${bin}:${path.dirname(process.execPath)}:/usr/bin:/bin`,
             GH_LOG: path.join(dir, 'log'), GH_ASSETS: path.join(dir, 'assets'), GH_STICKY: sticky, GH_FAIL_VIEW: failView ? '1' : '',
-            TAG: 'desktop-v9.9.9', REPO: 'example/repo', VERSION: '9.9.9', HAS_UPDATER_KEY: 'false', TRUSTED: 'true', EXCLUDED: 'windows',
+            TAG: 'desktop-v9.9.9', REPO: 'example/repo', VERSION: '9.9.9', GITHUB_SHA: 'c'.repeat(40), PLAN: path.join(dir, 'plan'), TRUSTED: 'true', EXCLUDED: 'windows',
           },
         })
-        const calls = readFileSync(path.join(dir, 'log'), 'utf8')
         const left = readFileSync(path.join(dir, 'assets'), 'utf8').split('\n').filter(Boolean)
-        return { ...result, calls, left, published: calls.includes('--draft=false') }
+        const plan = result.status === 0 ? JSON.parse(readFileSync(path.join(dir, 'plan'), 'utf8')) : null
+        return { ...result, left, plan }
       } finally {
         rmSync(dir, { recursive: true, force: true })
       }
     }
 
-    it('removes every Windows asset and then publishes', () => {
-      const run = publishStep()
+    it('removes every Windows asset and then writes the plan', () => {
+      const run = planStep()
       expect(run.status).toBe(0)
       expect(run.left).toEqual(['Cezar_9.9.9_aarch64.dmg', 'cezar-macos-aarch64.dmg', 'Cezar_9.9.9_amd64.AppImage'])
-      expect(run.published).toBe(true)
+      expect(run.plan).toEqual({ version: '9.9.9', commit: 'c'.repeat(40), stable: true, excluded: ['windows'] })
     })
 
-    it('stops without publishing when the asset listing fails', () => {
-      const run = publishStep({ failView: true })
+    it('stops without a plan when the asset listing fails', () => {
+      const run = planStep({ failView: true })
       expect(run.status).not.toBe(0)
       expect(run.left).toEqual(ASSETS)
-      expect(run.published).toBe(false)
+      expect(run.plan).toBeNull()
     })
 
-    it('stops without publishing when an asset survives its deletion', () => {
-      const run = publishStep({ sticky: 'cezar-windows-x86_64-setup.exe' })
+    it('stops without a plan when an asset survives its deletion', () => {
+      const run = planStep({ sticky: 'cezar-windows-x86_64-setup.exe' })
       expect(run.status).toBe(1)
       expect(run.stdout).toContain('::error::windows assets are still on desktop-v9.9.9 after removal (cezar-windows-x86_64-setup.exe)')
-      expect(run.published).toBe(false)
+      expect(run.plan).toBeNull()
     })
 
-    it('stops without publishing when grep fails on the pattern instead of reading it as no match', () => {
-      const run = publishStep({ node: "#!/usr/bin/env bash\necho '('\n" })
+    it('stops without a plan when grep fails on the pattern instead of reading it as no match', () => {
+      const run = planStep({ node: "#!/usr/bin/env bash\necho '('\n" })
       expect(run.status).not.toBe(0)
       expect(run.left).toEqual(ASSETS)
-      expect(run.published).toBe(false)
+      expect(run.plan).toBeNull()
     })
   })
 
   it('lets an explicit allow_untrusted win over the per-platform default: a prerelease, never stable', () => {
-    const trust = step(workflow().jobs.publish.steps, 'Check how every installer was signed')
+    const trust = step(workflow().jobs.draft.steps, 'Check how every installer was signed')
     const override = trust.run.indexOf('if [ "$PLAN" != "stable" ] && [ "$ALLOW_UNTRUSTED" = "true" ]; then PLAN=untrusted; fi')
     expect(override).toBeGreaterThan(trust.run.indexOf('PLAN=$(node'))
     expect(override).toBeLessThan(trust.run.indexOf('case "$PLAN" in'))
@@ -392,10 +387,16 @@ esac
     const create = step(workflow().jobs.prepare.steps, 'Create the draft release').run
 
     expect(create).toContain('gh release view "$TAG" --json isDraft -q .isDraft')
-    const refuse = create.indexOf('if [ "$IS_DRAFT" = "false" ]; then')
+    const refuse = create.indexOf('elif [ "$IS_DRAFT" = "false" ]; then')
     expect(refuse).toBeGreaterThanOrEqual(0)
-    expect(create.slice(refuse, create.indexOf('elif'))).toContain('exit 1')
+    expect(create.slice(refuse, create.indexOf('elif', refuse + 5))).toContain('exit 1')
     expect(refuse).toBeLessThan(create.indexOf('gh release create'))
+    // The tag push that publishing a manual run's draft causes builds nothing.
+    const push = create.slice(create.indexOf('if [ "$IS_DRAFT" = "false" ] && [ "$EVENT" = "push" ]; then'), refuse)
+    expect(push).toContain('echo "published=true" >> "$GITHUB_OUTPUT"')
+    expect(workflow().jobs.build.if).toBe("needs.prepare.outputs.published != 'true'")
+    // A reused draft loses the plan an earlier run wrote for it.
+    expect(create).toContain('gh release delete-asset "$TAG" desktop-release-plan.json --yes')
     // A reused draft is published at the commit this run built, not an earlier run's.
     const reuse = create.indexOf('elif [ "$IS_DRAFT" = "true" ]; then')
     expect(create.slice(reuse, create.indexOf('else', reuse + 5))).toContain('gh release edit "$TAG" --target "$GITHUB_SHA"')
@@ -418,33 +419,11 @@ esac
     expect(source).toContain('environment: desktop-release')
   })
 
-  it('never moves desktop-latest back to an older version, and fails closed on a title it cannot read', () => {
-    const rolling = step(workflow().jobs.publish.steps, 'Refresh the rolling desktop-latest release').run
-
-    const read = rolling.indexOf('if CURRENT_TITLE=$(gh release view desktop-latest --repo "$REPO" --json name -q .name); then')
-    const decide = rolling.indexOf('DECISION=$(node "$GATES" rolling-decision "$VERSION" "$CURRENT_TITLE")')
-    expect(rolling).toContain('GATES=packages/desktop/scripts/desktop-release-gates.mjs')
-    expect(rolling).toContain('TITLE=$(node "$GATES" rolling-title "$VERSION")')
-    expect(read).toBeGreaterThanOrEqual(0)
-    expect(decide).toBeGreaterThan(read)
-    // Anything but an explicit `update` stops the refresh; a failing gate fails the step under `bash -e`.
-    expect(rolling.slice(decide, rolling.indexOf('mkdir rolling'))).toMatch(/if \[ "\$DECISION" != "update" \]; then[\s\S]*exit 0/)
-    expect(decide).toBeLessThan(rolling.indexOf('gh release upload desktop-latest'))
-    expect(decide).toBeLessThan(rolling.indexOf('gh release edit desktop-latest'))
-    // The title the guard reads is the one the refresh writes, from the same helper.
-    expect(rolling.match(/--title "\$TITLE"/g)).toHaveLength(2)
-    expect(rolling).not.toContain('(latest: v')
-    expect(rolling).not.toContain('2>/dev/null | sed')
-  })
-
-  it('reports macOS signing under the same condition the build signs under', () => {
-    const doc = workflow()
-    const buildCondition = step(doc.jobs.build.steps, 'Signing status').env.HAS_APPLE
-    const summary = step(doc.jobs.publish.steps, 'Write workflow summary')
-
-    expect(buildCondition).toBe("${{ secrets.APPLE_CERTIFICATE != '' && secrets.APPLE_ID != '' && secrets.APPLE_PASSWORD != '' }}")
-    expect(summary.env.HAS_APPLE).toBe(buildCondition)
-    expect(summary.run).toContain('ad-hoc signed, not notarized')
+  it('refuses to release a shell without a usable updater public key', () => {
+    const steps = workflow().jobs.prepare.steps
+    const check = step(steps, 'Check the updater public key')
+    expect(check.run).toBe('node scripts/updater-key.mjs check src-tauri/tauri.conf.json')
+    expect(steps.indexOf(check)).toBeLessThan(steps.indexOf(step(steps, 'Create the draft release')))
   })
 })
 
@@ -523,6 +502,16 @@ describe('desktop release gates (run, not matched)', () => {
     expect(rollingAssets(['windows'])).toEqual(all.filter(name => name !== 'cezar-windows-x86_64-setup.exe'))
     expect(rollingAssets(['macos'])).toEqual(all.filter(name => !name.startsWith('cezar-macos-')))
     expect(() => rollingAssets(['linux'])).toThrow(/not a gated platform/)
+  })
+
+  it('writes a release plan only from a version, a commit, a decision and gated platforms', () => {
+    const commit = 'c'.repeat(40)
+    expect(JSON.parse(gate('release-plan', '0.1.20', commit, 'true', 'windows').stdout)).toEqual({ version: '0.1.20', commit, stable: true, excluded: ['windows'] })
+    expect(JSON.parse(gate('release-plan', '0.1.20', commit, 'false', '').stdout)).toEqual({ version: '0.1.20', commit, stable: false, excluded: [] })
+    for (const args of [['', commit, 'true', ''], ['0.1.20', 'main', 'true', ''], ['0.1.20', commit, '', ''], ['0.1.20', commit, 'true', 'linux']]) {
+      expect(gate('release-plan', ...args).status).toBe(2)
+    }
+    expect(() => releasePlan({})).toThrow(/not a version/)
   })
 
   it('reads back the title it writes, refuses downgrades, and throws on a title it did not write', () => {
