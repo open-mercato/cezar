@@ -69,8 +69,9 @@ export function resetPageLoadForTest(): void {
  * is both the spec's rule and the safer default: arriving at a task should never drop you into a
  * shell you did not ask for on this visit.
  */
-export function readDrawerState(taskId: string): DrawerState {
-  const firstOfPageLoad = !pageLoadConsumed
+export function readDrawerState(taskId: string, options: { restoreOpen?: boolean } = {}): DrawerState {
+  // The new view's branch reopens as the user left it (item-79b9d1), not only on a refresh.
+  const firstOfPageLoad = !pageLoadConsumed || options.restoreOpen === true
   pageLoadConsumed = true
 
   let raw: string | null = null

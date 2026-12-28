@@ -51,6 +51,8 @@ curl --fail-with-body -sS \
 
 In POST /runs, supply exactly one of workflow or steps. The required task field accepts up to 100,000 characters. It can be empty only when you include attachments in images. Use steps to supply 1 to 8 steps instead of a saved workflow name.
 
+The optional baseBranch forks this one task from the named branch (a local or base-remote branch, including another task's cez/ branch) instead of the project's configured base, without touching the config. The server fetches and resolves it before the run exists: an unknown branch, or one sent with worktree false or readOnly, is a 400 and nothing is created. The resolved ref is recorded on the run, so a queued or restarted run keeps it.
+
 This example creates one task using the built-in quick-task workflow. Replace the project ID before sending the request. The command starts the selected local backend: the agent can change files, and execution consumes provider quota.
 
 ```bash

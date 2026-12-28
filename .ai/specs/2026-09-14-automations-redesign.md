@@ -1,6 +1,6 @@
 # Automations — scheduled triggers, the redesigned surface, and creation from a prompt
 
-> Slug: `automations-redesign` · Status: **designed, awaiting implementation** · Source design:
+> Slug: `automations-redesign` · Status: **implemented** (default-on, `CEZ_AUTOMATIONS=0` turns it off; `server/capabilities.ts`). Since then GitHub polls grew from four events to eleven (#2508 and earlier; see Q6) · Source design:
 > `assets/automations-redesign/` (Claude Design export "cezar Automations", 2026-09-14).
 > Extends `2026-07-25-github-automations.md` (the shipped feature, amended by #801) and absorbs
 > the pending "automations from a prompt" patch (`2026-09-13-automations-from-prompt.md`), which
@@ -31,7 +31,7 @@ form beside its JSON form.
 | Q3 | Budget per run | **Dropped.** No budget field in the editor, no budget in the list's "Runs as" cell. |
 | Q4 | Dispatch per automation | **Dispatch on/off + up to N subtasks → `dispatch.intent.maxSubtasks`; "review child" is a prompt-level instruction**, no contract change. |
 | Q5 | Delivery | **One spec, one PR.** Phases below structure the work and the review, not the PRs. |
-| Q6 | New GitHub events (`pull_request.review_requested`, `release.published`) | **Deferred.** Event chips show the four events the poller reconstructs. |
+| Q6 | New GitHub events (`pull_request.review_requested`, `release.published`) | **Deferred** at design time; the event chips showed the four events the poller reconstructed. As built the poller knows eleven (`automationEventSchema`, `packages/contract/src/automations.ts`): `pull_request.opened`, `pull_request.labeled`, `pull_request.unlabeled`, `pull_request.reviewed`, `pull_request.review_requested`, `pull_request.rereview_requested`, `pull_request.closed`, `pull_request.merged`, `issue.opened`, `issue.labeled`, `issue.unlabeled`. |
 | Q7 | Templates "From your other projects" | **Included.** A workspace-level read-only endpoint lists other registered projects' automations. |
 | Q8 | Gating | **Default-on.** `capabilities.automations = CEZ_AUTOMATIONS !== '0'`. Breaking per `BACKWARD_COMPATIBILITY.md`; takes the deprecation path (README + CHANGELOG + minor bump called out as breaking). |
 | Q9 | Time zone for schedules | Applied default: **server's local zone**, shown in the editor and the header; the structured schedule is stored, the cron string is derived. |
@@ -209,7 +209,7 @@ type AutomationDefinition = {
 ```
 
 Validation (storage `superRefine`, mirrored in the route schema): `kind === 'github'` requires
-`events` (1–4), `intervalSeconds`, `filters` (defaults fill), and the existing `changedLabels`
+`events` (1–4 at design time; 1–11 as built), `intervalSeconds`, `filters` (defaults fill), and the existing `changedLabels`
 rule; `kind === 'schedule'` requires `schedule` and forbids `events`/`filters` (400 "a scheduled
 automation has no GitHub filter"). `schedule.type` decides which keys are read; unknown keys
 survive (`.passthrough()`). `task.dispatch.maxSubtasks` is bounded by
@@ -459,7 +459,7 @@ soft ellipsis; empty: "Nothing scheduled — GitHub polls still run." 12.5px sof
      row Mon…Sun (`padding 0 9px`); hours shows "every `Select` (1,2,3,4,6,8,12 h) starting at
      00:00" 13px muted; otherwise `TimeRow`: "at" `Input` HH (width 56, mono, centred) ":" `Input`
      MM, `timeZone` mono 12px; last line "cron" 12px mono soft + `BranchChip` `cronOf`. GitHub:
-     `Chip` row of the four events (mono, multi-select — the shipped feature allows several;
+     `Chip` row of the events (four at design time, eleven as built; mono, multi-select — the shipped feature allows several;
      the design's chips read as one but the contract is `events[]`), "poll every `Select` (2, 5,
      10, 15, 30, 60 min) · last `filters.lookbackDays` days · maximum `filters.maxRecords`
      records" 13px muted; the advanced filters (authors, assignees, labels, lookback, max) live in

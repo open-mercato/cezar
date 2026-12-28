@@ -5,14 +5,23 @@ Customer report: `<project>/.ai/cezar/worktrees` grew to 17 GB on a VPS while th
 `node_modules` or build output, so each can be 1–2 GB. Count retention (#483) only covered
 `done`/`failed`/`cancelled`; `review` and `waiting` trees stayed forever, and archive freed nothing.
 
+> **Since #2657 (2026-12-04)** the code differs from this spec in four places: a `waiting` task is
+> no longer reclaimed (`IDLE_STATUSES` in `runs/retention.ts`: the answer resumes it in that
+> tree); a **landed** pass runs first (an ended task whose work is pushed or merged, or a dispatched
+> child whose work landed in its parent, loses its tree without waiting for the age limit, see
+> `reclaimLandedWorktrees`); every automatic removal waits out `resources.worktreeRemoveGraceHours`
+> (default 24) after the task last did anything; and `worktreeRetention: 0` stops every automatic
+> removal (landed, count, age, archive and disk guard). `docs/reference.md` § Worktree disk usage
+> describes the code as built.
+
 ## Decisions
 
 1. **Age retention.** A non-active run's tree is reclaimed after N days without activity.
    - Repo `.ai/cezar/config.json` `worktreeIdleDays` (0–365, 0 = off). Workspace
      `~/.cezar/config.json` `resources.worktreeIdleDaysDefault` seeds repos that set none (default 7).
      Resolved by `resolveWorktreeIdleDays` (`src/config.ts`).
-   - Eligible: `isIdleReclaimable` (`runs/retention.ts`): status `review`, `waiting`, `done`,
-     `failed` or `cancelled`; a materialized tree; not reclaimed; not pinned; no pending
+   - Eligible: `isIdleReclaimable` (`runs/retention.ts`): status `review`, `done`,
+     `failed` or `cancelled` (`waiting` until #2657); a materialized tree; not reclaimed; not pinned; no pending
      `autoResumeAt` or `monitoringWakeAt`. Also not live (`RunManager.isActive`: queued, starting,
      or an open or parked session) and not used by a running process (`worktreesInUse`).
    - Last activity: `lastActivityAt` is the latest of the record's stamps and the event log's mtime
@@ -22,7 +31,7 @@ Customer report: `<project>/.ai/cezar/worktrees` grew to 17 GB on a VPS while th
      work is never reclaimed (#2215).
    - Runs at boot, after terminal transitions (`scheduleRetention`), hourly
      (`RETENTION_SWEEP_MS`), and on "Reclaim now". All go through `enforceWorktreeRetention`
-     (count, then age, then archived).
+     (landed since #2657, then count, then age, then archived).
    - Reclaimed runs keep their diff after reclaim: `/diff`, `/commits` and `/commit/:sha` read
      the kept branch without a checkout, and `/changes` says the tree was reclaimed. Only the PR
      path (the PR route and the `github.draft-pr` gate) restores the tree. It restores onto the

@@ -1,7 +1,8 @@
 import * as React from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 import { useLocation } from 'react-router'
 
-import { useHealth, useProjects, useRunsForProject } from '@/api/queries'
+import { runsForProjectQueryOptions, useHealth, useProjects, useRunsForProject } from '@/api/queries'
 import { taskIdFromPath } from '@/components/task-palette/task-palette'
 
 import { shortcutsBlocked } from './keybindings'
@@ -28,26 +29,29 @@ export const SWITCH_TASK_EVENT = 'cezar:switch-task'
  * paragraph jump is the only thing it displaces), but not in the terminal, where ⌥ sequences
  * are the shell's, and not under a dialog or menu.
  */
-export function useTaskSwitchShortcut(): void {
+export function useTaskSwitchShortcut(onDemand = false): void {
+  const queryClient = useQueryClient()
   const { pathname } = useLocation()
   const navigate = useNavigate()
   const activeProjectId = useActiveProjectId()
-  const projects = useProjects()
+  const projects = useProjects(!onDemand)
   const health = useHealth()
   const bootProjectId = projects.data?.bootProject ?? health.data?.bootProject ?? null
-  const runs = useRunsForProject(activeProjectId, bootProjectId)
-  const state = React.useRef({ pathname, runs: runs.data, navigate })
-  state.current = { pathname, runs: runs.data, navigate }
+  const runs = useRunsForProject(activeProjectId, bootProjectId, undefined, !onDemand)
+  const state = React.useRef({ pathname, runs: runs.data, navigate, activeProjectId, bootProjectId })
+  state.current = { pathname, runs: runs.data, navigate, activeProjectId, bootProjectId }
 
   React.useEffect(() => {
-    // False when there was nowhere to go — the caller decides what that means for its event.
-    const step = (direction: RingDirection, needsYouOnly: boolean): boolean => {
+    const step = async (direction: RingDirection, needsYouOnly: boolean) => {
       const now = state.current
-      const target = stepTaskRing(taskRing(now.runs ?? [], needsYouOnly), taskIdFromPath(now.pathname), direction)
-      if (target === null) return false
+      const rows = onDemand
+        ? await queryClient.fetchQuery(runsForProjectQueryOptions(now.activeProjectId, now.bootProjectId)).catch(() => undefined)
+        : now.runs
+      if (state.current.pathname !== now.pathname || state.current.activeProjectId !== now.activeProjectId || shortcutsBlocked()) return
+      const target = stepTaskRing(taskRing(rows ?? [], needsYouOnly), taskIdFromPath(now.pathname), direction)
+      if (target === null) return
       trackTaskSwitched('arrow')
       now.navigate(`/tasks/${target}`)
-      return true
     }
     const onKeyDown = (event: KeyboardEvent) => {
       const chord = taskSwitchFromEvent(event)
@@ -55,7 +59,7 @@ export function useTaskSwitchShortcut(): void {
       if (event.target instanceof HTMLElement && event.target.closest('.xterm')) return
       if (shortcutsBlocked()) return
       event.preventDefault()
-      step(chord.direction, chord.needsYouOnly)
+      void step(chord.direction, chord.needsYouOnly)
     }
     // From the shell the window was just raised: a dialog on screen is what the user came back
     // to, so it keeps the keyboard and the press does nothing, as for the in-window chord.
@@ -70,11 +74,11 @@ export function useTaskSwitchShortcut(): void {
       window.removeEventListener('keydown', onKeyDown)
       window.removeEventListener(SWITCH_TASK_EVENT, onSwitch)
     }
-  }, [])
+  }, [onDemand, queryClient])
 }
 
 /** The hook as global chrome, mounted beside the palettes in `AppShellContainer`. */
-export function TaskSwitchShortcut(): null {
-  useTaskSwitchShortcut()
+export function TaskSwitchShortcut({ onDemand = false }: { onDemand?: boolean }): null {
+  useTaskSwitchShortcut(onDemand)
   return null
 }

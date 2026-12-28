@@ -26,7 +26,8 @@ import {
   type WorktreesResponse,
 } from '@open-mercato/cezar-contract';
 import { resolveWorktreeIdleDays, resolveWorktreeRetention } from './config.ts';
-import { pruneOrphans, worktreeSizeBytes } from './git-worktree.ts';
+import { folderSizeBytes, pruneOrphans, WORKTREES_DIR } from './git-worktree.ts';
+import { dirSizeForBackground, knownDirSize } from './disk-space.ts';
 import { deleteExpiredArchivedTasks } from './runs/archived-cleanup.ts';
 import {
   enforceWorktreeRetention,
@@ -346,17 +347,19 @@ function offlineBackend(root: string, io: WorktreesCliIo): Backend {
       const activity = storeActivity(store);
       const runs = store.listRuns().filter((r) => r.worktreePath && existsSync(r.worktreePath));
       const inUse = await worktreesInUse(runs, io.holders);
-      const worktrees: WorktreeInfo[] = await Promise.all(runs.map(async (r) => ({
+      // A one-shot process has no warm cache: one `du` of the worktrees folder sizes them all.
+      await dirSizeForBackground(join(root, WORKTREES_DIR), folderSizeBytes);
+      const worktrees: WorktreeInfo[] = runs.map((r) => ({
         runId: r.id,
         title: r.title ?? r.id,
         status: r.status,
         branch: r.branch ?? null,
-        sizeBytes: await worktreeSizeBytes(r.worktreePath!),
+        sizeBytes: knownDirSize(r.worktreePath!) ?? null,
         finishedAt: r.finishedAt ?? null,
         lastActivityAt: activity(r),
         reclaimable: isIdleReclaimable(r) && !isLive(r) && !inUse.has(r.id),
         ...(inUse.has(r.id) ? { inUse: inUse.get(r.id)! } : {}),
-      })));
+      }));
       const totalBytes = worktrees.some((w) => w.sizeBytes === null) ? null : worktrees.reduce((sum, w) => sum + (w.sizeBytes ?? 0), 0);
       return { worktrees, totalBytes, keep, idleDays };
     },

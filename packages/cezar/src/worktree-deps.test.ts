@@ -1,14 +1,15 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createWorktreeWithOutcome, WORKTREES_DIR } from './git-worktree.ts';
 import { slimWorktree } from './runs/worktree-slim.ts';
-import { cloneWorktreeDeps, depsCloneNote, hasCachedDeps, populateDepsCache, sweepStaleDepsStaging, waitForDepsInstalls, type CloneDepsOptions, type DepsInstallFn } from './worktree-deps.ts';
+import { cloneWorktreeDeps, depsCloneNote, hasCachedDeps, populateDepsCache, removeStaleDepsStage, sweepStaleDepsStaging, waitForDepsInstalls, type CloneDepsOptions, type DepsInstallFn } from './worktree-deps.ts';
 
 // Lets a test refuse any rename INTO this path: the rollback putting a parked tree back.
-const fsHooks = vi.hoisted(() => ({ refuseRenameTo: '' }));
+// `syncRmCalls` counts recursive rmSync calls: the server must never block on a tree delete.
+const fsHooks = vi.hoisted(() => ({ refuseRenameTo: '', syncRmCalls: 0 }));
 vi.mock('node:fs', async (original) => {
   const fs = await original<typeof import('node:fs')>();
   return {
@@ -17,12 +18,17 @@ vi.mock('node:fs', async (original) => {
       if (fsHooks.refuseRenameTo && String(to) === fsHooks.refuseRenameTo) throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' });
       fs.renameSync(from, to);
     },
+    rmSync: (path: import('node:fs').PathLike, opts?: import('node:fs').RmOptions) => {
+      if (opts?.recursive) fsHooks.syncRmCalls += 1;
+      fs.rmSync(path, opts);
+    },
   };
 });
 
 const dirs: string[] = [];
 afterEach(async () => {
   fsHooks.refuseRenameTo = '';
+  fsHooks.syncRmCalls = 0;
   await waitForDepsInstalls();
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
@@ -209,7 +215,10 @@ describe('cloneWorktreeDeps — the cache is the only source', { timeout: 30_000
       execFileSync('cp', ['-R', src, dest]);
       if (src.includes('packages/app')) mkdirSync(join(a, 'packages/app/node_modules'));
     };
+    fsHooks.syncRmCalls = 0;
     expect(await cloneWorktreeDeps(a, { ...opts, clone })).toMatchObject({ status: 'skipped' });
+    // The landed root clone was removed (async, awaited) before the parked tree went back in its place.
+    expect(fsHooks.syncRmCalls).toBe(0);
     expect(existsSync(join(a, 'node_modules/.package-lock.json'))).toBe(true);
     expect(existsSync(join(a, 'node_modules/left-pad'))).toBe(false);
   });
@@ -260,10 +269,25 @@ describe('cloneWorktreeDeps — the cache is the only source', { timeout: 30_000
       if (calls === 2) throw new Error('ENOSPC');
       execFileSync('cp', ['-R', src, dest]);
     };
+    fsHooks.syncRmCalls = 0;
     expect(await cloneWorktreeDeps(b, { ...opts, clone: flaky })).toMatchObject({ status: 'skipped', reason: expect.stringMatching(/clone failed/) });
+    expect(fsHooks.syncRmCalls).toBe(0);
     expect(existsSync(join(b, 'node_modules'))).toBe(false);
     expect(existsSync(join(b, 'packages/app/node_modules'))).toBe(false);
     expect(readdirSync(join(cacheDir, '.staging'))).toEqual([]);
+  });
+
+  it('removeStaleDepsStage deletes the stage off the event loop and never rejects', async () => {
+    const stage = join(temp('cez-deps-stage-'), '.cez-deps-x-4194305-0badc0de');
+    mkdirSync(join(stage, 'node_modules/pkg'), { recursive: true });
+    writeFileSync(join(stage, 'node_modules/pkg/index.js'), 'x');
+    fsHooks.syncRmCalls = 0;
+    const pending = removeStaleDepsStage(stage);
+    expect(pending).toBeInstanceOf(Promise);
+    await pending;
+    expect(existsSync(stage)).toBe(false);
+    expect(fsHooks.syncRmCalls).toBe(0);
+    await expect(removeStaleDepsStage(join(stage, 'gone'))).resolves.toBeUndefined();
   });
 
   it('keys on every manifest: a tree whose package.json differs misses', async () => {
@@ -335,6 +359,144 @@ describe('cloneWorktreeDeps — the cache is the only source', { timeout: 30_000
   });
 });
 
+describe('the default clone', { timeout: 30_000 }, () => {
+  type Call = { file: string; args: string[]; timeoutMs: number; destExisted: boolean };
+  const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+  /** A fake `osascript`/`cp`: `direct` says what the directory clonefile does. */
+  function fakeExec(direct: 'ok' | 'fail' | 'partial', opts: { delayMs?: number; failCp?: boolean; live?: { now: number; max: number }; barrier?: () => Promise<void> } = {}) {
+    const calls: Call[] = [];
+    const exec: CloneDepsOptions['exec'] = async (file, args, timeoutMs) => {
+      const [src, dest] = args.slice(-2) as [string, string];
+      calls.push({ file, args, timeoutMs, destExisted: existsSync(dest) });
+      const live = opts.live;
+      if (live) live.max = Math.max(live.max, ++live.now);
+      try {
+        if (opts.barrier) await opts.barrier();
+        if (opts.delayMs) await sleep(opts.delayMs);
+        if (file === 'osascript') {
+          if (direct === 'partial') mkdirSync(join(dest, 'half'), { recursive: true });
+          if (direct !== 'ok') throw new Error('clonefile failed');
+        } else if (opts.failCp) {
+          throw new Error('cp failed');
+        }
+        execFileSync('cp', ['-R', src, dest]);
+      } finally {
+        if (live) live.now -= 1;
+      }
+    };
+    return { exec, calls };
+  }
+  async function populated(platform: NodeJS.Platform) {
+    const s = setup();
+    expect(await populateDepsCache(s.worktree('a'), 'HEAD', { ...s.opts, platform })).toMatchObject({ status: 'populated' });
+    const { clone: _clone, ...rest } = s.opts;
+    return { ...s, base: { ...rest, platform } };
+  }
+
+  it('macOS: one directory clonefile per package dir, no cp', async () => {
+    const { worktree, base } = await populated('darwin');
+    const { exec, calls } = fakeExec('ok');
+    const b = worktree('b');
+    expect(await cloneWorktreeDeps(b, { ...base, exec })).toMatchObject({ status: 'cloned', method: 'clonefile', dirs: ['.', 'packages/app'] });
+    expect(calls.map((c) => c.file)).toEqual(['osascript', 'osascript']);
+    expect(calls[0]!.args.slice(0, 2)).toEqual(['-l', 'JavaScript']);
+    expect(readFileSync(join(b, 'packages/app/node_modules/dep/index.js'), 'utf8')).toBe('clean');
+  });
+
+  it('a failed clonefile falls back to cp -c -R, is remembered for the pass, and the outcome says cp-clone', async () => {
+    const { worktree, base } = await populated('darwin');
+    const { exec, calls } = fakeExec('fail');
+    const b = worktree('b');
+    expect(await cloneWorktreeDeps(b, { ...base, exec })).toMatchObject({ status: 'cloned', method: 'cp-clone' });
+    expect(calls.map((c) => c.file)).toEqual(['osascript', 'cp', 'cp']);
+    expect(calls[1]!.args.slice(0, 2)).toEqual(['-c', '-R']);
+    expect(readFileSync(join(b, 'node_modules/left-pad/index.js'), 'utf8')).toBe('clean');
+  });
+
+  it('removes what a failed clonefile left before cp runs', async () => {
+    const { worktree, base } = await populated('darwin');
+    const { exec, calls } = fakeExec('partial');
+    const b = worktree('b');
+    expect(await cloneWorktreeDeps(b, { ...base, exec })).toMatchObject({ status: 'cloned', method: 'cp-clone' });
+    expect(calls[1]).toMatchObject({ file: 'cp', destExisted: false });
+    expect(existsSync(join(b, 'node_modules/half'))).toBe(false);
+  });
+
+  it('the fallback gets only the time left after the clonefile attempt', async () => {
+    const { worktree, base } = await populated('darwin');
+    const { exec, calls } = fakeExec('fail', { delayMs: 80 });
+    await cloneWorktreeDeps(worktree('b'), { ...base, exec, budgetMs: 5_000 });
+    const [direct, cp] = calls;
+    expect(cp!.timeoutMs).toBeLessThanOrEqual(direct!.timeoutMs - 70);
+  });
+
+  it('macOS clones run one at a time, and a failed one releases the queue', async () => {
+    const { worktree, base } = await populated('darwin');
+    const live = { now: 0, max: 0 };
+    const failing = fakeExec('fail', { delayMs: 20, failCp: true, live });
+    const working = fakeExec('ok', { delayMs: 20, live });
+    const [b, c] = await Promise.all([
+      cloneWorktreeDeps(worktree('b'), { ...base, exec: failing.exec }),
+      cloneWorktreeDeps(worktree('c'), { ...base, exec: working.exec }),
+    ]);
+    expect(b).toMatchObject({ status: 'skipped', reason: expect.stringMatching(/clone failed/) });
+    expect(c).toMatchObject({ status: 'cloned', method: 'clonefile' });
+    expect(live.max).toBe(1);
+  });
+
+  it('time spent queued counts against the budget', async () => {
+    const { worktree, base } = await populated('darwin');
+    const b = worktree('b');
+    const c = worktree('c');
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const slow = fakeExec('ok', { barrier: () => held });
+    const quick = fakeExec('ok');
+    const budgetMs = 150;
+    // Let Git and filesystem work finish without advancing the fake clock between polls.
+    const poll = { interval: 0, timeout: 5_000 };
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    const first = cloneWorktreeDeps(b, { ...base, exec: slow.exec });
+    let queued: Promise<void> | undefined;
+    try {
+      await expect.poll(() => slow.calls.length, poll).toBe(1);
+      let outcome: Awaited<ReturnType<typeof cloneWorktreeDeps>> | undefined;
+      queued = cloneWorktreeDeps(c, { ...base, exec: quick.exec, budgetMs }).then((result) => { outcome = result; });
+      // The second timer confirms the clone is queued behind the held clone.
+      await expect.poll(() => vi.getTimerCount(), poll).toBe(2);
+      await vi.advanceTimersByTimeAsync(budgetMs);
+      await expect.poll(() => outcome, poll).toEqual({ status: 'skipped', reason: 'time budget exhausted' });
+    } finally {
+      release();
+      await Promise.allSettled([first, queued]);
+      vi.useRealTimers();
+    }
+    expect(await first).toMatchObject({ status: 'cloned' });
+    expect(quick.calls).toEqual([]);
+  });
+
+  it('Linux: cp --reflink=always, no osascript, not queued', async () => {
+    const { worktree, base } = await populated('linux');
+    const live = { now: 0, max: 0 };
+    // Opens once two clones are in flight together; a queued second one never arrives, so after
+    // 2 s it opens anyway and `max` stays 1.
+    let arrived = 0;
+    let open!: () => void;
+    const opened = new Promise<void>((resolve) => { open = resolve; setTimeout(resolve, 2_000).unref(); });
+    const barrier = () => { if (++arrived === 2) open(); return opened; };
+    const one = fakeExec('ok', { live, barrier });
+    const two = fakeExec('ok', { live, barrier });
+    const [b, c] = await Promise.all([
+      cloneWorktreeDeps(worktree('b'), { ...base, exec: one.exec }),
+      cloneWorktreeDeps(worktree('c'), { ...base, exec: two.exec }),
+    ]);
+    expect(b).toMatchObject({ status: 'cloned', method: 'reflink' });
+    expect(c).toMatchObject({ status: 'cloned', method: 'reflink' });
+    expect(one.calls.every((call) => call.file === 'cp' && call.args[1] === '--reflink=always')).toBe(true);
+    expect(live.max).toBe(2);
+  });
+});
+
 describe('staging and the sweep', { timeout: 30_000 }, () => {
   it('a clone stages outside the worktree, so a kill mid-clone leaves the tree clean; the sweep removes it', async () => {
     const { cacheDir, parent, worktree, opts } = setup();
@@ -374,6 +536,43 @@ describe('staging and the sweep', { timeout: 30_000 }, () => {
     expect(readdirSync(staging)).toEqual([`clone-${process.pid}-cafebabe`]);
     expect(entries(cacheDir)).toEqual(live);
     expect(await sweepStaleDepsStaging({ cacheDir: join(cacheDir, 'missing') })).toEqual([]);
+  });
+
+  it('walks a tree for legacy temps once per process, unless a live owner still holds one', async () => {
+    const cacheDir = temp('cez-deps-memo-cache-');
+    const parent = temp('cez-deps-memo-trees-');
+    const clean = join(parent, 'clean');
+    const held = join(parent, 'held');
+    mkdirSync(join(clean, 'packages/app'), { recursive: true });
+    mkdirSync(join(held, 'packages/app/node_modules.cez-clone-515151'), { recursive: true });
+    for (const tree of [clean, held]) writeFileSync(join(tree, 'packages/app/package.json'), '{}');
+    let alive = true;
+    const sweep = () => sweepStaleDepsStaging({ cacheDir, worktreesParent: parent, isAlive: () => alive });
+    expect(await sweep()).toEqual([]);
+
+    // A temp appearing later in an already-walked tree is not looked for again (none are created any more).
+    mkdirSync(join(clean, 'packages/app/node_modules.cez-clone-525252'));
+    alive = false;
+    expect(await sweep()).toEqual([join(held, 'packages/app/node_modules.cez-clone-515151')]);
+    expect(existsSync(join(clean, 'packages/app/node_modules.cez-clone-525252'))).toBe(true);
+  });
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('retries a dead temp whose removal failed on the next sweep', async () => {
+    const cacheDir = temp('cez-deps-retry-cache-');
+    const parent = temp('cez-deps-retry-trees-');
+    const app = join(parent, 'stuck/packages/app');
+    const stale = join(app, 'node_modules.cez-clone-535353/dep');
+    mkdirSync(stale, { recursive: true });
+    writeFileSync(join(app, 'package.json'), '{}');
+    writeFileSync(join(stale, 'index.js'), '');
+    const sweep = () => sweepStaleDepsStaging({ cacheDir, worktreesParent: parent, isAlive: () => false });
+    chmodSync(join(app, 'node_modules.cez-clone-535353/dep'), 0o555);
+    try {
+      expect(await sweep()).toEqual([]);
+    } finally {
+      chmodSync(join(app, 'node_modules.cez-clone-535353/dep'), 0o755);
+    }
+    expect(await sweep()).toEqual([join(app, 'node_modules.cez-clone-535353')]);
   });
 });
 

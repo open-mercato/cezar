@@ -33,6 +33,26 @@ must not ask a task to break them.
 
 They also reach every other model call cezar makes, on every agent: task titles and branch names, commit messages, the planner, and subagents. Helpers whose answer cezar parses (titles, commit subjects, plans) apply them to the content only, never to the answer's format. An agent is told to pass them to every subagent or helper agent it starts, such as Claude Code's Task tool. Two calls skip them on purpose: the connection probe and a tool call you approved exactly as written.
 
+## Response style
+
+Settings → Agents → Global instructions → Response style sets how much agents write back to you. **Short**, the default, adds one rule to every task, workflow step, child task and manager: lead with the result, skip narration, and go into detail only when you ask. Error output, failing tests, security warnings and anything you must act on are always kept. **Agent's native** adds nothing, so each agent answers at its own length. Your global instructions and an explicit request in a task, or in a workflow step's own instructions, take precedence over Short. Helpers whose answer cezar parses never get the rule.
+
+## Work style
+
+Settings → Agents → Global instructions → Work style sets how much time and machine agents spend. **Lean**, the default, adds one block to every task, workflow step and child task, so several tasks can share one machine. Managers do not get it: their follow-up duties go beyond the request.
+
+- run only the checks related to the change: test files by path, and a type check scoped to the changed package;
+- never run the whole suite, a whole-repository type check or a test watch mode unless the task asks for it;
+- start a dev server only when browser QA needs it, and run browser QA headless only;
+- stop every process started (dev servers, watchers, browsers) before finishing;
+- do what the request asks and no more.
+
+When a full run is really needed, agents wrap it in `node "$CEZ_BIN" heavy test -- <command>` or `heavy typecheck -- <command>`. It lets one full test run and one full type check per repository run at a time on the machine, across every worktree, and queues the rest. The lock is a file in `~/.cezar/heavy-locks/` holding the runner's pid. A lock whose process is gone is taken over, and a waiter runs anyway after 30 minutes.
+
+**Agent's native** adds nothing. Precedence, highest first: your global instructions, an explicit request in the task or the workflow step, Lean, then the repository's own validation instructions (a contributing guide that asks for the whole suite before every commit gets the related checks instead). Helpers whose answer cezar parses never get the block.
+
+> **Good to know**: The Run tests check of `implement-and-verify` and `implement-review-pr` follows the same rule. It runs the command the agent recorded in `$CEZ_TEST_COMMAND_FILE`. When nothing was recorded and `npm test` is one vitest or jest command, it runs the tests related to the task's diff (`npm test -- --changed <diff base>` for vitest, `--changedSince` for jest). It runs the whole suite, queued behind `cez heavy`, when no test relates to the diff (it says "0 tests ran" first) or the project has no such mapping, and plain `npm test` when the cezar entrypoint cannot load. To run the whole suite every time, save your own copy of the workflow with `command: npm test`.
+
 ## Check steps
 
 A workflow check step runs a shell command, which cannot read instructions. Before a check runs, cezar asks the cheap naming model whether the command conflicts with your global instructions. The model gets the command and the files the task changed, and answers with the command to run. For example, with "run only checks relevant to the change", `npm test` can become `npm test -- src/cart/total.test.ts`. Only vitest, jest and pytest checks are adjusted, run directly or through an npm script whose body is a single such command without `passWithNoTests` (in either spelling). Other runners (go, cargo, mocha, rspec, `node --test`) run as written, because a source path given to them runs no tests and still passes. The model may only append `--` and existing test files the runner collects (`*.test.*`/`*.spec.*` for vitest and jest, `test_*.py`/`*_test.py` for pytest), or folders that hold them. Together they must cover every changed file: a source file is covered by a passed folder holding it, or when every test named after it runs. Such a test sits beside it, in a `__tests__`, `test` or `tests` folder inside its folder, under the same sub-folder of a test folder next to its folder, or in a test folder next to `src` or `lib`. cezar refuses any other answer, such as a flag (`--help`, `--passWithNoTests`), a wildcard, a source file, a subset that leaves a changed file untested, `||`, `exit` or a different program. When the command changes, the check's output starts with a line naming both commands and the reason, so the fixer and you see it. Otherwise the step shows a note saying why the check runs as written.

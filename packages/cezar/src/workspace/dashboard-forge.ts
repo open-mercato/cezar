@@ -176,7 +176,7 @@ export async function getDashboardGithub(
         const remote = info.remote ? parseRemote(info.remote) : null;
         // Gate on the same host allowlist every other forge call site uses (resolveForge):
         // a remote that merely parses (e.g. a GitLab or self-hosted host) is not GitHub.
-        const driver = remote ? resolveForge(info) : null;
+        const driver = remote ? resolveForge(info, false, project.root) : null;
         if (!remote || !driver?.recentCreated) {
           detachRoot(project.root);
           unresolved.set(project.id, 'No GitHub remote');

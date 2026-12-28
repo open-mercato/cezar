@@ -62,7 +62,7 @@ const defaultPost: PushPost = async (url, { headers, body }) => {
   const response = await fetch(url, {
     method: 'POST',
     headers: { 'content-type': 'application/json', ...headers },
-    body,
+    body: new Uint8Array(body),
     signal: AbortSignal.timeout(PUSH_TIMEOUT_MS),
   });
   await response.body?.cancel().catch(() => undefined);

@@ -111,3 +111,16 @@ export function fiveHourUsedPercent(provider: string, accountId: string, now = D
   if (!newest || now - newest.observedAt > FRESH_READING_MS || (newest.resetsAt !== null && newest.resetsAt <= now)) return undefined;
   return newest.usedPercent ?? undefined;
 }
+
+/** A currently blocking usage window observed for `(provider, accountId)`, if any. */
+export function blockingUsageWindow(provider: string, accountId: string, now = Date.now()): UsageWindow | undefined {
+  let latest: UsageWindow | undefined;
+  for (const snapshot of read(join(cezarHomeDir(), 'usage-windows.json'))) {
+    if (snapshot.binding.provider !== provider || snapshot.binding.accountId !== accountId) continue;
+    for (const window of snapshot.windows) {
+      if (!isUsageWindowBlocking(window, now)) continue;
+      if (!latest || (window.resetsAt ?? 0) > (latest.resetsAt ?? 0)) latest = window;
+    }
+  }
+  return latest;
+}

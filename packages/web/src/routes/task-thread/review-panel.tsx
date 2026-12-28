@@ -30,7 +30,7 @@ import { useRunGitStep } from '../task-git/run-git-step'
 import { finishTitle } from './run-actions'
 import { useContinuationProvider } from './continuation-provider'
 import { useDeliverPrompt } from './deliver-prompt'
-import { MESSAGE_TEXT_MAX, messageWithReview, type DiffComments } from './diff-comments'
+import { MESSAGE_TEXT_MAX, messageWithReview, tooLongMessage, type DiffComments } from './diff-comments'
 import { useDraft } from './thread-draft'
 import { useFinishRun } from './use-finish-run'
 import { writeClipboard } from '@/lib/clipboard'
@@ -117,7 +117,7 @@ function ReviewActions({ run, diffComments }: { run: ApiRun; diffComments?: Diff
         // Checked against the cap with the prefix it actually goes out with.
         const message = `Review feedback:\n${messageWithReview(text, held)}`
         if (message.length > MESSAGE_TEXT_MAX) {
-          throw new Error('Too long with the diff comments attached — shorten the notes or remove some comments.')
+          throw new Error(tooLongMessage(held, 'notes'))
         }
         return deliverPrompt(message, [])
       }

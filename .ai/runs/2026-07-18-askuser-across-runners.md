@@ -1,6 +1,6 @@
 # Execution plan — AskUser across claude/codex/opencode (FR #473)
 
-Source doc: `.ai/specs/2026-07-18-askuser-across-runners.md`
+Source doc: `.ai/specs/implemented/2026-07-18-askuser-across-runners.md`
 Tracking issue: #473
 Branch: `feat/issue-473-askuser-support`
 Base: `main`

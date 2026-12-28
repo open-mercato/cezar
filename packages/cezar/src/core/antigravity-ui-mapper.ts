@@ -155,7 +155,11 @@ function subagentOutput(info: Record<string, unknown>): string {
     .join('\n');
 }
 
-export function mapAntigravityMessage(raw: unknown, previous: AntigravityUiState): AntigravityMapping {
+/** agy's own wording when its stdin stream is cancelled — what a stop or an ended input produces (43f61766). */
+const STREAM_CANCELLED_RE = /^\s*(?:antigravity: )?stream input cancell?ed\b[^\n]*context cancell?ed\W*$/i;
+
+/** `cezarStopped`: cezar interrupted, ended or closed the session, so agy's stream cancellation is its echo. */
+export function mapAntigravityMessage(raw: unknown, previous: AntigravityUiState, opts: { cezarStopped?: boolean } = {}): AntigravityMapping {
   const events: UiEvent[] = [];
   const agentEvents: AgentEvent[] = [];
   const frame = record(raw);
@@ -264,7 +268,10 @@ export function mapAntigravityMessage(raw: unknown, previous: AntigravityUiState
   if (kind === 'result') {
     const status = string(payload.status);
     // A turn stopped on request reports `error: "interrupted"`; that is a cancel, not a failure.
-    const interruptedError = status === 'ERROR' && /^\s*(interrupted|cancell?ed)\W*$/i.test(string(payload.error));
+    const interruptedError =
+      status === 'ERROR' &&
+      (/^\s*(interrupted|cancell?ed)\W*$/i.test(string(payload.error)) ||
+        (opts.cezarStopped === true && STREAM_CANCELLED_RE.test(string(payload.error))));
     const stopReason = interruptedError ? 'cancelled' : stopReasonOf(status);
     for (const item of items.values()) {
       if (item.kind === 'tool') {

@@ -260,6 +260,23 @@ describe('taskPrUrl', () => {
     })
     expect(taskPrUrl(r)).toBe('https://github.com/o/r/pull/900')
   })
+
+  const numberOnly = {
+    markerRefs: { pr: 12320 },
+    prRefs: [{ number: 12320, origin: 'marker', at: '2026-01-01T00:00:00.000Z' }],
+  } as const
+
+  it('builds a number-only PR link from the project repo, and none without one (#2772)', () => {
+    const r = run(numberOnly as never)
+    expect(taskPrUrl(r, 'https://github.com/o/r')).toBe('https://github.com/o/r/pull/12320')
+    expect(taskPrUrl(r)).toBeUndefined()
+  })
+
+  it('builds no link for a number a candidate places in another repository (#2772)', () => {
+    const r = run({ ...numberOnly, referencedPrCandidates: ['https://github.com/other/repo/pull/12320'] } as never)
+    expect(taskPrUrl(r, 'https://github.com/o/r')).toBeUndefined()
+    expect(taskReferences(r, 'https://github.com/o/r')).toEqual([{ kind: 'PR', number: 12320 }])
+  })
 })
 
 describe('taskReferences', () => {
@@ -276,6 +293,16 @@ describe('taskReferences', () => {
         reference.number === 10 ? 'closed' : reference.number === 11 ? 'merged' : 'completed',
       ),
     ).toEqual([refs[1], refs[2], refs[0]])
+  })
+
+  it('a task that opened a second PR after its first merged leads with the newer one and keeps both', () => {
+    const refs = taskReferences(run({
+      prRefs: [
+        { number: 7, url: `${REPO}/pull/7`, origin: 'created', at: '2026-01-01T00:00:00.000Z' },
+        { number: 9, url: `${REPO}/pull/9`, origin: 'created', at: '2026-01-02T00:00:00.000Z' },
+      ],
+    } as never))
+    expect(refs.map((reference) => reference.number)).toEqual([9, 7])
   })
 
   it('keeps same-number PRs from different repositories distinct', () => {

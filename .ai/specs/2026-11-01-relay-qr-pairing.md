@@ -4,7 +4,7 @@ Refs `.ai/specs/2026-10-31-mobile-apps-manager-first.md` (the parent spec), PR #
 
 Stacked on PR #1879. The spec itself builds nothing; the stack above it (#1895, #1900, #1906, #1883, #1901) implements it.
 
-Status: draft. **The wire contract now lives in [`RELAY_PROTOCOL.md`](../../RELAY_PROTOCOL.md)**, which
+Status: partially implemented. **The wire contract now lives in [`RELAY_PROTOCOL.md`](../../RELAY_PROTOCOL.md)**, which
 wins over this file. Any change to it is a separate commit and a line in the [changelog](#changelog).
 
 ## TLDR

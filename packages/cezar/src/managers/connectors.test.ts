@@ -7,6 +7,7 @@ import {
   connectorCallFence,
   connectorInfos,
   connectorPromptSection,
+  claudeAiRecentlyAbsent,
   observeConnectors,
   parseConnectorTool,
   type ObservedConnectors,
@@ -50,6 +51,31 @@ describe('observeConnectors', () => {
         { key: 'orphan', name: 'orphan', status: 'connected', tools: ['ping'] },
       ],
     });
+  });
+
+  it('keeps claude.ai connectors as pending when an init came before their list loaded', () => {
+    const state = observeConnectors({ servers: [{ name: 'e2e', status: 'connected' }], tools: ['mcp__e2e__call'] }, observed, 'later');
+    expect(state.servers.map((server) => [server.key, server.status])).toEqual([['e2e', 'connected'], [CALENDAR, 'pending'], ['claude_ai_Gmail', 'pending']]);
+    expect(state.servers[1]).toEqual({ key: CALENDAR, name: 'claude.ai Google Calendar', status: 'pending', tools: calendarTools });
+  });
+
+  it('a settled report naming no claude.ai connector clears the pending ones and records the absence', () => {
+    const state = observeConnectors({ servers: [{ name: 'e2e', status: 'connected' }], tools: ['mcp__e2e__call'] }, observed, 'later', true);
+    expect(state).toEqual({ observedAt: 'later', claudeAiAbsentAt: 'later', servers: [{ key: 'e2e', name: 'e2e', status: 'connected', tools: ['call'] }] });
+    expect(observeConnectors({ servers: [], tools: [] }, state, 'after').claudeAiAbsentAt).toBe('later');
+    expect(observeConnectors({ servers: [{ name: 'claude.ai Gmail', status: 'connected' }], tools: [] }, state, 'after').claudeAiAbsentAt).toBeUndefined();
+  });
+
+  it('a confirmed absence holds for six hours', () => {
+    const state = { observedAt: 'x', servers: [], claudeAiAbsentAt: '2030-01-01T00:00:00.000Z' };
+    expect(claudeAiRecentlyAbsent(state, Date.parse('2030-01-01T05:59:00.000Z'))).toBe(true);
+    expect(claudeAiRecentlyAbsent(state, Date.parse('2030-01-01T06:00:00.000Z'))).toBe(false);
+    expect(claudeAiRecentlyAbsent(undefined, 0)).toBe(false);
+  });
+
+  it('drops a claude.ai connector the loaded list no longer names', () => {
+    const state = observeConnectors({ servers: [{ name: 'claude.ai Gmail', status: 'connected' }], tools: [] }, observed, 'later');
+    expect(state.servers.map((server) => server.key)).toEqual(['claude_ai_Gmail']);
   });
 
   it('keeps the last known tools of a server that is reconnecting', () => {

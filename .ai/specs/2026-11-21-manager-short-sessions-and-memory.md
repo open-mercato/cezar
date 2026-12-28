@@ -1,9 +1,9 @@
 # Manager plan usage: short sessions, cezar-owned memory, work in tasks
 
-Status: **approved 2026-11-21: all three steps, in order; session rule 55-min idle / 100k.** Step 1 = #2384 (cost fix) + #2385 (connectors, per-turn stats); step 2 = memory, short sessions and `cez-manager history` (implemented as specified; watches and jobs always start fresh); step 3 = output and boilerplate trims, popover.
+Status: **approved 2026-11-21: all three steps, in order; session rule 55-min idle / 100k.** Step 1 = #2384 (cost fix) + #2385 (connectors, per-turn stats); step 2 = memory, short sessions and `cez-manager history` (**partially implemented**: `history --compact`, the "older than the last turn" rule and the preamble's "open PRs the manager is tracking" section are not built, and memory is also sent on a resumed session; watches and jobs always start fresh); step 3 = output and boilerplate trims, popover.
 Report with charts: task Assets → `manager-plan-usage-report.html`.
-Builds on: `2026-10-31-managers.md`, `2026-11-12-manager-connectors.md`,
-`2026-11-20-manager-plan-usage-popover.md` (PR #2363).
+Builds on: `implemented/2026-10-31-managers.md`, `2026-11-12-manager-connectors.md`,
+`implemented/2026-11-20-manager-plan-usage-popover.md` (PR #2363).
 
 ## Owner direction (2026-11-21)
 
@@ -163,6 +163,13 @@ the history into every call.
   re-runs per new session and merges by key.
 
 ### 2.2 Short sessions by default
+
+> **2026-12-11:** goal threads (added after this spec) resumed their transcript with no rule at all,
+> and their follow-up turns started at ~196k tokens of context on average. They now follow the same
+> rule, with the resume meta kept in the goal's `session.json`. A resumed goal turn also drops the
+> goal guidance it already saw and replaces an unchanged goal context with one line; linked tasks
+> past the newest twenty are counted, not listed (done checklist items past the twenty most recently
+> finished already are, #2784).
 
 * **The rule.** A manager turn resumes its session only when all three hold:
   * the last request was **under 55 minutes ago**, so the cache is still warm (it lasts 1 hour);

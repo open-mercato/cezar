@@ -149,6 +149,7 @@ dl.id dt{color:var(--soft-foreground)}dl.id dd{margin:0}
 <body>
 <div class="wrap">
 <h1>Connect an agent account with an API key</h1>
+<p class="small muted"><b>Status:</b> implemented in #2642 (2026-12-03); verification rule for custom endpoints changed by #2647 (see the check table). <code>BACKWARD_COMPATIBILITY.md</code> § 2 (agent accounts) describes the routes as built.</p>
 <p class="lead">A second way to sign an agent account in, beside the plan's browser login: paste an <b>endpoint URL</b> and an <b>API key</b>. cezar checks them, keeps the key encrypted, and creates a new account with its own settings, exactly like a new browser login does. The endpoint must speak the agent’s API: the vendor's own API, a company proxy, or a gateway such as Requesty. No gateway is named in the UI. Everything below is clickable; the bars switch theme, device, variant and state.</p>
 <div class="grad-rule"></div>
 
@@ -196,7 +197,7 @@ dl.id dt{color:var(--soft-foreground)}dl.id dd{margin:0}
 <tr><th>Step</th><th>Claude Code</th><th>Codex</th></tr>
 <tr><td>1 · URL</td><td colspan="2"><code>https://</code> required (plain <code>http://</code> only for loopback). Trailing slashes trimmed; for Codex a missing <code>/v1</code> is not guessed — whatever the user typed is the base. Bad shape → <i>Invalid URL</i>, nothing sent.</td></tr>
 <tr><td>2 · List models</td><td><code>GET {base}/v1/models</code> with <code>anthropic-version</code>, first as Bearer, then as <code>x-api-key</code></td><td><code>GET {base}/models</code> with Bearer</td></tr>
-<tr><td>2xx with a model list</td><td colspan="2">Valid. The ids are saved with the account and feed the model picker. No tokens spent.</td></tr>
+<tr><td>2xx with a model list</td><td colspan="2">Valid for the provider's own API (<code>api.anthropic.com</code>, <code>api.openai.com</code>): the ids are saved with the account and feed the model picker. No tokens spent. <b>As built (#2647):</b> any other endpoint always needs a model id and the user's explicit consent to one short billable request, because a gateway's models list can be public or check only the key's format.</td></tr>
 <tr><td>401 / 403</td><td colspan="2"><i>Invalid key</i>: "The endpoint didn't accept that key."</td></tr>
 <tr><td>402</td><td colspan="2"><i>No credit</i>: the key works but has no balance. "Save anyway" keeps the account and the picker skips it until a later check passes.</td></tr>
 <tr><td>404 / 405 / 501 (no models list)</td><td colspan="2"><i>No models list</i>: a model id field appears; cezar sends one short billable request using that model. Claude uses <code>POST /v1/messages</code> with <code>max_tokens: 1</code>. Codex uses <code>POST /responses</code> with <code>max_output_tokens: 16</code>. The endpoint sets the price.</td></tr>
@@ -341,7 +342,7 @@ function renderMdl(){
    <span class="soft xs">Order is the failover order. An API-key account with no credit or a rejected key is skipped, like an account at its limit.</span></div>`;
   document.getElementById('mdl-stage').innerHTML=settingsShell(m,'Manager')+`<div class="tiny-cards" style="max-width:380px;grid-template-columns:1fr">
   <div class="tiny"><h4>Model ids</h4><p class="small muted" style="margin:0">The picker offers what the endpoint's models list returned (refreshed by "Check again") and accepts any typed id, in whatever form the endpoint uses (<code>provider/model</code>, bare names, routing aliases). With no list, it is a plain text field with the id used for the check prefilled.</p></div>
-  <div class="tiny"><h4>Billing, calmly</h4><p class="small muted" style="margin:0">One grey "pay per token" pill wherever the account is picked and one line in its Settings row. No cost warnings, no modals.</p></div></div>`;
+  <div class="tiny"><h4>Billing, calmly</h4><p class="small muted" style="margin:0">One grey "pay per token" pill wherever the account is picked and one line in its Settings row. No cost warnings, no modals. (As built, a custom endpoint's check asks once to allow one short billable request, #2647.)</p></div></div>`;
 }
 
 function syncSegs(){document.querySelectorAll('.seg[data-ctl]').forEach(seg=>{const k=seg.dataset.ctl;seg.querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',String(S[k]===b.dataset.v)))})}

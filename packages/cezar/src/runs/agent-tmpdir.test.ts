@@ -12,7 +12,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   AgentTempDirError,
@@ -341,6 +341,40 @@ describe('reaping the per-run temp directories (#785)', () => {
     sweepAgentTmpDirs(dataDir, []);
     expect(existsSync(join(dataDir, 'runs.json'))).toBe(true);
     expect(existsSync(join(dataDir, 'runs', 'a.ndjson'))).toBe(true);
+  });
+
+  // #1702: the recursive delete used to be a synchronous rimraf on the main thread; on a slow
+  // volume an agent temp dir full of browser-profile files froze the cockpit for minutes. The
+  // path must be free the moment the reap returns, and the delete must finish in the background.
+  it('frees the run path at once and deletes the tree in the background', async () => {
+    const dir = agentTmpEnv(dataDir, 'run-bg', {}).TMPDIR as string;
+    const root = dirname(dir);
+    mkdirSync(join(dir, 'profile', 'Default'), { recursive: true });
+    writeFileSync(join(dir, 'profile', 'Default', 'Cookies'), 'x', 'utf8');
+    removeAgentTmpDir(dataDir, 'run-bg');
+    expect(existsSync(dir)).toBe(false);
+    // Nothing was deleted on the calling tick: the tree was only detached.
+    expect(readdirSync(root).filter((n) => n.startsWith('.trash-run-bg-'))).toHaveLength(1);
+    // A Continue re-creates the directory while the old tree is still being deleted.
+    const again = agentTmpEnv(dataDir, 'run-bg', {}).TMPDIR as string;
+    expect(again).toBe(dir);
+    writeFileSync(join(again, 'fresh.txt'), 'x', 'utf8');
+    await vi.waitFor(() => {
+      expect(readdirSync(root)).toEqual(['run-bg']);
+    });
+    expect(existsSync(join(again, 'fresh.txt'))).toBe(true);
+  });
+
+  it('finishes trash an interrupted background delete left behind', async () => {
+    const root = dirname(agentTmpEnv(dataDir, 'live', {}).TMPDIR as string);
+    const trash = join(root, '.trash-run-old-1-1');
+    mkdirSync(join(trash, 'nested'), { recursive: true });
+    writeFileSync(join(trash, 'nested', 'f'), 'x', 'utf8');
+    expect(sweepAgentTmpDirs(dataDir, ['live'])).toEqual([]);
+    await vi.waitFor(() => {
+      expect(existsSync(trash)).toBe(false);
+    });
+    expect(existsSync(agentTmpDir(dataDir, 'live'))).toBe(true);
   });
 
   it('is a no-op before any run has minted a directory', () => {

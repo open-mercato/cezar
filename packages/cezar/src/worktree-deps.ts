@@ -12,14 +12,14 @@
 // only to a tree that would install exactly the same thing itself. Root and workspace lifecycle
 // scripts are stripped before the install (they are repository code that could write anything into
 // the shared tree); dependencies' own install scripts run, as the lockfile's integrity hashes pin
-// them. Clones only — APFS clonefile (`cp -c`) or `cp --reflink=always` — never hardlinks or
+// them. Clones only — APFS clonefile(2) (`cp -c` as fallback) or `cp --reflink=always` — never hardlinks or
 // symlinks, which would share writable inodes with the cache. Every clone and install lands in
 // `<cache>/.staging/` and is renamed into place only when complete; a killed process leaves its
 // staging there (never in a worktree), swept by `sweepStaleDepsStaging`. Best-effort: any miss or
 // failure leaves the worktree a plain checkout and the agent installs as before.
 import { execFile } from './core/process-launch.ts';
 import { createHash, randomBytes } from 'node:crypto';
-import { lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { promisify } from 'node:util';
@@ -64,7 +64,7 @@ const STAGING = '.staging';
 const LEGACY_CLONE_TEMP = /^node_modules\.cez-clone-(\d+)$/;
 
 export type DepsCloneOutcome =
-  | { status: 'cloned'; source: string; dirs: string[]; method: 'clonefile' | 'reflink'; ms: number }
+  | { status: 'cloned'; source: string; dirs: string[]; method: CloneMethod; ms: number }
   | { status: 'skipped'; reason: string; installing?: boolean };
 
 export type DepsCachePopulateOutcome =
@@ -82,6 +82,8 @@ export interface CloneDepsOptions {
   probe?: (path: string) => DiskSpace | undefined;
   /** Test seam: the copy-on-write clone of one directory. */
   clone?: (src: string, dest: string, timeoutMs: number) => Promise<void>;
+  /** Test seam: the processes the default clone runs (`osascript`, `cp`). */
+  exec?: CloneExecFn;
   /** Defaults to `<cezar home>/cache/node-modules`. */
   cacheDir?: string;
   /** Test seam for the cache key (the Node major is part of it). */
@@ -131,9 +133,9 @@ export function isStaleDepsStage(name: string, isAlive: (pid: number) => boolean
   return !!match && !isAlive(Number(match[1]));
 }
 
-/** Remove such a stage. Never throws. */
-export function removeStaleDepsStage(path: string): void {
-  try { rmSync(path, { recursive: true, force: true }); } catch { /* retried on the next pass */ }
+/** Remove such a stage off the event loop (a node_modules clone is huge). Never rejects. */
+export async function removeStaleDepsStage(path: string): Promise<void> {
+  await rm(path, { recursive: true, force: true }).catch(() => undefined); // retried on the next pass
 }
 
 function alive(pid: number): boolean {
@@ -320,26 +322,99 @@ async function nodeModulesIgnored(worktree: string, rels: string[]): Promise<boo
   }
 }
 
-function cloneCommand(platform: NodeJS.Platform): { method: 'clonefile' | 'reflink'; args: (src: string, dest: string) => string[] } | undefined {
+/** `clonefile`: one clonefile(2) per directory; `cp-clone`: macOS `cp -c -R`, file by file (the
+ *  fallback); `reflink`: Linux `cp --reflink=always`. */
+export type CloneMethod = 'clonefile' | 'cp-clone' | 'reflink';
+
+function cloneCommand(platform: NodeJS.Platform): { method: CloneMethod; args: (src: string, dest: string) => string[] } | undefined {
   // macOS `cp -c` clones every file with clonefile(2) and fails (rather than copying) off APFS.
-  if (platform === 'darwin') return { method: 'clonefile', args: (src, dest) => ['-c', '-R', src, dest] };
+  if (platform === 'darwin') return { method: 'cp-clone', args: (src, dest) => ['-c', '-R', src, dest] };
   // `--reflink=always` fails on a filesystem without reflinks (ext4) instead of a full copy.
   if (platform === 'linux') return { method: 'reflink', args: (src, dest) => ['-a', '--reflink=always', src, dest] };
   return undefined;
 }
 
-type CloneFn = (src: string, dest: string, timeoutMs: number) => Promise<void>;
+/** Clone one directory before the absolute `deadline`; resolves to the method it used. */
+type CloneFn = (src: string, dest: string, deadline: number) => Promise<CloneMethod>;
+/** Test seam for the default clone's processes (`osascript`, `cp`). */
+export type CloneExecFn = (file: string, args: string[], timeoutMs: number) => Promise<void>;
 
-function cloneFn(opts: CloneDepsOptions): { clone: CloneFn; method: 'clonefile' | 'reflink' } | undefined {
-  const tool = cloneCommand(opts.platform ?? process.platform);
+const BUDGET_EXHAUSTED = 'time budget exhausted';
+
+function remaining(deadline: number): number {
+  const left = deadline - Date.now();
+  if (left <= 0) throw new Error(BUDGET_EXHAUSTED);
+  return left;
+}
+
+const defaultExec: CloneExecFn = async (file, args, timeoutMs) => {
+  await execFileAsync(file, args, { timeout: timeoutMs, killSignal: 'SIGKILL' });
+};
+
+/** The clone for one pass (`cloneWorktreeDeps` call): a failed directory clonefile is remembered
+ *  for the rest of the pass, so a non-APFS volume runs one `osascript`, not one per package. */
+function cloneFn(opts: CloneDepsOptions): { clone: CloneFn; method: CloneMethod } | undefined {
+  const platform = opts.platform ?? process.platform;
+  const tool = cloneCommand(platform);
   if (!tool) return undefined;
-  if (opts.clone) return { clone: opts.clone, method: tool.method };
-  return {
-    method: tool.method,
-    clone: async (src, dest, timeoutMs) => {
-      await execFileAsync('cp', tool.args(src, dest), { timeout: timeoutMs, killSignal: 'SIGKILL' });
-    },
+  if (opts.clone) {
+    const seam = opts.clone;
+    const method = platform === 'darwin' ? 'clonefile' : tool.method;
+    return { method, clone: async (src, dest, deadline) => { await seam(src, dest, remaining(deadline)); return method; } };
+  }
+  const exec = opts.exec ?? defaultExec;
+  const cp = async (src: string, dest: string, deadline: number): Promise<CloneMethod> => {
+    await exec('cp', tool.args(src, dest), remaining(deadline));
+    return tool.method;
   };
+  if (platform !== 'darwin') return { method: tool.method, clone: cp };
+  let directFailed = false;
+  return {
+    method: 'clonefile',
+    clone: (src, dest, deadline) => oneCloneAtATime(deadline, async () => {
+      // Re-checked here: the time spent queued counts against the pass's budget.
+      if (!directFailed) {
+        try {
+          // The timeout is a bound on osascript, not on the clone: SIGKILL cannot interrupt a
+          // clonefile(2) in progress, and the process dies only once that syscall returns.
+          await exec('osascript', ['-l', 'JavaScript', '-e', CLONE_DIR_JXA, src, dest], remaining(deadline));
+          if (isDir(dest)) return 'clonefile';
+        } catch (error) {
+          if (error instanceof Error && error.message === BUDGET_EXHAUSTED) throw error;
+        }
+        directFailed = true;
+      }
+      await rm(dest, { recursive: true, force: true }); // whatever a failed or killed clone left
+      return cp(src, dest, deadline);
+    }),
+  };
+}
+
+/** One clonefile(2) of the whole directory, through JXA (osascript ships with macOS; Node has no
+ *  binding). `cp -c -R` clones file by file: 32 s of system CPU for a 132k-entry pnpm tree, 2 s this way.
+ *  A directory clonefile is not atomic (a kill can leave part of the tree), which is why every clone
+ *  lands in cache-side staging and is renamed into the worktree only once complete. */
+const CLONE_DIR_JXA = `function run(argv) {
+  ObjC.bindFunction('clonefile', ['int', ['char *', 'char *', 'unsigned int']]);
+  if ($.clonefile(argv[0], argv[1], 1) !== 0) throw new Error('clonefile failed');
+}`;
+
+/** macOS clones are kernel-heavy and every entry they create is an fsevent: tasks launched together
+ *  queue here instead of running three at once. Bounded: a queued clone gives up at its own pass's
+ *  deadline. Linux reflinks are not queued (nothing measured there calls for it). */
+let cloneQueue: Promise<unknown> = Promise.resolve();
+function oneCloneAtATime<T>(deadline: number, job: () => Promise<T>): Promise<T> {
+  let started = false;
+  const next = cloneQueue.then(() => { started = true; return job(); });
+  cloneQueue = next.catch(() => undefined);
+  // Only while queued: a job that started is bounded by its own timeouts and must not be abandoned
+  // mid-clone. One given up here still takes its turn and throws at `remaining` before spawning.
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => { if (!started) reject(new Error(BUDGET_EXHAUSTED)); }, Math.max(0, deadline - Date.now()));
+    timer.unref?.();
+  });
+  return Promise.race([next, expired]).finally(() => clearTimeout(timer));
 }
 
 /** Clone `<tree>/<rel>/node_modules` for every rel into cache-side staging, then rename them all in.
@@ -347,20 +422,22 @@ function cloneFn(opts: CloneDepsOptions): { clone: CloneFn; method: 'clonefile' 
  *  workspace siblings' deps. A `replace` rel's incomplete `node_modules` is removed first. */
 async function cloneDirsInto(
   worktree: string, tree: string, rels: string[], replace: Set<string>, clone: CloneFn, cacheDir: string, deadline: number,
-): Promise<{ cloned: string[] } | { failed: string }> {
+): Promise<{ cloned: string[]; method: CloneMethod | undefined } | { failed: string }> {
   const staged: Array<{ rel: string; temp: string }> = [];
   const landed: string[] = [];
   // Replaced incomplete trees wait in staging (same volume as the clones) until every rename landed.
   const parked: Array<{ dest: string; aside: string }> = [];
   let current = '';
+  let method: CloneMethod | undefined;
   try {
     for (const rel of rels) {
       current = rel;
-      const left = deadline - Date.now();
-      if (left <= 0) throw new Error('time budget exhausted');
+      remaining(deadline);
       const temp = stagingPath(cacheDir, 'clone');
       staged.push({ rel, temp });
-      await clone(join(tree, rel, 'node_modules'), temp, left);
+      const used = await clone(join(tree, rel, 'node_modules'), temp, deadline);
+      // One fallback in the pass names the pass: the slow path must show in the note.
+      if (method === undefined || used !== 'clonefile') method = used;
     }
     for (const { rel, temp } of staged) {
       current = rel;
@@ -375,16 +452,17 @@ async function cloneDirsInto(
       landed.push(rel);
     }
     for (const { aside } of parked) await rm(aside, { recursive: true, force: true });
-    return { cloned: landed.map((rel) => rel || '.') };
+    return { cloned: landed.map((rel) => rel || '.'), method };
   } catch (error) {
-    for (const rel of landed) rmSync(join(worktree, rel, 'node_modules'), { recursive: true, force: true });
-    for (const { temp } of staged) rmSync(temp, { recursive: true, force: true });
+    // Awaited: the parked copies are renamed back onto these same paths below.
+    for (const rel of landed) await rm(join(worktree, rel, 'node_modules'), { recursive: true, force: true }).catch(() => undefined);
+    for (const { temp } of staged) await rm(temp, { recursive: true, force: true }).catch(() => undefined);
     // A failed pass leaves the tree as it found it, partial trees included (PR #2657 re-review nit).
     // A copy that cannot go back is not deleted here, but it sits in staging, which the next sweep
     // clears (`sweepStaleDepsStaging`): say so rather than promise it is kept. It is regenerable.
     const stranded: string[] = [];
     for (const { dest, aside } of parked) { try { renameSync(aside, dest); } catch { stranded.push(aside); } }
-    const failed = error instanceof Error && error.message === 'time budget exhausted' ? '' : join(current, 'node_modules');
+    const failed = error instanceof Error && error.message === BUDGET_EXHAUSTED ? '' : join(current, 'node_modules');
     const note = `previous node_modules could not be put back; reinstall to restore it (left in cezar's staging at ${stranded.join(', ')} until the next sweep deletes it)`;
     if (stranded.length) process.stderr.write(`cezar: ${worktree}: ${note}\n`);
     return { failed: stranded.length ? `${failed || 'clone'} (${note})` : failed };
@@ -431,9 +509,9 @@ export async function cloneWorktreeDeps(worktree: string, opts: CloneDepsOptions
     if (space && diskLevel(space) !== 'ok') return { status: 'skipped', reason: 'low disk space' };
     if (!(await nodeModulesIgnored(worktree, rels))) return { status: 'skipped', reason: 'node_modules is not gitignored' };
     const result = await cloneDirsInto(worktree, tree, rels, replace, tool.clone, cacheDir, deadline);
-    if ('failed' in result) return { status: 'skipped', reason: result.failed ? `clone failed for ${result.failed}` : 'time budget exhausted' };
+    if ('failed' in result) return { status: 'skipped', reason: result.failed ? `clone failed for ${result.failed}` : BUDGET_EXHAUSTED };
     touchEntry(entry);
-    return { status: 'cloned', source: entry, dirs: result.cloned, method: tool.method, ms: Date.now() - started };
+    return { status: 'cloned', source: entry, dirs: result.cloned, method: result.method ?? tool.method, ms: Date.now() - started };
   } catch (error) {
     return { status: 'skipped', reason: error instanceof Error ? error.message : String(error) };
   }
@@ -655,6 +733,9 @@ export interface SweepDepsStagingOptions {
   nowMs?: number;
 }
 
+/** Trees already walked for legacy `node_modules.cez-clone-<pid>` temps with none left behind. */
+const legacyTempsSwept = new Set<string>();
+
 /**
  * Remove what a killed clone or install left: `<cache>/.staging/*` whose owner is dead (or that is
  * older than any live operation runs), entries of an older cache version (including those filled
@@ -665,9 +746,8 @@ export async function sweepStaleDepsStaging(opts: SweepDepsStagingOptions = {}):
   const removed: string[] = [];
   const isAlive = opts.isAlive ?? alive;
   const now = opts.nowMs ?? Date.now();
-  const drop = async (path: string) => {
-    await rm(path, { recursive: true, force: true }).then(() => removed.push(path), () => undefined);
-  };
+  const drop = (path: string): Promise<boolean> =>
+    rm(path, { recursive: true, force: true }).then(() => { removed.push(path); return true; }, () => false);
   const cacheDir = opts.cacheDir ?? depsCacheDir();
   const list = (dir: string): string[] => { try { return readdirSync(dir); } catch { return []; } };
   for (const name of list(join(cacheDir, STAGING))) {
@@ -684,14 +764,20 @@ export async function sweepStaleDepsStaging(opts: SweepDepsStagingOptions = {}):
   if (opts.worktreesParent) {
     for (const tree of list(opts.worktreesParent)) {
       const root = join(opts.worktreesParent, tree);
-      if (!isDir(root)) continue;
+      // Legacy temps are no longer created, so a tree needs this synchronous walk once per process,
+      // not on every sweep (every run end walked every package dir of every worktree, #perf).
+      if (legacyTempsSwept.has(root) || !isDir(root)) continue;
       const dirs = walkPackageDirs(root, () => true);
+      let pending = false;
       for (const rel of dirs) {
         for (const name of list(join(root, rel))) {
           const pid = Number(LEGACY_CLONE_TEMP.exec(name)?.[1]);
-          if (pid && pid !== process.pid && !isAlive(pid)) await drop(join(root, rel, name));
+          if (!pid) continue;
+          // A live owner's temp, or a dead one whose removal failed, needs another sweep.
+          if (pid === process.pid || isAlive(pid) || !(await drop(join(root, rel, name)))) pending = true;
         }
       }
+      if (!pending) legacyTempsSwept.add(root);
     }
   }
   return removed;

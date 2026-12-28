@@ -11,7 +11,7 @@ import { Link } from '@/lib/project-router'
 
 import { createRun, putUiState } from '@/api/client'
 import { queryKeys, useHealth, useUiState } from '@/api/queries'
-import type { GithubItem, Skill, WorkflowDef } from '@open-mercato/cezar-api-client'
+import type { ForgeKind, GithubItem, Skill, WorkflowDef } from '@open-mercato/cezar-api-client'
 import { EnginePills, engineRunBody, useResolvedEngine, type EnginePick } from '@/components/engine-pills'
 import { WorkflowPicker, SkillsPicker } from '@/components/agent-task-pickers'
 import { Button } from '@/components/ui/button'
@@ -19,6 +19,7 @@ import { IconTooltip } from '@/components/ui/icon-tooltip'
 import { Textarea } from '@/components/ui/textarea'
 import { toast } from '@/components/ui/toaster'
 import { PromptTemplateMenu } from '@/components/prompt-template-menu'
+import { itemKindShort, itemRef } from '@/lib/forge-item'
 import { githubRunBody, githubTaskRef } from '@/lib/github-task'
 import {
   autoApplyText,
@@ -58,6 +59,7 @@ import { trackMessageSent } from '@/lib/telemetry'
  */
 export function HandToAgent({
   item,
+  forgeKind,
   workflows,
   skills,
   workflow,
@@ -70,6 +72,7 @@ export function HandToAgent({
   onQueued,
 }: {
   item: GithubItem
+  forgeKind?: ForgeKind | null
   workflows: readonly WorkflowDef[]
   skills: readonly Skill[]
   workflow: string | null
@@ -85,7 +88,7 @@ export function HandToAgent({
 }) {
   const queryClient = useQueryClient()
   const uiState = useUiState()
-  const kindLabel = item.kind === 'pr' ? 'PR' : 'issue'
+  const kindLabel = itemKindShort(item, forgeKind)
   // A skill deleted since it was toggled must not reach the server (legacy rule).
   const validSkills = selectedSkills.filter((name) => skills.some((skill) => skill.name === name))
   // The box is PRE-FILLED with the item's reference (#524) rather than starting empty: what you
@@ -98,7 +101,7 @@ export function HandToAgent({
   // that replaces it — github.tsx), and the component is keyed by `item.url`, not by title — so a
   // title that differs between the two payloads would otherwise leave `prompt !== base`, which
   // reads as "user-owned": the pre-fill would be persisted as a draft and auto-apply would stop.
-  const [base] = useState(() => githubTaskRef(item))
+  const [base] = useState(() => githubTaskRef(item, forgeKind))
   // The route remounts this component per item (key={item.url}); the DRAFT — not plain component
   // state (#408) — restores whatever was typed for THIS item, so switching away and back (or a
   // page refresh) never loses it. No draft stored → the pre-fill.
@@ -167,7 +170,7 @@ export function HandToAgent({
   const start = useMutation({
     mutationFn: async () => {
       if (!resolved.canRun) return null
-      return createRun(githubRunBody(item, workflow, validSkills, prompt, engineRunBody(resolved)))
+      return createRun(githubRunBody(item, workflow, validSkills, prompt, engineRunBody(resolved), forgeKind))
     },
     onSuccess: (created) => {
       if (created === null) return
@@ -180,7 +183,7 @@ export function HandToAgent({
       // confirms itself as a toast, the way every other cockpit action does. Unconditional, not
       // mobile-only: a second confirmation costs nothing on desktop, and a viewport-conditional
       // toast is one more thing to get wrong.
-      toast(`Added to the queue — ${kindLabel} #${item.number}`)
+      toast(`Added to the queue — ${kindLabel} ${itemRef(item, forgeKind)}`)
       // Frequency sort (#408): every hand-off skill counts, mirroring the /new composer.
       // Only bump once the CURRENT map is actually known (`uiState.data` present). The PUT
       // merge is shallow (`uiStateSchema` passthrough, src/server/server.ts), so the client
@@ -290,7 +293,7 @@ export function HandToAgent({
         value={prompt}
         onChange={(event) => setPrompt(event.target.value)}
         onKeyDown={submitShortcut}
-        placeholder={`Instructions for the agent… (#${item.number} and its link are always sent)`}
+        placeholder={`Instructions for the agent… (${itemRef(item, forgeKind)} and its link are always sent)`}
         className="mt-3 min-h-20 text-ui"
       />
 

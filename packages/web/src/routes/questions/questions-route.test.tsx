@@ -701,6 +701,97 @@ describe('references on the Questions page (#2306)', () => {
     expect(chipsIn(group)).toHaveLength(0)
     expect(group.textContent).toContain('Merge alpha/12?')
   })
+
+  it('paints a task card’s explicit markers as chips, open and closed', async () => {
+    const relay = { header: '466 POST', question: 'Post the drafts from [[task:alpha/run1]] on [[pr:alpha/466]]?', options: [{ label: 'Comment only (recommended)' }, { label: 'Don’t post' }] }
+    data.open = [taskItem('ask_2', '466 POST', { questions: [relay] })]
+    data.closed = [taskItem('ask_3', '466 POST', { questions: [relay], closed: { reason: 'answered', at: new Date().toISOString(), answer: '466 POST: Comment only on [[pr:alpha/466]]' } })]
+    renderPage()
+    const group = await screen.findByRole('group', { name: '466 POST' })
+    await waitFor(() => expect(chipsIn(group)).toHaveLength(1))
+    expect(group.querySelector('[data-slot="task-marker-link"]')).toBeTruthy()
+    expect(group.textContent).not.toContain('[[')
+    fireEvent.click(await screen.findByRole('button', { name: /Closed · 1/ }))
+    const row = document.querySelector('[data-slot="question-closed"]')!
+    await waitFor(() => expect(chipsIn(row)).toHaveLength(2))
+    expect(row.textContent).not.toContain('[[')
+  })
+})
+
+describe('a publishing question on the Questions page', () => {
+  const reviewPreview = {
+    kind: 'review' as const, summary: 'Two bugs.', body: 'Details inline.',
+    prUrl: 'https://github.com/fixture-owner/review-fixture/pull/466', report: 'alpha/run1',
+    items: [{ file: 'a.ts', line: 1, body: 'Bug one.' }, { file: 'b.ts', line: 2, body: 'Bug two.' }],
+  }
+  const posted = {
+    status: 'posted' as const, action: 'approve' as const, prNumber: 466, commentCount: 0, includesBody: false,
+    attemptId: '4c51df71-3ec9-4bb3-8151-de693518763e', startedAt: '2026-12-03T10:01:07.000Z',
+    prUrl: reviewPreview.prUrl, headSha: 'a'.repeat(40), liveHead: true as const,
+  }
+
+  it('posts an empty Approve from a task card in place, not through chat', async () => {
+    data.open = [taskItem('ask_p', 'POST', { preview: reviewPreview,
+      linked: { key: 'm:manager-fixture:review', source: { kind: 'manager', managerId: 'manager-fixture', name: 'Fixture manager' } },
+    })]
+    renderPage()
+    const group = await screen.findByRole('group', { name: 'POST' })
+    const preview = group.querySelector('[data-slot="ask-preview"]')!
+    expect(preview.textContent).toContain('Two bugs.')
+    expect(within(preview as HTMLElement).getByRole('link', { name: /PR diff/ }).getAttribute('href')).toBe(`${reviewPreview.prUrl}/files`)
+    fireEvent.click(within(group).getByRole('button', { name: 'Select none' }))
+    fireEvent.click(within(group).getByRole('radio', { name: 'Approve' }))
+    vi.mocked(fetch).mockImplementation(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(typeof input === 'string' || input instanceof URL ? input : input.url, 'http://localhost')
+      if (url.pathname.includes('/review-receipts/')) {
+        posts.push({ path: url.pathname, body: init?.body ? JSON.parse(init.body as string) : undefined })
+        return Response.json({ publication: { answer: (JSON.parse(init!.body as string) as { answer: string }).answer, receipt: posted, preview: reviewPreview } })
+      }
+      if (url.pathname === '/api/v1/workspace/questions') return Response.json(respond())
+      if (url.pathname.endsWith('/managers')) return Response.json({ managers: managerList })
+      return Response.json({})
+    })
+    fireEvent.click(within(group).getByRole('button', { name: 'Approve, no comments' }))
+    await waitFor(() => expect(posts).toHaveLength(1))
+    expect(posts[0]!.path).toBe('/api/v1/p/alpha/runs/run1/review-receipts/ask_p')
+    expect(posts[0]!.body).toMatchObject({
+      operation: 'submit',
+      answer: 'POST: Post selected\nPost items: none · skip: 1, 2 · state: approve · body: skip',
+      preview: reviewPreview,
+    })
+    expect(within(group).queryByRole('link', { name: 'manager chat' })).toBeNull()
+  })
+
+  it('posts an empty Approve from a standalone manager card in place', async () => {
+    data.open = [managerItem('review', 'POST', { preview: { ...reviewPreview, report: undefined } })]
+    renderPage()
+    const group = await screen.findByRole('group', { name: 'POST' })
+    fireEvent.click(within(group).getByRole('button', { name: 'Select none' }))
+    fireEvent.click(within(group).getByRole('radio', { name: 'Approve' }))
+    vi.mocked(fetch).mockImplementation(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(typeof input === 'string' || input instanceof URL ? input : input.url, 'http://localhost')
+      if (url.pathname.includes('/review-receipts/')) {
+        posts.push({ path: url.pathname, body: init?.body ? JSON.parse(init.body as string) : undefined })
+        return Response.json({
+          message: {
+            kind: 'assistant', id: 'review', seq: 1, at: ago(HOUR), turn: 'chat', text: '', streaming: false, commands: [],
+            reviewPublishReceipt: posted,
+          },
+        })
+      }
+      if (url.pathname === '/api/v1/workspace/questions') return Response.json(respond())
+      if (url.pathname.endsWith('/managers')) return Response.json({ managers: managerList })
+      return Response.json({})
+    })
+    fireEvent.click(within(group).getByRole('button', { name: 'Approve, no comments' }))
+    await waitFor(() => expect(posts).toHaveLength(1))
+    expect(posts[0]!.path).toBe('/api/v1/workspace/managers/global/review-receipts/review')
+    expect(posts[0]!.body).toMatchObject({
+      operation: 'submit',
+      preview: { kind: 'review', prUrl: reviewPreview.prUrl, body: 'Details inline.' },
+    })
+    expect(posts[0]!.body).not.toHaveProperty('preview.report')
+  })
 })
 
 describe('multi-line questions on the Questions page (#2477)', () => {
