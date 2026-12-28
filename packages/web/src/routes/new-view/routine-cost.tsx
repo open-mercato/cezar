@@ -3,7 +3,7 @@ import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { Link, useLocation } from 'react-router'
 
 import { goalQueryKeys } from '@/api/goals'
-import { cancelProjectRun } from '@/api/client'
+import { ApiError, cancelProjectRun } from '@/api/client'
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Textarea } from '@/components/ui/textarea'
@@ -948,7 +948,12 @@ function QueuedConverterActions({ projectId, automationId, analysing, onChanged 
   const startNow = useMutation({
     mutationFn: () => startConverterNow(projectId, automationId),
     onSuccess: () => onChanged?.(),
-    onError: (err) => toast(err instanceof Error ? err.message : 'Could not start the converter', { tone: 'danger' }),
+    // 409: it left the queue under the click (started or stopped) — refresh, don't report a crash.
+    onError: (err) => {
+      const raced = err instanceof ApiError && err.status === 409
+      if (raced) onChanged?.()
+      toast(err instanceof Error ? err.message : 'Could not start the converter', { tone: 'danger', ...(raced ? { expected: true } : {}) })
+    },
   })
   const stop = useMutation({
     mutationFn: () => cancelProjectRun(analysing.projectId, analysing.runId),

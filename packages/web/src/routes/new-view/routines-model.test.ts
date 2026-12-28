@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it } from 'vitest'
 
 import {
+  answeredPause,
+  answeredPauseText,
   ASK_EVERY,
   achievedLine,
   askEvery,
@@ -157,9 +159,50 @@ describe('attention', () => {
     expect(attentionOf(routine, [], NOW)).toMatchObject({ tone: 'bad', short: 'Running for 7 hours', fix: { action: 'open-task' } })
   })
 
+  it('leaves a run with its manager alone and asks the user only when a card waits on them, never calling it running', () => {
+    const dest = { label: 'task', to: '/p/p1/tasks/r1' }
+    const withManager = automation('a', { runs: [run('waiting', 7, { dest, waitingOn: 'manager' })] })
+    expect(attentionOf(withManager, [], NOW)).toBeNull()
+    expect(hasLiveRun(withManager)).toBe(false)
+    expect(runNowView({ k: 'idle' }, hasLiveRun(withManager))).toEqual({ label: 'Run now', disabled: false })
+    const asked = automation('a', { runs: [run('waiting', 7, { dest, waitingOn: 'you' })] })
+    expect(attentionOf(asked, [], NOW)).toMatchObject({ tone: 'ask', short: 'Needs you', fix: { label: 'Open its task', action: 'open-task' } })
+  })
+
   it('offers a rerun when the last finished run failed', () => {
-    const routine = automation('a', { runs: [run('queued', 0), run('failed', 1, { why: 'boom' })] })
+    const routine = automation('a', { runs: [run('failed', 1, { why: 'boom' })] })
     expect(attentionOf(routine, [], NOW)).toMatchObject({ tone: 'bad', text: 'boom', fix: { action: 'run-now' } })
+  })
+
+  it.each(['queued', 'running'] as const)('drops the failure once a newer run is %s', (state) => {
+    const routine = automation('a', { runs: [run(state, 0), run('failed', 1, { why: 'boom' })] })
+    expect(attentionOf(routine, [], NOW)).toBeNull()
+  })
+
+  describe('a script-change pause', () => {
+    const why = 'Paused: ~scripts/sample/gate.mts changed since this automation was enabled. Review the new script and enable it again.'
+    const paused = run('failed', 1, { why })
+
+    it('is over once the routine is on again (the script was approved)', () => {
+      expect(attentionOf(automation('a', { on: true, runs: [paused] }), [], NOW)).toBeNull()
+    })
+
+    it('stays in the run history', () => {
+      const routine = automation('a', { on: true, runs: [run('running', 0), paused] })
+      expect(runLog(routine.runs, false).map((entry) => entry.kind === 'run' ? entry.run.id : null)).toContain(paused.id)
+    })
+
+    it('is answered once the routine is on or a newer run followed, not while it holds', () => {
+      expect(answeredPause(automation('a', { on: true, runs: [paused] }), paused)).toBe(true)
+      expect(answeredPause(automation('a', { on: false, runs: [run('done', 0), paused] }), paused)).toBe(true)
+      expect(answeredPause(automation('a', { on: false, runs: [paused] }), paused)).toBe(false)
+      expect(answeredPause(automation('a', { on: true, runs: [run('failed', 0, { why: 'boom' })] }), run('failed', 0, { why: 'boom' }))).toBe(false)
+      expect(answeredPauseText(paused)).toBe('Paused: script changed · approved, resumed')
+    })
+
+    it('leaves any other failure flagged', () => {
+      expect(attentionOf(automation('a', { runs: [run('failed', 0, { why: 'boom' }), paused] }), [], NOW)).toMatchObject({ text: 'boom' })
+    })
   })
 
   it('warns when more than 35% of a week was cancelled', () => {
@@ -194,6 +237,13 @@ describe('row actions', () => {
   it('has no rerun for a routine that cannot run now or is already running', () => {
     expect(rowActions(job('j', 'hi', { runs: [run('done', 1)] }), false)).toBeNull()
     expect(rowActions(automation('a', { runs: [run('running', 0), run('failed', 1)] }), false)).toMatchObject({ failed: true, rerun: false })
+  })
+
+  it('treats an answered script-change pause as settled, not failed', () => {
+    const why = 'Paused: ~scripts/sample/gate.mts changed since this automation was enabled. Review the new script and enable it again.'
+    expect(rowActions(automation('a', { on: true, runs: [run('failed', 1, { why })] }), false)).toEqual({ failed: false, rerun: true })
+    expect(rowActions(automation('a', { on: true, runs: [run('failed', 1, { why })] }), true)).toBeNull()
+    expect(rowActions(automation('a', { on: false, runs: [run('failed', 1, { why })] }), false)).toMatchObject({ failed: true })
   })
 
   it('has nothing before the first finished run or while it waits for a yes', () => {

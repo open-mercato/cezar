@@ -298,7 +298,7 @@ describe('createTaskQuestionProvider', () => {
       contexts, listProjects: async () => registry,
       reconcileColdReview: async (target) => {
         if (target.id === 'broken') throw new Error('gh failed');
-        return new Map([[coldAskKey(runId, asked), { state: 'merged' as const }]]);
+        return new Map([[coldAskKey(runId, asked), { prEnded: { state: 'merged' as const } }]]);
       },
     });
     disposers.push(() => p.dispose());

@@ -21,7 +21,7 @@ import { join, resolve } from 'node:path';
 import { serve, type ServerType } from '@hono/node-server';
 import { chromium, type Locator, type Page } from 'playwright-core';
 import { build, preview as servePreview } from 'vite';
-import type { ManagerMessage } from '@open-mercato/cezar-contract';
+import type { Goal, Manager, ManagerMessage } from '@open-mercato/cezar-contract';
 import { RunStore } from '../packages/cezar/src/runs/store.ts';
 import type { RunManager } from '../packages/cezar/src/workflows/run.ts';
 import { createReviewPublishTask, ReviewForgeHttpError } from '../packages/cezar/src/server/forge/review-publish-task.ts';
@@ -42,40 +42,51 @@ const sizes: Size[] = (process.env.WALK_SIZES?.split(',') ?? ['1440x900', '390x8
   return { width: width!, height: height! };
 });
 
-const fixture = JSON.parse(readFileSync(new URL('../packages/cezar/src/server/fixtures/review-publish-real-cards.json', import.meta.url), 'utf8')) as {
-  manager: { id: string } & Record<string, unknown>;
-  goals: Array<{ id: string; taskRefs: unknown[] } & Record<string, unknown>>;
-  reviewGoal: ManagerMessage[];
-  openapiGoal: ManagerMessage[];
-  run: { id: string; asks: unknown[] } & Record<string, unknown>;
+const managerId = 'walk-fixture';
+const GOAL = 'widget-reviews';
+const OWNER = 'fixture-widgets';
+const FIXTURE_AT = '2026-12-04T14:00:00.000Z';
+const taskPageRun = '00000000-0000-4000-8000-000000000001';
+const manager: Manager = {
+  id: managerId, name: 'Widget workspace', instructions: '', avatar: 0, projects: [OWNER],
+  cronMinutes: 0, jobs: [], followUp: false, createdAt: FIXTURE_AT, updatedAt: FIXTURE_AT,
 };
-const managerId = fixture.manager.id;
-const GOAL = 'openapi-pr-reviews';
-const OWNER = 'shopware';
+const goal: Goal = {
+  id: GOAL, managerId, title: 'Review widgets', kind: 'ongoing', status: 'active',
+  taskRefs: [], routineRefs: [], createdAt: FIXTURE_AT, updatedAt: FIXTURE_AT,
+};
 const dir = mkdtempSync(join(tmpdir(), 'cez-walk-'));
 const host = '127.0.0.1';
-const HEAD = 'dd3d755bef1fac35b470ffe7acf5f7a3d5312015';
+const HEAD = 'd'.repeat(40);
 const MOVED = 'e'.repeat(40);
 const MERGE_HEAD = 'a'.repeat(40);
 
 /* ---------------------------------------------------------------- synthetic cards */
 
-const template = fixture.reviewGoal.find((row) => row.id.startsWith('026b8ee3')) as Assistant;
-const plainTemplate = fixture.openapiGoal.find((row) => row.id.startsWith('9b3f8a1c')) as Assistant;
-const ITEMS = template.ask!.preview!.items!.map((item) => item.id!);
-const draftFiles = [...new Set([...fixture.reviewGoal, ...fixture.openapiGoal].flatMap((message) =>
-  message.kind === 'assistant' ? message.ask?.preview?.items ?? [] : []).flatMap((item) => (item.file ? [item.file] : [])))];
+const ITEMS = ['timer', 'label', 'reset', 'batch', 'cache'];
+const draftFiles = ITEMS.map((item) => `src/${item}.ts`);
+const items = ITEMS.map((id, index) => ({ id, file: `src/${id}.ts`, line: 12 + index, side: 'RIGHT' as const, body: `Add a test for the ${id} setting.` }));
+const template = {
+  id: 'fixture-review', seq: 1, at: FIXTURE_AT, kind: 'assistant', turn: 'chat', streaming: false, commands: [],
+  text: 'The widget review is ready.',
+  ask: {
+    questions: [{ header: 'Publish', question: 'Post the review?', options: [{ label: 'Post' }, { label: 'Don’t post' }] }],
+    preview: {
+      kind: 'review', body: 'Please cover these widget settings before merging.',
+      recommendation: { state: 'request-changes', reason: 'Five settings need tests.' }, items,
+    },
+  },
+} satisfies Assistant;
+const plainTemplate = { ...template, ask: { ...template.ask, preview: { items } } } satisfies Assistant;
 const CONTEXT_PATCH = `@@ -1,600 +1,600 @@\n${' line\n'.repeat(600)}`;
 let clock = Date.parse('2026-12-04T15:00:00.000Z');
 const at = () => new Date((clock += 60_000)).toISOString();
 let seq = 100;
 
 function reviewCard(id: string, pr: number, extra: { ask?: Record<string, unknown>; preview?: Record<string, unknown>; text?: string } = {}): Assistant {
-  const { askAnswer: _a, reviewPublishReceipt: _r, reviewPublishAdvanced: _v, ...rest } = template as Assistant & Record<string, unknown>;
-  void _a; void _r; void _v;
-  const ask = template.ask!;
+  const ask = template.ask;
   return {
-    ...rest, id, seq: seq++, at: at(), sourceTasks: [],
+    ...template, id, seq: seq++, at: at(), sourceTasks: [],
     text: extra.text ?? `The review of [[pr:${OWNER}/${pr}]] is ready. Pick what to post.`,
     ask: {
       ...ask, id: `pr-${pr}-post`, about: [{ pr }],
@@ -142,7 +153,7 @@ function resetFakes(prs: Record<number, PrState> = {}) {
 }
 
 const request = async (_host: string, method: 'GET' | 'POST', path: string, body?: Record<string, unknown>) => {
-  const pr = /^repos\/shopware\/shopware\/pulls\/(\d+)(\/.*)?$/.exec(path);
+  const pr = new RegExp(`^repos/${OWNER}/${OWNER}/pulls/(\\d+)(/.*)?$`).exec(path);
   if (!pr) throw new Error(`Unexpected forge ${method} ${path}`);
   const number = Number(pr[1]);
   const rest = pr[2] ?? '';
@@ -204,7 +215,7 @@ const fail = (text) => { process.stderr.write(text + '\\n'); process.exit(1); };
 const numberOf = (value) => Number(String(value).split('/').pop());
 const jsonFields = () => (args[args.indexOf('--json') + 1] || '').split(',');
 const pr = (n) => prs[n] || { state: 'OPEN', head: ${JSON.stringify(HEAD)} };
-const url = (n) => 'https://github.com/shopware/shopware/pull/' + n;
+const url = (n) => 'https://github.com/${OWNER}/${OWNER}/pull/' + n;
 if (args[0] === 'pr' && args[1] === 'view') {
   const n = numberOf(args[2]); const p = pr(n); const fields = jsonFields();
   if (fields.includes('mergeCommit')) out({ number: n, url: url(n), state: p.state, headRefOid: p.head, mergeCommit: p.state === 'MERGED' ? { oid: 'c'.repeat(40) } : null });
@@ -269,7 +280,7 @@ execFileSync('git', ['-c', 'user.name=walk', '-c', 'user.email=walk@example.inva
 const view = process.env.WALK_VIEW === 'classic' ? 'classic' : 'new';
 writeFileSync(join(home, 'config.json'), JSON.stringify({ projects: [{ id: OWNER, root, name: OWNER }], ui: { view } }));
 writeFileSync(join(home, 'ui-state.json'), JSON.stringify({ view }));
-writeFileSync(join(home, 'managers.json'), JSON.stringify({ managers: [fixture.manager] }));
+writeFileSync(join(home, 'managers.json'), JSON.stringify({ managers: [manager] }));
 
 type Seed = { goalChat: ManagerMessage[]; managerChat: ManagerMessage[]; prRuns: number[] };
 const ndjson = (rows: readonly ManagerMessage[]) => rows.map((row) => JSON.stringify(row)).join('\n') + (rows.length ? '\n' : '');
@@ -280,13 +291,9 @@ let seeded: Seed = { goalChat: [], managerChat: [], prRuns: [] };
 
 function writeSeed(seed: Seed) {
   seeded = seed;
-  const goals = fixture.goals.map((goal) => goal.id === GOAL
-    ? { ...goal, taskRefs: seed.prRuns.map((pr) => ({ projectId: OWNER, runId: runIdOf(pr), linkedAt: '2026-12-04T14:00:00.000Z' })) }
-    : goal);
-  writeFileSync(join(home, 'managers', managerId, 'goals.json'), JSON.stringify({ version: 1, goals }));
-  for (const goal of fixture.goals) mkdirSync(join(home, 'managers', managerId, 'goals', goal.id), { recursive: true });
+  const taskRefs = seed.prRuns.map((pr) => ({ projectId: OWNER, runId: runIdOf(pr), linkedAt: FIXTURE_AT }));
+  writeFileSync(join(home, 'managers', managerId, 'goals.json'), JSON.stringify({ version: 1, goals: [{ ...goal, taskRefs }] }));
   writeFileSync(join(home, 'managers', managerId, 'goals', GOAL, 'chat.ndjson'), ndjson(seed.goalChat));
-  writeFileSync(join(home, 'managers', managerId, 'goals', fixture.goals[0]!.id, 'chat.ndjson'), '');
   writeFileSync(join(home, 'managers', managerId, 'chat.ndjson'), ndjson(seed.managerChat));
 }
 
@@ -316,10 +323,9 @@ let threadLines = 0;
 async function startServer() {
   rmSync(join(root, '.ai/cezar/runs.json'), { force: true });
   const store = RunStore.open(join(root, '.ai/cezar'));
-  const { asks, ...run } = fixture.run;
-  const reviewRun = store.createRun({ ...run, steps: [] } as Parameters<RunStore['createRun']>[0]);
-  store.updateRun(reviewRun.id, { ...run, status: 'waiting' } as Parameters<RunStore['updateRun']>[1]);
-  for (const ask of asks as Parameters<RunStore['recordTaskAsk']>[1][]) store.recordTaskAsk(reviewRun.id, ask);
+  const reviewRun = store.createRun({ id: taskPageRun, title: 'Review widget settings', task: 'Review the widget settings.', workflow: 'review-pr', steps: [] });
+  store.updateRun(reviewRun.id, { status: 'waiting' });
+  store.recordTaskAsk(reviewRun.id, { cardId: 'draft', requestId: 'ask', askedAt: FIXTURE_AT, ...template.ask });
   for (let line = 1; line <= threadLines; line++) store.appendEvent(reviewRun.id, { type: 'text', stepId: 'task', text: `Synthetic progress note ${line}: checked one more schema file.` });
   // Every card's PR has its task: a fix task (merges) or the review task that drafted the card.
   for (const pr of new Set([...seeded.prRuns, ...cardPrs(seeded)])) {
@@ -500,9 +506,19 @@ function placeCard(surface: Surface, card: ManagerMessage, extra: ManagerMessage
     : { goalChat: [], managerChat: [card, ...extra], prRuns: [] };
 }
 
-/** "Next question →" on the receipt moves on, and the next open question is what is shown. */
+async function reviewActions(walk: Walk, card: Locator): Promise<Locator> {
+  const more = card.getByRole('button', { name: 'More actions' });
+  if (!await more.isVisible()) return card;
+  await walk.click(more, 'More actions');
+  return walk.page.getByRole('dialog', { name: 'More review actions' });
+}
+
+/** Advance from the goal's action dock or the workspace's inline receipt. */
 async function nextQuestion(walk: Walk, cardId: string, nextId: string) {
-  await walk.click(receiptOf(walk, cardId).getByRole('button', { name: /Next question/ }), 'Next question → on the receipt');
+  const advance = walk.surface === 'goal'
+    ? walk.page.locator(`[data-slot="goal-reply"][data-decision="${cardId}"]`).getByRole('button', { name: /^(Next →|Back to chat)$/ })
+    : receiptOf(walk, cardId).getByRole('button', { name: /Next question/ });
+  await walk.click(advance, 'advance from the receipt');
   if (walk.surface === 'goal') {
     await walk.need(walk.page.locator(`[data-slot="goal-reply"][data-decision="${nextId}"]`), 'the next question in the reply line');
   } else {
@@ -534,7 +550,16 @@ const keep = (card: Locator, item: string) => card.locator(`[data-slot="ask-prev
 type Flow = { name: string; title: string; surfaces?: Surface[]; run: (walk: Walk, pr: number) => Promise<void> };
 let prCounter = 5000;
 
-async function postReview(walk: Walk, pr: number, setup: (card: Locator) => Promise<void>, label: RegExp, want: { event: string; comments: number; body: boolean }, receipt: RegExp) {
+/** What a post button or a receipt says: the goal's review box splits it over lines, a chat card says it in one. */
+type Said = { box: RegExp; chat: RegExp };
+const saidOn = (walk: Walk, said: Said) => walk.surface === 'goal' ? said.box : said.chat;
+
+/** Everything unticked: the goal box has one All tick, a chat card has Select none. */
+async function selectNone(walk: Walk, card: Locator) {
+  await walk.click(walk.surface === 'goal' ? card.getByRole('checkbox', { name: 'Select all' }) : card.getByRole('button', { name: 'Select none' }), 'Select none');
+}
+
+async function postReview(walk: Walk, pr: number, setup: (card: Locator) => Promise<void>, label: Said, want: { event: string; comments: number; body: boolean }, receipt: Said) {
   const id = `card-${pr}`;
   const next = `next-${pr}`;
   writeSeed(placeCard(walk.surface, reviewCard(id, pr), [nextCard(next)]));
@@ -545,10 +570,10 @@ async function postReview(walk: Walk, pr: number, setup: (card: Locator) => Prom
   await walk.noOverflow('card');
   await setup(card);
   const post = card.locator('[data-slot="ask-post-selected"]');
-  await walk.text(post, label, 'the post button label');
+  await walk.text(post, saidOn(walk, label), 'the post button label');
   await walk.shot('choices made');
   await walk.click(post, 'the post button');
-  await walk.text(receiptOf(walk, id), receipt, 'the receipt');
+  await walk.text(receiptOf(walk, id), saidOn(walk, receipt), 'the receipt');
   await walk.shot('receipt');
   expectReview(pr, want);
   await nextQuestion(walk, id, next);
@@ -565,7 +590,7 @@ const flows: Flow[] = [
       } finally {
         threadLines = 0;
       }
-      await walk.page.goto(`${front.origin}/p/${OWNER}/tasks/${fixture.run.id}`, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+      await walk.page.goto(`${front.origin}/p/${OWNER}/tasks/${taskPageRun}`, { waitUntil: 'domcontentloaded', timeout: 30_000 });
       await walk.page.waitForLoadState('networkidle', { timeout: 8_000 }).catch(() => undefined);
       await walk.shot('task page');
       await walk.sweep(walk.page.locator('[data-slot="thread-row"]').last(), 'the last thread row');
@@ -575,7 +600,7 @@ const flows: Flow[] = [
     name: 'post-comment-all', title: 'Post selected as Comment, every item and the summary',
     run: (walk, pr) => postReview(walk, pr, async (card) => {
       await walk.click(card.getByRole('radio', { name: 'Comment' }), 'Comment review state');
-    }, /^Comment with summary and 5 comments/, { event: 'COMMENT', comments: 5, body: true }, /Posted ✓ Commented on PR \d+ · summary \+ 5 comments/),
+    }, { box: /^Comment summary \+ 5 comments$/, chat: /^Comment with summary and 5 comments/ }, { event: 'COMMENT', comments: 5, body: true }, { box: /Posted ✓ Commented on PR \d+ summary \+ 5 comments/i, chat: /Posted ✓ Commented on PR \d+ · summary \+ 5 comments/ }),
   },
   {
     name: 'post-approve-subset', title: 'Approve with a subset of the comments',
@@ -583,29 +608,29 @@ const flows: Flow[] = [
       await walk.click(card.getByRole('radio', { name: 'Approve' }), 'Approve review state');
       await walk.click(keep(card, ITEMS[1]!), `Post checkbox of ${ITEMS[1]}`);
       await walk.click(keep(card, ITEMS[3]!), `Post checkbox of ${ITEMS[3]}`);
-    }, /^Approve with summary and 3 comments/, { event: 'APPROVE', comments: 3, body: true }, /Posted ✓ Approved on PR \d+ · summary \+ 3 comments/),
+    }, { box: /^Approve summary \+ 3 comments$/, chat: /^Approve with summary and 3 comments/ }, { event: 'APPROVE', comments: 3, body: true }, { box: /Posted ✓ Approved on PR \d+ summary \+ 3 comments/i, chat: /Posted ✓ Approved on PR \d+ · summary \+ 3 comments/ }),
   },
   {
     name: 'post-request-changes-body-skip', title: 'Request changes, every comment, summary skipped',
     run: (walk, pr) => postReview(walk, pr, async (card) => {
       await walk.click(card.getByRole('radio', { name: 'Request changes' }), 'Request changes review state');
       await walk.click(card.getByRole('checkbox', { name: 'Post review summary' }), 'the summary checkbox');
-    }, /^Request changes with 5 comments/, { event: 'REQUEST_CHANGES', comments: 5, body: false }, /Posted ✓ Requested changes on PR \d+ · 5 comments/),
+    }, { box: /^Request changes 5 comments$/, chat: /^Request changes with 5 comments/ }, { event: 'REQUEST_CHANGES', comments: 5, body: false }, { box: /Posted ✓ Requested changes on PR \d+ 5 comments/, chat: /Posted ✓ Requested changes on PR \d+ · 5 comments/ }),
   },
   {
     name: 'post-no-items-body-keep', title: 'No items (“Post items: none”), summary kept',
     run: (walk, pr) => postReview(walk, pr, async (card) => {
       await walk.click(card.getByRole('radio', { name: 'Comment' }), 'Comment review state');
-      await walk.click(card.getByRole('button', { name: 'Select none' }), 'Select none');
+      await selectNone(walk, card);
       await walk.click(card.getByRole('checkbox', { name: 'Post review summary' }), 'the summary checkbox');
-    }, /^Comment with summary$/, { event: 'COMMENT', comments: 0, body: true }, /Posted ✓ Commented on PR \d+ · summary(?! \+)/),
+    }, { box: /^Comment summary$/, chat: /^Comment with summary$/ }, { event: 'COMMENT', comments: 0, body: true }, { box: /Posted ✓ Commented on PR \d+ summary(?! \+)/i, chat: /Posted ✓ Commented on PR \d+ · summary(?! \+)/ }),
   },
   {
     name: 'approve-no-comments', title: 'Approve with no comments and no summary',
     run: (walk, pr) => postReview(walk, pr, async (card) => {
       await walk.click(card.getByRole('radio', { name: 'Approve' }), 'Approve review state');
-      await walk.click(card.getByRole('button', { name: 'Select none' }), 'Select none');
-    }, /^Approve, no comments$/, { event: 'APPROVE', comments: 0, body: false }, /Posted ✓ Approved on PR \d+(?! ·)/),
+      await selectNone(walk, card);
+    }, { box: /^Approve no comments$/, chat: /^Approve, no comments$/ }, { event: 'APPROVE', comments: 0, body: false }, { box: /Posted ✓ Approved on PR \d+ View on GitHub/, chat: /Posted ✓ Approved on PR \d+(?! ·)/ }),
   },
   {
     name: 'post-blocked-empty', title: 'Comment with nothing selected explains why it cannot post',
@@ -616,10 +641,10 @@ const flows: Flow[] = [
       await open(walk);
       const card = await cardOf(walk, id);
       await walk.click(card.getByRole('radio', { name: 'Request changes' }), 'Request changes review state');
-      await walk.click(card.getByRole('button', { name: 'Select none' }), 'Select none');
+      await selectNone(walk, card);
       const post = await walk.need(card.locator('[data-slot="ask-post-selected"]'), 'the post button');
       if (await post.isEnabled()) throw new Error('post is enabled with nothing selected');
-      await walk.need(card.getByText('Select the review summary or a comment to submit this review.'), 'the hint saying what to select');
+      await walk.need(card.getByText(walk.surface === 'goal' ? 'Select something to post' : 'Select the review summary or a comment to submit this review.'), 'the hint saying what to select');
       await walk.shot('nothing selected');
       expectNoReview(pr);
     },
@@ -639,7 +664,7 @@ const flows: Flow[] = [
       await walk.text(card.locator('[data-slot="ask-post-count"]'), /4 of 5 drafts/, 'the draft count');
       await walk.shot('one skipped');
       await walk.click(card.locator('[data-slot="ask-post-selected"]'), 'Post selected');
-      await walk.text(receiptOf(walk, id), /Posted ✓ Commented on PR \d+ · 4 comments/, 'the receipt');
+      await walk.text(receiptOf(walk, id), walk.surface === 'goal' ? /Posted ✓ Commented on PR \d+ 4 comments/ : /Posted ✓ Commented on PR \d+ · 4 comments/, 'the receipt');
       await walk.shot('receipt');
       expectReview(pr, { event: 'COMMENT', comments: 4, body: false });
     },
@@ -666,7 +691,9 @@ const flows: Flow[] = [
       await startServer();
       await open(walk);
       const card = await cardOf(walk, id);
-      await walk.click(card.getByRole('button', { name: 'Discard review (post nothing)' }), 'Discard');
+      const discard = card.locator('[data-slot="ask-dont-post"]');
+      // A phone keeps Discard in the review box's More actions.
+      await walk.click(await discard.count() ? discard : (await reviewActions(walk, card)).locator('[data-slot="ask-dont-post"]'), 'Discard');
       await walk.text(receiptOf(walk, id), /Discarded, nothing posted/, 'the discard receipt');
       await walk.shot('discarded');
       expectNoReview(pr);
@@ -697,7 +724,7 @@ const flows: Flow[] = [
       await startServer();
       await open(walk);
       const card = await cardOf(walk, id);
-      await walk.click(card.locator('[data-slot="ask-rereview"]'), 'Re-review');
+      await walk.click((await reviewActions(walk, card)).locator('[data-slot="ask-rereview"]'), 'Re-review');
       await walk.page.waitForTimeout(600);
       const error = card.locator('[data-slot="ask-rereview-error"]');
       if (await error.count()) throw new Error(`Re-review failed on the card: ${await error.innerText()}`);
@@ -789,7 +816,14 @@ const flows: Flow[] = [
       const card = await cardOf(walk, id);
       await walk.need(card.locator('[data-slot="ask-review-stale-head"]'), 'the “head moved” line in the footer');
       await walk.shot('head moved line');
-      await walk.sweep(card.locator('[data-slot="ask-rereview"]'), 'Re-review next to Post');
+      const actions = await reviewActions(walk, card);
+      const rereview = actions.locator('[data-slot="ask-rereview"]');
+      if (actions === card) await walk.sweep(rereview, 'Re-review');
+      else {
+        await walk.need(rereview, 'Re-review in More actions');
+        await walk.page.keyboard.press('Escape');
+        await actions.waitFor({ state: 'hidden' });
+      }
       await walk.click(card.locator('[data-slot="ask-post-selected"]'), 'the post button');
       await walk.need(receiptOf(walk, id), 'the receipt');
       await walk.shot('after post at old head');
@@ -816,7 +850,7 @@ const flows: Flow[] = [
       await walk.shot('server down error');
       // The tab stays open across a server restart; picks live for the tab (#1247), a reload starts fresh.
       await startServer();
-      await walk.text(card.locator('[data-slot="ask-post-selected"]'), /^Approve with summary and 4 comments/, 'choices kept across the restart');
+      await walk.text(card.locator('[data-slot="ask-post-selected"]'), walk.surface === 'goal' ? /^Approve summary \+ 4 comments$/ : /^Approve with summary and 4 comments/, 'choices kept across the restart');
       await walk.shot('after restart, choices kept');
       await walk.click(card.locator('[data-slot="ask-post-selected"]'), 'the post button after restart');
       await walk.text(receiptOf(walk, id), /Posted ✓ Approved/, 'the receipt');
@@ -825,7 +859,7 @@ const flows: Flow[] = [
     },
   },
   {
-    name: 'failed-post-retry', title: 'A failed post (GitHub unavailable), then Retry',
+    name: 'failed-post-retry', title: 'A failed post (GitHub unavailable), then Post again',
     run: async (walk, pr) => {
       const id = `card-${pr}`;
       writeSeed(placeCard(walk.surface, reviewCard(id, pr)));
@@ -835,13 +869,13 @@ const flows: Flow[] = [
       const card = await cardOf(walk, id);
       await walk.click(card.locator('[data-slot="ask-post-selected"]'), 'the post button');
       const receipt = receiptOf(walk, id);
-      await walk.text(receipt, /Review publish failed.*temporarily unavailable/, 'the failed receipt');
+      await walk.text(receipt, /Review not posted.*temporarily unavailable/, 'the failed receipt');
       await walk.shot('failed');
       expectNoReview(pr);
-      // Double tap on Retry must not post twice.
-      const retry = await walk.need(receipt.getByRole('button', { name: 'Retry' }), 'Retry on the failed receipt');
+      // Double tap on Post again must not post twice. The goal's box keeps it in its footer.
+      const retry = await walk.need((walk.surface === 'goal' ? card : receipt).getByRole('button', { name: 'Post again' }), 'Post again on the failed receipt');
       await retry.dblclick();
-      await walk.text(receipt, /Posted ✓/, 'the receipt after Retry');
+      await walk.text(receipt, /Posted ✓/, 'the receipt after Post again');
       await walk.shot('posted after retry');
       if (reviewsFor(pr).length !== 1) throw new Error(`Retry posted ${reviewsFor(pr).length} reviews`);
     },
@@ -1003,7 +1037,7 @@ async function main() {
 
   const buildDir = join(dir, 'preview');
   await build({ logLevel: 'error', configFile: resolve('packages/web/vite.config.ts'), build: { outDir: buildDir, emptyOutDir: true } });
-  const preview = await servePreview({ logLevel: 'error', configFile: resolve('packages/web/vite.config.ts'), build: { outDir: buildDir }, preview: { host, port: 0 } });
+  const preview = await servePreview({ logLevel: 'error', configFile: resolve('packages/web/vite.config.ts'), build: { outDir: buildDir }, preview: { host, port: 0, open: false } });
   const staticOrigin = `http://${host}:${(preview.httpServer.address() as AddressInfo).port}`;
   const proxy = serve({
     hostname: host, port: 0,

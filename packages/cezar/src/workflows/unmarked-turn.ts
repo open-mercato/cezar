@@ -3,8 +3,8 @@ import type { RunRecord } from '../runs/store.ts';
 import { openTaskAsks } from '../runs/task-asks.ts';
 
 /**
- * A managed task (a manager started or follows it) never waits on a reply in its own chat: nobody
- * reads it there. A turn that ends without `CEZ:DONE`, `CEZ:ASK` or `CEZ:MONITORING` gets this
+ * A managed task (a manager started or follows it, or a routine launched it) never waits on a reply
+ * in its own chat: nobody reads it there. A turn that ends without `CEZ:DONE`, `CEZ:ASK` or `CEZ:MONITORING` gets this
  * nudge once; a second unmarked end becomes `unmarkedTurnAsk`, a question card the manager relays.
  * Runner-agnostic: it only uses `AgentSession.sendMessage`.
  */

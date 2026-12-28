@@ -26,7 +26,7 @@ const jobs = [{
 const workspace = managerFixture({ name: 'Sample workspace', instructions: '', jobs })
 const { schedules: _schedules, ...intervalJob } = jobs[0]!
 const goalWorkspace = { ...workspace, jobs: [intervalJob] }
-const week = { runs: 0, done: 0, nothing: 0, cancelled: 0, failed: 0, running: 0, queued: 0 }
+const week = { runs: 0, done: 0, nothing: 0, cancelled: 0, failed: 0, running: 0, queued: 0, waiting: 0 }
 const goalId = 'sample-goal'
 const goal = 'Check the sample queue'
 const routineData = {
@@ -43,6 +43,7 @@ const actions: RoutineActions = {
   busy: false, setOn: done, runNow: done, remove: done, setGoal: done, setReport: done, edit: done,
   createJob: async () => 'job:sample', createAutomation: async () => 'automation:sample:new',
   moveToProject: async () => 'automation:sample:new',
+  changeRepos: async () => ({ projects: [] }),
 }
 const automations: AutomationsResponse = {
   available: true, scheduler: { state: 'idle' }, timeZone: 'Europe/Warsaw', automations: [],

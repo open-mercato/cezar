@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile as execFileCallback } from 'node:child_process';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
@@ -102,6 +102,9 @@ function runScript(fixtureRoot: string, args: string[], extraEnv: Record<string,
     CEZ_RELEASE_ROOT: fixtureRoot,
     GITHUB_OUTPUT: join(fixtureRoot, 'github-output.txt'),
     NODE_AUTH_TOKEN: '',
+    // The nightly job runs this suite WITH an OIDC identity: inherited, it would publish for real.
+    ACTIONS_ID_TOKEN_REQUEST_URL: '',
+    ACTIONS_ID_TOKEN_REQUEST_TOKEN: '',
     GITHUB_ACTIONS: '',
     ...extraEnv,
   };
@@ -206,12 +209,12 @@ test('the existing bump publishes the committed version verbatim', { timeout: 12
   }
 });
 
-test('a missing NPM token forces a dry run instead of publishing', { timeout: 120_000 }, async () => {
+test('without an OIDC identity a token does not publish: the run degrades to a dry run', { timeout: 120_000 }, async () => {
   const root = await makeFixture('0.1.5');
   try {
     await writeFile(join(root, 'github-output.txt'), '');
-    // No --dry-run flag and no NODE_AUTH_TOKEN: the script must degrade, not publish.
-    const { stdout } = await runScript(root, ['minor']);
+    // No --dry-run flag and no OIDC identity: the script must degrade, not publish.
+    const { stdout } = await runScript(root, ['minor'], { NODE_AUTH_TOKEN: 'npm_leftover' });
     assert.match(stdout, /forcing --dry-run/);
     const output = await readFile(join(root, 'github-output.txt'), 'utf8');
     assert.match(output, /^published=false$/m);
@@ -242,6 +245,65 @@ test('--dist-tag publishes an older line without moving latest', { timeout: 120_
     assert.ok(!/--tag latest(\s|$)/m.test(stdout), 'must not publish under latest');
     assert.match(await readFile(join(root, 'github-output.txt'), 'utf8'), /^distTag=latest-0\.1$/m);
     await assert.rejects(runScript(root, ['existing', '--dist-tag', '1.2.3', '--dry-run']));
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+/** A fake `npm` on PATH: every version is on the registry, and `<name>@latest` resolves to `latest`. */
+async function withFakeNpm(root: string, npmVersion: string, latest: string): Promise<Record<string, string>> {
+  const bin = join(root, 'bin');
+  await mkdir(bin);
+  await writeFile(
+    join(bin, 'npm'),
+    `#!/bin/sh
+echo "$*" >> "${root}/npm.log"
+case "$1 $2" in
+  "--version "*) echo "${npmVersion}" ;;
+  "view "*@latest) echo "${latest}" ;;
+  "view "*) echo "2.3.4" ;;
+esac
+`,
+  );
+  await chmod(join(bin, 'npm'), 0o755);
+  return {
+    PATH: `${bin}:${process.env.PATH}`,
+    npm_execpath: '',
+    ACTIONS_ID_TOKEN_REQUEST_URL: 'http://127.0.0.1:9/',
+    ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'fake',
+  };
+}
+
+const onPosix = { timeout: 60_000, skip: process.platform === 'win32' };
+
+test('a resumed release finishes when the skipped packages already carry the dist-tag', onPosix, async () => {
+  const root = await makeFixture('2.3.4');
+  try {
+    const env = await withFakeNpm(root, '11.5.1', '2.3.4');
+    await runScript(root, ['existing', '--verify-tag'], env);
+    assert.match(await readFile(join(root, 'github-output.txt'), 'utf8'), /^published=true$/m);
+    assert.doesNotMatch(await readFile(join(root, 'npm.log'), 'utf8'), /^(publish|dist-tag)/m);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('a skipped package without the dist-tag fails the run and prints the manual command', onPosix, async () => {
+  const root = await makeFixture('2.3.4');
+  try {
+    const env = await withFakeNpm(root, '11.5.1', '2.3.3');
+    await assert.rejects(runScript(root, ['existing', '--verify-tag'], env), /npm dist-tag add fake-alias@2\.3\.4 latest/);
+    assert.doesNotMatch(await readFile(join(root, 'npm.log'), 'utf8'), /^dist-tag/m);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('an npm too old for trusted publishing fails before publishing', onPosix, async () => {
+  const root = await makeFixture('2.3.4');
+  try {
+    const env = await withFakeNpm(root, '10.9.0', '2.3.4');
+    await assert.rejects(runScript(root, ['existing'], env), /needs 11\.5\.1 or newer/);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

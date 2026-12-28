@@ -1,4 +1,5 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { posix } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
 
@@ -26,13 +27,14 @@ describe('release workflows', () => {
     const checkout = steps(wf).find((s) => String(s.uses).startsWith('actions/checkout@'));
     // npm provenance attests the run's own commit; checking anything else out would lie.
     expect(checkout.with?.ref).toBeUndefined();
-    expect(wf.permissions['id-token']).toBe('write');
+    expect(wf.jobs.publish.permissions['id-token']).toBe('write');
     expect(wf.jobs.publish.environment).toBe('production');
   });
 
   it('keeps publishing out of the Release workflow', () => {
     const wf = load('.github/workflows/release.yml');
     expect(wf.permissions['id-token']).toBeUndefined();
+    expect(wf.jobs.release.permissions).toBeUndefined();
     expect(text('.github/workflows/release.yml')).not.toMatch(/scripts\/release\.mjs/);
     // "Re-run jobs" replays the dispatch SHA; the line's tip is what an earlier attempt bumped.
     const checkout = steps(wf).find((s) => String(s.uses).startsWith('actions/checkout@'));
@@ -90,6 +92,125 @@ describe('release workflows', () => {
     expect(summary?.if).toBe("always() && steps.decide.outputs.publish != ''");
     expect(summary?.run).toContain('Nightly NOT published');
     expect(summary?.run).toContain('nothing published');
+  });
+});
+
+describe('npm trusted publishing', () => {
+  const all = readdirSync(new URL('.github/workflows/', root)).filter((f) => f.endsWith('.yml'));
+
+  it('hands no workflow an npm publish token', () => {
+    for (const file of all) {
+      const src = text(`.github/workflows/${file}`);
+      expect(src, file).not.toMatch(/secrets\.NPM_TOKEN/);
+      if (file !== 'npm-preview-cleanup.yml') expect(src, file).not.toMatch(/NODE_AUTH_TOKEN|NPM_CLEANUP_TOKEN/);
+    }
+  });
+
+  it.each([
+    ['ci.yml', 'publish-snapshot', 'NPM_PUBLISH_PREVIEWS'],
+    ['nightly.yml', 'nightly', 'NPM_PUBLISH_NIGHTLY'],
+  ])('%s publishes with OIDC, and only once its variable says npm trusts it', (file, job, variable) => {
+    const { permissions, steps: jobSteps } = load(`.github/workflows/${file}`).jobs[job];
+    expect(permissions['id-token']).toBe('write');
+    const publish = jobSteps.find((s: any) => String(s.run).includes('release-snapshot.mjs'));
+    expect(publish.env.DRY_RUN_FLAG).toBe(`\${{ vars.${variable} != 'true' && '--dry-run' || '' }}`);
+    expect(publish.run).toBe('node scripts/release-snapshot.mjs ${DRY_RUN_FLAG:+"$DRY_RUN_FLAG"}');
+  });
+
+  it('keeps the cleanup token away from pull request code', () => {
+    const wf = load('.github/workflows/npm-preview-cleanup.yml');
+    expect(wf.on).toEqual({ pull_request_target: { types: ['closed'] } });
+    expect(wf.permissions).toEqual({ contents: 'read' });
+    const job = wf.jobs['drop-dist-tag'];
+    expect(job.permissions).toBeUndefined();
+    expect(job.environment).toBe('npm-cleanup');
+    expect(job.if).toContain('github.event.pull_request.base.ref == github.event.repository.default_branch');
+    const checkouts = job.steps.filter((s: any) => String(s.uses).startsWith('actions/checkout@'));
+    expect(checkouts.map((s: any) => s.with.ref)).toEqual(['${{ github.event.repository.default_branch }}']);
+    // Everything after the token check skips when the secret is missing.
+    for (const step of job.steps.slice(1)) expect(step.if).toBe("steps.token.outputs.configured == 'true'");
+  });
+});
+
+describe('workflow hardening', () => {
+  const all = readdirSync(new URL('.github/workflows/', root)).filter((f) => /\.ya?ml$/.test(f));
+  const expectPinned = (rel: string) => {
+    for (const line of text(rel).match(/^\s*(?:- )?uses: \S+@.*$/gm) ?? []) expect(line, rel).toMatch(/@[0-9a-f]{40} # \S+/);
+  };
+  /** Jobs that can reach a secret, an environment or a write token. */
+  const privileged = () =>
+    all.flatMap((file) => {
+      const wf = load(`.github/workflows/${file}`);
+      return Object.entries(wf.jobs as Record<string, any>)
+        .filter(([, job]) => job.environment || Object.values(job.permissions ?? {}).includes('write') || /secrets\s*[.[]/.test(JSON.stringify(job)))
+        .map(([id, job]) => ({ file, wf, id, job }));
+    });
+
+  it.each(all)('%s: read-only by default, secrets behind an environment, actions pinned', (file) => {
+    const wf = load(`.github/workflows/${file}`);
+    expect(wf.permissions).toEqual({ contents: 'read' });
+    // `workflow_run` hands a privileged token to a run a pull request started.
+    expect(Object.keys(wf.on)).not.toContain('workflow_run');
+    if (file !== 'npm-preview-cleanup.yml') expect(Object.keys(wf.on)).not.toContain('pull_request_target');
+    for (const [id, job] of Object.entries(wf.jobs as Record<string, any>)) {
+      // A repository secret is readable by an edited workflow on any branch; an environment's is not.
+      if (/secrets\s*[.[](?!GITHUB_TOKEN)/.test(JSON.stringify(job))) expect(job.environment, id).toBeTruthy();
+    }
+    expectPinned(`.github/workflows/${file}`);
+  });
+
+  it('pins the actions composite actions use', () => {
+    const dir = new URL('.github/actions/', root);
+    const files = existsSync(dir) ? readdirSync(dir, { recursive: true }).map(String).filter((f) => /(^|[\\/])action\.ya?ml$/.test(f)) : [];
+    for (const file of files) expectPinned(`.github/actions/${file}`);
+  });
+
+  it('passes expressions to privileged scripts through env, never inline', () => {
+    for (const { file, id, job } of privileged()) {
+      for (const step of job.steps) expect(`${step.run ?? ''}${step.with?.script ?? ''}`, `${file} ${id}: ${step.name}`).not.toContain('${{');
+    }
+  });
+
+  it('gives every script a privileged job runs the workflow owners', () => {
+    const owners = '@open-mercato/deploy-admins';
+    const rules = text('.github/CODEOWNERS').split('\n').filter((l) => l && !l.startsWith('#')).map((l) => l.split(/\s+/));
+    // Every rule is an anchored path; the last match wins.
+    const ownersOf = (path: string) => rules.filter(([p]) => `/${path}`.startsWith(p!)).at(-1)?.slice(1).join(' ');
+    const paths = new Set(['.github/workflows/ci.yml', '.github/actions/x/action.yml', '.github/CODEOWNERS', 'scripts/lib/github.mts', 'packages/cezar/src/release/stable.ts']);
+    for (const { wf, job } of privileged()) {
+      for (const step of job.steps) {
+        const cwd = String(step['working-directory'] ?? '').replace(/\$\{\{ env\.(\w+) \}\}/, (_, name) => wf.env[name]);
+        for (const [script] of String(step.run ?? '').matchAll(/[\w./-]*\bscripts\/[\w./-]+\.(?:m?[jt]s|sh|swift)\b/g)) paths.add(posix.join(cwd, script));
+      }
+    }
+    expect(paths).toContain('packages/desktop/scripts/desktop-release-gates.mjs');
+    expect(paths).toContain('packages/mobile/scripts/check-release.mjs');
+    for (const path of paths) expect(ownersOf(path), path).toBe(owners);
+  });
+
+  it('starts no release or publish job in a fork', () => {
+    for (const [file, id] of [['release.yml', 'release'], ['release-cut.yml', 'cut'], ['release-publish.yml', 'publish'], ['desktop-release.yml', 'prepare'], ['mobile-release.yml', 'version'], ['npm-preview-cleanup.yml', 'drop-dist-tag'], ['ci.yml', 'publish-snapshot']] as const) {
+      expect(String(load(`.github/workflows/${file}`).jobs[id].if), file).toContain('!github.event.repository.fork');
+    }
+  });
+
+  it('updates only its own preview comment, not one that copies the marker', () => {
+    const step = load('.github/workflows/ci.yml').jobs['publish-snapshot'].steps.find((s: any) => s.name === 'Comment preview on PR');
+    const find = /comments\.find\((.*)\);/.exec(step.with.script)?.[1];
+    const isOwn = new Function('marker', `return ${find}`)('<!-- m -->') as (c: unknown) => boolean;
+    const body = '<!-- m --> preview';
+    expect(isOwn({ body, user: { login: 'github-actions[bot]', type: 'Bot' } })).toBe(true);
+    expect(isOwn({ body, user: { login: 'someone', type: 'User' } })).toBe(false);
+    expect(isOwn({ body, user: null })).toBe(false);
+  });
+
+  it('keeps the release App key on main and the release lines', () => {
+    for (const [file, ids] of [['release.yml', ['release']], ['release-cut.yml', ['cut']], ['backport.yml', ['queue', 'backport']]] as const) {
+      const { jobs } = load(`.github/workflows/${file}`);
+      for (const id of ids) expect(jobs[id].environment).toEqual({ name: 'release-automation', deployment: false });
+    }
+    // The environment refuses other branches, so a merge into one must skip instead of failing.
+    expect(String(load('.github/workflows/backport.yml').jobs.queue.if)).toMatch(/base\.ref == 'main' \|\|\s+startsWith\(github\.event\.pull_request\.base\.ref, 'release\/v'\)/);
   });
 });
 

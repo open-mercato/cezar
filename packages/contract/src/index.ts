@@ -10,6 +10,7 @@ export * from './runs.ts';
 export * from './task-tags.ts';
 export * from './drafts.ts';
 export * from './repo.ts';
+export * from './forge.ts';
 export * from './github.ts';
 export * from './projects.ts';
 export * from './workspace.ts';

@@ -1,4 +1,4 @@
-import { scheduleSentence, stripControlLines, type AutomationSchedule } from '@open-mercato/cezar-api-client'
+import { questionSummary, scheduleSentence, stripControlLines, type AutomationSchedule } from '@open-mercato/cezar-api-client'
 import type {
   ManagerTurnKind,
   ManagerAccess,
@@ -18,6 +18,10 @@ import { parseChatMessage, REFERENCE_TOKEN } from '@/components/chat/chat-messag
 export function isManagerPathname(pathname: string): boolean {
   return pathname === '/manager' || pathname.startsWith('/manager/')
 }
+
+/** A card's first question as one line, without its details: what a row, a marker or a folded card shows. */
+export const askedQuestion = (message: Pick<Extract<ManagerMessage, { kind: 'assistant' }>, 'ask'>): string =>
+  questionSummary(message.ask?.questions[0]?.question ?? 'A question')
 
 export {
   hasReferenceMarker,

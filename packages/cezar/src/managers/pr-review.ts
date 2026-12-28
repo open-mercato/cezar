@@ -1,5 +1,5 @@
 import { promisify } from 'node:util';
-import { githubReviewPrRef, type Goal } from '@open-mercato/cezar-contract';
+import { CHANGE_PATH, changeUrl, repoWebUrl, githubReviewPrRef, type Goal } from '@open-mercato/cezar-contract';
 
 import { execFile } from '../core/process-launch.ts';
 
@@ -24,7 +24,7 @@ export const REVIEW_WORKFLOW = 'review-pr';
 
 const REVIEW = /^\s*(?:(?:please|kindly|can you|could you)\s+)?(?:re-?)?review\b/i;
 const NUMBER = /^\s*(?:(?:please|kindly|can you|could you)\s+)?(?:re-?)?review\s+(?:(?:the\s+)?(?:pr|pull request)\s*)?#?(\d+)\b/i;
-const URL = /https?:\/\/[^\s)>\]]+\/pull\/\d+\/?/i;
+const URL = new RegExp(String.raw`https?:\/\/[^\s)>\]]+${CHANGE_PATH}\d+\/?`, 'i');
 
 /** The PR a review request names on its first line, or undefined when it is not one. */
 export function parsePrReview(text: string): PrReview | undefined {
@@ -125,7 +125,7 @@ export async function prReviewProject(
     ?? withRemotes[0];
   if (!chosen) return undefined;
   const remote = chosen.remotes.find((candidate) => candidate.host.includes('github'));
-  return { projectId: chosen.source.id, ...(remote ? { url: `https://${remote.host}/${remote.owner}/${remote.repo}/pull/${pr.number}` } : {}) };
+  return { projectId: chosen.source.id, ...(remote ? { url: changeUrl(repoWebUrl(remote), pr.number) } : {}) };
 }
 
 const routable = (goal: Goal) => goal.status === 'active';

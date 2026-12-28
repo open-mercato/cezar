@@ -1,11 +1,15 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { QueryClientProvider } from '@tanstack/react-query'
+import { cleanup, renderHook } from '@testing-library/react'
+import { createElement, type ReactNode } from 'react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { ManagerMessage } from '@open-mercato/cezar-api-client'
 
-import { actionMessage, assistantMessage } from '@/routes/manager/manager-fixtures'
+import { createQueryClient } from '@/api/query-client'
+import { actionMessage, assistantMessage, managerFixture } from '@/routes/manager/manager-fixtures'
 
 import type { GoalTask } from './goal-data'
-import { decisionSuccessor, selectGoalDecisions, selectGoalMerges } from './goal-reply'
+import { decisionSuccessor, selectGoalDecisions, selectGoalMerges, useGoalDecisions } from './goal-reply'
 
 const task = (overrides: Partial<GoalTask> = {}): GoalTask => ({
   projectId: 'alpha', runId: 'run1', linkedAt: 't', title: 'Fix it', status: 'running', taskState: 'in_progress', workflow: 'quick-task',
@@ -19,6 +23,43 @@ const merge = (seq: number, number: number, at = `2026-11-30T10:0${seq}:00.000Z`
   actionMessage(seq, { at, action: { type: 'merge-pr', projectId: 'alpha', number, title: `PR ${number}`, method: 'squash' } })
 
 const tasks = [task({ prNumber: 12 }), task({ runId: 'run2' })]
+
+describe('useGoalDecisions review receipt transitions', () => {
+  const pending = ask(1, [{ pr: 12 }], { ask: { questions: [], preview: { kind: 'review', body: 'Synthetic summary' } } })
+  const posted = ask(1, [{ pr: 12 }], { askAnswer: 'Post selected', reviewPublishReceipt: {
+    status: 'posted', action: 'approve', prNumber: 12, commentCount: 0, attemptId: '00000000-0000-4000-8000-000000000012',
+    startedAt: '2026-11-30T10:01:00Z', reviewUrl: 'https://github.com/example/widgets/pull/12#pullrequestreview-1',
+  } })
+  const discarded = ask(1, [{ pr: 12 }], { askAnswer: "Don't post", reviewPublishReceipt: { status: 'discarded', prNumber: 12 } })
+  const next = ask(2, undefined)
+  const manager = managerFixture({ pendingActions: 0 })
+
+  beforeEach(() => vi.stubGlobal('fetch', vi.fn(() => new Promise<never>(() => {}))))
+  afterEach(() => { cleanup(); vi.unstubAllGlobals() })
+
+  function mountDecision(first: ManagerMessage) {
+    const client = createQueryClient()
+    const wrapper = ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client, children })
+    return renderHook(({ message }: { message: ManagerMessage }) =>
+      useGoalDecisions(manager, tasks, [message, next], 'card', 'g1'), { wrapper, initialProps: { message: first } })
+  }
+
+  it.each([['posted', posted], ['discarded', discarded]] as const)('holds an open review that becomes %s until advanced', (_status, receipt) => {
+    if (receipt.kind !== 'assistant') throw new Error('Expected an assistant review receipt')
+    const { result, rerender } = mountDecision(pending)
+    const ids = () => result.current.decisions.map((message) => message.id)
+    expect(ids()).toEqual([pending.id, next.id])
+    rerender({ message: receipt })
+    expect(ids()).toEqual([pending.id, next.id])
+    rerender({ message: { ...receipt, reviewPublishAdvanced: true } })
+    expect(ids()).toEqual([next.id])
+  })
+
+  it('leaves a review already posted on first load in the transcript', () => {
+    const { result } = mountDecision(posted)
+    expect(result.current.decisions.map((message) => message.id)).toEqual([next.id])
+  })
+})
 
 describe('selectGoalDecisions', () => {
   it('a blind publishing card is superseded by a later card with the drafts from the same task (#2616)', () => {

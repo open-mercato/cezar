@@ -1,4 +1,4 @@
-import { RUN_PR_REF_RANK, isReviewPreview, reviewRunPrPin, runPrEndedSchema, stepToolPolicySchema, deferredBindingSchema, modelUsageSchema, queueWaitReasonSchema, runAgentSwitchSchema, taskAskRecordSchema, trackerAccessSchema, type QuestionClosed, type QuestionStale, type TaskAskRecord } from '@open-mercato/cezar-contract';
+import { CHANGE_PATH, ISSUE_PATH, RUN_PR_REF_RANK, isReviewPreview, reviewRunPrPin, runPrEndedSchema, stepToolPolicySchema, deferredBindingSchema, modelUsageSchema, queueWaitReasonSchema, runAgentSwitchSchema, taskAskRecordSchema, trackerAccessSchema, type QuestionClosed, type QuestionStale, type TaskAskRecord } from '@open-mercato/cezar-contract';
 import { EventEmitter } from 'node:events';
 import { runLifecycleSnapshot, type RunLifecycleObserver, type RunLifecycleSnapshot } from './lifecycle.ts';
 import { createHash, randomUUID } from 'node:crypto';
@@ -413,6 +413,7 @@ export const runRecordSchema = z.object({
   /** When the stall watchdog restarted this run on its own; a completed turn clears it, and a
    *  second stall while it is set parks the run for the user instead (`RunManager.checkStalls`). */
   stalledAt: z.string().datetime().optional().catch(undefined),
+  parkReportedAt: z.string().optional().catch(undefined),
   /** The manager whose `task create` started this run (spec 2026-10-31-managers). */
   startedByManager: runStartedByManagerSchema.optional().catch(undefined),
   /** Why a `cancelled` run was stopped and who stopped it, when the canceller said (`POST /runs/:id/cancel`). */
@@ -743,8 +744,9 @@ const salvageHeaderSchema = z.object({
 });
 
 // Any host: GitHub Enterprise lives on arbitrary domains (`isGithubHost` can't be asked from a regex).
-const PR_URL_RE = /https:\/\/[^/\s]+\/[^/\s]+\/[^/\s]+\/pull\/\d+/;
-const ISSUE_URL_RE = /https:\/\/[^/\s]+\/[^/\s]+\/[^/\s]+\/issues\/\d+/;
+const REPO_LINK = String.raw`https:\/\/[^/\s]+\/[^/\s]+\/[^/\s]+`;
+const PR_URL_RE = new RegExp(String.raw`${REPO_LINK}${CHANGE_PATH}\d+`);
+const ISSUE_URL_RE = new RegExp(String.raw`${REPO_LINK}${ISSUE_PATH}\d+`);
 // The transcript auto-link is convenience only (the cockpit's own `gh pr create` path sets the
 // URL authoritatively). Adopt a PR URL ONLY when the agent actually CREATED one — a task that
 // reviews or merely references an existing PR must not get mislabeled with its number (#fake-pr).
@@ -2195,7 +2197,7 @@ export class RunStore extends EventEmitter {
       ...(closed.detail ? { detail: this.redactText(closed.detail, runId).slice(0, 300) } : {}),
       ...(closed.answer ? { answer: this.redactText(closed.answer, runId).slice(0, 4000) } : {}),
     };
-    const keepPreview = bounded.reason === 'pr-ended' || bounded.detail === REREVIEW_PARK_DETAIL;
+    const keepPreview = bounded.reason === 'pr-ended' || bounded.prHeadMoved === true || bounded.detail === REREVIEW_PARK_DETAIL;
     const silent = options?.emitEvent === false;
     const done: TaskAskRecord[] = [];
     run.asks = run.asks.map((ask) => {
@@ -2659,9 +2661,10 @@ export class RunStore extends EventEmitter {
   deleteRun(id: string): boolean {
     // A record this version cannot read is still the user's to delete, prompt text included.
     const root = this.runs.get(id)?.dispatch?.rootRunId;
+    const receiptId = this.runs.get(id)?.automationTrigger?.receiptId;
     const existed = this.forget(id) || this.salvaged.delete(id);
     if (existed) {
-      this.deleteRunFiles(id, root);
+      this.deleteRunFiles(id, root, receiptId);
       this.seqs.delete(id);
       this.scheduleSave();
     }
@@ -2882,9 +2885,10 @@ export class RunStore extends EventEmitter {
     ].filter((r) => !pinned.has(r.id));
     for (const stale of stalePool) {
       const root = this.runs.get(stale.id)?.dispatch?.rootRunId;
+      const receiptId = this.runs.get(stale.id)?.automationTrigger?.receiptId;
       this.forget(stale.id);
       this.salvaged.delete(stale.id);
-      this.deleteRunFiles(stale.id, root);
+      this.deleteRunFiles(stale.id, root, receiptId);
     }
   }
 
@@ -2913,8 +2917,12 @@ export class RunStore extends EventEmitter {
   }
 
   /** Per-run files die on EVERY path a task leaves the store by: deletion and retention. */
-  private deleteRunFiles(id: string, root?: string): void {
+  private deleteRunFiles(id: string, root?: string, receiptId?: string): void {
     try {
+      // A prepare script's full output (`scriptOutputPath`), once no variant of the launch is left.
+      if (receiptId && /^[\w-]+$/.test(receiptId) && ![...this.runs.values()].some((run) => run.automationTrigger?.receiptId === receiptId)) {
+        rmSync(join(this.dataDir, 'runs', `${receiptId}.script-output.txt`), { force: true });
+      }
       // A dispatch tree outlives its root while a member remains (they share CEZ_TREE_DIR).
       const tree = root ?? id;
       if (![...this.runs.values()].some((run) => run.id === tree || run.dispatch?.rootRunId === tree)) {

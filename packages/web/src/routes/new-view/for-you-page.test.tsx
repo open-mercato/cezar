@@ -199,6 +199,18 @@ describe('ForYouPage, Next up', () => {
     expect(screen.getByTestId('landed').textContent).toBe('/w/for-you/history')
   })
 
+  it('keeps the details of a reopened question behind a closed toggle', () => {
+    state.items = [{
+      key: 'reopen:act_2', kind: 'ask', title: 'Which widget colour?', questionDetails: 'Blue matches the sample page.', since: '2026-01-01T09:10:00.000Z', ...place,
+      reopenedFrom: { actionId: 'act_2', at: '2026-01-01T09:12:00.000Z', what: 'Answered “Red”', reopenedAt: '2026-01-01T09:14:00.000Z' }, options: ['Red', 'Blue'],
+    }]
+    view()
+    expect(focus().querySelector('[data-slot="for-you-title"]')?.textContent).toBe('Which widget colour?')
+    const details = focus().querySelector<HTMLDetailsElement>('[data-slot="ask-details"]')!
+    expect(details.open).toBe(false)
+    expect(details.querySelector('p')?.textContent).toBe('Blue matches the sample page.')
+  })
+
   it('brings a reopened answer back with its options, and changes or keeps it', async () => {
     state.items = [{
       key: 'reopen:act_1', kind: 'ask', title: 'Where should images be cached?', since: '2026-01-01T09:10:00.000Z', ...place,

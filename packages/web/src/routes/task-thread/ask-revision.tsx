@@ -6,6 +6,7 @@ import { hasReviewDraftBody, previewItemIds, type QuestionPreview } from '@open-
 import { cn } from '@/lib/utils'
 
 import { REVIEW_BODY_DRAFT, REVISE_ALL } from './publish-revise'
+import { useReviewBox } from './review-box'
 
 /**
  * Where a card's revision status goes when its host keeps a bar in sight (the goal reply line's
@@ -86,6 +87,7 @@ export function DraftRevisionMark({ revising, revised, showingEarlier, onShowEar
   showingEarlier: boolean | null
   onShowEarlier: (earlier: boolean) => void
 }) {
+  const box = useReviewBox()
   if (revising) {
     return <span data-slot="ask-draft-revising" className="inline-flex shrink-0 items-center gap-1 text-micro font-medium text-info"><Loader2Icon aria-hidden="true" className="size-3 animate-spin motion-reduce:animate-none" />Revising</span>
   }
@@ -99,14 +101,14 @@ export function DraftRevisionMark({ revising, revised, showingEarlier, onShowEar
             const pressed = index === 0 ? showingEarlier : !showingEarlier
             return (
               <span key={label} className="inline-flex items-center">
-                {index > 0 ? <span aria-hidden="true" className="px-0.5">·</span> : null}
+                {index > 0 && !box ? <span aria-hidden="true" className="px-0.5">·</span> : null}
                 <button
                   type="button"
                   data-slot="ask-draft-version"
                   aria-pressed={pressed}
                   aria-label={index === 0 ? 'Show the earlier version' : 'Show the revised version'}
                   onClick={() => onShowEarlier(index === 0)}
-                  className={cn('rounded px-1 py-px font-medium outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 pointer-coarse:min-h-11', pressed ? 'bg-muted text-foreground' : 'hover:text-foreground')}
+                  className={cn('rounded px-1 py-px font-medium outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 pointer-coarse:min-h-11', box && 'min-h-8 min-w-8 max-md:min-h-11 max-md:min-w-11 pointer-coarse:min-w-11', pressed ? 'bg-muted text-foreground' : 'hover:text-foreground')}
                 >
                   {label}
                 </button>

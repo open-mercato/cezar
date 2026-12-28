@@ -4,7 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { Link, Navigate, useLocation } from 'react-router'
 
 import { goalQueryKeys, useGoals } from '@/api/goals'
-import { applyManagerMessage, decideManagerAction, managerKeys, refreshManagerChat, sendManagerMessage, useManagerChat } from '@/api/managers'
+import { applyManagerMessage, decideManagerAction, managerKeys, refreshManagerChat, sendManagerMessage, useManagerChat, useWorkingResync } from '@/api/managers'
 import {
   beginOutboxSend,
   managerThreadKey,
@@ -208,6 +208,7 @@ export function WorkspaceChat({ workspace }: { workspace: ManagerSummary }) {
   const queryClient = useQueryClient()
   const connected = useChatProjects(workspace.connectedProjectIds)
   const { messages, isLoading, hasNextPage, fetchNextPage, isFetching, isFetchNextPageError } = useManagerChat(workspace.id)
+  useWorkingResync(workspace.id, workspace.status === 'working' || messages.some((message) => message.kind === 'assistant' && message.streaming))
   // Where each message's task is now: a Move re-files it, and its line follows.
   const workspaceGoals = useGoals(workspace.id).data?.goals
   const location = useLocation()

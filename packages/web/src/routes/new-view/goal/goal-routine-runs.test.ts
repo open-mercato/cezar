@@ -129,6 +129,8 @@ describe('goal routine run rows', () => {
     const task = { dest: { label: 'Task', task: { projectId: 'p1', runId: 't1' } } }
     expect(runLine(run('a', at(10, '13:20'), { state: 'running', text: 'Review PR #45: sample title', ...task }))).toBe('Working…')
     expect(runLine(run('a', at(10, '13:20'), { state: 'queued', text: 'Queued' }))).toBe('Queued…')
+    expect(runLine(run('a', at(10, '09:34'), { state: 'waiting', waitingOn: 'manager', text: 'Review PR #46: sample title', result: 'Sample question', ...task }))).toBe('With manager')
+    expect(runLine(run('a', at(10, '09:34'), { state: 'waiting', waitingOn: 'you', text: 'Review PR #46: sample title', ...task }))).toBe('Needs you')
     // A task run's text is its title: the line is its result, else a word for its state.
     expect(runLine(run('a', at(10, '10:05'), { text: 'Review PR #41: sample title', result: 'PR merged', ...task }))).toBe('PR merged')
     expect(runLine(run('a', at(10, '10:05'), { text: 'Review PR #41: sample title', ...task }))).toBe('Finished')
@@ -178,7 +180,7 @@ describe('goal routine run rows', () => {
         { id: 'run:t41', at: at(10, '10:05'), outcome: 'done', summary: 'Review PR #41: sample title', destination: task, finishedAt: at(10, '10:11'), result: 'Review posted', fire: 'schedule:1' },
         { id: 'run:t45', at: at(10, '13:20'), outcome: 'running', summary: 'Review PR #45: sample title', destination: { ...task, runId: 't45' } },
       ],
-      week: { runs: 2, done: 1, nothing: 0, cancelled: 0, failed: 0, running: 1, queued: 0 },
+      week: { runs: 2, done: 1, nothing: 0, cancelled: 0, failed: 0, running: 1, queued: 0, waiting: 0 },
     } as ReadModelRoutine, { id: 'ws', name: 'Sample', jobs: [], connectedProjectIds: ['p1'] } as unknown as ManagerSummary, new Map())
     const [done, live] = threadRuns([routine])
     expect(done!.run.text).toBe('Review PR #41: sample title')
