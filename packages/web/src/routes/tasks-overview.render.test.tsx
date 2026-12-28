@@ -3,14 +3,14 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { RunRecord } from '@open-mercato/cezar-api-client'
-import { deriveAttention } from '@/lib/attention'
+import { taskState } from '@/lib/task-state'
 import { TasksOverview } from '@/routes/tasks-overview'
 
-// Every row and card derives its attention once per render, which makes the call count a
-// render count for the rows without reaching into React internals.
-vi.mock('@/lib/attention', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@/lib/attention')>()
-  return { ...actual, deriveAttention: vi.fn(actual.deriveAttention) }
+// Every row and card derives its task state on each render, which makes the calls a render
+// trace for the rows without reaching into React internals.
+vi.mock('@/lib/task-state', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/task-state')>()
+  return { ...actual, taskState: vi.fn(actual.taskState) }
 })
 
 const NOW = Date.parse('2026-07-14T12:00:00.000Z')
@@ -48,7 +48,8 @@ function overview(list: RunRecord[], now = NOW) {
 
 const tableRows = () => document.querySelectorAll('[data-slot="task-table-row"]')
 const cards = () => document.querySelectorAll('[data-slot="task-card"]')
-const rowRenders = vi.mocked(deriveAttention)
+const rowRenders = vi.mocked(taskState)
+const renderedIds = () => [...new Set(rowRenders.mock.calls.map(([run]) => (run as RunRecord).id))]
 
 beforeEach(() => {
   rowRenders.mockClear()
@@ -71,7 +72,7 @@ describe('tasks table — cost of a long list', () => {
 
     act(() => view.rerender(overview(next)))
 
-    expect(rowRenders.mock.calls.map(([run]) => (run as RunRecord).id)).toEqual(['r3', 'r3'])
+    expect(renderedIds()).toEqual(['r3'])
   })
 
   it('lets the age tick re-render no row at all, while the ages still move', () => {

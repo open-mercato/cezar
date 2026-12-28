@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { RunRecord } from '@open-mercato/cezar-api-client'
-import { bulkConfirmation, bulkResultMessage, isStoppableRun } from './tasks-bulk-actions'
+import { bulkAcrossProjects, bulkConfirmation, bulkResultMessage, isStoppableRun } from './tasks-bulk-actions'
 
 const run = (id: string, status: RunRecord['status'] = 'done'): RunRecord => ({
   id, title: `Task ${id}`, task: id, workflow: 'default', status, archived: false,
@@ -33,5 +33,36 @@ describe('bulk action copy', () => {
     expect(bulkConfirmation('cancel', [run('a', 'review'), run('b', 'running')])).toMatchObject({
       count: 1, title: 'Stop 1 task', description: expect.stringContaining('1 task not running will be skipped.'),
     })
+  })
+})
+
+describe('bulkAcrossProjects', () => {
+  it('sends one call per project and reports a failed project per task', async () => {
+    const calls: [string, string[], string | undefined][] = []
+    const send = async (action: string, ids: string[], projectId?: string) => {
+      calls.push([action, ids, projectId])
+      if (projectId === 'down') throw new Error('offline')
+      return { results: ids.map((id) => ({ id, status: 'ok' as const })) }
+    }
+    const runs = [{ ...run('a'), projectId: 'web' }, { ...run('b'), projectId: 'down' }, { ...run('c'), projectId: 'web' }, run('d')]
+    const response = await bulkAcrossProjects('archive', runs, send)
+    expect(calls).toEqual([['archive', ['a', 'c'], 'web'], ['archive', ['b'], 'down'], ['archive', ['d'], undefined]])
+    expect(response.results).toEqual([
+      { id: 'a', status: 'ok' }, { id: 'c', status: 'ok' },
+      { id: 'b', status: 'error', reason: 'offline' },
+      { id: 'd', status: 'ok' },
+    ])
+  })
+})
+
+describe('a gateway timeout on the bulk call', () => {
+  it('reports one unconfirmed line instead of "0 deleted, N failed: 504"', async () => {
+    const { ApiError } = await import('@/api/client')
+    const runs = [run('a'), run('b'), run('c')]
+    const response = await bulkAcrossProjects('delete', runs, async () => { throw new ApiError(504, '504 Gateway Timeout') })
+    const { message, failed } = bulkResultMessage('delete', response, runs)
+    expect(failed).toBe(true)
+    expect(message).toBe('Deleted 0 tasks, 3 not confirmed: the connection timed out before cezar answered, so some of them may still have been done; the list is refreshing.')
+    expect(message).not.toContain('504')
   })
 })

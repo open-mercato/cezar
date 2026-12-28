@@ -1218,6 +1218,82 @@ describe('#1652 a native question.asked', () => {
   }, 30_000);
 });
 
+/** Telemetry 2cdce9ae, #2296: the no-output window must not run while the session waits on purpose. */
+describe('the inactivity deadline while nothing is expected from the agent', () => {
+  const mockBin = join(dirname(fileURLToPath(import.meta.url)), '__fixtures__', 'opencode', 'mock-opencode-serve.mjs');
+  const WINDOW_MS = 1_500;
+  const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+  async function waitOn(
+    prompt: string,
+    canAsk: boolean,
+    reachedBy: 'ask.requested' | 'turn-end',
+  ): Promise<{ errors: string[]; openAfterWait: boolean; text: string }> {
+    const events: AgentEvent[] = [];
+    let reached!: () => void;
+    const waiting = new Promise<void>((resolve) => {
+      reached = resolve;
+    });
+    const session = new OpencodeServerRunner({ bin: mockBin, timeoutMs: WINDOW_MS }).startSession(
+      { userPrompt: prompt, cwd: process.cwd() },
+      (e) => {
+        events.push(e);
+        if (e.type === reachedBy) reached();
+      },
+      {
+        canAskPermission: () => canAsk,
+        onUiEvent: (e) => {
+          if (e.type === reachedBy) reached();
+        },
+      },
+    );
+    try {
+      await Promise.race([waiting, session.result]);
+      await Promise.race([sleep(WINDOW_MS * 2.5), session.result]);
+      const openAfterWait = session.open;
+      if (openAfterWait && reachedBy === 'ask.requested') {
+        const before = events.filter((e) => e.type === 'turn-end').length;
+        session.sendMessage([{ type: 'text', text: 'Approach: Approach B' }]);
+        while (session.open && events.filter((e) => e.type === 'turn-end').length === before) await sleep(25);
+      }
+      session.end();
+      const result = await session.result;
+      return {
+        errors: events.flatMap((e) => (e.type === 'error' ? [e.message] : [])),
+        openAfterWait,
+        text: result.text,
+      };
+    } finally {
+      session.interrupt();
+    }
+  }
+
+  it('does not kill a question waiting for the user, and delivers the late answer', async () => {
+    const got = await waitOn('pick one #question', true, 'ask.requested');
+    expect(got.errors).toEqual([]);
+    expect(got.openAfterWait).toBe(true);
+    expect(got.text).toContain('question answered {"answers":[["Approach B"]]}');
+  }, 30_000);
+
+  it('does not kill a permission card waiting for the user', async () => {
+    const got = await waitOn('write it #permission /somewhere/else/file.txt', true, 'ask.requested');
+    expect(got.errors).toEqual([]);
+    expect(got.openAfterWait).toBe(true);
+  }, 30_000);
+
+  it('still kills a question nobody can answer (autonomous, headless)', async () => {
+    const got = await waitOn('pick one #question', false, 'ask.requested');
+    expect(got.openAfterWait).toBe(false);
+    expect(got.errors).toEqual(['opencode timed out after 2s without any output and was killed — Continue picks the task up again']);
+  }, 30_000);
+
+  it('does not kill a session held open between turns', async () => {
+    const got = await waitOn('do it', false, 'turn-end');
+    expect(got.errors).toEqual([]);
+    expect(got.openAfterWait).toBe(true);
+  }, 30_000);
+});
+
 /** #1896: the chat renders the v1 `image` event, so the runner must emit it, once. */
 describe('#1896 an image a read tool returns as an attachment', () => {
   const mockBin = join(dirname(fileURLToPath(import.meta.url)), '__fixtures__', 'opencode', 'mock-opencode-serve.mjs');

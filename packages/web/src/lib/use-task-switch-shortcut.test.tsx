@@ -9,6 +9,10 @@ import type { RunRecord } from '@open-mercato/cezar-api-client'
 import * as telemetry from './telemetry'
 import { SWITCH_TASK_EVENT, TaskSwitchShortcut } from './use-task-switch-shortcut'
 
+/** A sign-in park: the wait that still needs the user (a turn-end park is off, `isOffPark`). */
+const SIGN_IN = { kind: 'auth' as const, provider: 'claude' as const, profileId: 'main', at: '2026-07-14T05:00:00.000Z' }
+
+
 vi.mock('@/lib/telemetry', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/telemetry')>()
   return { ...actual, trackTaskSwitched: vi.fn() }
@@ -33,7 +37,7 @@ function run(id: string, extra: Partial<RunRecord> = {}): RunRecord {
 // Sidebar order: waiting (needs you), then review, then the two finished ones.
 const RUNS = [
   run('old', { finishedAt: '2026-10-21T07:00:00Z' }),
-  run('waiting', { status: 'waiting' }),
+  run('waiting', { status: 'waiting', parked: SIGN_IN }),
   run('new'),
   run('review', { status: 'review' }),
 ]

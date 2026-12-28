@@ -1,4 +1,5 @@
 import { execFile } from './process-launch.ts';
+import { createHash } from 'node:crypto';
 import { promisify } from 'node:util';
 import { resolveCursorAgentBin } from './cursor-agent-runner.ts';
 import type { RunnerId } from './agent-runner.ts';
@@ -11,7 +12,19 @@ import { geminiHasCredentials } from './gemini-credentials.ts';
 import { GEMINI_AUTH_HINT } from './gemini-ui-mapper.ts';
 import { resolveKimiExecutable } from './kimi-runner.ts';
 import { ghEnv } from './gh-env.ts';
+import { isMacOsQuarantined, macOsQuarantineHint } from './macos-quarantine.ts';
 import { spawnableCommand } from './windows-shim.ts';
+
+/** Quarantined answers are never reused: the xattr check is memoized and spawns nothing, and an
+ *  approval in Gatekeeper should show on the next health tick (#2801, #2849). */
+const quarantinedChecks = new WeakSet<BackendCheck>();
+
+function quarantinedCheck(name: RunnerId, bin: string): BackendCheck | null {
+  if (!isMacOsQuarantined(bin)) return null;
+  const check: BackendCheck = { name, available: false, hint: macOsQuarantineHint(bin) };
+  quarantinedChecks.add(check);
+  return check;
+}
 
 const execAsync = promisify(execFile);
 /** Every probe goes through `spawnableCommand`, so a Windows `.cmd` override is detected too. */
@@ -40,6 +53,7 @@ export function detectEnvironment(): Promise<BackendCheck[]> {
  *  that began before the CLI changed. */
 export function invalidateEnvironment(): void {
   environmentRound.invalidate();
+  for (const probe of cachedProbes) probe.invalidate();
 }
 
 /** Concurrent callers share one in-flight `probe` (at boot the banner and health's pre-warm ask
@@ -61,25 +75,74 @@ export function sharedRound<T>(probe: () => Promise<T>): { get(): Promise<T>; in
   };
 }
 
-const environmentRound = sharedRound(() => probeAll());
+/** A found CLI is re-probed every 10 minutes, a missing one every minute: the health topic asks
+ *  every 5 s, and re-spawning every agent CLI's `--version` on each tick kept the server busy. */
+export const FOUND_PROBE_TTL_MS = 10 * 60_000;
+export const MISSING_PROBE_TTL_MS = 60_000;
 
-function probeAll(): Promise<BackendCheck[]> {
-  return Promise.all([
-    probeClaude(),
-    probeCodex(),
-    probeOpencode(),
-    probeCursor(),
-    probePi(),
-    probeJunie(),
-    probeAntigravity(),
-    probeCopilot(),
-    probeOmp(),
-    probeGemini(),
-    probeKimi(),
-    probeGh(),
-    probeGit(),
-  ]);
+/** What decides a probe's answer besides the binary itself: PATH, the `CEZ_*` overrides and gh's
+ *  auth env. Hashed, so a token never sits in the key itself. */
+function probeEnvKey(env: NodeJS.ProcessEnv = process.env): string {
+  const keys = Object.keys(env).filter((key) => key.startsWith('CEZ_') || GH_AUTH_ENV.includes(key)).sort();
+  return createHash('sha256').update(JSON.stringify([env.PATH ?? '', ...keys.map((key) => [key, env[key]])])).digest('hex');
 }
+const GH_AUTH_ENV = ['GH_TOKEN', 'GITHUB_TOKEN', 'GH_HOST'];
+
+/** One probe's last answer, reused until its TTL or an env change; `invalidate` forgets it. */
+export function cachedProbe(
+  probe: () => Promise<BackendCheck>,
+  now: () => number = () => Date.now(),
+  foundTtlMs = FOUND_PROBE_TTL_MS,
+): { get(): Promise<BackendCheck>; invalidate(): void } {
+  let cached: { at: number; key: string; check: BackendCheck } | undefined;
+  let generation = 0;
+  let roundKey: string | undefined;
+  const round = sharedRound(probe);
+  return {
+    get() {
+      const key = probeEnvKey();
+      const ttl = cached?.check.available ? foundTtlMs : MISSING_PROBE_TTL_MS;
+      if (cached && cached.key === key && now() - cached.at < ttl && !quarantinedChecks.has(cached.check)) {
+        return Promise.resolve(cached.check);
+      }
+      // A round started under another env answers for that env: never join it, never cache it.
+      if (roundKey !== undefined && roundKey !== key) {
+        generation++;
+        round.invalidate();
+      }
+      roundKey = key;
+      const started = generation;
+      return round.get().then((check) => {
+        if (started === generation) cached = { at: now(), key, check };
+        return check;
+      });
+    },
+    invalidate() {
+      generation++;
+      cached = undefined;
+      round.invalidate();
+    },
+  };
+}
+
+// gh's "available" means signed in: a logout or a revoked token shows within a minute.
+const ghProbe = cachedProbe(probeGh, () => Date.now(), MISSING_PROBE_TTL_MS);
+const cachedProbes = [
+  ...[
+    probeClaude, probeCodex, probeOpencode, probeCursor, probePi, probeJunie, probeAntigravity,
+    probeCopilot, probeOmp, probeGemini, probeKimi,
+  ].map((probe) => cachedProbe(probe)),
+  ghProbe,
+  cachedProbe(probeGit),
+];
+
+/** After `gh auth login` finishes in the cockpit: the next health tick re-reads `gh` alone. */
+export function invalidateGithubProbe(): void {
+  ghProbe.invalidate();
+  environmentRound.invalidate();
+}
+
+const environmentRound = sharedRound(() => Promise.all(cachedProbes.map((probe) => probe.get())));
 
 async function probeClaude(): Promise<BackendCheck> {
   if (process.env.CEZ_DRY_RUN === '1') {
@@ -91,6 +154,8 @@ async function probeClaude(): Promise<BackendCheck> {
   // path or in `~/.local/bin` off this process's PATH — which drops claude from the
   // composer and the installer's dependency step even though runs would have worked fine.
   const bin = resolveClaudeBin();
+  const quarantined = quarantinedCheck('claude', bin);
+  if (quarantined) return quarantined;
   try {
     const { stdout } = await exec(bin, ['--version'], { timeout: 10_000 });
     const version = stdout.trim();
@@ -123,6 +188,8 @@ async function probeCodex(): Promise<BackendCheck> {
     return { name: 'codex', available: true, version: 'mock (CEZ_DRY_RUN=1)' };
   }
   const bin = process.env.CEZ_CODEX_BIN ?? 'codex';
+  const quarantined = quarantinedCheck('codex', bin);
+  if (quarantined) return quarantined;
   try {
     const { stdout } = await exec(bin, ['--version'], { timeout: 10_000 });
     return {
@@ -145,6 +212,8 @@ async function probeOpencode(): Promise<BackendCheck> {
     return { name: 'opencode', available: true, version: 'mock (CEZ_DRY_RUN=1)' };
   }
   const bin = process.env.CEZ_OPENCODE_BIN ?? 'opencode';
+  const quarantined = quarantinedCheck('opencode', bin);
+  if (quarantined) return quarantined;
   try {
     const { stdout } = await exec(bin, ['--version'], { timeout: 10_000 });
     return {
@@ -167,6 +236,8 @@ async function probeCursor(): Promise<BackendCheck> {
     return { name: 'cursor', available: true, version: 'mock (CEZ_DRY_RUN=1)' };
   }
   const bin = resolveCursorAgentBin();
+  const quarantined = quarantinedCheck('cursor', bin);
+  if (quarantined) return quarantined;
   try {
     const { stdout } = await exec(bin, ['--version'], { timeout: 10_000 });
     // Cursor absent, another `agent` on PATH (telemetry 8d304c50) — don't offer a runner that can't run.
@@ -198,6 +269,8 @@ async function probePi(): Promise<BackendCheck> {
     return { name: 'pi', available: true, version: 'mock (CEZ_DRY_RUN=1)' };
   }
   const bin = process.env.CEZ_PI_BIN ?? 'pi';
+  const quarantined = quarantinedCheck('pi', bin);
+  if (quarantined) return quarantined;
   try {
     const { stdout } = await exec(bin, ['--version'], { timeout: 10_000 });
     return {
@@ -223,6 +296,8 @@ async function probeJunie(): Promise<BackendCheck> {
     return { name: 'junie', available: true, version: 'mock (CEZ_DRY_RUN=1)' };
   }
   const bin = process.env.CEZ_JUNIE_BIN ?? 'junie';
+  const quarantined = quarantinedCheck('junie', bin);
+  if (quarantined) return quarantined;
   try {
     const { stdout } = await exec(bin, ['--version'], { timeout: 10_000 });
     const version = stdout.trim();
@@ -254,6 +329,8 @@ async function probeAntigravity(): Promise<BackendCheck> {
     return { name: 'antigravity', available: true, version: 'mock (CEZ_DRY_RUN=1)' };
   }
   const bin = resolveAntigravityBin();
+  const quarantined = quarantinedCheck('antigravity', bin);
+  if (quarantined) return quarantined;
   try {
     // `--version` needs no login and no network — the auth state is provider-auth.ts's job.
     const { stdout } = await exec(bin, ['--version'], { timeout: 10_000 });
@@ -288,6 +365,8 @@ async function probeCopilot(): Promise<BackendCheck> {
     return { name: 'copilot', available: true, version: 'mock (CEZ_DRY_RUN=1)' };
   }
   const bin = process.env.CEZ_COPILOT_BIN ?? 'copilot';
+  const quarantined = quarantinedCheck('copilot', bin);
+  if (quarantined) return quarantined;
   try {
     // `--version` needs no login and no network — the auth state is the provider descriptor's
     // job (`provider-auth.ts`), never detection's (AGENT_PROTOCOL.md §9 step 3).
@@ -314,6 +393,8 @@ async function probeOmp(): Promise<BackendCheck> {
     return { name: 'omp', available: true, version: 'mock (CEZ_DRY_RUN=1)' };
   }
   const bin = process.env.CEZ_OMP_BIN ?? 'omp';
+  const quarantined = quarantinedCheck('omp', bin);
+  if (quarantined) return quarantined;
   try {
     // `omp --version` answers `omp/18.4.2` (an oclif banner), so accept any
     // non-empty banner — same tolerance pi gets.
@@ -341,6 +422,8 @@ async function probeGemini(): Promise<BackendCheck> {
     return { name: 'gemini', available: true, version: 'mock (CEZ_DRY_RUN=1)' };
   }
   const bin = process.env.CEZ_GEMINI_BIN ?? 'gemini';
+  const quarantined = quarantinedCheck('gemini', bin);
+  if (quarantined) return quarantined;
   try {
     const { stdout } = await exec(bin, ['--version'], { timeout: 10_000 });
     return {
@@ -364,6 +447,8 @@ async function probeKimi(): Promise<BackendCheck> {
     return { name: 'kimi', available: true, version: 'mock (CEZ_DRY_RUN=1)' };
   }
   const bin = resolveKimiExecutable();
+  const quarantined = quarantinedCheck('kimi', bin);
+  if (quarantined) return quarantined;
   try {
     const { stdout } = await exec(bin, ['--version'], { timeout: 10_000 });
     return {

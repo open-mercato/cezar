@@ -14,6 +14,13 @@ export interface RepoInfo {
   remote?: string;
 }
 
+const recentRemotes = new Map<string, string>();
+
+/** Reuse the remote already read by project discovery for synchronous forge consumers. */
+export function peekRepoRemote(root: string): string | undefined {
+  return recentRemotes.get(root);
+}
+
 export interface StatusEntry {
   status: string;
   path: string;
@@ -73,6 +80,11 @@ export async function getRepoInfo(
         if (options.requireRemoteRead) return null;
       }
     }
+    for (const key of new Set([dir, root])) {
+      recentRemotes.delete(key);
+      if (remote) recentRemotes.set(key, remote);
+    }
+    while (recentRemotes.size > 1_000) recentRemotes.delete(recentRemotes.keys().next().value!);
     return { root, branch, remote };
   } catch {
     return null;

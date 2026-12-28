@@ -57,6 +57,7 @@ describe('threadRowClass — content-visibility only where scroll anchoring can 
     for (const className of [threadRowClass(true), threadRowClass(false)]) {
       expect(className).toContain('flex')
       expect(className).toContain('w-full')
+      expect(className).toContain('min-w-0')
       expect(className).toContain('flex-col')
       expect(className).toContain('pb-2.5')
     }

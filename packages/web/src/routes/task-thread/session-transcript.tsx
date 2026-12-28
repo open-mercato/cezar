@@ -320,7 +320,7 @@ export function SessionTranscript({
           aria-label="Agent transcript"
           role="region"
           tabIndex={0}
-          className="relative flex min-h-0 flex-1 flex-col overflow-y-auto [scrollbar-gutter:stable]"
+          className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto [scrollbar-gutter:stable]"
         >
           <div data-slot="subagent-stream" className="flex flex-col px-5 py-4">
             {transcript}
@@ -380,7 +380,11 @@ function renderRowContent(
         />
       )
     case 'artifacts':
-      return <ThreadArtifactCards runId={runId} artifacts={row.content.artifacts} />
+      return (
+        <div className="min-w-0">
+          <ThreadArtifactCards runId={runId} artifacts={row.content.artifacts} />
+        </div>
+      )
     case 'block':
       return <ThreadBlockRenderer block={row.content.block} scope={row.scope} renderAsk={renderAsk} />
     default:
@@ -623,6 +627,9 @@ const ASK_COMPARE_FIELDS = {
   resolved: true,
   answer: true,
   fromWorkflow: true,
+  // The wire object itself, kept across reduces like `questions`.
+  preview: true,
+  assets: true,
 } satisfies Record<Exclude<keyof ThreadAsk, 'closed'>, true>
 
 // `closed` is a fresh object per reduce, so it is compared by its fields.
@@ -644,6 +651,7 @@ const PROVIDER_AUTH_COMPARE_FIELDS = {
   profileId: true,
   state: true,
   reconnectedAt: true,
+  at: true,
 } satisfies Record<keyof ThreadProviderAuthRequired, true>
 
 const AGENT_UPDATE_COMPARE_FIELDS = {

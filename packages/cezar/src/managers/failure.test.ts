@@ -40,6 +40,13 @@ describe('manager failures', () => {
     expect(failureCause('Credit balance is too low', 'Failed to authenticate')).toBe('Credit balance is too low');
   });
 
+  it('only reads a usage-limit echo from the whole reply after a bare exit', () => {
+    const exit = 'claude CLI exited with code 1';
+    const reply = "You've hit your 5-hour limit · resets 3:25pm (Etc/UTC)";
+    expect(failureCause(exit, reply)).toBe(reply);
+    expect(failureCause(exit, `Example output:\n${reply}`)).toBe(exit);
+  });
+
   it('retries only what a retry can fix', () => {
     expect(retryPlan('network', false)).toBe('again');
     expect(retryPlan('busy', true)).toBe('again');

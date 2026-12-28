@@ -6,7 +6,7 @@ import { statSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { delimiter, isAbsolute, join } from 'node:path';
 import { promisify } from 'node:util';
-import { inheritedEndpointEnvFilter } from '../core/agent-env.ts';
+import { inheritedEndpointEnvFilter, parentOnlyEnv } from '../core/agent-env.ts';
 import { collectSecretValues, redactSecrets } from '../core/secret-redaction.ts';
 import { StreamRedaction } from '../runs/stream-redaction.ts';
 
@@ -176,7 +176,7 @@ export async function executeLifecycleCommand(options: LifecycleExecutorOptions)
   // Setup and teardown have no account or tracker grant of their own.
   const accountOnly = inheritedEndpointEnvFilter(process.env);
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) =>
-    !accountOnly(name) && name.toUpperCase() !== 'CEZ_TRACKER_CAPABILITY',
+    !accountOnly(name) && !parentOnlyEnv(name),
   ));
   const child = spawnScript(bash, ['-c', wrapper, bash, options.command, completionMarker], {
     cwd: options.cwd, env, detached: true, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],

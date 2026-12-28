@@ -17,6 +17,23 @@ afterEach(cleanup)
  * crashing the message.
  */
 describe('Markdown', () => {
+  it('keeps the unused KaTeX renderer out of the npm lockfile', () => {
+    const lockfile = resolve(dirname(fileURLToPath(import.meta.url)), '../../../../../package-lock.json')
+    const { packages } = JSON.parse(readFileSync(lockfile, 'utf8'))
+    const katexEntries = Object.keys(packages).filter((entry) => /(?:^|\/)node_modules\/katex$/.test(entry))
+
+    expect(katexEntries).toEqual([])
+  })
+
+  it('keeps inline and block TeX visible as plain Markdown text', () => {
+    const inline = '$E = mc^2$'
+    const block = '$$\nE = mc^2\n$$'
+    const { container } = render(<Markdown>{`Energy is ${inline}.\n\n${block}`}</Markdown>)
+
+    expect(container.textContent).toContain(inline)
+    expect(container.textContent).toContain(block)
+  })
+
   describe('transcript destination policy', () => {
     it.each([
       '/tmp/example/report.md',

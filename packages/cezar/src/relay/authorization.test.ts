@@ -329,32 +329,41 @@ describe('a relay request is a hosted request', () => {
   });
 
   describe('the scope does not leak', () => {
-    const readFrames = async (response: Response, until: (text: string) => boolean): Promise<string> => {
+    const frameReader = (response: Response) => {
       const reader = response.body!.getReader();
+      const decoder = new TextDecoder();
       let text = '';
-      for (let i = 0; i < 50 && !until(text); i += 1) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        text += new TextDecoder().decode(value);
-      }
-      await reader.cancel();
-      return text;
+      return {
+        /** Reads until `until` holds; returns everything read so far. */
+        async readUntil(until: (text: string) => boolean): Promise<string> {
+          for (let i = 0; i < 50 && !until(text); i += 1) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            text += decoder.decode(value, { stream: true });
+          }
+          return text;
+        },
+        cancel: () => reader.cancel(),
+      };
     };
 
     it('phone-pairing events reach a desktop stream and never a relay stream', async () => {
       const workspaceEvents = new WorkspaceEventBus();
       const app = makeApp({ workspaceEvents });
-      const desktop = await apiRequest(app, '/api/v1/workspace/events');
-      const phone = await asPhone(app, '/api/v1/workspace/events');
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      const desktop = frameReader(await apiRequest(app, '/api/v1/workspace/events'));
+      const phone = frameReader(await asPhone(app, '/api/v1/workspace/events'));
+      // The first ping is written after the stream subscribes to the bus; an emit before it is lost.
+      await desktop.readUntil((text) => text.includes('event: ping'));
+      await phone.readUntil((text) => text.includes('event: ping'));
       // Emitted from inside a scope, so the listener would read the emitter's scope if it asked.
       runInRelayScope({ deviceId: DEVICE }, () => {
         workspaceEvents.emit('phone-pairing', { pairing: null });
         workspaceEvents.emit('tracker-changed', { project: 'marker' });
       });
       outsideRelayScope(() => workspaceEvents.emit('phone-pairing', { pairing: null }));
-      const seenByDesktop = await readFrames(desktop, (text) => text.includes('tracker-changed'));
-      const seenByPhone = await readFrames(phone, (text) => text.includes('tracker-changed'));
+      const seenByDesktop = await desktop.readUntil((text) => text.includes('tracker-changed'));
+      const seenByPhone = await phone.readUntil((text) => text.includes('tracker-changed'));
+      await Promise.all([desktop.cancel(), phone.cancel()]);
       expect(seenByDesktop).toContain('phone-pairing');
       expect(seenByPhone).toContain('tracker-changed');
       expect(seenByPhone).not.toContain('phone-pairing');

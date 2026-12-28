@@ -95,6 +95,9 @@ function runScript(fixtureRoot: string, extraEnv: Record<string, string>, args: 
     CEZ_SNAPSHOT_ROOT: fixtureRoot,
     GITHUB_OUTPUT: join(fixtureRoot, 'github-output.txt'),
     NODE_AUTH_TOKEN: '',
+    // The nightly job runs this suite WITH an OIDC identity: inherited, it would publish for real.
+    ACTIONS_ID_TOKEN_REQUEST_URL: '',
+    ACTIONS_ID_TOKEN_REQUEST_TOKEN: '',
     GITHUB_ACTIONS: '',
     // Neutralized for the same reason as the two above: the suite inherits `process.env`, and
     // under Actions that carries the workflow's OWN run identity. `GITHUB_RUN_ATTEMPT` is the
@@ -163,16 +166,17 @@ test('dry-run publish stamps every manifest, pins each sibling exact, and emits 
   }
 });
 
-test('a missing NPM token forces a dry run instead of failing the job', { timeout: 120_000 }, async () => {
+test('without an OIDC identity a token does not publish: the run degrades to a dry run', { timeout: 120_000 }, async () => {
   const root = await makeFixture();
   try {
     await writeFile(join(root, 'github-output.txt'), '');
-    // No --dry-run flag and no NODE_AUTH_TOKEN: the script must degrade, not throw.
+    // No --dry-run flag and no OIDC identity: the script must degrade, not throw.
     const { stdout } = await runScript(root, {
       GITHUB_EVENT_NAME: 'push',
       GITHUB_REF_NAME: 'develop',
       GITHUB_REPOSITORY: 'open-mercato/cezar',
       GITHUB_RUN_NUMBER: '8',
+      NODE_AUTH_TOKEN: 'npm_leftover',
     });
     assert.match(stdout, /forcing --dry-run/);
     const output = await readFile(join(root, 'github-output.txt'), 'utf8');
