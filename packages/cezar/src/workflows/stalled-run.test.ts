@@ -323,4 +323,31 @@ describe('a running task that goes silent (live run 78b662fd)', () => {
     expect(agent.specs).toHaveLength(3);
     expect(lifecycle(runId).some((m) => m.startsWith('needs you: stalled'))).toBe(true);
   });
+
+  it('ignores late tool-result events from a superseded or stall-parked session', async () => {
+    const runId = await busyRun();
+    const t0 = Date.now();
+    manager!.checkStalls(t0);
+    // 1st stall -> restartStalled supersedes session 0 and sets stalledAt.
+    manager!.checkStalls(t0 + 11 * MIN);
+    await expect.poll(() => agent.specs.length, { timeout: 15_000 }).toBe(2);
+    expect(store.getRun(runId)?.stalledAt).toBeDefined();
+
+    // A late non-error tool-result flushed by dying session 0 must NOT clear stalledAt.
+    agent.emits[0]!({ type: 'tool-call', id: 'late0', tool: 'Bash', input: {} });
+    agent.emits[0]!({ type: 'tool-result', toolCallId: 'late0', result: 'ok', isError: false });
+    expect(store.getRun(runId)?.stalledAt).toBeDefined();
+
+    // 2nd stall without progress from session 1 -> parkStalled parks the run waiting with stalledAt.
+    manager!.checkStalls(t0 + 12 * MIN);
+    manager!.checkStalls(t0 + 23 * MIN);
+    await expect.poll(() => store.getRun(runId)?.idleClosedAt, { timeout: 15_000 }).toBeDefined();
+    expect(store.getRun(runId)?.status).toBe('waiting');
+    expect(store.getRun(runId)?.stalledAt).toBeDefined();
+
+    // A late non-error tool-result flushed while session 1 closes must NOT wipe stalledAt on the parked run.
+    agent.emits[1]!({ type: 'tool-call', id: 'late1', tool: 'Bash', input: {} });
+    agent.emits[1]!({ type: 'tool-result', toolCallId: 'late1', result: 'ok', isError: false });
+    expect(store.getRun(runId)?.stalledAt).toBeDefined();
+  });
 });

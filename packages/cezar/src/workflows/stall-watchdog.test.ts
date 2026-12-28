@@ -123,6 +123,26 @@ describe('noteAgentOutput', () => {
       2,
     );
     expect(managed.antigravitySubagents?.has(UUID_A)).toBe(true);
+    noteAgentOutput(managed, { type: 'tool-call', id: 'm1b', tool: 'manage_subagents', input: { Action: 'list' } }, 2.5);
+    noteAgentOutput(
+      managed,
+      { type: 'tool-result', toolCallId: 'm1b', result: `[{"conversationId":"${UUID_A}","state":"completed"},{"conversationId":"${UUID_B}","state":"working"}]`, isError: false },
+      2.6,
+    );
+    expect([...(managed.antigravitySubagents ?? [])]).toEqual([UUID_B]);
+    noteAgentOutput(managed, { type: 'tool-call', id: 'm1c', tool: 'manage_subagents', input: { Action: 'list' } }, 2.7);
+    noteAgentOutput(
+      managed,
+      { type: 'tool-result', toolCallId: 'm1c', result: `[{"conversationId":"${UUID_B}","state":"completed"}]`, isError: false },
+      2.8,
+    );
+    expect(managed.antigravitySubagents?.size).toBe(0);
+    noteAgentOutput(managed, { type: 'tool-call', id: 'm1d', tool: 'manage_subagents', input: { Action: 'list' } }, 2.9);
+    noteAgentOutput(
+      managed,
+      { type: 'tool-result', toolCallId: 'm1d', result: `[{"conversationId":"${UUID_A}","state":"running"}]`, isError: false },
+      2.95,
+    );
     noteAgentOutput(managed, { type: 'tool-call', id: 'm2', tool: 'manage_subagents', input: { Action: 'kill', ConversationIds: [UUID_A] } }, 3);
     expect(managed.antigravitySubagents?.has(UUID_A)).toBe(false);
 

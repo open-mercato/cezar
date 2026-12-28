@@ -7573,6 +7573,7 @@ export class RunManager {
       && (current.agentProfile ?? DEFAULT_AGENT_ACCOUNT_ID) === (input.agentProfile ?? DEFAULT_AGENT_ACCOUNT_ID);
     if (!keptAccount && this.store.getRun(runId)?.accountPinnedByUser) this.store.updateRun(runId, { accountPinnedByUser: undefined });
     // Like a Continue from a settled state, it resumes old work: it stops holding its schedule.
+    if (origin.byUser) this.stallRestartTimes.delete(runId);
     if (origin.byUser && settledBefore && !this.store.getRun(runId)?.continuedFromSettledAt) {
       this.store.updateRun(runId, { continuedFromSettledAt: new Date().toISOString() });
     }
@@ -13229,12 +13230,22 @@ export class RunManager {
   }
 
   private noteRunAgentOutput(runId: string, state: ActiveRun, event: AgentEvent): void {
+    if (
+      state.cancelled
+      || state.switchingAgent
+      || state.stallParked
+      || state.idleClosed
+      || (this.active.has(runId) && this.active.get(runId) !== state)
+    ) return;
     noteAgentOutput(state, event);
     // Completing a non-error tool call proves a stall-restarted agent actually recovered inside a
     // long multi-tool turn (where `turn-end` may not arrive for 30+ minutes). Clear `stalledAt`
     // so the healthy run is no longer marked stalled; `stallRestartTimes` still bounds restarts.
-    if (event.type === 'tool-result' && !event.isError && this.store.getRun(runId)?.stalledAt !== undefined) {
-      this.store.updateRun(runId, { stalledAt: undefined });
+    if (event.type === 'tool-result' && !event.isError) {
+      const run = this.store.getRun(runId);
+      if (run?.status === 'running' && run.stalledAt !== undefined) {
+        this.store.updateRun(runId, { stalledAt: undefined });
+      }
     }
   }
 

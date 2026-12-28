@@ -131,16 +131,20 @@ export function noteAgentOutput(tracker: AgentOutputTracker, event: AgentEvent, 
         SUBAGENT_CONVERSATION_RE.lastIndex = 0;
         let match: RegExpExecArray | null;
         while ((match = SUBAGENT_CONVERSATION_RE.exec(event.result)) !== null) {
-          trackAntigravitySubagent(tracker, match[1]!);
-          tracker.pendingAsyncWork = true;
+          const id = match[1];
+          if (id) {
+            trackAntigravitySubagent(tracker, id);
+            tracker.pendingAsyncWork = true;
+          }
         }
       } else if (tool === 'manage_subagents') {
         const running = extractRunningSubagentIds(event.result);
         if (running === 'none') {
           tracker.antigravitySubagents?.clear();
-        } else if (Array.isArray(running) && running.length > 0) {
+        } else if (Array.isArray(running)) {
+          tracker.antigravitySubagents?.clear();
           for (const id of running) trackAntigravitySubagent(tracker, id);
-          tracker.pendingAsyncWork = true;
+          if (running.length > 0) tracker.pendingAsyncWork = true;
         }
       } else if (BACKGROUND_CMD_TOOLS.has(tool) && BACKGROUND_RESULT_RE.test(event.result)) {
         tracker.pendingAsyncWork = true;
