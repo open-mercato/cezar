@@ -647,7 +647,7 @@ export function ThreadView({
             pick here is exactly what the next submission sends. */}
         {/* New view: the usage lives in the title's dropdown, nothing under the composer. */}
         {!lifecycleGate && !chatStyle ? (
-          <div data-slot="session-usage" className="flex justify-end px-1">
+          <div data-slot="session-usage" className="flex justify-end px-1 max-md:group-has-[[data-composer-resting]]/dock:hidden">
             <RunUsage
               run={run}
               continuationEngine={continuable ? continueAction.pills : undefined}
