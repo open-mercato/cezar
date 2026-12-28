@@ -216,6 +216,24 @@ describe('periodic autosave gate (#471)', () => {
     expect(seam.autosaveCheckpointBlockedRuns.has(deleted.id)).toBe(false);
   });
 
+  it('keeps check state when an active run is archived mid-flight', () => {
+    const seam = manager as unknown as typeof manager & { active: Map<string, unknown>; releaseCheckStateIfUncontinuable(id: string): void };
+    const live = store.createRun({ title: 'live archived', workflow: 'quick-task', task: 'keep going', steps: [] });
+    store.updateRun(live.id, { status: 'running' });
+    seam.active.set(live.id, {});
+    seam.checkArtifactSnapshots.set(live.id, new Map([['check-output.txt', 'snapshot']]));
+    seam.autosaveCheckpointBlockedRuns.add(live.id);
+
+    store.setArchived(live.id, true);
+    expect(seam.checkArtifactSnapshots.has(live.id)).toBe(true);
+    expect(seam.autosaveCheckpointBlockedRuns.has(live.id)).toBe(true);
+
+    seam.active.delete(live.id);
+    seam.releaseCheckStateIfUncontinuable(live.id);
+    expect(seam.checkArtifactSnapshots.has(live.id)).toBe(false);
+    expect(seam.autosaveCheckpointBlockedRuns.has(live.id)).toBe(false);
+  });
+
   it('releases state when retention prunes archived and unarchived runs', () => {
     const seam = manager;
     const unarchived = store.createRun({ title: 'old unarchived', workflow: 'quick-task', task: 'old', steps: [] });

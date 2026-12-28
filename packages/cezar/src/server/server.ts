@@ -6662,12 +6662,12 @@ export function createAppParts(deps: ServerDeps) {
     };
     collectDescendants(id);
 
-    const archiveOne = (targetId: string): { run: RunRecord; retiredQuestion: boolean } | undefined => {
+    const archiveOne = (targetId: string, keepActiveProcesses = false): { run: RunRecord; retiredQuestion: boolean } | undefined => {
       // Archiving also retires any pending usage-limit resume, but that rule belongs to `setArchived`.
       const retiredQuestion = store.getRun(targetId)?.awaitingAnswerSince !== undefined;
       const run = store.setArchived(targetId, true);
       if (!run) return undefined;
-      stopTaskProcesses(targetId);
+      if (!keepActiveProcesses || !manager.isActive?.(targetId)) stopTaskProcesses(targetId);
       return { run, retiredQuestion };
     };
 
@@ -6681,12 +6681,12 @@ export function createAppParts(deps: ServerDeps) {
       if (outcome.retiredQuestion) retiredQuestionIds.push(childId);
     }
 
-    const rootOutcome = archiveOne(id);
+    const rootOutcome = archiveOne(id, true);
     if (!rootOutcome) return undefined;
     reclaimedIds.unshift(id);
     if (rootOutcome.retiredQuestion) retiredQuestionIds.unshift(id);
 
-    manager.reclaimWorktreesOf(reclaimedIds);
+    manager.reclaimWorktreesOf?.(reclaimedIds);
     for (const qId of retiredQuestionIds) manager.notifyQuestionRetired?.(qId);
     return rootOutcome.run;
   };

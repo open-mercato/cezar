@@ -1,5 +1,6 @@
 import { ArchiveIcon, ArchiveRestoreIcon } from 'lucide-react'
 import { IconTooltip } from '@/components/ui/icon-tooltip'
+import { archiveToggleTooltip } from '@/lib/archive-copy'
 import { cn } from '@/lib/utils'
 
 /**
@@ -9,21 +10,25 @@ import { cn } from '@/lib/utils'
  */
 export function ArchiveToggle({
   archived,
+  activeStatus,
   onToggle,
   className,
 }: {
   archived: boolean
+  /** Live status label when archiving a still-active task (e.g. `running`, `monitoring`). */
+  activeStatus?: string
   /** Called with the state the user is asking for — `true` to archive, `false` to restore. */
   onToggle: (archived: boolean) => void
   className?: string
 }) {
   const Icon = archived ? ArchiveRestoreIcon : ArchiveIcon
+  const ariaLabel = archived ? 'Unarchive task' : activeStatus ? `Archive task (${activeStatus})` : 'Archive task'
   return (
-    <IconTooltip label={archived ? 'Move back to the active list' : 'Move to the archived list and free its worktree (branch kept)'}>
+    <IconTooltip label={archiveToggleTooltip(archived, activeStatus)}>
       <button
         type="button"
         data-slot="archive-toggle"
-        aria-label={archived ? 'Unarchive task' : 'Archive task'}
+        aria-label={ariaLabel}
         onClick={(event) => {
           event.stopPropagation()
           onToggle(!archived)
