@@ -12,6 +12,7 @@ import {
   PaletteIcon,
   KeyRoundIcon,
   BlocksIcon,
+  PuzzleIcon,
   ShieldCheckIcon,
   SlidersHorizontalIcon,
   SmartphoneIcon,
@@ -65,6 +66,7 @@ export type SettingsSectionId =
   | 'phones'
   | 'privacy'
   | 'scripts'
+  | 'extensions'
 
 /** Which settings area a section belongs to — and therefore which store it writes. */
 export type SettingsScope = 'project' | 'global'
@@ -275,6 +277,15 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
     description: 'Where routine scripts are kept, and the git repository they push to.',
     icon: FileCode2Icon,
     component: preloadableRoute('settings/scripts-section', () => import('./scripts-section').then((module) => module.ScriptsSection)).Route,
+    scope: 'global',
+    group: 'workspace',
+  },
+  {
+    id: 'extensions',
+    title: 'Extensions',
+    description: 'Install trusted extensions globally and approve their project access.',
+    icon: PuzzleIcon,
+    component: preloadableRoute('settings/extensions-section', () => import('./extensions-section').then((module) => module.ExtensionsSection)).Route,
     scope: 'global',
     group: 'workspace',
   },

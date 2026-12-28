@@ -40,6 +40,7 @@ import { createAllTasksRefresher, queryKeys, useHealthSubscription, workspaceQue
 import { noteQuestionsMaybeChanged, questionKeys, useQuestionsSubscription } from './questions'
 import { attentionKeys, noteAttentionMaybeChanged } from './attention'
 import { attentionSkipKeys } from './attention-skips'
+import { useExtensionSubscription } from './extensions'
 import { ApiError, getHealth, getProjectRun } from './client'
 import { HIDDEN_STREAM_GRACE_MS, RUN_EVENT_BATCH_MS } from './run-events'
 import { hiddenTabAwaitsUiState, hiddenTabNeedsWorkspaceStream } from './hidden-stream'
@@ -1261,6 +1262,7 @@ export function GlobalEventsProvider({ children }: { children: ReactNode }) {
   useHealthSubscription()
   // The same, for the Questions badge (spec 2026-11-17-questions-inbox § Counts).
   useQuestionsSubscription()
+  useExtensionSubscription()
   return <UsageContext.Provider value={usage}>{children}</UsageContext.Provider>
 }
 

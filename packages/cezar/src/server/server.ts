@@ -1,5 +1,6 @@
 import { createWebhookRoutes } from './webhooks.ts';
 import { builtProjectContext, surfaceUnmarkedWaitIn, wireUnmarkedWaits } from './unmarked-waits-wiring.ts';
+import { subscribeExtensionChanges, extensionRoutes, globalExtensionRoutes, closeProjectExtensions, restoreProjectExtensions, extensionsUnavailableReason, type ExtensionRoutes, type GlobalExtensionRoutes } from './extensions.ts';
 import { WebhookCoordinator } from '../webhooks/coordinator.ts';
 import { webhooksEnabled } from '../webhooks/service.ts';
 import { listServerInstances } from '../server-install/state.ts';
@@ -630,7 +631,7 @@ import {
 export interface ServerDeps {
   apiUrl?: () => string | undefined;
   /** Register app-owned cleanup for the hosting server lifecycle. */
-  onDispose?: (cleanup: () => void) => void;
+  onDispose?: (cleanup: () => void | Promise<void>) => void;
   repoRoot: string;
   store: RunStore;
   manager: RunManager;
@@ -2080,18 +2081,47 @@ export function createAppParts(deps: ServerDeps) {
     (message) => console.log(`  ${message}`),
   );
   deps.onDiskGuard?.(diskGuard);
+  // singleProject shows only the boot project; every lazy lookup below reads through this.
+  const visibleProjects = contextProjects;
   const webhooks = deps.webhooks ?? (webhooksEnabled() ? new WebhookCoordinator({
     mode: () => capabilities().localHandoff ? 'local' : 'hosted',
     ports: () => [deps.webhookPort ?? 4321, ...listServerInstances().map(instance => instance.state.primaryPort)],
-    projects: async () => listProjects(capabilities().singleProject ? { projectId: await resolveBootProject() } : undefined),
+    projects: visibleProjects,
     dryRun: process.env.CEZ_DRY_RUN === '1',
   }) : undefined);
   const offWebhookPrepare = contexts.onBeforeRecover(async context => {
     await webhooks?.attach(context, context.id, false);
     return () => webhooks?.detach(context);
   });
+  const offExtensionTopic = deps.socketHub?.registerTopic('extensions', {
+    snapshot: async () => ({ changed: true as const }),
+    start: publish => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const unsubscribe = subscribeExtensionChanges(() => {
+        timer ??= setTimeout(() => { timer = undefined; publish({ changed: true as const }); }, 250);
+      });
+      return () => { unsubscribe(); clearTimeout(timer); };
+    },
+  });
+  deps.onDispose?.(() => offExtensionTopic?.());
+  const extensionsUnavailable = () => extensionsUnavailableReason(process.env, capabilities().localHandoff);
+  const offExtensionCleanup = contexts.onBeforeRecover(async context => {
+    await restoreProjectExtensions(context, extensionsUnavailable);
+    return () => closeProjectExtensions(context);
+  });
+  // Outside any request, so a rejection here would be unhandled and end the process.
+  void restoreProjectExtensions(bootContext, extensionsUnavailable)
+    .catch(error => console.warn(`[cezar] could not restore extensions: ${String(error)}`));
+  deps.onDispose?.(async () => {
+    offExtensionCleanup();
+    await closeProjectExtensions(bootContext);
+    for (const id of contexts.ids()) {
+      const context = contexts.peek(id);
+      if (context) await closeProjectExtensions(context);
+    }
+  });
   const offWebhookReady = contexts.onContextBuilt(context => webhooks?.ready(context.root, context));
-  deps.onDispose?.(() => { offWebhookPrepare(); offWebhookReady(); void webhooks?.dispose(); });
+  deps.onDispose?.(async () => { offWebhookPrepare(); offWebhookReady(); await webhooks?.dispose(); });
   // A receiver's delivery timers outlive the request that first opened its service.
   const webhookRoutes = createWebhookRoutes(context => outsideRelayScope(async () => {
     if (!webhooks) throw new Error('Webhook service is unavailable');
@@ -12706,6 +12736,11 @@ export function createAppParts(deps: ServerDeps) {
     }
     return { workflow, goalLink, routed };
   };
+  // Mounted apart from `v1`, like `prepareV1`. Their schemas are named once, in `ServerApp`: carrying
+  // them in this return type too would push it past TS7056.
+  const extensionsV1 = extensionRoutes(extensionsUnavailable, () => capabilities().localHandoff) as unknown as Hono;
+  const globalV1 = globalExtensionRoutes(bootContext, extensionsUnavailable, () => capabilities().localHandoff) as unknown as Hono;
+
   return {
     app,
     v1,
@@ -12888,6 +12923,8 @@ export function createAppParts(deps: ServerDeps) {
         };
       },
     }) as AutomationConversionApp,
+    extensionsV1,
+    globalV1,
     finish(routed: { get: (path: string, handler: (c: Context) => Response | Promise<Response>) => unknown; request: (path: string, init?: RequestInit) => Response | Promise<Response>; fetch: (request: Request) => Response | Promise<Response> }) {
       // ---- SPA catch-all -------------------------------------------------------
       // Last, so every route above still wins. Any other GET gets the cockpit shell:
@@ -12915,6 +12952,8 @@ type WorkspaceV1Schema = SchemaOf<AppParts['workspaceV1']>;
 type PrepareV1Schema = SchemaOf<ReturnType<typeof prepareAutomationRoutes>>;
 type ConversionV1Schema = SchemaOf<ReturnType<typeof automationConversionRoutes>>;
 type ScriptsV1Schema = SchemaOf<RoutineScriptsRoutes>;
+type ExtensionsV1Schema = SchemaOf<ExtensionRoutes>;
+type GlobalV1Schema = SchemaOf<GlobalExtensionRoutes>;
 
 /**
  * The mounted HTTP app type: `v1` under both `/api/v1/p/:projectId` and `/api/v1`, plus
@@ -12931,13 +12970,17 @@ export type ServerApp = Hono<
   | PrefixSchema<ConversionV1Schema, typeof V1_PREFIX>
   | PrefixSchema<ScriptsV1Schema, typeof V1_SCOPED_PREFIX>
   | PrefixSchema<ScriptsV1Schema, typeof V1_PREFIX>
-  | PrefixSchema<WorkspaceV1Schema, typeof V1_PREFIX>,
+  | PrefixSchema<ExtensionsV1Schema, typeof V1_SCOPED_PREFIX>
+  | PrefixSchema<ExtensionsV1Schema, typeof V1_PREFIX>
+  | PrefixSchema<WorkspaceV1Schema, typeof V1_PREFIX>
+  | PrefixSchema<GlobalV1Schema, typeof V1_PREFIX>,
   '/'
 >;
 
 export function createApp(deps: ServerDeps): ServerApp {
-  const { app, v1, workspaceV1, prepareV1, conversionV1, scriptsV1, finish } = createAppParts(deps);
+  const { app, v1, workspaceV1, extensionsV1, globalV1, prepareV1, conversionV1, scriptsV1, finish } = createAppParts(deps);
   const routed = app
+    .route(V1_PREFIX, globalV1)
     .route(V1_SCOPED_PREFIX, v1)
     .route(V1_PREFIX, v1)
     .route(V1_SCOPED_PREFIX, prepareV1)
@@ -12946,6 +12989,8 @@ export function createApp(deps: ServerDeps): ServerApp {
     .route(V1_PREFIX, conversionV1)
     .route(V1_SCOPED_PREFIX, scriptsV1)
     .route(V1_PREFIX, scriptsV1)
+    .route(V1_SCOPED_PREFIX, extensionsV1)
+    .route(V1_PREFIX, extensionsV1)
     .route(V1_PREFIX, workspaceV1);
   finish(routed);
   return routed as unknown as ServerApp;
@@ -13006,7 +13051,9 @@ function startServerInGithubScope(deps: ServerDeps, port: number, hosted: () => 
   // reason `capabilities()` is inside `createApp`: tests flip the variable between apps.
   const automationsEnabled = () => resolveCapabilities(process.env, deps.bindHost).automations;
   let rescheduleAutomations = () => {};
-  const appCleanups: Array<() => void> = [];
+  const appCleanups: Array<() => void | Promise<void>> = [];
+  let cleanupPromise: Promise<void> | undefined;
+  const cleanupApp = () => cleanupPromise ??= Promise.allSettled(appCleanups.map(cleanup => Promise.resolve().then(cleanup))).then(() => undefined);
   let managerEngine: ManagerEngine | undefined;
   let startRoutineChecklist: (() => void) | undefined;
   let diskGuard: DiskGuard | undefined;
@@ -13225,7 +13272,7 @@ function startServerInGithubScope(deps: ServerDeps, port: number, hosted: () => 
       }))).then(() => { if (!shutdownPromise) automationScheduler.start(); }).catch(() => undefined);
     }).catch(() => undefined);
   });
-  server.once('close', () => { void prepareLifecycle.shutdown(); for (const cleanup of appCleanups) cleanup(); unsubscribe(); coordinator.stop(); automationScheduler.stop(); diskGuard?.stop(); offLowDiskReclaimer?.(); });
+  server.once('close', () => { void prepareLifecycle.shutdown(); void cleanupApp(); unsubscribe(); coordinator.stop(); automationScheduler.stop(); diskGuard?.stop(); offLowDiskReclaimer?.(); });
   socketHub.attach(server, (req) => verifyWsUpgrade(req, deps.bindHost));
   return Object.assign(server, {
     shutdownLifecycle(): Promise<void> {
@@ -13237,7 +13284,7 @@ function startServerInGithubScope(deps: ServerDeps, port: number, hosted: () => 
       diskGuard?.stop();
       offLowDiskReclaimer?.();
       shutdownPromise = (async () => {
-        const results = await Promise.allSettled([prepareLifecycle.shutdown(), managerEngine?.shutdown(), deps.manager.lifecycle.shutdown(), sharedContexts.shutdownAll()]);
+        const results = await Promise.allSettled([cleanupApp(), prepareLifecycle.shutdown(), managerEngine?.shutdown(), deps.manager.lifecycle.shutdown(), sharedContexts.shutdownAll()]);
         deps.manager.dispose();
         deps.store.flush({throwOnError: true});
         const failure = results.find(result => result.status === 'rejected');

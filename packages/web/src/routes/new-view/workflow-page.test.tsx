@@ -7,7 +7,9 @@ import type { ManagerSummary, WorkflowCatalogEntry } from '@open-mercato/cezar-a
 
 const createWorkflowForProject = vi.fn()
 
-vi.mock('@/api/client', () => ({
+vi.mock('@/api/client', async () => ({
+  // `api/extensions` reads its routes from `cez` on import.
+  cez: (await import('hono/client')).hc(''),
   createWorkflowForProject: (...args: unknown[]) => createWorkflowForProject(...args),
   deleteWorkflowForProject: vi.fn(),
   getSkillsForProject: vi.fn(async () => []),

@@ -106,6 +106,8 @@ const NOT_SOURCE_READERS = new Set([
   'packages/cezar/src/webhooks/service-diagnostics.test.ts',
   'packages/cezar/src/webhooks/transport-retry-after.test.ts',
   'packages/cezar/src/workflows/check-step.test.ts',
+  'packages/cezar/src/extensions/manager-process.test.ts',
+  'packages/cezar/src/extensions/store.test.ts',
   'packages/cezar/src/workspace/heavy-slots.test.ts',
   // Use `process.cwd()` only as a value (a spawn cwd, a redaction sample); read temp files.
   'packages/cezar/src/core/antigravity-runner.test.ts',

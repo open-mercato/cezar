@@ -17,6 +17,7 @@ export const DATA_GITIGNORE_ENTRIES = [
   'runs.json',
   'runs.json.tmp',
   'runs/',
+  'extensions/', // project approvals and private extension data
   'webhooks/', // project-private signing keys and delivery snapshots
   'server-lock/', // one-server-per-project ownership fence (PR #2430)
   'dispatch/', // filesystem channel for dispatched task trees
