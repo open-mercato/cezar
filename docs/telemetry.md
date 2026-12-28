@@ -145,7 +145,7 @@ itself. So a running cockpit keeps a small marker, `~/.cezar/telemetry/live/<pid
 host part is a hash of a local machine id, never sent in telemetry, so containers or hosts sharing
 a home stay apart), with its
 version, start time, memory and number of running tasks. The marker is refreshed every minute and
-deleted on every exit Node sees, a closed terminal included. When the next cockpit starts and
+deleted on every exit Node sees, a closed terminal included, and the moment a stop signal arrives (a slow shutdown the terminal or supervisor SIGKILLs is a stop, not a crash). When the next cockpit starts and
 finds a marker whose process is gone, it reports an `UncleanShutdown` (code `unclean_shutdown`)
 under the dead build's own version, carrying those numbers. When the desktop app's
 `~/.cezar/logs/cockpit.log` exists, the report also carries the time of that process's last output

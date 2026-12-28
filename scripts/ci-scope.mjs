@@ -67,6 +67,7 @@ export const TREE_GUARDS = {
   // Read or start one file (and, for a started module, what it imports).
   'packages/cezar/src/api-origin.test.ts': [`${CEZAR}index.ts`],
   'packages/cezar/src/core/heavy-shims.test.ts': [`${CEZAR}workspace/config.ts`],
+  'packages/cezar/src/server/forge/forge-seam.test.ts': [CEZAR],
   'packages/cezar/src/git-worktree-skill-links.test.ts': [`${CEZAR}git-worktree.ts`],
   'packages/cezar/src/core/process-signals.test.ts': [`${CEZAR}core/process-signals.ts`],
   'packages/cezar/src/core/usage-windows.test.ts': ['packages/contract/src/usage-windows.ts'],

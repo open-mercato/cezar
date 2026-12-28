@@ -10,6 +10,10 @@ import { Toaster, resetToasts } from '@/components/ui/toaster'
 import { InboxRoute, isTodoRunnable, visibleTodos } from './inbox'
 import { readFollowupSelection, writeFollowupSelection } from './github/hand-to-agent-draft'
 
+/** A sign-in park: the wait that still needs the user (a turn-end park is off, `isOffPark`). */
+const SIGN_IN = { kind: 'auth' as const, provider: 'claude' as const, profileId: 'main', at: '2026-07-14T05:00:00.000Z' }
+
+
 beforeEach(() => {
   // The card seeds its engine pick from the remembered selection (#906), which is
   // localStorage-backed and survives across tests in this file — start every test clean.

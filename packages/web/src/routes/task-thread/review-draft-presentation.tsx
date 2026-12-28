@@ -18,7 +18,7 @@ export function ReviewDraftText({ text, slot, className }: { text: string; slot:
   )
 }
 
-export function ReviewDraftLocation({ id, where }: { id: string; where: string }) {
+export function ReviewDraftLocation({ id, where, className }: { id: string; where: string; className?: string | undefined }) {
   // Middle truncation: the directories give way first, the file name and :line stay whole.
   const lastSlash = where.lastIndexOf('/')
   const head = lastSlash > 0 ? where.slice(0, lastSlash + 1) : ''
@@ -31,7 +31,7 @@ export function ReviewDraftLocation({ id, where }: { id: string; where: string }
         data-truncate="middle"
         title={where}
         aria-label={where}
-        className="flex min-w-0 cursor-pointer items-center rounded font-mono text-micro whitespace-nowrap text-muted-foreground underline decoration-dotted underline-offset-2 outline-none hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 pointer-coarse:min-h-11 sm:text-meta"
+        className={cn('flex min-w-0 cursor-pointer items-center rounded font-mono text-micro whitespace-nowrap text-muted-foreground underline decoration-dotted underline-offset-2 outline-none hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 pointer-coarse:min-h-11 sm:text-meta', className)}
       >
         {head ? <span data-slot="ask-preview-where-head" className="min-w-[2ch] shrink-[1000] truncate">{head}</span> : null}
         {/* A file name too long on its own clips from its start, so the :line stays in sight. */}

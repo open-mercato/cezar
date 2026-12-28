@@ -6,7 +6,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { setApiScope } from '@open-mercato/cezar-api-client'
 import { ProjectScopeProvider } from '@/api/project-scope-context'
 import { createQueryClient } from '@/api/query-client'
-import { IntegrationsSection, LegacyWebhooksRedirect } from './integrations-section'
+import { IntegrationsSection } from './integrations-section'
+import { LegacyWebhooksRedirect } from './legacy-webhooks-redirect'
 
 const jira = { kind: 'jira', connectionId: 'connection-1', source: { id: 'acme', webUrl: 'https://acme.atlassian.net' }, externalId: '100', externalName: 'Platform' }
 const connection = { id: 'connection-1', kind: 'jira', origin: 'https://acme.atlassian.net', email: 'user@example.com' }

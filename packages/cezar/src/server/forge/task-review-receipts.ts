@@ -6,7 +6,7 @@ import { createReviewPublishReceipts, type AuthorizeReview, type ReviewPublishDe
 import { relayApprovalCurrent } from '../../relay/scope.ts';
 import { readRunIndexFromDisk } from '../../runs/run-index.ts';
 import { redactPreview } from '../../runs/task-asks.ts';
-import { bindReviewDraftHead, draftsReportFrom, readTaskDrafts } from '../../runs/task-drafts.ts';
+import { bindReviewDraftHead, draftsReportFrom, draftsTreeRoot, readTaskDrafts, borrowsRootPin } from '../../runs/task-drafts.ts';
 import type { ProjectContext } from '../project-context.ts';
 import { matchesReviewPublishState, resolveReviewPublishTarget, type createReviewPublishTask } from './review-publish-task.ts';
 
@@ -29,7 +29,7 @@ export function createTaskReviewReceipts(
     const preview = ask.preview ?? await readTaskDrafts(projectId, dataDir, run, ask);
     if (!preview) return undefined;
     const own = isReviewPreview(preview) ? draftsReportFrom(preview, projectId, run, (id) => store.getRun(id)) : preview;
-    return previewWithTaskReport(bindReviewDraftHead(own, run), projectId, run);
+    return previewWithTaskReport(bindReviewDraftHead(own, run, draftsTreeRoot(run, (id) => store.getRun(id))), projectId, run);
   };
   const publicationOf = (message: Extract<ManagerMessage, { kind: 'assistant' }>): TaskReviewPublication | undefined => {
     const receipt = message.reviewPublishReceipt;
@@ -91,7 +91,10 @@ export function createTaskReviewReceipts(
     pin: async ({ managerId: runId }, report, hint) => {
       const run = store.getRun(runId);
       if (!run || report !== `${projectId}/${runId}`) return { error: 'The card does not identify this review task.' };
-      return forge.bindTask({ ...project, projectId, run }, hint);
+      // The run's own PR wins; a dispatched child that records none reviewed its tree root's.
+      const tree = run.dispatch?.rootRunId && run.dispatch.rootRunId !== runId ? store.getRun(run.dispatch.rootRunId) : undefined;
+      const root = borrowsRootPin(run, tree) ? tree : undefined;
+      return forge.bindTask({ ...project, projectId, run: root ?? run }, hint);
     },
     publish: async ({ managerId: runId, messageId: requestId }, approval, exactApproval) => {
       const current = find(runId, requestId);

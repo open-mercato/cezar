@@ -325,6 +325,12 @@ export const queryKeys = {
   get worktrees() {
     return [queryScope(), 'worktrees'] as const
   },
+  codeHost: (projectId = queryScope()) => [projectId, 'code-host'] as const,
+  codeHostLogin: (host: string) => [queryScope(), 'code-host-login', host] as const,
+  /** Under `codeHost`, so saving a choice also asks the sign-in again. */
+  codeHostCheck: (host: string) => [queryScope(), 'code-host', 'check', host] as const,
+  /** Every forge read of this project. */
+  githubAll: () => [queryScope(), 'github'] as const,
   github: (params: { limit?: number } = {}) => [queryScope(), 'github', params.limit ?? null] as const,
   githubPages: (limit = 50) => [queryScope(), 'github', 'pages', limit] as const,
   /** Lazy PR checks glyphs (`GET /api/github/checks`, #664), keyed by the sorted PR numbers so the
@@ -2632,13 +2638,20 @@ export function useGithubPrMergeState(number: number | undefined, enabled = true
   })
 }
 
+const MERGE_CARD_STALE_MS = 30_000
+const PINNED_SHA = /^[0-9a-f]{40}$/i
+
+/** A merge card's pinned 40-hex commit SHA, or undefined when absent/malformed. */
+export const pinnedMergeSha = (sha: string | undefined): string | undefined =>
+  sha && PINNED_SHA.test(sha) ? sha : undefined
+
 /** A merge card's conflicts and push access; polled while a resolve runs (`everyMs`). Failure is silent. */
 export function useMergeCardState(projectId: string, number: number, everyMs: number | false = false, enabled = true) {
   return useQuery({
     queryKey: mergeCardStateKey(projectId, number),
     queryFn: ({ signal }) => getMergeCardState(projectId, number, { signal }),
     enabled,
-    staleTime: 30_000,
+    staleTime: MERGE_CARD_STALE_MS,
     refetchOnMount: 'always',
     refetchInterval: everyMs,
     retry: false,
@@ -2646,6 +2659,42 @@ export function useMergeCardState(projectId: string, number: number, everyMs: nu
 }
 
 const mergeCardStateKey = (projectId: string, number: number) => ['merge-card-state', projectId, number] as const
+const mergeCardHeadKey = (projectId: string, number: number, since: string | undefined) =>
+  ['merge-card-head', projectId, number, since ?? ''] as const
+
+/**
+ * Warm a neighbour merge card's state (and pinned-head comparison, when pinned) into the same
+ * cache `useMergeCardState` and `useMergeCardHead` read. TanStack Query dedupes in-flight reads
+ * and skips fresh entries (`MERGE_CARD_STALE_MS`), and the server answers from its own cache
+ * (`refresh` is never set). Failure is silent.
+ */
+export function prefetchMergeCard(
+  client: QueryClient,
+  projectId: string,
+  number: number,
+  headSha?: string | undefined,
+): Promise<void> {
+  const pinned = pinnedMergeSha(headSha)
+  const reads: Promise<unknown>[] = [
+    client.prefetchQuery({
+      queryKey: mergeCardStateKey(projectId, number),
+      queryFn: ({ signal }) => getMergeCardState(projectId, number, { signal }),
+      staleTime: MERGE_CARD_STALE_MS,
+      retry: false,
+    }),
+  ]
+  if (pinned) {
+    reads.push(
+      client.prefetchQuery({
+        queryKey: mergeCardHeadKey(projectId, number, pinned),
+        queryFn: ({ signal }) => getMergeCardHead(projectId, number, pinned, { signal }),
+        staleTime: MERGE_CARD_STALE_MS,
+        retry: false,
+      }),
+    )
+  }
+  return Promise.all(reads).then(() => undefined, () => undefined)
+}
 
 /** The newest refresh per client and card, so an older refresh=1 read finishing last never wins.
  *  Never reset: a restarted count could match an older read still in flight. */
@@ -2677,10 +2726,10 @@ export async function refreshMergeCardState(client: QueryClient, projectId: stri
 /** A merge card's live head (#2769): refetched whenever the card mounts again. Failure is silent. */
 export function useMergeCardHead(projectId: string, number: number, since: string | undefined, enabled = true) {
   return useQuery({
-    queryKey: ['merge-card-head', projectId, number, since ?? ''] as const,
+    queryKey: mergeCardHeadKey(projectId, number, since),
     queryFn: ({ signal }) => getMergeCardHead(projectId, number, since!, { signal }),
     enabled: enabled && since !== undefined,
-    staleTime: 30_000,
+    staleTime: MERGE_CARD_STALE_MS,
     refetchOnMount: 'always',
     retry: false,
   })

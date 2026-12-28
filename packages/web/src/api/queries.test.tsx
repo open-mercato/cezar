@@ -38,7 +38,9 @@ import {
   useSkills,
   useSkillsUpdate,
   useReferenceStatuses,
+  prefetchMergeCard,
   refreshMergeCardState,
+  useMergeCardHead,
   useMergeCardState,
   useStarCount,
   STAR_COUNT_REFRESH_MS,
@@ -901,6 +903,7 @@ describe('refreshMergeCardState', () => {
     const url = String(fetchMock.mock.calls[0]![0])
     expect(url).toContain('/github/prs/42/merge-state')
     expect(url).toContain('refresh=1')
+    expect(url).toContain('people=1')
     expect(client.getQueryData(key)).toEqual(answer)
     expect(client.getQueryState(key)!.dataUpdatedAt).toBeGreaterThan(before)
   })
@@ -976,6 +979,79 @@ describe('refreshMergeCardState', () => {
     client.setQueryData(key, cached)
     await refreshMergeCardState(client, 'p1', 42)
     expect(client.getQueryData(key)).toEqual(cached)
+  })
+})
+
+describe('prefetchMergeCard', () => {
+  const SHA = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678'
+  const statePayload = {
+    available: true,
+    mergeState: { number: 43, title: 'Next PR', url: 'https://example.test/acme/widget/pull/43', state: 'open', mergeable: 'mergeable', baseRef: 'main', headSha: SHA, checks: [] },
+  }
+
+  it('warms both merge-state and head caches without refresh=1, and skips head when unpinned', async () => {
+    fetchMock.mockImplementation(async () => json(statePayload))
+    const client = createQueryClient()
+    await prefetchMergeCard(client, 'p1', 43, SHA)
+    const urls = fetchMock.mock.calls.map(([input]) => String(input))
+    expect(urls).toEqual([
+      '/api/v1/p/p1/github/prs/43/merge-state?people=1',
+      `/api/v1/p/p1/github/prs/43/merge-state?since=${SHA}`,
+    ])
+    expect(client.getQueryData(['merge-card-state', 'p1', 43])).toEqual(statePayload)
+    expect(client.getQueryData(['merge-card-head', 'p1', 43, SHA])).toEqual(statePayload)
+
+    fetchMock.mockClear()
+    await prefetchMergeCard(client, 'p1', 44, 'not-a-sha')
+    expect(fetchMock.mock.calls.map(([input]) => String(input))).toEqual([
+      '/api/v1/p/p1/github/prs/44/merge-state?people=1',
+    ])
+  })
+
+  it('dedupes in-flight prefetches and skips fresh cache entries', async () => {
+    let release!: () => void
+    fetchMock.mockImplementation(() => new Promise<Response>((resolve) => { release = () => resolve(json(statePayload)) }))
+    const client = createQueryClient()
+    const first = prefetchMergeCard(client, 'p1', 43)
+    const second = prefetchMergeCard(client, 'p1', 43)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    release()
+    await Promise.all([first, second])
+    // Still within staleTime: another prefetch does not re-fetch.
+    await prefetchMergeCard(client, 'p1', 43)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('serves cached data immediately on mount and refreshes in the background', async () => {
+    let calls = 0
+    const refreshed = { ...statePayload, mergeState: { ...statePayload.mergeState, reviewDecision: 'approved' } }
+    fetchMock.mockImplementation(async () => {
+      calls += 1
+      return json(calls <= 2 ? statePayload : refreshed)
+    })
+    const client = createQueryClient()
+    await prefetchMergeCard(client, 'p1', 43, SHA)
+    expect(calls).toBe(2)
+
+    const wrap = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    const stateHook = renderHook(() => useMergeCardState('p1', 43), { wrapper: wrap })
+    const headHook = renderHook(() => useMergeCardHead('p1', 43, SHA), { wrapper: wrap })
+    // Cached immediately on first render — no pending state.
+    expect(stateHook.result.current.isPending).toBe(false)
+    expect(stateHook.result.current.data).toEqual(statePayload)
+    expect(headHook.result.current.isPending).toBe(false)
+    expect(headHook.result.current.data).toEqual(statePayload)
+    // Background stale-while-revalidate updates both caches.
+    await waitFor(() => expect(stateHook.result.current.data).toEqual(refreshed))
+    await waitFor(() => expect(headHook.result.current.data).toEqual(refreshed))
+    expect(calls).toBe(4)
+  })
+
+  it('fails silently when the server errors', async () => {
+    fetchMock.mockImplementation(async () => new Response('boom', { status: 500 }))
+    const client = createQueryClient()
+    await expect(prefetchMergeCard(client, 'p1', 43, SHA)).resolves.toBeUndefined()
+    expect(client.getQueryData(['merge-card-state', 'p1', 43])).toBeUndefined()
   })
 })
 

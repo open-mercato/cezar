@@ -8,6 +8,7 @@ import {
 } from '@open-mercato/cezar-contract';
 import { forgeKindOfRemote, forgeWebRoot, type ForgeKind } from '../server/forge/index.ts';
 import { getRepoInfo } from '../server/git.ts';
+import { forgeSettingOf } from './forge-setting.ts';
 import { readTrackerAssociation } from '../tracker-association.ts';
 import { TrackerConnections } from '../server/tracker/connections.ts';
 import {
@@ -233,13 +234,17 @@ export function normalizeProjectTags(tags: readonly string[] | null | undefined)
 
 export type ProjectStatus = 'ok' | 'missing' | 'not-git';
 
-export interface ProjectListEntry extends WorkspaceProject {
+/** The registry row's known keys. `Omit` would lose them all to the row's passthrough signature. */
+type RegistryRow = { [K in keyof WorkspaceProject as string extends K ? never : K extends 'forge' ? never : K]: WorkspaceProject[K] };
+
+export interface ProjectListEntry extends RegistryRow {
   /** `missing` = root gone/unreadable; `not-git` = exists but no `.git`. */
   status: ProjectStatus;
   /** Current branch when cheaply available (omitted e.g. on an unborn HEAD). */
   branch?: string;
-  /** Which forge the root's remote belongs to (#698) — classified from the
-   *  remote URL alone, no `gh` probe. Omitted when there is no forge remote.
+  /** Which forge the project is on (#698) — its Code host setting, else classified from the
+   *  remote URL alone, no `gh` probe. Omitted when there is no forge remote. Not the registry
+   *  row's own `forge`, which is the setting itself and never leaves this module.
    *  The sidebar gates each project group's GitHub tab on this, instead of on
    *  the boot folder's health-level forge answer. */
   forge?: ForgeKind;
@@ -261,8 +266,7 @@ export interface ProjectListEntry extends WorkspaceProject {
 interface RootProbe {
   status: ProjectStatus;
   branch?: string;
-  forge?: ForgeKind;
-  repoUrl?: string;
+  remote?: string;
 }
 
 /** Probe TTL — long enough to coalesce a burst of sidebar renders, short
@@ -291,18 +295,16 @@ async function computeProbe(root: string): Promise<RootProbe> {
   // Branch and forge are best-effort garnish: getRepoInfo never throws (null
   // on e.g. an unborn HEAD), and a repo without either is still status ok.
   const info = await getRepoInfo(root);
-  const forge = forgeKindOfRemote(info?.remote);
-  // Free: `getRepoInfo` already ran for the branch, and the remote is already parsed for `forge`.
-  const repoUrl = forgeWebRoot(info?.remote);
   return {
     status: 'ok',
     ...(info?.branch ? { branch: info.branch } : {}),
-    ...(forge ? { forge } : {}),
-    ...(repoUrl ? { repoUrl } : {}),
+    ...(info?.remote ? { remote: info.remote } : {}),
   };
 }
 
-async function probeRoot(root: string): Promise<RootProbe & { tracker?: TrackerKind }> {
+type ProjectProbe = Pick<ProjectListEntry, 'status' | 'branch' | 'forge' | 'repoUrl' | 'tracker'>;
+
+async function probeRoot(root: string): Promise<ProjectProbe> {
   const cached = probeCache.get(root);
   let probe: RootProbe;
   if (cached && Date.now() - cached.at < PROBE_TTL_MS) {
@@ -318,7 +320,18 @@ async function probeRoot(root: string): Promise<RootProbe & { tracker?: TrackerK
     && connection.credentials.kind === association?.kind
     && (!association.connectionId || association.connectionId === connection.id));
   const tracker = connected ? association?.kind : undefined;
-  return { ...probe, ...(tracker === undefined ? {} : { tracker }) };
+  // Outside the cached probe, so a saved Code host shows at once. The remote itself stays here: it
+  // can carry credentials.
+  const { remote, ...rest } = probe;
+  const setting = rest.status === 'ok' ? forgeSettingOf(root) : undefined;
+  const forge = forgeKindOfRemote(remote, setting);
+  const repoUrl = forgeWebRoot(remote, setting);
+  return {
+    ...rest,
+    ...(forge ? { forge } : {}),
+    ...(repoUrl ? { repoUrl } : {}),
+    ...(tracker === undefined ? {} : { tracker }),
+  };
 }
 
 /**
@@ -330,7 +343,7 @@ async function probeRoot(root: string): Promise<RootProbe & { tracker?: TrackerK
  */
 export async function probeProjectStatus(
   root: string,
-): Promise<Pick<ProjectListEntry, 'status' | 'branch' | 'forge' | 'repoUrl' | 'tracker'>> {
+): Promise<ProjectProbe> {
   return probeRoot(root);
 }
 
@@ -345,14 +358,17 @@ export interface ProjectListSelector {
   projectId: string;
 }
 
+/** A registry row as the API lists it: probed, and without the raw `forge` setting. */
+export async function projectListEntry({ forge: _setting, ...project }: WorkspaceProject): Promise<ProjectListEntry> {
+  return { ...project, ...(await probeRoot(project.root)) };
+}
+
 export async function listProjects(selector?: ProjectListSelector): Promise<ProjectListEntry[]> {
   const config = await loadWorkspaceConfig();
   const projects = selector
     ? config.projects.filter((project) => project.id === selector.projectId)
     : config.projects;
-  return Promise.all(
-    projects.map(async (project) => ({ ...project, ...(await probeRoot(project.root)) })),
-  );
+  return Promise.all(projects.map(projectListEntry));
 }
 
 /**

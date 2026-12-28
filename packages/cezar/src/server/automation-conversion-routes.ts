@@ -722,12 +722,17 @@ export function automationConversionRoutes(deps: AutomationConversionRouteDeps) 
       if ('refused' in subject) return c.json({ error: subject.refused }, subject.status);
       const active = new AutomationConversionStore(project.automationStore.dataDir).getActiveConverter(id);
       const run = active ? project.store.getRun(active.runId) : undefined;
+      // Already started (double click, stale card): what was asked has happened.
+      if (run?.status === 'running') return c.json({ started: true } satisfies AutomationConverterStartNowResponse, 200);
       if (!active || !run || run.status !== 'queued') return c.json({ error: 'The converter task is not waiting in the queue.' }, 409);
       await deps.rerouteConverterRun?.(project, subject.automation, run.id,
         subject.kind === 'job' ? { managerId: subject.job.managerId, ...(subject.job.goalId ? { goalId: subject.job.goalId } : {}) } : undefined)
         .catch(() => false);
       const outcome = await project.manager.startNow(run.id);
-      if (outcome === 'not-queued') return c.json({ error: 'The converter task is not waiting in the queue.' }, 409);
+      if (outcome === 'not-queued') {
+        if (project.store.getRun(run.id)?.status === 'running') return c.json({ started: true } satisfies AutomationConverterStartNowResponse, 200);
+        return c.json({ error: 'The converter task is not waiting in the queue.' }, 409);
+      }
       if (outcome === 'held') return c.json({ error: 'Every account it may use is out of limits. It starts on the first one that resets.' }, 409);
       deps.onAutomationChanged(project, id, subject.automation.revision);
       const body: AutomationConverterStartNowResponse = { started: true };

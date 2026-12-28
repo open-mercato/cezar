@@ -12,6 +12,7 @@ import { taskPath } from '@/routes/manager/manager-session-card'
 import { goalIdOf, goalTaskPath, isNewViewPathname, newViewTaskPath, workspaceIdOf } from '@/routes/new-view/paths'
 import { useHeightTransition } from '@/lib/use-height-transition'
 
+import { BOX_ACTION, BOX_TARGET } from './review-box'
 import { reviewDraftVersion } from './draft-selection'
 import { REVISE_ALL, REVIEW_BODY_DRAFT, hasReviseNotes } from './publish-revise'
 import { DraftRevisionMark, type DraftRevisions } from './ask-revision'
@@ -63,10 +64,10 @@ export function staleDraftsOf(receipt: Extract<ReviewPublishReceipt, { status: '
   }
 }
 
-const draftWhere = (item: { file?: string | undefined; line?: number | undefined }) =>
+export const draftWhere = (item: { file?: string | undefined; line?: number | undefined }) =>
   item.file ? `${item.file}${item.line ? `:${item.line}` : ''}` : undefined
 
-function StaleWarning({ stale }: { stale: StaleDrafts }) {
+export function StaleWarning({ stale }: { stale: StaleDrafts }) {
   const count = stale.items.length
   return (
     <div role="alert" data-slot="ask-preview-stale" className="flex min-w-0 items-start gap-2 text-label">
@@ -83,16 +84,7 @@ function StaleWarning({ stale }: { stale: StaleDrafts }) {
   )
 }
 
-/**
- * What a publishing question would publish, shown before the user picks: the review's one-line
- * finding, the recommended state and why, the exact body, and each draft item with file:line, its
- * text, severity and the hunk it sits on. Items are kept by default; a skipped one is left out of
- * the answer's `Post items:` line, so only the kept subset is posted.
- *
- * `fold` (a publishing card): the whole drafts section folds to one line with the severity counts;
- * the ticks live with the caller so folding never resets them.
- */
-export function AskPreview({ preview, kept, onToggle, onSelectAll, edits, bodyKept = true, disabled, fold, revise, header, earlierThreads, revisions, stale }: {
+export interface AskPreviewProps {
   preview: QuestionPreview
   kept: ReadonlySet<string>
   onToggle: (id: string) => void
@@ -110,11 +102,43 @@ export function AskPreview({ preview, kept, onToggle, onSelectAll, edits, bodyKe
   revisions?: DraftRevisions | undefined
   /** The last publish refused these comments: one warning here, an obsolete note on each. */
   stale?: StaleDrafts | undefined
-}) {
+}
+
+/** Where the drafts can be read elsewhere: on the task's diff, on GitHub, in the review's report. */
+export function usePreviewLinks(preview: QuestionPreview, disabled: boolean) {
+  const { pathname, search, hash } = useLocation()
+  const report = preview.report?.split('/')
+  const managerId = workspaceIdOf(pathname)
+  const goalId = goalIdOf(pathname)
+  const reportChanges = report?.length === 2 && preview.kind === 'review' && !disabled
+    ? managerId && goalId ? goalTaskPath(managerId, goalId, report[0]!, report[1]!, 'changes')
+      : isNewViewPathname(pathname) ? newViewTaskPath(report[0]!, report[1]!, 'changes')
+        : `${taskPath(report[0]!, report[1]!)}/changes`
+    : undefined
+  return {
+    onDiff: reportChanges ? { to: `${reportChanges}?review=${reviewDraftVersion(preview)}`, state: { from: `${pathname}${search}${hash}` } } : undefined,
+    links: [
+      ...(preview.prUrl ? [{ label: 'PR diff', href: `${preview.prUrl.replace(/\/+$/, '')}/files`, external: true }] : []),
+      ...(report?.length === 2 ? [{ label: 'Review report', href: `${taskPath(report[0]!, report[1]!)}/chat`, external: false }] : []),
+      ...(preview.links ?? []).map((link) => ({ label: link.label, href: link.url, external: true })),
+    ],
+  }
+}
+
+/**
+ * What a publishing question would publish, shown before the user picks: the review's one-line
+ * finding, the recommended state and why, the exact body, and each draft item with file:line, its
+ * text, severity and the hunk it sits on. Items are kept by default; a skipped one is left out of
+ * the answer's `Post items:` line, so only the kept subset is posted.
+ *
+ * `fold` (a publishing card): the whole drafts section folds to one line with the severity counts;
+ * the ticks live with the caller so folding never resets them.
+ */
+export function AskPreview({ preview, kept, onToggle, onSelectAll, edits, bodyKept = true, disabled, fold, revise, header, earlierThreads, revisions, stale }: AskPreviewProps) {
   const ids = previewItemIds(preview)
   const staleSet = new Set(stale?.items)
   const items = preview.items ?? []
-  const { pathname, search, hash } = useLocation()
+  const { onDiff, links } = usePreviewLinks(preview, disabled)
   const reviewBody = hasReviewDraftBody(preview)
   const includeId = useId()
   const keptCount = ids.filter((id) => kept.has(id)).length
@@ -147,19 +171,6 @@ export function AskPreview({ preview, kept, onToggle, onSelectAll, edits, bodyKe
       </section>
     )
   }
-  const report = preview.report?.split('/')
-  const managerId = workspaceIdOf(pathname)
-  const goalId = goalIdOf(pathname)
-  const reportChanges = report?.length === 2 && preview.kind === 'review' && !disabled
-    ? managerId && goalId ? goalTaskPath(managerId, goalId, report[0]!, report[1]!, 'changes')
-      : isNewViewPathname(pathname) ? newViewTaskPath(report[0]!, report[1]!, 'changes')
-        : `${taskPath(report[0]!, report[1]!)}/changes`
-    : undefined
-  const links = [
-    ...(preview.prUrl ? [{ label: 'PR diff', href: `${preview.prUrl.replace(/\/+$/, '')}/files`, external: true }] : []),
-    ...(report?.length === 2 ? [{ label: 'Review report', href: `${taskPath(report[0]!, report[1]!)}/chat`, external: false }] : []),
-    ...(preview.links ?? []).map((link) => ({ label: link.label, href: link.url, external: true })),
-  ]
   const drafts = (
     <>
       {reviewBody ? (
@@ -184,7 +195,7 @@ export function AskPreview({ preview, kept, onToggle, onSelectAll, edits, bodyKe
             data-slot="ask-preview-fold"
             aria-expanded={true}
             onClick={toggleFold}
-            className="-mx-1.5 flex items-center gap-2 rounded px-1.5 py-0.5 text-left outline-none hover:bg-muted/50 focus-visible:ring-[3px] focus-visible:ring-ring/50 pointer-coarse:min-h-11"
+            className="flex items-center gap-2 rounded py-0.5 text-left outline-none hover:bg-muted/50 focus-visible:ring-[3px] focus-visible:ring-ring/50 pointer-coarse:min-h-11"
           >
             <ChevronDownIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
             <span className="font-semibold text-foreground">What would be posted</span>
@@ -213,10 +224,10 @@ export function AskPreview({ preview, kept, onToggle, onSelectAll, edits, bodyKe
           {' — '}{preview.recommendation.reason}
         </p>
       ) : null}
-      {links.length > 0 || reportChanges ? (
+      {links.length > 0 || onDiff ? (
         <p data-slot="ask-preview-links" className="flex flex-wrap gap-x-3 gap-y-1">
-          {reportChanges ? (
-            <Link to={`${reportChanges}?review=${reviewDraftVersion(preview)}`} state={{ from: `${pathname}${search}${hash}` }} className="font-medium text-foreground underline underline-offset-4">
+          {onDiff ? (
+            <Link {...onDiff} className="font-medium text-foreground underline underline-offset-4">
               Review on diff
             </Link>
           ) : null}
@@ -257,7 +268,7 @@ const DRAFT_REVISING = '-mx-2 rounded-md border-transparent bg-info/5 px-2'
 const TEXT_ACTION = 'rounded text-label text-muted-foreground outline-none hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 pointer-coarse:min-h-11'
 const REVISE_BUTTON = 'ml-auto inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-micro font-medium whitespace-nowrap text-muted-foreground outline-none hover:bg-muted hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:opacity-50 pointer-coarse:min-h-11'
 
-const STATE_LABEL = { comment: 'Comment', approve: 'Approve', 'request-changes': 'Request changes' } as const
+export const STATE_LABEL = { comment: 'Comment', approve: 'Approve', 'request-changes': 'Request changes' } as const
 
 function PreviewBodyText({ body }: { body: string }) {
   return <div data-slot="ask-preview-body" className="max-h-64 overflow-auto rounded bg-muted px-2 py-1.5 whitespace-pre-wrap break-words text-foreground">{body}</div>
@@ -294,7 +305,7 @@ function ReviewBodyDraft({ body, kept, disabled, onToggle, revise, revisions }: 
 }
 
 /** A note field opened by its own quiet button; the text lives with the caller so a fold keeps it. */
-function ReviseNote({ id, revise, label, placeholder, slot }: { id: string; revise: PreviewRevise; label: string; placeholder: string; slot: string }) {
+export function ReviseNote({ id, revise, label, placeholder, slot }: { id: string; revise: PreviewRevise; label: string; placeholder: string; slot: string }) {
   return (
     <Textarea
       rows={2}
@@ -309,7 +320,7 @@ function ReviseNote({ id, revise, label, placeholder, slot }: { id: string; revi
 }
 
 /** "Redo drafts" (a note for the whole set), and the one Send that carries every note at once. */
-function RevisionActions({ revise, inline }: { revise: PreviewRevise; inline: boolean }) {
+export function RevisionActions({ revise, inline, box = false }: { revise: PreviewRevise; inline: boolean; box?: boolean }) {
   const [open, setOpen] = useState(() => (revise.notes[REVISE_ALL] ?? '') !== '')
   const ready = hasReviseNotes(revise.notes)
   const count = Object.entries(revise.notes).filter(([, note]) => note.trim() !== '').length
@@ -319,12 +330,12 @@ function RevisionActions({ revise, inline }: { revise: PreviewRevise; inline: bo
       {open ? <ReviseNote id={REVISE_ALL} revise={revise} slot="ask-preview-revise-all-note" label="A revision note for all drafts" placeholder="What should change across all drafts? The task redoes them." /> : null}
       <div className="flex flex-wrap items-center gap-2">
         {open || !inline ? null : (
-          <Button type="button" size="sm" variant="ghost" data-slot="ask-preview-revise-all" className="text-muted-foreground" onClick={() => setOpen(true)}>
-            <RotateCcwIcon aria-hidden="true" />Redo drafts
+          <Button type="button" size="sm" variant="ghost" data-slot="ask-preview-revise-all" className={box ? cn(BOX_ACTION, '-ml-2.5') : 'text-muted-foreground'} onClick={() => setOpen(true)}>
+            <RotateCcwIcon aria-hidden="true" />Redo {box ? 'all ' : ''}drafts
           </Button>
         )}
         {ready ? (
-          <Button type="button" size="sm" variant="outline" data-slot="ask-preview-revise-send" disabled={revise.sending} onClick={revise.onSend}>
+          <Button type="button" size="sm" variant="outline" data-slot="ask-preview-revise-send" className={box ? BOX_TARGET : undefined} disabled={revise.sending} onClick={revise.onSend}>
             {revise.sending ? 'Sending…' : `Ask for a revision${count > 1 ? ` (${count} notes)` : ''}`}
           </Button>
         ) : null}
@@ -405,7 +416,7 @@ function PreviewItem({ id, item, editedBody, kept, disabled, onToggle, revise, r
 }
 
 /** One draft's revision mark and its own v1 · v2: the earlier text replaces the shown one while v1 is pressed. */
-function useDraftMark(id: string, revisions: DraftRevisions | undefined) {
+export function useDraftMark(id: string, revisions: DraftRevisions | undefined) {
   const [showEarlier, setShowEarlier] = useState(false)
   const revisingNow = revisions?.revising?.has(id) ?? false
   const previous = revisions?.previous?.get(id)
@@ -418,7 +429,7 @@ function useDraftMark(id: string, revisions: DraftRevisions | undefined) {
   }
 }
 
-function EarlierText({ text }: { text: string }) {
+export function EarlierText({ text }: { text: string }) {
   return <ReviewDraftText text={text} slot="ask-preview-earlier" className="text-muted-foreground" />
 }
 
@@ -426,7 +437,7 @@ function EarlierText({ text }: { text: string }) {
  * A draft's hunk through the Changes tab's renderer: gutters, green/red rows and syntax colour. A
  * bare hunk without its `@@` header gets one at the item's line, so the parser keeps every row.
  */
-function HunkDiff({ hunk, file, line }: { hunk: string; file?: string | undefined; line?: number | undefined }) {
+export function HunkDiff({ hunk, file, line }: { hunk: string; file?: string | undefined; line?: number | undefined }) {
   const files = useMemo<DiffFileChange[]>(() => [hunkFile(hunk, file, line)], [hunk, file, line])
   return <Diff files={files} wrap className="mt-1 text-micro [&_[data-slot=diff-totals]]:hidden" />
 }

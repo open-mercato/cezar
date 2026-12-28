@@ -1,6 +1,9 @@
-import { useEffect, type ReactNode } from 'react'
+import { useEffect, useRef, type ReactNode } from 'react'
+import type { QueryClient } from '@tanstack/react-query'
 import { useSearchParams } from 'react-router'
 import type { RoutineScriptCommit, RoutineScriptImprovement, RoutineScriptRun, RoutineScriptsResponse } from '@open-mercato/cezar-api-client'
+
+import { workspaceQueryKeys } from '@/api/queries'
 
 import { defineScenarios, type DesignApiRequest } from '../../../design/types'
 
@@ -53,6 +56,11 @@ function api(request: DesignApiRequest): unknown {
   if (request.path === '/routine-scripts/improvements') return { improvements }
   if (request.path === '/routine-scripts/run') return { runId: 'run-new' }
   if (request.path === '/routine-scripts/improve') return { taskId: 'task-sample' }
+  if (request.path.endsWith('/agent')) return { summary: 'Switched' }
+  if (request.path === '/routine-scripts/agents') return {
+    automatic: { runner: 'claude', agentProfile: 'spare', label: 'Spare', model: 'claude-sample-4' },
+    limits: [{ runner: 'claude', agentProfile: 'main', until: soon }],
+  }
   if (request.path.startsWith('/routine-scripts/improve/')) return { ok: true }
   if (request.path === '/routine-scripts') return { ...listing, ...(current ? { git: current } : {}) }
   if (request.path === '/routine-scripts/history') return { commits: history }
@@ -70,6 +78,41 @@ function api(request: DesignApiRequest): unknown {
   if (request.path === '/routine-scripts/restore') return { ok: true, revision: 2 }
   if (request.path === '/routine-scripts/migrate') return { moved: [{ id: 'worktree', paths: ['widget-kit/flaky.sh'] }], failed: [] }
   return undefined
+}
+
+/** A reset 90 minutes from now, so the picker reads "resumes <time>" today. */
+const soon = new Date(Date.now() + 90 * 60_000).toISOString()
+/** Two Claude logins and Codex, all connected: the agent picker has accounts to choose from. */
+const seedAgents = (client: QueryClient) => {
+  client.setQueryData(workspaceQueryKeys.providerStatus, { providers: ['claude', 'codex'].map((provider) => ({ provider, status: 'connected', enabled: true })) })
+  client.setQueryData(workspaceQueryKeys.agentProfiles, {
+    profiles: [
+      { id: 'main', provider: 'claude', label: 'Main', configDir: '~/.claude-main' },
+      { id: 'spare', provider: 'claude', label: 'Spare', configDir: '~/.claude-spare' },
+      { id: 'default', provider: 'codex', label: 'default', configDir: '~/.codex' },
+    ],
+    defaults: { claude: 'main' },
+  })
+}
+
+/** Opens Edit with agent, then the agent picker, the way a user would. */
+function OpenPicker({ children }: { children: ReactNode }) {
+  const root = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    let clicked = false
+    // Keeps the menu open: a focus move can close it before the capture.
+    const timer = setInterval(() => {
+      const within = root.current
+      const button = within?.querySelector<HTMLButtonElement>('[data-slot="script-edit-agent"]')
+      const pill = within?.querySelector<HTMLElement>('[data-slot="script-edit-agent-engine"] [data-slot="script-agent-pill"]')
+      if (!clicked && button) { button.click(); clicked = true } else if (pill?.textContent?.includes('(') && pill.getAttribute('aria-expanded') !== 'true') {
+        pill.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, pointerType: 'mouse' }))
+      }
+    }, 50)
+    const stop = setTimeout(() => clearInterval(timer), 4000)
+    return () => { clearInterval(timer); clearTimeout(stop) }
+  }, [])
+  return <div ref={root} className="min-h-[34rem]">{children}</div>
 }
 
 /** Opens one script the way a link from the routine does (`?project=&script=`). */
@@ -99,6 +142,9 @@ export default defineScenarios({
     { id: 'run-failed', group: 'Run', label: 'Run failed: ask the agent to fix it', render: () => page(listing.git, { open: true, runs: [ran({ result: { verdict: 'failed', agentStarts: false, exitCode: 4, timedOut: false, durationMs: 610, stdout: '', stderr: 'gh: HTTP 401: Bad credentials\n', summary: 'gh: HTTP 401: Bad credentials' } })] }) },
     { id: 'open', group: 'Run', label: 'Open script, never run', render: () => page(listing.git, { open: true }) },
     { id: 'agent-working', group: 'Edit with agent', label: 'Agent working (row)', render: () => page(listing.git, { improvements: [improvement()] }) },
+    { id: 'describe-agent', group: 'Edit with agent', label: 'Describe a change: pick the agent before it runs', seed: seedAgents, render: () => <OpenPicker>{page(listing.git, { open: true })}</OpenPicker> },
+    { id: 'agent-working-open', group: 'Edit with agent', label: 'Agent working: the runner · account it is on', seed: seedAgents, render: () => page(listing.git, { open: true, improvements: [improvement({ agent: { runner: 'claude', agentProfile: 'spare', model: 'claude-sample-4' } })] }) },
+    { id: 'out-of-limits', group: 'Edit with agent', label: 'Out of limits: which account, when, and switch it', seed: seedAgents, render: () => page(listing.git, { open: true, improvements: [improvement({ status: 'waiting', agent: { runner: 'claude', agentProfile: 'main', model: 'claude-sample-4' }, limitResetsAt: soon })] }) },
     { id: 'change-ready', group: 'Edit with agent', label: 'Change ready · Review (row)', render: () => page(listing.git, { improvements: [improvement({ status: 'ready', draft: DRAFT })] }) },
     { id: 'review', group: 'Edit with agent', label: 'Reviewing the change: diff, new output, Keep / Discard', render: () => page(listing.git, {
       open: true,

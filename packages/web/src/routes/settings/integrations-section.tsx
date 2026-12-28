@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
-import { useLocation, useSearchParams } from 'react-router'
+import { useSearchParams } from 'react-router'
 import { ArrowLeftIcon, ChevronRightIcon, CircleDotIcon, HashIcon, MessagesSquareIcon, SearchIcon, TicketIcon, WebhookIcon } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -9,7 +9,7 @@ import { Segmented } from '@/components/segmented'
 import type { StatusDotTone } from '@/components/status-dot'
 import { useE2eStatus, useHealth, useRun, useTrackerAssociation, useTrackerConnection } from '@/api/queries'
 import testerArmyLogo from '@/assets/integrations/tester-army.png'
-import { Navigate, useActiveProjectId } from '@/lib/project-router'
+import { useActiveProjectId } from '@/lib/project-router'
 import { trackerProviders } from '@/lib/tracker-providers'
 import { useWebhookList } from '@/hooks/use-webhooks'
 import { E2E_SETUP_IN_FLIGHT, TesterArmyE2eCard } from './tester-army-e2e-card'
@@ -44,31 +44,6 @@ const channelWebhooks = [
   { id: 'slack', name: 'Slack', format: 'slack.v1', description: 'Send task updates to your Slack channels.', icon: HashIcon },
   { id: 'discord', name: 'Discord', format: 'discord.v1', description: 'Send task updates to your Discord channels.', icon: MessagesSquareIcon },
 ] as const
-
-const tileByFormat: Partial<Record<string, string>> = { 'slack.v1': 'slack', 'discord.v1': 'discord' }
-
-/**
- * Old `/settings/webhooks` bookmarks land on the gallery; receiver/history links land on the
- * tile that lists that receiver (Slack, Discord, else Webhooks, which also keeps deleted receivers' history).
- */
-export function LegacyWebhooksRedirect() {
-  const location = useLocation()
-  const projectId = useActiveProjectId() ?? 'default'
-  const health = useHealth()
-  const search = new URLSearchParams(location.search)
-  const endpoint = search.get('endpoint')
-  const lookup = Boolean(endpoint) && health.data?.capabilities?.webhooks === true
-  const list = useWebhookList(projectId, lookup)
-  if (endpoint && ((!health.data && !health.isError) || (lookup && list.isPending))) return null
-  if (endpoint) {
-    const row = list.data?.receivers.find(item => item.id === endpoint)
-    search.set('integration', (row?.format && tileByFormat[row.format]) || 'webhooks')
-  } else {
-    search.delete('integration')
-    search.delete('tab')
-  }
-  return <Navigate replace to={{ pathname: '/settings/integrations', search: `?${search}`, hash: location.hash }} />
-}
 
 /**
  * Settings → project → Integrations: one gallery of the tools this project works with; a tile
