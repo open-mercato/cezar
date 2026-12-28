@@ -140,9 +140,11 @@ be updated by one. Say that wherever the APK is linked. Publish the draft GitHub
    and profile, which needs Admin). Download the `.p8` once. Note the **Key ID** and the **Issuer ID**
    above the table.
 4. **Team ID**: https://developer.apple.com/account > Membership details.
-5. **GitHub**: `mobile-release` environment secrets `ASC_KEY_ID`, `ASC_ISSUER_ID`, `ASC_KEY_P8` (the whole `.p8` file, including the
-   BEGIN and END lines); **variable** `APPLE_TEAM_ID` (Settings > Secrets and variables > Actions >
-   Variables).
+5. **1Password**: in the vault `cezar-release`, item `app-store-connect` with `private-key` (the whole
+   `.p8` file, including the BEGIN and END lines), `key-id` and `issuer-id`, and `team-id` in item
+   `apple-notarization`. The iOS job reads them with the `OP_SERVICE_ACCOUNT_TOKEN` of the
+   `desktop-release` environment ([docs/desktop-release.md](docs/desktop-release.md)), so it waits for
+   that environment's reviewer.
 6. **Xcode**: App Store Connect accepts only builds made with the **iOS 27 SDK or later, from Xcode 27
    or later** (ITMS-90725; enforced from April 2027). Both iOS jobs, mobile-release's archive and
    mobile-check's simulator build, run on the `xcode-27` runner image (`macos-latest` and `macos-26`
@@ -236,7 +238,7 @@ over the relay or direct link already declared), so `store/data-safety.md`, App 
 
 As of 2026-12-07, Android signing and Play secrets (§ 2.4) are not set in the repository, so a tag builds an **unsigned**
 Android release as a run artifact only: no Play upload and no draft GitHub Release (that release is
-created by the signed Android job). iOS (`ASC_*`, `APPLE_TEAM_ID`) is set and uploads to TestFlight.
+created by the signed Android job). iOS uploads to TestFlight once 1Password is set up (§ 3).
 
 ## 6. Reviewer demo
 

@@ -1,10 +1,7 @@
-import { mkdtempSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import path from 'node:path'
-
 import { describe, expect, it } from 'vitest'
 
-import { buildUpdaterManifest, readSignatures } from './build-updater-manifest.mjs'
+import { buildUpdaterManifest, updaterPayloads } from './build-updater-manifest.mjs'
+import { rollingAssets } from './desktop-release-gates.mjs'
 
 const base = 'https://github.com/open-mercato/cezar/releases/download/desktop-v0.1.12'
 
@@ -89,11 +86,8 @@ describe('buildUpdaterManifest', () => {
     expect(() => buildUpdaterManifest({ version: '0.1.12', downloadBase: base, signatures: releaseSignatures(), omit: ['linux'] })).toThrow(/cannot omit/)
   })
 
-  it('reads each .sig file as the signature of the asset it is named after', () => {
-    const dir = mkdtempSync(path.join(tmpdir(), 'cezar-desktop-sigs-'))
-    writeFileSync(path.join(dir, 'Cezar_0.1.12_x64-setup.exe.sig'), 'sig-win')
-    writeFileSync(path.join(dir, 'Cezar_0.1.12_x64-setup.exe'), 'not a signature')
-
-    expect(readSignatures(dir)).toEqual({ 'Cezar_0.1.12_x64-setup.exe': 'sig-win' })
+  it('takes the versioned bundles as payloads, not their versionless copies', () => {
+    const payloads = Object.keys(releaseSignatures())
+    expect(updaterPayloads([...payloads, ...rollingAssets(), 'Cezar_0.1.12_aarch64.dmg', 'desktop-release-plan.json'])).toEqual(payloads)
   })
 })

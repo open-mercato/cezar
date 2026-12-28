@@ -9,3 +9,5 @@
 /packages/cezar/src/release/ @open-mercato/deploy-admins
 /packages/desktop/scripts/   @open-mercato/deploy-admins
 /packages/mobile/scripts/    @open-mercato/deploy-admins
+# Holds the public key installed desktop apps trust.
+/packages/desktop/src-tauri/tauri.conf.json @open-mercato/deploy-admins

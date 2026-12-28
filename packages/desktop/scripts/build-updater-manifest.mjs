@@ -1,10 +1,7 @@
-#!/usr/bin/env node
-// Writes `desktop-latest.json` from the release's `.sig` assets, once, in the publish job.
+// Builds `desktop-latest.json` from the updater payloads' signatures, once, for scripts/desktop-sign-release.mjs.
 // tauri-action's own `latest.json` is read-merge-replaced by every build leg in parallel and
 // races (desktop-v0.1.12: one leg 404'd, the manifest lost darwin-x86_64).
-import { readFileSync, readdirSync, writeFileSync } from 'node:fs'
-import path from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { ROLLING_ASSETS } from './desktop-release-gates.mjs'
 
 // The keys tauri-action wrote for these bundles, so an installed shell resolves the same entry.
 const BUNDLES = [
@@ -20,6 +17,12 @@ export const REQUIRED_PLATFORMS = ['darwin-aarch64', 'darwin-x86_64', 'windows-x
 // A platform `skip_untrusted_platforms` left out of the release (desktop-release-gates.mjs) has no
 // entry at all: its installed shells find no update for their target and stay where they are.
 const OMITTABLE = { windows: 'windows-', macos: 'darwin-' }
+
+/** The release assets an installed shell updates from: the versioned bundles, not their versionless copies. */
+export function updaterPayloads(assets) {
+  const versionless = Object.values(ROLLING_ASSETS).flat()
+  return assets.filter(asset => !versionless.includes(asset) && BUNDLES.some(item => item.test.test(asset)))
+}
 
 /** signatures: { [assetName]: signature } — the asset each `.sig` belongs to. */
 export function buildUpdaterManifest({ version, downloadBase, signatures, omit = [], pubDate = new Date().toISOString(), log = () => {} }) {
@@ -51,29 +54,4 @@ export function buildUpdaterManifest({ version, downloadBase, signatures, omit =
     pub_date: pubDate,
     platforms: Object.fromEntries(Object.entries(platforms).map(([key, { signature, url }]) => [key, { signature, url }])),
   }
-}
-
-export function readSignatures(signaturesDir) {
-  const signatures = {}
-  for (const file of readdirSync(signaturesDir)) {
-    if (file.endsWith('.sig')) signatures[file.slice(0, -'.sig'.length)] = readFileSync(path.join(signaturesDir, file), 'utf8')
-  }
-  return signatures
-}
-
-function main(argv) {
-  const [outPath, signaturesDir, version, downloadBase, ...rest] = argv
-  const omit = rest[0] === '--omit' ? rest.slice(1).flatMap(item => item.split(' ')).filter(Boolean) : []
-  if (!outPath || !signaturesDir || !version || !downloadBase || (rest.length > 0 && rest[0] !== '--omit')) {
-    console.error('usage: build-updater-manifest.mjs <desktop-latest.json> <signature-dir> <version> <download-base-url> [--omit "<windows|macos> ..."]')
-    process.exitCode = 2
-    return
-  }
-  const manifest = buildUpdaterManifest({ version, downloadBase, signatures: readSignatures(signaturesDir), omit, log: console.log })
-  writeFileSync(outPath, `${JSON.stringify(manifest, null, 2)}\n`)
-  console.log(`updater manifest: ${Object.keys(manifest.platforms).join(', ')}`)
-}
-
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  main(process.argv.slice(2))
 }

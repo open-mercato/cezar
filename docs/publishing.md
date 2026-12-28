@@ -326,8 +326,9 @@ On **GitHub** (this repository):
    - Store its **Client ID** (`Iv23…`, not the numeric App ID) as the
      repository *variable* `RELEASE_APP_CLIENT_ID`, and a generated private key
      (the whole `.pem`) as the *environment* secret `RELEASE_APP_PRIVATE_KEY` in
-     `release-automation`, `production` and `desktop-release`, never as a repository
-     secret: an edited workflow on any branch can read those.
+     `release-automation` and `production`, never as a repository
+     secret: an edited workflow on any branch can read those. The Homebrew job reads it
+     from 1Password ([desktop-release.md](desktop-release.md)).
    - Why an App: nothing expires, PRs it opens are authored by the App (so any
      maintainer can approve them), its tags and PRs start workflows, and its
      API commits are GitHub-signed.
