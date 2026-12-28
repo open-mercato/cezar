@@ -10,7 +10,7 @@ import type { RunManager } from '../../workflows/run.ts';
 import { apiRequest } from '../loopback-request.testkit.ts';
 import { createApp } from '../server.ts';
 import { connectedProviderAuth } from '../provider-auth.testkit.ts';
-import { REVIEW_SESSION_UNAVAILABLE } from '../../managers/review-publish-receipts.ts';
+import { REVIEW_FORGE_UNREACHABLE } from '@open-mercato/cezar-contract';
 import { createReviewPublishTask, ReviewForgeHttpError } from './review-publish-task.ts';
 
 const projectId = 'fixture-project';
@@ -102,6 +102,18 @@ describe('task review receipts', () => {
     });
     expect(request.mock.calls.filter(([, method, path]) => method === 'POST' && path === `${endpoint}/reviews`))
       .toEqual([['github.com', 'POST', `${endpoint}/reviews`, { commit_id: head, event: 'APPROVE' }]]);
+  });
+
+  it('posts a dispatched review against its own PR, not its parent task’s different PR', async () => {
+    const parent = store.createRun({ id: 'parent-run', title: 'Fix fixture', workflow: 'quick-task', task: 'Fix it', steps: [] });
+    store.updateRun(parent.id, { referencedPullRequestUrl: 'https://github.com/fixture-owner/review-fixture/pull/7', prNumber: 7 });
+    const run = runWithAsk({ kind: 'review', prUrl, body: 'Exact synthetic summary.' });
+    store.updateRun(run.id, { dispatch: { rootRunId: parent.id, parentRunId: parent.id } } as never);
+    const preview = decorated({ kind: 'review', prUrl, body: 'Exact synthetic summary.' });
+    const answer = 'Publish: Post selected\nPost items: none · state: approve · body: skip';
+    const response = await postReceipt(run.id, { operation: 'submit', answer, preview });
+    expect(response.status).toBe(200);
+    expect(taskReviewReceiptResponseSchema.parse(await response.json()).publication.receipt).toMatchObject({ prNumber: 42, prUrl });
   });
 
   it('keeps review decisions off the agent-invoking task routes', async () => {
@@ -197,7 +209,7 @@ describe('task review receipts', () => {
       request.mockImplementation(async () => { throw new Error('HTTP 404: Not Found'); });
       const response = await postReceipt(run.id, { operation: 'retry', attemptId }, hostedHeaders);
       expect(response.status).toBe(403);
-      expect(await response.json()).toEqual({ error: REVIEW_SESSION_UNAVAILABLE });
+      expect(await response.json()).toEqual({ error: REVIEW_FORGE_UNREACHABLE });
       expect(savedReceipt(run.id)).toMatchObject({ status: 'failed', attemptId });
     });
 

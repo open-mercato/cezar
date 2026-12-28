@@ -285,7 +285,7 @@ export function trunkGitActionPolicy(state: TrunkGitActionState): GitAction | nu
     ? 'no supported forge remote (GitHub) detected'
     : state.forge.available === false
       ? (state.forge.reason ?? 'the forge is unreachable')
-      : state.agentBlocked
+      : (state.forge.available === undefined ? state.forge.reason : undefined) ?? state.agentBlocked
   const prStep = (id: GitActionId, label: string): GitAction =>
     prReason ? { id, label, enabled: false, reason: `${label} unavailable — ${prReason}` } : { id, label, enabled: true }
   const prSteps = state.assessment ? [] : [prStep('create-pr', 'Create PR'), prStep('create-draft-pr', 'Create draft PR')]

@@ -13,7 +13,7 @@ const toasts = vi.hoisted(() => [] as Array<{ message: string; tone?: string }>)
 vi.mock('@/components/ui/toaster', () => ({ toast: (message: string, opts: { tone?: string } = {}) => { toasts.push({ message, ...(opts.tone ? { tone: opts.tone } : {}) }); return 1 } }))
 
 const workspace = { id: 'm1', name: 'Synthetic', jobs: [], connectedProjectIds: ['alpha'] } as unknown as ManagerSummary
-const WEEK = { runs: 0, done: 0, nothing: 0, cancelled: 0, failed: 0, running: 0, queued: 0 }
+const WEEK = { runs: 0, done: 0, nothing: 0, cancelled: 0, failed: 0, running: 0, queued: 0, waiting: 0 }
 const automation = (id: string, name: string, goalId: string | null = null) => ({
   id: `automation:alpha:${id}`,
   source: { kind: 'automation', projectId: 'alpha', automationId: id, automationKind: 'schedule' },

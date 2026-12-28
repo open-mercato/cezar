@@ -1,5 +1,7 @@
 import { z } from 'zod';
 
+import { runnerSchema } from './health.ts';
+
 /**
  * Routine scripts store: the scripts routines run live in `~/.cezar/scripts/<project>/`, one local
  * git repository with every change, its author and, optionally, a remote it pushes to. A routine
@@ -219,6 +221,14 @@ export const routineScriptRunsResponseSchema = z.object({ runs: z.array(routineS
 export type RoutineScriptRunsResponse = z.infer<typeof routineScriptRunsResponseSchema>;
 export const routineScriptRunStopResponseSchema = z.object({ ok: z.boolean() });
 
+/** An Edit with agent task's agent: runner, account and, optionally, model. */
+export const routineScriptAgentSchema = z.object({
+  runner: runnerSchema,
+  agentProfile: z.string().min(1).max(64).optional(),
+  model: z.string().min(1).max(200).optional(),
+});
+export type RoutineScriptAgent = z.infer<typeof routineScriptAgentSchema>;
+
 /** `POST /routine-scripts/improve`: an ordinary cezar task that changes a copy of the script. */
 export const routineScriptImproveInputSchema = z.object({
   path: routineScriptPathSchema,
@@ -226,9 +236,18 @@ export const routineScriptImproveInputSchema = z.object({
   automationId: z.string().min(1).max(200).optional(),
   /** Change it further: start from this earlier task's draft, which is set aside. */
   fromTaskId: z.string().min(1).max(100).optional(),
+  /** The agent the user picked; omitted, the task is routed like a workspace task. */
+  agent: routineScriptAgentSchema.optional(),
 });
 export type RoutineScriptImproveInput = z.infer<typeof routineScriptImproveInputSchema>;
 export const routineScriptImproveResponseSchema = z.object({ taskId: z.string() });
+export const routineScriptSwitchAgentResponseSchema = z.object({ summary: z.string() });
+/** `GET /routine-scripts/agents`: what Automatic would pick now, and the accounts out of limits. */
+export const routineScriptAgentChoicesResponseSchema = z.object({
+  automatic: z.object({ runner: runnerSchema, agentProfile: z.string(), label: z.string(), model: z.string().optional() }).optional(),
+  limits: z.array(z.object({ runner: runnerSchema, agentProfile: z.string(), until: z.string() })),
+});
+export type RoutineScriptAgentChoices = z.infer<typeof routineScriptAgentChoicesResponseSchema>;
 
 /** An Edit with agent round that is still open: working, waiting on you, or a change to review. */
 export const routineScriptImprovementSchema = z.object({
@@ -246,6 +265,12 @@ export const routineScriptImprovementSchema = z.object({
   draftSha256: z.string().optional(),
   /** The task's last words, when it ended. */
   summary: z.string().optional(),
+  /** The agent the task runs on. */
+  agent: routineScriptAgentSchema.optional(),
+  /** Set while the task waits for its account's usage limit to reset. */
+  limitResetsAt: z.string().optional(),
+  /** Set while the task waits to retry after a passing provider failure (not a limit). */
+  retryAt: z.string().optional(),
 });
 export type RoutineScriptImprovement = z.infer<typeof routineScriptImprovementSchema>;
 export const routineScriptImprovementsResponseSchema = z.object({ improvements: z.array(routineScriptImprovementSchema) });

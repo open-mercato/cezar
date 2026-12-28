@@ -772,6 +772,7 @@ describe('reduceThread — provider authorization recovery', () => {
       }),
     ]).turns[0]?.items).toEqual([{
       kind: 'provider-auth-required',
+      at: expect.any(String),
       id: 'v1:1',
       provider: 'claude',
       authFailureId: 'incident-1',
@@ -783,6 +784,7 @@ describe('reduceThread — provider authorization recovery', () => {
       line(1, 'provider-auth-required', { provider: 'claude', authFailureId: 'incident-1', profileId: 'work' }),
     ]).turns[0]?.items).toEqual([{
       kind: 'provider-auth-required',
+      at: expect.any(String),
       id: 'v1:1',
       provider: 'claude',
       authFailureId: 'incident-1',
@@ -813,6 +815,7 @@ describe('reduceThread — provider authorization recovery', () => {
       line(1, 'provider-auth-required', { provider, authFailureId: 'incident-1' }),
     ]).turns[0]?.items).toEqual([{
       kind: 'provider-auth-required',
+      at: expect.any(String),
       id: 'v1:1',
       provider,
       authFailureId: 'incident-1',

@@ -227,7 +227,7 @@ export class AntigravityRunner implements AgentRunner {
           } catch {
             continue;
           }
-          const mapped = mapAntigravityMessage(frame, state);
+          const mapped = mapAntigravityMessage(frame, state, { cezarStopped: stopRequested || !open });
           state = mapped.state;
           for (const event of mapped.events) {
             opts.onUiEvent?.(event.type === 'session.error' ? { ...event, message: explainAntigravityModelError(event.message, spec.model) } : event);

@@ -7,7 +7,8 @@ import { setApiScope } from '@open-mercato/cezar-api-client'
 import { ProjectScopeProvider } from '@/api/project-scope-context'
 import { createQueryClient } from '@/api/query-client'
 import { telegramDescriptor } from '@/lib/chat-providers/telegram'
-import { IntegrationsSection, LegacyWebhooksRedirect } from './integrations-section'
+import { IntegrationsSection } from './integrations-section'
+import { LegacyWebhooksRedirect } from './legacy-webhooks-redirect'
 
 const ws = vi.hoisted(() => ({ unsubscribed: [] as string[], subscribed: [] as string[] }))
 vi.mock('@/api/ws', async importOriginal => ({ ...await importOriginal<typeof import('@/api/ws')>(),

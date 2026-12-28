@@ -10,6 +10,7 @@ import { WebhookScheduler } from './scheduler.ts';
 import { WebhookStateError } from './endpoints.ts';
 import type { ProjectContext } from '../server/project-context.ts';
 import { getRepoInfo } from '../server/git.ts';
+import { githubHostFor } from '../workspace/forge-setting.ts';
 import { parseRemote } from '../server/forge/index.ts';
 export interface ChatInteractions { context(projectId: string, root: string): ReturnType<ConversationDependencies['context']>; deliver: ConversationDependencies['deliver']; createTask?: ConversationDependencies['createTask']; prepareControl?: ConversationDependencies['prepareControl'] }
 type CaptureContext = Pick<ProjectContext, 'root' | 'store' | 'manager'>;
@@ -69,7 +70,8 @@ export class WebhookCoordinator {
       const remote = parseRemote((await getRepoInfo(canonical))?.remote ?? '');
       const service = await WebhookService.open({ root: canonical, dataDir: join(canonical, '.ai/cezar'), projectId, mode: this.deps.mode(), serverPorts: this.deps.ports,
         cockpitLink: (projectId, taskId) => hostedTaskLink(listServerInstances(), this.deps.mode(), this.deps.ports()[0], process.env.CEZ_INSTANCE_ID, projectId, taskId),
-        scheduler: this.scheduler, chatTransport: this.deps.chatTransport, dryRun: this.deps.dryRun, ...(remote?.host === 'github.com' ? { repository: `${remote.owner}/${remote.repo}` } : {}) });
+        scheduler: this.scheduler, chatTransport: this.deps.chatTransport, dryRun: this.deps.dryRun,
+        get repository() { return remote && githubHostFor(canonical, remote.host) === 'github.com' ? `${remote.owner}/${remote.repo}` : undefined; } });
       if (!service) throw new WebhookStateError(409, 'Enable webhook delivery with CEZ_WEBHOOKS=1 and restart cezar');
       if (this.stopped) { await service.dispose(); throw new WebhookStateError(503, 'Webhook service is unavailable'); }
       if (existing) service.markCaptureGap();

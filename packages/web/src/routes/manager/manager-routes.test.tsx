@@ -1464,7 +1464,7 @@ describe('/manager/:id', () => {
     seedChat({ pendingActions: 1, quickPrompts: [{ label: 'Standup', prompt: 'Write my standup.' }] })
     server.messages = [actionMessage(3)]
     renderAt('/manager/global')
-    await screen.findByRole('button', { name: 'Merge' })
+    await screen.findByRole('button', { name: /and merge$/ })
     fireEvent.change(composer(), { target: { value: '' } })
     expect(chips()).toBeNull()
   })
@@ -1488,7 +1488,7 @@ describe('/manager/:id', () => {
   it('approves through the decision route, never as a chat message', async () => {
     server.messages = [actionMessage(3)]
     renderAt('/manager/global')
-    fireEvent.click(await screen.findByRole('button', { name: 'Merge' }))
+    fireEvent.click(await screen.findByRole('button', { name: /and merge$/ }))
     await waitFor(() => {
       expect(posted('/global/actions/a3/decision')[0]?.body).toMatchObject({ decision: 'approve' })
     })
@@ -1498,7 +1498,7 @@ describe('/manager/:id', () => {
   it('settles the card after a decision without the live stream', async () => {
     server.messages = [actionMessage(3)]
     renderAt('/manager/global')
-    fireEvent.click(await screen.findByRole('button', { name: 'Merge' }))
+    fireEvent.click(await screen.findByRole('button', { name: /and merge$/ }))
     server.messages = [actionMessage(3, { status: 'done', result: 'Merged #12.' })]
     await waitFor(() => expect(document.querySelector('[data-action-id="a3"]')?.getAttribute('data-status')).toBe('done'))
   })
@@ -1507,13 +1507,13 @@ describe('/manager/:id', () => {
     const seed = (managerConfirm?: object) => (client: QueryClient) => client.setQueryData(workspaceQueryKeys.uiState, { managerConfirm })
     server.messages = [actionMessage(3)]
     renderAt('/manager/global', seed())
-    fireEvent.click(await screen.findByRole('button', { name: 'Merge' }))
+    fireEvent.click(await screen.findByRole('button', { name: /and merge$/ }))
     await waitFor(() => expect(posted('/global/actions/a3/decision')).toHaveLength(1))
     const confirmed = posted('/global/actions/a3/decision')[0]
     cleanup()
     calls.length = 0
     renderAt('/manager/global', seed({ 'merge-pr': false }))
-    fireEvent.click(await screen.findByRole('button', { name: 'Merge' }))
+    fireEvent.click(await screen.findByRole('button', { name: /and merge$/ }))
     await waitFor(() => expect(posted('/global/actions/a3/decision')).toHaveLength(1))
     expect(posted('/global/actions/a3/decision')[0]).toEqual(confirmed)
   })
@@ -1560,7 +1560,7 @@ describe('/manager/:id', () => {
       server.managers = [managerFixture({ pendingActions: 2, pendingQuestions: 1 })]
       server.messages = [actionMessage(3)]
       renderAt('/manager/global')
-      await screen.findByRole('button', { name: 'Merge' })
+      await screen.findByRole('button', { name: /and merge$/ })
       expect(strip()!.querySelector('[data-slot="manager-needs-you-count"]')?.textContent).toBe('2 approvals · 1 question')
       expect(strip()!.querySelector('[data-slot="status-dot"]')?.className).toContain('bg-info')
       expect(strip()!.className).toContain('border-b')

@@ -24,20 +24,22 @@
 // Artifacts are rebuilt after stamping so bundled adapter metadata and digests
 // describe the versions being published.
 //
-// Degrades loudly, never red: NPM_TOKEN missing → forces --dry-run so a
-// misconfigured repo produces a visible dry run instead of a failed release.
+// Publishes through npm Trusted Publishing: no token, only the job's OIDC identity. Without one
+// (a local run, a job without `id-token: write`) it forces --dry-run; an npm too old for the
+// exchange fails.
 // The workflow reads `version`/`published` from $GITHUB_OUTPUT to tag the
 // commit and cut the GitHub Release only on a real publish.
 //
 // `--dist-tag <tag>` overrides `latest`: the release-line workflow passes `latest-X.Y` for a
 // backport to an older line (resolveStableDistTag), so it never moves `latest` backwards.
 // A package whose version is already on the registry is skipped, so a re-run after a
-// half-finished publish completes instead of failing on E403; `--reconcile-tag` then points the
-// dist-tag at it, or a resumed `latest-X.Y` release would leave that package untagged. A failed
+// half-finished publish completes instead of failing on E403. `npm publish --tag` sets the dist-tag
+// with the version, so `--verify-tag` only checks a skipped package carries it: trusted publishing
+// covers `npm publish` alone, so a wrong tag fails the run with the command to fix it by hand. A failed
 // publish is retried once: npm's provenance step reads a short-lived OIDC token, and that read
 // fails transiently (IDENTITY_TOKEN_READ_ERROR half-published 0.16.2).
 //
-// Usage: node scripts/release.mts <patch|minor|major|existing> [--dry-run] [--dist-tag <tag>] [--reconcile-tag]
+// Usage: node scripts/release.mts <patch|minor|major|existing> [--dry-run] [--dist-tag <tag>] [--verify-tag]
 // Env override for tests: CEZ_RELEASE_ROOT (defaults to the repo root).
 
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -52,6 +54,11 @@ import {
   isReleaseBump,
   stampStableManifests,
 } from '../packages/cezar/src/release/stable.ts';
+import {
+  hasOidcIdentity,
+  MIN_TRUSTED_PUBLISH_NPM,
+  supportsTrustedPublishing,
+} from '../packages/cezar/src/release/trusted-publish.ts';
 
 type SetKey = keyof ReleaseManifests;
 const KEYS: readonly SetKey[] = ['extensionSdk', 'telegram', 'contract', 'apiClient', 'cezar', 'alias', 'runAlias'];
@@ -115,10 +122,9 @@ if (!/^[a-z][a-z0-9.-]*$/.test(distTag)) {
 }
 
 let dryRun = process.argv.includes('--dry-run');
-const reconcileTag = process.argv.includes('--reconcile-tag');
-const token = process.env.NODE_AUTH_TOKEN ?? '';
-if (!dryRun && !token) {
-  console.log('release: NPM_TOKEN is not configured — forcing --dry-run.');
+const verifyTag = process.argv.includes('--verify-tag');
+if (!dryRun && !hasOidcIdentity(process.env)) {
+  console.log('release: no GitHub OIDC identity (id-token: write) — forcing --dry-run.');
   console.log('release: see docs/publishing.md for the one-time admin setup.');
   dryRun = true;
 }
@@ -165,24 +171,33 @@ const runNpm = (args: string[], cwd: string) => {
 };
 const publishedOverAlready = (error: unknown) =>
   error instanceof NpmError && /EPUBLISHCONFLICT|previously published|cannot publish over/i.test(error.stderr);
+const npmOutput = (args: string[], cwd: string) => execFileSync(npmExecpath ? process.execPath : process.platform === 'win32' ? 'npm.cmd' : 'npm', [...(npmExecpath ? [npmExecpath] : []), ...args], {
+  cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], shell: !npmExecpath && process.platform === 'win32', timeout: 120_000,
+});
 const alreadyPublished = (name: string, version: string) => {
   if (dryRun) return false;
   try {
-    const out = execFileSync(npmExecpath ? process.execPath : process.platform === 'win32' ? 'npm.cmd' : 'npm', [...(npmExecpath ? [npmExecpath] : []), 'view', `${name}@${version}`, 'version'], {
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'pipe'],
-      shell: !npmExecpath && process.platform === 'win32',
-      timeout: 30_000,
-    });
-    return out.trim() === version;
+    return npmOutput(['view', `${name}@${version}`, 'version'], repoRoot).trim() === version;
   } catch (error) {
     if (/E404|404 Not Found/.test(String((error as { stderr?: unknown }).stderr))) return false;
     throw error;
   }
 };
-const npmOutput = (args: string[], cwd: string) => execFileSync(npmExecpath ? process.execPath : process.platform === 'win32' ? 'npm.cmd' : 'npm', [...(npmExecpath ? [npmExecpath] : []), ...args], {
-  cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], shell: !npmExecpath && process.platform === 'win32', timeout: 120_000,
-});
+/** The version `name@tag` resolves to; empty when the tag does not exist. */
+const taggedVersion = (name: string, tag: string) => {
+  try {
+    return npmOutput(['view', `${name}@${tag}`, 'version'], repoRoot).trim();
+  } catch {
+    return '';
+  }
+};
+if (!dryRun) {
+  const npmVersion = npmOutput(['--version'], repoRoot).trim();
+  if (!supportsTrustedPublishing(npmVersion)) {
+    console.error(`release: npm ${npmVersion} cannot use trusted publishing — needs ${MIN_TRUSTED_PUBLISH_NPM} or newer.`);
+    process.exit(1);
+  }
+}
 /** Files an independently released adapter version already has on npm that differ from what
  *  would ship now: a changed adapter must bump its own version, or npm and the host disagree (#2168). */
 const adapterDrift = (dir: string, name: string, version: string): string[] => {
@@ -246,22 +261,30 @@ for (const key of KEYS) {
   }
 }
 const published: string[] = [];
+const mistagged: string[] = [];
 for (const key of KEYS) {
   if (!isPublishable(stamped[key])) {
     console.log(`release: ${stamped[key].name} is private — stamped to ${version}, not published.`);
     continue;
   }
-  if (alreadyPublished(stamped[key].name, stamped[key].version)) {
-    console.log(`release: ${stamped[key].name}@${stamped[key].version} is already on the registry — skipped.`);
-    // A host backport must never move an independently released adapter tag backwards.
-    if (reconcileTag && !isAdapterKey(key)) {
-      console.log(`release: npm dist-tag add ${stamped[key].name}@${stamped[key].version} ${distTag}`);
-      runNpm(['dist-tag', 'add', `${stamped[key].name}@${stamped[key].version}`, distTag], dirs[key]);
+  const { name, version: ownVersion } = stamped[key];
+  if (alreadyPublished(name, ownVersion)) {
+    console.log(`release: ${name}@${ownVersion} is already on the registry — skipped.`);
+    // An adapter versions on its own, so a host release (or backport) says nothing about its tag.
+    if (verifyTag && !isAdapterKey(key) && taggedVersion(name, distTag) !== ownVersion) {
+      mistagged.push(`npm dist-tag add ${name}@${ownVersion} ${distTag}`);
     }
   } else {
     publish(dirs[key], stamped[key].name, stamped[key].version);
   }
   published.push(stamped[key].name);
+}
+
+if (mistagged.length > 0) {
+  console.error(`release: these packages are on npm without the "${distTag}" dist-tag. As a package owner run:`);
+  for (const command of mistagged) console.error(`  ${command}`);
+  console.error('release: then use "Re-run jobs" on this run to finish the release.');
+  process.exit(1);
 }
 
 emitOutput({

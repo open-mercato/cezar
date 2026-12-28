@@ -24,13 +24,15 @@ permissions:
 
 # Runs one at a time, so two triggers for the same merge never open two PRs: the second scan
 # sees the first's backport. GitHub keeps one waiting run; the scan is idempotent. A run whose
-# queue job skips (an unmerged or fork PR's event, or any run on a fork) gets its own group, or it
-# would displace a waiting scan.
+# queue job skips (an unmerged or fork PR's event, a merge into another branch, or any run on a fork)
+# gets its own group, or it would displace a waiting scan.
 concurrency:
   group: >-
     ${{ github.repository == 'open-mercato/cezar' &&
         (github.event_name != 'pull_request' ||
          (github.event.pull_request.merged == true &&
+          (github.event.pull_request.base.ref == 'main' ||
+           startsWith(github.event.pull_request.base.ref, 'release/v')) &&
           github.event.pull_request.head.repo.full_name == github.repository))
         && 'backport' || format('backport-noop-{0}', github.run_id) }}
   cancel-in-progress: false
@@ -42,11 +44,18 @@ jobs:
     timeout-minutes: 5
     # A fork's own PR event has no secrets to mint a token with; the push and the schedule cover it.
     # A fork's copy of this workflow has no release App at all, so it never runs there (as #1628).
+    # A merged PR's run has its base branch as ref, and the environment refuses any other branch.
     if: >-
       github.repository == 'open-mercato/cezar' &&
       (github.event_name != 'pull_request' ||
        (github.event.pull_request.merged == true &&
+        (github.event.pull_request.base.ref == 'main' ||
+         startsWith(github.event.pull_request.base.ref, 'release/v')) &&
         github.event.pull_request.head.repo.full_name == github.repository))
+    # Holds RELEASE_APP_PRIVATE_KEY; only main and release/v* may use it (docs/publishing.md).
+    environment:
+      name: release-automation
+      deployment: false
     outputs:
       jobs: ${{ steps.queue.outputs.jobs }}
       count: ${{ steps.queue.outputs.count }}
@@ -84,6 +93,10 @@ jobs:
     if: needs.queue.outputs.count != '0' && needs.queue.outputs.count != ''
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    # Holds RELEASE_APP_PRIVATE_KEY; only main and release/v* may use it (docs/publishing.md).
+    environment:
+      name: release-automation
+      deployment: false
     strategy:
       matrix: ${{ fromJSON(needs.queue.outputs.jobs) }}
       fail-fast: false

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile as execFileCallback } from 'node:child_process';
-import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
@@ -110,6 +110,9 @@ function runScript(fixtureRoot: string, args: string[], extraEnv: Record<string,
     CEZ_RELEASE_ROOT: fixtureRoot,
     GITHUB_OUTPUT: join(fixtureRoot, 'github-output.txt'),
     NODE_AUTH_TOKEN: '',
+    // The nightly job runs this suite WITH an OIDC identity: inherited, it would publish for real.
+    ACTIONS_ID_TOKEN_REQUEST_URL: '',
+    ACTIONS_ID_TOKEN_REQUEST_TOKEN: '',
     GITHUB_ACTIONS: '',
     ...extraEnv,
   };
@@ -222,12 +225,12 @@ test('the existing bump publishes the committed version verbatim', { timeout: 12
   }
 });
 
-test('a missing NPM token forces a dry run instead of publishing', { timeout: 120_000 }, async () => {
+test('without an OIDC identity a token does not publish: the run degrades to a dry run', { timeout: 120_000 }, async () => {
   const root = await makeFixture('0.1.5');
   try {
     await writeFile(join(root, 'github-output.txt'), '');
-    // No --dry-run flag and no NODE_AUTH_TOKEN: the script must degrade, not publish.
-    const { stdout } = await runScript(root, ['minor']);
+    // No --dry-run flag and no OIDC identity: the script must degrade, not publish.
+    const { stdout } = await runScript(root, ['minor'], { NODE_AUTH_TOKEN: 'npm_leftover' });
     assert.match(stdout, /forcing --dry-run/);
     const output = await readFile(join(root, 'github-output.txt'), 'utf8');
     assert.match(output, /^published=false$/m);
@@ -263,6 +266,9 @@ test('--dist-tag publishes an older line without moving latest', { timeout: 120_
   }
 });
 
+/** A publishing identity that reaches nothing. */
+const OIDC = { ACTIONS_ID_TOKEN_REQUEST_URL: 'http://127.0.0.1:9/', ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'fake' };
+
 async function writeFakeNpm(root: string): Promise<string> {
   const npm = join(root, 'fake-npm.cjs');
   await writeFile(npm, `
@@ -272,7 +278,9 @@ async function writeFakeNpm(root: string): Promise<string> {
       const statePath = path.join(root, 'registry-state.json');
       const state = fs.existsSync(statePath) ? JSON.parse(fs.readFileSync(statePath)) : { '@scope/fake-telegram@0.1.0': true };
       const log = (s) => fs.appendFileSync(path.join(root, 'npm.log'), s + '\\n');
-      if (args[0] === 'view') {
+      if (args[0] === '--version') {
+        console.log('11.5.1');
+      } else if (args[0] === 'view') {
         log('view ' + args[1]);
         if (!state[args[1]]) { console.error('E404'); process.exit(1); }
         console.log(args[1].slice(args[1].lastIndexOf('@') + 1));
@@ -311,8 +319,8 @@ test('independent publication is idempotent and rebuilds stamped inputs before p
   try {
     await writeFile(join(root, 'package.json'), JSON.stringify({ private: true, scripts: { build: 'synthetic build' } }));
     const npm = await writeFakeNpm(root);
-    const env = { NODE_AUTH_TOKEN: 'synthetic-only', npm_execpath: npm };
-    await runScript(root, ['patch', '--reconcile-tag'], env);
+    const env = { ...OIDC, npm_execpath: npm };
+    await runScript(root, ['patch', '--verify-tag'], env);
     const first = await readFile(join(root, 'npm.log'), 'utf8');
     assert.match(first, /view @scope\/fake-telegram@0\.1\.0/);
     assert.doesNotMatch(first, /publish @scope\/fake-telegram/);
@@ -332,7 +340,7 @@ test('an adapter whose published version changed contents stops the release (#21
     await mkdir(planted, { recursive: true });
     for (const file of await readdir(adapter)) await writeFile(join(planted, file), await readFile(join(adapter, file)));
     await writeFile(join(planted, 'README.md'), 'older adapter bytes');
-    await assert.rejects(runScript(root, ['patch', '--reconcile-tag'], { NODE_AUTH_TOKEN: 'synthetic-only', npm_execpath: npm }), /contents changed/);
+    await assert.rejects(runScript(root, ['patch', '--verify-tag'], { ...OIDC, npm_execpath: npm }), /contents changed/);
     assert.doesNotMatch(await readFile(join(root, 'npm.log'), 'utf8').catch(() => ''), /^publish /m);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
@@ -345,4 +353,65 @@ test('a mismatched adapter manifest stops before stamping or publishing', { time
     assert.equal((await readPkg(root, 'packages/cezar')).version, '0.20.0');
     assert.equal((await readPkg(root, 'packages/chat-plugins/telegram')).version, '0.1.0');
   } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+/** A fake `npm` on PATH: every version is on the registry, and `<name>@latest` resolves to `latest`. */
+async function withFakeNpm(root: string, npmVersion: string, latest: string): Promise<Record<string, string>> {
+  // The adapter versions on its own; out of the set, this npm answers for the lockstep packages only.
+  const adapter = join(root, 'packages/chat-plugins/telegram/package.json');
+  await writeFile(adapter, JSON.stringify({ ...JSON.parse(await readFile(adapter, 'utf8')), private: true }));
+  const bin = join(root, 'bin');
+  await mkdir(bin);
+  await writeFile(
+    join(bin, 'npm'),
+    `#!/bin/sh
+echo "$*" >> "${root}/npm.log"
+case "$1 $2" in
+  "--version "*) echo "${npmVersion}" ;;
+  "view "*@latest) echo "${latest}" ;;
+  "view "*) echo "2.3.4" ;;
+esac
+`,
+  );
+  await chmod(join(bin, 'npm'), 0o755);
+  return {
+    PATH: `${bin}:${process.env.PATH}`,
+    npm_execpath: '',
+    ...OIDC,
+  };
+}
+
+const onPosix = { timeout: 60_000, skip: process.platform === 'win32' };
+
+test('a resumed release finishes when the skipped packages already carry the dist-tag', onPosix, async () => {
+  const root = await makeFixture('2.3.4');
+  try {
+    const env = await withFakeNpm(root, '11.5.1', '2.3.4');
+    await runScript(root, ['existing', '--verify-tag'], env);
+    assert.match(await readFile(join(root, 'github-output.txt'), 'utf8'), /^published=true$/m);
+    assert.doesNotMatch(await readFile(join(root, 'npm.log'), 'utf8'), /^(publish|dist-tag)/m);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('a skipped package without the dist-tag fails the run and prints the manual command', onPosix, async () => {
+  const root = await makeFixture('2.3.4');
+  try {
+    const env = await withFakeNpm(root, '11.5.1', '2.3.3');
+    await assert.rejects(runScript(root, ['existing', '--verify-tag'], env), /npm dist-tag add fake-alias@2\.3\.4 latest/);
+    assert.doesNotMatch(await readFile(join(root, 'npm.log'), 'utf8'), /^dist-tag/m);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('an npm too old for trusted publishing fails before publishing', onPosix, async () => {
+  const root = await makeFixture('2.3.4');
+  try {
+    const env = await withFakeNpm(root, '10.9.0', '2.3.4');
+    await assert.rejects(runScript(root, ['existing'], env), /needs 11\.5\.1 or newer/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });

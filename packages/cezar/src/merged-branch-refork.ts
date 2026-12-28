@@ -6,7 +6,8 @@ import { isSafeGitRef } from './git-refs.ts';
 import { splitRemoteRef } from './git-remotes.ts';
 import { gitHasIdentity, resolveBaseRef, taskRemotes } from './git-worktree.ts';
 import type { RunRecord } from './runs/store.ts';
-import type { PrEndState } from './server/forge/github.ts';
+import type { PrEndState } from './server/forge/types.ts';
+import { forgeTasks } from './server/forge/index.ts';
 
 /**
  * Continue after the task's PR ended: move the worktree onto a fresh branch off the newest base
@@ -80,7 +81,7 @@ async function fetchPrHead(cwd: string, remotes: Array<string | null>, number: n
     timeout: FETCH_TIMEOUT_MS, env: { GIT_TERMINAL_PROMPT: '0' },
   });
   for (const remote of [...new Set(remotes.filter((name): name is string => !!name))]) {
-    for (const ref of [`refs/pull/${number}/head`, head, `refs/heads/${branch}`]) {
+    for (const ref of [forgeTasks(cwd).prHeadRef(number), head, `refs/heads/${branch}`]) {
       await fetch(remote, ref);
       if (await rev(cwd, head)) return true;
     }

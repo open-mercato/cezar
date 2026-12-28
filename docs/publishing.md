@@ -55,7 +55,7 @@ until its surface stops moving: it still carries the hand-written DTOs, which
 shrink family by family as routes are converted, so publishing now would
 advertise a contract that changes materially every release. Publishing it is one
 line — delete `"private": true` from its manifest; the release code reads npm's
-own flag and needs no change. Note the token requirement in step 3 below before
+own flag and needs no change. It needs its own trusted publisher (step 3 below) before
 doing so.
 
 ## Release lines
@@ -99,8 +99,9 @@ update channel follows. *Release publish* compares against the highest
 read), so a half-published run can't let a patch move one package's `latest`
 backwards. A patch to an older line publishes under `latest-X.Y`
 (`npx cezar-run@latest-0.15`) and its GitHub Release is not marked latest. A
-package already on npm is skipped and its dist-tag re-pointed
-(`--reconcile-tag`).
+package already on npm is skipped after checking that it carries the dist-tag
+(`--verify-tag`). `npm publish --tag` sets both together, so a mismatch is rare;
+it fails the run and prints the `npm dist-tag add` command for a package owner.
 
 **Changelog.** A hand-written entry wins: an existing `# X.Y.Z` heading is kept,
 and a leading `# Unreleased` on the line is renamed to the version (*Release
@@ -128,8 +129,8 @@ Only `release/vX.Y.x` branches can run `Release`; the pre-release-lines
 `release/0.9.x` branch is retired.
 
 *Release publish* is gated behind the `production` environment (required
-reviewers, deployment tag rule `v*`). Without `NPM_TOKEN` it degrades to a loud
-dry run. *Release*'s `dry_run` input plans, stamps, verifies, builds and
+reviewers, deployment tag rule `v*`). It publishes with its OIDC identity and
+fails when npm does not trust it (step 3 below). *Release*'s `dry_run` input plans, stamps, verifies, builds and
 previews the release body without committing or tagging anything.
 
 **Running a workflow:** GitHub → **Actions** → pick the workflow in the left
@@ -260,9 +261,10 @@ section declares it, so moving a dependency between `dependencies` and
 On every PR snapshot the job upserts one sticky comment (marker
 `<!-- cezar-npm-preview -->`) with the exact copy-pasteable commands. When a PR
 closes, [`npm-preview-cleanup.yml`](../.github/workflows/npm-preview-cleanup.yml)
-best-effort removes its `pr-<N>` dist-tag from every package (the versions
+best-effort removes its `pr-<N>` dist-tag from every published package (the versions
 themselves stay — npm allows unpublish only within 72 hours, and untagged
-prereleases are inert).
+prereleases are inert). It is the only workflow with an npm token
+(`NPM_CLEANUP_TOKEN`) and skips when that secret is missing.
 
 ## Pieces
 
@@ -272,6 +274,7 @@ prereleases are inert).
 | `packages/cezar/src/release/manifests.ts` | the shared stamper: which manifests exist, and how each pins the next (unit-tested) |
 | `packages/cezar/src/release/stable.ts`, `bump.ts` | pure release-line decisions: next version, dist-tag, lockfile/changelog stamping (unit-tested) |
 | `scripts/release-line.mts` | `cut` / `prepare` / `tag` / `verify` / `announce` for the release-line workflows; GitHub writes through `scripts/lib/github.mts` (e2e-tested against a fake GitHub API) |
+| `packages/cezar/src/release/trusted-publish.ts` | trusted-publishing preconditions: OIDC identity present, npm ≥ 11.5.1 (unit-tested) |
 | `scripts/release.mts` | publishes the release set in dependency order under `--dist-tag` (`latest` by default) |
 | `scripts/tsconfig.release.json` | strict typecheck of the `.mts` release tooling (`npm run typecheck:release`); Node runs it directly with type stripping (Node ≥ 22.18), importing `packages/cezar/src/release/*.ts` — no build step |
 | `scripts/release-snapshot.mjs` | orchestrator: stamps manifests, `npm publish --tag <channel> --provenance`, emits result JSON (`--dry-run` supported; e2e-tested) |
@@ -284,9 +287,9 @@ secrets, and `computeSnapshot` re-checks the head repo as defense in depth);
 the dist-tag is always explicit so a snapshot can never become `latest`;
 concurrency is non-cancellable so a publish never stops part-way through the
 set (and if it ever did, the alias — published last — is the one users install,
-so its tag only moves once everything below it is on the registry). **Without the `NPM_TOKEN` secret the job degrades to a loud dry
-run and stays green** — the pipeline is safe to merge before the admin setup
-below is done.
+so its tag only moves once everything below it is on the registry). **Previews
+and nightlies are a loud dry run, and stay green, until the repository variables
+`NPM_PUBLISH_PREVIEWS` and `NPM_PUBLISH_NIGHTLY` are `true`** (step 4 below).
 
 ## One-time admin setup
 
@@ -296,28 +299,33 @@ On **npmjs.com** (as an owner of the npm org and of the `cezar-cli` and `cezar-r
 2. Give the org control of the unscoped aliases (unscoped packages attach to
    orgs via teams) — run as their current owner:
    `npm access grant read-write <org>:developers cezar-cli` (and the same for `cezar-run`).
-   An unscoped alias is outside the org scope, so the CI token below cannot create
-   it: the FIRST publish of a new alias is manual
-   (`cd alias-cezar-run && npm publish --access public`), before the release set
-   that includes it reaches CI.
-3. Create a **granular access token**: *Read and write*; packages and scopes =
-   the org **scope** (`@open-mercato/*`) rather than a hand-picked package
-   list, **plus** the `cezar-cli` and `cezar-run` packages; set an expiry per your policy (CI
-   fails loudly with `E401`/`E404` when it lapses).
-   - Selecting the scope instead of individual packages is load-bearing: a
-     token limited to *selected packages* cannot **create** a new one, and npm
-     reports that as a misleading `E404 Not Found - PUT <name>` rather than a
-     `403`. Every package added to the release set fails its first publish
-     until the token can create packages in the scope —
-     `@open-mercato/cezar-api-client` was the first to hit this.
-4. For every package: Settings → *Publishing access* → **"Require two-factor
-   authentication or an automation or granular access token"** (CI publishes
-   with the token; humans still need 2FA).
+   A trusted publisher can only be added to a package that exists, so the FIRST
+   publish of any new package is manual
+   (`cd alias-cezar-run && npm publish --access public`).
+3. Add a **trusted publisher** to each published package — `@open-mercato/cezar`,
+   `cezar-cli` and `cezar-run`: Settings → *Trusted publisher* → GitHub Actions,
+   repository `open-mercato/cezar`, workflow `release-publish.yml`, environment
+   `production`, allowed to publish. Or, with npm ≥ 11.15 and your 2FA:
+   ```bash
+   for pkg in @open-mercato/cezar cezar-cli cezar-run; do
+     npm trust github "$pkg" --repo open-mercato/cezar \
+       --file release-publish.yml --env production --allow-publish --yes
+   done
+   ```
+   Publishing uses no token: npm exchanges the job's OIDC identity, which has to
+   match that repository, workflow file and environment exactly.
+4. **npm accepts one trusted publisher per package** (`npm help trust`), so with
+   the setup above only stable releases publish. Previews (`ci.yml`) and
+   nightlies (`nightly.yml`) stay dry runs. Set the repository variable
+   `NPM_PUBLISH_PREVIEWS` or `NPM_PUBLISH_NIGHTLY` to `true` only once npm trusts
+   that workflow file for all three packages; earlier, the job fails.
+5. After one release has published this way, for every package: Settings →
+   *Publishing access* → **"Require two-factor authentication and disallow
+   tokens"**. This may also refuse `NPM_CLEANUP_TOKEN`; the cleanup then logs a
+   notice and leaves the tags in place.
 
 On **GitHub** (this repository):
 
-5. Settings → Secrets and variables → Actions → new repository secret
-   **`NPM_TOKEN`** with the token from step 3.
 6. **The release GitHub App** — every release workflow mints a one-hour token
    from it (`actions/create-github-app-token`); there is no fallback.
    - Create it under the **org**: `https://github.com/organizations/<org>/settings/apps/new`
@@ -328,7 +336,9 @@ On **GitHub** (this repository):
      read & write**. Install it on this repository only.
    - Store its **Client ID** (`Iv23…`, not the numeric App ID) as the
      repository *variable* `RELEASE_APP_CLIENT_ID`, and a generated private key
-     (the whole `.pem`) as the *secret* `RELEASE_APP_PRIVATE_KEY`.
+     (the whole `.pem`) as the *environment* secret `RELEASE_APP_PRIVATE_KEY` in
+     `release-automation`, `production` and `desktop-release`, never as a repository
+     secret: an edited workflow on any branch can read those.
    - Why an App: nothing expires, PRs it opens are authored by the App (so any
      maintainer can approve them), its tags and PRs start workflows, and its
      API commits are GitHub-signed.
@@ -340,14 +350,25 @@ On **GitHub** (this repository):
 8. Tag ruleset on `v*`: restrict creations, updates and deletions, App on its
    bypass list. Anyone who can push a `v*` tag would otherwise start a publish.
 9. Environment **`production`**: required reviewers, and a deployment tag rule
-   `v*` so only release tags can deploy to it.
-10. Nothing else — the workflows declare their own `permissions:` blocks, so
+   `v*` so only release tags can deploy to it. Secrets: `RELEASE_APP_PRIVATE_KEY`,
+   `CEZ_TELEMETRY_SERVICE`.
+   Environment **`release-automation`** (*Release*, *Release cut*, *Backport*):
+   deployment branches `main` and `release/v*`, no required reviewers (Backport runs
+   every 15 minutes), secret `RELEASE_APP_PRIVATE_KEY`. Environment **`nightly`**:
+   deployment branch `main`, secret `CEZ_TELEMETRY_SERVICE`. Both rely on `main` and
+   `release/v*` taking only reviewed pull requests.
+10. Optional: environment **`npm-cleanup`**, deployment branches limited to
+   `main`, with the secret **`NPM_CLEANUP_TOKEN`**: a granular token, *Read and
+   write*, *Bypass 2FA* on, limited to those three packages, short expiry. Store
+   it in the environment, not the repository: a repository secret is readable by
+   a workflow on any branch. Without it, closed PRs keep their dist-tag.
+11. Delete the old `NPM_TOKEN` secret. Nothing else — the workflows declare their own `permissions:` blocks, so
    repo-level Actions defaults can stay read-only. `RELEASE_TOKEN` is no longer
    read and can be deleted.
 
 After the first stable publish under a new package name (post-rename only):
 
-11. Publish a final forwarding patch of the old scoped package and deprecate
+12. Publish a final forwarding patch of the old scoped package and deprecate
    it: `npm deprecate <old-name> "moved to <new-name> — npx cezar-run still works"`.
 
 ## Verifying a preview

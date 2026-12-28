@@ -598,7 +598,7 @@ export function ThreadView({
             </div>
           ) : (
             <div data-slot="provider-auth-required" data-profile-id={parked.profileId}>
-              <ReconnectCard provider={parked.provider} profileId={parked.profileId} place="task" />
+              <ReconnectCard provider={parked.provider} profileId={parked.profileId} place="task" since={parked.at} />
             </div>
           )
         ) : !lifecycleGate && run.status === 'waiting' ? (

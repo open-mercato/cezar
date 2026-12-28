@@ -110,6 +110,12 @@ describe('skill-aware task naming (#432)', () => {
     expect(makeRunTitle('432', skillWorkflow)).toBe('432: /om-auto-review-pr');
   });
 
+  it('uses the project forge when adding an MR reference to a queued title', () => {
+    const task = 'Review MR 12';
+    expect(makeRunTitle(task, skillWorkflow, 0, 'github')).toBe('/om-auto-review-pr Review MR 12');
+    expect(makeRunTitle(task, skillWorkflow, 0, 'gitlab')).toBe('12: /om-auto-review-pr Review MR 12');
+  });
+
   it('rewrites a user-supplied skill command with a numeric argument to number-first', () => {
     expect(makeRunTitle('/om-auto-review-pr 432', skillWorkflow)).toBe('432: /om-auto-review-pr');
     // A non-numeric argument keeps the full command, number still leads.

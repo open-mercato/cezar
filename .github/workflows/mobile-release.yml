@@ -44,7 +44,7 @@ on:
         default: completed
 
 permissions:
-  contents: write # the draft GitHub Release
+  contents: read
 
 concurrency:
   group: mobile-release-${{ github.ref }}
@@ -57,6 +57,7 @@ env:
 jobs:
   version:
     name: Resolve the version
+    if: ${{ !github.event.repository.fork }} # every later job needs this one, so a fork skips them all
     runs-on: ubuntu-latest
     outputs:
       name: ${{ steps.v.outputs.name }}
@@ -85,6 +86,10 @@ jobs:
     if: ${{ github.event_name == 'push' || inputs.android }}
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    # Reads the Android signing, Play and Firebase secrets.
+    environment: mobile-release
+    permissions:
+      contents: write # the draft GitHub Release
     env:
       NAME: ${{ needs.version.outputs.name }}
       CODE: ${{ needs.version.outputs.code }}
@@ -261,6 +266,8 @@ jobs:
     # macos-26 and macos-latest stop at Xcode 26.x. Keep in step with mobile-check.yml.
     runs-on: xcode-27
     timeout-minutes: 60
+    # Reads the App Store Connect API key.
+    environment: mobile-release
     env:
       MARKETING: ${{ needs.version.outputs.marketing }}
       CODE: ${{ needs.version.outputs.code }}

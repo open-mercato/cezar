@@ -7,7 +7,7 @@ import { isOwnWebhookNotice, useOwnWebhookChanges } from '@/lib/own-webhook-chan
 import { chatProviderDescriptors, type ChatProviderDescriptor } from '@/lib/chat-providers'
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Link, useLocation, useSearchParams } from 'react-router'
+import { Link, useSearchParams } from 'react-router'
 import type { ChatInboundStateResponse, WebhookReceiver } from '@open-mercato/cezar-api-client'
 import { ArrowLeftIcon, ChevronRightIcon, CircleDotIcon, HashIcon, MessagesSquareIcon, SearchIcon, TicketIcon, WebhookIcon } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -19,7 +19,7 @@ import { Segmented } from '@/components/segmented'
 import type { StatusDotTone } from '@/components/status-dot'
 import { useE2eStatus, useHealth, useRun, useTrackerAssociation, useTrackerConnection } from '@/api/queries'
 import testerArmyLogo from '@/assets/integrations/tester-army.png'
-import { Navigate, useActiveProjectId } from '@/lib/project-router'
+import { useActiveProjectId } from '@/lib/project-router'
 import { trackerProviders } from '@/lib/tracker-providers'
 import { useWebhookList, webhookKey } from '@/hooks/use-webhooks'
 import { chatKey, useChatSubscriptions } from '@/hooks/use-chat'
@@ -493,33 +493,6 @@ const channelWebhooks = [
   { id: 'slack', name: 'Slack', format: 'slack.v1', description: 'Send task updates to your Slack channels.', icon: HashIcon },
   { id: 'discord', name: 'Discord', format: 'discord.v1', description: 'Send task updates to your Discord channels.', icon: MessagesSquareIcon },
 ] as const
-
-const tileByFormat: Partial<Record<string, string>> = Object.fromEntries(
-  [...chatProviderDescriptors, ...channelWebhooks].map(provider => [provider.format, provider.id]),
-)
-
-/**
- * Old `/settings/webhooks` bookmarks land on the gallery; receiver/history links land on the
- * tile that lists that receiver (Slack, Discord, else Webhooks).
- */
-export function LegacyWebhooksRedirect() {
-  const location = useLocation()
-  const projectId = useActiveProjectId() ?? 'default'
-  const health = useHealth()
-  const search = new URLSearchParams(location.search)
-  const endpoint = search.get('endpoint')
-  const lookup = Boolean(endpoint) && health.data?.capabilities?.webhooks === true
-  const list = useWebhookList(projectId, lookup)
-  if (endpoint && ((!health.data && !health.isError) || (lookup && list.isPending))) return null
-  if (endpoint) {
-    const row = [...(list.data?.receivers ?? []), ...(list.data?.history ?? [])].find(item => item.id === endpoint)
-    search.set('integration', (row?.format && tileByFormat[row.format]) || 'webhooks')
-  } else {
-    search.delete('integration')
-    search.delete('tab')
-  }
-  return <Navigate replace to={{ pathname: '/settings/integrations', search: `?${search}`, hash: location.hash }} />
-}
 
 /**
  * Settings → project → Integrations: one gallery of the tools this project works with; a tile

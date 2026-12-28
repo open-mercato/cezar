@@ -1701,6 +1701,34 @@ describe('the comment thread', () => {
 // ---- forge gating -----------------------------------------------------------------------------
 
 describe('the unavailable forge state', () => {
+  it('shows the GitLab unavailable reason, retry and Code host settings link', async () => {
+    const unavailable = { available: false, reason: 'GitLab needs a sign-in', issues: [], prs: [] }
+    const sent = stubFetch({
+      'GET /api/v1/github?limit=50': () => jsonResponse(unavailable),
+      'GET /api/v1/github?limit=50&refresh=1': () => jsonResponse(unavailable),
+      'GET /api/v1/health': () => jsonResponse({ ...health(['claude']), forge: { kind: 'gitlab', available: true } }),
+    })
+    renderAt('/github')
+    expect(await screen.findByRole('heading', { name: 'GitLab is unavailable here' })).toBeTruthy()
+    expect(screen.getByText(unavailable.reason)).toBeTruthy()
+    expect(screen.getByRole('link', { name: 'Code host settings' }).getAttribute('href')).toBe('/settings')
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(sent.some((request) => request.path === '/api/v1/github?limit=50&refresh=1')).toBe(true))
+  })
+
+  it('uses the resolved GitLab forge for a merge request with a rewritten URL', async () => {
+    const mr = { ...PR_137, title: 'Adjust invoice totals', url: 'https://forge.example.test/team/widget/merge_requests/137' }
+    stubFetch({
+      'GET /api/v1/github?limit=50': () => jsonResponse({ ...GITHUB, prs: [mr] }),
+      'GET /api/v1/health': () => jsonResponse({ ...health(['claude']), forge: { kind: 'gitlab', available: true } }),
+    })
+    renderAt('/github/prs')
+    const instructions = await screen.findByPlaceholderText(/!137 and its link/)
+    const row = await screen.findByRole('link', { name: /Adjust invoice totals/ })
+    expect(within(row).getByText('!137')).toBeTruthy()
+    expect(instructions).toHaveProperty('value', expect.stringContaining('Address GitLab merge request !137'))
+  })
+
   it('renders the server reason and the gh hint, and Try again refetches with refresh=1', async () => {
     const unavailable: GithubData = { available: false, reason: 'gh not installed', issues: [], prs: [] }
     const sent = stubFetch({
