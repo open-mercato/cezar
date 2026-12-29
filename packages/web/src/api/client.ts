@@ -188,6 +188,8 @@ import type {
   SetWorkspaceConfigInput,
   SetWorkspaceUiStateInput,
   ImportableSkill,
+  RefreshSkillRepoInput,
+  SkillRepo,
   Skill,
   StartTodoInput,
   StartTodoResponse,
@@ -914,8 +916,31 @@ export async function refreshSkills(): Promise<Skill[]> {
   )
 }
 
+<<<<<<< HEAD
 /** Full definitions from the default (vendor) repo — every skill the catalog can preview,
  *  regardless of enabled state. Empty once a repo configures its own `skillsRepos`. */
+=======
+/** Which commit of each skills repo the project reads. Waits for the first clone to finish. */
+export async function getSkillRepos(opts?: ReadOptions): Promise<SkillRepo[]> {
+  return unwrap(
+    await cez.api.v1.p[':projectId'].skills.repos.$get(
+      { param: { projectId: queryScope() }, query: { wait: '1' } },
+      init(opts),
+    ),
+    '/skills/repos',
+  )
+}
+
+/** Fetch one skills repo. A failed fetch still answers, with `error` set. */
+export async function refreshSkillRepo(input: RefreshSkillRepoInput): Promise<SkillRepo> {
+  return unwrap(
+    await cez.api.v1.p[':projectId'].skills.repos.refresh.$post({ param: { projectId: queryScope() }, json: input }),
+    '/skills/repos/refresh',
+  )
+}
+
+/** Full definitions of every team-repo skill, regardless of enabled state. */
+>>>>>>> 94d02cc (fix(skills): refresh one skill repository and show its version and dates (#3185))
 export async function getImportableSkills(opts?: ReadOptions): Promise<ImportableSkill[]> {
   return unwrap(
     await cez.api.v1.p[':projectId'].skills.importable.$get(

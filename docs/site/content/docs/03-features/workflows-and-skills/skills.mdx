@@ -33,6 +33,10 @@ Skills
 2. Select a skill in a new task or workflow.
 3. Refresh the catalog after shared instructions change.
 
+Each skill repository on the page shows the commit in use, that commit's date and when Cezar last refreshed it. Select **Refresh** next to a repository to move it to the latest commit of its branch. Your on and off choices stay, new skills from a repository you added start on, and removed skills disappear. If the refresh fails, the page says why and the previous version stays in use. Each repository skill also shows when it last changed, and its `version` if the frontmatter has one.
+
+An agent that is already working keeps the skill files it started with. The next step, a follow-up message that names the skill, or Continue uses the refreshed version.
+
 Repo commands installed by tools such as spec-kit (`.claude/commands`, `.codex/prompts`, `.cursor/commands`, `.opencode/command`, and `*.prompt.md` in `.github/prompts`) are listed as project skills too, so `/speckit.specify` autocompletes in the composer. Cezar fills `$ARGUMENTS` with what you type after the command and uses the definition that matches the task's agent when several agents ship the same name. Global `~/.claude/commands` are not included.
 
 When a task runs in its own worktree, Cezar prepares the selected skill and its companion skills in the worktree's `.claude/skills` and `.agents/skills`. The files are available under any agent account. Cezar gives the agent the Open Mercato skill paths so it can read the files directly. You can select a skill, type `/name`, or ask in plain text, for example `Run om-auto-review-pr on #12`.

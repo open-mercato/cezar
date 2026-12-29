@@ -3,7 +3,7 @@ import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, sym
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { bareDirFor, ensureBareClone, isPinnedSha, materializeSkillDir, shouldPassiveFetch } from './skills-remote.ts';
+import { bareDirFor, describeRefreshError, ensureBareClone, fetchAll, isPinnedSha, materializeSkillDir, shouldPassiveFetch } from './skills-remote.ts';
 import type { Skill } from './skills.ts';
 
 const TTL = 6 * 60 * 60 * 1_000;
@@ -45,6 +45,44 @@ describe('isPinnedSha', () => {
     expect(isPinnedSha('a'.repeat(40))).toBe(true);
     expect(isPinnedSha('b'.repeat(64))).toBe(true);
     expect(isPinnedSha('main')).toBe(false);
+  });
+});
+
+describe('describeRefreshError', () => {
+  it.each([
+    ["git fetch failed: fatal: unable to access 'https://x.example/a.git/': Could not resolve host: x.example", 'Could not reach'],
+    ["git fetch failed: fatal: could not read Username for 'https://github.com': terminal prompts disabled", 'could not sign in'],
+    ['git fetch failed: git@github.com: Permission denied (publickey).', 'could not sign in'],
+    ["git fetch failed: remote: Repository not found.\nfatal: repository 'https://github.com/a/b.git/' not found", 'was not found'],
+    ['git fetch failed: timed out', 'did not answer in time'],
+  ])('%s', (raw, expected) => {
+    expect(describeRefreshError(new Error(raw))).toContain(expected);
+  });
+
+  it('never repeats credentials from the remote URL', () => {
+    expect(describeRefreshError(new Error('x\nfatal: odd https://bob:s3cret@host.example/a.git'))).toBe('fatal: odd https://host.example/a.git');
+  });
+});
+
+describe('fetchAll', () => {
+  it('replaces a deleted branch whose name blocks a new one', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'cez-fetch-'));
+    const source = join(root, 'team');
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: source, timeout: 10_000 });
+    try {
+      mkdirSync(source);
+      git('init', '-qb', 'main');
+      git('-c', 'user.name=test', '-c', 'user.email=test@local', 'commit', '-qm', 'one', '--allow-empty');
+      git('branch', 'topic');
+      const { bareDir } = await ensureBareClone(source);
+      git('branch', '-D', 'topic');
+      git('branch', 'topic/next');
+      await fetchAll(bareDir);
+      expect(execFileSync('git', ['for-each-ref', '--format=%(refname:short)', 'refs/heads'], { cwd: bareDir, encoding: 'utf8' }).trim().split('\n')).toEqual(['main', 'topic/next']);
+    } finally {
+      rmSync(bareDirFor(source), { recursive: true, force: true });
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });
 

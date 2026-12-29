@@ -5,6 +5,7 @@ import { Link } from '@/lib/project-router'
 import { useHealth, useLaunchKey, useProjects } from '@/api/queries'
 import type { Skill } from '@open-mercato/cezar-api-client'
 import { repoChipOf } from '@/components/app-shell-container'
+import { DateTime } from '@/components/date-time'
 import { BookmarkletRow } from '@/components/bookmarklet-row'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import { Switch } from '@/components/ui/switch'
@@ -81,6 +82,23 @@ export function SkillSourceTag({
   )
 }
 
+/** "Version 1.2 · changed 29 Dec 2026, 17:02", with whatever is known; nothing when neither is. */
+export function SkillVersionLine({ skill, className }: { skill: Skill; className?: string }) {
+  const updatedAt = skill.team?.updatedAt
+  if (!skill.version && !updatedAt) return null
+  return (
+    <span data-slot="skill-version" className={cn('block text-micro text-soft-foreground', className)}>
+      {skill.version ? `Version ${skill.version}` : null}
+      {skill.version && updatedAt ? ' · ' : null}
+      {updatedAt ? (
+        <>
+          {skill.version ? 'changed' : 'Changed'} <DateTime iso={updatedAt} />
+        </>
+      ) : null}
+    </span>
+  )
+}
+
 export function SkillDetailBody({
   skill,
   usedBy,
@@ -109,6 +127,7 @@ export function SkillDetailBody({
               {skill.path}
               {skill.team ? ` · from ${skill.team.repo}` : ''}
             </p>
+            <SkillVersionLine skill={skill} className="mt-1" />
             {skill.variants && skill.variants.length > 1 ? (
               <p data-slot="skill-variants" className="mt-1 font-mono text-micro break-all text-soft-foreground">
                 Also defined for: {skill.variants.slice(1).map((v) => `${v.runner} (${v.path})`).join(', ')}
