@@ -24,12 +24,13 @@ Other dependency groups, existing CodeQL remediation PRs, unrelated test fixes, 
 The root lock is shared with the test toolchain; inspect transitive lock churn and run existing package checks. No target-vulnerability removal is claimed on main until merged by an authorized maintainer. A failing full gate keeps the PR draft unless independently demonstrated unrelated; incomplete verification remains explicit. The initial blocked scan and independent blocker review are preserved in task artifacts.
 
 ## Progress
+PR: #3179
 
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Claim support and patched resolution
 
-- [ ] 1.1 Import canonical atomic GitHub claim operations and acquire the draft PR claim.
+- [x] 1.1 Import canonical atomic GitHub claim operations and acquire the draft PR claim.
 - [ ] 1.2 Add patched-floor guards, demonstrate failure on the old lock, and upgrade Vite with npm workspace tooling.
 
 ### Phase 2: Validation and review
