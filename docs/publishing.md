@@ -269,9 +269,9 @@ Guards: the nightly job runs only for `main`, and `computeSnapshot` re-checks th
 event and the ref; the dist-tag is always explicit so a snapshot can never become `latest`;
 concurrency is non-cancellable so a publish never stops part-way through the
 set (and if it ever did, the alias — published last — is the one users install,
-so its tag only moves once everything below it is on the registry). **Nightlies
-are a loud dry run, and stay green, until the repository variable
-`NPM_PUBLISH_NIGHTLY` is `true`** (step 4 below).
+so its tag only moves once everything below it is on the registry). The
+nightly publishes unless the repository variable `NPM_PUBLISH_NIGHTLY` is `false`, and
+**fails when npm does not trust it** (step 3 below), so a missing setup is never a green run.
 
 ## One-time admin setup
 
@@ -285,25 +285,31 @@ On **npmjs.com** (as an owner of the npm org and of the `cezar-cli` and `cezar-r
    publish of any new package is manual
    (`cd alias-cezar-run && npm publish --access public`).
 3. Add a **trusted publisher** to each published package — `@open-mercato/cezar`,
-   `cezar-cli` and `cezar-run`: Settings → *Trusted publisher* → GitHub Actions,
-   repository `open-mercato/cezar`, workflow `release-publish.yml`, environment
-   `production`, allowed to publish. Or, with npm ≥ 11.15 and your 2FA:
-   ```bash
-   for pkg in @open-mercato/cezar cezar-cli cezar-run; do
-     npm trust github "$pkg" --repo open-mercato/cezar \
-       --file release-publish.yml --env production --allow-publish --yes
-   done
-   ```
+   `cezar-cli` and `cezar-run` (Settings → *Trusted publisher* → GitHub Actions,
+   allowed to publish). The private `@open-mercato/cezar-api-client` needs none.
+
+   | Channel | Repository | Workflow | Environment |
+   |---|---|---|---|
+   | nightly | `open-mercato/cezar` | `nightly.yml` | `nightly` |
+   | stable | `open-mercato/cezar` | `release-publish.yml` | `production` |
+
    Publishing uses no token: npm exchanges the job's OIDC identity, which has to
-   match that repository, workflow file and environment exactly.
-   Only `release-publish.yml` (environment `production`) and `nightly.yml`
-   (environment `nightly`) may ever be listed as trusted publishers. **Never list
-   `ci.yml`**: it runs pull request code, and npm would accept an edited copy from any
-   branch. Remove it from every package if it is there.
-4. **npm accepts one trusted publisher per package** (`npm help trust`, npm 11.21), so
-   with the setup above only stable releases publish and nightlies stay dry runs. Set
-   the repository variable `NPM_PUBLISH_NIGHTLY` to `true` only once npm also trusts
-   `nightly.yml` for all three packages; earlier, the job fails.
+   match the repository, workflow file and environment exactly. Always fill in the
+   environment: without it, npm would accept an edited copy of the workflow from any
+   branch. **Never list `ci.yml`**: it runs pull request code. Remove it from every
+   package if it is there.
+4. **npm keeps one trusted publisher per package** (`npm help trust`, npm 12.2), so only
+   one of those rows can be active, and the other channel's publish fails. To hand the
+   slot over, with npm ≥ 11.15 and your 2FA, run this per package (here to stable; for
+   nightly use `--file nightly.yml --env nightly`):
+   ```bash
+   npm trust list cezar-run                  # prints the current publisher's id
+   npm trust revoke cezar-run --id <id>
+   npm trust github cezar-run --repo open-mercato/cezar \
+     --file release-publish.yml --env production --allow-publish --yes
+   ```
+   While stable holds the slot, set the repository variable `NPM_PUBLISH_NIGHTLY` to
+   `false`: it is the nightly's kill switch and turns it into a dry run.
 5. After one release has published this way, for every package: Settings →
    *Publishing access* → **"Require two-factor authentication and disallow
    tokens"**. No workflow needs an npm token, so revoke any granular token that

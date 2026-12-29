@@ -128,11 +128,13 @@ describe('npm trusted publishing', () => {
     expect(text('.github/workflows/ci.yml')).not.toMatch(/id-token|write-all|registry-url|NPM_PUBLISH/);
   });
 
-  it('publishes nightlies with OIDC, and only once the variable says npm trusts it', () => {
-    const { permissions, steps: jobSteps } = load('.github/workflows/nightly.yml').jobs.nightly;
+  it('publishes nightlies with OIDC from its own environment, unless the kill switch is set', () => {
+    const { permissions, environment, steps: jobSteps } = load('.github/workflows/nightly.yml').jobs.nightly;
+    // npm matches the environment name, and its branch policy is what keeps other branches out.
+    expect(environment).toBe('nightly');
     expect(permissions['id-token']).toBe('write');
     const publish = jobSteps.find((s: any) => String(s.run).includes('release-snapshot.mjs'));
-    expect(publish.env.DRY_RUN_FLAG).toBe("${{ vars.NPM_PUBLISH_NIGHTLY != 'true' && '--dry-run' || '' }}");
+    expect(publish.env.DRY_RUN_FLAG).toBe("${{ vars.NPM_PUBLISH_NIGHTLY == 'false' && '--dry-run' || '' }}");
     expect(publish.run).toBe('node scripts/release-snapshot.mjs ${DRY_RUN_FLAG:+"$DRY_RUN_FLAG"}');
   });
 });
