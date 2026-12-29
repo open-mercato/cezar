@@ -44,7 +44,7 @@ PR: #3187
 ### Phase 1: Minimal dependency patch
 
 - [x] 1.1 Add canonical atomic GitHub claim operations — 9144d5375
-- [ ] 1.2 Patch compatible es-toolkit resolution with security and Mermaid coverage
+- [x] 1.2 Patch compatible es-toolkit resolution with security and Mermaid coverage — 516e47642
 
 ### Phase 2: Validation
 
@@ -53,3 +53,5 @@ PR: #3187
 ### Phase 3: Independent review and delivery
 
 - [ ] 3.1 Complete independent review and PR delivery
+
+Phase1 evidence: npm selected compatible es-toolkit1.54.0 within Mermaid12.2.0 range ^1.45.1. Only its three lock metadata fields changed. Registered focused test: baseline2security guards failed/1Mermaid control passed; patched docs security20/20pass, npm ls --all pass and docs audit0. No direct dependency or override added; root lock unchanged.\n
