@@ -32,15 +32,18 @@ Non-goals: root dependency lock/manifest changes, new GitHub issues, advisories,
 
 ## Risks
 
+Owned claim: refs/om-locks/pr-3187 at 78f8a0831db87a78308cf1e918dbff5584ba5bec; original comment 8193555000. Bot assignability endpoint returned404; no assignees changed. Canonical get-lock and in-progress readback verified ownership.
+
 The mandatory root gate has known failures in unrelated review-card/account fixture expectations, as documented by PR3179. Do not waive these or expand this dependency patch to repair them. No alert is declared fixed on main until merged/rescanned. The new descriptor text is documentation for installed skills, not application configuration. Formal GitHub self-approval may be rejected for the shared bot; never manufacture approval or change accounts.
 
 ## Progress
+PR: #3187
 
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Minimal dependency patch
 
-- [ ] 1.1 Add canonical atomic GitHub claim operations
+- [x] 1.1 Add canonical atomic GitHub claim operations — 9144d5375
 - [ ] 1.2 Patch compatible es-toolkit resolution with security and Mermaid coverage
 
 ### Phase 2: Validation
