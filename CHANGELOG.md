@@ -4,11 +4,75 @@
 - ⚠️ Goal checklists are removed; a goal's branches replace them. Goal summaries, the goal list and goal detail no longer carry `checklist`, `checklistOrder`, `routineChecklistHistory`, `itemWork` or `checklistPriorities`, and goal task entries no longer carry `items`/`viaItem`. The 13 checklist, item and priority routes stay registered for one release and answer `410`. `cez manager goal item …` and `cez task items|item …` exit 1 with a "removed" message, and `--goal-item` is ignored with a warning. Stored checklists stay on disk and still parse, and a goal that is not done lists its not-yet-started items once in its chat. (#2924) *(@patzick)*
 
 ## ✨ Features
-- ✨ A manager's approved connector call that could not reach its connector now says why (still starting, disconnected, sign-in expired, tool missing) with the fix and a Retry, which runs the same approved call once more without a new approval. The last card of a run that failed the same way offers Retry all. *(@patzick)*
+- ✨ New view: a goal's page is its chat beside a list of its branches, one row per task branch with its PR, one urgent action (Resolve conflicts, Fix CI or Create PR) and a ⋯ menu. Opening a branch shows it as a sub-view beside the goal chat, with Changes, App, Assets, its own terminal and Hand off; the goal chat is the only chat. A task with a live worktree stays in the open branches even without a PR or changes. A branch row opens from anywhere on its card, and its shimmering title replaces the Working pill. (#2924, #2939, #2994) *(@martaradziszewska, @patzick)*
+- ✨ **Propose merge** on a goal's branch row (open PRs only) files the PR's merge card under the goal, docked by its reply box, and never merges on the click. The goal and manager chats now share one merge card, which shows the PR's author, where its review stands and its labels, with every reviewer and label one tap away, and fits a phone. (#2984, #2987, #2992, #3017, #3116, #3136) *(@patzick)*
+- ✨ When a merge leaves sibling PRs on the same base conflicting, the merge card follows through on them. An automatic merge never takes a head nobody judged after the conflict, and a same-head retry no longer loops. (#2971, #2974, #2978) *(@patzick)*
+- ✨ Managers hear from GitHub directly: `cez-manager watch add|list|remove` subscribes to a PR for CI green or failed, mergeable, conflicting, a review, or merge and close. A task parked on `CEZ:MONITORING` with a declared PR wakes when its checks finish, it conflicts, a review lands or it merges, without waiting for its next tick. (#2981) *(@patzick)*
+- ✨ A manager wakes when a task it follows reports mid-run (`cez task notify` or `CEZ:NOTIFY`), not only when the task settles. (#2970) *(@patzick)*
+- ✨ A task a manager started or follows, or that a routine launched, no longer sits in **Needs you** when its turn ends, even on plain prose. It reports to its manager, which decides or puts a question card in front of you in the chat. A routine run in that state reads as with its manager instead of Running, and deactivating a manager gives the waits it took over back to For you. (#3014, #3071, #3074, #3089, #3090, #3108) *(@patzick)*
+- ✨ The Quick tasks goal is gone: a manager files new work under the goal it clearly belongs to, or in a new goal (a small one-off gets a small `once` goal). (#2961) *(@patzick)*
+- ✨ Continuing a task whose PR merged or closed starts the new turn on a fresh branch off the newest base, carrying over any commits the merged head lacks, instead of piling work onto the merged branch. (#2968, #2972, #2975) *(@patzick)*
+- ✨ A queued task says why it waits (`Queued · 4/4 slots busy`, `accounts at limit · resets 15:40`, `restart pending`) in the goal footer, branch rows, chat branch chips and routine cards, with a quiet **Start now** when only a soft cap holds it. (#2942) *(@patzick)*
+- ✨ An automation linked to a workspace that pins neither an agent nor an account starts on the workspace's task accounts, with their routing, limits and fallback, as a task the workspace starts would. The automation's agent picker gains **Automatic**, the default. (#2944) *(@patzick)*
+- ✨ A routine's Cost section shows what it spends (tokens a week, per run, and the share of runs that found nothing to do), and **Optimize automation…** asks a converter for a cheaper version: a trimmed prompt, a script that checks first, or a script only. It covers agent routines, workflow steps and manager jobs. The converter shows its progress live and runs on the workspace's task accounts. A proposal's script can be read and test-run before Apply. A replaced manager job keeps its old cost beside the new routine's, in the same units. A revert is refused once the prompt was edited after the apply. (#2941, #2962, #2982, #2985, #2990, #2993, #2995, #2996, #3006, #3007, #3008, #3009, #3021, #3049) *(@patzick)*
+- ✨ Routine scripts live in a git-backed store under `~/.cezar`, so a reset, a branch switch or a worktree cleanup no longer breaks a routine; a script that loads files outside its folder stays in the project. Routines › Scripts runs a stored script as its routine would and edits it with an agent you can pick and switch. (#3043, #3051, #3056, #3062, #3103) *(@patzick)*
+- ✨ Edit a routine's steps in place on its page: prompt steps can load several skills, script → agent routines show the prepare script before the steps, and linear workflow steps expand inline. (#3057) *(@patzick)*
+- ✨ A script routine can check several repos: add or remove them on the routine, the script gets the list as `CEZ_PROJECTS`, and each item's task starts in its own repo's checkout. (#3109) *(@patzick)*
+- ✨ A goal's routine runs show in its chat as timed status rows between messages, a routine's plain run report stays a compact row, and with two or more routines each log row names its routine. (#2977, #3020, #3067) *(@patzick)*
+- ✨ Before refusing a task for a nearly full disk, cezar reclaims finished tasks' worktrees (branches kept; trees with uncommitted or unpushed work stay), then retries a task a low-disk refusal stopped once there is room. Settings → Behaviour → Worktrees → **Reclaim automatically when the disk runs low** turns it off. (#3063) *(@patzick)*
+- ✨ On a phone with two or more workspaces, For you opens on a stack of one card per workspace, with its count, next item and briefing; tap one for that workspace's queue. (#3010) *(@patzick)*
+- ✨ A manager's approved connector call that could not reach its connector now says why (still starting, disconnected, sign-in expired, tool missing) with the fix and a Retry, which runs the same approved call once more without a new approval. The last card of a run that failed the same way offers Retry all. (#3045) *(@patzick)*
+
+## ⚡ Performance
+- ⚡ A long single-session task's history opens in milliseconds instead of seconds or minutes (a 2.7 MB run went from over 9 minutes to 28 ms). (#2912, fixes #2886) *(@pat-lewczuk)*
+- ⚡ Opening a branch from a goal, and its Changes and Assets, no longer waits on git sweeps: seconds the first time and about 340 ms every time after are gone. (#2940) *(@patzick)*
+- ⚡ Task worktrees clone `node_modules` with one clonefile, and the disk guard no longer runs `du` on trees it is removing, which ends the `cp`/`du`/fseventsd CPU storms on macOS. (#3047) *(@patzick)*
+
+## 🔒 Security
+- 🔒 The Linux terminal follows cezar's own descendants through `/proc` children links instead of reading other users' processes (fixes #2349). (#2371)
+- 🔒 Patched dependencies: `semver` 7.8.6 in the docs site (fixes #2904), and Tauri 2.13.1 in the desktop app, which drops the vulnerable `glib` (fixes #2964). (#2910, #2967)
 
 ## 🐛 Fixes
-- 🐛 An approved claude.ai connector call (Google Calendar, Gmail, …) no longer fails as "temporarily unavailable" when the connector is just still loading: the call waits for it, and the Connectors dialog shows claude.ai connectors again. An account without claude.ai connectors no longer waits for them on every connector call. (#3040) *(@patzick)*
 - 🐛 Waiting tasks no longer pile up. A read-only task (a manager's PR review or re-review) that finishes its turn without a question settles done once its session idles out, and any other idle task with no open question settles done when its own PR merges or closes, or after 7 quiet days, restarts included. History stays and writing to the task reopens it; a task with an open question keeps waiting. (#2943) *(@patzick)*
+- 🐛 An approved claude.ai connector call (Google Calendar, Gmail, …) no longer fails as "temporarily unavailable" when the connector is just still loading: the call waits for it, and the Connectors dialog shows claude.ai connectors again. An account without claude.ai connectors no longer waits for them on every connector call. (#3040, #3044) *(@patzick)*
+- 🐛 A Claude or OpenCode session that is silent on purpose (parked on `CEZ:MONITORING` between turns, or waiting on an OpenCode question or permission card) is no longer killed after 30 minutes without output. (#2917) *(@pat-lewczuk)*
+- 🐛 The desktop app attaches to an already-running cockpit when it launches cezar 0.20.0, instead of reporting the handoff as a crash. (#2914) *(@pat-lewczuk)*
+- 🐛 When Antigravity no longer offers a saved model, the run says which model is gone and where to change it, and cezar passes agy only a model name it still lists. (#2916, #3139) *(@pat-lewczuk)*
+- 🐛 Antigravity signs in when cezar runs under systemd, through agy's unified token, and over SSH (fixes #2937). (#2958) *(@pcbeingused33, @pat-lewczuk)*
+- 🐛 agy's stream-cancel echo of a stop cezar asked for is recorded as a cancel, not an agent error. (#3141) *(@pat-lewczuk)*
+- 🐛 Asking a manager in a goal chat to make some work its own goal creates one goal, not a second empty one with the same title. (#2925) *(@patzick)*
+- 🐛 `cez-manager task follow` in a goal chat files the task under that goal, even when it was filed in another goal before. (#2950) *(@patzick)*
+- 🐛 A manager continues an old PR's task only when the request targets that PR, not when a brief merely cites it, and the task that opened a PR no longer counts as its review task. (#2951) *(@patzick)*
+- 🐛 An automation's prepare script loads in a goal's routine panel, and **Approve script** works, when the automation lives in a project other than the one cezar started in; a paused script routine's review loads offline and shows its inline steps. (#2946, #2953) *(@patzick)*
+- 🐛 A routine's agent gets its manager's environment, so `cez-manager` works from a script → agent routine, and run summaries stay valid Markdown. (#3028) *(@patzick)*
+- 🐛 Opening a routine from a goal shows it in a side card beside the chat, Cost and Optimize included, instead of leaving for the Routines page. (#2979) *(@patzick)*
+- 🐛 Routine cards stay current: a run leaves **Queued** when its task starts, a card moves past a scheduled slot once it fires, and a failure banner goes once a later run answers it. (#3022, #3087, #3097) *(@patzick)*
+- 🐛 An automation keeps its earlier runs in its goal after an edit, a move or a delete. (#3033) *(@patzick)*
+- 🐛 A fan-out item whose task failed or was cancelled launches again on the next round instead of being skipped for good. (#3038) *(@patzick)*
+- 🐛 A prepare script's full output is saved for the agent when the prompt gets a shortened copy, so a long list no longer loses its middle. (#3088) *(@patzick)*
+- 🐛 A goal keeps a task continued after its PR merged among its open work while it runs, and keeps every PR it produced. (#2963) *(@patzick)*
+- 🐛 A queued task whose transcript already holds a note (e.g. "model naming unavailable") still shows its queue card and **Start now**. (#2957) *(@amtmich, @pat-lewczuk)*
+- 🐛 **Start now** on a run that already started succeeds, and a queue race no longer reports a crash. (#3142) *(@pat-lewczuk)*
+- 🐛 Composer drafts, text and attachments, survive reloads, navigation, and switches between modes and threads. (#2969, #2973) *(@patzick)*
+- 🐛 A goal chat's composer no longer offers the per-task Options popover; workspace chats never had it. (#2965) *(@patzick)*
+- 🐛 A queued manager follow-up no longer shows the manager or its goal as working until it runs. (#3041) *(@patzick)*
+- 🐛 A manager chat that hits usage limits on every account queues the message instead of showing the provider's limit text as a reply. (#3058) *(@patzick)*
+- 🐛 The Manager agent dialog removes any agent from the chain, #1 included when a backup exists. (#3059) *(@patzick)*
+- 🐛 A review card takes its PR, review and drafts from its structured data, not from PRs or tasks its text mentions: Approve no longer refuses a card that names a second PR, a dispatched child's drafts stay pinned to the reviewed commit, the newest drafts win, and a same-number PR in another repository never lends its drafts. (#3061, #3068, #3070, #3073) *(@patzick)*
+- 🐛 A review card that cannot publish says why and offers Retry, and a card made from a task's question can be published. (#3098, #3101) *(@patzick)*
+- 🐛 A hosted cockpit publishes approved reviews and merges with its own GitHub credentials, once they can read the card's pull request, instead of "Your computer is unavailable". A refused merge decision shows as a toast, not a crash. (#3030, #3140) *(@patzick, @pat-lewczuk)*
+- 🐛 Pinned goal questions and open question cards can be dismissed (a dismissed review stays unpublished), and a goal's question closes when its work ends, a newer card replaces it or the reviewed head moves. (#3106) *(@patzick)*
+- 🐛 A signed-out card clears once its account is reconnected, in goal chats too. (#3125) *(@patzick)*
+- 🐛 A finished Codex sign-in is confirmed even when its CLI carries a macOS quarantine flag, and a failed confirm says why. (#3029) *(@patzick)*
+- 🐛 A run resumes after a restart in its own worktree even when its agent checked out another branch there (`gh pr checkout`). (#3032) *(@patzick)*
+- 🐛 A task that only declares a PR (a review task) no longer downloads every page of that PR's review comments: the server checks the PR's head first. (#2976) *(@patzick)*
+- 🐛 The terminal's Project commands use the project's package manager (yarn, pnpm or bun) instead of always `npm run`. (#2986) *(@pat-lewczuk)*
+- 🐛 A `CEZ:ASK` card renders when a weaker model leaves trailing junk or an unescaped quote in its JSON (fixes #3002). (#3012) *(@pat-lewczuk)*
+- 🐛 A message ending in a hidden directive (`CEZ:VERDICT`, `CEZ:REVIEW-RESULT`, `MANAGER:QUIET`) no longer shows twice (fixes #2921). (#3013) *(@musaaak, @pat-lewczuk)*
+- 🐛 A gateway timeout on a remote bulk delete reports the result as unconfirmed, not "N failed". (#3137) *(@pat-lewczuk)*
+- 🐛 An empty file is refused before it is staged as an attachment, with a clear message. (#3138) *(@pat-lewczuk)*
+- 🐛 A message too long with no review comments attached says so plainly, and a missing workflow is a notice, not an error. (#3143) *(@pat-lewczuk)*
+- 🐛 cezar no longer reports an unclean shutdown after a supervisor kills it while it drains on a stop signal. (#3144) *(@pat-lewczuk)*
 
 # 0.21.0 (2026-12-17)
 
