@@ -10,16 +10,19 @@ import {
   queryKeys,
   useImportableSkills,
   useRefreshSkillCatalog,
+  useRefreshSkillRepo,
+  useSkillRepos,
   useSkills,
   useSkillsUpdate,
   useUiState,
   useWorkflows,
 } from '@/api/queries'
-import type { Skill, UiState } from '@open-mercato/cezar-api-client'
+import type { Skill, SkillRepo, UiState } from '@open-mercato/cezar-api-client'
 import { CenteredState } from '@/components/centered-state'
-import { SkillDetailBody, SkillSourceTag } from '@/components/skill-detail'
+import { SkillDetailBody, SkillSourceTag, SkillVersionLine } from '@/components/skill-detail'
 import type { SkillActivation } from '@/components/skill-detail'
 import { SkillEmptyHint } from '@/components/skill-empty-hint'
+import { SkillRepoStatus } from '@/components/skill-repo-status'
 import { SkillsUpdateCard } from '@/components/skills-update-card'
 import { Button } from '@/components/ui/button'
 import { IconTooltip } from '@/components/ui/icon-tooltip'
@@ -156,6 +159,16 @@ function SkillsCatalog() {
     })
   }, [addedNames, defaultNames, projectId, queryClient])
 
+  const skillRepos = useSkillRepos().data ?? []
+  const refreshRepo = useRefreshSkillRepo()
+  const refreshOne = (entry: SkillRepo) => refreshRepo.mutate({ repo: entry.repo, ref: entry.ref }, {
+    onSuccess: (next) => {
+      if (next.error) toast(`Could not refresh ${next.repo}. ${next.error}`, { tone: 'danger' })
+      else if (next.commit === entry.commit) toast(`${next.repo} is already up to date.`)
+      else toast(`${next.repo} updated to ${next.commit?.slice(0, 7)}.`)
+    },
+    onError: (error) => toast(error.message, { tone: 'danger' }),
+  })
   const refresh = useRefreshSkillCatalog()
   const refreshTeamSkills = () => refresh.mutate(undefined, {
     onSuccess: () => toast('Team skills refreshed.'),
@@ -207,6 +220,26 @@ function SkillsCatalog() {
     ),
   )
   const shown = shownGroups.flatMap((group) => group.skills)
+  // A repository with no skill to list (never cloned, or empty) still shows its state and Refresh.
+  const emptyRepos =
+    skillsQuery.isPending || query.trim() || activeRepo !== null
+      ? []
+      : [...new Set(skillRepos.map((entry) => entry.repo))].filter((repo) => !groupKeys.includes(repo))
+  const repoHeader = (key: string, label: string) => (
+    <>
+      <h3 className="px-2.5 pt-2 pb-1 eyebrow text-soft-foreground">{label}</h3>
+      {skillRepos.filter((entry) => entry.repo === key).map((entry, _, all) => (
+        <SkillRepoStatus
+          key={entry.ref}
+          entry={entry}
+          showRef={all.length > 1}
+          refreshing={refreshRepo.isPending && refreshRepo.variables.repo === entry.repo && refreshRepo.variables.ref === entry.ref}
+          disabled={refreshRepo.isPending || refresh.isPending}
+          onRefresh={() => refreshOne(entry)}
+        />
+      ))}
+    </>
+  )
 
   return (
     <div data-slot="skills-section" className="flex min-h-full flex-1 items-stretch">
@@ -246,7 +279,7 @@ function SkillsCatalog() {
               Details
             </button>
           </IconTooltip>
-          <IconTooltip label="Fetch the team skills repos">
+          <IconTooltip label="Fetch every skill repository">
             <button
               type="button"
               data-slot="skills-refresh"
@@ -343,11 +376,7 @@ function SkillsCatalog() {
           ) : shown.length > 0 ? (
             shownGroups.map((group) => (
               <li key={group.key} data-slot="skill-group" data-group={group.key || 'local'} className="list-none">
-                {repoGroups.length > 1 ? (
-                  <h3 className="px-2.5 pt-2 pb-1 eyebrow text-soft-foreground">
-                    {group.label}
-                  </h3>
-                ) : null}
+                {repoGroups.length > 1 || group.key ? repoHeader(group.key, group.label) : null}
                 <ul className="space-y-1">
                   {group.skills.map((skill) => (
                     <SkillRow
@@ -372,6 +401,11 @@ function SkillsCatalog() {
               {catalog.length > 0 ? '(no skills match)' : <SkillEmptyHint />}
             </li>
           )}
+          {emptyRepos.map((repo) => (
+            <li key={repo} data-slot="skill-group" data-group={repo} className="list-none">
+              {repoHeader(repo, repo)}
+            </li>
+          ))}
         </ul>
       </section>
 
@@ -448,6 +482,7 @@ function SkillRow({
         >
           {skill.description}
         </span> : null}
+      <SkillVersionLine skill={skill} />
     </>
   )
   return (

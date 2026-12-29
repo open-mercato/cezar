@@ -13,6 +13,8 @@ import { runRecordSchema } from './runs.ts';
 export const skillSchema = z.object({
   name: z.string(),
   description: z.string().optional(),
+  /** The frontmatter's `version`, as written. */
+  version: z.string().optional(),
   /** Advisory hint for untouched composer run-mode choices. */
   interactive: z.literal(true).optional(),
   body: z.string(),
@@ -40,6 +42,8 @@ export const skillSchema = z.object({
        * which has served it since #428.
        */
       commit: z.string().optional(),
+      /** ISO date of the last commit that touched the skill's folder (its file, for a flat skill). */
+      updatedAt: z.string().optional(),
     })
     .optional(),
   /** A repo-local extension (`.ai/skills/<name>/SKILL.md`) layered on this shared skill: the
@@ -61,6 +65,28 @@ export const importableSkillSchema = skillSchema.extend({
   added: z.literal(true).optional(),
 });
 export type ImportableSkill = z.infer<typeof importableSkillSchema>;
+
+/** One skills repository the project reads, and the version of it in use (`GET /skills/repos`). */
+export const skillRepoSchema = z.object({
+  repo: z.string(),
+  ref: z.string(),
+  /** False for a default (vendor) repository. */
+  added: z.boolean(),
+  /** The full sha the skills are read at. Absent until the repository is cloned. */
+  commit: z.string().optional(),
+  /** That commit's date, ISO. */
+  committedAt: z.string().optional(),
+  /** When cezar last fetched the repository successfully, ISO. */
+  refreshedAt: z.string().optional(),
+  /** Why the last refresh failed. The skills stay at `commit`. */
+  error: z.string().optional(),
+});
+export type SkillRepo = z.infer<typeof skillRepoSchema>;
+
+/** `POST /skills/repos/refresh`: a repository from `GET /skills/repos`, never an arbitrary one. A
+ *  failed refresh still answers 200, with `error` set. */
+export const refreshSkillRepoInputSchema = z.object({ repo: z.string().min(1), ref: z.string().min(1) });
+export type RefreshSkillRepoInput = z.input<typeof refreshSkillRepoInputSchema>;
 
 // ---- follow-up inbox / todos (spec 007) ---------------------------------------------------
 

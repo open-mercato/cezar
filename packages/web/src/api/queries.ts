@@ -82,6 +82,8 @@ import {
   getImportableSkillsWhenReady,
   getSkills,
   getSkillsWhenReady,
+  getSkillRepos,
+  refreshSkillRepo,
   refreshSkills,
   getTodos,
   getTrackerAssociation, getTrackerConnection, getTrackerSharedConnections, getProjectSecrets, getWorkspaceSecrets, getE2eStatus,
@@ -139,6 +141,8 @@ import { githubRepoBase } from '@/lib/tasks-table'
 import { normalizeTagsForDisplay } from '@/lib/project-tags'
 import type { ContinueOptions, RepoSyncAction } from './client'
 import type {
+  RefreshSkillRepoInput,
+  SkillRepo,
   RunsIndexQuery,
   RunsIndexResponse,
   CheckoutProjectInput,
@@ -287,6 +291,10 @@ export const queryKeys = {
   },
   get importableSkillsReady() {
     return [queryScope(), 'skills', 'importable', 'ready'] as const
+  },
+  /** Also a child of `skills`: whatever re-reads the catalog re-reads its repositories. */
+  get skillRepos() {
+    return [queryScope(), 'skills', 'repos'] as const
   },
   get launchKey() {
     return [queryScope(), 'launch-key'] as const
@@ -1859,7 +1867,7 @@ export function useRefreshSkillCatalog() {
   return useMutation({
     mutationFn: async () => {
       // Capture the requested project's keys before navigation can change the scope.
-      const { skills, skillsReady } = queryKeys
+      const { skills, skillsReady, importableSkills, skillRepos } = queryKeys
       const catalog = await refreshSkills()
       await Promise.all([
         queryClient.cancelQueries({ queryKey: skills, exact: true }),
@@ -1867,7 +1875,32 @@ export function useRefreshSkillCatalog() {
       ])
       queryClient.setQueryData(skills, catalog)
       queryClient.setQueryData(skillsReady, catalog)
+      // Both importable reads: a cached one would bring a removed skill back into the list.
+      void queryClient.invalidateQueries({ queryKey: importableSkills })
+      void queryClient.invalidateQueries({ queryKey: skillRepos })
       return catalog
+    },
+  })
+}
+
+/** The skills repositories of the active project, with the commit each one is at. */
+export function useSkillRepos() {
+  return useQuery({ queryKey: queryKeys.skillRepos, queryFn: ({ signal }) => getSkillRepos({ signal }) })
+}
+
+/** Refresh one skills repository, then re-read the whole catalog. */
+export function useRefreshSkillRepo() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: async (input: RefreshSkillRepoInput) => {
+      // Captured before navigation can change the scope.
+      const { skills, skillRepos } = queryKeys
+      const status = await refreshSkillRepo(input)
+      queryClient.setQueryData<SkillRepo[]>(skillRepos, (repos) =>
+        repos?.map((entry) => (entry.repo === status.repo && entry.ref === status.ref ? status : entry)),
+      )
+      if (!status.error) await queryClient.invalidateQueries({ queryKey: skills })
+      return status
     },
   })
 }
