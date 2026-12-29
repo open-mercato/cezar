@@ -31,9 +31,11 @@ PR: #3179
 ### Phase 1: Claim support and patched resolution
 
 - [x] 1.1 Import canonical atomic GitHub claim operations and acquire the draft PR claim.
-- [ ] 1.2 Add patched-floor guards, demonstrate failure on the old lock, and upgrade Vite with npm workspace tooling.
+- [x] 1.2 Add patched-floor guards, demonstrate failure on the old lock, and upgrade Vite with npm workspace tooling. — 33324c1d0
 
 ### Phase 2: Validation and review
 
 - [ ] 2.1 Verify installed/locked resolution and safe toolchain integration, then run all configured validation commands in order through cezar's prescribed runner.
 - [ ] 2.2 Obtain independent authoritative PR review, address findings, publish final evidence/labels, and promote only with complete verification.
+
+Validation evidence so far: baseline installed/lock/manifest 8.1.4 fails three guards (bundle control passes); patched 8.1.7 passes all four. `npm ci --no-audit --no-fund` and `npm ls vite --all` pass after the change. Compiler optional bindings follow required Rolldown 1.1.8; no overrides added.
