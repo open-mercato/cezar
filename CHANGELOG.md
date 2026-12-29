@@ -2,6 +2,7 @@
 
 ## 🐛 Fixes
 - 🐛 Waiting tasks no longer pile up. A read-only task (a manager's PR review or re-review) that finishes its turn without a question settles done once its session idles out, and any other idle task with no open question settles done when its own PR merges or closes, or after 7 quiet days, restarts included. History stays and writing to the task reopens it; a task with an open question keeps waiting. (#2943) *(@patzick)*
+- 🐛 Skills from a repository you added can be turned on and off one by one on the Skills page, like the default catalog; they had no switch. A newly added repository starts with all its skills on. Every skill now has a switch, and one that cannot be changed says why. *(@patzick)*
 
 # 0.21.0 (2026-12-17)
 

@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { queryKeys, useSkills, workspaceQueryKeys } from '@/api/queries'
 import { createQueryClient } from '@/api/query-client'
-import type { Skill, SkillsUpdateState, WorkflowsResponse } from '@open-mercato/cezar-api-client'
+import type { ImportableSkill, Skill, SkillsUpdateState, WorkflowsResponse } from '@open-mercato/cezar-api-client'
 import { Toaster, resetToasts } from '@/components/ui/toaster'
 import { AppRoutes } from '@/routes'
 import { ThemeProvider } from '@/components/theme-provider'
@@ -45,6 +45,9 @@ const openMercatoSkill = (name: string): Skill =>
     team: { repo: 'open-mercato/skills', ref: 'main', path: `${name}/SKILL.md`, dir: true },
   })
 
+const addedSkill = (name: string): Skill =>
+  skill({ name, source: 'team', team: { repo: 'acme/skills', ref: 'main', path: `skills/${name}/SKILL.md`, dir: true } })
+
 const WORKFLOWS: WorkflowsResponse = {
   workflows: [
     {
@@ -80,7 +83,7 @@ function serve({
 }: {
   skills?: Skill[]
   refreshed?: Skill[]
-  importable?: Skill[]
+  importable?: ImportableSkill[]
   importableFailure?: boolean
   uiState?: Record<string, unknown>
   skillsUpdate?: SkillsUpdateState
@@ -105,8 +108,11 @@ function serve({
         const selected = Array.isArray(projectState.importedSkills)
           ? new Set(projectState.importedSkills as string[])
           : new Set(importable.map((item) => item.name))
+        for (const item of importable) if (item.added) selected.add(item.name)
         return json(
           skills.filter(
+            (item) => !(projectState.disabledSkills as string[] | undefined)?.includes(item.name),
+          ).filter(
             (item) => item.source !== 'team' || !importable.some((candidate) => candidate.name === item.name) || selected.has(item.name),
           ),
         )
@@ -233,7 +239,7 @@ describe('the catalog list and skill preview', () => {
     await waitFor(() => expect(rowNames()).toContain('team-review'))
 
     const alert = await screen.findByRole('alert', {}, { timeout: 3_000 })
-    expect(alert.textContent).toContain('Could not load the Open Mercato skills catalog.')
+    expect(alert.textContent).toContain('Could not load the skills catalog.')
     expect(rowNames()).toContain('team-review')
     const row = document.querySelector('[data-slot="skill-row"][data-skill="team-review"]')!
     const toggle = row.parentElement?.querySelector<HTMLButtonElement>('[data-slot="skill-activation"]')
@@ -295,6 +301,69 @@ describe('the catalog list and skill preview', () => {
         .toMatchObject({ importedSkills: ['team-review'] }),
     )
     await waitFor(() => expect(detailToggle?.getAttribute('data-state')).toBe('checked'))
+  })
+
+  it('turns a skill from an added repository off and on again, apart from the default catalog choice', async () => {
+    const added = addedSkill('release-runbook')
+    const other = addedSkill('other-runbook')
+    const vendor = openMercatoSkill('team-review')
+    // The default catalog is curated down to nothing; added repositories start fully on.
+    serve({
+      skills: [...SKILLS, added, other],
+      importable: [vendor, { ...added, added: true }, { ...other, added: true }],
+      uiState: { importedSkills: [] },
+    })
+    renderAt('/skills?skill=om-fix')
+    const lastWrite = () => requests.filter((request) => request.method === 'PUT' && request.url.endsWith('/ui-state')).at(-1)?.body
+
+    const off = await screen.findByRole('switch', { name: 'Disable release-runbook' })
+    expect(off.hasAttribute('data-disabled')).toBe(false)
+    fireEvent.click(off)
+    await waitFor(() => expect(lastWrite()).toEqual({ disabledSkills: ['release-runbook'] }))
+    expect(screen.getByRole('switch', { name: 'Disable other-runbook' })).toBeTruthy()
+
+    fireEvent.click(await screen.findByRole('switch', { name: 'Enable release-runbook' }))
+    await waitFor(() => expect(lastWrite()).toEqual({ disabledSkills: [] }))
+    expect(await screen.findByRole('switch', { name: 'Disable release-runbook' })).toBeTruthy()
+    expect(screen.getByRole('switch', { name: 'Enable team-review' })).toBeTruthy()
+  })
+
+  it('keeps the switch of a turned-off skill whose name a built-in skill also has', async () => {
+    serve({
+      skills: [...SKILLS, skill({ name: 'change-impact', source: 'builtin' })],
+      importable: [{ ...addedSkill('change-impact'), added: true }],
+      uiState: { disabledSkills: ['change-impact'] },
+    })
+    renderAt('/skills?skill=om-fix')
+    expect((await screen.findByRole('switch', { name: 'Enable change-impact' })).hasAttribute('data-disabled')).toBe(false)
+  })
+
+  it('gives every row a switch, and every locked switch a reason', async () => {
+    const vendor = openMercatoSkill('team-review')
+    const added = addedSkill('from-added-repo')
+    const extended = addedSkill('extended')
+    serve({
+      skills: [
+        ...SKILLS,
+        skill({ name: 'from-agents', source: 'agents' }),
+        skill({ name: 'from-cezar', source: 'builtin' }),
+        added,
+        { ...extended, extension: { path: '.ai/skills/extended/SKILL.md' } },
+        vendor,
+      ],
+      importable: [vendor, { ...added, added: true }, { ...extended, added: true }],
+    })
+    renderAt('/skills?skill=om-fix')
+    await screen.findByRole('switch', { name: 'Disable from-added-repo' })
+
+    const rows = [...document.querySelectorAll('[data-slot="skill-row"]')]
+    expect(rows).toHaveLength(8)
+    for (const row of rows) {
+      const toggle = row.parentElement?.querySelector('[data-slot="skill-activation"]')
+      expect(toggle, row.getAttribute('data-skill') ?? '').toBeTruthy()
+      expect(Boolean(toggle?.getAttribute('aria-description'))).toBe(toggle?.hasAttribute('data-disabled'))
+    }
+    expect(screen.getByRole('switch', { name: 'Disable team-review' }).hasAttribute('data-disabled')).toBe(false)
   })
 
   it('keeps disabled skills in alphabetical order with enabled skills', async () => {

@@ -52,10 +52,14 @@ export const skillSchema = z.object({
 export type Skill = z.infer<typeof skillSchema>;
 
 /**
- * A skill offered by the default (vendor) repo, from `GET /skills/importable`, independent of
- * whether it is enabled. The full definition lets the Skills catalog preview it before enabling.
+ * A skill offered by a team repo, from `GET /skills/importable`, independent of whether it is
+ * enabled. The full definition lets the Skills catalog preview it before enabling.
  */
-export const importableSkillSchema = skillSchema;
+export const importableSkillSchema = skillSchema.extend({
+  /** From a repository the user added: on unless ui-state `disabledSkills` names it. Absent on a
+   *  default (vendor) repo's skill, which `importedSkills` selects. */
+  added: z.literal(true).optional(),
+});
 export type ImportableSkill = z.infer<typeof importableSkillSchema>;
 
 // ---- follow-up inbox / todos (spec 007) ---------------------------------------------------
