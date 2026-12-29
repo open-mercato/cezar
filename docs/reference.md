@@ -13,7 +13,7 @@ Everything the [README](../README.md) leaves out: the full configuration, every 
 - [Remote access (host cezar on a server)](#remote-access-host-cezar-on-a-server)
 - [Configuration](#configuration-optional)
 - [Worktree lifecycle scripts](#worktree-lifecycle-scripts)
-- [Nightly and preview builds](#nightly-and-preview-builds)
+- [Nightly builds](#nightly-builds)
 - [Local development](#local-development)
 
 ---
@@ -1402,7 +1402,7 @@ information.
 
 ---
 
-## Nightly and preview builds
+## Nightly builds
 
 Every night we publish the trunk to npm, so the features landing in the next
 release are one command away:
@@ -1428,20 +1428,8 @@ version (`npx cezar-run@0.9.2-nightly.20260813.126` — the cockpit prints the
 version it booted, and the date in it tells you how old the build is), and drop
 back to stable any time with a plain `npx cezar-run`.
 
-### Preview builds
-
-Every green CI run also publishes an installable npm snapshot
-([how it works](publishing.md)), so you can try code that has not even
-merged yet:
-
-```bash
-npx cezar-run@develop      # current develop head
-```
-
-Every pull request gets its own preview too — the CI bot posts a sticky comment
-on the PR with the exact pinned version to copy-paste
-(`npx cezar-run@<version>-pr<N>.<run>`). Nightlies and previews are all
-prerelease versions under their own dist-tags; a plain `npx cezar-run` always
+Pull requests are not published to npm. To try one before it merges, build it from a
+checkout ([Local development](#local-development)). A plain `npx cezar-run` always
 resolves to the latest stable release.
 
 ---
@@ -1532,9 +1520,8 @@ terminal need it done by hand (`npm install && npm run build` in the worktree). 
   running worktree while it needs a rebuild offers **Rebuild & restart**. A linked worktree built
   again since it was installed is marked **rebuilt since install** and offers **Reinstall & switch**
   (**Reinstall & restart** when it is the running one). The **Pull requests** tab lists
-  cezar's open pull requests with the preview build CI published for them (npm dist-tag
-  `pr-<N>`); pick one and choose **Install & restart**. A PR without a build (a fork, CI not green
-  yet) is listed but cannot be picked. The development channel never offers updates on its own;
+  cezar's open pull requests. Only one with a preview build on npm (dist-tag `pr-<N>`) can be
+  picked, and CI no longer publishes those, so run a newer PR from a worktree instead. The development channel never offers updates on its own;
   switch back to **Stable** or **Nightly** to follow releases again.
 - **Desktop menu**: **Cezar ▸ Versions** lists linked worktrees by branch
   (`cez/cb28888e — 0.13.0 (worktree)`). Clicking one switches to its installed copy and restarts;
