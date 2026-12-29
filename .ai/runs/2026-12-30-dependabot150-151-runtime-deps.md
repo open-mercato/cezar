@@ -32,6 +32,13 @@ Non-goals: other dependency groups with existing PRs; repository advisories; app
 Source doc: .ai/agentic.config.json; SDLC.md; BACKWARD_COMPATIBILITY.md.
 Engine: om-auto-create-pr (steps: 4, --loop: no)
 
+## Evidence
+
+- Clean baseline npm ci and npm ls confirmed streamdown → rehype-raw → hast-util-raw9.1.0 → parse5 7.3.0, jsdom → parse5 8.0.1 and Hono4.13.23.
+- Identical new guards against original dependency inputs: 2 failed,52 passed. Ordinary controls stay green. Patched clean install:54/54 pass, including Markdown/rawHTML/Unicode and HTTP adapter/routing controls.
+- npm ls --all exits0. Independent semver assertions against source alert ranges show installed/locked parse5 8.1.1 and Hono4.13.28 outside both ranges. npm audit removes both target findings; other findings remain out of scope.
+- release/v0.21.x locks the same vulnerable versions; request its backport label.
+
 ## Progress
 PR: #3188
 
@@ -40,7 +47,7 @@ PR: #3188
 ### Phase 1: Compatible resolution and proof
 
 - [x] 1.1 Restore the canonical tracker ownership operations without replacing customizations. — 5eabdbd10
-- [ ] 1.2 Confirm installed paths, upgrade the parent/parser and Hono, and prove guards fail on baseline and pass after the update.
+- [x] 1.2 Confirm installed paths, upgrade the parent/parser and Hono, and prove guards fail on baseline and pass after the update. — ef3d88bf3
 
 ### Phase 2: Validation and independent handoff
 
