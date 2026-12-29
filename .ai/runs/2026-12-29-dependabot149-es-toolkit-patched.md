@@ -57,3 +57,4 @@ PR: #3187
 - [ ] 3.1 Complete independent review and PR delivery
 
 Phase1 evidence: npm selected compatible es-toolkit1.54.0 within Mermaid12.2.0 range ^1.45.1. Only its three lock metadata fields changed. Registered focused test: baseline2security guards failed/1Mermaid control passed; patched docs security20/20pass, npm ls --all pass and docs audit0. No direct dependency or override added; root lock unchanged.\n
+Phase2 attempted: all5configured commands completed in order. Typecheck/core58/build/check:pack/package40 pass; fulltest6fail/25,573pass/17skip. Five failures reproduced on clean main; shared-temp EISDIR remains unproven and unwaived. Docs check/typecheck/security20/resolution/audit0 pass; docsbuild repeats clean-main frontmatter failure. Step2.1 remains unchecked and draft readiness blocked. Exact commands/results in the verification document.\n

@@ -50,10 +50,27 @@ A detached clean-main worktree at /tmp/cezar-96c-baseline-main was installed wit
 
 ## Configured root gate
 
-All five commands are being executed in configured order; final results will be added before review/report. Full tests/typecheck use node CEZ_BIN heavy; timed commands unset CEZ_INSTANCE_ID and set TMPDIR/TMP/TEMP=/tmp for fixture isolation. Detailed logs and machine-readable gate-results.json are in this task's Assets.
+All five configured commands completed in order. Full tests/typecheck use the cezar heavy runner. Every command uses CEZ_INSTANCE_ID unset and TMPDIR=/tmp TMP=/tmp TEMP=/tmp. Exact argv below; CEZ_BIN denotes the unchanged cockpit binary path from the environment.
+
+| Gate | Exact command | Exit | Seconds |
+| --- | --- | --- | --- |
+| typecheck | timeout 2700 node "$CEZ_BIN" heavy typecheck -- timeout 900 npm run typecheck | 0 | 41.24 |
+| test | timeout 4200 node "$CEZ_BIN" heavy test -- timeout 2400 npm test | 1 | 1662.67 |
+| test-unit | timeout 600 npm run test:unit | 0 | 22.26 |
+| build | timeout 900 npm run build | 0 | 20.16 |
+| test-package | timeout 600 npm run test:package | 0 | 25.52 |
+
+Full npm test:6failed /25,573passed /17skipped (1,545files:3failed /1,539passed /3skipped). Core node tests58/58; package40/40. Build includes check:pack. Full logs and gate-results.json are in task Assets.
+
+Four review-publish-real-cards failures reproduce on clean-main diagnostics. The missing CLAUDE_ENV_FILE expectation in workflows/agent-profile-wiring.test.ts separately reproduces on clean main using: timeout 180 env -u CEZ_INSTANCE_ID TMPDIR=/tmp TMP=/tmp TEMP=/tmp npm --prefix /tmp/cezar-96c-baseline-diagnostic test -- packages/cezar/src/workflows/agent-profile-wiring.test.ts -t 'adds NOTHING for the default account' (exit1,1failed/19deselected). These five are demonstrated pre-existing failures.
+
+The sixth full-suite failure is runs/agent-tmpdir.test.ts:462, EISDIR opening /tmp/cez-agent while the fixture replaces its scratch root. It has not been independently reproduced on clean main and is not waived or claimed baseline-proven. No source or root dependency changes affect any of those files. No further shared-temp destructive fixture rerun was performed. Root validation remains red.
+
 
 ## Review and disposition
 
 Independent code review pending. This supersedes the earlier blocked-only scan outcome after the user's explicit autonomous-continuation instruction. The historical independent-review.md approves only that earlier report, not this implementation. A final implementation review uses the remaining child slot.
 
 The resumed deduplication scan found broad open PR1253 in addition to the narrower previously mapped PRs. Its exact head lock has undici7.30.5/6.29.2, Vitest/@vitest-mocker4.1.12, source-map-js1.3.0 and PostCSS8.5.35, covering15additional alert records. No duplicate remediation was opened for those. Updated accounting:45sources;1handled in this draft;35skipped with existing PR coverage;9deferred (Hono151,parse5150 and7unvalidated CodeQL findings). A PR's existence is not proof of a fixed alert on main.
+
+Clean-main root diagnostic: timeout 240 env -u CEZ_INSTANCE_ID TMPDIR=/tmp TMP=/tmp TEMP=/tmp npm test -- packages/cezar/src/server/review-publish-real-cards.test.ts packages/cezar/src/core/agent-env.test.ts. Result: exit1;4review-card failures and65passes. Baseline uses its original source and the unchanged root dependency tree; no root dependencies were patched.\n
