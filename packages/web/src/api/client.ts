@@ -922,8 +922,7 @@ export async function refreshSkills(): Promise<Skill[]> {
   )
 }
 
-/** Full definitions from the default (vendor) repo — every skill the catalog can preview,
- *  regardless of enabled state. Empty once a repo configures its own `skillsRepos`. */
+/** Full definitions of every team-repo skill, regardless of enabled state. */
 export async function getImportableSkills(opts?: ReadOptions): Promise<ImportableSkill[]> {
   return unwrap(
     await cez.api.v1.p[':projectId'].skills.importable.$get(

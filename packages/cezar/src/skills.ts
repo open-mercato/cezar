@@ -108,8 +108,9 @@ const GLOBAL_SKILL_DIRS: Array<{ dir: string; source: Skill['source'] }> = [
  * curated them away. `importedSkills` in this repo's `.ai/cezar/ui-state.json` is a tri-state:
  * ABSENT means "not curated" and every default skill shows unless an older workspace-level
  * selection exists (readUiState supplies that as a compatibility fallback); a PRESENT array
- * (even `[]`) means the project has taken control and only those names show. A repo that sets
- * its own `skillsRepos` gates nothing regardless. This is the
+ * (even `[]`) means the project has taken control and only those names show. Skills from a
+ * repository the user added (`skillsRepos`, or Settings → Skill repositories) all show except the
+ * names in ui-state `disabledSkills`. This is the
  * single chokepoint, so the decision is identical for every consumer — catalog, composer
  * picker, planner, runner.
  */
@@ -124,7 +125,12 @@ export async function discoverSkills(
     readMarkdownSkills(builtinDir, 'builtin'),
   ]);
   const allTeam = getTeamSkillsCached(repoRoot);
-  const teamSkills = filterImportedTeamSkills(allTeam, gatedRepos, readImportedSkills(uiState));
+  const teamSkills = filterImportedTeamSkills(
+    allTeam,
+    gatedRepos,
+    readImportedSkills(uiState),
+    readDisabledSkills(uiState),
+  );
   // The ungated team list still counts as a base: curating a skill out of the picker does not uninstall it.
   const merged = mergeByName(layerSkillExtensions([...lists, teamSkills, builtinSkills(), bundled], allTeam));
   merged.sort((a, b) => a.name.localeCompare(b.name));
@@ -199,14 +205,22 @@ function mergeByName(lists: readonly Skill[][]): Skill[] {
  * reading), and non-string / empty entries inside an array are dropped rather than thrown on.
  */
 export function readImportedSkills(uiState: Record<string, unknown>): string[] | undefined {
-  const value = uiState.importedSkills;
+  return skillNames(uiState.importedSkills);
+}
+
+/** The added-repository skills this project turned off; a missing or malformed value turns off none. */
+export function readDisabledSkills(uiState: Record<string, unknown>): string[] {
+  return skillNames(uiState.disabledSkills) ?? [];
+}
+
+function skillNames(value: unknown): string[] | undefined {
   if (!Array.isArray(value)) return undefined;
   return value.filter((name): name is string => typeof name === 'string' && name.length > 0);
 }
 
 /**
- * The opt-out gate: keep every team skill whose repo is NOT gated (a repo with its own
- * configured `skillsRepos` — auto-loads everything). For skills from a gated default
+ * The opt-out gate: a team skill whose repo is NOT gated (one the user added) stays unless
+ * `disabledSkills` names it. For skills from a gated default
  * (vendor) repo, `importedSkills === undefined` keeps them ALL (not curated — the
  * historical behavior), while a present array keeps only the named ones. Local skills
  * carry no `team` and are always kept. Pure so the gate is unit-testable without a
@@ -216,13 +230,16 @@ export function filterImportedTeamSkills(
   teamSkills: readonly Skill[],
   gatedRepos: ReadonlySet<string>,
   importedSkills: readonly string[] | undefined,
+  disabledSkills: readonly string[] = [],
 ): Skill[] {
   // Not curated → the full default catalog still appears (no upgrade break).
-  if (importedSkills === undefined) return [...teamSkills];
-  const imported = new Set(importedSkills);
-  return teamSkills.filter(
-    (skill) => !skill.team || !gatedRepos.has(skill.team.repo) || imported.has(skill.name),
-  );
+  const imported = importedSkills && new Set(importedSkills);
+  const disabled = new Set(disabledSkills);
+  return teamSkills.filter((skill) => {
+    if (!skill.team) return true;
+    if (gatedRepos.has(skill.team.repo)) return !imported || imported.has(skill.name);
+    return !disabled.has(skill.name);
+  });
 }
 
 /**
