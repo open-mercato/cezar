@@ -343,7 +343,7 @@ export function buildMcpServer(options: McpToolsOptions): McpServer {
     },
     ({ projectId, status, includeArchived, limit }, ctx) =>
       read(ctx, async ({ api }) => {
-        const body = await readJson(await api.api.v1.workspace['runs-index'].$get());
+        const body = await readJson(await api.api.v1.workspace['runs-index'].$get({ query: {} }));
         // Index rows carry real ids; `default` means the boot project, as on every other tool.
         const only = projectId === 'default' ? (await readJson(await api.api.v1.projects.$get())).bootProject : projectId;
         const wanted = status ? new Set<string>(status) : undefined;
