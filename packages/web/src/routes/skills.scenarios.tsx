@@ -27,23 +27,31 @@ const REVIEW = team('om-auto-review-pr', VENDOR, 'Review a pull request by numbe
 const CONTEXT = team('om-ai-context-maintenance', VENDOR, 'Rotate old run folders into one verified archive.')
 const RUNBOOK = team('release-runbook', ADDED, 'Walk through a release step by step, with checks and rollback notes.')
 
-const SKILLS = [
+const HANDOVER = team('on-call-handover', ADDED, 'Summarise open incidents for the next person on call.')
+
+const LOCAL = [
   local('changelog', 'ai', 'Write a changelog entry for the current branch.'),
-  RUNBOOK,
-  REVIEW,
   local('interview-me', 'global', 'Ask questions about a plan until it is clear.'),
   local('cezar-automations', 'builtin', 'Create and manage automations from a task.'),
 ]
 
-let importedSkills = [REVIEW.name]
+let uiState = { importedSkills: [REVIEW.name], disabledSkills: [HANDOVER.name] }
 
 function api({ method, path, body }: DesignApiRequest): unknown {
-  if (path === '/skills') return [...SKILLS, ...(importedSkills.includes(CONTEXT.name) ? [CONTEXT] : [])]
-  if (path === '/skills/importable') return [REVIEW, CONTEXT]
+  if (path === '/skills') {
+    return [
+      ...LOCAL,
+      ...[REVIEW, CONTEXT].filter((skill) => uiState.importedSkills.includes(skill.name)),
+      ...[RUNBOOK, HANDOVER].filter((skill) => !uiState.disabledSkills.includes(skill.name)),
+    ]
+  }
+  if (path === '/skills/importable') {
+    return [REVIEW, CONTEXT, { ...RUNBOOK, added: true }, { ...HANDOVER, added: true }]
+  }
   if (path === '/workflows') return { workflows: [], issues: [] }
   if (path === '/ui-state') {
-    if (method === 'PUT') importedSkills = (body as { importedSkills: string[] }).importedSkills
-    return { importedSkills }
+    if (method === 'PUT') uiState = { ...uiState, ...(body as Partial<typeof uiState>) }
+    return uiState
   }
   return undefined
 }

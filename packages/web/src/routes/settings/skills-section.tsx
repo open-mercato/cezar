@@ -73,7 +73,7 @@ function SkillsForm({ config }: { config: WorkspaceConfigResponse }) {
                 <Badge variant="ghost" className="font-mono text-micro text-muted-foreground">{r.ref}</Badge>
               </span>
             }
-            description="Every skill from this repository is on in every project."
+            description="Its skills are on in every project. Turn single skills off on a project's Skills page."
           >
             <Button
               type="button"
