@@ -4,6 +4,7 @@
 - ⚠️ Goal checklists are removed; a goal's branches replace them. Goal summaries, the goal list and goal detail no longer carry `checklist`, `checklistOrder`, `routineChecklistHistory`, `itemWork` or `checklistPriorities`, and goal task entries no longer carry `items`/`viaItem`. The 13 checklist, item and priority routes stay registered for one release and answer `410`. `cez manager goal item …` and `cez task items|item …` exit 1 with a "removed" message, and `--goal-item` is ignored with a warning. Stored checklists stay on disk and still parse, and a goal that is not done lists its not-yet-started items once in its chat. (#2924) *(@patzick)*
 
 ## ✨ Features
+- ✨ A plan page in a task's Assets view can report step updates (done, failed, blocked, skipped, with a note). They wait above the reply box, also when the page reloads, and one click on **Send to task** delivers them to the running task or continues a finished one. *(@patzick)*
 - ✨ A manager's approved connector call that could not reach its connector now says why (still starting, disconnected, sign-in expired, tool missing) with the fix and a Retry, which runs the same approved call once more without a new approval. The last card of a run that failed the same way offers Retry all. *(@patzick)*
 
 ## 🐛 Fixes

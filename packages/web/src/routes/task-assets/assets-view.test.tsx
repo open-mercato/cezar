@@ -352,6 +352,44 @@ describe('AssetsView — Ask bridge and docked composer (R4)', () => {
   })
 })
 
+describe('AssetsView — step updates from a plan page', () => {
+  const step = (extra: object = {}) => ({ type: 'cezar.artifact.step', plan: 'p', step: 'switch-dns', status: 'done', ...extra })
+  const rows = () => [...document.querySelectorAll('[data-slot="assets-step"]')].map((row) => row.textContent)
+
+  beforeEach(() => {
+    sessionStorage.clear()
+    seam.deliver.mockClear()
+    listing = { artifacts: [DEMO, NOTES], truncated: false }
+  })
+
+  it('holds the frame\'s updates across a plan rewrite, and sends them only on the click', async () => {
+    const { client } = mount('/tasks/r1/assets/demo.html', true, RUN)
+    await waitFor(() => expect(frame()).not.toBeNull())
+    refMessage(step({ step: 'forged' }), window)
+    refMessage(step({ status: 'todo' }), frame()!.contentWindow)
+    expect(rows()).toEqual([])
+    refMessage(step({ note: 'worked' }), frame()!.contentWindow)
+    expect(rows()).toEqual(['Doneswitch-dns — worked'])
+
+    const before = frame()
+    act(() => {
+      client.setQueryData(queryKeys.runs.artifacts('r1'), {
+        artifacts: [{ ...DEMO, updatedAt: '2026-10-22T12:00:00.000Z' }, NOTES],
+        truncated: false,
+      })
+    })
+    await waitFor(() => expect(frame()).not.toBe(before))
+    expect(rows()).toEqual(['Doneswitch-dns — worked'])
+    expect(seam.deliver).not.toHaveBeenCalled()
+
+    fireEvent.click(document.querySelector('[data-action="assets-steps-send"]')!)
+    await waitFor(() => expect(rows()).toEqual([]))
+    expect(seam.deliver.mock.calls).toEqual([
+      ['Step updates from the page `demo.html`:\n- plan `p`, step `switch-dns`: done. Note: "worked"', []],
+    ])
+  })
+})
+
 describe('AssetsView — comments on HTML elements', () => {
   const STORED = {
     kind: 'asset',
