@@ -10,7 +10,7 @@
     "start": "serve out --listen 4322",
     "check": "node scripts/check.mjs",
     "typecheck": "next typegen && tsc --noEmit",
-    "test:security": "node --test scripts/compression-security.test.mjs scripts/next-security.test.mjs"
+    "test:security": "node --test scripts/compression-security.test.mjs scripts/next-security.test.mjs scripts/es-toolkit-security.test.mjs"
   },
   "dependencies": {
     "cn": "^0.5.0",
