@@ -1,26 +1,20 @@
 #!/usr/bin/env node
-// Snapshot publish orchestrator (`node scripts/release-snapshot.mjs`) — the
-// side-effect half of src/release/snapshot.ts, invoked by the CI
-// `publish-snapshot` job after `npm run build` (spec
-// .ai/specs/2026-07-18-npm-preview-publish.md, #482).
-//
-// Also the engine behind the nightly channel (.github/workflows/nightly.yml):
-// same stamping and same publish order, reached by setting CEZ_RELEASE_CHANNEL=nightly
-// rather than by the event — see resolveChannel in src/release/snapshot.ts.
+// Nightly publish orchestrator (`node scripts/release-snapshot.mjs`) — the
+// side-effect half of packages/cezar/src/release/snapshot.ts, invoked by
+// .github/workflows/nightly.yml after `npm run build`. It publishes only when
+// CEZ_RELEASE_CHANNEL=nightly asks for it by name; pull requests and branch pushes
+// never publish (spec .ai/specs/2026-07-18-npm-preview-publish.md).
 //
 // Reads the CI facts from GitHub Actions' env, decides via computeSnapshot,
 // stamps every manifest in the release set (intra-release dependencies pinned
 // exact), publishes the non-`private` ones in DEPENDENCY ORDER — api-client,
 // then the service, then the aliases — always with an explicit --tag so a snapshot can never move
 // `latest`, then emits a one-line JSON result to $GITHUB_OUTPUT for the
-// PR-comment and summary steps.
+// summary step.
 //
-// If the run is cancelled part-way through the publishes (ci.yml's workflow-level
-// concurrency can still cancel a superseded PR run), the damage is benign: an
-// earlier package's pr-tag runs briefly ahead of a later one's, the exact-version
-// comment is never posted, and the next green run re-aligns every tag. Users
-// install through the alias, which is published LAST, so its tag only ever moves
-// once everything it depends on is already on the registry.
+// If a run dies part-way through the publishes, the damage is benign: users install
+// through the alias, which is published LAST, so its tag only ever moves once
+// everything it depends on is already on the registry.
 //
 // Publishes with --ignore-scripts: the tarball-integrity gate (check:pack) has
 // already run as the last leg of the `npm run build` this job just executed,
@@ -87,7 +81,6 @@ const manifests = {
   runAlias: readManifest(dirs.runAlias),
 };
 
-const prNumberRaw = process.env.PR_NUMBER ?? '';
 // The nightly channel is named after the UTC day it was cut. Overridable via env so
 // the e2e suite can assert an exact version instead of the wall clock.
 const nightlyDate = process.env.NIGHTLY_DATE || new Date().toISOString().slice(0, 10).replaceAll('-', '');
@@ -96,9 +89,6 @@ const plan = computeSnapshot({
   refName: process.env.GITHUB_REF_NAME ?? '',
   requestedChannel: process.env.CEZ_RELEASE_CHANNEL || undefined,
   nightlyDate,
-  prNumber: /^\d+$/.test(prNumberRaw) ? Number(prNumberRaw) : undefined,
-  headRepo: process.env.PR_HEAD_REPO || undefined,
-  repo: process.env.GITHUB_REPOSITORY || undefined,
   baseVersion: manifests.cezar.version,
   runNumber: Number(process.env.GITHUB_RUN_NUMBER ?? '0'),
   runAttempt: /^\d+$/.test(process.env.GITHUB_RUN_ATTEMPT ?? '') ? Number(process.env.GITHUB_RUN_ATTEMPT) : undefined,
