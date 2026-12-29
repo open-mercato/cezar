@@ -33,12 +33,13 @@ Source doc: .ai/agentic.config.json; SDLC.md; BACKWARD_COMPATIBILITY.md.
 Engine: om-auto-create-pr (steps: 4, --loop: no)
 
 ## Progress
+PR: #3188
 
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Compatible resolution and proof
 
-- [ ] 1.1 Restore the canonical tracker ownership operations without replacing customizations.
+- [x] 1.1 Restore the canonical tracker ownership operations without replacing customizations. — 5eabdbd10
 - [ ] 1.2 Confirm installed paths, upgrade the parent/parser and Hono, and prove guards fail on baseline and pass after the update.
 
 ### Phase 2: Validation and independent handoff
