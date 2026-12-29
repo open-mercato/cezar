@@ -8,6 +8,7 @@
 - ✨ A manager's approved connector call that could not reach its connector now says why (still starting, disconnected, sign-in expired, tool missing) with the fix and a Retry, which runs the same approved call once more without a new approval. The last card of a run that failed the same way offers Retry all. *(@patzick)*
 
 ## 🐛 Fixes
+- 🐛 The Skills page now shows a switch for every skill. A skill from a repository you added, and one built into Cezar, had no switch and looked impossible to enable; it shows as on, and every switch that cannot be changed says why. *(@patzick)*
 - 🐛 An approved claude.ai connector call (Google Calendar, Gmail, …) no longer fails as "temporarily unavailable" when the connector is just still loading: the call waits for it, and the Connectors dialog shows claude.ai connectors again. An account without claude.ai connectors no longer waits for them on every connector call. (#3040) *(@patzick)*
 - 🐛 Waiting tasks no longer pile up. A read-only task (a manager's PR review or re-review) that finishes its turn without a question settles done once its session idles out, and any other idle task with no open question settles done when its own PR merges or closes, or after 7 quiet days, restarts included. History stays and writing to the task reopens it; a task with an open question keeps waiting. (#2943) *(@patzick)*
 

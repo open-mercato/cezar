@@ -40,29 +40,44 @@ function effectiveImported(uiState: UiState | undefined, allNames: readonly stri
     : [...allNames]
 }
 
+/** Why a source has no off switch. Team skills outside the importable list come from a repository
+ *  the user added, which the server never gates (`gatedSkillsRepos`). */
+const ALWAYS_ON_REASON: Record<Skill['source'], string> = {
+  ai: 'Always on: its file is in this project.',
+  cezar: 'Always on: its file is in this project.',
+  agents: 'Always on: its file is in this project.',
+  global: 'Always on: it is installed in your home folder.',
+  team: 'Always on: every skill from a repository you added is enabled.',
+  builtin: 'Always on: it is built into Cezar.',
+}
+
+/** Every row gets a switch; one that cannot be changed carries the reason. */
 function skillActivation(
   skill: SkillCatalogItem,
   importableNames: ReadonlySet<string>,
   pending: boolean,
   onToggle: (name: string) => void,
-  importableUnavailable = false,
-): SkillActivation | undefined {
-  const alwaysEnabled =
-    skill.source === 'ai' ||
-    skill.source === 'cezar' ||
-    skill.source === 'agents' ||
-    skill.source === 'global'
-  const canToggle = skill.source === 'team' && (importableNames.has(skill.name) || importableUnavailable)
-  if (!alwaysEnabled && !canToggle) return undefined
+  importableStatus: 'pending' | 'error' | 'success',
+): SkillActivation {
+  const locked = (reason: string, ariaLabel: string): SkillActivation => ({
+    ariaLabel,
+    checked: skill.enabled,
+    disabled: true,
+    reason,
+    onCheckedChange: () => {},
+  })
+  const action = `${skill.enabled ? 'Disable' : 'Enable'} ${skill.name}`
 
-  return {
-    ariaLabel: alwaysEnabled
-      ? `${skill.name} is always enabled`
-      : `${skill.enabled ? 'Disable' : 'Enable'} ${skill.name}`,
-    checked: alwaysEnabled || skill.enabled,
-    disabled: alwaysEnabled || pending || importableUnavailable,
-    onCheckedChange: () => onToggle(skill.name),
+  if (skill.source === 'team') {
+    if (pending || importableStatus === 'pending') return locked('Loading your skill choices…', action)
+    if (importableStatus === 'error') {
+      return locked('Cannot be changed until the Open Mercato skills catalog loads.', action)
+    }
+    if (importableNames.has(skill.name)) {
+      return { ariaLabel: action, checked: skill.enabled, disabled: false, onCheckedChange: () => onToggle(skill.name) }
+    }
   }
+  return locked(ALWAYS_ON_REASON[skill.source], `${skill.name} is always enabled`)
 }
 
 /**
@@ -170,7 +185,7 @@ function SkillsCatalog() {
   const selected = catalog.find((skill) => skill.name === param) ?? (param === null ? catalog.find((skill) => skill.enabled) : null) ?? null
   const selection = selected?.name ?? null
   const selectedActivation = selected
-    ? skillActivation(selected, importableNames, uiState.isPending, toggleImportedSkill, importableQuery.isError)
+    ? skillActivation(selected, importableNames, uiState.isPending, toggleImportedSkill, importableQuery.status)
     : undefined
   const repoGroups = groupSkillsByRepo(catalog)
   const groupKeys = repoGroups.map((group) => group.key)
@@ -336,7 +351,7 @@ function SkillsCatalog() {
                         importableNames,
                         uiState.isPending,
                         toggleImportedSkill,
-                        importableQuery.isError,
+                        importableQuery.status,
                       )}
                     />
                   ))}
@@ -400,7 +415,7 @@ function SkillRow({
   skill: SkillCatalogItem
   active: boolean
   detailed: boolean
-  activation?: SkillActivation
+  activation: SkillActivation
 }) {
   const project = isProjectSkill(skill)
   const rowClassName = 'flex min-w-0 flex-1 flex-col gap-0.5 px-2.5 py-2'
@@ -428,17 +443,20 @@ function SkillRow({
   )
   return (
     <li className={cn('flex min-w-0 items-start gap-0 rounded-md transition-colors hover:bg-muted', active && 'bg-muted')}>
-      {activation ? (
-        <Switch
-          data-slot="skill-activation"
-          aria-label={activation.ariaLabel}
-          checked={activation.checked}
-          disabled={activation.disabled}
-          onCheckedChange={activation.onCheckedChange}
-          size="sm"
-          className="mt-2.5 ml-2 shrink-0"
-        />
-      ) : null}
+      {/* The span takes the hover: a disabled switch fires no pointer events. */}
+      <IconTooltip label={activation.reason ?? activation.ariaLabel}>
+        <span className="mt-2.5 ml-2 flex shrink-0">
+          <Switch
+            data-slot="skill-activation"
+            aria-label={activation.ariaLabel}
+            aria-description={activation.reason}
+            checked={activation.checked}
+            disabled={activation.disabled}
+            onCheckedChange={activation.onCheckedChange}
+            size="sm"
+          />
+        </span>
+      </IconTooltip>
       <Link
         to={`/skills?skill=${encodeURIComponent(skill.name)}`}
         data-slot="skill-row"

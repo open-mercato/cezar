@@ -29,6 +29,8 @@ export type SkillActivation = {
   ariaLabel: string
   checked: boolean
   disabled: boolean
+  /** Why the switch is disabled, shown to the user. */
+  reason?: string
   onCheckedChange: () => void
 }
 
@@ -132,6 +134,12 @@ export function SkillDetailBody({
             />
           ) : null}
         </div>
+
+        {activation?.reason ? (
+          <p data-slot="skill-activation-reason" className="mt-2.5 text-label text-muted-foreground">
+            {activation.reason}
+          </p>
+        ) : null}
 
         {enabled ? <SkillBookmarklet skill={skill} /> : null}
 

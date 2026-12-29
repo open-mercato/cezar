@@ -297,6 +297,54 @@ describe('the catalog list and skill preview', () => {
     await waitFor(() => expect(detailToggle?.getAttribute('data-state')).toBe('checked'))
   })
 
+  it('shows a skill from an added repository as always on, with the reason', async () => {
+    const repo = 'https://github.com/acme/runbook-skills.git'
+    const added = skill({
+      name: 'release-runbook',
+      source: 'team',
+      team: { repo, ref: 'main', path: 'skills/release-runbook/SKILL.md', dir: true },
+    })
+    const vendor = openMercatoSkill('team-review')
+    // The vendor catalog is curated down to nothing; the added repository is not gated by it.
+    serve({ skills: [...SKILLS, added], importable: [vendor], uiState: { importedSkills: [] } })
+    renderAt('/skills?skill=release-runbook')
+
+    const toggle = await screen.findAllByRole('switch', { name: 'release-runbook is always enabled' })
+    expect(toggle).toHaveLength(2) // catalog row + detail
+    for (const element of toggle) {
+      expect(element.getAttribute('data-state')).toBe('checked')
+      expect(element.hasAttribute('data-disabled')).toBe(true)
+    }
+    expect(detail()?.querySelector('[data-slot="skill-activation-reason"]')?.textContent).toBe(
+      'Always on: every skill from a repository you added is enabled.',
+    )
+  })
+
+  it('gives every row a switch, and every locked switch a reason', async () => {
+    const vendor = openMercatoSkill('team-review')
+    serve({
+      skills: [
+        ...SKILLS,
+        skill({ name: 'from-agents', source: 'agents' }),
+        skill({ name: 'from-cezar', source: 'builtin' }),
+        skill({ name: 'from-added-repo', source: 'team', team: { repo: 'acme/skills', ref: 'main', path: 'x/SKILL.md', dir: true } }),
+        vendor,
+      ],
+      importable: [vendor],
+    })
+    renderAt('/skills?skill=om-fix')
+    await screen.findByRole('switch', { name: 'from-added-repo is always enabled' })
+
+    const rows = [...document.querySelectorAll('[data-slot="skill-row"]')]
+    expect(rows).toHaveLength(7)
+    for (const row of rows) {
+      const toggle = row.parentElement?.querySelector('[data-slot="skill-activation"]')
+      expect(toggle, row.getAttribute('data-skill') ?? '').toBeTruthy()
+      expect(Boolean(toggle?.getAttribute('aria-description'))).toBe(toggle?.hasAttribute('data-disabled'))
+    }
+    expect(screen.getByRole('switch', { name: 'Disable team-review' }).hasAttribute('data-disabled')).toBe(false)
+  })
+
   it('keeps disabled skills in alphabetical order with enabled skills', async () => {
     const disabled = openMercatoSkill('team-alpha')
     const enabled = openMercatoSkill('team-zeta')
