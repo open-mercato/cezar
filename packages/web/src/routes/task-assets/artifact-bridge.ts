@@ -42,7 +42,9 @@ export interface StepUpdate {
 export type StepReport = Omit<StepUpdate, 'status'> & { status: ArtifactStepStatus | null }
 
 // Control characters and bidi overrides: what the user reads in the row must be what is sent.
-const UNSAFE_NOTE_CHARS = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g
+// Lone surrogates too: JSON.stringify writes each as six characters, which would break the size cap.
+const UNSAFE_NOTE_CHARS =
+  /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u200e\u200f\u2028-\u202e\u2066-\u2069]|[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g
 
 /** The schema from the contract, then the note cap. Anything else is `null` and dropped. */
 export function parseArtifactStep(data: unknown): StepReport | null {

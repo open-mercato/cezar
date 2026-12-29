@@ -68,6 +68,16 @@ describe('parseArtifactStep', () => {
   it('caps the note and strips control and bidi characters', () => {
     expect(parseArtifactStep({ ...STEP, note: 'a'.repeat(50_000) })?.note).toBe(`${'a'.repeat(ARTIFACT_STEP_NOTE_MAX)}…`)
     expect(parseArtifactStep({ ...STEP, note: 'a\u0000b\u202ec\nd' })?.note).toBe('abc\nd')
+    expect(parseArtifactStep({ ...STEP, note: 'a\u2028b\u2029c' })?.note).toBe('abc')
+  })
+
+  it('drops lone surrogates, so the escaped note stays within its size, and keeps real pairs', () => {
+    const note = parseArtifactStep({ ...STEP, note: '\ud800'.repeat(ARTIFACT_STEP_NOTE_MAX) + 'x' })?.note
+    expect(note).toBeUndefined()
+    expect(parseArtifactStep({ ...STEP, note: 'ok \ud83d\ude80 \udc00\ud800' })?.note).toBe('ok \ud83d\ude80')
+    // A cut through a pair at the cap leaves no half behind.
+    const cut = parseArtifactStep({ ...STEP, note: 'a'.repeat(ARTIFACT_STEP_NOTE_MAX - 1) + '\ud83d\ude80' })?.note
+    expect(cut).toBe(`${'a'.repeat(ARTIFACT_STEP_NOTE_MAX - 1)}…`)
   })
 })
 
