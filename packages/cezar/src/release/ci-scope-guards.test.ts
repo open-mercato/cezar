@@ -94,6 +94,7 @@ const NOT_SOURCE_READERS = new Set([
   'packages/cezar/src/release/github-client.test.ts',
   'packages/cezar/src/release/release-workflows.test.ts',
   'packages/cezar/src/server/bc-route-inventory.test.ts',
+  'packages/cezar/src/server/node-adapter-security.test.ts',
   'packages/cezar/src/webhooks/schema.test.ts',
   'packages/desktop/scripts/bump-homebrew-cask.test.mjs',
   'packages/desktop/scripts/desktop-release-workflow.test.mjs',

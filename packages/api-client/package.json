@@ -22,7 +22,7 @@
   },
   "dependencies": {
     "@open-mercato/cezar-contract": "^0.22.0",
-    "hono": "^4.6.0"
+    "hono": "^4.13.26"
   },
   "devDependencies": {
     "typescript": "^7.0.2",
