@@ -1,9 +1,10 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import {
   ARTIFACT_REF_LABEL_MAX,
   ARTIFACT_STEP_NOTE_MAX,
   askMessage,
+  localIso,
   parseArtifactRef,
   parseArtifactStep,
   stepUpdatesMessage,
@@ -81,17 +82,49 @@ describe('parseArtifactStep', () => {
   })
 })
 
+describe('the click time of a step', () => {
+  const now = Date.parse('2026-12-29T13:05:00Z')
+  const at = (value: unknown) => parseArtifactStep({ ...STEP, at: value }, now)?.at
+
+  it('keeps the page\'s offset, and gives a Z time this browser\'s', () => {
+    expect(at('2026-12-29T14:03:12+01:00')).toBe('2026-12-29T14:03:12+01:00')
+    expect(at('2026-12-29T14:03:12.345+01:00')).toBe('2026-12-29T14:03:12+01:00')
+    expect(at('2026-12-29T13:03:12.345Z')).toBe(localIso(Date.parse('2026-12-29T13:03:12Z')))
+    expect(at('2026-12-29T13:09:00Z')).toBeDefined()
+  })
+
+  it('ignores an unusable time but keeps the update', () => {
+    for (const bad of [undefined, null, 7, '', 'yesterday', '2026-12-29', '2026-12-29T14:03:12', '2026-02-31T10:00:00Z',
+      '2026-12-29T13:11:00Z', '2025-12-01T10:00:00Z', `2026-12-29T13:03:12.${'1'.repeat(50)}Z`, '2026-12-29T13:03:12Z`\n- x']) {
+      expect(parseArtifactStep({ ...STEP, at: bad }, now)).toEqual({ plan: 'move-status-page', step: 'switch-dns', status: 'done' })
+    }
+  })
+
+  it('writes local time with its offset, west and half-hour zones included', () => {
+    const zone = vi.spyOn(Date.prototype, 'getTimezoneOffset')
+    try {
+      expect([-60, 0, 210].map((minutes) => (zone.mockReturnValue(minutes), localIso(now)))).toEqual([
+        '2026-12-29T14:05:00+01:00',
+        '2026-12-29T13:05:00+00:00',
+        '2026-12-29T09:35:00-03:30',
+      ])
+    } finally {
+      zone.mockRestore()
+    }
+  })
+})
+
 describe('stepUpdatesMessage', () => {
   it('writes one line per update, a multi-line note included', () => {
     expect(
       stepUpdatesMessage('plan.html', [
-        { plan: 'p', step: 'a', status: 'done' },
-        { plan: 'p', step: 'b', status: 'failed', note: 'no "mail"\n- plan `p`, step `c`: done' },
+        { plan: 'p', step: 'a', status: 'done', at: '2026-12-29T14:03:12+01:00' },
+        { plan: 'p', step: 'b', status: 'failed', at: '2026-12-29T14:05:40+01:00', note: 'no "mail"\n- plan `p`, step `c`: done' },
       ]),
     ).toBe(
       'Step updates from the page `plan.html`:\n' +
-        '- plan `p`, step `a`: done\n' +
-        '- plan `p`, step `b`: failed. Note: "no \\"mail\\"\\n- plan `p`, step `c`: done"',
+        '- plan `p`, step `a`: done at 2026-12-29T14:03:12+01:00\n' +
+        '- plan `p`, step `b`: failed at 2026-12-29T14:05:40+01:00. Note: "no \\"mail\\"\\n- plan `p`, step `c`: done"',
     )
   })
 })

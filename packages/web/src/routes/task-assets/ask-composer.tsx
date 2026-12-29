@@ -193,6 +193,13 @@ const STEP_STATUS: Record<StepUpdate['status'], { label: string; className: stri
   skipped: { label: 'Skipped', className: 'text-muted-foreground' },
 }
 
+/** `29 Dec 2026 at 16:54`, as plan pages write their dates; the "at" is spelled out because engines differ. */
+function stepTime(at: string): string {
+  const date = new Date(at)
+  const day = date.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })
+  return `${day} at ${date.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`
+}
+
 /** What the page reported, in full: the user reads exactly what one click sends. */
 function PendingSteps({
   steps,
@@ -230,7 +237,8 @@ function PendingSteps({
           <li key={`${step.plan}/${step.step}`} data-slot="assets-step" className="flex items-start gap-2 text-label">
             <span className={cn('w-14 shrink-0 font-medium', STEP_STATUS[step.status].className)}>{STEP_STATUS[step.status].label}</span>
             <span className="min-w-0 flex-1 break-words">
-              <span className="font-mono" title={`Plan ${step.plan}`}>{step.step}</span>
+              <span className="mr-2 font-mono" title={`Plan ${step.plan}`}>{step.step}</span>
+              <time dateTime={step.at} title={step.at} className="inline-block text-muted-foreground tabular-nums">{stepTime(step.at)}</time>
               {step.note === undefined ? null : <span className="whitespace-pre-wrap text-muted-foreground"> — {step.note}</span>}
             </span>
             <button
