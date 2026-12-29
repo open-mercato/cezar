@@ -20,9 +20,9 @@ const noop = () => {}
 
 const PLAN = 'fernhill-status-page-move'
 const steps: StepUpdate[] = [
-  { plan: PLAN, step: 'test-subscriber-mail', status: 'done' },
-  { plan: PLAN, step: 'switch-dns', status: 'failed', note: 'The old address still answers after 20 minutes.' },
-  { plan: PLAN, step: 'remove-old-host', status: 'blocked' },
+  { plan: PLAN, step: 'test-subscriber-mail', status: 'done', at: '2026-12-29T16:48:05+01:00' },
+  { plan: PLAN, step: 'switch-dns', status: 'failed', note: 'The old address still answers after 20 minutes.', at: '2026-12-29T16:54:31+01:00' },
+  { plan: PLAN, step: 'remove-old-host', status: 'blocked', at: '2026-12-29T16:55:02+01:00' },
 ]
 
 // Each cell holds its own updates, as a plan page's messages would have left them.

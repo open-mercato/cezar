@@ -7,6 +7,7 @@ import { createQueryClient } from '@/api/query-client'
 import { queryKeys } from '@/api/queries'
 import type { ApiRun, RunArtifact, RunArtifactsResponse } from '@open-mercato/cezar-api-client'
 
+import { localIso } from './artifact-bridge'
 import { ARTIFACT_IFRAME_SANDBOX, defaultArtifact, readViewFocus } from './assets-model'
 import { exitSidebarRail, useSidebarRail } from '@/lib/sidebar-rail'
 import { ASSETS_EMPTY_SUBTITLE, ASSETS_EMPTY_TITLE, AssetsView } from './assets-view'
@@ -354,7 +355,8 @@ describe('AssetsView — Ask bridge and docked composer (R4)', () => {
 
 describe('AssetsView — step updates from a plan page', () => {
   const step = (extra: object = {}) => ({ type: 'cezar.artifact.step', plan: 'p', step: 'switch-dns', status: 'done', ...extra })
-  const rows = () => [...document.querySelectorAll('[data-slot="assets-step"]')].map((row) => row.textContent)
+  const at = localIso(Date.now() - 60_000)
+  const rows = () => [...document.querySelectorAll('[data-slot="assets-step"]')].map((row) => [row.querySelector('time')?.dateTime, row.textContent?.replace(row.querySelector('time')?.textContent ?? '', '')])
 
   beforeEach(() => {
     sessionStorage.clear()
@@ -368,8 +370,8 @@ describe('AssetsView — step updates from a plan page', () => {
     refMessage(step({ step: 'forged' }), window)
     refMessage(step({ status: 'todo' }), frame()!.contentWindow)
     expect(rows()).toEqual([])
-    refMessage(step({ note: 'worked' }), frame()!.contentWindow)
-    expect(rows()).toEqual(['Doneswitch-dns — worked'])
+    refMessage(step({ note: 'worked', at }), frame()!.contentWindow)
+    expect(rows()).toEqual([[at, 'Doneswitch-dns — worked']])
 
     const before = frame()
     act(() => {
@@ -379,13 +381,13 @@ describe('AssetsView — step updates from a plan page', () => {
       })
     })
     await waitFor(() => expect(frame()).not.toBe(before))
-    expect(rows()).toEqual(['Doneswitch-dns — worked'])
+    expect(rows()).toEqual([[at, 'Doneswitch-dns — worked']])
     expect(seam.deliver).not.toHaveBeenCalled()
 
     fireEvent.click(document.querySelector('[data-action="assets-steps-send"]')!)
     await waitFor(() => expect(rows()).toEqual([]))
     expect(seam.deliver.mock.calls).toEqual([
-      ['Step updates from the page `demo.html`:\n- plan `p`, step `switch-dns`: done. Note: "worked"', []],
+      [`Step updates from the page \`demo.html\`:\n- plan \`p\`, step \`switch-dns\`: done at ${at}. Note: "worked"`, []],
     ])
   })
 })

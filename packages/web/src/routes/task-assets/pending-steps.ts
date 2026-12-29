@@ -1,6 +1,6 @@
 import { useCallback, useSyncExternalStore } from 'react'
 
-import { parseArtifactStep, type StepReport, type StepUpdate } from './artifact-bridge'
+import { localIso, parseArtifactStep, type StepReport, type StepUpdate } from './artifact-bridge'
 
 /**
  * Step updates a plan page reported and the user has not sent yet, per task and asset. They live
@@ -20,7 +20,8 @@ const listeners = new Set<() => void>()
 const keyOf = (runId: string, asset: string) => `${PREFIX}${runId}:${asset}`
 const sameStep = (a: Pick<StepUpdate, 'plan' | 'step'>, b: Pick<StepUpdate, 'plan' | 'step'>) =>
   a.plan === b.plan && a.step === b.step
-const sameUpdate = (a: StepUpdate, b: StepUpdate) => sameStep(a, b) && a.status === b.status && a.note === b.note
+const sameReport = (a: StepReport, b: StepReport) => sameStep(a, b) && a.status === b.status && a.note === b.note
+const sameUpdate = (a: StepUpdate, b: StepUpdate) => sameReport(a, b) && a.at === b.at
 
 /** Stored text goes through the bridge's own validation again. */
 function load(key: string): readonly StepUpdate[] {
@@ -29,7 +30,7 @@ function load(key: string): readonly StepUpdate[] {
     if (!Array.isArray(raw)) return NONE
     return raw.slice(0, PENDING_STEPS_MAX).flatMap((item: unknown) => {
       const report = parseArtifactStep({ ...(item as object), type: 'cezar.artifact.step' })
-      return report && report.status !== null ? [report as StepUpdate] : []
+      return report && report.status !== null ? [{ ...report, status: report.status, at: report.at ?? localIso(Date.now()) }] : []
     })
   } catch {
     return NONE
@@ -55,7 +56,8 @@ function write(runId: string, asset: string, next: readonly StepUpdate[]): void 
   for (const listener of [...listeners]) listener()
 }
 
-/** Hold the latest report per step; `status: null` withdraws it. */
+/** Hold the latest report per step; `status: null` withdraws it. Without a click time it is stamped
+ *  now, unless it only repeats what is held: a page may post all its ticks again on every change. */
 export function holdStepReport(runId: string, asset: string, report: StepReport): void {
   const held = readPendingSteps(runId, asset)
   const index = held.findIndex((item) => sameStep(item, report))
@@ -64,7 +66,8 @@ export function holdStepReport(runId: string, asset: string, report: StepReport)
     if (index >= 0) write(runId, asset, held.filter((_, at) => at !== index))
     return
   }
-  const update: StepUpdate = { ...report, status }
+  const kept = index >= 0 && sameReport(held[index]!, report) ? held[index]!.at : undefined
+  const update: StepUpdate = { ...report, status, at: report.at ?? kept ?? localIso(Date.now()) }
   if (index < 0) {
     if (held.length < PENDING_STEPS_MAX) write(runId, asset, [...held, update])
   } else if (!sameUpdate(held[index]!, update)) {

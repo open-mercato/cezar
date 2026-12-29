@@ -5,12 +5,16 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createQueryClient } from '@/api/query-client'
 import type { ApiRun, RunStatus } from '@open-mercato/cezar-api-client'
 
+import { localIso } from './artifact-bridge'
 import { AssetsAskComposer } from './ask-composer'
 import { holdStepReport, readPendingSteps } from './pending-steps'
 
 /** Step updates through the REAL delivery seam, against a stubbed server: which request goes out. */
 
-const TEXT = 'Step updates from the page `plan.html`:\n- plan `p`, step `switch-dns`: failed. Note: "no answer"'
+const CLICKED = new Date(Date.now() - 24 * 3600_000)
+CLICKED.setHours(16, 54, 0, 0)
+const AT = localIso(CLICKED.getTime())
+const TEXT = `Step updates from the page \`plan.html\`:\n- plan \`p\`, step \`switch-dns\`: failed at ${AT}. Note: "no answer"`
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
@@ -40,7 +44,7 @@ function mount(id: string, status: RunStatus, post: () => Response = () => json(
     archived: false,
     steps: [{ id: 'task', name: 'Task', kind: 'agent', status: 'done', iterations: 1, tokensUsed: 0, sessionId: 's1' }],
   } as unknown as ApiRun
-  holdStepReport(id, 'plan.html', { plan: 'p', step: 'switch-dns', status: 'failed', note: 'no answer' })
+  holdStepReport(id, 'plan.html', { plan: 'p', step: 'switch-dns', status: 'failed', note: 'no answer', at: AT })
   render(
     <QueryClientProvider client={createQueryClient()}>
       <AssetsAskComposer run={run} asset="plan.html" reference={null} onClearReference={() => {}} />
@@ -67,6 +71,7 @@ describe('Send to task', () => {
     await act(async () => {})
     expect(screen.getByText('switch-dns')).toBeTruthy()
     expect(screen.getByText(/no answer/)).toBeTruthy()
+    expect(screen.getByText(/^\d{1,2} \w+ \d{4} at 16:54$/).getAttribute('datetime')).toBe(AT)
     expect(posts).toEqual([])
     await clickSend()
     await waitFor(() => expect(posts).toHaveLength(1))
