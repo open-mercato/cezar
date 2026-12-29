@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect } from 'react'
 
-import type { AutomationListEntry, AutomationsResponse, AutomationWork, CreateAutomationInput } from '@open-mercato/cezar-api-client'
+import type { AutomationEnableInput, AutomationListEntry, AutomationsResponse, AutomationWork, CreateAutomationInput } from '@open-mercato/cezar-api-client'
 import {
   cancelAutomationQueued,
   checkAutomation,
@@ -58,7 +58,8 @@ export interface AutomationActions {
   /** Schedule → `run` (a launch, paused or not); poll → `check` with mode `execute`. */
   preview: (automation: AutomationListEntry) => Promise<void>
   runNow: (automation: AutomationListEntry) => Promise<void>
-  toggleEnabled: (automation: AutomationListEntry) => Promise<void>
+  /** Script approval errors return to the review dialog. Other toggle errors are toasted. */
+  toggleEnabled: (automation: AutomationListEntry, scriptReview?: AutomationEnableInput['scriptReview']) => Promise<void>
   /** What a pause leaves running (#1980) — `undefined` when the read failed (already toasted). */
   loadWork: (automation: AutomationListEntry) => Promise<AutomationWork | undefined>
   /** Cancel the automation's queued tasks; running work is left alone. */
@@ -78,8 +79,10 @@ export function useAutomationActions(data: AutomationsResponse | undefined): Aut
   const run = useMutation({
     mutationFn: async (automation: AutomationListEntry) => {
       if (automation.kind === 'schedule') {
-        await runAutomationNow(automation.id)
-        toast(`Started "${automation.name}" — the task is queued.`)
+        const reply = await runAutomationNow(automation.id)
+        toast('runId' in reply
+          ? `Started "${automation.name}" — the task is queued.`
+          : `Running "${automation.name}"'s prepare script — the log shows whether an agent starts.`)
       } else {
         await checkAutomation(automation.id, 'execute')
         toast(`Checking events for "${automation.name}" now.`)
@@ -97,9 +100,15 @@ export function useAutomationActions(data: AutomationsResponse | undefined): Aut
     onError: fail,
   })
   const toggle = useMutation({
-    mutationFn: (automation: AutomationListEntry) => setAutomationEnabled(automation.id, !automation.enabled),
+    mutationFn: ({ automation, scriptReview }: { automation: AutomationListEntry; scriptReview?: AutomationEnableInput['scriptReview'] }) => {
+      if (!automation.enabled && automation.prepare && !scriptReview) throw new Error('Review the script before enabling it.')
+      return setAutomationEnabled(automation.id, !automation.enabled, scriptReview ? { scriptReview } : { expectedRevision: automation.revision })
+    },
     onSuccess: () => void refresh(),
-    onError: fail,
+    onError: (error, { scriptReview }) => {
+      if (!scriptReview) fail(error)
+      void refresh()
+    },
   })
   const cancelQueued = useMutation({
     mutationFn: async (automation: AutomationListEntry) => {
@@ -140,7 +149,10 @@ export function useAutomationActions(data: AutomationsResponse | undefined): Aut
   return {
     preview: (automation) => preview.mutateAsync(automation).then(() => undefined, () => undefined),
     runNow: (automation) => run.mutateAsync(automation).then(() => undefined, () => undefined),
-    toggleEnabled: (automation) => toggle.mutateAsync(automation).then(() => undefined, () => undefined),
+    toggleEnabled: (automation, scriptReview) => toggle.mutateAsync({ automation, scriptReview }).then(
+      () => undefined,
+      (error: unknown) => { if (scriptReview) throw error },
+    ),
     loadWork: (automation) => getAutomationWork(automation.id).catch((error: unknown) => { fail(error); return undefined }),
     cancelQueued: (automation) => cancelQueued.mutateAsync(automation).then(() => undefined, () => undefined),
     duplicate: (automation) => duplicate.mutateAsync(automation).then(() => undefined, () => undefined),

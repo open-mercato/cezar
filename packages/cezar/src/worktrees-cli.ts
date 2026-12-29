@@ -7,7 +7,7 @@
  * index writes merge under the store's own lock, and with no manager, `running`/`queued` and a
  * `waiting` run with a parked session count as live by status.
  */
-import { execFile } from 'node:child_process';
+import { execFile } from './core/process-launch.ts';
 import { existsSync, realpathSync } from 'node:fs';
 import { readdir } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -26,12 +26,14 @@ import {
   type WorktreesResponse,
 } from '@open-mercato/cezar-contract';
 import { resolveWorktreeIdleDays, resolveWorktreeRetention } from './config.ts';
-import { pruneOrphans, worktreeHasUnpreservedWork, worktreeSizeBytes } from './git-worktree.ts';
+import { folderSizeBytes, pruneOrphans, WORKTREES_DIR } from './git-worktree.ts';
+import { dirSizeForBackground, knownDirSize } from './disk-space.ts';
 import { deleteExpiredArchivedTasks } from './runs/archived-cleanup.ts';
 import {
-  configuredReclaimCandidates,
   enforceWorktreeRetention,
   isIdleReclaimable,
+  previewConfiguredReclaim,
+  previewReclaim,
   reclaimSelectedWorktrees,
   selectManualReclaim,
   storeActivity,
@@ -345,17 +347,19 @@ function offlineBackend(root: string, io: WorktreesCliIo): Backend {
       const activity = storeActivity(store);
       const runs = store.listRuns().filter((r) => r.worktreePath && existsSync(r.worktreePath));
       const inUse = await worktreesInUse(runs, io.holders);
-      const worktrees: WorktreeInfo[] = await Promise.all(runs.map(async (r) => ({
+      // A one-shot process has no warm cache: one `du` of the worktrees folder sizes them all.
+      await dirSizeForBackground(join(root, WORKTREES_DIR), folderSizeBytes);
+      const worktrees: WorktreeInfo[] = runs.map((r) => ({
         runId: r.id,
         title: r.title ?? r.id,
         status: r.status,
         branch: r.branch ?? null,
-        sizeBytes: await worktreeSizeBytes(r.worktreePath!),
+        sizeBytes: knownDirSize(r.worktreePath!) ?? null,
         finishedAt: r.finishedAt ?? null,
         lastActivityAt: activity(r),
         reclaimable: isIdleReclaimable(r) && !isLive(r) && !inUse.has(r.id),
         ...(inUse.has(r.id) ? { inUse: inUse.get(r.id)! } : {}),
-      })));
+      }));
       const totalBytes = worktrees.some((w) => w.sizeBytes === null) ? null : worktrees.reduce((sum, w) => sum + (w.sizeBytes ?? 0), 0);
       return { worktrees, totalBytes, keep, idleDays };
     },
@@ -363,18 +367,17 @@ function offlineBackend(root: string, io: WorktreesCliIo): Backend {
       if (!store) return [];
       const targets = selectManualReclaim(store.listRuns(), request, liveById, storeActivity(store), now());
       if (request.dryRun) {
-        const candidates = targets ?? await configuredReclaimCandidates(root, store, liveById, now());
-        const runs = store.listRuns().filter((r) => candidates.includes(r.id));
-        const inUse = await worktreesInUse(runs, io.holders);
-        // As the server's preview: the real pass keeps a tree with uncommitted work (#2215).
-        const dirty = new Set<string>();
-        for (const run of runs) if (run.worktreePath && await worktreeHasUnpreservedWork(run.worktreePath)) dirty.add(run.id);
-        return candidates.filter((id) => !inUse.has(id) && !dirty.has(id));
+        // As the server's preview: exactly what the real pass below would remove.
+        const holders = io.holders ? { holders: io.holders } : {};
+        return targets === null
+          ? previewConfiguredReclaim(root, store, liveById, { ...holders, nowMs: now })
+          : previewReclaim(root, store, targets, { explicit: true, ...holders });
       }
       const writeStore = await writable();
+      // The user's own ask, as the cockpit's Reclaim now: no grace period; never-reclaim and content checks hold.
       const reclaimed = targets === null
-        ? await enforceWorktreeRetention(root, writeStore, opts())
-        : await reclaimSelectedWorktrees(root, writeStore, targets, opts());
+        ? await enforceWorktreeRetention(root, writeStore, { ...opts(), graceMs: 0 })
+        : await reclaimSelectedWorktrees(root, writeStore, targets, { ...opts(), explicit: true });
       dirty ||= reclaimed.length > 0;
       return reclaimed;
     },
@@ -385,7 +388,8 @@ function offlineBackend(root: string, io: WorktreesCliIo): Backend {
       if (health.state !== 'complete' || health.omittedRuns > 0) {
         throw new CliError('the task index could not be read in full, so orphans cannot be told apart — start `cez` instead');
       }
-      return pruneOrphans(root, new Set(writeStore.listRuns().map((r) => r.id)));
+      // Explicit: no grace period; content checks and never-reclaim still apply.
+      return pruneOrphans(root, new Set(writeStore.listRuns().map((r) => r.id)), undefined, { graceMs: 0 });
     },
     async deleteArchived(olderThanDays, dryRun) {
       const empty = { deleted: [], keptBranches: [], skipped: [], days: olderThanDays, dryRun };

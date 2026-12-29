@@ -1,0 +1,404 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Goals vs tasks · chat-first task view</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource-variable/inter@5.2.8/index.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource-variable/jetbrains-mono@5.2.8/index.css">
+<style>
+/* Tokens copied verbatim from packages/web/src/styles/index.css (dark theme). No other colours are used. */
+:root{
+  --background:#0d0d0d;--foreground:#ffffff;--card:#171717;--card-2:#1c1c1c;--muted:#262626;
+  --muted-foreground:#a3a3a3;--soft-foreground:#8a8a8a;--border:#2a2a2a;--input:#262626;
+  --contrast:#ebebeb;--contrast-foreground:#171717;--primary:#6457e8;--primary-foreground:#fff;--violet:#8f86e8;
+  --success:#10b981;--success-strong:#34d399;--pending:#fbbf24;--pending-strong:#fbbf24;--danger-strong:#f87171;
+  --info:#93c5fd;--merged:#a371f7;
+  --diff-add-bg:rgba(16,185,129,.1);--diff-del-bg:rgba(239,68,68,.1);
+  --radius-sm:8px;--radius:10px;--radius-lg:12px;--radius-xl:16px;
+  --shadow-xs:0 1px 2px 0 rgba(10,13,20,.03);--shadow-modal:0 16px 48px 0 rgba(0,0,0,.45);
+  --sans:'Inter Variable','Inter',system-ui,-apple-system,'Segoe UI',sans-serif;
+  --mono:'JetBrains Mono Variable','JetBrains Mono',ui-monospace,'SF Mono',Menlo,monospace;
+  /* type scale */
+  --t-micro:10px;--t-meta:11px;--t-label:12px;--t-ui:13px;--t-body:14px;--t-lead:15px;
+  color-scheme:dark;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--background);color:var(--foreground);font-family:var(--sans);font-size:var(--t-body);-webkit-font-smoothing:antialiased}
+svg.i{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+svg.i.s3{width:12px;height:12px} svg.i.s35{width:14px;height:14px}
+
+/* ---- doc chrome (only around the mockups) ---- */
+.doc{max-width:1320px;margin:0 auto;padding:40px 32px 80px}
+.eyebrow{font-size:11px;font-weight:600;letter-spacing:.05em;text-transform:uppercase;color:var(--soft-foreground)}
+h1{font-size:22px;font-weight:600;margin:6px 0 8px}
+h2{font-size:var(--t-lead);font-weight:600;margin:0 0 4px}
+p.lead{color:var(--muted-foreground);font-size:var(--t-ui);line-height:1.6;max-width:860px;margin:0}
+section{margin-top:56px}
+.note{color:var(--muted-foreground);font-size:var(--t-label);line-height:1.6;max-width:860px;margin:10px 0 0}
+.note b{color:var(--foreground);font-weight:600}
+.callouts{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-top:14px}
+.callout{border:1px solid var(--border);border-radius:var(--radius-lg);background:var(--card);padding:12px 14px;font-size:var(--t-label);color:var(--muted-foreground);line-height:1.55}
+.callout b{display:block;color:var(--foreground);font-size:var(--t-ui);margin-bottom:2px}
+.num{display:inline-grid;place-items:center;width:18px;height:18px;border-radius:99px;background:var(--primary);color:#fff;font-size:var(--t-meta);font-weight:600;margin-right:6px}
+
+/* ---- app primitives (mirroring the React components) ---- */
+.screen{border:1px solid var(--border);border-radius:var(--radius-xl);overflow:hidden;background:var(--background);box-shadow:var(--shadow-modal);margin-top:16px}
+.row{display:flex;align-items:center} .col{display:flex;flex-direction:column;min-width:0} .grow{flex:1;min-width:0}
+.muted{color:var(--muted-foreground)} .soft{color:var(--soft-foreground)}
+.t-meta{font-size:var(--t-meta)} .t-label{font-size:var(--t-label)} .t-ui{font-size:var(--t-ui)} .t-lead{font-size:var(--t-lead)}
+.semi{font-weight:600} .mono{font-family:var(--mono)}
+/* TabLink: h-8 px-3 text-ui font-medium border-b-2; active = border-foreground semibold */
+.strip{display:flex;align-items:flex-end;gap:2px;border-bottom:1px solid var(--border);padding:0 16px}
+.tab{margin-bottom:-1px;display:flex;align-items:center;gap:7px;height:32px;padding:0 12px;border-bottom:2px solid transparent;border-radius:var(--radius) var(--radius) 0 0;font-size:var(--t-ui);font-weight:500;color:var(--muted-foreground);white-space:nowrap}
+.tab.on{border-color:var(--foreground);font-weight:600;color:var(--foreground)}
+.tab .count{font-size:var(--t-meta);color:var(--muted-foreground);background:var(--muted);border-radius:99px;padding:0 6px;height:16px;display:inline-flex;align-items:center;font-weight:500}
+.sep{width:1px;height:18px;background:var(--border);margin:0 6px 10px;flex:none}
+/* TabsList (default variant): p-[3px] rounded-md bg-muted; trigger rounded-sm text-label; active bg-card semibold */
+.seg{display:inline-flex;padding:3px;border-radius:var(--radius);background:var(--muted);gap:0}
+.seg span{display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 10px;border-radius:6px;font-size:var(--t-label);font-weight:500;color:var(--muted-foreground);white-space:nowrap}
+.seg span.on{background:var(--card);color:var(--foreground);font-weight:600;box-shadow:var(--shadow-xs)}
+/* Button: sm = h-30 px-3 text-ui semibold rounded-md; variants primary/outline/ghost */
+.btn{display:inline-flex;align-items:center;gap:7px;height:30px;padding:0 12px;border-radius:var(--radius);font-size:var(--t-ui);font-weight:600;white-space:nowrap;border:1px solid transparent}
+.btn.primary{background:var(--primary);color:var(--primary-foreground)}
+.btn.outline{border-color:var(--border);background:var(--card);color:var(--foreground)}
+.btn.ghost{color:var(--muted-foreground)}
+.btn.icon{width:30px;padding:0;justify-content:center}
+/* TaskStateDot: 7px */
+.dot{display:inline-block;width:7px;height:7px;border-radius:99px;flex:none}
+.dot.queued{box-shadow:inset 0 0 0 1.5px var(--soft-foreground)} .dot.run{background:var(--violet)} .dot.you{background:var(--pending)} .dot.done{background:var(--success-strong)} .dot.fail{background:var(--danger-strong)}
+/* ReferenceChip */
+.ref{display:inline-flex;align-items:center;gap:4px;height:20px;padding:0 7px;border-radius:99px;border:1px solid var(--border);font-size:var(--t-label);font-weight:500;white-space:nowrap}
+.ref.review{color:var(--info)} .ref.ready{color:var(--success-strong)} .ref.merged{color:var(--merged)} .ref.none{color:var(--soft-foreground)}
+.chip{display:inline-flex;align-items:center;gap:5px;height:20px;padding:0 8px;border-radius:99px;background:var(--muted);font-size:var(--t-meta);color:var(--muted-foreground);white-space:nowrap}
+.chip.v{background:rgba(143,134,232,.14);color:var(--violet)}
+/* goal checklist rows (goal-checklist-sidebar-item) */
+.cl-row{display:flex;align-items:center;gap:6px;padding:6px 8px 6px 4px;border-radius:var(--radius-lg);font-size:var(--t-ui);line-height:20px}
+.cl-row .st{width:24px;display:grid;place-items:center;flex:none}
+.cl-row .ti{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cl-row.sel{background:var(--muted)}
+.cl-row.sel .ti{font-weight:600}
+.cl-sub{margin:-2px 0 4px 34px;display:flex;gap:6px;align-items:center}
+.grip{color:var(--violet)}
+/* chat */
+.msg{font-size:var(--t-body);line-height:1.6;color:var(--foreground)}
+.msg.me{align-self:flex-end;background:var(--muted);border-radius:var(--radius-lg);padding:8px 12px;max-width:75%}
+.msg .who{font-size:var(--t-label);color:var(--muted-foreground);font-weight:600;margin-bottom:2px}
+.composer{border:1px solid var(--border);background:var(--card);border-radius:var(--radius-xl);padding:10px 10px 8px 14px;display:flex;flex-direction:column;gap:8px}
+.composer .ph{color:var(--soft-foreground);font-size:var(--t-body)}
+.to{display:inline-flex;align-items:center;gap:5px;font-size:var(--t-label);color:var(--muted-foreground);height:24px;padding:0 8px;border-radius:var(--radius-sm);background:var(--muted)}
+.to b{color:var(--foreground);font-weight:600}
+.send{width:30px;height:30px;border-radius:99px;background:var(--contrast);color:var(--contrast-foreground);display:grid;place-items:center}
+/* diff */
+.file{border:1px solid var(--border);border-radius:var(--radius-lg);overflow:hidden;background:var(--card)}
+.file .fh{display:flex;align-items:center;gap:8px;padding:7px 12px;border-bottom:1px solid var(--border);font-family:var(--mono);font-size:var(--t-label)}
+.ln{font-family:var(--mono);font-size:var(--t-label);line-height:20px;padding:0 12px;white-space:pre;color:var(--muted-foreground)}
+.ln.a{background:var(--diff-add-bg);color:var(--foreground)} .ln.d{background:var(--diff-del-bg);color:var(--foreground)}
+.add{color:var(--success-strong)} .del{color:var(--danger-strong)}
+.hairline{border-top:1px solid var(--border)}
+.panel-h{display:flex;align-items:center;gap:8px;padding:12px 16px 10px}
+.kv{display:grid;grid-template-columns:120px 1fr;gap:10px 16px;font-size:var(--t-ui);align-items:center}
+.kv dt{color:var(--muted-foreground)} .kv dd{margin:0}
+.preview{border:1px solid var(--border);border-radius:var(--radius-lg);background:var(--card);display:flex;flex-direction:column;overflow:hidden}
+.urlbar{display:flex;align-items:center;gap:8px;padding:6px 10px;border-bottom:1px solid var(--border);font-size:var(--t-label);color:var(--muted-foreground)}
+.urlbar .u{flex:1;background:var(--muted);border-radius:var(--radius-sm);height:24px;display:flex;align-items:center;padding:0 10px;font-family:var(--mono);font-size:var(--t-meta)}
+.term{background:var(--background);border-top:1px solid var(--border);font-family:var(--mono);font-size:var(--t-label);line-height:1.6;color:var(--muted-foreground);padding:8px 12px}
+.mapping{width:100%;border-collapse:collapse;margin-top:16px;font-size:var(--t-ui)}
+.mapping td,.mapping th{border-bottom:1px solid var(--border);padding:10px 12px;text-align:left;vertical-align:top}
+.mapping th{font-size:11px;font-weight:600;letter-spacing:.05em;text-transform:uppercase;color:var(--soft-foreground)}
+.mapping td:first-child{color:var(--muted-foreground)}
+.alt{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:16px}
+.alt .card{border:1px solid var(--border);border-radius:var(--radius-lg);background:var(--card);padding:14px}
+</style>
+</head>
+<style>
+.rail{width:300px;flex:none;border-left:1px solid var(--border);background:var(--background);display:flex;flex-direction:column;gap:10px;padding:12px;overflow:hidden}
+.wcard{border:1px solid var(--border);border-radius:var(--radius-lg);background:var(--card);padding:10px 12px;display:flex;flex-direction:column;gap:8px}
+.wcard.on{box-shadow:inset 0 0 0 1px var(--violet);border-color:var(--violet)}
+.wcard .wh{display:flex;align-items:center;gap:8px;font-size:var(--t-ui);font-weight:600}
+.wcard .wh .grow{font-weight:600}
+.flist{display:flex;flex-direction:column;gap:3px;font-family:var(--mono);font-size:var(--t-meta);color:var(--muted-foreground)}
+.flist div{display:flex;gap:6px}.flist span:first-child{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.thumb{height:84px;border-radius:var(--radius-sm);border:1px solid var(--border);background:var(--background);display:flex;flex-direction:column;overflow:hidden}
+.thumb .bar{height:12px;border-bottom:1px solid var(--border);background:var(--card-2)}
+.thumb .body{flex:1;display:flex;align-items:flex-end;padding:6px;gap:4px}
+.thumb .inp{flex:1;height:14px;border-radius:4px;border:1px solid var(--border)}
+.thumb .sb{width:14px;height:14px;border-radius:99px;background:var(--contrast)}
+.crumb{display:flex;align-items:center;gap:6px;font-size:var(--t-ui);color:var(--muted-foreground)}
+.crumb b{color:var(--foreground);font-weight:600}
+.topbar{display:flex;align-items:center;gap:10px;padding:10px 16px;border-bottom:1px solid var(--border)}
+.drawerbar{display:flex;align-items:center;gap:8px;height:34px;padding:0 14px;border-top:1px solid var(--border);font-size:var(--t-label);color:var(--muted-foreground);background:var(--card)}
+.inline{border:1px solid var(--border);border-radius:var(--radius-lg);background:var(--card);padding:10px 12px;display:flex;align-items:center;gap:10px;font-size:var(--t-ui);max-width:520px}
+.iconrail{width:48px;flex:none;border-left:1px solid var(--border);display:flex;flex-direction:column;align-items:center;gap:6px;padding:12px 0}
+.iconrail span{width:34px;height:34px;border-radius:var(--radius);display:grid;place-items:center;color:var(--muted-foreground)}
+.iconrail span.on{background:var(--muted);color:var(--foreground)}
+.pick{position:absolute;outline:2px solid var(--violet);outline-offset:2px;border-radius:99px}
+.pop{position:absolute;width:250px;border:1px solid var(--border);background:var(--card);border-radius:var(--radius-lg);box-shadow:var(--shadow-modal);padding:10px;display:flex;flex-direction:column;gap:8px;font-size:var(--t-ui)}
+.diagram{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:16px}
+.box{border:1px solid var(--border);border-radius:var(--radius-lg);background:var(--card);padding:14px}
+.nest{border:1px dashed var(--border);border-radius:var(--radius);padding:10px;margin-top:8px;display:flex;flex-direction:column;gap:6px}
+.tk{display:flex;align-items:center;gap:8px;border:1px solid var(--border);background:var(--background);border-radius:var(--radius-sm);padding:6px 10px;font-size:var(--t-label)}
+.verdict{border-left:2px solid var(--violet);padding:4px 0 4px 12px;margin-top:14px;font-size:var(--t-ui);line-height:1.6;color:var(--muted-foreground);max-width:900px}
+.verdict b{color:var(--foreground)}
+</style>
+<body>
+<div class="doc">
+
+<div class="eyebrow">Design proposal · not implemented</div>
+<h1>Goals, tasks, and one chat-first task view</h1>
+<p class="lead">This answers two questions. First, should a goal be a task, or should tasks live inside a goal? Second, how do you see changes, run the app and use Design Mode without switching tabs, with the chat as the main thing? Every colour, size and component comes from cezar's design system (<span class="mono">styles/index.css</span>, Button, TabsList, TaskStateDot).</p>
+
+<!-- ===== Q1 ===== -->
+<section>
+  <div class="eyebrow">Question 1</div>
+  <h2>Goals hold tasks, and both use the same view</h2>
+  <div class="diagram">
+    <div class="box">
+      <div class="row" style="gap:8px"><svg class="i" data-j="target" style="color:var(--violet)"></svg><span class="t-ui semi">Goal: the <i>why</i></span><span class="chip v">recommended</span></div>
+      <div class="muted t-label" style="margin-top:6px;line-height:1.6">An outcome ("New UI polish"). It holds the planning chat and the checklist. It has no worktree and no code, and it can span several repos.</div>
+      <div class="nest">
+        <div class="tk"><span class="dot done"></span><span class="grow">Unified send button</span><span class="soft">1 branch · 1 PR</span></div>
+        <div class="tk"><span class="dot run"></span><span class="grow">Chat scroll stuck</span><span class="soft">1 branch</span></div>
+        <div class="tk"><span class="dot queued"></span><span class="grow">Readable model switcher</span><span class="soft">not started</span></div>
+      </div>
+      <div class="muted t-label" style="margin-top:10px;line-height:1.6"><b style="color:var(--foreground)">Task: the <i>how</i>.</b> One piece of work, with exactly one worktree, one branch, at most one PR, and its own chat.</div>
+    </div>
+    <div class="box">
+      <div class="row" style="gap:8px"><svg class="i" data-j="list" style="color:var(--muted-foreground)"></svg><span class="t-ui semi">Alternative: a goal is just a big task</span></div>
+      <div class="muted t-label" style="margin-top:6px;line-height:1.6">A tree of tasks: a parent task dispatches children (cezar already does this with <span class="mono">cez task create</span>).</div>
+      <div class="nest">
+        <div class="tk"><span class="dot run"></span><span class="grow">New UI polish</span><span class="soft">has its own worktree</span></div>
+        <div class="tk" style="margin-left:18px"><span class="dot done"></span><span class="grow">Unified send button</span></div>
+        <div class="tk" style="margin-left:18px"><span class="dot run"></span><span class="grow">Chat scroll stuck</span></div>
+      </div>
+      <div class="muted t-label" style="margin-top:10px;line-height:1.6"><b style="color:var(--foreground)">Why not:</b> the planning chat would carry a branch and diff it never uses, one goal could not span two repos, and "is this done?" would mean two different things.</div>
+    </div>
+  </div>
+  <div class="verdict"><b>Recommendation: tasks inside goals, with one view shape for both.</b> A goal and a task look the same, a chat with a panel on the right, so there is only one layout to learn. In a goal, the panel is the <b>checklist</b>. In a task, it is the task's <b>work</b>: changes, the running app, the PR. Two rules keep it from feeling like two systems:
+    <br>· <b>A goal with only one task opens that task directly</b>, so you never see two chats for one piece of work.
+    <br>· <b>A quick task outside any goal</b> lands in the existing "Quick tasks" goal, so every task has a home.</div>
+</section>
+
+<!-- ===== Q2 main ===== -->
+<section>
+  <div class="eyebrow">Question 2 · recommended</div>
+  <h2>The task view: the chat in the middle, its work on the right</h2>
+  <p class="note">No tabs. The chat always stays visible. The right-hand panel shows live <b>work cards</b>: Changes and App. Shipping is one button in the header. Each card is a summary you can read at a glance, and clicking it opens the full view <i>beside</i> the chat, never in place of it. The terminal is a strip at the bottom (the existing <span class="mono">terminal-drawer</span>). When the agent changes files or starts the app, the same cards also appear in the conversation, so the chat tells the story.</p>
+
+  <div class="screen col" style="height:640px">
+    <div class="topbar">
+      <div class="crumb"><svg class="i s35" data-j="target"></svg>New UI polish<svg class="i s3" data-j="chev"></svg><span class="dot done"></span><b>Unified send button</b></div>
+      <span class="soft t-label mono">cez/ee723b7a</span><span class="grow"></span>
+      <span class="soft t-label">3 commits not pushed</span><span class="row" style="gap:0"><span class="btn primary" style="border-radius:var(--radius) 0 0 var(--radius)"><svg class="i" data-i="pr"></svg>Push and create PR</span><span class="btn primary icon" style="border-radius:0 var(--radius) var(--radius) 0;border-left:1px solid rgba(255,255,255,.18);width:26px"><svg class="i s35" data-i="down"></svg></span></span><span class="btn ghost icon"><svg class="i" data-j="panel"></svg></span>
+    </div>
+    <div class="row grow" style="align-items:stretch;min-height:0">
+      <div class="col grow">
+        <div class="col grow" style="padding:20px 40px;gap:16px;overflow:hidden">
+          <div class="msg me">Unify the send button across the three composers.</div>
+          <div class="msg"><div class="who">Unified send button</div>Done. There is now one shared <span class="mono t-label">SendButton</span>, used in the goal, task and manager composers. Tests pass.</div>
+          <div class="inline"><svg class="i" data-i="diff"></svg><span class="grow">Changed 2 files <span class="add">+42</span> <span class="del">−8</span></span><span class="btn outline">Review</span></div>
+          <div class="inline"><span class="dot done"></span><span class="grow">App is running on <span class="mono t-label">localhost:5173</span></span><span class="btn outline">Open</span><span class="btn outline"><svg class="i" data-j="pointer"></svg>Design</span></div>
+          <div class="msg me">make it 32px on phone too</div>
+          <div class="msg"><div class="who">Unified send button</div>Done. It is 32px on phone and 28px on desktop.</div>
+        </div>
+        <div style="padding:0 40px 14px">
+          <div class="composer"><span class="ph">Message this task…</span><div class="row" style="gap:8px"><span class="to">To <b>this task</b></span><span class="grow"></span><span class="send"><svg class="i s35" data-i="up"></svg></span></div></div>
+        </div>
+        <div class="drawerbar"><svg class="i s35" data-i="term"></svg>Terminal<span class="dot done"></span><span class="mono">npm run dev</span><span class="soft">running</span><span class="grow"></span><svg class="i s3" data-j="chevup"></svg></div>
+      </div>
+      <div class="rail">
+        <div class="wcard"><div class="wh"><span class="dot done"></span><span class="grow">Finished</span><span class="soft t-label" style="font-weight:400">tests passed</span></div></div>
+        <div class="wcard">
+          <div class="wh"><svg class="i s35" data-i="diff"></svg><span class="grow">Changes</span><span class="t-label"><span class="add">+42</span> <span class="del">−8</span></span></div>
+          <div class="flist"><div><span>components/composer.tsx</span><span class="add">+31</span><span class="del">−6</span></div><div><span>components/send-button.tsx</span><span class="add">+11</span></div><div><span>3 commits · not pushed</span></div></div>
+        </div>
+        <div class="wcard">
+          <div class="wh"><svg class="i s35" data-i="globe"></svg><span class="grow">App</span><span class="row t-label" style="gap:5px;font-weight:400"><span class="dot done"></span>running</span></div>
+          <div class="thumb"><div class="bar"></div><div class="body"><div class="inp"></div><div class="sb"></div></div></div>
+          <div class="row" style="gap:6px"><span class="btn outline" style="height:26px;font-size:var(--t-label)">Open</span><span class="btn outline" style="height:26px;font-size:var(--t-label)"><svg class="i s35" data-j="pointer"></svg>Design</span></div>
+        </div>
+        
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ===== Q2 split: changes ===== -->
+<section>
+  <div class="eyebrow">Click "Changes"</div>
+  <h2>The work opens beside the chat; the chat narrows but stays</h2>
+  <p class="note">The panel folds into an icon rail, so another card is one click away. Selecting diff lines and choosing <b>Ask about this</b> quotes them into the composer. Esc closes the pane.</p>
+  <div class="screen col" style="height:560px">
+    <div class="topbar"><div class="crumb"><svg class="i s35" data-j="target"></svg>New UI polish<svg class="i s3" data-j="chev"></svg><span class="dot done"></span><b>Unified send button</b></div><span class="grow"></span></div>
+    <div class="row grow" style="align-items:stretch;min-height:0">
+      <div class="col" style="width:400px;border-right:1px solid var(--border)">
+        <div class="col grow" style="padding:18px 20px;gap:14px;overflow:hidden">
+          <div class="msg"><div class="who">Unified send button</div>Done. There is one shared <span class="mono t-label">SendButton</span> now. Tests pass.</div>
+          <div class="msg me" style="max-width:90%"><div class="mono t-meta soft" style="border-left:2px solid var(--violet);padding-left:8px;margin-bottom:6px">composer.tsx:42 &lt;SendButton size="md" /&gt;</div>why md and not lg here?</div>
+        </div>
+        <div style="padding:0 16px 14px"><div class="composer"><span class="ph">Message this task…</span><div class="row"><span class="to">To <b>this task</b></span><span class="grow"></span><span class="send"><svg class="i s35" data-i="up"></svg></span></div></div></div>
+      </div>
+      <div class="col grow" style="padding:14px 18px;gap:10px">
+        <div class="row" style="gap:8px"><svg class="i s35" data-i="diff"></svg><span class="t-ui semi">Changes</span><div class="seg" style="margin-left:6px"><span class="on">Diff</span><span>Commits 3</span><span>Files</span></div><span class="grow"></span><span class="btn ghost icon"><svg class="i" data-i="x"></svg></span></div>
+        <div class="file">
+          <div class="fh"><span class="grow">packages/web/src/components/composer.tsx</span><span class="add">+31</span><span class="del">−6</span></div>
+          <div class="ln">   &lt;form onSubmit={submit} className="composer"&gt;</div>
+          <div class="ln d">-    &lt;button className="size-6 rounded-full" type="submit"&gt;</div>
+          <div class="ln a" style="box-shadow:inset 2px 0 0 var(--violet)">+    &lt;SendButton size="md" busy={sending} /&gt;      <span class="soft" style="font-family:var(--sans)">Ask about this</span></div>
+          <div class="ln">   &lt;/form&gt;</div>
+        </div>
+        <div class="file"><div class="fh"><span class="grow">packages/web/src/components/send-button.tsx</span><span class="add">+11</span><span class="soft">new</span></div></div>
+      </div>
+      <div class="iconrail"><span class="on"><svg class="i" data-i="diff"></svg></span><span><svg class="i" data-i="globe"></svg></span><span><svg class="i" data-i="term"></svg></span></div>
+    </div>
+  </div>
+</section>
+
+<!-- ===== Q2 design mode ===== -->
+<section>
+  <div class="eyebrow">Click "Design"</div>
+  <h2>Run the app, point at something, and tell the task</h2>
+  <p class="note">The app opens beside the chat with Design Mode on (the existing picker). Pick an element, type a note, and it lands in the <b>same chat</b> as a message with the element attached, which is how Design Mode already sends notes to the agent. There is no separate place to look.</p>
+  <div class="screen col" style="height:560px">
+    <div class="topbar"><div class="crumb"><svg class="i s35" data-j="target"></svg>New UI polish<svg class="i s3" data-j="chev"></svg><span class="dot done"></span><b>Unified send button</b></div><span class="grow"></span></div>
+    <div class="row grow" style="align-items:stretch;min-height:0">
+      <div class="col" style="width:400px;border-right:1px solid var(--border)">
+        <div class="col grow" style="padding:18px 20px;gap:14px;overflow:hidden">
+          <div class="msg"><div class="who">Unified send button</div>App is running. Try the composer.</div>
+          <div class="msg me" style="max-width:90%"><div class="row t-meta soft" style="gap:6px;margin-bottom:6px"><svg class="i s3" data-j="pointer"></svg><span class="mono">button.send-button</span> · Design note</div>Too small on phone. Make it 32px and keep the icon centered.</div>
+          <div class="msg"><div class="who">Unified send button</div><span class="muted">On it…</span></div>
+        </div>
+        <div style="padding:0 16px 14px"><div class="composer"><span class="ph">Message this task…</span><div class="row"><span class="to">To <b>this task</b></span><span class="grow"></span><span class="send"><svg class="i s35" data-i="up"></svg></span></div></div></div>
+      </div>
+      <div class="col grow" style="padding:14px 18px;gap:10px">
+        <div class="row" style="gap:8px"><svg class="i s35" data-i="globe"></svg><span class="t-ui semi">App</span><div class="seg" style="margin-left:6px"><span>Browse</span><span class="on"><svg class="i s3" data-j="pointer"></svg>Design</span></div><span class="grow"></span><span class="soft t-label mono">localhost:5173</span><span class="btn ghost icon"><svg class="i" data-i="x"></svg></span></div>
+        <div class="preview grow" style="position:relative">
+          <div class="urlbar"><span class="dot done"></span><span class="u">localhost:5173/p/cezar/goals/ui-polish</span></div>
+          <div class="grow" style="position:relative;padding:22px">
+            <div style="width:360px;margin:0 auto;border:1px solid var(--border);border-radius:24px;height:300px;position:relative;background:var(--background)">
+              <div style="position:absolute;left:14px;right:14px;bottom:16px;height:40px;border:1px solid var(--border);border-radius:16px;background:var(--card);display:flex;align-items:center;padding:0 8px 0 12px;font-size:var(--t-label);color:var(--soft-foreground)">Message…<span class="grow"></span><span style="width:20px;height:20px;border-radius:99px;background:var(--contrast)"></span></div>
+              <div class="pick" style="right:20px;bottom:26px;width:22px;height:22px"></div>
+              <div class="pop" style="right:-40px;bottom:64px">
+                <div class="row t-meta soft" style="gap:6px"><svg class="i s3" data-j="pointer"></svg><span class="mono">button.send-button</span></div>
+                <div class="t-ui">Too small on phone. Make it 32px…</div>
+                <div class="row" style="gap:6px"><span class="grow"></span><span class="btn primary" style="height:26px;font-size:var(--t-label)">Send to task</span></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="iconrail"><span><svg class="i" data-i="diff"></svg></span><span class="on"><svg class="i" data-i="globe"></svg></span><span><svg class="i" data-i="term"></svg></span></div>
+    </div>
+  </div>
+</section>
+
+<!-- ===== after finish ===== -->
+<section>
+  <div class="eyebrow">After a task finishes</div>
+  <h2>You set the default once; a task never opens a PR unless you said so</h2>
+  <p class="note">What a task does at the end is <b>your default, set once in Settings</b>, not something to pick on every task. Out of the box it <b>stops and waits for you</b>: no push, no PR. The task page needs no Ship panel: one git button in the header names the next step (Commit and push → Create PR), and the agent’s "Done" message in the chat carries the same button.</p>
+
+  <div class="row" style="gap:16px;align-items:flex-start;margin-top:16px">
+    <!-- settings -->
+    <div class="screen col" style="margin-top:0;width:560px;box-shadow:none">
+      <div class="topbar"><span class="soft t-ui">Settings</span><svg class="i s3 soft" data-j="chev"></svg><b class="t-ui">Behaviour</b></div>
+      <div class="col" style="padding:18px 20px;gap:14px">
+        <div class="col" style="gap:4px"><span class="t-ui semi">When a task finishes</span><span class="t-label muted">What cezar does with the work once the agent is done. You can always ship by hand from the task.</span></div>
+        <div class="col" style="gap:8px">
+          <label class="row" style="gap:10px;padding:10px 12px;border:1px solid var(--violet);border-radius:var(--radius);background:var(--card)"><span style="width:14px;height:14px;border-radius:99px;border:4px solid var(--violet);flex:none"></span><span class="col"><span class="t-ui semi">Stop and wait for me <span class="chip v" style="margin-left:4px">default</span></span><span class="t-label muted">Work stays on the task's branch. Nothing is pushed.</span></span></label>
+          <label class="row" style="gap:10px;padding:10px 12px;border:1px solid var(--border);border-radius:var(--radius)"><span style="width:14px;height:14px;border-radius:99px;box-shadow:inset 0 0 0 1.5px var(--soft-foreground);flex:none"></span><span class="col"><span class="t-ui semi">Open a draft PR</span><span class="t-label muted">Push the branch and open a draft for review.</span></span></label>
+          <label class="row" style="gap:10px;padding:10px 12px;border:1px solid var(--border);border-radius:var(--radius)"><span style="width:14px;height:14px;border-radius:99px;box-shadow:inset 0 0 0 1.5px var(--soft-foreground);flex:none"></span><span class="col"><span class="t-ui semi">Open a PR</span><span class="t-label muted">Push the branch and open a PR ready for review.</span></span></label>
+        </div>
+        <div class="t-label soft">A project can override this in Project settings (for example, a sandbox repo that always opens drafts).</div>
+      </div>
+    </div>
+    <!-- header states -->
+    <div class="col" style="gap:8px;width:560px">
+<div class="eyebrow">One git button in the task header: it always names the next step</div>
+<div class="t-label muted" style="margin-top:4px">While it works: nothing to click.</div><div class="screen" style="margin-top:0;box-shadow:none"><div class="topbar" style="border-bottom:0"><div class="crumb"><span class="dot run"></span><b>Unified send button</b></div><span class="grow"></span><span class="soft t-label">working…</span></div></div>
+<div class="t-label muted" style="margin-top:4px">Uncommitted changes:</div><div class="screen" style="margin-top:0;box-shadow:none"><div class="topbar" style="border-bottom:0"><div class="crumb"><span class="dot done"></span><b>Unified send button</b></div><span class="grow"></span><span class="soft t-label">4 files changed</span><span class="row" style="gap:0"><span class="btn primary" style="border-radius:var(--radius) 0 0 var(--radius)"><svg class="i" data-i="commit"></svg>Commit and push</span><span class="btn primary icon" style="border-radius:0 var(--radius) var(--radius) 0;border-left:1px solid rgba(255,255,255,.18);width:26px"><svg class="i s35" data-i="down"></svg></span></span></div></div>
+<div class="t-label muted" style="margin-top:4px">Committed, not pushed:</div><div class="screen" style="margin-top:0;box-shadow:none"><div class="topbar" style="border-bottom:0"><div class="crumb"><span class="dot done"></span><b>Unified send button</b></div><span class="grow"></span><span class="soft t-label">3 commits not pushed</span><span class="row" style="gap:0"><span class="btn primary" style="border-radius:var(--radius) 0 0 var(--radius)"><svg class="i" data-i="pr"></svg>Push and create PR</span><span class="btn primary icon" style="border-radius:0 var(--radius) var(--radius) 0;border-left:1px solid rgba(255,255,255,.18);width:26px"><svg class="i s35" data-i="down"></svg></span></span></div></div>
+<div class="t-label muted" style="margin-top:4px">Pushed, no PR yet:</div><div class="screen" style="margin-top:0;box-shadow:none"><div class="topbar" style="border-bottom:0"><div class="crumb"><span class="dot done"></span><b>Unified send button</b></div><span class="grow"></span><span class="soft t-label">pushed</span><span class="row" style="gap:0"><span class="btn primary" style="border-radius:var(--radius) 0 0 var(--radius)"><svg class="i" data-i="pr"></svg>Create PR</span><span class="btn primary icon" style="border-radius:0 var(--radius) var(--radius) 0;border-left:1px solid rgba(255,255,255,.18);width:26px"><svg class="i s35" data-i="down"></svg></span></span></div></div>
+<div class="t-label muted" style="margin-top:4px">PR open: the button becomes the PR chip.</div><div class="screen" style="margin-top:0;box-shadow:none"><div class="topbar" style="border-bottom:0"><div class="crumb"><span class="dot done"></span><b>Unified send button</b></div><span class="grow"></span><span class="ref review"><svg class="i s3" data-i="pr"></svg>#2753 · waiting for review</span><span class="row" style="gap:0"><span class="btn outline" style="border-radius:var(--radius) 0 0 var(--radius)"><svg class="i" data-i="commit"></svg>Push</span><span class="btn outline icon" style="border-radius:0 var(--radius) var(--radius) 0;border-left:1px solid rgba(255,255,255,.18);width:26px"><svg class="i s35" data-i="down"></svg></span></span></div></div>
+<div class="screen" style="margin-top:6px;box-shadow:none;width:240px;align-self:flex-end;padding:4px"><div class="row t-ui" style="gap:8px;padding:7px 10px;border-radius:var(--radius-sm);background:var(--muted)"><svg class="i s35 muted" data-i="commit"></svg>Commit only</div><div class="row t-ui" style="gap:8px;padding:7px 10px;border-radius:var(--radius-sm)"><svg class="i s35 muted" data-i="commit"></svg>Commit and push</div><div class="row t-ui" style="gap:8px;padding:7px 10px;border-radius:var(--radius-sm)"><svg class="i s35 muted" data-i="pr"></svg>Create draft PR</div><div class="row t-ui" style="gap:8px;padding:7px 10px;border-radius:var(--radius-sm)"><svg class="i s35 muted" data-i="pr"></svg>Create PR</div></div><div class="t-label soft" style="align-self:flex-end">▾ the other steps: the existing git toolbar's "More ways to…" menu</div>
+    </div>
+  </div>
+  <p class="note"><b>One task should be different?</b> Say so when you start it, or just tell it in its chat: "open a PR when you're done" or "don't open a PR for this one". It is a one-off instruction, not a setting to manage. The goal chat can do the same for several tasks at once ("ship 1 and 3, keep 2 local").</p>
+</section>
+
+<!-- ===== goal view same shape ===== -->
+<section>
+  <div class="eyebrow">The goal uses the same layout</div>
+  <h2>Goal: the chat in the middle, its checklist on the right</h2>
+  <p class="note">Same layout as the task, but here the right panel holds tasks instead of work. Clicking an item opens that task's view, and the breadcrumb takes you back. Each task card shows its own small signals (diff size, app running, PR), so you can triage without opening it.</p>
+  <div class="screen col" style="height:520px">
+    <div class="topbar"><div class="crumb"><svg class="i s35" data-j="target" style="color:var(--violet)"></svg><b>New UI polish</b></div><span class="soft t-label">goal · 9 left</span><span class="grow"></span></div>
+    <div class="row grow" style="align-items:stretch;min-height:0">
+      <div class="col grow">
+        <div class="col grow" style="padding:20px 40px;gap:16px;overflow:hidden">
+          <div class="msg"><div class="who">Goal</div>I split this into 9 items. Two are running, and three are finished and waiting for you.</div>
+          <div class="msg me">ship the send button and image preview together, leave padding local</div>
+          <div class="msg"><div class="who">Goal</div>Opened PRs #2753 and #2754. Padding stays on its branch.</div>
+        </div>
+        <div style="padding:0 40px 16px"><div class="composer"><span class="ph">Plan, add items, decide…</span><div class="row"><span class="to">To <b>Goal</b></span><span class="grow"></span><span class="send"><svg class="i s35" data-i="up"></svg></span></div></div></div>
+      </div>
+      <div class="rail" style="width:320px">
+        <div class="row" style="gap:6px"><span class="t-ui semi">Checklist</span><span class="soft t-ui">9 left</span></div>
+        <div class="wcard on"><div class="wh"><span class="dot done"></span><span class="grow">Unified send button</span><svg class="i s3 soft" data-j="chev"></svg></div><div class="row t-meta muted" style="gap:8px"><span><span class="add">+42</span> <span class="del">−8</span></span><span>· app running</span><span class="grow"></span><span class="ref review"><svg class="i s3" data-i="pr"></svg>#2753</span></div></div>
+        <div class="wcard"><div class="wh"><span class="dot run"></span><span class="grow">Chat scroll stuck</span><svg class="i s3 soft" data-j="chev"></svg></div><div class="t-meta muted">Working · step 1 of 3</div></div>
+        <div class="wcard"><div class="wh"><span class="dot you"></span><span class="grow">Checklist shows PR twice</span><svg class="i s3 soft" data-j="chev"></svg></div><div class="t-meta" style="color:var(--pending-strong)">Waiting on you: 1 question</div></div>
+        <div class="wcard"><div class="wh"><span class="dot queued"></span><span class="grow">Readable model switcher</span></div><div class="row"><span class="btn outline" style="height:26px;font-size:var(--t-label)">Start task</span></div></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ===== alternatives ===== -->
+<section>
+  <div class="eyebrow">Alternatives considered</div>
+  <h2>Other ways to make the chat the main thing</h2>
+  <table class="mapping">
+    <tr><th style="width:24%">Option</th><th style="width:38%">How it works</th><th>Trade-off</th></tr>
+    <tr><td><b style="color:var(--foreground)">A · Chat + work cards</b> <span class="chip v">recommended</span></td><td>The views above: cards on the right, each opening beside the chat; the terminal as a bottom strip.</td><td>One layout for goals and tasks, and the chat is never hidden. Costs a new panel component; today's 7 views become panes.</td></tr>
+    <tr><td>B · Everything inline in the chat</td><td>No panel. Diffs, previews and PRs are cards in the conversation that expand in place.</td><td>The purest chat-first option. But the live state (is the app running? PR status?) scrolls away, and a long diff pushes the conversation off screen.</td></tr>
+    <tr><td>C · Full-width chat + bottom dock</td><td>A dock of icons (Changes, App, Design, Terminal) under the composer opens a resizable sheet from the bottom.</td><td>Works well on a phone. On desktop, a bottom sheet fights the composer for space, and a diff wants height, not width.</td></tr>
+    <tr><td>D · Tabs (today)</td><td>7 tabs, or 4 grouped ones.</td><td>Familiar, but the chat disappears whenever you look at anything else, which is the problem you described.</td></tr>
+  </table>
+  <p class="note"><b>Suggested order:</b> (1) the right-hand panel with Changes, App and Ship cards on the task page, with every existing view opening as a side pane; (2) the same layout for goals, with the checklist as cards; (3) work cards in the conversation, and Design notes shown in the chat; (4) remove the tab row.</p>
+</section>
+
+</div>
+<script>
+const J={
+ target:'<circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/>',
+ list:'<path d="m3 17 2 2 4-4"/><path d="m3 7 2 2 4-4"/><path d="M13 6h8"/><path d="M13 12h8"/><path d="M13 18h8"/>',
+ chev:'<path d="m9 18 6-6-6-6"/>',
+ chevup:'<path d="m18 15-6-6-6 6"/>',
+ panel:'<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M15 3v18"/>',
+ pointer:'<path d="M14 4.1 12 6"/><path d="m5.1 8-2.9-.8"/><path d="m6 12-1.9 2"/><path d="M7.2 2.2 8 5.1"/><path d="M9.037 9.69a.498.498 0 0 1 .653-.653l11 4.5a.5.5 0 0 1-.074.949l-4.349 1.041a1 1 0 0 0-.74.739l-1.04 4.35a.5.5 0 0 1-.95.074z"/>'
+};
+document.querySelectorAll('svg[data-j]').forEach(s=>{s.setAttribute('viewBox','0 0 24 24');s.innerHTML=J[s.dataset.j]||''});
+</script>
+<script>
+// Lucide icons (the cockpit's icon set), inlined: no network.
+const P={
+ msg:'<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M13 8H7"/><path d="M17 12H7"/>',
+ diff:'<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M9 10h6"/><path d="M12 13V7"/><path d="M9 17h6"/>',
+ commit:'<circle cx="12" cy="12" r="3"/><line x1="3" x2="9" y1="12" y2="12"/><line x1="15" x2="21" y1="12" y2="12"/>',
+ code:'<path d="m18 16 4-4-4-4"/><path d="m6 8-4 4 4 4"/><path d="m14.5 4-5 16"/>',
+ globe:'<circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/>',
+ layers:'<path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/>',
+ term:'<polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/>',
+ play:'<polygon points="6 3 20 12 6 21 6 3"/>',
+ pr:'<circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7"/><line x1="6" x2="6" y1="9" y2="21"/>',
+ max:'<polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" x2="14" y1="3" y2="10"/><line x1="3" x2="10" y1="21" y2="14"/>',
+ min:'<polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" x2="21" y1="10" y2="3"/><line x1="3" x2="10" y1="21" y2="14"/>',
+ x:'<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+ up:'<path d="m5 12 7-7 7 7"/><path d="M12 19V5"/>',
+ down:'<path d="m6 9 6 6 6-6"/>',
+ left:'<path d="m12 19-7-7 7-7"/><path d="M19 12H5"/>',
+ grip:'<circle cx="9" cy="6" r="1.4" fill="currentColor" stroke="none"/><circle cx="15" cy="6" r="1.4" fill="currentColor" stroke="none"/><circle cx="9" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="15" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="9" cy="18" r="1.4" fill="currentColor" stroke="none"/><circle cx="15" cy="18" r="1.4" fill="currentColor" stroke="none"/>'
+};
+document.querySelectorAll('svg[data-i]').forEach(s=>{s.setAttribute('viewBox','0 0 24 24');s.innerHTML=P[s.dataset.i]||''});
+</script>
+</body>
+</html>

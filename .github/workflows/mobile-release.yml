@@ -12,11 +12,12 @@ name: Mobile release
 #            goes to a DRAFT GitHub Release; PLAY_SERVICE_ACCOUNT_JSON uploads the AAB to Play's
 #            internal testing track. Optional GOOGLE_SERVICES_JSON adds Firebase, for push while the
 #            app is closed.
-#   iOS      ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_P8 (App Store Connect API key) and APPLE_TEAM_ID
-#            (a repository variable or secret) archive with automatic signing and upload to TestFlight.
+#   iOS      OP_SERVICE_ACCOUNT_TOKEN (environment desktop-release) loads the App Store Connect API key
+#            and the team ID from 1Password (docs/desktop-release.md), archives with automatic signing
+#            and uploads to TestFlight.
 #
 # A missing secret skips what needs it with a notice and leaves the run green: without signing the
-# Android job still builds an unsigned release to prove it compiles; without the API key the iOS job
+# Android job still builds an unsigned release to prove it compiles; without the token the iOS job
 # does nothing. dry_run builds and keeps run artifacts but publishes nothing.
 
 on:
@@ -44,7 +45,7 @@ on:
         default: completed
 
 permissions:
-  contents: write # the draft GitHub Release
+  contents: read
 
 concurrency:
   group: mobile-release-${{ github.ref }}
@@ -57,6 +58,7 @@ env:
 jobs:
   version:
     name: Resolve the version
+    if: ${{ !github.event.repository.fork }} # every later job needs this one, so a fork skips them all
     runs-on: ubuntu-latest
     outputs:
       name: ${{ steps.v.outputs.name }}
@@ -85,6 +87,10 @@ jobs:
     if: ${{ github.event_name == 'push' || inputs.android }}
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    # Reads the Android signing, Play and Firebase secrets.
+    environment: mobile-release
+    permissions:
+      contents: write # the draft GitHub Release
     env:
       NAME: ${{ needs.version.outputs.name }}
       CODE: ${{ needs.version.outputs.code }}
@@ -261,30 +267,24 @@ jobs:
     # macos-26 and macos-latest stop at Xcode 26.x. Keep in step with mobile-check.yml.
     runs-on: xcode-27
     timeout-minutes: 60
+    # Reads OP_SERVICE_ACCOUNT_TOKEN, the key to the App Store Connect credentials in 1Password.
+    environment: desktop-release
     env:
       MARKETING: ${{ needs.version.outputs.marketing }}
       CODE: ${{ needs.version.outputs.code }}
-      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
-      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
-      APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID || secrets.APPLE_TEAM_ID }}
-      HAS_KEY: ${{ secrets.ASC_KEY_P8 != '' }}
+      HAS_OP: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN != '' }}
     steps:
       - name: Decide what this run can do
         id: gate
         run: |
-          missing=""
-          [ -n "$ASC_KEY_ID" ] || missing="$missing ASC_KEY_ID"
-          [ -n "$ASC_ISSUER_ID" ] || missing="$missing ASC_ISSUER_ID"
-          [ "$HAS_KEY" = true ] || missing="$missing ASC_KEY_P8"
-          [ -n "$APPLE_TEAM_ID" ] || missing="$missing APPLE_TEAM_ID"
-          if [ -n "$missing" ]; then
-            echo "::notice title=iOS skipped::Not set:$missing. Automatic signing needs the App Store Connect API key and the team ID, so nothing was built."
+          upload=false
+          if [ "$HAS_OP" != true ]; then
+            echo "::notice title=iOS skipped::No OP_SERVICE_ACCOUNT_TOKEN in the desktop-release environment, so there is no App Store Connect API key and nothing was built."
             echo "ready=false" >> "$GITHUB_OUTPUT"
           else
             echo "ready=true" >> "$GITHUB_OUTPUT"
+            if [ "$DRY_RUN" != true ]; then upload=true; fi
           fi
-          upload=false
-          if [ -z "$missing" ] && [ "$DRY_RUN" != true ]; then upload=true; fi
           echo "upload=$upload" >> "$GITHUB_OUTPUT"
 
       - name: Check out repository
@@ -311,10 +311,25 @@ jobs:
           npm ci --no-audit --no-fund
           npx --no-install cap sync ios
 
+      - name: Load the App Store Connect credentials
+        id: asc
+        if: steps.gate.outputs.ready == 'true'
+        uses: 1password/load-secrets-action@55bb48c218ea7595f76ba4566718d9d09d9ab9c8 # v5.0.2
+        with:
+          export-env: false
+          version: 2.44.0
+        env:
+          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
+          ASC_KEY_P8: op://cezar-release/app-store-connect/private-key
+          ASC_KEY_ID: op://cezar-release/app-store-connect/key-id
+          ASC_ISSUER_ID: op://cezar-release/app-store-connect/issuer-id
+          APPLE_TEAM_ID: op://cezar-release/apple-notarization/team-id
+
       - name: Write the API key
         if: steps.gate.outputs.ready == 'true'
         env:
-          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          ASC_KEY_P8: ${{ steps.asc.outputs.ASC_KEY_P8 }}
+          ASC_KEY_ID: ${{ steps.asc.outputs.ASC_KEY_ID }}
         run: |
           # altool looks for the key here; xcodebuild is given the path.
           mkdir -p ~/.appstoreconnect/private_keys
@@ -326,6 +341,10 @@ jobs:
       - name: Archive
         if: steps.gate.outputs.ready == 'true'
         working-directory: ${{ env.MOBILE_DIR }}/ios
+        env:
+          ASC_KEY_ID: ${{ steps.asc.outputs.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ steps.asc.outputs.ASC_ISSUER_ID }}
+          APPLE_TEAM_ID: ${{ steps.asc.outputs.APPLE_TEAM_ID }}
         run: |
           xcodebuild archive \
             -project App/App.xcodeproj -scheme App -configuration Release \
@@ -355,6 +374,10 @@ jobs:
       - name: Export for App Store Connect
         if: steps.gate.outputs.ready == 'true'
         working-directory: ${{ env.MOBILE_DIR }}/ios
+        env:
+          ASC_KEY_ID: ${{ steps.asc.outputs.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ steps.asc.outputs.ASC_ISSUER_ID }}
+          APPLE_TEAM_ID: ${{ steps.asc.outputs.APPLE_TEAM_ID }}
         run: |
           cp ExportOptions.plist "$RUNNER_TEMP/ExportOptions.plist"
           plutil -replace teamID -string "$APPLE_TEAM_ID" "$RUNNER_TEMP/ExportOptions.plist"
@@ -378,6 +401,9 @@ jobs:
 
       - name: Upload to TestFlight
         if: steps.gate.outputs.upload == 'true'
+        env:
+          ASC_KEY_ID: ${{ steps.asc.outputs.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ steps.asc.outputs.ASC_ISSUER_ID }}
         run: |
           xcrun altool --upload-app --type ios \
             --file "$RUNNER_TEMP/export/cezar-ios-$MARKETING-$CODE.ipa" \

@@ -47,11 +47,55 @@ export async function discoverCommands(worktree: string): Promise<DiscoveredComm
 async function readPackageScripts(worktree: string): Promise<DiscoveredCommand[]> {
   const text = await readIfPresent(join(worktree, 'package.json'));
   if (text === null) return [];
-  return parsePackageScripts(text);
+  const files = new Set(await readdir(worktree).catch(() => [] as string[]));
+  return parsePackageScripts(text, detectPackageManager(text, files).name);
 }
 
-/** `package.json` → `npm run <name>`, in the order the file lists them. */
-export function parsePackageScripts(text: string): DiscoveredCommand[] {
+export type PackageManagerName = 'npm' | 'pnpm' | 'yarn' | 'bun';
+
+export interface PackageManager {
+  name: PackageManagerName;
+  /** Yarn 2+ ("berry"), whose install flag is `--immutable`, not `--frozen-lockfile`. */
+  berry: boolean;
+}
+
+const LOCKFILES: ReadonlyArray<readonly [string, PackageManagerName]> = [
+  ['pnpm-lock.yaml', 'pnpm'],
+  ['yarn.lock', 'yarn'],
+  ['bun.lock', 'bun'],
+  ['bun.lockb', 'bun'],
+  ['package-lock.json', 'npm'],
+];
+
+/**
+ * The project's package manager: `package.json`'s `packageManager` field (corepack's own source of
+ * truth), else the lockfile, else npm. `files` is the worktree's top-level listing.
+ */
+export function detectPackageManager(packageJson: string | null, files: ReadonlySet<string>): PackageManager {
+  const declared = declaredPackageManager(packageJson);
+  const name = declared?.name ?? LOCKFILES.find(([file]) => files.has(file))?.[1] ?? 'npm';
+  const berry = name === 'yarn' && (declared?.major !== undefined ? declared.major >= 2 : files.has('.yarnrc.yml'));
+  return { name, berry };
+}
+
+function declaredPackageManager(text: string | null): { name: PackageManagerName; major?: number } | null {
+  if (text === null) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  const field = typeof parsed === 'object' && parsed !== null ? (parsed as { packageManager?: unknown }).packageManager : undefined;
+  if (typeof field !== 'string') return null;
+  const match = /^(npm|pnpm|yarn|bun)(?:@(\d+))?/.exec(field.trim());
+  if (!match) return null;
+  return { name: match[1] as PackageManagerName, ...(match[2] ? { major: Number(match[2]) } : {}) };
+}
+
+/** `package.json` → `<manager> run <name>`, in the order the file lists them. `run` stays explicit
+ *  so a script named like a built-in (`yarn pack`, `pnpm install`) still runs the script. */
+export function parsePackageScripts(text: string, manager: PackageManagerName = 'npm'): DiscoveredCommand[] {
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
@@ -69,7 +113,7 @@ export function parsePackageScripts(text: string): DiscoveredCommand[] {
     // here would only hide that. Skip rather than offer something that would not run.
     if (!/^[\w.:@-]+$/.test(name)) continue;
     out.push({
-      command: `npm run ${name}`,
+      command: `${manager} run ${name}`,
       source: 'package.json',
       ...(typeof body === 'string' && body.trim() !== '' ? { detail: body.trim() } : {}),
     });
@@ -113,18 +157,20 @@ export function parseMakefileTargets(text: string): DiscoveredCommand[] {
  * What would install this worktree's dependencies, when it has a `package.json` and none are
  * installed — a task worktree starts without `node_modules`, and Node then resolves packages from
  * the parent checkout, which can be another version entirely. Null when there is nothing to do.
- * The lockfile picks the tool; without one, `npm install`.
+ * `detectPackageManager` picks the tool; the install is frozen only when that tool's lockfile exists.
  */
 export async function installCommand(worktree: string): Promise<string | null> {
-  if ((await readIfPresent(join(worktree, 'package.json'))) === null) return null;
+  const packageJson = await readIfPresent(join(worktree, 'package.json'));
+  if (packageJson === null) return null;
   const installed = await readdir(join(worktree, 'node_modules')).catch(() => [] as string[]);
   if (installed.some((name) => !name.startsWith('.'))) return null;
   const files = new Set(await readdir(worktree).catch(() => [] as string[]));
-  if (files.has('pnpm-lock.yaml')) return 'pnpm install --frozen-lockfile';
-  if (files.has('yarn.lock')) return 'yarn install --frozen-lockfile';
-  if (files.has('bun.lock') || files.has('bun.lockb')) return 'bun install --frozen-lockfile';
-  if (files.has('package-lock.json')) return 'npm ci';
-  return 'npm install';
+  const { name, berry } = detectPackageManager(packageJson, files);
+  const locked = LOCKFILES.some(([file, owner]) => owner === name && files.has(file));
+  if (!locked) return `${name} install`;
+  if (name === 'npm') return 'npm ci';
+  if (name === 'yarn' && berry) return 'yarn install --immutable';
+  return `${name} install --frozen-lockfile`;
 }
 
 /** A file's text, or null when it is absent, unreadable, or implausibly large for a manifest. */

@@ -1,4 +1,5 @@
-import { spawn as nodeSpawn, spawnSync, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { spawn as nodeSpawn, spawnSync } from './process-launch.ts';
+import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { disclaimedCommand } from './disclaim-spawn.ts';
 import { spawnableCommand } from './windows-shim.ts';
 import { fileURLToPath } from 'node:url';
@@ -13,7 +14,8 @@ import type {
   ContentBlock,
   SessionOptions,
 } from './agent-runner.js';
-import { assertReasoningEffortSupported, trackChildExit } from './agent-runner.js';
+import { assertReasoningEffortSupported, isSignalTerminationExit, trackChildExit } from './agent-runner.js';
+import { holdForOwnShutdown, ownShutdownExitMessage, ownSignalBehindExit } from './process-signals.ts';
 import { buildChildEnv } from './agent-env.js';
 import { readNdjson } from './ndjson.js';
 import { createPiUiState, mapPiRpcMessage, piTurnStarted } from './pi-ui-mapper.js';
@@ -70,6 +72,9 @@ export class PiRunner implements AgentRunner {
     let open = true;
     let settled = true;
     let timedOut = false;
+    // A SIGTERM cezar sent (end watchdog, interrupt) comes back as exit 143 — not an agent failure (#703).
+    let terminatedByCezar = false;
+    const startedAt = Date.now();
     let autoEndTimer: NodeJS.Timeout | undefined;
     let killTimer: NodeJS.Timeout | undefined;
     let hardKillTimer: NodeJS.Timeout | undefined;
@@ -137,13 +142,18 @@ export class PiRunner implements AgentRunner {
       if (!open) return;
       open = false;
       child.stdin.end();
-      killTimer = setTimeout(() => child.exitCode == null && child.kill('SIGTERM'), KILL_GRACE_MS);
+      killTimer = setTimeout(() => {
+        if (child.exitCode != null) return;
+        terminatedByCezar = true;
+        child.kill('SIGTERM');
+      }, KILL_GRACE_MS);
       killTimer.unref?.();
     };
     const interrupt = (): void => {
       if (!open) return;
       write({ type: 'abort' });
       open = false;
+      terminatedByCezar = true;
       child.kill('SIGTERM');
     };
     const hardStop = (): void => {
@@ -255,6 +265,20 @@ export class PiRunner implements AgentRunner {
         onEvent?.({ type: 'error', message });
         onEvent?.({ type: 'done' });
         return { text: textChunks.join('\n').trim(), toolCalls, tokensUsed, sessionId };
+      }
+      if (terminatedByCezar && isSignalTerminationExit(exitCode)) {
+        onEvent?.({ type: 'note', message: `pi CLI did not exit on its own after close; terminated by cezar (code ${exitCode})` });
+        opts.onUiEvent?.({ type: 'session.ended', reason: settled ? piUi.stopReason : 'cancelled' });
+        onEvent?.({ type: 'done' });
+        return { text: textChunks.join('\n').trim(), toolCalls, tokensUsed, sessionId };
+      }
+      // The signal reached cezar too (unit stop, Ctrl-C): its shutdown, not a crash (telemetry 3ac6bbe3).
+      const ownSignal = terminatedByCezar ? undefined : await ownSignalBehindExit(exitCode, startedAt);
+      if (ownSignal) {
+        await holdForOwnShutdown();
+        const message = ownShutdownExitMessage('pi CLI', ownSignal, exitCode!);
+        onEvent?.({ type: 'error', message });
+        throw new Error(message);
       }
       if (exitCode !== 0 && exitCode !== null) {
         const detail = stderr.join('').trim().split('\n').slice(-3).join(' | ');

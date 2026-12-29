@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile } from '../core/process-launch.ts';
 import { readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';

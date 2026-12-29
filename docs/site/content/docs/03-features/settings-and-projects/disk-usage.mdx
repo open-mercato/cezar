@@ -38,25 +38,25 @@ Freeing a worktree (reclaiming it) removes only the directory. The task's branch
 | `<repo>/.ai/cezar/worktrees/` | One checkout per task. Usually the largest part by far. | Count limit, age limit, archive, disk guard, `cez worktrees` |
 | `<repo>/.ai/cezar/artifacts/<runId>`, `dispatch/<runId>` | A task's reports and dispatch notes. | Deleted with the task |
 | `<repo>/.ai/cezar/attachments/` | A copy of every file you attached, under its own name. | Never deleted by Cezar |
-| `<repo>/.ai/cezar/runs.json`, `runs/*.ndjson` | The task index and event logs. Small. | Archived tasks are deleted after 90 days; old runs are pruned past the run-count cap |
+| `<repo>/.ai/cezar/runs.json`, `runs/*.ndjson` | The task index and event logs. Small. | Archived tasks are deleted after 90 days; old runs are pruned past the task history limits |
 | `~/.cezar/versions/` | Installed Cezar versions. | Old versions are pruned after an update and on startup |
 
 ## Where to find it
 
-- Settings → Behaviour: the age default and the archived-task lifetime for every project, and the disk guard thresholds.
+- Settings → Behaviour: the age default and the archived-task lifetime for every project, the task history limits, and the disk guard thresholds.
 - Project settings → Worktrees: this project's count limit, age limit and archived-task lifetime, and every worktree on disk with its size, last activity and whether it can be reclaimed.
 
 ## How to use it
 
 1. Open Project settings → Worktrees and check the total size and the **Last activity** column.
 2. Choose **Reclaim now** to free every worktree past the count or age limit, or **Delete** on one row.
-3. Adjust **Reclaim idle worktrees after** (per project, or for every project in Settings → Resources) so the space stays free.
+3. Adjust **Reclaim idle worktrees after** (per project, or for every project in Settings → Behaviour → Resources) so the space stays free.
 
 ## Age retention
 
 A task that is not running gives back its worktree after a number of days without activity. The default is **7 days**. Set `0` to turn it off.
 
-- It covers tasks in **review**, **waiting**, **done**, **failed** and **cancelled**.
+- It covers tasks in **review**, **done**, **failed** and **cancelled**. A task **waiting** on you is never touched.
 - It skips running, queued and parked tasks, pinned tasks, tasks with a scheduled auto-resume or monitoring wake-up, and worktrees a running process uses.
 - Last activity is the newest of the task's own timestamps and its event log.
 - A reclaimed task keeps its diff and commits, read from the kept branch without checking the worktree out again. The Changes tab says the worktree was reclaimed. Opening a pull request restores the worktree first, but only if the branch still exists.
@@ -82,6 +82,12 @@ Deletion runs when Cezar starts and once an hour, and the server log says how ma
 
 To delete them from a terminal, run `cez worktrees prune --archived-older-than 90d`. Add `--dry-run` to list what would be deleted, with the branches that would be kept, and change nothing.
 
+## Task history
+
+Each project keeps a limited number of finished tasks. Past the limit, the oldest are deleted with their logs. Tasks you started and tasks an automation launched have separate limits, so a busy automation never pushes out your own tasks. A task that an automation's task dispatched counts as an automation task.
+
+Both limits default to **300** and apply to every project. Change them in Settings → Behaviour → Task history. Running and waiting tasks do not count, and pinned tasks are never deleted. Archived tasks have their own limit of 500.
+
 ## Disk guard
 
 The disk guard watches free space on the disk that holds the worktrees. It acts when either:
@@ -92,6 +98,16 @@ The disk guard watches free space on the disk that holds the worktrees. It acts 
 It checks when Cezar starts and every 10 minutes. It reclaims the oldest idle worktrees first, across every project Cezar has open, until it is back under the threshold. When that is not enough, the cockpit shows the warning **Disk almost full — N GB in task worktrees**, adds an attention item and sends a notification. The guard never stops a running task. `GET /api/v1/workspace/disk-guard` returns its thresholds and its last check.
 
 Set the thresholds in Settings → Behaviour. Set a threshold to `0` to turn that trigger off.
+
+## Automatic reclaim on low disk
+
+A task, routine run or manager-started task is refused when the disk has less than **1 GB** free (or 2% of a small disk). Before refusing, Cezar runs the same reclaim as the disk guard: it removes the worktrees of finished tasks, oldest first, until **4 GB** above that floor is free. Branches are kept. Running, queued and waiting tasks, pinned tasks and worktrees with uncommitted or unpushed work are never removed. The task's history gets one line, for example **Freed 4.2 GB by removing 12 finished worktrees**. If the disk is still short, the task fails with a message that says what was reclaimed and that nothing more could be freed safely. A pass that fell short is not repeated on the same disk for a minute.
+
+While the guard's minimum-free-space trigger is on, its regular check also keeps that much free, so a task rarely meets the floor. With both free-space thresholds at `0`, that trigger stays off.
+
+A task that failed for low disk in the last 7 days is retried automatically once there is room again, at most twice per task. The count is kept on the task, so a restart does not reset it. The task keeps its branch and waits in the queue like any other task. Its history says, at the refusal, whether it will be retried. A task dispatched by another task is never retried, because its parent already got its failed report.
+
+Turn it off in Settings → Behaviour → Worktrees → **Reclaim automatically when the disk runs low**, next to the disk guard thresholds. The switch applies to every project. With it off, tasks are refused as before and nothing is retried. The disk guard still reclaims at its own thresholds, without the extra 4 GB margin.
 
 ## Task files and old versions
 

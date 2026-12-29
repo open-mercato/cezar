@@ -5,9 +5,10 @@ import type { Hono } from 'hono';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { runArtifactsEventSchema, runArtifactsResponseSchema } from '@open-mercato/cezar-contract';
 import { MAX_ARTIFACT_BYTES } from '../runs/artifacts.ts';
+import { runInRelayScope } from '../relay/scope.ts';
 import { artifactsDir, RunStore } from '../runs/store.ts';
 import type { RunManager } from '../workflows/run.ts';
-import { artifactCsp, artifactPickerOrigins, artifactPickerTag, artifactsBaseUrl, artifactsFrame, openArtifact, sameFileInside } from './artifacts.ts';
+import { artifactCsp, artifactFocusTag, artifactPickerOrigins, artifactPickerTag, artifactsBaseUrl, artifactsFrame, openArtifact, sameFileInside } from './artifacts.ts';
 import { artifactPickerScript } from './preview/picker-script.ts';
 import { apiRequest } from './loopback-request.testkit.ts';
 import { createApp } from './server.ts';
@@ -283,6 +284,20 @@ describe('GET /runs/:id/artifacts[/:name]', () => {
     expect(runArtifactsResponseSchema.parse(await (await get('')).json()).versions).toBeUndefined();
   });
 
+  // `?focus=<id>`: a question card's View scrolls an HTML page to that element (design question-card-asset-link).
+  describe('?focus=<id>', () => {
+    it('appends the focus script to HTML only, with the id as data, and refuses anything but an id', async () => {
+      const page = '<!doctype html><section id="variant-b">B</section>';
+      writeFileSync(join(dir, 'layouts.html'), page);
+      writeFileSync(join(dir, 'notes.md'), '# n\n');
+      const body = await (await get('/layouts.html?focus=variant-b')).text();
+      expect(body).toBe(page + artifactFocusTag('variant-b'));
+      expect(body).toContain('var id="variant-b"');
+      expect(await (await get('/notes.md?focus=variant-b')).text()).toBe('# n\n');
+      expect((await get(`/layouts.html?focus=${encodeURIComponent('"><script>')}`)).status).toBe(400);
+    });
+  });
+
   // `?picker=1`: the Assets view's element picker, appended to HTML only, headers untouched.
   describe('?picker=1', () => {
     const HEADERS = ['content-type', 'content-security-policy', 'x-content-type-options', 'referrer-policy', 'cross-origin-resource-policy', 'cache-control', 'content-disposition'];
@@ -327,6 +342,25 @@ describe('GET /runs/:id/artifacts[/:name]', () => {
     it('400s any other picker value', async () => {
       writeFileSync(join(dir, 'report.html'), '<p>hi</p>');
       expect((await get('/report.html?picker=true')).status).toBe(400);
+    });
+
+    it.each(['/report.html', '/pages/a.html'])('400s a parent that is not a loopback origin (%s)', async (path) => {
+      writeFileSync(join(dir, 'report.html'), '<p>hi</p>');
+      mkdirSync(join(dir, 'pages'));
+      writeFileSync(join(dir, 'pages/a.html'), '<p>a</p>');
+      expect((await get(`${path}?picker=1&parent=${encodeURIComponent('https://evil.test')}`)).status).toBe(400);
+    });
+
+    it.each(['/report.html', '/pages/a.html'])('binds a relayed picker to the parent the phone names (%s)', async (path) => {
+      writeFileSync(join(dir, 'report.html'), '<p>hi</p>');
+      mkdirSync(join(dir, 'pages'));
+      writeFileSync(join(dir, 'pages/a.html'), '<p>a</p>');
+      const url = `http://relay.invalid/api/v1/runs/${runId}/artifacts${path}?picker=1&parent=${encodeURIComponent('http://127.0.0.1:51234')}`;
+      const res = await runInRelayScope({ deviceId: 'fixture-phone' }, () => app.request(url, { headers: { host: 'relay.invalid' } }));
+      expect(res.status).toBe(200);
+      const body = await res.text();
+      expect(body).toContain('"parentOrigins":["http://127.0.0.1:51234"]');
+      expect(body).not.toContain('relay.invalid');
     });
   });
 
@@ -428,5 +462,17 @@ describe('the artifact picker script', () => {
     ]);
     expect(artifactPickerOrigins('not a url')).toBeUndefined();
     expect(artifactPickerOrigins('file:///tmp/a.html')).toBeUndefined();
+  });
+
+  it('talks to the phone page a relayed request names, and only to a loopback one', () => {
+    const relayed = 'http://relay.invalid/api/v1/runs/r/artifacts/a.html?picker=1';
+    expect(artifactPickerOrigins(relayed, 'http://127.0.0.1:51234')).toEqual(['http://127.0.0.1:51234']);
+    expect(artifactPickerOrigins(relayed)).toBeUndefined();
+    expect(artifactPickerOrigins(relayed, 'https://example.test')).toBeUndefined();
+    // Outside the relay the request's own authority wins; a named parent is ignored.
+    expect(artifactPickerOrigins('http://127.0.0.1:4321/api/v1/runs/r/artifacts/a.html', 'http://127.0.0.1:9')).toEqual([
+      'http://127.0.0.1:4321',
+      'https://127.0.0.1:4321',
+    ]);
   });
 });

@@ -3,7 +3,7 @@ import { CheckIcon, ChevronRightIcon, MessageCircleQuestionIcon, PauseIcon, Squa
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 
-import { ApiError, putWorkspaceUiState } from '@/api/client'
+import { ApiError, putWorkspaceUiState, updateTaskReviewReceipt } from '@/api/client'
 import { managerKeys, refreshManagerChat, useManagers } from '@/api/managers'
 import { useHealth, useProjects, workspaceQueryKeys } from '@/api/queries'
 import {
@@ -32,6 +32,7 @@ import { LoadingState } from '@/components/loading-state'
 import { Segmented } from '@/components/segmented'
 import { Button } from '@/components/ui/button'
 import { shortAge } from '@/lib/format'
+import { inlineReferenceText } from '@/lib/managers'
 import { useNow } from '@/lib/use-now'
 import { cn } from '@/lib/utils'
 import { useLinger, type LeaveMode } from '@/routes/manager/approvals-linger'
@@ -42,15 +43,22 @@ import { useActivityConfirm } from '@/routes/manager/manager-activity'
 import { ManagerAskText, ManagerProjectsContext, ManagerReferenceText } from '@/routes/manager/manager-reference'
 import { taskPath } from '@/routes/manager/manager-session-card'
 import { AskForm } from '@/routes/task-thread/ask-card'
+import { updateManagerReviewReceipt } from '@/api/managers'
+import { reviewReceiptError } from '@/api/review-receipts'
 
-import { DismissingNote, StaleNote } from './question-states'
+import { DismissingNote, QuestionDetails, StaleNote } from './question-states'
 import {
   parseQuestionKey,
+  questionSummary,
   QUESTIONS_OLDER_DEFAULT_DAYS,
+  splitQuestionText,
+  type ForYouActionContext,
   type ManagerAsk,
   type ManagerListResponse,
   type ManagerSummary,
   type QuestionClosed,
+  type QuestionPreview,
+  REVIEW_CHAT_REQUIRED,
   type QuestionItem,
   type QuestionSource,
   type WorkspaceUiState,
@@ -155,6 +163,7 @@ const REASON_LABEL: Record<QuestionClosed['reason'], string> = {
   retracted: 'Withdrawn',
   expired: 'Expired',
   ended: 'Task ended',
+  'pr-ended': 'Pull request ended',
 }
 
 /** The Closed row's pill, as text (reasons are never colour alone, design § E). */
@@ -459,6 +468,8 @@ interface AnswerHandlers {
   done: (item: QuestionItem, text: string, settled: QuestionItem) => void
   /** `closedMeanwhile`: the server says it closed first (409), so the card finishes with `message`. */
   failed: (item: QuestionItem, message: string, closedMeanwhile: boolean) => void
+  /** For you's publish sheet: the answer is logged in its history (spec 2026-12-18-for-you-history). */
+  forYou?: ForYouActionContext
 }
 
 interface CardProps {
@@ -509,7 +520,15 @@ function QuestionCard({ item, state, now, managerById, onDismiss, onUndo, answer
   const queryClient = useQueryClient()
   const [isPending, setPending] = useState(false)
   const [error, setError] = useState<string>()
-  const card = useMemo(() => ({ id: item.key, questions: item.questions }), [item.key, item.questions])
+  const card = useMemo(() => ({
+    id: item.key,
+    questions: item.questions,
+    ...(item.preview ? { preview: item.preview } : {}),
+    ...(item.prEnded ? { prEnded: item.prEnded } : {}),
+    assets: item.assets,
+    about: item.about,
+    askedAt: item.askedAt,
+  }), [item.key, item.questions, item.preview, item.prEnded, item.assets, item.about, item.askedAt])
   const key = parseQuestionKey(item.key)
   const root = useRef<HTMLDivElement>(null)
   // Focus was inside when the chips or the Undo it sat on unmounted: hand it to what replaced them.
@@ -546,7 +565,7 @@ function QuestionCard({ item, state, now, managerById, onDismiss, onUndo, answer
     sentFrom.current = from
     answer.start(item, text)
     try {
-      answer.done(item, text, await answerQuestion(item.key, text, inactive ? { reactivate: true } : undefined))
+      answer.done(item, text, await answerQuestion(item.key, text, inactive || answer.forYou ? { ...(inactive ? { reactivate: true } : {}), ...(answer.forYou ? { forYou: answer.forYou } : {}) } : undefined))
       return undefined
     } catch (failure) {
       const gone = failure instanceof ApiError && failure.status === 409
@@ -563,6 +582,28 @@ function QuestionCard({ item, state, now, managerById, onDismiss, onUndo, answer
   }
   const linked = item.linked
   const linkedManager = linked?.source.kind === 'manager' ? linked.source : undefined
+  const reviewChat = item.source.kind === 'manager' ? item : linkedManager && linked ? linked : undefined
+  const reviewSubmit = key?.kind === 'task' || key?.kind === 'manager'
+    ? async (text: string, preview: QuestionPreview) => {
+      try {
+        if (key.kind === 'task') {
+          await updateTaskReviewReceipt(key.runId, key.requestId, { operation: 'submit', answer: text, preview }, key.projectId)
+        } else {
+          await updateManagerReviewReceipt(queryClient, key.managerId, key.messageId, {
+            operation: 'submit', answer: text, preview,
+          })
+        }
+        void queryClient.invalidateQueries({ queryKey: questionKeys.all })
+        return undefined
+      } catch (failure) {
+        return reviewReceiptError(failure)
+      }
+    }
+    : undefined
+  const reviewRefusal = reviewSubmit ? undefined : reviewChat ? (
+    <>Publish this review from its card in <Link to={questionContextHref(reviewChat)} className="underline underline-offset-2">manager chat</Link>.</>
+  ) : REVIEW_CHAT_REQUIRED
+
   const finished = state.kind === 'finished' ? state.row : undefined
   const fading = state.kind === 'finished' && state.fading
   return (
@@ -624,7 +665,7 @@ function QuestionCard({ item, state, now, managerById, onDismiss, onUndo, answer
       <div>
         <QuestionText item={item} managerById={managerById} ask={card}>
           {state.kind === 'open' ? (
-            <AskForm ask={card} ownerId="questions" delivery={{ mode: 'live', isPending, ...(error ? { error } : {}), send }} asker="Your decision" composerBelow={false} framed={false} />
+            <AskForm ask={card} askingTask={item.source.kind === 'task' ? `${item.source.projectId}/${item.source.runId}` : undefined} ownerId="questions" delivery={{ mode: 'live', isPending, ...(error ? { error } : {}), send }} asker="Your decision" composerBelow={false} framed={false} reviewSubmit={reviewSubmit} reviewPublishRefusal={reviewRefusal} questionKey={item.key} inboxKeys={item.linked ? [item.key, item.linked.key] : [item.key]} rereviewAskId={item.cardId ?? item.key} />
           ) : (
             <LockedQuestion item={item}>
               {state.kind === 'dismissing' ? (
@@ -648,17 +689,66 @@ function QuestionCard({ item, state, now, managerById, onDismiss, onUndo, answer
   )
 }
 
+/**
+ * One question's live card outside the Questions page (For you's publish sheet, spec
+ * 2026-12-18-for-you-next-up): the same chips, review draft, item selection and publish path, so a
+ * review is never posted from anywhere that shows less.
+ */
+export function SingleQuestionCard({ item, onAnswered, onDismissed, forYou }: {
+  item: QuestionItem
+  onAnswered: (text: string) => void
+  onDismissed: () => void
+  forYou?: ForYouActionContext
+}) {
+  const queryClient = useQueryClient()
+  const health = useHealth()
+  const managers = useManagers(health.data?.capabilities.managers === true)
+  const managerById = useCallback((id: string) => managers.data?.managers.find((manager) => manager.id === id), [managers.data])
+  const answer = useMemo<AnswerHandlers>(() => ({
+    start: (asked) => { markAnswering(asked.key, true) },
+    done: (asked, text, settled) => {
+      settleQuestion(queryClient, settled)
+      markAnswering(asked.key, false)
+      void queryClient.invalidateQueries({ queryKey: managerKeys.list })
+      if (asked.source.kind === 'manager') void refreshManagerChat(queryClient, asked.source.managerId)
+      onAnswered(text)
+    },
+    failed: (asked) => {
+      markAnswering(asked.key, false)
+      void queryClient.invalidateQueries({ queryKey: managerKeys.list })
+    },
+    ...(forYou ? { forYou } : {}),
+  }), [queryClient, onAnswered, forYou])
+  const dismiss = useCallback((asked: QuestionItem) => {
+    scheduleDismiss(queryClient, asked.key, firstHeader(asked))
+    dropManagerQuestion(queryClient, asked)
+    onDismissed()
+  }, [queryClient, onDismissed])
+  return (
+    <QuestionCard item={item} state={{ kind: 'open' }} now={Date.now()} managerById={managerById}
+      cardState={() => ({ kind: 'open' })} onDismiss={dismiss} onUndo={() => {}} answer={answer} />
+  )
+}
+
 /** The asked words, read-only: the chips are gone once the card is answered, dismissed or closed. */
 function LockedQuestion({ item, children }: { item: QuestionItem; children: ReactNode }) {
   const origin = item.source.kind === 'manager' ? { id: item.source.managerId, name: item.source.name } : undefined
   return (
     <div className="flex flex-col gap-2">
-      {item.questions.map((question, index) => (
-        <p key={index} className="break-words text-sm text-muted-foreground">
-          <span className="font-medium text-foreground">{question.header}</span>{' '}
-          {origin ? <ManagerReferenceText text={question.question} origin={origin} /> : question.question}
-        </p>
-      ))}
+      {item.questions.map((question, index) => {
+        const words = (text: string) => <ManagerReferenceText text={text} origin={origin} />
+        const { main, details } = splitQuestionText(question.question)
+        return (
+          <div key={index} data-slot="question-locked-text" className="flex flex-col gap-1">
+            {/* The asked words keep their line breaks; their `---` background stays folded (#2477). */}
+            <p className="break-words whitespace-pre-wrap text-sm text-muted-foreground">
+              <span className="font-medium text-foreground">{inlineReferenceText(question.header)}</span>{' '}
+              {words(main)}
+            </p>
+            {details !== undefined ? <QuestionDetails>{words(details)}</QuestionDetails> : null}
+          </div>
+        )
+      })}
       {children}
     </div>
   )
@@ -675,7 +765,7 @@ function QuestionOutcome({ item, row, managerById }: { item: QuestionItem; row: 
       <div tabIndex={-1} data-slot="question-outcome" data-outcome={outcome.kind} className={base}>
         <span className="flex min-w-0 items-baseline gap-1.5">
           <span className="min-w-0 flex-1 break-words text-foreground" title={outcome.text}>
-            <span className="font-medium">Answered:</span> {answerShown(item, outcome.text)}
+            <span className="font-medium">Answered:</span> <ManagerReferenceText text={answerShown(item, outcome.text)} />
           </span>
           {delivered ? <CheckIcon role="img" aria-label="Delivered" data-slot="question-delivered" className="size-3.5 shrink-0 self-center text-success" /> : null}
         </span>
@@ -690,7 +780,7 @@ function QuestionOutcome({ item, row, managerById }: { item: QuestionItem; row: 
   return (
     <div tabIndex={-1} data-slot="question-outcome" data-outcome="closed" data-reason={closed?.reason} className={cn(base, 'border-dashed')}>
       <span data-slot="question-outcome-reason" className="font-medium text-soft-foreground">{label}</span>
-      {closed?.reason === 'answered' && closed.answer ? <span className="break-words text-foreground" title={closed.answer}>{answerShown(item, closed.answer)}</span> : null}
+      {closed?.reason === 'answered' && closed.answer ? <span className="break-words text-foreground" title={closed.answer}><ManagerReferenceText text={answerShown(item, closed.answer)} /></span> : null}
       {detail ? <span className="break-words">{detail}</span> : null}
     </div>
   )
@@ -714,7 +804,8 @@ function QuestionText({ item, managerById, ask, children }: {
 }) {
   const manager = item.source.kind === 'manager' ? managerById(item.source.managerId) : undefined
   const projects = useManagerProjects(manager)
-  if (item.source.kind !== 'manager') return children
+  // A task's card paints its markers too, against every registered project.
+  if (item.source.kind !== 'manager') return <ManagerAskText ask={ask}>{children}</ManagerAskText>
   return (
     <ManagerProjectsContext.Provider value={projects}>
       <ManagerAskText ask={ask} origin={{ id: item.source.managerId, name: manager?.name ?? item.source.name }}>{children}</ManagerAskText>
@@ -731,7 +822,7 @@ function ClosedRow({ item, now, managerById }: { item: QuestionItem; now: number
   const label = closedLabel(closed, (id) => managerById(id)?.name)
   const task = source.kind === 'task' ? source : item.sourceTasks?.[0]
   const origin = source.kind === 'manager' ? { id: source.managerId, name: manager?.name ?? source.name } : undefined
-  const words = (text: string) => (origin ? <ManagerReferenceText text={text} origin={origin} /> : text)
+  const words = (text: string) => <ManagerReferenceText text={text} origin={origin} />
   return (
     <ManagerProjectsContext.Provider value={projects}>
       <li data-slot="question-closed" data-reason={closed.reason} className="flex flex-col gap-1 rounded-lg border border-border bg-card px-3 py-2 text-label text-muted-foreground">
@@ -741,7 +832,7 @@ function ClosedRow({ item, now, managerById }: { item: QuestionItem; now: number
           <span className="font-medium text-foreground">{source.kind === 'manager' ? source.name : source.title}</span>
         </span>
         {item.questions.map((question, index) => (
-          <span key={index} className="break-words"><span className="font-medium">{question.header}</span> <s>{words(question.question)}</s></span>
+          <span key={index} className="break-words"><span className="font-medium">{inlineReferenceText(question.header)}</span> <s>{words(questionSummary(question.question))}</s></span>
         ))}
         {closed.answer && closed.reason === 'answered' ? <span className="break-words text-foreground">{words(closed.answer)}</span> : null}
         {closed.detail ? <span className="break-words">{closed.detail}</span> : null}

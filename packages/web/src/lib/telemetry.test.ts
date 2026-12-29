@@ -10,6 +10,8 @@ import {
   isExtensionError,
   isForeignError,
   isForeignRejection,
+  isSupersededQueryAbort,
+  isUnreachableToast,
   isCanonicalRoute,
   routeShape,
   scrubToastMessage,
@@ -60,6 +62,33 @@ describe('isBenignError', () => {
     expect(isBenignError('ResizeObserver loop limit exceeded')).toBe(true)
     expect(isBenignError('Importing a module script failed.')).toBe(false)
     expect(isBenignError("TypeError: undefined is not an object (evaluating 'a.b')")).toBe(false)
+  })
+})
+
+describe('isForeignError, WebKit and inline-script signatures', () => {
+  const plain = document.createElement('html')
+  const withStack = (name: string, message: string, stack: string) =>
+    Object.assign(new Error(message), { name, stack })
+
+  it('drops WebKit losing a DOM node, by its native top frame (598e7390, 44b19e24)', () => {
+    const error = withStack('NotFoundError', 'The object can not be found here.',
+      'insertBefore@[native code]\nnl@/assets/react-runtime-X.js:8:93995')
+    expect(isForeignError({ message: error.message, error }, plain)).toBe(true)
+  })
+
+  it('keeps the same message when it did not come from a native DOM call', () => {
+    const error = withStack('NotFoundError', 'The object can not be found here.',
+      'doThing@/assets/index-X.js:1:2')
+    expect(isForeignError({ message: error.message, error }, plain)).toBe(false)
+  })
+
+  it('drops a stack that lives entirely in the HTML document, keeps one touching the bundle (604fe9c6, c5d4be31)', () => {
+    const inline = withStack('RangeError', 'Maximum call stack size exceeded.',
+      'Ck@/p/x/:235:401\nAk@/p/x/:235:70\nCk@/p/x/:235:427')
+    expect(isForeignError({ message: inline.message, error: inline }, plain)).toBe(true)
+    const own = withStack('RangeError', 'Maximum call stack size exceeded.',
+      'Ck@/assets/git-tab-loading-X.js:1:401\nAk@/p/x/:235:70')
+    expect(isForeignError({ message: own.message, error: own }, plain)).toBe(false)
   })
 })
 
@@ -136,6 +165,24 @@ describe('isForeignRejection', () => {
     } finally {
       Object.defineProperty(window, 'fetch', { configurable: true, writable: true, value: native })
     }
+  })
+})
+
+describe('superseded query aborts and unreachable toasts', () => {
+  const frames = ['    at Object.onCancel (/assets/queries-x.js:1:1)', '    at zu.refetchQueries (/assets/index-x.js:2:3)']
+  it('drops an AbortError raised by a TanStack cancel, even on the native fetch', () => {
+    const abort = withStack(new DOMException('signal is aborted without reason', 'AbortError') as unknown as Error, frames)
+    expect(isSupersededQueryAbort(abort)).toBe(true)
+    expect(isForeignRejection(abort, () => false)).toBe(true)
+  })
+  it('still reports an AbortError nothing in the query layer raised', () => {
+    const abort = withStack(new Error('signal is aborted without reason'), ['    at app.js:1:1'])
+    abort.name = 'AbortError'
+    expect(isForeignRejection(abort, () => false)).toBe(false)
+  })
+  it('treats the unreachable-server toast as non-reportable', () => {
+    expect(isUnreachableToast('cannot reach the cezar server (/api/v1/p/x/runs/y/cancel)')).toBe(true)
+    expect(isUnreachableToast('session closed')).toBe(false)
   })
 })
 

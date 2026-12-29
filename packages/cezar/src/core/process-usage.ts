@@ -14,7 +14,7 @@
  *    `ps` output (scripts/test-process-usage.mjs).
  */
 
-import { execFile } from 'node:child_process';
+import { execFile } from './process-launch.ts';
 import type { DashboardTelemetrySample } from '@open-mercato/cezar-contract';
 
 /** One aggregated sample for a run's process tree. */

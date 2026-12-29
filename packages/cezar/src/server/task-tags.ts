@@ -14,7 +14,6 @@ import {
   mergeWriteTaskTags,
   resolveTagRefs,
   TaskTagError,
-  TaskTagWriteError,
   toWireTaskTag,
   updateTaskTag,
   type StoredTaskTag,
@@ -30,10 +29,10 @@ export interface TaskTagRouteDeps {
 }
 
 /** Map a registry refusal or a failed write to the route's `{ error }` answer. */
-export function taskTagError(c: Context, error: unknown) {
-  if (error instanceof TaskTagError) return c.json({ error: error.message }, error.status);
-  if (error instanceof TaskTagWriteError) return c.json({ error: error.message }, 500);
-  return c.json({ error: error instanceof Error ? error.message : String(error) }, 500);
+export function taskTagError(c: Context, error: unknown, publish: (text: string) => string = (text) => text) {
+  const message = publish(error instanceof Error ? error.message : String(error));
+  if (error instanceof TaskTagError) return c.json({ error: message }, error.status);
+  return c.json({ error: message }, 500);
 }
 
 async function rootIndex(deps: TaskTagRouteDeps) {

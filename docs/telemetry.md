@@ -108,13 +108,18 @@ directory, temp directory and registered project roots replaced by `~`, `<repo>`
 plus technical context: build, uptime, memory, route shape, browser engine, enabled feature flags.
 Every red error toast the cockpit shows is reported the same way — except an expected outcome the
 toast already tells you how to resolve (a file over the attachment limit, git refusing a pull or
-push, an agent CLI that is not installed), which is shown and not reported — with the method, status and
+push, an agent CLI that is not installed, the cockpit losing its connection to the cezar server), which is shown and not reported — with the method, status and
 route shape of the API call that failed just before it (e.g. `POST
 /api/v1/p/:param/runs/:param/messages`, 409). The toast's text is masked first: quoted values,
 emails, URLs, slash-bearing names (paths, branches, `owner/repo`), your project names and
 anything after a `: ` become placeholders. For a provider or agent-account call the report also
 names the agent (`claude`, `codex`, …). When the call got no answer at all, the report names the
 browser's own transport error (e.g. `TypeError: Load failed`), masked the same way.
+
+Some uncaught browser errors are not cezar's and are not reported: errors from browser extensions
+and from inline scripts, a request the cockpit itself cancelled because a newer one replaced it
+(`AbortError`), and the DOM errors a page translator or WebKit's reader causes (`NotFoundError`
+from a node React lost).
 
 Every error an agent shows in a task's thread is reported the same way, as an `AgentError` named
 by the agent (`opencode: OpenCode 1.18.0 or newer is required to use the free tier`), with whether
@@ -140,7 +145,7 @@ itself. So a running cockpit keeps a small marker, `~/.cezar/telemetry/live/<pid
 host part is a hash of a local machine id, never sent in telemetry, so containers or hosts sharing
 a home stay apart), with its
 version, start time, memory and number of running tasks. The marker is refreshed every minute and
-deleted on every exit Node sees, a closed terminal included. When the next cockpit starts and
+deleted on every exit Node sees, a closed terminal included, and the moment a stop signal arrives (a slow shutdown the terminal or supervisor SIGKILLs is a stop, not a crash). When the next cockpit starts and
 finds a marker whose process is gone, it reports an `UncleanShutdown` (code `unclean_shutdown`)
 under the dead build's own version, carrying those numbers. When the desktop app's
 `~/.cezar/logs/cockpit.log` exists, the report also carries the time of that process's last output

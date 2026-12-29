@@ -5,6 +5,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import type { AgentProfile, LoginMethod, LoginSession, ProviderId, ReconnectResumed } from '@open-mercato/cezar-api-client'
 
 import { sendLoginSessionInput } from '@/api/client'
+import { resumedCount } from '@/api/agent-login'
 import { useAgentProfiles, writeLoginSession } from '@/api/queries'
 import { useAddAccount } from '@/components/add-account/add-account-host'
 import { Button } from '@/components/ui/button'
@@ -22,7 +23,7 @@ import { toast } from '@/components/ui/toaster'
 import { writeClipboard } from '@/lib/clipboard'
 import { cn } from '@/lib/utils'
 
-import { agentName, failureCopy, fallbackCommand, KEY_CAPABLE, TERMINAL_ONLY, urlHost } from './copy'
+import { agentName, codeMethod, failureCopy, fallbackCommand, KEY_CAPABLE, TERMINAL_ONLY, urlHost } from './copy'
 import { RunnerMark } from './runner-mark'
 import { useReconnectSurface } from './surface'
 import { useReconnect } from './use-reconnect'
@@ -44,13 +45,36 @@ export interface ReconnectCardProps {
   compact?: boolean
   /** Already inside a sheet or dialog: never opens its own. */
   inSheet?: boolean
+  /** When the failure this card shows happened: a reconnect after it settles the card. */
+  since?: string | undefined
   /** "Also waiting on Work: 2 tasks · 1 manager" under the actions. */
   blocked?: ReactNode
   className?: string
 }
 
-export function ReconnectCard({ provider, profileId, place, compact = false, inSheet = false, blocked, className }: ReconnectCardProps) {
-  const { session, news, profiles, profile, account, who, remote, narrow, view, startError, start, recheck, reconnect: begin, checkAgain, stop } = useReconnect(provider, profileId)
+function ApiKeyReconnect({ profile, who, className, switchMenu, blocked }: {
+  profile: AgentProfile
+  who: string
+  className: string | undefined
+  switchMenu: ReactNode
+  blocked: ReactNode
+}) {
+  const addAccount = useAddAccount()
+  return (
+    <div data-slot="reconnect-card" data-state="expired" data-provider={profile.provider} className={cn(CARD, className)}>
+      <div className={TITLE}><RunnerMark provider={profile.provider} small /> {who} needs an API key</div>
+      <p className={SUB}>Connect a valid key to use this account again.</p>
+      <div className={ACTIONS}>
+        {addAccount ? <Button type="button" variant="contrast" size="sm" onClick={() => addAccount.open({ editApiKey: profile })}>Paste a new key</Button> : null}
+        {switchMenu}
+      </div>
+      {blocked}
+    </div>
+  )
+}
+
+export function ReconnectCard({ provider, profileId, place, compact = false, inSheet = false, since, blocked, className }: ReconnectCardProps) {
+  const { session, news, profiles, profile, account, who, remote, narrow, view, startError, start, recheck, reconnect: begin, checkAgain, stop } = useReconnect(provider, profileId, since)
   const surface = useReconnectSurface()
   const [more, setMore] = useState(false)
   // Only the card that started the sign-in opens its sheet: two cards for one account must not stack two.
@@ -80,6 +104,10 @@ export function ReconnectCard({ provider, profileId, place, compact = false, inS
     />
   ) : null
 
+  if (profile?.apiKey && view !== 'success') {
+    return <ApiKeyReconnect profile={profile} who={who} className={className} switchMenu={switchMenu} blocked={blocked} />
+  }
+
   if (view === 'signing' && session) {
     const body = (
       <SigningBody session={session} who={who} remote={remote} compact={compact || narrow} />
@@ -91,6 +119,7 @@ export function ReconnectCard({ provider, profileId, place, compact = false, inS
         stacked={narrow && !inSheet}
         onCheck={checkAgain}
         onRestart={() => reconnect()}
+        onUseCode={() => reconnect(codeMethod(provider))}
         onCancel={stop}
         checking={recheck.isPending}
       />
@@ -145,7 +174,7 @@ export function ReconnectCard({ provider, profileId, place, compact = false, inS
           <CheckIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-success-strong" />
           <div className="min-w-0 flex-1">
             <div className={TITLE}>{who} is signed in again</div>
-            {place === 'task' && surface?.parked === null ? (
+            {resumed && resumedCount(resumed) === 0 ? null : place === 'task' && surface?.parked === null ? (
               <div className={SUB}>Continue the task to pick up where it stopped.</div>
             ) : (
               <div className={cn(SUB, 'flex items-center gap-1.5')}>
@@ -161,7 +190,7 @@ export function ReconnectCard({ provider, profileId, place, compact = false, inS
   }
 
   if (view === 'failed') {
-    const reason = startError?.message ?? failureCopy(session?.reason, session?.method, provider, account)
+    const reason = startError?.message ?? failureCopy(session?.reason, session?.method, provider, account, session?.detail)
     return (
       <div data-slot="reconnect-card" data-state="failed" data-provider={provider} role="alert" className={cn(CARD, className)}>
         <div className="flex items-start gap-2.5">
@@ -232,11 +261,13 @@ const PILL = 'inline-flex h-[18px] items-center rounded-full border px-1.5 text-
 
 /** The quiet line every other blocked surface shows once the account is back, or, for an older
  *  occurrence of a still-signed-out account, where the live card is (design: one card per account). */
-export function ReconnectedLine({ provider, profileId, at, signedOutHere = false }: {
+export function ReconnectedLine({ provider, profileId, at, signedOutHere = false, resumed = true }: {
   provider?: ProviderId
   profileId?: string
   at?: string | undefined
   signedOutHere?: boolean
+  /** False when the thread had moved past the failed turn, so nothing replayed. */
+  resumed?: boolean
 }) {
   const label = useAccountLabel(provider, profileId ?? 'default')
   const who = provider ? ` ${agentName(provider)} · ${label}` : ''
@@ -247,7 +278,7 @@ export function ReconnectedLine({ provider, profileId, at, signedOutHere = false
       {signedOutHere ? (
         <><span aria-hidden="true">·</span>{who.trim()} was signed out here</>
       ) : (
-        <><CheckIcon aria-hidden="true" className="size-3.5 text-success-strong" />Reconnected{who} · resumed{clock ? <> at <time dateTime={at}>{clock}</time></> : null}</>
+        <><CheckIcon aria-hidden="true" className="size-3.5 text-success-strong" />Reconnected{who}{resumed ? ' · resumed' : ''}{clock ? <> at <time dateTime={at}>{clock}</time></> : null}</>
       )}
     </p>
   )
@@ -359,13 +390,15 @@ export function SigningBody({ session, who, remote, compact, stepsLabel = 'resum
   return <p className={SUB}>Signing in to {who}…</p>
 }
 
-export function SigningActions({ session, remote, stacked, checking, onCheck, onRestart, onCancel }: {
+export function SigningActions({ session, remote, stacked, checking, onCheck, onRestart, onUseCode, onCancel }: {
   session: LoginSession
   remote: boolean
   stacked: boolean
   checking: boolean
   onCheck: () => void
   onRestart: () => void
+  /** Desktop's browser sign-in: restart it as the code flow a phone gets. */
+  onUseCode?: (() => void) | undefined
   onCancel: () => void
 }) {
   const host = urlHost(session.url)
@@ -395,6 +428,9 @@ export function SigningActions({ session, remote, stacked, checking, onCheck, on
   return (
     <>
       {primary}
+      {session.method === 'browser' && onUseCode && codeMethod(session.provider) ? (
+        <Button type="button" variant="ghost" size={size} data-action="reconnect-use-code" onClick={onUseCode}>Sign in with a code instead</Button>
+      ) : null}
       <Button type="button" variant="ghost" size={size} data-action="reconnect-cancel" onClick={onCancel}>Cancel</Button>
     </>
   )

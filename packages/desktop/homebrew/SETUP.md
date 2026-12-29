@@ -18,15 +18,16 @@ rolling `desktop-latest` release, whose files change under a fixed `sha256`.
 2. Push `Casks/cezar.rb` and `README.md` from this folder to its `main`, unchanged.
 3. Give the release GitHub App access to the tap. The app is the one `release.yml`,
    `release-cut.yml` and `backport.yml` mint their token from (`vars.RELEASE_APP_CLIENT_ID`,
-   `secrets.RELEASE_APP_PRIVATE_KEY`): today that is **open-mercato-assistant**. An org owner
+   `secrets.RELEASE_APP_PRIVATE_KEY`; here the key comes from `op://cezar-release/release-app/private-key`,
+   `docs/desktop-release.md`): today that is **open-mercato-assistant**. An org owner
    opens Org settings → GitHub Apps → the release app → Configure → Repository access and adds
    `open-mercato/homebrew-tap`. The app already has **Contents: Read and write**, which releases
-   and backports need, so no permission change is required. No new secret either.
+   and backports need, so no permission change is required.
 
 ## What each release does
 
-The `homebrew-tap` job in `.github/workflows/desktop-release.yml` runs after **Publish release**,
-on real, release-signed releases only (never `dry_run`, never an `allow_untrusted` prerelease). It downloads the two `cezar-macos-*.dmg.sha256` assets,
+`.github/workflows/desktop-homebrew.yml` runs when `scripts/desktop-sign-release.mjs` publishes the
+release, once the `desktop-release` environment is approved, on real, release-signed releases only (never `dry_run`, never an `allow_untrusted` prerelease, never a `skip_untrusted_platforms` release that left macOS out). It downloads the two `cezar-macos-*.dmg.sha256` assets,
 runs `packages/desktop/scripts/bump-homebrew-cask.mjs` on the tap's `Casks/cezar.rb` and pushes a
 `cezar <version>` commit to the tap's `main` with a release-app token scoped to the tap alone
 (`owner: open-mercato`, `repositories: homebrew-tap`, `permission-contents: write`). A re-run is a

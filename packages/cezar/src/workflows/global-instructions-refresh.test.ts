@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentEvent, AgentRunResult, AgentRunSpec, RunnerId } from '../core/agent-runner.ts';
+import { GoalsStore } from '../managers/goals-store.ts';
 import { RunStore } from '../runs/store.ts';
 import { mergeWriteWorkspaceConfig } from '../workspace/config.ts';
 import { WorkspaceSemaphore } from '../workspace/semaphore.ts';
@@ -176,6 +177,44 @@ describe('a task session after the global instructions change', { timeout: 20_00
     vi.unstubAllEnvs();
   });
 
+  it('includes only the launch goal rules once in the task brief and respects archive and reopen', async () => {
+    const goals = new GoalsStore(() => {});
+    const at = '2026-12-01T10:00:00Z';
+    const owner = 'm1';
+    const goal = goals.create(owner, { title: 'Map tests' }, at);
+    const sibling = goals.create(owner, { title: 'Chart tests' }, at);
+    goals.setMemory(owner, goal.id, 'markers', { text: 'Use orange markers', why: 'Fixture reason', kind: 'decision', source: 'user' }, at);
+    goals.setMemory(owner, sibling.id, 'chart', { text: 'Show revenue on charts', kind: 'decision', source: 'user' }, at);
+
+    const one = { ...workflow, steps: [workflow.steps[0]!] };
+    const launch = async (goalId?: string) => {
+      const count = sessions.length;
+      const startedByManager = { id: owner, name: 'Documentation', ...(goalId ? { goal: { id: goalId, createdAt: at } } : {}) };
+      const { id } = manager.startRun(one, { task: 'Update the examples', worktree: false, startedByManager });
+      await vi.waitFor(() => expect(sessions).toHaveLength(count + 1), wait);
+      const { spec, settle } = sessions.at(-1)!;
+      settle();
+      await vi.waitFor(() => expect(manager.isActive(id)).toBe(false), wait);
+      expect(store.getRun(id)?.task).toBe('Update the examples');
+      expect(spec.userPrompt).not.toContain('Fixture reason');
+      expect(spec.userPrompt).not.toContain('Show revenue on charts');
+      return spec.userPrompt;
+    };
+    const active = await launch(goal.id);
+    expect(active.match(/Use orange markers/g) ?? []).toHaveLength(1);
+    expect(active).toContain('Goal memory:\n- Use orange markers [decision: markers]');
+    expect(await launch()).not.toContain('Goal memory');
+    goals.setLifecycle(owner, goal.id, 'done', at);
+    expect(await launch(goal.id)).not.toContain('Goal memory');
+    goals.setLifecycle(owner, goal.id, 'active', at);
+    expect(await launch(goal.id)).toContain('Use orange markers');
+    goals.remove(owner, goal.id);
+    const replacement = goals.create(owner, { title: goal.title }, '2026-12-02T10:00:00Z');
+    expect(replacement.id).toBe(goal.id);
+    goals.setMemory(owner, replacement.id, 'fresh', { text: 'Use triangle markers', kind: 'preference', source: 'user' }, at);
+    expect(await launch(goal.id)).not.toContain('Goal memory');
+  });
+
   const expectCurrent = (spec: AgentRunSpec | undefined) => {
     expect(spec?.systemPrompt).not.toContain(OLD);
     expect(spec?.systemPrompt?.split(NEW)).toHaveLength(2);
@@ -282,5 +321,59 @@ describe('a task session after the global instructions change', { timeout: 20_00
     expect(sessions[1]!.spec.systemPrompt).not.toContain(OLD);
     expect(sessions[1]!.spec.systemPrompt).not.toContain(GLOBAL_INSTRUCTIONS_HEADING);
     expect(store.getRun(id)?.systemPrompt).toBeUndefined();
+  });
+
+  it('a dispatched child gets the global rules at the very top of its system prompt, ahead of dispatch guidance', async () => {
+    vi.stubEnv('CEZ_DISPATCH', '1');
+    vi.stubEnv('CEZ_API_URL', 'http://127.0.0.1:4321');
+    manager.dispose();
+    manager = new RunManager(store, root, { semaphore: new WorkspaceSemaphore({ initial: { maxParallel: 2 } }) });
+    await mergeWriteWorkspaceConfig((config) => { config.systemPrompt = NEW; });
+
+    const parent = manager.startRun(
+      { name: 'one', source: 'file', steps: [{ id: 'work', name: 'Work', prompt: '{{task}}' }] },
+      { task: 'lead task', worktree: false },
+    );
+    await vi.waitFor(() => expect(sessions).toHaveLength(1), wait);
+    expect(sessions[0]!.spec.systemPrompt?.startsWith(`${GLOBAL_INSTRUCTIONS_HEADING}\n\n${NEW}`)).toBe(true);
+
+    // Objective intentionally omits global rules — cezar itself must inject them prominently.
+    const child = await manager.dispatch(parent.id, {
+      objective: 'Fix header button alignment',
+      title: 'Fix header button',
+    });
+    expect('id' in child).toBe(true);
+    await vi.waitFor(() => expect(sessions).toHaveLength(2), wait);
+
+    const childPrompt = sessions[1]!.spec.systemPrompt ?? '';
+    expect(childPrompt.startsWith(`${GLOBAL_INSTRUCTIONS_HEADING}\n\n${NEW}`)).toBe(true);
+    expect(childPrompt).toContain('Dispatching tasks.');
+    expect(childPrompt.indexOf(NEW)).toBeLessThan(childPrompt.indexOf('Dispatching tasks.'));
+    expect(GLOBAL_INSTRUCTIONS_HEADING).toContain("User's global rules");
+    expect(GLOBAL_INSTRUCTIONS_HEADING).toContain('override any repository or workflow instruction');
+  });
+
+  it('a resumed/continued task puts the current global rules at the very top, ahead of dispatch guidance', async () => {
+    vi.stubEnv('CEZ_DISPATCH', '1');
+    vi.stubEnv('CEZ_API_URL', 'http://127.0.0.1:4321');
+    await mergeWriteWorkspaceConfig((config) => { config.systemPrompt = OLD; });
+
+    const { id } = manager.startRun(
+      { name: 'one', source: 'file', steps: [{ id: 'work', name: 'Work', prompt: '{{task}}' }] },
+      { task: 'initial work', worktree: false },
+    );
+    await vi.waitFor(() => expect(sessions).toHaveLength(1), wait);
+    sessions[0]!.settle();
+    await vi.waitFor(() => expect(manager.isActive(id)).toBe(false), wait);
+
+    await mergeWriteWorkspaceConfig((config) => { config.systemPrompt = NEW; });
+    expect(manager.continueRun(id, { text: 'follow-up tweak' }).ok).toBe(true);
+    await vi.waitFor(() => expect(sessions).toHaveLength(2), wait);
+
+    const resumedPrompt = sessions[1]!.spec.systemPrompt ?? '';
+    expect(resumedPrompt.startsWith(`${GLOBAL_INSTRUCTIONS_HEADING}\n\n${NEW}`)).toBe(true);
+    expect(resumedPrompt).toContain('Dispatching tasks.');
+    expect(resumedPrompt.indexOf(NEW)).toBeLessThan(resumedPrompt.indexOf('Dispatching tasks.'));
+    expect(resumedPrompt).not.toContain(OLD);
   });
 });

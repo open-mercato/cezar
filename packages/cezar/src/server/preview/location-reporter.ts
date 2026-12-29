@@ -5,15 +5,15 @@
  * desktop shell injects its own copy into every frame (`FRAME_SCRIPT` in
  * `packages/desktop/src-tauri/src/lib.rs`), and the first to run claims `__cezarLocation`.
  *
- * It only REPORTS — `{ source: 'cezar-preview', type: 'location', url, how }` to its parent at one
+ * It only REPORTS — `{ source: 'cezar-preview', type: 'location', url, how }` to its parent at each listed
  * origin — and obeys nothing. `how` is `load`, `push`, `replace` or `pop` (a traversal, or a hash
  * change that added no entry). Plain ES5-flavoured source, for the same reasons as the picker.
  */
-export function locationReporterScript(parentOrigin: string): string {
-  return LOCATION_REPORTER_SOURCE.replace('__CEZAR_PARENT_ORIGIN__', () => JSON.stringify(parentOrigin).replace(/</g, '\\u003c'));
+export function locationReporterScript(parentOrigins: string[]): string {
+  return LOCATION_REPORTER_SOURCE.replace('__CEZAR_PARENT_ORIGINS__', () => JSON.stringify(parentOrigins).replace(/</g, '\\u003c'));
 }
 
-const LOCATION_REPORTER_SOURCE = String.raw`(function (parentOrigin) {
+const LOCATION_REPORTER_SOURCE = String.raw`(function (parentOrigins) {
   'use strict';
   if (window.parent === window || window.__cezarLocation) return;
   window.__cezarLocation = true;
@@ -24,7 +24,9 @@ const LOCATION_REPORTER_SOURCE = String.raw`(function (parentOrigin) {
     if (url === last) return;
     last = url;
     length = history.length;
-    try { window.parent.postMessage({ source: 'cezar-preview', type: 'location', url: url, how: how }, parentOrigin); } catch (e) { /* parent gone */ }
+    for (var i = 0; i < parentOrigins.length; i++) {
+      try { window.parent.postMessage({ source: 'cezar-preview', type: 'location', url: url, how: how }, parentOrigins[i]); } catch (e) { /* parent gone */ }
+    }
   }
   function wrap(name, how) {
     var original = history[name];
@@ -41,5 +43,5 @@ const LOCATION_REPORTER_SOURCE = String.raw`(function (parentOrigin) {
   window.addEventListener('popstate', moved);
   window.addEventListener('hashchange', moved);
   report('load');
-})(__CEZAR_PARENT_ORIGIN__);
+})(__CEZAR_PARENT_ORIGINS__);
 `;

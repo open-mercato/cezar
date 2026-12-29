@@ -14,6 +14,7 @@ export interface OpenAddAccount {
   provider?: ProviderId | undefined
   /** Finish the sign-in of a pending account. */
   resume?: AgentProfile | undefined
+  editApiKey?: AgentProfile | undefined
   /** The new account, once signed in (a picker selects it). */
   onAdded?: ((profile: AgentProfile) => void) | undefined
 }
@@ -75,6 +76,7 @@ function OpenWizard({ request, onClose, onAdvanced }: {
       providers={capable}
       initialProvider={request.provider}
       resume={request.resume}
+      editApiKey={request.editApiKey}
       onAdded={request.onAdded}
       // The folder-path dialog needs host paths: never on a phone.
       onAdvanced={hostPaths && fallback ? () => onAdvanced(fallback) : undefined}

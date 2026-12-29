@@ -11,10 +11,11 @@ export const agentName = (provider: ProviderId): string => PROVIDER_LABELS[provi
 /** Per-agent sign-in traits, one row per runner so a new runner must decide its own.
  *  `terminal`: no headless login, the card hands off to a terminal and watches it.
  *  `key`: stores a pasted API key itself (decision 4), the only ones offered a key field.
+ *  `code`: the method a phone gets, offered on desktop as "Sign in with a code instead" over the browser sign-in.
  *  `mono`/`ring`: the brand mark, as the design draws it; its colour is `--runner-mark-<id>`. */
-const RUNNER_TRAITS: Record<ProviderId, { terminal?: true; key?: true; mono: string; ring?: true }> = {
-  claude: { mono: 'C' },
-  codex: { key: true, mono: 'X', ring: true },
+const RUNNER_TRAITS: Record<ProviderId, { terminal?: true; key?: true; code?: LoginMethod; mono: string; ring?: true }> = {
+  claude: { code: 'paste', mono: 'C' },
+  codex: { key: true, code: 'device', mono: 'X', ring: true },
   cursor: { mono: 'Cu' },
   copilot: { mono: 'Co' },
   opencode: { key: true, mono: 'O' },
@@ -31,6 +32,7 @@ const runnersWith = (trait: 'terminal' | 'key'): ReadonlySet<ProviderId> =>
 
 export const TERMINAL_ONLY = runnersWith('terminal')
 export const KEY_CAPABLE = runnersWith('key')
+export const codeMethod = (provider: ProviderId): LoginMethod | undefined => RUNNER_TRAITS[provider].code
 
 /** The agents' brand marks: monogram, an optional light ring, and the theme-stable colour token. */
 export function runnerMark(provider: ProviderId): { mono: string; color: string; ring: boolean } {
@@ -48,8 +50,14 @@ export function urlHost(url: string | undefined): string | undefined {
   }
 }
 
-/** A fixed reason, never vendor output. */
-export function failureCopy(reason: LoginFailureReason | undefined, method: LoginMethod | undefined, provider: ProviderId, account: string): string {
+/** A fixed reason, never vendor output; `detail` is one of the server's fixed lines for why its check did not confirm the sign-in. */
+export function failureCopy(
+  reason: LoginFailureReason | undefined,
+  method: LoginMethod | undefined,
+  provider: ProviderId,
+  account: string,
+  detail?: string,
+): string {
   const name = agentName(provider)
   switch (reason) {
     case 'expired':
@@ -57,7 +65,7 @@ export function failureCopy(reason: LoginFailureReason | undefined, method: Logi
     case 'rejected':
       if (method === 'key') return 'The key was rejected by the provider.'
       if (method === 'paste') return 'That code was not accepted. Codes are single-use and expire after a few minutes.'
-      return `${name} did not accept the sign-in.`
+      return detail ?? `${name} did not accept the sign-in.`
     case 'account-mismatch':
       return `Signed in as another account than ${account} used, so cezar kept the work paused rather than continue on someone else's plan.`
     case 'exited':

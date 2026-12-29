@@ -8,7 +8,7 @@
  * and reports it — consent permitting — with what the marker and the desktop shell's
  * `~/.cezar/logs/cockpit.log` (#2489) say about it: facts only, never output text or paths.
  */
-import { execFileSync } from 'node:child_process';
+import { execFileSync } from './core/process-launch.ts';
 import { createHash } from 'node:crypto';
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { hostname, uptime as hostUptime } from 'node:os';
@@ -116,6 +116,13 @@ export function startLiveMarker(opts: {
   dir?: string;
   beatMs?: number;
   host?: string;
+  /**
+   * Drop the marker the moment a stop signal arrives, not at the `exit` event: a graceful drain
+   * (lifecycle scripts, telemetry flush) can outlast a terminal or supervisor's grace period, and
+   * the SIGKILL that follows is a stop, not a crash. Only for a caller that handles these signals
+   * itself (a listener here would otherwise swallow Node's default exit).
+   */
+  stopOnSignals?: boolean;
 }): () => void {
   const dir = opts.dir ?? liveMarkerDir();
   const host = opts.host ?? hostId();
@@ -149,11 +156,15 @@ export function startLiveMarker(opts: {
   beat();
   const timer = setInterval(beat, opts.beatMs ?? BEAT_MS);
   timer.unref();
+  const signals: NodeJS.Signals[] = opts.stopOnSignals ? ['SIGINT', 'SIGTERM', 'SIGHUP'] : [];
   const stop = () => {
     clearInterval(timer);
+    for (const signal of signals) process.off(signal, stop);
+    process.off('exit', stop);
     try { rmSync(file, { force: true }); } catch { /* best effort */ }
   };
   process.once('exit', stop);
+  for (const signal of signals) process.on(signal, stop);
   return stop;
 }
 

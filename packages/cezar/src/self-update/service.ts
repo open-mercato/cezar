@@ -10,9 +10,9 @@ import type { SelfUpdateDevelopment, SelfUpdateJob, SelfUpdateScheduled, SelfUpd
 import { loadWorkspaceConfig, mergeWriteWorkspaceConfig } from '../workspace/config.ts';
 import { describeRestartBlocker, type RestartGate } from '../workspace/restart-gate.ts';
 import type { WorkspaceSemaphore } from '../workspace/semaphore.ts';
-import { installFromLocal, installFromRegistry } from './installer.ts';
-import { buildCheckout, discoverCheckouts } from './checkouts.ts';
-import { activate, detectInstallKind, findInstalled, linkCheckout, listInstalled, packageRootOf, type InstallKind } from './layout.ts';
+import { installCheckout, installFromLocal, installFromRegistry, type runNpm } from './installer.ts';
+import { buildCheckout, discoverCheckouts, foldDevelopmentCheckouts } from './checkouts.ts';
+import { activate, detectInstallKind, findInstalled, listInstalled, packageRootOf, type InstallKind } from './layout.ts';
 import { CEZAR_REPO, fetchOpenPulls, OpenPullsCache, type OpenPulls } from './pulls.ts';
 import { distTagFor, RegistryCache, type PackageDocument } from './registry.ts';
 import { classifyVersion, isNewer } from './semver.ts';
@@ -51,6 +51,8 @@ export interface SelfUpdateDeps {
   pulls?: () => Promise<OpenPulls>;
   /** Builds an unbuilt or stale checkout before it is linked. Defaults to npm in the worktree. */
   buildCheckout?: typeof buildCheckout;
+  /** The npm runner a linked checkout is packed and installed with; tests substitute one. */
+  runNpm?: typeof runNpm;
 }
 
 export class SelfUpdateBusyError extends Error {
@@ -188,19 +190,7 @@ export class SelfUpdateService {
     const publishedAt = (version: string) => doc?.versions.find((entry) => entry.version === version)?.publishedAt ?? null;
     const prByBranch = new Map(pulls.items.map((pull) => [pull.branch, pull.number]));
     return {
-      checkouts: checkouts.map((checkout) => ({
-        id: checkout.id,
-        branch: checkout.branch,
-        version: checkout.version,
-        worktree: checkout.worktree,
-        built: checkout.built,
-        linked: checkout.linked,
-        commit: checkout.commit,
-        builtAt: checkout.builtAt,
-        stale: checkout.stale,
-        task: checkout.task,
-        pr: prByBranch.get(checkout.branch) ?? null,
-      })),
+      checkouts: foldDevelopmentCheckouts(checkouts, prByBranch),
       pulls: {
         available: pulls.available,
         ...(pulls.reason ? { reason: pulls.reason } : {}),
@@ -362,6 +352,25 @@ export class SelfUpdateService {
   }
 
   /**
+   * Restart into the already-active managed installation, or into a pending "when idle" target that
+   * already passed `apply`'s checks — no version input, so hosted cockpits and paired phones may call it.
+   */
+  restartActive(opts: { whenIdle?: boolean } = {}): void {
+    const { canSelfUpdate, reason } = this.capability();
+    if (!canSelfUpdate) throw new Error(reason ?? 'self-update is not available for this install');
+    // A pending "when idle" update wins: restarting now applies it, restarting when idle keeps it.
+    const scheduled = this.scheduled?.target;
+    if (scheduled) {
+      if (!opts.whenIdle) this.apply(scheduled);
+      return;
+    }
+    const active = listInstalled(this.env).find((entry) => entry.active);
+    if (!active) throw new Error('no active managed install to restart');
+    if (opts.whenIdle) this.scheduleWhenIdle(active.id);
+    else this.apply(active.id);
+  }
+
+  /**
    * "Update when idle": apply `target` once nothing is working — no task running, monitoring or
    * starting, no manager mid-turn, no setup terminal (`RestartGate`) — so the user can close the
    * dialog and keep working. New tasks and timed manager turns are held meanwhile, so the wait
@@ -438,8 +447,9 @@ export class SelfUpdateService {
       log(`${checkout.built ? 'rebuilding' : 'building'} ${checkout.branch} first`);
       await (this.deps.buildCheckout ?? buildCheckout)(checkout, log);
     }
-    log(`linking ${checkout.packageRoot} (${checkout.branch})`);
-    return linkCheckout(checkout.packageRoot, checkout.branch, this.env, checkout.id).id;
+    log(`installing ${checkout.packageRoot} (${checkout.branch})`);
+    const runNpm = this.deps.runNpm;
+    return (await installCheckout(checkout.packageRoot, checkout.branch, { onLog: log, env: this.env, preferredId: checkout.id, ...(runNpm ? { runNpm } : {}) })).id;
   }
 
   /** At boot: lease the running version and prune old installs in the background. */

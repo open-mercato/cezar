@@ -9,7 +9,7 @@
  * The returned `start` is an opaque, platform-local token that is stable for the life of one
  * process and different for a later process that reuses its PID.
  */
-import { execFile } from 'node:child_process';
+import { execFile } from '../core/process-launch.ts';
 import { existsSync, readFileSync, readlinkSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';

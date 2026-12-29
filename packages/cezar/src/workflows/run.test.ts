@@ -18,7 +18,7 @@ import { parseAskMarker } from '../core/ask.ts';
 import type { UiEvent } from '../core/ui-events.ts';
 import { ClaudeCliRunner } from '../core/claude-cli-runner.ts';
 import { createWorktree, removeWorktree } from '../git-worktree.ts';
-import { agentTmpDir } from '../runs/agent-tmpdir.ts';
+import { agentTmpRoots } from '../runs/agent-tmpdir.ts';
 import { RunStore, type RunRecord, type StepState } from '../runs/store.ts';
 import { WorkspaceSemaphore } from '../workspace/semaphore.ts';
 import { parseTaskMarkers } from '../runs/task-markers.ts';
@@ -428,6 +428,14 @@ describe('RunManager.recordTurnEnd', () => {
     // The declared title lands number-prefixed, marker-owned.
     expect(after?.titleSummary).toBe('500: implementing comment threads');
     expect(after?.titleOrigin).toBe('marker');
+  });
+
+  it('hands each CEZ:NOTIFY line of the turn to RunStore.notifyManager', async () => {
+    const record = store.createRun({ title: 't', workflow: 'w', task: 'task', steps: [] });
+    const notified: unknown[] = [];
+    store.on('notify', (_run, input) => notified.push(input));
+    await manager.recordTurnEnd(record.id, 'Pushed.\nCEZ:NOTIFY {"kind":"conflict-free","pr":12,"head":"abc1234"}\nCEZ:NOTIFY {"kind":"bogus"}\nCEZ:MONITORING');
+    expect(notified).toEqual([{ kind: 'conflict-free', pr: 12, head: 'abc1234' }]);
   });
 
   it('a marker title never overwrites a user rename — but the numbers still land', async () => {
@@ -1593,6 +1601,13 @@ describe('endsWithMonitoringMarker tolerates trailing task-reference lines (#933
     );
     expect(turnEndMarkerText('done\nCEZ:PR=42')).toBe('done');
   });
+
+  it('peels a trailing CEZ:NOTIFY line too, so the end marker before it still counts', () => {
+    const notify = 'CEZ:NOTIFY {"kind":"ready-for-merge","pr":12,"head":"abc1234"}';
+    expect(turnEndMarkerText(`pushed\nCEZ:MONITORING\n${notify}`)).toBe('pushed\nCEZ:MONITORING');
+    expect(turnEndMarkerText(`merged\nCEZ:DONE\n${notify}\nCEZ:PR=12`)).toBe('merged\nCEZ:DONE');
+    expect(endsWithMonitoringMarker(`pushed\nCEZ:MONITORING\n${notify}`)).toBe(true);
+  });
 });
 
 /**
@@ -2045,6 +2060,43 @@ describe('CEZ:ASK parks as waiting and emits ask.requested (#473)', () => {
     vi.advanceTimersByTime(24 * 60 * 60_000);
     expect(ended).not.toHaveBeenCalled();
     vi.useRealTimers();
+  });
+
+  it('closes a followed task\'s parked session a minute after it parks; an unfollowed task and a dispatched child keep the full timeout', () => {
+    manager.dispose();
+    manager = new RunManager(store, repoRoot, {
+      semaphore: new WorkspaceSemaphore({ initial: { idleTimeoutMinutes: 15 } }),
+    });
+    const make = (title: string) => store.createRun({ title, workflow: 'quick-task', task: title, steps: [{ id: 'task', name: 'Task', kind: 'agent' }] });
+    const followed = make('followed task');
+    const mine = make('unfollowed task');
+    const child = make('dispatched child');
+    const review = make('review park');
+    store.updateRun(child.id, { dispatch: { parentRunId: followed.id, rootRunId: followed.id } } as never);
+    store.updateRun(review.id, { reviewParked: true } as never);
+    manager.setFollowedProbe((runId) => runId === followed.id || runId === child.id || runId === review.id);
+    const internals = manager as unknown as { armIdleTimer: (runId: string, state: never) => void };
+    const ends = { followed: vi.fn(), mine: vi.fn(), child: vi.fn(), review: vi.fn() };
+    vi.useFakeTimers();
+    try {
+      internals.armIdleTimer(followed.id, { cancelled: false, session: { open: true, end: ends.followed } } as never);
+      internals.armIdleTimer(mine.id, { cancelled: false, session: { open: true, end: ends.mine } } as never);
+      internals.armIdleTimer(child.id, { cancelled: false, session: { open: true, end: ends.child } } as never);
+      internals.armIdleTimer(review.id, { cancelled: false, session: { open: true, end: ends.review } } as never);
+      vi.advanceTimersByTime(59_000);
+      expect(ends.followed).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1_000);
+      // Off: it reported to its manager, so the process goes; a message or Continue reopens it.
+      expect(ends.followed).toHaveBeenCalledTimes(1);
+      expect(ends.mine).not.toHaveBeenCalled();
+      expect(ends.child).not.toHaveBeenCalled();
+      expect(ends.review).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(14 * 60_000);
+      expect(ends.mine).toHaveBeenCalledTimes(1);
+      expect(ends.child).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('an intermediate CEZ:ASK pauses before the following check', async () => {
@@ -2813,10 +2865,9 @@ describe('CEZ:ASK parks as waiting and emits ask.requested (#473)', () => {
 
   // Regression (blank-question bug): valid JSON that fails the ask schema used
   // to be STRIPPED from the v1 text while emitting no ask.requested — the
-  // question vanished from the transcript entirely, leaving the user nothing
-  // to answer. An invalid marker must survive as raw text (degraded but
-  // answerable) and still park the run `waiting`.
-  it('a schema-invalid CEZ:ASK stays visible in v1 text — no card will ever render it', async () => {
+  // question vanished from the transcript entirely. It must leave readable text
+  // behind (never the raw `CEZ:ASK` JSON) and still park the run `waiting`.
+  it('a schema-invalid CEZ:ASK leaves readable text, not its JSON — no card will ever render it', async () => {
     const record = manager.startRun(SINGLE_STEP, { task: 'mock:ask-invalid choose', worktree: false });
     currentId = record.id;
     await waitFor(record.id, (r) => r?.status === 'waiting');
@@ -2825,8 +2876,38 @@ describe('CEZ:ASK parks as waiting and emits ask.requested (#473)', () => {
     const rejections = events.filter((e) => e.type === 'note' && String(e.message).includes('failed validation'));
     expect(rejections).toHaveLength(1);
     expect(rejections[0]!.tone).toBe('danger'); // see the malformed case above
-    const assistantText = events.filter((e) => e.type === 'text');
-    expect(assistantText.some((e) => String(e.text).includes('CEZ:ASK {"questions":[]}'))).toBe(true);
+    const assistantText = events.filter((e) => e.type === 'text').map((e) => String(e.text));
+    expect(assistantText.some((text) => text.includes('CEZ:ASK'))).toBe(false);
+    expect(assistantText.some((text) => text.includes('The question card could not be shown.'))).toBe(true);
+  }, 30_000);
+
+  it('a CEZ:ASK mentioned mid-sentence adds no warning and keeps its text (#2586)', async () => {
+    const record = manager.startRun(SINGLE_STEP, { task: 'mock:ask-prose choose', worktree: false });
+    currentId = record.id;
+    await waitFor(record.id, (r) => r?.status === 'waiting');
+    const events = readEvents(record.id);
+    expect(events.some((e) => e.type === 'note' && String(e.message).includes('structured question'))).toBe(false);
+    const assistantText = events.filter((e) => e.type === 'text').map((e) => String(e.text));
+    expect(assistantText.some((text) => text.includes('I wrote CEZ:ASK {"questions":[]} by mistake'))).toBe(true);
+  }, 30_000);
+
+  // Review of #2616: a task run used to raise only the last stacked card, and a broken middle
+  // line or a `CEZ:ASK` inside a question's own text lost the cards above it.
+  it('stacked CEZ:ASK lines raise one card with every question; a broken line is stripped and noted', async () => {
+    const record = manager.startRun(SINGLE_STEP, { task: 'mock:ask-stack choose', worktree: false });
+    currentId = record.id;
+    await waitFor(record.id, (r) => r?.status === 'waiting');
+    const events = readEvents(record.id);
+    const asks = events.filter((e) => e.type === 'ask.requested');
+    expect(asks).toHaveLength(1);
+    expect((asks[0]!.questions as Array<{ question: string }>).map((q) => q.question)).toEqual([
+      'Ship the scope fix? It says CEZ:ASK in passing.',
+      'Update the docs too?',
+    ]);
+    expect(events.filter((e) => e.type === 'note' && String(e.message).includes('not valid JSON'))).toHaveLength(1);
+    const assistantText = events.filter((e) => e.type === 'text').map((e) => String(e.text)).join('\n');
+    expect(assistantText).not.toContain('CEZ:ASK');
+    expect(assistantText).not.toContain('"questions"');
   }, 30_000);
 
   // #936 — a payload one closing brace short used to die at `JSON.parse` and
@@ -4109,10 +4190,11 @@ describe('registry /skill expansion survives a continuation (#811)', () => {
     // #999 moved agent scratch out of the checkout, so occupying `.ai/cezar/tmp`
     // no longer breaks anything. Break the preflight where it now lives: the
     // run's hashed project namespace, held by a FILE so mkdir cannot pass it.
-    const scratch = agentTmpDir(join(repoRoot, '.ai/cezar'), id);
-    mkdirSync(dirname(dirname(scratch)), { recursive: true });
-    rmSync(dirname(scratch), { recursive: true, force: true });
-    writeFileSync(dirname(scratch), 'not a directory', 'utf8');
+    for (const ns of agentTmpRoots(join(repoRoot, '.ai/cezar'))) {
+      mkdirSync(dirname(ns), { recursive: true });
+      rmSync(ns, { recursive: true, force: true });
+      writeFileSync(ns, 'not a directory', 'utf8');
+    }
     expect(manager.continueRun(id, { runner: 'codex' })).toEqual({ ok: true });
     await waitFor(() => store.getRun(id)?.status === 'failed');
     const failed = store.getRun(id)?.steps.find((s) => s.id === 'continue-1');

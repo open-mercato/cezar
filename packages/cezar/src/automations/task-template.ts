@@ -1,11 +1,16 @@
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { z } from 'zod';
 import type { RunnerId } from '../core/agent-runner.ts';
 import { validateDeferredBinding, DeferredPrelaunchError } from './deferred-start.ts';
 import type { DispatchIntent } from '@open-mercato/cezar-contract';
-import { dispatchIntentSchema, zonedParts } from '@open-mercato/cezar-contract';
+import { dispatchIntentSchema, isPreparePlaceholder, zonedParts } from '@open-mercato/cezar-contract';
+import { preparePrompt } from './prepare.ts';
 import { loadWorkflows } from '../workflows/load.ts';
-import { stepsIssue, type WorkflowDef } from '../workflows/types.ts';
-import type { RunStore } from '../runs/store.ts';
+import type { WorkflowDef } from '../workflows/types.ts';
+import { changedStepPin, expandRoutineSteps } from './step-kinds.ts';
+import type { RunRecord, RunStore } from '../runs/store.ts';
+import { ITEM_EVENT_PREFIX } from './store.ts';
 import { VARIANT_HINTS, type RunManager, type StartRunInput } from '../workflows/run.ts';
 import type { GithubCandidate } from './github-poller.ts';
 import type { ScheduleOccurrence } from './schedule-runner.ts';
@@ -28,12 +33,23 @@ const TRACKER_PLACEHOLDERS = new Set([
   'tracker.event', 'tracker.fromId', 'tracker.toId', 'tracker.labelId', 'tracker.labelName',
   'tracker.provider', 'tracker.key', 'tracker.title', 'tracker.url', 'tracker.status', 'tracker.labels',
 ]);
+/** A prepare script's whole output when the prompt got a shortened copy: beside the run's handoff,
+ *  in the folder every agent may read, keyed by the launch receipt (variants share it). */
+export function scriptOutputPath(dataDir: string, receiptId: string): string {
+  return join(dataDir, 'runs', `${receiptId}.script-output.txt`);
+}
+
 const PLACEHOLDER_RE = /\{\{([^{}]+)\}\}/g;
 
-export function validateAutomationPrompt(prompt: string, kind: AutomationDefinition['kind'] = 'github'): string | null {
+export function validateAutomationPrompt(prompt: string, kind: AutomationDefinition['kind'] = 'github', options: { prepare?: boolean } = {}): string | null {
   const allowed = kind === 'schedule' ? SCHEDULE_PLACEHOLDERS : kind === 'tracker' ? TRACKER_PLACEHOLDERS : GITHUB_PLACEHOLDERS;
   for (const match of prompt.matchAll(PLACEHOLDER_RE)) {
-    if (!allowed.has(match[1]!)) return `unknown automation placeholder: {{${match[1]}}}`;
+    const key = match[1]!;
+    if (allowed.has(key)) continue;
+    // `{{script.*}}` (spec 2026-12-15-automation-prepare-scripts) only where a script fills it.
+    if (kind === 'schedule' && options.prepare && isPreparePlaceholder(key)) continue;
+    if (isPreparePlaceholder(key)) return `{{${key}}} needs a prepare script on a scheduled automation`;
+    return `unknown automation placeholder: {{${key}}}`;
   }
   return null;
 }
@@ -89,11 +105,12 @@ export function renderAutomationTask(definition: GithubAutomationDefinition, can
 export function renderScheduleTask(
   definition: ScheduleAutomationDefinition,
   occurrence: ScheduleOccurrence,
-  context: { projectName: string; timeZone: string; dispatchEnabled?: boolean },
+  context: { projectName: string; timeZone: string; dispatchEnabled?: boolean; saveFullOutput?: (text: string) => string | undefined },
 ): string {
   if (definition.deferredStart) return definition.task.prompt;
-  const issue = validateAutomationPrompt(definition.task.prompt, 'schedule');
+  const issue = validateAutomationPrompt(definition.task.prompt, 'schedule', { prepare: Boolean(definition.prepare) });
   if (issue) throw new Error(issue);
+  const prepared = occurrence.prepared;
   const parts = zonedParts(Date.parse(occurrence.at), context.timeZone);
   const pad = (n: number) => String(n).padStart(2, '0');
   const date = parts ? `${parts.year}-${pad(parts.month)}-${pad(parts.day)}` : occurrence.at.slice(0, 10);
@@ -103,7 +120,10 @@ export function renderScheduleTask(
     project: bounded(context.projectName, 200),
     automation: bounded(definition.name, 200),
   };
-  const prompt = withReviewChild(definition.task.prompt.replace(PLACEHOLDER_RE, (_, key: string) => values[key] ?? ''), definition.task, context.dispatchEnabled ?? false);
+  const filled = prepared
+    ? preparePrompt(definition.task.prompt, prepared, key => values[key] ?? '', context.saveFullOutput)
+    : definition.task.prompt.replace(PLACEHOLDER_RE, (_, key: string) => values[key] ?? '');
+  const prompt = withReviewChild(filled, definition.task, context.dispatchEnabled ?? false);
   const trigger = occurrence.trigger === 'manual' ? 'started by hand' : occurrence.trigger === 'catch-up' ? 'a missed occurrence, caught up after a gap' : 'a scheduled occurrence';
   return `${prompt}\n\n---\nScheduled run context\nautomation: ${values.automation}\nproject: ${values.project}\nscheduled for: ${date} ${time} ${context.timeZone}\ntrigger: ${trigger}\nThis task was started by an automation, not by a person: nobody is waiting to answer questions, so decide and report.\n---`;
 }
@@ -131,9 +151,9 @@ export function renderTrackerTask(definition: TrackerAutomationDefinition, candi
 
 async function resolveWorkflow(root: string, definition: AutomationDefinition): Promise<WorkflowDef> {
   if (definition.task.steps) {
-    const issue = stepsIssue(definition.task.steps);
-    if (issue) throw new Error(issue);
-    return { name: '(planned)', source: 'built-in', steps: definition.task.steps };
+    const change = changedStepPin(definition);
+    if (change) throw new Error(`${change.path} changed since you approved this routine. Review it and save the routine or enable it again.`);
+    return { name: '(planned)', source: 'built-in', steps: await expandRoutineSteps(root, definition.task.steps, undefined, definition.stepPins ?? []) };
   }
   const loaded = await loadWorkflows(root);
   const workflow = loaded.workflows.find((item) => item.name === (definition.task.workflow ?? 'quick-task'));
@@ -169,9 +189,30 @@ function startInput(definition: AutomationDefinition, task: string, dispatchEnab
     ...(definition.deferredStart ? composerRunMode(definition.task) : {}),
     autonomous: definition.task.autonomous,
     generateFollowups: definition.task.generateFollowups,
+    dispatchAuthorized: intent !== undefined,
     ...(intent ? { dispatchIntent: intent } : {}),
     origin: automationTaskOrigin(definition),
   };
+}
+
+export type AutomationAgentResolution = Pick<StartRunInput, 'runner' | 'agentProfile' | 'model' | 'reasoningEffort' | 'managerAgent'>;
+export type ResolveAutomationAgent = (input: {
+  definition: AutomationDefinition;
+  workflow: WorkflowDef;
+  root: string;
+}) => Promise<AutomationAgentResolution | undefined>;
+
+async function applyResolvedAgent(
+  input: StartRunInput,
+  definition: AutomationDefinition,
+  workflow: WorkflowDef,
+  root: string,
+  resolveAgent?: ResolveAutomationAgent,
+): Promise<StartRunInput> {
+  if (!resolveAgent || definition.deferredStart) return input;
+  if (definition.task.runner !== undefined || definition.task.agentProfile !== undefined) return input;
+  const resolved = await resolveAgent({ definition, workflow, root });
+  return resolved ? { ...input, ...resolved } : input;
 }
 
 export async function launchAutomationRun(options: {
@@ -185,11 +226,19 @@ export async function launchAutomationRun(options: {
   dispatchEnabled?: boolean;
   /** Test seam for the `gh`/`git` calls a `checkout: 'pr-head'` launch makes. */
   runCommand?: CommandRunner;
+  /** Workspace-level agent/account routing for unpinned workspace-linked automations. */
+  resolveAgent?: ResolveAutomationAgent;
 }): Promise<{ runId: string }> {
   const { definition, candidate } = options;
   const workflow = await resolveWorkflow(options.root, definition);
   const dispatchEnabled = options.dispatchEnabled ?? false;
-  const input = startInput(definition, renderAutomationTask(definition, candidate, { dispatchEnabled }), dispatchEnabled);
+  const input = await applyResolvedAgent(
+    startInput(definition, renderAutomationTask(definition, candidate, { dispatchEnabled }), dispatchEnabled),
+    definition,
+    workflow,
+    options.root,
+    options.resolveAgent,
+  );
   // `checkout: 'pr-head'` (spec 2026-10-06-agentic-e2e-checks Phase 3): resolve the PR's head
   // BEFORE any run exists. A closed PR, an unadmitted fork or an unreachable head ends here, as
   // a receipt — never as a run that tests the wrong tree.
@@ -273,6 +322,7 @@ export async function launchScheduledRun(options: {
   projectName: string;
   timeZone: string;
   dispatchEnabled?: boolean;
+  resolveAgent?: ResolveAutomationAgent;
 }): Promise<{ runId: string }> {
   const { definition, occurrence } = options;
   let workflow: WorkflowDef;
@@ -284,8 +334,22 @@ export async function launchScheduledRun(options: {
     if (definition.deferredStart) throw new DeferredPrelaunchError(error instanceof Error ? error.message : String(error));
     throw error;
   }
-  const task = renderScheduleTask(definition, occurrence, { projectName: options.projectName, timeZone: options.timeZone, dispatchEnabled: options.dispatchEnabled });
-  const input = startInput(definition, task, options.dispatchEnabled ?? false);
+  const task = renderScheduleTask(definition, occurrence, {
+    projectName: options.projectName, timeZone: options.timeZone, dispatchEnabled: options.dispatchEnabled,
+    saveFullOutput: (text) => {
+      const file = scriptOutputPath(join(options.root, '.ai/cezar'), options.receiptId);
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, text.endsWith('\n') ? text : `${text}\n`, { mode: 0o600 });
+      return file;
+    },
+  });
+  const input = await applyResolvedAgent(
+    startInput(definition, task, options.dispatchEnabled ?? false),
+    definition,
+    workflow,
+    options.root,
+    options.resolveAgent,
+  );
   const provenance = {
     automationId: definition.id,
     automationRevision: definition.revision,
@@ -333,12 +397,19 @@ export async function launchTrackerAutomationRun(options: {
   candidate: TrackerAutomationCandidate;
   receiptId: string;
   dispatchEnabled?: boolean;
+  resolveAgent?: ResolveAutomationAgent;
 }): Promise<{ runId: string }> {
   const { definition, candidate } = options;
   if (!definition.trackerTrigger?.access) throw new Error('Tracker access requires review. Open this automation, review its supported operations and save before launching.');
   const workflow = await resolveWorkflow(options.root, definition);
   const dispatchEnabled = options.dispatchEnabled ?? false;
-  const input = startInput(definition, renderTrackerTask(definition, candidate, { dispatchEnabled }), dispatchEnabled);
+  const input = await applyResolvedAgent(
+    startInput(definition, renderTrackerTask(definition, candidate, { dispatchEnabled }), dispatchEnabled),
+    definition,
+    workflow,
+    options.root,
+    options.resolveAgent,
+  );
   const runs = (definition.task.variants ?? 1) > 1
     ? options.manager.startVariants(workflow, input, definition.task.variants ?? 1)
     : [options.manager.startRun(workflow, input)];
@@ -367,7 +438,17 @@ export async function launchTrackerAutomationRun(options: {
 }
 
 /** A persisted run wins over a lost launch response, including one recorded as an error. */
-export function reconcileAutomationReceipts(automationStore: import('./store.js').AutomationStore, runStore: RunStore, options: { strict?: boolean } = {}): number {
+export function reconcileAutomationReceipts(
+  automationStore: import('./store.js').AutomationStore,
+  runStore: RunStore,
+  options: {
+    strict?: boolean;
+    /** This store's project: a fan-out item from another project is reconciled against that project's runs. */
+    projectId?: string;
+    /** Another project's runs, or undefined when they cannot be read now (the receipt is left as it is). */
+    itemRuns?: (projectId: string) => readonly RunRecord[] | undefined;
+  } = {},
+): number {
   let persisted: ReturnType<RunStore['listPersistedRuns']>;
   try { persisted = runStore.listPersistedRuns(); }
   catch (error) {
@@ -375,13 +456,30 @@ export function reconcileAutomationReceipts(automationStore: import('./store.js'
     return 0; // Boot remains available; explicit retry requires readable durable evidence.
   }
   let reconciled = 0;
-  const byReceipt = new Map([...persisted, ...runStore.listRuns()].flatMap((run) => {
+  const receiptRuns = (runs: Iterable<RunRecord>) => new Map([...runs].flatMap((run) => {
     const receiptId = run.automation?.receiptId ?? run.automationTrigger?.receiptId ?? run.automationTracker?.receiptId;
     return receiptId ? [[receiptId, run.id] as const] : [];
   }));
+  const byReceipt = receiptRuns([...persisted, ...runStore.listRuns()]);
+  const elsewhere = new Map<string, Map<string, string> | undefined>();
   for (const receipt of automationStore.latestReceipts().values()) {
     if (receipt.status !== 'reserved' && receipt.status !== 'launch-error') continue;
-    const runId = byReceipt.get(receipt.receiptId);
+    // A prepare script still running holds its receipt reserved; it settles the receipt itself.
+    const preparing = receipt.status === 'reserved' ? automationStore.preparingRun(receipt.automationId) : undefined;
+    if (preparing?.status === 'preparing' && (preparing.occurrenceAt === receipt.occurrenceAt || receipt.eventId.startsWith(ITEM_EVENT_PREFIX))) continue;
+    let runId = byReceipt.get(receipt.receiptId);
+    const itemProject = itemProjectOf(receipt.eventId);
+    if (!runId && itemProject && options.projectId && itemProject !== options.projectId) {
+      // A fan-out item's task runs in the project that printed it (spec 2026-12-16 § 5).
+      if (!elsewhere.has(itemProject)) {
+        let runs: readonly RunRecord[] | undefined;
+        try { runs = options.itemRuns?.(itemProject); } catch { runs = undefined; }
+        elsewhere.set(itemProject, runs ? receiptRuns(runs) : undefined);
+      }
+      const other = elsewhere.get(itemProject);
+      if (!other) continue;
+      runId = other.get(receipt.receiptId);
+    }
     if (receipt.status === 'launch-error' && !runId) continue;
     automationStore.appendReceipt({
       ...receipt,
@@ -393,6 +491,13 @@ export function reconcileAutomationReceipts(automationStore: import('./store.js'
     reconciled++;
   }
   return reconciled;
+}
+
+/** `item:<projectId>:<key>` → the project; undefined for any other event. */
+function itemProjectOf(eventId: string): string | undefined {
+  if (!eventId.startsWith(ITEM_EVENT_PREFIX)) return undefined;
+  const end = eventId.indexOf(':', ITEM_EVENT_PREFIX.length);
+  return end > ITEM_EVENT_PREFIX.length ? eventId.slice(ITEM_EVENT_PREFIX.length, end) : undefined;
 }
 
 function bounded(value: string, max: number): string {

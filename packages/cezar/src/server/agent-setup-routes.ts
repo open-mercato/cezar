@@ -25,7 +25,7 @@ import { Hono } from 'hono';
 
 import { minimumVersion, type LatestVersions } from '../core/agent-cli-versions.ts';
 import { locateInstalledCli, planInstall, planUpdate, recipeFor, type CommandPlan, type InstalledCli } from '../core/agent-install.ts';
-import { detectEnvironment, type BackendCheck } from '../core/backend-detect.ts';
+import { detectEnvironment, invalidateEnvironment, type BackendCheck } from '../core/backend-detect.ts';
 import { cliVersionFrom } from '../core/provider-auth.ts';
 import { AGENT_SETUP_PROVIDERS, probeInstallEnv, shellLine, type InstallEnv } from './agent-setup.ts';
 import type { PtyBinding } from './terminal/pty-module.ts';
@@ -190,6 +190,7 @@ export function agentSetupRoutes(deps: AgentSetupDeps) {
   const afterEnd = (id: string, action: AgentSetupAction) => {
     if (action === 'login' || refreshedAfter === id) return;
     refreshedAfter = id;
+    invalidateEnvironment();
     checksCache = null;
     located = null;
     const refresh = deps.status().finally(() => {

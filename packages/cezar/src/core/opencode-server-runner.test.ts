@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentEvent } from './agent-runner.ts';
 import type { UiEvent } from './ui-events.ts';
 import { parseUsageLimit } from './usage-limit.ts';
-import { agentTmpDir } from '../runs/agent-tmpdir.ts';
+import { agentTmpDir, agentTmpEnv } from '../runs/agent-tmpdir.ts';
 import { provisionSkills } from '../skills-provision.ts';
 import {
   KILL_GRACE_MS,
@@ -939,6 +939,32 @@ describe('permission prompts outside the worktree (c3d30076 hung 21 h on one)', 
     expect(opencodePermissionReply(ask('/tmp/x'), { ...env, TMPDIR: '/tmp' })).toBe('reject');
   });
 
+  // #1936: agentTmpEnv falls past an unusable preferred root; the check must follow it.
+  it('grants the scratch dir agentTmpEnv fell back to when the preferred root is unusable', () => {
+    const data = mkdtempSync(join(tmpdir(), 'cez-oc-fb-'));
+    const home = mkdtempSync(join(tmpdir(), 'cez-oc-fbh-'));
+    const cezEnv = { CEZ_HOME: join(home, 'h'.repeat(60), '.cezar') };
+    const dataDir = join(data, '.ai/cezar');
+    let minted: string | undefined;
+    try {
+      const preferred = agentTmpDir(dataDir, 'r1', cezEnv);
+      const ns = dirname(preferred);
+      mkdirSync(dirname(ns), { recursive: true });
+      writeFileSync(ns, 'x'); // the preferred root cannot mint a directory
+      const dir = agentTmpEnv(dataDir, 'r1', cezEnv).TMPDIR as string;
+      minted = dir;
+      expect(dir).not.toBe(preferred);
+      const e = { CEZ_HANDOFF_FILE: `${dataDir}/runs/r1.handoff.md`, CEZ_TASK_ID: 'r1', TMPDIR: dir };
+      expect(opencodePermissionReply(ask(`${dir}/x/out.log`), e)).toBe('once');
+      expect(opencodePermissionReply(ask(`${dirname(dir)}/other/x`), e)).toBe('reject');
+    } finally {
+      if (minted) rmSync(dirname(minted), { recursive: true, force: true });
+      rmSync(dirname(agentTmpDir(dataDir, 'r1', cezEnv)), { force: true });
+      rmSync(data, { recursive: true, force: true });
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   it('compares paths after following symlinks', () => {
     const root = mkdtempSync(join(tmpdir(), 'cez-oc-perm-'));
     try {
@@ -1189,6 +1215,82 @@ describe('#1652 a native question.asked', () => {
     );
     const result = await session.result;
     expect(result.text).toContain('question rejected');
+  }, 30_000);
+});
+
+/** Telemetry 2cdce9ae, #2296: the no-output window must not run while the session waits on purpose. */
+describe('the inactivity deadline while nothing is expected from the agent', () => {
+  const mockBin = join(dirname(fileURLToPath(import.meta.url)), '__fixtures__', 'opencode', 'mock-opencode-serve.mjs');
+  const WINDOW_MS = 1_500;
+  const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+  async function waitOn(
+    prompt: string,
+    canAsk: boolean,
+    reachedBy: 'ask.requested' | 'turn-end',
+  ): Promise<{ errors: string[]; openAfterWait: boolean; text: string }> {
+    const events: AgentEvent[] = [];
+    let reached!: () => void;
+    const waiting = new Promise<void>((resolve) => {
+      reached = resolve;
+    });
+    const session = new OpencodeServerRunner({ bin: mockBin, timeoutMs: WINDOW_MS }).startSession(
+      { userPrompt: prompt, cwd: process.cwd() },
+      (e) => {
+        events.push(e);
+        if (e.type === reachedBy) reached();
+      },
+      {
+        canAskPermission: () => canAsk,
+        onUiEvent: (e) => {
+          if (e.type === reachedBy) reached();
+        },
+      },
+    );
+    try {
+      await Promise.race([waiting, session.result]);
+      await Promise.race([sleep(WINDOW_MS * 2.5), session.result]);
+      const openAfterWait = session.open;
+      if (openAfterWait && reachedBy === 'ask.requested') {
+        const before = events.filter((e) => e.type === 'turn-end').length;
+        session.sendMessage([{ type: 'text', text: 'Approach: Approach B' }]);
+        while (session.open && events.filter((e) => e.type === 'turn-end').length === before) await sleep(25);
+      }
+      session.end();
+      const result = await session.result;
+      return {
+        errors: events.flatMap((e) => (e.type === 'error' ? [e.message] : [])),
+        openAfterWait,
+        text: result.text,
+      };
+    } finally {
+      session.interrupt();
+    }
+  }
+
+  it('does not kill a question waiting for the user, and delivers the late answer', async () => {
+    const got = await waitOn('pick one #question', true, 'ask.requested');
+    expect(got.errors).toEqual([]);
+    expect(got.openAfterWait).toBe(true);
+    expect(got.text).toContain('question answered {"answers":[["Approach B"]]}');
+  }, 30_000);
+
+  it('does not kill a permission card waiting for the user', async () => {
+    const got = await waitOn('write it #permission /somewhere/else/file.txt', true, 'ask.requested');
+    expect(got.errors).toEqual([]);
+    expect(got.openAfterWait).toBe(true);
+  }, 30_000);
+
+  it('still kills a question nobody can answer (autonomous, headless)', async () => {
+    const got = await waitOn('pick one #question', false, 'ask.requested');
+    expect(got.openAfterWait).toBe(false);
+    expect(got.errors).toEqual(['opencode timed out after 2s without any output and was killed — Continue picks the task up again']);
+  }, 30_000);
+
+  it('does not kill a session held open between turns', async () => {
+    const got = await waitOn('do it', false, 'turn-end');
+    expect(got.errors).toEqual([]);
+    expect(got.openAfterWait).toBe(true);
   }, 30_000);
 });
 

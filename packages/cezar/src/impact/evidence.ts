@@ -8,11 +8,12 @@
  * fetched. Never throws — every failure comes back as `{ ok: false, error }`, and the error never
  * echoes raw stderr (it can carry remote URLs or auth hints).
  */
-import { execFile } from 'node:child_process';
+import { execFile } from '../core/process-launch.ts';
 import { realpathSync } from 'node:fs';
 import { isAbsolute, relative, resolve } from 'node:path';
 import { z } from 'zod';
 import { ghEnv } from '../core/gh-env.ts';
+import { githubEnabledFor } from '../workspace/forge-setting.ts';
 
 export interface CommandResult {
   ok: boolean;
@@ -180,6 +181,9 @@ async function collect(repo: string, request: EvidenceRequest, run: CommandRunne
   let head: string;
   let spec: ImpactEvidence['spec'];
   if (request.mode === 'pr') {
+    if (!githubEnabledFor(top) || !githubEnabledFor(resolve(repo))) {
+      throw new EvidenceError('GitHub is disabled by the project’s Code host setting');
+    }
     const url = /^https:\/\/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/pull\/([1-9][0-9]*)\/?$/.exec(request.pr);
     if (!url && !/^[1-9][0-9]*$/.test(request.pr)) throw new EvidenceError('--pr expects a PR number or a github.com PR URL');
     if (url) {

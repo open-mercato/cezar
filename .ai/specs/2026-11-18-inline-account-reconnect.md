@@ -1,6 +1,6 @@
 # Reconnect an agent account where the error appears
 
-Status: approved 2026-11-18 (`80ec33628`), implementation in progress · Date: 2026-11-18 · Design page: `2026-11-18-inline-account-reconnect.html`
+Status: approved 2026-11-18 (`80ec33628`); implemented in part on `main` (login sessions and drivers for Claude, Codex, Cursor/Copilot and OpenCode in `core/login-session.ts`, no Kimi driver yet) · Date: 2026-11-18 · Design page: `2026-11-18-inline-account-reconnect.html`
 (interactive; deep links such as `?runner=copilot&phase=signing&mode=remote`)
 
 ## Problem
@@ -30,6 +30,8 @@ runtime-auth banner, the phone cockpit and CezarBot.
 - **Phone or hosted**: there is no localhost callback, so the card uses device codes, pasted codes or links that work
   on any device. Agents that can only sign in on the host get the copy-the-command path, plus a "Finish on my
   computer" hand-off.
+- **Local, by choice** (#2637): the desktop card also offers "Sign in with a code instead": Claude's paste-code flow
+  and Codex's device code on the local cockpit. Choosing it replaces the sign-in already in progress.
 
 ## Mechanism
 
@@ -61,6 +63,10 @@ waits on a settled report, not on a reconnect).
 to `maxParallel`. A manager re-sends its failed chat turn. Watch and job turns are not re-run; they wait for their next
 tick. Stopped or archived tasks are no longer blocked and stay put. Switching account goes through the existing `agentProfile`
 fields and starts a fresh session (spec 2026-07-29 § sessionId and profileId are a pair).
+
+**Clearing cards.** A reconnect clears every chat card for the account, goal chats included. Only a thread whose
+newest chat reply is the failed one replays. A successful agent turn on the account counts as a sign-in seen
+(this covers a login made in your own terminal), at most once per ten minutes per account.
 
 ## Security
 

@@ -6,6 +6,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuLabel,
+  DropdownMenuItem,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
   DropdownMenuTrigger,
@@ -16,6 +17,7 @@ import { cn } from '@/lib/utils'
 import { modelsForRunner } from '@/routes/new-task-form'
 import { DEFAULT_AGENT_ACCOUNT_ID, type ManagerSummary, type ManagerTaskAgent, type ManagerTaskLimitSwitch, type Runner } from '@open-mercato/cezar-api-client'
 
+import { ApiKeyModelDialog, useApiKeyModels } from './api-key-model'
 import { TaskRunnerPicker, type ManagerPatch } from './manager-pickers'
 
 const FIELD = 'h-11 w-full justify-between rounded-lg border border-border bg-background px-3 text-foreground [&>svg]:order-last [&>span]:min-w-0 [&>span]:flex-1 [&>span]:text-left'
@@ -39,19 +41,26 @@ function Radio({ checked, onSelect, slot, children }: { checked: boolean; onSele
 
 function TaskAgentModelPicker({
   runner,
+  profileId,
   model,
   label,
   onChange,
 }: {
   runner: Runner
+  profileId?: string | undefined
   model?: string
   label: string
   onChange: (model: string | undefined) => void
 }) {
   const catalog = useRunnerModels(runner)
-  const models = modelsForRunner(runner, catalog.data, [model])
+  const endpointModels = useApiKeyModels(runner, profileId)
+  const [custom, setCustom] = useState(false)
+  const models = endpointModels
+    ? ['', ...new Set([...endpointModels, ...(model ? [model] : [])])].map((id) => ({ id, label: id || 'auto' }))
+    : modelsForRunner(runner, catalog.data, [model])
   const currentLabel = models.find((entry) => entry.id === (model ?? ''))?.label ?? model ?? 'auto'
   return (
+    <>
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <button
@@ -73,8 +82,11 @@ function TaskAgentModelPicker({
             </DropdownMenuRadioItem>
           ))}
         </DropdownMenuRadioGroup>
+        {endpointModels ? <DropdownMenuItem onSelect={() => setCustom(true)}>Enter model ID…</DropdownMenuItem> : null}
       </DropdownMenuContent>
     </DropdownMenu>
+    {endpointModels ? <ApiKeyModelDialog model={model} open={custom} onOpenChange={setCustom} onSave={onChange} /> : null}
+    </>
   )
 }
 
@@ -156,6 +168,7 @@ export function TaskRoutingSection({ manager, onPatch }: { manager: ManagerSumma
                 <span className="min-w-0 flex-1 truncate">{agent.runner} · <b className="font-semibold">{labelOf(agent)}</b></span>
                 <TaskAgentModelPicker
                   runner={agent.runner}
+                  profileId={agent.agentProfile}
                   {...(agent.model ? { model: agent.model } : {})}
                   label={label}
                   onChange={(model) => saveAgents(agents.map((entry, at) => {

@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Phone bottom nav · design notes</title>
+<style>
+body{margin:0;background:#0c0c0e;color:#ededef;font:15px/1.55 -apple-system,BlinkMacSystemFont,"Inter",sans-serif}
+main{max-width:1100px;margin:0 auto;padding:32px 24px 80px}
+h1{font-size:24px;margin:0 0 4px}h2{font-size:18px;margin:36px 0 10px}
+p,li{color:#c8c8cf}.muted{color:#8b8b93}
+a{color:#7c93ff}
+.cta{display:inline-block;margin:14px 0;background:#7c93ff;color:#0b0d1a;font-weight:650;padding:10px 18px;border-radius:12px;text-decoration:none}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th,td{text-align:left;vertical-align:top;padding:10px;border-bottom:1px solid #26262b}
+th{color:#8b8b93;font-weight:600}
+.bar{display:flex;border:1px solid #26262b;border-radius:12px;background:#141417;overflow:hidden;font-size:12px;margin:4px 0}
+.bar span{flex:1;text-align:center;padding:9px 2px;color:#8b8b93;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bar .on{color:#fff;font-weight:650;background:#22242f}
+.bar .say{flex:none;width:48px;background:#7c93ff;color:#0b0d1a;font-weight:700}
+.shots{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:16px}
+.shots figure{margin:0}.shots img{width:100%;border-radius:22px;border:1px solid #26262b}
+.shots figcaption{font-size:13px;color:#8b8b93;margin-top:4px}
+.rec{border:1px solid #7c93ff55;background:#7c93ff12;border-radius:14px;padding:14px 18px}
+</style>
+</head>
+<body><main>
+<h1>Phone bottom navigation for the new view</h1>
+<p class="muted">Design only, for PR 2616 (cez/new-view). 4 December 2026.</p>
+<a class="cta" href="prototype.html">Open the clickable prototype →</a>
+<p>The prototype is phone first (390 px) and keeps its state in this browser. Switch variants and jump to any flow from the panel beside the phone.</p>
+
+<h2>What changes</h2>
+<table>
+<tr><th style="width:18%"></th><th>Current (cez/new-view)</th><th>Proposal</th></tr>
+<tr><td>Bar</td>
+<td><div class="bar"><span class="on">Now</span><span>Tasks</span><span>Manager</span><span>More</span></div>Say something appears only on a workspace home.</td>
+<td><div class="bar"><span class="on">For you 9</span><span>Tasks 3</span><span>Workspaces</span><span class="say">+</span></div>Say something is in the bar on every screen (variant B).</td></tr>
+<tr><td>Inside a goal</td>
+<td><div class="bar"><span>Now</span><span>Tasks</span><span class="on">Manager</span><span>More</span></div>The checklist opens from a button at the top of the goal. The bar does not say where you are.</td>
+<td><div class="bar"><span>For you 9</span><span>Checklist 4</span><span class="on">cezar</span><span class="say">+</span></div>Inside a goal, Tasks becomes that goal's Checklist (open count; it opens the goal's checklist sheet, which replaced the header's Checklist button). The third tab names where it goes: the goal's workspace.</td></tr>
+<tr><td>First tab</td><td>Now: a needs-you feed with a red count.</td><td>For you (design <a href="../2026-12-10-for-you/index.html">2026-12-10-for-you</a>), three short sections, each hidden when empty. <b>Decide</b>: only what just you can answer: open questions and decisions, merge/review/publish approvals, enabling an automation, and a failure only when the manager says you must act. Each row answers in place. <b>Try it</b>: work ready to check, with one button that opens the exact place, plus Looks good and Not yet. <b>Since you looked</b>: a read-only digest of what finished or merged since you last left the tab, four lines and the rest folded. The count is Decide + Try it rows. Never listed: failures the manager retries itself, running or waiting checklist rows, and anything a Decide card already covers; one quiet line at the bottom says how many are handled without you and opens Tasks.</td></tr>
+<tr><td>Tasks</td><td>The project's task table.</td><td>Running / Queued switch (the count is on each side), with "All tasks" one step away.</td></tr>
+<tr><td>Third tab</td><td>Manager: goes to the last workspace.</td><td>Names the place a tap opens, one level up from here, never the current page: on the list or a workspace "Workspaces"; in a goal its workspace's name; on a task its goal (or its workspace). Tapping it goes there (goal → workspace → list). Decided by the user after testing on a phone (item-4beeca); it replaced naming the current place.</td></tr>
+<tr><td>More</td><td>Its own tab.</td><td>B: the ⋯ in each tab's header. A: still a tab.</td></tr>
+</table>
+
+<h2>Two variants</h2>
+<table>
+<tr><th style="width:18%"></th><th>A · Four tabs + floating pill</th><th>B · Three tabs + compose button</th></tr>
+<tr><td>Bar</td><td><div class="bar"><span class="on">For you</span><span>Tasks</span><span>Workspaces</span><span>More</span></div>A floating "Say something" pill sits above the bar, bottom right.</td>
+<td><div class="bar"><span class="on">For you</span><span>Tasks</span><span>Workspaces</span><span class="say">+</span></div>Compose has a fixed place at the end of the bar.</td></tr>
+<tr><td>Goal name room</td><td>About 90 px: "New view on ph…"</td><td>The goal tab gets the extra width, so most goal names fit.</td></tr>
+<tr><td>For</td><td>Closest to today. More stays one tap away.</td><td>Calmer: three places to look and one action. Nothing floats over content, and there is room for the bd91f020 sheet.</td></tr>
+<tr><td>Against</td><td>The pill covers list rows and floats over the chat. Four labels crowd a long goal name.</td><td>More moves into a menu (Settings, Classic, phones), which is rarely used on a phone.</td></tr>
+</table>
+
+<div class="rec" style="margin-top:18px"><b>Recommendation: B.</b> It gives one clear place to look (three tabs that describe where you are) and one clear action (+). The machinery lives behind ⋯, one step away. The goal name needs the width, and the global composer gets a stable place without covering content.</div>
+
+<h2>Behaviour rules (both variants)</h2>
+<ul>
+<li>Each tab keeps its own stack. Tapping the current tab goes up one level.</li>
+<li>The goal context is the goal the Workspaces stack is inside. It stays while you visit For you, so the goal is one tap away, and it ends when you go up to the workspace.</li>
+<li>Inside a goal, Tasks becomes "Checklist" with the open count. It opens the goal's checklist sheet (open items, Done folded, the goal's ⋯ menu and See all tasks). No two tabs share a name (item-0f5839). The first tab is For you, so nothing reads like a second checklist (item-3f6bbf).</li>
+<li>Tabs are equal, fixed slots: a long label ends in "…" inside its slot, so no tab or icon moves between screens; ＋ stays at the end (item-0f5839).</li>
+<li>Phone headers are the title, its kind or status line, and ⋯ only: no Back, no "back to" name. The bar's place tab is the way up; the More page keeps Back (item-a85792).</li>
+<li>Servers (item-dfdb84), in the CezarBot app only: the top of Workspaces shows the server you are on ("Switch server") and "Connect a new server"; More has a "Servers" row right after the Classic switch. All three open the app's own server sheet (paired servers, a tick on the current one, "Connect another cezar" = the existing QR/code pairing) via <code>cezar://servers</code>. In a plain browser there is one server and no switcher.</li>
+<li>A For you row answers in place (answering removes it); its title opens the exact place: a question or approval opens that card, an escalated failure opens the task. A Try it row's one button opens the preview; Looks good removes it, Not yet sends it back with an optional note. Open goal enters that goal's context. Answers, checks, the digest's fold and its mark survive a reload.</li>
+<li>Say something targets the current goal, else the current workspace. It lands in that chat.</li>
+<li>Empty states: "Nothing needs you" ("Your workspaces keep working. Questions and things to check show up here."), with the digest under it when something finished, Nothing running (offers Queued when something waits), Nothing queued, and a goal with no checklist items.</li>
+</ul>
+
+<h2>Key states</h2>
+<div class="shots">
+<figure><img src="shots/B-01-for-you.png" alt=""><figcaption>For you: Decide, answered in place</figcaption></figure>
+<figure><img src="shots/B-02-for-you-after.png" alt=""><figcaption>After answering and checking: Since you looked, unfolded</figcaption></figure>
+<figure><img src="shots/B-12-empty-for-you.png" alt=""><figcaption>Nothing needs you, the digest below</figcaption></figure>
+<figure><img src="shots/B-13-empty-quiet.png" alt=""><figcaption>Nothing at all: only the calm line</figcaption></figure>
+<figure><img src="shots/B-17-tasks-running.png" alt=""><figcaption>Tasks · Running</figcaption></figure>
+<figure><img src="shots/B-18-tasks-queued.png" alt=""><figcaption>Tasks · Queued</figcaption></figure>
+<figure><img src="shots/B-06-goal.png" alt=""><figcaption>Inside a goal: For you · Checklist · workspace</figcaption></figure>
+<figure><img src="shots/B-15-goal-checklist.png" alt=""><figcaption>The goal's Checklist from the bar</figcaption></figure>
+<figure><img src="shots/B-19-task.png" alt=""><figcaption>A task</figcaption></figure>
+<figure><img src="shots/B-20-say.png" alt=""><figcaption>Say something sheet (bd91f020)</figcaption></figure>
+<figure><img src="shots/B-21-empty-tasks.png" alt=""><figcaption>Empty: nothing running</figcaption></figure>
+<figure><img src="shots/A-14-goal.png" alt=""><figcaption>Variant A inside a goal</figcaption></figure>
+<figure><img src="shots/A-01-for-you.png" alt=""><figcaption>Variant A · For you</figcaption></figure>
+<figure><img src="shots/A-20-say.png" alt=""><figcaption>Variant A · Say something</figcaption></figure>
+</div>
+
+<h2>Decisions</h2>
+<ul>
+<li>First tab renamed Needs you (item-3f6bbf): To-dos and Checklist read as the same thing. Needs you is only what waits on you; Checklist is the goal's list.</li>
+<li>First tab renamed For you (10 Dec): Needs you listed things that did not need the user (failures the manager retries, running checklist rows, rows a card already covered). For you keeps Decide, adds Try it and a read-only Since you looked digest; the badge counts Decide + Try it.</li>
+</ul>
+
+<h2>Open questions</h2>
+<ul>
+<li>Label inside a goal: decided (item-0f5839). "Checklist N"; the first tab became Needs you (item-3f6bbf), then For you, so the two never read alike.</li>
+<li>Third tab label: decided (item-4beeca). It names the destination of a tap, one level up, never the current place.</li>
+<li>Should the goal context survive a visit to For you (chosen), or reset so the bar always describes the current screen?</li>
+<li>Variant B moves Switch to Classic into ⋯. Is that acceptable while Classic is still the safety net?</li>
+</ul>
+</main></body></html>

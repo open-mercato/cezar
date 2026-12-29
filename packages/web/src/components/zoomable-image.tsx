@@ -2,6 +2,7 @@ import { useEffect, useState, type ImgHTMLAttributes } from 'react'
 import { createPortal } from 'react-dom'
 
 import { resolveApiUrl } from '@open-mercato/cezar-api-client'
+import { usePortalContainer } from '@/components/ui/portal-container'
 import { cn } from '@/lib/utils'
 
 /**
@@ -26,6 +27,7 @@ export function ZoomableImage({
   alt?: string
   className?: string
 } & Omit<ImgHTMLAttributes<HTMLImageElement>, 'src' | 'alt' | 'className' | 'onClick'>) {
+  const portalContainer = usePortalContainer()
   const [open, setOpen] = useState(false)
   const src = resolveApiUrl(rawSrc)
 
@@ -64,7 +66,7 @@ export function ZoomableImage({
                 className="max-h-full max-w-full rounded-md object-contain shadow-2xl"
               />
             </div>,
-            document.body,
+            portalContainer ?? document.body,
           )
         : null}
     </>

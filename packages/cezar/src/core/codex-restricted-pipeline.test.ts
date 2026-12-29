@@ -426,7 +426,7 @@ describe('stage kill plans', () => {
     const { child, kill } = fakeChild();
     const order: string[] = [];
     kill.mockImplementation(() => { order.push('kill'); return true; });
-    const sync = vi.fn(() => { order.push('taskkill'); return {}; }) as unknown as typeof import('node:child_process').spawnSync;
+    const sync = vi.fn(() => { order.push('taskkill'); return {}; }) as unknown as typeof import('./process-launch.ts').spawnSync;
     killStage(child, { platform: 'win32', sync: true, spawnSync: sync });
     expect(order).toEqual(['taskkill', 'kill']);
     expect(sync).toHaveBeenCalledWith(taskkillPath(), ['/pid', '4242', '/T', '/F'], { stdio: 'ignore', windowsHide: true, timeout: 5_000 });
@@ -435,7 +435,7 @@ describe('stage kill plans', () => {
   it('on Windows kills the stage synchronously at server exit even with taskkill pending', () => {
     const { child, kill } = fakeChild();
     const { killer, spawn: start } = fakeTaskkill();
-    const sync = vi.fn(() => ({})) as unknown as typeof import('node:child_process').spawnSync;
+    const sync = vi.fn(() => ({})) as unknown as typeof import('./process-launch.ts').spawnSync;
     killStage(child, { platform: 'win32', spawn: start });
     try {
       expect(stageKillPending(child)).toBe(true);

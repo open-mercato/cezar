@@ -277,3 +277,39 @@ describe('pi session input after child exit', () => {
     },
   );
 });
+
+describe('a stop cezar sent is not a pi failure', () => {
+  const dirs: string[] = [];
+  afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
+
+  it('settles an interrupt that comes back as exit 143 without an error', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cez-pi-term-'));
+    dirs.push(dir);
+    const bin = join(dir, 'pi.mjs');
+    writeFileSync(
+      bin,
+      `#!/usr/bin/env node\nif (process.argv.includes('--help')) { console.log('--session-id'); process.exit(0); }\nprocess.on('SIGTERM', () => process.exit(143));\nconsole.log(JSON.stringify({type:'response',command:'get_state',success:true,data:{sessionId:'s1'}}));\nsetInterval(() => {}, 1000);\n`,
+      { mode: 0o755 },
+    );
+    const events: AgentEvent[] = [];
+    let ready!: () => void;
+    const started = new Promise<void>((resolve) => { ready = resolve; });
+    const session = new PiRunner({ bin, timeoutMs: 0 }).startSession({ cwd: dir, userPrompt: 'hi' }, (e) => {
+      events.push(e);
+      if (e.type === 'session') ready();
+    });
+    await started;
+    session.interrupt();
+    await expect(session.result).resolves.toMatchObject({ sessionId: 's1' });
+    expect(events.some((e) => e.type === 'error')).toBe(false);
+    expect(events.at(-1)).toEqual({ type: 'done' });
+  });
+
+  it('still reports a real exit 143 nobody asked for', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cez-pi-term-'));
+    dirs.push(dir);
+    const bin = join(dir, 'pi.mjs');
+    writeFileSync(bin, `#!/usr/bin/env node\nif (process.argv.includes('--help')) { console.log('--session-id'); process.exit(0); }\nprocess.exit(143);\n`, { mode: 0o755 });
+    await expect(new PiRunner({ bin, timeoutMs: 0 }).run({ cwd: dir, userPrompt: 'hi' })).rejects.toThrow('exited with code 143');
+  });
+});

@@ -5,7 +5,11 @@ import {
   highlight,
   highlightCacheSizeForTests,
   highlightSync,
+  ensureLang,
   isPlainLang,
+  LINE_MAX_CHARS,
+  LINE_TIME_LIMIT_MS,
+  lineHighlighter,
   supportedLanguages,
 } from './highlighter'
 
@@ -112,5 +116,43 @@ describe('highlighter singleton', () => {
     expect(langs).toContain('typescript')
     expect(langs).toContain('plaintext')
     expect(new Set(langs).size).toBe(langs.length)
+  })
+})
+
+describe('lineHighlighter', () => {
+  const colorOf = (tokens: { content: string; color?: string }[], word: string) =>
+    tokens.find((token) => token.content.includes(word))?.color
+
+  it('leaves a line of LINE_MAX_CHARS or more as one plain token, and highlights the lines after it', async () => {
+    await ensureLang('typescript')
+    const line = lineHighlighter('typescript', NO_BUDGET)!
+    expect(colorOf(line('const before = 1'), 'const')).toBe('var(--syn-key)')
+    const long = `const s = "${'x'.repeat(LINE_MAX_CHARS)}"`
+    expect(line(long)).toEqual([{ content: long }])
+    expect(colorOf(line('const after = 2'), 'const')).toBe('var(--syn-key)')
+  })
+
+  it('applies the 50 ms per-line limit by default, and an explicit one when given', async () => {
+    await ensureLang('typescript')
+    expect(LINE_TIME_LIMIT_MS).toBe(50)
+    expect(lineHighlighter('typescript')!.timeLimit).toBe(50)
+    expect(lineHighlighter('typescript', NO_BUDGET)!.timeLimit).toBe(0)
+  })
+
+  it('flags a line that may have hit the limit as cut, never a run with no limit', async () => {
+    await ensureLang('typescript')
+    const unlimited = lineHighlighter('typescript', NO_BUDGET)!
+    unlimited('const a = 1')
+    expect(unlimited.cut).toBe(false)
+    const limited = lineHighlighter('typescript', { tokenizeTimeLimit: -1 })!
+    expect(limited.cut).toBe(false)
+    limited('const a = 1')
+    expect(limited.cut).toBe(true)
+  })
+
+  it('passes a plain or unknown language through untouched', () => {
+    expect(lineHighlighter('text')!('a <b> "c"')).toEqual([{ content: 'a <b> "c"' }])
+    expect(lineHighlighter('not-a-language')!('x = 1')).toEqual([{ content: 'x = 1' }])
+    expect(lineHighlighter('text')!.cut).toBe(false)
   })
 })

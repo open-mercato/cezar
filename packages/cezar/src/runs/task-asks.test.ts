@@ -7,7 +7,7 @@ import { TASK_ASKS_MAX, type TaskAskRecord } from '@open-mercato/cezar-contract'
 
 import { RunStore, TASK_ASK_NOTES_MAX } from './store.ts';
 import { readRunIndexFromDisk } from './run-index.ts';
-import { asksNamedBy, asksReplacedBy, openAsksBlock } from './task-asks.ts';
+import { asksNamedBy, asksReplacedBy, isParkedRereview, openAsksBlock, openTaskAsks, REREVIEW_PARK_DETAIL, reviewAskIsSuccessor } from './task-asks.ts';
 
 const q = (header: string) => ({ header, question: `${header}?`, options: [{ label: 'A' }, { label: 'B' }] });
 const ask = (requestId: string, headers: string[], extra: Partial<TaskAskRecord> = {}): TaskAskRecord => ({
@@ -23,6 +23,21 @@ describe('task ask rules (Questions inbox spec § Close rules)', () => {
     expect(asksReplacedBy(asks, ask('r3', ['Renamed'], { cardId: 'plan' })).map((a) => a.requestId)).toEqual(['r1']);
   });
 
+  it('follows the exact stored successor for a linked review and refuses a reused retracted id', () => {
+    const originalAt = '2026-12-03T10:00:00Z';
+    const linkedAt = '2026-12-03T10:01:00Z';
+    const closedAt = '2026-12-03T10:02:00Z';
+    const original = ask('r1', ['Review'], { cardId: 'draft', askedAt: originalAt });
+    const first = ask('r2', ['Review'], { cardId: 'draft', askedAt: closedAt });
+    const later = ask('r3', ['Unrelated'], { cardId: 'different', askedAt: closedAt });
+    const originalClosed = { ...original, closed: {
+      reason: 'replaced' as const, at: closedAt, replacedBy: 'draft', replacedByRequestId: first.requestId,
+    } };
+    expect(reviewAskIsSuccessor([originalClosed, first, later], 'draft', first.requestId, linkedAt)).toBe(true);
+    expect(reviewAskIsSuccessor([originalClosed, first, later], 'r1', later.requestId, linkedAt)).toBe(false);
+    expect(reviewAskIsSuccessor([{ ...original, closed: { reason: 'retracted', at: closedAt } }, first], 'draft', first.requestId, linkedAt)).toBe(false);
+  });
+
   it('without ids, replaces a card whose headers are all covered; partial overlap stays open', () => {
     const asks = [ask('r1', ['Scope']), ask('r2', ['Scope', 'Deploy'])];
     expect(asksReplacedBy(asks, ask('r3', ['scope ', 'Tests'])).map((a) => a.requestId)).toEqual(['r1']);
@@ -31,6 +46,16 @@ describe('task ask rules (Questions inbox spec § Close rules)', () => {
   it('skips asks that are already closed', () => {
     const asks = [ask('r1', ['Scope'], { closed: { reason: 'answered', at: new Date().toISOString() } })];
     expect(asksReplacedBy(asks, ask('r2', ['Scope']))).toEqual([]);
+  });
+
+  it('a parked Re-review is still replaced by a new ASK on the same card id', () => {
+    const parked = ask('r1', ['Review'], {
+      cardId: 'review-12',
+      closed: { reason: 'retracted', at: new Date().toISOString(), detail: REREVIEW_PARK_DETAIL },
+    });
+    expect(isParkedRereview(parked)).toBe(true);
+    expect(openTaskAsks([parked])).toEqual([]);
+    expect(asksReplacedBy([parked], ask('r2', ['Review'], { cardId: 'review-12' })).map((row) => row.requestId)).toEqual(['r1']);
   });
 
   it('CEZ:ASK-CLOSE names a card by id, or by header (spaces dropped) when it has none', () => {
@@ -86,7 +111,7 @@ describe('RunStore task asks', () => {
     store.on('asks', (change) => changes.push(change));
     const closed = store.recordTaskAsk(runId, ask('r2', ['Renamed'], { cardId: 'plan' }));
     expect(closed.map((a) => a.requestId)).toEqual(['r1']);
-    expect(asks()[0]?.closed).toMatchObject({ reason: 'replaced', replacedBy: 'plan' });
+    expect(asks()[0]?.closed).toMatchObject({ reason: 'replaced', replacedBy: 'plan', replacedByRequestId: 'r2' });
     expect(asks()[1]?.closed).toBeUndefined();
     expect(closedEvents()).toEqual([expect.objectContaining({ requestId: 'r1', reason: 'replaced', replacedBy: 'plan' })]);
     expect(changes).toHaveLength(1);
@@ -183,6 +208,36 @@ describe('RunStore task asks', () => {
     store.updateRun(runId, { status: 'failed' });
     store.setArchived(runId, true);
     expect(asks()[0]?.closed).toMatchObject({ reason: 'ended', detail: 'Task archived' });
+  });
+
+  it('parkTaskAsks hides the card from listings, keeps the preview, and skips ask.closed', () => {
+    const preview = { kind: 'review' as const, body: 'Draft', items: [{ body: 'Check timeout' }] };
+    store.recordTaskAsk(runId, ask('r1', ['Review'], { cardId: 'review-12', preview }));
+    const parked = store.parkTaskAsks(runId, (row) => row.cardId === 'review-12');
+    expect(parked).toHaveLength(1);
+    expect(isParkedRereview(asks()[0]!)).toBe(true);
+    expect(asks()[0]?.preview).toEqual(preview);
+    expect(openTaskAsks(asks())).toEqual([]);
+    expect(closedEvents()).toEqual([]);
+  });
+
+  it('a new ASK on the same id replaces a parked Re-review as a version, not a second card', () => {
+    store.recordTaskAsk(runId, ask('r1', ['Review'], { cardId: 'review-12', preview: { kind: 'review', body: 'v1' } }));
+    store.parkTaskAsks(runId, () => true);
+    store.recordTaskAsk(runId, ask('r2', ['Review'], { cardId: 'review-12', preview: { kind: 'review', body: 'v2' } }));
+    expect(asks().map((row) => ({ id: row.requestId, reason: row.closed?.reason, body: row.preview?.body }))).toEqual([
+      { id: 'r1', reason: 'replaced', body: undefined },
+      { id: 'r2', reason: undefined, body: 'v2' },
+    ]);
+  });
+
+  it('reopens a parked Re-review when the task ends without a new CEZ:ASK', () => {
+    store.recordTaskAsk(runId, ask('r1', ['Review'], { cardId: 'review-12', preview: { kind: 'review', body: 'Draft' } }));
+    store.parkTaskAsks(runId, () => true);
+    store.updateRun(runId, { status: 'done' });
+    expect(asks()[0]?.closed).toBeUndefined();
+    expect(asks()[0]?.preview?.body).toBe('Draft');
+    expect(closedEvents()).toEqual([]);
   });
 
   it('a failed run keeps its asks open: idle-closed, awaiting answer and error (#2286)', () => {

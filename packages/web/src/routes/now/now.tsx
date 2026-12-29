@@ -17,12 +17,11 @@ import { ReferenceStatusProvider } from '@/components/reference-status'
 import { SignInRow } from '@/components/reconnect/reconnect-row'
 import { ScheduledTasks } from '@/components/scheduled-tasks'
 import { StatusDot } from '@/components/status-dot'
-import { StatusDescription, StatusMark } from '@/components/status-mark'
+import { TaskStateDescription, TaskStateDot } from '@/components/task-state-dot'
 import { Button } from '@/components/ui/button'
 import { IconTooltip } from '@/components/ui/icon-tooltip'
 import { toast } from '@/components/ui/toaster'
 import { UnreadMarker } from '@/components/unread-marker'
-import { deriveAttention } from '@/lib/attention'
 import { LiveNowProvider, RelativeAge } from '@/lib/live-now'
 import { Link, useActiveProjectId, useNavigate } from '@/lib/project-router'
 import { isUnread } from '@/lib/read-state'
@@ -51,6 +50,7 @@ import {
   type RunningRow,
 } from './now-model'
 import { AttentionRow, type AttentionActions } from './now-attention'
+import { CodeHostQuestion } from './code-host-question'
 import { useNeedsYouActions } from './use-needs-you-actions'
 import { DismissButton, ProbablyDoneGroup, SettledReason, SwipeRow, TriageMenu, useRowMenu, type TriageActions } from './now-triage'
 import {
@@ -76,6 +76,7 @@ import {
   projectManagerItems,
   readNowScope,
   saveNowScope,
+  nowScopeFromState,
   type NowScope,
 } from './now-attention-model'
 
@@ -101,10 +102,10 @@ export function NowView({
   onRetry,
   firstRun,
   scheduledTasks,
+  codeHostQuestion,
   hasScheduledTasks = false,
   setupPill,
   welcomeBack,
-  managersAvailable = false,
   attention,
   scope = 'project',
   onScope,
@@ -135,8 +136,6 @@ export function NowView({
   attentionActions?: AttentionActions
   /** Marks every message, review and failure shown read; decisions stay. */
   onMarkAllRead?: (items: AttentionItem[]) => void
-  /** Manager owns task creation on mobile when available, as on the Tasks page (#2272). */
-  managersAvailable?: boolean
   /** Undefined while `/api/runs` has not answered: the header renders, the body waits. */
   runs: RunRecord[] | undefined
   projectName?: string
@@ -145,6 +144,7 @@ export function NowView({
   firstRun?: React.ReactNode
   /** The composer's scheduled starts (#1340) — the strip the table shows; the composer lands here. */
   scheduledTasks?: React.ReactNode
+  codeHostQuestion?: React.ReactNode
   /** A scheduled start counts as a task: the first-run hero would say there are none. */
   hasScheduledTasks?: boolean
   /** What is left of setup once tasks exist — this is the landing page, so it lives here. */
@@ -244,6 +244,7 @@ export function NowView({
             </Link>
           </Button>
         </header>
+        {codeHostQuestion}
         {scheduledTasks}
 
         <div className="flex flex-1 flex-col gap-6 p-3 pb-[calc(90px+env(safe-area-inset-bottom))] md:p-6 md:pb-6">
@@ -389,15 +390,16 @@ export function NowView({
           )}
         </div>
 
-        {/* The mobile New-task FAB — the desktop CTA lives in the sidebar. */}
-        {managersAvailable ? null : <Link
+        {/* The mobile New-task FAB — the desktop CTA lives in the sidebar. Shown with Manager on
+            too: a phone opening a project from the projects list has no other New task entry. */}
+        <Link
           to="/new"
           data-slot="new-task-fab"
           aria-label="New task"
           className="fixed right-4 bottom-[calc(16px+var(--phone-bar,0px)+env(safe-area-inset-bottom))] z-20 inline-flex size-14 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-modal md:hidden"
         >
           <PlusIcon className="size-[22px]" aria-hidden="true" />
-        </Link>}
+        </Link>
       </div>
     </LiveNowProvider>
   )
@@ -624,12 +626,7 @@ function RunningRowView({ row, queuePosition }: { row: RunningRow; queuePosition
   const percent = Math.round(row.progress * 100)
   return (
     <article data-slot="now-row" data-run-id={run.id} data-kind={row.kind} className={ROW_CLASS}>
-      <StatusDot
-        tone={row.kind === 'running' ? 'violet' : row.kind === 'scheduled' ? 'pending' : 'neutral'}
-        pulse={row.kind === 'running'}
-        className="mt-1.5 md:mt-0"
-        aria-label={row.label}
-      />
+      <TaskStateDot run={run} className="mt-1.5 md:mt-0" />
       <div className="min-w-0">
         <Link to={`/tasks/${run.id}`} className="block truncate text-ui font-medium text-foreground">
           {runTitle(run)}
@@ -672,7 +669,6 @@ function RunningRowView({ row, queuePosition }: { row: RunningRow; queuePosition
 function FinishedRowView({ run }: { run: RunRecord }) {
   const reference = taskReference(run)
   const unread = isUnread(run)
-  const attention = deriveAttention(run)
   const statusId = React.useId()
   return (
     <article
@@ -681,8 +677,7 @@ function FinishedRowView({ run }: { run: RunRecord }) {
       data-kind="finished"
       className="grid grid-cols-[14px_minmax(0,1fr)_auto] items-center gap-x-3 px-3.5 py-1.5 md:grid-cols-[16px_minmax(0,1fr)_auto_auto] md:gap-x-3.5"
     >
-      {/* Done, cancelled and idle all land here: the shape tells them apart (WCAG 1.4.1). */}
-      <StatusMark attention={attention} />
+      <TaskStateDot run={run} />
       {/* Unread is weight, plus the word for a screen reader (#unread-done-items) — the table's rule. */}
       <Link
         to={`/tasks/${run.id}`}
@@ -694,7 +689,7 @@ function FinishedRowView({ run }: { run: RunRecord }) {
         )}
       >
         {runTitle(run)}
-        <StatusDescription id={statusId} attention={attention} />
+        <TaskStateDescription id={statusId} run={run} />
         {unread ? <UnreadMarker /> : null}
       </Link>
       {reference ? (
@@ -709,17 +704,13 @@ function FinishedRowView({ run }: { run: RunRecord }) {
   )
 }
 
-/** `{ nowScope }` in a navigation's state, from the bottom bar's quick actions. */
-export function nowScopeFromState(state: unknown): NowScope | undefined {
-  const value = (state as { nowScope?: unknown } | null)?.nowScope
-  return value === 'all' || value === 'project' ? value : undefined
-}
-
 /**
  * Now wired to live data: `useRuns()` (kept fresh by the global SSE stream — no polling of its
  * own), the project's name from the registry, the archive-finished mutation the table uses, and
  * Retry through the same `POST /continue` the thread's footer sends.
  */
+export { nowScopeFromState } from './now-attention-model'
+
 export function NowRoute() {
   const runs = useRuns()
   // Project-scoped; a failed read falls back to "git", exactly as the table's first run does.
@@ -816,10 +807,10 @@ export function NowRoute() {
         onRetry={onRetry}
         firstRun={<FirstRun gitRepo={repo.data ? repo.data.info !== null : repo.isError ? true : undefined} />}
         scheduledTasks={<ScheduledTasks enabled={scheduledGate} />}
+        codeHostQuestion={here && health.data?.capabilities?.singleProject !== true ? <CodeHostQuestion key={here} projectId={here} /> : null}
         hasScheduledTasks={hasScheduledTasks}
         setupPill={<SetupPill />}
         welcomeBack={<WelcomeBack runs={runs.data ?? NO_RUNS} />}
-        managersAvailable={health.data?.capabilities?.managers === true}
 
       />
       {stopDialog}

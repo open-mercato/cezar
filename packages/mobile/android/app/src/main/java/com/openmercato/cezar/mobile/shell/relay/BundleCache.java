@@ -84,6 +84,20 @@ public final class BundleCache {
         return type != null && type.toLowerCase(Locale.ROOT).startsWith("text/html");
     }
 
+    /** Reload must reach cezar even after this listener's one cold-start revalidation. */
+    public static boolean mayReuse(List<TunnelFrame.Header> headers) {
+        for (TunnelFrame.Header header : headers) {
+            if (!"cache-control".equals(header.name) && !"pragma".equals(header.name)) continue;
+            for (String part : header.value.toLowerCase(Locale.ROOT).split(",")) {
+                String directive = part.replaceAll("\\s+", "");
+                if ("no-cache".equals(directive) || "no-store".equals(directive) || "max-age=0".equals(directive)) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
     public synchronized Entry get(Kind kind, String target) {
         File file = file(kind, target);
         if (file == null || !file.isFile()) return null;

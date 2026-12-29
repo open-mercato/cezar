@@ -11,7 +11,17 @@ import type { AgentHomePaths } from './agent-config/catalog.ts';
 export function cezBinPath(env: NodeJS.ProcessEnv = process.env): string {
   if (env.CEZ_BIN) return env.CEZ_BIN;
   const self = fileURLToPath(import.meta.url);
-  return join(dirname(self), `index${extname(self)}`);
+  return runnableCezBin(join(dirname(self), `index${extname(self)}`));
+}
+
+/**
+ * What `node "$CEZ_BIN"` can actually execute for this entrypoint. A source checkout runs
+ * `src/index.ts` under tsx, but plain `node` only strips types and rejects parameter
+ * properties, so a `.ts` entry maps to `bin/cez-dev.mjs`, which loads it through tsx.
+ */
+export function runnableCezBin(entry: string): string {
+  if (extname(entry) !== '.ts') return entry;
+  return join(dirname(dirname(entry)), 'bin', 'cez-dev.mjs');
 }
 
 /**
@@ -159,6 +169,16 @@ export function managersDir(): string {
 /** Dismissed, snoozed and kept attention items (spec 2026-11-23-needs-you-triage). */
 export function attentionOverridesPath(): string {
   return join(cezarHomeDir(), 'attention-overrides.json');
+}
+
+/** Skipped decision cards (item-cfec0d): "not now", across devices and restarts. */
+export function attentionSkipsPath(): string {
+  return join(cezarHomeDir(), 'attention-skips.json');
+}
+
+/** A manager's needs-you / retrying calls on failed tasks (spec 2026-12-10-for-you, SIGNALS.md). */
+export function attentionFailureCallsPath(): string {
+  return join(cezarHomeDir(), 'attention-failure-calls.json');
 }
 
 /** Pull requests cezar has seen end, so a Probably done verdict outlives the forge cache. */

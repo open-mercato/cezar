@@ -1,6 +1,7 @@
-import { execFile } from 'node:child_process';
+import { execFile } from './process-launch.ts';
 import { promisify } from 'node:util';
 import { buildChildEnv } from './agent-env.ts';
+import { antigravitySessionEnv } from './antigravity-session-env.ts';
 import { resolveAntigravityBin } from './antigravity-runner.ts';
 import type { ModelOption } from './runner-model-catalog.ts';
 import { spawnableCommand } from './windows-shim.ts';
@@ -19,7 +20,7 @@ export async function discoverAntigravityModels(): Promise<ModelOption[]> {
   const { stdout } = await promisify(execFile)(...spawnableCommand(resolveAntigravityBin(), ['models']), {
     timeout: 15_000,
     maxBuffer: 2 * 1024 * 1024,
-    env: buildChildEnv({ backend: 'antigravity' }),
+    env: { ...buildChildEnv({ backend: 'antigravity' }), ...antigravitySessionEnv() },
   });
   const models = parseAntigravityModelsOutput(stdout);
   if (!models.length) throw new Error('Antigravity returned no models');

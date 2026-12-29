@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawnScript } from '../core/process-launch.ts';
 import { randomInt } from 'node:crypto';
 import { isRunnerId } from '../core/agent-runner.ts';
 import { AGENT_RECIPES } from '../core/agent-install.ts';
@@ -24,7 +24,7 @@ export const defaultRunner: Runner = {
   capture(program, args, opts) {
     // spawn (not execFile) so a secret can be fed via stdin instead of argv.
     return new Promise((resolve) => {
-      const child = spawn(program, args, { stdio: ['pipe', 'pipe', 'pipe'] });
+      const child = spawnScript(program, args, { stdio: ['pipe', 'pipe', 'pipe'] });
       let stdout = '';
       let stderr = '';
       child.stdout?.on('data', (d) => (stdout += String(d)));
@@ -43,7 +43,7 @@ export const defaultRunner: Runner = {
       // With `input`, stdin is piped (sudo still prompts on /dev/tty, not stdin).
       // `env` adds variables for in-child `$VAR` expansion — the other secret
       // channel besides stdin that keeps values out of argv.
-      const child = spawn(program, args, {
+      const child = spawnScript(program, args, {
         stdio: [opts?.input != null ? 'pipe' : 'inherit', 'inherit', 'inherit'],
         env: opts?.env ? { ...process.env, ...opts.env } : undefined,
       });

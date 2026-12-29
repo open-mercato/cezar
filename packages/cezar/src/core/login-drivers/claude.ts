@@ -12,7 +12,7 @@ const SHIM_POLL_MS = 250;
  * `claude auth login` (spec checks table): it prints "visit: <claude.com authorize URL>" whose
  * callback is the paste-code page, launches the browser with a localhost callback through `open`,
  * and reads "Paste code here if prompted >" from stdin. Local: the launch is captured by the PATH
- * shim and opened from the card (`browser`). Remote: the printed URL plus a pasted code (`paste`).
+ * shim and opened from the card (`browser`). Remote, or asked for `paste`: the printed URL plus a pasted code.
  */
 export const startClaudeLogin: StartDriver = (ctl) => {
   let child: LoginChild | null = null;
@@ -53,11 +53,11 @@ export const startClaudeLogin: StartDriver = (ctl) => {
         const url = printed ? allowedVerificationUrl('claude', printed) : undefined;
         if (!url) return;
         pasteUrl = url;
-        if (ctl.remote || !shim) offerPaste();
+        if (ctl.remote || ctl.method === 'paste' || !shim) offerPaste();
         else later(CLAUDE_SHIM_GRACE_MS, offerPaste);
       },
     });
-    if (shim && !ctl.remote) {
+    if (shim && !ctl.remote && ctl.method !== 'paste') {
       const poll = async () => {
         if (disposed || ctl.done() || mode !== 'pending' || !shim) return;
         for (const candidate of await shim.urls()) {

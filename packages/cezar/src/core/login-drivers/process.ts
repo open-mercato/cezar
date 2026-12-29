@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn } from '../process-launch.ts';
 import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -177,6 +177,7 @@ export function runLoginCli(
   } = {},
 ): LoginChild | null {
   let child: LoginChild;
+  const ranClean = ctl.spawning?.();
   try {
     child = ctl.spawn(ctl.executable, args, { env: { ...ctl.env, ...options.extraEnv } });
   } catch (error) {
@@ -190,6 +191,7 @@ export function runLoginCli(
   });
   child.onExit((code, error) => {
     if (ctl.done()) return;
+    if (!error && code === 0) ranClean?.();
     if (error === 'ENOENT') ctl.fail('not-installed');
     else if (error) ctl.fail('unavailable');
     else if (options.onExit?.(code)) return;

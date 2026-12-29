@@ -7,6 +7,7 @@ import {
   cezarHomeDir,
   claudeStateFilePath,
   instanceSlug,
+  runnableCezBin,
   isAbsolutePath,
   serverInstancesDir,
   serverLockPath,
@@ -180,5 +181,18 @@ describe('claudeStateFilePath', () => {
     // the CLI never sees the variable.
     const env = { HOME: '/home/u' } as NodeJS.ProcessEnv;
     expect(claudeStateFilePath('/home/u/.claude', env)).toBe('/home/u/.claude.json');
+  });
+});
+
+describe('runnableCezBin', () => {
+  it('maps a source entry to the tsx shim plain node can run', () => {
+    expect(runnableCezBin(join('/repo', 'packages', 'cezar', 'src', 'index.ts'))).toBe(
+      join('/repo', 'packages', 'cezar', 'bin', 'cez-dev.mjs'),
+    );
+  });
+
+  it('leaves a built entry untouched', () => {
+    const built = join('/usr', 'lib', 'node_modules', 'cezar', 'dist', 'index.js');
+    expect(runnableCezBin(built)).toBe(built);
   });
 });

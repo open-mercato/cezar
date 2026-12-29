@@ -29,11 +29,13 @@ export type AgentFallbackPolicy = {
   managerId?: string;
   /** Placed by the manager's roles: the queue may move it before it starts. */
   routed?: boolean;
+  /** A model was requested for this task. Keep the verified candidate override if it moves. */
+  modelExplicit?: boolean;
 };
 
 /** A manager's task routing now (spec 2026-11-25-manager-task-routing). */
 export interface ManagerTaskRouting {
-  agents: ReadonlyArray<{ runner: string; agentProfile?: string; role?: 'main' | 'backup' }>;
+  agents: ReadonlyArray<{ runner: string; agentProfile?: string; model?: string; role?: 'main' | 'backup' }>;
   /** A task out of limits mid-way: another listed account (absent), the same agent only, or wait. */
   limitSwitch?: 'any' | 'same-agent' | 'wait';
   /** With roles: an account running this many tasks is busy. */
@@ -302,13 +304,16 @@ export function managerFallbackPolicy(
   candidates: readonly AgentFallbackCandidate[],
   managerId: string,
   routed = false,
+  modelExplicit?: boolean,
 ): AgentFallbackPolicy {
   // An empty remainder is recorded, disabled, so the task and its dispatched children never take the
   // project's policy and leave the manager's list.
   return {
     enabled: candidates.length > 0,
     candidates: candidates.slice(0, 10).map((c) => ({ provider: c.provider, profileId: c.profileId, ...(c.model ? { model: c.model } : {}) })),
-    revision: 0, incarnation: null, revocation: null, source: 'manager', managerId, ...(routed ? { routed: true } : {}),
+    revision: 0, incarnation: null, revocation: null, source: 'manager', managerId,
+    ...(routed ? { routed: true } : {}),
+    ...(modelExplicit !== undefined ? { modelExplicit } : {}),
   };
 }
 

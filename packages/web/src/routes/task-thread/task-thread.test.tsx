@@ -23,10 +23,14 @@ import { buildTranscriptRows, mainTranscriptSections } from './session-transcrip
 import { reduceThread, type ThreadTurn } from './thread-state'
 import quotaFailure from './__fixtures__/codex-usage-limit.json'
 import { clearThreadScrollCaches, saveThreadScroll } from './thread-scroll'
+import { resetChatDraftMemory } from '@/lib/chat-drafts'
 
 afterEach(() => {
   act(() => resetToasts())
   cleanup()
+  // A composer's unsynced draft backup outlives the mount by design; never into the next case.
+  localStorage.clear()
+  resetChatDraftMemory()
   vi.unstubAllGlobals()
 })
 
@@ -296,6 +300,7 @@ describe('ThreadView', () => {
   it('waiting → the paused hint (pulsing dot) in the dock, right above an ENABLED composer', () => {
     renderView(<ThreadView run={run('waiting')} thread={reduceThread(EVENTS)} />)
     const hint = document.querySelector('[data-slot="thread-dock"] [data-slot="paused-hint"]')
+    expect(document.querySelector('[data-slot="thread-dock"]')?.className).toContain('min-w-0')
     expect(hint?.textContent).toContain('The agent is paused, waiting for your reply')
     expect(hint?.querySelector('[data-slot="status-dot"]')).not.toBeNull()
     // A phone wraps the hint text in its own column; End session stays one line and finger-sized.
@@ -776,6 +781,40 @@ describe('ThreadView', () => {
     )
     expect(document.querySelector('[data-slot="footer-continue"]')).toBeNull()
     expect(document.querySelector('[data-slot="thread-footer"]')?.textContent).toContain('continue to resume it')
+  })
+
+  it('an idle-parked wait reads quietly closed, and its composer invites writing to reopen it', () => {
+    renderView(
+      <ThreadView
+        run={run('waiting', { waitingSince: '2026-07-14T13:00:00.000Z', idleClosedAt: '2026-07-14T13:15:00.000Z' })}
+        thread={reduceThread(EVENTS)}
+      />,
+    )
+    const hint = document.querySelector('[data-slot="thread-dock"] [data-slot="paused-hint"]')
+    expect(hint?.textContent).toContain('Closed after 7 days · write to reopen it')
+    expect(hint?.textContent).not.toContain('waiting for your reply')
+    expect(hint?.querySelector('[data-slot="status-dot"]')?.className).not.toContain('animate-pulse')
+    const textarea = screen.getByLabelText('Reply to the agent') as HTMLTextAreaElement
+    expect(textarea.disabled).toBe(false)
+    expect(textarea.placeholder).toBe('Closed after 7 days · write to reopen it…')
+  })
+
+  it('a legacy idle close continues from the composer, with the same quiet invitation', async () => {
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+    renderView(
+      <ThreadView
+        run={run('failed', {
+          idleClosedAt: '2026-07-14T13:15:00.000Z',
+          steps: [
+            { id: 'task', name: 'Do the task', kind: 'agent', status: 'failed', iterations: 1, tokensUsed: 0, sessionId: 's-1' },
+          ],
+        })}
+        thread={reduceThread(EVENTS)}
+      />,
+    )
+    const textarea = screen.getByLabelText('Reply to the agent') as HTMLTextAreaElement
+    await waitFor(() => expect(textarea.disabled).toBe(false))
+    expect(textarea.placeholder).toBe('Closed after inactivity · write to reopen it…')
   })
 
   it('closed but resumable → the composer stays enabled, and sending is Continue', async () => {
@@ -1715,7 +1754,31 @@ describe('ThreadView', () => {
     expect(document.querySelector('[data-slot="thread-empty"]')).toBeNull()
   })
 
-  it('the queued placeholder\'s Start now posts start-now; a usage-limit hold hides it', async () => {
+  it('a queued run waiting for a worktree slot says so and keeps Start now (spec 2026-12-04-machine-resource-caps)', () => {
+    renderView(<ThreadView run={run('queued', { queueWaitReason: { kind: 'worktree-slot', limit: 6 } })} thread={reduceThread([])} />)
+    const placeholder = document.querySelector('[data-slot="queued-state"]')
+    expect(placeholder?.textContent).toContain('Waiting for a worktree slot: 6 active on this computer')
+    expect(placeholder?.textContent).toContain('starts automatically when a task session ends or idles out')
+    expect(document.querySelector('[data-slot="start-now"]')).not.toBeNull()
+  })
+
+  it('a queued run on a full slot cap says how many run and keeps Start now', () => {
+    renderView(<ThreadView run={run('queued', { queueWaitReason: { kind: 'parallel-slot', running: 3, limit: 3, scope: 'workspace' } })} thread={reduceThread([])} />)
+    const placeholder = document.querySelector('[data-slot="queued-state"]')
+    expect(placeholder?.textContent).toContain('Waiting for a free agent slot: 3 of 3 running across projects')
+    expect(placeholder?.textContent).toContain('quick-task · starts automatically when a slot frees up')
+    expect(document.querySelector('[data-slot="start-now"]')).not.toBeNull()
+  })
+
+  it('a queued run held for a pending restart says so and offers no Start now', () => {
+    renderView(<ThreadView run={run('queued', { queueWaitReason: { kind: 'restart-pending' } })} thread={reduceThread([])} />)
+    const placeholder = document.querySelector('[data-slot="queued-state"]')
+    expect(placeholder?.textContent).toContain('Held for a pending restart: starts once cezar restarts')
+    expect(placeholder?.textContent).toContain('quick-task · starts automatically after the restart')
+    expect(document.querySelector('[data-slot="start-now"]')).toBeNull()
+  })
+
+  it('Start now posts start-now even after a pre-start note; a usage-limit hold hides it', async () => {
     const urlOf = (input: RequestInfo | URL) => (input instanceof Request ? input.url : String(input))
     const fetchMock = vi.fn((input: RequestInfo | URL) =>
       Promise.resolve(
@@ -1725,13 +1788,15 @@ describe('ThreadView', () => {
         }),
       ),
     )
-    const { unmount } = renderView(<ThreadView run={run('queued')} thread={reduceThread([])} />)
+    const thread = reduceThread([line(1, 'note', { message: 'model naming unavailable' })])
+    const { unmount } = renderView(<ThreadView run={run('queued')} thread={thread} />)
+    expect(document.querySelector('[data-slot="note-line"]')?.textContent).toContain('model naming unavailable')
     vi.stubGlobal('fetch', fetchMock) // after renderView, which stubs its own
     fireEvent.click(document.querySelector('[data-slot="start-now"]') as HTMLElement)
     await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => urlOf(url).endsWith('/start-now'))).toBe(true))
     unmount()
 
-    renderView(<ThreadView run={run('queued', { queueWaitReason: { kind: 'account-resume' } })} thread={reduceThread([])} />)
+    renderView(<ThreadView run={run('queued', { queueWaitReason: { kind: 'account-resume' } })} thread={thread} />)
     expect(document.querySelector('[data-slot="start-now"]')).toBeNull()
   })
 
@@ -1746,10 +1811,14 @@ describe('ThreadView', () => {
     await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => urlOf(url).endsWith('/promote'))).toBe(true))
   })
 
-  it('the first real event replaces the queued placeholder', () => {
-    renderView(<ThreadView run={run('queued')} thread={reduceThread([line(1, 'lifecycle', { message: 'cezar restarted — task re-queued' })])} />)
+  it('keeps queue controls when a task is re-queued with existing history', () => {
+    const thread = reduceThread([...EVENTS, line(EVENTS.length + 1, 'lifecycle', { message: 'cezar restarted — task re-queued' })])
+    const { unmount } = renderView(<ThreadView run={run('queued')} thread={thread} />)
+    expect(document.querySelector('[data-slot="queued-state"]')).not.toBeNull()
+
+    unmount()
+    renderView(<ThreadView run={run('running')} thread={thread} />)
     expect(document.querySelector('[data-slot="queued-state"]')).toBeNull()
-    expect(document.querySelector('[data-slot="note-line"]')?.textContent).toContain('re-queued')
   })
 
   it('no plan → no dock, no header mirror; steps present → the rail renders in the header', () => {
