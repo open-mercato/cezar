@@ -20,6 +20,8 @@ import type { RunnerId } from './core/agent-runner.ts';
 export interface Skill {
   name: string;
   description?: string;
+  /** The frontmatter's `version`, as written. */
+  version?: string;
   /** Advisory composer hint: untouched run-mode choices default to interactive, in-place execution. */
   interactive?: true;
   body: string;
@@ -41,6 +43,8 @@ export interface Skill {
     dir: boolean;
     /** The exact commit `ref` resolved to when the skill was read (#428). */
     commit?: string;
+    /** Date of the last commit that touched the skill's folder (its file, for a flat skill). */
+    updatedAt?: string;
   };
   /** A repo extension layered on this shared skill (`layerSkillExtensions`). */
   extension?: { path: string };
@@ -322,7 +326,8 @@ async function readMarkdownSkills(dir: string, source: Skill['source']): Promise
         ? frontmatter.description.trim()
         : undefined;
     const interactive = frontmatter.interactive === true || frontmatter.interactive === 'true' ? true : undefined;
-    skills.push({ name, description, interactive, body, path: absPath, source });
+    const version = frontmatterVersion(frontmatter);
+    skills.push({ name, description, ...(version ? { version } : {}), interactive, body, path: absPath, source });
   }
   return skills;
 }
@@ -367,6 +372,12 @@ async function readCommandSkills(dir: string, runner: RunnerId, suffix: '.md' | 
 }
 
 type FrontmatterValue = string | boolean | string[];
+
+/** The skill's own `version`. An unquoted number keeps its spelling (`1.10`), as the parser leaves
+ *  non-string YAML to the line reader. */
+export function frontmatterVersion(frontmatter: Record<string, FrontmatterValue>): string | undefined {
+  return typeof frontmatter.version === 'string' ? frontmatter.version.trim() || undefined : undefined;
+}
 
 /**
  * Tiny purpose-built frontmatter parser — a leading `---\n … \n---\n` block

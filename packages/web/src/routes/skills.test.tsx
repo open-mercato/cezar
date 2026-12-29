@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { queryKeys, useSkills, workspaceQueryKeys } from '@/api/queries'
 import { createQueryClient } from '@/api/query-client'
-import type { ImportableSkill, Skill, SkillsUpdateState, WorkflowsResponse } from '@open-mercato/cezar-api-client'
+import type { ImportableSkill, Skill, SkillRepo, SkillsUpdateState, WorkflowsResponse } from '@open-mercato/cezar-api-client'
 import { Toaster, resetToasts } from '@/components/ui/toaster'
 import { AppRoutes } from '@/routes'
 import { ThemeProvider } from '@/components/theme-provider'
@@ -80,6 +80,8 @@ function serve({
   importableFailure = false,
   uiState = {},
   skillsUpdate = CURRENT_SKILLS_UPDATE,
+  repos = [],
+  refreshedRepo,
 }: {
   skills?: Skill[]
   refreshed?: Skill[]
@@ -87,6 +89,8 @@ function serve({
   importableFailure?: boolean
   uiState?: Record<string, unknown>
   skillsUpdate?: SkillsUpdateState
+  repos?: SkillRepo[]
+  refreshedRepo?: SkillRepo
 } = {}) {
   requests = []
   // Skill activation lives in the active project's ui-state.
@@ -118,6 +122,11 @@ function serve({
         )
       }
       if (path === '/api/v1/skills/refresh' && method === 'POST') return json(refreshed)
+      if (path === '/api/v1/skills/repos?wait=1') return json(repos)
+      if (path === '/api/v1/skills/repos/refresh' && refreshedRepo) {
+        repos = repos.map((entry) => (entry.repo === refreshedRepo.repo ? refreshedRepo : entry))
+        return json(refreshedRepo)
+      }
       // Both the fast read and the ?wait=1 convergence read hit this endpoint.
       if (path.startsWith('/api/v1/skills/importable')) {
         return importableFailure ? new Response('skills catalog unavailable', { status: 503 }) : json(importable)
@@ -685,5 +694,55 @@ describe('the repository filter', () => {
     fireEvent.keyDown(filter, { key: 'ArrowDown' })
     fireEvent.click(await screen.findByRole('option', { name: 'acme/skills (1)' }))
     await waitFor(() => expect(rowNames()).toEqual(['acme-deploy']))
+  })
+})
+
+describe('skill repositories', () => {
+  const REPO = 'acme/added'
+  const at: SkillRepo = {
+    repo: REPO,
+    ref: 'main',
+    added: true,
+    commit: 'a'.repeat(40),
+    committedAt: '2026-12-29T17:02:00+01:00',
+    refreshedAt: '2026-12-29T17:20:00.000Z',
+  }
+  const added: ImportableSkill = {
+    ...skill({ name: 'guided-plan', source: 'team', version: '1.4.0' }),
+    team: { repo: REPO, ref: 'main', path: 'skills/guided-plan/SKILL.md', dir: true, updatedAt: '2026-12-01T12:00:00Z' },
+    added: true,
+  }
+  const status = () => document.querySelector(`[data-slot="skill-repo-status"][data-repo="${REPO}"]`)
+  const short = (iso: string) => new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }).format(new Date(iso))
+
+  it('shows the commit, its date, the last refresh, and each skill’s version and last change', async () => {
+    serve({ skills: [added], importable: [added], repos: [at] })
+    renderAt('/skills')
+    await waitFor(() => expect(status()?.textContent).toContain('aaaaaaa'))
+    expect(status()?.textContent).toContain(`from ${short(at.committedAt!)}`)
+    expect(status()?.textContent).toContain(`Last refreshed ${short(at.refreshedAt!)}`)
+    expect(document.querySelector('[data-skill="guided-plan"] [data-slot="skill-version"]')?.textContent).toBe(
+      `Version 1.4.0 · changed ${short('2026-12-01T12:00:00Z')}`,
+    )
+  })
+
+  it('refreshes one repository', async () => {
+    serve({ skills: [added], importable: [added], repos: [at], refreshedRepo: { ...at, commit: 'b'.repeat(40) } })
+    renderAt('/skills')
+    await waitFor(() => expect(status()).not.toBeNull())
+    fireEvent.click(status()!.querySelector('[data-action="skill-repo-refresh"]')!)
+    await waitFor(() => expect(status()?.textContent).toContain('bbbbbbb'))
+    expect(requests.find((r) => r.method === 'POST')?.body).toEqual({ repo: REPO, ref: 'main' })
+    expect(status()?.querySelector('[data-slot="skill-repo-error"]')).toBeNull()
+  })
+
+  it('keeps the version in use and says why when a refresh fails, also for a repository without skills', async () => {
+    serve({ skills: [], repos: [at], refreshedRepo: { ...at, error: 'Branch "main" no longer exists in this repository.' } })
+    renderAt('/skills')
+    await waitFor(() => expect(status()).not.toBeNull())
+    fireEvent.click(status()!.querySelector('[data-action="skill-repo-refresh"]')!)
+    await waitFor(() => expect(status()?.querySelector('[data-slot="skill-repo-error"]')?.textContent).toContain('Branch "main" no longer exists'))
+    expect(status()?.textContent).toContain('aaaaaaa')
+    expect(rowNames()).toEqual([])
   })
 })

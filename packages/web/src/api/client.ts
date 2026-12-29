@@ -194,6 +194,8 @@ import type {
   SetWorkspaceConfigInput,
   SetWorkspaceUiStateInput,
   ImportableSkill,
+  RefreshSkillRepoInput,
+  SkillRepo,
   Skill,
   StartTodoInput,
   StartTodoResponse,
@@ -919,6 +921,25 @@ export async function refreshSkills(): Promise<Skill[]> {
   return unwrap(
     await cez.api.v1.p[':projectId'].skills.refresh.$post({ param: { projectId: queryScope() } }),
     '/skills/refresh',
+  )
+}
+
+/** Which commit of each skills repo the project reads. Waits for the first clone to finish. */
+export async function getSkillRepos(opts?: ReadOptions): Promise<SkillRepo[]> {
+  return unwrap(
+    await cez.api.v1.p[':projectId'].skills.repos.$get(
+      { param: { projectId: queryScope() }, query: { wait: '1' } },
+      init(opts),
+    ),
+    '/skills/repos',
+  )
+}
+
+/** Fetch one skills repo. A failed fetch still answers, with `error` set. */
+export async function refreshSkillRepo(input: RefreshSkillRepoInput): Promise<SkillRepo> {
+  return unwrap(
+    await cez.api.v1.p[':projectId'].skills.repos.refresh.$post({ param: { projectId: queryScope() }, json: input }),
+    '/skills/repos/refresh',
   )
 }
 
