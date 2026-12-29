@@ -1,4 +1,4 @@
-# Publishing — stable releases and npm previews
+# Publishing — stable releases and nightlies
 
 How cezar reaches npm. Two paths, deliberately separate
 (spec: `.ai/specs/2026-07-18-npm-preview-publish.md`, issue #482):
@@ -7,21 +7,20 @@ How cezar reaches npm. Two paths, deliberately separate
   [`Release`](../.github/workflows/release.yml) workflow, run from the
   `release/vX.Y.x` line to ship (see [Release lines](#release-lines)). CI never
   moves `latest` — a push publishes nothing.
-- **Previews** are **CI-driven**: the `publish-snapshot` job in
-  [`ci.yml`](../.github/workflows/ci.yml) publishes a snapshot of every package
-  after fully green `verify`, `vitest` and `webhooks-cross-platform` runs — on `develop`
-  pushes and same-repo PRs only. A draft PR runs no CI, and a PR that only touches the
-  docs-only paths in [`scripts/ci-scope.mjs`](../scripts/ci-scope.mjs) skips the suites, so neither publishes one.
 - **Nightlies** are **clock-driven**: [`nightly.yml`](../.github/workflows/nightly.yml)
   cuts `main`'s tip every night under the `nightly` dist-tag, so `npx cezar-run@nightly`
   is always the trunk. Also runnable on demand from the Actions tab.
+
+Pull requests and branch pushes publish **nothing**. CI used to publish a preview per PR;
+that was removed, because npm trusts a workflow file on any branch, so a publish path in
+`ci.yml` would let anyone who can push a branch publish any version or tag.
 
 The Linux jobs run the full unit suites, typecheck, build and packaged-CLI tests.
 `webhooks-cross-platform` runs the webhook suite on Linux, macOS and Windows;
 its macOS and Windows legs also build and run `npm run test:package`, including
 installation of the tarball and a dry-run CLI workflow. Linux package checks run
-in `verify` instead of being duplicated in the matrix. A failing matrix leg blocks
-preview publication; blocking merges additionally requires branch protection.
+in `verify` instead of being duplicated in the matrix. Blocking merges on a
+failing leg requires branch protection.
 Developers keep using the existing local commands on their own operating system.
 
 Four packages are in the release, always at the same version; three of them ship:
@@ -224,36 +223,26 @@ from the event, so no other workflow's manual dispatch can cut a nightly by acci
 prereleases under an explicit dist-tag like every other snapshot — they can never
 become the default install.
 
-## Preview channels
-
-| Event | Version (example) | dist-tag | Install |
-|---|---|---|---|
-| same-repo PR, ready for review, CI green (not docs-only) | `0.1.5-pr482.123` | `pr-482` | `npx cezar-run@0.1.5-pr482.123` |
-| push to `develop` | `0.1.5-develop.124` | `develop` | `npx cezar-run@develop` |
-| nightly cut of `main` | `0.1.5-nightly.20260813.126` | `nightly` | `npx cezar-run@nightly` |
+### Versions and dist-tags
 
 A push to `main` publishes **nothing**: the trunk reaches npm through the nightly
 above, or through an owner-driven stable release — never straight off a merge.
 
-Version scheme: `<base>-<channel>.<run_number>`, with `.<run_attempt>` appended
-on re-runs so no publish ever collides. Prerelease versions under explicit
-dist-tags are invisible to a plain `npx cezar-run`, which keeps resolving
+A re-run appends `.<run_attempt>` to the version, so no publish ever collides.
+Prerelease versions under explicit dist-tags are invisible to a plain `npx cezar-run`, which keeps resolving
 `latest`.
 
 Every package publishes in lockstep, in dependency order, with each intra-release
-dependency **pinned to the exact snapshot version** — so a preview always runs
+dependency **pinned to the exact snapshot version** — so a nightly always runs
 exactly the code it was built from. Names are read from the checked-out manifests
 at publish time, never hardcoded, and the pin is rewritten in whichever dependency
 section declares it, so moving a dependency between `dependencies` and
 `devDependencies` needs no change here.
 
-On every PR snapshot the job upserts one sticky comment (marker
-`<!-- cezar-npm-preview -->`) with the exact copy-pasteable commands.
-
-A closed PR keeps its `pr-<N>` dist-tag: trusted publishing covers `npm publish`
-only, and no workflow holds an npm token. A leftover tag is harmless, since a plain
-`npx cezar-run` never resolves it. To remove one, a package owner runs this locally,
-confirming with 2FA:
+The old previews left `pr-<N>` dist-tags on npm, and nothing removes them: trusted
+publishing covers `npm publish` only, and no workflow holds an npm token. They are
+harmless, since a plain `npx cezar-run` never resolves them. To remove one, a package
+owner runs this locally, confirming with 2FA:
 
 ```bash
 npm login
@@ -266,25 +255,23 @@ done
 
 | Piece | Role |
 |---|---|
-| `packages/cezar/src/release/snapshot.ts` | pure decisions: channel/version/dist-tag, install lines (unit-tested) |
+| `packages/cezar/src/release/snapshot.ts` | pure nightly decisions: version/dist-tag, install lines (unit-tested) |
 | `packages/cezar/src/release/manifests.ts` | the shared stamper: which manifests exist, and how each pins the next (unit-tested) |
 | `packages/cezar/src/release/stable.ts`, `bump.ts` | pure release-line decisions: next version, dist-tag, lockfile/changelog stamping (unit-tested) |
 | `scripts/release-line.mts` | `cut` / `prepare` / `tag` / `verify` / `announce` for the release-line workflows; GitHub writes through `scripts/lib/github.mts` (e2e-tested against a fake GitHub API) |
 | `packages/cezar/src/release/trusted-publish.ts` | trusted-publishing preconditions: OIDC identity present, npm ≥ 11.5.1 (unit-tested) |
 | `scripts/release.mts` | publishes the release set in dependency order under `--dist-tag` (`latest` by default) |
 | `scripts/tsconfig.release.json` | strict typecheck of the `.mts` release tooling (`npm run typecheck:release`); Node runs it directly with type stripping (Node ≥ 22.18), importing `packages/cezar/src/release/*.ts` — no build step |
-| `scripts/release-snapshot.mjs` | orchestrator: stamps manifests, `npm publish --tag <channel> --provenance`, emits result JSON (`--dry-run` supported; e2e-tested) |
-| `ci.yml` → `publish-snapshot` | gate (`needs: [verify, vitest, webhooks-cross-platform]`), same-repo guard, provenance permissions, sticky PR comment, step summary |
+| `scripts/release-snapshot.mjs` | orchestrator: stamps manifests, `npm publish --tag nightly --provenance`, emits result JSON (`--dry-run` supported; e2e-tested) |
 | `nightly.yml` | the 03:17 UTC cron + manual dispatch: main-only guard, "did main move?" check, green-CI gate (`scripts/nightly-ci-gate.mjs`), build + `test:package`, then the same orchestrator with `CEZ_RELEASE_CHANNEL=nightly` |
 
-Guards: the job runs only for pushes and same-repo PRs (fork PRs get no
-secrets, and `computeSnapshot` re-checks the head repo as defense in depth);
-the dist-tag is always explicit so a snapshot can never become `latest`;
+Guards: the nightly job runs only for `main`, and `computeSnapshot` re-checks the
+event and the ref; the dist-tag is always explicit so a snapshot can never become `latest`;
 concurrency is non-cancellable so a publish never stops part-way through the
 set (and if it ever did, the alias — published last — is the one users install,
-so its tag only moves once everything below it is on the registry). **Previews
-and nightlies are a loud dry run, and stay green, until the repository variables
-`NPM_PUBLISH_PREVIEWS` and `NPM_PUBLISH_NIGHTLY` are `true`** (step 4 below).
+so its tag only moves once everything below it is on the registry). **Nightlies
+are a loud dry run, and stay green, until the repository variable
+`NPM_PUBLISH_NIGHTLY` is `true`** (step 4 below).
 
 ## One-time admin setup
 
@@ -309,11 +296,14 @@ On **npmjs.com** (as an owner of the npm org and of the `cezar-cli` and `cezar-r
    ```
    Publishing uses no token: npm exchanges the job's OIDC identity, which has to
    match that repository, workflow file and environment exactly.
-4. **npm accepts one trusted publisher per package** (`npm help trust`), so with
-   the setup above only stable releases publish. Previews (`ci.yml`) and
-   nightlies (`nightly.yml`) stay dry runs. Set the repository variable
-   `NPM_PUBLISH_PREVIEWS` or `NPM_PUBLISH_NIGHTLY` to `true` only once npm trusts
-   that workflow file for all three packages; earlier, the job fails.
+   Only `release-publish.yml` (environment `production`) and `nightly.yml`
+   (environment `nightly`) may ever be listed as trusted publishers. **Never list
+   `ci.yml`**: it runs pull request code, and npm would accept an edited copy from any
+   branch. Remove it from every package if it is there.
+4. **npm accepts one trusted publisher per package** (`npm help trust`, npm 11.21), so
+   with the setup above only stable releases publish and nightlies stay dry runs. Set
+   the repository variable `NPM_PUBLISH_NIGHTLY` to `true` only once npm also trusts
+   `nightly.yml` for all three packages; earlier, the job fails.
 5. After one release has published this way, for every package: Settings →
    *Publishing access* → **"Require two-factor authentication and disallow
    tokens"**. No workflow needs an npm token, so revoke any granular token that
@@ -361,11 +351,11 @@ After the first stable publish under a new package name (post-rename only):
 11. Publish a final forwarding patch of the old scoped package and deprecate
    it: `npm deprecate <old-name> "moved to <new-name> — npx cezar-run still works"`.
 
-## Verifying a preview
+## Verifying a nightly
 
-- The PR's sticky comment (or the job's step summary for branch pushes) has
-  the exact command — e.g. `npx cezar-run@0.1.5-pr482.123`.
+- The Nightly run's summary has the exact command — e.g.
+  `npx cezar-run@0.1.5-nightly.20260813.126`.
 - `npm view cezar-run dist-tags` shows every active channel.
-- Server flows accept pinned previews too:
+- Server flows accept a pinned nightly too:
   `npx cezar-run@<version> server-deploy --platform <id>`
   (see [Remote access](server-install/README.md)).

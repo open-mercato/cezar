@@ -104,14 +104,35 @@ describe('npm trusted publishing', () => {
     }
   });
 
-  it.each([
-    ['ci.yml', 'publish-snapshot', 'NPM_PUBLISH_PREVIEWS'],
-    ['nightly.yml', 'nightly', 'NPM_PUBLISH_NIGHTLY'],
-  ])('%s publishes with OIDC, and only once its variable says npm trusts it', (file, job, variable) => {
-    const { permissions, steps: jobSteps } = load(`.github/workflows/${file}`).jobs[job];
+  it('lets only the nightly and release workflows mint an npm identity', () => {
+    // npm trusts a workflow FILE, whatever branch it runs from: a publish path in a workflow that
+    // runs pull request code would let anyone who can push a branch publish any version or tag.
+    const publishers = all.filter((file) => {
+      const wf = load(`.github/workflows/${file}`);
+      return steps(wf).some((s) => /release-snapshot\.mjs|release\.mts|npm (?:stage )?publish/.test(String(s.run)));
+    });
+    expect(publishers).toEqual(['nightly.yml', 'release-publish.yml']);
+    for (const file of publishers) {
+      const { on } = load(`.github/workflows/${file}`);
+      expect(Object.keys(on), file).not.toContain('pull_request');
+      expect(on.push?.branches, file).toBeUndefined();
+    }
+  });
+
+  it('gives ci.yml no publish job, no OIDC identity and no write permission', () => {
+    const wf = load('.github/workflows/ci.yml');
+    expect(Object.keys(wf.jobs)).not.toContain('publish-snapshot');
+    for (const [id, job] of Object.entries(wf.jobs as Record<string, any>)) {
+      expect(Object.values(job.permissions ?? {}), id).not.toContain('write');
+    }
+    expect(text('.github/workflows/ci.yml')).not.toMatch(/id-token|write-all|registry-url|NPM_PUBLISH/);
+  });
+
+  it('publishes nightlies with OIDC, and only once the variable says npm trusts it', () => {
+    const { permissions, steps: jobSteps } = load('.github/workflows/nightly.yml').jobs.nightly;
     expect(permissions['id-token']).toBe('write');
     const publish = jobSteps.find((s: any) => String(s.run).includes('release-snapshot.mjs'));
-    expect(publish.env.DRY_RUN_FLAG).toBe(`\${{ vars.${variable} != 'true' && '--dry-run' || '' }}`);
+    expect(publish.env.DRY_RUN_FLAG).toBe("${{ vars.NPM_PUBLISH_NIGHTLY != 'true' && '--dry-run' || '' }}");
     expect(publish.run).toBe('node scripts/release-snapshot.mjs ${DRY_RUN_FLAG:+"$DRY_RUN_FLAG"}');
   });
 });
@@ -173,19 +194,9 @@ describe('workflow hardening', () => {
   });
 
   it('starts no release or publish job in a fork', () => {
-    for (const [file, id] of [['release.yml', 'release'], ['release-cut.yml', 'cut'], ['release-publish.yml', 'publish'], ['desktop-release.yml', 'prepare'], ['mobile-release.yml', 'version'], ['ci.yml', 'publish-snapshot']] as const) {
+    for (const [file, id] of [['release.yml', 'release'], ['release-cut.yml', 'cut'], ['release-publish.yml', 'publish'], ['desktop-release.yml', 'prepare'], ['mobile-release.yml', 'version']] as const) {
       expect(String(load(`.github/workflows/${file}`).jobs[id].if), file).toContain('!github.event.repository.fork');
     }
-  });
-
-  it('updates only its own preview comment, not one that copies the marker', () => {
-    const step = load('.github/workflows/ci.yml').jobs['publish-snapshot'].steps.find((s: any) => s.name === 'Comment preview on PR');
-    const find = /comments\.find\((.*)\);/.exec(step.with.script)?.[1];
-    const isOwn = new Function('marker', `return ${find}`)('<!-- m -->') as (c: unknown) => boolean;
-    const body = '<!-- m --> preview';
-    expect(isOwn({ body, user: { login: 'github-actions[bot]', type: 'Bot' } })).toBe(true);
-    expect(isOwn({ body, user: { login: 'someone', type: 'User' } })).toBe(false);
-    expect(isOwn({ body, user: null })).toBe(false);
   });
 
   it('keeps the release App key on main and the release lines', () => {

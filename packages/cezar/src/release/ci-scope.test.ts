@@ -246,6 +246,7 @@ describe('ci scope', () => {
     const script = String(jobs['ci-ok'].steps[0].run);
     expect(script).toContain('cancelled) cancelled=true');
     expect(script).toContain('"$head" != "$SHA"');
-    expect(jobs['publish-snapshot'].if).toContain('!cancelled()');
+    // The sum covers every other job, so a new one cannot fail unnoticed.
+    expect([...jobs['ci-ok'].needs, 'ci-ok'].sort()).toEqual(Object.keys(jobs).sort());
   });
 });

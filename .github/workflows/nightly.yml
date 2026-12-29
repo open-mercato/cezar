@@ -2,10 +2,8 @@ name: Nightly
 
 # Publishes `main`'s tip to npm under the `nightly` dist-tag, every day.
 #
-# A third channel alongside the two in docs/publishing.md: previews follow a PR or
-# `develop`, stable `latest` is owner-driven and manual — neither gives you "what is
-# on the trunk right now" without hunting for a run number. `npx cezar-cli@nightly`
-# does. Like every snapshot it publishes a PRERELEASE version under an explicit
+# The second channel in docs/publishing.md: stable `latest` is owner-driven and manual,
+# `npx cezar-cli@nightly` is what is on the trunk right now. It publishes a PRERELEASE version under an explicit
 # dist-tag, so it can never become the default install.
 on:
   schedule:

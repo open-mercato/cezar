@@ -1,6 +1,6 @@
 # npm preview publishing — snapshot releases from CI (`cezar-cli@<snapshot>`)
 
-Status: proposed · Date: 2026-07-18 · Issue: #482 · Relates: spec 001 (packaging/npx — decided the scoped-package + unscoped-alias split this spec finishes), spec 2026-07-16-server-installer (the `server-deploy` flow that consumes published versions)
+Status: previews removed (2026-12-29), nightly and stable releases remain · Date: 2026-07-18 · Issue: #482 · Relates: spec 001 (packaging/npx — decided the scoped-package + unscoped-alias split this spec finishes), spec 2026-07-16-server-installer (the `server-deploy` flow that consumes published versions)
 
 ## TLDR
 
@@ -23,11 +23,14 @@ open-mercato npm org: `@pat-lewczuk/cezar` → `@open-mercato/cezar`, with the u
 `cezar-cli` alias (the name users actually type) unchanged. An admin runbook lists exactly
 what to configure on npmjs.com and GitHub.
 
-> **Superseded (2026-12-28): no npm token at all.** Publishing uses npm Trusted Publishing
-> (GitHub OIDC); the snapshot job is a dry run unless the repository variable
-> `NPM_PUBLISH_PREVIEWS` is `true` (`NPM_PUBLISH_NIGHTLY` for nightlies). The dist-tag
-> cleanup workflow was removed, because it was the last one needing a token: `pr-<N>` tags
-> stay until an owner removes them by hand. Current setup: `docs/publishing.md`.
+> **Previews removed (2026-12-29).** The `publish-snapshot` job, its PR comment, the `pr-<N>`
+> and `develop` channels and the dist-tag cleanup workflow are gone; everything below about
+> them is history. Publishing now uses npm Trusted Publishing (GitHub OIDC, no token), and npm
+> trusts a workflow *file* whatever branch it runs from. A publish job in `ci.yml` runs pull
+> request code, so anyone who can push a branch could have published any version or tag,
+> `latest` included. Only `release-publish.yml` and `nightly.yml` may be trusted publishers,
+> never `ci.yml`. The nightly keeps this spec's stamping and publish order
+> (`scripts/release-snapshot.mjs`). Current setup: `docs/publishing.md`.
 
 Precedent: `open-mercato/open-mercato`'s `npm-snapshot-preview.yml` — this spec adopts its
 same-repo guard, explicit dist-tag channels, npm provenance, and PR-comment pattern, but

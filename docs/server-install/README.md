@@ -79,10 +79,10 @@ already gives them separate ports, nginx sites and logins.
 roll out a new cezar: it restarts the service and re-verifies. See each guide's
 **Updating / redeploying** section for the checkout-vs-npx details.
 
-To test an unreleased build on a server, pin a preview version
-(see [Preview builds](../publishing.md)) — for example roll a box to a PR's
-exact snapshot with `npx cezar-run@<version> server-deploy --platform <id>`,
-or track a branch with `npx cezar-run@develop server-deploy --platform <id>`.
+To test an unreleased build on a server, use a nightly
+(see [Nightlies](../publishing.md#nightlies)): roll a box to an exact one with
+`npx cezar-run@<version> server-deploy --platform <id>`, or to the newest with
+`npx cezar-run@nightly server-deploy --platform <id>`.
 
 ---
 
