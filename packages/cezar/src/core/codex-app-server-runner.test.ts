@@ -1055,6 +1055,46 @@ describe('spawn failure without a child process (#3132)', () => {
     }
   }, 15_000);
 
+  it('settles the session when spawn fails with EACCES and no process exists', async () => {
+    const { child, emitter } = fakeChild({ pid: undefined });
+    spawnHook.override = () => {
+      // A permission failure also leaves `pid` undefined: Node emits `error`
+      // then `close`, and never `exit`. The same `pid === undefined` branch
+      // must settle the session here, and the error must not become a
+      // "not found on PATH" report.
+      setImmediate(() => {
+        emitter.emit('error', Object.assign(new Error('spawn codex EACCES'), { code: 'EACCES' }));
+        emitter.emit('close', null);
+      });
+      return child;
+    };
+    const session = new CodexAppServerRunner({ bin: 'codex', timeoutMs: 0 }).startSession({
+      userPrompt: 'do it', cwd: process.cwd(),
+    });
+    try {
+      expect(session.processExited).toBeDefined();
+      await within(session.processExited!.then(() => undefined), 'processExited did not settle');
+
+      const settled = await within(
+        session.result.then(
+          (value) => ({ outcome: 'resolved' as const, value }),
+          (error: unknown) => ({ outcome: 'rejected' as const, error }),
+        ),
+        'result did not settle',
+      );
+      expect(settled.outcome).toBe('rejected');
+      if (settled.outcome !== 'rejected') throw new Error('unreachable');
+      const message = settled.error instanceof Error ? settled.error.message : String(settled.error);
+      expect(message).toContain('EACCES');
+      expect(message).not.toContain('not found on PATH');
+    } finally {
+      child.stdin.destroy();
+      child.stdout.destroy();
+      child.stderr.destroy();
+      spawnHook.override = null;
+    }
+  }, 15_000);
+
   it('does not settle a live child on an unrelated error (negative control)', async () => {
     const { child, emitter } = fakeChild({ pid: 4243 });
     const stdout = child.stdout as PassThrough;
