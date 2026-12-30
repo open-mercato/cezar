@@ -342,6 +342,7 @@ import { StarCountReader } from './star-count.ts';
 import { DesignProxies } from './preview/design-proxy.ts';
 import { heartbeatPort, recordPreviewHeartbeat } from './preview/heartbeat.ts';
 import { getTeamSkillsCached, isSafeRef, refreshTeamSkills, safeRemoteFor, waitForTeamSkills } from '../skills-remote.ts';
+import type { ImportableSkill } from '@open-mercato/cezar-contract';
 import { appendHandoffHeartbeat, handoffProgressExcerpt } from '../handoff.ts';
 import { markStarted, onTodosChanged, readTodos, removeTodo, todoTaskText, type TodoItem } from '../todos.ts';
 import { publicRunRecord, type RunEvent, type RunRecord, type RunStatus, type RunStore } from '../runs/store.ts';
@@ -1219,6 +1220,7 @@ const uiStateSchema = z
     lastGenerateFollowups: z.boolean().optional(),
     // Default team-skill curation belongs to this repo's ui-state, never the workspace state.
     importedSkills: z.array(z.string().min(1).max(200)).max(UI_STATE_MAX_KEYS).optional(),
+    disabledSkills: z.array(z.string().min(1).max(200)).max(UI_STATE_MAX_KEYS).optional(),
     // Skill selection frequency (#408): name → times chosen, incremented on a successful run
     // start from EITHER composer (`/new`'s SourcePill and the follow-up `SkillsPicker`). Drives
     // the shared `orderSkillsByUsage` sort (web/app/src/lib/skills.ts) so both pickers float the
@@ -5020,16 +5022,16 @@ export function createAppParts(deps: ServerDeps) {
       return c.json(await discoverSkills(repoRoot));
     })
 
-    // Every skill a default (vendor) repo offers — `open-mercato/skills` — regardless of
-    // enabled state, so the Skills catalog can list and preview disabled entries. Empty once a
-    // repo configures its own `skillsRepos` (nothing is gated then). `wait=1` lets the page wait
-    // out a cold team-skill cache, same as `GET /skills` (spec 005).
+    // Every skill the team repos offer, regardless of enabled state, so the Skills catalog can
+    // list and preview disabled entries. `added` marks the ones from repositories the user added.
+    // `wait=1` waits out a cold team-skill cache, same as `GET /skills` (spec 005).
     .get('/skills/importable', queryZodValidator(waitQuery), async (c) => {
       const repoRoot = c.get('project').root;
       const gated = await gatedSkillsRepos(repoRoot);
-      if (gated.size === 0) return c.json([]);
       if (c.req.valid('query').wait === '1') await waitForTeamSkills(repoRoot);
-      const importable = getTeamSkillsCached(repoRoot).filter((skill) => skill.team && gated.has(skill.team.repo));
+      const importable: ImportableSkill[] = getTeamSkillsCached(repoRoot).map((skill) =>
+        skill.team && gated.has(skill.team.repo) ? skill : { ...skill, added: true },
+      );
       return c.json(importable);
     })
 

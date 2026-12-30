@@ -239,6 +239,9 @@ export const uiStateSchema = z.looseObject({
   lastGenerateFollowups: z.boolean().optional(),
   /** The selected default team skills for this repo. Absent means all default skills remain available. */
   importedSkills: z.array(z.string().min(1).max(200)).max(200).optional(),
+  /** Skills turned off for this repo that come from repositories the user added. An opt-out list,
+   *  so a newly added repository starts with every skill on. */
+  disabledSkills: z.array(z.string().min(1).max(200)).max(200).optional(),
   /** Skill selection frequency (#408): name → times chosen, across BOTH composers. */
   skillUsage: z.record(z.string(), z.number()).optional(),
   runsView: z.enum(['list', 'table']).optional(),

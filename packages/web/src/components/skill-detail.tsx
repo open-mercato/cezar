@@ -29,6 +29,8 @@ export type SkillActivation = {
   ariaLabel: string
   checked: boolean
   disabled: boolean
+  /** Why the switch is disabled, shown to the user. */
+  reason?: string
   onCheckedChange: () => void
 }
 
@@ -37,7 +39,7 @@ const SKILL_SOURCE_DESCRIPTIONS: Record<Skill['source'], string> = {
   cezar: 'From this project’s .ai/cezar/skills; always enabled while present.',
   agents: 'From .agents/skills or an agent-specific folder; always enabled while present.',
   global: 'User-wide from ~/.agents/skills or ~/.claude/skills, shared across projects.',
-  team: 'Shared from a team repository configured for this project; importable skills can be enabled or disabled here.',
+  team: 'Shared from a team repository configured for this project; its skills can be enabled or disabled here.',
   builtin: 'Built into Cezar rather than installed from a skill repository.',
 }
 
@@ -132,6 +134,12 @@ export function SkillDetailBody({
             />
           ) : null}
         </div>
+
+        {activation?.reason ? (
+          <p data-slot="skill-activation-reason" className="mt-2.5 text-label text-muted-foreground">
+            {activation.reason}
+          </p>
+        ) : null}
 
         {enabled ? <SkillBookmarklet skill={skill} /> : null}
 
