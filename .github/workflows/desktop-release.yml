@@ -1,25 +1,30 @@
 name: Desktop release
 
-# Builds, signs and publishes the desktop shell (packages/desktop) — spec
+# Builds and code-signs the desktop shell (packages/desktop) into a DRAFT release — spec
 # .ai/specs/2026-09-25-desktop-distribution.md. The shell ships on ITS OWN version and cadence:
 # it contains no cezar code (the cockpit + server come from `~/.cezar/versions`, updated from
 # inside the cockpit), so a cezar release never touches it and a shell release is rare.
 #
 # Trigger: push a `desktop-v<version>` tag whose version matches packages/desktop/src-tauri/
 # tauri.conf.json, or run the workflow by hand — it then releases the version that file names,
-# with nothing to type. The result is ONE GitHub Release
-# holding, per platform, the installer under a stable versionless name (what the landing page
-# and package managers link), the versioned original, and `desktop-latest.json` — the updater
-# manifest the installed shells poll (`plugins.updater.endpoints`).
+# with nothing to type. The result is ONE draft GitHub Release holding, per platform, the installer
+# under a stable versionless name (what the landing page and package managers link), the versioned
+# original and the updater payload.
+#
+# This workflow never publishes. The updater key is not in GitHub: a maintainer runs
+# `node scripts/desktop-sign-release.mjs <version>` on their own machine, which verifies the draft
+# against the attestations made here, signs the updater payloads, writes `desktop-latest.json`,
+# publishes the release and moves `desktop-latest` (docs/desktop-release.md). Publishing starts
+# desktop-homebrew.yml.
 #
 # A manual run with `dry_run` builds the same installers and keeps them as run artifacts for
 # seven days: no release, no tag, no download link changes. That is how to try an installer
 # before anyone else can find it.
 #
-# Signing is secret-gated, and publishing fails closed: without a Developer ID (macOS) or a
-# release-signing SignPath signature (Windows) the legs still build, but `publish` refuses to
-# release them, and never touches `desktop-latest`, `desktop-latest.json` or the Homebrew cask.
-# `allow_untrusted` publishes such a build as a PRERELEASE only, for a maintainer to try, and
+# Code signing fails closed: without a Developer ID (macOS) or a release-signing SignPath signature
+# (Windows) the legs still build, but `draft` writes no release plan for them, and the signing
+# script refuses a draft without one.
+# `allow_untrusted` plans such a build as a PRERELEASE only, for a maintainer to try, and
 # takes precedence over `skip_untrusted_platforms` below.
 # The gate is per platform by default (`skip_untrusted_platforms`, on for a tag push too): when
 # one gated platform (Windows, or macOS as a whole) is untrusted, the others still ship as the
@@ -27,8 +32,9 @@ name: Desktop release
 # entry, desktop-latest keeps its previous installer, and the cask moves only with macOS. Turning
 # the input off restores all-or-nothing. Nothing gated trusted still fails closed.
 #
-# Manual runs start from `main` or a `desktop-v*` tag only, and the jobs that read signing
-# secrets run in the `desktop-release` environment (docs/code-signing-policy.md § Roles).
+# Manual runs start from `main` or a `desktop-v*` tag only. The one job that reads secrets runs in
+# the `desktop-release` environment, whose only secret is OP_SERVICE_ACCOUNT_TOKEN; everything else
+# comes from the 1Password vault `cezar-release`, loaded by the step before the one that uses it.
 
 on:
   push:
@@ -42,12 +48,12 @@ on:
         default: false
         type: boolean
       allow_untrusted:
-        description: 'Publish a test-signed, unsigned or ad-hoc-signed build as a prerelease only: no desktop-latest, no updater manifest, no Homebrew cask. Wins over skip_untrusted_platforms'
+        description: 'Allow a test-signed, unsigned or ad-hoc-signed build as a prerelease only: no desktop-latest, no updater manifest, no Homebrew cask. Wins over skip_untrusted_platforms'
         required: false
         default: false
         type: boolean
       skip_untrusted_platforms:
-        description: 'Publish the release-signed platforms as the stable release and leave an untrusted one (Windows or macOS) out: none of its assets, no updater entry, desktop-latest keeps its previous installer. Off: any untrusted platform blocks the release'
+        description: 'Release the release-signed platforms as the stable release and leave an untrusted one (Windows or macOS) out: none of its assets, no updater entry, desktop-latest keeps its previous installer. Off: any untrusted platform blocks the release'
         required: false
         default: true
         type: boolean
@@ -77,6 +83,7 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
       tag: ${{ steps.version.outputs.tag }}
+      published: ${{ steps.draft.outputs.published }}
     steps:
       # A manual run from an unreviewed branch would sign and ship code that never reached
       # `main` through a pull request (docs/code-signing-policy.md § Roles).
@@ -108,9 +115,17 @@ jobs:
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "tag=desktop-v$VERSION" >> "$GITHUB_OUTPUT"
 
+      # A shell shipped with a public key nobody holds the private half of can never update again.
+      - name: Check the updater public key
+        if: ${{ !inputs.dry_run }}
+        working-directory: ${{ env.DESKTOP_DIR }}
+        run: node scripts/updater-key.mjs check src-tauri/tauri.conf.json
+
       - name: Create the draft release
+        id: draft
         if: ${{ !inputs.dry_run }}
         env:
+          EVENT: ${{ github.event_name }}
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.version.outputs.tag }}
           VERSION: ${{ steps.version.outputs.version }}
@@ -118,14 +133,24 @@ jobs:
           # A PUBLISHED release is never rebuilt in place: the legs would overwrite its signed
           # installer, its DMGs and their `.sig`/`.sha256` before anything is checked, breaking
           # the updater manifest and the cask's pinned sha256. Ship a new version instead.
+          # Publishing the draft of a manual run creates its tag, and that push lands here too:
+          # nothing to build, and nothing wrong.
           IS_DRAFT=$(gh release view "$TAG" --json isDraft -q .isDraft 2>/dev/null || echo missing)
-          if [ "$IS_DRAFT" = "false" ]; then
+          if [ "$IS_DRAFT" = "false" ] && [ "$EVENT" = "push" ]; then
+            echo "::notice::release $TAG is already published — nothing to build"
+            echo "published=true" >> "$GITHUB_OUTPUT"
+          elif [ "$IS_DRAFT" = "false" ]; then
             echo "::error::release $TAG is already published — bump the version in tauri.conf.json instead of re-releasing it"
             exit 1
           elif [ "$IS_DRAFT" = "true" ]; then
             # A draft makes its tag only when published, at its target: point it at the commit
             # this run builds, not the one an earlier, unpublished run started from.
             gh release edit "$TAG" --target "$GITHUB_SHA"
+            # An earlier run's plan must not vouch for what this run builds.
+            ASSETS=$(gh release view "$TAG" --json assets -q '.assets[].name')
+            case $'\n'"$ASSETS"$'\n' in
+              *$'\ndesktop-release-plan.json\n'*) gh release delete-asset "$TAG" desktop-release-plan.json --yes ;;
+            esac
             echo "draft release $TAG already exists — retargeted to $GITHUB_SHA, its assets will be replaced"
           else
             gh release create "$TAG" --draft --title "cezar desktop v$VERSION" --target "$GITHUB_SHA" \
@@ -135,12 +160,15 @@ jobs:
   build:
     name: Build ${{ matrix.name }}
     needs: prepare
-    # Reads the Apple, updater and SignPath secrets.
+    if: needs.prepare.outputs.published != 'true'
+    # Reads OP_SERVICE_ACCOUNT_TOKEN, the key to the Apple and SignPath credentials in 1Password.
     environment: desktop-release
     permissions:
       contents: write # upload release assets
+      id-token: write # attest them
+      attestations: write
     # How each leg was signed, one key per leg: a matrix job's outputs are shared, and a leg
-    # sets only its own key, so none overwrites another. `publish` treats a missing key as
+    # sets only its own key, so none overwrites another. `draft` treats a missing key as
     # untrusted.
     outputs:
       windows: ${{ steps.trust.outputs.windows }}
@@ -155,12 +183,14 @@ jobs:
             target: aarch64-apple-darwin
             args: --target aarch64-apple-darwin
             stable: cezar-macos-aarch64.dmg
+            payload: Cezar_aarch64.app.tar.gz
             glob: 'src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg'
           - name: macOS (Intel)
             os: macos-latest
             target: x86_64-apple-darwin
             args: --target x86_64-apple-darwin
             stable: cezar-macos-x86_64.dmg
+            payload: Cezar_x64.app.tar.gz
             glob: 'src-tauri/target/x86_64-apple-darwin/release/bundle/dmg/*.dmg'
           - name: Windows
             os: windows-latest
@@ -209,40 +239,16 @@ jobs:
         working-directory: ${{ env.DESKTOP_DIR }}
         run: npm ci --no-audit --no-fund
 
-      # Apple: import the Developer ID certificate into a throwaway keychain. tauri-action
-      # reads APPLE_* from the environment for signing + notarization. Skipped without secrets.
+      # Without the service account token (the environment is not set up yet) macOS is signed ad-hoc
+      # and Windows not at all; with it, every credential must load or the leg fails.
       - name: Signing status
         id: signing
         shell: bash
         env:
-          HAS_APPLE: ${{ secrets.APPLE_CERTIFICATE != '' && secrets.APPLE_ID != '' && secrets.APPLE_PASSWORD != '' }}
-          HAS_UPDATER_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
-          HAS_SIGNPATH: ${{ secrets.SIGNPATH_API_TOKEN != '' && secrets.SIGNPATH_ORGANIZATION_ID != '' }}
+          HAS_OP: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN != '' }}
         run: |
-          echo "apple=$HAS_APPLE" >> "$GITHUB_OUTPUT"
-          echo "updater=$HAS_UPDATER_KEY" >> "$GITHUB_OUTPUT"
-          echo "signpath=$HAS_SIGNPATH" >> "$GITHUB_OUTPUT"
-
-      # Only when the secrets exist. An APPLE_CERTIFICATE that is present but EMPTY is not "no
-      # signing" to the bundler: it tries to import the empty certificate and the build fails.
-      - name: Hand over the Apple credentials
-        if: runner.os == 'macOS' && steps.signing.outputs.apple == 'true'
-        shell: bash
-        env:
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        run: |
-          for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
-            {
-              echo "$name<<CEZAR_EOF_$name"
-              printenv "$name"
-              echo "CEZAR_EOF_$name"
-            } >> "$GITHUB_ENV"
-          done
+          echo "op=$HAS_OP" >> "$GITHUB_OUTPUT"
+          [ "$HAS_OP" = "true" ] || echo "::warning::no OP_SERVICE_ACCOUNT_TOKEN in the desktop-release environment — this build is not release-signed"
 
       # The macOS icons before anything is built or uploaded (spec 2026-09-25 § Replacing the icon):
       # tauri-action uploads as it bundles, so a bundle that fails a check afterwards has
@@ -258,21 +264,43 @@ jobs:
           info=$(xcrun assetutil --info src-tauri/icons/Assets.car)
           grep -Eq '"Name" ?: ?"cezar"' <<<"$info" || { echo "::error::Assets.car has no icon named cezar"; exit 1; }
 
+      - name: Load the telemetry service name
+        id: telemetry
+        if: steps.signing.outputs.op == 'true'
+        uses: 1password/load-secrets-action@55bb48c218ea7595f76ba4566718d9d09d9ab9c8 # v5.0.2
+        with: &op-load
+          export-env: false
+          version: 2.44.0
+        env:
+          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
+          CEZ_TELEMETRY_SERVICE: op://cezar-release/telemetry/service
+
+      - name: Load the Apple credentials
+        id: apple
+        if: runner.os == 'macOS' && steps.signing.outputs.op == 'true'
+        uses: 1password/load-secrets-action@55bb48c218ea7595f76ba4566718d9d09d9ab9c8 # v5.0.2
+        with: *op-load
+        env:
+          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
+          APPLE_CERTIFICATE: op://cezar-release/apple-developer-id/certificate
+          APPLE_CERTIFICATE_PASSWORD: op://cezar-release/apple-developer-id/certificate-password
+          APPLE_SIGNING_IDENTITY: op://cezar-release/apple-developer-id/signing-identity
+          APPLE_ID: op://cezar-release/apple-notarization/apple-id
+          APPLE_PASSWORD: op://cezar-release/apple-notarization/password
+          APPLE_TEAM_ID: op://cezar-release/apple-notarization/team-id
+
+      # Two build steps, not one: an APPLE_CERTIFICATE that is present but EMPTY is not "no signing"
+      # to the bundler, it tries to import the empty certificate and the build fails.
       - name: Build and upload with tauri-action
         id: tauri
+        if: runner.os != 'macOS' || steps.signing.outputs.op != 'true'
         uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0.6.2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # Updater artifacts (`.sig` + the manifest) are produced only when the key is present;
-          # a build without it still ships installers, just none an installed shell will adopt.
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           # Compiled into the shell (telemetry.rs) so its error reports land in the product's
           # service; without it they go to the development service, as any local build's do.
-          CEZ_TELEMETRY_SERVICE: ${{ secrets.CEZ_TELEMETRY_SERVICE }}
-          # The APPLE_* variables arrive through "Hand over the Apple credentials" above, and
-          # only when they exist.
-        with:
+          CEZ_TELEMETRY_SERVICE: ${{ steps.telemetry.outputs.CEZ_TELEMETRY_SERVICE }}
+        with: &tauri
           projectPath: ${{ env.DESKTOP_DIR }}
           # A dry run names no release, and tauri-action then builds without uploading.
           tagName: ${{ !inputs.dry_run && needs.prepare.outputs.tag || '' }}
@@ -280,26 +308,39 @@ jobs:
           releaseDraft: true
           prerelease: false
           # No `latest.json` from the legs: each one read-merge-replaces the same asset, and in
-          # parallel they race (desktop-v0.1.12). The publish job writes the manifest once.
+          # parallel they race (desktop-v0.1.12). The signing script writes the manifest once.
           includeUpdaterJson: false
           # macOS without a Developer ID: sign AD-HOC (`signingIdentity: "-"`). Unsigned is not an
           # option — the linker's own signature does not seal the bundle, and macOS reports a
           # downloaded app like that as "damaged", with no way for the user to allow it. An
           # ad-hoc signature gets the ordinary "could not verify" prompt and Open Anyway.
-          # Release bundles per platform. `createUpdaterArtifacts` only here (never in the
-          # checked-in config) so a local `tauri build` does not demand the signing key.
+          # No `createUpdaterArtifacts`: it demands the updater key, which GitHub does not have.
           args: >-
             ${{ matrix.args }}
-            --config '{"bundle":{"targets":${{ runner.os == 'macOS' && '["app","dmg"]' || runner.os == 'Windows' && '["nsis"]' || '["appimage","deb"]' }},"createUpdaterArtifacts":${{ steps.signing.outputs.updater == 'true' }}${{ runner.os == 'macOS' && steps.signing.outputs.apple != 'true' && ',"macOS":{"signingIdentity":"-"}' || '' }}}}'
+            --config '{"bundle":{"targets":${{ runner.os == 'macOS' && '["app","dmg"]' || runner.os == 'Windows' && '["nsis"]' || '["appimage","deb"]' }}${{ runner.os == 'macOS' && steps.signing.outputs.op != 'true' && ',"macOS":{"signingIdentity":"-"}' || '' }}}}'
+
+      - name: Build, notarize and upload with tauri-action (macOS)
+        id: tauri_apple
+        if: runner.os == 'macOS' && steps.signing.outputs.op == 'true'
+        uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0.6.2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CEZ_TELEMETRY_SERVICE: ${{ steps.telemetry.outputs.CEZ_TELEMETRY_SERVICE }}
+          APPLE_CERTIFICATE: ${{ steps.apple.outputs.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ steps.apple.outputs.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ steps.apple.outputs.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ steps.apple.outputs.APPLE_ID }}
+          APPLE_PASSWORD: ${{ steps.apple.outputs.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ steps.apple.outputs.APPLE_TEAM_ID }}
+        with: *tauri
 
       # ---- Windows code signing (SignPath) ------------------------------------------------------
-      # Skipped until SIGNPATH_API_TOKEN and SIGNPATH_ORGANIZATION_ID exist. SignPath signs only
-      # what it can trace to a build, so the installer goes to it as a run artifact, never as a
-      # file from disk. Signing changes the file, and the updater's own signature covers the
-      # file: it is made again afterwards, and the publish job writes it into the manifest.
+      # Skipped until the service account token exists. SignPath signs only what it can trace to a
+      # build, so the installer goes to it as a run artifact, never as a file from disk. The updater
+      # signature is made over the signed file later, on the maintainer's machine.
       - name: Locate the Windows installer
         id: installer
-        if: runner.os == 'Windows' && steps.signing.outputs.signpath == 'true'
+        if: runner.os == 'Windows' && steps.signing.outputs.op == 'true'
         shell: bash
         working-directory: ${{ env.DESKTOP_DIR }}
         env:
@@ -313,7 +354,7 @@ jobs:
 
       - name: Hand the unsigned installer to SignPath
         id: unsigned
-        if: runner.os == 'Windows' && steps.signing.outputs.signpath == 'true'
+        if: runner.os == 'Windows' && steps.signing.outputs.op == 'true'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: windows-installer-unsigned
@@ -323,28 +364,38 @@ jobs:
 
       # Under the onboarding `test-signing` policy the signature is SignPath's self-signed test
       # certificate, which Windows does not trust either, so a failed request falls back to the
-      # unsigned installer with a warning (and `publish` refuses it). Under any other policy,
+      # unsigned installer with a warning (and `draft` refuses it). Under any other policy,
       # an unknown, mistyped or case-variant one included, a failure stops the release. Decided
       # here, case-sensitively: a GitHub expression's `==` ignores case.
       - name: Decide the SignPath fallback
         id: policy
-        if: runner.os == 'Windows' && steps.signing.outputs.signpath == 'true'
+        if: runner.os == 'Windows' && steps.signing.outputs.op == 'true'
         shell: bash
         working-directory: ${{ env.DESKTOP_DIR }}
         env:
           SIGNPATH_SIGNING_POLICY: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG || 'release-signing' }}
         run: echo "fallback=$(node scripts/desktop-release-gates.mjs signpath-fallback "$SIGNPATH_SIGNING_POLICY")" >> "$GITHUB_OUTPUT"
 
+      - name: Load the SignPath credentials
+        id: signpath_credentials
+        if: runner.os == 'Windows' && steps.signing.outputs.op == 'true'
+        uses: 1password/load-secrets-action@55bb48c218ea7595f76ba4566718d9d09d9ab9c8 # v5.0.2
+        with: *op-load
+        env:
+          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
+          SIGNPATH_API_TOKEN: op://cezar-release/signpath/api-token
+          SIGNPATH_ORGANIZATION_ID: op://cezar-release/signpath/organization-id
+
       # v3, not v2: v2's deprecated githubactions.connectors.signpath.io intermittently answers
       # "Invalid URL for GitHub API" (2 of 3 desktop-v0.1.12 attempts); v3 uses the Pipeline Connector.
       - name: Sign the installer with SignPath
         id: signpath
-        if: runner.os == 'Windows' && steps.signing.outputs.signpath == 'true'
+        if: runner.os == 'Windows' && steps.signing.outputs.op == 'true'
         continue-on-error: ${{ steps.policy.outputs.fallback == 'true' }}
         uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3.2
         with:
-          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
-          organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+          api-token: ${{ steps.signpath_credentials.outputs.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ steps.signpath_credentials.outputs.SIGNPATH_ORGANIZATION_ID }}
           project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'cezar' }}
           signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG || 'release-signing' }}
           artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG }}
@@ -353,17 +404,17 @@ jobs:
           output-artifact-directory: ${{ env.DESKTOP_DIR }}/signed
 
       - name: Report the unsigned Windows fallback
-        if: runner.os == 'Windows' && steps.signing.outputs.signpath == 'true' && steps.signpath.outcome == 'failure'
+        if: runner.os == 'Windows' && steps.signing.outputs.op == 'true' && steps.signpath.outcome == 'failure'
         shell: bash
         env:
           SIGNPATH_SIGNING_POLICY: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG || 'release-signing' }}
         run: |
           echo "::warning::SignPath ($SIGNPATH_SIGNING_POLICY) failed — the Windows installer ships UNSIGNED."
-          echo "⚠️ SignPath ($SIGNPATH_SIGNING_POLICY) failed: the Windows installer is UNSIGNED — SmartScreen will warn on install, and publish will refuse it without allow_untrusted." >> "$GITHUB_STEP_SUMMARY"
+          echo "⚠️ SignPath ($SIGNPATH_SIGNING_POLICY) failed: the Windows installer is UNSIGNED — SmartScreen will warn on install, and the draft job will refuse it without allow_untrusted." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Put the signed installer in place
         id: placed
-        if: runner.os == 'Windows' && steps.signing.outputs.signpath == 'true' && steps.signpath.outcome == 'success'
+        if: runner.os == 'Windows' && steps.signing.outputs.op == 'true' && steps.signpath.outcome == 'success'
         shell: bash
         working-directory: ${{ env.DESKTOP_DIR }}
         env:
@@ -372,11 +423,8 @@ jobs:
           DRY_RUN: ${{ inputs.dry_run }}
           INSTALLER: ${{ steps.installer.outputs.path }}
           NAME: ${{ steps.installer.outputs.name }}
-          HAS_UPDATER_KEY: ${{ steps.signing.outputs.updater }}
           SIGNPATH_SIGNING_POLICY: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG || 'release-signing' }}
           SIGNPATH_FALLBACK: ${{ steps.policy.outputs.fallback }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           test -f "signed/$NAME" || { echo "::error::SignPath returned no $NAME"; ls -R signed; exit 1; }
           cp "signed/$NAME" "$INSTALLER"
@@ -401,14 +449,8 @@ jobs:
           POWERSHELL
           powershell -NoProfile -ExecutionPolicy Bypass -File verify-signpath-signature.ps1
           echo "authenticode=$(cat authenticode-status.txt)" >> "$GITHUB_OUTPUT"
-          if [ "$HAS_UPDATER_KEY" = "true" ]; then
-            rm -f "$INSTALLER.sig"
-            npx tauri signer sign "$INSTALLER"
-            test -f "$INSTALLER.sig"
-          fi
           if [ "$DRY_RUN" != "true" ]; then
             gh release upload "$TAG" "$INSTALLER" --clobber
-            if [ -f "$INSTALLER.sig" ]; then gh release upload "$TAG" "$INSTALLER.sig" --clobber; fi
           fi
 
       # The bundle must be SEALED, whoever signed it: this is the check that fails on the build
@@ -437,7 +479,29 @@ jobs:
           test "$(plutil -extract CFBundleIconName raw "${apps[0]}/Contents/Info.plist")" = cezar || { echo "::error::CFBundleIconName is not cezar"; exit 1; }
           test -n "$(plutil -extract CFBundleIconFile raw "${apps[0]}/Contents/Info.plist")" || { echo "::error::no CFBundleIconFile"; exit 1; }
 
-      # What `publish` decides on: only `trusted` (Windows: Authenticode status `Valid`, whatever
+      # The updater payload, packed from the bundle just verified (tauri-action's own copy is
+      # replaced). No AppleDouble `._*` entries: the updater unpacks them as files.
+      - name: Pack the macOS updater payload
+        if: runner.os == 'macOS'
+        shell: bash
+        working-directory: ${{ env.DESKTOP_DIR }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          PAYLOAD: ${{ matrix.payload }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          shopt -s nullglob
+          apps=( src-tauri/target/*/release/bundle/macos/*.app )
+          COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata -czf "$PAYLOAD" -C "$(dirname "${apps[0]}")" "$(basename "${apps[0]}")"
+          mkdir unpacked
+          tar -xzf "$PAYLOAD" -C unpacked
+          if [ -n "$(find unpacked -name '._*')" ]; then echo "::error::AppleDouble files in $PAYLOAD"; exit 1; fi
+          codesign --verify --deep --strict --verbose=2 "unpacked/$(basename "${apps[0]}")"
+          rm -rf unpacked
+          if [ "$DRY_RUN" != "true" ]; then gh release upload "$TAG" "$PAYLOAD" --clobber; fi
+
+      # What `draft` decides on: only `trusted` (Windows: Authenticode status `Valid`, whatever
       # the policy slug) and `developer-id` (macOS: a Developer ID Application authority AND
       # Gatekeeper's "Notarized Developer ID") may reach the rolling release, the updater
       # manifest or the cask. The decisions live in scripts/desktop-release-gates.mjs.
@@ -448,7 +512,7 @@ jobs:
         working-directory: ${{ env.DESKTOP_DIR }}
         env:
           KEY: ${{ runner.os == 'Windows' && 'windows' || startsWith(matrix.target, 'aarch64') && 'macos_aarch64' || 'macos_x86_64' }}
-          HAS_APPLE: ${{ steps.signing.outputs.apple }}
+          HAS_APPLE: ${{ steps.signing.outputs.op }}
           SIGNPATH_OUTCOME: ${{ steps.signpath.outcome }}
           AUTHENTICODE: ${{ steps.placed.outputs.authenticode }}
         run: |
@@ -540,6 +604,17 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      # Anyone with write access can swap a file on a draft. The signing script accepts only files
+      # this workflow attested, from a commit on `main`. The versioned originals are the same bytes.
+      - name: Attest what this leg built
+        if: ${{ !inputs.dry_run }}
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            ${{ env.DESKTOP_DIR }}/${{ matrix.stable }}
+            ${{ env.DESKTOP_DIR }}/${{ matrix.payload || matrix.stable }}
+            ${{ env.DESKTOP_DIR }}/${{ runner.os == 'Linux' && 'cezar-linux-x86_64.deb' || matrix.stable }}
+
       # The Arch package is made from the Debian build, in its own job.
       - name: Hand the .deb to the Arch job
         if: runner.os == 'Linux'
@@ -554,7 +629,7 @@ jobs:
       # the DRAFT, so nothing a check rejected waits there for a re-run or a manual publish. A leg
       # that failed before tauri-action uploaded nothing, and the step skips it.
       - name: Remove this leg's macOS assets from the draft
-        if: (failure() || cancelled()) && runner.os == 'macOS' && !inputs.dry_run && steps.tauri.outcome != 'skipped'
+        if: (failure() || cancelled()) && runner.os == 'macOS' && !inputs.dry_run && (steps.tauri.outcome != 'skipped' || steps.tauri_apple.outcome != 'skipped')
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -584,6 +659,8 @@ jobs:
     container: archlinux:latest
     permissions:
       contents: write # upload release assets
+      id-token: write # attest them
+      attestations: write
     timeout-minutes: 20
     env:
       STABLE: cezar-linux-x86_64.pkg.tar.zst
@@ -638,6 +715,12 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      - name: Attest the package
+        if: ${{ !inputs.dry_run }}
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: cezar-linux-x86_64.pkg.tar.zst
+
       - name: Upload the package to the release
         if: ${{ !inputs.dry_run }}
         env:
@@ -646,18 +729,17 @@ jobs:
           TAG: ${{ needs.prepare.outputs.tag }}
         run: gh release upload "$TAG" "$STABLE" "$STABLE.sha256" --clobber --repo "$REPO"
 
-  publish:
-    name: Publish release
+  # The gate in front of every public surface. It leaves the release a draft, with the plan the
+  # signing script needs; without a plan nothing can be published.
+  draft:
+    name: Finish the draft
     needs: [prepare, build, arch]
     if: ${{ !inputs.dry_run }}
     runs-on: ubuntu-latest
-    # Reads the updater key's presence and is the gate in front of every public surface.
-    environment: desktop-release
     permissions:
-      contents: write # publish the release
-    outputs:
-      trusted: ${{ steps.trust.outputs.trusted }}
-      excluded: ${{ steps.trust.outputs.excluded }}
+      contents: write # edit the draft's assets
+      id-token: write # attest the plan
+      attestations: write
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -665,7 +747,7 @@ jobs:
           sparse-checkout: packages/desktop/scripts
 
       # Fails closed: a missing, test-signed, unsigned or ad-hoc outcome is untrusted. An
-      # untrusted build is refused unless `allow_untrusted` publishes it as a prerelease that never
+      # untrusted build is refused unless `allow_untrusted` plans it as a prerelease that never
       # reaches desktop-latest, desktop-latest.json or the cask (it wins over the default), or
       # `skip_untrusted_platforms` leaves the untrusted platform out of a stable release.
       # `trusted` means "stable release"; `excluded` names the platform left out of it.
@@ -704,11 +786,11 @@ jobs:
           if [ "$PLAN" = "stable" ]; then
             echo "✅ Every installer is release-signed: Windows trusted by SmartScreen, macOS signed with a Developer ID and notarized." >> "$GITHUB_STEP_SUMMARY"
           elif [ "$TRUSTED" = "true" ]; then
-            echo "::warning::publishing without $EXCLUDED (not release-signed: windows=${WINDOWS:-unknown}, macos=${MACOS_AARCH64:-unknown}/${MACOS_X86_64:-unknown}) — skip_untrusted_platforms"
+            echo "::warning::releasing without $EXCLUDED (not release-signed: windows=${WINDOWS:-unknown}, macos=${MACOS_AARCH64:-unknown}/${MACOS_X86_64:-unknown}) — skip_untrusted_platforms"
             {
               echo "⚠️ Stable release WITHOUT **$EXCLUDED** (skip_untrusted_platforms): its installers are not release-signed, so none of its assets are on the release, desktop-latest.json has no entry for it (its installed shells stay on their version), and desktop-latest keeps its previous installer."
               echo ""
-              echo "| Platform | Published |"
+              echo "| Platform | In the release |"
               echo "|---|---|"
               for p in macos windows; do
                 case " $EXCLUDED " in
@@ -720,30 +802,27 @@ jobs:
               echo ""
             } >> "$GITHUB_STEP_SUMMARY"
           elif [ "$ALLOW_UNTRUSTED" = "true" ]; then
-            echo "::warning::untrusted build (windows=${WINDOWS:-unknown}, macos=${MACOS_AARCH64:-unknown}/${MACOS_X86_64:-unknown}) — publishing as a PRERELEASE only"
-            echo "⚠️ NOT release-signed. Published as a PRERELEASE only (allow_untrusted): desktop-latest, desktop-latest.json and the Homebrew cask were left untouched. Not fit for a landing page." >> "$GITHUB_STEP_SUMMARY"
+            echo "::warning::untrusted build (windows=${WINDOWS:-unknown}, macos=${MACOS_AARCH64:-unknown}/${MACOS_X86_64:-unknown}) — a PRERELEASE only"
+            echo "⚠️ NOT release-signed. A PRERELEASE only (allow_untrusted): it never reaches desktop-latest, desktop-latest.json or the Homebrew cask. Not fit for a landing page." >> "$GITHUB_STEP_SUMMARY"
           else
-            echo "::error::refusing to publish an untrusted build (windows=${WINDOWS:-unknown}, macos=${MACOS_AARCH64:-unknown}/${MACOS_X86_64:-unknown}); the release stays a draft. Run again with skip_untrusted_platforms to ship the signed platforms alone, or allow_untrusted for a prerelease."
-            echo "⛔ NOT published: the installers are not release-signed. The release stays a draft; desktop-latest, desktop-latest.json and the Homebrew cask are untouched." >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::refusing to publish an untrusted build (windows=${WINDOWS:-unknown}, macos=${MACOS_AARCH64:-unknown}/${MACOS_X86_64:-unknown}); the draft gets no release plan. Run again with skip_untrusted_platforms to ship the signed platforms alone, or allow_untrusted for a prerelease."
+            echo "⛔ Refused: the installers are not release-signed. The draft gets no release plan, so the signing script will not publish it." >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
 
-      - name: Write the updater manifest and publish
+      - name: Take left-out platforms off the draft and write the release plan
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           TAG: ${{ needs.prepare.outputs.tag }}
           VERSION: ${{ needs.prepare.outputs.version }}
-          HAS_UPDATER_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
           TRUSTED: ${{ steps.trust.outputs.trusted }}
           EXCLUDED: ${{ steps.trust.outputs.excluded }}
         run: |
-          # A draft that predates this job writing the manifest still carries tauri-action's.
-          gh release delete-asset "$TAG" latest.json --yes --repo "$REPO" 2>/dev/null || true
           # skip_untrusted_platforms: every asset of a left-out platform (installer, updater
-          # bundle, `.sig`, versionless copy, `.sha256`) comes off the draft before it is published.
+          # bundle, `.sig`, versionless copy, `.sha256`) comes off the draft.
           # Each listing is captured first: under `bash -e` without pipefail, a failed
-          # `gh release view` at the head of a pipe would delete nothing and still publish.
+          # `gh release view` at the head of a pipe would delete nothing and still go on.
           # grep exits 1 for no match and 2 for an error: only the first may read as "none".
           matching() { grep -E "$1" <<<"$2" || [ $? -eq 1 ]; }
           for p in $EXCLUDED; do
@@ -757,199 +836,41 @@ jobs:
             REMAINING=$(gh release view "$TAG" --repo "$REPO" --json assets -q '.assets[].name')
             LEFT=$(matching "$PATTERN" "$REMAINING")
             if [ -n "$LEFT" ]; then
-              echo "::error::$p assets are still on $TAG after removal (${LEFT//$'\n'/ }); the release stays a draft"
+              echo "::error::$p assets are still on $TAG after removal (${LEFT//$'\n'/ }); no release plan written"
               exit 1
             fi
           done
-          if [ "$TRUSTED" != "true" ]; then
-            # allow_untrusted: no manifest, so no installed shell can adopt this build.
-            gh release edit "$TAG" --draft=false --prerelease --latest=false --repo "$REPO"
-            echo "published $TAG as a prerelease, without an updater manifest"
-            exit 0
-          fi
-          # Every updater bundle's `.sig` is on the release, re-made after any later signing, so
-          # the manifest is built from them here. The shells poll `desktop-latest.json`, a name
-          # that cannot collide with a future cezar (CLI) manifest on the same release page.
-          if [ "$HAS_UPDATER_KEY" = "true" ]; then
-            mkdir sigs
-            gh release download "$TAG" --repo "$REPO" --pattern '*.sig' --dir sigs
-            node packages/desktop/scripts/build-updater-manifest.mjs desktop-latest.json sigs "$VERSION" \
-              "https://github.com/$REPO/releases/download/$TAG" --omit "$EXCLUDED"
-            gh release upload "$TAG" desktop-latest.json --clobber --repo "$REPO"
-            echo "updater manifest published"
-          else
-            echo "::warning::no updater manifest on $TAG — installed shells will not see this release. Is TAURI_SIGNING_PRIVATE_KEY configured?"
-          fi
-          gh release edit "$TAG" --draft=false --latest=false --repo "$REPO"
+          node packages/desktop/scripts/desktop-release-gates.mjs release-plan "$VERSION" "$GITHUB_SHA" "$TRUSTED" "$EXCLUDED" > desktop-release-plan.json
+          cat desktop-release-plan.json
 
-      # `releases/latest/download/…` follows the repo's "latest" release, and that is cezar's own
-      # `v*` release — which carries no installers. The permanent URLs therefore hang off a
-      # ROLLING release, `desktop-latest`, whose assets are replaced on every shell release.
-      - name: Refresh the rolling desktop-latest release
-        if: steps.trust.outputs.trusted == 'true'
+      - name: Attest the release plan
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: desktop-release-plan.json
+
+      - name: Upload the release plan
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           TAG: ${{ needs.prepare.outputs.tag }}
-          VERSION: ${{ needs.prepare.outputs.version }}
-          EXCLUDED: ${{ steps.trust.outputs.excluded }}
-        run: |
-          GATES=packages/desktop/scripts/desktop-release-gates.mjs
-          TITLE=$(node "$GATES" rolling-title "$VERSION")
-          # A re-run of an older release must not roll the download links and the updater
-          # manifest back (the cask has the same guard, bump-homebrew-cask.mjs). The title names
-          # the version desktop-latest points at; a title the gate cannot read fails the step
-          # (exit 2 under `bash -e`) instead of switching the guard off.
-          if CURRENT_TITLE=$(gh release view desktop-latest --repo "$REPO" --json name -q .name); then
-            DECISION=$(node "$GATES" rolling-decision "$VERSION" "$CURRENT_TITLE")
-            if [ "$DECISION" != "update" ]; then
-              echo "::warning::desktop-latest is at a newer version ($CURRENT_TITLE); not downgrading it to v$VERSION."
-              echo "⚠️ desktop-latest stays where it is ($CURRENT_TITLE): v$VERSION is older." >> "$GITHUB_STEP_SUMMARY"
-              exit 0
-            fi
-          fi
-          mkdir rolling
-          # Every installer or none: `--clobber` replaces by name, so a file missing here would
-          # leave the PREVIOUS release's asset under the same permanent URL — a download page
-          # that silently mixes versions. The one deliberate exception is a platform
-          # skip_untrusted_platforms left out: it keeps its previous, release-signed installer.
-          for f in $(node "$GATES" rolling-assets "$EXCLUDED"); do
-            if ! gh release download "$TAG" --repo "$REPO" --pattern "$f" --dir rolling; then
-              echo "::error::$f is not on $TAG — desktop-latest left untouched"
-              exit 1
-            fi
-          done
-          # The updater manifest exists only when the signing key does; its absence is already
-          # warned about above and must not block the installers.
-          gh release download "$TAG" --repo "$REPO" --pattern desktop-latest.json --dir rolling 2>/dev/null || true
-          SHA=$(gh api "repos/$REPO/commits/$TAG" --jq .sha)
-          if gh release view desktop-latest --repo "$REPO" >/dev/null 2>&1; then
-            # The `desktop-latest` TAG stays where the first release put it. Moving a tag is a
-            # ref update the workflow's token is refused (HTTP 403), and nothing reads the tag:
-            # the download links go by release and asset name, and the notes name the version.
-            gh release edit desktop-latest --repo "$REPO" --title "$TITLE" \
-              --notes "Rolling pointer to the newest desktop release, [$TAG](https://github.com/$REPO/releases/tag/$TAG). Download links on this page never change." \
-              --latest=false
-          else
-            gh release create desktop-latest --repo "$REPO" --target "$SHA" --title "$TITLE" \
-              --notes "Rolling pointer to the newest desktop release, [$TAG](https://github.com/$REPO/releases/tag/$TAG). Download links on this page never change." \
-              --latest=false
-          fi
-          gh release upload desktop-latest rolling/* --clobber --repo "$REPO"
+        run: gh release upload "$TAG" desktop-release-plan.json --clobber --repo "$REPO"
 
       - name: Write workflow summary
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
-          TAG: ${{ needs.prepare.outputs.tag }}
-          REPO: ${{ github.repository }}
-          TRUSTED: ${{ steps.trust.outputs.trusted }}
-          EXCLUDED: ${{ steps.trust.outputs.excluded }}
-          # The same condition the build legs sign under.
-          HAS_APPLE: ${{ secrets.APPLE_CERTIFICATE != '' && secrets.APPLE_ID != '' && secrets.APPLE_PASSWORD != '' }}
-          HAS_UPDATER_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
-          HAS_SIGNPATH: ${{ secrets.SIGNPATH_API_TOKEN != '' && secrets.SIGNPATH_ORGANIZATION_ID != '' }}
+          WINDOWS: ${{ needs.build.outputs.windows }}
+          MACOS_AARCH64: ${{ needs.build.outputs.macos_aarch64 }}
+          MACOS_X86_64: ${{ needs.build.outputs.macos_x86_64 }}
         run: |
           {
-            echo "## 🖥 cezar desktop v${VERSION}"
+            echo "## 🖥 cezar desktop v${VERSION} is a draft"
             echo ""
-            echo "Release: https://github.com/${REPO}/releases/tag/${TAG}"
+            echo "Not published yet. On the machine with the updater key (docs/desktop-release.md):"
             echo ""
-            if [ "$TRUSTED" = "true" ]; then
-              echo "| Platform | Stable download |"
-              echo "|---|---|"
-              for f in $(node packages/desktop/scripts/desktop-release-gates.mjs rolling-assets "$EXCLUDED"); do
-                echo "| \`$f\` | https://github.com/${REPO}/releases/download/desktop-latest/$f |"
-              done
-              if [ -n "$EXCLUDED" ]; then
-                echo ""
-                echo "Left out of v${VERSION} (not release-signed, skip_untrusted_platforms): **${EXCLUDED}** — its desktop-latest download and installed shells stay on the previous release."
-              fi
-            else
-              echo "Prerelease only — the stable download links still point at the previous release."
-            fi
+            echo '```sh'
+            echo "node scripts/desktop-sign-release.mjs ${VERSION}"
+            echo '```'
             echo ""
-            [ "$HAS_APPLE" = "true" ] || echo "⚠️ macOS builds are ad-hoc signed, not notarized (no APPLE_CERTIFICATE/APPLE_ID/APPLE_PASSWORD) — Gatekeeper asks the user to allow them. Not fit for a landing page."
-            [ "$HAS_SIGNPATH" = "true" ] || echo "⚠️ The Windows installer is UNSIGNED (no SIGNPATH_* secrets) — SmartScreen will warn on install."
-            [ "$HAS_UPDATER_KEY" = "true" ] || echo "⚠️ No updater manifest (no TAURI_SIGNING_PRIVATE_KEY) — installed shells will not auto-update to this version."
+            [ "$MACOS_AARCH64/$MACOS_X86_64" = "developer-id/developer-id" ] || echo "⚠️ macOS builds are ad-hoc signed, not notarized — Gatekeeper asks the user to allow them. Not fit for a landing page."
+            [ "$WINDOWS" = "trusted" ] || echo "⚠️ The Windows installer is not release-signed (${WINDOWS:-unknown}) — SmartScreen will warn on install."
           } >> "$GITHUB_STEP_SUMMARY"
-
-  # `brew install --cask open-mercato/tap/cezar` (packages/desktop/homebrew/). Points the tap's
-  # cask at this release; the tap's first commit is made by hand, so this job only ever bumps it.
-  homebrew-tap:
-    name: Update Homebrew tap
-    needs: [prepare, publish]
-    # Only release-signed macOS builds reach the cask; an `allow_untrusted` prerelease never does,
-    # nor a stable release that skip_untrusted_platforms published without macOS.
-    if: ${{ !inputs.dry_run && needs.publish.outputs.trusted == 'true' && !contains(needs.publish.outputs.excluded, 'macos') }}
-    runs-on: ubuntu-latest
-    # Reads RELEASE_APP_PRIVATE_KEY.
-    environment: desktop-release
-    timeout-minutes: 10
-    permissions:
-      contents: read # only downloads release assets; the tap push uses the tap-scoped app token
-    steps:
-      # The release GitHub App (as in release.yml and backport.yml), scoped to the tap alone.
-      # Minting fails when the app is not installed on the tap or lacks Contents write there.
-      - name: Mint the tap token
-        id: app-token
-        continue-on-error: true
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
-        with:
-          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
-          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
-          owner: open-mercato
-          repositories: homebrew-tap
-          permission-contents: write
-
-      - name: Homebrew tap status
-        id: tap
-        env:
-          MINTED: ${{ steps.app-token.outputs.token != '' }}
-        run: |
-          echo "token=$MINTED" >> "$GITHUB_OUTPUT"
-          if [ "$MINTED" != "true" ]; then
-            echo "::warning::Could not mint a token for open-mercato/homebrew-tap — install the release app on open-mercato/homebrew-tap (Contents: read and write). The tap was NOT updated; brew users stay on the previous version until Casks/cezar.rb is bumped."
-            echo "⚠️ Homebrew tap not updated: install the release app on open-mercato/homebrew-tap." >> "$GITHUB_STEP_SUMMARY"
-          fi
-
-      - name: Check out repository
-        if: steps.tap.outputs.token == 'true'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          sparse-checkout: |
-            packages/desktop/scripts
-            packages/desktop/src-tauri/resources/bin
-
-      - name: Bump Casks/cezar.rb
-        if: steps.tap.outputs.token == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAP_TOKEN: ${{ steps.app-token.outputs.token }}
-          REPO: ${{ github.repository }}
-          TAG: ${{ needs.prepare.outputs.tag }}
-          VERSION: ${{ needs.prepare.outputs.version }}
-        run: |
-          mkdir sums
-          gh release download "$TAG" --repo "$REPO" --dir sums \
-            --pattern cezar-macos-aarch64.dmg.sha256 --pattern cezar-macos-x86_64.dmg.sha256
-          ARM=$(cut -d' ' -f1 sums/cezar-macos-aarch64.dmg.sha256)
-          INTEL=$(cut -d' ' -f1 sums/cezar-macos-x86_64.dmg.sha256)
-          git clone --depth 1 --branch main "https://x-access-token:${TAP_TOKEN}@github.com/open-mercato/homebrew-tap.git" tap
-          if [ ! -f tap/Casks/cezar.rb ]; then
-            echo "::warning::open-mercato/homebrew-tap has no Casks/cezar.rb on main — push the initial cask (packages/desktop/homebrew/) first."
-            exit 0
-          fi
-          # The commit this release was built from decides whether Cezar.app carries the `cez`
-          # shim; the cask gains its `binary` stanzas with the first release that does.
-          BINARIES=""
-          [ -x packages/desktop/src-tauri/resources/bin/cez ] && BINARIES="--binaries"
-          node packages/desktop/scripts/bump-homebrew-cask.mjs tap/Casks/cezar.rb "$VERSION" "$ARM" "$INTEL" $BINARIES
-          cd tap
-          if git diff --quiet; then
-            echo "Casks/cezar.rb already at $VERSION"
-            exit 0
-          fi
-          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
-            commit -qam "cezar $VERSION"
-          git push origin HEAD:main
-          echo "🍺 Homebrew tap: cezar $VERSION" >> "$GITHUB_STEP_SUMMARY"

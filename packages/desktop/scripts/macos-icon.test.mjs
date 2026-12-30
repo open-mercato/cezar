@@ -137,9 +137,10 @@ describe('macOS app icon', () => {
     expect(inputs).toContain('icon-car.mjs check-source')
     expect(names.indexOf('Check the macOS icon inputs')).toBeLessThan(names.indexOf('Build and upload with tauri-action'))
     expect(cleanup.if.replace(/\s+/g, ' ')).toBe(
-      "(failure() || cancelled()) && runner.os == 'macOS' && !inputs.dry_run && steps.tauri.outcome != 'skipped'",
+      "(failure() || cancelled()) && runner.os == 'macOS' && !inputs.dry_run && (steps.tauri.outcome != 'skipped' || steps.tauri_apple.outcome != 'skipped')",
     )
     expect(step(steps, 'Build and upload with tauri-action').id).toBe('tauri')
+    expect(step(steps, 'Build, notarize and upload with tauri-action (macOS)').id).toBe('tauri_apple')
     expect(cleanup.run).toMatch(/isDraft -q \.isDraft\)" != true \]; then[\s\S]*exit 0[\s\S]*delete-asset/)
     expect(names.at(-1)).toBe("Remove this leg's macOS assets from the draft")
   })
