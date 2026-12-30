@@ -226,7 +226,7 @@ export class AntigravityRunner implements AgentRunner {
           } catch {
             continue;
           }
-          const mapped = mapAntigravityMessage(frame, state);
+          const mapped = mapAntigravityMessage(frame, state, { cezarStopped: stopRequested || !open });
           state = mapped.state;
           for (const event of mapped.events) opts.onUiEvent?.(event);
           for (const event of mapped.agentEvents) emit(event);
