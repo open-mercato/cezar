@@ -101,14 +101,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/nightly-ci-gate.mjs
 
-      - name: Install dependencies
-        if: steps.decide.outputs.publish == 'true' && steps.ci.outputs.ok == 'true'
-        run: npm ci
-
-      - name: Build application
-        if: steps.decide.outputs.publish == 'true' && steps.ci.outputs.ok == 'true'
-        run: npm run build
-
+      # Before npm ci: no dependency code may run while the vault token is in memory.
       - name: Load the telemetry service
         if: steps.decide.outputs.publish == 'true' && steps.ci.outputs.ok == 'true'
         id: telemetry
@@ -119,6 +112,14 @@ jobs:
         env:
           OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
           CEZ_TELEMETRY_SERVICE: op://cezar-release/telemetry/service
+
+      - name: Install dependencies
+        if: steps.decide.outputs.publish == 'true' && steps.ci.outputs.ok == 'true'
+        run: npm ci
+
+      - name: Build application
+        if: steps.decide.outputs.publish == 'true' && steps.ci.outputs.ok == 'true'
+        run: npm run build
 
       # Public releases report telemetry under the real service; every other build uses the
       # development id hard-coded in packages/cezar/src/telemetry.ts.

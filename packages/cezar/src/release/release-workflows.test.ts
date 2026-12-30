@@ -211,6 +211,9 @@ describe('workflow hardening', () => {
         const { OP_SERVICE_ACCOUNT_TOKEN: token, ...references } = loads[0].env;
         expect(token).toBe('${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}');
         expect(loads[0].with['export-env']).toBe(false);
+        // An install script could otherwise read the token, which opens the whole vault.
+        const install = job.steps.findIndex((s: any) => /\bnpm (ci|install)\b/.test(String(s.run ?? '')));
+        if (install !== -1) expect(job.steps.indexOf(loads[0]), file).toBeLessThan(install);
         for (const [name, reference] of Object.entries(references)) {
           expect(reference).toMatch(/^op:\/\/cezar-release\/[a-z-]+\/[a-z-]+$/);
           // A misspelled output is an empty string, which only fails in the middle of a release.

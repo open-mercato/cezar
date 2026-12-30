@@ -112,7 +112,8 @@ GitHub → Settings → Secrets and variables → Actions, once the vault and th
 `cezar-release` can read all of it, the Apple and SignPath credentials included: `desktop-release`,
 `production`, `release-automation` and `nightly`. The last two have no required reviewer. What protects
 them is their branch rule (`main`, and `release/v*` for `release-automation`) and pull request review on
-those branches. Each environment has its own service account, so one can be revoked alone. To narrow what
+those branches. The npm jobs load the vault before `npm ci`, so no dependency code runs while the
+token is in memory. Each environment has its own service account, so one can be revoked alone. To narrow what
 the npm jobs can read, move `release-app` and `telemetry` to a vault of their own. The updater key stays
 out of reach either way.
 

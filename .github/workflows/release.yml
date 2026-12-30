@@ -52,9 +52,7 @@ jobs:
           cache: npm
           registry-url: https://registry.npmjs.org
 
-      - name: Install dependencies
-        run: npm ci
-
+      # Before npm ci: no dependency code may run while the vault token is in memory.
       - name: Load the release app key
         id: release_app
         uses: 1password/load-secrets-action@55bb48c218ea7595f76ba4566718d9d09d9ab9c8 # v5.0.2
@@ -64,6 +62,9 @@ jobs:
         env:
           OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
           RELEASE_APP_PRIVATE_KEY: op://cezar-release/release-app/private-key
+
+      - name: Install dependencies
+        run: npm ci
 
       - name: Mint the release token
         id: app-token
