@@ -7,6 +7,7 @@ import {
   REVIEW_DRAFTS_CHANGED,
   REVIEW_DRAFTS_MISSING,
   REVIEW_HEAD_MOVED,
+  REVIEW_SESSION_UNAVAILABLE,
   reviewDraftPreview,
   githubReviewPrRef,
   hasReviewDraftBody,
@@ -56,7 +57,7 @@ export type ReviewPostingOutcome = { reviewUrl: string; submittedAt?: string; th
 export type ApprovedReview = { receipt: Attempt; answer: string; preview: QuestionPreview; requireCurrentHead?: true };
 /** Approves just this saved draft and answer. A string is a refusal shown on the receipt. */
 export type AuthorizeReview = ((approved: ApprovedReview) => Promise<string | undefined>) & { queued?: true };
-export const REVIEW_SESSION_UNAVAILABLE = 'Your computer is unavailable to publish this review. Your selection is still on this card.';
+export { REVIEW_SESSION_UNAVAILABLE };
 export type ReviewTargetHint = { number?: number | undefined; url?: string | undefined; headSha?: string | undefined };
 export type ReviseCard = { candidates: string[]; preview: QuestionPreview; cardId?: string | undefined; projectIds: string[] };
 export type RevisionStart = { task: string; headSha: string; started?: true } | { error: string };

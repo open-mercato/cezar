@@ -257,13 +257,35 @@ export const REVIEW_DRAFTS_MISSING = 'This card has no review drafts to post. Re
 export const REVIEW_HEAD_MOVED = 'The pull request moved past the reviewed commit. Redo the review on the new head.';
 export const REVIEW_DRAFTS_CHANGED = 'The drafts changed since this card loaded. Retry to load them, then choose again.';
 export const REVIEW_ATTEMPT_UNCONFIRMED = 'GitHub has not confirmed the earlier posting attempt. Check its status on the card before posting again.';
-export type ReviewRefusalStep = 'open-newer' | 'redo' | 'retry' | 'check';
+// Why a click could not publish, before anything reached GitHub. The card keeps the selection,
+// and the server answers a resend of the same answer with the saved receipt, so Retry never posts twice.
+const KEPT = 'Your selection is still on this card.';
+export const REVIEW_SESSION_UNAVAILABLE = `Your computer is unavailable to publish this review. ${KEPT}`;
+export const REVIEW_PREVIEW_ONLY = `This trial cockpit only previews publishing and cannot post to GitHub. ${KEPT}`;
+export const REVIEW_FORGE_UNREACHABLE = `This cockpit’s GitHub sign-in cannot reach this pull request. Check its GitHub access, then retry. ${KEPT}`;
+export const REVIEW_NOT_DIRECT = `This request reached cezar through a proxy, so it cannot use this computer’s GitHub sign-in. Open the cockpit directly on this computer. ${KEPT}`;
+export const REVIEW_QUEUE_EXPIRED = `This queued approval expired before it reached your computer. Retry to send it now. ${KEPT}`;
+export const REVIEW_DESKTOP_LINK_LOST = `The desktop app lost its link to the local cezar server, so nothing was posted. Retry, or reload the window if it keeps failing. ${KEPT}`;
+export const REVIEW_SERVER_UNREACHABLE = `The local cezar server did not answer. Check that cezar is running, then retry; a retry never posts the review twice. ${KEPT}`;
+export const REVIEW_SIGNED_OUT = `This cockpit’s sign-in expired. Reload the page, then retry. ${KEPT}`;
+export const REVIEW_ORIGIN_REFUSED = `The local cezar server refused this request because it did not come from this cockpit page. Reload the page, then retry. ${KEPT}`;
+// The server's answer to a request that carried no publish authority at all; the desktop hop reads it.
+export const REVIEW_COCKPIT_ERROR = 'Open this review in the cockpit to use its publish controls.';
+// A malformed call the cockpit refuses itself: a resend would fail the same way, so no Retry.
+export const REVIEW_DESKTOP_CALL_INVALID = 'The desktop app could not send this request. Reload the window, then choose again.';
+export type ReviewRefusalStep = 'open-newer' | 'redo' | 'retry' | 'check' | 'resend';
+
+const RESENDABLE: readonly string[] = [
+  REVIEW_SESSION_UNAVAILABLE, REVIEW_FORGE_UNREACHABLE, REVIEW_QUEUE_EXPIRED, REVIEW_DESKTOP_LINK_LOST,
+  REVIEW_SERVER_UNREACHABLE, REVIEW_SIGNED_OUT, REVIEW_ORIGIN_REFUSED,
+];
 
 export function reviewRefusalStep(error: string | undefined): ReviewRefusalStep | undefined {
   if (error === REVIEW_CARD_REPLACED) return 'open-newer';
   if (error === REVIEW_DRAFTS_MISSING || error === REVIEW_HEAD_MOVED) return 'redo';
   if (error === REVIEW_DRAFTS_CHANGED) return 'retry';
   if (error === REVIEW_ATTEMPT_UNCONFIRMED) return 'check';
+  if (error !== undefined && RESENDABLE.includes(error)) return 'resend';
   return undefined;
 }
 

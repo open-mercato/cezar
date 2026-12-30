@@ -313,11 +313,13 @@ type AskFormProps = {
 }
 
 /** The next step a publish refusal names (Redo review, Open newer card, Retry): never a bare dead end. */
-function RefusalStep({ error, newerCardHref, onRedo, onRetry }: {
+function RefusalStep({ error, newerCardHref, onRedo, onRetry, onResend }: {
   error: string
   newerCardHref: string | undefined
   onRedo: (() => void) | undefined
   onRetry: () => void
+  /** Sends the exact answer that was refused again; absent once the selection changed. */
+  onResend?: (() => void) | undefined
 }) {
   const step = reviewRefusalStep(error)
   const action = 'rounded font-medium text-foreground underline underline-offset-4 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 pointer-coarse:min-h-11'
@@ -325,6 +327,9 @@ function RefusalStep({ error, newerCardHref, onRedo, onRetry }: {
     return newerCardHref
       ? <a data-slot="ask-open-newer" href={newerCardHref} className={`mt-1 inline-block text-label ${action}`}>Open newer card</a>
       : <button type="button" data-slot="ask-open-newer" className={`mt-1 text-label ${action}`} onClick={onRetry}>Open newer card</button>
+  }
+  if (step === 'resend') {
+    return onResend ? <button type="button" data-slot="ask-refusal-resend" className={`mt-1 text-label ${action}`} onClick={onResend}>Retry</button> : null
   }
   if (step === 'redo' && onRedo) return <button type="button" data-slot="ask-refusal-redo" className={`mt-1 text-label ${action}`} onClick={onRedo}>Redo review</button>
   if (step === 'retry' || (step === 'redo' && !onRedo)) {
@@ -640,6 +645,8 @@ function AskFormBody({
     <PlacedStatus fallback={(line) => (framed && publish ? null : <div className={phone && !publish ? 'mt-3' : 'mb-2.5'}>{line}</div>)}>{status}</PlacedStatus>
   )
   const [publishError, setPublishError] = useState<string>()
+  // The answer the shown error refused: Retry resends exactly it, never a selection made since.
+  const [refusedText, setRefusedText] = useState<string>()
   const [posting, setPosting] = useState(false)
   // State alone is one render too late: a double tap posted twice.
   const postingLock = useRef(false)
@@ -666,6 +673,7 @@ function AskFormBody({
           void queryClient.invalidateQueries()
         }
         setPublishError(error)
+        setRefusedText(text)
       })
       .finally(() => {
         if (review || viaReceipt) {
@@ -675,6 +683,9 @@ function AskFormBody({
       })
   }
   const reviewRefusal = review && !reviewSubmit ? reviewPublishRefusal : undefined
+  const declineText = questions[0] ? `${questions[0].header}: ${DONT_POST_ANSWER}` : undefined
+  const resend = refusedText && (refusedText === postText || refusedText === declineText)
+    ? () => submitPublication(refusedText) : undefined
   const fixed = publish && preview && !reviewRefusal ? (
     <PublishActions
       review={review}
@@ -688,7 +699,7 @@ function AskFormBody({
       disabled={posting || (!(reviewSubmit && (review || reviewState)) && (delivery.isPending || blocked)) || Boolean(older)}
       posting={posting}
       onPost={() => submitPublication(postText)}
-      onDecline={() => submitPublication(`${questions[0]!.header}: ${DONT_POST_ANSWER}`)}
+      onDecline={() => submitPublication(declineText)}
       onRereview={review ? () => sendRereview() : undefined}
       onReviseStale={review && staleDrafts?.items.length ? () => sendRereview(staleDrafts.items) : undefined}
       rereviewBusy={rereviewSending || rereviewMark?.state === 'inflight'}
@@ -882,6 +893,7 @@ function AskFormBody({
               newerCardHref={newerCardHref}
               onRedo={reviewState && !older ? () => { setPublishError(undefined); sendRereview() } : undefined}
               onRetry={() => { setPublishError(undefined); void queryClient.invalidateQueries() }}
+              onResend={resend}
             />
           ) : null}
           {rereviewFailed ? <p role="alert" data-slot="ask-rereview-error" className="mt-2 text-label text-danger">{rereviewFailed}</p> : null}
