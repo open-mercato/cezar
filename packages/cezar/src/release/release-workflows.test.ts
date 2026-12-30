@@ -10,6 +10,17 @@ const root = new URL('../../../../', import.meta.url);
 const load = (rel: string) => parse(readFileSync(new URL(rel, root), 'utf8')) as Record<string, any>;
 const text = (rel: string) => readFileSync(new URL(rel, root), 'utf8');
 const RELEASE_WORKFLOWS = ['release.yml', 'release-cut.yml', 'release-publish.yml', 'backport.yml'];
+/** What each 1Password Environment holds, per GitHub environment (docs/desktop-release.md § Credential Broker). */
+const BROKER_SECRETS: Record<string, string[]> = {
+  'release-automation': ['RELEASE_APP_PRIVATE_KEY'],
+  production: ['RELEASE_APP_PRIVATE_KEY', 'CEZ_TELEMETRY_SERVICE'],
+  nightly: ['CEZ_TELEMETRY_SERVICE'],
+  'desktop-release': [
+    'APPLE_CERTIFICATE', 'APPLE_CERTIFICATE_PASSWORD', 'APPLE_SIGNING_IDENTITY', 'APPLE_ID', 'APPLE_PASSWORD', 'APPLE_TEAM_ID',
+    'SIGNPATH_API_TOKEN', 'SIGNPATH_ORGANIZATION_ID', 'ASC_KEY_P8', 'ASC_KEY_ID', 'ASC_ISSUER_ID',
+    'CEZ_TELEMETRY_SERVICE', 'RELEASE_APP_PRIVATE_KEY',
+  ],
+};
 const steps = (wf: Record<string, any>) => Object.values(wf.jobs as Record<string, any>).flatMap((j) => j.steps as any[]);
 
 describe('release workflows', () => {
@@ -34,7 +45,8 @@ describe('release workflows', () => {
   it('keeps publishing out of the Release workflow', () => {
     const wf = load('.github/workflows/release.yml');
     expect(wf.permissions['id-token']).toBeUndefined();
-    expect(wf.jobs.release.permissions).toBeUndefined();
+    // Only for 1Password: npm trusts the file release-publish.yml, so this identity cannot publish.
+    expect(wf.jobs.release.permissions).toEqual({ contents: 'read', 'id-token': 'write' });
     expect(text('.github/workflows/release.yml')).not.toMatch(/scripts\/release\.mjs/);
     // "Re-run jobs" replays the dispatch SHA; the line's tip is what an earlier attempt bumped.
     const checkout = steps(wf).find((s) => String(s.uses).startsWith('actions/checkout@'));
@@ -46,14 +58,12 @@ describe('release workflows', () => {
     // A fork's PR event carries no secrets: merges (push) and the schedule must reach it instead.
     expect(wf.on.push.branches).toEqual(['main']);
     expect(wf.on.schedule).toHaveLength(1);
-    expect(wf.on.pull_request_target).toBeUndefined();
-    expect(String(wf.jobs.queue.if)).toMatch(/head\.repo\.full_name == github\.repository/);
+    // release-automation refuses refs/pull/N/merge, so a PR event could only add a failed run.
+    expect(Object.keys(wf.on).sort()).toEqual(['push', 'schedule', 'workflow_dispatch']);
     expect(wf.concurrency['cancel-in-progress']).toBe(false);
-    // Only runs that scan share the group: a no-op run must not displace a waiting scan.
-    expect(String(wf.concurrency.group)).toMatch(/head\.repo\.full_name == github\.repository[\s\S]*'backport' \|\| format\('backport-noop-/);
+    expect(wf.concurrency.group).toBe('backport');
     // A fork has no release App: its scheduled and push runs must skip, not fail (#1628 for nightly).
-    expect(String(wf.jobs.queue.if)).toMatch(/^github\.repository == 'open-mercato\/cezar' &&/);
-    expect(String(wf.concurrency.group)).toMatch(/github\.repository == 'open-mercato\/cezar' &&[\s\S]*'backport' \|\|/);
+    expect(wf.jobs.queue.if).toBe("github.repository == 'open-mercato/cezar'");
     const action = steps(wf).find((s) => String(s.uses).startsWith('korthout/backport-action@'));
     expect(action.with.source_pr_number).toBe('${{ matrix.pr }}');
     expect(action.with.target_branches).toBe('${{ matrix.target }}');
@@ -167,22 +177,41 @@ describe('workflow hardening', () => {
     }
   });
 
-  it('gives Backport the release App key through 1Password Credential Broker only', () => {
-    const src = text('.github/workflows/backport.yml');
-    expect(src).not.toMatch(/\bsecrets(\.(?!OP_INTEGRATION_KEY\b)\w|\[)/);
-    for (const [id, job] of Object.entries(load('.github/workflows/backport.yml').jobs as Record<string, any>)) {
-      expect(job.permissions, id).toEqual({ contents: 'read', 'id-token': 'write' });
-      const loaded = job.steps.find((s: any) => String(s.uses).startsWith('1password/load-secrets-action@'));
-      expect(loaded.with, id).toEqual({ 'export-env': false });
-      // The action refuses to mix these three with a service account token.
-      expect(loaded.env, id).toEqual({
-        OP_WORKLOAD_ID: '${{ vars.OP_WORKLOAD_ID }}',
-        OP_ENVIRONMENT_ID: '${{ vars.OP_ENVIRONMENT_ID }}',
-        OP_INTEGRATION_KEY: '${{ secrets.OP_INTEGRATION_KEY }}',
-      });
-      const mint = job.steps.find((s: any) => String(s.uses).startsWith('actions/create-github-app-token@'));
-      expect(mint.with['private-key'], id).toBe(`\${{ steps.${loaded.id}.outputs.RELEASE_APP_PRIVATE_KEY }}`);
+  it('reaches 1Password only through Credential Broker, before dependency code runs', () => {
+    const loads: Record<string, number> = {};
+    for (const file of all) {
+      // The Android job keeps its own secrets in the environment `mobile-release`.
+      const allowed = file === 'mobile-release.yml' ? /^(OP_INTEGRATION_KEY|ANDROID_\w+|PLAY_\w+|GOOGLE_\w+|GITHUB_TOKEN)$/ : /^(OP_INTEGRATION_KEY|GITHUB_TOKEN)$/;
+      for (const [id, job] of Object.entries(load(`.github/workflows/${file}`).jobs as Record<string, any>)) {
+        for (const [, name] of JSON.stringify(job).matchAll(/\bsecrets\s*\.\s*(\w+)/g)) expect(name, `${file} ${id}`).toMatch(allowed);
+        const loaded = job.steps.filter((s: any) => String(s.uses).startsWith('1password/'));
+        if (!loaded.length) continue;
+        loads[file] = (loads[file] ?? 0) + 1;
+        expect(loaded, `${file} ${id}`).toHaveLength(1);
+        expect(job.permissions['id-token'], `${file} ${id}`).toBe('write');
+        expect(loaded[0].uses).toMatch(/^1password\/load-secrets-action@[0-9a-f]{40}$/);
+        expect(loaded[0].with).toEqual({ 'export-env': false });
+        // The action refuses to mix these three with a service account token.
+        expect(loaded[0].env).toEqual({
+          OP_WORKLOAD_ID: '${{ vars.OP_WORKLOAD_ID }}',
+          OP_ENVIRONMENT_ID: '${{ vars.OP_ENVIRONMENT_ID }}',
+          OP_INTEGRATION_KEY: '${{ secrets.OP_INTEGRATION_KEY }}',
+        });
+        const at = job.steps.indexOf(loaded[0]);
+        const install = job.steps.findIndex((s: any) => /\bnpm ci\b/.test(String(s.run)));
+        // The desktop and iOS jobs install their build tool first, so its scripts end before the load.
+        if (install !== -1 && !/^(desktop|mobile)-/.test(file)) expect(at, `${file} ${id}`).toBeLessThan(install);
+        // A misspelled output is an empty string, which only fails in the middle of a release.
+        for (const [, step, name] of JSON.stringify(job).matchAll(/steps\.(\w+)\.outputs\.((?:RELEASE_APP|CEZ|APPLE|SIGNPATH|ASC)_\w+)/g)) {
+          expect(step, `${file} ${id} ${name}`).toBe(loaded[0].id);
+          expect(BROKER_SECRETS[(job.environment.name ?? job.environment) as string], `${file} ${id}`).toContain(name);
+        }
+      }
     }
+    expect(loads).toEqual({
+      'backport.yml': 2, 'desktop-homebrew.yml': 1, 'desktop-release.yml': 1, 'mobile-release.yml': 1,
+      'nightly.yml': 1, 'release-cut.yml': 1, 'release-publish.yml': 1, 'release.yml': 1,
+    });
   });
 
   it('keeps the release App key on main and the release lines', () => {
@@ -190,8 +219,6 @@ describe('workflow hardening', () => {
       const { jobs } = load(`.github/workflows/${file}`);
       for (const id of ids) expect(jobs[id].environment).toEqual({ name: 'release-automation', deployment: false });
     }
-    // The environment refuses other branches, so a merge into one must skip instead of failing.
-    expect(String(load('.github/workflows/backport.yml').jobs.queue.if)).toMatch(/base\.ref == 'main' \|\|\s+startsWith\(github\.event\.pull_request\.base\.ref, 'release\/v'\)/);
   });
 });
 

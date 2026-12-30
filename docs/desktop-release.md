@@ -1,7 +1,7 @@
 # Releasing the desktop app
 
 CI builds and code-signs the installers into a **draft** release. You sign the updater payloads and
-publish, from your own machine. GitHub holds one secret for this, a 1Password service account token
+publish, from your own machine. GitHub holds one secret for this, a 1Password integration key
 behind an environment that the `open-mercato/deploy-admins` team approves, and never the updater key.
 
 ## Every release
@@ -28,10 +28,10 @@ finished.
 
 ## 1Password
 
-Two vaults. The split is the point: the token in GitHub can read `cezar-release`, so the updater key
-must not be there.
+Two vaults. The split is the point: what is in `cezar-release` is copied to the 1Password Environments CI
+reads ([Credential Broker](#credential-broker)), and the updater key must never be there.
 
-**`cezar-release`**, read by CI:
+**`cezar-release`**, the originals of what CI uses:
 
 | Reference | Value |
 | --- | --- |
@@ -47,9 +47,7 @@ must not be there.
 | `op://cezar-release/signpath/api-token` | SignPath API token |
 | `op://cezar-release/signpath/organization-id` | SignPath organization ID |
 | `op://cezar-release/telemetry/service` | `CEZ_TELEMETRY_SERVICE`, compiled into the app |
-| `op://cezar-release/release-app/private-key` | the release GitHub App's `.pem`, for the Homebrew tap |
-
-Once the token is in GitHub, every reference a job loads must exist, or the job fails.
+| `op://cezar-release/release-app/private-key` | the release GitHub App's `.pem` |
 
 **`cezar-updater`**, read only by you:
 
@@ -63,22 +61,16 @@ Once the token is in GitHub, every reference a job loads must exist, or the job 
 
 1. **Vaults.** Create both vaults and fill in the items above. Rotate a credential that was ever a
    repository secret instead of copying it.
-2. **Service account.** 1password.com → Developer → Service Accounts → Create, with access to the
-   vault `cezar-release` only, **Read items** and nothing else. Or:
-
-   ```sh
-   op service-account create cezar-desktop-release --vault cezar-release:read_items --expires-in 90d
-   ```
-
-   Copy the token once; it is not shown again.
+2. **1Password Environment.** Create `cezar-desktop-release` and fill it with the secrets listed under
+   [Credential Broker](#credential-broker).
 3. **Environment.** GitHub → Settings → Environments → `desktop-release`:
    - Required reviewers: the `open-mercato/deploy-admins` team, never individual people. With
      "Prevent self-review" on, another member of the team has to approve a release you start. Turn "Allow administrators to bypass" off.
    - Deployment branches and tags → Selected: branch `main`, tags `desktop-v*` and `mobile-v*` (the
-     iOS release uses the same token).
-   - Environment secret `OP_SERVICE_ACCOUNT_TOKEN`: the token. Nothing else.
+     iOS release uses the same environment).
+   - Environment secret `OP_INTEGRATION_KEY` and the variables `OP_WORKLOAD_ID` and `OP_ENVIRONMENT_ID`.
 
-   Set the reviewers and the refs **before** adding the token.
+   Set the reviewers and the refs **before** connecting 1Password to it.
 4. **Tag ruleset.** Limit who can create `desktop-v*` and `mobile-v*` tags.
 5. **Updater key.** On your machine:
 
@@ -103,25 +95,27 @@ GitHub → Settings → Secrets and variables → Actions, once the vault and th
 - `ASC_KEY_P8`, `ASC_KEY_ID`, `ASC_ISSUER_ID`
 - `SIGNPATH_API_TOKEN`, `SIGNPATH_ORGANIZATION_ID`
 - `NPM_TOKEN`, if it still exists
-- `CEZ_TELEMETRY_SERVICE` and `RELEASE_APP_PRIVATE_KEY`, after adding them to the environments the
-  npm releases and backports use ([publishing.md](publishing.md)). Those jobs run without a reviewer,
-  so they must not hold a token that opens `cezar-release`.
+- `CEZ_TELEMETRY_SERVICE` and `RELEASE_APP_PRIVATE_KEY`, environment secrets of `release-automation`,
+  `production` and `nightly`, only after the next stable release worked through Credential Broker:
+  until then they are the fallback
 
 ## Credential Broker
 
 [1Password Credential Broker](https://www.1password.dev/brokered-access.md) (public preview, 1Password
-Business) is replacing the service account token. A job asks GitHub for an identity token
+Business) gives every release workflow its secrets. A job asks GitHub for an identity token
 (`id-token: write`), 1Password checks its repository and GitHub environment, and the job gets the secrets
 of one **1Password Environment** as masked step outputs. There is no access token to renew or leak.
 
-*Backport* uses it first, to prove it with the multi-line release App key. The other workflows follow once
-that works: until then they read the service account token or the GitHub environment secrets.
-
 | GitHub environment | 1Password Environment | Secrets in it |
 | --- | --- | --- |
-| `release-automation` | `cezar-release-automation` | `RELEASE_APP_PRIVATE_KEY` |
+| `release-automation` (*Backport*, *Release*, *Release cut*) | `cezar-release-automation` | `RELEASE_APP_PRIVATE_KEY` |
+| `nightly` | `cezar-nightly` | `CEZ_TELEMETRY_SERVICE` |
+| `production` (*Release publish*) | `cezar-production` | `RELEASE_APP_PRIVATE_KEY`, `CEZ_TELEMETRY_SERVICE` |
+| `desktop-release` (*Desktop release*, *Desktop Homebrew tap*, iOS) | `cezar-desktop-release` | `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID`, `SIGNPATH_API_TOKEN`, `SIGNPATH_ORGANIZATION_ID`, `ASC_KEY_P8`, `ASC_KEY_ID`, `ASC_ISSUER_ID`, `CEZ_TELEMETRY_SERVICE`, `RELEASE_APP_PRIVATE_KEY` |
 
 - The action loads **every** secret of the 1Password Environment, so keep only what those jobs need in it.
+- A secret missing from it is an empty output, not a failed load. *Desktop release* fails the leg when
+  a secret it signs or stamps with is empty; the others fail where the empty value is used.
 - Connect it to the repository `open-mercato/cezar` **and** the GitHub environment. GitHub names the
   environment in the identity token only after its branch, tag and reviewer rules passed.
 - Each GitHub environment holds the variables `OP_WORKLOAD_ID` and `OP_ENVIRONMENT_ID` and the secret

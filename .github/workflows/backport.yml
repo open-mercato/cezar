@@ -5,36 +5,25 @@ name: Backport
 # landed on a line first), before or after the merge. Each label gets one PR; a conflict opens a
 # draft with the conflict committed and instructions on the original PR.
 #
-# No job reacts to a PR's own event with secrets. `scripts/backport-queue.mts` scans recently
-# merged PRs in this repository's context instead, so fork PRs — whose events carry no secrets —
-# are backported like any other. The label is the source of truth: a backport is owed until an
-# open or merged backport PR exists; remove the label to stop one.
+# `scripts/backport-queue.mts` scans recently merged PRs in this repository's context, so fork PRs —
+# whose own events carry no secrets — are backported like any other. No `pull_request` trigger: it
+# runs on refs/pull/N/merge, which `release-automation` refuses. The label is the source of truth: a
+# backport is owed until an open or merged backport PR exists; remove the label to stop one.
 on:
   push:
     branches: [main] # a merge, fork PRs included
   schedule:
     - cron: '7,22,37,52 * * * *' # labels added after a merge, and anything a run missed
   workflow_dispatch:
-  pull_request:
-    types: [closed, labeled] # instant feedback for same-repo PRs; forks wait for the scan
 
 # Every write uses the release App's token; this job's own token only reads.
 permissions:
   contents: read
 
 # Runs one at a time, so two triggers for the same merge never open two PRs: the second scan
-# sees the first's backport. GitHub keeps one waiting run; the scan is idempotent. A run whose
-# queue job skips (an unmerged or fork PR's event, a merge into another branch, or any run on a fork)
-# gets its own group, or it would displace a waiting scan.
+# sees the first's backport. GitHub keeps one waiting run; the scan is idempotent.
 concurrency:
-  group: >-
-    ${{ github.repository == 'open-mercato/cezar' &&
-        (github.event_name != 'pull_request' ||
-         (github.event.pull_request.merged == true &&
-          (github.event.pull_request.base.ref == 'main' ||
-           startsWith(github.event.pull_request.base.ref, 'release/v')) &&
-          github.event.pull_request.head.repo.full_name == github.repository))
-        && 'backport' || format('backport-noop-{0}', github.run_id) }}
+  group: backport
   cancel-in-progress: false
 
 jobs:
@@ -42,16 +31,8 @@ jobs:
     name: Find owed backports
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    # A fork's own PR event has no secrets to mint a token with; the push and the schedule cover it.
-    # A fork's copy of this workflow has no release App at all, so it never runs there (as #1628).
-    # A merged PR's run has its base branch as ref, and the environment refuses any other branch.
-    if: >-
-      github.repository == 'open-mercato/cezar' &&
-      (github.event_name != 'pull_request' ||
-       (github.event.pull_request.merged == true &&
-        (github.event.pull_request.base.ref == 'main' ||
-         startsWith(github.event.pull_request.base.ref, 'release/v')) &&
-        github.event.pull_request.head.repo.full_name == github.repository))
+    # A fork's copy of this workflow has no release App, so it never runs there (as #1628).
+    if: github.repository == 'open-mercato/cezar'
     # Only main and release/v* may use it. 1Password hands the release App key to runs in this
     # environment (docs/desktop-release.md § Credential Broker).
     environment:
