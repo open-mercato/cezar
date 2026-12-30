@@ -11,7 +11,7 @@ const service = (process.env.CEZ_TELEMETRY_SERVICE ?? '').trim();
 if (!/^[\w.:@/+-]{1,64}$/.test(service)) {
   console.error(
     'stamp-telemetry-service: CEZ_TELEMETRY_SERVICE is missing or invalid — a public release must ' +
-      'carry its telemetry service (set the repository secret CEZ_TELEMETRY_SERVICE).',
+      'carry its telemetry service (CEZ_TELEMETRY_SERVICE in the 1Password Environment, see docs/desktop-release.md).',
   );
   process.exit(1);
 }
