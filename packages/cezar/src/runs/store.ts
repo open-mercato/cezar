@@ -2631,9 +2631,10 @@ export class RunStore extends EventEmitter {
   deleteRun(id: string): boolean {
     // A record this version cannot read is still the user's to delete, prompt text included.
     const root = this.runs.get(id)?.dispatch?.rootRunId;
+    const receiptId = this.runs.get(id)?.automationTrigger?.receiptId;
     const existed = this.forget(id) || this.salvaged.delete(id);
     if (existed) {
-      this.deleteRunFiles(id, root);
+      this.deleteRunFiles(id, root, receiptId);
       this.seqs.delete(id);
       this.scheduleSave();
     }
@@ -2840,9 +2841,10 @@ export class RunStore extends EventEmitter {
     ].filter((r) => !pinned.has(r.id));
     for (const stale of stalePool) {
       const root = this.runs.get(stale.id)?.dispatch?.rootRunId;
+      const receiptId = this.runs.get(stale.id)?.automationTrigger?.receiptId;
       this.forget(stale.id);
       this.salvaged.delete(stale.id);
-      this.deleteRunFiles(stale.id, root);
+      this.deleteRunFiles(stale.id, root, receiptId);
     }
   }
 
@@ -2871,8 +2873,12 @@ export class RunStore extends EventEmitter {
   }
 
   /** Per-run files die on EVERY path a task leaves the store by: deletion and retention. */
-  private deleteRunFiles(id: string, root?: string): void {
+  private deleteRunFiles(id: string, root?: string, receiptId?: string): void {
     try {
+      // A prepare script's full output (`scriptOutputPath`), once no variant of the launch is left.
+      if (receiptId && /^[\w-]+$/.test(receiptId) && ![...this.runs.values()].some((run) => run.automationTrigger?.receiptId === receiptId)) {
+        rmSync(join(this.dataDir, 'runs', `${receiptId}.script-output.txt`), { force: true });
+      }
       // A dispatch tree outlives its root while a member remains (they share CEZ_TREE_DIR).
       const tree = root ?? id;
       if (![...this.runs.values()].some((run) => run.id === tree || run.dispatch?.rootRunId === tree)) {
