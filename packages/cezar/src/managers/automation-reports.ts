@@ -4,6 +4,7 @@ import { stripControlLines, type AutomationDefinition } from '@open-mercato/ceza
 import type { RunRecord, RunStore } from '../runs/store.ts';
 import { readRoutineFollowUps } from './routine-follow-up.ts';
 import { stripTaskMarkers } from '../runs/task-markers.ts';
+import { openTaskAsks } from '../runs/task-asks.ts';
 import type { AutomationRunReport, GoalRoutineRunReport } from './engine.ts';
 import { settledKey } from './snapshot.ts';
 
@@ -22,6 +23,8 @@ export interface AutomationReportWatch {
   /** The goal a routine serves, if any: its runs report in that goal's chat instead. */
   goalOf?: (projectId: string, automationId: string) => { managerId: string; goalId: string } | undefined;
   reportGoal?: (input: GoalRoutineRunReport) => 'posted' | 'duplicate' | 'skipped' | 'gone';
+  /** A run waits on someone: its manager (linked, else the project's workspace) follows it from there, whatever the report mode. */
+  followWait?: (linkedManagerId: string | undefined, projectId: string, run: RunRecord) => void;
   /** The linked manager is gone: drop the link quietly. */
   unlink: (automationId: string) => void;
   /** `CEZ_MANAGERS=0` posts nothing. */
@@ -36,6 +39,14 @@ const TEXT_LIMIT = 60_000;
 
 export const automationIdOf = (run: RunRecord): string | undefined =>
   run.automationTrigger?.automationId ?? run.automation?.automationId ?? run.automationTracker?.automationId;
+
+/** The manager a routine's runs answer to: the goal it serves, else its report link (any mode). */
+export function routineManagerOf(
+  definition: Pick<AutomationDefinition, 'report'> | undefined,
+  goal: { managerId: string } | undefined,
+): string | undefined {
+  return goal?.managerId ?? definition?.report?.managerId;
+}
 
 /** The run's last assistant message, whole, minus `CEZ:` control lines. */
 export function finalAssistantText(dataDir: string, runId: string): string | undefined {
@@ -116,7 +127,25 @@ export function resumeLabel(at: string | undefined, timeZone: string | undefined
 /** A baseline at attach: only a status change seen here reports, never history. Returns the unsubscribe. */
 export function watchAutomationReports(watch: AutomationReportWatch): () => void {
   const seen = new Map(watch.store.listRuns().map((run) => [run.id, run.status] as const));
+  const waits = new Map<string, string>();
+  // A wait is not routine news: the manager hears every question a routine's task raises (unmarked-turn.ts).
+  const onWait = (run: RunRecord, automationId: string) => {
+    const ask = run.status === 'waiting' && !run.archived && !run.dispatch?.parentRunId ? openTaskAsks(run.asks).at(-1) : undefined;
+    if (!ask) {
+      waits.delete(run.id);
+      return;
+    }
+    if (waits.get(run.id) === ask.requestId || !watch.followWait || !watch.enabled()) return;
+    waits.set(run.id, ask.requestId);
+    setImmediate(() => {
+      void Promise.resolve(watch.projectId()).then((projectId) => {
+        watch.followWait?.(routineManagerOf(watch.automation(automationId), watch.goalOf?.(projectId, automationId)), projectId, run);
+      }).catch((error) => console.warn(`[cezar] automation wait for ${run.id}: ${error instanceof Error ? error.message : String(error)}`));
+    });
+  };
   const onRun = (run: RunRecord) => {
+    const waitingFor = automationIdOf(run);
+    if (waitingFor) onWait(run, waitingFor);
     const before = seen.get(run.id);
     seen.set(run.id, run.status);
     if (before === run.status || !SETTLED.has(run.status)) return;
