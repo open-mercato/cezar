@@ -95,7 +95,9 @@ GitHub → Settings → Secrets and variables → Actions, once the vault and th
 - `ASC_KEY_P8`, `ASC_KEY_ID`, `ASC_ISSUER_ID`
 - `SIGNPATH_API_TOKEN`, `SIGNPATH_ORGANIZATION_ID`
 - `NPM_TOKEN`, if it still exists
-- `CEZ_TELEMETRY_SERVICE` and `RELEASE_APP_PRIVATE_KEY`
+- `CEZ_TELEMETRY_SERVICE` and `RELEASE_APP_PRIVATE_KEY`, environment secrets of `release-automation`,
+  `production` and `nightly`, only after the next stable release worked through Credential Broker:
+  until then they are the fallback
 
 ## Credential Broker
 
@@ -112,6 +114,8 @@ of one **1Password Environment** as masked step outputs. There is no access toke
 | `desktop-release` (*Desktop release*, *Desktop Homebrew tap*, iOS) | `cezar-desktop-release` | `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID`, `SIGNPATH_API_TOKEN`, `SIGNPATH_ORGANIZATION_ID`, `ASC_KEY_P8`, `ASC_KEY_ID`, `ASC_ISSUER_ID`, `CEZ_TELEMETRY_SERVICE`, `RELEASE_APP_PRIVATE_KEY` |
 
 - The action loads **every** secret of the 1Password Environment, so keep only what those jobs need in it.
+- A secret missing from it is an empty output, not a failed load. *Desktop release* fails the leg when
+  a secret it signs or stamps with is empty; the others fail where the empty value is used.
 - Connect it to the repository `open-mercato/cezar` **and** the GitHub environment. GitHub names the
   environment in the identity token only after its branch, tag and reviewer rules passed.
 - Each GitHub environment holds the variables `OP_WORKLOAD_ID` and `OP_ENVIRONMENT_ID` and the secret

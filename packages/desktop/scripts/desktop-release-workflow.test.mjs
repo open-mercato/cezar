@@ -108,12 +108,18 @@ describe('desktop release workflow signing path', () => {
   it('hands each credential only to the step that uses it, never to the job environment', () => {
     // How the jobs reach 1Password: packages/cezar/src/release/release-workflows.test.ts.
     const { steps } = workflow().jobs.build
-    const readers = prefix => steps.filter(item => JSON.stringify(item).includes(`steps.vault.outputs.${prefix}_`)).map(item => item.name)
+    const guard = step(steps, 'Require the release secrets')
+    const readers = prefix => steps.filter(item => item !== guard && JSON.stringify(item).includes(`steps.vault.outputs.${prefix}_`)).map(item => item.name)
     expect(readers('APPLE')).toEqual(['Build, notarize and upload with tauri-action (macOS)'])
     expect(readers('SIGNPATH')).toEqual(['Sign the installer with SignPath'])
-    // An empty service name would silently report to the development service.
-    const guard = step(steps, 'Require the telemetry service name')
-    expect(guard.if).toBe("steps.signing.outputs.op == 'true' && steps.vault.outputs.CEZ_TELEMETRY_SERVICE == ''")
+    // A secret missing from the 1Password Environment is an empty output: an un-notarized macOS
+    // build would be left out of the release, an empty service name would report to development.
+    expect(guard.if).toBe("steps.signing.outputs.op == 'true'")
+    const { OS, ...present } = guard.env
+    expect(OS).toBe('${{ runner.os }}')
+    for (const [name, value] of Object.entries(present)) expect(value).toBe(`\${{ steps.vault.outputs.${name} != '' }}`)
+    expect(Object.keys(present)).toEqual(expect.arrayContaining(['CEZ_TELEMETRY_SERVICE', 'APPLE_ID', 'APPLE_PASSWORD', 'APPLE_TEAM_ID', 'SIGNPATH_API_TOKEN', 'SIGNPATH_ORGANIZATION_ID']))
+    for (const name of Object.keys(present)) expect(guard.run).toContain(name)
     expect(guard.run).toContain('exit 1')
   })
 

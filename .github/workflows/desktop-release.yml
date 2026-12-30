@@ -275,13 +275,31 @@ jobs:
           OP_ENVIRONMENT_ID: ${{ vars.OP_ENVIRONMENT_ID }}
           OP_INTEGRATION_KEY: ${{ secrets.OP_INTEGRATION_KEY }}
 
-      # Any other missing secret fails signing; this one would silently report to the development service.
-      - name: Require the telemetry service name
-        if: steps.signing.outputs.op == 'true' && steps.vault.outputs.CEZ_TELEMETRY_SERVICE == ''
+      # A secret missing from the 1Password Environment is an empty output, not a failed load. Without
+      # this, macOS ships un-notarized (and is left out), or the shell reports to the development service.
+      - name: Require the release secrets
+        if: steps.signing.outputs.op == 'true'
         shell: bash
+        env: # presence only, never the values
+          OS: ${{ runner.os }}
+          CEZ_TELEMETRY_SERVICE: ${{ steps.vault.outputs.CEZ_TELEMETRY_SERVICE != '' }}
+          APPLE_CERTIFICATE: ${{ steps.vault.outputs.APPLE_CERTIFICATE != '' }}
+          APPLE_SIGNING_IDENTITY: ${{ steps.vault.outputs.APPLE_SIGNING_IDENTITY != '' }}
+          APPLE_ID: ${{ steps.vault.outputs.APPLE_ID != '' }}
+          APPLE_PASSWORD: ${{ steps.vault.outputs.APPLE_PASSWORD != '' }}
+          APPLE_TEAM_ID: ${{ steps.vault.outputs.APPLE_TEAM_ID != '' }}
+          SIGNPATH_API_TOKEN: ${{ steps.vault.outputs.SIGNPATH_API_TOKEN != '' }}
+          SIGNPATH_ORGANIZATION_ID: ${{ steps.vault.outputs.SIGNPATH_ORGANIZATION_ID != '' }}
         run: |
-          echo "::error::no CEZ_TELEMETRY_SERVICE in the 1Password Environment cezar-desktop-release"
-          exit 1
+          required=CEZ_TELEMETRY_SERVICE
+          if [ "$OS" = macOS ]; then required+=" APPLE_CERTIFICATE APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID"; fi
+          if [ "$OS" = Windows ]; then required+=" SIGNPATH_API_TOKEN SIGNPATH_ORGANIZATION_ID"; fi
+          missing=
+          for name in $required; do [ "${!name}" = true ] || missing+=" $name"; done
+          if [ -n "$missing" ]; then
+            echo "::error::missing from the 1Password Environment cezar-desktop-release:$missing"
+            exit 1
+          fi
 
       # Two build steps, not one: an APPLE_CERTIFICATE that is present but EMPTY is not "no signing"
       # to the bundler, it tries to import the empty certificate and the build fails.
