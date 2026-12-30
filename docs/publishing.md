@@ -317,11 +317,11 @@ On **GitHub** (this repository):
      "Only on this account".
    - Repository permissions: **Contents, Pull requests, Issues, Workflows —
      read & write**. Install it on this repository only.
-   - Store its **Client ID** (`Iv23…`, not the numeric App ID) as the
-     repository *variable* `RELEASE_APP_CLIENT_ID`, and a generated private key
-     (the whole `.pem`) in 1Password as `op://cezar-release/release-app/private-key` and in
-     the 1Password Environments that need it
-     ([Credential Broker](desktop-release.md#credential-broker)), never as a GitHub secret.
+   - Store its **Client ID** (`Iv23…`, not the numeric App ID) in
+     1Password as `op://cezar-release/release-app/client-id`, a generated private key
+     (the whole `.pem`) as `op://cezar-release/release-app/private-key`, and both in
+     the 1Password Environments that need them
+     ([Credential Broker](desktop-release.md#credential-broker)), never in GitHub.
    - Why an App: nothing expires, PRs it opens are authored by the App (so any
      maintainer can approve them), its tags and PRs start workflows, and its
      API commits are GitHub-signed.

@@ -12,13 +12,13 @@ const text = (rel: string) => readFileSync(new URL(rel, root), 'utf8');
 const RELEASE_WORKFLOWS = ['release.yml', 'release-cut.yml', 'release-publish.yml', 'backport.yml'];
 /** What each 1Password Environment holds, per GitHub environment (docs/desktop-release.md § Credential Broker). */
 const BROKER_SECRETS: Record<string, string[]> = {
-  'release-automation': ['RELEASE_APP_PRIVATE_KEY'],
-  production: ['RELEASE_APP_PRIVATE_KEY', 'CEZ_TELEMETRY_SERVICE'],
+  'release-automation': ['RELEASE_APP_CLIENT_ID', 'RELEASE_APP_PRIVATE_KEY'],
+  production: ['RELEASE_APP_CLIENT_ID', 'RELEASE_APP_PRIVATE_KEY', 'CEZ_TELEMETRY_SERVICE'],
   nightly: ['CEZ_TELEMETRY_SERVICE'],
   'desktop-release': [
     'APPLE_CERTIFICATE', 'APPLE_CERTIFICATE_PASSWORD', 'APPLE_SIGNING_IDENTITY', 'APPLE_ID', 'APPLE_PASSWORD', 'APPLE_TEAM_ID',
     'SIGNPATH_API_TOKEN', 'SIGNPATH_ORGANIZATION_ID', 'ASC_KEY_P8', 'ASC_KEY_ID', 'ASC_ISSUER_ID',
-    'CEZ_TELEMETRY_SERVICE', 'RELEASE_APP_PRIVATE_KEY',
+    'CEZ_TELEMETRY_SERVICE', 'RELEASE_APP_CLIENT_ID', 'RELEASE_APP_PRIVATE_KEY',
   ],
 };
 const steps = (wf: Record<string, any>) => Object.values(wf.jobs as Record<string, any>).flatMap((j) => j.steps as any[]);
@@ -180,6 +180,7 @@ describe('workflow hardening', () => {
   it('reaches 1Password only through Credential Broker, before dependency code runs', () => {
     const loads: Record<string, number> = {};
     for (const file of all) {
+      expect(text(`.github/workflows/${file}`), file).not.toMatch(/vars\.RELEASE_APP_/);
       // The Android job keeps its own secrets in the environment `mobile-release`.
       const allowed = file === 'mobile-release.yml' ? /^(OP_INTEGRATION_KEY|ANDROID_\w+|PLAY_\w+|GOOGLE_\w+|GITHUB_TOKEN)$/ : /^(OP_INTEGRATION_KEY|GITHUB_TOKEN)$/;
       for (const [id, job] of Object.entries(load(`.github/workflows/${file}`).jobs as Record<string, any>)) {
