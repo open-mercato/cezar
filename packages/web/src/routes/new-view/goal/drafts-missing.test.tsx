@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('@/routes/manager/manager-reference', () => ({ ManagerReferenceText: ({ text }: { text: string }) => text }))
 
-import { arrivedCard, draftingTask, DraftsMissing, draftsCandidates, draftsState, knownDrafts, knownDraftsCard, publishesBlind, RESEND_DRAFTS_REQUEST, safeQuestions } from './drafts-missing'
+import { arrivedCard, draftingTask, DraftsMissing, draftsCandidates, draftsState, knownDrafts, knownDraftsCard, prFramedQuestions, publishesBlind, RESEND_DRAFTS_REQUEST, safeQuestions } from './drafts-missing'
 
 afterEach(cleanup)
 
@@ -21,7 +21,7 @@ const card = {
 }
 
 describe('a publishing card without its drafts', () => {
-  it('is recognized, and its drafting task is the one in the question', () => {
+  it('is recognized, and its drafting task comes only from structured refs', () => {
     expect(publishesBlind(card)).toBe(true)
     expect(publishesBlind({ ...card, preview: { items: [{ body: 'x' }] } })).toBe(false)
     expect(publishesBlind({ questions: [{ header: 'Scope', question: 'Which scope?', options: [{ label: 'A' }, { label: 'B' }] }] })).toBe(false)
@@ -30,8 +30,17 @@ describe('a publishing card without its drafts', () => {
     expect(publishesBlind({ about: [{ pr: 12 }], questions: [{ header: 'Merge', question: 'Approve the merge of PR 12?', options: [{ label: 'Approve' }, { label: 'Not yet' }] }] })).toBe(false)
     expect(publishesBlind({ about: [{ task: 'p/r1' }], questions: [{ header: 'Plan', question: 'Approve the plan this task proposed?', options: [{ label: 'Approve' }, { label: 'No' }] }] })).toBe(false)
     expect(publishesBlind({ about: [{ task: 'p/r1', ask: 'post' }, { pr: 466 }], questions: [{ header: 'POST', question: 'Post the review?', options: [{ label: 'Post' }, { label: 'Don’t' }] }] })).toBe(true)
-    expect(draftingTask(card)).toEqual({ projectId: 'acme-sec', runId: '9e94fc3e-b5fe-44cc-9fcd-af8461fe3aad' })
+    // A `[[task:…]]` chip keeps the card blind but never names the drafting task.
+    expect(draftingTask(card)).toBeUndefined()
     expect(draftingTask({ ...card, about: [{ task: 'p/r1' }] })).toEqual({ projectId: 'p', runId: 'r1' })
+    expect(draftingTask({ ...card, preview: { report: 'p/r2' } })).toEqual({ projectId: 'p', runId: 'r2' })
+  })
+
+  it('frames the fallback around the one PR the card is about, named once', () => {
+    const [framed] = prFramedQuestions(safeQuestions(card.questions), { about: [{ pr: 466 }] }, 'acme-sec')
+    expect(framed?.question).toBe('No review drafts are attached for [[pr:acme-sec/466]] yet. What should happen with its review?')
+    expect(framed?.options.map((option) => option.label)).toEqual(["Don't post"])
+    expect(prFramedQuestions(card.questions, {}, 'acme-sec')).toEqual(card.questions)
   })
 
   it('keeps only the picks that publish nothing answerable', () => {

@@ -28,7 +28,7 @@ type PrRef = { projectId?: string; number: number };
 type Card = Pick<ManagerAsk, 'id' | 'questions' | 'about' | 'preview'>
   & Partial<Pick<TaskAskRecord, 'cardId' | 'requestId' | 'askedAt'>>;
 export type DraftsRun = Pick<RunRecord, 'id' | 'asks' | 'workflow' | 'graphState' | 'subject' | 'prHead' | 'pullRequestUrl' | 'referencedPullRequestUrl' | 'prRefs' | 'markerRefs'>
-  & Partial<Pick<RunRecord, 'createdAt'>>;
+  & Partial<Pick<RunRecord, 'createdAt' | 'dispatch'>>;
 
 export interface DraftsSource {
   projectId: string;
@@ -614,6 +614,17 @@ function latestTaskReviewAsk(ask: Card, sources: readonly DraftsSource[], askedA
   };
 }
 
+/**
+ * The drafts' `report` as the agent wrote it, when it names a run in the drafting run's dispatch
+ * tree; otherwise the drafting run itself, so the card and its receipt resolve one review.
+ */
+export function draftsReportFrom<P extends QuestionPreview>(preview: P, projectId: string, run: DraftsRun, find: (runId: string) => DraftsRun | undefined): P {
+  const tree = (candidate: DraftsRun) => candidate.dispatch?.rootRunId ?? candidate.id;
+  const [refProject, refRun, extra] = preview.report?.split('/') ?? [];
+  const named = refProject === projectId && refRun && extra === undefined ? find(refRun) : undefined;
+  return named && tree(named) === tree(run) ? preview : { ...preview, report: `${projectId}/${run.id}` };
+}
+
 export async function askWithTaskDrafts<A extends Card>(ask: A, sources: readonly DraftsSource[], askedAt?: string): Promise<A> {
   const task = taskDraftReference(ask);
   if (!task) {
@@ -621,7 +632,17 @@ export async function askWithTaskDrafts<A extends Card>(ask: A, sources: readonl
     return bindReviewAskHead(latest ? { ...ask, preview: latest } : ask, sources);
   }
   const source = sources.find((candidate) => candidate.projectId === task.projectId);
-  const run = source?.runs().find((candidate) => candidate.id === task.runId);
-  const preview = source && run ? await readTaskDrafts(task.projectId, source.dataDir, run, askedAt ? { ...ask, askedAt } : ask) : undefined;
-  return preview && run ? { ...ask, preview: bindReviewDraftHead(preview, run) } : ask;
+  const root = source?.runs().find((candidate) => candidate.id === task.runId);
+  if (!source || !root) return ask;
+  const card = askedAt ? { ...ask, askedAt } : ask;
+  // A review that dispatched its work keeps the drafts on a child run: newest child first.
+  const children = source.runs().filter((candidate) => candidate.dispatch?.rootRunId === root.id && candidate.id !== root.id)
+    .sort((a, b) => (b.createdAt ?? '').localeCompare(a.createdAt ?? '')).slice(0, 8);
+  for (const run of [root, ...children]) {
+    const preview = await readTaskDrafts(task.projectId, source.dataDir, run, card);
+    if (!preview) continue;
+    const own = isReviewPreview(preview) ? draftsReportFrom(preview, task.projectId, run, (id) => source.runs().find((candidate) => candidate.id === id)) : preview;
+    return { ...ask, preview: bindReviewDraftHead(own, run) };
+  }
+  return ask;
 }

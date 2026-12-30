@@ -202,7 +202,7 @@ describe('a card asked without its drafts (#2616)', () => {
 })
 
 describe('drafts cezar already has', () => {
-  it('Show drafts shows an earlier card’s drafts at once, every item tickable, with no round trip', async () => {
+  it('shows an earlier card’s drafts at once, every item tickable, with no click or round trip', async () => {
     // Asked before this card: not the re-asked answer, but the same task's drafts.
     api.open = [{
       key: 'r:p:r1:q1',
@@ -213,14 +213,30 @@ describe('drafts cezar already has', () => {
       preview: { summary: 'Two findings', items: [{ file: 'a.ts', line: 3, body: 'Check the null case', severity: 'nit' }, { body: 'Second' }] },
     }]
     const { onAnswerAsk } = renderLine()
-    expect(screen.getByText('Drafts not attached.')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: 'Show drafts' }))
     expect(await screen.findByText('Two findings')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Show drafts' })).toBeNull()
     expect(api.continueRun).not.toHaveBeenCalled()
     expect(screen.queryByText('Drafts not attached.')).toBeNull()
     expect(screen.getAllByRole('checkbox')).toHaveLength(2)
     fireEvent.click(screen.getByRole('button', { name: 'Post selected' }))
     await waitFor(() => expect(onAnswerAsk).toHaveBeenCalledWith(blind, expect.stringContaining('Post items: 1, 2')))
+  })
+})
+
+describe('a card that names its task only in the text', () => {
+  it('borrows no task’s drafts and asks the manager to attach them', async () => {
+    const questions = [{ header: '466 POST', question: 'Post the drafts from [[task:p/r1]]?', options: [{ label: 'Post' }, { label: 'Don’t post' }] }]
+    const textOnly = { ...blind, id: 'm-text', ask: { about: [{ pr: 466 }], questions } } as Decision
+    api.open = [{
+      key: 'r:p:r1:q1', source: { kind: 'task', projectId: 'p', runId: 'r1', title: 'Review', status: 'waiting' },
+      askedAt: '2026-12-03T07:00:00.000Z', older: false, questions,
+      preview: { summary: 'Two findings', items: [{ body: 'First' }] },
+    }]
+    renderLine(textOnly)
+    expect(await screen.findByText('Drafts not attached.')).toBeTruthy()
+    expect(screen.queryByText('Two findings')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Ask the manager to attach them' })).toBeTruthy()
+    expect(screen.getByText(/No review drafts are attached for/)).toBeTruthy()
   })
 })
 
@@ -248,12 +264,11 @@ describe('resending and displaying drafts', () => {
   const current = (decision: Decision) => selectGoalDecisions([], [decision, other], [], 'card')[0]!
   const marker = 'cez:drafts-asked:publish-widget'
 
-  it('Show drafts displays a known preview on the same card without sending or answering', async () => {
+  it('displays a known preview on the same card at once, without sending or answering', async () => {
     api.open = [originalDraft()]
     const { onAnswerAsk, onSkipAsk, onSend, view } = renderLine(current(card))
-    expect(screen.queryByText('Widget review draft')).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: 'Show drafts' }))
     expect(await screen.findByText('Widget review draft')).toBeTruthy()
+    expect(screen.queryByText('Drafts not attached.')).toBeNull()
     expect(view.container.querySelector('[data-slot="goal-reply"]')?.getAttribute('data-decision')).toBe(card.id)
     expect(screen.queryByRole('button', { name: 'Ask the task to resend' })).toBeNull()
     expect(localStorage.getItem(marker)).toBeNull()
@@ -528,7 +543,6 @@ describe('a borrowed publish card is the same publish card (the 466 card)', () =
     localStorage.removeItem('cez:drafts-asked:m1')
     api.open = [{ ...reasked, key: 'r:p:r1:q1', askedAt: '2026-12-03T07:00:00.000Z' }]
     renderLine()
-    fireEvent.click(screen.getByRole('button', { name: 'Show drafts' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Revise item 3' }))
     fireEvent.change(screen.getByRole('textbox', { name: 'What should change in item 3' }), { target: { value: 'Drop it.' } })
     fireEvent.click(screen.getByRole('button', { name: 'Ask for a revision' }))
