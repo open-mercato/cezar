@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -34,6 +34,13 @@ describe('local API token', () => {
     if (process.platform !== 'win32') {
       expect(statSync(join(home, LOCAL_API_TOKEN_FILE)).mode & 0o777).toBe(0o600);
     }
+  });
+
+  it('rewrites an empty token file through the opened descriptor', () => {
+    writeFileSync(join(home, LOCAL_API_TOKEN_FILE), '\n', { mode: 0o600 });
+    const token = ensureLocalApiToken();
+    expect(token).toMatch(/^[a-f0-9]{64}$/);
+    expect(readFileSync(join(home, LOCAL_API_TOKEN_FILE), 'utf8').trim()).toBe(token);
   });
 
   it('rejects a missing or different credential', () => {

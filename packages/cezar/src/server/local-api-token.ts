@@ -1,4 +1,4 @@
-import { closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, writeSync } from 'node:fs';
+import { closeSync, constants, fchmodSync, fstatSync, ftruncateSync, lstatSync, mkdirSync, openSync, readFileSync, writeSync } from 'node:fs';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { join } from 'node:path';
 import { assertCezarHomeWriteIsSandboxed, cezarHomeDir } from '../paths.ts';
@@ -44,7 +44,13 @@ export function ensureLocalApiToken(env: NodeJS.ProcessEnv = process.env): strin
     } catch (error) {
       if (!(error instanceof Error) || !('code' in error) || error.code !== 'EEXIST') throw error;
       const flags = (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
-      fd = openSync(path, constants.O_RDONLY | flags);
+      // Keep one descriptor for the identity check and any rewrite. Closing and
+      // reopening the pathname is the race CodeQL flags as js/file-system-race.
+      try {
+        fd = openSync(path, constants.O_RDWR | flags);
+      } catch {
+        fd = openSync(path, constants.O_RDONLY | flags);
+      }
       const opened = fstatSync(fd);
       const entry = lstatSync(path);
       if (!opened.isFile() || !entry.isFile() || opened.dev !== entry.dev || opened.ino !== entry.ino) {
@@ -56,9 +62,8 @@ export function ensureLocalApiToken(env: NodeJS.ProcessEnv = process.env): strin
         memoryTokens.set(path, existing);
         return existing;
       }
-      closeSync(fd);
-      fd = openSync(path, constants.O_RDWR | flags);
     }
+    // Pin permissions and writes to the opened file, never a replaced pathname.
     fchmodSync(fd, 0o600);
     const contents = `${created}\n`;
     let written = 0;
@@ -67,6 +72,7 @@ export function ensureLocalApiToken(env: NodeJS.ProcessEnv = process.env): strin
       if (count === 0) throw new Error('local-api.token write made no progress');
       written += count;
     }
+    ftruncateSync(fd, created.length + 1);
     memoryTokens.set(path, created);
     return created;
   } catch {
