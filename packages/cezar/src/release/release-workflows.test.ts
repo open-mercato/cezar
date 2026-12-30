@@ -58,14 +58,12 @@ describe('release workflows', () => {
     // A fork's PR event carries no secrets: merges (push) and the schedule must reach it instead.
     expect(wf.on.push.branches).toEqual(['main']);
     expect(wf.on.schedule).toHaveLength(1);
-    expect(wf.on.pull_request_target).toBeUndefined();
-    expect(String(wf.jobs.queue.if)).toMatch(/head\.repo\.full_name == github\.repository/);
+    // release-automation refuses refs/pull/N/merge, so a PR event could only add a failed run.
+    expect(Object.keys(wf.on).sort()).toEqual(['push', 'schedule', 'workflow_dispatch']);
     expect(wf.concurrency['cancel-in-progress']).toBe(false);
-    // Only runs that scan share the group: a no-op run must not displace a waiting scan.
-    expect(String(wf.concurrency.group)).toMatch(/head\.repo\.full_name == github\.repository[\s\S]*'backport' \|\| format\('backport-noop-/);
+    expect(wf.concurrency.group).toBe('backport');
     // A fork has no release App: its scheduled and push runs must skip, not fail (#1628 for nightly).
-    expect(String(wf.jobs.queue.if)).toMatch(/^github\.repository == 'open-mercato\/cezar' &&/);
-    expect(String(wf.concurrency.group)).toMatch(/github\.repository == 'open-mercato\/cezar' &&[\s\S]*'backport' \|\|/);
+    expect(wf.jobs.queue.if).toBe("github.repository == 'open-mercato/cezar'");
     const action = steps(wf).find((s) => String(s.uses).startsWith('korthout/backport-action@'));
     expect(action.with.source_pr_number).toBe('${{ matrix.pr }}');
     expect(action.with.target_branches).toBe('${{ matrix.target }}');
@@ -255,8 +253,6 @@ describe('workflow hardening', () => {
       const { jobs } = load(`.github/workflows/${file}`);
       for (const id of ids) expect(jobs[id].environment).toEqual({ name: 'release-automation', deployment: false });
     }
-    // The environment refuses other branches, so a merge into one must skip instead of failing.
-    expect(String(load('.github/workflows/backport.yml').jobs.queue.if)).toMatch(/base\.ref == 'main' \|\|\s+startsWith\(github\.event\.pull_request\.base\.ref, 'release\/v'\)/);
   });
 });
 
