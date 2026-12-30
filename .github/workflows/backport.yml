@@ -52,10 +52,14 @@ jobs:
         (github.event.pull_request.base.ref == 'main' ||
          startsWith(github.event.pull_request.base.ref, 'release/v')) &&
         github.event.pull_request.head.repo.full_name == github.repository))
-    # Holds RELEASE_APP_PRIVATE_KEY; only main and release/v* may use it (docs/publishing.md).
+    # Only main and release/v* may use it. 1Password hands the release App key to runs in this
+    # environment (docs/desktop-release.md § Credential Broker).
     environment:
       name: release-automation
       deployment: false
+    permissions:
+      contents: read
+      id-token: write # proves this run to 1Password
     outputs:
       jobs: ${{ steps.queue.outputs.jobs }}
       count: ${{ steps.queue.outputs.count }}
@@ -74,12 +78,22 @@ jobs:
         with:
           node-version: lts/* # runs the .mts tooling directly (type stripping)
 
+      - name: Load the release app key
+        id: release_app
+        uses: 1password/load-secrets-action@55bb48c218ea7595f76ba4566718d9d09d9ab9c8 # v5.0.2
+        with:
+          export-env: false
+        env:
+          OP_WORKLOAD_ID: ${{ vars.OP_WORKLOAD_ID }}
+          OP_ENVIRONMENT_ID: ${{ vars.OP_ENVIRONMENT_ID }}
+          OP_INTEGRATION_KEY: ${{ secrets.OP_INTEGRATION_KEY }}
+
       - name: Mint the release token
         id: app-token
         uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
         with:
           client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
-          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          private-key: ${{ steps.release_app.outputs.RELEASE_APP_PRIVATE_KEY }}
 
       - name: Scan merged PRs
         id: queue
@@ -93,22 +107,36 @@ jobs:
     if: needs.queue.outputs.count != '0' && needs.queue.outputs.count != ''
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    # Holds RELEASE_APP_PRIVATE_KEY; only main and release/v* may use it (docs/publishing.md).
+    # Only main and release/v* may use it. 1Password hands the release App key to runs in this
+    # environment (docs/desktop-release.md § Credential Broker).
     environment:
       name: release-automation
       deployment: false
+    permissions:
+      contents: read
+      id-token: write # proves this run to 1Password
     strategy:
       matrix: ${{ fromJSON(needs.queue.outputs.jobs) }}
       fail-fast: false
       max-parallel: 1
 
     steps:
+      - name: Load the release app key
+        id: release_app
+        uses: 1password/load-secrets-action@55bb48c218ea7595f76ba4566718d9d09d9ab9c8 # v5.0.2
+        with:
+          export-env: false
+        env:
+          OP_WORKLOAD_ID: ${{ vars.OP_WORKLOAD_ID }}
+          OP_ENVIRONMENT_ID: ${{ vars.OP_ENVIRONMENT_ID }}
+          OP_INTEGRATION_KEY: ${{ secrets.OP_INTEGRATION_KEY }}
+
       - name: Mint the release token
         id: app-token
         uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
         with:
           client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
-          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          private-key: ${{ steps.release_app.outputs.RELEASE_APP_PRIVATE_KEY }}
 
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
