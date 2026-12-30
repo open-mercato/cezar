@@ -455,7 +455,7 @@ export function ProviderAuthRequiredCard({
   }
   return (
     <div data-slot="provider-auth-required" data-profile-id={profileId}>
-      <ReconnectCard provider={incident.provider} profileId={profileId} place="task" />
+      <ReconnectCard provider={incident.provider} profileId={profileId} place="task" since={incident.at} />
     </div>
   )
 }

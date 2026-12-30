@@ -87,6 +87,7 @@ export interface ThreadProviderAuthRequired {
   kind: 'provider-auth-required'
   id: string
   provider: Runner
+  at?: string
   authFailureId: string
   /** The named agent account the rejection came from; absent for the default login. */
   profileId?: string
@@ -758,12 +759,14 @@ export function reduceThread(events: RunEvent[], options: ThreadReduceOptions = 
         const authFailureId = str(event.authFailureId)
         if (provider === undefined || authFailureId === undefined || authFailureId.length < 1 || authFailureId.length > 128) break
         const profileId = str(event.profileId)
+        const failedAt = stamp(event.ts)
         const entry: ThreadProviderAuthRequired = {
           kind: 'provider-auth-required',
           id: `v1:${event.seq}`,
           provider,
           authFailureId,
           ...(profileId !== undefined && profileId.length <= 128 ? { profileId } : {}),
+          ...(failedAt !== undefined ? { at: failedAt } : {}),
         }
         for (const earlier of authEntries) {
           if (earlier.state === undefined && sameAccount(earlier, provider, entry.profileId)) earlier.state = 'older'
