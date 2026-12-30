@@ -152,6 +152,7 @@ import { placeholderIn, placeholderRefusal, withForwarded, withRecoveredDraftMap
 import {
   canonicalJson,
   claudeAiConnectorsLoaded,
+  claudeAiRecentlyAbsent,
   CONNECTOR_UNAVAILABLE,
   connectorAllowRules,
   connectorCallFence,
@@ -4759,9 +4760,14 @@ export class ManagerEngine {
   }
 
   /** Every Claude session's init, chat, watch, job, probe and call alike: the status churns. */
-  private observeConnectors(id: string, event: Extract<AgentEvent, { type: 'mcp-servers' }>): ObservedConnectors | undefined {
+  private observeConnectors(id: string, event: Extract<AgentEvent, { type: 'mcp-servers' }>, settled = false): ObservedConnectors | undefined {
     if (!this.deps.store.get(id)) return undefined;
-    return this.deps.store.updateState(id, (state) => ({ ...state, connectors: observeConnectors(event, state.connectors, this.iso()) })).connectors;
+    return this.deps.store.updateState(id, (state) => ({ ...state, connectors: observeConnectors(event, state.connectors, this.iso(), settled) })).connectors;
+  }
+
+  /** Whether an init without claude.ai connectors may only have come before they loaded. */
+  private claudeAiMayBeLoading(id: string, event: Extract<AgentEvent, { type: 'mcp-servers' }>): boolean {
+    return !claudeAiConnectorsLoaded(event) && !claudeAiRecentlyAbsent(this.deps.store.state(id).connectors, Date.parse(this.iso()));
   }
 
   private connectorsOf(manager: Manager, runner: RunnerId): ManagerConnectorsResponse {
@@ -4775,7 +4781,10 @@ export class ManagerEngine {
     return manager ? this.connectorsOf(manager, await this.runnerOf(manager)) : undefined;
   }
 
-  /** A Claude session with no tools, ended as soon as its init reports the servers: no model turn is needed. */
+  /**
+   * A Claude session with no tools, ended as soon as its init reports the servers. When that init
+   * lists no claude.ai connector, it lets one turn run and asks again after the load wait.
+   */
   async refreshConnectors(id: string): Promise<ManagerConnectorsResponse | ManagerRefusal | undefined> {
     const manager = this.deps.store.get(id);
     if (!manager) return undefined;
@@ -4811,8 +4820,12 @@ export class ManagerEngine {
           return;
         }
         if (event.type !== 'mcp-servers') return;
-        this.observeConnectors(id, event);
-        if (!retried && !claudeAiConnectorsLoaded(event)) return;
+        // A person asked (Refresh, or a first open): a confirmed absence must not hide a connector added since.
+        if (!retried && !claudeAiConnectorsLoaded(event)) {
+          this.observeConnectors(id, event);
+          return;
+        }
+        this.observeConnectors(id, event, retried);
         seen = true;
         stop();
       });
@@ -4874,10 +4887,12 @@ export class ManagerEngine {
       }, (event) => {
         switch (event.type) {
           case 'mcp-servers': {
-            const server = this.observeConnectors(id, event)?.servers.find((candidate) => candidate.key === action.connector);
+            const mayLoad = isClaudeAiConnector(action.connector) && this.claudeAiMayBeLoading(id, event);
+            const server = this.observeConnectors(id, event, retries >= CONNECTOR_LOAD_RETRIES)?.servers.find((candidate) => candidate.key === action.connector);
             const ready = server?.status === 'connected' && event.tools.includes(tool);
             // `pending`, or a claude.ai list not loaded yet, may still connect; anything else will not.
-            loading = !ready && (server?.status === 'pending' || (isClaudeAiConnector(action.connector) && !claudeAiConnectorsLoaded(event)));
+            // A local server reported `pending` is still starting too, so it gets the same retries.
+            loading = !ready && (server?.status === 'pending' || mayLoad);
             if (!ready && !loading) {
               gone = true;
               stop();

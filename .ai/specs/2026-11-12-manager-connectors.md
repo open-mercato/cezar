@@ -84,14 +84,22 @@ the action.
 ## Connection churn
 
 The reconnect churn is Claude Code's own claude.ai connector client; cezar cannot keep it alive.
-
-Amended 2026-12-21: Claude Code (seen on 2.1.353) loads claude.ai connectors in the background, so
-a session whose first message arrives at once gets a first init naming none of them. An init that
-names no claude.ai server means "not loaded yet": `observeConnectors` keeps the last seen claude.ai
-connectors as `pending`, an approved call asks again (at most twice, 5 s apart, still fenced to one
-call), and the probe asks once more. Each message starts a turn with a fresh init that lists them.
 Mitigations here: status is re-observed every turn and shown in the prompt; the executor reports
 "temporarily unavailable" instead of failing silently. Not in scope: a keepalive.
+
+Amended 2026-12-21 (#3040, follow-up): Claude Code (seen on 2.1.353) loads claude.ai connectors in
+the background, so a session whose first message arrives at once gets an init naming none of them.
+Every message starts a turn with a fresh init, and a later one lists them.
+- An init naming no claude.ai server means "not loaded yet": `observeConnectors` keeps the last seen
+  claude.ai connectors as `pending`.
+- An approved call asks again, at most twice and 5 s apart, still fenced to one call. The same
+  retries cover any server the init reports `pending`, a local MCP server still starting included.
+- The probe lets one turn run and asks once more whenever its first init names no claude.ai server.
+  It runs only when a person asks (Refresh, or a first open), so it must find a connector added since.
+- A report sent after the load wait (the probe's second, a call's last) that names no claude.ai
+  server is settled: it clears the `pending` claude.ai entries and records `claudeAiAbsentAt`. For
+  six hours after that, a call to a claude.ai connector fails at once. Any report that lists
+  claude.ai connectors clears the mark.
 
 ## Not in v1
 
