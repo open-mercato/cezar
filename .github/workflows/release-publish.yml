@@ -28,7 +28,7 @@ jobs:
     environment: production
     permissions:
       contents: read
-      id-token: write # npm Trusted Publishing and provenance
+      id-token: write # npm Trusted Publishing and provenance, and proves this run to 1Password
 
     steps:
       # No `ref:` — the tagged commit is the one provenance attests (release-workflows.test.ts).
@@ -44,16 +44,26 @@ jobs:
           cache: npm
           registry-url: https://registry.npmjs.org
 
+      # Before npm ci, so no install script runs ahead of the secrets.
+      - name: Load the release app key and telemetry service
+        id: vault
+        uses: 1password/load-secrets-action@55bb48c218ea7595f76ba4566718d9d09d9ab9c8 # v5.0.2
+        with:
+          export-env: false
+        env:
+          OP_WORKLOAD_ID: ${{ vars.OP_WORKLOAD_ID }}
+          OP_ENVIRONMENT_ID: ${{ vars.OP_ENVIRONMENT_ID }}
+          OP_INTEGRATION_KEY: ${{ secrets.OP_INTEGRATION_KEY }}
+
       - name: Install dependencies
         run: npm ci
-
 
       - name: Mint the release token
         id: app-token
         uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
         with:
           client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
-          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          private-key: ${{ steps.vault.outputs.RELEASE_APP_PRIVATE_KEY }}
 
       - name: Verify the tag
         id: verify
@@ -70,7 +80,7 @@ jobs:
       - name: Stamp telemetry service
         if: steps.verify.outputs.released != 'true'
         env:
-          CEZ_TELEMETRY_SERVICE: ${{ secrets.CEZ_TELEMETRY_SERVICE }}
+          CEZ_TELEMETRY_SERVICE: ${{ steps.vault.outputs.CEZ_TELEMETRY_SERVICE }}
         run: node packages/cezar/scripts/stamp-telemetry-service.mjs
 
       - name: Publish to npm
@@ -86,7 +96,7 @@ jobs:
         uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
         with:
           client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
-          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          private-key: ${{ steps.vault.outputs.RELEASE_APP_PRIVATE_KEY }}
 
       - name: Changelog PR, then the GitHub Release
         if: steps.release.outputs.published == 'true'

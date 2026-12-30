@@ -70,7 +70,7 @@ made with that token start no workflows.
 | [`Release cut`](../.github/workflows/release-cut.yml) | `main` | With main at `X.Y.Z`: creates `release/vX.Y.x` at main's tip, adds the `backport release/vX.Y.x` / `backport main` labels, hands main's `# Unreleased` to the line, and opens the PR moving main (manifests, cockpit, lockfile) to `X.(Y+1).0`. A re-run from the same main commit finishes a half-done cut; once main has moved past it, it refuses. |
 | [`Release`](../.github/workflows/release.yml) | a `release/vX.Y.x` branch (the *Use workflow from* picker) | Picks the version (below), stamps every manifest, the lockfile and `CHANGELOG.md`, commits that to the line, verifies and builds **that commit**, then tags it `vX.Y.Z`. It publishes nothing itself. |
 | [`Release publish`](../.github/workflows/release-publish.yml) | the `vX.Y.Z` tag (started by the tag) | Runs **at the tagged commit**, so npm provenance attests the code that ships. Checks the tag names the manifests and sits on its line, skips a version already released, resolves the dist-tag, builds, publishes, opens the changelog PR to `main`, and **last** creates the GitHub Release. One publish at a time across all lines. |
-| [`Backport`](../.github/workflows/backport.yml) | — (labels) | A merged PR labelled `backport release/vX.Y.x` is cherry-picked into a PR on that line (carrying its category, priority, risk and QA labels — never `qa-approved` — plus `backport`, `review`); `backport main` forward-ports a hotfix that landed on a line first. Conflicts open a draft with instructions. Runs from a scan of PRs merged in the last 30 days (on every push to `main`, every 15 minutes, and on same-repo PR events), so **fork PRs and labels added after a merge are covered too**. The label is the source of truth: a backport is owed until an open or merged backport PR exists — closing one with its branch deleted re-runs it; remove the label to stop it. |
+| [`Backport`](../.github/workflows/backport.yml) | — (labels) | A merged PR labelled `backport release/vX.Y.x` is cherry-picked into a PR on that line (carrying its category, priority, risk and QA labels — never `qa-approved` — plus `backport`, `review`); `backport main` forward-ports a hotfix that landed on a line first. Conflicts open a draft with instructions. Runs from a scan of PRs merged in the last 30 days (on every push to `main` and every 15 minutes), so **fork PRs and labels added after a merge are covered too**. The label is the source of truth: a backport is owed until an open or merged backport PR exists — closing one with its branch deleted re-runs it; remove the label to stop it. |
 
 **How Release picks the version.** A release is *done* when its GitHub Release
 exists; the tag pins its commit.
@@ -327,10 +327,9 @@ On **GitHub** (this repository):
      read & write**. Install it on this repository only.
    - Store its **Client ID** (`Iv23…`, not the numeric App ID) as the
      repository *variable* `RELEASE_APP_CLIENT_ID`, and a generated private key
-     (the whole `.pem`) as the *environment* secret `RELEASE_APP_PRIVATE_KEY` in
-     `release-automation` and `production`, never as a repository
-     secret: an edited workflow on any branch can read those. The Homebrew job and
-     *Backport* read it from 1Password ([desktop-release.md](desktop-release.md)).
+     (the whole `.pem`) in 1Password as `op://cezar-release/release-app/private-key` and in
+     the 1Password Environments that need it
+     ([Credential Broker](desktop-release.md#credential-broker)), never as a GitHub secret.
    - Why an App: nothing expires, PRs it opens are authored by the App (so any
      maintainer can approve them), its tags and PRs start workflows, and its
      API commits are GitHub-signed.
@@ -342,15 +341,15 @@ On **GitHub** (this repository):
 8. Tag ruleset on `v*`: restrict creations, updates and deletions, App on its
    bypass list. Anyone who can push a `v*` tag would otherwise start a publish.
 9. Environment **`production`**: required reviewers, and a deployment tag rule
-   `v*` so only release tags can deploy to it. Secrets: `RELEASE_APP_PRIVATE_KEY`,
-   `CEZ_TELEMETRY_SERVICE`.
+   `v*` so only release tags can deploy to it.
    Environment **`release-automation`** (*Release*, *Release cut*, *Backport*):
    deployment branches `main` and `release/v*`, no required reviewers (Backport runs
-   every 15 minutes), secrets `RELEASE_APP_PRIVATE_KEY` (*Release*, *Release cut*) and
-   `OP_INTEGRATION_KEY` (*Backport*, with the variables `OP_WORKLOAD_ID` and
-   `OP_ENVIRONMENT_ID`, see [Credential Broker](desktop-release.md#credential-broker)). Environment **`nightly`**:
-   deployment branch `main`, secret `CEZ_TELEMETRY_SERVICE`. Both rely on `main` and
-   `release/v*` taking only reviewed pull requests.
+   every 15 minutes). Environment **`nightly`**: deployment branch `main`. Both rely on
+   `main` and `release/v*` taking only reviewed pull requests.
+   Each of the three holds the secret `OP_INTEGRATION_KEY` and the variables
+   `OP_WORKLOAD_ID` and `OP_ENVIRONMENT_ID`, nothing else: the release App key and the
+   telemetry service id come from 1Password through
+   [Credential Broker](desktop-release.md#credential-broker).
 10. Nothing else — the workflows declare their own `permissions:` blocks, so
    repo-level Actions defaults can stay read-only. `RELEASE_TOKEN` is no longer
    read and can be deleted.

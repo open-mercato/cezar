@@ -66,7 +66,7 @@ describe('desktop release workflow signing path', () => {
     const signPathStep = step(buildSteps, 'Sign the installer with SignPath')
     const replaceStep = step(buildSteps, 'Put the signed installer in place')
 
-    expect(signing.env).toEqual({ HAS_OP: "${{ secrets.OP_SERVICE_ACCOUNT_TOKEN != '' }}" })
+    expect(signing.env).toEqual({ HAS_OP: "${{ secrets.OP_INTEGRATION_KEY != '' }}" })
     expect(signPathStep.if).toBe("runner.os == 'Windows' && steps.signing.outputs.op == 'true'")
     expect(signPathStep.with['github-artifact-id']).toBe('${{ steps.unsigned.outputs.artifact-id }}')
     expect(replaceStep.env.DRY_RUN).toBe('${{ inputs.dry_run }}')
@@ -105,25 +105,22 @@ describe('desktop release workflow signing path', () => {
     expect(source).not.toMatch(/desktop-latest\.json --clobber/)
   })
 
-  it('loads each credential from 1Password in the step before the one that uses it, never into the job environment', () => {
-    for (const file of [workflowPath, homebrewPath, path.join(root, '.github/workflows/mobile-release.yml')]) {
-      const loads = Object.values(workflow(file).jobs).flatMap(job => job.steps).filter(item => item.uses?.startsWith('1password/'))
-      expect(loads.length).toBeGreaterThan(0)
-      for (const load of loads) {
-        expect(load.uses).toMatch(/^1password\/load-secrets-action@[0-9a-f]{40}$/)
-        expect(load.with).toEqual({ 'export-env': false, version: '2.44.0' })
-        const { OP_SERVICE_ACCOUNT_TOKEN: token, ...references } = load.env
-        expect(token).toBe('${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}')
-        // Never the updater's vault: the token above must not be able to read it.
-        for (const reference of Object.values(references)) expect(reference).toMatch(/^op:\/\/cezar-release\/[a-z-]+\/[a-z-]+$/)
-      }
-    }
+  it('hands each credential only to the step that uses it, never to the job environment', () => {
+    // How the jobs reach 1Password: packages/cezar/src/release/release-workflows.test.ts.
     const { steps } = workflow().jobs.build
-    const source = JSON.stringify(steps)
-    expect(source).not.toMatch(/secrets\.(?!GITHUB_TOKEN|OP_SERVICE_ACCOUNT_TOKEN)/)
-    const readers = output => steps.filter(item => JSON.stringify(item).includes(`steps.${output}.outputs`)).map(item => item.name)
-    expect(readers('apple')).toEqual(['Build, notarize and upload with tauri-action (macOS)'])
-    expect(readers('signpath_credentials')).toEqual(['Sign the installer with SignPath'])
+    const guard = step(steps, 'Require the release secrets')
+    const readers = prefix => steps.filter(item => item !== guard && JSON.stringify(item).includes(`steps.vault.outputs.${prefix}_`)).map(item => item.name)
+    expect(readers('APPLE')).toEqual(['Build, notarize and upload with tauri-action (macOS)'])
+    expect(readers('SIGNPATH')).toEqual(['Sign the installer with SignPath'])
+    // A secret missing from the 1Password Environment is an empty output: an un-notarized macOS
+    // build would be left out of the release, an empty service name would report to development.
+    expect(guard.if).toBe("steps.signing.outputs.op == 'true'")
+    const { OS, ...present } = guard.env
+    expect(OS).toBe('${{ runner.os }}')
+    for (const [name, value] of Object.entries(present)) expect(value).toBe(`\${{ steps.vault.outputs.${name} != '' }}`)
+    expect(Object.keys(present)).toEqual(expect.arrayContaining(['CEZ_TELEMETRY_SERVICE', 'APPLE_ID', 'APPLE_PASSWORD', 'APPLE_TEAM_ID', 'SIGNPATH_API_TOKEN', 'SIGNPATH_ORGANIZATION_ID']))
+    for (const name of Object.keys(present)) expect(guard.run).toContain(name)
+    expect(guard.run).toContain('exit 1')
   })
 
   it('builds macOS with exactly one of its two steps, from the same inputs', () => {
@@ -195,12 +192,12 @@ describe('desktop release workflow signing path', () => {
     expect(job.environment).toBe('desktop-release')
     expect(job.if).toBe("${{ !github.event.repository.fork && startsWith(github.event.release.tag_name, 'desktop-v') && !github.event.release.prerelease && contains(github.event.release.assets.*.name, 'cezar-macos-aarch64.dmg') }}")
     expect(doc.permissions).toEqual({ contents: 'read' })
-    expect(job.permissions).toBeUndefined()
+    expect(job.permissions).toEqual({ contents: 'read', 'id-token': 'write' })
     expect(mint.uses).toBe(releasePin)
     expect(mint['continue-on-error']).toBe(true)
     expect(mint.with).toEqual({
       'client-id': '${{ vars.RELEASE_APP_CLIENT_ID }}',
-      'private-key': '${{ steps.release_app.outputs.RELEASE_APP_PRIVATE_KEY }}',
+      'private-key': '${{ steps.vault.outputs.RELEASE_APP_PRIVATE_KEY }}',
       owner: 'open-mercato',
       repositories: 'homebrew-tap',
       'permission-contents': 'write',

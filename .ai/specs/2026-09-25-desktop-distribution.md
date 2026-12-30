@@ -107,10 +107,10 @@ Three more guards (post-merge audit of #2350, #2352 and #2355):
   `bump-homebrew-cask.mjs`).
 
 The jobs that sign (`build`, the Homebrew job and the iOS release) run in the `desktop-release` GitHub
-environment, whose only secret is `OP_SERVICE_ACCOUNT_TOKEN`. Each credential is loaded from the
-1Password vault `cezar-release` (`1password/load-secrets-action`, outputs only) and handed to the one step
-that uses it. Without the token the legs build unsigned or ad-hoc. The updater key is in a second vault
-that token cannot read. References, setup and rotation: `docs/desktop-release.md`.
+environment, whose only secret is `OP_INTEGRATION_KEY`. They load the 1Password Environment
+`cezar-desktop-release` through Credential Broker (`1password/load-secrets-action`, outputs only) and hand
+each credential to the one step that uses it. Without the key the legs build unsigned or ad-hoc. The updater
+key is in a vault no workflow can read. References, setup and rotation: `docs/desktop-release.md`.
 
 SignPath signs the Windows installer AFTER the build, as a run artifact; the updater signature is made
 later over the signed file. Its variables are `SIGNPATH_PROJECT_SLUG`, `SIGNPATH_SIGNING_POLICY_SLUG` and
