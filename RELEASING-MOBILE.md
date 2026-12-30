@@ -142,8 +142,9 @@ be updated by one. Say that wherever the APK is linked. Publish the draft GitHub
 4. **Team ID**: https://developer.apple.com/account > Membership details.
 5. **1Password**: in the vault `cezar-release`, item `app-store-connect` with `private-key` (the whole
    `.p8` file, including the BEGIN and END lines), `key-id` and `issuer-id`, and `team-id` in item
-   `apple-notarization`. The iOS job reads them with the `OP_SERVICE_ACCOUNT_TOKEN` of the
-   `desktop-release` environment ([docs/desktop-release.md](docs/desktop-release.md)), so it waits for
+   `apple-notarization`. Copy them into the 1Password Environment
+   `cezar-desktop-release` as well: the iOS job reads that copy through the `desktop-release`
+   environment ([docs/desktop-release.md](docs/desktop-release.md#credential-broker)), so it waits for
    that environment's reviewer.
 6. **Xcode**: App Store Connect accepts only builds made with the **iOS 27 SDK or later, from Xcode 27
    or later** (ITMS-90725; enforced from April 2027). Both iOS jobs, mobile-release's archive and

@@ -33,8 +33,8 @@ name: Desktop release
 # the input off restores all-or-nothing. Nothing gated trusted still fails closed.
 #
 # Manual runs start from `main` or a `desktop-v*` tag only. The one job that reads secrets runs in
-# the `desktop-release` environment, whose only secret is OP_SERVICE_ACCOUNT_TOKEN; everything else
-# comes from the 1Password vault `cezar-release`, loaded by the step before the one that uses it.
+# the `desktop-release` environment, whose only secret is OP_INTEGRATION_KEY; everything else
+# comes from the 1Password Environment `cezar-desktop-release` (docs/desktop-release.md).
 
 on:
   push:
@@ -161,11 +161,11 @@ jobs:
     name: Build ${{ matrix.name }}
     needs: prepare
     if: needs.prepare.outputs.published != 'true'
-    # Reads OP_SERVICE_ACCOUNT_TOKEN, the key to the Apple and SignPath credentials in 1Password.
+    # 1Password hands runs in this environment the Apple and SignPath credentials.
     environment: desktop-release
     permissions:
       contents: write # upload release assets
-      id-token: write # attest them
+      id-token: write # attest them, and prove this run to 1Password
       attestations: write
     # How each leg was signed, one key per leg: a matrix job's outputs are shared, and a leg
     # sets only its own key, so none overwrites another. `draft` treats a missing key as
@@ -239,16 +239,16 @@ jobs:
         working-directory: ${{ env.DESKTOP_DIR }}
         run: npm ci --no-audit --no-fund
 
-      # Without the service account token (the environment is not set up yet) macOS is signed ad-hoc
+      # Without the integration key (the environment is not set up yet) macOS is signed ad-hoc
       # and Windows not at all; with it, every credential must load or the leg fails.
       - name: Signing status
         id: signing
         shell: bash
         env:
-          HAS_OP: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN != '' }}
+          HAS_OP: ${{ secrets.OP_INTEGRATION_KEY != '' }}
         run: |
           echo "op=$HAS_OP" >> "$GITHUB_OUTPUT"
-          [ "$HAS_OP" = "true" ] || echo "::warning::no OP_SERVICE_ACCOUNT_TOKEN in the desktop-release environment — this build is not release-signed"
+          [ "$HAS_OP" = "true" ] || echo "::warning::no OP_INTEGRATION_KEY in the desktop-release environment — this build is not release-signed"
 
       # The macOS icons before anything is built or uploaded (spec 2026-09-25 § Replacing the icon):
       # tauri-action uploads as it bundles, so a bundle that fails a check afterwards has
@@ -264,30 +264,24 @@ jobs:
           info=$(xcrun assetutil --info src-tauri/icons/Assets.car)
           grep -Eq '"Name" ?: ?"cezar"' <<<"$info" || { echo "::error::Assets.car has no icon named cezar"; exit 1; }
 
-      - name: Load the telemetry service name
-        id: telemetry
+      - name: Load the release secrets
+        id: vault
         if: steps.signing.outputs.op == 'true'
         uses: 1password/load-secrets-action@55bb48c218ea7595f76ba4566718d9d09d9ab9c8 # v5.0.2
-        with: &op-load
+        with:
           export-env: false
-          version: 2.44.0
         env:
-          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
-          CEZ_TELEMETRY_SERVICE: op://cezar-release/telemetry/service
+          OP_WORKLOAD_ID: ${{ vars.OP_WORKLOAD_ID }}
+          OP_ENVIRONMENT_ID: ${{ vars.OP_ENVIRONMENT_ID }}
+          OP_INTEGRATION_KEY: ${{ secrets.OP_INTEGRATION_KEY }}
 
-      - name: Load the Apple credentials
-        id: apple
-        if: runner.os == 'macOS' && steps.signing.outputs.op == 'true'
-        uses: 1password/load-secrets-action@55bb48c218ea7595f76ba4566718d9d09d9ab9c8 # v5.0.2
-        with: *op-load
-        env:
-          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
-          APPLE_CERTIFICATE: op://cezar-release/apple-developer-id/certificate
-          APPLE_CERTIFICATE_PASSWORD: op://cezar-release/apple-developer-id/certificate-password
-          APPLE_SIGNING_IDENTITY: op://cezar-release/apple-developer-id/signing-identity
-          APPLE_ID: op://cezar-release/apple-notarization/apple-id
-          APPLE_PASSWORD: op://cezar-release/apple-notarization/password
-          APPLE_TEAM_ID: op://cezar-release/apple-notarization/team-id
+      # Any other missing secret fails signing; this one would silently report to the development service.
+      - name: Require the telemetry service name
+        if: steps.signing.outputs.op == 'true' && steps.vault.outputs.CEZ_TELEMETRY_SERVICE == ''
+        shell: bash
+        run: |
+          echo "::error::no CEZ_TELEMETRY_SERVICE in the 1Password Environment cezar-desktop-release"
+          exit 1
 
       # Two build steps, not one: an APPLE_CERTIFICATE that is present but EMPTY is not "no signing"
       # to the bundler, it tries to import the empty certificate and the build fails.
@@ -299,7 +293,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # Compiled into the shell (telemetry.rs) so its error reports land in the product's
           # service; without it they go to the development service, as any local build's do.
-          CEZ_TELEMETRY_SERVICE: ${{ steps.telemetry.outputs.CEZ_TELEMETRY_SERVICE }}
+          CEZ_TELEMETRY_SERVICE: ${{ steps.vault.outputs.CEZ_TELEMETRY_SERVICE }}
         with: &tauri
           projectPath: ${{ env.DESKTOP_DIR }}
           # A dry run names no release, and tauri-action then builds without uploading.
@@ -325,17 +319,17 @@ jobs:
         uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0.6.2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          CEZ_TELEMETRY_SERVICE: ${{ steps.telemetry.outputs.CEZ_TELEMETRY_SERVICE }}
-          APPLE_CERTIFICATE: ${{ steps.apple.outputs.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ steps.apple.outputs.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_SIGNING_IDENTITY: ${{ steps.apple.outputs.APPLE_SIGNING_IDENTITY }}
-          APPLE_ID: ${{ steps.apple.outputs.APPLE_ID }}
-          APPLE_PASSWORD: ${{ steps.apple.outputs.APPLE_PASSWORD }}
-          APPLE_TEAM_ID: ${{ steps.apple.outputs.APPLE_TEAM_ID }}
+          CEZ_TELEMETRY_SERVICE: ${{ steps.vault.outputs.CEZ_TELEMETRY_SERVICE }}
+          APPLE_CERTIFICATE: ${{ steps.vault.outputs.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ steps.vault.outputs.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ steps.vault.outputs.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ steps.vault.outputs.APPLE_ID }}
+          APPLE_PASSWORD: ${{ steps.vault.outputs.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ steps.vault.outputs.APPLE_TEAM_ID }}
         with: *tauri
 
       # ---- Windows code signing (SignPath) ------------------------------------------------------
-      # Skipped until the service account token exists. SignPath signs only what it can trace to a
+      # Skipped until the integration key exists. SignPath signs only what it can trace to a
       # build, so the installer goes to it as a run artifact, never as a file from disk. The updater
       # signature is made over the signed file later, on the maintainer's machine.
       - name: Locate the Windows installer
@@ -376,16 +370,6 @@ jobs:
           SIGNPATH_SIGNING_POLICY: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG || 'release-signing' }}
         run: echo "fallback=$(node scripts/desktop-release-gates.mjs signpath-fallback "$SIGNPATH_SIGNING_POLICY")" >> "$GITHUB_OUTPUT"
 
-      - name: Load the SignPath credentials
-        id: signpath_credentials
-        if: runner.os == 'Windows' && steps.signing.outputs.op == 'true'
-        uses: 1password/load-secrets-action@55bb48c218ea7595f76ba4566718d9d09d9ab9c8 # v5.0.2
-        with: *op-load
-        env:
-          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
-          SIGNPATH_API_TOKEN: op://cezar-release/signpath/api-token
-          SIGNPATH_ORGANIZATION_ID: op://cezar-release/signpath/organization-id
-
       # v3, not v2: v2's deprecated githubactions.connectors.signpath.io intermittently answers
       # "Invalid URL for GitHub API" (2 of 3 desktop-v0.1.12 attempts); v3 uses the Pipeline Connector.
       - name: Sign the installer with SignPath
@@ -394,8 +378,8 @@ jobs:
         continue-on-error: ${{ steps.policy.outputs.fallback == 'true' }}
         uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3.2
         with:
-          api-token: ${{ steps.signpath_credentials.outputs.SIGNPATH_API_TOKEN }}
-          organization-id: ${{ steps.signpath_credentials.outputs.SIGNPATH_ORGANIZATION_ID }}
+          api-token: ${{ steps.vault.outputs.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ steps.vault.outputs.SIGNPATH_ORGANIZATION_ID }}
           project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'cezar' }}
           signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG || 'release-signing' }}
           artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG }}

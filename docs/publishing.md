@@ -327,10 +327,9 @@ On **GitHub** (this repository):
      read & write**. Install it on this repository only.
    - Store its **Client ID** (`Iv23…`, not the numeric App ID) as the
      repository *variable* `RELEASE_APP_CLIENT_ID`, and a generated private key
-     (the whole `.pem`) as the *environment* secret `RELEASE_APP_PRIVATE_KEY` in
-     `release-automation` and `production`, never as a repository
-     secret: an edited workflow on any branch can read those. The Homebrew job and
-     *Backport* read it from 1Password ([desktop-release.md](desktop-release.md)).
+     (the whole `.pem`) in 1Password as `op://cezar-release/release-app/private-key` and in
+     the 1Password Environments that need it
+     ([Credential Broker](desktop-release.md#credential-broker)), never as a GitHub secret.
    - Why an App: nothing expires, PRs it opens are authored by the App (so any
      maintainer can approve them), its tags and PRs start workflows, and its
      API commits are GitHub-signed.
@@ -342,15 +341,15 @@ On **GitHub** (this repository):
 8. Tag ruleset on `v*`: restrict creations, updates and deletions, App on its
    bypass list. Anyone who can push a `v*` tag would otherwise start a publish.
 9. Environment **`production`**: required reviewers, and a deployment tag rule
-   `v*` so only release tags can deploy to it. Secrets: `RELEASE_APP_PRIVATE_KEY`,
-   `CEZ_TELEMETRY_SERVICE`.
+   `v*` so only release tags can deploy to it.
    Environment **`release-automation`** (*Release*, *Release cut*, *Backport*):
    deployment branches `main` and `release/v*`, no required reviewers (Backport runs
-   every 15 minutes), secrets `RELEASE_APP_PRIVATE_KEY` (*Release*, *Release cut*) and
-   `OP_INTEGRATION_KEY` (*Backport*, with the variables `OP_WORKLOAD_ID` and
-   `OP_ENVIRONMENT_ID`, see [Credential Broker](desktop-release.md#credential-broker)). Environment **`nightly`**:
-   deployment branch `main`, secret `CEZ_TELEMETRY_SERVICE`. Both rely on `main` and
-   `release/v*` taking only reviewed pull requests.
+   every 15 minutes). Environment **`nightly`**: deployment branch `main`. Both rely on
+   `main` and `release/v*` taking only reviewed pull requests.
+   Each of the three holds the secret `OP_INTEGRATION_KEY` and the variables
+   `OP_WORKLOAD_ID` and `OP_ENVIRONMENT_ID`, nothing else: the release App key and the
+   telemetry service id come from 1Password through
+   [Credential Broker](desktop-release.md#credential-broker).
 10. Nothing else — the workflows declare their own `permissions:` blocks, so
    repo-level Actions defaults can stay read-only. `RELEASE_TOKEN` is no longer
    read and can be deleted.
