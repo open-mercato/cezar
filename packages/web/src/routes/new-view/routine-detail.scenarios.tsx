@@ -17,7 +17,7 @@ const GOAL = 'dependencies'
 const PROJECT = 'widget-kit'
 const JOB = { id: 'check-in', name: 'Dependency check-in', prompt: 'Summarise the latest dependency updates.', everyMinutes: 240, enabled: true }
 const WORKSPACE = { id: 'sample', name: 'Sample workspace', jobs: [JOB], connectedProjectIds: [PROJECT], pendingActions: 0 } as ManagerSummary
-const WEEK = { runs: 0, done: 0, nothing: 0, cancelled: 0, failed: 0, running: 0, queued: 0 }
+const WEEK = { runs: 0, done: 0, nothing: 0, cancelled: 0, failed: 0, running: 0, queued: 0, waiting: 0 }
 const task: ReadModelRoutine = {
   id: `automation:${PROJECT}:audit`, managerId: WORKSPACE.id, goalId: GOAL, name: 'Dependency audit', enabled: true,
   pausedWithGoal: false, reportMode: 'failure',

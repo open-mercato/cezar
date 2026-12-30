@@ -38,7 +38,7 @@ import { fallbackEveryMinutes } from '@/lib/schedule-builder'
 // ---- the shape the page reads ------------------------------------------------------------------
 
 /** One run's plain state (prototype `OST`). */
-export type RoutineRunState = 'done' | 'nothing' | 'cancelled' | 'failed' | 'running' | 'queued'
+export type RoutineRunState = 'done' | 'nothing' | 'cancelled' | 'failed' | 'running' | 'queued' | 'waiting'
 
 /** Where a run's result went, and how to open it (prototype `runDest`, scenario `run-dest`). */
 export interface RunDestination {
@@ -76,6 +76,15 @@ export interface RoutineRun {
   /** Started by hand (Run now), not by its schedule or events. */
   manual?: boolean
   retryReceiptId?: string
+<<<<<<< HEAD
+=======
+  /** Why a queued run's task has not started yet. */
+  queueWaitReason?: QueueWaitReason
+  /** Tokens it used, the tasks a job turn started included. */
+  tokens?: number
+  /** A waiting run: `you` only while a card asks the user about its task; else its manager has it. */
+  waitingOn?: 'manager' | 'you'
+>>>>>>> 3480ae0 (fix(routines): show a parked routine run as with its manager, not running (#3089))
 }
 
 /** How a run reports: after every run, only on failure, or never (prototype `JREP`). */
@@ -165,6 +174,7 @@ const RUN_TEXT: Record<RoutineRunState, string> = {
   failed: 'Failed',
   running: 'Running',
   queued: 'Queued',
+  waiting: 'With manager',
 }
 
 const REPORT: Record<ReadModelRoutine['reportMode'], RoutineReport> = { every: 'every', failure: 'fail', silent: 'silent' }
@@ -275,6 +285,15 @@ function runOf(run: ReadModelRoutine['runs'][number], workspaceId: string): Rout
     ...(state === 'failed' || state === 'cancelled' ? { why: run.summary && inlineReferenceText(run.summary) } : {}),
     dest,
     ...manual,
+<<<<<<< HEAD
+=======
+    ...(run.finishedAt ? { finishedAt: run.finishedAt } : {}),
+    ...(run.result ? { result: inlineReferenceText(run.result) } : {}),
+    ...(run.fire ? { fire: run.fire } : {}),
+    ...(state === 'queued' && run.queueWaitReason ? { queueWaitReason: run.queueWaitReason } : {}),
+    ...(run.tokensUsed ? { tokens: run.tokensUsed } : {}),
+    ...(state === 'waiting' ? { waitingOn: run.waitingOn ?? 'manager' } : {}),
+>>>>>>> 3480ae0 (fix(routines): show a parked routine run as with its manager, not running (#3089))
   }
 }
 

@@ -99,6 +99,12 @@ describe('routine run live updates', () => {
     vi.advanceTimersByTime(400)
     expect(stale(query, goalQueryKeys.routines('m1'))).toBe(true)
   })
+  it('a task parked waiting on the user re-reads a running run, so it stops reading as running', () => {
+    const query = routineClient('running')
+    noteRoutineTaskChanged(query, 'p1', 'r1', { status: 'waiting' })
+    vi.advanceTimersByTime(400)
+    expect(stale(query, goalQueryKeys.routines('m1'))).toBe(true)
+  })
   it('a failed task waiting to auto-resume still reads as running: no refetch per event', () => {
     const query = routineClient('running')
     noteRoutineTaskChanged(query, 'p1', 'r1', { status: 'failed', autoResumeAt: '2026-12-10T10:00:00.000Z' })

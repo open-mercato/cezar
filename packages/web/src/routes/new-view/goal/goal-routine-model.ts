@@ -4,15 +4,21 @@
  */
 import type { ManagerActionRequest, ManagerMessage } from '@open-mercato/cezar-api-client'
 
+<<<<<<< HEAD
+=======
+import { needsYou, openFailure } from '../routines-model'
+>>>>>>> 3480ae0 (fix(routines): show a parked routine run as with its manager, not running (#3089))
 import type { Routine, RoutineRun } from '../routines-source'
 
-export type GoalRoutineState = 'pending' | 'running' | 'queued' | 'paused' | 'inactive' | 'failed' | 'active'
+export type GoalRoutineState = 'pending' | 'running' | 'queued' | 'with-manager' | 'needs-you' | 'paused' | 'inactive' | 'failed' | 'active'
 export type GoalRoutinePrimary = 'approve' | 'resume' | 'run-again' | 'run-now' | null
 
 export const STATE_WORDS: Record<GoalRoutineState, string> = {
   pending: 'Waiting for your approval',
   running: 'Running now',
   queued: 'Queued',
+  'with-manager': 'With manager',
+  'needs-you': 'Needs you',
   paused: 'Paused',
   inactive: 'Workspace inactive',
   failed: 'Last run failed',
@@ -42,7 +48,16 @@ export function goalRoutineState(routine: StateInput, inactive = false): GoalRou
   if (!routine.on) return 'paused'
   const live = liveRun(routine)
   if (live) return live.state === 'queued' ? 'queued' : 'running'
+<<<<<<< HEAD
   return lastFinishedRun(routine)?.state === 'failed' ? 'failed' : 'active'
+=======
+  // An approved script-change pause is answered, as in the routine sheet (#3087).
+  if (openFailure(routine)) return 'failed'
+  const last = lastFinishedRun(routine)
+  // A parked task is its manager's until a card asks the user (#3090).
+  if (last?.state === 'waiting') return needsYou(last) ? 'needs-you' : 'with-manager'
+  return 'active'
+>>>>>>> 3480ae0 (fix(routines): show a parked routine run as with its manager, not running (#3089))
 }
 
 /** The one visible button; Pause, Edit schedule, Remove and Open in Routines stay in the ⋯ menu. */
@@ -100,6 +115,7 @@ export function goalRoutineStatus(routines: ReadonlyArray<StateInput>, proposals
   const states = routines.map((routine) => goalRoutineState(routine, inactive))
   if (states.includes('inactive')) return 'inactive'
   if (states.includes('failed')) return 'failed'
+  if (states.includes('needs-you')) return 'needs-you'
   if (states.length && states.every((state) => state === 'paused')) return 'paused'
   return states.length ? 'active' : null
 }
