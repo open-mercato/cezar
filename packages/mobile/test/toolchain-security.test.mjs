@@ -12,11 +12,11 @@ const glob = createRequire(rimraf.resolve('glob/package.json'));
 const semver = cli('semver');
 const lock = JSON.parse(await readFile(new URL('../package-lock.json', import.meta.url), 'utf8'));
 
-// Dependabot 131 requires tar 8.0.2 or newer. Keep the existing glob and minimatch floors.
+// Dependabot alerts #153 and #154 set the tar and minimatch floors. GHSA-h4px-73qx-fmc4 requires tar 8.2.2.
 for (const [name, floor, parent] of [
-  ['tar', '8.0.2', cli],
+  ['tar', '8.2.2', cli],
   ['glob', '14.0.6', rimraf],
-  ['minimatch', '11.0.8', glob],
+  ['minimatch', '11.0.25', glob],
 ]) {
   test(`${name}: patched locked and parent-resolved installed copies`, () => {
     const copies = Object.entries(lock.packages)
