@@ -591,6 +591,7 @@ async function serveCommand(
     reportVersion: telemetryEnvelope().version ?? 'unknown',
     runtime: telemetryRuntime(),
     runsRunning: () => store.listRuns().filter((r) => r.status === 'running').length,
+    stopOnSignals: true, // shutdown() above handles these; a slow drain killed after the signal is no crash
   });
   registerDailyInventory(collectFeatureInventory);
   startDailyPing();
