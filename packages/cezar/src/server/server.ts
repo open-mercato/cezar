@@ -1,5 +1,6 @@
 import { loadGithubAsset } from './forge/github-assets.ts';
 import { createWebhookRoutes } from './webhooks.ts';
+import { builtProjectContext, surfaceUnmarkedWaitIn, wireUnmarkedWaits } from './unmarked-waits-wiring.ts';
 import { WebhookCoordinator } from '../webhooks/coordinator.ts';
 import { webhooksEnabled } from '../webhooks/service.ts';
 import { listServerInstances } from '../server-install/state.ts';
@@ -10666,7 +10667,12 @@ export function createAppParts(deps: ServerDeps) {
   const attentionSkips = deps.attentionSkips ?? createAttentionSkipStore();
   // The goal summaries read skips synchronously: load them once at boot, every list refreshes them.
   void attentionSkips.list().catch(() => {});
+  /** The built context of a project as manager cards name it, without building one. */
+  const builtContext = (projectId: string): ProjectContext | undefined =>
+    builtProjectContext(projectId, { bootId: () => bootProjectCache ?? bootProjectFallback, boot: bootContext, peek: (id) => contexts.peek(id) });
   const managerEngine = new ManagerEngine({
+    // A followed wait in a project not opened yet loads it, and the card reports once it is up.
+    surfaceUnmarkedWait: (projectId, runId) => surfaceUnmarkedWaitIn({ built: builtContext, load: (id) => contexts.context(id) }, projectId, runId),
     merge: async (projectId, number, input, stillApproved) => {
       const project = (await workspaceProjectSources()).find((entry) => entry.id === projectId && entry.available);
       if (!project || (capabilities().singleProject && projectId !== await resolveBootProject())) {
@@ -11040,13 +11046,26 @@ export function createAppParts(deps: ServerDeps) {
     timeZone: localTimeZone(),
   });
   // A task a manager started or follows reports to it the moment it settles (spec § Followed tasks).
-  const watchTasks = (project: ProjectContext) => watchTaskReports({
-    projectId: () => (project === bootContext ? resolveBootProject() : project.id),
-    dataDir: project.dataDir,
-    store: project.store,
-    engine: managerEngine,
-    enabled: () => capabilities().managers !== false,
-  });
+  const watchTasks = (project: ProjectContext) => {
+    // A followed task's chat has no reader either: it never parks on prose (unmarked-turn.ts).
+    const offUnmarked = wireUnmarkedWaits(project, {
+      cardId: () => (project === bootContext ? bootProjectCache ?? bootProjectFallback ?? project.id : project.id),
+      managersOn: () => capabilities().managers !== false,
+      trial: trialMode,
+      followsTask: (projectId, runId, rootRunId) => managerEngine.followsTask(projectId, runId, rootRunId),
+    });
+    const off = watchTaskReports({
+      projectId: () => (project === bootContext ? resolveBootProject() : project.id),
+      dataDir: project.dataDir,
+      store: project.store,
+      engine: managerEngine,
+      enabled: () => capabilities().managers !== false,
+    });
+    return () => {
+      offUnmarked();
+      off();
+    };
+  };
   const watchProject = (project: ProjectContext) => [watchReports(project), watchTasks(project)];
   const offReports = watchProject(bootContext);
   for (const id of contexts.ids()) {
