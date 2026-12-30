@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
 
@@ -56,6 +56,43 @@ describe('release workflows', () => {
     expect(action.with.source_pr_number).toBe('${{ matrix.pr }}');
     expect(action.with.target_branches).toBe('${{ matrix.target }}');
     expect(String(action.with.copy_labels_pattern)).not.toMatch(/qa-approved/);
+  });
+});
+
+describe('npm trusted publishing', () => {
+  const all = readdirSync(new URL('.github/workflows/', root)).filter((f) => f.endsWith('.yml'));
+
+  it('hands no workflow an npm publish token', () => {
+    for (const file of all) {
+      const src = text(`.github/workflows/${file}`);
+      expect(src, file).not.toMatch(/secrets\.NPM_TOKEN/);
+      if (file !== 'npm-preview-cleanup.yml') expect(src, file).not.toMatch(/NODE_AUTH_TOKEN|NPM_CLEANUP_TOKEN/);
+    }
+  });
+
+  it.each([
+    ['ci.yml', 'publish-snapshot', 'NPM_PUBLISH_PREVIEWS'],
+    ['nightly.yml', 'nightly', 'NPM_PUBLISH_NIGHTLY'],
+  ])('%s publishes with OIDC, and only once its variable says npm trusts it', (file, job, variable) => {
+    const { permissions, steps: jobSteps } = load(`.github/workflows/${file}`).jobs[job];
+    expect(permissions['id-token']).toBe('write');
+    const publish = jobSteps.find((s: any) => String(s.run).includes('release-snapshot.mjs'));
+    expect(publish.run).toContain(`vars.${variable} != 'true' && '--dry-run'`);
+  });
+
+  it('keeps the cleanup token away from pull request code', () => {
+    const wf = load('.github/workflows/npm-preview-cleanup.yml');
+    expect(wf.on).toEqual({ pull_request_target: { types: ['closed'] } });
+    expect(wf.permissions).toEqual({ contents: 'read' });
+    const job = wf.jobs['drop-dist-tag'];
+    expect(job.permissions).toBeUndefined();
+    expect(job.environment).toBe('npm-cleanup');
+    // The environment is limited to `main`: a release-line PR would fail the job instead of skipping.
+    expect(job.if).toContain('github.event.pull_request.base.ref == github.event.repository.default_branch');
+    const checkouts = job.steps.filter((s: any) => String(s.uses).startsWith('actions/checkout@'));
+    expect(checkouts.map((s: any) => s.with.ref)).toEqual(['${{ github.event.repository.default_branch }}']);
+    // Everything after the token check skips when the secret is missing.
+    for (const step of job.steps.slice(1)) expect(step.if).toBe("steps.token.outputs.configured == 'true'");
   });
 });
 

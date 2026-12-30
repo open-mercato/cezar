@@ -27,9 +27,10 @@
 // and dist/ must exist for this script to even import. Re-running the build
 // via prepublishOnly would only double the job time.
 //
+// Publishes through npm Trusted Publishing: no token, only the job's OIDC identity.
 // Degrades loudly, never red: no publishable channel → exit 0 with
-// attempted=false; NPM_TOKEN missing → forces --dry-run so the pipeline stays
-// green (and visibly unconfigured) until the admin adds the secret.
+// attempted=false; no OIDC identity (a local run, a job without
+// `id-token: write`) → forces --dry-run. An npm too old for the exchange fails.
 //
 // Flags: --dry-run (stamp + npm publish --dry-run, no registry writes).
 // Env override for tests: CEZ_SNAPSHOT_ROOT (defaults to the repo root).
@@ -44,6 +45,11 @@ import {
   computeSnapshot,
   stampManifests,
 } from '../packages/cezar/dist/release/snapshot.js';
+import {
+  hasOidcIdentity,
+  MIN_TRUSTED_PUBLISH_NPM,
+  supportsTrustedPublishing,
+} from '../packages/cezar/dist/release/trusted-publish.js';
 
 const repoRoot = process.env.CEZ_SNAPSHOT_ROOT
   ? path.resolve(process.env.CEZ_SNAPSHOT_ROOT)
@@ -105,9 +111,8 @@ if (!plan) {
 }
 
 let dryRun = process.argv.includes('--dry-run');
-const token = process.env.NODE_AUTH_TOKEN ?? '';
-if (!dryRun && !token) {
-  console.log('release-snapshot: NPM_TOKEN is not configured — forcing --dry-run.');
+if (!dryRun && !hasOidcIdentity(process.env)) {
+  console.log('release-snapshot: no GitHub OIDC identity (id-token: write) — forcing --dry-run.');
   console.log('release-snapshot: see docs/publishing.md for the one-time admin setup.');
   dryRun = true;
 }
@@ -125,14 +130,20 @@ const provenance = !dryRun && process.env.GITHUB_ACTIONS === 'true' ? ['--proven
 // Same cross-platform npm resolution as scripts/check-pack.mjs: under `npm run`,
 // npm_execpath is npm's own cli.js and runs through process.execPath everywhere.
 const npmExecpath = process.env.npm_execpath;
-const runNpm = (args, cwd) => {
+const runNpm = (args, cwd, stdio = 'inherit') => {
   if (npmExecpath) {
-    execFileSync(process.execPath, [npmExecpath, ...args], { cwd, stdio: 'inherit' });
-  } else {
-    const npmCli = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-    execFileSync(npmCli, args, { cwd, stdio: 'inherit', shell: process.platform === 'win32' });
+    return execFileSync(process.execPath, [npmExecpath, ...args], { cwd, stdio, encoding: 'utf8' });
   }
+  const npmCli = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+  return execFileSync(npmCli, args, { cwd, stdio, encoding: 'utf8', shell: process.platform === 'win32' });
 };
+if (!dryRun) {
+  const npmVersion = runNpm(['--version'], repoRoot, ['ignore', 'pipe', 'inherit']).trim();
+  if (!supportsTrustedPublishing(npmVersion)) {
+    console.error(`release-snapshot: npm ${npmVersion} cannot use trusted publishing — needs ${MIN_TRUSTED_PUBLISH_NPM} or newer.`);
+    process.exit(1);
+  }
+}
 const publish = (dir, label) => {
   const args = [
     'publish',
