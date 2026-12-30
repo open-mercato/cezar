@@ -11,7 +11,7 @@ const service = (process.env.CEZ_TELEMETRY_SERVICE ?? '').trim();
 if (!/^[\w.:@/+-]{1,64}$/.test(service)) {
   console.error(
     'stamp-telemetry-service: CEZ_TELEMETRY_SERVICE is missing or invalid — a public release must ' +
-      'carry its telemetry service (op://cezar-release/telemetry/service, see docs/publishing.md).',
+      'carry its telemetry service (set the repository secret CEZ_TELEMETRY_SERVICE).',
   );
   process.exit(1);
 }

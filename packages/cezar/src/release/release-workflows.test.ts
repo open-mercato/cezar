@@ -201,26 +201,21 @@ describe('workflow hardening', () => {
     }
   });
 
-  it('loads every npm release secret from 1Password, into step outputs only', () => {
-    for (const file of [...RELEASE_WORKFLOWS, 'nightly.yml']) {
-      const src = text(`.github/workflows/${file}`);
-      expect(src, file).not.toMatch(/\bsecrets(\.(?!OP_SERVICE_ACCOUNT_TOKEN\b)\w|\[)/);
-      for (const job of Object.values(load(`.github/workflows/${file}`).jobs as Record<string, any>)) {
-        const loads = job.steps.filter((s: any) => String(s.uses).startsWith('1password/load-secrets-action@'));
-        expect(loads, file).toHaveLength(1);
-        const { OP_SERVICE_ACCOUNT_TOKEN: token, ...references } = loads[0].env;
-        expect(token).toBe('${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}');
-        expect(loads[0].with['export-env']).toBe(false);
-        for (const [name, reference] of Object.entries(references)) {
-          expect(reference).toMatch(/^op:\/\/cezar-release\/[a-z-]+\/[a-z-]+$/);
-          // A misspelled output is an empty string, which only fails in the middle of a release.
-          expect(src, file).toContain(`steps.${loads[0].id}.outputs.${name} }}`);
-        }
-        for (const [, id, name] of JSON.stringify(job).matchAll(/steps\.(\w+)\.outputs\.(RELEASE_APP_PRIVATE_KEY|CEZ_TELEMETRY_SERVICE)/g)) {
-          expect(id, file).toBe(loads[0].id);
-          expect(Object.keys(references), file).toContain(name);
-        }
-      }
+  it('gives Backport the release App key through 1Password Credential Broker only', () => {
+    const src = text('.github/workflows/backport.yml');
+    expect(src).not.toMatch(/\bsecrets(\.(?!OP_INTEGRATION_KEY\b)\w|\[)/);
+    for (const [id, job] of Object.entries(load('.github/workflows/backport.yml').jobs as Record<string, any>)) {
+      expect(job.permissions, id).toEqual({ contents: 'read', 'id-token': 'write' });
+      const loaded = job.steps.find((s: any) => String(s.uses).startsWith('1password/load-secrets-action@'));
+      expect(loaded.with, id).toEqual({ 'export-env': false });
+      // The action refuses to mix these three with a service account token.
+      expect(loaded.env, id).toEqual({
+        OP_WORKLOAD_ID: '${{ vars.OP_WORKLOAD_ID }}',
+        OP_ENVIRONMENT_ID: '${{ vars.OP_ENVIRONMENT_ID }}',
+        OP_INTEGRATION_KEY: '${{ secrets.OP_INTEGRATION_KEY }}',
+      });
+      const mint = job.steps.find((s: any) => String(s.uses).startsWith('actions/create-github-app-token@'));
+      expect(mint.with['private-key'], id).toBe(`\${{ steps.${loaded.id}.outputs.RELEASE_APP_PRIVATE_KEY }}`);
     }
   });
 

@@ -40,7 +40,7 @@ jobs:
     if: github.repository == 'open-mercato/cezar' && github.ref == 'refs/heads/main'
     # Only main may use this environment. npm's trusted publisher names this file and this
     # environment, so an edited copy on another branch cannot publish; renaming either stops
-    # publishing. Holds OP_SERVICE_ACCOUNT_TOKEN.
+    # publishing. Holds CEZ_TELEMETRY_SERVICE.
     environment: nightly
     permissions:
       contents: read
@@ -109,23 +109,12 @@ jobs:
         if: steps.decide.outputs.publish == 'true' && steps.ci.outputs.ok == 'true'
         run: npm run build
 
-      - name: Load the telemetry service
-        if: steps.decide.outputs.publish == 'true' && steps.ci.outputs.ok == 'true'
-        id: telemetry
-        uses: 1password/load-secrets-action@55bb48c218ea7595f76ba4566718d9d09d9ab9c8 # v5.0.2
-        with:
-          export-env: false
-          version: 2.44.0
-        env:
-          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
-          CEZ_TELEMETRY_SERVICE: op://cezar-release/telemetry/service
-
       # Public releases report telemetry under the real service; every other build uses the
       # development id hard-coded in packages/cezar/src/telemetry.ts.
       - name: Stamp telemetry service
         if: steps.decide.outputs.publish == 'true' && steps.ci.outputs.ok == 'true'
         env:
-          CEZ_TELEMETRY_SERVICE: ${{ steps.telemetry.outputs.CEZ_TELEMETRY_SERVICE }}
+          CEZ_TELEMETRY_SERVICE: ${{ secrets.CEZ_TELEMETRY_SERVICE }}
         run: node packages/cezar/scripts/stamp-telemetry-service.mjs
 
       - name: Run packaged CLI E2E tests

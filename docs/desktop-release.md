@@ -46,8 +46,8 @@ must not be there.
 | `op://cezar-release/app-store-connect/issuer-id` | the issuer ID |
 | `op://cezar-release/signpath/api-token` | SignPath API token |
 | `op://cezar-release/signpath/organization-id` | SignPath organization ID |
-| `op://cezar-release/telemetry/service` | `CEZ_TELEMETRY_SERVICE`, compiled into the app and the npm packages |
-| `op://cezar-release/release-app/private-key` | the release GitHub App's `.pem`, for the Homebrew tap and the npm release workflows |
+| `op://cezar-release/telemetry/service` | `CEZ_TELEMETRY_SERVICE`, compiled into the app |
+| `op://cezar-release/release-app/private-key` | the release GitHub App's `.pem`, for the Homebrew tap |
 
 Once the token is in GitHub, every reference a job loads must exist, or the job fails.
 
@@ -103,18 +103,36 @@ GitHub → Settings → Secrets and variables → Actions, once the vault and th
 - `ASC_KEY_P8`, `ASC_KEY_ID`, `ASC_ISSUER_ID`
 - `SIGNPATH_API_TOKEN`, `SIGNPATH_ORGANIZATION_ID`
 - `NPM_TOKEN`, if it still exists
-- `CEZ_TELEMETRY_SERVICE` and `RELEASE_APP_PRIVATE_KEY`. The npm releases and backports read them from
-  `cezar-release` too ([publishing.md](publishing.md)).
+- `CEZ_TELEMETRY_SERVICE` and `RELEASE_APP_PRIVATE_KEY`, after adding them to the environments the
+  npm releases and backports use ([publishing.md](publishing.md)). Those jobs run without a reviewer,
+  so they must not hold a token that opens `cezar-release`.
 
-### Who can read the vault
+## Credential Broker
 
-1Password limits a service account to vaults, not items, so every environment holding a token for
-`cezar-release` can read all of it, the Apple and SignPath credentials included: `desktop-release`,
-`production`, `release-automation` and `nightly`. The last two have no required reviewer. What protects
-them is their branch rule (`main`, and `release/v*` for `release-automation`) and pull request review on
-those branches. Each environment has its own service account, so one can be revoked alone. To narrow what
-the npm jobs can read, move `release-app` and `telemetry` to a vault of their own. The updater key stays
-out of reach either way.
+[1Password Credential Broker](https://www.1password.dev/brokered-access.md) (public preview, 1Password
+Business) is replacing the service account token. A job asks GitHub for an identity token
+(`id-token: write`), 1Password checks its repository and GitHub environment, and the job gets the secrets
+of one **1Password Environment** as masked step outputs. There is no access token to renew or leak.
+
+*Backport* uses it first, to prove it with the multi-line release App key. The other workflows follow once
+that works: until then they read the service account token or the GitHub environment secrets.
+
+| GitHub environment | 1Password Environment | Secrets in it |
+| --- | --- | --- |
+| `release-automation` | `cezar-release-automation` | `RELEASE_APP_PRIVATE_KEY` |
+
+- The action loads **every** secret of the 1Password Environment, so keep only what those jobs need in it.
+- Connect it to the repository `open-mercato/cezar` **and** the GitHub environment. GitHub names the
+  environment in the identity token only after its branch, tag and reviewer rules passed.
+- Each GitHub environment holds the variables `OP_WORKLOAD_ID` and `OP_ENVIRONMENT_ID` and the secret
+  `OP_INTEGRATION_KEY`. The key only decrypts: without a matching run it opens nothing.
+- **Rotating a secret means updating it twice:** in the vault `cezar-release` and in every 1Password
+  Environment that holds a copy. To copy it without printing it:
+
+  ```sh
+  op read --no-newline op://cezar-release/release-app/private-key | jq -Rs '{value: .}' |
+    op environment secret edit RELEASE_APP_PRIVATE_KEY - --environment <environment id>
+  ```
 
 ## Changing the updater key: the bridge release
 

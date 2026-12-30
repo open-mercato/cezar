@@ -52,10 +52,14 @@ jobs:
         (github.event.pull_request.base.ref == 'main' ||
          startsWith(github.event.pull_request.base.ref, 'release/v')) &&
         github.event.pull_request.head.repo.full_name == github.repository))
-    # Holds OP_SERVICE_ACCOUNT_TOKEN; only main and release/v* may use it (docs/publishing.md).
+    # Only main and release/v* may use it. 1Password hands the release App key to runs in this
+    # environment (docs/desktop-release.md § Credential Broker).
     environment:
       name: release-automation
       deployment: false
+    permissions:
+      contents: read
+      id-token: write # proves this run to 1Password
     outputs:
       jobs: ${{ steps.queue.outputs.jobs }}
       count: ${{ steps.queue.outputs.count }}
@@ -79,10 +83,10 @@ jobs:
         uses: 1password/load-secrets-action@55bb48c218ea7595f76ba4566718d9d09d9ab9c8 # v5.0.2
         with:
           export-env: false
-          version: 2.44.0
         env:
-          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
-          RELEASE_APP_PRIVATE_KEY: op://cezar-release/release-app/private-key
+          OP_WORKLOAD_ID: ${{ vars.OP_WORKLOAD_ID }}
+          OP_ENVIRONMENT_ID: ${{ vars.OP_ENVIRONMENT_ID }}
+          OP_INTEGRATION_KEY: ${{ secrets.OP_INTEGRATION_KEY }}
 
       - name: Mint the release token
         id: app-token
@@ -103,10 +107,14 @@ jobs:
     if: needs.queue.outputs.count != '0' && needs.queue.outputs.count != ''
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    # Holds OP_SERVICE_ACCOUNT_TOKEN; only main and release/v* may use it (docs/publishing.md).
+    # Only main and release/v* may use it. 1Password hands the release App key to runs in this
+    # environment (docs/desktop-release.md § Credential Broker).
     environment:
       name: release-automation
       deployment: false
+    permissions:
+      contents: read
+      id-token: write # proves this run to 1Password
     strategy:
       matrix: ${{ fromJSON(needs.queue.outputs.jobs) }}
       fail-fast: false
@@ -118,10 +126,10 @@ jobs:
         uses: 1password/load-secrets-action@55bb48c218ea7595f76ba4566718d9d09d9ab9c8 # v5.0.2
         with:
           export-env: false
-          version: 2.44.0
         env:
-          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
-          RELEASE_APP_PRIVATE_KEY: op://cezar-release/release-app/private-key
+          OP_WORKLOAD_ID: ${{ vars.OP_WORKLOAD_ID }}
+          OP_ENVIRONMENT_ID: ${{ vars.OP_ENVIRONMENT_ID }}
+          OP_INTEGRATION_KEY: ${{ secrets.OP_INTEGRATION_KEY }}
 
       - name: Mint the release token
         id: app-token
