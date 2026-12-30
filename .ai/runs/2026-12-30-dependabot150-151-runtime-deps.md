@@ -39,6 +39,8 @@ Engine: om-auto-create-pr (steps: 4, --loop: no)
 - npm ls --all exits0. Independent semver assertions against source alert ranges show installed/locked parse5 8.1.1 and Hono4.13.28 outside both ranges. npm audit removes both target findings; other findings remain out of scope.
 - release/v0.21.x locks the same vulnerable versions; request its backport label.
 
+- Final complete independent gate passes at6a19991af; reviewer approves and both earlier blockers are resolved. Verification: `.ai/runs/2026-12-30-dependabot150-151-verification.md`. Earlier failed runs remain documented, with no waivers.
+
 ## Progress
 PR: #3188
 
@@ -51,7 +53,7 @@ PR: #3188
 
 ### Phase 2: Validation and independent handoff
 
-- [ ] 2.1 Run the configured ordered npm gate through cezar heavy slots where required.
+- [x] 2.1 Run the configured ordered npm gate through cezar heavy slots where required. — e99fba64e
 - [ ] 2.2 Obtain the final independent implementation review, publish evidence and release the owned claim.
 
 - [x] Post-review fix: Refresh both parser snapshots after proving DOM content and attributes unchanged; preserve all existing parity assertions. — 042e7bed0
