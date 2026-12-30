@@ -167,6 +167,24 @@ describe('workflow hardening', () => {
     }
   });
 
+  it('gives Backport the release App key through 1Password Credential Broker only', () => {
+    const src = text('.github/workflows/backport.yml');
+    expect(src).not.toMatch(/\bsecrets(\.(?!OP_INTEGRATION_KEY\b)\w|\[)/);
+    for (const [id, job] of Object.entries(load('.github/workflows/backport.yml').jobs as Record<string, any>)) {
+      expect(job.permissions, id).toEqual({ contents: 'read', 'id-token': 'write' });
+      const loaded = job.steps.find((s: any) => String(s.uses).startsWith('1password/load-secrets-action@'));
+      expect(loaded.with, id).toEqual({ 'export-env': false });
+      // The action refuses to mix these three with a service account token.
+      expect(loaded.env, id).toEqual({
+        OP_WORKLOAD_ID: '${{ vars.OP_WORKLOAD_ID }}',
+        OP_ENVIRONMENT_ID: '${{ vars.OP_ENVIRONMENT_ID }}',
+        OP_INTEGRATION_KEY: '${{ secrets.OP_INTEGRATION_KEY }}',
+      });
+      const mint = job.steps.find((s: any) => String(s.uses).startsWith('actions/create-github-app-token@'));
+      expect(mint.with['private-key'], id).toBe(`\${{ steps.${loaded.id}.outputs.RELEASE_APP_PRIVATE_KEY }}`);
+    }
+  });
+
   it('keeps the release App key on main and the release lines', () => {
     for (const [file, ids] of [['release.yml', ['release']], ['release-cut.yml', ['cut']], ['backport.yml', ['queue', 'backport']]] as const) {
       const { jobs } = load(`.github/workflows/${file}`);
