@@ -47,6 +47,7 @@ reads ([Credential Broker](#credential-broker)), and the updater key must never 
 | `op://cezar-release/signpath/api-token` | SignPath API token |
 | `op://cezar-release/signpath/organization-id` | SignPath organization ID |
 | `op://cezar-release/telemetry/service` | `CEZ_TELEMETRY_SERVICE`, compiled into the app |
+| `op://cezar-release/release-app/client-id` | the release GitHub App's Client ID (`Iv23…`) |
 | `op://cezar-release/release-app/private-key` | the release GitHub App's `.pem` |
 
 **`cezar-updater`**, read only by you:
@@ -108,10 +109,10 @@ of one **1Password Environment** as masked step outputs. There is no access toke
 
 | GitHub environment | 1Password Environment | Secrets in it |
 | --- | --- | --- |
-| `release-automation` (*Backport*, *Release*, *Release cut*) | `cezar-release-automation` | `RELEASE_APP_PRIVATE_KEY` |
+| `release-automation` (*Backport*, *Release*, *Release cut*) | `cezar-release-automation` | `RELEASE_APP_CLIENT_ID`, `RELEASE_APP_PRIVATE_KEY` |
 | `nightly` | `cezar-nightly` | `CEZ_TELEMETRY_SERVICE` |
-| `production` (*Release publish*) | `cezar-production` | `RELEASE_APP_PRIVATE_KEY`, `CEZ_TELEMETRY_SERVICE` |
-| `desktop-release` (*Desktop release*, *Desktop Homebrew tap*, iOS) | `cezar-desktop-release` | `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID`, `SIGNPATH_API_TOKEN`, `SIGNPATH_ORGANIZATION_ID`, `ASC_KEY_P8`, `ASC_KEY_ID`, `ASC_ISSUER_ID`, `CEZ_TELEMETRY_SERVICE`, `RELEASE_APP_PRIVATE_KEY` |
+| `production` (*Release publish*) | `cezar-production` | `RELEASE_APP_CLIENT_ID`, `RELEASE_APP_PRIVATE_KEY`, `CEZ_TELEMETRY_SERVICE` |
+| `desktop-release` (*Desktop release*, *Desktop Homebrew tap*, iOS) | `cezar-desktop-release` | `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID`, `SIGNPATH_API_TOKEN`, `SIGNPATH_ORGANIZATION_ID`, `ASC_KEY_P8`, `ASC_KEY_ID`, `ASC_ISSUER_ID`, `CEZ_TELEMETRY_SERVICE`, `RELEASE_APP_CLIENT_ID`, `RELEASE_APP_PRIVATE_KEY` |
 
 - The action loads **every** secret of the 1Password Environment, so keep only what those jobs need in it.
 - A secret missing from it is an empty output, not a failed load. *Desktop release* fails the leg when
