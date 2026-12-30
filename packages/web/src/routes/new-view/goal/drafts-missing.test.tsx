@@ -32,6 +32,27 @@ describe('a publishing card without its drafts', () => {
     expect(publishesBlind({ about: [{ task: 'p/r1', ask: 'post' }, { pr: 466 }], questions: [{ header: 'POST', question: 'Post the review?', options: [{ label: 'Post' }, { label: 'Don’t' }] }] })).toBe(true)
     expect(draftingTask(card)).toEqual({ projectId: 'acme-sec', runId: '9e94fc3e-b5fe-44cc-9fcd-af8461fe3aad' })
     expect(draftingTask({ ...card, about: [{ task: 'p/r1' }] })).toEqual({ projectId: 'p', runId: 'r1' })
+<<<<<<< HEAD
+=======
+    expect(draftingTask({ ...card, preview: { report: 'p/r2' } })).toEqual({ projectId: 'p', runId: 'r2' })
+  })
+
+  it('frames the fallback around the one PR the card is about, named once', () => {
+    const [framed] = prFramedQuestions(safeQuestions(card.questions), { about: [{ pr: 466 }] }, 'acme-sec')
+    expect(framed?.question).toBe('No review drafts are attached for [[pr:acme-sec/466]]. What should happen with its review?')
+    // The answer reads back as `Header: pick`, so the header stays the card's own.
+    expect(framed?.header).toBe(card.questions[0]!.header)
+    // No project known: plain words, never a bare `#466`, which paints as an issue.
+    expect(prFramedQuestions(safeQuestions(card.questions), { about: [{ pr: 466 }], questions: [] }, undefined)[0]?.question)
+      .toBe('No review drafts are attached for pull request 466. What should happen with its review?')
+    expect(framed?.options.map((option) => option.label)).toEqual(["Don't post"])
+    expect(prFramedQuestions(card.questions, {}, 'acme-sec')).toEqual(card.questions)
+    // Two safe questions: only the first carries the PR sentence, so no question repeats.
+    const second = { header: 'Later', question: 'Remind me tomorrow?', options: [{ label: 'Not now' }] }
+    const both = prFramedQuestions([...safeQuestions(card.questions), second], { about: [{ pr: 466 }] }, 'acme-sec')
+    expect(new Set(both.map((question) => question.question)).size).toBe(2)
+    expect(both[1]).toEqual(second)
+>>>>>>> dec9949 (fix(managers): match a PR-only card's drafts by repository, and say when the lookup gave up (#3073))
   })
 
   it('keeps only the picks that publish nothing answerable', () => {
@@ -84,6 +105,18 @@ describe('the quiet drafts line', () => {
     rerender(<DraftsMissing phase="pending" task={task} onRequest={onRequest} />)
     expect(screen.queryByRole('button')).toBeNull()
     expect(screen.getByText(/updates here when they arrive/)).toBeTruthy()
+  })
+  it('says what is missing for the case: the task’s drafts, none at all, or a lookup that gave up', () => {
+    const { rerender } = render(<DraftsMissing phase="idle" task={task} onRequest={() => undefined} />)
+    expect(screen.getByText(/doesn’t carry .* drafts, so nothing can be posted yet/)).toBeTruthy()
+    expect(screen.queryByText(/No review drafts exist/)).toBeNull()
+    rerender(<DraftsMissing phase="idle" task={undefined} onRequest={() => undefined} />)
+    expect(screen.getByText(/No review drafts exist for this card’s PR yet/)).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Ask for a review' })).toBeTruthy()
+    rerender(<DraftsMissing phase="idle" task={undefined} ambiguous onRequest={() => undefined} />)
+    expect(screen.getByText(/can’t tell which review’s drafts this card means/)).toBeTruthy()
+    expect(screen.queryByText(/No review drafts exist/)).toBeNull()
+    expect(screen.getByRole('button', { name: 'Ask which review' })).toBeTruthy()
   })
   it('a failed request or an ended task says so, with the explicit resend action', () => {
     const { rerender } = render(<DraftsMissing phase="idle" task={task} error="session closed" onRequest={() => undefined} />)

@@ -37,11 +37,35 @@ export function draftingTask(ask: Pick<ManagerAsk, 'questions' | 'about'>): { pr
       if (projectId && runId) return { projectId, runId }
     }
   }
+<<<<<<< HEAD
   for (const question of ask.questions) {
     const match = TASK_MARKER.exec(question.question) ?? TASK_MARKER.exec(question.header)
     if (match?.[1] && match[2]) return { projectId: match[1], runId: match[2] }
   }
   return undefined
+=======
+  return previewTask(ask.preview)
+}
+
+/**
+ * The fallback card asks about the PR, once, not about the task: its only picks publish nothing.
+ * A bare `#N` would paint as an issue, so the PR is a `[[pr:…]]` chip when its project is known
+ * (the drafting task's, else a same-number PR chip's, for display only) and plain words otherwise.
+ */
+export function prFramedQuestions<Q extends ManagerAsk['questions'][number]>(questions: readonly Q[], ask: Pick<ManagerAsk, 'about'> & { questions?: ManagerAsk['questions'] }, projectId: string | undefined): Q[] {
+  const prs = [...new Set((ask.about ?? []).flatMap((ref) => 'pr' in ref ? [ref.pr] : []))]
+  if (prs.length !== 1) return [...questions]
+  const number = prs[0]!
+  const chipProject = (ask.questions ?? []).flatMap((question) => [...question.question.matchAll(/\[\[pr:([^/\]\s]+)\/(\d+)\]\]/g)])
+    .find((match) => Number(match[2]) === number)?.[1]
+  const project = projectId ?? chipProject
+  const pr = project ? `[[pr:${project}/${number}]]` : `pull request ${number}`
+  // Only the first question carries the PR sentence; the others keep their own words. Every header
+  // stays the card's own: the answer reads back as `Header: pick`, and it must match the card.
+  return questions.map((question, index) => index === 0
+    ? { ...question, question: `No review drafts are attached for ${pr}. What should happen with its review?` }
+    : question)
+>>>>>>> dec9949 (fix(managers): match a PR-only card's drafts by repository, and say when the lookup gave up (#3073))
 }
 
 /** Each question cut to its picks that publish nothing ("Don't post", "Keep the drafts", "Not yet"). */
@@ -291,10 +315,16 @@ export function useDraftsRequest({ decisionId, askedSince, ask }: {
 /**
  * Show stored drafts or offer an explicit resend and report its progress.
  */
+<<<<<<< HEAD
 export function DraftsMissing({ phase, task, error, onRequest, onShow }: {
+=======
+export function DraftsMissing({ phase, task, error, ambiguous = false, onRequest }: {
+>>>>>>> dec9949 (fix(managers): match a PR-only card's drafts by repository, and say when the lookup gave up (#3073))
   phase: DraftsState
   task: TaskRef | undefined
   error?: string | undefined
+  /** The server's lookup gave up (the PR number matches several repositories, or too many reviews). */
+  ambiguous?: boolean
   onRequest: () => unknown
   onShow?: (() => void) | undefined
 }) {
@@ -309,7 +339,15 @@ export function DraftsMissing({ phase, task, error, onRequest, onShow }: {
         ? <>{chip} stopped without sending them.</>
         : phase === 'stalled'
           ? <>No drafts came back yet.</>
+<<<<<<< HEAD
           : <>This can’t be answered blindly: see the exact drafts first.</>
+=======
+          : task
+            ? <>This card doesn’t carry {chip}’s drafts, so nothing can be posted yet.</>
+            : ambiguous
+              ? <>cezar can’t tell which review’s drafts this card means: its PR number matches several repositories or reviews.</>
+              : <>No review drafts exist for this card’s PR yet, so nothing can be posted.</>
+>>>>>>> dec9949 (fix(managers): match a PR-only card's drafts by repository, and say when the lookup gave up (#3073))
   return (
     <div data-slot="drafts-missing" data-state={error !== undefined ? 'failed' : phase} className="mb-2.5 flex flex-wrap items-start gap-x-2 gap-y-1.5 text-ui text-muted-foreground" aria-live="polite">
       {pending
@@ -328,7 +366,11 @@ export function DraftsMissing({ phase, task, error, onRequest, onShow }: {
             void Promise.resolve(onRequest()).finally(() => setBusy(false))
           })}
         >
+<<<<<<< HEAD
           {onShow ? 'Show drafts' : busy ? 'Asking…' : 'Ask the task to resend'}
+=======
+          {busy ? 'Asking…' : task ? 'Ask the task to resend' : ambiguous ? 'Ask which review' : 'Ask for a review'}
+>>>>>>> dec9949 (fix(managers): match a PR-only card's drafts by repository, and say when the lookup gave up (#3073))
         </Button>
       )}
     </div>
