@@ -1,3 +1,6 @@
+import type { ManagerAsk, QuestionItem } from '@open-mercato/cezar-api-client'
+
+import { questionKeys } from '@/api/questions'
 import { DESIGN_PROJECT, referenceStatusApi, seedReferenceStatuses } from '@/components/reference-chip.scenarios'
 
 import { defineScenarios } from '../../../../design/types'
@@ -37,6 +40,51 @@ function Card({ decision, phone = true }: { decision: Decision; phone?: boolean 
 
 const seed = (queryClient: Parameters<typeof seedReferenceStatuses>[0]) => seedReferenceStatuses(queryClient, DESIGN_PROJECT, [PR])
 
+// A manager card relaying a review task's publishing question without the drafts attached.
+const REVIEW_TASK = `${DESIGN_PROJECT}/review-1`
+const relayed = (): Decision => ({
+  id: 'review-card', seq: 2, at, kind: 'assistant', text: '', turn: 'chat', streaming: false, commands: [],
+  ask: {
+    about: [{ pr: PR }, { task: REVIEW_TASK }],
+    questions: [{
+      header: `PR ${PR}`,
+      question: `What should happen with [[pr:${DESIGN_PROJECT}/${PR}]] and its review [[task:${REVIEW_TASK}]]?`,
+      options: [{ label: 'Post the review' }, { label: 'Leave it', description: 'You handle it from the task directly.' }],
+    }],
+  },
+}) as unknown as Decision
+// The same question with the PR in `about` only and the review task named in the text.
+const prOnly = (extra: Pick<ManagerAsk, 'draftsLookup'> = {}): Decision => ({
+  id: 'review-card-pr', seq: 3, at, kind: 'assistant', text: '', turn: 'chat', streaming: false, commands: [],
+  ask: {
+    about: [{ pr: PR }],
+    questions: [{
+      header: String(PR),
+      question: `What should happen with [[pr:${DESIGN_PROJECT}/${PR}]] and its review [[task:${REVIEW_TASK}]]?`,
+      options: [{ label: 'Show the drafts' }, { label: 'Leave it', description: 'You handle it from the task directly.' }],
+    }],
+    ...extra,
+  },
+}) as unknown as Decision
+const storedDrafts: QuestionItem = {
+  key: `r:${DESIGN_PROJECT}:review-1:ask-1`, cardId: 'ask-1', askedAt: at, older: false,
+  source: { kind: 'task', projectId: DESIGN_PROJECT, runId: 'review-1', title: 'Review the widget timer', status: 'waiting' },
+  questions: [{ header: 'Publish', question: 'Post the review?', options: [{ label: 'Post' }, { label: 'Discard' }] }],
+  preview: {
+    kind: 'review', report: REVIEW_TASK, prUrl: task.prUrl,
+    summary: 'Two small findings, none blocking.',
+    recommendation: { state: 'approve', reason: 'The timer change is covered by tests.' },
+    items: [
+      { id: 'first', file: 'src/widget-timer.ts', line: 18, severity: 'nit', body: 'Name the interval constant.' },
+      { id: 'second', file: 'src/widget-timer.test.ts', line: 40, severity: 'nit', body: 'Also cover a zero interval.' },
+    ],
+  },
+} as QuestionItem
+const withQuestions = (open: QuestionItem[]) => (queryClient: Parameters<typeof seedReferenceStatuses>[0]) => {
+  seed(queryClient)
+  queryClient.setQueryData(questionKeys.all, { open, closed: [] })
+}
+
 export default defineScenarios({
   component: 'GoalReplyLine',
   tags: ['card', 'button', 'form'],
@@ -47,5 +95,10 @@ export default defineScenarios({
     { id: 'merge', label: 'Merge proposed', group: 'Propose merge', seed, render: () => <Card decision={merge()} /> },
     { id: 'merging', label: 'Merging', group: 'Propose merge', seed, render: () => <Card decision={merge({ status: 'running' })} /> },
     { id: 'refused', label: 'GitHub refused', group: 'Propose merge', seed, render: () => <Card decision={merge({ mergeError: { reason: 'Blocked: a review is required.', at } })} /> },
+    { id: 'review-known-drafts', label: 'Drafts cezar holds', group: 'Review card', seed: withQuestions([storedDrafts]), render: () => <Card decision={relayed()} /> },
+    { id: 'review-pr-only-drafts', label: 'PR only, drafts found', group: 'Review card', seed, render: () => <Card decision={{ ...prOnly(), ask: { ...(prOnly() as unknown as { ask: object }).ask, preview: storedDrafts.preview } } as unknown as Decision} /> },
+    { id: 'review-pr-only-no-drafts', label: 'PR only, no drafts', group: 'Review card', seed: withQuestions([]), render: () => <Card decision={prOnly()} /> },
+    { id: 'review-pr-only-ambiguous', label: 'PR only, lookup gave up', group: 'Review card', seed: withQuestions([]), render: () => <Card decision={prOnly({ draftsLookup: 'ambiguous' })} /> },
+    { id: 'review-no-drafts', label: 'No drafts yet', group: 'Review card', seed: withQuestions([]), render: () => <Card decision={relayed()} /> },
   ],
 })

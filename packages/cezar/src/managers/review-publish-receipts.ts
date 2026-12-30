@@ -26,7 +26,7 @@ import {
   type ReviewPublishThreads,
   type ReviewThreadSelection,
 } from '@open-mercato/cezar-contract';
-import { parsePrUrls } from '../workflows/pr-checkout.ts';
+import { resolveReviewCardTarget } from './review-card-target.ts';
 import type { QuestionResult } from '../questions/types.ts';
 import { taskDraftReference } from '../runs/task-drafts.ts';
 import { openAsk } from './questions.ts';
@@ -76,6 +76,7 @@ export interface ReviewPublishDeps {
   persist(scope: Scope, message: Assistant): ManagerMessage;
   closeWorkspace(scope: Scope): void;
   closeTask(key: string): Promise<QuestionResult>;
+  /** Binds through the run's own PR pin, else its dispatch tree root's (a child records none). */
   pin?(scope: Scope, report: string, hint: ReviewTargetHint): Promise<ReviewBinding | { error: string; missingTask?: true }>;
   locate?(scope: Scope, hint: ReviewTargetHint, projectHint?: string): Promise<ReviewBinding | { error: string }>;
   publish?(scope: Scope, approved: ApprovedReview, exactApproval: () => boolean): Promise<ReviewPostingOutcome>;
@@ -88,12 +89,19 @@ export interface ReviewPublishDeps {
   evidence?(scope: Scope, receipt: Attempt): Promise<Evidence>;
   verify?(receipt: Attempt, url: string): Promise<string | undefined>;
   validateThreadTarget?(selection: ReviewThreadSelection): Promise<boolean>;
+  /** The dispatch tree a `<projectId>/<runId>` belongs to (its root run), or undefined when unknown. */
+  reviewTree?(ref: string): Promise<string | undefined>;
   now?: () => number;
 }
 
 const RESULT_LIMIT_MS = 15 * 60_000;
 const UNCERTAIN = 'The posting result could not be confirmed. Check GitHub before posting again.';
 const QUESTION_CLOSED = { error: 'This review card is closed. Open the latest card.', status: 409 } as const;
+// A PR link or chip in the question text is only a reference, never a target (#3061).
+const NO_TARGET = {
+  error: 'This review card does not identify a GitHub pull request. Links in the question text do not count: the card needs the PR in "about" or the review link.',
+  status: 409,
+} as const;
 const REVISING = { error: 'The comments are being revised for the new changes. This card comes back here when they are ready.', status: 409 } as const;
 const TASK_STOPPED_ASKING = 'The task is no longer asking about these drafts. Redo the review to post again.';
 type DraftSource = { from: 'workspace' | 'task' | 'card'; preview: QuestionPreview };
@@ -123,8 +131,7 @@ export function reviewResultInstruction(attemptId: string) {
 function taskRefMatches(ask: NonNullable<Assistant['ask']>, item: QuestionItem) {
   if (item.source.kind !== 'task') return false;
   const ref = `${item.source.projectId}/${item.source.runId}`;
-  if (ask.preview?.report === ref || ask.about?.some((about) => 'task' in about && about.task === ref)) return true;
-  return ask.questions.some((question) => [question.question, question.header].some((text) => text.includes(`[[task:${ref}]]`)));
+  return ask.preview?.report === ref || ask.about?.some((about) => 'task' in about && about.task === ref) === true;
 }
 
 function exactDraft(a: QuestionPreview, b: QuestionPreview) {
@@ -317,7 +324,11 @@ export function createReviewPublishReceipts(deps: ReviewPublishDeps) {
     if (taskQuestionKey && (draftMessageId || parseQuestionKey(taskQuestionKey)?.kind !== 'task')) {
       return { error: 'This card points to an invalid review. Open the latest card.', status: 409 };
     }
-    const candidates = taskQuestionKey || linked ? (await deps.taskQuestions(scope.managerId)).filter((item) =>
+    // A `[[task:…]]` chip is a reference: only `about` or the draft's report tie a card to a task's question.
+    if (taskQuestionKey && !ask.preview?.report && !ask.about?.some((ref) => 'task' in ref)) {
+      return { error: 'This card does not name its review task, so it cannot answer that task’s question. Open the review from its task.', status: 409 };
+    }
+    const candidates = taskQuestionKey || linked ?(await deps.taskQuestions(scope.managerId)).filter((item) =>
       !item.closed && taskRefMatches(ask, item) && (!taskQuestionKey || item.key === taskQuestionKey),
     ) : [];
     const linkedCandidates = linked ? (await Promise.all(candidates.map(async (item) =>
@@ -415,13 +426,13 @@ export function createReviewPublishReceipts(deps: ReviewPublishDeps) {
     if (JSON.stringify(latest.ask) !== JSON.stringify(source.ask)) return QUESTION_CLOSED;
     if (recovered && JSON.stringify(latest) !== JSON.stringify(source)) return QUESTION_CLOSED;
 
-    const subjects = (candidate?.questions ?? ask.questions).map((question) => question.question).join('\n');
-    const savedUrls = [review.prUrl, candidate?.preview?.prUrl].filter((url): url is string => url !== undefined);
-    const targets = (savedUrls.length ? savedUrls : parsePrUrls(subjects).map(({ url }) => url)).map(githubReviewPrRef);
-    const pr = targets[0];
-    const aboutPr = [...(candidate?.about ?? []), ...(ask.about ?? [])].find((ref) => 'pr' in ref);
-    const mentioned = subjects.match(/\[\[pr:[^\]\s]+\/(\d+)\]\]|\bPR\s+#?(\d+)\b/i);
-    const prNumber = pr?.number ?? aboutPr?.pr ?? (mentioned ? Number(mentioned[1] ?? mentioned[2]) : undefined);
+    // The target is the card's structured data; a `[[pr:…]]` in the question is only a reference.
+    const target = resolveReviewCardTarget({
+      aboutPrs: [...(candidate?.about ?? []), ...(ask.about ?? [])].flatMap((ref) => 'pr' in ref ? [ref.pr] : []),
+      prUrls: [review.prUrl, candidate?.preview?.prUrl].filter((url): url is string => url !== undefined),
+    });
+    const pr = 'error' in target ? undefined : target.pr;
+    const prNumber = 'error' in target ? undefined : target.number;
     const saved = {
       ...latest,
       ...(workspace && scope.goalId && !goalMessage ? { seq: deps.nextSeq({ ...scope, goalId: scope.goalId }) } : {}),
@@ -445,6 +456,7 @@ export function createReviewPublishReceipts(deps: ReviewPublishDeps) {
       if (workspace && !deps.publish) deps.closeWorkspace(scope);
       return receipt.taskQuestionKey ? settleLinkedAsk(scope, receipt) : { message };
     }
+    if ('error' in target) return { error: target.error, status: 409 };
 
     const threadPr = threads ? githubReviewPrRef(threads.prUrl) : undefined;
     if (threads) {
@@ -457,49 +469,39 @@ export function createReviewPublishReceipts(deps: ReviewPublishDeps) {
       }
     }
     const declaredNumber = prNumber ?? threadPr?.number;
-    if (targets.some((target) => !target || target.url.toLowerCase() !== pr?.url.toLowerCase())) {
-      return { error: 'This review card names conflicting or invalid GitHub pull request links.', status: 409 };
-    }
     const candidateRef = candidate?.source.kind === 'task' ? `${candidate.source.projectId}/${candidate.source.runId}` : undefined;
-    const refs = new Set([
+    // Like PR chips, a `[[task:…]]` in the question is a reference: only structured refs name the review.
+    // The drafts' report may be a dispatched child of the card's task: one dispatch tree is one review.
+    const structured = [
       review.report, candidateRef,
       ...(ask.about ?? []).flatMap((ref) => 'task' in ref ? [ref.task] : []),
-      ...[...subjects.matchAll(/\[\[task:([^/\]\s]+\/[^/\]\s]+)\]\]/g)].map((match) => match[1]),
-    ].filter((ref): ref is string => ref !== undefined));
-    if (refs.size > 1) {
+    ].filter((ref): ref is string => ref !== undefined);
+    const trees = new Set(await Promise.all(structured.map(async (ref) => (await deps.reviewTree?.(ref)) ?? ref)));
+    if (trees.size > 1) {
       return { error: 'This card names more than one review. Open the latest card.', status: 409 };
     }
-    const report = [...refs][0];
-    const declaredPrs = [...(candidate?.about ?? []), ...(ask.about ?? [])].flatMap((ref) => 'pr' in ref ? [ref.pr] : []);
-    const prMarkers = [...subjects.matchAll(/\[\[pr:([^/\]\s]+)\/(\d+)\]\]/g)];
-    const projectId = report?.split('/')[0];
-    if (declaredPrs.some((number) => number !== declaredNumber)
-      || prMarkers.some(([, project, number]) => Number(number) !== declaredNumber || (projectId && project !== projectId))) {
-      return { error: 'This card names more than one pull request.', status: 409 };
-    }
+    // The run that wrote the drafts is pinned; `pin` falls back to its tree root's PR pin when it has none.
+    const report = structured[0];
     const proposedUrl = pr?.url ?? threadPr?.url;
-    const hintedProjects = new Set(prMarkers.map(([, project]) => project!));
-    if (hintedProjects.size > 1) return { error: 'This card names more than one project. Open the latest card.', status: 409 };
-    // The task may provide evidence of the exact reviewed commit. When it no
-    // longer exists, an independent saved draft can still pin its own commit.
-    // A number in prose can check a recorded target but only a saved reference can select one.
-    const number = pr?.number ?? aboutPr?.pr ?? (prMarkers.length ? declaredNumber : threadPr?.number);
-    const hint = { number, url: proposedUrl, headSha: review.reviewHeadSha };
+    if (!report && declaredNumber === undefined && !proposedUrl) return NO_TARGET;
+    // Only structured data picks the project: the task report, else locate matches the prUrl or searches all.
+    const projectId = report?.split('/')[0];
+    // The review task may pin the exact reviewed commit. When it no longer
+    // exists, an independent saved draft can still pin its own commit.
+    const hint = { number: declaredNumber, url: proposedUrl, headSha: review.reviewHeadSha };
     const taskPin = report ? await deps.pin?.(scope, report, hint) : undefined;
     const fallback = !report || (taskPin && 'error' in taskPin && taskPin.missingTask && !taskQuestionKey && !linked && !threads && !authorize?.queued);
     const pinned = fallback && deps.locate
-      ? await deps.locate(scope, hint, projectId ?? [...hintedProjects][0])
+      ? await deps.locate(scope, hint, projectId)
       : taskPin;
-    if (deps.publish && !pinned && !report) {
-      return { error: 'This review card does not identify a GitHub pull request.', status: 409 };
-    }
+    if (deps.publish && !pinned && !report) return NO_TARGET;
     if (pinned && 'error' in pinned) return { error: pinned.error, status: 409 };
     if (pinned && review.reviewHeadSha && review.reviewHeadSha.toLowerCase() !== pinned.headSha.toLowerCase()) {
       return { error: REVIEW_HEAD_MOVED, status: 409 };
     }
     const boundPr = githubReviewPrRef(pinned?.prUrl);
     const receiptPr = boundPr?.number ?? declaredNumber;
-    if (!receiptPr) return { error: 'This review card does not identify a GitHub pull request.', status: 409 };
+    if (!receiptPr) return NO_TARGET;
     if ((declaredNumber !== undefined && declaredNumber !== receiptPr)
       || (proposedUrl && boundPr && boundPr.url.toLowerCase() !== githubReviewPrRef(proposedUrl)?.url.toLowerCase())) {
       return { error: 'The saved review and its task identify different pull requests.', status: 409 };

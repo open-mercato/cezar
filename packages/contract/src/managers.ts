@@ -714,6 +714,11 @@ export const managerAskSchema = z.object({
   preview: questionPreviewSchema.optional(),
   /** Read-time only, never stored: the reviewed PR was confirmed merged or closed (#2616). */
   prEnded: questionPrEndedSchema.optional(),
+  /**
+   * Read-time only, never stored: a card about one PR whose drafts lookup gave up (the number
+   * matches PRs in several repositories, or too many reviews) rather than finding none.
+   */
+  draftsLookup: z.literal('ambiguous').optional(),
 });
 export type ManagerAsk = z.infer<typeof managerAskSchema>;
 

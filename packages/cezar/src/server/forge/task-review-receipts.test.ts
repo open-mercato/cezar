@@ -104,6 +104,18 @@ describe('task review receipts', () => {
       .toEqual([['github.com', 'POST', `${endpoint}/reviews`, { commit_id: head, event: 'APPROVE' }]]);
   });
 
+  it('posts a dispatched review against its own PR, not its parent task’s different PR', async () => {
+    const parent = store.createRun({ id: 'parent-run', title: 'Fix fixture', workflow: 'quick-task', task: 'Fix it', steps: [] });
+    store.updateRun(parent.id, { referencedPullRequestUrl: 'https://github.com/fixture-owner/review-fixture/pull/7', prNumber: 7 });
+    const run = runWithAsk({ kind: 'review', prUrl, body: 'Exact synthetic summary.' });
+    store.updateRun(run.id, { dispatch: { rootRunId: parent.id, parentRunId: parent.id } } as never);
+    const preview = decorated({ kind: 'review', prUrl, body: 'Exact synthetic summary.' });
+    const answer = 'Publish: Post selected\nPost items: none · state: approve · body: skip';
+    const response = await postReceipt(run.id, { operation: 'submit', answer, preview });
+    expect(response.status).toBe(200);
+    expect(taskReviewReceiptResponseSchema.parse(await response.json()).publication.receipt).toMatchObject({ prNumber: 42, prUrl });
+  });
+
   it('keeps review decisions off the agent-invoking task routes', async () => {
     const run = runWithAsk({ kind: 'review', prUrl, body: 'Exact synthetic summary.' });
     const answer = 'Publish: Post selected\nPost items: none · state: approve · body: skip';
