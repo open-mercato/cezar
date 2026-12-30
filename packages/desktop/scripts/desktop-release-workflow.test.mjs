@@ -196,7 +196,7 @@ describe('desktop release workflow signing path', () => {
     expect(mint.uses).toBe(releasePin)
     expect(mint['continue-on-error']).toBe(true)
     expect(mint.with).toEqual({
-      'client-id': '${{ vars.RELEASE_APP_CLIENT_ID }}',
+      'client-id': '${{ steps.vault.outputs.RELEASE_APP_CLIENT_ID }}',
       'private-key': '${{ steps.vault.outputs.RELEASE_APP_PRIVATE_KEY }}',
       owner: 'open-mercato',
       repositories: 'homebrew-tap',
