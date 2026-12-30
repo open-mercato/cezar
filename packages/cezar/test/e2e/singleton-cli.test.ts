@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile as execFileCallback, spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, mkdir, realpath, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, realpath, rm } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -100,7 +100,10 @@ test('the packaged CLI reuses one cockpit, registers a second CWD, and recovers 
     assert.match(secondary.stdout, /cockpit already running/);
     assert.match(secondary.stdout, new RegExp(`127\\.0\\.0\\.1:${firstPort}/p/[^/]+/`));
 
-    const projectsResponse = await fetch(`${firstOrigin}/api/v1/projects`);
+    const localToken = (await readFile(join(home, 'local-api.token'), 'utf8')).trim();
+    const projectsResponse = await fetch(`${firstOrigin}/api/v1/projects`, {
+      headers: { 'x-cezar-local-api': localToken },
+    });
     assert.equal(projectsResponse.status, 200);
     const projects = await projectsResponse.json() as { projects: Array<{ root: string }> };
     const realRepoB = await realpath(repoB);

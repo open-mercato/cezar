@@ -1,6 +1,7 @@
 import { parseArgs } from 'node:util';
 import { readFile } from 'node:fs/promises';
 import { trackerContextSchema, trackerOperationInputSchema, trackerOperationResultSchema } from '@open-mercato/cezar-contract';
+import { LOCAL_API_HEADER, readLocalApiToken } from '../local-api-token.ts';
 
 const USAGE = 'cez tracker read | comment --id <UUID> --body-file <path> | transition --id <UUID> --transition <id> --expected-status <id>';
 const WRITE_HINT = 'A write may still have reached the tracker: retry with the SAME --id, never a new one.';
@@ -35,7 +36,12 @@ export async function runTrackerCommand(args: string[], env: NodeJS.ProcessEnv =
     }
     const scope = env.CEZ_PROJECT_ID ? `/p/${encodeURIComponent(env.CEZ_PROJECT_ID)}` : '';
     const url = `${base.origin}/api/v1${scope}/tracker/task`;
-    const headers = { Authorization: `Bearer ${env.CEZ_TRACKER_CAPABILITY}`, 'Content-Type': 'application/json' };
+    const localToken = readLocalApiToken(env);
+    const headers = {
+      Authorization: `Bearer ${env.CEZ_TRACKER_CAPABILITY}`,
+      'Content-Type': 'application/json',
+      ...(localToken ? { [LOCAL_API_HEADER]: localToken } : {}),
+    };
     let init: RequestInit = { headers, redirect: 'error', signal: AbortSignal.timeout(40_000) };
     if (write) {
       let values: Record<string, string | boolean | undefined>;

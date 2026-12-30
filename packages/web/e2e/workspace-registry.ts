@@ -122,7 +122,16 @@ export async function setup(): Promise<() => void> {
   let bootProject: string
   try {
     const { baseUrl } = readTestEnv()
-    const body = (await (await fetch(`${baseUrl}/api/v1/projects`)).json()) as { bootProject: string }
+    const token = (() => {
+      try {
+        return readFileSync(resolve(sharedHome, 'local-api.token'), 'utf8').trim()
+      } catch {
+        return ''
+      }
+    })()
+    const body = (await (await fetch(`${baseUrl}/api/v1/projects`, {
+      headers: token ? { 'x-cezar-local-api': token } : undefined,
+    })).json()) as { bootProject: string }
     bootProject = body.bootProject
   } catch {
     return () => {}

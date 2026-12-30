@@ -3,6 +3,7 @@ import { homedir, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterAll, afterEach, beforeEach } from 'vitest'
 import { settleRunStores, trackRunStores } from './src/test-utils/track-run-stores.ts'
+import { ensureLocalApiToken } from './src/server/local-api-token.ts'
 import { RUN_SCOPED_ENV } from './src/workflows/run-env-keys.ts'
 import { guardChildProcessKill } from './src/core/child-kill-guard.ts'
 
@@ -132,6 +133,29 @@ const pinSandboxHome = (): void => {
 
 pinSandboxHome()
 beforeEach(pinSandboxHome)
+
+// Listening-server suites call the cockpit with fetch. Attach the local API
+// credential the same way the CLI does, unless a case is asserting the guard.
+const originalFetch = globalThis.fetch;
+globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+  const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+  let loopbackApi = false;
+  try {
+    const parsed = new URL(url, 'http://127.0.0.1');
+    loopbackApi = ['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname)
+      && parsed.pathname.startsWith('/api/')
+      && parsed.pathname !== '/api/v1/health';
+  } catch {
+    loopbackApi = false;
+  }
+  if (!loopbackApi || process.env.CEZ_REMOTE === '1') return originalFetch(input, init);
+  const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+  if (headers.get('x-cezar-local-api-omit') === '1' || headers.has('x-cezar-local-api')) {
+    return originalFetch(input, init);
+  }
+  headers.set('x-cezar-local-api', ensureLocalApiToken());
+  return originalFetch(input, { ...init, headers });
+}) as typeof fetch;
 
 // Gemini CLI has no `auth status`: cezar reads its credentials from the environment and from
 // `<GEMINI_CLI_HOME or ~>/.gemini/.env` (`src/core/gemini-credentials.ts`). Pin that home to the

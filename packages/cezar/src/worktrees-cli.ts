@@ -26,6 +26,7 @@ import {
   type WorktreesResponse,
 } from '@open-mercato/cezar-contract';
 import { resolveWorktreeIdleDays, resolveWorktreeRetention } from './config.ts';
+import { withLocalApiToken } from './server/local-api-token.ts';
 import { folderSizeBytes, pruneOrphans, WORKTREES_DIR } from './git-worktree.ts';
 import { dirSizeForBackground, knownDirSize } from './disk-space.ts';
 import { deleteExpiredArchivedTasks } from './runs/archived-cleanup.ts';
@@ -104,6 +105,7 @@ interface Backend {
 }
 
 export async function runWorktreesCommand(args: string[], io: WorktreesCliIo): Promise<number> {
+  io = { ...io, fetch: withLocalApiToken(io.fetch) };
   const [command, ...rest] = args;
   if (!command || command === 'help' || command === '--help' || command === '-h') {
     io.log(USAGE);

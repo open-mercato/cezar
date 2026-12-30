@@ -19,6 +19,7 @@ import { describeBranch, goalBranches } from './goal-branches.ts';
 import { MANAGER_COMMANDS, MANAGER_GOAL_SUBCOMMANDS, MANAGER_JOB_SUBCOMMANDS, MANAGER_MEMORY_SUBCOMMANDS, MANAGER_TASK_SUBCOMMANDS, MANAGER_WATCH_SUBCOMMANDS } from './cli-vocabulary.ts';
 import { recentTasks } from './snapshot.ts';
 import { sameModel } from '../runs/reported-model.ts';
+import { withLocalApiToken } from '../server/local-api-token.ts';
 
 export interface ManagerCliEnv {
   CEZ_API_URL?: string;
@@ -696,6 +697,7 @@ export async function runManagerCommand(
   env: ManagerCliEnv = process.env,
   io: ManagerCliIo = { fetch, log: console.log, error: console.error },
 ): Promise<number> {
+  io = { ...io, fetch: withLocalApiToken(io.fetch) };
   const [command, ...rest] = args;
   if (!command || command === 'help' || command === '--help' || command === '-h') {
     const [topic, ...more] = rest;

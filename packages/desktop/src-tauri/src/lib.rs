@@ -1226,7 +1226,7 @@ fn supervise(app: AppHandle, shell: Arc<Shell>) {
         };
         let pid = child.id();
 
-        let url = format!("http://127.0.0.1:{port}");
+        let url = local_cockpit_url(port);
         if let Some(version) = wait_for_health(port, &mut child, HEALTH_TIMEOUT) {
             *shell.review_session.lock().unwrap() = review_session.filter(|session| session.verified_listener() && session.grant(&app).is_ok());
             *shell.running_version.lock().unwrap() = Some(version);
@@ -2446,6 +2446,23 @@ fn cezar_home() -> PathBuf {
     std::env::var_os("CEZ_HOME").filter(|value| !value.is_empty()).map(PathBuf::from).unwrap_or_else(|| home_dir().join(".cezar"))
 }
 
+/// Loopback URL the desktop webview opens. The local API credential is owner-only
+/// on disk; appending it lets the server set the HttpOnly cookie and redirect.
+fn local_cockpit_url(port: u16) -> String {
+    let base = format!("http://127.0.0.1:{port}");
+    match std::fs::read_to_string(cezar_home().join("local-api.token")) {
+        Ok(token) => {
+            let token = token.trim();
+            if token.is_empty() {
+                base
+            } else {
+                format!("{base}/?cez_local={token}")
+            }
+        }
+        Err(_) => base,
+    }
+}
+
 /// `CEZ_DESKTOP_ENTRY` (a checkout's `packages/cezar/dist/index.js` while developing), else the
 /// managed layout's `current` entry.
 fn resolve_entry() -> Option<PathBuf> {
@@ -2774,7 +2791,8 @@ fn attach_to_running(window: &WebviewWindow, shell: &Shell, log: &Mutex<VecDeque
                 return false;
             }
             shell.port.store(port, Ordering::SeqCst);
-            let _ = window.navigate(url);
+            let target = url::Url::parse(&local_cockpit_url(port)).unwrap_or(url);
+            let _ = window.navigate(target);
             return true;
         }
         std::thread::sleep(Duration::from_millis(50));

@@ -21,6 +21,7 @@ import { trackerAutomationOptionsSchema, MAX_AUTOMATION_SCHEDULES, isValidTimeZo
 import { missingCockpitMessage } from '../cockpit-address.ts';
 import { RUNNER_IDS } from '../core/agent-runner.ts';
 import { AUTOMATION_SCHEMA_REFERENCE } from './prompts.ts';
+import { withLocalApiToken } from '../server/local-api-token.ts';
 
 /** Scripts a create or update left in the project: the command still runs them from there. */
 function notMovedLines(scripts: AutomationWriteResponse['scriptsNotMoved']): string[] {
@@ -425,6 +426,7 @@ export async function runAutomationCommand(
    *  creates reports to it (`reportTo`, its own id). */
   options: { neverEnable?: boolean; reportTo?: string } = {},
 ): Promise<number> {
+  io = { ...io, fetch: withLocalApiToken(io.fetch) };
   const [command, ...rest] = args;
   if (!command || command === 'help' || command === '--help') {
     io.log(USAGE);

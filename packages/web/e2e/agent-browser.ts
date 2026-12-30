@@ -101,10 +101,40 @@ export async function stopFixtureServer(child: ChildProcess | undefined, root: s
  * since closed surfaces as `ECONNRESET` — a dead connection, never a dead server (the process is
  * still answering the browser at that moment). One retry opens a fresh one.
  */
+function localApiHomeFor(url: string): string | undefined {
+  try {
+    const host = new URL(url).hostname
+    if (!['localhost', '127.0.0.1', '[::1]'].includes(host)) return undefined
+  } catch {
+    return undefined
+  }
+  return process.env.CEZ_HOME
+}
+
+function localApiToken(url: string): string | undefined {
+  const home = localApiHomeFor(url)
+  if (!home) return undefined
+  try {
+    return readFileSync(resolve(home, 'local-api.token'), 'utf8').trim() || undefined
+  } catch {
+    return undefined
+  }
+}
+
+function bootstrapLocalApi(url: string): string {
+  const token = localApiToken(url)
+  if (!token) return url
+  const parsed = new URL(url)
+  parsed.searchParams.set('cez_local', token)
+  return parsed.toString()
+}
+
 export async function getJson<T>(url: string): Promise<T> {
   for (let attempt = 0; ; attempt += 1) {
     try {
-      return (await (await fetch(url)).json()) as T
+      const token = localApiToken(url)
+      const headers = token ? { 'x-cezar-local-api': token } : undefined
+      return (await (await fetch(url, { headers })).json()) as T
     } catch (error) {
       if (attempt >= 2) throw error
       await new Promise((r) => setTimeout(r, 250))
@@ -120,7 +150,10 @@ export async function getJson<T>(url: string): Promise<T> {
  * the slug is allocated by the registry (lowercased, deduplicated), so only the server knows it.
  */
 export async function bootProjectId(baseUrl: string): Promise<string> {
-  const { bootProject } = (await (await fetch(`${baseUrl}/api/v1/projects`)).json()) as {
+  const token = localApiToken(baseUrl)
+  const { bootProject } = (await (await fetch(`${baseUrl}/api/v1/projects`, {
+    headers: token ? { 'x-cezar-local-api': token } : undefined,
+  })).json()) as {
     bootProject: string
   }
   if (!bootProject) throw new Error(`cezar e2e: ${baseUrl}/api/v1/projects named no boot project`)
@@ -164,7 +197,7 @@ export class AgentBrowser {
 
   /** operation: open */
   goto(url: string): void {
-    this.run(['open', url])
+    this.run(['open', bootstrapLocalApi(url)])
   }
 
   /** operation: reload — a genuine document reload, unlike `goto` to the same URL (which,

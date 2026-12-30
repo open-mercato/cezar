@@ -1,4 +1,5 @@
 import { parseArgs } from 'node:util';
+import { withLocalApiToken } from '../server/local-api-token.ts';
 
 /**
  * `cez goal tasks <goalId> [--since <iso>] [--json]`
@@ -22,6 +23,7 @@ const defaultIo = (): GoalCliIo => ({
 });
 
 export async function runGoalCommand(argv: string[], io: GoalCliIo = defaultIo()): Promise<number> {
+  io = { ...io, fetch: withLocalApiToken(io.fetch) };
   const [sub, ...rest] = argv;
   if (!sub || sub === '-h' || sub === '--help') {
     io.log('usage: cez goal tasks <goalId> [--since <iso>] [--json]');

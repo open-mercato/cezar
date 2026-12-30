@@ -33,6 +33,35 @@ const forgeActionPath = /^\/api\/v1\/(?:workspace\/managers\/[^/]+\/(?:(?:goals\
 const loopbackAddress = (address?: string | null) => address === '::1'
   || /^(?:::ffff:)?127\.\d+\.\d+\.\d+$/.test(address ?? '')
 
+function localApiBootstrap(): Plugin {
+  return {
+    name: 'cezar-local-api-bootstrap',
+    apply: 'serve',
+    configureServer({ middlewares }) {
+      middlewares.use((req, res, next) => {
+        const host = req.headers.host ?? ''
+        if (!/^(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/.test(host)) return next()
+        const url = new URL(req.url ?? '/', `http://${host}`)
+        const offered = url.searchParams.get('cez_local')
+        if (!offered) return next()
+        const home = process.env.CEZ_HOME || `${process.env.HOME ?? process.env.USERPROFILE ?? ''}/.cezar`
+        let token = ''
+        try {
+          token = readFileSync(`${home}/local-api.token`, 'utf8').trim()
+        } catch {
+          return next()
+        }
+        if (!token || offered !== token) return next()
+        url.searchParams.delete('cez_local')
+        res.statusCode = 302
+        res.setHeader('set-cookie', `cez_local_api=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000`)
+        res.setHeader('location', `${url.pathname}${url.search}${url.hash}`)
+        res.end()
+      })
+    },
+  }
+}
+
 function localReviewPreview(): Plugin {
   return {
     name: 'cezar-local-review-preview',
@@ -97,7 +126,7 @@ export default defineConfig({
   root: appDir,
   base: '/',
   // Tailwind v4 is CSS-first: the whole theme lives in src/styles/index.css, there is no tailwind.config.js.
-  plugins: [react(), tailwindcss(), buildIdentity(), localReviewPreview()],
+  plugins: [react(), tailwindcss(), buildIdentity(), localApiBootstrap(), localReviewPreview()],
   // `@/…` → packages/web/src — the alias shadcn/ui components import `cn` through. Mirrored in
   // tsconfig.json `paths`.
   //

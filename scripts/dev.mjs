@@ -73,7 +73,20 @@ while (Date.now() < deadline) {
   await new Promise((r) => setTimeout(r, 250));
 }
 
-const web = server.exitCode === null ? run('dev:web', ['--open']) : null;
+const web = server.exitCode === null ? run('dev:web', ['--no-open']) : null;
+if (web) {
+  const home = process.env.CEZ_HOME || `${process.env.HOME ?? process.env.USERPROFILE ?? ''}/.cezar`;
+  let token = '';
+  try {
+    token = (await import('node:fs')).readFileSync(`${home}/local-api.token`, 'utf8').trim();
+  } catch {
+    // The API writes the token at boot; without it the browser still opens.
+  }
+  const openUrl = token ? `http://localhost:5173/?cez_local=${token}` : 'http://localhost:5173/';
+  const opener = process.platform === 'win32' ? 'rundll32.exe' : process.platform === 'darwin' ? 'open' : 'xdg-open';
+  const openerArgs = process.platform === 'win32' ? ['url.dll,FileProtocolHandler', openUrl] : [openUrl];
+  spawn(opener, openerArgs, { stdio: 'ignore', detached: true }).unref();
+}
 
 // Either process dying takes the whole dev session down — a half-running
 // cockpit (UI without API, or API without UI) just looks broken.

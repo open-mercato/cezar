@@ -18,6 +18,7 @@ import { parseArgs } from 'node:util';
 import { z } from 'zod';
 import { runRecordSchema, runStatusSchema, type RunStatus } from '@open-mercato/cezar-contract';
 import { missingCockpitMessage } from '../cockpit-address.ts';
+import { withLocalApiToken } from '../server/local-api-token.ts';
 
 export interface RunsCliEnv {
   CEZ_API_URL?: string;
@@ -111,6 +112,7 @@ export async function runRunsCommand(
   env: RunsCliEnv = process.env,
   io: RunsCliIo = { fetch, log: console.log, error: console.error },
 ): Promise<number> {
+  io = { ...io, fetch: withLocalApiToken(io.fetch) };
   const [command, ...rest] = args;
   if (!command || command === 'help' || command === '--help') {
     io.log(USAGE);

@@ -572,6 +572,18 @@ import { onPrClosed, reportPrClosed, reportPrObservation } from './forge/pr-clos
 import { stampEndedPr } from './pr-ended-runs.ts';
 import { GH_CHECKS_MAX, GH_SEARCH_MAX } from './github.ts';
 import { ensureLaunchKey } from './launch-key.ts';
+import {
+  LOCAL_API_HEADER,
+  LOCAL_API_QUERY,
+  cookieValue,
+  ensureLocalApiToken,
+  localApiCookieHeader,
+  localApiTokenMatches,
+  readLocalApiToken,
+  requestLocalApiCredential,
+  LOCAL_API_COOKIE,
+  attachVitestLocalApiCredential,
+} from './local-api-token.ts';
 import { openInTerminal } from './open-in-terminal.ts';
 import { AGENT_SETUP_OWNER, agentSetupRoutes, withoutHostPaths } from './agent-setup-routes.ts';
 import { countActiveRuns } from './agent-active-runs.ts';
@@ -2296,6 +2308,34 @@ export function createAppParts(deps: ServerDeps) {
       }
     }
     return next();
+  });
+
+  // ---- local API credential ------------------------------------------------
+  // Loopback is shared by every OS account on the machine. The origin guard
+  // stops browsers on other sites; it does not stop another local user. Local
+  // mode therefore requires a credential stored in this account's cezar home.
+  // Health stays open for discovery. Hosted mode keeps the reverse-proxy
+  // perimeter. A paired phone is already authenticated by the relay scope.
+  const localApiToken = () => readLocalApiToken() ?? ensureLocalApiToken();
+  if (!isHostedMode()) ensureLocalApiToken();
+
+  app.use('*', async (c, next) => {
+    if (isHostedMode() || c.req.method !== 'GET' || c.req.path.startsWith('/api/')) return next();
+    const offered = c.req.query(LOCAL_API_QUERY);
+    if (!offered || !localApiTokenMatches(offered, localApiToken())) return next();
+    const url = new URL(c.req.url, 'http://127.0.0.1');
+    url.searchParams.delete(LOCAL_API_QUERY);
+    c.header('set-cookie', localApiCookieHeader(localApiToken()));
+    return c.redirect(`${url.pathname}${url.search}${url.hash}`, 302);
+  });
+
+  app.use('/api/*', async (c, next) => {
+    if (c.req.path === `${V1_PREFIX}/health`) return next();
+    if (isHostedMode() || inRelayScope()) return next();
+    if (localApiTokenMatches(requestLocalApiCredential({ header: (name) => c.req.header(name) }), localApiToken())) {
+      return next();
+    }
+    return c.json({ error: 'unauthorized: local API credential required' }, 401);
   });
 
   // The mirrored project-route table (spec "API Contracts → Project-scoped").
@@ -12920,6 +12960,7 @@ export function createApp(deps: ServerDeps): ServerApp {
     .route(V1_PREFIX, scriptsV1)
     .route(V1_PREFIX, workspaceV1);
   finish(routed);
+  attachVitestLocalApiCredential(routed);
   return routed as unknown as ServerApp;
 }
 
@@ -13258,6 +13299,11 @@ export function verifyWsUpgrade(req: IncomingMessage, bindHost?: string): WsUpgr
   const hostName = hostnameOfHost(host);
   const hosted = !resolveCapabilities(process.env, bindHost).localHandoff;
   if (!hosted && !isLoopbackHostHeader(hostName)) return false;
+  if (!hosted) {
+    const credential = (typeof req.headers[LOCAL_API_HEADER] === 'string' ? req.headers[LOCAL_API_HEADER] : undefined)
+      ?? cookieValue(typeof req.headers.cookie === 'string' ? req.headers.cookie : undefined, LOCAL_API_COOKIE);
+    if (!localApiTokenMatches(credential, readLocalApiToken() ?? ensureLocalApiToken())) return false;
+  }
   const origin = req.headers.origin;
   if (origin === undefined) return { trusted: true }; // non-browser client — no Origin to spoof
   // Scheme-checked, like the HTTP guard's comparison: `authorityOfOrigin` is

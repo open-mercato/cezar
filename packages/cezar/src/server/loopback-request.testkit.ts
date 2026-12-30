@@ -1,4 +1,5 @@
 import type { Hono } from 'hono';
+import { LOCAL_API_HEADER, ensureLocalApiToken } from './local-api-token.ts';
 
 /**
  * `app.request()` with the `Host` header that every real client sends.
@@ -16,5 +17,8 @@ import type { Hono } from 'hono';
 export async function apiRequest(app: Hono, input: string, init?: RequestInit): Promise<Response> {
   const headers = new Headers(init?.headers);
   if (!headers.has('host')) headers.set('host', '127.0.0.1:4321');
+  if (!headers.has(LOCAL_API_HEADER) && process.env.CEZ_REMOTE !== '1') {
+    headers.set(LOCAL_API_HEADER, ensureLocalApiToken());
+  }
   return app.request(input, { ...init, headers });
 }
