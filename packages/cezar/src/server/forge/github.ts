@@ -1786,6 +1786,7 @@ const ghRefStatusPrSchema = z
     state: z.string(),
     title: z.string().nullish(),
     url: z.string().nullish(),
+    headRefOid: ghPrHeadSchema.shape.headRefOid.nullish().catch(undefined),
     /** When it merged or closed: Needs you settles an item only for a PR that ended after it began. */
     mergedAt: z.string().nullish(),
     closedAt: z.string().nullish(),
@@ -1912,7 +1913,7 @@ function refStatusQuery(numbers: number[]): string {
   const aliases = numbers
     .map(
       (n, i) =>
-        `    r${i}: issueOrPullRequest(number: ${n}) { __typename ... on PullRequest { title url state mergedAt closedAt isDraft reviewDecision mergeable mergeStateStatus commits(last: 1) { nodes { commit { committedDate parents(first: 1) { totalCount nodes { committedDate } } statusCheckRollup { state } } } } reviews(last: 1, states: CHANGES_REQUESTED) { nodes { submittedAt } } reviewRequests(first: 20) { totalCount nodes { requestedReviewer { __typename ... on User { login } ... on Bot { login } ... on Team { slug } } } } duplicates: timelineItems(last: 1, itemTypes: [MARKED_AS_DUPLICATE_EVENT, UNMARKED_AS_DUPLICATE_EVENT]) { nodes { __typename ... on MarkedAsDuplicateEvent { duplicate { ... on PullRequest { url } } canonical { ... on PullRequest { url } } } } } timelineItems(last: 20, itemTypes: [REVIEW_REQUESTED_EVENT]) { nodes { ... on ReviewRequestedEvent { createdAt requestedReviewer { __typename ... on User { login } ... on Bot { login } ... on Team { slug } } } } } } ... on Issue { state stateReason } }`,
+        `    r${i}: issueOrPullRequest(number: ${n}) { __typename ... on PullRequest { title url state headRefOid mergedAt closedAt isDraft reviewDecision mergeable mergeStateStatus commits(last: 1) { nodes { commit { committedDate parents(first: 1) { totalCount nodes { committedDate } } statusCheckRollup { state } } } } reviews(last: 1, states: CHANGES_REQUESTED) { nodes { submittedAt } } reviewRequests(first: 20) { totalCount nodes { requestedReviewer { __typename ... on User { login } ... on Bot { login } ... on Team { slug } } } } duplicates: timelineItems(last: 1, itemTypes: [MARKED_AS_DUPLICATE_EVENT, UNMARKED_AS_DUPLICATE_EVENT]) { nodes { __typename ... on MarkedAsDuplicateEvent { duplicate { ... on PullRequest { url } } canonical { ... on PullRequest { url } } } } } timelineItems(last: 20, itemTypes: [REVIEW_REQUESTED_EVENT]) { nodes { ... on ReviewRequestedEvent { createdAt requestedReviewer { __typename ... on User { login } ... on Bot { login } ... on Team { slug } } } } } } ... on Issue { state stateReason } }`,
     )
     .join('\n');
   return `query ($owner: String!, $name: String!) {\n  repository(owner: $owner, name: $name) {\n    viewerPermission\n${aliases}\n  }\n}`;
@@ -2096,6 +2097,7 @@ export function deriveIssueReferenceStatus(issue: {
 export interface ResolvedReference {
   kind: 'pr' | 'issue';
   status: ReferenceStatus;
+  headSha?: string;
   title?: string;
   url?: string;
   /** Where this pull request stands on the OTHER axis, or absent when the question does not
@@ -2187,6 +2189,7 @@ export async function fetchRefStatuses(
             kind: 'pr',
             ...(pr.title ? { title: pr.title } : {}),
             ...(pr.url ? { url: pr.url } : {}),
+            ...(pr.headRefOid ? { headSha: pr.headRefOid.toLowerCase() } : {}),
             ...(pr.reviewDecision === 'APPROVED' ? { approved: true } : {}),
             ...(supersededBy ? { supersededBy } : {}),
             status: derivePrReferenceStatus({

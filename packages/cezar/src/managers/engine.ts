@@ -189,6 +189,7 @@ import { buildSnapshot, findRun, gateAttention, settledKey, openTaskAskId, prTie
 import { askWithTaskDrafts, isReviewQuestion, taskDraftReference, type DraftsSource } from '../runs/task-drafts.ts';
 import {
   ageLabel,
+  askDismissalNote,
   cardHeaders,
   closeMarkerMatches,
   isOlder,
@@ -2507,7 +2508,9 @@ export class ManagerEngine {
     };
     const startedAt = this.now();
     turn.ledgerMessageId = base.id;
-    const chain = await this.driveChain(id, manager, plan, prompt, turn, (progress) => {
+    const dismissed = goalId ? store.state(id).goalDismissals.filter((note) => note.goalId === goalId) : [];
+    const turnPrompt = dismissed.length ? `${prompt}\n\n${dismissed.map(({ text }) => text).join('\n')}` : prompt;
+    const chain = await this.driveChain(id, manager, plan, turnPrompt, turn, (progress) => {
       read = progress;
       if (!throttle) {
         throttle = setTimeout(flush, STREAM_THROTTLE_MS);
@@ -2601,7 +2604,8 @@ export class ManagerEngine {
         return 'limited';
       }
     } else {
-      this.closeMarked(id, judgement.closes, final.id, goalId);
+      this.settleAsks(id, final, judgement.closes, goalId);
+      for (const extra of extras) this.settleAsks(id, extra, [], goalId);
       // The limit is the manager's, not the thread's: hold follow-ups, watches and jobs until the reset.
       if (resetAt) {
         this.armResume(id, resetAt, base.id, undefined, goalId);
@@ -2614,6 +2618,13 @@ export class ManagerEngine {
     // `alert` gates on the Classic chat's read state; a goal thread's seq is its own counter.
     if (body && !goalId) this.alert(id, base, body, judgement.important ? 'message' : 'question');
     const heard = !result.error && !turn.stopped;
+    if (heard && dismissed.length) {
+      const delivered = new Set(dismissed.map((note) => note.messageId));
+      store.updateState(id, (state) => ({
+        ...state,
+        goalDismissals: state.goalDismissals.filter((note) => note.goalId !== goalId || !delivered.has(note.messageId)),
+      }));
+    }
     // A turn that got through proves the limit lifted (or the account changed).
     if (!goalId && heard && kind === 'chat') this.clearResume(id, false);
     return heard ? 'heard' : 'failed';
@@ -2853,18 +2864,25 @@ export class ManagerEngine {
     if (!('card' in found)) return found;
     const { message } = found.card;
     if (!openAsk(message)) return { ok: false, status: 409, error: 'question already closed' };
-    if (this.workChat.isAnswering(messageId)) return { ok: false, status: 409, error: 'question is being answered' };
-    const headers = cardHeaders(message.ask);
-    this.publishGoal(id, goalId, { ...message, askClosed: { reason: 'dismissed', at: this.iso(), detail: `You skipped «${headers}»`.slice(0, 300) } }, true);
-    if (!message.workRouting) this.addNote(id, `The user skipped your question «${headers}» in the goal «${found.card.goalTitle}». Don't wait for an answer; decide yourself, or ask again later only if it still blocks you.`.slice(0, 2_000));
-    return this.goalRefreshed(id, goalId, messageId);
+    if (this.workChat.isAnswering(messageId) || message.reviewPublishReceipt?.status === 'posting') return { ok: false, status: 409, error: 'question is being answered' };
+    const detail = `You skipped «${cardHeaders(message.ask)}»`.slice(0, 300);
+    return this.closeGoalAsk(id, goalId, messageId, { reason: 'dismissed', at: this.iso(), detail });
   }
 
   closeGoalAsk(id: string, goalId: string, messageId: string, closed: QuestionClosed): ManagerAskResult {
     const found = this.goalAskCard(id, goalId, messageId);
     if (!('card' in found)) return found;
-    if (!openAsk(found.card.message)) return { ok: true, card: found.card };
-    this.publishGoal(id, goalId, { ...found.card.message, askClosed: closed.detail === undefined ? closed : { ...closed, detail: closed.detail.slice(0, 300) } }, true);
+    const { message } = found.card;
+    if (!openAsk(message)) return { ok: true, card: found.card };
+    this.publishGoal(id, goalId, { ...message, askClosed: closed.detail === undefined ? closed : { ...closed, detail: closed.detail.slice(0, 300) } }, true);
+    if (closed.reason === 'dismissed' && !message.workRouting) {
+      const text = askDismissalNote(message.ask);
+      this.deps.store.updateState(id, (state) => ({
+        ...state,
+        notes: [...state.notes, `${text} Goal: «${found.card.goalTitle}».`].slice(-20),
+        goalDismissals: [...state.goalDismissals, { goalId, messageId, text }].slice(-20),
+      }));
+    }
     return this.goalRefreshed(id, goalId, messageId);
   }
 
@@ -2914,10 +2932,10 @@ export class ManagerEngine {
     if (!('card' in found)) return found;
     const { message } = found.card;
     if (!openAsk(message)) return { ok: false, status: 409, error: 'question already closed' };
-    if (this.workChat.isAnswering(messageId)) return { ok: false, status: 409, error: 'question is being answered' };
+    if (this.workChat.isAnswering(messageId) || message.reviewPublishReceipt?.status === 'posting') return { ok: false, status: 409, error: 'question is being answered' };
     const headers = cardHeaders(message.ask);
     this.closeCard(id, message, { reason: 'dismissed', at: this.iso(), detail: `You skipped «${headers}»`.slice(0, 300) });
-    if (!message.workRouting) this.addNote(id, `The user skipped your question «${headers}». Don't wait for an answer; decide yourself, or ask again later only if it still blocks you.`);
+    if (!message.workRouting) this.addNote(id, askDismissalNote(message.ask));
     return this.refreshed(id, messageId);
   }
 
@@ -2928,6 +2946,7 @@ export class ManagerEngine {
     const { message } = found.card;
     if (!openAsk(message)) return { ok: true, card: found.card };
     this.closeCard(id, message, closed);
+    if (closed.reason === 'dismissed' && !message.workRouting) this.addNote(id, askDismissalNote(message.ask));
     if (closed.reason === 'answered' && closed.answeredIn) {
       const where = closed.answeredIn.replace(/^task:/, '');
       this.addNote(id, `The user answered your question «${cardHeaders(message.ask)}» in the task ${closed.answeredIn.startsWith('task:') ? `[[task:${where}]]` : where}: ${closed.answer ?? ''}`.slice(0, 2_000));
@@ -2950,13 +2969,34 @@ export class ManagerEngine {
     if (written.kind === 'assistant') this.askChanged(id, written, true);
   }
 
+  private askMessages(id: string, goalId?: string): ManagerMessage[] {
+    return goalId ? this.deps.goalsStore?.allMessages(id, goalId) ?? [] : this.deps.store.messages(id);
+  }
+
+  private scopedOpenAsks(id: string): Array<{ message: AskMessage; goalId?: string }> {
+    const goals = (this.deps.goalsStore?.list(id) ?? []).filter((goal) => goal.status !== 'done');
+    return [
+      ...this.askMessages(id).filter(openAsk).map((message) => ({ message })),
+      ...goals.flatMap((goal) => (this.deps.goalsStore?.openAsks(id, goal.id) ?? []).map((message) => ({ message, goalId: goal.id }))),
+    ];
+  }
+
+  private closeScopedAsk(id: string, goalId: string | undefined, message: AskMessage, closed: QuestionClosed): void {
+    if (goalId) this.closeGoalAsk(id, goalId, message.id, closed);
+    else this.closeCard(id, message, closed);
+  }
+
   /** Suspected out of date: the card stays open and counted; the first reason stays. */
-  private flagAsk(id: string, message: AskMessage, stale: QuestionStale): void {
-    const current = this.deps.store.message(id, message.id);
+  private flagAsk(id: string, message: AskMessage, stale: QuestionStale, goalId?: string): void {
+    const current = goalId ? this.deps.goalsStore?.message(id, goalId, message.id) : this.deps.store.message(id, message.id);
     // The first flag stays, except that a partial re-ask names what changed more precisely than any other.
     if (!current || !openAsk(current) || (current.askStale && stale.why !== 'partly-reasked')) return;
-    const written = this.publish(id, { ...current, askStale: { ...stale, detail: stale.detail.slice(0, 300) } }, true);
-    if (written.kind === 'assistant') this.askChanged(id, written, false);
+    const updated = { ...current, askStale: { ...stale, detail: stale.detail.slice(0, 300) } };
+    if (goalId) this.publishGoal(id, goalId, updated, true);
+    else {
+      const written = this.publish(id, updated, true);
+      if (written.kind === 'assistant') this.askChanged(id, written, false);
+    }
   }
 
   /** A chat resuming a session that already saw these cards gets their ids; `drive` restores the list for a fresh one. */
@@ -3039,26 +3079,26 @@ export class ManagerEngine {
   }
 
   /** A turn's reply: its `CEZ:ASK-CLOSE` lines first, then a new card replaces the ones it re-asks. */
-  private settleAsks(id: string, written: ManagerMessage, closes: AskCloseMarker[]): void {
-    this.closeMarked(id, closes, written.id);
+  private settleAsks(id: string, written: ManagerMessage, closes: AskCloseMarker[], goalId?: string): void {
+    this.closeMarked(id, closes, written.id, goalId);
     if (written.kind !== 'assistant' || !written.ask) return;
     const ask = written.ask;
-    for (const older of this.deps.store.messages(id).filter(openAsk)) {
+    for (const older of this.askMessages(id, goalId).filter(openAsk)) {
       if (older.id === written.id || older.seq > written.seq) continue;
       if (replaces(ask, older.ask)) {
-        this.closeCard(id, older, { reason: 'replaced', at: this.iso(), replacedBy: written.id });
+        this.closeScopedAsk(id, goalId, older, { reason: 'replaced', at: this.iso(), replacedBy: written.id });
       } else if (questionCardPartlyReasked(ask, older.ask)) {
         // Partly re-asked: its other questions still need an answer, so it stays open, flagged.
         const headers = questionCardSharedHeaders(ask, older.ask).map((header) => `«${header}»`).join(', ');
-        this.flagAsk(id, older, { why: 'partly-reasked', detail: `a newer question asked ${headers} again`.slice(0, 300), since: this.iso() });
+        this.flagAsk(id, older, { why: 'partly-reasked', detail: `a newer question asked ${headers} again`.slice(0, 300), since: this.iso() }, goalId);
       }
     }
-    this.askChanged(id, written, false);
+    if (!goalId) this.askChanged(id, written, false);
   }
 
   private closeMarked(id: string, closes: AskCloseMarker[], except?: string, goalId?: string): void {
     for (const marker of closes) {
-      const messages = goalId ? this.deps.goalsStore?.allMessages(id, goalId) ?? [] : this.deps.store.messages(id);
+      const messages = this.askMessages(id, goalId);
       const matches = messages.filter(openAsk)
         .filter((message) => message.id !== except && !message.workRouting && closeMarkerMatches(message.ask, marker.id));
       if (matches.length === 0) {
@@ -3067,8 +3107,7 @@ export class ManagerEngine {
       }
       for (const message of matches) {
         const closed: QuestionClosed = { reason: 'retracted', at: this.iso(), ...(marker.reason ? { detail: marker.reason.slice(0, 300) } : {}) };
-        if (goalId) this.publishGoal(id, goalId, { ...message, askClosed: closed }, true);
-        else this.closeCard(id, message, closed);
+        this.closeScopedAsk(id, goalId, message, closed);
       }
     }
   }
@@ -3103,8 +3142,8 @@ export class ManagerEngine {
     const key = `${projectId}/${runId}`;
     for (const manager of this.deps.store.list()) {
       if (!connectedTo(manager, projectId)) continue;
-      for (const message of this.deps.store.messages(manager.id).filter(openAsk)) {
-        if (prEnd && isReviewQuestion(message.ask)) continue;
+      for (const { message, goalId } of this.scopedOpenAsks(manager.id)) {
+        if (message.reviewPublishReceipt || (prEnd && isReviewQuestion(message.ask))) continue;
         if (replayed && endedAt !== undefined && msOf(endedAt) <= msOf(message.at)) continue;
         const named = namedWork(message);
         // The completed report is still the draft source. A relayed task question, a cancelled
@@ -3114,8 +3153,8 @@ export class ManagerEngine {
           && (message.ask.preview?.kind === 'review' && message.ask.preview.report === key
             || (run.workflow === 'review-pr' && named.aboutTasks.has(key) && taskDraftReference(message.ask) !== undefined));
         if (reportApproval) continue;
-        if (named.aboutTasks.has(key)) this.closeCard(manager.id, message, { reason: 'expired', at: this.iso(), detail: `Task ${end}` });
-        else if (named.mentionedTasks.has(key)) this.flagAsk(manager.id, message, { why: 'mentioned-work-ended', detail: `a task it mentions ${end}`, since: this.iso() });
+        if (named.aboutTasks.has(key)) this.closeScopedAsk(manager.id, goalId, message, { reason: 'expired', at: this.iso(), detail: `Task ${end}` });
+        else if (named.mentionedTasks.has(key)) this.flagAsk(manager.id, message, { why: 'mentioned-work-ended', detail: `a task it mentions ${end}`, since: this.iso() }, goalId);
       }
     }
   }
@@ -3126,7 +3165,7 @@ export class ManagerEngine {
     const named = new Set<string>();
     for (const manager of this.deps.store.list()) {
       if (!connectedTo(manager, projectId)) continue;
-      for (const message of this.deps.store.messages(manager.id).filter(openAsk)) {
+      for (const { message } of this.scopedOpenAsks(manager.id)) {
         const work = namedWork(message);
         for (const key of [...work.aboutTasks, ...work.mentionedTasks]) if (key.startsWith(`${projectId}/`)) named.add(key.slice(projectId.length + 1));
       }
@@ -3136,10 +3175,9 @@ export class ManagerEngine {
 
   /** `pullRequestClosed`'s half for cards: `about: [{pr}]` expires, a `[[pr:…]]` mention is flagged. */
   private async expireAsksForPr(root: string, number: number, state: 'merged' | 'closed', verify: boolean): Promise<void> {
-    const candidates = this.deps.store.list().flatMap((manager) => this.deps.store.messages(manager.id).filter(openAsk)
-      .filter((message) => !isReviewQuestion(message.ask))
-      .filter((message) => namesWork(message, { prs: [{ number }] }))
-      .map((message) => ({ manager, message })));
+    const candidates = this.deps.store.list().flatMap((manager) => this.scopedOpenAsks(manager.id)
+      .filter(({ message }) => !isReviewQuestion(message.ask) && namesWork(message, { prs: [{ number }] }))
+      .map((card) => ({ manager, ...card })));
     if (candidates.length === 0) return;
     const target = resolve(root);
     const all = await this.deps.projects();
@@ -3151,24 +3189,26 @@ export class ManagerEngine {
       if (!confirmed.has(projectId)) confirmed.set(projectId, (await this.prStateOf(projectId, number)) !== undefined);
       return confirmed.get(projectId)!;
     };
-    for (const { manager, message } of candidates) {
-      const reached = projects.filter((projectId) => connectedTo(manager, projectId));
+    for (const { manager, message, goalId } of candidates) {
+      const scope = goalId ? this.deps.goalsStore?.get(manager.id, goalId)?.projects ?? [] : [];
+      const inScope = (projectId: string) => connectedTo(manager, projectId) && (!scope.length || scope.includes(projectId));
+      const reached = projects.filter(inScope);
       if (reached.length === 0) continue;
       const named = namedWork(message);
       if (named.aboutPrs.has(number)) {
         // `{pr}` names no project: pin it from the card's own [[pr:…]] or its tasks, else a reach of one.
         const pinned = aboutPrProjects(message, number);
         if (!await someAsync(pinned.size > 0 ? reached.filter((projectId) => pinned.has(projectId)) : reached, closedIn)) continue;
-        if (pinned.size > 0 || all.filter((project) => connectedTo(manager, project.id)).length <= 1) {
-          this.closeCard(manager.id, message, { reason: 'expired', at: this.iso(), detail: `PR #${number} ${state}` });
+        if (pinned.size > 0 || all.filter((project) => inScope(project.id)).length <= 1) {
+          this.closeScopedAsk(manager.id, goalId, message, { reason: 'expired', at: this.iso(), detail: `PR #${number} ${state}` });
         } else {
-          this.flagAsk(manager.id, message, { why: 'mentioned-work-ended', detail: `a PR #${number} was ${state} in ${reached.join(', ')}`, since: this.iso() });
+          this.flagAsk(manager.id, message, { why: 'mentioned-work-ended', detail: `a PR #${number} was ${state} in ${reached.join(', ')}`, since: this.iso() }, goalId);
         }
         continue;
       }
       const mentioned = named.mentionedPrs.filter((ref) => ref.number === number && ref.projectId !== undefined && reached.includes(ref.projectId));
       if (mentioned.length > 0 && await someAsync(mentioned.map((ref) => ref.projectId!), closedIn)) {
-        this.flagAsk(manager.id, message, { why: 'mentioned-work-ended', detail: `PR #${number} it mentions was ${state}`, since: this.iso() });
+        this.flagAsk(manager.id, message, { why: 'mentioned-work-ended', detail: `PR #${number} it mentions was ${state}`, since: this.iso() }, goalId);
       }
     }
   }
@@ -3531,7 +3571,7 @@ export class ManagerEngine {
     const prefixes = new Set(this.deps.store.list().flatMap((manager) => [
       ...Object.keys(this.deps.store.state(manager.id).follows),
       // Cards naming a task: one that ended while cezar was down expires or is flagged now.
-      ...this.deps.store.messages(manager.id).filter(openAsk).flatMap((message) => { const work = namedWork(message); return [...work.aboutTasks, ...work.mentionedTasks]; }),
+      ...this.scopedOpenAsks(manager.id).flatMap(({ message }) => { const work = namedWork(message); return [...work.aboutTasks, ...work.mentionedTasks]; }),
     ].map((key) => key.split('/')[0])));
     if (prefixes.size === 0) return;
     for (const source of await this.deps.projects()) {

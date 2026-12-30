@@ -34,6 +34,7 @@ import { DraftsMissing, arrivedCard, draftingTask, draftsCandidates, knownDrafts
 import { continueExistingPrRun } from '../pr-task-reuse'
 import type { Decision } from './goal-reply'
 import { useNewViewPhone } from '../new-view-shell'
+import { DismissQuestionButton } from '@/routes/questions/dismiss-question-button'
 import { refreshPhoneQuestions } from '../phone-questions'
 import { QuestionNav, useQuestionKeys, useQuestionSwipe } from './question-nav'
 import { noteQuestionMove, noteQuestionStep, settleQuestionMove, useFoldAnimation, useFoldSwipe, useQuestionEnter, useQuestionFold } from './question-fold'
@@ -703,7 +704,7 @@ function FoldedBar({ decision, label, onUnfold }: { decision: Decision; label: s
  * question and the manager's reason, its choices, and your own words in its input. Nothing is
  * stacked on it; the stream keeps a quiet "Asked you" marker where it was asked.
  */
-export function GoalReplyLine({ decision, position, total, waiting, movable, tasks, ownerId, onDecide, onAnswerSplit, onAnswerAsk, onSkipAsk, onSend, onPrev, onNext, draftKey, completion }: {
+export function GoalReplyLine({ decision, position, total, waiting, movable, tasks, ownerId, onDecide, onAnswerSplit, onAnswerAsk, onSkipAsk, dismissKey, onSend, onPrev, onNext, draftKey, completion }: {
   decision: Decision
   position: number
   total: number
@@ -723,6 +724,7 @@ export function GoalReplyLine({ decision, position, total, waiting, movable, tas
   onAnswerAsk: (question: Assistant, text: string) => Promise<unknown>
   /** Not now (item-cfec0d): the card leaves the stack, kept skipped until reopened. Any card type. */
   onSkipAsk?: ((decision: Decision) => void | Promise<unknown>) | undefined
+  dismissKey?: string | undefined
   /** Free words for an approval: the goal's chat (a merge reply also sends it back). */
   onSend: (text: string) => Promise<unknown>
   draftKey?: string
@@ -866,6 +868,7 @@ export function GoalReplyLine({ decision, position, total, waiting, movable, tas
             <span>Stop proposing<span className="max-md:hidden"> merges…</span></span>
           </Link>
         ) : null}
+        {dismissKey && receipt?.status !== 'posting' ? <DismissQuestionButton questionKey={dismissKey} /> : null}
         <div ref={setStatusSlot} data-slot="goal-reply-status" className="w-full min-w-0 basis-full empty:hidden" />
       </div>
       {/* The card's one scroll owner; the publish footer scrolls with the drafts so it cannot cover a focused control. */}

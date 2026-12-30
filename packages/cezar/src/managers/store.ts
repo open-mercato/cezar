@@ -95,6 +95,8 @@ const stateSchema = z
     watchNoticeId: z.string().optional().catch(undefined),
     /** What the chat session has not heard yet (a decision, a question asked elsewhere). */
     notes: z.array(z.string()).catch([]),
+    /** Dismissals the owning goal thread has yet to hear. Workspace chat keeps its own copy. */
+    goalDismissals: z.array(z.object({ goalId: z.string(), messageId: z.string(), text: z.string() })).catch([]),
     /** Tasks this manager hears about, `<projectId>/<runId>` → since when (spec § Followed tasks). */
     follows: z.record(z.string(), z.object({
       at: z.string(),
