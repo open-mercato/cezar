@@ -43,7 +43,7 @@ jobs:
         continue-on-error: true
         uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
         with:
-          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          client-id: ${{ steps.vault.outputs.RELEASE_APP_CLIENT_ID }}
           private-key: ${{ steps.vault.outputs.RELEASE_APP_PRIVATE_KEY }}
           owner: open-mercato
           repositories: homebrew-tap
@@ -56,7 +56,7 @@ jobs:
         run: |
           echo "token=$MINTED" >> "$GITHUB_OUTPUT"
           if [ "$MINTED" != "true" ]; then
-            echo "::warning::Could not mint a token for open-mercato/homebrew-tap — check RELEASE_APP_PRIVATE_KEY in the 1Password Environment cezar-desktop-release and install the release app on open-mercato/homebrew-tap (Contents: read and write). The tap was NOT updated; brew users stay on the previous version until Casks/cezar.rb is bumped."
+            echo "::warning::Could not mint a token for open-mercato/homebrew-tap — check RELEASE_APP_CLIENT_ID and RELEASE_APP_PRIVATE_KEY in the 1Password Environment cezar-desktop-release and install the release app on open-mercato/homebrew-tap (Contents: read and write). The tap was NOT updated; brew users stay on the previous version until Casks/cezar.rb is bumped."
             echo "⚠️ Homebrew tap not updated: install the release app on open-mercato/homebrew-tap." >> "$GITHUB_STEP_SUMMARY"
           fi
 

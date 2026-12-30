@@ -17,8 +17,8 @@ rolling `desktop-latest` release, whose files change under a fixed `sha256`.
 1. Create the public repo `open-mercato/homebrew-tap` with default branch `main`.
 2. Push `Casks/cezar.rb` and `README.md` from this folder to its `main`, unchanged.
 3. Give the release GitHub App access to the tap. The app is the one `release.yml`,
-   `release-cut.yml` and `backport.yml` mint their token from (`vars.RELEASE_APP_CLIENT_ID`
-   and `RELEASE_APP_PRIVATE_KEY` from 1Password, `docs/desktop-release.md`): today that is **open-mercato-assistant**. An org owner
+   `release-cut.yml` and `backport.yml` mint their token from (`RELEASE_APP_CLIENT_ID`
+   and `RELEASE_APP_PRIVATE_KEY`, both from 1Password, `docs/desktop-release.md`): today that is **open-mercato-assistant**. An org owner
    opens Org settings → GitHub Apps → the release app → Configure → Repository access and adds
    `open-mercato/homebrew-tap`. The app already has **Contents: Read and write**, which releases
    and backports need, so no permission change is required.
