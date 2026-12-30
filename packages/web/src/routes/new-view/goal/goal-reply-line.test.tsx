@@ -24,6 +24,7 @@ const api = vi.hoisted(() => ({
 }))
 vi.mock('../pr-task-reuse', () => ({ continueExistingPrRun: api.continueRun }))
 vi.mock('@/components/ui/toaster', () => ({ toast: vi.fn() }))
+const { toast } = await import('@/components/ui/toaster')
 vi.mock('@/api/new-view-runs', async (load) => ({
   ...(await load<object>()),
   useRunReference: (projectId?: string, runId?: string) => ({
@@ -224,6 +225,52 @@ describe('drafts cezar already has', () => {
   })
 })
 
+<<<<<<< HEAD
+=======
+describe('a card that names its task only in the text', () => {
+  it('borrows no task’s drafts and frames the fallback around the PR, never as an issue', async () => {
+    const questions = [{ header: '466 POST', question: 'Post the drafts from [[task:p/r1]]?', options: [{ label: 'Post' }, { label: 'Don’t post' }] }]
+    const textOnly = { ...blind, id: 'm-text', ask: { about: [{ pr: 466 }], questions } } as Decision
+    api.open = [{
+      key: 'r:p:r1:q1', source: { kind: 'task', projectId: 'p', runId: 'r1', title: 'Review', status: 'waiting' },
+      askedAt: '2026-12-03T07:00:00.000Z', older: false, questions,
+      preview: { summary: 'Two findings', items: [{ body: 'First' }] },
+    }]
+    renderLine(textOnly)
+    expect(await screen.findByText('Drafts not attached.')).toBeTruthy()
+    expect(screen.queryByText('Two findings')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Ask for a review' })).toBeTruthy()
+    expect(screen.getByText(/No review drafts exist for pull request 466 yet/)).toBeTruthy()
+    expect(screen.queryByText(/#466/)).toBeNull()
+    expect(screen.getByText('PR review')).toBeTruthy()
+  })
+
+  it('asks for a review once and waits for it', async () => {
+    const questions = [{ header: '466 POST', question: 'Post the drafts from [[task:p/r1]]?', options: [{ label: 'Post' }, { label: 'Don’t post' }] }]
+    let finish: (() => void) | undefined
+    const { onSend } = renderLine({ ...blind, id: 'm-ask', ask: { about: [{ pr: 466 }], questions } } as Decision)
+    onSend.mockImplementation(() => new Promise<void>((resolve) => { finish = resolve }))
+    const button = await screen.findByRole('button', { name: 'Ask for a review' })
+    fireEvent.click(button)
+    fireEvent.click(button)
+    expect(onSend).toHaveBeenCalledOnce()
+    expect(await screen.findByText(/Waiting for drafts from the manager/)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Ask for a review' })).toBeNull()
+    finish?.()
+  })
+
+  it('gives the button back and shows the error when asking for a review fails', async () => {
+    const questions = [{ header: '466 POST', question: 'Post the drafts from [[task:p/r1]]?', options: [{ label: 'Post' }, { label: 'Don’t post' }] }]
+    const { onSend } = renderLine({ ...blind, id: 'm-fail', ask: { about: [{ pr: 466 }], questions } } as Decision)
+    onSend.mockImplementation(() => Promise.reject(new Error('The manager is offline.')))
+    fireEvent.click(await screen.findByRole('button', { name: 'Ask for a review' }))
+    await waitFor(() => expect(vi.mocked(toast)).toHaveBeenCalledWith('The manager is offline.', { tone: 'danger' }))
+    expect(await screen.findByRole('button', { name: 'Ask for a review' })).toBeTruthy()
+    expect(screen.queryByText(/Waiting for drafts from the manager/)).toBeNull()
+  })
+})
+
+>>>>>>> a1a5974 (fix(managers): pin child-run review drafts through their tree root and pick the newest drafts (#3070))
 describe('resending and displaying drafts', () => {
   const card = {
     id: 'publish-widget', seq: 1, at: '2025-01-01T10:00:00.000Z', kind: 'assistant', text: '', turn: 'chat', streaming: false, commands: [],

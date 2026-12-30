@@ -32,6 +32,26 @@ describe('a publishing card without its drafts', () => {
     expect(publishesBlind({ about: [{ task: 'p/r1', ask: 'post' }, { pr: 466 }], questions: [{ header: 'POST', question: 'Post the review?', options: [{ label: 'Post' }, { label: 'Don’t' }] }] })).toBe(true)
     expect(draftingTask(card)).toEqual({ projectId: 'acme-sec', runId: '9e94fc3e-b5fe-44cc-9fcd-af8461fe3aad' })
     expect(draftingTask({ ...card, about: [{ task: 'p/r1' }] })).toEqual({ projectId: 'p', runId: 'r1' })
+<<<<<<< HEAD
+=======
+    expect(draftingTask({ ...card, preview: { report: 'p/r2' } })).toEqual({ projectId: 'p', runId: 'r2' })
+  })
+
+  it('frames the fallback around the one PR the card is about, named once', () => {
+    const [framed] = prFramedQuestions(safeQuestions(card.questions), { about: [{ pr: 466 }] }, 'acme-sec')
+    expect(framed?.question).toBe('No review drafts exist for [[pr:acme-sec/466]] yet. What should happen with its review?')
+    expect(framed?.header).toBe('PR review')
+    // No project known: plain words, never a bare `#466`, which paints as an issue.
+    expect(prFramedQuestions(safeQuestions(card.questions), { about: [{ pr: 466 }], questions: [] }, undefined)[0]?.question)
+      .toBe('No review drafts exist for pull request 466 yet. What should happen with its review?')
+    expect(framed?.options.map((option) => option.label)).toEqual(["Don't post"])
+    expect(prFramedQuestions(card.questions, {}, 'acme-sec')).toEqual(card.questions)
+    // Two safe questions: only the first carries the PR sentence, so no question repeats.
+    const second = { header: 'Later', question: 'Remind me tomorrow?', options: [{ label: 'Not now' }] }
+    const both = prFramedQuestions([...safeQuestions(card.questions), second], { about: [{ pr: 466 }] }, 'acme-sec')
+    expect(new Set(both.map((question) => question.question)).size).toBe(2)
+    expect(both[1]).toEqual(second)
+>>>>>>> a1a5974 (fix(managers): pin child-run review drafts through their tree root and pick the newest drafts (#3070))
   })
 
   it('keeps only the picks that publish nothing answerable', () => {

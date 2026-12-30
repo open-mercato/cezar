@@ -186,7 +186,12 @@ import { cachedGoalPrContext, loadGoalPrContext } from './goal-prs.ts';
 import { effectiveMergeProposals, goalRunRefs, withLandedChecklist } from './routines.ts';
 import { claudeAutoMemory, memoryCompaction, memoryResponse, persistMemoryResult, readMemory, removeMemoryEntry, renderMemory, setMemoryEntry, writeMemory, type MemoryFile } from './memory.ts';
 import { buildSnapshot, findRun, gateAttention, settledKey, openTaskAskId, prTie, runPrNumber, taskDetailRows, taskEventOf, type ManagerGithubFacts, type ManagerProjectSource, type TaskEvent } from './snapshot.ts';
+<<<<<<< HEAD
 import { askWithTaskDrafts, isReviewQuestion, taskDraftReference, type DraftsSource } from '../runs/task-drafts.ts';
+=======
+import { isUnmarkedWait } from '../workflows/unmarked-turn.ts';
+import { askWithTaskDrafts, isReviewQuestion, prDraftReference, taskDraftReference, type DraftsSource } from '../runs/task-drafts.ts';
+>>>>>>> a1a5974 (fix(managers): pin child-run review drafts through their tree root and pick the newest drafts (#3070))
 import {
   ageLabel,
   cardHeaders,
@@ -2997,7 +3002,23 @@ export class ManagerEngine {
 
   private async relayedPreview(id: string, ask: ManagerAsk): Promise<ManagerAsk> {
     const manager = this.deps.store.get(id);
+<<<<<<< HEAD
     if (!manager || (!isReviewPreview(ask.preview) && !taskDraftReference(ask))) return ask;
+=======
+    if (!manager) return original;
+    const relaying = !original.assets && original.about?.some((ref) => 'task' in ref && ref.ask);
+    let ask = original;
+    if (relaying) {
+      try {
+        const sources = (await this.sources(manager)).filter((source) => source.available);
+        ask = withRelayedAssets(original, (projectId, runId) =>
+          sources.find((source) => source.id === projectId)?.runs().find((run) => run.id === runId)?.asks);
+      } catch {
+        ask = original;
+      }
+    }
+    if (!isReviewPreview(ask.preview) && !taskDraftReference(ask) && prDraftReference(ask) === undefined) return ask;
+>>>>>>> a1a5974 (fix(managers): pin child-run review drafts through their tree root and pick the newest drafts (#3070))
     try {
       return await askWithTaskDrafts(ask, draftsSources(await this.sources(manager)));
     } catch {
@@ -3013,7 +3034,7 @@ export class ManagerEngine {
       && message.askClosed?.reason === 'expired' && /^Task finished(?:, ready for review)?$/.test(message.askClosed.detail ?? '')
       && !message.ask.about?.some((ref) => 'task' in ref && ref.ask);
     const needsDrafts = (message: ManagerMessage): message is AskMessage =>
-      (openAsk(message) && !message.streaming && !message.reviewPublishReceipt && (taskDraftReference(message.ask) !== undefined
+      (openAsk(message) && !message.streaming && !message.reviewPublishReceipt && (taskDraftReference(message.ask) !== undefined || prDraftReference(message.ask) !== undefined
         || isReviewPreview(message.ask.preview))) || expiredReport(message);
     if (!manager || !messages.some(needsDrafts)) return [...messages];
     try {

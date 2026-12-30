@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { managerMessageSchema, reviewCardMatchesGoal, type ManagerMessage } from '@open-mercato/cezar-contract';
+import { managerMessageSchema, REVIEW_HEAD_MOVED, reviewCardMatchesGoal, type ManagerMessage } from '@open-mercato/cezar-contract';
 import { createReviewPublishReceipts, unconfirmedReviewReceiptIds, type ReviewPublishDeps } from './review-publish-receipts.ts';
 import { verifyPublishedReview } from '../server/forge/review-publish-result.ts';
 
@@ -104,6 +104,85 @@ describe('review publish receipt', () => {
     expect(deliver).toHaveBeenCalledWith(scope, posting, answer, expect.any(String));
   });
 
+<<<<<<< HEAD
+=======
+  it('posts to its own review when the question mentions another task, and refuses disagreeing structured refs', async () => {
+    const questions = [{ header: 'Publish', question: 'Post the review? It builds on [[task:gadget/other]].', options: [{ label: 'Post' }, { label: 'Discard' }] }];
+    const mentions = fixture();
+    const card = { ...asked, ask: { ...asked.ask!, questions } };
+    let disk: ManagerMessage = card;
+    mentions.deps.goalMessage = () => disk;
+    mentions.deps.persist = (_scope, message) => (disk = message);
+    const item = (await mentions.deps.taskQuestions(scope.managerId))[0]!;
+    mentions.deps.taskQuestions = async () => [{ ...item, questions }];
+    const service = createReviewPublishReceipts(mentions.deps);
+    expect(receiptFrom(await service.mutate(scope, { operation: 'submit', answer: approval })))
+      .toMatchObject({ status: 'posting', prNumber: 42, report: 'widget/run' });
+    expect(mentions.deliver).toHaveBeenCalledOnce();
+
+    // A structured `about` task that disagrees with the draft's report still refuses.
+    const conflict = fixture();
+    conflict.deps.goalMessage = () => ({ ...asked, ask: { ...asked.ask!, about: [{ pr: 42 }, { task: 'widget/other' }] } });
+    conflict.deps.taskQuestions = async () => [];
+    expect(await createReviewPublishReceipts(conflict.deps).mutate(scope, { operation: 'submit', answer: approval }))
+      .toMatchObject({ status: 409, error: 'This card names more than one review. Open the latest card.' });
+    expect(conflict.deliver).not.toHaveBeenCalled();
+  });
+
+  it('lets no [[task:…]] chip tie a card to a task question', async () => {
+    const { deps, deliver } = fixture();
+    const questions = [{ header: 'Publish', question: 'Post the review from [[task:widget/run]]?', options: [{ label: 'Post' }, { label: 'Discard' }] }];
+    const { report: _report, ...preview } = asked.ask!.preview!;
+    deps.goalMessage = () => ({ ...asked, ask: { questions, about: [{ pr: 42 }], preview } });
+    const item = (await deps.taskQuestions(scope.managerId))[0]!;
+    deps.taskQuestions = async () => [{ ...item, questions, preview }];
+    expect(await createReviewPublishReceipts(deps).mutate(scope, { operation: 'submit', answer: approval, taskQuestionKey: taskKey }))
+      .toMatchObject({ status: 409, error: expect.stringContaining('does not name its review task') });
+    expect(deliver).not.toHaveBeenCalled();
+  });
+
+  it('treats drafts from a dispatched child of the card’s review task as the same review', async () => {
+    const trees: Record<string, string> = { 'widget/child': 'widget/root', 'widget/root': 'widget/root', 'widget/other': 'widget/other' };
+    const reviewTree = async (ref: string) => trees[ref];
+    const preview = { ...asked.ask!.preview!, report: 'widget/child' };
+    const card = (task: string): ManagerMessage => ({ ...asked, ask: { ...asked.ask!, about: [{ pr: 42 }, { task }], preview } });
+    const child = fixture();
+    let disk = card('widget/root');
+    child.deps.goalMessage = () => disk;
+    child.deps.persist = (_scope, message) => (disk = message);
+    child.deps.taskQuestions = async () => [];
+    expect(receiptFrom(await createReviewPublishReceipts({ ...child.deps, reviewTree }).mutate(scope, { operation: 'submit', answer: approval })))
+      .toMatchObject({ status: 'posting', prNumber: 42, report: 'widget/child' });
+    expect(child.deliver).toHaveBeenCalledOnce();
+
+    // Two unrelated review trees still refuse.
+    const unrelated = fixture();
+    unrelated.deps.goalMessage = () => card('widget/other');
+    unrelated.deps.taskQuestions = async () => [];
+    expect(await createReviewPublishReceipts({ ...unrelated.deps, reviewTree }).mutate(scope, { operation: 'submit', answer: approval }))
+      .toMatchObject({ status: 409, error: 'This card names more than one review. Open the latest card.' });
+    expect(unrelated.deliver).not.toHaveBeenCalled();
+  });
+
+  it('pins drafts a dispatched child wrote, through its root’s PR pin, so a moved PR head is refused', async () => {
+    const reviewed = 'a'.repeat(40);
+    const moved = 'b'.repeat(40);
+    // Like the server's pin: the run's own PR pin, else its tree root's, else the drafted head.
+    const pins: Record<string, string | undefined> = { 'widget/root': moved, 'widget/child': undefined };
+    const pin = vi.fn<NonNullable<ReviewPublishDeps['pin']>>(async (_scope, report, hint) =>
+      ({ prUrl, headSha: pins[report] ?? (report === 'widget/child' ? pins['widget/root'] : undefined) ?? hint.headSha ?? moved, projectId: 'widget' }));
+    const reviewTree = async (ref: string) => (ref === 'widget/child' || ref === 'widget/root' ? 'widget/root' : undefined);
+    const { deps, deliver } = fixture();
+    const preview = { ...asked.ask!.preview!, report: 'widget/child', reviewHeadSha: reviewed };
+    deps.goalMessage = () => ({ ...asked, ask: { ...asked.ask!, about: [{ pr: 42 }, { task: 'widget/root' }], preview } });
+    deps.taskQuestions = async () => [];
+    expect(await createReviewPublishReceipts({ ...deps, pin, reviewTree }).mutate(scope, { operation: 'submit', answer: approval }))
+      .toMatchObject({ status: 409, error: REVIEW_HEAD_MOVED });
+    expect(pin).toHaveBeenCalledWith(scope, 'widget/child', expect.anything());
+    expect(deliver).not.toHaveBeenCalled();
+  });
+
+>>>>>>> a1a5974 (fix(managers): pin child-run review drafts through their tree root and pick the newest drafts (#3070))
   it('refuses a linked draft with the same comments but a different pull request', async () => {
     const { deps, service, deliver } = fixture();
     const [item] = await deps.taskQuestions(scope.managerId);
