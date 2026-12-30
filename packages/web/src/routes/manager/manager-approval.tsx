@@ -27,6 +27,12 @@ import { ManagerCard } from './manager-card'
 import { MarkerReference } from './manager-reference'
 import { taskPath } from './manager-session-card'
 
+/** The server's 403/409 on a decision: a refusal of this click (conflict, changed card, unreachable forge), never a cockpit failure. */
+const isDecisionRefusal = (error: unknown) => {
+  const status = (error as { status?: unknown } | null)?.status
+  return status === 403 || status === 409
+}
+
 export type DecideAction = (actionId: string, decision: 'approve' | 'reject' | 'dismiss', opts?: Omit<ManagerActionDecisionInput, 'decision'>) => Promise<unknown>
 
 export function mergeChoice(action: Extract<ManagerActionRequest, { type: 'merge-pr' }>, mergeMethod: GithubMergeMethod) {
@@ -559,7 +565,8 @@ export function ActionCard({ origin, message, onDecide }: { origin: ManagerOrigi
       const reason = error instanceof Error ? error.message : String(error)
       // "Already running": another tab started it, which is no refusal (#2763).
       if (!/already running/i.test(reason)) setRefusal(reason)
-      toast(reason, { tone: 'danger' })
+      // A conflict, a changed card or an unreachable forge is the answer to the click, shown on the card: not a crash.
+      toast(reason, { tone: 'danger', expected: isDecisionRefusal(error) })
     } finally {
       inFlight.current = false
       setDeciding(false)
