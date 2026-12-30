@@ -124,10 +124,26 @@ function open(routine: Routine, actions = mockActions(), onOpen = vi.fn(), selec
 describe('routine sheet: every chip of the sentence is editable', () => {
   afterEach(cleanup)
 
+<<<<<<< HEAD
   it('names the inline steps an automation runs instead of the quick-task fallback', () => {
     vi.mocked(projectWorkflows).mockClear()
     const { chip } = open(brief({ target: { kind: 'run-task', projectId: 'notes', workflow: 'quick-task', prompt: 'Summarise the notes.',
       steps: [{ id: 'sum', name: 'Summarise', skill: 'sample-summary' }, { id: 'test', check: true }] } }))
+=======
+  it('says a slot that came due is due now, and never prints a malformed next run', () => {
+    expect(open(brief({ nextRunAt: '2026-01-01T08:00:00.000Z' })).chip('routine-status').textContent).toBe('Next run: due now')
+    cleanup()
+    expect(open(brief({ nextRunAt: 'not-a-date' })).chip('routine-status').textContent).toBe('On')
+    expect(screen.queryByText(/Invalid Date/)).toBeNull()
+  })
+
+  it('edits the inline Prompt with several skills and keeps the edit on a failed save', async () => {
+    const definition = scriptDefinition({ run: 'echo sample' }, 'Summarise the notes.').automation
+    const steps = [{ id: 'sum', name: 'Summarise', skill: 'sample-summary' }, { id: 'test', command: 'npm test' }]
+    vi.mocked(readRoutineAutomation).mockResolvedValueOnce({ automation: { ...definition, task: { ...definition.task, steps } } })
+    const { chip, actions } = open(brief({ target: { kind: 'run-task', projectId: 'notes', workflow: 'quick-task', prompt: 'Summarise the notes.',
+      steps: [steps[0]!, { id: 'test', check: true }] } }), mockActions(), undefined, undefined, { canEditScripts: false })
+>>>>>>> d251c8f (fix(web): refresh a routine card once its scheduled slot comes due (#3097))
     expect(chip('routine-chip-workflow').textContent).toBe('run its 2 steps')
     expect(document.querySelector('[data-slot="routine-steps"]')?.textContent).toContain('1. Summarise · sample-summary2. test · check')
     expect(projectWorkflows).not.toHaveBeenCalled()

@@ -32,7 +32,15 @@ import { automationSettingsPath, newRoutinePath, routinePath, workflowPath, work
 import { PickSelect, RunStrip, cut } from './routines-page'
 import { RunNowButton } from './run-now-button'
 import { RoutinePrepareEditor, useRoutineRunLog, useRoutineScript, useRoutineScriptFiles } from './routine-script'
+<<<<<<< HEAD
 import { editableWhen, everyText, jobSchedule, projectWorkflows, routineKeys, type GoalLinkable, type Routine, type RoutineActions, type RoutineReport, type RoutineRun, type RoutineStep, type RunReference, type WorkspaceRoutines } from './routines-source'
+=======
+import { RoutineScriptCard } from './routine-scripts-ui'
+import { formatTokensK, RoutineCostSection } from './routine-cost'
+import { nextRunStatus } from './goal/goal-routine-model'
+import { RoutineSteps, stepSkills } from './routine-steps'
+import { editableWhen, everyText, jobSchedule, projectWorkflows, routineKeys, type GoalLinkable, type Routine, type RoutineActions, type RoutineReport, type RoutineRun, type RunReference, type WorkspaceRoutines } from './routines-source'
+>>>>>>> d251c8f (fix(web): refresh a routine card once its scheduled slot comes due (#3097))
 
 const NEW_RECURRING_GOAL = '__new_goal__'
 /** A routine that serves no goal reports to the workspace itself (`goalId: null`). */
@@ -201,7 +209,7 @@ function RoutineDetail({ workspace, data, routine, actions, attention, editActio
     ? automationSettingsPath(routine.source.projectId, routine.source.automationId)
     : workspaceChatPath(workspace.id)
   const status = routine.pending ? null : routine.on
-    ? routine.nextRunAt ? `Next run: ${new Date(routine.nextRunAt).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}` : routine.source.kind === 'job' ? `On · ${routine.when.toLowerCase()}` : 'On'
+    ? routine.nextRunAt ? nextRunStatus(routine.nextRunAt) : routine.source.kind === 'job' ? `On · ${routine.when.toLowerCase()}` : 'On'
     : 'Paused'
   const lastTask = routine.runs.find((run) => run.dest.to)?.dest.to
   return (
@@ -267,9 +275,15 @@ function RoutineDetail({ workspace, data, routine, actions, attention, editActio
               </label>
             ) : null}
           </p>
+<<<<<<< HEAD
         ) : <p className="text-meta text-muted-foreground">{status}</p>}
         {attention && attention.tone !== 'ask' ? (
           <div data-slot="routine-attention" className={cn('flex items-center gap-2.5 rounded-lg px-3 py-2 text-meta', attention.tone === 'bad' ? 'bg-danger-strong/12' : 'bg-pending/12')}>
+=======
+        ) : <p data-slot="routine-status" className="text-meta text-muted-foreground">{status}</p>}
+        {shownAttention && shownAttention.tone !== 'ask' ? (
+          <div data-slot="routine-attention" className={cn('flex items-center gap-2.5 rounded-lg px-3 py-2 text-meta', shownAttention.tone === 'bad' ? 'bg-danger-strong/12' : 'bg-pending/12')}>
+>>>>>>> d251c8f (fix(web): refresh a routine card once its scheduled slot comes due (#3097))
             <AlertTriangleIcon className="size-3.5 shrink-0" aria-hidden="true" />
             <span className="flex-1">{attention.text}</span>
             {attention.fix?.action === 'run-now' && canRun ? <Button size="sm" variant="ghost" disabled={actions.busy} onClick={() => void act(() => actions.runNow(routine), (result) => (result?.queued ? 'Queued: it runs when the manager’s current turn ends.' : 'Started a run.'))}>{attention.fix.label}</Button> : null}

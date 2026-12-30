@@ -1558,6 +1558,22 @@ describe('useGlobalEvents — reconcile doctrine', () => {
     })
   })
 
+  it('re-reads every routines read model on reconnect: a scheduled fire missed while away', async () => {
+    const workspace = goalQueryKeys.routines('ws-a')
+    const goal = goalQueryKeys.routines('ws-b', 'goal-1')
+    client.setQueryData(workspace, { routines: [] })
+    client.setQueryData(goal, { routines: [] })
+    const { source } = mount()
+    source.open()
+    source.drop()
+    source.open()
+
+    await waitFor(() => {
+      expect(client.getQueryState(workspace)?.isInvalidated).toBe(true)
+      expect(client.getQueryState(goal)?.isInvalidated).toBe(true)
+    })
+  })
+
   it('flushes the queued run batch before reconnect reconciliation', async () => {
     const initial = deferredResponse()
     const reconciled = deferredResponse()

@@ -3,7 +3,7 @@ import { act, cleanup, renderHook } from '@testing-library/react'
 import { createElement, type ReactNode } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { linkRoutineToGoal, unlinkRoutineFromGoal } from '@/api/goals'
+import { linkRoutineToGoal, ROUTINE_DUE_SETTLE_MS, unlinkRoutineFromGoal } from '@/api/goals'
 import { updateManager } from '@/api/managers'
 import { createQueryClient } from '@/api/query-client'
 import type { AutomationDefinition, ManagerJob, ManagerSummary, Routine as ReadModelRoutine } from '@open-mercato/cezar-api-client'
@@ -12,7 +12,8 @@ import { fromDefinition } from '@/routes/automations/editor-draft'
 
 import { subscribeKeptApart, writeKeptApart } from './routines-model'
 import { routinesNavLabel } from './routines-nav'
-import { applyChange, applyJobChange, editableWhen, routineFromReadModel, useRoutineActions } from './routines-source'
+import { scheduleLine } from './goal/goal-routine-model'
+import { applyChange, applyJobChange, editableWhen, routineFromReadModel, useRoutineActions, useWorkspaceRoutines } from './routines-source'
 
 vi.mock('@/api/managers', async (importOriginal) => ({ ...(await importOriginal<object>()), updateManager: vi.fn(async () => ({})) }))
 vi.mock('@/api/goals', async (importOriginal) => ({ ...(await importOriginal<object>()), unlinkRoutineFromGoal: vi.fn(async () => ({})), linkRoutineToGoal: vi.fn(async () => ({})) }))
@@ -391,5 +392,35 @@ describe('sheet edits on the Classic editor’s draft', () => {
     expect(twice.whenValue).toEqual({ k: 'schedule', schedules: [{ type: 'daily', hour: 7 }, { type: 'daily', hour: 19 }] })
     expect(editableWhen(twice)).toBe(true)
     expect(editableWhen(routineFromReadModel(jobRoutine(), workspace, names))).toBe(true)
+  })
+})
+
+describe('useWorkspaceRoutines repaint', () => {
+  afterEach(() => {
+    cleanup()
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+  })
+
+  it('an unchanged re-read still repaints a slot that came due as "due now"', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(Date.parse('2026-12-11T12:00:00.000Z'))
+    const body = JSON.stringify({ routines: [jobRoutine({ enabled: true, nextRunAt: '2026-12-11T12:00:05.000Z' })] })
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => String(input).includes('/routines')
+      ? new Response(body, { headers: { 'content-type': 'application/json' } })
+      : new Response('{}', { status: 404, headers: { 'content-type': 'application/json' } })))
+    const client = createQueryClient()
+    const wrapper = ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client }, children)
+    const hook = renderHook(() => {
+      const { routines } = useWorkspaceRoutines({ ...workspace, connectedProjectIds: [] } as ManagerSummary)
+      return routines[0] ? scheduleLine(routines[0], new Date()) : null
+    }, { wrapper })
+    await act(() => vi.advanceTimersByTimeAsync(0))
+    expect(hook.result.current).toMatch(/· next /)
+    // The re-read answers the same data: only dataUpdatedAt moves, and that must repaint.
+    await act(() => vi.advanceTimersByTimeAsync(5_000 + ROUTINE_DUE_SETTLE_MS + 100))
+    expect(hook.result.current).toMatch(/· due now$/)
+    hook.unmount()
+    client.clear()
   })
 })
