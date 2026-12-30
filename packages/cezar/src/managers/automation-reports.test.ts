@@ -124,4 +124,59 @@ describe('automation reports', () => {
     expect(runAsksForAction('Please confirm the new folder.')).toBe(true);
     expect(runAsksForAction(undefined)).toBe(false);
   });
+
+  it('condenses to valid markdown: closes a cut code span and never cuts a table', () => {
+    // The cut lands inside a code span: it is closed after the ellipsis, not left open.
+    const span = condenseRunText(`Notes are in \`/tmp/${'a'.repeat(200)}\` for later.`)!;
+    expect(span.endsWith('…`')).toBe(true);
+    expect(span.match(/`/g)).toHaveLength(2);
+    // A table past the line budget is left out whole; an ellipsis stands in and the text after it stays.
+    const lead = 'Two items need a look.';
+    const table = '| Item | Note |\n|---|---|\n| one | first |\n| two | second |';
+    expect(condenseRunText(`${lead}\nBoth are new.\n\n${table}\n\nDone.`)).toBe(`${lead}\nBoth are new.\n\n…\n\nDone.`);
+    // A table that fits stays whole, set apart by blank lines from the text around it.
+    const small = '| Item |\n|---|';
+    expect(condenseRunText(`${lead}\n${small}\nDone.`)).toBe(`${lead}\n\n${small}\n\nDone.`);
+    expect(condenseRunText(`${lead}\n${small}\nDone.\nMore.`)).toBe(`${lead}\n\n${small}\n\nDone.\n…`);
+    // Two tables stay two tables; the one that does not fit goes, and the ellipsis stays out of the first.
+    expect(condenseRunText(`${lead}\n${small}\n\n| a |\n|---|\n| b |`)).toBe(`${lead}\n\n${small}\n\n…`);
+  });
+
+  it('keeps what follows a table that opens the message and does not fit', () => {
+    // A left-out table and a cut tail each get their ellipsis; the text between them stays.
+    expect(condenseRunText('A.\nB.\nC.\n| a |\n|---|\n| b |\nD.\nE.')).toBe('A.\nB.\nC.\n\n…\n\nD.\n…');
+    const long = '| A |\n|---|\n| 1 |\n| 2 |\n| 3 |';
+    expect(condenseRunText(`${long}\n\nFiled two notes.\nSkipped one.`)).toBe('…\n\nFiled two notes.\nSkipped one.');
+    // A row over the line limit is never cut mid-row.
+    expect(condenseRunText(`| ${'x'.repeat(200)} |\n|---|\n\nAll done.`)).toBe('…\n\nAll done.');
+  });
+
+  it('pairs code spans the way markdown does', () => {
+    const pad = 'w'.repeat(150);
+    // An escaped backtick and a lone one open nothing: no closer is added.
+    expect(condenseRunText(`a \\\` b ${pad} tail of the line that is cut`)).toMatch(/[^`]…$/);
+    expect(condenseRunText(`it's 5\` off ${pad} tail of the line that is cut`)).toMatch(/[^`]…$/);
+    // A double-backtick span is closed with its own fence.
+    expect(condenseRunText(`see \`\`${pad}a\`b and more\`\` after`)).toMatch(/…``$/);
+    // A cut inside the opening run drops the span instead of leaving a stray backtick.
+    const opening = `${'w'.repeat(158)}\`\`code\`\` after`;
+    expect(condenseRunText(opening)).toBe(`${'w'.repeat(158)}…`);
+  });
+
+  it('needs matching header and delimiter cells for a table, and keeps a backslash a cut code span ends on', () => {
+    // Two header cells over a one-cell delimiter is not a GFM table: plain lines, nothing dropped.
+    expect(condenseRunText('Intro.\n| a | b |\n|---|\n| c |')).toBe('Intro.\n| a | b |\n|---|\n| c |');
+    // Inside a code span a backslash is literal, so the cut keeps it before the ellipsis.
+    const cut = condenseRunText(`see \`${'w'.repeat(153)}\\tail and more\` after`)!;
+    expect(cut.endsWith('\\…`')).toBe(true);
+  });
+
+  it('knows GFM tables without outer pipes and inside a blockquote', () => {
+    const bare = 'Item | Note\n--- | ---\none | first\ntwo | second';
+    expect(condenseRunText(`Intro.\n${bare}`)).toBe('Intro.\n\n…');
+    const quoted = '> | Item |\n> |---|';
+    expect(condenseRunText(`Intro.\n${quoted}\nAfter.`)).toBe(`Intro.\n\n${quoted}\n\nAfter.`);
+    // A `---` under a line is a heading underline, not a table.
+    expect(condenseRunText('Title | sub\n---\nBody.')).toBe('Title | sub\n---\nBody.');
+  });
 });

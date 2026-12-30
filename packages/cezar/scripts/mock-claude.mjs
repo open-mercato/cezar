@@ -82,9 +82,14 @@ function runningCost(obj) {
   return { ...obj, total_cost_usd: mockTotals.total };
 }
 
+// A routine's task names its manager too, but stays a task: a copy of `isRoutineTaskEnv`
+// (src/managers/routine-env.ts), which this script cannot import.
+const ROUTINE_TASK = Boolean(process.env.CEZ_TASK_ID) && process.env.CEZ_MANAGER_TURN === 'routine';
+const MANAGER_SESSION = Boolean(process.env.CEZ_MANAGER_ID) && !ROUTINE_TASK;
+
 function emit(obj) {
   obj = runningCost(obj);
-  if (obj?.type === 'result' && !obj.is_error && !obj.modelUsage && !process.env.CEZ_MANAGER_ID) {
+  if (obj?.type === 'result' && !obj.is_error && !obj.modelUsage && !MANAGER_SESSION) {
     const usage = obj.usage ?? {};
     obj = {
       ...obj,
@@ -139,7 +144,7 @@ if (resumedId && (missingSessions.includes('*') || missingSessions.includes(resu
 // CEZ_MOCK_CONNECTOR_STATUS=failed (or pending, needs-auth) models the reconnect churn.
 const MOCK_CONNECTOR_STATUS = process.env.CEZ_MOCK_CONNECTOR_STATUS || 'connected';
 const MOCK_CONNECTOR_TOOLS = ['mcp__claude_ai_Google_Calendar__list_events', 'mcp__claude_ai_Google_Calendar__create_event'];
-emit(process.env.CEZ_MANAGER_ID
+emit(MANAGER_SESSION
   ? {
       type: 'system',
       subtype: 'init',
