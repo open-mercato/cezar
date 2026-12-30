@@ -398,6 +398,23 @@ export class AutomationStore {
     for (const receipt of receipts) this.appendReceipt({ ...receipt, seenAt });
   }
 
+  /**
+   * A fan-out item whose task failed or was cancelled starts again under a NEW receipt id, so
+   * reconciliation never maps the new reservation back onto the old run (which carries the old id).
+   */
+  reserveRelaunch(prior: AutomationReceipt, revision: number): AutomationReceipt | undefined {
+    const latest = this.latestReceipts().get(prior.receiptKey);
+    if (!latest || latest.receiptId !== prior.receiptId || latest.status !== 'launched' || latest.runId !== prior.runId) return undefined;
+    const now = this.now().toISOString();
+    const reserved = automationReceiptSchema.parse({
+      receiptId: randomUUID(), receiptKey: latest.receiptKey, eventId: latest.eventId, automationId: latest.automationId, revision,
+      status: 'reserved', observedAt: now, updatedAt: now, relaunches: (latest.relaunches ?? 0) + 1,
+      ...(latest.occurrenceAt ? { occurrenceAt: latest.occurrenceAt } : {}), ...(latest.seenAt ? { seenAt: latest.seenAt } : {}),
+    });
+    this.appendReceipt(reserved);
+    return reserved;
+  }
+
   /** Called under both polling and mutation leases, after run reconciliation. */
   reserveRetry(receiptId: string): AutomationReceipt | undefined {
     const current = [...this.latestReceipts().values()].find(row => row.receiptId === receiptId);
