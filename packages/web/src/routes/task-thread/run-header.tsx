@@ -11,6 +11,7 @@ import {
 } from 'lucide-react'
 import { hasWorkflowGraph } from '@/lib/has-workflow-graph'
 import { ManagerBackLink } from '../manager/manager-back-link'
+import { RunModeControl } from './run-mode-control'
 import { cloneElement, Fragment, isValidElement, memo, useEffect, useId, useMemo, useReducer, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { RunTagChips, RunTagsEditor } from '@/components/run-tags'
 import { Link as RouterLink, useLocation, useNavigate as useRouterNavigate } from 'react-router'
@@ -218,7 +219,10 @@ function RunHeaderView({
           ? cn('relative z-20 flex shrink-0 items-center gap-2 border-b border-border bg-background px-3', TOOL_BAND)
           : simple
           ? 'relative z-20 border-b border-border bg-background/95 px-3 py-3 backdrop-blur md:sticky md:top-0 md:px-6 md:py-4'
-          : 'relative z-20 border-b border-border bg-background/95 px-3 pt-2 backdrop-blur md:sticky md:top-0 md:px-6 md:pt-3'}
+          : cn(
+              'relative z-20 border-b border-border bg-background/95 px-3 pt-2 backdrop-blur md:sticky md:top-0 md:px-6 md:pt-3',
+              collapsed && 'max-md:pb-2',
+            )}
       >
         {strip ? (
           <>
@@ -268,15 +272,15 @@ function RunHeaderView({
                 if (collapsed) setCollapsed(false)
                 setTagsOpen(true)
               }} />
-              {/* Desktop: fold the meta row and the step rail away, leaving the title and the
-                  tabs — the minimalist view short of full screen. Phones keep every line. */}
+              {/* Fold everything under the title away. Desktop keeps the view tabs; a phone folds
+                  them too, so the conversation gets the screen. */}
               {!newView ? (
                 <IconTooltip label={collapsed ? 'Expand header' : 'Collapse header'}>
                   <Button
                     variant="ghost"
                     size="icon-sm"
                     data-action="collapse-header"
-                    className="hidden text-muted-foreground md:inline-flex"
+                    className="text-muted-foreground"
                     aria-label={collapsed ? 'Expand header' : 'Collapse header'}
                     aria-expanded={!collapsed}
                     onClick={() => setCollapsed(!collapsed)}
@@ -287,33 +291,20 @@ function RunHeaderView({
               ) : null}
               {!newView ? headerActions : null}
               {simple && chrome?.trail ? chrome.trail : null}
-              {/* On a Classic phone the chevron reveals the rest of the metadata (#765). */}
-              {!newView ? (
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  data-action="toggle-run-details"
-                  className="text-muted-foreground md:hidden"
-                  aria-label={detailsOpen ? 'Hide run details' : 'Show run details'}
-                  aria-controls={detailsId}
-                  aria-expanded={detailsOpen}
-                  onClick={toggleDetails}
-                >
-                  <ChevronDownIcon aria-hidden="true" className={cn('transition-transform', detailsOpen && 'rotate-180')} />
-                </Button>
-              ) : null}
             </span>
           </div>
 
-          {/* `md:hidden` rather than unmounting: the phone line is unaffected, and the folded rows
-              leave the desktop accessibility tree instead of lingering as invisible chips. */}
-          {simple ? null : <div id={detailsId} data-slot="run-header-details" className={collapsed ? 'md:hidden' : undefined}>
+          {/* `hidden` rather than unmounting: the folded rows leave the accessibility tree instead
+              of lingering as invisible chips. */}
+          {simple ? null : <div id={detailsId} data-slot="run-header-details" className={collapsed ? 'hidden' : undefined}>
             <MetaRow
               run={run}
               references={refs.references}
               statusLabel={statusLabel}
               quietWord={quietWord}
               detailsOpen={detailsOpen}
+              detailsId={detailsId}
+              onToggleDetails={newView ? undefined : toggleDetails}
               planTally={planTally}
               budget={budget}
               // `capabilities?.`: this header is rendered against minimal health payloads (a
@@ -325,18 +316,20 @@ function RunHeaderView({
             />
           </div>}
           {/* Status, not metadata: "this run wakes itself up at 14:20" belongs with the chip. */}
-          <MonitoringSchedule run={run} />
-          {/* Who ordered this task, and what it dispatched, are what the run IS doing right now. */}
-          <DispatchParentLine run={run} />
-          {simple ? null : <DispatchChildrenLine run={run} />}
+          <div data-slot="run-header-status" className={collapsed ? 'max-md:hidden' : undefined}>
+            <MonitoringSchedule run={run} />
+            {/* Who ordered this task, and what it dispatched, are what the run IS doing right now. */}
+            <DispatchParentLine run={run} />
+            {simple ? null : <DispatchChildrenLine run={run} />}
+          </div>
 
-          {simple ? null : <div data-slot="run-tabs" className="mt-1.5 flex items-end gap-1 md:mt-2.5">
+          {simple ? null : <div data-slot="run-tabs" className={cn('mt-1.5 flex items-end gap-1 md:mt-2.5', collapsed && 'max-md:hidden')}>
             {tabs ?? <FallbackTabs run={run} tab={tab} notesTab={!newView} terminalAvailable={health.data?.capabilities?.terminal === true} />}
           </div>}
 
           {/* The rail earns its row only when it has more to say than "k of n done" (line 2). */}
           {!newView && railWanted(run.steps) ? (
-            <div className={cn('border-t border-border pt-1 pb-0 md:pt-2 md:pb-1', collapsed && 'md:hidden')}>
+            <div className={cn('border-t border-border pt-1 pb-0 md:pt-2 md:pb-1', collapsed && 'hidden')}>
               <WorkflowSteps runId={run.id} steps={run.steps} closedAs={runClosure(run)} />
             </div>
           ) : null}
@@ -385,6 +378,7 @@ export function statusChipLabel(run: ApiRun, queuePosition?: number): string | n
       return run.fallbackEpisode?.pending ? 'Switching agent' : `Queued${queuePosition !== undefined ? ` #${queuePosition}` : ''}`
     case 'running': {
       if (run.activity === 'monitoring') return 'Monitoring'
+      if (run.activity === 'starting') return 'Starting…'
       // The step name only where there is more than one to tell apart.
       const step = run.steps.length > 1 ? run.steps[activeStepIndex(run.steps)]?.name : undefined
       return step ? `Running · ${step}` : 'Running'
@@ -945,6 +939,8 @@ function MetaRow({
   statusLabel,
   quietWord,
   detailsOpen,
+  detailsId,
+  onToggleDetails,
   planTally,
   budget,
   automationsAvailable,
@@ -958,6 +954,8 @@ function MetaRow({
   quietWord: string | null
   /** The phone disclosure is open: the desktop-only parts show on a phone too. */
   detailsOpen: boolean
+  detailsId: string
+  onToggleDetails?: () => void
   planTally?: { done: number; total: number }
   budget: ReturnType<typeof budgetStop>
   /** `capabilities.automations` (#801). A run launched while automations were on keeps its
@@ -1089,6 +1087,27 @@ function MetaRow({
     )
   }
 
+  // A subtask stays autonomous: its parent waits for its report.
+  if (!run.dispatch?.parentRunId) parts.push(<RunModeControl key="mode" run={run} className={desktopOnly} />)
+
+  // Phones only (#765): the parts above marked desktop-only open behind this.
+  if (onToggleDetails) {
+    parts.push(
+      <button
+        key="details"
+        type="button"
+        data-action="toggle-run-details"
+        className="inline-flex items-center gap-0.5 rounded-sm text-muted-foreground hover:text-foreground md:hidden"
+        aria-label={detailsOpen ? 'Hide run details' : 'Show run details'}
+        aria-controls={detailsId}
+        aria-expanded={detailsOpen}
+        onClick={onToggleDetails}
+      >
+        {detailsOpen ? 'Less' : 'More'}
+        <ChevronDownIcon aria-hidden="true" className={cn('size-3 transition-transform', detailsOpen && 'rotate-180')} />
+      </button>,
+    )
+  }
   parts.push(tags)
 
   return (
@@ -1405,7 +1424,7 @@ function MonitoringSchedule({ run }: { run: ApiRun }) {
 
 const HEADER_COLLAPSED_KEY = 'cez:run-header-collapsed'
 
-/** Whether the desktop header is folded — one answer for every task, kept in this browser. */
+/** Whether the header is folded — one answer for every task, kept in this browser. */
 function useHeaderCollapsed(): [boolean, (next: boolean) => void] {
   const [collapsed, setCollapsed] = useState(() => {
     try {

@@ -3473,3 +3473,350 @@ describe('declared PR past the candidate cap (#2773)', () => {
     expect(marker(store, run.id)?.url).toBeUndefined();
   });
 });
+
+describe('RunStore — dirtyIds fast-path saves', () => {
+  let dataDir: string;
+
+  beforeEach(() => {
+    dataDir = mkdtempSync(join(tmpdir(), 'cez-store-dirty-'));
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    rmSync(dataDir, { recursive: true, force: true });
+  });
+
+  const indexPath = () => join(dataDir, 'runs.json');
+  const readDiskRuns = (): RunRecord[] => JSON.parse(readFileSync(indexPath(), 'utf8')) as RunRecord[];
+  const diskRun = (id: string): RunRecord | undefined => readDiskRuns().find((r) => r.id === id);
+  const dirtyIdsOf = (store: RunStore): Set<string> => (store as unknown as { dirtyIds: Set<string> }).dirtyIds;
+
+  it('skips JSON.stringify for unchanged runs on debounced and explicit fast-path saves while keeping byte-for-byte output parity', () => {
+    vi.useFakeTimers();
+    const store = RunStore.open(dataDir);
+    const runs: RunRecord[] = [];
+    for (let i = 0; i < 40; i += 1) {
+      runs.push(store.createRun({
+        title: `task-${i}`,
+        workflow: 'quick-task',
+        task: `do work ${i}`,
+        steps: [{ id: 's1', name: 'Agent', kind: 'agent' }],
+      }));
+    }
+    store.flush();
+    expect(dirtyIdsOf(store).size).toBe(0);
+
+    const target = runs[17]!;
+    const untouchedIds = new Set(runs.filter((r) => r.id !== target.id).map((r) => r.id));
+
+    store.updateStep(target.id, 's1', { status: 'running', iterations: 1, tokensUsed: 250, costUsd: 0.05 });
+    store.setLiveUsage(target.id, { contextTokens: 1200 });
+    expect([...dirtyIdsOf(store)]).toEqual([target.id]);
+
+    const origStringify = JSON.stringify;
+    const serializedRunIds: string[] = [];
+    vi.spyOn(JSON, 'stringify').mockImplementation(((value: unknown, replacer?: unknown, space?: unknown) => {
+      if (value && typeof value === 'object' && !Array.isArray(value) && 'id' in value && 'workflow' in value) {
+        serializedRunIds.push(String((value as { id: unknown }).id));
+      }
+      return origStringify(value, replacer as never, space as never);
+    }) as typeof JSON.stringify);
+
+    // Debounced fast-path save: only the dirty run should be serialized.
+    vi.advanceTimersByTime(SAVE_DEBOUNCE_WINDOW_MS);
+
+    expect(serializedRunIds).toContain(target.id);
+    expect(serializedRunIds.some((id) => untouchedIds.has(id))).toBe(false);
+    expect(dirtyIdsOf(store).size).toBe(0);
+
+    // Exact byte-for-byte parity with a full sorted serialization.
+    const expectedOrder = [...store.listRuns()].sort((a, b) => b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id));
+    expect(readFileSync(indexPath(), 'utf8')).toBe(origStringify(expectedOrder));
+
+    // Subsequent no-op flush with 0 dirty runs serializes zero RunRecords.
+    serializedRunIds.length = 0;
+    store.flush();
+    expect(serializedRunIds).toEqual([]);
+    expect(readFileSync(indexPath(), 'utf8')).toBe(origStringify(expectedOrder));
+
+    // `pretty: true` still writes indented JSON and leaves dirtyIds clean.
+    store.updateRun(target.id, { title: 'pretty-updated' });
+    store.flush({ pretty: true });
+    expect(dirtyIdsOf(store).size).toBe(0);
+    const prettyRaw = readFileSync(indexPath(), 'utf8');
+    expect(prettyRaw).toContain('\n  ');
+    expect(diskRun(target.id)?.title).toBe('pretty-updated');
+  });
+
+  it('marks dirty and persists every mutating RunStore operation on the fast path', () => {
+    const store = RunStore.open(dataDir);
+    const seed = store.createRun({
+      title: 'seed',
+      workflow: 'quick-task',
+      task: 'seed task',
+      steps: [{ id: 's1', name: 'Agent', kind: 'agent' }],
+    });
+    store.flush(); // Establishes lastWrite so every subsequent flush uses mergeWithOwnWrite.
+
+    // createRun
+    const created = store.createRun({
+      title: 'created',
+      workflow: 'quick-task',
+      task: 'work on repo',
+      steps: [{ id: 's1', name: 'Agent', kind: 'agent' }],
+    });
+    expect(dirtyIdsOf(store).has(created.id)).toBe(true);
+    store.flush();
+    expect(diskRun(created.id)?.title).toBe('created');
+
+    // updateRun (including tags & dispatch)
+    store.updateRun(created.id, {
+      title: 'updated',
+      tags: [{ id: 't1', name: 'backend', color: 'blue' }],
+      dispatch: {
+        rootRunId: seed.id,
+        parentRunId: seed.id,
+        kind: 'implement',
+      },
+    });
+    expect(dirtyIdsOf(store).has(created.id)).toBe(true);
+    store.flush();
+    expect(diskRun(created.id)?.title).toBe('updated');
+    expect(diskRun(created.id)?.tags?.[0]?.name).toBe('backend');
+    expect(diskRun(created.id)?.dispatch?.parentRunId).toBe(seed.id);
+
+    // replacePendingSteps
+    expect(store.replacePendingSteps(created.id, [{ id: 'r1', name: 'Replaced', kind: 'agent' }])).toBe(true);
+    store.flush();
+    expect(diskRun(created.id)?.steps.map((s) => s.id)).toEqual(['r1']);
+
+    // addStep
+    store.addStep(created.id, { id: 'r2', name: 'Follow-up', kind: 'agent' });
+    store.flush();
+    expect(diskRun(created.id)?.steps.map((s) => s.id)).toEqual(['r1', 'r2']);
+
+    // updateStep
+    store.updateStep(created.id, 'r1', { status: 'done', iterations: 2, tokensUsed: 500, costUsd: 0.12, sessionId: 'sess-secret-token' });
+    store.flush();
+    expect(diskRun(created.id)?.tokensUsed).toBe(500);
+    expect(diskRun(created.id)?.costUsd).toBe(0.12);
+
+    // registerManagedRunSecret (populates step.publicSessionId when sessionId contains the secret)
+    store.registerManagedRunSecret(created.id, 'secret-token');
+    store.flush();
+    expect(diskRun(created.id)?.steps[0]?.publicSessionId).toBeTruthy();
+
+    // setLiveUsage & clearLiveUsage
+    store.setLiveUsage(created.id, { contextTokens: 4321 });
+    store.flush();
+    expect(diskRun(created.id)?.liveUsage?.contextTokens).toBe(4321);
+    store.clearLiveUsage(created.id);
+    store.flush();
+    expect(diskRun(created.id)?.liveUsage).toBeUndefined();
+
+    // setPinned (true / false)
+    store.setPinned(created.id, true);
+    store.flush();
+    expect(diskRun(created.id)?.pinned).toBe(true);
+    store.setPinned(created.id, false);
+    store.flush();
+    expect(diskRun(created.id)?.pinned).toBeUndefined();
+
+    // setRead & setUnread
+    store.setRead(created.id);
+    store.flush();
+    expect(diskRun(created.id)?.seenAt).toBeTruthy();
+    store.setUnread(created.id);
+    store.flush();
+    expect(diskRun(created.id)?.seenAt).toBeUndefined();
+
+    // recordTaskAsk, flagTaskAsks, parkTaskAsks, reopenTaskAsks (non-touch path!), closeTaskAsks
+    const askAt = new Date().toISOString();
+    store.recordTaskAsk(created.id, {
+      requestId: 'ask-1',
+      askedAt: askAt,
+      questions: [{ header: 'Choice', question: 'Proceed?', options: [{ label: 'Yes' }, { label: 'No' }] }],
+    });
+    store.flush();
+    expect(diskRun(created.id)?.asks).toHaveLength(1);
+
+    store.flagTaskAsks(created.id, (a) => a.requestId === 'ask-1', { why: 'replied-in-chat', detail: 'new reply', since: askAt });
+    store.flush();
+    expect(diskRun(created.id)?.asks?.[0]?.stale?.why).toBe('replied-in-chat');
+
+    store.parkTaskAsks(created.id, (a) => a.requestId === 'ask-1');
+    store.flush();
+    expect(diskRun(created.id)?.asks?.[0]?.closed?.reason).toBe('retracted');
+
+    store.reopenTaskAsks(created.id, (a) => a.requestId === 'ask-1');
+    expect(dirtyIdsOf(store).has(created.id)).toBe(true);
+    store.flush();
+    expect(diskRun(created.id)?.asks?.[0]?.closed).toBeUndefined();
+
+    store.closeTaskAsks(created.id, (a) => a.requestId === 'ask-1', { reason: 'answered', at: askAt, answer: 'Yes' });
+    store.flush();
+    expect(diskRun(created.id)?.asks?.[0]?.closed?.reason).toBe('answered');
+
+    // pushAskNote & takeAskNotes
+    store.pushAskNote(created.id, 'remember this');
+    store.flush();
+    expect(diskRun(created.id)?.askNotes).toEqual(['remember this']);
+    expect(store.takeAskNotes(created.id)).toEqual(['remember this']);
+    store.flush();
+    expect(diskRun(created.id)?.askNotes).toBeUndefined();
+
+    // appendEvent (lastSeq + reported model + janitor referenced PR/issue)
+    store.appendEvent(created.id, { type: 'session.started', stepId: 'r1', backend: 'claude', model: 'claude-sonnet-4-6' });
+    store.appendEvent(created.id, { type: 'text', text: 'checking https://github.com/other/repo/pull/77 and https://github.com/other/repo/issues/88' });
+    const ephemeral = store.emitEphemeral(created.id, { type: 'item.delta', delta: 'chunk' });
+    expect(dirtyIdsOf(store).has(created.id)).toBe(true);
+    store.flush();
+    const afterEvents = diskRun(created.id);
+    expect(afterEvents?.lastSeq).toBe(ephemeral.seq);
+    expect(afterEvents?.actualModel).toBe('claude-sonnet-4-6');
+    expect(afterEvents?.referencedPullRequestUrl).toBe('https://github.com/other/repo/pull/77');
+    expect(afterEvents?.referencedIssueUrl).toBe('https://github.com/other/repo/issues/88');
+
+    // setRepoHandle (rescoping foreign referenced URLs)
+    store.setRepoHandle({ owner: 'my-org', name: 'my-repo' });
+    store.flush();
+    expect(diskRun(created.id)?.referencedPullRequestUrl).toBeUndefined();
+    expect(diskRun(created.id)?.referencedIssueUrl).toBeUndefined();
+
+    // applyMarkerRefs & recordPrRef
+    store.applyMarkerRefs(created.id, { pr: 42, issue: 19 });
+    store.flush();
+    expect(diskRun(created.id)?.prNumber).toBe(42);
+    expect(diskRun(created.id)?.issueNumber).toBe(19);
+    store.recordPrRef(created.id, { number: 43, url: 'https://github.com/my-org/my-repo/pull/43', origin: 'created' });
+    store.flush();
+    expect(diskRun(created.id)?.prNumber).toBe(43);
+
+    // markAllRead & archiveFinished & setArchived
+    store.updateRun(created.id, { status: 'done', finishedAt: '2026-08-29T10:00:00.000Z' });
+    store.flush();
+    expect(store.markAllRead()).toBe(1);
+    store.flush();
+    expect(diskRun(created.id)?.seenAt).toBeTruthy();
+
+    expect(store.archiveFinished()).toBe(1);
+    store.flush();
+    expect(diskRun(created.id)?.archived).toBe(true);
+
+    store.setArchived(created.id, false);
+    store.flush();
+    expect(diskRun(created.id)?.archived).toBe(false);
+
+    // deleteRun removes run from disk and clears dirtyIds
+    store.updateRun(created.id, { title: 'about-to-delete' });
+    expect(dirtyIdsOf(store).has(created.id)).toBe(true);
+    expect(store.deleteRun(created.id)).toBe(true);
+    expect(dirtyIdsOf(store).has(created.id)).toBe(false);
+    store.flush();
+    expect(diskRun(created.id)).toBeUndefined();
+    expect(diskRun(seed.id)?.id).toBe(seed.id);
+  });
+
+  it('marks reconciled runs dirty at open so their persisted baseline updates on first save', () => {
+    const runningRecord = {
+      ...LEGACY_RUN,
+      id: 'interrupted-1',
+      status: 'running',
+      activity: 'monitoring',
+      steps: [{ id: 's1', name: 'Agent', kind: 'agent', status: 'running', iterations: 1, tokensUsed: 0 }],
+    };
+    const doneRecord = { ...LEGACY_RUN, id: 'done-1', status: 'done' };
+    writeFileSync(indexPath(), JSON.stringify([runningRecord, doneRecord]), 'utf8');
+
+    const store = RunStore.open(dataDir);
+    expect(dirtyIdsOf(store).has('interrupted-1')).toBe(true);
+    expect(dirtyIdsOf(store).has('done-1')).toBe(false);
+    expect(store.getRun('interrupted-1')?.status).toBe('failed');
+
+    store.flush();
+    expect(dirtyIdsOf(store).size).toBe(0);
+    expect(diskRun('interrupted-1')?.status).toBe('failed');
+
+    // Another process later revives `interrupted-1` on disk. Because `store`'s persisted baseline
+    // was updated to the post-reconcile snapshot on flush, a subsequent cross-process merge must
+    // preserve the foreign revival rather than re-applying the old reconcile diff.
+    const onDisk = readDiskRuns().map((r) => (r.id === 'interrupted-1' ? { ...r, status: 'running', error: undefined } : r));
+    writeFileSync(indexPath(), JSON.stringify(onDisk), 'utf8');
+
+    store.updateRun('done-1', { title: 'local-edit' });
+    store.flush();
+    expect(diskRun('done-1')?.title).toBe('local-edit');
+    expect(diskRun('interrupted-1')?.status).toBe('running');
+  });
+
+  it('falls back to mergeWithIndexOnDisk on disk stamp mismatch and preserves foreign edits across later fast-path saves', () => {
+    const store = RunStore.open(dataDir);
+    const r1 = store.createRun({ title: 'r1-v1', workflow: 'quick-task', task: 't1', steps: [] });
+    const r2 = store.createRun({ title: 'r2-v1', workflow: 'quick-task', task: 't2', steps: [] });
+    store.flush();
+
+    // Another process edits r2 and adds r3 on disk, changing indexStamp.
+    const foreignEdited = [
+      ...readDiskRuns().map((r) => (r.id === r2.id ? { ...r, title: 'r2-from-other-process' } : r)),
+      { ...LEGACY_RUN, id: 'foreign-r3', title: 'r3-from-other-process' },
+    ];
+    writeFileSync(indexPath(), JSON.stringify(foreignEdited), 'utf8');
+
+    // Local edit to r1 triggers slow-path mergeWithIndexOnDisk.
+    store.updateRun(r1.id, { title: 'r1-v2' });
+    store.flush();
+    expect(diskRun(r1.id)?.title).toBe('r1-v2');
+    expect(diskRun(r2.id)?.title).toBe('r2-from-other-process');
+    expect(diskRun('foreign-r3')?.title).toBe('r3-from-other-process');
+
+    // Subsequent fast-path save touching only r1 must keep r2's foreign edit and r3 verbatim.
+    store.updateRun(r1.id, { title: 'r1-v3' });
+    store.flush();
+    expect(diskRun(r1.id)?.title).toBe('r1-v3');
+    expect(diskRun(r2.id)?.title).toBe('r2-from-other-process');
+    expect(diskRun('foreign-r3')?.title).toBe('r3-from-other-process');
+
+    // Subsequent fast-path save touching a different field on r2 merges onto r2's foreign title.
+    store.setPinned(r2.id, true);
+    store.flush();
+    expect(diskRun(r2.id)?.title).toBe('r2-from-other-process');
+    expect(diskRun(r2.id)?.pinned).toBe(true);
+  });
+
+  it('retains dirtyIds when a save fails and flushes them on retry, while rolling back failed strict creation', () => {
+    const store = RunStore.open(dataDir);
+    const r1 = store.createRun({ title: 'r1-initial', workflow: 'quick-task', task: 't1', steps: [] });
+    const r2 = store.createRun({ title: 'r2-initial', workflow: 'quick-task', task: 't2', steps: [] });
+    store.flush();
+
+    store.updateRun(r1.id, { title: 'r1-pending-retry' });
+    expect(dirtyIdsOf(store).has(r1.id)).toBe(true);
+
+    // Block index writes with a malformed live ticket so saveNow() fails before rename.
+    const lockDir = join(dataDir, 'runs', '.index-writers');
+    mkdirSync(lockDir, { recursive: true });
+    const blocker = join(lockDir, `${process.pid}-bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb.ticket`);
+    writeFileSync(blocker, 'corrupt-ticket');
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    store.flush();
+    expect(errorSpy).toHaveBeenCalled();
+    expect(dirtyIdsOf(store).has(r1.id)).toBe(true);
+    expect(diskRun(r1.id)?.title).toBe('r1-initial');
+
+    // Failed flushCreatedRun rolls back only the unpublished run from runs and dirtyIds.
+    const strict = store.createRun({ title: 'strict-fail', workflow: 'quick-task', task: 'strict', steps: [] });
+    expect(() => store.flushCreatedRun(strict)).toThrow('Could not persist');
+    expect(dirtyIdsOf(store).has(strict.id)).toBe(false);
+    expect(dirtyIdsOf(store).has(r1.id)).toBe(true);
+
+    // Clear the lock failure and retry: r1's pending edit persists cleanly.
+    rmSync(blocker);
+    store.flush();
+    expect(dirtyIdsOf(store).size).toBe(0);
+    expect(diskRun(r1.id)?.title).toBe('r1-pending-retry');
+    expect(diskRun(r2.id)?.title).toBe('r2-initial');
+    expect(diskRun(strict.id)).toBeUndefined();
+  });
+});

@@ -131,10 +131,19 @@ describe('fromDefinition / toBody', () => {
     })
   })
 
+  it('round-trips task tags as {id, name}, and leaves them off an untagged body', () => {
+    const tags = [{ id: 'tt-abcdefgh1234', name: 'nightly' }, { name: 'deps' }]
+    const draft = fromDefinition({ ...SCHEDULE_DEF, task: { ...SCHEDULE_DEF.task, tags } })
+    expect(draft.tags).toEqual(tags)
+    expect(toBody(draft).task.tags).toEqual(tags)
+    expect('tags' in toBody(fromDefinition(SCHEDULE_DEF)).task).toBe(false)
+  })
+
   it('round-trips a github definition, filters as comma lists', () => {
     const draft = fromDefinition(GITHUB_DEF)
     expect(draft.filters.authors).toBe('alice, bob')
     expect(draft.filters.changedLabels).toBe('bug')
+    expect(draft.filters.drafts).toBe('include')
     expect(draft.filters.lookbackDays).toBe(14)
     expect(toBody(draft)).toEqual({
       name: 'Triage',
@@ -144,6 +153,25 @@ describe('fromDefinition / toBody', () => {
       filters: { authors: ['alice', 'bob'], changedLabels: ['bug'], lookbackDays: 14, maxRecords: 50 },
       task: { prompt: 'Read {{github.url}}', workflow: 'quick-task', autonomous: false },
     })
+  })
+
+  it('round-trips pull_request.ready_for_review and 3-state filters.drafts, omitting include', () => {
+    for (const drafts of ['exclude', 'only'] as const) {
+      const def: AutomationDefinition = {
+        ...GITHUB_DEF,
+        events: ['pull_request.opened', 'pull_request.ready_for_review'],
+        filters: { drafts, lookbackDays: 7, maxRecords: 25 },
+      }
+      const draft = fromDefinition(def)
+      expect(draft.filters.drafts).toBe(drafts)
+      expect(toBody(draft).filters).toEqual({ drafts, lookbackDays: 7, maxRecords: 25 })
+    }
+    const includeDef: AutomationDefinition = {
+      ...GITHUB_DEF,
+      events: ['pull_request.opened'],
+      filters: { drafts: 'include', lookbackDays: 7, maxRecords: 25 },
+    }
+    expect(toBody(fromDefinition(includeDef)).filters).toEqual({ lookbackDays: 7, maxRecords: 25 })
   })
 
   it('keeps a PR-head verifier verifying the PR head when it is saved from the editor', () => {

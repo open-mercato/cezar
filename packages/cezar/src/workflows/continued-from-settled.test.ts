@@ -122,12 +122,19 @@ describe('continuedFromSettledAt', { timeout: 20_000 }, () => {
   });
 
   // A child's report held through the parent's settle gap resumes it once it settles (PR #2862 review).
-  type Deferring = { deferredMessages: Map<string, unknown[][]>; deferredFromUser: Set<string>; redeliverDeferred(id: string): void };
+  type Seed = { id: string; createdAt: string; content: unknown[]; engine?: Record<string, never> };
+  type Deferring = { deferredMessages: Map<string, Seed[]>; redeliverDeferred(id: string): void };
   const deferring = () => manager as unknown as Deferring;
+  const seed = (text: string, engine?: Record<string, never>): Seed => ({
+    id: 'seed',
+    createdAt: new Date().toISOString(),
+    content: [{ type: 'text', text }],
+    ...(engine ? { engine } : {}),
+  });
 
   it('does not mark a settled run a held child report resumes', () => {
     const runId = parked('done');
-    deferring().deferredMessages.set(runId, [[{ type: 'text', text: 'Child report: done.' }]]);
+    deferring().deferredMessages.set(runId, [seed('Child report: done.', {})]);
     deferring().redeliverDeferred(runId);
     expect(store.getRun(runId)?.status).toBe('queued');
     expect(store.getRun(runId)?.continuedFromSettledAt).toBeUndefined();
@@ -135,8 +142,7 @@ describe('continuedFromSettledAt', { timeout: 20_000 }, () => {
 
   it('marks a settled run a held user message resumes', async () => {
     const runId = parked('done');
-    deferring().deferredMessages.set(runId, [[{ type: 'text', text: 'One more thing.' }]]);
-    deferring().deferredFromUser.add(runId);
+    deferring().deferredMessages.set(runId, [seed('One more thing.')]);
     deferring().redeliverDeferred(runId);
     expect(store.getRun(runId)?.continuedFromSettledAt).toEqual(expect.any(String));
     await settled(runId);

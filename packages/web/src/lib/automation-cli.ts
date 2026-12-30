@@ -30,6 +30,7 @@ export interface CliDefinition {
     model?: string
     autonomous?: boolean
     dispatch?: AutomationDispatch
+    tags?: Array<{ id?: string; name: string }>
   }
   enable?: boolean
 }
@@ -59,6 +60,7 @@ export function flagExpressible(definition: CliDefinition): boolean {
   const filters = definition.filters ?? {}
   const extra = (['assignees', 'allLabels', 'excludeLabels', 'changedLabels'] as const).some((key) => (filters[key]?.length ?? 0) > 0)
   if (extra) return false
+  if (filters.drafts !== undefined && filters.drafts !== 'include') return false
   if (filters.lookbackDays !== undefined && filters.lookbackDays !== 7) return false
   if (filters.maxRecords !== undefined && filters.maxRecords !== 25) return false
   return true
@@ -91,6 +93,8 @@ export function cliFlagsOf(definition: CliDefinition): string {
     if (task.dispatch.maxSubtasks !== undefined) parts.push(`--max-subtasks ${task.dispatch.maxSubtasks}`)
     if (task.dispatch.reviewChild) parts.push('--review-child')
   }
+  // Names only: a pasted command resolves them in whichever project and machine runs it.
+  for (const tag of task.tags ?? []) parts.push(`--tag ${shellQuote(tag.name)}`)
   if (definition.enable) parts.push('--enable')
   parts.push(`--prompt ${shellQuote(task.prompt || '…')}`)
   return parts.join(' ')

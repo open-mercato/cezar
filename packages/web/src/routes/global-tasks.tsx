@@ -7,6 +7,7 @@ import {
   EyeOffIcon,
   LayersIcon,
   ListChecksIcon,
+  LoaderCircleIcon,
   SearchIcon,
   SearchXIcon,
   XIcon,
@@ -14,9 +15,11 @@ import {
 import * as React from 'react'
 import { useOptionalTaskTags } from '@/api/task-tags'
 import { groupTagsByName, NO_TASK_TAG, tagSwatchClass } from '@/lib/task-tags'
+import { useHasSendingMessage } from '@/routes/task-thread/pending-messages'
 import { Link, useLocation, useNavigationType, useSearchParams } from 'react-router'
 
 import { archiveProjectRun, setProjectRunRead } from '@/api/client'
+import { activeArchiveStatus, archiveToggleTooltip } from '@/lib/archive-copy'
 import { useManagers } from '@/api/managers'
 import {
   queryKeys,
@@ -187,10 +190,6 @@ const QUERY_DEBOUNCE_MS = 250
  *  second one is a pointer-move away rather than a click. The strongest reference — the PR a task
  *  created, else the one it is about, else its issue — is the one worth the row's own space. */
 const MAX_VISIBLE_REFERENCES = 1
-
-/** What "finished" means for the archive affordance — outcomes, not gates. A `review` run still
- *  wants a human, so it is not swept away, exactly as the per-project broom decides it. */
-const ARCHIVABLE_STATUSES: ReadonlySet<string> = new Set(['done', 'failed', 'cancelled'])
 
 /** Archive (or restore) one indexed run, in its own project. */
 function useArchiveIndexedRun() {
@@ -1084,7 +1083,8 @@ const TaskRow = React.memo(function TaskRow({
   // is project-scoped and so cannot reach forty projects at once.
   const usage = usageCells(run, run.usage)
   const statusId = React.useId()
-  const quiet = isQuietStatus(run)
+  const sending = useHasSendingMessage(run.id) && run.status !== 'running'
+  const quiet = isQuietStatus(run) && !sending
 
   return (
     <tr
@@ -1096,11 +1096,16 @@ const TaskRow = React.memo(function TaskRow({
       className="group/row hover:bg-muted"
     >
       <td className={TD_BASE}>
-        {quiet ? (
+        {sending ? (
+          <Pill data-slot="sending-pill">
+            <LoaderCircleIcon aria-hidden="true" className="size-3 shrink-0 animate-spin text-muted-foreground" />
+            Sending…
+          </Pill>
+        ) : quiet ? (
           <QuietStatus run={run} archived={Boolean(run.archived)} />
         ) : (
           <Pill leading={<TaskStateDot state={state} decorative />}>
-            {taskStateMeta(state).label}
+            {run.status === 'running' && run.activity === 'starting' ? 'Starting…' : taskStateMeta(state).label}
           </Pill>
         )}
       </td>
@@ -1213,7 +1218,12 @@ const TaskRow = React.memo(function TaskRow({
           className="inline-flex items-center gap-0.5 opacity-0 transition-opacity group-hover/row:opacity-100 group-focus-within/row:opacity-100 no-hover:opacity-100"
         >
           <ReadToggle task={task} busy={busy} onSetRead={onSetRead} />
-          <ArchiveToggle task={task} busy={busy} onArchive={onArchive} />
+          <ArchiveToggle
+            task={task}
+            activeStatus={activeArchiveStatus(run)}
+            busy={busy}
+            onArchive={onArchive}
+          />
         </span>
       </td>
     </tr>
@@ -1293,18 +1303,22 @@ function ReadToggle({
  */
 function ArchiveToggle({
   task,
+  activeStatus,
   busy,
   onArchive,
 }: {
   task: GlobalTask
+  activeStatus?: string
   busy: boolean
   onArchive: (task: GlobalTask, archived: boolean) => void
 }) {
   const archived = task.run.archived
-  if (!archived && !ARCHIVABLE_STATUSES.has(task.run.status)) return null
+  const status = archived ? undefined : activeStatus
   const label = archived
     ? `Restore ${runTitle(task.run)} to the active list`
-    : `Archive ${runTitle(task.run)}`
+    : status
+      ? `Archive ${runTitle(task.run)} (${status})`
+      : `Archive ${runTitle(task.run)}`
   const Icon = archived ? ArchiveRestoreIcon : ArchiveIcon
   return (
     <Tooltip>
@@ -1320,7 +1334,7 @@ function ArchiveToggle({
           <Icon className="size-3.5" aria-hidden="true" />
         </button>
       </TooltipTrigger>
-      <TooltipContent side="left">{archived ? 'Restore' : 'Archive and free its worktree (branch kept)'}</TooltipContent>
+      <TooltipContent side="left">{archiveToggleTooltip(archived, status)}</TooltipContent>
     </Tooltip>
   )
 }

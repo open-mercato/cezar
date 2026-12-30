@@ -57,6 +57,11 @@ export function buildAntigravityArgs(
   return [...args, '-p='];
 }
 
+/** True when `agy --conversation <id>` rejects a missing or pruned conversation. */
+export function isAntigravityMissingSessionError(message: string): boolean {
+  return /\bconversation\s+"[^"\r\n]+"\s+not found\b/i.test(message);
+}
+
 /** One stdin turn: `{"event":"user","message":{"content":"…"}}` (verified against agy 1.4.0). */
 export function antigravityUserFrame(content: string): string {
   return `${JSON.stringify({ event: 'user', message: { content } })}\n`;
@@ -238,7 +243,8 @@ export class AntigravityRunner implements AgentRunner {
           if ((frame as { event?: unknown } | null)?.event === 'result') {
             turnInFlight = false;
             emit({ type: 'turn-end' });
-            if (opts.autoEndAfterFirstTurn && open && !autoEndTimer) {
+            // `!turnInFlight`: a `turn-end` listener may have started the next turn already.
+            if (opts.autoEndAfterFirstTurn && open && !turnInFlight && !autoEndTimer) {
               autoEndTimer = setTimeout(end, AUTO_END_DELAY_MS);
               autoEndTimer.unref?.();
             }
@@ -289,6 +295,10 @@ export class AntigravityRunner implements AgentRunner {
       pid: child.pid,
       get open() {
         return open;
+      },
+      // agy does not steer: a mid-turn frame becomes a turn of its own, so the engine holds it.
+      get acceptsMessages() {
+        return open && !turnInFlight;
       },
     };
     this.lastSession = session;

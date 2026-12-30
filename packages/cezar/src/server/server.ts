@@ -181,6 +181,7 @@ import {
   isTrackerAutomation,
   isScheduleAutomation,
   type AutomationDefinition,
+  type AutomationLogRecord,
   type AutomationRuntimeState,
 } from '../automations/types.ts';
 import { automationEnableInputSchema, trackerAutomationOptionsSchema, trackerAutomationOptionsQuerySchema, schedulesOf, nextScheduleOccurrence, localTimeZone, scheduleZoneOf, scriptNeedsApproval, type AutomationEnableInput } from '@open-mercato/cezar-contract';
@@ -189,7 +190,7 @@ import { access, constants as fsConstants, lstat, mkdir, readFile, realpath, sta
 import { homedir } from 'node:os';
 import { basename, dirname, join, posix, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { Hono, type Context } from 'hono';
+import { Hono, type Context, type Env, type MiddlewareHandler } from 'hono';
 import type { HonoBase } from 'hono/hono-base';
 import type { BlankEnv, MergeSchemaPath, Next, Schema, TypedResponse } from 'hono/types';
 import { serve, type ServerType } from '@hono/node-server';
@@ -213,6 +214,7 @@ import {
   type GroupVariant,
   type PickVariantResponse,
   type RunIndexEntry,
+  type AutomationTaskTag,
   type RunTag,
   type RunsIndexResponse,
   runsIndexQuerySchema,
@@ -444,12 +446,12 @@ import { enforceWorktreeRetention, isIdleReclaimable, previewConfiguredReclaim, 
 import { inUseRefusal, worktreeInUse, worktreeInUseAfterStop } from '../worktree-in-use.ts';
 import { worktreeLifecycleRoutes, lifecycleError } from './worktree-lifecycle.ts';
 import { runTagsRoutes, taskTagError, taskTagsWorkspaceRoutes } from './task-tags.ts';
-import { resolveTagRefs, TaskTagError } from '../workspace/task-tags.ts';
+import { automationTagsForSave, resolveTagRefs, TaskTagError } from '../workspace/task-tags.ts';
 import { readLifecycleConfigOrDefault, readLifecycleConfigRaw, lifecycleConfigFromRaw, withLifecycleConfigLock, applyLifecycleConfigUpdate, isLifecycleConfigTracked, LifecycleConfigError, TRACKED_CONFIG_ERROR } from '../worktree-lifecycle/config.ts';
 import { atomicLifecycleWrite, LifecycleStoreError } from '../worktree-lifecycle/store.ts';
 import { validateLifecycleCommand } from '../worktree-lifecycle/templates.ts';
 import { setConfigInputSchema, type WorktreeLifecycleInvalidation } from '@open-mercato/cezar-contract';
-import { getBranches, getCommit, getDiff, getLog, getRepoInfo, getStatus } from './git.ts';
+import { getBranches, getCommit, getDiff, getLog, getRepoInfo, getStatus, GitProbeTimeoutError } from './git.ts';
 import {
   collectBranchChanges,
   collectChanges,
@@ -471,6 +473,7 @@ import {
 import { gatedSkillsRepos, loadConfig, resolveArchivedTaskDeleteDays, resolveTaskFinish, resolveWorktreeIdleDays, resolveWorktreeRetention, type CezConfig } from '../config.ts';
 import { DEFAULT_RESPONSE_STYLE, DEFAULT_WORK_STYLE } from '../core/global-instructions.ts';
 import { BYPASS_PERMISSIONS_HOSTED, bypassPermissionsBlocked } from '../bypass-permissions.ts';
+import { worktreeDiscardBlocked } from '../worktree-discard.ts';
 import { findConfigFile } from '../agent-config/catalog.ts';
 import { readConfigFile, statConfigPath, writeConfigFile } from '../agent-config/files.ts';
 import { type AgentModelDefaults, readAgentModelDefaults } from '../agent-config/models.ts';
@@ -924,6 +927,11 @@ const automationLogQuerySchema = z.object({
   // never needed.
   limit: z.coerce.number().int().min(1).max(100).optional(),
 });
+// Name the log query payload so `createAppParts`'s declaration stays under `TS7056`.
+type AutomationLogQueryInput = z.input<typeof automationLogQuerySchema>;
+type AutomationLogQueryOutput = z.output<typeof automationLogQuerySchema>;
+const automationLogQueryValidator: MiddlewareHandler<Env, string, { in: { query: AutomationLogQueryInput }; out: { query: AutomationLogQueryOutput } }> =
+  queryZodValidator(automationLogQuerySchema);
 
 /** A failed run the cockpit still flags: Now's "Needs you" `failed` row (web `now-model.ts`
  *  `needsYouReason`) — not archived, not scheduled to resume, not an idle close or open question. */
@@ -980,6 +988,89 @@ type AutomationWriteBody = { automation: AutomationDefinition; scriptsNotMoved?:
 function automationWriteReply<Status extends 200 | 201>(c: Context, automation: AutomationDefinition, status: Status, scriptsNotMoved: readonly ScriptNotMoved[] = []): Response & TypedResponse<AutomationWriteBody, Status, 'json'> {
   const body: AutomationWriteBody = { automation, ...(scriptsNotMoved.length ? { scriptsNotMoved: [...scriptsNotMoved] } : {}) };
   return c.json(body, status);
+}
+
+const automationDetailBody = (
+  automation: AutomationDefinition,
+  state: AutomationRuntimeState | undefined,
+  latestLog: AutomationLogRecord | undefined,
+) => ({
+  automation,
+  ...(state ? { state } : {}),
+  ...(latestLog ? { latestLog } : {}),
+});
+type AutomationDetailBody = ReturnType<typeof automationDetailBody>;
+
+/** Name the inferred detail body so `createAppParts`'s declaration stays under TS7056. */
+function automationDetailReply(
+  c: Context,
+  automation: AutomationDefinition,
+  state: AutomationRuntimeState | undefined,
+  latestLog: AutomationLogRecord | undefined,
+): Response & TypedResponse<AutomationDetailBody, 200, 'json'> {
+  return c.json(automationDetailBody(automation, state, latestLog), 200);
+}
+
+const automationListItem = (
+  automation: AutomationDefinition,
+  state: AutomationRuntimeState | undefined,
+  logs: AutomationLogRecord[],
+  row: ReturnType<typeof automationStats>['rows'] extends Map<string, infer R> ? R | undefined : never,
+  nextRunAt: string | undefined,
+) => {
+  const latestLog = logs[0];
+  return {
+    ...automation,
+    // Spread conditionally, never `state: maybeUndefined`: the latter types the key as
+    // always-present while `JSON.stringify` drops it from the wire, so the contract would
+    // have to describe a key consumers never receive.
+    ...(state ? { state } : {}),
+    ...(latestLog ? { latestLog } : {}),
+    counts: {
+      matches: logs.filter((entry) => entry.result === 'launched' || entry.result === 'duplicate').length,
+      launched: logs.filter((entry) => entry.result === 'launched' || entry.result === 'manual' || entry.result === 'catch-up').length,
+      duplicates: logs.filter((entry) => entry.result === 'duplicate').length,
+      errors: logs.filter((entry) => entry.result === 'error' || entry.result === 'rate-limited' || entry.result === 'failed').length,
+    },
+    ...(nextRunAt ? { nextRunAt } : {}),
+    ...(row?.lastRun ? { lastRun: row.lastRun } : {}),
+    runs7d: row?.runs7d ?? 0,
+    ...(row?.costUsd7d !== undefined ? { costUsd7d: row.costUsd7d } : {}),
+    ...(row?.checks7d !== undefined ? { checks7d: row.checks7d } : {}),
+  };
+};
+type AutomationListItem = ReturnType<typeof automationListItem>;
+const automationListBody = (
+  availability: ForgeAvailability,
+  automations: AutomationListItem[],
+  timeZone: string,
+  stats: ReturnType<typeof automationStats>['week'],
+) => {
+  const nextDue = automations.map((item) => item.nextRunAt).filter(Boolean).sort()[0];
+  return {
+    ...availability,
+    scheduler: {
+      // `as const` on both arms: in an object literal a conditional of two string literals
+      // widens to `string`, which would erase the two states this key can hold.
+      state: automations.some((item) => item.enabled) ? ('scheduled' as const) : ('idle' as const),
+      ...(nextDue ? { nextDue } : {}),
+    },
+    timeZone,
+    stats,
+    automations,
+  };
+};
+type AutomationListBody = ReturnType<typeof automationListBody>;
+
+/** Name the inferred list body so `createAppParts`'s declaration stays under TS7056. */
+function automationListReply(
+  c: Context,
+  availability: ForgeAvailability,
+  automations: AutomationListItem[],
+  timeZone: string,
+  stats: ReturnType<typeof automationStats>['week'],
+): Response & TypedResponse<AutomationListBody, 200, 'json'> {
+  return c.json(automationListBody(availability, automations, timeZone, stats), 200);
 }
 
 /** One row of the mirrored project-route table. */
@@ -1330,6 +1421,7 @@ const uiStateSchema = z
 const patchRunSchema = z.object({
   title: z.string().trim().min(1).max(300).optional(),
   task: z.string().trim().min(1).max(100_000).optional(),
+  autonomous: z.boolean().optional(),
 });
 
 // `POST /runs/:id/pr`: `draft` defaults to true — a bodyless POST still opens the draft PR every
@@ -2476,13 +2568,27 @@ export function createAppParts(deps: ServerDeps) {
   // hand, the handler was checked against it, and `AppType` then reported the hand-written type
   // back as if the server had proven it. Inferring here means the route says what it actually
   // sends, which is what lets the DTO be derived instead of maintained.
-  const healthSnapshot = async () => {
-    const [checks, repo, config, workspace] = await Promise.all([
-      detectEnvironment(),
-      getRepoInfo(bootRoot),
+  const HEALTH_FAST_REPO_TIMEOUT_MS = 600;
+  const healthSnapshot = async (
+    cached?: {
+      checks: () => Awaited<ReturnType<typeof detectEnvironment>>;
+      repo: Awaited<ReturnType<typeof getRepoInfo>>;
+    },
+  ) => {
+    const repoPromise = cached
+      // A slow git keeps the cached repo; a fast "not a repo" answer still clears it.
+      ? getRepoInfo(bootRoot, { timeout: HEALTH_FAST_REPO_TIMEOUT_MS }).catch((error: unknown) => {
+          if (error instanceof GitProbeTimeoutError) return cached.repo;
+          throw error;
+        })
+      : getRepoInfo(bootRoot);
+    const [probedChecks, repo, config, workspace] = await Promise.all([
+      cached ? Promise.resolve(undefined) : detectEnvironment(),
+      repoPromise,
       loadConfig(bootRoot),
       workspaceSummary(),
     ]);
+    const checks = cached ? cached.checks() : (probedChecks ?? []);
     // Additive fields only below — the pre-forge shape is the most
     // externally-depended-on JSON in the app (BACKWARD_COMPATIBILITY.md §2).
     const forge = resolveForge(repo, false, bootRoot, !isLocallyDeployed());
@@ -2572,31 +2678,86 @@ export function createAppParts(deps: ServerDeps) {
   /** Whatever `healthSnapshot` actually returns — see the note there. */
   type HealthPayload = Awaited<ReturnType<typeof healthSnapshot>>;
   let healthCache: { at: number; payload: HealthPayload; body: string } | undefined;
-  let healthInFlight: Promise<HealthPayload> | undefined;
+  let latestChecks: HealthPayload['checks'] | undefined;
+  let healthColdInFlight: Promise<HealthPayload> | undefined;
+  let healthFastInFlight: Promise<HealthPayload> | undefined;
+  let checksInFlight: Promise<HealthPayload['checks']> | undefined;
   // Set while the topic has a subscriber; a change a refresh detects is pushed
   // here (a noop when nobody is listening).
   let publishHealth: (data: unknown) => void = () => {};
 
+  const commitHealth = (payload: HealthPayload, at = Date.now()): HealthPayload => {
+    const stamped = healthForReader(payload);
+    const body = JSON.stringify(stamped);
+    const changed = body !== healthCache?.body;
+    healthCache = { at, payload, body };
+    if (changed) publishHealth(stamped); // only a real change reaches the wire
+    return payload;
+  };
+
   // Outside any relay scope, so what it publishes is always the desktop's view.
-  const refreshHealth = (): Promise<HealthPayload> => outsideRelayScope(() => {
-    // Dedupe: a GET's background revalidation and the topic's interval tick
-    // share ONE compute (and one set of CLI spawns) rather than racing two.
-    if (healthInFlight) return healthInFlight;
-    healthInFlight = (async () => {
+  const refreshCold = (): Promise<HealthPayload> => outsideRelayScope(() => {
+    if (healthColdInFlight) return healthColdInFlight;
+    healthColdInFlight = (async () => {
       try {
         const payload = await healthSnapshot();
-        const stamped = healthForReader(payload);
-        const body = JSON.stringify(stamped);
-        const changed = body !== healthCache?.body;
-        healthCache = { at: Date.now(), payload, body };
-        if (changed) publishHealth(stamped); // only a real change reaches the wire
-        return payload;
+        latestChecks = payload.checks;
+        return commitHealth(payload);
       } finally {
-        healthInFlight = undefined;
+        healthColdInFlight = undefined;
       }
     })();
-    return healthInFlight;
+    return healthColdInFlight;
   });
+
+  // Refresh `detectEnvironment()` in the background without ever stalling HTTP
+  // callers once `healthCache` is populated; merges fresh `checks` into the
+  // current cached payload without reverting fresher fast fields or bumping `at`.
+  const refreshChecks = (): Promise<HealthPayload['checks']> => outsideRelayScope(() => {
+    if (checksInFlight) return checksInFlight;
+    checksInFlight = (async () => {
+      try {
+        const checks = await detectEnvironment();
+        latestChecks = checks;
+        if (healthCache) {
+          commitHealth({ ...healthCache.payload, checks }, healthCache.at);
+        }
+        return checks;
+      } finally {
+        checksInFlight = undefined;
+      }
+    })();
+    return checksInFlight;
+  });
+
+  // Refresh only the fast fields (`repo` with short timeout, `config`,
+  // `workspaceSummary`, `diskHealth`) while reusing cached `checks`. Deduplicated
+  // so concurrent reads past the staleness ceiling share one fast compute.
+  const refreshFast = (): Promise<HealthPayload> => outsideRelayScope(() => {
+    if (healthFastInFlight) return healthFastInFlight;
+    const base = healthCache;
+    if (!base) return refreshCold();
+    healthFastInFlight = (async () => {
+      try {
+        const payload = await healthSnapshot({
+          checks: () => latestChecks ?? base.payload.checks,
+          repo: base.payload.repo,
+        });
+        return commitHealth(payload);
+      } finally {
+        healthFastInFlight = undefined;
+      }
+    })();
+    return healthFastInFlight;
+  });
+
+  // Dedupe: a GET's background revalidation and the topic's interval tick
+  // share ONE compute (and one set of CLI spawns) rather than racing two.
+  const refreshHealth = (): Promise<HealthPayload> => {
+    if (!healthCache) return refreshCold();
+    void refreshChecks().catch(() => {});
+    return refreshFast();
+  };
 
   // The read the GET and the topic snapshot share. On the live server (a hub is
   // injected) it answers from cache instantly and revalidates behind the
@@ -2604,10 +2765,16 @@ export function createAppParts(deps: ServerDeps) {
   // keeping a cache coherent, so it computes fresh, exactly as before.
   const readHealth = async (): Promise<HealthPayload> => {
     if (!deps.socketHub) return healthSnapshot();
-    if (!healthCache) return refreshHealth(); // first ever: nothing to serve yet
+    if (!healthCache) return refreshCold(); // first ever: nothing to serve yet
     const age = Date.now() - healthCache.at;
-    if (age > HEALTH_MAX_STALE_MS) return refreshHealth(); // too old to serve — wait for the truth
-    if (age > HEALTH_TTL_MS) void refreshHealth(); // stale: refresh, don't wait on it
+    if (age > HEALTH_MAX_STALE_MS) {
+      // Past staleness ceiling: refresh fast fields immediately (preserving the
+      // <800 ms bookmarklet contract with fresh `repo.branch` and config) while
+      // revalidating slow `detectEnvironment()` probes in the background.
+      void refreshChecks().catch(() => {});
+      return refreshFast();
+    }
+    if (age > HEALTH_TTL_MS) void refreshHealth().catch(() => {}); // stale: refresh, don't wait on it
     return healthCache.payload;
   };
 
@@ -2640,7 +2807,7 @@ export function createAppParts(deps: ServerDeps) {
       snapshot: async () => healthForReader(await readHealth()),
       start: (publish) => {
         publishHealth = publish;
-        const timer = setInterval(() => void refreshHealth(), HEALTH_TTL_MS);
+        const timer = setInterval(() => void refreshHealth().catch(() => {}), HEALTH_TTL_MS);
         timer.unref?.();
         return () => {
           clearInterval(timer);
@@ -2658,7 +2825,7 @@ export function createAppParts(deps: ServerDeps) {
   // app in tests does not, so tests never spawn the probes here): the cache
   // fills while the browser is still downloading the bundle, so its first
   // `GET /api/health` reads a warm value instead of the cold ~1 s compute.
-  if (deps.socketHub) void refreshHealth();
+  if (deps.socketHub) void refreshHealth().catch(() => {});
   // The Machine card's live channel (spec `.ai/specs/2026-09-20-host-resource-telemetry.md`):
   // demand-driven like every topic — the sampler's timer starts on 0→1 and stops on 1→0, so an
   // idle workspace pays nothing — and trusted-only by the DEFAULT options, deliberately: unlike
@@ -5625,6 +5792,12 @@ export function createAppParts(deps: ServerDeps) {
     return runs;
   };
 
+  // A definition stores `{id, name}`, resolved while the user saves (spec 2026-11-23-automation-task-tags).
+  const withSavedAutomationTags = async <T extends { tags?: AutomationTaskTag[] }>(task: T, root: string): Promise<T> => {
+    const { tags: refs, ...rest } = task;
+    const tags = await automationTagsForSave(refs, root);
+    return (tags ? { ...rest, tags } : rest) as T;
+  };
   /** An account named on save is checked like `POST /runs` checks one: the user just picked it, so
    *  a stale id is a 400. At launch a since-deleted id falls back to the default, as any stored
    *  reference does. */
@@ -5705,13 +5878,21 @@ export function createAppParts(deps: ServerDeps) {
         if (!resolved.preview.available) return c.json({ error: resolved.preview.message }, 400);
         if (resolved.preview.previewRevision !== input.previewRevision || !lease.isValid()) return c.json({ error: 'Settings or reset time changed. Check the preview again.' }, 409);
         if ((input.task.variants ?? 1) > 1 && !await getRepoInfo(project.root)) return c.json({ error: 'Parallel variants need a git repository.' }, 400);
-        // Task tags stay off automation definitions (spec 2026-11-23-task-tags § 5), so a scheduled
-        // start does not carry them; tag the task once it runs.
-        const { task, images: _images, todoId: _todoId, variants, tags: _tags, ...fields } = input.task;
+        const { task, images: _images, todoId: _todoId, variants, tags: tagRefs, ...fields } = input.task;
+        // Resolved now, while the user is here; the launch then resolves `{id, name}` fail-open
+        // like any automation's (spec 2026-11-23-automation-task-tags).
+        let tags: AutomationTaskTag[] = [];
+        if (tagRefs && tagRefs.length > 0) {
+          try {
+            tags = (await resolveTagRefs(tagRefs, project.root)).tags.map((tag) => ({ id: tag.id, name: tag.name }));
+          } catch (error) {
+            return taskTagError(c, error);
+          }
+        }
         const automation = store.create({
           name: task.trim().replace(/\s+/g, ' ').slice(0, 100), kind: 'schedule', enabled: true,
           schedule: resolved.schedule!,
-          task: { ...fields, prompt: task, variants: (variants ?? 1) as 1 | 2 | 3 },
+          task: { ...fields, prompt: task, variants: (variants ?? 1) as 1 | 2 | 3, ...(tags.length > 0 ? { tags } : {}) },
           deferredStart: { origin: 'composer', reason: input.start.kind, notBefore: resolved.preview.notBefore,
             timeZone: resolved.preview.timeZone, binding: resolved.binding!, creationKey: input.idempotencyKey,
             requestDigest, status: 'pending', runIds: [] },
@@ -5753,42 +5934,11 @@ export function createAppParts(deps: ServerDeps) {
       const automations = definitions.map((automation) => {
         const logs = logsById.get(automation.id) ?? [];
         const state = automationStore.state(automation.id);
-        const latestLog = logs[0];
         const row = stats.rows.get(automation.id);
         const nextRunAt = automation.enabled ? (automation.kind === 'schedule' ? state?.nextRunAt : state?.nextCheckAt) : undefined;
-        return {
-          ...automation,
-          // Spread conditionally, never `state: maybeUndefined`: the latter types the key as
-          // always-present while `JSON.stringify` drops it from the wire, so the contract would
-          // have to describe a key consumers never receive.
-          ...(state ? { state } : {}),
-          ...(latestLog ? { latestLog } : {}),
-          counts: {
-            matches: logs.filter((row) => row.result === 'launched' || row.result === 'duplicate').length,
-            launched: logs.filter((row) => row.result === 'launched' || row.result === 'manual' || row.result === 'catch-up').length,
-            duplicates: logs.filter((row) => row.result === 'duplicate').length,
-            errors: logs.filter((row) => row.result === 'error' || row.result === 'rate-limited' || row.result === 'failed').length,
-          },
-          ...(nextRunAt ? { nextRunAt } : {}),
-          ...(row?.lastRun ? { lastRun: row.lastRun } : {}),
-          runs7d: row?.runs7d ?? 0,
-          ...(row?.costUsd7d !== undefined ? { costUsd7d: row.costUsd7d } : {}),
-          ...(row?.checks7d !== undefined ? { checks7d: row.checks7d } : {}),
-        };
+        return automationListItem(automation, state, logs, row, nextRunAt);
       });
-      const nextDue = automations.map((item) => item.nextRunAt).filter(Boolean).sort()[0];
-      return c.json({
-        ...availability,
-        scheduler: {
-          // `as const` on both arms: in an object literal a conditional of two string literals
-          // widens to `string`, which would erase the two states this key can hold.
-          state: automations.some((item) => item.enabled) ? ('scheduled' as const) : ('idle' as const),
-          ...(nextDue ? { nextDue } : {}),
-        },
-        timeZone,
-        stats: stats.week,
-        automations,
-      });
+      return automationListReply(c, availability, automations, timeZone, stats.week);
     })
 
     // Export / import (spec 2026-11-04-automations-and-config-export-import). Registered ahead of
@@ -5853,6 +6003,11 @@ export function createAppParts(deps: ServerDeps) {
       const needsStepApproval = agentCreate && stepsRunCommands(input.task.steps);
       if (enable && needsStepApproval) return c.json({ error: SCRIPT_AGENT_REFUSAL }, 409);
       try {
+        input.task = await withSavedAutomationTags(input.task, c.get('project').root);
+      } catch (error) {
+        return taskTagError(c, error);
+      }
+      try {
         const notMoved: ScriptNotMoved[] = [];
         const adopted = input.prepare ? await adoptScripts(c.get('project'), input.prepare, c.req.header(AGENT_HEADER), () => agentScriptFrom(c.get('project'), c.req.header(AGENT_HEADER), c.req.header(RUN_HEADER), c.req.header(RUN_TOKEN_HEADER)), false, notMoved) : undefined;
         const prepare = adopted && enable ? await approveScript(c.get('project'), adopted) : adopted;
@@ -5880,11 +6035,7 @@ export function createAppParts(deps: ServerDeps) {
       if (!automation) return c.json({ error: 'not found' }, 404);
       const state = automationStore.state(automation.id);
       const latestLog = automationStore.logs({ automationId: automation.id, limit: 1 })[0];
-      return c.json({
-        automation,
-        ...(state ? { state } : {}),
-        ...(latestLog ? { latestLog } : {}),
-      });
+      return automationDetailReply(c, automation, state, latestLog);
     })
 
     .put('/automations/:id', jsonZodValidator(automationUpdateBodySchema), async (c) => {
@@ -5967,6 +6118,11 @@ export function createAppParts(deps: ServerDeps) {
       const pausedByAgent = (Boolean(body.prepare) && agent && prepareChanged && body.enabled === true) || (stepsChangedByAgent && body.enabled === true);
       const enabledAfter = pausedByAgent ? false : body.enabled ?? false;
       const approving = Boolean(body.prepare) && enabledAfter && (enabling || prepareChanged);
+      try {
+        body = { ...body, task: await withSavedAutomationTags(body.task, c.get('project').root) };
+      } catch (error) {
+        return taskTagError(c, error);
+      }
       try {
         // `runsIn` is server-owned (the repo list sets it): an edit keeps it.
         const edited = body.prepare && current.prepare?.runsIn ? { ...body.prepare, runsIn: current.prepare.runsIn } : body.prepare;
@@ -6221,7 +6377,7 @@ export function createAppParts(deps: ServerDeps) {
       return c.json({ runId: outcome.runId }, 202);
     })
 
-    .get('/automation-log', queryZodValidator(automationLogQuerySchema), (c) => {
+    .get('/automation-log', automationLogQueryValidator, (c) => {
       const project = c.get('project');
       const store = project.automationStore;
       const records = store.logs(c.req.valid('query'));
@@ -6500,12 +6656,12 @@ export function createAppParts(deps: ServerDeps) {
     };
     collectDescendants(id);
 
-    const archiveOne = (targetId: string): { run: RunRecord; retiredQuestion: boolean } | undefined => {
+    const archiveOne = (targetId: string, keepActiveProcesses = false): { run: RunRecord; retiredQuestion: boolean } | undefined => {
       // Archiving also retires any pending usage-limit resume, but that rule belongs to `setArchived`.
       const retiredQuestion = store.getRun(targetId)?.awaitingAnswerSince !== undefined;
       const run = store.setArchived(targetId, true);
       if (!run) return undefined;
-      stopTaskProcesses(targetId);
+      if (!keepActiveProcesses || !manager.isActive?.(targetId)) stopTaskProcesses(targetId);
       return { run, retiredQuestion };
     };
 
@@ -6519,12 +6675,12 @@ export function createAppParts(deps: ServerDeps) {
       if (outcome.retiredQuestion) retiredQuestionIds.push(childId);
     }
 
-    const rootOutcome = archiveOne(id);
+    const rootOutcome = archiveOne(id, true);
     if (!rootOutcome) return undefined;
     reclaimedIds.unshift(id);
     if (rootOutcome.retiredQuestion) retiredQuestionIds.unshift(id);
 
-    manager.reclaimWorktreesOf(reclaimedIds);
+    manager.reclaimWorktreesOf?.(reclaimedIds);
     for (const qId of retiredQuestionIds) manager.notifyQuestionRetired?.(qId);
     return rootOutcome.run;
   };
@@ -6952,6 +7108,10 @@ export function createAppParts(deps: ServerDeps) {
       const id = c.req.param('id');
       if (!store.getRun(id)) return c.json({ error: 'not found' }, 404);
       const parsed = { data: c.req.valid('json') };
+      // Refused before any write; applied after the prompt edit, which can refuse too.
+      if (parsed.data.autonomous !== undefined && store.getRun(id)?.dispatch?.parentRunId) {
+        return c.json({ error: 'a dispatched subtask always runs autonomously' }, 409);
+      }
       // The prompt is editable only while the run is still queued (#472). Checked
       // BEFORE the title write so a rejected PATCH is a no-op rather than a partial
       // one. `title` itself keeps working on any status — no regression to #389.
@@ -6969,6 +7129,7 @@ export function createAppParts(deps: ServerDeps) {
           return c.json({ error: 'run already started' }, 409);
         }
       }
+      if (parsed.data.autonomous !== undefined) manager.setAutonomous(id, parsed.data.autonomous);
       if (parsed.data.title !== undefined) {
         // titleOrigin 'user' permanently stops the namer's live updates for this run
         // (spec 2026-07-17-task-auto-naming).
@@ -8381,7 +8542,8 @@ export function createAppParts(deps: ServerDeps) {
           : await previewReclaim(repoRoot, store, targets, { explicit: true, lifecycle: manager.lifecycle });
         return c.json({ reclaimed, dryRun: true });
       }
-      // "Reclaim now" is the user's own ask: no grace period; never-reclaim and content checks hold.
+      // "Reclaim now" is the user's own ask: no grace period; never-reclaim holds, and content checks
+      // hold unless the project discards local changes (finished trees only).
       const reclaimed = targets === null
         ? await enforceWorktreeRetention(repoRoot, store, { ...opts, graceMs: 0 })
         : await reclaimSelectedWorktrees(repoRoot, store, targets, { ...opts, explicit: true });
@@ -9800,6 +9962,8 @@ export function createAppParts(deps: ServerDeps) {
       worktreeRetention: config.worktreeRetention,
       worktreeIdleDays: await resolveWorktreeIdleDays(repoRoot),
       worktreeIdleDaysOwn: config.worktreeIdleDays !== undefined,
+      worktreeDiscardLocalChanges: config.worktreeDiscardLocalChanges === true,
+      worktreeDiscardLocalChangesBlocked: await worktreeDiscardBlocked(repoRoot, config),
       archivedTaskDeleteDays: await resolveArchivedTaskDeleteDays(repoRoot),
       archivedTaskDeleteDaysOwn: config.archivedTaskDeleteDays !== undefined,
       taskFinish: await resolveTaskFinish(repoRoot),
@@ -9907,6 +10071,10 @@ export function createAppParts(deps: ServerDeps) {
             if (parsed.data.worktreeIdleDays === null) delete raw.worktreeIdleDays;
             else raw.worktreeIdleDays = parsed.data.worktreeIdleDays;
           }
+          if (parsed.data.worktreeDiscardLocalChanges !== undefined) {
+            if (parsed.data.worktreeDiscardLocalChanges) raw.worktreeDiscardLocalChanges = true;
+            else delete raw.worktreeDiscardLocalChanges;
+          }
           if (parsed.data.archivedTaskDeleteDays !== undefined) {
             if (parsed.data.archivedTaskDeleteDays === null) delete raw.archivedTaskDeleteDays;
             else raw.archivedTaskDeleteDays = parsed.data.archivedTaskDeleteDays;
@@ -9995,7 +10163,7 @@ export function createAppParts(deps: ServerDeps) {
           await save(false);
         }
         // A new keep-limit applies now, not at the next finished task (#2003).
-        if (parsed.data.worktreeRetention !== undefined || parsed.data.worktreeIdleDays !== undefined || parsed.data.archivedTaskDeleteDays !== undefined) c.get('project').manager.scheduleRetention();
+        if (parsed.data.worktreeRetention !== undefined || parsed.data.worktreeIdleDays !== undefined || parsed.data.archivedTaskDeleteDays !== undefined || parsed.data.worktreeDiscardLocalChanges !== undefined) c.get('project').manager.scheduleRetention();
         return c.json(await configAnswer(repoRoot, await loadConfig(repoRoot)));
       } catch (error) { return lifecycleError(c, error); }
     });

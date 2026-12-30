@@ -29,12 +29,16 @@ const githubItemSchema = z.object({
   labels: z.array(z.object({ name: z.string() })).default([]),
   repository_url: z.string().url(),
   pull_request: z.unknown().optional(),
+  draft: z.boolean().optional(),
 });
 
 /** `merged_at` on a search hit's `pull_request` stub — the only place `/search/issues` says "merged". */
 const pullRequestStubSchema = z.object({ merged_at: z.string().datetime().nullable().optional() }).passthrough();
 
-const searchResponseSchema = z.object({ items: z.array(githubItemSchema) });
+const searchResponseSchema = z.object({
+  items: z.array(githubItemSchema),
+  incomplete_results: z.boolean().optional(),
+});
 const labelTimelineEventSchema = z.object({
   id: z.number().int().positive().optional(),
   node_id: z.string().optional(),
@@ -56,10 +60,17 @@ const reviewRequestedTimelineEventSchema = z.object({
   created_at: z.string().datetime(),
   requested_reviewer: z.object({ login: z.string() }).optional(),
 });
+const readyForReviewTimelineEventSchema = z.object({
+  id: z.number().int().positive().optional(),
+  node_id: z.string().optional(),
+  event: z.literal('ready_for_review'),
+  created_at: z.string().datetime(),
+});
 const timelineEventSchema = z.union([
   labelTimelineEventSchema,
   reviewedTimelineEventSchema,
   reviewRequestedTimelineEventSchema,
+  readyForReviewTimelineEventSchema,
   z.object({ event: z.string() }).passthrough(),
 ]);
 
@@ -78,11 +89,13 @@ export interface GithubCandidate {
   labels: string[];
   changedLabel?: string;
   reviewer?: string;
+  draft?: boolean;
 }
 
 export interface GithubPollResult {
   candidates: GithubCandidate[];
   truncated: boolean;
+  incomplete?: boolean;
   pages: number;
   cursor?: { timestamp: string; tieBreaker: string };
 }
@@ -142,6 +155,9 @@ export class GithubPoller {
         || event === 'pull_request.review_requested'
         || event === 'pull_request.rereview_requested',
     );
+    const readyForReviewEvents = definition.events.filter(
+      (event) => event === 'pull_request.ready_for_review',
+    );
     const closedEvents = definition.events.filter(
       (event) => event === 'pull_request.closed' || event === 'pull_request.merged',
     );
@@ -151,6 +167,7 @@ export class GithubPoller {
       opened: boolean;
       labels: boolean;
       reviews: boolean;
+      readyForReview?: boolean;
       closed?: boolean;
     }> = [];
     if (openedEvents.length) {
@@ -175,6 +192,9 @@ export class GithubPoller {
     if (reviewEvents.length) {
       sources.push({ family: 'prs', activity: 'updated', opened: false, labels: false, reviews: true });
     }
+    if (readyForReviewEvents.length) {
+      sources.push({ family: 'prs', activity: 'updated', opened: false, labels: false, reviews: false, readyForReview: true });
+    }
     if (closedEvents.length) {
       sources.push({ family: 'prs', activity: 'closed', opened: false, labels: false, reviews: false, closed: true });
     }
@@ -189,7 +209,16 @@ export class GithubPoller {
       tieBreaker: string;
       candidate?: GithubCandidate;
     }> = [];
+    const watermarks: Array<{ timestamp: string; tieBreaker: string }> = [];
     let truncated = false;
+    let incompleteResults = false;
+    let truncatedCursorCeiling: { timestamp: string; tieBreaker: string } | undefined;
+    const clampCeiling = (candidate: { timestamp: string; tieBreaker: string } | undefined) => {
+      if (!candidate) return;
+      if (!truncatedCursorCeiling || compareObservation(candidate, truncatedCursorCeiling) < 0) {
+        truncatedCursorCeiling = candidate;
+      }
+    };
     for (const source of sources) {
       const query = buildSearchQuery(
         owner,
@@ -198,8 +227,8 @@ export class GithubPoller {
         source.family,
         source.activity,
         options.since,
-        // A review event on a merged or closed PR asks for work nobody can act on any more.
-        source.reviews,
+        // A review or ready_for_review event on a merged or closed PR asks for work nobody can act on any more.
+        source.reviews || Boolean(source.readyForReview),
       );
       const closedSource = source.activity === 'closed';
       const search = async (page: number) => {
@@ -212,7 +241,9 @@ export class GithubPoller {
           '-f', 'order=asc',
           ...(page > 1 ? ['-f', `page=${page}`] : []),
         ];
-        return searchResponseSchema.parse(JSON.parse(await this.run('gh', args))).items;
+        const parsed = searchResponseSchema.parse(JSON.parse(await this.run('gh', args)));
+        if (parsed.incomplete_results) incompleteResults = true;
+        return parsed.items;
       };
       let items = await search(1);
       if (closedSource) {
@@ -225,7 +256,36 @@ export class GithubPoller {
         }
       }
       const sourceObservations: typeof observations = [];
+      const sourceWatermarks: typeof watermarks = [];
+      const timelineSource = source.labels || source.reviews;
+      let stoppedEarly = false;
+      let lastItemCeiling: { timestamp: string; tieBreaker: string } | undefined;
+      const pageFull = !closedSource && items.length >= maxRecords;
       truncated ||= items.length >= maxRecords;
+      const recordTimelineItem = (
+        item: z.infer<typeof githubItemSchema>,
+        itemComplete: boolean,
+        lastMatched: { timestamp: string; tieBreaker: string } | undefined,
+        lastEvent: GithubCandidate | undefined,
+      ) => {
+        const itemActivity = item.updated_at && atOrAfter(item.updated_at, options.since)
+          ? { timestamp: item.updated_at, tieBreaker: `activity:${item.node_id}` }
+          : undefined;
+        if (itemComplete) {
+          if (itemActivity) {
+            sourceWatermarks.push(itemActivity);
+            lastItemCeiling = itemActivity;
+          } else if (!lastMatched && lastEvent) {
+            sourceWatermarks.push({ timestamp: lastEvent.timestamp, tieBreaker: lastEvent.tieBreaker });
+          }
+          return;
+        }
+        if (itemActivity && lastMatched) {
+          lastItemCeiling = compareObservation(lastMatched, itemActivity) < 0 ? lastMatched : itemActivity;
+        } else if (itemActivity ?? lastMatched) {
+          lastItemCeiling = itemActivity ?? lastMatched;
+        }
+      };
       for (const item of closedSource ? items : items.slice(0, HARD_CANDIDATE_CAP)) {
         const itemRepoUrl = item.repository_url.toLowerCase();
         if (this.host ? !itemRepoUrl.endsWith(expectedRepoPath) : itemRepoUrl !== expectedRepoUrl) continue;
@@ -263,6 +323,65 @@ export class GithubPoller {
         if (source.labels) {
           const timeline = await this.timeline(owner, repo, item.number);
           const events = reconstructLabelEvents(owner, repo, item, timeline);
+          let lastMatched: { timestamp: string; tieBreaker: string } | undefined;
+          let lastEvent: GithubCandidate | undefined;
+          let itemComplete = true;
+          for (const event of events) {
+            if (!atOrAfter(event.timestamp, options.since)) continue;
+            lastEvent = event;
+            if (definition.events.includes(event.event) && matchesFilters(event, definition)) {
+              sourceObservations.push({
+                timestamp: event.timestamp,
+                tieBreaker: event.tieBreaker,
+                candidate: event,
+              });
+              lastMatched = { timestamp: event.timestamp, tieBreaker: event.tieBreaker };
+              if (sourceObservations.length >= maxRecords) {
+                stoppedEarly = true;
+                itemComplete = false;
+                break;
+              }
+            }
+          }
+          recordTimelineItem(item, itemComplete, lastMatched, lastEvent);
+        }
+        if (source.reviews && item.pull_request) {
+          const timeline = await this.timeline(owner, repo, item.number);
+          const events = reconstructReviewEvents(owner, repo, item, timeline);
+          // One re-request selected under BOTH request events launches once, as the narrower one.
+          const mergeRereview = definition.events.includes('pull_request.review_requested')
+            && definition.events.includes('pull_request.rereview_requested');
+          const rereviewed = new Set(events
+            .filter((event) => event.event === 'pull_request.rereview_requested')
+            .map((event) => event.tieBreaker));
+          let lastMatched: { timestamp: string; tieBreaker: string } | undefined;
+          let lastEvent: GithubCandidate | undefined;
+          let itemComplete = true;
+          for (const event of events) {
+            if (!atOrAfter(event.timestamp, options.since)) continue;
+            lastEvent = event;
+            const superseded = mergeRereview
+              && event.event === 'pull_request.review_requested'
+              && rereviewed.has(`${event.tieBreaker}:rereview`);
+            if (!superseded && definition.events.includes(event.event) && matchesFilters(event, definition)) {
+              sourceObservations.push({
+                timestamp: event.timestamp,
+                tieBreaker: event.tieBreaker,
+                candidate: event,
+              });
+              lastMatched = { timestamp: event.timestamp, tieBreaker: event.tieBreaker };
+              if (sourceObservations.length >= maxRecords) {
+                stoppedEarly = true;
+                itemComplete = false;
+                break;
+              }
+            }
+          }
+          recordTimelineItem(item, itemComplete, lastMatched, lastEvent);
+        }
+        if (source.readyForReview && item.pull_request) {
+          const timeline = await this.timeline(owner, repo, item.number);
+          const events = reconstructReadyForReviewEvents(owner, repo, item, timeline);
           for (const event of events) {
             if (!atOrAfter(event.timestamp, options.since)) continue;
             sourceObservations.push({
@@ -287,54 +406,41 @@ export class GithubPoller {
             });
           }
         }
-        if (source.reviews && item.pull_request) {
-          const timeline = await this.timeline(owner, repo, item.number);
-          const events = reconstructReviewEvents(owner, repo, item, timeline);
-          // One re-request selected under BOTH request events launches once, as the narrower one.
-          const mergeRereview = definition.events.includes('pull_request.review_requested')
-            && definition.events.includes('pull_request.rereview_requested');
-          const rereviewed = new Set(events
-            .filter((event) => event.event === 'pull_request.rereview_requested')
-            .map((event) => event.tieBreaker));
-          for (const event of events) {
-            if (!atOrAfter(event.timestamp, options.since)) continue;
-            const superseded = mergeRereview
-              && event.event === 'pull_request.review_requested'
-              && rereviewed.has(`${event.tieBreaker}:rereview`);
-            sourceObservations.push({
-              timestamp: event.timestamp,
-              tieBreaker: event.tieBreaker,
-              candidate: !superseded && definition.events.includes(event.event) && matchesFilters(event, definition)
-                ? event
-                : undefined,
-            });
-            if (sourceObservations.length >= maxRecords) break;
-          }
-          const lastEventAt = events.at(-1)?.timestamp;
-          if (
-            sourceObservations.length < maxRecords
-            && item.updated_at
-            && atOrAfter(item.updated_at, options.since)
-            && (!lastEventAt || item.updated_at > lastEventAt)
-          ) {
-            sourceObservations.push({
-              timestamp: item.updated_at,
-              tieBreaker: `activity:${item.node_id}`,
-            });
-          }
-        }
         if (!closedSource && sourceObservations.length >= maxRecords) break;
       }
       sourceObservations.sort(compareObservation);
-      truncated ||= sourceObservations.length >= maxRecords;
+      const sourceTruncated = pageFull || stoppedEarly || sourceObservations.length >= maxRecords;
+      truncated ||= sourceTruncated;
+      if (timelineSource && (pageFull || stoppedEarly)) {
+        clampCeiling(lastItemCeiling);
+      } else if (
+        (source.opened && pageFull)
+        || (source.closed && (
+          sourceObservations.length > maxRecords
+          || items.length >= CLOSED_SEARCH_MAX_PAGES * HARD_CANDIDATE_CAP
+        ))
+      ) {
+        clampCeiling(sourceObservations.slice(0, maxRecords).at(-1));
+      }
       observations.push(...sourceObservations.slice(0, maxRecords));
+      watermarks.push(...sourceWatermarks);
     }
     observations.sort(compareObservation);
     const evaluated = observations.slice(0, maxRecords);
-    const cursor = evaluated.at(-1);
+    if (observations.length > maxRecords) {
+      clampCeiling(evaluated.at(-1));
+    }
+    const cursorPoints = [...evaluated, ...watermarks].sort(compareObservation);
+    const ceiling = truncatedCursorCeiling;
+    const boundedCursor = ceiling
+      ? cursorPoints.filter((point) => compareObservation(point, ceiling) <= 0).at(-1)
+        ?? ceiling
+      : cursorPoints.at(-1);
+    const cursor = incompleteResults ? undefined : boundedCursor;
     return {
       candidates: onePerPullRequest(evaluated.flatMap((observation) => observation.candidate ? [observation.candidate] : [])),
-      truncated: truncated || observations.length > maxRecords,
+      truncated: incompleteResults || truncated || observations.length > maxRecords,
+      ...(incompleteResults ? { incomplete: true } : {}),
       pages: sources.length,
       cursor: cursor ? { timestamp: cursor.timestamp, tieBreaker: cursor.tieBreaker } : undefined,
     };
@@ -405,11 +511,18 @@ export function onePerPullRequest(candidates: GithubCandidate[]): GithubCandidat
   const familyOf = (event: AutomationEvent) =>
     event === 'pull_request.reviewed' ? 'reviewed'
       : event === 'pull_request.review_requested' || event === 'pull_request.rereview_requested' ? 'requested'
-        : null;
+        : event === 'pull_request.opened' || event === 'pull_request.ready_for_review' ? 'opened_or_ready'
+          : null;
   const latest = new Map<string, GithubCandidate>();
   for (const candidate of candidates) {
     const family = familyOf(candidate.event);
-    if (family) latest.set(`${candidate.number}:${family}`, candidate);
+    if (!family) continue;
+    const key = `${candidate.number}:${family}`;
+    const existing = latest.get(key);
+    // When a draft PR is promoted in the same poll window, keep the narrower `ready_for_review`
+    // over `opened` even if both carry the exact same timestamp.
+    if (existing?.event === 'pull_request.ready_for_review' && candidate.event === 'pull_request.opened') continue;
+    latest.set(key, candidate);
   }
   const kept = new Set(latest.values());
   return candidates.filter((candidate) => familyOf(candidate.event) === null || kept.has(candidate));
@@ -461,6 +574,11 @@ export function buildSearchQuery(
     `repo:${owner}/${repo}`,
     family === 'prs' ? 'is:pr' : family === 'issues' ? 'is:issue' : '',
     openOnly ? 'is:open' : '',
+    family === 'prs' && definition.filters.drafts === 'exclude'
+      ? 'draft:false'
+      : family === 'prs' && definition.filters.drafts === 'only'
+        ? 'draft:true'
+        : '',
     `${activity}:>=${start}`,
   ];
   for (const author of definition.filters.authors ?? []) terms.push(`author:${safeQualifier(author)}`);
@@ -488,6 +606,7 @@ function normalizeOpened(owner: string, repo: string, item: z.infer<typeof githu
     author: item.user.login,
     assignees: item.assignees.map((assignee) => assignee.login),
     labels: item.labels.map((label) => label.name),
+    ...(item.pull_request && item.draft !== undefined ? { draft: item.draft } : {}),
   };
 }
 
@@ -608,6 +727,28 @@ export function reconstructReviewEvents(
   return rows.sort((a, b) => a.timestamp.localeCompare(b.timestamp) || a.tieBreaker.localeCompare(b.tieBreaker));
 }
 
+export function reconstructReadyForReviewEvents(
+  owner: string,
+  repo: string,
+  item: z.infer<typeof githubItemSchema>,
+  timeline: z.infer<typeof timelineEventSchema>[],
+): GithubCandidate[] {
+  const readyEntries = narrow(timeline, readyForReviewTimelineEventSchema);
+  const base = () => normalizeOpened(owner, repo, item, 'pull_request.opened');
+  return readyEntries
+    .map((entry) => {
+      const stable = entry.node_id ?? String(entry.id ?? entry.created_at);
+      return {
+        ...base(),
+        event: 'pull_request.ready_for_review' as const,
+        eventId: `${owner}/${repo}:${item.node_id}:pull_request.ready_for_review:${stable}`,
+        timestamp: entry.created_at,
+        tieBreaker: stable,
+      };
+    })
+    .sort((a, b) => a.timestamp.localeCompare(b.timestamp) || a.tieBreaker.localeCompare(b.tieBreaker));
+}
+
 export function matchesFilters(candidate: GithubCandidate, definition: GithubAutomationDefinition): boolean {
   const lower = (values: readonly string[]) => new Set(values.map((value) => value.toLowerCase()));
   const labels = lower(candidate.labels);
@@ -619,6 +760,10 @@ export function matchesFilters(candidate: GithubCandidate, definition: GithubAut
   if (filters.excludeLabels?.some((value) => labels.has(value.toLowerCase()))) return false;
   if (candidate.changedLabel && filters.changedLabels?.length && !lower(filters.changedLabels).has(candidate.changedLabel.toLowerCase())) return false;
   if (candidate.reviewer && filters.reviewers?.length && !lower(filters.reviewers).has(candidate.reviewer.toLowerCase())) return false;
+  if (candidate.event.startsWith('pull_request.')) {
+    if (filters.drafts === 'exclude' && candidate.draft === true) return false;
+    if (filters.drafts === 'only' && candidate.draft !== true) return false;
+  }
   return true;
 }
 
@@ -630,9 +775,18 @@ function compareObservation(
   a: { timestamp: string; tieBreaker: string },
   b: { timestamp: string; tieBreaker: string },
 ): number {
-  return a.timestamp.localeCompare(b.timestamp) || a.tieBreaker.localeCompare(b.tieBreaker);
+  const at = Date.parse(a.timestamp);
+  const bt = Date.parse(b.timestamp);
+  const timeOrder = Number.isFinite(at) && Number.isFinite(bt)
+    ? at - bt
+    : a.timestamp.localeCompare(b.timestamp);
+  return timeOrder || a.tieBreaker.localeCompare(b.tieBreaker);
 }
 
 function atOrAfter(timestamp: string, since: string | undefined): boolean {
-  return !since || timestamp >= since;
+  if (!since) return true;
+  const ts = Date.parse(timestamp);
+  const boundary = Date.parse(since);
+  if (Number.isFinite(ts) && Number.isFinite(boundary)) return ts >= boundary;
+  return timestamp >= since;
 }

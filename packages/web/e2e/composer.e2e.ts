@@ -160,17 +160,18 @@ describe('the thread composer against a live waiting session', () => {
   })
 
   it('send delivers the reply — the transcript grows with the new user bubble over SSE', () => {
-    const bubblesBefore = browser.count('[data-slot="user-bubble"]')
+    // Scoped to the transcript rows: the pending bubble (#2668) shows the text before the server does.
+    const bubblesBefore = browser.count('[data-slot="thread-rows"] [data-slot="user-bubble"]')
     browser.click('[aria-label="Send"]')
     // The optimistic clear is immediate…
     browser.waitForFunction(`document.querySelector('[data-slot="composer"] textarea').value === ''`)
     // …and the proof the server ACCEPTED it: the persisted user-message comes back on the
     // run's own event stream and lands in the thread.
     browser.waitForFunction(
-      `document.querySelectorAll('[data-slot="user-bubble"]').length === ${bubblesBefore + 1}`,
+      `document.querySelectorAll('[data-slot="thread-rows"] [data-slot="user-bubble"]').length === ${bubblesBefore + 1}`,
     )
     expect(
-      browser.evaluate(`[...document.querySelectorAll('[data-slot="user-bubble"]')].at(-1).textContent`),
+      browser.evaluate(`[...document.querySelectorAll('[data-slot="thread-rows"] [data-slot="user-bubble"]')].at(-1).textContent`),
       // The bubble renders a `MessageTime` beneath its text, so `textContent` ends in a wall
       // clock no assertion can pin — the same staleness `task-thread.e2e.ts` carried.
     ).toMatch(/^Please run \/lint-fix\s*\d{1,2}:\d{2}/)

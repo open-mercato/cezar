@@ -122,8 +122,11 @@ export type RunStatus = z.infer<typeof runStatusSchema>;
  * Sub-state of `running` (spec 2026-07-18-subagent-monitoring-status, #490): the agent ended its
  * turn still working on its own downstream work (a sub-agent, a monitored command) and said so
  * with the `CEZ:MONITORING` marker — a non-attention state, not "needs you".
+ *
+ * `starting`: a Continue was accepted and its session is being prepared (worktree restore,
+ * dependency clone, working-tree lease) — the message is with cezar, the agent has not started.
  */
-export const runActivitySchema = z.enum(['monitoring']);
+export const runActivitySchema = z.enum(['monitoring', 'starting']);
 export type RunActivity = z.infer<typeof runActivitySchema>;
 
 export const stepStatusSchema = z.enum([
@@ -239,6 +242,16 @@ export const queuedMessageSchema = z.object({
 });
 export type QueuedMessage = z.infer<typeof queuedMessageSchema>;
 
+/** A message sent while the agent was busy, held until its turn ends. A preview only: the
+ *  attachments themselves are never on the record. */
+export const deferredMessageSchema = z.object({
+  id: z.string(),
+  text: z.string(),
+  imageCount: z.number().int().min(0),
+  createdAt: z.string(),
+});
+export type DeferredMessage = z.infer<typeof deferredMessageSchema>;
+
 /** One aggregated sample of a run's live process tree (`src/core/process-usage.ts`). */
 export const processUsageSchema = z.object({
   /** Sum of `%cpu` across the tree — can exceed 100 on multi-core work. */
@@ -287,6 +300,8 @@ export const runRecordSchema = z.object({
   /** Prompt messages stacked onto the run while it waited for a free agent slot (#472). Folded
    *  into the prompt at dequeue — never delivered as their own turns. Absent on pre-#472 runs. */
   queuedMessages: z.array(queuedMessageSchema).optional(),
+  /** Messages held for the running turn to end, oldest first. Absent when there are none. */
+  deferredMessages: z.array(deferredMessageSchema).optional(),
   /** URLs of the attachments on the initial task prompt (#image-display) — images and, since
    *  #950, files. One list, one numbering space; branch on `isImageAttachmentName`. */
   taskImages: z.array(z.string()).optional(),
@@ -337,6 +352,8 @@ export const runRecordSchema = z.object({
   /** Autonomous mode (#autonomous): the run never parks at `waiting` or the terminal `review`
    *  gate. Absent = falsy = not autonomous. */
   autonomous: z.boolean().optional(),
+  /** Autonomy was switched off mid-run: the agent's next prompt says so once. */
+  autonomyOffNotice: z.boolean().optional(),
   /** Launch-time cezar child-creation grant. Absent on old runs; ordinary tasks stay default-on. */
   dispatchAuthorized: z.boolean().optional(),
   /**
@@ -827,6 +844,7 @@ const workspaceRunEventOmitted = {
   task: true,
   systemPrompt: true,
   queuedMessages: true,
+  deferredMessages: true,
   steps: true,
   workflowDef: true,
 } as const;
@@ -1710,5 +1728,7 @@ export type SwitchRunAgentResponse = z.infer<typeof switchRunAgentResponseSchema
 export const patchRunInputSchema = z.object({
   title: z.string().trim().min(1).max(300).optional(),
   task: z.string().trim().min(1).max(100_000).optional(),
+  /** Applies from the next turn end; 409 on a dispatched subtask. */
+  autonomous: z.boolean().optional(),
 });
 export type PatchRunInput = z.input<typeof patchRunInputSchema>;

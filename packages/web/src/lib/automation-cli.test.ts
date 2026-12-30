@@ -58,6 +58,14 @@ describe('automation-cli', () => {
     expect(cliJsonOf({ name: 'S', kind: 'schedule', schedule: { type: 'daily' }, task: { prompt: 'x' }, enable: true })).toContain('"enable":true')
   })
 
+  it('falls back to JSON when filters.drafts is exclude or only, and keeps flags for include', () => {
+    const base = { name: 'Ready PRs', kind: 'github' as const, events: ['pull_request.opened' as const, 'pull_request.ready_for_review' as const], intervalSeconds: 300, task: { prompt: 'Review' } }
+    expect(flagExpressible({ ...base, filters: { drafts: 'include' } })).toBe(true)
+    expect(flagExpressible({ ...base, filters: { drafts: 'exclude' } })).toBe(false)
+    expect(flagExpressible({ ...base, filters: { drafts: 'only' } })).toBe(false)
+    expect(cliOf({ ...base, filters: { drafts: 'exclude' } })).toContain('"drafts":"exclude"')
+  })
+
   it('spells intervals', () => {
     expect(everyFlag(120)).toBe('2m')
     expect(everyFlag(7200)).toBe('2h')
@@ -83,4 +91,10 @@ it.each([undefined, { version: 1 as const, writes: ['comment' as const] }])('exp
 it('keeps explicit enable for a reviewed read-only tracker export', () => {
   const trackerTrigger = { association: { kind: 'jira' as const, source: { id: 'cloud', webUrl: 'https://fixture.atlassian.net' }, externalId: '1', externalName: 'Project' }, events: ['issue.opened' as const], access: { version: 1 as const, writes: [] } }
   expect(cliOf({ name: 'bugs', kind: 'tracker', trackerTrigger, enable: true, task: { prompt: 'Fix' } })).toContain('"enable":true')
+})
+
+it('passes task tags to the flag form by name', () => {
+  const flags = cliFlagsOf({ name: 'n', kind: 'schedule', schedule: { type: 'daily', hour: 4, minute: 0 }, task: { prompt: 'p', tags: [{ id: 'tt-abcdefgh1234', name: 'nightly run' }] } })
+  expect(flags).toContain('--tag "nightly run"')
+  expect(flags).not.toContain('tt-abcdefgh1234')
 })

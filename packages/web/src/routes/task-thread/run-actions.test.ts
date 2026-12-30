@@ -67,7 +67,7 @@ describe('runActionFlags — the visibility matrix, all 7 statuses × archived',
     expect(cliTargetResumes(record, 'cli:codex')).toBe(false)
   })
   // The legacy header's rules verbatim (web/app.js `updateDetail`):
-  //   active(running|queued|waiting) → cancel, no delete/archive/continue/terminal;
+  //   active(running|queued|waiting) → cancel, archive always available, no delete/continue/terminal;
   //   finish only at the waiting/review gates; continue+terminal need a closed run WITH a
   //   session; notes always. `archived` flips nothing here — it only relabels Archive.
   // `pin` (#935) is the one flag `archived` does turn off, since archiving retires the pin: the
@@ -79,9 +79,9 @@ describe('runActionFlags — the visibility matrix, all 7 statuses × archived',
   // `finishedAt` — a record with no finish instant can never wear the unread marker, whatever
   // its status says. The flag's real matrix is the FINISHED one in its own describe below.
   const matrix: Array<{ status: RunStatus; expected: Omit<ReturnType<typeof runActionFlags>, 'notes'> }> = [
-    { status: 'queued', expected: { finish: false, continueRun: false, terminal: false, archive: false, markUnread: false, markRead: false, pin: true, promote: true, cancel: true, deleteRun: false } },
-    { status: 'running', expected: { finish: false, continueRun: false, terminal: false, archive: false, markUnread: false, markRead: false, pin: true, promote: false, cancel: true, deleteRun: false } },
-    { status: 'waiting', expected: { finish: true, continueRun: false, terminal: false, archive: false, markUnread: false, markRead: false, pin: true, promote: false, cancel: true, deleteRun: false } },
+    { status: 'queued', expected: { finish: false, continueRun: false, terminal: false, archive: true, markUnread: false, markRead: false, pin: true, promote: true, cancel: true, deleteRun: false } },
+    { status: 'running', expected: { finish: false, continueRun: false, terminal: false, archive: true, markUnread: false, markRead: false, pin: true, promote: false, cancel: true, deleteRun: false } },
+    { status: 'waiting', expected: { finish: true, continueRun: false, terminal: false, archive: true, markUnread: false, markRead: false, pin: true, promote: false, cancel: true, deleteRun: false } },
     { status: 'review', expected: { finish: true, continueRun: true, terminal: true, archive: true, markUnread: false, markRead: false, pin: true, promote: false, cancel: false, deleteRun: true } },
     { status: 'done', expected: { finish: false, continueRun: true, terminal: true, archive: true, markUnread: false, markRead: false, pin: true, promote: false, cancel: false, deleteRun: true } },
     { status: 'failed', expected: { finish: false, continueRun: true, terminal: true, archive: true, markUnread: false, markRead: false, pin: true, promote: false, cancel: false, deleteRun: true } },

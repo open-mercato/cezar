@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RunStore, type RunRecord } from '../runs/store.ts';
 import { WorkspaceSemaphore } from '../workspace/semaphore.ts';
 import {
@@ -571,5 +571,102 @@ describe('autonomous mode nudges at turn end instead of parking (#autonomous)', 
     const prefix = /AUTONOMOUS_NUDGE_PREFIX = '([^']+)'/.exec(mock)?.[1];
     expect(prefix, 'mock-claude.mjs no longer declares AUTONOMOUS_NUDGE_PREFIX').toBeTruthy();
     expect(AUTONOMOUS_NUDGE.startsWith(String(prefix))).toBe(true);
+  });
+});
+
+describe('switching autonomy on a started task', () => {
+  let repoRoot: string;
+  let store: RunStore;
+  let manager: RunManager;
+  let id = '';
+  let savedDryRun: string | undefined;
+  const WORKFLOW: WorkflowDef = { name: 'quick-task', source: 'built-in', steps: [{ id: 'task', name: 'Task', prompt: '{{task}}' }] };
+
+  beforeEach(async () => {
+    repoRoot = mkdtempSync(join(tmpdir(), 'cez-autotoggle-'));
+    savedDryRun = process.env.CEZ_DRY_RUN;
+    process.env.CEZ_DRY_RUN = '1';
+    await run('git', ['init', '-q', '-b', 'main'], { cwd: repoRoot });
+    await run('git', [...GIT_ID, 'commit', '-q', '--allow-empty', '-m', 'base'], { cwd: repoRoot });
+    store = RunStore.open(join(repoRoot, '.ai/cezar'));
+    manager = new RunManager(store, repoRoot);
+  });
+
+  afterEach(() => {
+    manager.cancel(id);
+    manager.dispose();
+    if (savedDryRun === undefined) delete process.env.CEZ_DRY_RUN;
+    else process.env.CEZ_DRY_RUN = savedDryRun;
+    store.flush();
+    rmSync(repoRoot, { recursive: true, force: true });
+  });
+
+  const until = async (pred: () => boolean) => {
+    const deadline = Date.now() + 20_000;
+    while (!pred()) {
+      if (Date.now() > deadline) throw new Error('condition not met in time');
+      await new Promise((r) => setTimeout(r, 50));
+    }
+  };
+  const start = (autonomous: boolean) => {
+    id = manager.startRun(WORKFLOW, { task: 'mock:autonomous do it', worktree: false, autonomous }).id;
+    return id;
+  };
+  const notes = () => store.readEvents(id).filter((e) => e.type === 'note').map((e) => String((e as { message?: string }).message));
+  const nudged = () => notes().some((m) => m.startsWith('autonomous — continuing'));
+
+  it('switched off before the turn ends, the task parks instead of being nudged', async () => {
+    start(true);
+    expect(manager.setAutonomous(id, false)).toBe(true);
+    await until(() => store.getRun(id)?.status === 'waiting');
+    expect(nudged()).toBe(false);
+    expect(store.getRun(id)?.autonomous).toBe(false);
+  }, 30_000);
+
+  it('switched on while waiting, nudges from the next turn end', async () => {
+    start(false);
+    await until(() => store.getRun(id)?.status === 'waiting');
+    manager.setAutonomous(id, true);
+    expect(nudged()).toBe(false);
+    expect(manager.sendMessage(id, [{ type: 'text', text: 'go on' }])).toBe(true);
+    await until(nudged);
+  }, 30_000);
+
+  it('tells the agent once, with the next user message, that autonomy is off', async () => {
+    start(false);
+    await until(() => store.getRun(id)?.status === 'waiting');
+    manager.setAutonomous(id, true);
+    manager.setAutonomous(id, false);
+    const session = (manager as unknown as { active: Map<string, { session: { sendMessage(c: unknown): boolean } }> }).active.get(id)!.session;
+    const sent = vi.spyOn(session, 'sendMessage');
+    manager.sendMessage(id, [{ type: 'text', text: 'first' }]);
+    expect(JSON.stringify(sent.mock.calls[0])).toContain('switched autonomous mode off');
+    expect(store.getRun(id)?.autonomyOffNotice).toBeUndefined();
+    await until(() => store.getRun(id)?.status === 'waiting');
+    manager.sendMessage(id, [{ type: 'text', text: 'second' }]);
+    expect(JSON.stringify(sent.mock.calls[1])).not.toContain('switched autonomous mode off');
+  }, 30_000);
+
+  it('a Continue follows the switch, and carries the off note', async () => {
+    start(false);
+    await until(() => store.getRun(id)?.status === 'waiting');
+    manager.setAutonomous(id, true);
+    manager.setAutonomous(id, false);
+    manager.finish(id);
+    await until(() => ['done', 'review'].includes(store.getRun(id)?.status ?? ''));
+    manager.setAutonomous(id, true);
+    manager.setAutonomous(id, false);
+    expect(manager.continueRun(id, { text: 'go on' }).ok).toBe(true);
+    await until(() => store.getRun(id)?.status === 'waiting');
+    expect(store.getRun(id)?.autonomyOffNotice).toBeUndefined();
+    expect(nudged()).toBe(false);
+  }, 30_000);
+
+  it('refuses a dispatched subtask', () => {
+    const child = store.createRun({ title: 's', workflow: 'quick-task', task: 't', steps: [] });
+    id = child.id;
+    store.updateRun(child.id, { autonomous: true, dispatch: { rootRunId: 'root', parentRunId: 'root' } });
+    expect(manager.setAutonomous(child.id, false)).toBe(false);
+    expect(store.getRun(child.id)?.autonomous).toBe(true);
   });
 });
