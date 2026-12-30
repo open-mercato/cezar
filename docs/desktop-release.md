@@ -107,6 +107,33 @@ GitHub → Settings → Secrets and variables → Actions, once the vault and th
   npm releases and backports use ([publishing.md](publishing.md)). Those jobs run without a reviewer,
   so they must not hold a token that opens `cezar-release`.
 
+## Credential Broker
+
+[1Password Credential Broker](https://www.1password.dev/brokered-access.md) (public preview, 1Password
+Business) is replacing the service account token. A job asks GitHub for an identity token
+(`id-token: write`), 1Password checks its repository and GitHub environment, and the job gets the secrets
+of one **1Password Environment** as masked step outputs. There is no access token to renew or leak.
+
+*Backport* uses it first, to prove it with the multi-line release App key. The other workflows follow once
+that works: until then they read the service account token or the GitHub environment secrets.
+
+| GitHub environment | 1Password Environment | Secrets in it |
+| --- | --- | --- |
+| `release-automation` | `cezar-release-automation` | `RELEASE_APP_PRIVATE_KEY` |
+
+- The action loads **every** secret of the 1Password Environment, so keep only what those jobs need in it.
+- Connect it to the repository `open-mercato/cezar` **and** the GitHub environment. GitHub names the
+  environment in the identity token only after its branch, tag and reviewer rules passed.
+- Each GitHub environment holds the variables `OP_WORKLOAD_ID` and `OP_ENVIRONMENT_ID` and the secret
+  `OP_INTEGRATION_KEY`. The key only decrypts: without a matching run it opens nothing.
+- **Rotating a secret means updating it twice:** in the vault `cezar-release` and in every 1Password
+  Environment that holds a copy. To copy it without printing it:
+
+  ```sh
+  op read --no-newline op://cezar-release/release-app/private-key | jq -Rs '{value: .}' |
+    op environment secret edit RELEASE_APP_PRIVATE_KEY - --environment <environment id>
+  ```
+
 ## Changing the updater key: the bridge release
 
 An installed app accepts only updates signed with the public key it was built with. The first release
