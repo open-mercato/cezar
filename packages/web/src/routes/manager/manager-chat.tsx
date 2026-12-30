@@ -19,6 +19,7 @@ import {
   useManagerChat,
   useManagers,
   useUpdateManager,
+  useWorkingResync,
 } from '@/api/managers'
 import { useHealth } from '@/api/queries'
 import { useChatProjects } from '@/components/chat/chat-reference-scope'
@@ -559,6 +560,7 @@ function ManagerChat({ manager }: { manager: ManagerSummary }) {
   const origin = useMemo(() => ({ id, name: manager.name }), [id, manager.name])
   const prTitles = usePrTitles(chat.messages)
   const working = manager.status === 'working'
+  useWorkingResync(id, working || chat.messages.some((message) => message.kind === 'assistant' && message.streaming))
   const onCard = useMemo(() => answersShownOnCard(chat.messages), [chat.messages])
   const superseded = useMemo(() => supersededAskIds(chat.messages), [chat.messages])
   // "Your messages" (spec 2026-11-17-my-message-navigation): the ↓ button grows into ▲ · 💬 · ▼ | ↓.

@@ -52,6 +52,7 @@ import {
   type UpdateGoalInput,
 } from '@open-mercato/cezar-api-client'
 import { desktopReviewReceiptOptions } from './review-receipts'
+import { isStreaming, reconcileLive, streamTick } from './manager-streams'
 import { isOpenReviewProposal, REVIEW_PROPOSAL_REFRESH_MS } from './review-proposal-refresh'
 import { useMutation, useQuery, useQueryClient, type QueryClient, type QueryKey } from '@tanstack/react-query'
 
@@ -590,13 +591,56 @@ export function applyGoalMessage(
   return { ...data, messages: [...data.messages, message].sort((a, b) => a.seq - b.seq) }
 }
 
+const isPendingCompletion = (row: ManagerMessage): boolean =>
+  row.kind === 'action' && row.action.type === 'complete-goal' && row.status === 'pending'
+
+/**
+ * A fetched newest page against the thread as it is now. Rows the stream added or changed while the
+ * read was under way are newer than it, and older pages a message link loaded stay.
+ */
+export function mergeGoalPage(
+  managerId: string,
+  before: ManagerMessagesResponse | undefined,
+  now: ManagerMessagesResponse | undefined,
+  fresh: ManagerMessagesResponse,
+  since: number,
+): ManagerMessagesResponse {
+  const atStart = new Map(before?.messages.map((row) => [row.id, row]))
+  const current = new Map(now?.messages.map((row) => [row.id, row]))
+  const read = new Set(fresh.messages.map((row) => row.id))
+  const changed = (row: ManagerMessage) => atStart.get(row.id) !== row
+  const messages = fresh.messages.map((row) => {
+    const cached = current.get(row.id)
+    return cached && changed(cached) && !isStreaming(cached) ? cached : reconcileLive(managerId, row, since)
+  })
+  // The route pins an aged-out completion card ahead of the page: it says nothing about where the page starts.
+  const [first, ...rest] = fresh.messages
+  const run = fresh.hasMore && first && isPendingCompletion(first) ? rest : fresh.messages
+  const oldest = run[0]?.seq
+  const joins = fresh.hasMore && oldest !== undefined && run.some((row) => current.has(row.id))
+  const unread = [...current.values()].filter((row) => !read.has(row.id))
+  // A pending card the route no longer pins was decided while the stream was down.
+  const older = joins ? unread.filter((row) => row.seq < oldest && !isPendingCompletion(row)) : []
+  const arrived = unread.filter((row) => changed(row) && !older.includes(row))
+  return {
+    messages: [...older, ...messages, ...arrived].sort((a, b) => a.seq - b.seq),
+    hasMore: older.length > 0 ? now!.hasMore : fresh.hasMore,
+  }
+}
+
 export function goalMessagesQuery(managerId: string | undefined, goalId: string | undefined) {
   return {
     queryKey:
       managerId && goalId
         ? goalQueryKeys.messages(managerId, goalId)
         : ['workspace', 'managers', 'none', 'goals', 'none', 'messages'],
-    queryFn: ({ signal }: { signal: AbortSignal }) => getGoalMessages(managerId!, goalId!, { signal }),
+    queryFn: async ({ client, signal }: { client: QueryClient; signal: AbortSignal }) => {
+      const key = goalQueryKeys.messages(managerId!, goalId!)
+      const before = client.getQueryData<ManagerMessagesResponse>(key)
+      const since = streamTick()
+      const fresh = await getGoalMessages(managerId!, goalId!, { signal })
+      return mergeGoalPage(managerId!, before, client.getQueryData<ManagerMessagesResponse>(key), fresh, since)
+    },
     enabled: Boolean(managerId && goalId),
   }
 }
@@ -612,6 +656,92 @@ export function useGoalMessages(managerId: string | undefined, goalId: string | 
   })
 }
 
+<<<<<<< HEAD
+=======
+/** Every cached routines read model, whatever its workspace or goal. */
+export const isRoutinesQueryKey = (key: QueryKey): boolean =>
+  key[0] === 'workspace' && key[1] === 'managers' && key[3] === 'routines'
+
+/** A goal list, detail, thread or branch-sessions projection: what the stream feeds. Not its memory. */
+const isLiveGoalKey = (key: QueryKey): boolean =>
+  key[0] === 'workspace' && key[1] === 'managers' && key[3] === 'goals' && key[5] !== 'memory'
+
+/** The stream was down or the tab was away: re-read the goals on screen and mark the rest stale. */
+export function refreshGoals(client: QueryClient): Promise<void> {
+  return client.invalidateQueries({ predicate: (query) => isLiveGoalKey(query.queryKey) })
+}
+
+/** How long after a slot comes due the read model is re-read: the launch and its log row land by then. */
+export const ROUTINE_DUE_SETTLE_MS = 20_000
+/** The first re-read while a slot still reads as due (a script gate running, a late timer). */
+export const ROUTINE_OVERDUE_POLL_MS = 60_000
+/** Each further overdue answer doubles the wait up to this: a slot held on purpose stops costing polls. */
+export const ROUTINE_OVERDUE_MAX_POLL_MS = 10 * 60_000
+/** A slot this close counts as due now: the server clamps an overdue job's `nextRunAt` to its own clock. */
+const ROUTINE_DUE_NOW_MS = 1_000
+/** How far ahead of the browser a server clock may run before a held slot reads as a future one. */
+const ROUTINE_CLOCK_SKEW_MS = 20_000
+
+/** What one query's re-reads remember between answers: the last answer, its earliest slot, the overdue wait. */
+export interface RoutinesOverdueBackoff {
+  answeredAt?: number
+  earliest?: number
+  delay?: number
+}
+
+/**
+ * When to re-read the routines read model on its own: just after its earliest `nextRunAt`.
+ * The `automation-change` event is the usual refresh; this is the fallback for one the stream
+ * missed, so a fired slot never leaves the card saying it is still coming. `fetchedAt` is when
+ * `data` arrived: the server floors an overdue job's `nextRunAt` to its own clock, so a slot due
+ * by then is overdue, not 20 s away. An answer that arrives still due doubles the wait, up to
+ * `ROUTINE_OVERDUE_MAX_POLL_MS`; a call while a fetch is in flight never advances it.
+ */
+export function routinesRefetchDelay(
+  data: RoutinesResponse | undefined,
+  now: number = Date.now(),
+  fetchedAt: number = now,
+  backoff: RoutinesOverdueBackoff = {},
+  fetching = false,
+): number | false {
+  let earliest = Infinity
+  for (const routine of data?.routines ?? []) {
+    if (!routine.enabled || !routine.nextRunAt) continue
+    const at = Date.parse(routine.nextRunAt)
+    if (Number.isFinite(at) && at < earliest) earliest = at
+  }
+  if (earliest === Infinity) {
+    backoff.answeredAt = backoff.earliest = backoff.delay = undefined
+    return false
+  }
+  if (fetching) return backoff.delay ?? ROUTINE_OVERDUE_POLL_MS
+  if (backoff.answeredAt !== fetchedAt) {
+    // The previous slot came due and the server still names one about now: held there, even
+    // when its clock runs ahead of this browser's.
+    const held = backoff.earliest !== undefined && backoff.earliest <= fetchedAt && earliest <= fetchedAt + ROUTINE_CLOCK_SKEW_MS
+    const due = earliest <= fetchedAt + ROUTINE_DUE_NOW_MS || held
+    backoff.delay = !due ? undefined : backoff.delay === undefined ? ROUTINE_OVERDUE_POLL_MS : Math.min(backoff.delay * 2, ROUTINE_OVERDUE_MAX_POLL_MS)
+    backoff.answeredAt = fetchedAt
+    backoff.earliest = earliest
+  }
+  if (backoff.delay !== undefined) {
+    // A held slot must not mask another routine's slot still ahead: re-read just after that one.
+    let ahead = Infinity
+    for (const routine of data?.routines ?? []) {
+      if (!routine.enabled || !routine.nextRunAt) continue
+      const at = Date.parse(routine.nextRunAt)
+      if (Number.isFinite(at) && at > fetchedAt + ROUTINE_CLOCK_SKEW_MS && at < ahead) ahead = at
+    }
+    const untilAhead = ahead + ROUTINE_DUE_SETTLE_MS - now
+    return untilAhead > 0 ? Math.min(backoff.delay, untilAhead) : backoff.delay
+  }
+  const wait = earliest + ROUTINE_DUE_SETTLE_MS - now
+  return wait > 0 ? Math.min(wait, 2 ** 31 - 1) : ROUTINE_OVERDUE_POLL_MS
+}
+
+const overdueBackoffs = new WeakMap<object, RoutinesOverdueBackoff>()
+
+>>>>>>> 2eacf7e (fix(web): settle a goal chat whose end-of-turn event was missed (#3156))
 export function useWorkspaceRoutines(managerId: string | undefined, goalId?: string) {
   return useQuery({
     queryKey: managerId

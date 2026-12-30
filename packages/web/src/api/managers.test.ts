@@ -18,9 +18,9 @@ import {
   mergeNewestPage,
   orderManagers,
   refreshManagerChats,
-  resetManagerStreams,
   trimManagerChat,
 } from './managers'
+import { resetManagerStreams } from './manager-streams'
 
 const page = (messages: ReturnType<typeof userMessage>[], hasMore = false) => ({ messages, hasMore })
 const pages = (...list: ReturnType<typeof page>[]) => ({ pages: list, pageParams: list.map(() => undefined) })
