@@ -341,7 +341,12 @@ import { BUILD_HEADER, createDiskBuildWatch, DISK_BUILD_HEADER, type DiskBuild, 
 import { StarCountReader } from './star-count.ts';
 import { DesignProxies } from './preview/design-proxy.ts';
 import { heartbeatPort, recordPreviewHeartbeat } from './preview/heartbeat.ts';
+<<<<<<< HEAD
 import { getTeamSkillsCached, isSafeRef, refreshTeamSkills, safeRemoteFor, waitForTeamSkills } from '../skills-remote.ts';
+=======
+import { isSafeRef, refreshTeamSkills, safeRemoteFor } from '../skills-remote.ts';
+import { skillsRoutes } from './skills-routes.ts';
+>>>>>>> 94d02cc (fix(skills): refresh one skill repository and show its version and dates (#3185))
 import { appendHandoffHeartbeat, handoffProgressExcerpt } from '../handoff.ts';
 import { markStarted, onTodosChanged, readTodos, removeTodo, todoTaskText, type TodoItem } from '../todos.ts';
 import { publicRunRecord, type RunEvent, type RunRecord, type RunStatus, type RunStore } from '../runs/store.ts';
@@ -1592,7 +1597,6 @@ const queryValue = z.union([z.string(), z.array(z.string()).transform((v) => v[0
 const refreshQuery = z.object({ refresh: queryValue });
 const reviewCommentsQuery = z.object({ refresh: queryValue, head: z.string().min(1).max(255).optional() });
 const modelsRefreshQuery = queryValue.refine((v) => v === undefined || v === '1' || v === 'true');
-const waitQuery = z.object({ wait: queryValue });
 
 /**
  * HTTP content negotiation for the two routes that serve more than one FORMAT on one path:
@@ -5009,6 +5013,7 @@ export function createAppParts(deps: ServerDeps) {
   const launchKeyRoutes = new Hono<ProjectApiEnv>()
     .get('/launch-key', (c) => c.json({ key: c.get('project').launchKey }));
 
+<<<<<<< HEAD
   // ---- chained family: skills (project-scoped) ----
   const skillsRoutes = new Hono<ProjectApiEnv>()
     .get('/skills', queryZodValidator(waitQuery), async (c) => {
@@ -5042,6 +5047,8 @@ export function createAppParts(deps: ServerDeps) {
       return c.json(await discoverSkills(repoRoot));
     });
 
+=======
+>>>>>>> 94d02cc (fix(skills): refresh one skill repository and show its version and dates (#3185))
   // ---- chained family: GUI prefs / ui-state (project-scoped) ----
   const uiStateRoutes = new Hono<ProjectApiEnv>()
     .get('/ui-state', async (c) => c.json(await readUiState(c.get('project').root)))
@@ -10088,7 +10095,6 @@ export function createAppParts(deps: ServerDeps) {
   const v1 = new Hono<ProjectApiEnv>()
     .use('*', resolveProjectScope)
     .route('/', launchKeyRoutes)
-    .route('/', skillsRoutes)
     .route('/', uiStateRoutes)
     .route('/', workflowsRoutes)
     .route('/', planRoutes)
@@ -12143,6 +12149,7 @@ type PrefixSchema<S, P extends string> = S extends Schema ? MergeSchemaPath<S, P
 type AppParts = ReturnType<typeof createAppParts>;
 type ProjectV1Schema = SchemaOf<AppParts['v1']>;
 type WorkspaceV1Schema = SchemaOf<AppParts['workspaceV1']>;
+type SkillsV1Schema = SchemaOf<typeof skillsRoutes>;
 type PrepareV1Schema = SchemaOf<ReturnType<typeof prepareAutomationRoutes>>;
 
 /**
@@ -12154,6 +12161,8 @@ export type ServerApp = Hono<
   BlankEnv,
   | PrefixSchema<ProjectV1Schema, typeof V1_SCOPED_PREFIX>
   | PrefixSchema<ProjectV1Schema, typeof V1_PREFIX>
+  | PrefixSchema<SkillsV1Schema, typeof V1_SCOPED_PREFIX>
+  | PrefixSchema<SkillsV1Schema, typeof V1_PREFIX>
   | PrefixSchema<PrepareV1Schema, typeof V1_SCOPED_PREFIX>
   | PrefixSchema<PrepareV1Schema, typeof V1_PREFIX>
   | PrefixSchema<WorkspaceV1Schema, typeof V1_PREFIX>,
@@ -12165,6 +12174,8 @@ export function createApp(deps: ServerDeps): ServerApp {
   const routed = app
     .route(V1_SCOPED_PREFIX, v1)
     .route(V1_PREFIX, v1)
+    .route(V1_SCOPED_PREFIX, skillsRoutes)
+    .route(V1_PREFIX, skillsRoutes)
     .route(V1_SCOPED_PREFIX, prepareV1)
     .route(V1_PREFIX, prepareV1)
     .route(V1_PREFIX, workspaceV1);
