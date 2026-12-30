@@ -186,6 +186,34 @@ describe('automation API — prepare scripts', () => {
     expect(rows[0]).toMatchObject({ result: 'nothing-to-do', script: { verdict: 'nothing', agentStarted: false } });
   });
 
+  it('approval lifts a script-change pause until the script changes again', async () => {
+    const server = app();
+    const created = await create(server, { ...scripted, enable: true, prepare: { run: 'bash scripts/check.sh', agentWhen: 'never' } });
+    const route = `/api/v1/automations/${created.id}`;
+    const read = async () => (await (await apiRequest(server, route)).json()) as any;
+    const logs = async () => ((await (await apiRequest(server, `/api/v1/automation-log?automationId=${created.id}`)).json()) as any).records as any[];
+    const runAndWait = async (count: number) => {
+      expect((await apiRequest(server, `${route}/run`, { method: 'POST' })).status).toBe(202);
+      for (let i = 0; i < 100 && (await logs()).length < count; i += 1) await new Promise(resolve => setTimeout(resolve, 50));
+      return (await logs())[0];
+    };
+
+    writeFileSync(join(root, 'scripts/check.sh'), 'echo first edit\n');
+    expect(await runAndWait(1)).toMatchObject({ result: 'failed', reason: expect.stringContaining('scripts/check.sh changed since') });
+    expect(await read()).toMatchObject({ automation: { enabled: false }, state: { scriptChange: { path: 'scripts/check.sh' } } });
+
+    // Approving the current file clears the pause, and the next run goes ahead.
+    expect((await apiRequest(server, `${route}/enable`, { method: 'POST' })).status).toBe(200);
+    expect((await read()).state?.scriptChange).toBeUndefined();
+    expect(await runAndWait(2)).toMatchObject({ result: 'script-ok' });
+
+    // A second change pauses again; the first pause stays in the history.
+    writeFileSync(join(root, 'scripts/check.sh'), 'echo second edit\n');
+    expect(await runAndWait(3)).toMatchObject({ result: 'failed', reason: expect.stringContaining('changed since') });
+    expect(await read()).toMatchObject({ automation: { enabled: false }, state: { scriptChange: { path: 'scripts/check.sh' } } });
+    expect((await logs()).filter(row => row.result === 'failed')).toHaveLength(2);
+  });
+
   it('refuses to try a command from a task or manager', async () => {
     const server = app();
     for (const agent of ['task', 'manager']) {

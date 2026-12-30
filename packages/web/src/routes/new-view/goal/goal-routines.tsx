@@ -16,7 +16,7 @@ import type { ManagerSummary } from '@open-mercato/cezar-api-client'
 
 import { useNewViewPhone } from '../new-view-shell'
 import { newRoutinePath, routinePath, routinesPath, workspaceChatPath } from '../paths'
-import { attentionOf, findOverlaps, readKeptApart, type When } from '../routines-model'
+import { answeredPause, answeredPauseText, attentionOf, findOverlaps, readKeptApart, type When } from '../routines-model'
 import { RowMenu, type RowMenuItem } from '../row-menu'
 import { RunNowButton } from '../run-now-button'
 import { RoutineSheet, RoutineWhen, whenText } from '../routine-detail'
@@ -350,11 +350,12 @@ function LastRunLine({ routine }: { routine: Routine }) {
   }
   const last = lastFinishedRun(routine)
   if (!last) return <p data-slot="goal-routine-last" className="text-meta text-muted-foreground">{routine.pending ? 'Nothing runs until you approve.' : 'No runs yet.'}</p>
-  const failed = last.state === 'failed'
+  const resolved = answeredPause(routine, last)
+  const failed = last.state === 'failed' && !resolved
   return (
     <p data-slot="goal-routine-last" className="flex min-w-0 flex-wrap gap-x-1.5 text-meta text-muted-foreground">
       <span className="shrink-0">Last run {shortTime(last.at)}:</span>
-      <span className={cn('min-w-0 truncate', failed ? 'text-danger-strong' : 'text-foreground')} title={last.why ?? last.text}>{failed ? (last.why ?? last.text) : last.text}</span>
+      <span className={cn('min-w-0 truncate', failed ? 'text-danger-strong' : 'text-foreground')} title={last.why ?? last.text}>{resolved ? answeredPauseText(last) : failed ? (last.why ?? last.text) : last.text}</span>
       <RunLink run={last} label={failed ? 'Open failed run' : 'Open task'} />
     </p>
   )

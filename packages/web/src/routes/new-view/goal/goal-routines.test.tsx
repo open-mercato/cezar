@@ -136,6 +136,16 @@ describe('GoalRoutines (variant C)', () => {
     expect(screen.getByRole('button', { name: /Run again/ })).toBeTruthy()
   })
 
+  it('an approved script-change pause reads as resolved, not as a failed last run', () => {
+    const why = 'Paused: ~scripts/sample/gate.mts changed since this automation was enabled. Review the new script and enable it again.'
+    state.routines = [routine({ on: true, runs: [{ ...run('failed', 'Paused'), why }] })]
+    renderSection()
+    expect(screen.queryByText('Last run failed')).toBeNull()
+    expect(screen.queryByText(why)).toBeNull()
+    expect(screen.getByText('Paused: script changed · approved, resumed')).toBeTruthy()
+    expect(screen.queryByRole('link', { name: 'Open failed run →' })).toBeNull()
+  })
+
   it('a paused routine offers Resume and says it is not scheduled', () => {
     state.routines = [routine({ on: false })]
     renderSection()

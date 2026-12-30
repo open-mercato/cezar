@@ -619,6 +619,31 @@ describe('goal routine scripts', () => {
     }
   })
 
+  it('drops the failure banner as soon as Run it again starts a run', async () => {
+    vi.mocked(readRoutineAutomation).mockResolvedValueOnce(scriptDefinition({ run: 'bash scripts/sample.sh', agentWhen: 'output', pins: [] }))
+    const failed = { id: 'log:f1', at: new Date().toISOString(), outcome: 'failed' as const, summary: 'Sample check failed.', destination: { kind: 'none' as const, label: 'Nothing posted' } }
+    const routine = brief({ runs: [failed], target: { kind: 'run-task', projectId: 'notes', workflow: 'quick-task', prompt: '', prepareMode: 'script' } })
+    const attention = { tone: 'bad', short: 'Last run failed', text: 'Sample check failed.', fix: { action: 'run-now', label: 'Run it again' } } as const
+    const { actions } = open(routine, mockActions(), vi.fn(), routine.id, { attention })
+    fireEvent.click(await screen.findByRole('button', { name: 'Run it again' }))
+    await waitFor(() => expect(actions.runNow).toHaveBeenCalledWith(routine))
+    await waitFor(() => expect(document.querySelector('[data-slot="routine-attention"]')).toBeNull())
+  })
+
+  it('shows the approval, not a plain On, while a script-change pause holds', async () => {
+    const change = { path: 'scripts/sample.sh', approvedSha256: 'a'.repeat(64), currentSha256: 'b'.repeat(64), at: '2026-12-01T05:00:00.000Z' }
+    vi.mocked(readRoutineAutomation).mockResolvedValue({ ...scriptDefinition({ run: 'bash scripts/sample.sh', agentWhen: 'output', pins: [] }), state: { scriptChange: change } } as AutomationDetailResponse)
+    try {
+      const routine = brief({ enabled: true, target: { kind: 'run-task', projectId: 'notes', workflow: 'quick-task', prompt: '', prepareMode: 'script' } })
+      open(routine)
+      expect(await screen.findByText('scripts/sample.sh changed since approval.')).toBeTruthy()
+      expect(screen.getByRole('button', { name: 'Approve script' })).toBeTruthy()
+      expect(screen.queryByRole('switch', { name: 'On or paused' })).toBeNull()
+    } finally {
+      vi.mocked(readRoutineAutomation).mockReset()
+    }
+  })
+
   describe('a routine across projects (spec 2026-12-16-multi-project-automations)', () => {
     const fanOut = { run: 'bash scripts/items.sh', output: 'json' as const, fanOut: 'items' as const, maxItemsPerRound: 2 }
     const across = (extra: Partial<ReadModelRoutine> = {}) => brief({
