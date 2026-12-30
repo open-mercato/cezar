@@ -201,6 +201,29 @@ describe('workflow hardening', () => {
     }
   });
 
+  it('loads every npm release secret from 1Password, into step outputs only', () => {
+    for (const file of [...RELEASE_WORKFLOWS, 'nightly.yml']) {
+      const src = text(`.github/workflows/${file}`);
+      expect(src, file).not.toMatch(/\bsecrets(\.(?!OP_SERVICE_ACCOUNT_TOKEN\b)\w|\[)/);
+      for (const job of Object.values(load(`.github/workflows/${file}`).jobs as Record<string, any>)) {
+        const loads = job.steps.filter((s: any) => String(s.uses).startsWith('1password/load-secrets-action@'));
+        expect(loads, file).toHaveLength(1);
+        const { OP_SERVICE_ACCOUNT_TOKEN: token, ...references } = loads[0].env;
+        expect(token).toBe('${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}');
+        expect(loads[0].with['export-env']).toBe(false);
+        for (const [name, reference] of Object.entries(references)) {
+          expect(reference).toMatch(/^op:\/\/cezar-release\/[a-z-]+\/[a-z-]+$/);
+          // A misspelled output is an empty string, which only fails in the middle of a release.
+          expect(src, file).toContain(`steps.${loads[0].id}.outputs.${name} }}`);
+        }
+        for (const [, id, name] of JSON.stringify(job).matchAll(/steps\.(\w+)\.outputs\.(RELEASE_APP_PRIVATE_KEY|CEZ_TELEMETRY_SERVICE)/g)) {
+          expect(id, file).toBe(loads[0].id);
+          expect(Object.keys(references), file).toContain(name);
+        }
+      }
+    }
+  });
+
   it('keeps the release App key on main and the release lines', () => {
     for (const [file, ids] of [['release.yml', ['release']], ['release-cut.yml', ['cut']], ['backport.yml', ['queue', 'backport']]] as const) {
       const { jobs } = load(`.github/workflows/${file}`);

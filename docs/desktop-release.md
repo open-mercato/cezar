@@ -46,8 +46,8 @@ must not be there.
 | `op://cezar-release/app-store-connect/issuer-id` | the issuer ID |
 | `op://cezar-release/signpath/api-token` | SignPath API token |
 | `op://cezar-release/signpath/organization-id` | SignPath organization ID |
-| `op://cezar-release/telemetry/service` | `CEZ_TELEMETRY_SERVICE`, compiled into the app |
-| `op://cezar-release/release-app/private-key` | the release GitHub App's `.pem`, for the Homebrew tap |
+| `op://cezar-release/telemetry/service` | `CEZ_TELEMETRY_SERVICE`, compiled into the app and the npm packages |
+| `op://cezar-release/release-app/private-key` | the release GitHub App's `.pem`, for the Homebrew tap and the npm release workflows |
 
 Once the token is in GitHub, every reference a job loads must exist, or the job fails.
 
@@ -103,9 +103,18 @@ GitHub → Settings → Secrets and variables → Actions, once the vault and th
 - `ASC_KEY_P8`, `ASC_KEY_ID`, `ASC_ISSUER_ID`
 - `SIGNPATH_API_TOKEN`, `SIGNPATH_ORGANIZATION_ID`
 - `NPM_TOKEN`, if it still exists
-- `CEZ_TELEMETRY_SERVICE` and `RELEASE_APP_PRIVATE_KEY`, after adding them to the environments the
-  npm releases and backports use ([publishing.md](publishing.md)). Those jobs run without a reviewer,
-  so they must not hold a token that opens `cezar-release`.
+- `CEZ_TELEMETRY_SERVICE` and `RELEASE_APP_PRIVATE_KEY`. The npm releases and backports read them from
+  `cezar-release` too ([publishing.md](publishing.md)).
+
+### Who can read the vault
+
+1Password limits a service account to vaults, not items, so every environment holding a token for
+`cezar-release` can read all of it, the Apple and SignPath credentials included: `desktop-release`,
+`production`, `release-automation` and `nightly`. The last two have no required reviewer. What protects
+them is their branch rule (`main`, and `release/v*` for `release-automation`) and pull request review on
+those branches. Each environment has its own service account, so one can be revoked alone. To narrow what
+the npm jobs can read, move `release-app` and `telemetry` to a vault of their own. The updater key stays
+out of reach either way.
 
 ## Changing the updater key: the bridge release
 
