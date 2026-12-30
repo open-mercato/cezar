@@ -101,7 +101,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/nightly-ci-gate.mjs
 
-      # Before npm ci: no dependency code may run while the vault token is in memory.
+      # Before npm ci: no dependency code may run before the vault token is used.
       - name: Load the telemetry service
         if: steps.decide.outputs.publish == 'true' && steps.ci.outputs.ok == 'true'
         id: telemetry

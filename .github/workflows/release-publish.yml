@@ -44,7 +44,7 @@ jobs:
           cache: npm
           registry-url: https://registry.npmjs.org
 
-      # Before npm ci: no dependency code may run while the vault token is in memory.
+      # Before npm ci: no dependency code may run before the vault token is used.
       - name: Load the release app key and telemetry service
         id: release_secrets
         uses: 1password/load-secrets-action@55bb48c218ea7595f76ba4566718d9d09d9ab9c8 # v5.0.2
