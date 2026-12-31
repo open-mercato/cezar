@@ -1,4 +1,5 @@
 import type { AgentBackend, AgentEvent, AgentSession, ContentBlock } from '../core/agent-runner.ts';
+import { isAntigravityMissingSessionError } from '../core/antigravity-runner.ts';
 import { isClaudeMissingSessionError } from '../core/claude-cli-runner.ts';
 import { isOpencodeMissingSessionError } from '../core/opencode-server-runner.ts';
 import type { UiEvent } from '../core/ui-events.ts';
@@ -21,6 +22,7 @@ export function isMissingSessionError(message: string, backend: AgentBackend): b
   if (backend === 'claude' || backend === 'claude-cli') return isClaudeMissingSessionError(message);
   if (backend === 'codex') return /\bno rollout found for thread\b/i.test(message);
   if (backend === 'opencode') return isOpencodeMissingSessionError(message);
+  if (backend === 'antigravity') return isAntigravityMissingSessionError(message);
   return false;
 }
 
@@ -75,7 +77,10 @@ export class ResumeFallback {
   /** The v2 twin of `hold`: true when `event` was held back. */
   holdUi(event: UiEvent): boolean {
     if (!this.pending) return false;
-    if (HELD_UI_EVENTS.has(event.type)) {
+    if (
+      HELD_UI_EVENTS.has(event.type)
+      || (event.type === 'session.ended' && (event.reason === 'error' || this.held.length > 0))
+    ) {
       this.heldUi.push(event);
       return true;
     }

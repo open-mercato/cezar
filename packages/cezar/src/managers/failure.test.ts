@@ -9,6 +9,7 @@ const OBSERVED: Array<[string, ManagerFailureKind]> = [
   ["API Error: Can't reach the API server — check your internet or DNS (ENOTFOUND)", 'network'],
   ["Prompt is too long · automatic compaction failed: API Error: Can't reach the API server (ENOTFOUND)", 'session'],
   ['No conversation found with session ID: 0d35a1be', 'session'],
+  ['conversation "6e6dfead-937d-45cf-96a1-cb65924ed45e" not found', 'session'],
   ['API Error: 529 overloaded', 'busy'],
   ['spawn claude ENOENT', 'missing-cli'],
   ['claude CLI exited with code 1', 'unknown'],

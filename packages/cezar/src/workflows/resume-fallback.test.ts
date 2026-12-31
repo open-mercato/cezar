@@ -80,6 +80,24 @@ describe('ResumeFallback', () => {
     expect(fallback.takeFallback()).toBeUndefined();
   });
 
+  it('holds failing session.ended events emitted by runners like Antigravity until fallback decides', () => {
+    const { fallback, out } = guard();
+    const endedError = { type: 'session.ended', reason: 'error', message: 'conversation "c-1" not found' } as unknown as UiEvent;
+    expect(fallback.holdUi(TURN_STARTED)).toBe(true);
+    expect(fallback.holdUi(endedError)).toBe(true);
+    expect(fallback.hold(MISSING)).toBe(true);
+    expect(fallback.takeFallback()).toEqual([]);
+    expect(out).toEqual([]);
+
+    // Any other failure releases the held session.ended in order.
+    const other = guard();
+    expect(other.fallback.holdUi(TURN_STARTED)).toBe(true);
+    expect(other.fallback.hold(RESULT_ERROR)).toBe(true);
+    expect(other.fallback.holdUi(endedError)).toBe(true);
+    expect(other.fallback.takeFallback()).toBeUndefined();
+    expect(other.out).toEqual(['v2:turn.started', 'v2:session.ended', 'v1:error']);
+  });
+
   it('a fresh (non-resumed) session passes everything straight through', () => {
     const { fallback } = guard(false);
     expect(fallback.holdUi(TURN_STARTED)).toBe(false);
@@ -125,6 +143,7 @@ describe('isMissingSessionError (#1193)', () => {
     ['claude-cli', 'No conversation found with session ID: s-1'],
     ['codex', 'no rollout found for thread id th-1'],
     ['opencode', 'opencode: opencode no longer has the session this task resumes'],
+    ['antigravity', 'conversation "6e6dfead-937d-45cf-96a1-cb65924ed45e" not found'],
   ] as const)('recognizes %s saying the session is gone', (backend, message) => {
     expect(isMissingSessionError(message, backend)).toBe(true);
   });
@@ -136,6 +155,8 @@ describe('isMissingSessionError (#1193)', () => {
     // The OpenCode path names the session in every URL; only the reopen marker counts.
     ['opencode', 'opencode: POST /session/abc/message → 500 model not found'],
     ['opencode', 'opencode: GET /session/abc → 500 server error'],
+    ['antigravity', 'invalid model selection (--model "gemini-4-neon-high" --effort ""): model gemini-4-neon-high is not recognized'],
+    ['antigravity', 'No conversation found with session ID: s-1'],
     ['cursor', 'No conversation found with session ID: s-1'],
   ] as const)('leaves a %s failure that merely mentions a session alone', (backend, message) => {
     expect(isMissingSessionError(message, backend)).toBe(false);
