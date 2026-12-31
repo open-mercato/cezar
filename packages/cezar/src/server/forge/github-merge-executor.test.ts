@@ -793,3 +793,17 @@ describe('merge refusal wording (#2763)', () => {
     expect(mergeBlockedReason(state)).toBe('Merge conflict: resolve the conflicts before merging. Blocked: review required; check failing: build. Something else.');
   });
 });
+
+describe('mergeStateFailureReason', () => {
+  const gh = (stderr: string) => Object.assign(new Error(`Command failed: gh pr view 42\n${stderr}`), { stderr });
+  it('turns gh stderr into a sentence without the raw `gh:` prefix', async () => {
+    const { mergeStateFailureReason } = await import('./github.ts');
+    expect(mergeStateFailureReason(gh('gh: Could not resolve to a PullRequest (HTTP 404)\n'))).toBe("GitHub could not read this pull request's merge state: Could not resolve to a PullRequest.");
+  });
+  it('names a missing gh and survives an unreadable error', async () => {
+    const { mergeStateFailureReason } = await import('./github.ts');
+    expect(mergeStateFailureReason(Object.assign(new Error('spawn gh ENOENT'), { code: 'ENOENT' }))).toMatch(/not found/);
+    expect(mergeStateFailureReason(new Error('Command failed: gh pr view 42 --json mergeable\n'))).toBe("GitHub could not read this pull request's merge state.");
+    expect(mergeStateFailureReason(new Error("ENOENT: no such file or directory, open 'x'"))).not.toMatch(/not found/);
+  });
+});
