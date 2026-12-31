@@ -1,8 +1,8 @@
-import { chmodSync, copyFileSync, statSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, statSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { DISCLAIM_EXEC_FLAG, disclaimedCommand } from './disclaim-spawn.ts';
+import { DISCLAIM_EXEC_FLAG, disclaimedCommand, pruneAgentExecClones } from './disclaim-spawn.ts';
 import { PROVIDER_DISCLAIM_EXEC_FLAG } from './process-launch.ts';
 
 const dir = mkdtempSync(join(tmpdir(), 'cez-disclaim-'));
@@ -149,5 +149,32 @@ describe('disclaimedCommand', () => {
     expect(disclaimedCommand(lone, [], { PATH: join(dir, 'lone') }, darwin)).toEqual([trampoline, [DISCLAIM_EXEC_FLAG, lone]]);
     const bash = exe('lone/launcher', '#!/usr/bin/env bash\nexec node x\n');
     expect(disclaimedCommand(bash, [], { PATH: join(dir, 'npm') }, darwin)).toEqual([trampoline, [DISCLAIM_EXEC_FLAG, bash]]);
+  });
+
+  it('never clones node for script/test filenames and prunes stale or test-fixture slots', async () => {
+    const pruneDir = mkdtempSync(join(dir, 'prune-'));
+    const binDir = join(pruneDir, 'bin');
+    mkdirSync(binDir);
+    const node = join(binDir, 'node');
+    writeFileSync(node, Buffer.from([0xcf, 0xfa, 0xed, 0xfe, 1, 2, 3]));
+    chmodSync(node, 0o755);
+    const fakeScript = exe('fake-agent-123.mjs', '#!/usr/bin/env node\n');
+    const [, argv] = disclaimedCommand(fakeScript, [], { PATH: binDir }, { ...darwin, cloneDir: pruneDir, clone });
+    // Ran node directly without creating a clone slot for fake-agent-123.mjs
+    expect(argv[1]).toBe(node);
+    expect(existsSync(join(pruneDir, 'fake-agent-123.mjs'))).toBe(false);
+
+    // Seed slots: active real agent, legacy per-version slot, leaked test script slot, stale slot
+    for (const name of ['claude', 'claude-0123456789abcdef', 'fake-kimi-abc123.mjs', 'old-agent']) {
+      mkdirSync(join(pruneDir, name), { recursive: true });
+      writeFileSync(join(pruneDir, name, name), 'binary-bytes');
+    }
+    const oldTime = new Date(Date.now() - 30 * 86_400_000);
+    utimesSync(join(pruneDir, 'old-agent'), oldTime, oldTime);
+
+    const res = await pruneAgentExecClones({ cloneDir: pruneDir });
+    expect(res.removed.sort()).toEqual(['claude-0123456789abcdef', 'fake-kimi-abc123.mjs', 'old-agent']);
+    expect(res.freedBytes).toBeGreaterThan(0);
+    expect(existsSync(join(pruneDir, 'claude'))).toBe(true);
   });
 });

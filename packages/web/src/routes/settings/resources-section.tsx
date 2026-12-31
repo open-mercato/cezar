@@ -3,15 +3,17 @@ import { GaugeIcon } from 'lucide-react'
 import { useState } from 'react'
 import { Link } from 'react-router'
 
-import { putWorkspaceConfig } from '@/api/client'
-import { useWorkspaceConfig, workspaceQueryKeys } from '@/api/queries'
+import { putWorkspaceConfig, reclaimWorkspaceDisk } from '@/api/client'
+import { useWorkspaceConfig, useWorkspaceDiskGuard, workspaceQueryKeys } from '@/api/queries'
 import type { SetWorkspaceConfigInput, WorkspaceConfigResponse } from '@open-mercato/cezar-api-client'
 import { CenteredState } from '@/components/centered-state'
 import { IntegerStepper } from '@/components/integer-stepper'
+import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { toast } from '@/components/ui/toaster'
 import { LoadingState, SettingsSkeleton } from '@/components/loading-state'
+import { formatMem } from '@/lib/tasks-table'
 import { CardNote, FormRow, SettingsCard, useSavedFlash } from './form-row'
 import { TASK_FINISH_DESCRIPTION, TASK_FINISH_OPTIONS } from './task-finish'
 
@@ -92,8 +94,27 @@ export function ResourcesCards() {
 
 function ResourcesForm({ config }: { config: WorkspaceConfigResponse }) {
   const queryClient = useQueryClient()
+  const diskGuardStatus = useWorkspaceDiskGuard()
   const [saved, flash] = useSavedFlash()
   const [savedKey, setSavedKey] = useState<string | null>(null)
+  const reclaimDisk = useMutation({
+    mutationFn: () => reclaimWorkspaceDisk(),
+    onSuccess: (res) => {
+      queryClient.setQueryData(workspaceQueryKeys.diskGuard, res.status)
+      const parts: string[] = []
+      if (res.reclaimed > 0) parts.push(`${res.reclaimed} worktree${res.reclaimed === 1 ? '' : 's'}`)
+      if (res.orphans > 0) parts.push(`${res.orphans} orphan${res.orphans === 1 ? '' : 's'}`)
+      if (res.slimmed > 0) parts.push(`slimmed ${res.slimmed}`)
+      if (res.agentExecPruned > 0) parts.push(`${res.agentExecPruned} cached clone${res.agentExecPruned === 1 ? '' : 's'}`)
+      if (parts.length === 0) {
+        toast('Nothing to reclaim — no safe finished worktrees, orphans, or stale caches found')
+      } else {
+        const freed = res.freedBytes && res.freedBytes > 0 ? ` (~${formatMem(res.freedBytes)})` : ''
+        toast(`Reclaimed ${parts.join(', ')}${freed}`)
+      }
+    },
+    onError: (err: Error) => toast(err.message, { tone: 'danger' }),
+  })
 
   const save = useMutation({
     mutationFn: (patch: SetWorkspaceConfigInput) => putWorkspaceConfig(patch),
@@ -421,6 +442,30 @@ function ResourcesForm({ config }: { config: WorkspaceConfigResponse }) {
             disabled={save.isPending}
             onCheckedChange={(on) => save.mutate({ resources: { autoReclaimOnLowDisk: on } })}
           />
+        </FormRow>
+        <FormRow
+          id="disk-usage"
+          label="Disk usage across projects"
+          description={
+            diskGuardStatus.data?.freeBytes !== undefined && diskGuardStatus.data?.totalBytes !== undefined
+              ? `${formatMem(diskGuardStatus.data.freeBytes)} free of ${formatMem(diskGuardStatus.data.totalBytes)}${
+                  diskGuardStatus.data.worktreesBytes !== undefined
+                    ? ` · ${formatMem(diskGuardStatus.data.worktreesBytes)} in task worktrees`
+                    : ''
+                }${diskGuardStatus.data.warning ? ` · ${diskGuardStatus.data.warning}` : ''}`
+              : 'Reclaims safe finished worktrees, orphans, kept-tree build output and stale agent-exec clones across all registered projects (branches kept, uncommitted work never touched).'
+          }
+        >
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            data-slot="resources-disk-reclaim-now"
+            disabled={reclaimDisk.isPending}
+            onClick={() => reclaimDisk.mutate()}
+          >
+            {reclaimDisk.isPending ? 'Reclaiming…' : 'Reclaim now'}
+          </Button>
         </FormRow>
         <CardNote>
           Reclaiming removes only the directory: the branch stays, and Continue on the task restores

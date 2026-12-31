@@ -455,4 +455,45 @@ describe('runDiskGuard through the real removal verdict', () => {
       rmSync(repo, { recursive: true, force: true, maxRetries: 5 });
     }
   });
+
+  it('prunes safe orphans, slims kept trees when still short, prunes agent-exec clones and closes opened projects', async () => {
+    const { repo, store, dirty, project } = await seedRepo();
+    try {
+      // Create an orphan worktree and a regenerable dist + node_modules inside the kept dirty tree
+      const orphanId = '99999999-9999-4999-8999-999999999999';
+      const orphanWt = await createWorktree(repo, orphanId, 'main');
+      writeFileSync(join(dirty.worktreePath!, '.gitignore'), 'dist/\nnode_modules/\n.ai/cezar/\n');
+      mkdirSync(join(dirty.worktreePath!, 'dist'), { recursive: true });
+      writeFileSync(join(dirty.worktreePath!, 'dist/bundle.js'), 'bundle');
+      mkdirSync(join(dirty.worktreePath!, 'node_modules/pkg'), { recursive: true });
+      writeFileSync(join(dirty.worktreePath!, 'node_modules/pkg/index.js'), 'pkg');
+
+      let closed = false;
+      let agentPruned = false;
+      const guard = new DiskGuard({
+        roots: async () => [{ id: 'p', root: repo }],
+        open: async () => ({ ...project, close: () => { closed = true; } }),
+        thresholds: async () => DEFAULTS,
+        probe: () => ({ freeBytes: GIB, totalBytes: 100 * GIB }),
+        volume: () => 'vol',
+        size: async () => GIB,
+        pruneAgentExec: async () => { agentPruned = true; return { removed: ['fake-test.mjs'], freedBytes: 1024 }; },
+        reclaimed: () => {},
+      }, 60_000);
+
+      const pass = await guard.reclaimNow();
+      expect(pass.orphans).toEqual([{ projectId: 'p', runId: orphanId }]);
+      expect(existsSync(orphanWt.path)).toBe(false);
+      expect(pass.slimmed.some((s) => s.runId === dirty.id)).toBe(true);
+      expect(existsSync(join(dirty.worktreePath!, 'dist'))).toBe(false);
+      expect(existsSync(join(dirty.worktreePath!, 'node_modules'))).toBe(false);
+      expect(existsSync(join(dirty.worktreePath!, 'base.txt'))).toBe(true);
+      expect(agentPruned).toBe(true);
+      expect(pass.agentExecPruned).toBe(1);
+      expect(closed).toBe(true);
+      store.flush();
+    } finally {
+      rmSync(repo, { recursive: true, force: true, maxRetries: 5 });
+    }
+  });
 });

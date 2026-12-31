@@ -74,6 +74,29 @@ function serve(resources: Partial<WorkspaceConfigResponse['resources']> = {}) {
         if (diskGuard) state.resources.diskGuard = { ...state.resources.diskGuard, ...diskGuard }
         return json(state)
       }
+      if (url === '/api/v1/workspace/disk-guard' && method === 'GET') {
+        return json({
+          thresholds: state.resources.diskGuard,
+          freeBytes: 40 * 1024 ** 3,
+          totalBytes: 500 * 1024 ** 3,
+          worktreesBytes: 12 * 1024 ** 3,
+        })
+      }
+      if (url === '/api/v1/workspace/disk-guard/reclaim' && method === 'POST') {
+        return json({
+          reclaimed: 3,
+          orphans: 2,
+          slimmed: 1,
+          agentExecPruned: 4,
+          freedBytes: 5 * 1024 ** 3,
+          status: {
+            thresholds: state.resources.diskGuard,
+            freeBytes: 45 * 1024 ** 3,
+            totalBytes: 500 * 1024 ** 3,
+            worktreesBytes: 7 * 1024 ** 3,
+          },
+        })
+      }
       return new Promise<never>(() => {})
     }),
   )
@@ -555,5 +578,17 @@ describe('Settings → Resources → Worktrees (spec 2026-11-19-worktree-disk-us
     commit(field('resources-disk-guard-min-free-percent')!, '51')
     expect(document.querySelector('[data-slot="stepper-invalid"]')).not.toBeNull()
     expect(puts()).toHaveLength(0)
+  })
+
+  it('shows workspace disk usage and triggers one-click reclaim', async () => {
+    serve()
+    renderResources()
+    const btn = await screen.findByRole('button', { name: 'Reclaim now' })
+    await waitFor(() => expect(screen.getByText(/in task worktrees/)).toBeTruthy())
+    fireEvent.click(btn)
+    await waitFor(() =>
+      expect(requests.some((r) => r.method === 'POST' && r.url === '/api/v1/workspace/disk-guard/reclaim')).toBe(true),
+    )
+    await waitFor(() => expect(screen.getByText(/Reclaimed 3 worktrees, 2 orphans, slimmed 1, 4 cached clones/)).toBeTruthy())
   })
 })

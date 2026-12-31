@@ -2,7 +2,9 @@
 // per worktrees volume plus cached `du` sizes; only when a threshold is crossed does it open
 // projects and reclaim idle trees, oldest activity first across every project, until back under.
 // A pure planner decides the next tree; the enforcer only probes, reclaims and records.
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { pruneAgentExecClones } from '../core/disclaim-spawn.ts';
 import {
   adjustCachedDirSize,
   dirSizeForBackground,
@@ -17,9 +19,10 @@ import {
   type DiskReclaim,
   type DiskSpace,
 } from '../disk-space.ts';
-import { folderSizeBytes, WORKTREES_DIR } from '../git-worktree.ts';
+import { folderSizeBytes, pruneOrphans, WORKTREES_DIR } from '../git-worktree.ts';
 import type { RunRecord } from './store.ts';
-import { isIdleReclaimable, reclaimSelectedWorktrees, storeActivity, type ReclaimOptions, type RetentionStore } from './retention.ts';
+import { isIdleReclaimable, reclaimSelectedWorktrees, storeActivity, worktreesInUse, type ReclaimOptions, type RetentionStore } from './retention.ts';
+import { slimWorktree } from './worktree-slim.ts';
 
 const GIB = 1024 ** 3;
 
@@ -121,6 +124,8 @@ export interface GuardProject extends GuardRoot {
   lifecycle?: ReclaimOptions['lifecycle'];
   /** Continue the runs a low-disk refusal stopped (`RunManager.retryLowDiskRefused`); how many. */
   retryLowDiskRefused?: () => number | Promise<number>;
+  /** Release any lightweight store opened for a closed project. */
+  close?: () => void;
 }
 
 export interface DiskGuardDeps {
@@ -143,6 +148,13 @@ export interface DiskGuardDeps {
   /** Reclaim these runs' trees; returns the ids reclaimed. Defaults to `reclaimSelectedWorktrees`.
    *  `diskShort`: the candidate's volume is below its floor (not merely over `maxWorktreesGb`). */
   reclaim?: (project: GuardProject, ids: readonly string[], opts: { diskShort: boolean }) => Promise<string[]>;
+  /** Prune safe orphaned worktrees in `project`. Defaults to `pruneOrphans`. */
+  pruneOrphans?: (project: GuardProject, opts: { diskShort: boolean }) => Promise<string[]>;
+  /** Slim regenerable build output / `node_modules` in a kept settled worktree when still short. */
+  slimWorktree?: (worktreePath: string, opts: { slimNodeModules: boolean }) => Promise<string[]>;
+  /** Prune stale/test-fixture clones in `~/.cache/cez/agent-exec`. Defaults to `pruneAgentExecClones`
+   *  in real-host passes (skipped when a fake `probe` is injected by unit tests unless provided). */
+  pruneAgentExec?: () => Promise<{ removed: string[]; freedBytes: number }>;
   /** Tell the cached sizes a tree of `bytes` under `worktreesDir` is gone. */
   reclaimed?: (worktreesDir: string, worktreePath: string, bytes: number | undefined) => void;
   now?: () => number;
@@ -162,6 +174,10 @@ export interface DiskGuardStatus {
 
 export interface DiskGuardPass {
   reclaimed: { projectId: string; runId: string }[];
+  orphans: { projectId: string; runId: string }[];
+  slimmed: { projectId: string; runId: string; removed: number }[];
+  agentExecPruned: number;
+  freedBytes?: number;
   status: DiskGuardStatus;
 }
 
@@ -184,17 +200,37 @@ function defaultReclaim(project: GuardProject, ids: readonly string[], opts: { d
   });
 }
 
+function defaultPruneOrphans(project: GuardProject, opts: { diskShort: boolean }): Promise<string[]> {
+  const known = new Set(project.store.listRuns().map((r) => r.id));
+  return pruneOrphans(
+    project.root,
+    known,
+    project.lifecycle?.allowOrphanPrune ? (id) => project.lifecycle!.allowOrphanPrune!(id) : undefined,
+    { ...(opts.diskShort ? { graceMs: 0 } : {}) },
+  );
+}
+
+function defaultSlimWorktree(worktreePath: string, opts: { slimNodeModules: boolean }): Promise<string[]> {
+  return slimWorktree(worktreePath, {
+    ...(opts.slimNodeModules ? { canRecloneNodeModules: async () => true } : {}),
+  });
+}
+
 /**
  * One guard pass. Never throws and never touches a live, pinned, scheduled or in-use run
  * (`reclaimSelectedWorktrees` re-checks each right before removal). Re-probes the volume and
  * subtracts the tree's cached size after every reclaim, and stops as soon as nothing is over.
  */
-export async function runDiskGuard(deps: DiskGuardDeps): Promise<DiskGuardPass> {
+export async function runDiskGuard(deps: DiskGuardDeps, opts: { force?: boolean } = {}): Promise<DiskGuardPass> {
+  const force = opts.force === true;
   const probe = deps.probe ?? probeDiskSpace;
   const volumeKey = deps.volume ?? volumeOf;
   const size = deps.size ?? defaultSize;
   const treeSize = deps.treeSize ?? knownDirSize;
   const reclaim = deps.reclaim ?? defaultReclaim;
+  const pruneOrphansFn = deps.pruneOrphans ?? defaultPruneOrphans;
+  const slimFn = deps.slimWorktree ?? defaultSlimWorktree;
+  const pruneAgentExecFn = deps.pruneAgentExec ?? (deps.probe ? undefined : pruneAgentExecClones);
   const onReclaimed = deps.reclaimed ?? defaultReclaimed;
   const now = deps.now ?? Date.now;
   const thresholds = await deps.thresholds();
@@ -218,6 +254,9 @@ export async function runDiskGuard(deps: DiskGuardDeps): Promise<DiskGuardPass> 
   }
   const state = (): GuardState => ({ volumes: [...volumes.values()], ...(worktreesBytes !== undefined ? { worktreesBytes } : {}) });
   const reclaimed: DiskGuardPass['reclaimed'] = [];
+  const orphans: DiskGuardPass['orphans'] = [];
+  const slimmed: DiskGuardPass['slimmed'] = [];
+  let agentExecPruned = 0;
   let freedBytes: number | undefined;
 
   const triggered = () => {
@@ -227,61 +266,143 @@ export async function runDiskGuard(deps: DiskGuardDeps): Promise<DiskGuardPass> 
 
   // `autoReclaim` gates only what it added (the margin, `reclaimFor`, retries): the configured
   // thresholds reclaim as before it, and have their own off switch (0).
-  if (triggered()) {
-    // Only now pay for opening projects: the common pass ends above with a statfs and cached sizes.
+  if (force || triggered()) {
     const opened = new Map<string, GuardProject>();
-    const candidates: GuardCandidate[] = [];
-    for (const root of roots) {
-      const project = await deps.open(root.id).catch(() => undefined);
-      if (!project) continue;
-      opened.set(root.id, project);
-      const activity = storeActivity(project.store);
-      for (const run of project.store.listRuns()) {
-        // A run a low-disk refusal stopped is about to be retried: keep the tree it resumes in.
-        if (!isIdleReclaimable(run) || project.isLive(run.id) || (keepRefused && isLowDiskRetryable(run, now()))) continue;
-        const volume = volumeOfProject.get(root.id);
-        candidates.push({ projectId: root.id, runId: run.id, lastActivityMs: Date.parse(activity(run)) || 0, ...(volume ? { volume } : {}) });
+    try {
+      // 1. Prune stale/test-fixture agent-exec clones when disk is short or user forced reclaim.
+      if (pruneAgentExecFn && (force || guardTriggers(state(), thresholds).shortVolumes.size > 0)) {
+        const res = await pruneAgentExecFn().catch(() => ({ removed: [] as string[], freedBytes: 0 }));
+        agentExecPruned = res.removed.length;
+        if (res.freedBytes > 0) freedBytes = (freedBytes ?? 0) + res.freedBytes;
       }
-    }
-    let remaining = candidates;
-    for (let next = nextGuardCandidate(state(), thresholds, remaining); next; next = nextGuardCandidate(state(), thresholds, remaining)) {
-      const picked = next;
-      remaining = remaining.filter((candidate) => candidate !== picked);
-      const project = opened.get(picked.projectId)!;
-      const path = project.store.listRuns().find((run) => run.id === picked.runId)?.worktreePath;
-      // A tree newer than the folder's last scan is measured alone (one awaited `du`) before it goes.
-      const bytes = path ? treeSize(path) ?? await size(path).catch(() => undefined) : undefined;
-      const diskShort = picked.volume !== undefined && guardTriggers(state(), thresholds).shortVolumes.has(picked.volume);
-      const done = await reclaim(project, [picked.runId], { diskShort }).catch(() => [] as string[]);
-      if (!done.includes(picked.runId)) continue;
-      reclaimed.push({ projectId: picked.projectId, runId: picked.runId });
-      const dir = dirOfProject.get(picked.projectId)!;
-      if (path) onReclaimed(dir, path, bytes);
-      if (bytes !== undefined) {
-        freedBytes = (freedBytes ?? 0) + bytes;
-        if (worktreesBytes !== undefined) worktreesBytes = Math.max(0, worktreesBytes - bytes);
-      } else {
-        // Freed an unknown amount: the total is unknown now, so it stops driving removals this pass
-        // (a stale total would remove every candidate). Free space is re-probed below; the next pass rescans.
-        worktreesBytes = undefined;
+
+      // Only now pay for opening projects: the common pass ends above with a statfs and cached sizes.
+      const candidates: GuardCandidate[] = [];
+      for (const root of roots) {
+        const project = await deps.open(root.id).catch(() => undefined);
+        if (!project) continue;
+        opened.set(root.id, project);
+        const activity = storeActivity(project.store);
+        for (const run of project.store.listRuns()) {
+          // A run a low-disk refusal stopped is about to be retried: keep the tree it resumes in.
+          if (!isIdleReclaimable(run) || project.isLive(run.id) || (keepRefused && isLowDiskRetryable(run, now()))) continue;
+          const volume = volumeOfProject.get(root.id);
+          candidates.push({ projectId: root.id, runId: run.id, lastActivityMs: Date.parse(activity(run)) || 0, ...(volume ? { volume } : {}) });
+        }
       }
-      const space = probe(dir);
-      const key = volumeOfProject.get(picked.projectId)!;
-      if (space) volumes.set(key, { key, ...space });
+
+      // 2. Reclaim idle/finished worktrees oldest-first.
+      let remaining = candidates;
+      const pickNext = () => {
+        if (!force) return nextGuardCandidate(state(), thresholds, remaining);
+        return [...remaining].sort((a, b) => a.lastActivityMs - b.lastActivityMs)[0];
+      };
+      for (let next = pickNext(); next; next = pickNext()) {
+        const picked = next;
+        remaining = remaining.filter((candidate) => candidate !== picked);
+        const project = opened.get(picked.projectId)!;
+        const path = project.store.listRuns().find((run) => run.id === picked.runId)?.worktreePath;
+        // A tree newer than the folder's last scan is measured alone (one awaited `du`) before it goes.
+        const bytes = path ? treeSize(path) ?? await size(path).catch(() => undefined) : undefined;
+        const diskShort = force || (picked.volume !== undefined && guardTriggers(state(), thresholds).shortVolumes.has(picked.volume));
+        const done = await reclaim(project, [picked.runId], { diskShort }).catch(() => [] as string[]);
+        if (!done.includes(picked.runId)) continue;
+        reclaimed.push({ projectId: picked.projectId, runId: picked.runId });
+        const dir = dirOfProject.get(picked.projectId)!;
+        if (path) onReclaimed(dir, path, bytes);
+        if (bytes !== undefined) {
+          freedBytes = (freedBytes ?? 0) + bytes;
+          if (worktreesBytes !== undefined) worktreesBytes = Math.max(0, worktreesBytes - bytes);
+        } else {
+          // Freed an unknown amount: the total is unknown now, so it stops driving removals this pass
+          // (a stale total would remove every candidate). Free space is re-probed below; the next pass rescans.
+          worktreesBytes = undefined;
+        }
+        const space = probe(dir);
+        const key = volumeOfProject.get(picked.projectId)!;
+        if (space) volumes.set(key, { key, ...space });
+      }
+
+      // 3. Prune safe orphans in projects on short volumes (or all projects when overTotal/force).
+      if (force || triggered()) {
+        for (const [projectId, project] of opened) {
+          const { shortVolumes, overTotal } = guardTriggers(state(), thresholds);
+          const vol = volumeOfProject.get(projectId);
+          const diskShort = force || (vol !== undefined && shortVolumes.has(vol));
+          if (!force && !overTotal && !diskShort) continue;
+          const pruned = await pruneOrphansFn(project, { diskShort }).catch(() => [] as string[]);
+          if (pruned.length === 0) continue;
+          const dir = dirOfProject.get(projectId)!;
+          for (const runId of pruned) {
+            orphans.push({ projectId, runId });
+            const wtPath = join(dir, runId);
+            const bytes = treeSize(wtPath);
+            onReclaimed(dir, wtPath, bytes);
+            if (bytes !== undefined) {
+              freedBytes = (freedBytes ?? 0) + bytes;
+              if (worktreesBytes !== undefined) worktreesBytes = Math.max(0, worktreesBytes - bytes);
+            } else {
+              worktreesBytes = undefined;
+            }
+          }
+          const space = probe(dir);
+          if (space && vol) volumes.set(vol, { key: vol, ...space });
+        }
+      }
+
+      // 4. If still short (or forced), slim regenerable output & node_modules in kept settled trees.
+      if (force || triggered()) {
+        for (const [projectId, project] of opened) {
+          const { shortVolumes, overTotal } = guardTriggers(state(), thresholds);
+          const vol = volumeOfProject.get(projectId);
+          const diskShort = force || (vol !== undefined && shortVolumes.has(vol));
+          if (!force && !overTotal && !diskShort) continue;
+          const settled = project.store.listRuns().filter((r) => isIdleReclaimable(r) && !project.isLive(r.id) && r.worktreePath && existsSync(r.worktreePath));
+          if (settled.length === 0) continue;
+          const inUse = await worktreesInUse(settled).catch(() => new Map<string, string>());
+          const dir = dirOfProject.get(projectId)!;
+          for (const run of settled) {
+            if (inUse.has(run.id) || !run.worktreePath) continue;
+            const beforeSpace = probe(dir)?.freeBytes;
+            const removed = await slimFn(run.worktreePath, { slimNodeModules: diskShort }).catch(() => [] as string[]);
+            if (removed.length === 0) continue;
+            slimmed.push({ projectId, runId: run.id, removed: removed.length });
+            forgetDirSize(run.worktreePath);
+            forgetDirSize(dir);
+            worktreesBytes = undefined;
+            const afterSpace = probe(dir);
+            if (afterSpace && vol) {
+              volumes.set(vol, { key: vol, ...afterSpace });
+              if (beforeSpace !== undefined && afterSpace.freeBytes > beforeSpace) {
+                freedBytes = (freedBytes ?? 0) + (afterSpace.freeBytes - beforeSpace);
+              }
+            }
+            if (!force && !triggered()) break;
+          }
+          if (!force && !triggered()) break;
+        }
+      }
+    } finally {
+      for (const project of opened.values()) {
+        try { project.close?.(); } catch { /* best effort */ }
+      }
     }
   }
 
   const tightest = [...volumes.values()].sort((a, b) => a.freeBytes - b.freeBytes)[0];
   const at = new Date(now()).toISOString();
+  const totalRemoved = reclaimed.length + orphans.length;
   const status: DiskGuardStatus = {
     thresholds,
     checkedAt: at,
     ...(tightest ? { freeBytes: tightest.freeBytes, totalBytes: tightest.totalBytes } : {}),
     ...(worktreesBytes !== undefined ? { worktreesBytes } : {}),
-    ...(reclaimed.length > 0 ? { lastAction: { at, reclaimed: reclaimed.length, ...(freedBytes !== undefined ? { freedBytes } : {}) } } : {}),
-    ...(triggered() ? { warning: diskGuardWarning(worktreesBytes, reclaimed.length) } : {}),
+    ...(totalRemoved > 0 || slimmed.length > 0 || agentExecPruned > 0
+      ? { lastAction: { at, reclaimed: totalRemoved, ...(freedBytes !== undefined ? { freedBytes } : {}) } }
+      : {}),
+    ...(triggered() ? { warning: diskGuardWarning(worktreesBytes, totalRemoved) } : {}),
   };
-  return { reclaimed, status };
+  return { reclaimed, orphans, slimmed, agentExecPruned, ...(freedBytes !== undefined ? { freedBytes } : {}), status };
 }
 
 /**
@@ -327,6 +448,14 @@ export class DiskGuard {
     return this.track(this.deps);
   }
 
+  /** User-triggered workspace-wide reclaim (`POST /api/v1/workspace/disk-guard/reclaim`): reclaims
+   *  every safe idle worktree, orphan, kept-tree build/deps output and stale agent-exec clone across
+   *  all registered projects. */
+  async reclaimNow(): Promise<DiskGuardPass> {
+    while (this.running) await this.running;
+    return this.track(this.deps, false, true);
+  }
+
   /** Settings → Behaviour's automatic-reclaim switch as of now (on when the deps cannot say). */
   autoReclaimEnabled(): Promise<boolean> {
     return this.deps.autoReclaim ? this.deps.autoReclaim().catch(() => true) : Promise.resolve(true);
@@ -357,13 +486,13 @@ export class DiskGuard {
     return { removed: pass.reclaimed.length, freedBytes };
   }
 
-  private track(deps: DiskGuardDeps, onDemand = false): Promise<DiskGuardPass> {
+  private track(deps: DiskGuardDeps, onDemand = false, force = false): Promise<DiskGuardPass> {
     // Assigned before the pass's first await, so its `finally` always sees it.
     let running: Promise<DiskGuardPass> | undefined = undefined;
     this.runningOnDemand = onDemand;
     running = (async () => {
       try {
-        const pass = await runDiskGuard(deps);
+        const pass = await runDiskGuard(deps, { force });
         const lastAction = pass.status.lastAction ?? this.last.lastAction;
         // An on-demand pass ran with its own target: keep the periodic pass's thresholds and warning.
         this.last = onDemand
@@ -372,10 +501,19 @@ export class DiskGuard {
         if (pass.reclaimed.length > 0) {
           this.log(`disk guard reclaimed ${pass.reclaimed.length} idle worktree(s), branch kept: ${pass.reclaimed.map((r) => r.runId.slice(0, 8)).join(', ')}`);
         }
+        if (pass.orphans.length > 0) {
+          this.log(`disk guard pruned ${pass.orphans.length} orphaned worktree(s)`);
+        }
+        if (pass.slimmed.length > 0) {
+          this.log(`disk guard slimmed ${pass.slimmed.length} kept worktree(s)`);
+        }
+        if (pass.agentExecPruned > 0) {
+          this.log(`disk guard pruned ${pass.agentExecPruned} stale agent-exec clone(s)`);
+        }
         if (!onDemand) await this.retryRefused();
         return pass;
       } catch {
-        return { reclaimed: [], status: this.last };
+        return { reclaimed: [], orphans: [], slimmed: [], agentExecPruned: 0, status: this.last };
       } finally {
         if (this.running === running) this.running = undefined;
       }

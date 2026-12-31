@@ -6,6 +6,7 @@ import { execFile } from './core/process-launch.ts';
 import { closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { isSafeGitRef } from './git-refs.ts';
+import { TASK_SKILL_IGNORE_MARK } from './skill-dirs.ts';
 import { holderOf, worktreeHolders, type WorktreeHolder } from './worktree-in-use.ts';
 
 /** Regenerable output directories — builds, caches, test reports, browser caches. Slimming a kept
@@ -13,11 +14,18 @@ import { holderOf, worktreeHolders, type WorktreeHolder } from './worktree-in-us
 export const REGENERABLE_OUTPUT_DIRS: ReadonlySet<string> = new Set([
   'dist', 'build', 'out', '.next', '.nuxt', '.output', '.svelte-kit', '.astro', 'storybook-static',
   'coverage', '.nyc_output', 'test-results', 'playwright-report', 'blob-report',
-  '.turbo', '.vite', '.cache', '.parcel-cache', '.eslintcache',
+  '.turbo', '.vite', '.cache', '.parcel-cache', '.eslintcache', '.jestcache', '.swc', '.nx', '.wireit',
+  '.angular', '.docusaurus', '.rspack', '.rsbuild', '.sass-cache', '.expo', '.dart_tool', '.fallow',
   '__pycache__', '.pytest_cache', '.mypy_cache', '.ruff_cache', '.gradle', 'target',
   'ms-playwright', '.playwright',
   '.build', 'DerivedData', // SwiftPM and Xcode (#842)
 ]);
+
+/** Regenerable Yarn Berry subdirectories/files created by `yarn install`. */
+const YARN_REGENERABLE: ReadonlySet<string> = new Set(['install-state.gz', 'build-state.yml', 'unplugged', 'cache']);
+
+/** Root docs often copied into subpackages during build/pack (e.g. `packages/<pkg>/README.md`). */
+const ROOT_COPY_DOCS: ReadonlySet<string> = new Set(['README.md', 'LICENSE', 'LICENSE.md']);
 
 /** Installed dependencies: regenerable by an install, but slimmed only when a re-clone is cheap. */
 export const DEPENDENCY_DIRS: ReadonlySet<string> = new Set(['node_modules', '.venv']);
@@ -35,6 +43,10 @@ const MATERIALIZED_SKILL_MARK = '.cezar-skill';
 export function isRegenerablePath(rel: string): boolean {
   const parts = rel.replace(/\/+$/, '').split('/').filter(Boolean);
   if (parts.some((part) => REGENERABLE_OUTPUT_DIRS.has(part) || DEPENDENCY_DIRS.has(part))) return true;
+  for (let i = 0; i < parts.length - 1; i++) {
+    if (parts[i] === '.husky' && parts[i + 1] === '_') return true;
+    if (parts[i] === '.yarn' && YARN_REGENERABLE.has(parts[i + 1]!)) return true;
+  }
   const name = parts[parts.length - 1] ?? '';
   return REGENERABLE_FILES.some((pattern) => pattern.test(name));
 }
@@ -106,15 +118,15 @@ async function sha(cwd: string, ref: string): Promise<string | undefined> {
 const WALK_LIMIT = 5_000;
 const COMPARE_MAX_BYTES = 1 << 20;
 
-/** Same bytes at the same path in the main checkout (a seeded personal file, a copied `.env`). */
-function identicalInRepoRoot(repoRoot: string, worktreePath: string, rel: string): boolean {
+/** Same bytes in two files (bounded to `COMPARE_MAX_BYTES`, non-blocking descriptors). */
+function identicalFiles(pathA: string, pathB: string): boolean {
   // One descriptor per file, so what is compared is what was checked (no stat-then-read race).
   let a: number | undefined;
   let b: number | undefined;
   try {
     // Non-blocking: a FIFO named like a user file must not hang the sweep.
-    a = openSync(join(worktreePath, rel), fsConstants.O_RDONLY | fsConstants.O_NONBLOCK);
-    b = openSync(join(repoRoot, rel), fsConstants.O_RDONLY | fsConstants.O_NONBLOCK);
+    a = openSync(pathA, fsConstants.O_RDONLY | fsConstants.O_NONBLOCK);
+    b = openSync(pathB, fsConstants.O_RDONLY | fsConstants.O_NONBLOCK);
     const sa = fstatSync(a);
     const sb = fstatSync(b);
     if (!sa.isFile() || !sb.isFile() || sa.size !== sb.size || sa.size > COMPARE_MAX_BYTES) return false;
@@ -127,6 +139,42 @@ function identicalInRepoRoot(repoRoot: string, worktreePath: string, rel: string
   }
 }
 
+/** Same bytes at the same path in the main checkout (a seeded personal file, a copied `.env`). */
+function identicalInRepoRoot(repoRoot: string, worktreePath: string, rel: string): boolean {
+  return identicalFiles(join(worktreePath, rel), join(repoRoot, rel));
+}
+
+/** A subpackage `README.md`/`LICENSE` copied verbatim from the worktree root during build/pack. */
+function identicalToWorktreeRootDoc(worktreePath: string, rel: string): boolean {
+  const slash = rel.lastIndexOf('/');
+  if (slash === -1) return false;
+  const name = rel.slice(slash + 1);
+  if (!ROOT_COPY_DOCS.has(name)) return false;
+  return identicalFiles(join(worktreePath, rel), join(worktreePath, name));
+}
+
+/** Read a cezar-managed skills `.gitignore` (`TASK_SKILL_IGNORE_MARK`) and return its listed names. */
+function readCezarSkillsIgnore(dirAbs: string): ReadonlySet<string> | null {
+  let fd: number | undefined;
+  try {
+    fd = openSync(join(dirAbs, '.gitignore'), fsConstants.O_RDONLY | fsConstants.O_NONBLOCK);
+    const st = fstatSync(fd);
+    if (!st.isFile() || st.size > 64 * 1024) return null;
+    const text = readFileSync(fd, 'utf8');
+    if (!text.startsWith(TASK_SKILL_IGNORE_MARK)) return null;
+    const names = new Set<string>(['.gitignore']);
+    for (const line of text.split('\n')) {
+      const trimmed = line.trim();
+      if (trimmed.startsWith('/') && trimmed.length > 1) names.add(trimmed.slice(1).replace(/\/+$/, ''));
+    }
+    return names;
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
 /**
  * The ignored paths (repo-relative) that are NOT regenerable — the user's files. Bounded: a walk
  * past `WALK_LIMIT` entries reports the directory itself (kept, never guessed).
@@ -136,9 +184,23 @@ export async function ignoredUserFiles(worktreePath: string, repoRoot: string): 
   if (!listed.ok) return null;
   const out: string[] = [];
   let budget = WALK_LIMIT;
+  const skillsIgnoreCache = new Map<string, ReadonlySet<string> | null>();
+  const isCezarProvisionedSkillEntry = (rel: string): boolean => {
+    const slash = rel.lastIndexOf('/');
+    if (slash === -1) return false;
+    const parentRel = rel.slice(0, slash);
+    const name = rel.slice(slash + 1);
+    let managed = skillsIgnoreCache.get(parentRel);
+    if (managed === undefined) {
+      managed = readCezarSkillsIgnore(join(worktreePath, parentRel));
+      skillsIgnoreCache.set(parentRel, managed);
+    }
+    return managed !== null && managed.has(name);
+  };
   const visit = (rel: string): void => {
     if (out.length >= 20) return;
     if (isRegenerablePath(rel)) return;
+    if (isCezarProvisionedSkillEntry(rel)) return;
     const abs = join(worktreePath, rel);
     let st;
     try { st = lstatSync(abs); } catch { return; } // gone meanwhile
@@ -154,6 +216,7 @@ export async function ignoredUserFiles(worktreePath: string, repoRoot: string): 
       return;
     }
     if (identicalInRepoRoot(repoRoot, worktreePath, rel)) return;
+    if (identicalToWorktreeRootDoc(worktreePath, rel)) return;
     out.push(rel);
   };
   for (const raw of listed.stdout.split('\0')) {

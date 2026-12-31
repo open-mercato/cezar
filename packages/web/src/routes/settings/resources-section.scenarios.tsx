@@ -51,6 +51,14 @@ const withResources = (resources: Partial<WorkspaceConfigResponse['resources']>)
 function Seeded({ config }: { config: WorkspaceConfigResponse }) {
   const queryClient = useQueryClient()
   if (!queryClient.getQueryData(workspaceQueryKeys.config)) queryClient.setQueryData(workspaceQueryKeys.config, config)
+  if (!queryClient.getQueryData(workspaceQueryKeys.diskGuard)) {
+    queryClient.setQueryData(workspaceQueryKeys.diskGuard, {
+      thresholds: config.resources.diskGuard ?? { minFreePercent: 10, minFreeGb: 5, maxWorktreesGb: 20 },
+      freeBytes: 42 * 1024 ** 3,
+      totalBytes: 500 * 1024 ** 3,
+      worktreesBytes: 14 * 1024 ** 3,
+    })
+  }
   return <ResourcesCards />
 }
 
@@ -73,6 +81,15 @@ export default defineScenarios({
     },
   ],
   api(request: DesignApiRequest, { queryClient }: DesignApiContext) {
+    if (request.path === '/workspace/disk-guard/reclaim' && request.method === 'POST') {
+      const status = {
+        thresholds: base.resources.diskGuard!,
+        freeBytes: 48 * 1024 ** 3,
+        totalBytes: 500 * 1024 ** 3,
+        worktreesBytes: 8 * 1024 ** 3,
+      }
+      return { reclaimed: 4, orphans: 1, slimmed: 2, agentExecPruned: 0, freedBytes: 6 * 1024 ** 3, status }
+    }
     if (request.path !== '/workspace/config') return undefined
     const current = queryClient.getQueryData<WorkspaceConfigResponse>(workspaceQueryKeys.config) ?? base
     if (request.method !== 'PUT') return current
