@@ -24,7 +24,7 @@ const health = {
   forge: { kind: 'github', available: true },
   projects: [{ id: PROJECT, name: 'acme-widget' }],
   bootProject: PROJECT,
-  capabilities: { localHandoff: true, terminal: true, designMode: false, followups: true, phonePairing: false, singleProject: true, automations: true, webhooks: false, dispatch: false, managers: false },
+  capabilities: { localHandoff: true, terminal: true, designMode: false, followups: true, phonePairing: false, singleProject: true, automations: true, webhooks: false, dispatch: false, fileEdit: false, managers: false },
 } as unknown as HealthResponse
 
 const projects: ProjectsResponse = {

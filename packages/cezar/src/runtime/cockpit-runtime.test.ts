@@ -32,6 +32,7 @@ const health = (runtimeId: string) => ({
     automations: true,
     webhooks: false,
     dispatch: true,
+    fileEdit: true,
     tokenMetrics: true,
     tokenUsageMetrics: true,
     costMetrics: true,

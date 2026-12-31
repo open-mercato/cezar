@@ -89,7 +89,7 @@ const health = (terminal: boolean): HealthResponse => ({
     singleProject: false,
     automations: false,
     webhooks: false,
-    dispatch: false,
+    dispatch: false, fileEdit: false,
   },
 })
 

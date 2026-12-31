@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { execFile } from '../core/process-launch.ts';
 import { constants as fsConstants, copyFileSync, rmSync } from 'node:fs';
 import { open, readFile, readdir, realpath, stat, type FileHandle } from 'node:fs/promises';
@@ -632,6 +633,11 @@ export async function repoIndexContains(
  *  honest "too large" state instead of the bytes. */
 export const FILE_CONTENT_CAP = 512_000;
 
+/** The version token of a file's BYTES — never of a decoded string (#530). */
+export function fileHash(bytes: Buffer | string): string {
+  return `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
+}
+
 export interface DirEntry {
   name: string;
   type: 'dir' | 'file';
@@ -640,7 +646,19 @@ export interface DirEntry {
 
 export type FilesResult =
   | { kind: 'dir'; path: string; entries: DirEntry[] }
-  | { kind: 'file'; path: string; size: number; binary: boolean; tooLarge: boolean; content?: string }
+  | {
+      kind: 'file';
+      path: string;
+      size: number;
+      binary: boolean;
+      tooLarge: boolean;
+      content?: string;
+      /** Set with `content` (#530): whether the bytes are valid UTF-8 (`content` is the lossy
+       *  decode when not), the `sha256:` of the BYTES, and the resolved absolute target. */
+      utf8?: boolean;
+      hash?: string;
+      abs?: string;
+    }
   | { kind: 'invalid'; error: string }
   | { kind: 'missing'; error: string };
 
@@ -842,8 +860,25 @@ export async function readWorktreePath(
     if (binary || tooLarge) {
       return { kind: 'file', path: display, size: opened.size, binary, tooLarge };
     }
-    const content = await handle.readFile('utf8');
-    return { kind: 'file', path: display, size: opened.size, binary: false, tooLarge: false, content };
+    const bytes = await handle.readFile();
+    let utf8 = true;
+    try {
+      // `ignoreBOM` keeps a leading BOM in the string, as `readFile('utf8')` always did.
+      new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+    } catch {
+      utf8 = false;
+    }
+    return {
+      kind: 'file',
+      path: display,
+      size: opened.size,
+      binary: false,
+      tooLarge: false,
+      content: bytes.toString('utf8'),
+      utf8,
+      hash: fileHash(bytes),
+      abs: target,
+    };
   } finally {
     await handle.close();
   }

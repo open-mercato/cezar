@@ -1150,6 +1150,7 @@ describe('workspace projects API', () => {
         managers: true,
         managerSystemNotifications: expect.any(Boolean),
         dispatch: true,
+        fileEdit: true,
         tokenMetrics: true,
       webhooks: false,
         tokenUsageMetrics: true,

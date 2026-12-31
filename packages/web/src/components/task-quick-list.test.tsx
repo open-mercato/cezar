@@ -33,6 +33,7 @@ const HEALTH: HealthResponse = {
     singleProject: false,
     automations: false, webhooks: false,
     dispatch: false,
+    fileEdit: false,
     tokenMetrics: true,
     tokenUsageMetrics: true,
     costMetrics: true,

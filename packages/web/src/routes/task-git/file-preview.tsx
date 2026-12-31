@@ -2,13 +2,14 @@ import { FileQuestionIcon, FileWarningIcon, FileXIcon, MousePointerClickIcon, Tr
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 
 import { ApiError, repoFileRawUrl, runFileRawUrl } from '@/api/client'
-import { useRepoFile, useRunFile } from '@/api/queries'
-import type { WorktreeEntry } from '@open-mercato/cezar-api-client'
+import { useHealth, useRepoFile, useRunFile } from '@/api/queries'
+import type { RepoFileEntry } from '@open-mercato/cezar-api-client'
 import { CenteredState } from '@/components/centered-state'
 import { highlight, highlightSync, langForPath, type SynToken } from '@/lib/highlighter'
 import { cn } from '@/lib/utils'
 
 import { Markdown } from '../task-thread/markdown'
+import { FileEditPane } from './file-edit-pane'
 import { formatFileSize, previewKind } from './worktree-files'
 
 /**
@@ -49,12 +50,15 @@ export function FilePreview({
   path,
   className,
   headerActions,
+  onDirtyChange,
 }: {
   source: FileSource
   path: string | null
   className?: string
   /** Extra controls in the file's header row (Git → Files: Assess impact on a spec). */
   headerActions?: ReactNode
+  /** A run's file in edit mode reports unsaved changes, so the host can guard navigation. */
+  onDirtyChange?: (dirty: boolean) => void
 }) {
   const entry = useFileEntry(source, path ?? undefined)
 
@@ -100,7 +104,7 @@ export function FilePreview({
     // Directories are the tree's business; a stale selection that became a dir shows nothing.
     return null
   }
-  return <FileEntryView source={source} entry={entry.data} className={className} headerActions={headerActions} />
+  return <FileEntryView key={entry.data.path} source={source} entry={entry.data} className={className} headerActions={headerActions} onDirtyChange={onDirtyChange} />
 }
 
 /** True for the extensions the viewer offers a rendered Markdown view for. */
@@ -120,13 +124,25 @@ function FileEntryView({
   entry,
   className,
   headerActions,
+  onDirtyChange,
 }: {
   source: FileSource
-  entry: Extract<WorktreeEntry, { type: 'file' }>
+  // The run route adds the editing fields; `/repo/files` (read-only) never sends them.
+  entry: RepoFileEntry & { hash?: string; editable?: boolean; editableReason?: string }
   className?: string
   headerActions?: ReactNode
+  onDirtyChange?: (dirty: boolean) => void
 }) {
   const kind = previewKind(entry)
+  const caps = useHealth().data?.capabilities
+  const [editing, setEditing] = useState(false)
+  const canEdit =
+    source.kind === 'run' &&
+    kind === 'text' &&
+    caps?.fileEdit === true &&
+    entry.editable === true &&
+    entry.hash !== undefined &&
+    entry.content !== undefined
   const markdown = kind === 'text' && isMarkdownPath(entry.path)
   const [mode, setMode] = useState(markdownViewMode)
   const pick = (next: 'rendered' | 'source') => {
@@ -167,6 +183,16 @@ function FileEntryView({
         <span className={cn('shrink-0 tabular-nums text-soft-foreground', markdown ? 'pl-2' : 'ml-auto')}>
           {formatFileSize(entry.size)}
         </span>
+        {canEdit && !editing ? (
+          <button
+            type="button"
+            data-slot="file-edit-button"
+            onClick={() => setEditing(true)}
+            className="shrink-0 rounded-sm border border-border px-2 py-0.5 font-medium hover:bg-muted"
+          >
+            Edit
+          </button>
+        ) : null}
       </header>
       {headerActions ? (
         <div data-slot="file-preview-actions" className="border-b border-border px-4 py-2">
@@ -198,6 +224,15 @@ function FileEntryView({
           heading="h2"
           title="Binary file"
           subtitle={`${formatFileSize(entry.size)} of binary data — no text preview.`}
+        />
+      ) : editing && canEdit && source.kind === 'run' ? (
+        <FileEditPane
+          runId={source.runId}
+          path={entry.path}
+          content={entry.content ?? ''}
+          hash={entry.hash ?? ''}
+          onClose={() => setEditing(false)}
+          onDirtyChange={onDirtyChange}
         />
       ) : markdown && mode === 'rendered' ? (
         // The thread's own Markdown component: the same single Shiki for fences and the same

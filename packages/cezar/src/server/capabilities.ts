@@ -206,6 +206,11 @@ function localHandoffEnabled(env: NodeJS.ProcessEnv, bindHost?: string): boolean
   return env.CEZ_REMOTE !== '1' && isLoopbackHost(bindHost);
 }
 
+/** Worktree-file editing (#530): a local-machine capability, with an operator kill switch. */
+export function fileEditEnabled(env: NodeJS.ProcessEnv, bindHost?: string): boolean {
+  return localHandoffEnabled(env, bindHost) && env.CEZ_NO_FILE_EDIT !== '1';
+}
+
 /**
  * How the Preview tab's Design Mode gets its picker into the app (specs `2026-10-09-design-mode`,
  * `2026-11-28-hosted-design-mode`): `mirror` — a loopback listener re-serves the dev server, local
@@ -273,6 +278,7 @@ export function resolveCapabilities(env: NodeJS.ProcessEnv = process.env, bindHo
     webhooks: webhookPlatformSupported() && env.CEZ_WEBHOOKS === '1',
     ...(!webhookPlatformSupported() ? { webhooksUnavailableReason: 'unsupported_platform' as const } : {}),
     dispatch: env.CEZ_DISPATCH !== '0',
+    fileEdit: fileEditEnabled(env, bindHost),
     tokenMetrics: tokenUsageMetrics && costMetrics,
     tokenUsageMetrics,
     costMetrics,

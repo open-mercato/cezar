@@ -1,5 +1,5 @@
 import { FolderTreeIcon, TriangleAlertIcon } from 'lucide-react'
-import { useRef } from 'react'
+import { useCallback, useRef, useState } from 'react'
 import { useParams } from 'react-router'
 
 import { ApiError } from '@/api/client'
@@ -11,6 +11,7 @@ import { useIsDesktop } from '@/lib/use-desktop'
 import { cn } from '@/lib/utils'
 import { useRememberedState } from '@/lib/view-memory'
 import { RunHeader } from '../task-thread/run-header'
+import { DiscardChangesDialog } from './file-edit-pane'
 import { FilePreview } from './file-preview'
 import { FilesTree } from './files-tree'
 import { GitTabLoadError, GitTabLoading } from './git-tab-loading'
@@ -57,11 +58,37 @@ export function FilesView({
   const [treeWidth, setTreeWidth] = useTreePaneWidth()
   const treeWidthProps = treePaneWidthProps(treeWidth)
 
+  // Unsaved edits in the preview (#530): a tree click must not discard them silently.
+  const dirtyRef = useRef(false)
+  const markDirty = useCallback((dirty: boolean) => {
+    dirtyRef.current = dirty
+  }, [])
+  const [pendingSelect, setPendingSelect] = useState<{ path: string | null } | null>(null)
+  const select = useCallback(
+    (next: string | null) => {
+      if (dirtyRef.current) {
+        setPendingSelect({ path: next })
+        return
+      }
+      setSelected(next)
+    },
+    [setSelected],
+  )
+
   const refused = root.isError && root.error instanceof ApiError && root.error.status === 409
 
   return (
     <div data-route="task-files" className={cn('flex min-h-full flex-col md:h-full', embedded && '@container')}>
       {embedded ? null : <RunHeader run={run} tab="files" />}
+      <DiscardChangesDialog
+        open={pendingSelect !== null}
+        onConfirm={() => {
+          dirtyRef.current = false
+          if (pendingSelect) setSelected(pendingSelect.path)
+          setPendingSelect(null)
+        }}
+        onCancel={() => setPendingSelect(null)}
+      />
 
       {root.isPending ? (
         <p data-slot="files-loading" className="px-4 py-6 text-center text-label text-soft-foreground md:px-6">
@@ -92,7 +119,7 @@ export function FilesView({
               treeWidthProps.className,
             )}
           >
-            <FilesTree runId={run.id} selected={selected} onSelect={setSelected} />
+            <FilesTree runId={run.id} selected={selected} onSelect={select} />
           </aside>
           <TreePaneResizeHandle
             paneRef={treePaneRef}
@@ -112,7 +139,7 @@ export function FilesView({
             {/* Padding on this wrapper, not on the scroller: sticky offsets count from the
                 scroller's padding edge, so padding there would park the stuck header 16px down. */}
             <div className="md:py-4">
-              <FilePreview source={{ kind: 'run', runId: run.id }} path={selected} className="min-w-0" />
+              <FilePreview source={{ kind: 'run', runId: run.id }} path={selected} className="min-w-0" onDirtyChange={markDirty} />
             </div>
           </div>
         </div>

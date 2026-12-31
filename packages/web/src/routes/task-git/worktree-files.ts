@@ -1,4 +1,4 @@
-import type { WorktreeEntry } from '@open-mercato/cezar-api-client'
+import type { RepoFileEntry } from '@open-mercato/cezar-api-client'
 
 /**
  * Pure decisions for the Files tab (R5 Step 1.6): what a worktree file entry previews as,
@@ -24,7 +24,7 @@ export type PreviewKind = 'image' | 'too-large' | 'binary' | 'text'
  * (the server refuses its raw bytes too), an image within it renders inline even though the
  * API flags it binary, and only non-image binaries land on the "binary file" state.
  */
-export function previewKind(entry: Extract<WorktreeEntry, { type: 'file' }>): PreviewKind {
+export function previewKind(entry: RepoFileEntry): PreviewKind {
   if (entry.tooLarge) return 'too-large'
   if (isImagePath(entry.path)) return 'image'
   if (entry.binary) return 'binary'
