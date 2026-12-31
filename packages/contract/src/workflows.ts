@@ -21,6 +21,23 @@ import { stepSecretsSchema } from './secrets.ts';
  * `onFail.max` carries a `.default(2)`, exactly as `src/workflows/types.ts` declares it, so the
  * OUTPUT shape the routes serve has `max` present whenever `onFail` is.
  */
+/**
+ * Check steps only (issue #3027): opt in to reusing this step's own earlier PASS within one task
+ * when every input matches. Off unless the step carries `reuse`; the worktree tree (incl.
+ * uncommitted and untracked files), the command, the step definition and the runtime are always
+ * part of the key. These fields add what cezar cannot see (ignored files, tool versions, env).
+ */
+export const checkReuseSchema = z
+  .object({
+    /** Extra files or folders (relative to the worktree, e.g. an ignored lockfile) hashed into the key. */
+    inputs: z.array(z.string().min(1)).max(100).optional(),
+    /** A trusted shell command whose stdout joins the key (tool and browser versions). A non-zero exit disables reuse. */
+    fingerprint: z.string().min(1).optional(),
+    /** Environment variable names whose values join the key. */
+    env: z.array(z.string().min(1)).max(50).optional(),
+  })
+  .strict();
+
 export const workflowStepDefSchema = z
   .object({
     id: z.string().min(1),
@@ -53,9 +70,14 @@ export const workflowStepDefSchema = z
     /** Check steps only: which project/workspace secrets reach this command (by name, optionally
      *  renamed). Omitted means every secret whose audiences include `checks`. */
     secrets: stepSecretsSchema.optional(),
+    /** Check steps only: reuse an earlier pass of this step in the same task when all inputs match. */
+    reuse: checkReuseSchema.optional(),
   })
   .refine((s) => Boolean(s.command) !== Boolean(s.prompt ?? s.skill ?? s.skills), {
     message: 'a step is either an agent step (prompt/skill) or a check step (command), not both',
+  })
+  .refine((s) => !s.reuse || Boolean(s.command), {
+    message: 'reuse: is for check steps only — an agent step is never reused',
   })
   .refine((s) => s.timeoutMs === undefined || Boolean(s.command), {
     message: 'timeoutMs applies only to a check step (command)',
@@ -126,6 +148,7 @@ export const workflowGraphNodeSchema = z.discriminatedUnion('type', [
     timeoutMs: z.number().int().positive().max(2_147_483_647).optional(),
     retryOn: z.array(z.number().int().positive()).optional(),
     secrets: stepSecretsSchema.optional(),
+    reuse: checkReuseSchema.optional(),
   }),
   z.object({ ...graphNodeBase, type: z.literal('gate.human'), message: z.string().min(1), timeoutMs: waitMs.optional() }),
   z.object({
