@@ -1,4 +1,4 @@
-import type { SetWorkspaceConfigInput, WorkspaceConfigResponse } from '@open-mercato/cezar-api-client'
+import type { DiskGuardStatusResponse, SetWorkspaceConfigInput, WorkspaceConfigResponse } from '@open-mercato/cezar-api-client'
 
 import { useQueryClient } from '@tanstack/react-query'
 
@@ -47,16 +47,21 @@ const withResources = (resources: Partial<WorkspaceConfigResponse['resources']>)
   resources: { ...base.resources, ...resources },
 })
 
+const defaultDiskGuard: DiskGuardStatusResponse = {
+  thresholds: { minFreePercent: 10, minFreeGb: 5, maxWorktreesGb: 20 },
+  freeBytes: 42 * 1024 ** 3,
+  totalBytes: 500 * 1024 ** 3,
+  worktreesBytes: 14 * 1024 ** 3,
+}
+
 /** Seeds this cell's own query cache, so a save stays in the scenario that made it. */
-function Seeded({ config }: { config: WorkspaceConfigResponse }) {
+function Seeded({ config, diskGuard = defaultDiskGuard }: { config: WorkspaceConfigResponse; diskGuard?: DiskGuardStatusResponse }) {
   const queryClient = useQueryClient()
   if (!queryClient.getQueryData(workspaceQueryKeys.config)) queryClient.setQueryData(workspaceQueryKeys.config, config)
   if (!queryClient.getQueryData(workspaceQueryKeys.diskGuard)) {
     queryClient.setQueryData(workspaceQueryKeys.diskGuard, {
-      thresholds: config.resources.diskGuard ?? { minFreePercent: 10, minFreeGb: 5, maxWorktreesGb: 20 },
-      freeBytes: 42 * 1024 ** 3,
-      totalBytes: 500 * 1024 ** 3,
-      worktreesBytes: 14 * 1024 ** 3,
+      ...diskGuard,
+      thresholds: config.resources.diskGuard ?? diskGuard.thresholds,
     })
   }
   return <ResourcesCards />
@@ -67,6 +72,58 @@ export default defineScenarios({
   tags: ['form', 'card'],
   scenarios: [
     { id: 'defaults', label: 'Defaults', group: 'Disk', render: () => <Seeded config={base} /> },
+    {
+      id: 'reclaim-running',
+      label: 'Reclaim running',
+      group: 'Disk',
+      render: () => (
+        <Seeded
+          config={base}
+          diskGuard={{
+            ...defaultDiskGuard,
+            freeBytes: 12 * 1024 ** 3,
+            worktreesBytes: 64 * 1024 ** 3,
+            reclaim: {
+              state: 'running',
+              startedAt: new Date(Date.now() - 45_000).toISOString(),
+              currentProject: 'sample-app',
+              step: 'worktrees',
+              reclaimed: 18,
+              orphans: 4,
+              slimmed: 0,
+              agentExecPruned: 3,
+              freedBytes: 14.5 * 1024 ** 3,
+            },
+          }}
+        />
+      ),
+    },
+    {
+      id: 'reclaim-finished',
+      label: 'Reclaim finished',
+      group: 'Disk',
+      render: () => (
+        <Seeded
+          config={base}
+          diskGuard={{
+            ...defaultDiskGuard,
+            freeBytes: 184 * 1024 ** 3,
+            worktreesBytes: 6 * 1024 ** 3,
+            reclaim: {
+              state: 'idle',
+              lastResult: {
+                at: new Date(Date.now() - 2 * 60_000).toISOString(),
+                reclaimed: 38,
+                orphans: 4,
+                slimmed: 2,
+                agentExecPruned: 3,
+                freedBytes: 48 * 1024 ** 3,
+              },
+            },
+          }}
+        />
+      ),
+    },
     {
       id: 'auto-reclaim-off',
       label: 'Automatic low-disk reclaim off',
@@ -81,14 +138,25 @@ export default defineScenarios({
     },
   ],
   api(request: DesignApiRequest, { queryClient }: DesignApiContext) {
+    if (request.path === '/workspace/disk-guard' && request.method === 'GET') {
+      return queryClient.getQueryData<DiskGuardStatusResponse>(workspaceQueryKeys.diskGuard) ?? defaultDiskGuard
+    }
     if (request.path === '/workspace/disk-guard/reclaim' && request.method === 'POST') {
-      const status = {
-        thresholds: base.resources.diskGuard!,
-        freeBytes: 48 * 1024 ** 3,
-        totalBytes: 500 * 1024 ** 3,
-        worktreesBytes: 8 * 1024 ** 3,
+      const status: DiskGuardStatusResponse = {
+        ...defaultDiskGuard,
+        reclaim: {
+          state: 'running',
+          startedAt: new Date().toISOString(),
+          currentProject: 'sample-app',
+          step: 'worktrees',
+          reclaimed: 2,
+          orphans: 0,
+          slimmed: 0,
+          agentExecPruned: 0,
+          freedBytes: 1.5 * 1024 ** 3,
+        },
       }
-      return { reclaimed: 4, orphans: 1, slimmed: 2, agentExecPruned: 0, freedBytes: 6 * 1024 ** 3, status }
+      return { started: true, status }
     }
     if (request.path !== '/workspace/config') return undefined
     const current = queryClient.getQueryData<WorkspaceConfigResponse>(workspaceQueryKeys.config) ?? base

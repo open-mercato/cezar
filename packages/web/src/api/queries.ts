@@ -2133,11 +2133,13 @@ export function useWorkspaceConfig() {
 }
 
 /** Workspace-wide disk guard status — free space, total worktrees size across all projects,
- *  and last automatic or manual reclaim. */
+ *  live reclaim progress, and last automatic or manual reclaim. */
 export function useWorkspaceDiskGuard() {
   return useQuery({
     queryKey: workspaceQueryKeys.diskGuard,
     queryFn: ({ signal }) => getWorkspaceDiskGuard({ signal }),
+    refetchOnMount: 'always',
+    refetchInterval: (query) => (query.state.data?.reclaim?.state === 'running' ? 2_000 : false),
   })
 }
 

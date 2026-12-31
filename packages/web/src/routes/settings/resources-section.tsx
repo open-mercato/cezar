@@ -1,11 +1,17 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { GaugeIcon } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link } from 'react-router'
 
 import { putWorkspaceConfig, reclaimWorkspaceDisk } from '@/api/client'
 import { useWorkspaceConfig, useWorkspaceDiskGuard, workspaceQueryKeys } from '@/api/queries'
-import type { SetWorkspaceConfigInput, WorkspaceConfigResponse } from '@open-mercato/cezar-api-client'
+import type {
+  DiskGuardReclaimLastResult,
+  DiskGuardReclaimState,
+  DiskGuardReclaimStep,
+  SetWorkspaceConfigInput,
+  WorkspaceConfigResponse,
+} from '@open-mercato/cezar-api-client'
 import { CenteredState } from '@/components/centered-state'
 import { IntegerStepper } from '@/components/integer-stepper'
 import { Button } from '@/components/ui/button'
@@ -92,29 +98,81 @@ export function ResourcesCards() {
   return <ResourcesForm config={config.data} />
 }
 
+const RECLAIM_STEP_LABELS: Record<DiskGuardReclaimStep, string> = {
+  scanning: 'Scanning projects',
+  'agent-exec': 'Pruning cached clones',
+  worktrees: 'Reclaiming worktrees',
+  orphans: 'Pruning orphans',
+  slimming: 'Slimming kept worktrees',
+}
+
+function relativeTimeLabel(iso: string, nowMs = Date.now()): string {
+  const ms = nowMs - Date.parse(iso)
+  if (!Number.isFinite(ms) || ms < 45_000) return 'just now'
+  const mins = Math.round(ms / 60_000)
+  if (mins < 60) return `${mins} min ago`
+  const hours = Math.round(mins / 60)
+  if (hours < 24) return `${hours} hr ago`
+  const days = Math.round(hours / 24)
+  return `${days}d ago`
+}
+
+function formatReclaimProgress(reclaim: DiskGuardReclaimState): string {
+  const stepLabel = reclaim.step ? RECLAIM_STEP_LABELS[reclaim.step] : 'Reclaiming'
+  const head = reclaim.currentProject ? `${stepLabel} in ${reclaim.currentProject}` : stepLabel
+  const parts: string[] = [head]
+  const totalTrees = (reclaim.reclaimed ?? 0) + (reclaim.orphans ?? 0)
+  if (totalTrees > 0) parts.push(`${totalTrees} worktree${totalTrees === 1 ? '' : 's'}`)
+  if (reclaim.freedBytes && reclaim.freedBytes > 0) parts.push(`${formatMem(reclaim.freedBytes)} freed so far`)
+  return parts.join(' · ')
+}
+
+function formatReclaimLastResult(result: DiskGuardReclaimLastResult): string {
+  const when = relativeTimeLabel(result.at)
+  const totalTrees = result.reclaimed + result.orphans
+  const extras: string[] = []
+  if (totalTrees > 0) extras.push(`${totalTrees} worktree${totalTrees === 1 ? '' : 's'}`)
+  if (result.slimmed > 0) extras.push(`${result.slimmed} slimmed`)
+  if (result.agentExecPruned > 0) extras.push(`${result.agentExecPruned} cached clone${result.agentExecPruned === 1 ? '' : 's'}`)
+  if (extras.length === 0) return `Nothing to reclaim, ${when}`
+  if (result.freedBytes && result.freedBytes > 0) {
+    return `Freed ${formatMem(result.freedBytes)} from ${extras.join(', ')}, ${when}`
+  }
+  return `Reclaimed ${extras.join(', ')}, ${when}`
+}
+
 function ResourcesForm({ config }: { config: WorkspaceConfigResponse }) {
   const queryClient = useQueryClient()
   const diskGuardStatus = useWorkspaceDiskGuard()
   const [saved, flash] = useSavedFlash()
   const [savedKey, setSavedKey] = useState<string | null>(null)
+  const [reclaimError, setReclaimError] = useState<{ message: string; atLastResult: string | undefined } | null>(null)
+  const reclaimState = diskGuardStatus.data?.reclaim
   const reclaimDisk = useMutation({
     mutationFn: () => reclaimWorkspaceDisk(),
+    onMutate: () => {
+      setReclaimError(null)
+      return { atLastResult: diskGuardStatus.data?.reclaim?.lastResult?.at }
+    },
     onSuccess: (res) => {
       queryClient.setQueryData(workspaceQueryKeys.diskGuard, res.status)
-      const parts: string[] = []
-      if (res.reclaimed > 0) parts.push(`${res.reclaimed} worktree${res.reclaimed === 1 ? '' : 's'}`)
-      if (res.orphans > 0) parts.push(`${res.orphans} orphan${res.orphans === 1 ? '' : 's'}`)
-      if (res.slimmed > 0) parts.push(`slimmed ${res.slimmed}`)
-      if (res.agentExecPruned > 0) parts.push(`${res.agentExecPruned} cached clone${res.agentExecPruned === 1 ? '' : 's'}`)
-      if (parts.length === 0) {
-        toast('Nothing to reclaim — no safe finished worktrees, orphans, or stale caches found')
-      } else {
-        const freed = res.freedBytes && res.freedBytes > 0 ? ` (~${formatMem(res.freedBytes)})` : ''
-        toast(`Reclaimed ${parts.join(', ')}${freed}`)
-      }
     },
-    onError: (err: Error) => toast(err.message, { tone: 'danger' }),
+    onError: (err: Error, _variables, context) => {
+      setReclaimError({ message: err.message, atLastResult: context?.atLastResult })
+      toast(err.message, { tone: 'danger' })
+    },
   })
+  useEffect(() => {
+    if (!reclaimError) return
+    if (reclaimState?.state === 'running' || reclaimState?.lastResult?.at !== reclaimError.atLastResult) {
+      setReclaimError(null)
+    }
+  }, [reclaimError, reclaimState?.state, reclaimState?.lastResult?.at])
+  const activePostError =
+    reclaimError && reclaimState?.state !== 'running' && reclaimState?.lastResult?.at === reclaimError.atLastResult
+      ? reclaimError.message
+      : null
+  const isReclaiming = reclaimDisk.isPending || reclaimState?.state === 'running'
 
   const save = useMutation({
     mutationFn: (patch: SetWorkspaceConfigInput) => putWorkspaceConfig(patch),
@@ -447,13 +505,30 @@ function ResourcesForm({ config }: { config: WorkspaceConfigResponse }) {
           id="disk-usage"
           label="Disk usage across projects"
           description={
-            diskGuardStatus.data?.freeBytes !== undefined && diskGuardStatus.data?.totalBytes !== undefined
-              ? `${formatMem(diskGuardStatus.data.freeBytes)} free of ${formatMem(diskGuardStatus.data.totalBytes)}${
-                  diskGuardStatus.data.worktreesBytes !== undefined
-                    ? ` · ${formatMem(diskGuardStatus.data.worktreesBytes)} in task worktrees`
-                    : ''
-                }${diskGuardStatus.data.warning ? ` · ${diskGuardStatus.data.warning}` : ''}`
-              : 'Reclaims safe finished worktrees, orphans, kept-tree build output and stale agent-exec clones across all registered projects (branches kept, uncommitted work never touched).'
+            <span className="flex flex-col gap-1">
+              <span>
+                {diskGuardStatus.data?.freeBytes !== undefined && diskGuardStatus.data?.totalBytes !== undefined
+                  ? `${formatMem(diskGuardStatus.data.freeBytes)} free of ${formatMem(diskGuardStatus.data.totalBytes)}${
+                      diskGuardStatus.data.worktreesBytes !== undefined
+                        ? ` · ${formatMem(diskGuardStatus.data.worktreesBytes)} in task worktrees`
+                        : ''
+                    }${diskGuardStatus.data.warning ? ` · ${diskGuardStatus.data.warning}` : ''}`
+                  : 'Reclaims safe finished worktrees, orphans, kept-tree build output and stale agent-exec clones across all registered projects (branches kept, uncommitted work never touched).'}
+              </span>
+              {reclaimState?.state === 'running' ? (
+                <span data-slot="resources-disk-reclaim-progress" className="text-foreground">
+                  {formatReclaimProgress(reclaimState)}
+                </span>
+              ) : activePostError || reclaimState?.lastResult?.error ? (
+                <span data-slot="resources-disk-reclaim-error" className="text-danger">
+                  Reclaim failed: {activePostError ?? reclaimState?.lastResult?.error}
+                </span>
+              ) : reclaimState?.lastResult ? (
+                <span data-slot="resources-disk-reclaim-result" className="text-muted-foreground">
+                  {formatReclaimLastResult(reclaimState.lastResult)}
+                </span>
+              ) : null}
+            </span>
           }
         >
           <Button
@@ -461,10 +536,10 @@ function ResourcesForm({ config }: { config: WorkspaceConfigResponse }) {
             variant="outline"
             size="sm"
             data-slot="resources-disk-reclaim-now"
-            disabled={reclaimDisk.isPending}
+            disabled={isReclaiming}
             onClick={() => reclaimDisk.mutate()}
           >
-            {reclaimDisk.isPending ? 'Reclaiming…' : 'Reclaim now'}
+            {isReclaiming ? 'Reclaiming…' : 'Reclaim now'}
           </Button>
         </FormRow>
         <CardNote>
