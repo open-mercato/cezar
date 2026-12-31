@@ -35,6 +35,7 @@ import { loadWorkflows } from './workflows/load.ts';
 import { resolveCapabilities } from './server/capabilities.ts';
 import { narrowForRelay } from './relay/scope.ts';
 import { startServer, WorkspaceEventBus } from './server/server.ts';
+import { withLocalApiBootstrap } from './server/local-api-token.ts';
 import { registerRunningInstance } from './worktree-in-use.ts';
 import {
   ProviderRuntimeAuthObserver,
@@ -1251,6 +1252,7 @@ function readOwnVersion(): string {
 
 function openUrl(url: string): void {
   try {
+    url = withLocalApiBootstrap(url);
     const [cmd, args, options] = process.platform === 'win32'
       ? windowsStartCommand(url)
       : [process.platform === 'darwin' ? 'open' : 'xdg-open', [url], { stdio: 'ignore', detached: true }] as const;

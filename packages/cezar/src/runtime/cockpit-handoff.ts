@@ -4,6 +4,7 @@ import {
 } from '@open-mercato/cezar-contract';
 import { projectWorkspacePath } from '../preview-launch.ts';
 import type { CockpitRuntimeRecord } from './cockpit-runtime.ts';
+import { withLocalApiToken } from '../server/local-api-token.ts';
 
 /** Machine-readable twin of the "cockpit →" line: the desktop shell parses it when its sidecar
  *  hands off to an already-running cockpit and exits 0 (telemetry f3893dd3). Keep it stable. */
@@ -34,7 +35,7 @@ export async function handoffProject(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? 5_000);
   try {
-    const response = await (opts.fetcher ?? fetch)(`${runtime.origin}/api/v1/projects`, {
+    const response = await withLocalApiToken(opts.fetcher ?? fetch)(`${runtime.origin}/api/v1/projects`, {
       method: 'POST',
       signal: controller.signal,
       headers: {

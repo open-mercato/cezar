@@ -4,6 +4,7 @@ import type { AddressInfo } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
 import { verifyWsUpgrade } from './server.ts';
+import { LOCAL_API_HEADER, ensureLocalApiToken } from './local-api-token.ts';
 import {
   createSocketHub,
   WS_PATH,
@@ -315,7 +316,9 @@ describe('createSocketHub', () => {
 });
 
 describe('verifyWsUpgrade', () => {
-  const req = (headers: Record<string, string | undefined>) => ({ headers }) as IncomingMessage;
+  const req = (headers: Record<string, string | undefined>) => ({
+    headers: { [LOCAL_API_HEADER]: ensureLocalApiToken(), ...headers },
+  }) as unknown as IncomingMessage;
 
   // The guard reads deployment mode off the environment, and its whole Host half is SKIPPED in
   // hosted mode (a reverse proxy forwards the real public Host there). An ambient CEZ_REMOTE on

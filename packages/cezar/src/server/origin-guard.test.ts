@@ -8,6 +8,7 @@ import type { RunManager, StartRunInput } from '../workflows/run.ts';
 import type { WorkflowDef } from '../workflows/types.ts';
 import { connectedProviderAuth } from './provider-auth.testkit.ts';
 import { createApp } from './server.ts';
+import { LOCAL_API_HEADER, ensureLocalApiToken } from './local-api-token.ts';
 
 /**
  * Request-origin guard (#426). The server executes agents with shell access,
@@ -58,7 +59,7 @@ describe('request-origin guard (#426)', () => {
   const postRuns = (headers: Record<string, string>) =>
     app.request('/api/v1/runs', {
       method: 'POST',
-      headers: { 'content-type': 'application/json', ...headers },
+      headers: { 'content-type': 'application/json', [LOCAL_API_HEADER]: ensureLocalApiToken(), ...headers },
       body: JSON.stringify(startBody),
     });
 
@@ -264,13 +265,13 @@ describe('request-origin guard (#426)', () => {
   // ---- reads and the SSE / health surfaces stay unaffected ----------------
 
   it('leaves loopback reads unaffected (GET /api/v1/runs) → 200', async () => {
-    const res = await app.request('/api/v1/runs', { headers: { host: LOOPBACK } });
+    const res = await app.request('/api/v1/runs', { headers: { host: LOOPBACK, [LOCAL_API_HEADER]: ensureLocalApiToken() } });
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual([]);
   });
 
   it('lets a loopback SSE read through to its route (unknown id → 404, not a 403)', async () => {
-    const res = await app.request('/api/v1/runs/nope/events', { headers: { host: LOOPBACK } });
+    const res = await app.request('/api/v1/runs/nope/events', { headers: { host: LOOPBACK, [LOCAL_API_HEADER]: ensureLocalApiToken() } });
     expect(res.status).toBe(404); // the route's own answer — the guard let it pass
   });
 

@@ -927,15 +927,24 @@ the API below.
   `/api/v1/p/<projectId>/…`; the unscoped path is bound to the project the
   cockpit was started in. Workspace-wide routes (`/api/v1/projects`,
   `/api/v1/workspace/…`) have no scoped twin.
-- **Discovery.** `GET /api/v1/health` answers without the request-origin guard,
-  so it is the call to probe whether a cockpit is up and which version it runs.
+- **Discovery.** `GET /api/v1/health` answers without the request-origin guard
+  and without the local API credential, so it is the call to probe whether a
+  cockpit is up and which version it runs.
+- **Local API credential.** On a local cockpit every other `/api/v1` route and
+  the `/api/v1/ws` upgrade require the credential in `~/.cezar/local-api.token`
+  (or `CEZ_HOME/local-api.token`). CLI clients send it as `x-cezar-local-api`.
+  The browser receives an HttpOnly cookie after `cezar serve` or the desktop app
+  opens the cockpit. The request-origin guard still applies. Hosted mode keeps
+  the reverse-proxy perimeter; a paired phone stays on the relay session.
 - **Routes and shapes.** The route inventory is section 2 of
   [BACKWARD_COMPATIBILITY.md](../BACKWARD_COMPATIBILITY.md); every request and
   response is a zod schema in [`packages/contract`](../packages/contract/src).
   The common ones: `GET/POST /runs`, `GET /runs/:id`,
   `POST /runs/:id/{cancel,messages,continue,archive}`, `GET /automations`.
-- **No built-in auth.** The cockpit binds `127.0.0.1` and trusts the machine;
-  see [Remote access](#remote-access-host-cezar-on-a-server) before exposing it.
+- **Local credential, loopback bind.** The cockpit binds `127.0.0.1` and requires
+  the local API credential above so another OS account on the same machine cannot
+  drive it. See [Remote access](#remote-access-host-cezar-on-a-server) before
+  exposing it.
 
 ---
 

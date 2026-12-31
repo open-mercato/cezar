@@ -12,6 +12,7 @@ import { parseArgs } from 'node:util';
 import { missingCockpitMessage } from '../cockpit-address.ts';
 import { TASK_NOTIFY_KINDS, TASK_TAG_ID_RE } from '@open-mercato/cezar-contract';
 import { RUNNER_IDS } from '../core/agent-runner.ts';
+import { withLocalApiToken } from '../server/local-api-token.ts';
 
 export interface TaskCliEnv {
   CEZ_API_URL?: string;
@@ -80,6 +81,7 @@ export async function runTaskCommand(
   env: TaskCliEnv = process.env,
   io: TaskCliIo = { fetch, log: console.log, error: console.error },
 ): Promise<number> {
+  io = { ...io, fetch: withLocalApiToken(io.fetch) };
   const [command, ...rest] = args;
   if (!command || command === 'help' || command === '--help') {
     io.log(USAGE);
