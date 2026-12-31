@@ -103,8 +103,13 @@ export function tidyCommand(command: string): string {
  *  than this, and it keeps a polling cockpit from re-reading the table per request. */
 const SNAPSHOT_TTL_MS = 1_000;
 
+/** How long one `ps` read may take before it counts as unknown and the child is killed. */
+const PS_TIMEOUT_MS = 10_000;
+
 let snapshot: { at: number; rows: ProcessRow[] } | undefined;
 let inFlight: Promise<ProcessRow[] | null> | undefined;
+/** A timed-out `ps` that has not exited yet; no new one starts until it does, so stuck ones never pile up. */
+let psStuck = false;
 
 /**
  * One shared, cached process snapshot, or `null` when this host's process table cannot be read.
@@ -137,20 +142,39 @@ export function processSnapshot(now = Date.now()): Promise<ProcessRow[] | null> 
 export function resetProcessSnapshot(): void {
   snapshot = undefined;
   inFlight = undefined;
+  psStuck = false;
 }
 
 function readProcessTable(): Promise<ProcessRow[] | null> {
   // ps UID filters still open unrelated users' proc files on Linux (#2349).
   if (process.platform === 'linux') return readLinuxProcesses();
+  if (psStuck) return Promise.resolve(null);
   return new Promise((resolve) => {
+    // A read that never answers would keep `inFlight` set and hang every later snapshot,
+    // the close warning (spec 2026-10-07-task-workspace §6) included.
+    const deadline = setTimeout(() => {
+      psStuck = true;
+      resolve(null);
+    }, PS_TIMEOUT_MS);
+    deadline.unref?.();
+    const settle = (rows: ProcessRow[] | null) => {
+      clearTimeout(deadline);
+      psStuck = false;
+      resolve(rows);
+    };
     // Windows has no `ps`, and a hardened container can hide the table; both land on `null`,
     // which says "unknown" rather than "nothing running".
     try {
-      execFile('ps', ['-axo', 'pid=,ppid=,command='], { maxBuffer: 8 * 1024 * 1024 }, (error, stdout) => {
-        resolve(error ? null : parseProcessRows(stdout));
-      });
+      execFile(
+        'ps',
+        ['-axo', 'pid=,ppid=,command='],
+        { maxBuffer: 8 * 1024 * 1024, timeout: PS_TIMEOUT_MS, killSignal: 'SIGKILL' },
+        (error, stdout) => {
+          settle(error ? null : parseProcessRows(stdout));
+        },
+      );
     } catch {
-      resolve(null); // a synchronous spawn throw is "unknown" too (#2312)
+      settle(null); // a synchronous spawn throw is "unknown" too (#2312)
     }
   });
 }

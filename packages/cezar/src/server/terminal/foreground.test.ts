@@ -1,6 +1,16 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { foregroundCommand, hasForeground, parseProcessRows, tidyCommand } from './foreground.ts';
+const exec = vi.hoisted(() => vi.fn());
+vi.mock('../../core/process-launch.ts', () => ({ execFile: exec, execFileSync: vi.fn() }));
+
+import {
+  foregroundCommand,
+  hasForeground,
+  parseProcessRows,
+  processSnapshot,
+  resetProcessSnapshot,
+  tidyCommand,
+} from './foreground.ts';
 
 /** A `ps -axo pid=,ppid=,command=` sample: a shell (900) running `npm run dev`, which has its
  *  own child, plus an unrelated process to prove the walk does not wander. */
@@ -76,5 +86,32 @@ describe('tidyCommand', () => {
 
   it('survives whitespace-only input', () => {
     expect(tidyCommand('   ')).toBe('');
+  });
+});
+
+describe('processSnapshot with a ps that never answers', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    exec.mockReset();
+    resetProcessSnapshot();
+  });
+
+  it('gives up on that read as unknown and reads afresh once the stuck ps has exited', async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('process', Object.create(process, { platform: { value: 'darwin' } }));
+    let killed: ((error: Error) => void) | undefined;
+    exec.mockImplementation((_cmd, _args, _opts, cb) => { killed = cb; return {}; });
+    let first: { rows: unknown } | undefined;
+    void processSnapshot().then((rows) => { first = { rows }; });
+    await vi.advanceTimersByTimeAsync(11_000);
+    expect(first).toEqual({ rows: null });
+    expect(exec.mock.calls[0]?.[2]).toMatchObject({ timeout: 10_000, killSignal: 'SIGKILL' });
+    await expect(processSnapshot()).resolves.toBeNull();
+    expect(exec).toHaveBeenCalledTimes(1);
+    killed?.(new Error('killed'));
+    exec.mockImplementation((_cmd, _args, _opts, cb) => cb(null, PS));
+    await expect(processSnapshot()).resolves.toHaveLength(4);
+    expect(exec).toHaveBeenCalledTimes(2);
   });
 });
