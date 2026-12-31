@@ -25,4 +25,7 @@ Settings → Behaviour → Resources → Per-task memory limit
 
 A task stopped by the limit ends as **Failed**, and its error shows the memory it used and the limit. Continue resumes it.
 
-> **Good to know**: Leave the field empty if you do not want to configure a memory limit for the task.
+> **Good to know**:
+>
+> - Leave the field empty if you do not want to configure a memory limit for the task.
+> - On Linux, memory that the task's processes share counts once, so the limit is checked against what the task really uses. The memory shown in the task list adds up each process on its own and can read higher. On macOS and Windows, the limit is checked against that sum.
