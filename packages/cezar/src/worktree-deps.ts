@@ -20,7 +20,7 @@
 import { execFile } from './core/process-launch.ts';
 import { createHash, randomBytes } from 'node:crypto';
 import { lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, utimesSync, writeFileSync } from 'node:fs';
-import { rm } from 'node:fs/promises';
+import { access, readdir, rm } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { isSafeGitRef } from './git-refs.ts';
@@ -269,6 +269,23 @@ function walkPackageDirs(root: string, keep: (dir: string, rel: string) => boole
     }
   };
   walk(root, 0);
+  return found;
+}
+
+/** Async twin of `walkPackageDirs(root, () => true)`: yields to the event loop on every I/O (#3086). */
+export async function walkPackageDirsAsync(root: string): Promise<string[]> {
+  const found: string[] = [];
+  const walk = async (dir: string, depth: number): Promise<void> => {
+    if (await access(join(dir, 'package.json')).then(() => true, () => false)) found.push(relative(root, dir));
+    if (depth >= MAX_PACKAGE_DEPTH) return;
+    let entries: string[] = [];
+    try { entries = (await readdir(dir, { withFileTypes: true })).filter((e) => e.isDirectory()).map((e) => e.name); } catch { return; }
+    for (const name of entries) {
+      if (name === 'node_modules' || name.startsWith('.')) continue;
+      await walk(join(dir, name), depth + 1);
+    }
+  };
+  await walk(root, 0);
   return found;
 }
 
@@ -764,13 +781,13 @@ export async function sweepStaleDepsStaging(opts: SweepDepsStagingOptions = {}):
   if (opts.worktreesParent) {
     for (const tree of list(opts.worktreesParent)) {
       const root = join(opts.worktreesParent, tree);
-      // Legacy temps are no longer created, so a tree needs this synchronous walk once per process,
+      // Legacy temps are no longer created, so a tree needs this walk once per process,
       // not on every sweep (every run end walked every package dir of every worktree, #perf).
       if (legacyTempsSwept.has(root) || !isDir(root)) continue;
-      const dirs = walkPackageDirs(root, () => true);
+      const dirs = await walkPackageDirsAsync(root);
       let pending = false;
       for (const rel of dirs) {
-        for (const name of list(join(root, rel))) {
+        for (const name of await readdir(join(root, rel)).catch(() => [] as string[])) {
           const pid = Number(LEGACY_CLONE_TEMP.exec(name)?.[1]);
           if (!pid) continue;
           // A live owner's temp, or a dead one whose removal failed, needs another sweep.

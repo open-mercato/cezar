@@ -18,6 +18,22 @@ beforeEach(async () => {
 afterEach(async () => { await fs.rm(root, { recursive: true, force: true }); });
 const operation = () => lifecycleOperationSchema.parse({ schemaVersion: 1, id: randomUUID(), worktreeId: record.worktreeId, generation: 1, phase: 'setup', intent: 'create', state: 'queued', revision: 0, createdAt: record.createdAt, updatedAt: record.updatedAt, executions: [] });
 
+describe('withLifecycleFileLock wait', () => {
+  it('honours timeoutMs: a short wait fails fast, a long one outlasts the holder (#3086)', async () => {
+    const path = join(root, 'wait.lock');
+    let release!: () => void;
+    const held = withLifecycleFileLock(path, () => new Promise<void>(resolve => { release = resolve; }));
+    await new Promise(resolve => setTimeout(resolve, 50));
+    const started = Date.now();
+    await expect(withLifecycleFileLock(path, async () => 1, { timeoutMs: 100 })).rejects.toThrow(/busy in another operation/);
+    expect(Date.now() - started).toBeLessThan(2_000);
+    const long = withLifecycleFileLock(path, async () => 'ran', { timeoutMs: 10_000 });
+    setTimeout(() => release(), 300);
+    await held;
+    expect(await long).toBe('ran');
+  });
+});
+
 describe('LifecycleStore', () => {
   it('durably writes independent private records and preserves future fields', async () => {
     await store.writeWorktree({ ...record, future: 'kept' });

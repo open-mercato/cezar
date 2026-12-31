@@ -64,10 +64,10 @@ async function trusted(projectRoot: string, snapshot: LifecycleConfigSnapshot): 
   const scripts = snapshot.config.afterCreate.length + snapshot.config.beforeRemove.length;
   return scripts > 0 && await isLifecycleConfigTracked(projectRoot) ? UNCONFIGURED : snapshot;
 }
-export async function withLifecycleConfigLock<T>(projectRoot: string, action: () => Promise<T>): Promise<T> {
+export async function withLifecycleConfigLock<T>(projectRoot: string, action: () => Promise<T>, options: { timeoutMs?: number } = {}): Promise<T> {
   const path = join(projectRoot, '.ai', 'cezar', 'config.lifecycle.lock');
   await assertLifecyclePath(path, projectRoot);
-  return withLifecycleFileLock(path, action);
+  return withLifecycleFileLock(path, action, options);
 }
 /** Call under withLifecycleConfigLock together with the surrounding raw read/merge/write. */
 export function applyLifecycleConfigUpdate(raw: Record<string, unknown>, config: WorktreeLifecycleConfig | null, expectedRevision: string | null): Record<string, unknown> {
