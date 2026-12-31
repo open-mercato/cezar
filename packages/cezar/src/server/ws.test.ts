@@ -16,7 +16,7 @@ import {
 } from './ws.ts';
 
 describe('ws dependency', () => {
-  const patchedVersion = '8.23.2';
+  const patchedVersion = '8.23.4';
 
   it('requires a patched ws 8 release for package consumers', () => {
     const manifest = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
