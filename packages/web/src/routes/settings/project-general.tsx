@@ -1,4 +1,3 @@
-import { WebhookCard } from './webhook-card'
 import { useState } from 'react'
 import { useNavigate } from 'react-router'
 
@@ -95,7 +94,6 @@ export function ProjectGeneral({ capabilities }: { capabilities?: Partial<Pick<C
         <ProjectFolderField />
         {project.status === 'ok' ? <CodeHostRow project={project} editable={managesRegistry} /> : null}
         <ProjectFacts project={project} canRemove={managesRegistry} />
-        <WebhookCard />
         {project.unregistered ? (
           <FormRow
             label="Add to your projects"
