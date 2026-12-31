@@ -44,8 +44,8 @@
 // `MOCK_START=silent` never prints the URL line; `MOCK_START=stderr` prints it on
 // stderr. `MOCK_PATH_DIR` overrides the `directory` `GET /path` reports.
 // `MOCK_API=v2` answers every non-`/api/` POST with 405, as OpenCode 2.x does.
-import { appendFileSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { createFixtureLogger } from './fixture-log.mjs';
 
 const args = process.argv.slice(2);
 const arg = (flag, fallback) => {
@@ -57,6 +57,16 @@ const port = Number(arg('--port', '0'));
 
 const SESSION_ID = 'ses_mock_1';
 const MESSAGE_ID = 'msg_mock_1';
+const log = createFixtureLogger();
+const requestsFile = process.env.MOCK_REQUESTS_FILE;
+const promptsFile = process.env.MOCK_PROMPTS_FILE;
+const requestLines = [
+  'GET /path',
+  'GET /event',
+  'POST /session',
+  `GET /session/${SESSION_ID}`,
+  `POST /session/${SESSION_ID}/message`,
+];
 
 /** Turn 1 keeps the original ids (the golden wiring test pins them); later
  *  turns get their own message and part ids, as a real server would. */
@@ -89,7 +99,10 @@ const info = (extra) => ({
 
 const server = createServer((req, res) => {
   const url = req.url ?? '';
-  if (process.env.MOCK_REQUESTS_FILE) appendFileSync(process.env.MOCK_REQUESTS_FILE, `${req.method} ${url}\n`);
+  if (requestsFile) {
+    const target = `${req.method} ${url.split('?', 1)[0]}`;
+    log(requestsFile, requestLines.find((line) => line === target));
+  }
   if (req.method === 'GET' && url === '/path') {
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ directory: process.env.MOCK_PATH_DIR ?? process.cwd() }));
@@ -188,7 +201,7 @@ const server = createServer((req, res) => {
           return '';
         }
       })();
-      if (process.env.MOCK_PROMPTS_FILE) appendFileSync(process.env.MOCK_PROMPTS_FILE, `${JSON.stringify(promptText)}\n`);
+      if (promptsFile) log(promptsFile, JSON.stringify(promptText));
       const script = promptText.includes('#drop-then-die')
         ? 'drop-then-die'
         : promptText.includes('#drop-post')

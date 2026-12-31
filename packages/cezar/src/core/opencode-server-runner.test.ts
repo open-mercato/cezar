@@ -1,5 +1,5 @@
-import type { ChildProcessWithoutNullStreams } from 'node:child_process';
-import { EventEmitter } from 'node:events';
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { EventEmitter, once } from 'node:events';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -861,6 +861,37 @@ describe('#2488 a reopened OpenCode 1.x session', () => {
     }
   }, 30_000);
 });
+
+it('bounds the fixture request log and records only known routes without queries', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cez-opencode-requests-'));
+  const requests = join(dir, 'requests.log');
+  const bin = join(dirname(fileURLToPath(import.meta.url)), '__fixtures__/opencode/mock-opencode-serve.mjs');
+  const child = spawn(process.execPath, [bin, '--port', '0'], {
+    env: { ...process.env, MOCK_REQUESTS_FILE: requests, MOCK_START: '' },
+  });
+  const closed = once(child, 'close');
+  try {
+    const [output] = await once(child.stdout, 'data', { signal: AbortSignal.timeout(5_000) });
+    const origin = String(output).trim().split(' ').at(-1);
+    const request = (path: string) => fetch(`${origin}${path}`, { signal: AbortSignal.timeout(5_000) });
+    const events = await request('/event?directory=workspace');
+    expect(events.ok).toBe(true);
+    await events.body?.cancel();
+    await (await request('/health')).text();
+    for (let i = 0; i < 130; i++) {
+      const path = await request('/path');
+      expect(path.ok).toBe(true);
+      await path.text();
+    }
+    const sent = readFileSync(requests, 'utf8').trim().split('\n');
+    expect(sent[0]).toBe('GET /event');
+    expect(sent.slice(1)).toEqual(Array(127).fill('GET /path'));
+  } finally {
+    child.kill();
+    await closed;
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 20_000);
 
 describe('permission prompts outside the worktree (c3d30076 hung 21 h on one)', () => {
   const mockBin = join(dirname(fileURLToPath(import.meta.url)), '__fixtures__', 'opencode', 'mock-opencode-serve.mjs');
