@@ -178,6 +178,59 @@ describe('GithubPoller', () => {
     expect(result.cursor?.timestamp).toBe('2026-07-26T05:11:00.000Z');
   });
 
+  describe('an event on an item that was touched again later', () => {
+    const at = (hour: number, minute = 0) => new Date(Date.UTC(2026, 6, 26, hour, minute)).toISOString();
+    const labeled = (name: string, time: string) => ({ event: 'labeled', node_id: `L_${name}_${time}`, created_at: time, label: { name } });
+    const requested = (login: string, time: string) => ({ event: 'review_requested', node_id: `R_${login}_${time}`, created_at: time, requested_reviewer: { login } });
+    const commented = (time: string) => ({ event: 'commented', created_at: time });
+    type Row = { number: number; updated: string; timeline: unknown[] };
+
+    /** Filters nothing, but orders and pages by `updated` as the real search does. */
+    const github = (rows: Row[]) => async (_executable: string, args: readonly string[]) => {
+      const field = (name: string) => args.find((arg) => arg.startsWith(`${name}=`))?.slice(name.length + 1);
+      const number = args.map((arg) => /issues\/(\d+)\/timeline$/.exec(arg)?.[1]).find(Boolean);
+      if (number) return JSON.stringify(rows.find((row) => row.number === Number(number))!.timeline);
+      const perPage = Number(field('per_page'));
+      const from = (Number(field('page') ?? 1) - 1) * perPage;
+      const sorted = [...rows].sort((a, b) => a.updated.localeCompare(b.updated));
+      return JSON.stringify({ items: sorted.slice(from, from + perPage).map((row) => ({
+        ...item, node_id: `PR_${row.number}`, number: row.number, updated_at: row.updated,
+        html_url: `https://github.com/acme/demo/pull/${row.number}`, pull_request: {},
+      })) });
+    };
+    const poll = (event: 'pull_request.labeled' | 'pull_request.review_requested', busy: Row[]) => {
+      const first = event === 'pull_request.labeled' ? labeled('triage', at(1)) : requested('carol', at(1));
+      const run = github([...busy, { number: 500, updated: at(9), timeline: [first, commented(at(9))] }]);
+      return new GithubPoller({ run }).poll('acme', 'demo', {
+        ...definition, events: [event],
+        filters: { ...definition.filters, ...(event === 'pull_request.labeled' ? { changedLabels: ['triage'] } : { reviewers: ['carol'] }) },
+      }, { since: at(0) });
+    };
+
+    it.each(['pull_request.labeled', 'pull_request.review_requested'] as const)('%s fires with more items than maxRecords', async (event) => {
+      const result = await poll(event, Array.from({ length: 30 }, (_, index) => (
+        { number: index + 1, updated: at(2, index), timeline: [commented(at(2, index))] })));
+      expect(result.candidates.map((candidate) => candidate.number)).toEqual([500]);
+      expect(result.cursor?.timestamp).toBe(at(2, 23));
+    });
+
+    it.each(['pull_request.labeled', 'pull_request.review_requested'] as const)('%s fires with more timeline events than maxRecords', async (event) => {
+      const row = event === 'pull_request.labeled' ? labeled : requested;
+      const result = await poll(event, Array.from({ length: 10 }, (_, index) => (
+        { number: index + 1, updated: at(2, index), timeline: ['a', 'b', 'c'].map((name) => row(name, at(2, index))) })));
+      expect(result.candidates.map((candidate) => candidate.number)).toEqual([500]);
+      expect(result.cursor?.timestamp).toBe(at(2, 7));
+    });
+
+    it.each(['pull_request.labeled', 'pull_request.review_requested'] as const)('%s stops at maxRecords timelines when there is no cursor yet', async (event) => {
+      const rows = Array.from({ length: 30 }, (_, index) => (
+        { number: index + 1, updated: at(2, index), timeline: [commented(at(2, index))] }));
+      const run = vi.fn(github(rows));
+      await new GithubPoller({ run }).poll('acme', 'demo', { ...definition, events: [event] });
+      expect(run.mock.calls.filter(([, args]) => args.some((arg) => arg.endsWith('/timeline')))).toHaveLength(25);
+    });
+  });
+
   it('keeps polling when the timeline carries entries other than labeled/unlabeled', async () => {
     // Every issue anyone has commented on has such an entry, so validating the
     // whole `/timeline` array against `timelineEventSchema` made label triggers

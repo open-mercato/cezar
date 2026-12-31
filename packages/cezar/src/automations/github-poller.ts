@@ -13,7 +13,7 @@ const TIMELINE_PAGE_SIZE = 100;
 const TIMELINE_MAX_PAGES = 5;
 const GITHUB_COMMAND_TIMEOUT_MS = 30_000;
 /** `/search/issues` serves at most 1000 rows, ten pages of `HARD_CANDIDATE_CAP`. */
-const CLOSED_SEARCH_MAX_PAGES = 10;
+const FULL_SEARCH_MAX_PAGES = 10;
 
 const githubItemSchema = z.object({
   id: z.number().int().positive().optional(),
@@ -201,32 +201,33 @@ export class GithubPoller {
         // A review event on a merged or closed PR asks for work nobody can act on any more.
         source.reviews,
       );
-      const closedSource = source.activity === 'closed';
+      // Search cannot sort by event time, only by `created` or `updated` (event time <= updated_at).
+      // Without `since` (a preview before the first enable) there is no cursor to protect, so the budget holds.
+      const fullSearch = source.activity === 'closed' || (source.activity === 'updated' && options.since !== undefined);
       const search = async (page: number) => {
         const args = [
           'api', '--method', 'GET', '/search/issues',
           '-f', `q=${query}`,
-          '-f', `per_page=${closedSource ? HARD_CANDIDATE_CAP : maxRecords}`,
-          // Search cannot sort by close time; `updated` is the nearest order (closed_at <= updated_at).
-          '-f', `sort=${closedSource ? 'updated' : source.activity}`,
+          '-f', `per_page=${fullSearch ? HARD_CANDIDATE_CAP : maxRecords}`,
+          '-f', `sort=${source.activity === 'created' ? 'created' : 'updated'}`,
           '-f', 'order=asc',
           ...(page > 1 ? ['-f', `page=${page}`] : []),
         ];
         return searchResponseSchema.parse(JSON.parse(await this.run('gh', args))).items;
       };
       let items = await search(1);
-      if (closedSource) {
-        // Ordered by `updated`, a full page is not the earliest closes: a PR closed first but touched
-        // since sits further on, and a cursor taken from this page would pass it for good. Read the
-        // whole result (search's own 1000-row ceiling) and let the close-time sort pick the prefix.
-        for (let page = 2, last = items; last.length >= HARD_CANDIDATE_CAP && page <= CLOSED_SEARCH_MAX_PAGES; page += 1) {
+      if (fullSearch) {
+        // Ordered by `updated`, a full page is not the earliest events: an item whose event came first
+        // but was touched since sits further on, and a cursor taken from this page would pass it for
+        // good. Read the whole result (search's own 1000-row ceiling), let the event-time sort cut it.
+        for (let page = 2, last = items; last.length >= HARD_CANDIDATE_CAP && page <= FULL_SEARCH_MAX_PAGES; page += 1) {
           last = await search(page);
           items = [...items, ...last];
         }
       }
       const sourceObservations: typeof observations = [];
       truncated ||= items.length >= maxRecords;
-      for (const item of closedSource ? items : items.slice(0, HARD_CANDIDATE_CAP)) {
+      for (const item of fullSearch ? items : items.slice(0, HARD_CANDIDATE_CAP)) {
         const itemRepoUrl = item.repository_url.toLowerCase();
         if (this.host ? !itemRepoUrl.endsWith(expectedRepoPath) : itemRepoUrl !== expectedRepoUrl) continue;
         if (source.opened && item.pull_request && definition.events.includes('pull_request.opened')) {
@@ -272,12 +273,10 @@ export class GithubPoller {
                 ? event
                 : undefined,
             });
-            if (sourceObservations.length >= maxRecords) break;
           }
           const lastEventAt = events.at(-1)?.timestamp;
           if (
-            sourceObservations.length < maxRecords
-            && item.updated_at
+            item.updated_at
             && atOrAfter(item.updated_at, options.since)
             && (!lastEventAt || item.updated_at > lastEventAt)
           ) {
@@ -308,12 +307,10 @@ export class GithubPoller {
                 ? event
                 : undefined,
             });
-            if (sourceObservations.length >= maxRecords) break;
           }
           const lastEventAt = events.at(-1)?.timestamp;
           if (
-            sourceObservations.length < maxRecords
-            && item.updated_at
+            item.updated_at
             && atOrAfter(item.updated_at, options.since)
             && (!lastEventAt || item.updated_at > lastEventAt)
           ) {
@@ -323,7 +320,7 @@ export class GithubPoller {
             });
           }
         }
-        if (!closedSource && sourceObservations.length >= maxRecords) break;
+        if (!fullSearch && sourceObservations.length >= maxRecords) break;
       }
       sourceObservations.sort(compareObservation);
       truncated ||= sourceObservations.length >= maxRecords;
