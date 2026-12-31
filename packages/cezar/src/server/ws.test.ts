@@ -1,8 +1,10 @@
+import { readFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { IncomingMessage } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
+import { compareVersions } from '../self-update/semver.ts';
 import { verifyWsUpgrade } from './server.ts';
 import {
   createSocketHub,
@@ -12,6 +14,28 @@ import {
   type TopicPublisher,
   type WsUpgradeVerdict,
 } from './ws.ts';
+
+describe('ws dependency', () => {
+  const patchedVersion = '8.23.2';
+
+  it('requires a patched ws 8 release for package consumers', () => {
+    const manifest = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
+    const range: string = manifest.dependencies.ws;
+    expect(range).toMatch(/^\^8\.\d+\.\d+$/);
+    expect(compareVersions(range.slice(1), patchedVersion), range).toBeGreaterThanOrEqual(0);
+  });
+
+  it('locks every ws copy to a patched ws 8 release', () => {
+    const lockfile = JSON.parse(readFileSync(new URL('../../../../package-lock.json', import.meta.url), 'utf8'));
+    const copies = Object.entries<{ version: string }>(lockfile.packages)
+      .filter(([path]) => /(^|\/)node_modules\/ws$/.test(path));
+    expect(copies.length).toBeGreaterThan(0);
+    for (const [path, { version }] of copies) {
+      expect(version, path).toMatch(/^8\.\d+\.\d+$/);
+      expect(compareVersions(version, patchedVersion), `${path} @ ${version}`).toBeGreaterThanOrEqual(0);
+    }
+  });
+});
 
 /**
  * The hub is exercised over REAL sockets — a Node http server plus the `ws`
