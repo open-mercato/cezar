@@ -76,7 +76,9 @@ export function workspaceDiskGuardDeps(opts: {
       if (!match) return undefined;
       const dataDir = join(match.root, '.ai', 'cezar');
       if (!existsSync(join(dataDir, 'runs.json'))) return undefined;
-      const claim = await claimDataDir(dataDir);
+      // Yielding: a context this process opens mid-pass takes the lock over (and the pass stops on it).
+      let preempted = false;
+      const claim = await claimDataDir(dataDir, { onPreempt: () => { preempted = true; } });
       if (claim.kind === 'held') return undefined;
       const release = async () => {
         if (claim.kind === 'owned') await claim.release();
@@ -89,7 +91,7 @@ export function workspaceDiskGuardDeps(opts: {
       }
       try {
         const store = RunStore.open(dataDir, { keepLive: true });
-        const wentLive = () => contexts.peek(id) !== undefined;
+        const wentLive = () => preempted || contexts.peek(id) !== undefined;
         return project(
           match.id,
           match.root,

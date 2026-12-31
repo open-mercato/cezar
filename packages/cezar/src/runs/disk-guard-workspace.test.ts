@@ -1,7 +1,9 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
+import { claimDataDirLock } from '../runtime/data-dir-lock.ts';
+import { processIdentityPlatformSupported } from '../runtime/process-identity.ts';
 import type { ProjectContexts } from '../server/project-context.ts';
 import { workspaceDiskGuardDeps } from './disk-guard-workspace.ts';
 import { RunStore } from './store.ts';
@@ -47,7 +49,7 @@ describe('workspaceDiskGuardDeps', () => {
 
       const closed = await deps.open('closed');
       expect(closed?.root).toBe(closedRoot);
-      expect(claimDataDir).toHaveBeenCalledWith(dataDir);
+      expect(claimDataDir).toHaveBeenCalledWith(dataDir, expect.objectContaining({ onPreempt: expect.any(Function) }));
       // keepLive: the `running` record was NOT failed on load.
       expect(closed?.store.listRuns().find((r) => r.id === running.id)?.status).toBe('running');
       expect(closed?.isLive(done.id)).toBe(false);
@@ -105,6 +107,31 @@ describe('workspaceDiskGuardDeps', () => {
       // Because it went live, stale mutations were not flushed over runs.json
       const onDisk = JSON.parse(readFileSync(join(dataDir, 'runs.json'), 'utf8')) as Array<{ id: string; worktreeReclaimedAt?: string }>;
       expect(onDisk.find((r) => r.id === done.id)?.worktreeReclaimedAt).toBeUndefined();
+    } finally {
+      rmSync(closedRoot, { recursive: true, force: true });
+    }
+  });
+  it.skipIf(!processIdentityPlatformSupported())('yields the real data-dir lock to a context this process opens mid-pass', async () => {
+    // A real path: the lock refuses macOS tmpdir's /var → /private/var symlink.
+    const closedRoot = realpathSync(mkdtempSync(join(tmpdir(), 'cez-dg-yield-')));
+    try {
+      const dataDir = join(closedRoot, '.ai', 'cezar');
+      mkdirSync(dataDir, { recursive: true });
+      RunStore.open(dataDir).flush();
+      const deps = workspaceDiskGuardDeps({
+        boot,
+        contexts: { peek: () => undefined, context: vi.fn() } as unknown as ProjectContexts,
+        listProjects: async () => [{ id: 'closed', root: closedRoot } as never],
+      });
+      const guarded = await deps.open('closed');
+      expect(guarded?.aborted?.()).toBe(false);
+      // What `ProjectContexts.build` does when the user opens the project: before #3208's fix, `held`.
+      const context = await claimDataDirLock(dataDir);
+      expect(context.kind).toBe('owned');
+      expect(guarded?.aborted?.()).toBe(true);
+      await guarded?.close?.();
+      expect(await claimDataDirLock(dataDir)).toEqual({ kind: 'held', pid: process.pid });
+      if (context.kind === 'owned') await context.release();
     } finally {
       rmSync(closedRoot, { recursive: true, force: true });
     }

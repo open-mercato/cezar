@@ -40,6 +40,7 @@ Freeing a worktree (reclaiming it) removes only the directory. The task's branch
 | `<repo>/.ai/cezar/attachments/` | A copy of every file you attached, under its own name. | Never deleted by Cezar |
 | `<repo>/.ai/cezar/runs.json`, `runs/*.ndjson` | The task index and event logs. Small. | Archived tasks are deleted after 90 days; old runs are pruned past the task history limits |
 | `~/.cezar/versions/` | Installed Cezar versions. | Old versions are pruned after an update and on startup |
+| `~/.cache/cez/agent-exec/` | Renamed agent copies the macOS desktop app runs agents through. | Legacy, test-fixture and unused-for-14-days copies are pruned on startup, by the disk guard and by **Reclaim now** |
 
 ## Where to find it
 
@@ -95,9 +96,11 @@ The disk guard watches free space on the disk that holds the worktrees. It acts 
 - free space falls below the smaller of **10%** and **5 GB**, or
 - task worktrees across every project take more than **20 GB**.
 
-It checks when Cezar starts and every 10 minutes. It reclaims the oldest idle worktrees first, across every project Cezar has open, until it is back under the threshold. When that is not enough, the cockpit shows the warning **Disk almost full — N GB in task worktrees**, adds an attention item and sends a notification. The guard never stops a running task. `GET /api/v1/workspace/disk-guard` returns its thresholds and its last check.
+It checks when Cezar starts and every 10 minutes. It reclaims the oldest idle worktrees first, across every registered project (a closed project's task list is read without opening the project), until it is back under the threshold. When that is not enough, it also removes orphaned worktree directories no task owns, deletes build output and caches inside the worktrees it kept, and, when the disk itself is short, their `node_modules`. Running, pinned, waiting and in-use worktrees are never touched. When that is not enough, the cockpit shows the warning **Disk almost full — N GB in task worktrees**, adds an attention item and sends a notification. The guard never stops a running task. `GET /api/v1/workspace/disk-guard` returns its thresholds and its last check.
 
 Set the thresholds in Settings → Behaviour. Set a threshold to `0` to turn that trigger off.
+
+Settings → Behaviour → Worktrees → **Disk usage across projects** shows free space and the size of every task worktree, and **Reclaim now** runs the full pass at once, whatever the thresholds: every safe idle worktree, orphans, build output and `node_modules` in kept worktrees, and stale agent copies. Branches are kept, and a worktree with uncommitted or unpushed work stays.
 
 ## Automatic reclaim on low disk
 
