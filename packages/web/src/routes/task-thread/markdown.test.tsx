@@ -25,6 +25,32 @@ describe('Markdown', () => {
     expect(katexEntries).toEqual([])
   })
 
+  it('keeps every locked and installed parse5 copy outside GHSA-wp8c-jm64-5g84', () => {
+    const root = resolve(dirname(fileURLToPath(import.meta.url)), '../../../../..')
+    const { packages } = JSON.parse(readFileSync(resolve(root, 'package-lock.json'), 'utf8'))
+    const copies = Object.entries(packages).filter(([path]) => /(?:^|\/)node_modules\/parse5$/.test(path))
+    expect(copies.length).toBeGreaterThan(0)
+    for (const [path, entry] of copies) {
+      const locked = entry as { version: string }
+      const installed = JSON.parse(readFileSync(resolve(root, path, 'package.json'), 'utf8')) as { version: string }
+      expect(installed.version, path).toBe(locked.version)
+      for (const version of [locked.version, installed.version]) {
+        const [major, minor, patch] = version.split('.').map(Number)
+        expect(major, path).toBe(8)
+        expect(minor! > 1 || (minor === 1 && patch! >= 1), `${path}: ${version}`).toBe(true)
+      }
+    }
+  })
+
+  it('keeps raw HTML, Markdown and Unicode rendering after the parser parent upgrade', async () => {
+    const { container } = render(<Markdown>{'Hello **world** 🌍.\n\n<div><em>ordinary HTML</em></div>'}</Markdown>)
+    await waitFor(() => {
+      expect(container.querySelector('[data-streamdown="strong"]')?.textContent).toBe('world')
+      expect(container.querySelector('em')?.textContent).toBe('ordinary HTML')
+      expect(container.textContent).toContain('🌍')
+    })
+  })
+
   it('keeps inline and block TeX visible as plain Markdown text', () => {
     const inline = '$E = mc^2$'
     const block = '$$\nE = mc^2\n$$'
