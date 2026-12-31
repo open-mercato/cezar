@@ -13,7 +13,7 @@ describe('queueRaceToast', () => {
     const refresh = vi.fn()
     queueRaceToast(new ApiError(409, 'run is not queued'), refresh)
     expect(refresh).toHaveBeenCalledOnce()
-    expect(toast).toHaveBeenCalledWith('run is not queued', { tone: 'danger', expected: true })
+    expect(toast).toHaveBeenCalledWith('This task already left the queue.', { expected: true })
   })
 
   it('keeps a real failure reported', () => {
