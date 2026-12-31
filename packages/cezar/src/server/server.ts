@@ -689,6 +689,8 @@ export interface ServerDeps {
   /** Hands `startServer` the disk guard `createApp` built (spec 2026-11-19-worktree-disk-usage),
    *  which arms its timer; a bare app only reads it. */
   onDiskGuard?: (guard: DiskGuard) => void;
+  /** Test seam: inject a pre-built disk guard instead of constructing the default workspace one. */
+  diskGuard?: DiskGuard;
   /** The phone relay client. `startServer` starts it; a bare app only answers the routes. */
   relay?: RelayService;
   /** Test seam: the agent backend a manager turn talks to (spec 2026-10-31-managers). */
@@ -2077,7 +2079,7 @@ export function createAppParts(deps: ServerDeps) {
   };
   // The disk guard (spec 2026-11-19-worktree-disk-usage, decision 3): health and its status route
   // read it here; `startServer` arms its timer. Every registered project, since the disk is shared.
-  const diskGuard = new DiskGuard(
+  const diskGuard = deps.diskGuard ?? new DiskGuard(
     workspaceDiskGuardDeps({ boot: bootContext, contexts, listProjects: contextProjects, loadConfig: workspaceConfig.load }),
     undefined,
     (message) => console.log(`  ${message}`),

@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { GlobalEventsProvider } from '@/api/global-events'
 import { queryKeys, workspaceQueryKeys } from '@/api/queries'
 import { createQueryClient } from '@/api/query-client'
 import type { WorkspaceConfigResponse } from '@open-mercato/cezar-api-client'
@@ -25,7 +26,8 @@ let requests: Array<{ method: string; url: string; body?: unknown }> = []
 
 function serve(
   resources: Partial<WorkspaceConfigResponse['resources']> = {},
-  diskGuardOverride?: Record<string, unknown>,
+  diskGuardOverride?: Record<string, unknown> | (() => Record<string, unknown>),
+  reclaimPostHandler?: () => Response,
 ) {
   requests = []
   const state: WorkspaceConfigResponse = {
@@ -78,15 +80,17 @@ function serve(
         return json(state)
       }
       if (url === '/api/v1/workspace/disk-guard' && method === 'GET') {
+        const override = typeof diskGuardOverride === 'function' ? diskGuardOverride() : diskGuardOverride
         return json({
           thresholds: state.resources.diskGuard,
           freeBytes: 40 * 1024 ** 3,
           totalBytes: 500 * 1024 ** 3,
           worktreesBytes: 12 * 1024 ** 3,
-          ...diskGuardOverride,
+          ...override,
         })
       }
       if (url === '/api/v1/workspace/disk-guard/reclaim' && method === 'POST') {
+        if (reclaimPostHandler) return reclaimPostHandler()
         return json({
           started: true,
           status: {
@@ -659,5 +663,208 @@ describe('Settings → Resources → Worktrees (spec 2026-11-19-worktree-disk-us
     })
     renderResources()
     await waitFor(() => expect(screen.getByText(/Reclaim failed: disk probe failed/)).toBeTruthy())
+  })
+
+  it('clears a stale POST reclaim error when a new run starts or a newer result arrives', async () => {
+    const client = gateSeededClient()
+    let diskGuardState: Record<string, unknown> = {
+      freeBytes: 40 * 1024 ** 3,
+      worktreesBytes: 12 * 1024 ** 3,
+      reclaim: { state: 'idle' },
+    }
+    serve(
+      {},
+      () => diskGuardState,
+      () => new Response(JSON.stringify({ error: 'temporary network hiccup' }), { status: 500, headers: { 'content-type': 'application/json' } }),
+    )
+    render(
+      <QueryClientProvider client={client}>
+        <ThemeProvider>
+          <MemoryRouter initialEntries={['/settings/global/resources']}>
+            <AppRoutes />
+            <Toaster />
+          </MemoryRouter>
+        </ThemeProvider>
+      </QueryClientProvider>,
+    )
+
+    const btn = await screen.findByRole('button', { name: 'Reclaim now' })
+    fireEvent.click(btn)
+    await waitFor(() => expect(screen.getByText(/Reclaim failed: temporary network hiccup/)).toBeTruthy())
+
+    // A newer successful result arrives from the server — stale POST error must clear and not hide it
+    diskGuardState = {
+      freeBytes: 95 * 1024 ** 3,
+      worktreesBytes: 4 * 1024 ** 3,
+      reclaim: {
+        state: 'idle',
+        lastResult: {
+          at: new Date(Date.now() - 60_000).toISOString(),
+          reclaimed: 8,
+          orphans: 0,
+          slimmed: 0,
+          agentExecPruned: 0,
+          freedBytes: 12 * 1024 ** 3,
+        },
+      },
+    }
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: workspaceQueryKeys.diskGuard })
+    })
+    await waitFor(() => expect(screen.getByText(/Freed 12\.0 GB from 8 worktrees, 1 min ago/)).toBeTruthy())
+    expect(document.querySelector('[data-slot="resources-disk-reclaim-error"]')).toBeNull()
+
+    // Trigger another failed POST, then verify starting a new run clears it too
+    fireEvent.click(screen.getByRole('button', { name: 'Reclaim now' }))
+    await waitFor(() => expect(screen.getByText(/Reclaim failed: temporary network hiccup/)).toBeTruthy())
+
+    diskGuardState = {
+      freeBytes: 95 * 1024 ** 3,
+      worktreesBytes: 4 * 1024 ** 3,
+      reclaim: {
+        state: 'running',
+        startedAt: new Date().toISOString(),
+        currentProject: 'sample-app',
+        step: 'scanning',
+        reclaimed: 0,
+        orphans: 0,
+        slimmed: 0,
+        agentExecPruned: 0,
+      },
+    }
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: workspaceQueryKeys.diskGuard })
+    })
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Reclaiming…' })).toBeTruthy())
+    expect(document.querySelector('[data-slot="resources-disk-reclaim-error"]')).toBeNull()
+  })
+
+  it('transitions from running to finished via the disk-guard SSE event and via polling', async () => {
+    // 1. SSE path: GlobalEventsProvider receives `disk-guard` and invalidates the query
+    const listeners = new Map<string, Set<EventListener>>()
+    class FakeEventSource {
+      readyState = 1
+      onopen: (() => void) | null = null
+      onerror: (() => void) | null = null
+      constructor(_url: string) {}
+      addEventListener(type: string, cb: EventListener) {
+        let set = listeners.get(type)
+        if (!set) { set = new Set(); listeners.set(type, set) }
+        set.add(cb)
+      }
+      removeEventListener(type: string, cb: EventListener) {
+        listeners.get(type)?.delete(cb)
+      }
+      close() { this.readyState = 2 }
+    }
+    vi.stubGlobal('EventSource', FakeEventSource)
+
+    let serverState: Record<string, unknown> = {
+      freeBytes: 25 * 1024 ** 3,
+      worktreesBytes: 30 * 1024 ** 3,
+      reclaim: {
+        state: 'running',
+        startedAt: new Date().toISOString(),
+        currentProject: 'sample-web',
+        step: 'worktrees',
+        reclaimed: 4,
+        orphans: 0,
+        slimmed: 0,
+        agentExecPruned: 0,
+        freedBytes: 5 * 1024 ** 3,
+      },
+    }
+    serve({}, () => serverState)
+    render(
+      <QueryClientProvider client={gateSeededClient()}>
+        <GlobalEventsProvider>
+          <ThemeProvider>
+            <MemoryRouter initialEntries={['/settings/global/resources']}>
+              <AppRoutes />
+              <Toaster />
+            </MemoryRouter>
+          </ThemeProvider>
+        </GlobalEventsProvider>
+      </QueryClientProvider>,
+    )
+
+    const busyBtn = await screen.findByRole('button', { name: 'Reclaiming…' })
+    expect((busyBtn as HTMLButtonElement).disabled).toBe(true)
+    expect(screen.getByText(/Reclaiming worktrees in sample-web · 4 worktrees · 5\.0 GB freed so far/)).toBeTruthy()
+    expect(listeners.get('disk-guard')?.size).toBeGreaterThan(0)
+
+    serverState = {
+      freeBytes: 75 * 1024 ** 3,
+      worktreesBytes: 2 * 1024 ** 3,
+      reclaim: {
+        state: 'idle',
+        lastResult: {
+          at: new Date().toISOString(),
+          reclaimed: 16,
+          orphans: 1,
+          slimmed: 0,
+          agentExecPruned: 0,
+          freedBytes: 28 * 1024 ** 3,
+        },
+      },
+    }
+    act(() => {
+      for (const cb of listeners.get('disk-guard') ?? []) cb(new MessageEvent('disk-guard', { data: '{}' }))
+    })
+
+    await waitFor(() => expect(screen.getByText(/Freed 28\.0 GB from 17 worktrees, just now/)).toBeTruthy())
+    expect(screen.getByText(/75\.0 GB free/)).toBeTruthy()
+    expect((screen.getByRole('button', { name: 'Reclaim now' }) as HTMLButtonElement).disabled).toBe(false)
+
+    // 2. Polling path: without SSE, the 2s refetchInterval transitions running → finished
+    cleanup()
+    vi.unstubAllGlobals()
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      serverState = {
+        freeBytes: 30 * 1024 ** 3,
+        worktreesBytes: 20 * 1024 ** 3,
+        reclaim: {
+          state: 'running',
+          startedAt: new Date().toISOString(),
+          currentProject: 'sample-cli',
+          step: 'slimming',
+          reclaimed: 2,
+          orphans: 0,
+          slimmed: 1,
+          agentExecPruned: 0,
+          freedBytes: 4 * 1024 ** 3,
+        },
+      }
+      serve({}, () => serverState)
+      renderResources()
+
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Reclaiming…' })).toBeTruthy())
+
+      serverState = {
+        freeBytes: 60 * 1024 ** 3,
+        worktreesBytes: 5 * 1024 ** 3,
+        reclaim: {
+          state: 'idle',
+          lastResult: {
+            at: new Date().toISOString(),
+            reclaimed: 10,
+            orphans: 0,
+            slimmed: 2,
+            agentExecPruned: 0,
+            freedBytes: 15 * 1024 ** 3,
+          },
+        },
+      }
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2_100)
+      })
+
+      await waitFor(() => expect(screen.getByText(/Freed 15\.0 GB from 10 worktrees, 2 slimmed, just now/)).toBeTruthy())
+      expect(screen.getByText(/60\.0 GB free/)).toBeTruthy()
+      expect((screen.getByRole('button', { name: 'Reclaim now' }) as HTMLButtonElement).disabled).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

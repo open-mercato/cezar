@@ -573,7 +573,7 @@ describe('runDiskGuard through the real removal verdict', () => {
       freeBytes: 50 * GIB,
     });
     const reclaimCalls: string[] = [];
-    const seenStates: string[] = [];
+    const seenSnapshots: Array<NonNullable<ReturnType<DiskGuard['status']>['reclaim']>> = [];
     const guard = new DiskGuard(
       {
         ...w.deps,
@@ -585,7 +585,7 @@ describe('runDiskGuard through the real removal verdict', () => {
       },
       60_000,
       () => {},
-      (st) => { if (st.reclaim) seenStates.push(`${st.reclaim.state}:${st.reclaim.step ?? ''}`); },
+      (st) => { if (st.reclaim) seenSnapshots.push(structuredClone(st.reclaim)); },
     );
 
     const first = guard.startReclaim();
@@ -610,8 +610,17 @@ describe('runDiskGuard through the real removal verdict', () => {
       agentExecPruned: 0,
       freedBytes: 2 * GIB,
     }));
-    expect(seenStates.some((s) => s.startsWith('running:'))).toBe(true);
-    expect(seenStates[seenStates.length - 1]).toBe('idle:');
+    // Intermediate progress updates from runDiskGuard must report currentProject, step, and freedBytes
+    expect(seenSnapshots).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        state: 'running',
+        step: 'worktrees',
+        currentProject: 'p',
+        reclaimed: 1,
+        freedBytes: 2 * GIB,
+      }),
+    ]));
+    expect(seenSnapshots[seenSnapshots.length - 1]?.state).toBe('idle');
 
     // Error path: records plain error message in lastResult
     const failing = new DiskGuard({
@@ -621,5 +630,46 @@ describe('runDiskGuard through the real removal verdict', () => {
     await failing.reclaimNow();
     expect(failing.status().reclaim?.state).toBe('idle');
     expect(failing.status().reclaim?.lastResult?.error).toBe('disk config unreadable');
+  });
+
+  it('a failed manual reclaim does not reject the shared running promise for queued reclaimFor or tick', async () => {
+    let releaseFail!: () => void;
+    const failBlocked = new Promise<void>((resolve) => { releaseFail = resolve; });
+    const w = world({
+      runs: [run('a', 'done', '2026-11-10T00:00:00Z')],
+      sizes: { a: 3 * GIB },
+      freeBytes: 1 * GIB,
+    });
+    let thresholdCalls = 0;
+    const guard = new DiskGuard(
+      {
+        ...w.deps,
+        thresholds: async () => {
+          thresholdCalls += 1;
+          if (thresholdCalls === 1) {
+            await failBlocked;
+            throw new Error('simulated manual failure');
+          }
+          return { minFreePercent: 10, minFreeGb: 5, maxWorktreesGb: 20 };
+        },
+      },
+      60_000,
+    );
+
+    const manual = guard.startReclaim();
+    expect(manual.started).toBe(true);
+
+    // Queue both a low-disk reclaimFor() and a periodic runOnce() behind the failing manual pass.
+    const queuedReclaimFor = guard.reclaimFor('/p/worktrees', 4 * GIB);
+    const queuedTick = guard.runOnce();
+
+    releaseFail();
+
+    const [manualPass, forResult] = await Promise.all([manual.promise, queuedReclaimFor, queuedTick]);
+    expect(manualPass.reclaimed).toEqual([]);
+    expect(guard.status().reclaim?.state).toBe('idle');
+    expect(guard.status().reclaim?.lastResult?.error).toBe('simulated manual failure');
+    // reclaimFor still ran its own pass and reclaimed the candidate instead of aborting on the manual failure
+    expect(forResult).toEqual({ removed: 1, freedBytes: 3 * GIB });
   });
 });

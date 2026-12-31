@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { diskGuardReclaimResponseSchema, diskGuardStatusSchema, hostUsageSchema, setWorkspaceConfigInputSchema, type WorkspaceConfigResponse } from '@open-mercato/cezar-contract';
 import { workspaceConfigPath, workspaceUiStatePath } from '../paths.ts';
 import { WorkspaceSemaphore } from '../workspace/semaphore.ts';
+import { DiskGuard } from '../runs/disk-guard.ts';
 import { runRetentionLimits, setConfiguredRunRetention } from '../runs/history-pools.ts';
 import { RunStore } from '../runs/store.ts';
 import type { RunManager } from '../workflows/run.ts';
@@ -299,25 +300,65 @@ describe('the workspace settings API (step 2.7)', () => {
   });
 
   it('POST disk-guard/reclaim starts a workspace-wide reclaim pass and guards concurrent POSTs', async () => {
-    const first = await apiRequest(app, '/api/v1/workspace/disk-guard/reclaim', { method: 'POST' });
-    expect(first.status).toBe(200);
-    const firstBody = diskGuardReclaimResponseSchema.parse(await first.json());
-    expect(firstBody.started).toBe(true);
-    expect(firstBody.status.reclaim?.state).toBe('running');
-    expect(firstBody.status.thresholds).toEqual({ minFreePercent: 10, minFreeGb: 5, maxWorktreesGb: 20 });
+    let releaseGate!: () => void;
+    const gate = new Promise<void>((resolve) => { releaseGate = resolve; });
+    let passDone!: () => void;
+    const finished = new Promise<void>((resolve) => { passDone = resolve; });
+    const gatedGuard = new DiskGuard(
+      {
+        roots: async () => [],
+        thresholds: async () => {
+          await gate;
+          return { minFreePercent: 10, minFreeGb: 5, maxWorktreesGb: 20 };
+        },
+        open: async () => undefined,
+      },
+      60_000,
+      () => {},
+      (st) => {
+        if (st.reclaim?.state === 'idle' && st.reclaim.lastResult) passDone();
+      },
+    );
+    const gatedApp = createApp({
+      repoRoot,
+      store,
+      manager: {} as RunManager,
+      version: '0.0.0-test',
+      semaphore,
+      diskGuard: gatedGuard,
+    });
 
-    // A second POST immediately while running returns started: false and the running state
-    const second = await apiRequest(app, '/api/v1/workspace/disk-guard/reclaim', { method: 'POST' });
-    expect(second.status).toBe(200);
-    const secondBody = diskGuardReclaimResponseSchema.parse(await second.json());
-    expect(secondBody.started).toBe(false);
-    expect(secondBody.status.reclaim?.state).toBe('running');
+    try {
+      const first = await apiRequest(gatedApp, '/api/v1/workspace/disk-guard/reclaim', { method: 'POST' });
+      expect(first.status).toBe(200);
+      const firstBody = diskGuardReclaimResponseSchema.parse(await first.json());
+      expect(firstBody.started).toBe(true);
+      expect(firstBody.status.reclaim?.state).toBe('running');
+      expect(firstBody.status.thresholds).toEqual({ minFreePercent: 10, minFreeGb: 5, maxWorktreesGb: 20 });
 
-    // GET /workspace/disk-guard exposes the reclaim state shape too
-    const statusRes = await apiRequest(app, '/api/v1/workspace/disk-guard');
-    expect(statusRes.status).toBe(200);
-    const statusBody = diskGuardStatusSchema.parse(await statusRes.json());
-    expect(statusBody.reclaim).toBeDefined();
+      // Held deterministically open by `gate`: second POST must return started: false and running state
+      const second = await apiRequest(gatedApp, '/api/v1/workspace/disk-guard/reclaim', { method: 'POST' });
+      expect(second.status).toBe(200);
+      const secondBody = diskGuardReclaimResponseSchema.parse(await second.json());
+      expect(secondBody.started).toBe(false);
+      expect(secondBody.status.reclaim?.state).toBe('running');
+
+      // GET /workspace/disk-guard exposes the running reclaim state shape too
+      const statusRes = await apiRequest(gatedApp, '/api/v1/workspace/disk-guard');
+      expect(statusRes.status).toBe(200);
+      const statusBody = diskGuardStatusSchema.parse(await statusRes.json());
+      expect(statusBody.reclaim?.state).toBe('running');
+    } finally {
+      releaseGate();
+      await finished;
+    }
+
+    // After completion, GET reports idle with lastResult
+    const afterRes = await apiRequest(gatedApp, '/api/v1/workspace/disk-guard');
+    expect(afterRes.status).toBe(200);
+    const afterBody = diskGuardStatusSchema.parse(await afterRes.json());
+    expect(afterBody.reclaim?.state).toBe('idle');
+    expect(afterBody.reclaim?.lastResult).toBeDefined();
   });
 
   it('PUT resources round-trips, persists to disk, and refreshes the semaphore cache', async () => {

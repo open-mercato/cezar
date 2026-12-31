@@ -1,6 +1,6 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { GaugeIcon } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link } from 'react-router'
 
 import { putWorkspaceConfig, reclaimWorkspaceDisk } from '@/api/client'
@@ -146,7 +146,8 @@ function ResourcesForm({ config }: { config: WorkspaceConfigResponse }) {
   const diskGuardStatus = useWorkspaceDiskGuard()
   const [saved, flash] = useSavedFlash()
   const [savedKey, setSavedKey] = useState<string | null>(null)
-  const [reclaimError, setReclaimError] = useState<string | null>(null)
+  const [reclaimError, setReclaimError] = useState<{ message: string; atLastResult: string | undefined } | null>(null)
+  const reclaimState = diskGuardStatus.data?.reclaim
   const reclaimDisk = useMutation({
     mutationFn: () => reclaimWorkspaceDisk(),
     onMutate: () => setReclaimError(null),
@@ -154,11 +155,20 @@ function ResourcesForm({ config }: { config: WorkspaceConfigResponse }) {
       queryClient.setQueryData(workspaceQueryKeys.diskGuard, res.status)
     },
     onError: (err: Error) => {
-      setReclaimError(err.message)
+      setReclaimError({ message: err.message, atLastResult: diskGuardStatus.data?.reclaim?.lastResult?.at })
       toast(err.message, { tone: 'danger' })
     },
   })
-  const reclaimState = diskGuardStatus.data?.reclaim
+  useEffect(() => {
+    if (!reclaimError) return
+    if (reclaimState?.state === 'running' || reclaimState?.lastResult?.at !== reclaimError.atLastResult) {
+      setReclaimError(null)
+    }
+  }, [reclaimError, reclaimState?.state, reclaimState?.lastResult?.at])
+  const activePostError =
+    reclaimError && reclaimState?.state !== 'running' && reclaimState?.lastResult?.at === reclaimError.atLastResult
+      ? reclaimError.message
+      : null
   const isReclaiming = reclaimDisk.isPending || reclaimState?.state === 'running'
 
   const save = useMutation({
@@ -506,9 +516,9 @@ function ResourcesForm({ config }: { config: WorkspaceConfigResponse }) {
                 <span data-slot="resources-disk-reclaim-progress" className="text-foreground">
                   {formatReclaimProgress(reclaimState)}
                 </span>
-              ) : reclaimError || reclaimState?.lastResult?.error ? (
+              ) : activePostError || reclaimState?.lastResult?.error ? (
                 <span data-slot="resources-disk-reclaim-error" className="text-danger">
-                  Reclaim failed: {reclaimError ?? reclaimState?.lastResult?.error}
+                  Reclaim failed: {activePostError ?? reclaimState?.lastResult?.error}
                 </span>
               ) : reclaimState?.lastResult ? (
                 <span data-slot="resources-disk-reclaim-result" className="text-muted-foreground">

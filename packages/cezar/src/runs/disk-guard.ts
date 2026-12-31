@@ -568,21 +568,29 @@ export class DiskGuard {
     run = (async (): Promise<DiskGuardPass> => {
       try {
         while (this.running) await this.running;
-        const pass = await this.track(this.deps, false, true, (progress) => {
-          this.reclaimState = {
-            state: 'running',
-            startedAt,
-            step: progress.step,
-            ...(progress.currentProject !== undefined ? { currentProject: progress.currentProject } : {}),
-            reclaimed: progress.reclaimed,
-            orphans: progress.orphans,
-            slimmed: progress.slimmed,
-            agentExecPruned: progress.agentExecPruned,
-            ...(progress.freedBytes !== undefined ? { freedBytes: progress.freedBytes } : {}),
-            ...(prevLastResult ? { lastResult: prevLastResult } : {}),
-          };
-          this.onChange?.(this.status());
-        });
+        let failedErr: unknown;
+        const pass = await this.track(
+          this.deps,
+          false,
+          true,
+          (progress) => {
+            this.reclaimState = {
+              state: 'running',
+              startedAt,
+              step: progress.step,
+              ...(progress.currentProject !== undefined ? { currentProject: progress.currentProject } : {}),
+              reclaimed: progress.reclaimed,
+              orphans: progress.orphans,
+              slimmed: progress.slimmed,
+              agentExecPruned: progress.agentExecPruned,
+              ...(progress.freedBytes !== undefined ? { freedBytes: progress.freedBytes } : {}),
+              ...(prevLastResult ? { lastResult: prevLastResult } : {}),
+            };
+            this.onChange?.(this.status());
+          },
+          (err) => { failedErr = err; },
+        );
+        if (failedErr !== undefined) throw failedErr;
         this.reclaimState = {
           state: 'idle',
           lastResult: {
@@ -660,6 +668,7 @@ export class DiskGuard {
     onDemand = false,
     force = false,
     onProgress?: (progress: DiskGuardProgress) => void,
+    onError?: (err: unknown) => void,
   ): Promise<DiskGuardPass> {
     // Assigned before the pass's first await, so its `finally` always sees it.
     let running: Promise<DiskGuardPass> | undefined = undefined;
@@ -688,7 +697,7 @@ export class DiskGuard {
         if (!onProgress) this.onChange?.(this.status());
         return pass;
       } catch (err) {
-        if (force) throw err;
+        onError?.(err);
         return { reclaimed: [], orphans: [], slimmed: [], agentExecPruned: 0, status: this.last };
       } finally {
         if (this.running === running) this.running = undefined;
