@@ -689,6 +689,8 @@ export interface ServerDeps {
   /** Hands `startServer` the disk guard `createApp` built (spec 2026-11-19-worktree-disk-usage),
    *  which arms its timer; a bare app only reads it. */
   onDiskGuard?: (guard: DiskGuard) => void;
+  /** Test seam: inject a pre-built disk guard instead of constructing the default workspace one. */
+  diskGuard?: DiskGuard;
   /** The phone relay client. `startServer` starts it; a bare app only answers the routes. */
   relay?: RelayService;
   /** Test seam: the agent backend a manager turn talks to (spec 2026-10-31-managers). */
@@ -1112,7 +1114,9 @@ export type WorkspaceEventName =
   | 'attention-change'
   /** A workspace's goals changed (created, edited, a task or routine linked or unlinked, done,
    *  deleted): payload `{ managerId }`, re-read its goals (spec 2026-11-26-manager-workspace). */
-  | 'goal-change';
+  | 'goal-change'
+  /** Workspace disk guard / manual reclaim state changed: payload `{}`, re-read `/workspace/disk-guard`. */
+  | 'disk-guard';
 
 /**
  * The in-process bus for workspace-level SSE events. The registry-mutating
@@ -2075,10 +2079,11 @@ export function createAppParts(deps: ServerDeps) {
   };
   // The disk guard (spec 2026-11-19-worktree-disk-usage, decision 3): health and its status route
   // read it here; `startServer` arms its timer. Every registered project, since the disk is shared.
-  const diskGuard = new DiskGuard(
+  const diskGuard = deps.diskGuard ?? new DiskGuard(
     workspaceDiskGuardDeps({ boot: bootContext, contexts, listProjects: contextProjects, loadConfig: workspaceConfig.load }),
     undefined,
     (message) => console.log(`  ${message}`),
+    () => workspaceEvents.emit('disk-guard', {}),
   );
   deps.onDiskGuard?.(diskGuard);
   const webhooks = deps.webhooks ?? (webhooksEnabled() ? new WebhookCoordinator({
@@ -4806,6 +4811,17 @@ export function createAppParts(deps: ServerDeps) {
       const config = await workspaceConfig.load();
       const { minFreePercent, minFreeGb, maxWorktreesGb } = config.resources.diskGuard;
       return c.json(diskGuardStatusBody(diskGuard.status(), { minFreePercent, minFreeGb, maxWorktreesGb }));
+    })
+    // One-click workspace-wide reclaim: starts a background reclaim pass across all registered
+    // projects (or returns the already-running state without starting a second pass).
+    .post('/workspace/disk-guard/reclaim', async (c) => {
+      const { started, status } = diskGuard.startReclaim();
+      const config = await workspaceConfig.load();
+      const { minFreePercent, minFreeGb, maxWorktreesGb } = config.resources.diskGuard;
+      return c.json({
+        started,
+        status: diskGuardStatusBody(status, { minFreePercent, minFreeGb, maxWorktreesGb }),
+      });
     })
 
     .put('/workspace/config', jsonZodValidator(() => setWorkspaceConfigInputSchema), async (c) => {
@@ -12925,6 +12941,34 @@ export function createApp(deps: ServerDeps): ServerApp {
 
 /** The status route's body: the configured thresholds (the guard's own copy is from its last pass). */
 function diskGuardStatusBody(status: DiskGuardStatus, thresholds: { minFreePercent: number; minFreeGb: number; maxWorktreesGb: number }) {
+  const r = status.reclaim;
+  const last = r?.lastResult;
+  const reclaim = r
+    ? {
+        state: r.state,
+        ...(r.startedAt !== undefined ? { startedAt: r.startedAt } : {}),
+        ...(r.currentProject !== undefined ? { currentProject: r.currentProject } : {}),
+        ...(r.step !== undefined ? { step: r.step } : {}),
+        ...(r.reclaimed !== undefined ? { reclaimed: r.reclaimed } : {}),
+        ...(r.orphans !== undefined ? { orphans: r.orphans } : {}),
+        ...(r.slimmed !== undefined ? { slimmed: r.slimmed } : {}),
+        ...(r.agentExecPruned !== undefined ? { agentExecPruned: r.agentExecPruned } : {}),
+        ...(r.freedBytes !== undefined ? { freedBytes: r.freedBytes } : {}),
+        ...(last
+          ? {
+              lastResult: {
+                at: last.at,
+                reclaimed: last.reclaimed,
+                orphans: last.orphans,
+                slimmed: last.slimmed,
+                agentExecPruned: last.agentExecPruned,
+                ...(last.freedBytes !== undefined ? { freedBytes: last.freedBytes } : {}),
+                ...(last.error !== undefined ? { error: last.error } : {}),
+              },
+            }
+          : {}),
+      }
+    : undefined;
   return {
     thresholds,
     ...(status.checkedAt !== undefined ? { checkedAt: status.checkedAt } : {}),
@@ -12933,6 +12977,7 @@ function diskGuardStatusBody(status: DiskGuardStatus, thresholds: { minFreePerce
     ...(status.worktreesBytes !== undefined ? { worktreesBytes: status.worktreesBytes } : {}),
     ...(status.lastAction !== undefined ? { lastAction: status.lastAction } : {}),
     ...(status.warning !== undefined ? { warning: status.warning } : {}),
+    ...(reclaim !== undefined ? { reclaim } : {}),
   };
 }
 

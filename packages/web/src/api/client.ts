@@ -86,6 +86,8 @@ import type {
   CreateProjectInput,
   GithubOwnersResponse,
   ConfigResponse,
+  DiskGuardReclaimResponse,
+  DiskGuardStatusResponse,
   ReclaimWorktreesResponse,
   RemoveWorktreeResponse,
   WorktreesResponse,
@@ -3441,6 +3443,22 @@ export async function getWorktrees(opts?: ReadOptions): Promise<WorktreesRespons
       init(opts),
     ),
     '/worktrees',
+  )
+}
+
+/** Workspace-wide disk guard status (`GET /api/v1/workspace/disk-guard`). */
+export async function getWorkspaceDiskGuard(opts?: ReadOptions): Promise<DiskGuardStatusResponse> {
+  return unwrap(
+    await cez.api.v1.workspace['disk-guard'].$get(undefined, init(opts)),
+    '/workspace/disk-guard',
+  )
+}
+
+/** One-click workspace-wide reclaim (`POST /api/v1/workspace/disk-guard/reclaim`). */
+export async function reclaimWorkspaceDisk(): Promise<DiskGuardReclaimResponse> {
+  return unwrap(
+    await cez.api.v1.workspace['disk-guard'].reclaim.$post(),
+    '/workspace/disk-guard/reclaim',
   )
 }
 

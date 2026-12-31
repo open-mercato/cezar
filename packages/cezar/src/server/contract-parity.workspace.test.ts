@@ -40,6 +40,7 @@ import type {
 import type { runsIndexResponseSchema } from '@open-mercato/cezar-contract';
 import type {
   configResponseSchema,
+  diskGuardReclaimResponseSchema,
   diskGuardStatusSchema,
   hostUsageSchema,
   planUsageReportSchema,
@@ -169,6 +170,7 @@ describe('src/contract projects/workspace schemas match the routes exactly', () 
   type PlanUsageConsumers200 = InferResponseType<(typeof client.api.v1.workspace)['plan-usage']['consumers']['$get'], 200>;
   type PlanUsageTracking200 = InferResponseType<(typeof client.api.v1.workspace)['plan-usage']['tracking']['$get'], 200>;
   type DiskGuard200 = InferResponseType<(typeof client.api.v1.workspace)['disk-guard']['$get'], 200>;
+  type DiskGuardReclaim200 = InferResponseType<(typeof client.api.v1.workspace)['disk-guard']['reclaim']['$post'], 200>;
   type UiState200 = InferResponseType<(typeof client.api.v1)['ui-state']['$get'], 200>;
   type SetUiState200 = InferResponseType<(typeof client.api.v1)['ui-state']['$put'], 200>;
   type WorkspaceUiState200 = InferResponseType<(typeof client.api.v1.workspace)['ui-state']['$get'], 200>;
@@ -323,6 +325,7 @@ describe('src/contract projects/workspace schemas match the routes exactly', () 
     Assert<Exact<z.infer<typeof planUsageConsumersResponseSchema>, PlanUsageConsumers200>>,
     Assert<Exact<z.infer<typeof planUsageTrackingSchema>, PlanUsageTracking200>>,
     Assert<Exact<z.infer<typeof diskGuardStatusSchema>, DiskGuard200>>,
+    Assert<Exact<z.infer<typeof diskGuardReclaimResponseSchema>, DiskGuardReclaim200>>,
     // the two open GUI-pref bags — GET and the merged answer the PUT sends back
     Assert<ExactOpen<z.infer<typeof uiStateSchema>, UiState200>>,
     Assert<ExactOpen<z.infer<typeof uiStateSchema>, SetUiState200>>,
