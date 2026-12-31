@@ -160,4 +160,26 @@ describe('terminals stop on every archive / worktree-removal path', () => {
 
     expect(() => socketHub.registerTopic(session.topic, probe)).not.toThrow();
   });
+
+  it('archiving an active task keeps its terminals running while archiving a settled task stops them', async () => {
+    const activeIds = new Set<string>();
+    const app = makeApp({
+      manager: { isActive: (id: string) => activeIds.has(id), reclaimWorktreesOf: async () => [] } as unknown as RunManager,
+    });
+    const running = seedRun(store, { worktreePath: worktree, status: 'running' });
+    const settled = seedRun(store, { worktreePath: worktree, status: 'done' });
+    activeIds.add(running);
+    await open(app, `/api/v1/runs/${running}/terminal`);
+    await open(app, `/api/v1/runs/${settled}/terminal`);
+
+    const activeRes = await apiRequest(app, `/api/v1/runs/${running}/archive`, { method: 'POST', body: '{}' });
+    expect(activeRes.status).toBe(200);
+    expect(sessions.listFor(running)).toHaveLength(1);
+    expect(ptys[0]!.killed).toBe(0);
+
+    const settledRes = await apiRequest(app, `/api/v1/runs/${settled}/archive`, { method: 'POST', body: '{}' });
+    expect(settledRes.status).toBe(200);
+    expect(sessions.listFor(settled)).toEqual([]);
+    expect(ptys[1]!.killed).toBeGreaterThan(0);
+  });
 });
