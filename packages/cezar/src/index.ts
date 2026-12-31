@@ -34,6 +34,7 @@ import { RunManager } from './workflows/run.ts';
 import { loadWorkflows } from './workflows/load.ts';
 import { resolveCapabilities } from './server/capabilities.ts';
 import { narrowForRelay } from './relay/scope.ts';
+import { installExitDiagnostics } from './exit-diagnostics.ts';
 import { startServer, WorkspaceEventBus } from './server/server.ts';
 import { registerRunningInstance } from './worktree-in-use.ts';
 import {
@@ -438,6 +439,7 @@ async function serveCommand(
   const desktopReviewSecret = readDesktopReviewSecret();
   // A failing request or task must not take the whole cockpit down, and must leave a trace.
   installCrashLogging({ report: (reason) => reportError(reason, { source: 'process', handler: 'unhandledRejection' }) });
+  installExitDiagnostics();
   const runtimeId = newRuntimeId();
   let cockpitLease: CockpitLease | undefined;
   let runtimeReleased = false;
