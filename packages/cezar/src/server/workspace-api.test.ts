@@ -349,8 +349,9 @@ describe('the workspace settings API (step 2.7)', () => {
       const statusBody = diskGuardStatusSchema.parse(await statusRes.json());
       expect(statusBody.reclaim?.state).toBe('running');
     } finally {
+      const wasRunning = gatedGuard.status().reclaim?.state === 'running';
       releaseGate();
-      await finished;
+      if (wasRunning) await finished;
     }
 
     // After completion, GET reports idle with lastResult

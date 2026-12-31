@@ -150,12 +150,15 @@ function ResourcesForm({ config }: { config: WorkspaceConfigResponse }) {
   const reclaimState = diskGuardStatus.data?.reclaim
   const reclaimDisk = useMutation({
     mutationFn: () => reclaimWorkspaceDisk(),
-    onMutate: () => setReclaimError(null),
+    onMutate: () => {
+      setReclaimError(null)
+      return { atLastResult: diskGuardStatus.data?.reclaim?.lastResult?.at }
+    },
     onSuccess: (res) => {
       queryClient.setQueryData(workspaceQueryKeys.diskGuard, res.status)
     },
-    onError: (err: Error) => {
-      setReclaimError({ message: err.message, atLastResult: diskGuardStatus.data?.reclaim?.lastResult?.at })
+    onError: (err: Error, _variables, context) => {
+      setReclaimError({ message: err.message, atLastResult: context?.atLastResult })
       toast(err.message, { tone: 'danger' })
     },
   })

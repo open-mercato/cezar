@@ -27,7 +27,7 @@ let requests: Array<{ method: string; url: string; body?: unknown }> = []
 function serve(
   resources: Partial<WorkspaceConfigResponse['resources']> = {},
   diskGuardOverride?: Record<string, unknown> | (() => Record<string, unknown>),
-  reclaimPostHandler?: () => Response,
+  reclaimPostHandler?: () => Response | Promise<Response>,
 ) {
   requests = []
   const state: WorkspaceConfigResponse = {
@@ -736,6 +736,66 @@ describe('Settings → Resources → Worktrees (spec 2026-11-19-worktree-disk-us
       await client.invalidateQueries({ queryKey: workspaceQueryKeys.diskGuard })
     })
     await waitFor(() => expect(screen.getByRole('button', { name: 'Reclaiming…' })).toBeTruthy())
+    expect(document.querySelector('[data-slot="resources-disk-reclaim-error"]')).toBeNull()
+  })
+
+  it('does not hide a newer result that arrived while a failing POST was still in flight', async () => {
+    const client = gateSeededClient()
+    let diskGuardState: Record<string, unknown> = {
+      freeBytes: 40 * 1024 ** 3,
+      worktreesBytes: 12 * 1024 ** 3,
+      reclaim: { state: 'idle' },
+    }
+    let failPost!: () => void
+    const postDeferred = new Promise<Response>((resolve) => {
+      failPost = () =>
+        resolve(new Response(JSON.stringify({ error: 'late post timeout' }), { status: 504, headers: { 'content-type': 'application/json' } }))
+    })
+    serve({}, () => diskGuardState, () => postDeferred)
+    render(
+      <QueryClientProvider client={client}>
+        <ThemeProvider>
+          <MemoryRouter initialEntries={['/settings/global/resources']}>
+            <AppRoutes />
+            <Toaster />
+          </MemoryRouter>
+        </ThemeProvider>
+      </QueryClientProvider>,
+    )
+
+    const btn = await screen.findByRole('button', { name: 'Reclaim now' })
+    fireEvent.click(btn)
+    await waitFor(() =>
+      expect(requests.some((r) => r.method === 'POST' && r.url === '/api/v1/workspace/disk-guard/reclaim')).toBe(true),
+    )
+
+    // A quick pass finishes and its result arrives BEFORE the POST fails
+    diskGuardState = {
+      freeBytes: 110 * 1024 ** 3,
+      worktreesBytes: 3 * 1024 ** 3,
+      reclaim: {
+        state: 'idle',
+        lastResult: {
+          at: new Date(Date.now() - 10_000).toISOString(),
+          reclaimed: 6,
+          orphans: 0,
+          slimmed: 0,
+          agentExecPruned: 0,
+          freedBytes: 18 * 1024 ** 3,
+        },
+      },
+    }
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: workspaceQueryKeys.diskGuard })
+    })
+    await waitFor(() => expect(screen.getByText(/Freed 18\.0 GB from 6 worktrees, just now/)).toBeTruthy())
+
+    // Now the in-flight POST fails — the newer successful result must remain shown
+    await act(async () => {
+      failPost()
+    })
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Reclaim now' })).toBeTruthy())
+    expect(screen.getByText(/Freed 18\.0 GB from 6 worktrees, just now/)).toBeTruthy()
     expect(document.querySelector('[data-slot="resources-disk-reclaim-error"]')).toBeNull()
   })
 
