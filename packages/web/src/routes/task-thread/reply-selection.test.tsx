@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
-import { ReplySelection, replySelectionText, selectedExtent, SETTLE_MS } from './reply-selection'
+import { ReplySelection, replyRef, replySelectionText, selectedExtent, SETTLE_MS } from './reply-selection'
 
 afterEach(cleanup)
 
@@ -111,7 +111,42 @@ describe('replySelectionText', () => {
   })
 })
 
+describe('replyRef', () => {
+  it("reads a task turn's seq from its row and a manager reply's own seq", () => {
+    render(
+      <>
+        <div data-slot="thread-row" data-row-key="turn-seq-7:b3"><p id="turn">Seven.</p></div>
+        <div data-slot="thread-row" data-row-key="turn-fallback-1:b1"><p id="fallback">No seq.</p></div>
+        <article data-message-seq="12"><p id="manager">Merged.</p></article>
+      </>,
+    )
+    const at = (id: string) => replyRef(document.getElementById(id)!.firstChild)
+    expect(at('turn')).toBe(7)
+    expect(at('fallback')).toBeUndefined()
+    expect(at('manager')).toBe(12)
+  })
+})
+
 describe('ReplySelection', () => {
+  it('hands over the quoted turn with the passage', async () => {
+    const onAddToChat = vi.fn()
+    render(
+      <div data-route="task-thread" data-run-id="r1">
+        <ReplySelection scope={SCOPE} onAddToChat={onAddToChat} canComment />
+        <div data-slot="thread-row" data-row-key="turn-seq-4:b2">
+          <div data-slot="assistant-message"><div data-slot="chat-message-content"><p id="reply">Four.</p></div></div>
+        </div>
+      </div>,
+    )
+    select('reply')
+    await act(async () => {
+      fireEvent.pointerUp(document.getElementById('reply')!)
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+    fireEvent.click(screen.getByRole('button', { name: /Add to chat/ }))
+    expect(onAddToChat).toHaveBeenCalledWith({ excerpt: 'Four.', ref: 4 })
+  })
+
   async function selectReply(props: Partial<Parameters<typeof ReplySelection>[0]> = {}) {
     const onAddToChat = vi.fn()
     const onComment = vi.fn(() => true)
@@ -132,7 +167,7 @@ describe('ReplySelection', () => {
   it('offers Add to chat on a selected passage and hands it over', async () => {
     const { onAddToChat } = await selectReply()
     fireEvent.click(screen.getByRole('button', { name: /Add to chat/ }))
-    expect(onAddToChat).toHaveBeenCalledWith('Pill.tsx works out which state applies.')
+    expect(onAddToChat).toHaveBeenCalledWith({ excerpt: 'Pill.tsx works out which state applies.' })
     expect(screen.queryByRole('toolbar')).toBeNull()
   })
 

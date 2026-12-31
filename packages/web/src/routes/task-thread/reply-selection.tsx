@@ -38,8 +38,12 @@ const REPLY_BODIES = '[data-slot="manager-assistant"] [data-slot="chat-message-c
 /** How long a touch selection must stay unchanged before the toolbar reads it. */
 export const SETTLE_MS = 250
 
+/** A selected passage, and the message it came from when that has a ref (`QuoteComment.ref`). */
+export type ReplyPassage = Omit<NewQuoteComment, 'body'>
+
 interface Anchor {
   text: string
+  ref: number | undefined
   rect: { top: number; bottom: number; left: number; width: number }
 }
 
@@ -83,6 +87,15 @@ function matchesReplyScope(range: Range, scope: ReplyScope): boolean {
   return chat?.isConnected === true && chat.contains(start) && chat.contains(end)
 }
 
+/** The quoted message's ref: a manager reply's own seq, or the task turn's (`turn-seq-<n>:` rows). */
+export function replyRef(node: Node | null): number | undefined {
+  const at = elementOf(node)?.closest('[data-message-seq], [data-slot="thread-row"]')
+  const seq = at?.getAttribute('data-message-seq') ?? /^turn-seq-(\d+):/.exec(at?.getAttribute('data-row-key') ?? '')?.[1]
+  return seq !== undefined && /^\d+$/.test(seq) ? Number(seq) : undefined
+}
+
+const passage = ({ text, ref }: Anchor): ReplyPassage => ({ excerpt: text, ...(ref !== undefined ? { ref } : {}) })
+
 function readReplySelection(selection: Selection | null, scope: ReplyScope) {
   if (!selection || selection.isCollapsed || selection.rangeCount === 0) return undefined
   const range = selectedExtent(selection.getRangeAt(0))
@@ -125,8 +138,8 @@ export function useReplyQuoteActions({
   if (!review) return { onReplyWithQuote }
   return {
     onReplyWithQuote,
-    onAddToChat: (excerpt: string) => {
-      if (holdsBareQuote(review.held, excerpt) || review.addQuote({ excerpt, body: '' })) review.focusComposer()
+    onAddToChat: (quote: ReplyPassage) => {
+      if (holdsBareQuote(review.held, quote.excerpt, quote.ref) || review.addQuote({ ...quote, body: '' })) review.focusComposer()
     },
     onComment: (comment: NewQuoteComment) => {
       const kept = review.addQuote(comment)
@@ -146,7 +159,7 @@ export function ReplySelection({
   scope: ReplyScope
   onReplyWithQuote?: ((excerpt: string) => boolean) | undefined
   /** Attach the passage to the next message as a quote chip. */
-  onAddToChat?: (excerpt: string) => void
+  onAddToChat?: (quote: ReplyPassage) => void
   /** Keep a comment on the passage; `false` when it could not be kept (the box stays open). */
   onComment?: (comment: NewQuoteComment) => boolean
   /** The review comment list has loaded. */
@@ -181,7 +194,8 @@ export function ReplySelection({
       return
     }
     range.current = picked.range.cloneRange()
-    setAnchor({ text: picked.text, rect })
+    // A quote spanning two replies jumps to the first.
+    setAnchor({ text: picked.text, ref: replyRef(picked.range.startContainer), rect })
   }, [close, within, replies])
 
   useEffect(() => {
@@ -252,7 +266,7 @@ export function ReplySelection({
 
   const addToChat = useCallback(() => {
     if (!anchor || !onAddToChat) return
-    onAddToChat(anchor.text)
+    onAddToChat(passage(anchor))
     window.getSelection()?.removeAllRanges()
     close()
   }, [anchor, close, onAddToChat])
@@ -314,7 +328,7 @@ export function ReplySelection({
         onCancel={close}
         onSubmit={() => {
           if (body.trim() === '') return
-          if (onComment?.({ excerpt: anchor.text, body: body.trim() })) {
+          if (onComment?.({ ...passage(anchor), body: body.trim() })) {
             window.getSelection()?.removeAllRanges()
             close()
           }

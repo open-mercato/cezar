@@ -43,7 +43,9 @@ import { usePromoteRun, useStartRunNow } from './use-start-run-now'
 import { E2eSetupVerdict } from './e2e-setup-verdict'
 import { useDraft } from './thread-draft'
 import { useDiffComments } from './diff-comments'
+import { useQuoteJump } from './quote-jump'
 import { ReplySelection, useReplyQuoteActions } from './reply-selection'
+import { QuoteJumpContext } from './review-comments-block'
 import { TaskComposer, TaskDock } from './task-composer'
 import { WorkingIndicator } from './thread-items'
 import { useContinueAction } from './follow-up-engine'
@@ -383,6 +385,8 @@ export function ThreadView({
   })
   // "Your messages" (spec 2026-11-17-my-message-navigation): the jump pill grows into ▲ · 💬 · ▼.
   const myMessages = useThreadMyMessages({ runId: run.id, sections, rowKeys: rows.map(({ key }) => key), history, scroll })
+  // A sent quote card's Jump to message pages back to the quoted turn.
+  const jumpToQuote = useQuoteJump({ rows, history, scroll })
   // The iOS keyboard lifts the dock via `--kb`; once it settles, a pinned reader re-pins
   // (research §7: re-run scrollToEnd after the viewport settles).
   useKeyboardInsetVar(scroll.restickIfStuck)
@@ -410,6 +414,7 @@ export function ThreadView({
     <ChatOriginContext.Provider value={undefined}>
     <ManagerProjectsContext.Provider value={chatProjects}>
     <ReconnectSurfaceContext.Provider value={reconnectSurface}>
+    <QuoteJumpContext.Provider value={jumpToQuote}>
     <div ref={replyScope} data-route="task-thread" data-run-id={run.id} className="flex min-h-full min-w-0 flex-col">
       <ReplySelection
         key={run.id}
@@ -657,6 +662,7 @@ export function ThreadView({
         ) : null}
       </TaskDock>
     </div>
+    </QuoteJumpContext.Provider>
     </ReconnectSurfaceContext.Provider>
     </ManagerProjectsContext.Provider>
     </ChatOriginContext.Provider>

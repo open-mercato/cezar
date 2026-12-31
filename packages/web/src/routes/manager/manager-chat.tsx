@@ -69,6 +69,7 @@ import { isNearBottom } from '@/routes/task-thread/thread-scroll'
 import { QuoteChips } from '@/routes/task-thread/diff-comment-chips'
 import { messageWithReview, useHeldQuotes } from '@/routes/task-thread/diff-comments'
 import { ReplySelection, useReplyQuoteActions } from '@/routes/task-thread/reply-selection'
+import { QuoteJumpContext } from '@/routes/task-thread/review-comments-block'
 import { managerAccessOf, supersededAskIds, type ManagerListResponse, type ManagerMessage, type ManagerMessagesResponse, type ManagerSummary, type PlanUsageProvider } from '@open-mercato/cezar-api-client'
 
 import { useDismissStaleMerges, type DecideAction } from './manager-approval'
@@ -81,6 +82,7 @@ import { ManagerChatLoading, useHideShellTopBar } from './manager-loading'
 import { ReconnectSurfaceContext, type ReconnectSurface } from '@/components/reconnect/surface'
 import { answersShownOnCard, ManagerChatActionsContext, ManagerLandedLine, ManagerMessageRow, OptimisticUserMessageRow, PrTitlesContext, usePrTitles, type ManagerChatActions } from './manager-message'
 import { useManagerMyMessages } from './use-manager-my-messages'
+import { useManagerQuoteJump } from './use-manager-quote-jump'
 import { ConnectorRetryGroupsContext, connectorRetryGroups } from './connector-call-guidance'
 import type { ManagerPatch } from './manager-pickers'
 import { ManagerSettings, useCheckNow, type ManagerSettingsHandle } from './manager-settings'
@@ -586,6 +588,8 @@ function ManagerChat({ manager }: { manager: ManagerSummary }) {
     away: scroll.away,
     revealAt: scroll.revealAt,
   })
+  // A sent quote card's Jump to message pages back to the quoted reply.
+  const jumpToQuote = useManagerQuoteJump({ messages: chat.messages, hasNextPage, fetchNextPage, scrollRef: scroll.ref, revealAt: scroll.revealAt })
   // A waiting card is answered from the card or the composer; a chip would answer it with a command.
   const questionOpen = chat.messages.some((message) => message.kind === 'assistant' && message.ask !== undefined && message.askAnswer === undefined && message.askClosed === undefined && !superseded.has(message.id))
   const asking = manager.pendingActions > 0 || questionOpen
@@ -924,6 +928,7 @@ function ManagerChat({ manager }: { manager: ManagerSummary }) {
             <ReconnectSurfaceContext.Provider value={reconnectSurface}>
             <PrTitlesContext.Provider value={prTitles}>
             <ConnectorRetryGroupsContext.Provider value={retryGroups}>
+            <QuoteJumpContext.Provider value={jumpToQuote}>
               {chat.messages.map((message, index) => (onCard.has(message.id) ? null : (
                 <Fragment key={message.kind === 'user' && message.clientId ? message.clientId : message.id}>
                 <ManagerMessageRow
@@ -944,6 +949,7 @@ function ManagerChat({ manager }: { manager: ManagerSummary }) {
               {pendingOutbox.map((entry) => (
                 <OptimisticUserMessageRow key={entry.clientId} entry={entry} />
               ))}
+            </QuoteJumpContext.Provider>
             </ConnectorRetryGroupsContext.Provider>
             </PrTitlesContext.Provider>
             </ReconnectSurfaceContext.Provider>

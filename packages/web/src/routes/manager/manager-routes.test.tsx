@@ -14,6 +14,7 @@ import { ThemeProvider } from '@/components/theme-provider'
 
 import { ManagerChatRoute, forgetChatPlaces } from './manager-chat'
 import { actionMessage, assistantMessage, managerFixture, userMessage } from './manager-fixtures'
+import { Toaster } from '@/components/ui/toaster'
 import { ManagerIndexRoute } from './manager-index'
 import { ManagerNewRoute, applySetupPatch, MANAGER_PRESETS, managerNameFrom } from './manager-new'
 import { ManagerSidebar } from './manager-sidebar'
@@ -1316,7 +1317,7 @@ describe('/manager/:id', () => {
       send('why that order?')
       await waitFor(() => expect(posted('/global/messages')).toHaveLength(1))
       const text = (posted('/global/messages')[0]?.body as { text: string }).text
-      expect(text).toBe(`why that order?\n\nComments on your reply:\n\n- On this passage of your reply:\n\n  \`\`\`\n  ${PASSAGE}\n  \`\`\``)
+      expect(text).toBe(`why that order?\n\nComments on your reply:\n\n- On this passage of your reply (message #1):\n\n  \`\`\`\n  ${PASSAGE}\n  \`\`\``)
       await waitFor(() => expect(quoteChips()).toHaveLength(0))
     })
 
@@ -1348,6 +1349,31 @@ describe('/manager/:id', () => {
       expect(card.querySelector('[data-slot="review-comment-quote"]')?.textContent).toBe(PASSAGE)
       expect(card.querySelector('[data-slot="review-comment-body"]')?.textContent).toBe('why?')
       expect(screen.getByText('look')).not.toBeNull()
+      // Sent before messages were numbered: nothing to jump to.
+      expect(screen.queryByRole('button', { name: /Jump to message/ })).toBeNull()
+    })
+
+    const sentQuote = (seq: number) =>
+      `ok\n\nComments on your reply:\n\n- On this passage of your reply (message #${seq}):\n\n  \`\`\`\n  Watching it\n  \`\`\``
+
+    it('Jump to message pages back to the quoted reply and rings it', async () => {
+      server.pages = (path) =>
+        new URL(path, 'http://x').searchParams.get('before') === '100'
+          ? { messages: [userMessage(20, 'Keep an eye on the release'), assistantMessage(30, { text: 'Watching it' })], hasMore: false }
+          : { messages: [userMessage(100, sentQuote(30)), assistantMessage(120, { text: 'Reply body' })], hasMore: true }
+      renderAt('/manager/global')
+      fireEvent.click(await screen.findByRole('button', { name: 'Jump to message: Watching it' }))
+      await waitFor(() => expect(document.activeElement?.hasAttribute('data-jump-highlight')).toBe(true))
+      expect(document.activeElement?.getAttribute('data-message-seq')).toBe('30')
+      expect(calls.some((call) => call.path.includes('before=100'))).toBe(true)
+    })
+
+    it('says so when the quoted reply is gone from the history', async () => {
+      server.messages = [userMessage(100, sentQuote(30)), assistantMessage(120, { text: 'Reply body' })]
+      renderAt('/manager/global')
+      render(<Toaster />)
+      fireEvent.click(await screen.findByRole('button', { name: 'Jump to message: Watching it' }))
+      expect(await screen.findByText('That message is no longer in this transcript.')).not.toBeNull()
     })
   })
 

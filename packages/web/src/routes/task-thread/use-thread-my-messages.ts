@@ -79,6 +79,35 @@ const rowSelector = (key: string) => {
   return `[data-slot="thread-row"][data-row-key="${escaped}"]`
 }
 
+/** The part of the scroller a reader sees: on md+ the run header sticks to its top, and the dock
+ *  always sticks to its bottom. */
+export function threadViewport(box: HTMLElement | null): { top: number; bottom: number } {
+  if (!box) return { top: 0, bottom: 0 }
+  const rect = box.getBoundingClientRect()
+  const header = box.querySelector<HTMLElement>('[data-slot="run-header"]')
+  const top = header && getComputedStyle(header).position === 'sticky' ? Math.max(rect.top, header.getBoundingClientRect().bottom) : rect.top
+  const dock = box.querySelector<HTMLElement>('[data-slot="thread-dock"]')
+  const bottom = dock ? Math.min(rect.bottom, dock.getBoundingClientRect().top) : rect.bottom
+  return { top, bottom }
+}
+
+/** Scroll a LOADED row into view just under the sticky header and answer its element, once
+ *  rendered (virtua renders a far row only after the scroll). */
+export async function revealThreadRow(
+  scroll: Pick<ThreadScrollControls, 'scrollElRef' | 'revealRow'>,
+  key: string,
+): Promise<HTMLElement | undefined> {
+  const box = scroll.scrollElRef.current
+  if (!box) return undefined
+  const inset = threadViewport(box).top - box.getBoundingClientRect().top + JUMP_OFFSET_PX
+  if (!scroll.revealRow(key, inset)) {
+    await untilFrame(() => box.querySelector(rowSelector(key)) !== null)
+    scroll.revealRow(key, inset)
+  }
+  await untilFrame(() => box.querySelector(rowSelector(key)) !== null)
+  return box.querySelector<HTMLElement>(rowSelector(key)) ?? undefined
+}
+
 /**
  * The task thread's side of "your messages" (spec 2026-11-17-my-message-navigation): the list
  * is the server's index of the whole run merged with what is loaded, and a jump to a message in
@@ -115,17 +144,7 @@ export function useThreadMyMessages({
   const { scrollElRef, revealRow } = scroll
 
   const scroller = useCallback(() => scrollElRef.current, [scrollElRef])
-  const viewport = useCallback(() => {
-    const box = scrollElRef.current
-    if (!box) return { top: 0, bottom: 0 }
-    const rect = box.getBoundingClientRect()
-    // On md+ the run header sticks to the scroller's top, and the dock always sticks to its bottom.
-    const header = box.querySelector<HTMLElement>('[data-slot="run-header"]')
-    const top = header && getComputedStyle(header).position === 'sticky' ? Math.max(rect.top, header.getBoundingClientRect().bottom) : rect.top
-    const dock = box.querySelector<HTMLElement>('[data-slot="thread-dock"]')
-    const bottom = dock ? Math.min(rect.bottom, dock.getBoundingClientRect().top) : rect.bottom
-    return { top, bottom }
-  }, [scrollElRef])
+  const viewport = useCallback(() => threadViewport(scrollElRef.current), [scrollElRef])
 
   const place = useCallback((item: MyMessage): MyMessagePlace => {
     const box = scrollElRef.current
@@ -169,18 +188,9 @@ export function useThreadMyMessages({
       }
       key = near
     }
-    const box = scrollElRef.current
-    if (!box) return undefined
-    const inset = viewport().top - box.getBoundingClientRect().top + JUMP_OFFSET_PX
-    if (!revealRow(key, inset)) {
-      // Virtualized: the row exists only once virtua renders it.
-      await untilFrame(() => box.querySelector(rowSelector(key)) !== null)
-      revealRow(key, inset)
-    }
-    await untilFrame(() => box.querySelector(rowSelector(key)) !== null)
-    const row = box.querySelector<HTMLElement>(rowSelector(key))
-    return row?.querySelector<HTMLElement>('[data-slot="user-bubble"]') ?? row ?? undefined
-  }, [revealRow, scrollElRef, viewport])
+    const row = await revealThreadRow({ scrollElRef, revealRow }, key)
+    return row?.querySelector<HTMLElement>('[data-slot="user-bubble"]') ?? row
+  }, [revealRow, scrollElRef])
 
   const adapter = useMemo<MyMessagesAdapter>(
     () => ({ items, scroller, viewport, place, reveal }),
