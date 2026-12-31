@@ -234,8 +234,67 @@ describe('ProjectAutomationScheduler', () => {
     });
     await scheduler.check(definition);
     expect(poll).toHaveBeenCalledWith('acme', 'demo', definition, {
-      since: '2026-07-26T00:58:00.000Z',
+      since: '2026-07-26T00:55:00.000Z',
     });
+  });
+
+  it('bounds the overlap window between 120s floor and 600s ceiling', async () => {
+    const { store, definition } = await setup();
+    store.setState(definition.id, (current) => ({
+      ...current,
+      cursor: { timestamp: '2026-07-26T01:00:00.000Z' },
+    }));
+    const poll = vi.fn(async () => ({ candidates: [], truncated: false, pages: 1 }));
+    const scheduler = new ProjectAutomationScheduler({
+      projectId: 'p',
+      timeZone: 'UTC',
+      store,
+      github: { owner: 'acme', repo: 'demo', poller: { poll } as never },
+      launch: async () => ({ runId: 'unused' }),
+    });
+    const fast = store.update(definition.id, definition.revision, { ...definition, intervalSeconds: 60 }) as GithubAutomationDefinition;
+    await scheduler.check(fast);
+    expect(poll).toHaveBeenLastCalledWith('acme', 'demo', fast, { since: '2026-07-26T00:58:00.000Z' });
+
+    const slow = store.update(fast.id, fast.revision, { ...fast, intervalSeconds: 3600 }) as GithubAutomationDefinition;
+    await scheduler.check(slow);
+    expect(poll).toHaveBeenLastCalledWith('acme', 'demo', slow, { since: '2026-07-26T00:50:00.000Z' });
+  });
+
+  it('holds cursor without pinned-cursor climbing when GitHub search returns incomplete results', async () => {
+    const { store, definition } = await setup();
+    const initialCursor = { timestamp: '2026-07-26T01:00:00.000Z', tieBreaker: 'initial' };
+    store.setState(definition.id, (current) => ({ ...current, cursor: initialCursor }));
+    const launch = vi.fn(async () => ({ runId: 'run-1' }));
+    const poll = vi.fn(async () => ({
+      candidates: [candidate],
+      truncated: true,
+      incomplete: true,
+      pages: 1,
+      cursor: undefined,
+    }));
+    const scheduler = new ProjectAutomationScheduler({
+      projectId: 'p',
+      timeZone: 'UTC',
+      store,
+      github: { owner: 'acme', repo: 'demo', poller: { poll } as never },
+      launch,
+    });
+
+    await scheduler.check(definition);
+    expect(poll).toHaveBeenCalledTimes(1);
+    expect(launch).toHaveBeenCalledTimes(1);
+    expect(store.state(definition.id)?.cursor).toEqual(initialCursor);
+    expect(store.state(definition.id)?.pinnedCursor).toBeUndefined();
+    expect(store.logs({ automationId: definition.id })[0]?.reason)
+      .toContain('incomplete results');
+
+    // A subsequent complete poll sees the same candidate again (deduped) and advances the cursor.
+    const nextCursor = { timestamp: '2026-07-26T02:00:00.000Z', tieBreaker: 'I' };
+    poll.mockResolvedValueOnce({ candidates: [candidate], truncated: false, pages: 1, cursor: nextCursor } as never);
+    await scheduler.check(definition);
+    expect(launch).toHaveBeenCalledTimes(1);
+    expect(store.state(definition.id)?.cursor).toEqual(nextCursor);
   });
 
   it('advances through scanned non-matches without moving a cursor backwards', async () => {
@@ -419,7 +478,7 @@ describe('ProjectAutomationScheduler — a saturated overlap band (#982)', () =>
     await scheduler.check(definition);
 
     expect(poll).toHaveBeenCalledTimes(1);
-    expect(poll).toHaveBeenCalledWith('acme', 'demo', definition, { since: '2026-07-26T00:58:00.000Z' });
+    expect(poll).toHaveBeenCalledWith('acme', 'demo', definition, { since: '2026-07-26T00:55:00.000Z' });
     expect(store.state(definition.id)?.pinnedCursor).toBeUndefined();
     expect(store.state(definition.id)?.cursor).toEqual({ timestamp: '2026-07-26T01:00:00.000Z', tieBreaker: 'current' });
     expect(store.logs({ automationId: definition.id })[0]?.reason).toBe('Scheduled check completed.');

@@ -500,4 +500,267 @@ describe('GithubPoller', () => {
     expect(matchesFilters(candidate, { ...definition, filters: { ...definition.filters, reviewers: ['dave'] } })).toBe(false);
     expect(matchesFilters(candidate, { ...definition, filters: { ...definition.filters, reviewers: ['CAROL'] } })).toBe(true);
   });
+
+  it('holds the cursor when /search/issues returns incomplete_results while returning found candidates', async () => {
+    const pr = {
+      ...item,
+      node_id: 'PR_inc',
+      number: 11,
+      updated_at: '2026-12-28T13:23:50Z',
+      html_url: 'https://github.com/acme/demo/pull/11',
+      pull_request: {},
+    };
+    const run = vi.fn(async (_executable: string, args: readonly string[]) => {
+      if (args.some((arg) => arg.includes('/timeline'))) {
+        return JSON.stringify([
+          { id: 1, node_id: 'UNLE_1', event: 'unlabeled', created_at: '2026-12-28T13:18:40Z', label: { name: 'in-progress' } },
+        ]);
+      }
+      return JSON.stringify({ incomplete_results: true, items: [pr] });
+    });
+
+    const result = await new GithubPoller({ run }).poll('acme', 'demo', {
+      ...definition,
+      events: ['pull_request.unlabeled'],
+      filters: { ...definition.filters, changedLabels: ['in-progress'] },
+    }, { since: '2026-12-28T13:16:00.000Z' });
+
+    expect(result.candidates).toHaveLength(1);
+    expect(result.candidates[0]?.number).toBe(11);
+    expect(result.incomplete).toBe(true);
+    expect(result.truncated).toBe(true);
+    expect(result.cursor).toBeUndefined();
+  });
+
+  it('does not let non-matching label events exhaust maxRecords and drop later matching PRs', async () => {
+    const noisyPr = {
+      ...item,
+      node_id: 'PR_noisy',
+      number: 10,
+      updated_at: '2026-12-28T13:18:35Z',
+      html_url: 'https://github.com/acme/demo/pull/10',
+      pull_request: {},
+    };
+    const targetPr = {
+      ...item,
+      node_id: 'PR_target',
+      number: 14351,
+      updated_at: '2026-12-28T13:20:26Z',
+      html_url: 'https://github.com/acme/demo/pull/14351',
+      pull_request: {},
+    };
+    const run = vi.fn(async (_executable: string, args: readonly string[]) => {
+      if (args.some((arg) => arg.includes('/issues/10/timeline'))) {
+        return JSON.stringify(Array.from({ length: 10 }, (_, index) => ({
+          id: index + 1,
+          node_id: `L_${index}`,
+          event: 'labeled',
+          created_at: `2026-12-28T13:18:${String(10 + index).padStart(2, '0')}Z`,
+          label: { name: `noise-${index}` },
+        })));
+      }
+      if (args.some((arg) => arg.includes('/issues/14351/timeline'))) {
+        return JSON.stringify([
+          { id: 99, node_id: 'UNLE_target', event: 'unlabeled', created_at: '2026-12-28T13:20:25Z', label: { name: 'in-progress' } },
+        ]);
+      }
+      return JSON.stringify({ items: [noisyPr, targetPr] });
+    });
+
+    const result = await new GithubPoller({ run }).poll('acme', 'demo', {
+      ...definition,
+      events: ['pull_request.unlabeled'],
+      filters: { ...definition.filters, changedLabels: ['in-progress'], maxRecords: 5 },
+    }, { since: '2026-12-28T13:16:00.000Z' });
+
+    expect(result.candidates.map((c) => [c.number, c.tieBreaker])).toEqual([[14351, 'UNLE_target']]);
+    expect(result.truncated).toBe(false);
+    expect(result.cursor).toEqual({ timestamp: '2026-12-28T13:20:26Z', tieBreaker: 'activity:PR_target' });
+  });
+
+  it('does not let non-matching review events exhaust maxRecords and drop later matching reviews', async () => {
+    const noisyPr = {
+      ...item,
+      node_id: 'PR_r1',
+      number: 20,
+      updated_at: '2026-12-28T13:18:35Z',
+      html_url: 'https://github.com/acme/demo/pull/20',
+      pull_request: {},
+    };
+    const targetPr = {
+      ...item,
+      node_id: 'PR_r2',
+      number: 21,
+      updated_at: '2026-12-28T13:20:26Z',
+      html_url: 'https://github.com/acme/demo/pull/21',
+      pull_request: {},
+    };
+    const run = vi.fn(async (_executable: string, args: readonly string[]) => {
+      if (args.some((arg) => arg.includes('/issues/20/timeline'))) {
+        return JSON.stringify(Array.from({ length: 8 }, (_, index) => ({
+          id: index + 1,
+          node_id: `R_${index}`,
+          event: 'reviewed',
+          submitted_at: `2026-12-28T13:18:${String(10 + index).padStart(2, '0')}Z`,
+          user: { login: 'other-bot' },
+        })));
+      }
+      if (args.some((arg) => arg.includes('/issues/21/timeline'))) {
+        return JSON.stringify([
+          { id: 99, node_id: 'R_target', event: 'reviewed', submitted_at: '2026-12-28T13:20:25Z', user: { login: 'carol' } },
+        ]);
+      }
+      return JSON.stringify({ items: [noisyPr, targetPr] });
+    });
+
+    const result = await new GithubPoller({ run }).poll('acme', 'demo', {
+      ...definition,
+      events: ['pull_request.reviewed'],
+      filters: { ...definition.filters, reviewers: ['carol'], maxRecords: 5 },
+    }, { since: '2026-12-28T13:16:00.000Z' });
+
+    expect(result.candidates.map((c) => [c.number, c.reviewer])).toEqual([[21, 'carol']]);
+    expect(result.truncated).toBe(false);
+  });
+
+  it('clamps cursor to the last scanned item updated_at when a truncated poll sees a newer live timeline event', async () => {
+    const pr = (number: number, updatedAt: string) => ({
+      ...item,
+      node_id: `PR_${number}`,
+      number,
+      updated_at: updatedAt,
+      html_url: `https://github.com/acme/demo/pull/${number}`,
+      pull_request: {},
+    });
+    // Full page of 3 items (maxRecords: 3) so another PR (#14351 at 13:20:26Z) sits unread on page 2.
+    // PR 1 had indexed updated_at 13:18:35Z when search ran, then got a live label removal at 13:23:50Z.
+    const items = [
+      pr(1, '2026-12-28T13:18:35Z'),
+      pr(2, '2026-12-28T13:19:00Z'),
+      pr(3, '2026-12-28T13:20:10Z'),
+    ];
+    const run = vi.fn(async (_executable: string, args: readonly string[]) => {
+      if (args.some((arg) => arg.includes('/issues/1/timeline'))) {
+        return JSON.stringify([
+          { id: 1, node_id: 'UNLE_live', event: 'unlabeled', created_at: '2026-12-28T13:23:50Z', label: { name: 'in-progress' } },
+        ]);
+      }
+      if (args.some((arg) => arg.includes('/timeline'))) return JSON.stringify([]);
+      return JSON.stringify({ items });
+    });
+
+    const result = await new GithubPoller({ run }).poll('acme', 'demo', {
+      ...definition,
+      events: ['pull_request.unlabeled'],
+      filters: { ...definition.filters, changedLabels: ['in-progress'], maxRecords: 3 },
+    }, { since: '2026-12-28T13:16:00.000Z' });
+
+    // The live candidate is still emitted, but cursor stays clamped at the page ceiling (13:20:10Z)
+    // instead of leaping to 13:23:50Z and permanently skipping #14351 at 13:20:26Z.
+    expect(result.candidates.map((c) => c.tieBreaker)).toEqual(['UNLE_live']);
+    expect(result.truncated).toBe(true);
+    expect(result.cursor).toEqual({ timestamp: '2026-12-28T13:20:10Z', tieBreaker: 'activity:PR_3' });
+  });
+
+  it('does not let activity watermarks crowd matching label candidates out of maxRecords', async () => {
+    const items = Array.from({ length: 4 }, (_, index) => ({
+      ...item,
+      node_id: `PR_${index + 1}`,
+      number: index + 1,
+      updated_at: `2026-12-28T13:18:0${index + 1}Z`,
+      html_url: `https://github.com/acme/demo/pull/${index + 1}`,
+      pull_request: {},
+    }));
+    const run = vi.fn(async (_executable: string, args: readonly string[]) => {
+      const match = args.find((arg) => arg.includes('/timeline'))?.match(/issues\/(\d+)\/timeline/);
+      if (match) {
+        const n = Number(match[1]);
+        return JSON.stringify([
+          { id: n, node_id: `UNLE_${n}`, event: 'unlabeled', created_at: `2026-12-28T13:18:0${n - 1}Z`, label: { name: 'in-progress' } },
+        ]);
+      }
+      return JSON.stringify({ items });
+    });
+
+    const result = await new GithubPoller({ run }).poll('acme', 'demo', {
+      ...definition,
+      events: ['pull_request.unlabeled'],
+      filters: { ...definition.filters, changedLabels: ['in-progress'], maxRecords: 5 },
+    }, { since: '2026-12-28T13:16:00.000Z' });
+
+    expect(result.candidates.map((c) => c.number)).toEqual([1, 2, 3, 4]);
+    expect(result.truncated).toBe(false);
+    expect(result.cursor).toEqual({ timestamp: '2026-12-28T13:18:04Z', tieBreaker: 'activity:PR_4' });
+  });
+
+  it('clamps the shared cursor to a truncated label source even when a sibling opened source is newer', async () => {
+    const openedPr = {
+      ...item,
+      node_id: 'PR_opened',
+      number: 99,
+      created_at: '2026-12-28T13:25:00Z',
+      updated_at: '2026-12-28T13:25:00Z',
+      html_url: 'https://github.com/acme/demo/pull/99',
+      pull_request: {},
+    };
+    const labelPrs = [1, 2].map((number) => ({
+      ...item,
+      node_id: `PR_lbl_${number}`,
+      number,
+      updated_at: `2026-12-28T13:20:0${number}Z`,
+      html_url: `https://github.com/acme/demo/pull/${number}`,
+      pull_request: {},
+    }));
+    const run = vi.fn(async (_executable: string, args: readonly string[]) => {
+      if (args.some((arg) => arg.includes('/timeline'))) return JSON.stringify([]);
+      const query = args.find((arg) => arg.startsWith('q=')) ?? '';
+      return JSON.stringify({ items: query.includes('created:') ? [openedPr] : labelPrs });
+    });
+
+    const result = await new GithubPoller({ run }).poll('acme', 'demo', {
+      ...definition,
+      events: ['pull_request.opened', 'pull_request.unlabeled'],
+      filters: { ...definition.filters, changedLabels: ['in-progress'], maxRecords: 2 },
+    }, { since: '2026-12-28T13:16:00.000Z' });
+
+    expect(result.candidates.map((c) => c.number)).toEqual([99]);
+    expect(result.truncated).toBe(true);
+    expect(result.cursor).toEqual({ timestamp: '2026-12-28T13:20:02Z', tieBreaker: 'activity:PR_lbl_2' });
+  });
+
+  it('clamps the shared cursor to a truncated closed source even when a sibling label watermark is newer', async () => {
+    const labelPr = {
+      ...item,
+      node_id: 'PR_lbl_new',
+      number: 50,
+      updated_at: '2026-12-28T13:25:00Z',
+      html_url: 'https://github.com/acme/demo/pull/50',
+      pull_request: {},
+    };
+    const closedPrs = [1, 2, 3].map((number) => ({
+      ...item,
+      node_id: `PR_closed_${number}`,
+      number,
+      created_at: '2026-12-28T12:00:00Z',
+      updated_at: `2026-12-28T13:1${number}:00Z`,
+      closed_at: `2026-12-28T13:1${number}:00Z`,
+      html_url: `https://github.com/acme/demo/pull/${number}`,
+      pull_request: { merged_at: null },
+    }));
+    const run = vi.fn(async (_executable: string, args: readonly string[]) => {
+      if (args.some((arg) => arg.includes('/timeline'))) return JSON.stringify([]);
+      const query = args.find((arg) => arg.startsWith('q=')) ?? '';
+      return JSON.stringify({ items: query.includes('closed:') ? closedPrs : [labelPr] });
+    });
+
+    const result = await new GithubPoller({ run }).poll('acme', 'demo', {
+      ...definition,
+      events: ['pull_request.closed', 'pull_request.unlabeled'],
+      filters: { ...definition.filters, changedLabels: ['in-progress'], maxRecords: 2 },
+    }, { since: '2026-12-28T13:05:00.000Z' });
+
+    expect(result.candidates.map((c) => c.number)).toEqual([1, 2]);
+    expect(result.truncated).toBe(true);
+    expect(result.cursor).toEqual({ timestamp: '2026-12-28T13:12:00Z', tieBreaker: 'PR_closed_2:pull_request.closed' });
+  });
 });
