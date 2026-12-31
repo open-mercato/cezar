@@ -73,6 +73,7 @@ describe('timestamped process telemetry', () => {
     vi.stubGlobal('process', Object.create(process, { platform: { value: 'win32' } }));
     answer('100 1 2048 0\n'); usage.registerRunProcess('a', 100); await tick();
     expect(usage.currentTimedUsage('a')?.cpuPct).toBeNull();
+    expect(exec.mock.calls[0]?.[2]).toHaveProperty('timeout', 10_000);
     expect(usage.currentUsage('a')?.cpuPct).toBe(0);
     usage.unregisterRunProcess('a');
   });
@@ -97,5 +98,21 @@ describe('synchronous execFile failure (#2312)', () => {
     } finally {
       process.off('unhandledRejection', onRejection);
     }
+  });
+});
+
+describe('a snapshot that never answers', () => {
+  it('drops that tick after a deadline and keeps sampling, giving execFile a timeout', async () => {
+    const usage = await import('./process-usage.ts');
+    exec.mockImplementation(() => ({}));
+    usage.registerRunProcess('a', 100);
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(usage.currentUsage('a')).toBeUndefined();
+    answer('100 1 2048 1\n');
+    await vi.advanceTimersByTimeAsync(12_000);
+    expect(usage.currentUsage('a')).toEqual({ cpuPct: 1, rssBytes: 2097152, procCount: 1 });
+    expect(exec.mock.calls[0]?.[2]).toHaveProperty('timeout', 10_000);
+    usage.unregisterRunProcess('a');
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

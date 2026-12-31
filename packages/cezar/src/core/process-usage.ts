@@ -112,6 +112,10 @@ function aggregateIndexedTreeUsage(index: ProcessIndex, rootPid: number): Proces
 
 export const SAMPLE_INTERVAL_MS = 2_000;
 
+/** How long one snapshot may take before its tick counts as "no data" and the child is killed.
+ *  PowerShell's Get-CimInstance can take seconds on a busy Windows host, so this is generous. */
+const PS_TIMEOUT_MS = 10_000;
+
 interface Entry {
   pid: number;
   last?: ProcessUsage;
@@ -233,34 +237,36 @@ async function sample(): Promise<void> {
  *  any failure. Unix uses `ps`; Windows uses PowerShell's Win32_Process (WorkingSetSize → KB,
  *  cpu reported as 0 — the memory guard only needs RSS). */
 function runPs(): Promise<string | null> {
-  if (process.platform === 'win32') {
-    return new Promise((resolve) => {
-      try {
-      execFile(
-        'powershell',
-        [
-          '-NoProfile',
-          '-Command',
-          "Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ProcessId) $($_.ParentProcessId) $([math]::Round($_.WorkingSetSize/1024)) 0\" }",
-        ],
-        { maxBuffer: 16 * 1024 * 1024, windowsHide: true },
-        (err, stdout) => resolve(err ? null : stdout),
-      );
-      } catch {
-        resolve(null); // execFile can throw synchronously (#2312)
-      }
-    });
-  }
   return new Promise((resolve) => {
+    // A snapshot that never answers would leave `sampling` set and stop every later tick.
+    const deadline = setTimeout(() => resolve(null), PS_TIMEOUT_MS);
+    deadline.unref?.();
+    const settle = (text: string | null) => {
+      clearTimeout(deadline);
+      resolve(text);
+    };
     try {
-      execFile(
-        'ps',
-        ['-axo', 'pid=,ppid=,rss=,%cpu='],
-        { maxBuffer: 16 * 1024 * 1024 },
-        (err, stdout) => resolve(err ? null : stdout),
-      );
+      if (process.platform === 'win32') {
+        execFile(
+          'powershell',
+          [
+            '-NoProfile',
+            '-Command',
+            "Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ProcessId) $($_.ParentProcessId) $([math]::Round($_.WorkingSetSize/1024)) 0\" }",
+          ],
+          { maxBuffer: 16 * 1024 * 1024, windowsHide: true, timeout: PS_TIMEOUT_MS, killSignal: 'SIGKILL' },
+          (err, stdout) => settle(err ? null : stdout),
+        );
+      } else {
+        execFile(
+          'ps',
+          ['-axo', 'pid=,ppid=,rss=,%cpu='],
+          { maxBuffer: 16 * 1024 * 1024, timeout: PS_TIMEOUT_MS, killSignal: 'SIGKILL' },
+          (err, stdout) => settle(err ? null : stdout),
+        );
+      }
     } catch {
-      resolve(null); // execFile can throw synchronously (#2312)
+      settle(null); // execFile can throw synchronously (#2312)
     }
   });
 }
