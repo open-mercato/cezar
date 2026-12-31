@@ -4,6 +4,7 @@
 // A pure planner decides the next tree; the enforcer only probes, reclaims and records.
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { DEFAULT_WORKTREE_RETENTION, resolveWorktreeRetention } from '../config.ts';
 import { pruneAgentExecClones } from '../core/disclaim-spawn.ts';
 import {
   adjustCachedDirSize,
@@ -124,15 +125,18 @@ export interface GuardProject extends GuardRoot {
   lifecycle?: ReclaimOptions['lifecycle'];
   /** Continue the runs a low-disk refusal stopped (`RunManager.retryLowDiskRefused`); how many. */
   retryLowDiskRefused?: () => number | Promise<number>;
-  /** Release any lightweight store opened for a closed project. */
-  close?: () => void;
+  /** True when a closed project opened in-process mid-pass; stops further mutations on it. */
+  aborted?: () => boolean;
+  /** Release any lightweight store / data-dir lock opened for a closed project. */
+  close?: () => void | Promise<void>;
 }
 
 export interface DiskGuardDeps {
   /** Every registered project with a root on disk — the registry, never a context build. */
   roots: () => Promise<readonly GuardRoot[]>;
-  /** Open one project to reclaim in it (builds its context); undefined when it cannot. */
-  open: (id: string) => Promise<GuardProject | undefined>;
+  /** Open one project to reclaim in it (builds no full context); undefined when it cannot.
+   *  `openOnly: true` returns only already-open projects (never opens a closed project's store). */
+  open: (id: string, opts?: { openOnly?: boolean }) => Promise<GuardProject | undefined>;
   thresholds: () => Promise<DiskGuardThresholds>;
   /** Settings → Behaviour "Reclaim automatically when the disk runs low" (default on). Off: no
    *  reclaim before a refusal and no retries; the configured-threshold reclaim still runs. */
@@ -146,10 +150,11 @@ export interface DiskGuardDeps {
    *  Unknown: `size` measures that one tree, awaited. */
   treeSize?: (path: string) => number | undefined;
   /** Reclaim these runs' trees; returns the ids reclaimed. Defaults to `reclaimSelectedWorktrees`.
-   *  `diskShort`: the candidate's volume is below its floor (not merely over `maxWorktreesGb`). */
-  reclaim?: (project: GuardProject, ids: readonly string[], opts: { diskShort: boolean }) => Promise<string[]>;
+   *  `diskShort`: the candidate's volume is below its floor (not merely over `maxWorktreesGb`).
+   *  `explicit`: user-triggered `reclaimNow()` bypasses grace and `worktreeRetention: 0`. */
+  reclaim?: (project: GuardProject, ids: readonly string[], opts: { diskShort: boolean; explicit?: boolean }) => Promise<string[]>;
   /** Prune safe orphaned worktrees in `project`. Defaults to `pruneOrphans`. */
-  pruneOrphans?: (project: GuardProject, opts: { diskShort: boolean }) => Promise<string[]>;
+  pruneOrphans?: (project: GuardProject, opts: { diskShort: boolean; explicit?: boolean }) => Promise<string[]>;
   /** Slim regenerable build output / `node_modules` in a kept settled worktree when still short. */
   slimWorktree?: (worktreePath: string, opts: { slimNodeModules: boolean }) => Promise<string[]>;
   /** Prune stale/test-fixture clones in `~/.cache/cez/agent-exec`. Defaults to `pruneAgentExecClones`
@@ -190,24 +195,38 @@ function defaultReclaimed(worktreesDir: string, worktreePath: string, bytes: num
   else forgetDirSize(worktreesDir);
 }
 
-function defaultReclaim(project: GuardProject, ids: readonly string[], opts: { diskShort: boolean }): Promise<string[]> {
+function defaultReclaim(project: GuardProject, ids: readonly string[], opts: { diskShort: boolean; explicit?: boolean }): Promise<string[]> {
   // A short disk skips the grace period; the size cap alone keeps it. Content and in-use checks always hold.
   return reclaimSelectedWorktrees(project.root, project.store, ids, {
     isLive: project.isLive,
     ...(opts.diskShort ? { graceMs: 0 } : {}),
+    ...(opts.explicit ? { explicit: true } : {}),
+    ...(project.aborted ? { aborted: project.aborted } : {}),
     activity: storeActivity(project.store),
     ...(project.lifecycle ? { lifecycle: project.lifecycle } : {}),
   });
 }
 
-function defaultPruneOrphans(project: GuardProject, opts: { diskShort: boolean }): Promise<string[]> {
+function defaultPruneOrphans(project: GuardProject, opts: { diskShort: boolean; explicit?: boolean }): Promise<string[]> {
+  if (project.aborted?.()) return Promise.resolve([]);
   const known = new Set(project.store.listRuns().map((r) => r.id));
   return pruneOrphans(
     project.root,
     known,
-    project.lifecycle?.allowOrphanPrune ? (id) => project.lifecycle!.allowOrphanPrune!(id) : undefined,
-    { ...(opts.diskShort ? { graceMs: 0 } : {}) },
+    async (id) => {
+      if (project.aborted?.()) return false;
+      return project.lifecycle?.allowOrphanPrune ? project.lifecycle.allowOrphanPrune(id) : true;
+    },
+    {
+      ...(opts.diskShort || opts.explicit ? { graceMs: 0 } : {}),
+      ...(opts.explicit ? { autoReclaim: true } : {}),
+    },
   );
+}
+
+async function autoReclaimAllowed(repoRoot: string): Promise<boolean> {
+  const keep = await resolveWorktreeRetention(repoRoot).catch(() => DEFAULT_WORKTREE_RETENTION);
+  return Number.isFinite(keep) && keep > 0;
 }
 
 function defaultSlimWorktree(worktreePath: string, opts: { slimNodeModules: boolean }): Promise<string[]> {
@@ -301,11 +320,12 @@ export async function runDiskGuard(deps: DiskGuardDeps, opts: { force?: boolean 
         const picked = next;
         remaining = remaining.filter((candidate) => candidate !== picked);
         const project = opened.get(picked.projectId)!;
+        if (project.aborted?.()) continue;
         const path = project.store.listRuns().find((run) => run.id === picked.runId)?.worktreePath;
         // A tree newer than the folder's last scan is measured alone (one awaited `du`) before it goes.
         const bytes = path ? treeSize(path) ?? await size(path).catch(() => undefined) : undefined;
         const diskShort = force || (picked.volume !== undefined && guardTriggers(state(), thresholds).shortVolumes.has(picked.volume));
-        const done = await reclaim(project, [picked.runId], { diskShort }).catch(() => [] as string[]);
+        const done = await reclaim(project, [picked.runId], { diskShort, ...(force ? { explicit: true } : {}) }).catch(() => [] as string[]);
         if (!done.includes(picked.runId)) continue;
         reclaimed.push({ projectId: picked.projectId, runId: picked.runId });
         const dir = dirOfProject.get(picked.projectId)!;
@@ -326,11 +346,12 @@ export async function runDiskGuard(deps: DiskGuardDeps, opts: { force?: boolean 
       // 3. Prune safe orphans in projects on short volumes (or all projects when overTotal/force).
       if (force || triggered()) {
         for (const [projectId, project] of opened) {
+          if (project.aborted?.()) continue;
           const { shortVolumes, overTotal } = guardTriggers(state(), thresholds);
           const vol = volumeOfProject.get(projectId);
           const diskShort = force || (vol !== undefined && shortVolumes.has(vol));
           if (!force && !overTotal && !diskShort) continue;
-          const pruned = await pruneOrphansFn(project, { diskShort }).catch(() => [] as string[]);
+          const pruned = await pruneOrphansFn(project, { diskShort, ...(force ? { explicit: true } : {}) }).catch(() => [] as string[]);
           if (pruned.length === 0) continue;
           const dir = dirOfProject.get(projectId)!;
           for (const runId of pruned) {
@@ -353,6 +374,9 @@ export async function runDiskGuard(deps: DiskGuardDeps, opts: { force?: boolean 
       // 4. If still short (or forced), slim regenerable output & node_modules in kept settled trees.
       if (force || triggered()) {
         for (const [projectId, project] of opened) {
+          if (project.aborted?.()) continue;
+          // Automatic passes honour `worktreeRetention: 0` (never-reclaim), matching sweepWorktreeBacklog.
+          if (!force && !await autoReclaimAllowed(project.root)) continue;
           const { shortVolumes, overTotal } = guardTriggers(state(), thresholds);
           const vol = volumeOfProject.get(projectId);
           const diskShort = force || (vol !== undefined && shortVolumes.has(vol));
@@ -362,6 +386,7 @@ export async function runDiskGuard(deps: DiskGuardDeps, opts: { force?: boolean 
           const inUse = await worktreesInUse(settled).catch(() => new Map<string, string>());
           const dir = dirOfProject.get(projectId)!;
           for (const run of settled) {
+            if (project.aborted?.()) break;
             if (inUse.has(run.id) || !run.worktreePath) continue;
             const beforeSpace = probe(dir)?.freeBytes;
             const removed = await slimFn(run.worktreePath, { slimNodeModules: diskShort }).catch(() => [] as string[]);
@@ -384,7 +409,7 @@ export async function runDiskGuard(deps: DiskGuardDeps, opts: { force?: boolean 
       }
     } finally {
       for (const project of opened.values()) {
-        try { project.close?.(); } catch { /* best effort */ }
+        try { await project.close?.(); } catch { /* best effort */ }
       }
     }
   }
@@ -535,11 +560,14 @@ export class DiskGuard {
     for (const root of roots) {
       const space = probe(join(root.root, WORKTREES_DIR));
       if (!space || space.freeBytes < diskFloorBytes(space.totalBytes) + RETRY_HEADROOM_BYTES) continue;
-      const project = await this.deps.open(root.id).catch(() => undefined);
+      // Only already-open projects can retry refused runs; never open closed RunStores on healthy passes.
+      const project = await this.deps.open(root.id, { openOnly: true }).catch(() => undefined);
       try {
         retried += (await project?.retryLowDiskRefused?.()) ?? 0;
       } catch {
         // One project's retry never stops the others.
+      } finally {
+        try { await project?.close?.(); } catch { /* best effort */ }
       }
     }
     if (retried > 0) this.log(`disk guard retried ${retried} task(s) stopped for low disk`);

@@ -2,7 +2,7 @@ import { chmodSync, copyFileSync, statSync, existsSync, mkdirSync, mkdtempSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { DISCLAIM_EXEC_FLAG, disclaimedCommand, pruneAgentExecClones } from './disclaim-spawn.ts';
+import { DISCLAIM_EXEC_FLAG, disclaimActive, disclaimedCommand, pruneAgentExecClones } from './disclaim-spawn.ts';
 import { PROVIDER_DISCLAIM_EXEC_FLAG } from './process-launch.ts';
 
 const dir = mkdtempSync(join(tmpdir(), 'cez-disclaim-'));
@@ -176,5 +176,53 @@ describe('disclaimedCommand', () => {
     expect(res.removed.sort()).toEqual(['claude-0123456789abcdef', 'fake-kimi-abc123.mjs', 'old-agent']);
     expect(res.freedBytes).toBeGreaterThan(0);
     expect(existsSync(join(pruneDir, 'claude'))).toBe(true);
+  });
+
+  it('touches slotDir mtime on cache hit so actively used clones are not evicted as stale', async () => {
+    const touchDir = mkdtempSync(join(dir, 'touch-'));
+    const bin = join(touchDir, 'bin');
+    mkdirSync(bin);
+    const v1 = join(touchDir, '2.1.295');
+    writeFileSync(v1, machO(7));
+    chmodSync(v1, 0o755);
+    symlinkSync(v1, join(bin, 'claude'));
+    const slotDir = join(touchDir, 'clones', 'claude');
+    const opts = { ...darwin, cloneDir: join(touchDir, 'clones'), clone };
+
+    // First call creates the clone; age slotDir back 30 days
+    disclaimedCommand('claude', ['-p'], { PATH: bin }, opts);
+    const oldTime = new Date(Date.now() - 30 * 86_400_000);
+    utimesSync(slotDir, oldTime, oldTime);
+    expect(Date.now() - statSync(slotDir).mtimeMs).toBeGreaterThan(20 * 86_400_000);
+
+    // Second call hits cache and touches slotDir mtime
+    disclaimedCommand('claude', ['-p'], { PATH: bin }, opts);
+    expect(Date.now() - statSync(slotDir).mtimeMs).toBeLessThan(60_000);
+
+    // Prune now keeps the active slot
+    const res = await pruneAgentExecClones({ cloneDir: join(touchDir, 'clones') });
+    expect(res.removed).toEqual([]);
+    expect(existsSync(slotDir)).toBe(true);
+  });
+
+  it('guards implicit VITEST runs and skips cloning binaries inside tmpdir() when cloneDir is default', async () => {
+    // Under Vitest with no explicit hostEnv, disclaimActive() returns false even on darwin
+    expect(disclaimActive({ platform: 'darwin' })).toBe(false);
+    // Under Vitest with no explicit cloneDir, pruneAgentExecClones() is a safe no-op
+    expect(await pruneAgentExecClones()).toEqual({ removed: [], freedBytes: 0 });
+    // With default cloneDir (omitted), a version-named Mach-O inside tmpdir() is NOT cloned
+    const tmpBin = mkdtempSync(join(dir, 'tmp-bin-'));
+    const real = join(tmpBin, '9.9.9');
+    writeFileSync(real, machO(3));
+    chmodSync(real, 0o755);
+    symlinkSync(real, join(tmpBin, 'claude'));
+    const cloneSpy = () => { throw new Error('must not clone tmpdir binary'); };
+    const [file, argv] = disclaimedCommand('claude', [], { PATH: tmpBin }, {
+      platform: 'darwin',
+      hostEnv: { CEZ_DISCLAIM_EXEC: trampoline },
+      clone: cloneSpy,
+    });
+    expect(file).toBe(trampoline);
+    expect(argv[1]).toBe(join(tmpBin, 'claude'));
   });
 });

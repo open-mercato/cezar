@@ -170,6 +170,24 @@ describe('worktreeRemovalVerdict', () => {
     const edited = await verdict(wt.path, wt.branch);
     expect(edited.reasons).toEqual(['ignored-user-files']);
     expect(edited.details[0]).toContain('packages/app/README.md');
+    writeFileSync(join(wt.path, 'packages/app/README.md'), '# Repo\n');
+
+    // An unlisted ignored file inside `.agents/skills/` is still treated as user work
+    writeFileSync(join(wt.path, '.gitignore'), 'dist/\nnode_modules/\n.env\n.DS_Store\nnotes/\n.ai/cezar/\n.husky/_/\n.yarn/install-state.gz\n.jestcache/\n.fallow/\npackages/app/README.md\n.agents/skills/personal.md\n');
+    await exec('git', ['add', '.gitignore'], { cwd: wt.path });
+    await exec('git', [...GIT_ID, 'commit', '-q', '-m', 'ignore-personal'], { cwd: wt.path });
+    await exec('git', ['merge', '-q', '--ff-only', wt.branch], { cwd: repo });
+    writeFileSync(join(wt.path, '.agents/skills/personal.md'), 'my notes\n');
+    const unlisted = await verdict(wt.path, wt.branch);
+    expect(unlisted.reasons).toEqual(['ignored-user-files']);
+    expect(unlisted.details[0]).toContain('.agents/skills/personal.md');
+    rmSync(join(wt.path, '.agents/skills/personal.md'));
+
+    // A `.agents/skills/.gitignore` WITHOUT `TASK_SKILL_IGNORE_MARK` is treated as user work
+    writeFileSync(join(wt.path, '.agents/skills/.gitignore'), '/.gitignore\n/demo-skill\n');
+    const unmarked = await verdict(wt.path, wt.branch);
+    expect(unmarked.reasons).toEqual(['ignored-user-files']);
+    expect(unmarked.details[0]).toContain('.agents/skills/.gitignore');
   });
 
   it('a content-only check ignores commits (archive deletion keeps the branch) but not user files', async () => {

@@ -36,6 +36,7 @@ import {
   renameSync,
   rmSync,
   statSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs';
 import { rm } from 'node:fs/promises';
@@ -142,7 +143,16 @@ function namedAfterAgent(resolved: string, name: string, cloneDir: string, copy:
     const slotDir = join(cloneDir, name);
     const target = join(slotDir, name);
     const marker = join(slotDir, '.source');
-    if (isExecutable(target) && readMarker(marker) === key) return target;
+    if (isExecutable(target) && readMarker(marker) === key) {
+      // Touch slotDir mtime on hit so actively used clones are not evicted by pruneAgentExecClones.
+      try {
+        const now = new Date();
+        utimesSync(slotDir, now, now);
+      } catch {
+        // best effort
+      }
+      return target;
+    }
     mkdirSync(slotDir, { recursive: true });
     const tmp = `${target}.${process.pid}.tmp`;
     try {
