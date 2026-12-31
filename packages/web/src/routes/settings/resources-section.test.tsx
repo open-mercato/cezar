@@ -23,7 +23,10 @@ import { ThemeProvider } from '@/components/theme-provider'
 
 let requests: Array<{ method: string; url: string; body?: unknown }> = []
 
-function serve(resources: Partial<WorkspaceConfigResponse['resources']> = {}) {
+function serve(
+  resources: Partial<WorkspaceConfigResponse['resources']> = {},
+  diskGuardOverride?: Record<string, unknown>,
+) {
   requests = []
   const state: WorkspaceConfigResponse = {
     branding: { name: 'cezar', logoUrl: null },
@@ -80,20 +83,28 @@ function serve(resources: Partial<WorkspaceConfigResponse['resources']> = {}) {
           freeBytes: 40 * 1024 ** 3,
           totalBytes: 500 * 1024 ** 3,
           worktreesBytes: 12 * 1024 ** 3,
+          ...diskGuardOverride,
         })
       }
       if (url === '/api/v1/workspace/disk-guard/reclaim' && method === 'POST') {
         return json({
-          reclaimed: 3,
-          orphans: 2,
-          slimmed: 1,
-          agentExecPruned: 4,
-          freedBytes: 5 * 1024 ** 3,
+          started: true,
           status: {
             thresholds: state.resources.diskGuard,
-            freeBytes: 45 * 1024 ** 3,
+            freeBytes: 40 * 1024 ** 3,
             totalBytes: 500 * 1024 ** 3,
-            worktreesBytes: 7 * 1024 ** 3,
+            worktreesBytes: 12 * 1024 ** 3,
+            reclaim: {
+              state: 'running',
+              startedAt: new Date().toISOString(),
+              currentProject: 'sample-app',
+              step: 'worktrees',
+              reclaimed: 3,
+              orphans: 0,
+              slimmed: 0,
+              agentExecPruned: 0,
+              freedBytes: 2 * 1024 ** 3,
+            },
           },
         })
       }
@@ -580,7 +591,7 @@ describe('Settings → Resources → Worktrees (spec 2026-11-19-worktree-disk-us
     expect(puts()).toHaveLength(0)
   })
 
-  it('shows workspace disk usage and triggers one-click reclaim', async () => {
+  it('shows workspace disk usage, starts reclaim with live progress, and disables button while running', async () => {
     serve()
     renderResources()
     const btn = await screen.findByRole('button', { name: 'Reclaim now' })
@@ -589,6 +600,64 @@ describe('Settings → Resources → Worktrees (spec 2026-11-19-worktree-disk-us
     await waitFor(() =>
       expect(requests.some((r) => r.method === 'POST' && r.url === '/api/v1/workspace/disk-guard/reclaim')).toBe(true),
     )
-    await waitFor(() => expect(screen.getByText(/Reclaimed 3 worktrees, 2 orphans, slimmed 1, 4 cached clones/)).toBeTruthy())
+    const busyBtn = await screen.findByRole('button', { name: 'Reclaiming…' })
+    expect((busyBtn as HTMLButtonElement).disabled).toBe(true)
+    expect(screen.getByText(/Reclaiming worktrees in sample-app · 3 worktrees · 2\.0 GB freed so far/)).toBeTruthy()
+  })
+
+  it('rehydrates running reclaim state from the server on mount after returning to Settings', async () => {
+    serve({}, {
+      reclaim: {
+        state: 'running',
+        startedAt: new Date(Date.now() - 30_000).toISOString(),
+        currentProject: 'sample-api',
+        step: 'orphans',
+        reclaimed: 10,
+        orphans: 2,
+        freedBytes: 15 * 1024 ** 3,
+      },
+    })
+    renderResources()
+    const busyBtn = await screen.findByRole('button', { name: 'Reclaiming…' })
+    expect((busyBtn as HTMLButtonElement).disabled).toBe(true)
+    expect(screen.getByText(/Pruning orphans in sample-api · 12 worktrees · 15\.0 GB freed so far/)).toBeTruthy()
+  })
+
+  it('shows finished reclaim summary and plain error state from server', async () => {
+    serve({}, {
+      freeBytes: 180 * 1024 ** 3,
+      worktreesBytes: 4 * 1024 ** 3,
+      reclaim: {
+        state: 'idle',
+        lastResult: {
+          at: new Date(Date.now() - 2 * 60_000).toISOString(),
+          reclaimed: 38,
+          orphans: 4,
+          slimmed: 0,
+          agentExecPruned: 0,
+          freedBytes: 48 * 1024 ** 3,
+        },
+      },
+    })
+    renderResources()
+    await waitFor(() => expect(screen.getByText(/Freed 48\.0 GB from 42 worktrees, 2 min ago/)).toBeTruthy())
+    expect(screen.getByText(/180\.0 GB free/)).toBeTruthy()
+
+    cleanup()
+    serve({}, {
+      reclaim: {
+        state: 'idle',
+        lastResult: {
+          at: new Date().toISOString(),
+          reclaimed: 0,
+          orphans: 0,
+          slimmed: 0,
+          agentExecPruned: 0,
+          error: 'disk probe failed',
+        },
+      },
+    })
+    renderResources()
+    await waitFor(() => expect(screen.getByText(/Reclaim failed: disk probe failed/)).toBeTruthy())
   })
 })

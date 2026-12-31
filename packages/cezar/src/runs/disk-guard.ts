@@ -165,6 +165,41 @@ export interface DiskGuardDeps {
   now?: () => number;
 }
 
+export type DiskGuardReclaimStep = 'scanning' | 'agent-exec' | 'worktrees' | 'orphans' | 'slimming';
+
+export interface DiskGuardReclaimLastResult {
+  at: string;
+  reclaimed: number;
+  orphans: number;
+  slimmed: number;
+  agentExecPruned: number;
+  freedBytes?: number;
+  error?: string;
+}
+
+export interface DiskGuardReclaimState {
+  state: 'idle' | 'running';
+  startedAt?: string;
+  currentProject?: string;
+  step?: DiskGuardReclaimStep;
+  reclaimed?: number;
+  orphans?: number;
+  slimmed?: number;
+  agentExecPruned?: number;
+  freedBytes?: number;
+  lastResult?: DiskGuardReclaimLastResult;
+}
+
+export interface DiskGuardProgress {
+  step: DiskGuardReclaimStep;
+  currentProject?: string;
+  reclaimed: number;
+  orphans: number;
+  slimmed: number;
+  agentExecPruned: number;
+  freedBytes?: number;
+}
+
 export interface DiskGuardStatus {
   thresholds?: DiskGuardThresholds;
   checkedAt?: string;
@@ -175,6 +210,8 @@ export interface DiskGuardStatus {
   lastAction?: { at: string; reclaimed: number; freedBytes?: number };
   /** Set while a threshold is still crossed after reclaiming everything it could. */
   warning?: string;
+  /** Live state and last result of a user-triggered workspace-wide reclaim. */
+  reclaim?: DiskGuardReclaimState;
 }
 
 export interface DiskGuardPass {
@@ -240,8 +277,12 @@ function defaultSlimWorktree(worktreePath: string, opts: { slimNodeModules: bool
  * (`reclaimSelectedWorktrees` re-checks each right before removal). Re-probes the volume and
  * subtracts the tree's cached size after every reclaim, and stops as soon as nothing is over.
  */
-export async function runDiskGuard(deps: DiskGuardDeps, opts: { force?: boolean } = {}): Promise<DiskGuardPass> {
+export async function runDiskGuard(
+  deps: DiskGuardDeps,
+  opts: { force?: boolean; onProgress?: (progress: DiskGuardProgress) => void } = {},
+): Promise<DiskGuardPass> {
   const force = opts.force === true;
+  const onProgress = opts.onProgress;
   const probe = deps.probe ?? probeDiskSpace;
   const volumeKey = deps.volume ?? volumeOf;
   const size = deps.size ?? defaultSize;
@@ -277,6 +318,17 @@ export async function runDiskGuard(deps: DiskGuardDeps, opts: { force?: boolean 
   const slimmed: DiskGuardPass['slimmed'] = [];
   let agentExecPruned = 0;
   let freedBytes: number | undefined;
+  const report = (step: DiskGuardReclaimStep, currentProject?: string) => {
+    onProgress?.({
+      step,
+      ...(currentProject !== undefined ? { currentProject } : {}),
+      reclaimed: reclaimed.length,
+      orphans: orphans.length,
+      slimmed: slimmed.length,
+      agentExecPruned,
+      ...(freedBytes !== undefined ? { freedBytes } : {}),
+    });
+  };
 
   const triggered = () => {
     const { shortVolumes, overTotal } = guardTriggers(state(), thresholds);
@@ -290,14 +342,18 @@ export async function runDiskGuard(deps: DiskGuardDeps, opts: { force?: boolean 
     try {
       // 1. Prune stale/test-fixture agent-exec clones when disk is short or user forced reclaim.
       if (pruneAgentExecFn && (force || guardTriggers(state(), thresholds).shortVolumes.size > 0)) {
+        report('agent-exec');
         const res = await pruneAgentExecFn().catch(() => ({ removed: [] as string[], freedBytes: 0 }));
         agentExecPruned = res.removed.length;
         if (res.freedBytes > 0) freedBytes = (freedBytes ?? 0) + res.freedBytes;
+        report('agent-exec');
       }
 
       // Only now pay for opening projects: the common pass ends above with a statfs and cached sizes.
+      report('scanning');
       const candidates: GuardCandidate[] = [];
       for (const root of roots) {
+        report('scanning', root.id);
         const project = await deps.open(root.id).catch(() => undefined);
         if (!project) continue;
         opened.set(root.id, project);
@@ -321,6 +377,7 @@ export async function runDiskGuard(deps: DiskGuardDeps, opts: { force?: boolean 
         remaining = remaining.filter((candidate) => candidate !== picked);
         const project = opened.get(picked.projectId)!;
         if (project.aborted?.()) continue;
+        report('worktrees', picked.projectId);
         const path = project.store.listRuns().find((run) => run.id === picked.runId)?.worktreePath;
         // A tree newer than the folder's last scan is measured alone (one awaited `du`) before it goes.
         const bytes = path ? treeSize(path) ?? await size(path).catch(() => undefined) : undefined;
@@ -341,6 +398,7 @@ export async function runDiskGuard(deps: DiskGuardDeps, opts: { force?: boolean 
         const space = probe(dir);
         const key = volumeOfProject.get(picked.projectId)!;
         if (space) volumes.set(key, { key, ...space });
+        report('worktrees', picked.projectId);
       }
 
       // 3. Prune safe orphans in projects on short volumes (or all projects when overTotal/force).
@@ -351,6 +409,7 @@ export async function runDiskGuard(deps: DiskGuardDeps, opts: { force?: boolean 
           const vol = volumeOfProject.get(projectId);
           const diskShort = force || (vol !== undefined && shortVolumes.has(vol));
           if (!force && !overTotal && !diskShort) continue;
+          report('orphans', projectId);
           const pruned = await pruneOrphansFn(project, { diskShort, ...(force ? { explicit: true } : {}) }).catch(() => [] as string[]);
           if (pruned.length === 0) continue;
           const dir = dirOfProject.get(projectId)!;
@@ -368,6 +427,7 @@ export async function runDiskGuard(deps: DiskGuardDeps, opts: { force?: boolean 
           }
           const space = probe(dir);
           if (space && vol) volumes.set(vol, { key: vol, ...space });
+          report('orphans', projectId);
         }
       }
 
@@ -383,6 +443,7 @@ export async function runDiskGuard(deps: DiskGuardDeps, opts: { force?: boolean 
           if (!force && !overTotal && !diskShort) continue;
           const settled = project.store.listRuns().filter((r) => isIdleReclaimable(r) && !project.isLive(r.id) && r.worktreePath && existsSync(r.worktreePath));
           if (settled.length === 0) continue;
+          report('slimming', projectId);
           const inUse = await worktreesInUse(settled).catch(() => new Map<string, string>());
           const dir = dirOfProject.get(projectId)!;
           for (const run of settled) {
@@ -402,6 +463,7 @@ export async function runDiskGuard(deps: DiskGuardDeps, opts: { force?: boolean 
                 freedBytes = (freedBytes ?? 0) + (afterSpace.freeBytes - beforeSpace);
               }
             }
+            report('slimming', projectId);
             if (!force && !triggered()) break;
           }
           if (!force && !triggered()) break;
@@ -440,6 +502,9 @@ export class DiskGuard {
   private running: Promise<DiskGuardPass> | undefined;
   /** The pass in flight is an on-demand `reclaimFor`, not the periodic tick. */
   private runningOnDemand = false;
+  /** Active user-triggered reclaim promise (`startReclaim` / `reclaimNow`). */
+  private manualReclaim: Promise<DiskGuardPass> | undefined;
+  private reclaimState: DiskGuardReclaimState = { state: 'idle' };
   private last: DiskGuardStatus = {};
   private stopped = false;
 
@@ -447,6 +512,7 @@ export class DiskGuard {
     private readonly deps: DiskGuardDeps,
     private readonly intervalMs = DISK_GUARD_INTERVAL_MS,
     private readonly log: (message: string) => void = () => {},
+    private readonly onChange?: (status: DiskGuardStatus) => void,
   ) {}
 
   start(): void {
@@ -463,7 +529,8 @@ export class DiskGuard {
   }
 
   status(): DiskGuardStatus {
-    return this.last;
+    const hasReclaim = this.reclaimState.state === 'running' || this.reclaimState.lastResult !== undefined;
+    return hasReclaim ? { ...this.last, reclaim: this.reclaimState } : this.last;
   }
 
   runOnce(): Promise<DiskGuardPass> {
@@ -473,12 +540,89 @@ export class DiskGuard {
     return this.track(this.deps);
   }
 
-  /** User-triggered workspace-wide reclaim (`POST /api/v1/workspace/disk-guard/reclaim`): reclaims
-   *  every safe idle worktree, orphan, kept-tree build/deps output and stale agent-exec clone across
-   *  all registered projects. */
+  /**
+   * Start a user-triggered workspace-wide reclaim (`POST /api/v1/workspace/disk-guard/reclaim`)
+   * without blocking the HTTP response. If one is already running, returns `{ started: false }`
+   * with the live running state instead of starting another pass.
+   */
+  startReclaim(): { started: boolean; promise: Promise<DiskGuardPass>; status: DiskGuardStatus } {
+    if (this.manualReclaim && this.reclaimState.state === 'running') {
+      return { started: false, promise: this.manualReclaim, status: this.status() };
+    }
+    const now = this.deps.now ?? Date.now;
+    const startedAt = new Date(now()).toISOString();
+    const prevLastResult = this.reclaimState.lastResult;
+    this.reclaimState = {
+      state: 'running',
+      startedAt,
+      step: 'scanning',
+      reclaimed: 0,
+      orphans: 0,
+      slimmed: 0,
+      agentExecPruned: 0,
+      ...(prevLastResult ? { lastResult: prevLastResult } : {}),
+    };
+    this.onChange?.(this.status());
+
+    let run: Promise<DiskGuardPass> | undefined;
+    run = (async (): Promise<DiskGuardPass> => {
+      try {
+        while (this.running) await this.running;
+        const pass = await this.track(this.deps, false, true, (progress) => {
+          this.reclaimState = {
+            state: 'running',
+            startedAt,
+            step: progress.step,
+            ...(progress.currentProject !== undefined ? { currentProject: progress.currentProject } : {}),
+            reclaimed: progress.reclaimed,
+            orphans: progress.orphans,
+            slimmed: progress.slimmed,
+            agentExecPruned: progress.agentExecPruned,
+            ...(progress.freedBytes !== undefined ? { freedBytes: progress.freedBytes } : {}),
+            ...(prevLastResult ? { lastResult: prevLastResult } : {}),
+          };
+          this.onChange?.(this.status());
+        });
+        this.reclaimState = {
+          state: 'idle',
+          lastResult: {
+            at: new Date(now()).toISOString(),
+            reclaimed: pass.reclaimed.length,
+            orphans: pass.orphans.length,
+            slimmed: pass.slimmed.length,
+            agentExecPruned: pass.agentExecPruned,
+            ...(pass.freedBytes !== undefined ? { freedBytes: pass.freedBytes } : {}),
+          },
+        };
+        this.onChange?.(this.status());
+        return pass;
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        this.reclaimState = {
+          state: 'idle',
+          lastResult: {
+            at: new Date(now()).toISOString(),
+            reclaimed: this.reclaimState.reclaimed ?? 0,
+            orphans: this.reclaimState.orphans ?? 0,
+            slimmed: this.reclaimState.slimmed ?? 0,
+            agentExecPruned: this.reclaimState.agentExecPruned ?? 0,
+            ...(this.reclaimState.freedBytes !== undefined ? { freedBytes: this.reclaimState.freedBytes } : {}),
+            error: message,
+          },
+        };
+        this.onChange?.(this.status());
+        return { reclaimed: [], orphans: [], slimmed: [], agentExecPruned: 0, status: this.status() };
+      } finally {
+        if (this.manualReclaim === run) this.manualReclaim = undefined;
+      }
+    })();
+    this.manualReclaim = run;
+    return { started: true, promise: run, status: this.status() };
+  }
+
+  /** User-triggered workspace-wide reclaim, awaited until completion. */
   async reclaimNow(): Promise<DiskGuardPass> {
-    while (this.running) await this.running;
-    return this.track(this.deps, false, true);
+    return this.startReclaim().promise;
   }
 
   /** Settings → Behaviour's automatic-reclaim switch as of now (on when the deps cannot say). */
@@ -511,13 +655,18 @@ export class DiskGuard {
     return { removed: pass.reclaimed.length, freedBytes };
   }
 
-  private track(deps: DiskGuardDeps, onDemand = false, force = false): Promise<DiskGuardPass> {
+  private track(
+    deps: DiskGuardDeps,
+    onDemand = false,
+    force = false,
+    onProgress?: (progress: DiskGuardProgress) => void,
+  ): Promise<DiskGuardPass> {
     // Assigned before the pass's first await, so its `finally` always sees it.
     let running: Promise<DiskGuardPass> | undefined = undefined;
     this.runningOnDemand = onDemand;
     running = (async () => {
       try {
-        const pass = await runDiskGuard(deps, { force });
+        const pass = await runDiskGuard(deps, { force, onProgress });
         const lastAction = pass.status.lastAction ?? this.last.lastAction;
         // An on-demand pass ran with its own target: keep the periodic pass's thresholds and warning.
         this.last = onDemand
@@ -536,8 +685,10 @@ export class DiskGuard {
           this.log(`disk guard pruned ${pass.agentExecPruned} stale agent-exec clone(s)`);
         }
         if (!onDemand) await this.retryRefused();
+        if (!onProgress) this.onChange?.(this.status());
         return pass;
-      } catch {
+      } catch (err) {
+        if (force) throw err;
         return { reclaimed: [], orphans: [], slimmed: [], agentExecPruned: 0, status: this.last };
       } finally {
         if (this.running === running) this.running = undefined;

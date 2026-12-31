@@ -136,6 +136,34 @@ export const diskInfoSchema = z.object({
 });
 export type DiskInfo = z.infer<typeof diskInfoSchema>;
 
+export const diskGuardReclaimStepSchema = z.enum(['scanning', 'agent-exec', 'worktrees', 'orphans', 'slimming']);
+export type DiskGuardReclaimStep = z.infer<typeof diskGuardReclaimStepSchema>;
+
+export const diskGuardReclaimLastResultSchema = z.object({
+  at: z.string(),
+  reclaimed: z.number().int().nonnegative(),
+  orphans: z.number().int().nonnegative(),
+  slimmed: z.number().int().nonnegative(),
+  agentExecPruned: z.number().int().nonnegative(),
+  freedBytes: z.number().optional(),
+  error: z.string().optional(),
+});
+export type DiskGuardReclaimLastResult = z.infer<typeof diskGuardReclaimLastResultSchema>;
+
+export const diskGuardReclaimStateSchema = z.object({
+  state: z.enum(['idle', 'running']),
+  startedAt: z.string().optional(),
+  currentProject: z.string().optional(),
+  step: diskGuardReclaimStepSchema.optional(),
+  reclaimed: z.number().int().nonnegative().optional(),
+  orphans: z.number().int().nonnegative().optional(),
+  slimmed: z.number().int().nonnegative().optional(),
+  agentExecPruned: z.number().int().nonnegative().optional(),
+  freedBytes: z.number().optional(),
+  lastResult: diskGuardReclaimLastResultSchema.optional(),
+});
+export type DiskGuardReclaimState = z.infer<typeof diskGuardReclaimStateSchema>;
+
 /** `GET /api/v1/workspace/disk-guard` — the guard's thresholds and its last pass. Every field but
  *  `thresholds` is absent until the first pass has answered (or where `statfs` cannot). */
 export const diskGuardStatusSchema = z.object({
@@ -149,16 +177,14 @@ export const diskGuardStatusSchema = z.object({
   /** The last pass that reclaimed anything. */
   lastAction: z.object({ at: z.string(), reclaimed: z.number().int().nonnegative(), freedBytes: z.number().optional() }).optional(),
   warning: z.string().optional(),
+  /** Live state and last result of a user-triggered workspace-wide reclaim. */
+  reclaim: diskGuardReclaimStateSchema.optional(),
 });
 export type DiskGuardStatusResponse = z.infer<typeof diskGuardStatusSchema>;
 
-/** `POST /api/v1/workspace/disk-guard/reclaim` — one-click workspace-wide reclaim result. */
+/** `POST /api/v1/workspace/disk-guard/reclaim` — starts (or reports already-running) workspace-wide reclaim. */
 export const diskGuardReclaimResponseSchema = z.object({
-  reclaimed: z.number().int().nonnegative(),
-  orphans: z.number().int().nonnegative(),
-  slimmed: z.number().int().nonnegative(),
-  agentExecPruned: z.number().int().nonnegative(),
-  freedBytes: z.number().optional(),
+  started: z.boolean(),
   status: diskGuardStatusSchema,
 });
 export type DiskGuardReclaimResponse = z.infer<typeof diskGuardReclaimResponseSchema>;

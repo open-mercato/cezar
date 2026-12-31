@@ -563,4 +563,63 @@ describe('runDiskGuard through the real removal verdict', () => {
       rmSync(repo, { recursive: true, force: true, maxRetries: 5 });
     }
   });
+
+  it('startReclaim exposes live progress, guards against concurrent starts, and records lastResult or error', async () => {
+    let releaseReclaim!: () => void;
+    const reclaimBlocked = new Promise<void>((resolve) => { releaseReclaim = resolve; });
+    const w = world({
+      runs: [run('a', 'done', '2026-11-10T00:00:00Z')],
+      sizes: { a: 2 * GIB },
+      freeBytes: 50 * GIB,
+    });
+    const reclaimCalls: string[] = [];
+    const seenStates: string[] = [];
+    const guard = new DiskGuard(
+      {
+        ...w.deps,
+        reclaim: async (project, ids, opts) => {
+          reclaimCalls.push(...ids);
+          await reclaimBlocked;
+          return w.deps.reclaim!(project, ids, opts);
+        },
+      },
+      60_000,
+      () => {},
+      (st) => { if (st.reclaim) seenStates.push(`${st.reclaim.state}:${st.reclaim.step ?? ''}`); },
+    );
+
+    const first = guard.startReclaim();
+    expect(first.started).toBe(true);
+    expect(first.status.reclaim?.state).toBe('running');
+    expect(first.status.reclaim?.startedAt).toBeDefined();
+
+    // Concurrent start while running must NOT launch another pass
+    const second = guard.startReclaim();
+    expect(second.started).toBe(false);
+    expect(second.status.reclaim?.state).toBe('running');
+
+    releaseReclaim();
+    await first.promise;
+
+    expect(reclaimCalls).toEqual(['a']);
+    expect(guard.status().reclaim?.state).toBe('idle');
+    expect(guard.status().reclaim?.lastResult).toEqual(expect.objectContaining({
+      reclaimed: 1,
+      orphans: 0,
+      slimmed: 0,
+      agentExecPruned: 0,
+      freedBytes: 2 * GIB,
+    }));
+    expect(seenStates.some((s) => s.startsWith('running:'))).toBe(true);
+    expect(seenStates[seenStates.length - 1]).toBe('idle:');
+
+    // Error path: records plain error message in lastResult
+    const failing = new DiskGuard({
+      ...w.deps,
+      thresholds: async () => { throw new Error('disk config unreadable'); },
+    }, 60_000);
+    await failing.reclaimNow();
+    expect(failing.status().reclaim?.state).toBe('idle');
+    expect(failing.status().reclaim?.lastResult?.error).toBe('disk config unreadable');
+  });
 });

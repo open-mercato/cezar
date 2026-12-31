@@ -298,15 +298,26 @@ describe('the workspace settings API (step 2.7)', () => {
     expect(body).toEqual({ thresholds: { minFreePercent: 10, minFreeGb: 5, maxWorktreesGb: 20 } });
   });
 
-  it('POST disk-guard/reclaim runs a workspace-wide reclaim pass and returns the contract shape', async () => {
-    const res = await apiRequest(app, '/api/v1/workspace/disk-guard/reclaim', { method: 'POST' });
-    expect(res.status).toBe(200);
-    const body = diskGuardReclaimResponseSchema.parse(await res.json());
-    expect(body.reclaimed).toBeGreaterThanOrEqual(0);
-    expect(body.orphans).toBeGreaterThanOrEqual(0);
-    expect(body.slimmed).toBeGreaterThanOrEqual(0);
-    expect(body.agentExecPruned).toBeGreaterThanOrEqual(0);
-    expect(body.status.thresholds).toEqual({ minFreePercent: 10, minFreeGb: 5, maxWorktreesGb: 20 });
+  it('POST disk-guard/reclaim starts a workspace-wide reclaim pass and guards concurrent POSTs', async () => {
+    const first = await apiRequest(app, '/api/v1/workspace/disk-guard/reclaim', { method: 'POST' });
+    expect(first.status).toBe(200);
+    const firstBody = diskGuardReclaimResponseSchema.parse(await first.json());
+    expect(firstBody.started).toBe(true);
+    expect(firstBody.status.reclaim?.state).toBe('running');
+    expect(firstBody.status.thresholds).toEqual({ minFreePercent: 10, minFreeGb: 5, maxWorktreesGb: 20 });
+
+    // A second POST immediately while running returns started: false and the running state
+    const second = await apiRequest(app, '/api/v1/workspace/disk-guard/reclaim', { method: 'POST' });
+    expect(second.status).toBe(200);
+    const secondBody = diskGuardReclaimResponseSchema.parse(await second.json());
+    expect(secondBody.started).toBe(false);
+    expect(secondBody.status.reclaim?.state).toBe('running');
+
+    // GET /workspace/disk-guard exposes the reclaim state shape too
+    const statusRes = await apiRequest(app, '/api/v1/workspace/disk-guard');
+    expect(statusRes.status).toBe(200);
+    const statusBody = diskGuardStatusSchema.parse(await statusRes.json());
+    expect(statusBody.reclaim).toBeDefined();
   });
 
   it('PUT resources round-trips, persists to disk, and refreshes the semaphore cache', async () => {
