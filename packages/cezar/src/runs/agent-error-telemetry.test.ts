@@ -98,6 +98,8 @@ describe('scrubAgentErrorMessage', () => {
     expect(scrubAgentErrorMessage('Claude AI usage limit reached|1760450400', 'claude')).toBe('Claude AI usage limit reached|<time>');
     expect(scrubAgentErrorMessage('Usage limit reached. Try again at 2026-08-03T15:30:00Z.', 'codex'))
       .toBe('Usage limit reached. Try again at <time>.');
+    expect(scrubAgentErrorMessage('Usage limit reached. Try again at Dec 28th, 2026 3:45 PM.', 'codex'))
+      .toBe('Usage limit reached. Try again at <time>');
     expect(scrubAgentErrorMessage('rate limit exceeded — try again in 42 minutes', 'codex'))
       .toBe('rate limit exceeded — try again in <n> minutes');
   });

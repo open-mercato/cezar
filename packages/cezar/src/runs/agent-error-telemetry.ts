@@ -36,7 +36,7 @@ const CLOCK =
  *  with the zone it names: one per window and per user, so it split one limit into many groups. */
 const INSTANT_RE = new RegExp(
   `\\b\\d{4}-\\d{2}-\\d{2}(?:[T ]\\d{2}:\\d{2}(?::\\d{2})?(?:\\.\\d+)?(?:Z|[+-]\\d{2}:?\\d{2})?)?` +
-    `|\\b(?:${MONTH}\\s+\\d{1,2}(?:st|nd|rd|th)?,?\\s+(?:at\\s+)?)?(?:${CLOCK})(?:\\s*\\([^()\\n]{1,64}\\))?`,
+    `|\\b(?:${MONTH}\\s+\\d{1,2}(?:st|nd|rd|th)?,?\\s+(?:\\d{4},?\\s+)?(?:at\\s+)?)?(?:${CLOCK})(?:\\s*\\([^()\\n]{1,64}\\))?`,
   'gi',
 );
 const EPOCH_MARKER_RE = /\|\s*\d{9,16}\b/g;

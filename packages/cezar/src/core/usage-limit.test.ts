@@ -127,6 +127,22 @@ describe('parseUsageLimit', () => {
       .toBe('2027-01-02T09:01:00.000Z');
   });
 
+  it("honors the day and year in Codex's weekly reset", () => {
+    const now = new Date(2026, 11, 24, 10, 0).getTime();
+    const codex = (when: string) => parseUsageLimit(`You’ve hit your usage limit. Try again at ${when}.`, now);
+    expect(codex('Dec 28th, 2026 3:45 PM')?.resetAt.getTime()).toBe(new Date(2026, 11, 28, 15, 46).getTime());
+    // 9:00 AM already passed today, so a clock-only reading would resume at once or tomorrow.
+    expect(codex('Dec 30th, 2026 9:00 AM')?.resetAt.getTime()).toBe(new Date(2026, 11, 30, 9, 1).getTime());
+    expect(codex('3:45 PM')?.resetAt.getTime()).toBe(new Date(2026, 11, 24, 15, 46).getTime());
+  });
+
+  it('takes a written year as is instead of guessing one', () => {
+    const lateDecember = Date.parse('2026-12-30T12:00:00.000Z');
+    expect(parseUsageLimit('Usage limit reached. Try again at Jan 2nd, 2027 9:00 AM (UTC).', lateDecember)?.resetAt.toISOString())
+      .toBe('2027-01-02T09:01:00.000Z');
+    expect(parseUsageLimit('Usage limit reached. Try again at Jan 2nd, 2028 9:00 AM (UTC).', lateDecember)).toBeNull();
+  });
+
   it('refuses a named day the calendar does not have rather than guessing a clock', () => {
     expect(parseUsageLimit('weekly limit · resets Feb 31, 9am (UTC)', NOW)).toBeNull();
   });
