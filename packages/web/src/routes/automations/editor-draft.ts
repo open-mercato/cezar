@@ -6,6 +6,7 @@ import {
   type AutomationFilters,
   type AutomationKind,
   type AutomationSchedule,
+  type AutomationTaskTag,
   type AutomationTemplate,
   type CreateAutomationInput,
   type PrepareInput,
@@ -78,6 +79,8 @@ export interface EditorDraft {
   dispatch: boolean
   maxSubtasks: number
   reviewChild: boolean
+  /** `task.tags`: `{id, name}`, resolved at launch by id, then name (spec 2026-11-23-automation-task-tags). */
+  tags: AutomationTaskTag[]
   enabled: boolean
   /** The prepare script (spec 2026-12-15-automation-prepare-scripts); `null` = agent only.
    *  Schedules only; `pins` are the server's and never travel back. */
@@ -167,6 +170,7 @@ export function newDraft(): EditorDraft {
     dispatch: false,
     maxSubtasks: 4,
     reviewChild: true,
+    tags: [],
     enabled: false,
     prepare: null,
   }
@@ -225,6 +229,7 @@ export function fromDefinition(definition: AutomationDefinition): EditorDraft {
     dispatch: task.dispatch !== undefined,
     maxSubtasks: task.dispatch?.maxSubtasks ?? base.maxSubtasks,
     reviewChild: task.dispatch?.reviewChild ?? base.reviewChild,
+    tags: task.tags?.map((tag) => ({ ...tag })) ?? [],
     enabled: definition.enabled,
     prepare: definition.prepare ? withoutPins(definition.prepare) : null,
     ...(task.checkout !== undefined ? { checkout: task.checkout } : {}),
@@ -244,6 +249,7 @@ export type TemplatePick = Pick<AutomationTemplateDraft, 'name' | 'kind' | 'sche
   autonomous?: boolean
   checkout?: 'base' | 'pr-head'
   allowForkHeads?: boolean
+  tags?: AutomationTaskTag[]
 }
 
 export function templatePick(template: AutomationTemplate): TemplatePick {
@@ -266,6 +272,7 @@ export function templatePick(template: AutomationTemplate): TemplatePick {
     ...(template.task.dispatch ? { dispatch: template.task.dispatch } : {}),
     ...(template.task.checkout ? { checkout: template.task.checkout } : {}),
     ...(template.task.allowForkHeads !== undefined ? { allowForkHeads: template.task.allowForkHeads } : {}),
+    ...(template.task.tags?.length ? { tags: template.task.tags } : {}),
   }
 }
 
@@ -302,6 +309,7 @@ export function applyTemplate(draft: EditorDraft, template: TemplatePick): Edito
     dispatch: template.dispatch !== undefined,
     maxSubtasks: template.dispatch?.maxSubtasks ?? draft.maxSubtasks,
     reviewChild: template.dispatch?.reviewChild ?? draft.reviewChild,
+    tags: template.tags?.map((tag) => ({ ...tag })) ?? draft.tags,
   }
 }
 
@@ -334,6 +342,7 @@ export function toBody(draft: EditorDraft): AutomationBody {
     ...(draft.reasoningEffort ? { reasoningEffort: draft.reasoningEffort } : {}),
     autonomous: draft.autonomous,
     ...(draft.dispatch ? { dispatch: { maxSubtasks: draft.maxSubtasks, reviewChild: draft.reviewChild } } : {}),
+    ...(draft.tags.length > 0 ? { tags: draft.tags.map((tag) => ({ ...tag })) } : {}),
   }
   if (draft.kind === 'schedule') {
     return { name: draft.name.trim(), kind: 'schedule', schedule: scheduleBody(draft.schedule),
