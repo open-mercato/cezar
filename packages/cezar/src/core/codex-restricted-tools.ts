@@ -1,7 +1,7 @@
 import { execFile, spawn, spawnSync } from './process-launch.ts';
 import type { ChildProcess } from 'node:child_process';
 import { accessSync, constants, constants as fsConstants, statSync } from 'node:fs';
-import { open, realpath } from 'node:fs/promises';
+import { lstat, open, realpath } from 'node:fs/promises';
 import { isAbsolute, posix, relative, resolve, sep, win32 } from 'node:path';
 import { z } from 'zod';
 import type { AgentRunSpec } from './agent-runner.ts';
@@ -391,7 +391,10 @@ export class CodexReadBroker {
       if (!this.policy.tools.has(input.tool)) throw new Error(`${input.tool} is not granted`);
       switch (input.tool) {
         case 'Read': {
-          const file = await open(await this.allowedPath(input.path), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+          const target = await this.allowedPath(input.path);
+          // Windows has no O_NOFOLLOW; the path is already realpath-resolved, this refuses a link swapped in since.
+          if (constants.O_NOFOLLOW === undefined && (await lstat(target)).isSymbolicLink()) throw new Error('Read requires a regular file of at most 2 MB');
+          const file = await open(target, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
           try {
             const stat = await file.stat();
             if (!stat.isFile() || stat.size > 2_000_000) throw new Error('Read requires a regular file of at most 2 MB');
