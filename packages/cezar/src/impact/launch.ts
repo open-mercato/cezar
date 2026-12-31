@@ -13,7 +13,7 @@ import type { ImpactSubjectInput, RunSubject } from '@open-mercato/cezar-contrac
 import { resolvePrHead, runCommand, type CommandRunner } from '../automations/pr-head.ts';
 import { resolveBaseRef } from '../git-worktree.ts';
 import type { RunRecord } from '../runs/store.ts';
-import { fetchPrHeadSha, resolveRepoHandle } from '../server/forge/github.ts';
+import { forgeTasks } from '../server/forge/index.ts';
 import { repoIndexContains } from '../server/git-changes.ts';
 import { getRepoInfo } from '../server/git.ts';
 import type { StartRunInput } from '../workflows/run.ts';
@@ -81,7 +81,7 @@ async function resolvePr(root: string, number: number, deps: ImpactDeps): Promis
   const env = deps.env ?? process.env;
   const dry = env.CEZ_DRY_RUN === '1';
   // A dry run fetches nothing: `resolvePrHead` pins the fixture head to the current HEAD.
-  const handle = dry ? { owner: 'dry-run', name: 'repo' } : await (deps.repoHandle ?? resolveRepoHandle)(root);
+  const handle = dry ? { owner: 'dry-run', name: 'repo' } : await (deps.repoHandle ? deps.repoHandle(root) : forgeTasks(root).repoHandle());
   if (!handle) return { ok: false, status: 409, error: GH_UNAVAILABLE };
   const resolution = await resolvePrHead({
     root,
@@ -165,6 +165,6 @@ export async function subjectStale(
   // A dry run's fixture head is the checkout's HEAD (`resolvePrHead`).
   const now = (deps.env ?? process.env).CEZ_DRY_RUN === '1'
     ? await git(root, ['rev-parse', 'HEAD'])
-    : await (deps.prHeadSha ?? fetchPrHeadSha)(root, subject.number);
+    : await (deps.prHeadSha ? deps.prHeadSha(root, subject.number) : forgeTasks(root).prHeadSha(subject.number));
   return now === null ? null : now.toLowerCase() !== subject.headSha.toLowerCase();
 }

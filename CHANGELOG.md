@@ -4,11 +4,14 @@
 - ⚠️ Goal checklists are removed; a goal's branches replace them. Goal summaries, the goal list and goal detail no longer carry `checklist`, `checklistOrder`, `routineChecklistHistory`, `itemWork` or `checklistPriorities`, and goal task entries no longer carry `items`/`viaItem`. The 13 checklist, item and priority routes stay registered for one release and answer `410`. `cez manager goal item …` and `cez task items|item …` exit 1 with a "removed" message, and `--goal-item` is ignored with a warning. Stored checklists stay on disk and still parse, and a goal that is not done lists its not-yet-started items once in its chat. (#2924) *(@patzick)*
 
 ## ✨ Features
+- ✨ A plan page in a task's Assets view can report step updates (done, failed, blocked, skipped, with a note and the time you clicked). They wait above the reply box, also when the page reloads, and one click on **Send to task** delivers them to the running task or continues a finished one. *(@patzick)*
 - ✨ A manager's approved connector call that could not reach its connector now says why (still starting, disconnected, sign-in expired, tool missing) with the fix and a Retry, which runs the same approved call once more without a new approval. The last card of a run that failed the same way offers Retry all. *(@patzick)*
 
 ## 🐛 Fixes
 - 🐛 An approved claude.ai connector call (Google Calendar, Gmail, …) no longer fails as "temporarily unavailable" when the connector is just still loading: the call waits for it, and the Connectors dialog shows claude.ai connectors again. An account without claude.ai connectors no longer waits for them on every connector call. (#3040) *(@patzick)*
 - 🐛 Waiting tasks no longer pile up. A read-only task (a manager's PR review or re-review) that finishes its turn without a question settles done once its session idles out, and any other idle task with no open question settles done when its own PR merges or closes, or after 7 quiet days, restarts included. History stays and writing to the task reopens it; a task with an open question keeps waiting. (#2943) *(@patzick)*
+- 🐛 Skills from a repository you added can be turned on and off one by one on the Skills page, like the default catalog; they had no switch. A newly added repository starts with all its skills on. Every skill now has a switch, and one that cannot be changed says why. *(@patzick)*
+- 🐛 Each skill repository on the Skills page has its own **Refresh**, which moves it to the latest commit of its branch and says why when it cannot; the skills then stay at the previous version, also when the branch was deleted. The page shows each repository's commit, its date and the last refresh, and when each skill last changed, with its `version`. *(@patzick)*
 
 # 0.21.0 (2026-12-17)
 

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { githubReviewPrRef } from '@open-mercato/cezar-contract';
-import { verifyRoutineReviewResult } from './routine-review-result.ts';
+import { verifyRoutineReviewResult } from './review-publish-result.ts';
 
 const prUrl = 'https://github.com/example/sample/pull/42';
 const url = `${prUrl}#pullrequestreview-17`;

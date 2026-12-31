@@ -1,13 +1,13 @@
 import { promisify } from 'node:util';
 import { z } from 'zod';
 import {
-  githubReviewPrRef, githubReviewThreadSchema, reviewRunPrPin,
+  changeUrl, repoWebUrl, githubReviewPrRef, githubReviewThreadSchema, reviewRunPrPin,
   type GithubReviewThread, type GithubReviewThreads, type RunRecord,
 } from '@open-mercato/cezar-contract';
 import { ghEnv } from '../../core/gh-env.ts';
 import { execFile } from '../../core/process-launch.ts';
 import { parseRemote } from '../../git-remotes.ts';
-import { isGithubHost } from '../../github-hosts.ts';
+import { githubHostFor, isKnownGithubHost } from '../../workspace/forge-setting.ts';
 import { getRepoInfo } from '../git.ts';
 import { githubReadsMocked } from './github.ts';
 
@@ -67,9 +67,10 @@ export async function reviewThreadTarget(repoRoot: string, run: RunRecord, reque
   const known = githubReviewPrRef(knownUrl);
   const number = pin?.number ?? known?.number ?? run.prNumber;
   const remote = requestedUrl || knownUrl ? undefined : parseRemote((await getRepoInfo(repoRoot))?.remote ?? '');
-  const fallback = remote && number ? `https://${remote.host}/${remote.owner}/${remote.repo}/pull/${number}` : undefined;
+  const fallback = remote && number
+    ? changeUrl(repoWebUrl({ ...remote, host: githubHostFor(repoRoot, remote.host) ?? remote.host }), number) : undefined;
   const target = githubReviewPrRef(requestedUrl ?? knownUrl ?? fallback);
-  if (!target || !isGithubHost(target.host) || (number !== undefined && number !== target.number)
+  if (!target || !isKnownGithubHost(target.host) || (number !== undefined && number !== target.number)
       || (knownUrl && known?.url.toLowerCase() !== target.url.toLowerCase())
       || (pin && 'repo' in pin && pin.repo && pin.repo.toLowerCase() !== `${target.owner}/${target.repo}`.toLowerCase())) {
     return unavailable('The review’s GitHub pull request could not be verified.');

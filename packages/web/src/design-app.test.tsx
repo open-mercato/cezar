@@ -495,6 +495,8 @@ describe('DesignApp', () => {
 
     await waitFor(() => expect(document.querySelector('[data-cez-design-shown="GithubMergeBox:ready"]')).toBeTruthy())
     await waitFor(() => expect(screen.getByText('Draft')).toBeTruthy())
+    // Published in a passive effect, which can run after the commit that shows the text.
+    await waitFor(() => expect(window.__cezDesign).toBeDefined())
 
     // set() resolves after React commits the switch, so it is awaited outside act().
     await window.__cezDesign!.set({ component: 'GithubMergeBox', scenario: 'ready', theme: 'dark' })
@@ -526,6 +528,8 @@ describe('DesignApp', () => {
       />,
     )
     await waitFor(() => expect(screen.getByText('fast box')).toBeTruthy())
+    // Published in a passive effect, which can run after the commit that shows the text.
+    await waitFor(() => expect(window.__cezDesign).toBeDefined())
     const stale = window.__cezDesign!.set({ component: 'SlowBox', scenario: 'one', theme: 'dark' })
     await window.__cezDesign!.set({ component: 'FastBox', scenario: 'one', theme: 'light' })
     releaseSlow(slow)

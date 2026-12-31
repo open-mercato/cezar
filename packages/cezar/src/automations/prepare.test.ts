@@ -230,6 +230,60 @@ describe('fan-out legs (spec 2026-12-16 § 5)', () => {
     ]);
     expect(asked).toEqual(['api', 'gone']);
   });
+
+  it('runs a one-run script once with CEZ_PROJECTS and starts each item in the repo it names', async () => {
+    const root = await tempDir();
+    execFileSync('git', ['init', '-q'], { cwd: root });
+    mkdirSync(join(root, 'scripts'));
+    // Echo the list it was given, then one item per repo, one naming nothing and one naming an unknown repo.
+    writeFileSync(join(root, 'scripts', 'items.sh'), [
+      'echo "$CEZ_PROJECTS" > projects.json',
+      'echo \'[{"key":"w1","project":"web"},{"key":"a1","url":"https://github.com/acme/api/pull/7"},{"key":"a2","repo":"Acme/API"},{"key":"h1"},{"key":"x1","repo":"other/elsewhere"}]\'',
+    ].join('\n'));
+    execFileSync('git', ['add', '.'], { cwd: root });
+    execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.test', '-c', 'commit.gpgSign=false', 'commit', '-qm', 'Add items'], { cwd: root });
+    const web = { root, dataDir: await tempDir(), baseRef: async () => 'HEAD' };
+    const api = { root: await tempDir(), dataDir: await tempDir(), baseRef: async () => 'HEAD' };
+    const run = { run: 'bash scripts/items.sh', output: 'json' as const, fanOut: 'items' as const };
+    const pins = (await pinPrepare(run, root, 'HEAD')).pins;
+    const definition = AutomationStore.open(web.dataDir).create({
+      name: 'Items', kind: 'schedule', enabled: true, schedule: { type: 'daily', hour: 5 }, task: { prompt: 'Do {{item.key}}' },
+      prepare: { ...run, pins, runsIn: 'once' }, projects: ['web', 'api'],
+    }) as ScheduleAutomationDefinition;
+    const execute = createPrepareExecutor({
+      ...web, projectId: 'web', resolveProject: async (id) => (id === 'api' ? api : undefined),
+      repoOf: async (where) => ({ repo: where === api.root ? 'acme/api' : 'acme/web', hosts: ['github.com'] }),
+    });
+    const round = await execute(definition, { at: '2026-09-14T05:00:00.000Z', trigger: 'schedule' }, {});
+    expect(round.kind).toBe('items');
+    if (round.kind !== 'items') return;
+    expect(JSON.parse(readFileSync(join(root, 'projects.json'), 'utf8'))).toEqual([{ id: 'web', repo: 'acme/web' }, { id: 'api', repo: 'acme/api' }]);
+    const keys = (json: unknown) => (json as Array<{ key: string }>).map((item) => item.key);
+    expect(round.legs.map((leg) => [leg.projectId, keys(leg.outcome?.context.json)])).toEqual([['web', ['w1', 'h1']], ['api', ['a1', 'a2']]]);
+    expect(round.skipped?.map((item) => item.key)).toEqual(['x1']);
+  });
+
+  it('fails the leg of a repo this cockpit cannot reach, so its baseline waits', async () => {
+    const root = await tempDir();
+    execFileSync('git', ['init', '-q'], { cwd: root });
+    mkdirSync(join(root, 'scripts'), { recursive: true });
+    writeFileSync(join(root, 'scripts/items.sh'), 'echo \'[{"key":"g1","project":"gone"},{"key":"w1"}]\'');
+    execFileSync('git', ['add', '.'], { cwd: root });
+    execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.test', '-c', 'commit.gpgSign=false', 'commit', '-qm', 'Add items'], { cwd: root });
+    const web = { root, dataDir: await tempDir(), baseRef: async () => 'HEAD' };
+    const run = { run: 'bash scripts/items.sh', output: 'json' as const, fanOut: 'items' as const };
+    const pins = (await pinPrepare(run, root, 'HEAD')).pins;
+    const definition = AutomationStore.open(web.dataDir).create({
+      name: 'Items', kind: 'schedule', enabled: true, schedule: { type: 'daily', hour: 5 }, task: { prompt: 'Do {{item.key}}' },
+      prepare: { ...run, pins, runsIn: 'once' }, projects: ['web', 'gone'],
+    }) as ScheduleAutomationDefinition;
+    const execute = createPrepareExecutor({ ...web, projectId: 'web', resolveProject: async () => undefined, repoOf: async () => ({ repo: 'acme/web' }) });
+    const round = await execute(definition, { at: '2026-09-14T05:00:00.000Z', trigger: 'schedule' }, {});
+    expect(round.kind).toBe('items');
+    if (round.kind !== 'items') return;
+    expect(round.legs.map((leg) => [leg.projectId, leg.error ?? (leg.outcome?.context.json as Array<{ key: string }>).map((item) => item.key)]))
+      .toEqual([['web', ['w1']], ['gone', 'This project is not available on this computer.']]);
+  });
 });
 
 describe('downgrade-safe storage', () => {

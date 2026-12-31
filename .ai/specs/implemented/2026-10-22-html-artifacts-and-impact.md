@@ -336,7 +336,17 @@ resumes it (`deliverMessage`), like any task.
   `event.source === iframe.contentWindow`, parses it with a zod schema from the contract, caps
   `label` at 200 chars, and uses it **only** to put a reference chip into the composer. It never
   sends, never navigates, and never runs an action on the frame's behalf. The user still writes
-  and sends the message. Any other message shape is dropped.
+  and sends the message. Any other message shape is dropped, except the step update below.
+- **Step updates (2026-12-29).** A plan page may also post
+  `{type:'cezar.artifact.step', plan, step, status, note?, at?}`: `status` is `done`, `failed`,
+  `blocked`, `skipped`, or `null` to withdraw; ids match `[A-Za-z0-9][A-Za-z0-9._-]{0,127}`; the note
+  is capped at 500 chars. `at` is when the user clicked, ISO 8601 with a timezone offset
+  (`2026-12-29T14:03:12+01:00`). `Z` is rewritten to the browser's offset. A missing or malformed
+  time, or one over 5 minutes ahead or a year old, becomes the time of receipt. The list shows it,
+  and the task reads ``- plan `p`, step `s`: done at 2026-12-29T14:03:12+01:00``. The cockpit holds the latest update per step in `sessionStorage`, per task
+  and asset (at most 70), so a page reload keeps them. It lists them above the composer with one
+  **Send to task** button, which delivers them as a normal message or Continue. Nothing is sent
+  without that click, and nothing is posted back to the frame.
 - **What the agent receives.** The user's text, prefixed with the reference:
   `About capability cap-review-gate ("Review gate ends in Commit to main"): <text>`. The skill
   tells the agent:

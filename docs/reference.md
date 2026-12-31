@@ -13,7 +13,7 @@ Everything the [README](../README.md) leaves out: the full configuration, every 
 - [Remote access (host cezar on a server)](#remote-access-host-cezar-on-a-server)
 - [Configuration](#configuration-optional)
 - [Worktree lifecycle scripts](#worktree-lifecycle-scripts)
-- [Nightly and preview builds](#nightly-and-preview-builds)
+- [Nightly builds](#nightly-builds)
 - [Local development](#local-development)
 
 ---
@@ -680,6 +680,7 @@ Useful environment variables:
 | `CEZ_TERMINAL=1` / `=0` | The task view's interactive **terminal** (spec `.ai/specs/2026-10-07-task-workspace.md` §6). Unset it is on for a local cockpit and off on a hosted one (`CEZ_REMOTE=1` or a non-loopback bind). `1` allows it there too — without a sign-in in front of cezar this hands a shell on the server to anyone your reverse proxy admits. `0` turns it off everywhere. The same policy gates every other host terminal: Settings → Agents install, update and sign-in sessions, and the project workspace terminal opened by `--preview-url`. A platform with no prebuilt PTY binary reports the terminal unavailable with a reason instead of failing. |
 | `CEZ_DISPATCH=0` | Turn OFF **task dispatch**, which is on by default: a running task may start other cezar tasks with `cez task create` — each in its OWN worktree forked off the parent's branch, with a budget carved out of the parent's — and they report back into the parent's session when they settle (`cez task report`). Children appear nested under their parent in the task lists. Tasks talk through a tree directory (`.ai/cezar/dispatch/<root>/`: the brief, each task's order/notes/report, an inbox per task) and cezar wakes a parked recipient when a file lands. A `--kind review` child judges another task's branch and answers with a verdict. ON by default (the owner-approved exception to "cost-widening features are opt-in" — see `AGENTS.md`), and only the exact value `0` turns it off; with it off the `/runs/:id/dispatch` and `/runs/:id/report` routes answer `409`, no task is told about the CLI, and the cockpit hides the "Review open PRs" template. A headless `cezar run` never dispatches either way — there is no cockpit for the CLI to reach, so no task is told about it. Read at boot, so restart after changing it. This is the widest cost-widening flag here — one task can start four more agents — so give dispatching tasks a budget. |
 | `CEZ_MONITORING_PR_WATCH=0` | Spend a model turn on every automatic monitoring wake-up again. On by default (#2040): when a task parked on `CEZ:MONITORING` has a PR, each wake-up first reads that PR with one `gh pr view`, and if its head, checks, review state, reviews and comments are the same as when the task parked, the tick is noted in the timeline and spent without waking the agent. A change wakes it at once; after five quiet ticks in a row it wakes anyway. Quiet ticks count toward the 40 automatic wake-ups, so a parked task hands off to you no later than before. When `gh` cannot answer (not installed, logged out, offline, `CEZ_DRY_RUN=1`) every tick wakes the agent as before. Between ticks the same park reads its PR every 15–30 seconds and wakes the agent at once when a check run finishes, it conflicts, a review lands or it merges or closes, once per commit and change, counted toward the 40 wake-ups. Only the exact value `0` turns both off. |
+| `CEZ_FORGE_PROBE=0` | Turn off the anonymous HTTPS check for unknown code hosts. By default, when you open a project on a local cockpit, cezar can send one background `GET /api/v4/version` to the host of its git remote. The request sends no token, cookie, or repository path. Remote names, local CLI configuration, and saved choices still work with the check off. Dry runs skip network detection. |
 | `CEZ_PR_EVENTS=1` | Listen to GitHub's pull request events for watched PRs (manager `cez manager watch` and tasks waiting on CI). Off by default. When on, each watched github.com PR runs one `gh event listen --follow` with your own `gh` login, and an event (a check suite finishing, a review, a push, a conflict, a merge or close) makes Cezar read the PR at once instead of at its next 15–30 second read. Each listener is a process and a GitHub event subscription, and accounts get a limited number of those. If `gh` cannot attach (older `gh`, GitHub Enterprise, preview not enabled), events stay off until restart. Polling always continues underneath. |
 | `CEZ_TASK_PROCESS_REAP=0` | Turn OFF **leftover-process reaping**, which is on by default (#1411). When a task settles, cezar sends its owned processes still carrying `CEZ_TASK_ID` (or, for a `command:` check step, the ownership tag that carries no task authority, #2467) SIGTERM after five seconds and SIGKILL three seconds later. A task you Continue within the grace is left alone. On boot and on a project's first open, cezar also stops owned leftovers from tasks that were running or already inactive, and waits before resuming. The timeline records command arguments and PIDs. As a best-effort safety net, common secret-looking forms in those arguments are masked (`NAME=value`, `--name value`, `Authorization`/`Cookie` and other secret-named headers, a URL's `user:password@`, `-u user:password`); other spellings can still pass, so keep secrets out of a command line. Ownership uses `CEZ_HOME_ID` and `CEZ_INSTANCE_PID` plus `CEZ_INSTANCE_START` to identify processes started by this cezar, its verified self-update predecessor, or a cezar that has exited. Older, untagged processes are eligible only after a verified self-update handoff (an in-cockpit restart or the desktop app's relaunch), in any project, for a task being resumed whose whole tree is orphaned. Its roots must be children of PID 1 or the exiting predecessor. Orphans adopted by a different Linux subreaper are left running. Linux and macOS only. Only the exact value `0` turns it off. |
 | `CEZ_HEAVY_SHIMS=0` | Turn OFF the **heavy-run shims**, which are on by default. Every task agent gets `~/.cezar/heavy-shims/bin` first on its PATH (manager turns do not); its `npm`, `npx`, `pnpm`, `yarn`, `bun`, `tsc`, `vitest`, `jest` and `playwright` shims run light commands directly and installs, builds, tests and type checks through `cez heavy`, which waits for one of `resources.maxHeavyRuns` machine-wide slots and runs anyway after 90 seconds, below agents' default command timeouts (an explicit `cez heavy -- <cmd>` waits up to 30 minutes). A nested heavy command reuses its parent's slot, even when its script scrubbed `CEZ_*` variables. Watch modes, dev servers and UIs never take one. Linux and macOS only. Only the exact value `0` turns it off. |
@@ -1434,7 +1435,7 @@ information.
 
 ---
 
-## Nightly and preview builds
+## Nightly builds
 
 Every night we publish the trunk to npm, so the features landing in the next
 release are one command away:
@@ -1460,20 +1461,8 @@ version (`npx cezar-run@0.9.2-nightly.20260813.126` — the cockpit prints the
 version it booted, and the date in it tells you how old the build is), and drop
 back to stable any time with a plain `npx cezar-run`.
 
-### Preview builds
-
-Every green CI run also publishes an installable npm snapshot
-([how it works](publishing.md)), so you can try code that has not even
-merged yet:
-
-```bash
-npx cezar-run@develop      # current develop head
-```
-
-Every pull request gets its own preview too — the CI bot posts a sticky comment
-on the PR with the exact pinned version to copy-paste
-(`npx cezar-run@<version>-pr<N>.<run>`). Nightlies and previews are all
-prerelease versions under their own dist-tags; a plain `npx cezar-run` always
+Pull requests are not published to npm. To try one before it merges, build it from a
+checkout ([Local development](#local-development)). A plain `npx cezar-run` always
 resolves to the latest stable release.
 
 ---
@@ -1564,9 +1553,8 @@ terminal need it done by hand (`npm install && npm run build` in the worktree). 
   running worktree while it needs a rebuild offers **Rebuild & restart**. A linked worktree built
   again since it was installed is marked **rebuilt since install** and offers **Reinstall & switch**
   (**Reinstall & restart** when it is the running one). The **Pull requests** tab lists
-  cezar's open pull requests with the preview build CI published for them (npm dist-tag
-  `pr-<N>`); pick one and choose **Install & restart**. A PR without a build (a fork, CI not green
-  yet) is listed but cannot be picked. The development channel never offers updates on its own;
+  cezar's open pull requests. Only one with a preview build on npm (dist-tag `pr-<N>`) can be
+  picked, and CI no longer publishes those, so run a newer PR from a worktree instead. The development channel never offers updates on its own;
   switch back to **Stable** or **Nightly** to follow releases again.
 - **Desktop menu**: **Cezar ▸ Versions** lists linked worktrees by branch
   (`cez/cb28888e — 0.13.0 (worktree)`). Clicking one switches to its installed copy and restarts;

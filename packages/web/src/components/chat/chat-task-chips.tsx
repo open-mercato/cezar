@@ -28,7 +28,8 @@ export const isTaskReport = (message: ManagerMessage): message is TaskReportMess
 const REPORT_STATE: Record<ManagerTaskReportState, TaskState> = {
   done: 'done',
   review: 'waiting_on_you',
-  'needs-you': 'waiting_on_you',
+  // A task that reported a park is off (`isOffPark`): the manager has it.
+  'needs-you': 'done',
   failed: 'failed',
   cancelled: 'cancelled',
 }

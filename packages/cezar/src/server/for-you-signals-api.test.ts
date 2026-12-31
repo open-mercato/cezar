@@ -16,6 +16,7 @@ import {
 } from '@open-mercato/cezar-contract';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentRunner, AgentRunResult, AgentRunSpec } from '../core/agent-runner.ts';
+import { ForYouActionLog, forYouActionLine } from '../managers/for-you-history.ts';
 import { runManagerCommand } from '../managers/manager-cli.ts';
 import { RunStore } from '../runs/store.ts';
 import type { RunManager } from '../workflows/run.ts';
@@ -291,6 +292,25 @@ describe('For you signals', () => {
       expect(settled.outcomes).toEqual(expect.arrayContaining([expect.objectContaining({ type: 'preview', state: 'ready', label: 'Faster search box' })]));
       expect((await history('?changeable=true')).entries).toEqual([]);
       expect((await request(`/workspace/for-you/history/${actionId}/reopen`, { body: {} })).status).toBe(409);
+    });
+
+    it('quotes a changed answer’s question in the chat without the details under it, and stores it whole', async () => {
+      const question = 'Which widget\ncolour?\n---\nBlue matches the sample page.';
+      const line = forYouActionLine({ itemKey: 'question:colour', title: 'Pick a colour', workspace: { id: workspace, name: 'Shop' }, goal: { id: goal, title: 'Faster search' } }, 'ask',
+        { question, text: 'Red' }, new Date().toISOString());
+      new ForYouActionLog().append(workspace, [line]);
+      expect((await request(`/workspace/for-you/history/${line.id}/reopen`, { body: {} })).status).toBe(200);
+      const changed = await request(`/workspace/for-you/history/${line.id}/change`, { body: { text: 'Blue' } });
+      expect(changed.status).toBe(200);
+      // Only the chat text is shortened: a second reopen still has the details to show.
+      const { actionId } = (await changed.json()) as ForYouHistoryActionResponse;
+      expect((await request(`/workspace/for-you/history/${actionId}/reopen`, { body: {} })).status).toBe(200);
+      const { entries } = (await (await request('/workspace/for-you/history')).json()) as ForYouHistoryResponse;
+      expect(entries.find((entry) => entry.id === actionId)?.decision.question).toBe(question);
+      expect(((await (await request('/workspace/for-you')).json()) as ForYouResponse).items.find((item) => item.key === `reopen:${actionId}`))
+        .toMatchObject({ title: 'Which widget colour?', questionDetails: 'Blue matches the sample page.' });
+      await vi.waitFor(async () => expect((await goalMessages()).some((message) => message.kind === 'user'
+        && message.text === 'I am changing my answer to “Which widget colour?”: Blue')).toBe(true));
     });
 
     it('logs a hand-back, and a reopen takes it back from the manager', async () => {

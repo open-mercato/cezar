@@ -15,6 +15,7 @@ import {
   type ManagerSummary,
   type QuestionItem,
   deriveTaskState,
+  isOffPark,
   supersedingPrEnd,
   askSkipCard,
   messageSkipCard,
@@ -28,7 +29,6 @@ import type { GoalPrContext } from '../managers/goal-prs.ts';
 import { taskAttention } from '../managers/snapshot.ts';
 import { activeOverrides } from './overrides.ts';
 import { answeredPark } from '../runs/task-asks.ts';
-import { isUnmarkedWait } from '../workflows/unmarked-turn.ts';
 import type { RunRecord } from '../runs/store.ts';
 import { attentionDecisionGoals } from './decision-goals.ts';
 import { failureCallFor, type FailureCallRecord } from './failure-calls.ts';
@@ -57,8 +57,6 @@ export interface AttentionSources {
   /** Any PR in a project, as the forge cache already knows it: a question card's declared or mentioned PR. */
   prState?: (projectId: string, number: number) => PrEnd | undefined;
   overrides?: readonly AttentionOverride[];
-  /** Whether a manager took this wait on nothing (a follow-up turn was queued for it): then it is not a row. */
-  managerHandles?: (projectId: string, run: RunRecord) => boolean;
   /** Managers' calls on failed tasks (spec 2026-12-10-for-you): each lands only on the failure it was made on. */
   failureCalls?: readonly FailureCallRecord[];
   /** Skipped cards (item-cfec0d): out of the list and every count, listed apart for Reopen. */
@@ -252,12 +250,13 @@ export function buildAttentionList(sources: AttentionSources): AttentionResponse
     const prDone = new Set(project.runs.filter((run) => supersedingPrEnd(run) !== undefined).map((run) => run.id));
     // Its question was answered after the park began: nothing waits on the user (item-226b11).
     const answeredRuns = new Set(project.runs.filter(answeredPark).map((run) => run.id));
-    // A managed task that ended its turn asking nothing: its manager decides, the user is not asked.
-    const managerWaits = new Set(project.runs.filter((run) => isUnmarkedWait(run) && sources.managerHandles?.(project.id, run) === true).map((run) => run.id));
+    // A task parked at a turn end reported to its manager and is off: only the manager's own
+    // `task needs-you` call or the task's question card brings it to the user.
+    const offParks = new Set(project.runs.filter((run) => isOffPark(run)).map((run) => run.id));
     for (const row of taskAttention(project.id, [...project.runs], sources.now)) {
       const kind = TASK_KIND[row.kind];
       if (!kind || !row.runId) continue;
-      if (kind === 'task' && (idleClosed.has(row.runId) || answeredRuns.has(row.runId) || managerWaits.has(row.runId))) continue;
+      if (kind === 'task' && (idleClosed.has(row.runId) || answeredRuns.has(row.runId) || offParks.has(row.runId))) continue;
       if (prDone.has(row.runId)) continue;
       // Its question is already a row of its own.
       if (kind === 'task' && asked.has(`${project.id}/${row.runId}`)) continue;

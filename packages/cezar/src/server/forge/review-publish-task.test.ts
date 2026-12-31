@@ -1,13 +1,14 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { formatPreviewKept, githubReviewPrRef, parsePreviewKept, type GithubReviewThreads } from '@open-mercato/cezar-contract';
 import type { ApprovedReview } from '../../managers/review-publish-receipts.ts';
+import { workspaceConfigPath } from '../../paths.ts';
 import { reviewPublishDir, RunStore } from '../../runs/store.ts';
-import { createReviewPublishTask, matchesReviewPublishState, resolveReviewPublishTarget, ReviewForgeHttpError, ReviewForgeNetworkError } from './review-publish-task.ts';
+import { createReviewPublishTask, matchesReviewPublishState, resolveReviewPublishTarget, reviewRemoteTargets, ReviewForgeHttpError, ReviewForgeNetworkError } from './review-publish-task.ts';
 
 const prUrl = 'https://github.com/fixture-owner/review-fixture/pull/42';
 const reviewUrl = `${prUrl}#pullrequestreview-88`;
@@ -461,6 +462,25 @@ describe('user-approved review posting action', () => {
     await expect(posting.run({ ...unpinned, projectId: 'review-project' }, standalone, authorized))
       .resolves.toEqual({ reviewUrl, submittedAt: startedAt });
     expect(posts()).toEqual([['github.com', 'POST', `${endpoint}/reviews`, { commit_id: head, event: 'APPROVE' }]]);
+  });
+
+  it('uses the selected web host for the fork and upstream on the same SSH alias', async () => {
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, timeout: 5000 });
+    git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'Fixture', '--allow-empty');
+    git('remote', 'set-url', 'origin', 'git@enterprise-ssh:contributor/widget.git');
+    git('remote', 'add', 'upstream', 'git@enterprise-ssh:example/widget.git');
+    git('remote', 'add', 'public', 'git@github.com:example/tools.git');
+    const home = join(dir, '.test-home');
+    mkdirSync(home);
+    vi.stubEnv('CEZ_HOME', home);
+    writeFileSync(workspaceConfigPath(), JSON.stringify({
+      projects: [{ root: realpathSync(dir), forge: { kind: 'github', host: 'github.example.test' } }],
+    }));
+    expect((await reviewRemoteTargets(dir, 42)).map((target) => target.url).sort()).toEqual([
+      'https://github.com/example/tools/pull/42',
+      'https://github.example.test/contributor/widget/pull/42',
+      'https://github.example.test/example/widget/pull/42',
+    ]);
   });
 
   it('publishes to the PR’s own repository whatever the project’s remotes say (item-2d27cf)', async () => {

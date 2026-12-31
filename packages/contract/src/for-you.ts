@@ -51,6 +51,8 @@ export const forYouItemSchema = z.object({
   reopenedFrom: z.object({ actionId: z.string(), at: z.string(), what: z.string(), reopenedAt: z.string() }).optional(),
   /** A reopened `ask`: the options it had, answered again through the history's change route. */
   options: z.array(z.string()).optional(),
+  /** A reopened `ask`: what its question said below `---`; `title` is the question alone. */
+  questionDetails: z.string().optional(),
 });
 export type ForYouItem = z.infer<typeof forYouItemSchema>;
 

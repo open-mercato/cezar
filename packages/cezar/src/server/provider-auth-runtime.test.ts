@@ -1,3 +1,4 @@
+import { onAccountWorked } from '../core/account-reconnected.ts';
 import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -124,6 +125,18 @@ describe('watchProviderRuntimeAuthFailures', () => {
     unwatchers.push(watchProviderRuntimeAuthFailures(store, providerAuth, onInvalidated));
     return onInvalidated;
   };
+
+  it('reports the account of a turn that answered, and of no other', () => {
+    watch();
+    const worked = vi.fn();
+    unwatchers.push(onAccountWorked(worked));
+    const run = store.createRun({ title: 't', workflow: 'quick-task', task: 'work', runner: 'codex', steps: [] });
+
+    store.appendEvent(run.id, { type: 'turn.completed', turnId: 't1', stopReason: 'error' });
+    expect(worked).not.toHaveBeenCalled();
+    store.appendEvent(run.id, { type: 'turn.completed', turnId: 't2', stopReason: 'end_turn' });
+    expect(worked).toHaveBeenCalledWith({ provider: 'codex', profileId: 'default' });
+  });
 
   it('invalidates the step backend for an auth error in a mixed-provider run', () => {
     const onInvalidated = watch();

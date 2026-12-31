@@ -477,7 +477,7 @@ const API_SEGMENTS = new Set([
   'groups', 'handoff', 'health', 'host-usage', 'images', 'importable', 'launch-key',
   'merge-state', 'messages', 'models', 'nodes', 'open', 'open-in', 'open-in-cli', 'open-targets',
   'parse', 'pause', 'pick', 'pin', 'plan', 'pr', 'providers', 'push', 'queued-messages', 'read',
-  'read-all', 'reclaim', 'refresh', 'remove-worktree', 'repo', 'report', 'retry', 'run', 'runs',
+  'read-all', 'reclaim', 'refresh', 'remove-worktree', 'repo', 'report', 'repos', 'retry', 'run', 'runs',
   'runs-index', 'search', 'self-update', 'setup', 'skills-update', 'star-count', 'status',
   'telemetry', 'todos', 'tree', 'ui-state', 'unread', 'validate', 'watch', 'workspace', 'ws',
 ])

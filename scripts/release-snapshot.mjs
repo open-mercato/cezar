@@ -1,35 +1,30 @@
 #!/usr/bin/env node
-// Snapshot publish orchestrator (`node scripts/release-snapshot.mjs`) — the
-// side-effect half of src/release/snapshot.ts, invoked by the CI
-// `publish-snapshot` job after `npm run build` (spec
-// .ai/specs/2026-07-18-npm-preview-publish.md, #482).
-//
-// Also the engine behind the nightly channel (.github/workflows/nightly.yml):
-// same stamping and same publish order, reached by setting CEZ_RELEASE_CHANNEL=nightly
-// rather than by the event — see resolveChannel in src/release/snapshot.ts.
+// Nightly publish orchestrator (`node scripts/release-snapshot.mjs`) — the
+// side-effect half of packages/cezar/src/release/snapshot.ts, invoked by
+// .github/workflows/nightly.yml after `npm run build`. It publishes only when
+// CEZ_RELEASE_CHANNEL=nightly asks for it by name; pull requests and branch pushes
+// never publish (spec .ai/specs/2026-07-18-npm-preview-publish.md).
 //
 // Reads the CI facts from GitHub Actions' env, decides via computeSnapshot,
 // stamps every manifest in the release set (intra-release dependencies pinned
 // exact), publishes the non-`private` ones in DEPENDENCY ORDER — api-client,
 // then the service, then the aliases — always with an explicit --tag so a snapshot can never move
 // `latest`, then emits a one-line JSON result to $GITHUB_OUTPUT for the
-// PR-comment and summary steps.
+// summary step.
 //
-// If the run is cancelled part-way through the publishes (ci.yml's workflow-level
-// concurrency can still cancel a superseded PR run), the damage is benign: an
-// earlier package's pr-tag runs briefly ahead of a later one's, the exact-version
-// comment is never posted, and the next green run re-aligns every tag. Users
-// install through the alias, which is published LAST, so its tag only ever moves
-// once everything it depends on is already on the registry.
+// If a run dies part-way through the publishes, the damage is benign: users install
+// through the alias, which is published LAST, so its tag only ever moves once
+// everything it depends on is already on the registry.
 //
 // Publishes with --ignore-scripts: the tarball-integrity gate (check:pack) has
 // already run as the last leg of the `npm run build` this job just executed,
 // and dist/ must exist for this script to even import. Re-running the build
 // via prepublishOnly would only double the job time.
 //
+// Publishes through npm Trusted Publishing: no token, only the job's OIDC identity.
 // Degrades loudly, never red: no publishable channel → exit 0 with
-// attempted=false; NPM_TOKEN missing → forces --dry-run so the pipeline stays
-// green (and visibly unconfigured) until the admin adds the secret.
+// attempted=false; no OIDC identity (a local run, a job without
+// `id-token: write`) → forces --dry-run. An npm too old for the exchange fails.
 //
 // Flags: --dry-run (stamp + npm publish --dry-run, no registry writes).
 // Env override for tests: CEZ_SNAPSHOT_ROOT (defaults to the repo root).
@@ -44,6 +39,11 @@ import {
   computeSnapshot,
   stampManifests,
 } from '../packages/cezar/dist/release/snapshot.js';
+import {
+  hasOidcIdentity,
+  MIN_TRUSTED_PUBLISH_NPM,
+  supportsTrustedPublishing,
+} from '../packages/cezar/dist/release/trusted-publish.js';
 
 const repoRoot = process.env.CEZ_SNAPSHOT_ROOT
   ? path.resolve(process.env.CEZ_SNAPSHOT_ROOT)
@@ -81,7 +81,6 @@ const manifests = {
   runAlias: readManifest(dirs.runAlias),
 };
 
-const prNumberRaw = process.env.PR_NUMBER ?? '';
 // The nightly channel is named after the UTC day it was cut. Overridable via env so
 // the e2e suite can assert an exact version instead of the wall clock.
 const nightlyDate = process.env.NIGHTLY_DATE || new Date().toISOString().slice(0, 10).replaceAll('-', '');
@@ -90,9 +89,6 @@ const plan = computeSnapshot({
   refName: process.env.GITHUB_REF_NAME ?? '',
   requestedChannel: process.env.CEZ_RELEASE_CHANNEL || undefined,
   nightlyDate,
-  prNumber: /^\d+$/.test(prNumberRaw) ? Number(prNumberRaw) : undefined,
-  headRepo: process.env.PR_HEAD_REPO || undefined,
-  repo: process.env.GITHUB_REPOSITORY || undefined,
   baseVersion: manifests.cezar.version,
   runNumber: Number(process.env.GITHUB_RUN_NUMBER ?? '0'),
   runAttempt: /^\d+$/.test(process.env.GITHUB_RUN_ATTEMPT ?? '') ? Number(process.env.GITHUB_RUN_ATTEMPT) : undefined,
@@ -105,9 +101,8 @@ if (!plan) {
 }
 
 let dryRun = process.argv.includes('--dry-run');
-const token = process.env.NODE_AUTH_TOKEN ?? '';
-if (!dryRun && !token) {
-  console.log('release-snapshot: NPM_TOKEN is not configured — forcing --dry-run.');
+if (!dryRun && !hasOidcIdentity(process.env)) {
+  console.log('release-snapshot: no GitHub OIDC identity (id-token: write) — forcing --dry-run.');
   console.log('release-snapshot: see docs/publishing.md for the one-time admin setup.');
   dryRun = true;
 }
@@ -125,14 +120,20 @@ const provenance = !dryRun && process.env.GITHUB_ACTIONS === 'true' ? ['--proven
 // Same cross-platform npm resolution as scripts/check-pack.mjs: under `npm run`,
 // npm_execpath is npm's own cli.js and runs through process.execPath everywhere.
 const npmExecpath = process.env.npm_execpath;
-const runNpm = (args, cwd) => {
+const runNpm = (args, cwd, stdio = 'inherit') => {
   if (npmExecpath) {
-    execFileSync(process.execPath, [npmExecpath, ...args], { cwd, stdio: 'inherit' });
-  } else {
-    const npmCli = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-    execFileSync(npmCli, args, { cwd, stdio: 'inherit', shell: process.platform === 'win32' });
+    return execFileSync(process.execPath, [npmExecpath, ...args], { cwd, stdio, encoding: 'utf8' });
   }
+  const npmCli = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+  return execFileSync(npmCli, args, { cwd, stdio, encoding: 'utf8', shell: process.platform === 'win32' });
 };
+if (!dryRun) {
+  const npmVersion = runNpm(['--version'], repoRoot, ['ignore', 'pipe', 'inherit']).trim();
+  if (!supportsTrustedPublishing(npmVersion)) {
+    console.error(`release-snapshot: npm ${npmVersion} cannot use trusted publishing — needs ${MIN_TRUSTED_PUBLISH_NPM} or newer.`);
+    process.exit(1);
+  }
+}
 const publish = (dir, label) => {
   const args = [
     'publish',

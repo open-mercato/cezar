@@ -22,6 +22,8 @@ import {
   type GoalTryVerdictInput,
   type CombineGoalRoutinesInput,
   type CombineGoalRoutinesResponse,
+  type RoutineReposInput,
+  type RoutineReposResponse,
   type LinkGoalRoutineInput,
   type LinkGoalTaskInput,
   type ManagerMemoryResponse,
@@ -45,6 +47,7 @@ import {
   type UpdateGoalInput,
 } from '@open-mercato/cezar-api-client'
 import { desktopReviewReceiptOptions } from './review-receipts'
+import { isStreaming, reconcileLive, streamTick } from './manager-streams'
 import { isOpenReviewProposal, REVIEW_PROPOSAL_REFRESH_MS } from './review-proposal-refresh'
 import { useMutation, useQuery, useQueryClient, type QueryClient, type QueryKey } from '@tanstack/react-query'
 
@@ -308,6 +311,14 @@ export async function combineGoalRoutines(
   )
 }
 
+/** Add or remove one repo on a script routine's list. */
+export async function changeRoutineRepos(managerId: string, input: RoutineReposInput): Promise<RoutineReposResponse> {
+  return unwrap(
+    await managers()[':id'].routines.repos.$put({ param: managerParam(managerId), json: input }),
+    goalPath(managerId, '/routines/repos'),
+  )
+}
+
 export async function unlinkRoutineFromGoal(
   managerId: string,
   goalId: string,
@@ -541,13 +552,56 @@ export function applyGoalMessage(
   return { ...data, messages: [...data.messages, message].sort((a, b) => a.seq - b.seq) }
 }
 
+const isPendingCompletion = (row: ManagerMessage): boolean =>
+  row.kind === 'action' && row.action.type === 'complete-goal' && row.status === 'pending'
+
+/**
+ * A fetched newest page against the thread as it is now. Rows the stream added or changed while the
+ * read was under way are newer than it, and older pages a message link loaded stay.
+ */
+export function mergeGoalPage(
+  managerId: string,
+  before: ManagerMessagesResponse | undefined,
+  now: ManagerMessagesResponse | undefined,
+  fresh: ManagerMessagesResponse,
+  since: number,
+): ManagerMessagesResponse {
+  const atStart = new Map(before?.messages.map((row) => [row.id, row]))
+  const current = new Map(now?.messages.map((row) => [row.id, row]))
+  const read = new Set(fresh.messages.map((row) => row.id))
+  const changed = (row: ManagerMessage) => atStart.get(row.id) !== row
+  const messages = fresh.messages.map((row) => {
+    const cached = current.get(row.id)
+    return cached && changed(cached) && !isStreaming(cached) ? cached : reconcileLive(managerId, row, since)
+  })
+  // The route pins an aged-out completion card ahead of the page: it says nothing about where the page starts.
+  const [first, ...rest] = fresh.messages
+  const run = fresh.hasMore && first && isPendingCompletion(first) ? rest : fresh.messages
+  const oldest = run[0]?.seq
+  const joins = fresh.hasMore && oldest !== undefined && run.some((row) => current.has(row.id))
+  const unread = [...current.values()].filter((row) => !read.has(row.id))
+  // A pending card the route no longer pins was decided while the stream was down.
+  const older = joins ? unread.filter((row) => row.seq < oldest && !isPendingCompletion(row)) : []
+  const arrived = unread.filter((row) => changed(row) && !older.includes(row))
+  return {
+    messages: [...older, ...messages, ...arrived].sort((a, b) => a.seq - b.seq),
+    hasMore: older.length > 0 ? now!.hasMore : fresh.hasMore,
+  }
+}
+
 export function goalMessagesQuery(managerId: string | undefined, goalId: string | undefined) {
   return {
     queryKey:
       managerId && goalId
         ? goalQueryKeys.messages(managerId, goalId)
         : ['workspace', 'managers', 'none', 'goals', 'none', 'messages'],
-    queryFn: ({ signal }: { signal: AbortSignal }) => getGoalMessages(managerId!, goalId!, { signal }),
+    queryFn: async ({ client, signal }: { client: QueryClient; signal: AbortSignal }) => {
+      const key = goalQueryKeys.messages(managerId!, goalId!)
+      const before = client.getQueryData<ManagerMessagesResponse>(key)
+      const since = streamTick()
+      const fresh = await getGoalMessages(managerId!, goalId!, { signal })
+      return mergeGoalPage(managerId!, before, client.getQueryData<ManagerMessagesResponse>(key), fresh, since)
+    },
     enabled: Boolean(managerId && goalId),
   }
 }
@@ -566,6 +620,15 @@ export function useGoalMessages(managerId: string | undefined, goalId: string | 
 /** Every cached routines read model, whatever its workspace or goal. */
 export const isRoutinesQueryKey = (key: QueryKey): boolean =>
   key[0] === 'workspace' && key[1] === 'managers' && key[3] === 'routines'
+
+/** A goal list, detail, thread or branch-sessions projection: what the stream feeds. Not its memory. */
+const isLiveGoalKey = (key: QueryKey): boolean =>
+  key[0] === 'workspace' && key[1] === 'managers' && key[3] === 'goals' && key[5] !== 'memory'
+
+/** The stream was down or the tab was away: re-read the goals on screen and mark the rest stale. */
+export function refreshGoals(client: QueryClient): Promise<void> {
+  return client.invalidateQueries({ predicate: (query) => isLiveGoalKey(query.queryKey) })
+}
 
 /** How long after a slot comes due the read model is re-read: the launch and its log row land by then. */
 export const ROUTINE_DUE_SETTLE_MS = 20_000

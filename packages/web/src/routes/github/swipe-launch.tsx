@@ -4,11 +4,12 @@ import { useRef, useState, type MouseEvent, type PointerEvent, type ReactNode } 
 
 import { createRun, putUiState } from '@/api/client'
 import { queryKeys, useUiState } from '@/api/queries'
-import type { GithubItem, Skill, WorkflowDef } from '@open-mercato/cezar-api-client'
+import type { ForgeKind, GithubItem, Skill, WorkflowDef } from '@open-mercato/cezar-api-client'
 import { AgentProviderGate } from '@/components/agent-provider-gate'
 import { engineRunBody, useResolvedEngine, type EnginePick } from '@/components/engine-pills'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { toast } from '@/components/ui/toaster'
+import { itemKindShort, itemRef } from '@/lib/forge-item'
 import { githubRunBody, githubTaskRef } from '@/lib/github-task'
 import { bumpSkillUsage, searchSkills, searchWorkflows } from '@/lib/skills'
 import { trackMessageSent } from '@/lib/telemetry'
@@ -113,6 +114,7 @@ export function SwipeReveal({ offset }: { offset: number }) {
  */
 export function SwipeLaunchSheet({
   item,
+  forgeKind,
   open,
   onOpenChange,
   workflows,
@@ -121,6 +123,7 @@ export function SwipeLaunchSheet({
   onQueued,
 }: {
   item: GithubItem | null
+  forgeKind?: ForgeKind | null
   open: boolean
   onOpenChange: (open: boolean) => void
   workflows: readonly WorkflowDef[]
@@ -140,8 +143,9 @@ export function SwipeLaunchSheet({
         pick.target,
         pick.workflow,
         pick.skill ? [pick.skill] : [],
-        githubTaskRef(pick.target),
+        githubTaskRef(pick.target, forgeKind),
         engineRunBody(resolved),
+        forgeKind,
       )
       return { pick, created: await createRun(body) }
     },
@@ -149,7 +153,7 @@ export function SwipeLaunchSheet({
       trackMessageSent('github')
       const run = 'runs' in created ? created.runs[0] : created
       if (run) onQueued(pick.target.url, run.id)
-      toast(`Added to the queue — ${pick.target.kind === 'pr' ? 'PR' : 'issue'} #${pick.target.number}`)
+      toast(`Added to the queue — ${itemKindShort(pick.target, forgeKind)} ${itemRef(pick.target, forgeKind)}`)
       onOpenChange(false)
       setQuery('')
       // Same guard as HandToAgent: the PUT replaces the whole map, so bump only off a known one.
@@ -188,7 +192,7 @@ export function SwipeLaunchSheet({
       >
         <SheetHeader className="pb-2">
           <SheetTitle className="truncate text-base">
-            Run agent on {item ? `${item.kind === 'pr' ? 'PR' : 'issue'} #${item.number}` : '…'}
+            Run agent on {item ? `${itemKindShort(item, forgeKind)} ${itemRef(item, forgeKind)}` : '…'}
           </SheetTitle>
           <SheetDescription className="truncate text-xs">
             {item?.title ?? ''} — tap a workflow or skill to start.
