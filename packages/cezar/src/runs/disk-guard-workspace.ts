@@ -78,7 +78,14 @@ export function workspaceDiskGuardDeps(opts: {
       if (!existsSync(join(dataDir, 'runs.json'))) return undefined;
       // Yielding: a context this process opens mid-pass takes the lock over (and the pass stops on it).
       let preempted = false;
-      const claim = await claimDataDir(dataDir, { onPreempt: () => { preempted = true; } });
+      let store: RunStore | undefined;
+      // Runs before the new owner opens its store: persist what the pass did, then write nothing more.
+      const onPreempt = () => {
+        preempted = true;
+        try { store?.flush(); } catch { /* best effort */ }
+        store?.detach();
+      };
+      const claim = await claimDataDir(dataDir, { onPreempt });
       if (claim.kind === 'held') return undefined;
       const release = async () => {
         if (claim.kind === 'owned') await claim.release();
@@ -90,19 +97,29 @@ export function workspaceDiskGuardDeps(opts: {
         return project(liveNow.id, liveNow.root, liveNow.store, liveNow.manager);
       }
       try {
-        const store = RunStore.open(dataDir, { keepLive: true });
+        store = RunStore.open(dataDir, { keepLive: true });
+        const health = store.getIndexReadHealth();
+        // An unreadable or partly read index would flush back as fewer runs and turn every
+        // unlisted tree into an "orphan": leave such a project alone (#3208 review).
+        if (health.state !== 'complete' || health.omittedRuns > 0) {
+          store.detach();
+          await release();
+          return undefined;
+        }
+        const opened = store;
         const wentLive = () => preempted || contexts.peek(id) !== undefined;
         return project(
           match.id,
           match.root,
-          store,
+          opened,
           { isActive: () => false },
           {
             aborted: wentLive,
             close: async () => {
               // Never flush a stale closed-project store over a ProjectContext that opened mid-pass.
               try {
-                if (!wentLive()) store.flush();
+                if (!wentLive()) opened.flush();
+                opened.detach();
               } finally {
                 await release();
               }
@@ -110,6 +127,7 @@ export function workspaceDiskGuardDeps(opts: {
           },
         );
       } catch {
+        store?.detach();
         await release();
         return undefined;
       }

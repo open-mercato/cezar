@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -136,4 +136,57 @@ describe('workspaceDiskGuardDeps', () => {
       rmSync(closedRoot, { recursive: true, force: true });
     }
   });
+  it('leaves a closed project with an unreadable run index alone (#3208 review)', async () => {
+    const closedRoot = mkdtempSync(join(tmpdir(), 'cez-dg-corrupt-'));
+    try {
+      const dataDir = join(closedRoot, '.ai', 'cezar');
+      mkdirSync(dataDir, { recursive: true });
+      writeFileSync(join(dataDir, 'runs.json'), '{ not json');
+      const release = vi.fn(async () => {});
+      const deps = workspaceDiskGuardDeps({
+        boot,
+        contexts: { peek: () => undefined, context: vi.fn() } as unknown as ProjectContexts,
+        listProjects: async () => [{ id: 'closed', root: closedRoot } as never],
+        claimDataDir: async () => ({ kind: 'owned', release }),
+      });
+      // An empty store here would flush `[]` and make every task tree an orphan.
+      expect(await deps.open('closed')).toBeUndefined();
+      expect(release).toHaveBeenCalledTimes(1);
+      expect(readFileSync(join(dataDir, 'runs.json'), 'utf8')).toBe('{ not json');
+    } finally {
+      rmSync(closedRoot, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(!processIdentityPlatformSupported())('persists the pass on preempt and writes nothing after it', async () => {
+    const closedRoot = realpathSync(mkdtempSync(join(tmpdir(), 'cez-dg-detach-')));
+    try {
+      const dataDir = join(closedRoot, '.ai', 'cezar');
+      mkdirSync(dataDir, { recursive: true });
+      const seeded = RunStore.open(dataDir);
+      const a = seeded.createRun({ title: 'a', workflow: 'w', task: 't', steps: [] });
+      const b = seeded.createRun({ title: 'b', workflow: 'w', task: 't', steps: [] });
+      seeded.flush();
+      const deps = workspaceDiskGuardDeps({
+        boot,
+        contexts: { peek: () => undefined, context: vi.fn() } as unknown as ProjectContexts,
+        listProjects: async () => [{ id: 'closed', root: closedRoot } as never],
+      });
+      const guarded = await deps.open('closed');
+      guarded!.store.updateRun(a.id, { worktreeReclaimedAt: '2026-12-31T00:00:00.000Z' });
+      const context = await claimDataDirLock(dataDir);
+      const read = () => JSON.parse(readFileSync(join(dataDir, 'runs.json'), 'utf8')) as Array<{ id: string; worktreeReclaimedAt?: string }>;
+      // The new owner opens after the hand-off and sees what the pass already did.
+      expect(read().find((r) => r.id === a.id)?.worktreeReclaimedAt).toBe('2026-12-31T00:00:00.000Z');
+      // A write from an in-flight step after the hand-off never reaches the file.
+      guarded!.store.updateRun(b.id, { worktreeReclaimedAt: '2026-12-31T01:00:00.000Z' });
+      await guarded!.close?.();
+      await new Promise((resolve) => setTimeout(resolve, 1_200));
+      expect(read().find((r) => r.id === b.id)?.worktreeReclaimedAt).toBeUndefined();
+      if (context.kind === 'owned') await context.release();
+    } finally {
+      rmSync(closedRoot, { recursive: true, force: true });
+    }
+  });
+
 });
