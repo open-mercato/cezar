@@ -13,7 +13,10 @@ import { managerTaskCount, managerTasksPath, toGlobalTasks } from '@/lib/global-
 import { cn } from '@/lib/utils'
 import { shortAge } from '@/lib/format'
 import {
+  followedCountRows,
+  idleReasonLabel,
   jobCadenceLabel,
+  nextWakeLabel,
   lastCheckResult,
   managerMessageTime,
   nextCheckLabel,
@@ -52,11 +55,11 @@ function Row({ children, className }: { children: ReactNode; className?: string 
   return <div className={cn('flex min-h-8 items-center gap-2 border-b border-border px-2.5 py-1.5 text-xs last:border-b-0', ROW_TOUCH, className)}>{children}</div>
 }
 
-function Pair({ label, children }: { label: string; children: ReactNode }) {
+function Pair({ label, children, wrap = false }: { label: string; children: ReactNode; wrap?: boolean }) {
   return (
     <div className={cn('flex items-baseline justify-between gap-3 border-b border-border px-2.5 py-1.5 text-xs last:border-b-0', ROW_TOUCH)}>
       <dt className="text-muted-foreground">{label}</dt>
-      <dd className="min-w-0 truncate text-right">{children}</dd>
+      <dd className={cn('min-w-0 text-right', wrap ? 'break-words' : 'truncate')}>{children}</dd>
     </div>
   )
 }
@@ -328,8 +331,20 @@ function WatchingSections({
       ) : null}
     </Section>
   ) : null
+  const idle = manager.idleStatus
+  const status = idle ? (
+    <Section title="Status">
+      <dl data-slot="manager-watching-idle">
+        <Pair wrap label="Idle because"><span data-slot="manager-idle-reason">{idleReasonLabel(idle.reason)}</span></Pair>
+        <Pair wrap label="Next evaluation"><span data-slot="manager-idle-next">{idle.reason === 'deactivated' ? 'None while deactivated' : nextWakeLabel(idle.nextWake, new Date(now))}</span></Pair>
+        {followedCountRows(idle.followed).map((row) => <Pair key={row.label} label={row.label}>{row.count}</Pair>)}
+        {idle.also?.length ? <Pair wrap label="Also">{idle.also.map(idleReasonLabel).join(', ')}</Pair> : null}
+      </dl>
+    </Section>
+  ) : null
   return (
     <>
+      {status}
       {tasksFirst ? tasks : null}
       <Section
         title="Watching"
