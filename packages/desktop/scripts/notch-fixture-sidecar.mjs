@@ -24,8 +24,13 @@ function logRequest(method, path) {
     remainingLogBytes = 0
     return
   }
-  appendFileSync(logPath, line)
-  remainingLogBytes -= bytes
+  try {
+    appendFileSync(logPath, line)
+    remainingLogBytes -= bytes
+  } catch {
+    // Diagnostics are optional. Keep serving requests if the log becomes unwritable.
+    remainingLogBytes = 0
+  }
 }
 
 export const server = createServer((request, response) => {
