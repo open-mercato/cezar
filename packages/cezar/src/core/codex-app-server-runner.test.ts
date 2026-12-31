@@ -56,6 +56,10 @@ vi.mock('node:child_process', async (importOriginal) => {
   };
 });
 
+/** Windows has no SIGTERM handlers: the mock cannot exit 143 there, so the POSIX teardown
+ *  shape is Linux/macOS-only (#2146). Windows cancellation is covered by the runner's own paths. */
+const itPosixSignals = it.skipIf(process.platform === 'win32');
+
 /**
  * #703 backend parity — `claude-cli-runner.test.ts` proves the Claude half;
  * this is the same session-level shape for Codex. The fix only holds if BOTH
@@ -63,7 +67,7 @@ vi.mock('node:child_process', async (importOriginal) => {
  * than an agent failure, so the Codex branch needs its own regression.
  */
 describe('a teardown cezar initiated (codex app-server)', () => {
-  it('settles the session instead of failing it when the app-server exits 143', async () => {
+  itPosixSignals('settles the session instead of failing it when the app-server exits 143', async () => {
     const runner = new CodexAppServerRunner({ bin: MOCK_BIN, timeoutMs: 0 });
     const events: AgentEvent[] = [];
     let sawText: () => void = () => {};
@@ -115,14 +119,14 @@ describe('a teardown cezar initiated (codex app-server)', () => {
       return { outcome: session.result.then(() => 'resolved', (err: Error) => err.message), events };
     }
 
-    it('settles as an interruption once the hold ends, not a crash', async () => {
+    itPosixSignals('settles as an interruption once the hold ends, not a crash', async () => {
       resetOwnSignalsForTests(500);
       const { outcome, events } = await killedFromOutside(true);
       expect(await outcome).toBe('interrupted — cezar received SIGTERM and the codex app-server stopped with it (code 143)');
       expect(events.filter((e) => e.type === 'error')).toHaveLength(1);
     }, 15_000);
 
-    it('still fails with the exit code when only the app-server was signalled', async () => {
+    itPosixSignals('still fails with the exit code when only the app-server was signalled', async () => {
       const { outcome } = await killedFromOutside();
       expect(await outcome).toMatch(/^codex app-server exited with code 143/);
     }, 15_000);
