@@ -152,6 +152,17 @@ export const diskGuardStatusSchema = z.object({
 });
 export type DiskGuardStatusResponse = z.infer<typeof diskGuardStatusSchema>;
 
+/** `POST /api/v1/workspace/disk-guard/reclaim` — one-click workspace-wide reclaim result. */
+export const diskGuardReclaimResponseSchema = z.object({
+  reclaimed: z.number().int().nonnegative(),
+  orphans: z.number().int().nonnegative(),
+  slimmed: z.number().int().nonnegative(),
+  agentExecPruned: z.number().int().nonnegative(),
+  freedBytes: z.number().optional(),
+  status: diskGuardStatusSchema,
+});
+export type DiskGuardReclaimResponse = z.infer<typeof diskGuardReclaimResponseSchema>;
+
 /**
  * `GET /api/v1/health` — the CORS-open discovery endpoint (BACKWARD_COMPATIBILITY.md §2).
  *

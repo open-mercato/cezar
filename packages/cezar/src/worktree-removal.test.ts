@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createWorktree } from './git-worktree.ts';
 import { SLIM_DIR_NAMES } from './runs/worktree-slim.ts';
 import { resetWorktreeHoldersMemo, worktreeInUse } from './worktree-in-use.ts';
+import { TASK_SKILL_IGNORE_MARK } from './skill-dirs.ts';
 import { isRegenerablePath, REGENERABLE_OUTPUT_DIRS, worktreeHoldsUserWork, worktreeRemovalVerdict } from './worktree-removal.ts';
 
 // Safety audit 676767d5: the one "may this tree go?" answer every automatic removal asks.
@@ -135,6 +136,58 @@ describe('worktreeRemovalVerdict', () => {
     const wt = await tree();
     writeFileSync(join(wt.path, '.git'), 'gitdir: /nowhere\n');
     expect((await verdict(wt.path, wt.branch)).reasons).toContain('unreadable');
+  });
+
+  it('allows cezar-provisioned skill dirs, husky/yarn/tool caches and verbatim root README copies', async () => {
+    const wt = await tree();
+    writeFileSync(join(wt.path, '.gitignore'), 'dist/\nnode_modules/\n.env\n.DS_Store\nnotes/\n.ai/cezar/\n.husky/_/\n.yarn/install-state.gz\n.jestcache/\n.fallow/\npackages/app/README.md\n');
+    writeFileSync(join(wt.path, 'README.md'), '# Repo\n');
+    await exec('git', ['add', '-A'], { cwd: wt.path });
+    await exec('git', [...GIT_ID, 'commit', '-q', '-m', 'ignore-rules'], { cwd: wt.path });
+    await exec('git', ['merge', '-q', '--ff-only', wt.branch], { cwd: repo });
+
+    // Cezar-provisioned skills `.gitignore` and its listed skill directory
+    mkdirSync(join(wt.path, '.agents/skills/demo-skill'), { recursive: true });
+    writeFileSync(join(wt.path, '.agents/skills/.gitignore'), `${TASK_SKILL_IGNORE_MARK}\n/.gitignore\n/demo-skill\n`);
+    writeFileSync(join(wt.path, '.agents/skills/demo-skill/SKILL.md'), '# Demo\n');
+    // Package-manager & tool caches
+    mkdirSync(join(wt.path, '.husky/_'), { recursive: true });
+    writeFileSync(join(wt.path, '.husky/_/pre-commit'), '#!/bin/sh\n');
+    mkdirSync(join(wt.path, '.yarn'), { recursive: true });
+    writeFileSync(join(wt.path, '.yarn/install-state.gz'), 'gz');
+    mkdirSync(join(wt.path, '.jestcache'), { recursive: true });
+    writeFileSync(join(wt.path, '.jestcache/haste'), 'x');
+    mkdirSync(join(wt.path, '.fallow'), { recursive: true });
+    writeFileSync(join(wt.path, '.fallow/cache.bin'), 'x');
+    // Verbatim subpackage README copy
+    mkdirSync(join(wt.path, 'packages/app'), { recursive: true });
+    writeFileSync(join(wt.path, 'packages/app/README.md'), '# Repo\n');
+
+    expect((await verdict(wt.path, wt.branch)).remove).toBe(true);
+
+    // Editing the subpackage README away from root README marks it as user work
+    writeFileSync(join(wt.path, 'packages/app/README.md'), '# Custom package notes\n');
+    const edited = await verdict(wt.path, wt.branch);
+    expect(edited.reasons).toEqual(['ignored-user-files']);
+    expect(edited.details[0]).toContain('packages/app/README.md');
+    writeFileSync(join(wt.path, 'packages/app/README.md'), '# Repo\n');
+
+    // An unlisted ignored file inside `.agents/skills/` is still treated as user work
+    writeFileSync(join(wt.path, '.gitignore'), 'dist/\nnode_modules/\n.env\n.DS_Store\nnotes/\n.ai/cezar/\n.husky/_/\n.yarn/install-state.gz\n.jestcache/\n.fallow/\npackages/app/README.md\n.agents/skills/personal.md\n');
+    await exec('git', ['add', '.gitignore'], { cwd: wt.path });
+    await exec('git', [...GIT_ID, 'commit', '-q', '-m', 'ignore-personal'], { cwd: wt.path });
+    await exec('git', ['merge', '-q', '--ff-only', wt.branch], { cwd: repo });
+    writeFileSync(join(wt.path, '.agents/skills/personal.md'), 'my notes\n');
+    const unlisted = await verdict(wt.path, wt.branch);
+    expect(unlisted.reasons).toEqual(['ignored-user-files']);
+    expect(unlisted.details[0]).toContain('.agents/skills/personal.md');
+    rmSync(join(wt.path, '.agents/skills/personal.md'));
+
+    // A `.agents/skills/.gitignore` WITHOUT `TASK_SKILL_IGNORE_MARK` is treated as user work
+    writeFileSync(join(wt.path, '.agents/skills/.gitignore'), '/.gitignore\n/demo-skill\n');
+    const unmarked = await verdict(wt.path, wt.branch);
+    expect(unmarked.reasons).toEqual(['ignored-user-files']);
+    expect(unmarked.details[0]).toContain('.agents/skills/.gitignore');
   });
 
   it('a content-only check ignores commits (archive deletion keeps the branch) but not user files', async () => {

@@ -686,6 +686,15 @@ async function serveCommand(
     },
   });
   selfUpdate.startVersionPruning((line) => console.log(`  ${line}`));
+  // Clean up legacy/stale/test-fixture clones in ~/.cache/cez/agent-exec off the boot path.
+  const agentExecPruneTimer = setTimeout(() => {
+    void import('./core/disclaim-spawn.ts').then(({ pruneAgentExecClones }) =>
+      pruneAgentExecClones().then(({ removed }) => {
+        if (removed.length > 0) console.log(`  pruned ${removed.length} stale agent-exec clone(s)`);
+      }),
+    ).catch(() => {});
+  }, 30_000);
+  agentExecPruneTimer.unref?.();
   void selfUpdate.updateAvailable().then((latest) => {
     if (!latest) return;
     update.latest = latest;

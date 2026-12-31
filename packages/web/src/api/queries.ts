@@ -94,6 +94,7 @@ import {
   getWorkflows,
   getWorkflowNodes,
   getWorkspaceConfig,
+  getWorkspaceDiskGuard,
   getWorkspaceUiState,
   getSkillsUpdate,
   getSelfUpdate,
@@ -523,6 +524,8 @@ export const workspaceQueryKeys = {
   uiState: ['workspace', 'ui-state'] as const,
   /** `~/.cezar/config.json`'s workspace settings slice, including instance branding. */
   config: ['workspace', 'config'] as const,
+  /** `GET /api/v1/workspace/disk-guard` — workspace-wide free space and worktree usage. */
+  diskGuard: ['workspace', 'disk-guard'] as const,
   /** Live host totals (spec `.ai/specs/2026-09-20-host-resource-telemetry.md`). One cache for
    *  both transports: local cockpits fold pushed `host` frames into it, remote ones refetch it
    *  on mount and on the visibility/reconnect reconcile. Workspace-led because the machine is
@@ -2126,6 +2129,15 @@ export function useWorkspaceConfig() {
   return useQuery({
     queryKey: workspaceQueryKeys.config,
     queryFn: ({ signal }) => getWorkspaceConfig({ signal }),
+  })
+}
+
+/** Workspace-wide disk guard status — free space, total worktrees size across all projects,
+ *  and last automatic or manual reclaim. */
+export function useWorkspaceDiskGuard() {
+  return useQuery({
+    queryKey: workspaceQueryKeys.diskGuard,
+    queryFn: ({ signal }) => getWorkspaceDiskGuard({ signal }),
   })
 }
 

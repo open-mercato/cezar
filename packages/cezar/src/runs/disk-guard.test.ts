@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -6,6 +6,7 @@ import { promisify } from 'node:util';
 import { describe, expect, it, vi } from 'vitest';
 import { dirSizeForBackground, knownDirSize } from '../disk-space.ts';
 import { createWorktree, localBranchExists } from '../git-worktree.ts';
+import { resetWorktreeHoldersMemo } from '../worktree-in-use.ts';
 import { RunStore, type RunRecord, type RunStatus } from './store.ts';
 import {
   DiskGuard,
@@ -450,6 +451,113 @@ describe('runDiskGuard through the real removal verdict', () => {
       });
       expect(pass.reclaimed).toEqual([]);
       expect(existsSync(committed.worktreePath!)).toBe(true);
+      store.flush();
+    } finally {
+      rmSync(repo, { recursive: true, force: true, maxRetries: 5 });
+    }
+  });
+
+  it('reclaimNow forces reclaim even with healthy free space, skips live/pinned/waiting/in-use trees in step 4, and closes opened projects', async () => {
+    const { repo, store, committed, dirty, project } = await seedRepo();
+    const seedExtra = async (name: string, patch: Partial<RunRecord>) => {
+      const created = store.createRun({ title: name, workflow: 'w', task: 't', steps: [] });
+      const wt = await createWorktree(repo, created.id, 'main');
+      writeFileSync(join(wt.path, '.gitignore'), 'dist/\nnode_modules/\n.ai/cezar/\n');
+      mkdirSync(join(wt.path, 'dist'), { recursive: true });
+      writeFileSync(join(wt.path, 'dist/bundle.js'), 'bundle');
+      const at = new Date(Date.now() - 60 * 60_000).toISOString();
+      return store.updateRun(created.id, {
+        status: 'done', createdAt: at, startedAt: at, finishedAt: at, worktreePath: wt.path, branch: wt.branch, baseBranch: 'main', ...patch,
+      })!;
+    };
+    const pinned = await seedExtra('pinned', { pinned: true });
+    const waiting = await seedExtra('waiting', { status: 'waiting' });
+    const liveRun = await seedExtra('live', { status: 'done' });
+    const inUseRun = await seedExtra('inuse', { status: 'done' });
+    writeFileSync(join(inUseRun.worktreePath!, 'base.txt'), 'dirty-in-use\n');
+    const holderProc = process.platform === 'darwin' || process.platform === 'linux'
+      ? spawn('sleep', ['30'], { cwd: inUseRun.worktreePath!, stdio: 'ignore' })
+      : undefined;
+    if (holderProc) {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      resetWorktreeHoldersMemo();
+    }
+    try {
+      // Create an orphan worktree and regenerable dist + node_modules inside the kept dirty tree
+      const orphanId = '99999999-9999-4999-8999-999999999999';
+      const orphanWt = await createWorktree(repo, orphanId, 'main');
+      writeFileSync(join(dirty.worktreePath!, '.gitignore'), 'dist/\nnode_modules/\n.ai/cezar/\n');
+      mkdirSync(join(dirty.worktreePath!, 'dist'), { recursive: true });
+      writeFileSync(join(dirty.worktreePath!, 'dist/bundle.js'), 'bundle');
+      mkdirSync(join(dirty.worktreePath!, 'node_modules/pkg'), { recursive: true });
+      writeFileSync(join(dirty.worktreePath!, 'node_modules/pkg/index.js'), 'pkg');
+
+      let closed = false;
+      let agentPruned = false;
+      const openCalls: Array<{ id: string; openOnly?: boolean }> = [];
+      const guard = new DiskGuard({
+        roots: async () => [{ id: 'p', root: repo }],
+        open: async (id, opts) => {
+          openCalls.push({ id, openOnly: opts?.openOnly });
+          return { ...project, isLive: (runId) => runId === liveRun.id, close: () => { closed = true; } };
+        },
+        thresholds: async () => DEFAULTS,
+        // Healthy free space (90 GiB free, 1 GiB worktrees): only `force: true` triggers reclaim.
+        probe: () => ({ freeBytes: 90 * GIB, totalBytes: 100 * GIB }),
+        volume: () => 'vol',
+        size: async () => GIB,
+        pruneAgentExec: async () => { agentPruned = true; return { removed: ['fake-test.mjs'], freedBytes: 1024 }; },
+        reclaimed: () => {},
+      }, 60_000);
+
+      const pass = await guard.reclaimNow();
+      expect(pass.reclaimed).toEqual([{ projectId: 'p', runId: committed.id }]);
+      expect(existsSync(committed.worktreePath!)).toBe(false);
+      expect(pass.orphans).toEqual([{ projectId: 'p', runId: orphanId }]);
+      expect(existsSync(orphanWt.path)).toBe(false);
+      expect(pass.slimmed.map((s) => s.runId)).toEqual([dirty.id]);
+      expect(existsSync(join(dirty.worktreePath!, 'dist'))).toBe(false);
+      expect(existsSync(join(dirty.worktreePath!, 'node_modules'))).toBe(false);
+      expect(existsSync(join(dirty.worktreePath!, 'base.txt'))).toBe(true);
+      // Step 4 must skip pinned, waiting, live, and in-use worktrees
+      expect(existsSync(join(pinned.worktreePath!, 'dist/bundle.js'))).toBe(true);
+      expect(existsSync(join(waiting.worktreePath!, 'dist/bundle.js'))).toBe(true);
+      expect(existsSync(join(liveRun.worktreePath!, 'dist/bundle.js'))).toBe(true);
+      if (holderProc) expect(existsSync(join(inUseRun.worktreePath!, 'dist/bundle.js'))).toBe(true);
+      expect(agentPruned).toBe(true);
+      expect(pass.agentExecPruned).toBe(1);
+      expect(closed).toBe(true);
+      // retryRefused() called open with openOnly: true
+      expect(openCalls.some((c) => c.openOnly === true)).toBe(true);
+      store.flush();
+    } finally {
+      if (holderProc) {
+        holderProc.kill('SIGKILL');
+        await new Promise((resolve) => holderProc.once('exit', resolve));
+        resetWorktreeHoldersMemo();
+      }
+      rmSync(repo, { recursive: true, force: true, maxRetries: 5 });
+    }
+  }, 15_000);
+
+  it('automatic pass skips kept-tree slimming when worktreeRetention is 0 (never-reclaim)', async () => {
+    const { repo, store, dirty, project } = await seedRepo();
+    try {
+      writeFileSync(join(repo, '.ai/cezar/config.json'), JSON.stringify({ worktreeRetention: 0 }));
+      writeFileSync(join(dirty.worktreePath!, '.gitignore'), 'dist/\n.ai/cezar/\n');
+      mkdirSync(join(dirty.worktreePath!, 'dist'), { recursive: true });
+      writeFileSync(join(dirty.worktreePath!, 'dist/bundle.js'), 'bundle');
+      const pass = await runDiskGuard({
+        roots: async () => [{ id: 'p', root: repo }],
+        open: async () => project,
+        thresholds: async () => DEFAULTS,
+        probe: () => ({ freeBytes: GIB, totalBytes: 100 * GIB }),
+        volume: () => 'vol',
+        size: async () => GIB,
+        reclaimed: () => {},
+      });
+      expect(pass.slimmed).toEqual([]);
+      expect(existsSync(join(dirty.worktreePath!, 'dist/bundle.js'))).toBe(true);
       store.flush();
     } finally {
       rmSync(repo, { recursive: true, force: true, maxRetries: 5 });

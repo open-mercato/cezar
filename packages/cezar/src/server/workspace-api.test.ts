@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Hono } from 'hono';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { diskGuardStatusSchema, hostUsageSchema, setWorkspaceConfigInputSchema, type WorkspaceConfigResponse } from '@open-mercato/cezar-contract';
+import { diskGuardReclaimResponseSchema, diskGuardStatusSchema, hostUsageSchema, setWorkspaceConfigInputSchema, type WorkspaceConfigResponse } from '@open-mercato/cezar-contract';
 import { workspaceConfigPath, workspaceUiStatePath } from '../paths.ts';
 import { WorkspaceSemaphore } from '../workspace/semaphore.ts';
 import { runRetentionLimits, setConfiguredRunRetention } from '../runs/history-pools.ts';
@@ -296,6 +296,17 @@ describe('the workspace settings API (step 2.7)', () => {
     expect(res.status).toBe(200);
     const body = diskGuardStatusSchema.parse(await res.json());
     expect(body).toEqual({ thresholds: { minFreePercent: 10, minFreeGb: 5, maxWorktreesGb: 20 } });
+  });
+
+  it('POST disk-guard/reclaim runs a workspace-wide reclaim pass and returns the contract shape', async () => {
+    const res = await apiRequest(app, '/api/v1/workspace/disk-guard/reclaim', { method: 'POST' });
+    expect(res.status).toBe(200);
+    const body = diskGuardReclaimResponseSchema.parse(await res.json());
+    expect(body.reclaimed).toBeGreaterThanOrEqual(0);
+    expect(body.orphans).toBeGreaterThanOrEqual(0);
+    expect(body.slimmed).toBeGreaterThanOrEqual(0);
+    expect(body.agentExecPruned).toBeGreaterThanOrEqual(0);
+    expect(body.status.thresholds).toEqual({ minFreePercent: 10, minFreeGb: 5, maxWorktreesGb: 20 });
   });
 
   it('PUT resources round-trips, persists to disk, and refreshes the semaphore cache', async () => {

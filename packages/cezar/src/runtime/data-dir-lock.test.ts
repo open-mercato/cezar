@@ -47,6 +47,34 @@ describe.skipIf(!processIdentityPlatformSupported())('claimDataDirLock', () => {
     if (third.kind === 'owned') await third.release();
   });
 
+  it('hands a yielding claim over to the next claimant in this process (#3208)', async () => {
+    const dir = dataDir();
+    let preempted = 0;
+    const guard = await claimDataDirLock(dir, { onPreempt: () => { preempted += 1; } });
+    expect(guard.kind).toBe('owned');
+
+    const context = await claimDataDirLock(dir);
+    expect(context.kind).toBe('owned');
+    expect(preempted).toBe(1);
+    // The yielded claim's release no longer frees the lock: the context owns it now.
+    if (guard.kind === 'owned') await guard.release();
+    expect(await claimDataDirLock(dir)).toEqual({ kind: 'held', pid: process.pid });
+
+    if (context.kind === 'owned') await context.release();
+    const after = await claimDataDirLock(dir);
+    expect(after.kind).toBe('owned');
+    if (after.kind === 'owned') await after.release();
+  });
+
+  it('releases a yielding claim nobody took over', async () => {
+    const dir = dataDir();
+    const guard = await claimDataDirLock(dir, { onPreempt: () => {} });
+    if (guard.kind === 'owned') await guard.release();
+    const next = await claimDataDirLock(dir);
+    expect(next.kind).toBe('owned');
+    if (next.kind === 'owned') await next.release();
+  });
+
   it('reclaims the lock of a server that died without releasing it', async () => {
     const dir = dataDir();
     // A pid that existed and is gone now: the crashed cockpit.

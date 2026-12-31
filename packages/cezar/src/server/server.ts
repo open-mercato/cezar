@@ -4807,6 +4807,21 @@ export function createAppParts(deps: ServerDeps) {
       const { minFreePercent, minFreeGb, maxWorktreesGb } = config.resources.diskGuard;
       return c.json(diskGuardStatusBody(diskGuard.status(), { minFreePercent, minFreeGb, maxWorktreesGb }));
     })
+    // One-click workspace-wide reclaim: removes safe finished/idle worktrees, prunes safe orphans,
+    // slims kept settled trees and prunes stale agent-exec clones across all registered projects.
+    .post('/workspace/disk-guard/reclaim', async (c) => {
+      const pass = await diskGuard.reclaimNow();
+      const config = await workspaceConfig.load();
+      const { minFreePercent, minFreeGb, maxWorktreesGb } = config.resources.diskGuard;
+      return c.json({
+        reclaimed: pass.reclaimed.length,
+        orphans: pass.orphans.length,
+        slimmed: pass.slimmed.length,
+        agentExecPruned: pass.agentExecPruned,
+        ...(pass.freedBytes !== undefined ? { freedBytes: pass.freedBytes } : {}),
+        status: diskGuardStatusBody(diskGuard.status(), { minFreePercent, minFreeGb, maxWorktreesGb }),
+      });
+    })
 
     .put('/workspace/config', jsonZodValidator(() => setWorkspaceConfigInputSchema), async (c) => {
       const parsed = { data: c.req.valid('json') };
