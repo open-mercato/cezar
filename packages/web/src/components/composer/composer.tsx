@@ -156,6 +156,11 @@ export interface ComposerProps {
    * Send pill that is always there (`composer-reference.png`).
    */
   compact?: boolean
+  /**
+   * Phones only: until the field is focused, an empty box rests on one line — the text and Send/
+   * Stop — so the conversation above keeps the screen. Focusing the field brings the rest back.
+   */
+  restOnPhone?: boolean
   /** With `compact`: a phone keeps one row too, the text between attach and an icon-only Send (a card's own reply). */
   oneRow?: boolean
   /** Alt+A → "Yes, approved." / Alt+C → "Continue." — the legacy quick replies, window-global
@@ -245,6 +250,7 @@ export function Composer({
   attachments = true,
   dictation: dictationEnabled = true,
   compact = false,
+  restOnPhone = false,
   oneRow = false,
   quickReplies = false,
   getMentionCandidates,
@@ -302,6 +308,9 @@ export function Composer({
   const newlineOnEnter = useEnterInsertsNewline()
   const hintId = useId()
   const [dragging, setDragging] = useState(false)
+  // Engaged once the FIELD takes focus (a tapped Send must not reflow under the finger), and
+  // released when focus leaves the box for somewhere other than one of its popovers.
+  const [engaged, setEngaged] = useState(false)
   const dragDepth = useRef(0)
   // The thumbnail to focus once a removal has re-rendered the row (-1: the field).
   const pendingThumbFocus = useRef<number | null>(null)
@@ -761,6 +770,8 @@ export function Composer({
 
   const recording = dictation.recording
   const hasDraft = text.trim() !== '' || images.length > 0 || allowEmptySubmit
+  const resting =
+    restOnPhone && !compact && !engaged && !recording && !menuOpen && text.trim() === '' && images.length === 0 && !draftItems
   // Busy alone never disables Send: pressing it then queues the draft (see `queued`).
   const sendDisabled =
     disabled || submitDisabled || !hasDraft
@@ -933,9 +944,10 @@ export function Composer({
           // A third of what the keyboard leaves visible; autosize still stops at 220px.
           ? 'order-first min-h-11 min-w-0 basis-full px-2 py-1.5 max-md:max-h-[calc((100dvh-var(--kb,0px))*0.35)] md:order-none md:min-h-9 md:flex-1 md:basis-auto md:px-1.5'
           : 'min-h-11 px-3 pt-2.5 pb-1 md:min-h-[54px] md:px-4 md:pt-3',
-        !compact && roomy && 'min-h-16 px-4 pt-3.5 md:min-h-20 md:pt-3.5',
+        !compact && roomy && (resting ? 'md:min-h-20 md:px-4 md:pt-3.5' : 'min-h-16 px-4 pt-3.5 md:min-h-20 md:pt-3.5'),
         // The field stays 16px against iOS zoom; only the hint shrinks to one line.
         compact && oneRow && 'max-md:order-none max-md:min-h-10 max-md:flex-1 max-md:basis-0 max-md:px-1.5 max-md:py-2 max-md:placeholder:text-ui max-md:placeholder:truncate',
+        resting && 'max-md:min-w-0 max-md:flex-1 max-md:py-2.5',
         textareaClassName,
       )}
       onChange={(event) => {
@@ -962,6 +974,15 @@ export function Composer({
           ref={rootRef}
           data-slot="composer"
           data-disabled={disabled || undefined}
+          data-composer-resting={resting || undefined}
+          onFocus={(event) => {
+            if (event.target === (textareaRef.current as EventTarget | null)) setEngaged(true)
+          }}
+          onBlur={(event) => {
+            const next = event.relatedTarget as Element | null
+            if (next && (rootRef.current?.contains(next) || next.closest('[data-radix-popper-content-wrapper]'))) return
+            setEngaged(false)
+          }}
           onDrop={onDrop}
           onDragOver={(event) => event.preventDefault()}
           onDragEnter={(event) => {
@@ -990,6 +1011,7 @@ export function Composer({
             'focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/15',
             disabled && 'opacity-80',
             dragging && 'border-primary ring-[3px] ring-primary/20',
+            resting && 'max-md:flex max-md:items-center',
           )}
         >
           <span role="status" className="sr-only">
@@ -1089,17 +1111,21 @@ export function Composer({
             // as a block that strands the icons above it (#composer-attach-line); the trailing
             // group grows into whatever is left of the LAST line, which keeps Options at the
             // pills' end and Send pinned right whether the row wrapped or not.
-            <div data-slot="composer-controls" className={cn(
-              'flex flex-wrap items-center gap-1 gap-y-1 px-1.5 pt-1 pb-1.5 md:gap-y-1.5 md:px-2 md:pt-1.5 md:pb-2',
-              roomy && 'px-3 pb-3 md:px-3 md:pb-3',
-            )}>
-              <div data-slot="composer-footer-start" className="contents">
+            <div
+              data-slot="composer-controls"
+              className={cn(
+                'flex flex-wrap items-center gap-1 gap-y-1 px-1.5 pt-1 pb-1.5 md:gap-y-1.5 md:px-2 md:pt-1.5 md:pb-2',
+                roomy && (resting ? 'md:px-3 md:pb-3' : 'px-3 pb-3 md:px-3 md:pb-3'),
+                resting && 'max-md:shrink-0 max-md:py-1.5',
+              )}
+            >
+              <div data-slot="composer-footer-start" className={resting ? 'contents max-md:hidden' : 'contents'}>
                 {attachments ? <AttachButton disabled={disabled} onFiles={addFiles} /> : null}
                 {roomy ? null : micControl}
                 {footerStart}
               </div>
               <div data-slot="composer-controls-end" className="flex grow items-center gap-1">
-                {optionsControl}
+                {optionsControl ? <div className={resting ? 'contents max-md:hidden' : 'contents'}>{optionsControl}</div> : null}
                 <div className="ml-auto flex min-w-0 shrink items-center gap-1.5">
                   {footerEnd ? (
                     <div data-slot="composer-footer-end" className="flex min-w-0 items-center gap-1.5">
