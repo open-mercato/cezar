@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -6,6 +6,7 @@ import { promisify } from 'node:util';
 import { describe, expect, it, vi } from 'vitest';
 import { dirSizeForBackground, knownDirSize } from '../disk-space.ts';
 import { createWorktree, localBranchExists } from '../git-worktree.ts';
+import { resetWorktreeHoldersMemo } from '../worktree-in-use.ts';
 import { RunStore, type RunRecord, type RunStatus } from './store.ts';
 import {
   DiskGuard,
@@ -454,5 +455,221 @@ describe('runDiskGuard through the real removal verdict', () => {
     } finally {
       rmSync(repo, { recursive: true, force: true, maxRetries: 5 });
     }
+  });
+
+  it('reclaimNow forces reclaim even with healthy free space, skips live/pinned/waiting/in-use trees in step 4, and closes opened projects', async () => {
+    const { repo, store, committed, dirty, project } = await seedRepo();
+    const seedExtra = async (name: string, patch: Partial<RunRecord>) => {
+      const created = store.createRun({ title: name, workflow: 'w', task: 't', steps: [] });
+      const wt = await createWorktree(repo, created.id, 'main');
+      writeFileSync(join(wt.path, '.gitignore'), 'dist/\nnode_modules/\n.ai/cezar/\n');
+      mkdirSync(join(wt.path, 'dist'), { recursive: true });
+      writeFileSync(join(wt.path, 'dist/bundle.js'), 'bundle');
+      const at = new Date(Date.now() - 60 * 60_000).toISOString();
+      return store.updateRun(created.id, {
+        status: 'done', createdAt: at, startedAt: at, finishedAt: at, worktreePath: wt.path, branch: wt.branch, baseBranch: 'main', ...patch,
+      })!;
+    };
+    const pinned = await seedExtra('pinned', { pinned: true });
+    const waiting = await seedExtra('waiting', { status: 'waiting' });
+    const liveRun = await seedExtra('live', { status: 'done' });
+    const inUseRun = await seedExtra('inuse', { status: 'done' });
+    writeFileSync(join(inUseRun.worktreePath!, 'base.txt'), 'dirty-in-use\n');
+    const holderProc = process.platform === 'darwin' || process.platform === 'linux'
+      ? spawn('sleep', ['30'], { cwd: inUseRun.worktreePath!, stdio: 'ignore' })
+      : undefined;
+    if (holderProc) {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      resetWorktreeHoldersMemo();
+    }
+    try {
+      // Create an orphan worktree and regenerable dist + node_modules inside the kept dirty tree
+      const orphanId = '99999999-9999-4999-8999-999999999999';
+      const orphanWt = await createWorktree(repo, orphanId, 'main');
+      writeFileSync(join(dirty.worktreePath!, '.gitignore'), 'dist/\nnode_modules/\n.ai/cezar/\n');
+      mkdirSync(join(dirty.worktreePath!, 'dist'), { recursive: true });
+      writeFileSync(join(dirty.worktreePath!, 'dist/bundle.js'), 'bundle');
+      mkdirSync(join(dirty.worktreePath!, 'node_modules/pkg'), { recursive: true });
+      writeFileSync(join(dirty.worktreePath!, 'node_modules/pkg/index.js'), 'pkg');
+
+      let closed = false;
+      let agentPruned = false;
+      const openCalls: Array<{ id: string; openOnly?: boolean }> = [];
+      const guard = new DiskGuard({
+        roots: async () => [{ id: 'p', root: repo }],
+        open: async (id, opts) => {
+          openCalls.push({ id, openOnly: opts?.openOnly });
+          return { ...project, isLive: (runId) => runId === liveRun.id, close: () => { closed = true; } };
+        },
+        thresholds: async () => DEFAULTS,
+        // Healthy free space (90 GiB free, 1 GiB worktrees): only `force: true` triggers reclaim.
+        probe: () => ({ freeBytes: 90 * GIB, totalBytes: 100 * GIB }),
+        volume: () => 'vol',
+        size: async () => GIB,
+        pruneAgentExec: async () => { agentPruned = true; return { removed: ['fake-test.mjs'], freedBytes: 1024 }; },
+        reclaimed: () => {},
+      }, 60_000);
+
+      const pass = await guard.reclaimNow();
+      expect(pass.reclaimed).toEqual([{ projectId: 'p', runId: committed.id }]);
+      expect(existsSync(committed.worktreePath!)).toBe(false);
+      expect(pass.orphans).toEqual([{ projectId: 'p', runId: orphanId }]);
+      expect(existsSync(orphanWt.path)).toBe(false);
+      expect(pass.slimmed.map((s) => s.runId)).toEqual([dirty.id]);
+      expect(existsSync(join(dirty.worktreePath!, 'dist'))).toBe(false);
+      expect(existsSync(join(dirty.worktreePath!, 'node_modules'))).toBe(false);
+      expect(existsSync(join(dirty.worktreePath!, 'base.txt'))).toBe(true);
+      // Step 4 must skip pinned, waiting, live, and in-use worktrees
+      expect(existsSync(join(pinned.worktreePath!, 'dist/bundle.js'))).toBe(true);
+      expect(existsSync(join(waiting.worktreePath!, 'dist/bundle.js'))).toBe(true);
+      expect(existsSync(join(liveRun.worktreePath!, 'dist/bundle.js'))).toBe(true);
+      if (holderProc) expect(existsSync(join(inUseRun.worktreePath!, 'dist/bundle.js'))).toBe(true);
+      expect(agentPruned).toBe(true);
+      expect(pass.agentExecPruned).toBe(1);
+      expect(closed).toBe(true);
+      // retryRefused() called open with openOnly: true
+      expect(openCalls.some((c) => c.openOnly === true)).toBe(true);
+      store.flush();
+    } finally {
+      if (holderProc) {
+        holderProc.kill('SIGKILL');
+        await new Promise((resolve) => holderProc.once('exit', resolve));
+        resetWorktreeHoldersMemo();
+      }
+      rmSync(repo, { recursive: true, force: true, maxRetries: 5 });
+    }
+  }, 15_000);
+
+  it('automatic pass skips kept-tree slimming when worktreeRetention is 0 (never-reclaim)', async () => {
+    const { repo, store, dirty, project } = await seedRepo();
+    try {
+      writeFileSync(join(repo, '.ai/cezar/config.json'), JSON.stringify({ worktreeRetention: 0 }));
+      writeFileSync(join(dirty.worktreePath!, '.gitignore'), 'dist/\n.ai/cezar/\n');
+      mkdirSync(join(dirty.worktreePath!, 'dist'), { recursive: true });
+      writeFileSync(join(dirty.worktreePath!, 'dist/bundle.js'), 'bundle');
+      const pass = await runDiskGuard({
+        roots: async () => [{ id: 'p', root: repo }],
+        open: async () => project,
+        thresholds: async () => DEFAULTS,
+        probe: () => ({ freeBytes: GIB, totalBytes: 100 * GIB }),
+        volume: () => 'vol',
+        size: async () => GIB,
+        reclaimed: () => {},
+      });
+      expect(pass.slimmed).toEqual([]);
+      expect(existsSync(join(dirty.worktreePath!, 'dist/bundle.js'))).toBe(true);
+      store.flush();
+    } finally {
+      rmSync(repo, { recursive: true, force: true, maxRetries: 5 });
+    }
+  });
+
+  it('startReclaim exposes live progress, guards against concurrent starts, and records lastResult or error', async () => {
+    let releaseReclaim!: () => void;
+    const reclaimBlocked = new Promise<void>((resolve) => { releaseReclaim = resolve; });
+    const w = world({
+      runs: [run('a', 'done', '2026-11-10T00:00:00Z')],
+      sizes: { a: 2 * GIB },
+      freeBytes: 50 * GIB,
+    });
+    const reclaimCalls: string[] = [];
+    const seenSnapshots: Array<NonNullable<ReturnType<DiskGuard['status']>['reclaim']>> = [];
+    const guard = new DiskGuard(
+      {
+        ...w.deps,
+        reclaim: async (project, ids, opts) => {
+          reclaimCalls.push(...ids);
+          await reclaimBlocked;
+          return w.deps.reclaim!(project, ids, opts);
+        },
+      },
+      60_000,
+      () => {},
+      (st) => { if (st.reclaim) seenSnapshots.push(structuredClone(st.reclaim)); },
+    );
+
+    const first = guard.startReclaim();
+    expect(first.started).toBe(true);
+    expect(first.status.reclaim?.state).toBe('running');
+    expect(first.status.reclaim?.startedAt).toBeDefined();
+
+    // Concurrent start while running must NOT launch another pass
+    const second = guard.startReclaim();
+    expect(second.started).toBe(false);
+    expect(second.status.reclaim?.state).toBe('running');
+
+    releaseReclaim();
+    await first.promise;
+
+    expect(reclaimCalls).toEqual(['a']);
+    expect(guard.status().reclaim?.state).toBe('idle');
+    expect(guard.status().reclaim?.lastResult).toEqual(expect.objectContaining({
+      reclaimed: 1,
+      orphans: 0,
+      slimmed: 0,
+      agentExecPruned: 0,
+      freedBytes: 2 * GIB,
+    }));
+    // Intermediate progress updates from runDiskGuard must report currentProject, step, and freedBytes
+    expect(seenSnapshots).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        state: 'running',
+        step: 'worktrees',
+        currentProject: 'p',
+        reclaimed: 1,
+        freedBytes: 2 * GIB,
+      }),
+    ]));
+    expect(seenSnapshots[seenSnapshots.length - 1]?.state).toBe('idle');
+
+    // Error path: records plain error message in lastResult
+    const failing = new DiskGuard({
+      ...w.deps,
+      thresholds: async () => { throw new Error('disk config unreadable'); },
+    }, 60_000);
+    await failing.reclaimNow();
+    expect(failing.status().reclaim?.state).toBe('idle');
+    expect(failing.status().reclaim?.lastResult?.error).toBe('disk config unreadable');
+  });
+
+  it('a failed manual reclaim does not reject the shared running promise for queued reclaimFor or tick', async () => {
+    let releaseFail!: () => void;
+    const failBlocked = new Promise<void>((resolve) => { releaseFail = resolve; });
+    const w = world({
+      runs: [run('a', 'done', '2026-11-10T00:00:00Z')],
+      sizes: { a: 3 * GIB },
+      freeBytes: 1 * GIB,
+    });
+    let thresholdCalls = 0;
+    const guard = new DiskGuard(
+      {
+        ...w.deps,
+        thresholds: async () => {
+          thresholdCalls += 1;
+          if (thresholdCalls === 1) {
+            await failBlocked;
+            throw new Error('simulated manual failure');
+          }
+          return { minFreePercent: 10, minFreeGb: 5, maxWorktreesGb: 20 };
+        },
+      },
+      60_000,
+    );
+
+    const manual = guard.startReclaim();
+    expect(manual.started).toBe(true);
+
+    // Queue both a low-disk reclaimFor() and a periodic runOnce() behind the failing manual pass.
+    const queuedReclaimFor = guard.reclaimFor('/p/worktrees', 4 * GIB);
+    const queuedTick = guard.runOnce();
+
+    releaseFail();
+
+    const [manualPass, forResult] = await Promise.all([manual.promise, queuedReclaimFor, queuedTick]);
+    expect(manualPass.reclaimed).toEqual([]);
+    expect(guard.status().reclaim?.state).toBe('idle');
+    expect(guard.status().reclaim?.lastResult?.error).toBe('simulated manual failure');
+    // reclaimFor still ran its own pass and reclaimed the candidate instead of aborting on the manual failure
+    expect(forResult).toEqual({ removed: 1, freedBytes: 3 * GIB });
   });
 });

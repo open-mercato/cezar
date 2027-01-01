@@ -1478,6 +1478,7 @@ export class RunStore extends EventEmitter {
   /** Ids this process removed on purpose — see `forget`, which is the only thing that writes it. */
   private forgotten = new Set<string>();
   private saveTimer: NodeJS.Timeout | null = null;
+  private detached = false;
   // Preserve failed-load evidence even after a later save rewrites the index. A workspace
   // summary must not call an owner that silently dropped records a complete empty project.
   private indexReadHealth: { state: 'complete' | 'unavailable'; omittedRuns: number; reason?: string } = { state: 'complete', omittedRuns: 0 };
@@ -2946,9 +2947,19 @@ export class RunStore extends EventEmitter {
     }
   }
 
+  /** Stop writing the index: drop a pending save and ignore later ones. For a short-lived store
+   *  whose project another store now owns (the disk guard's closed-project pass, #3208). */
+  detach(): void {
+    this.detached = true;
+    if (this.saveTimer) {
+      clearTimeout(this.saveTimer);
+      this.saveTimer = null;
+    }
+  }
+
   /** Debounced so token-usage updates don't rewrite the index per event. */
   private scheduleSave(): void {
-    if (this.saveTimer) return;
+    if (this.saveTimer || this.detached) return;
     this.saveTimer = setTimeout(() => {
       this.saveTimer = null;
       this.saveNow();
@@ -2957,6 +2968,7 @@ export class RunStore extends EventEmitter {
   }
 
   private saveNow(throwOnError = false, pretty = false): void {
+    if (this.detached) return;
     const indexPath = join(this.dataDir, 'runs.json');
     const tmpPath = join(this.dataDir, 'runs', `.index-${process.pid}-${randomUUID()}.tmp`);
     let release: (() => void) | undefined;

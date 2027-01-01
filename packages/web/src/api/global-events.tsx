@@ -1033,6 +1033,12 @@ export function useGlobalEvents(usage: UsageStore, url: string = SSE_URL): void 
         }
       })
 
+      current.addEventListener('disk-guard', () => {
+        if (disposed || source !== current) return
+        lastFrameAt = Date.now()
+        void queryClient.invalidateQueries({ queryKey: workspaceQueryKeys.diskGuard })
+      })
+
       current.addEventListener('provider-status', (event) => {
         if (disposed || source !== current) return
         lastFrameAt = Date.now()
