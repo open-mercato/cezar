@@ -1,9 +1,10 @@
 import type { ManagerSummary } from '@open-mercato/cezar-api-client'
-import { ChevronLeftIcon, CircleDotIcon, ChevronRightIcon, ClockIcon, EllipsisIcon, GitBranchIcon, LayoutGridIcon, PlusIcon } from 'lucide-react'
+import { ChevronLeftIcon, CircleDotIcon, ChevronRightIcon, ClockIcon, EllipsisIcon, GitBranchIcon, LayoutGridIcon, PlusIcon, SearchIcon } from 'lucide-react'
 import { createContext, useContext, useEffect, useRef } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router'
 
 import { useRunsIndex } from '@/api/queries'
+import { openCommandPalette } from '@/components/command-palette'
 import { Button } from '@/components/ui/button'
 import { useKeyboardOpen } from '@/lib/keyboard-inset'
 import { taskState } from '@/lib/task-state'
@@ -27,7 +28,21 @@ export const PhoneWorkspacesContext = createContext<{
 
 export function PhoneWorkspaceMenu() {
   const scope = useContext(PhoneWorkspacesContext)
-  return scope ? <WorkspaceMenu /> : null
+  return scope ? (
+    <>
+      <PhoneSearchButton />
+      <WorkspaceMenu />
+    </>
+  ) : null
+}
+
+/** A visible search entry on every phone screen: opens the ⌘K palette (#3023). */
+export function PhoneSearchButton() {
+  return (
+    <Button type="button" variant="ghost" size="icon" className="size-11 shrink-0 text-muted-foreground" aria-label="Search" data-slot="phone-header-search" onClick={() => openCommandPalette()}>
+      <SearchIcon aria-hidden="true" />
+    </Button>
+  )
 }
 
 /**
