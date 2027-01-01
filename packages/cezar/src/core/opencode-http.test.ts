@@ -209,6 +209,22 @@ describe('opencode-http', () => {
       expect(await openOpencodeEventStream(`${base}/event`, { onFrame: () => undefined })).toBe(false);
     });
 
+    it('a connection that is never established reports no close', async () => {
+      const base = await deadPort();
+
+      let closes = 0;
+      const connected = await openOpencodeEventStream(`${base}/event`, {
+        onFrame: () => undefined,
+        onClose: () => {
+          closes += 1;
+        },
+      });
+      await new Promise((r) => setTimeout(r, 50));
+
+      expect(connected).toBe(false);
+      expect(closes).toBe(0);
+    });
+
     it('aborting a live stream reports the close exactly once', async () => {
       const base = await serve((_req, res) => {
         res.writeHead(200, { 'content-type': 'text/event-stream' });
