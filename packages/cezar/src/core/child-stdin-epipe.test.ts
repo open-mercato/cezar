@@ -1,3 +1,5 @@
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
@@ -64,7 +66,7 @@ describe('an EPIPE on a child stdin never escapes as an uncaught error (acfb01e4
   });
 
   it('pi runner', () => {
-    const session = new PiRunner({ bin: 'pi', timeoutMs: 0 }).startSession(spec);
+    const session = new PiRunner({ bin: join(tmpdir(), 'cez-no-such-pi'), timeoutMs: 0 }).startSession(spec);
     void session.result.catch(() => undefined);
     expect(() => lastChild().stdin.emit('error', epipe())).not.toThrow();
   });

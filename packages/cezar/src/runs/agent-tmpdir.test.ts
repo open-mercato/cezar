@@ -454,19 +454,19 @@ describe('agent scratch leaves room for a Unix socket (#1936)', () => {
     }
   });
 
-  // The preferred short root is a shared path; one we cannot use must not fail the run.
-  it.skipIf(process.platform === 'win32')('quietly falls to the next root when the short root is unusable', () => {
+  // Block only this fixture's namespace. The short root also serves live agents.
+  it.skipIf(process.platform === 'win32')('quietly falls to the next root when the first namespace is unusable', () => {
     const dir = mint(runId, { CEZ_HOME: longHome });
-    const first = dir.split('/').slice(0, -2).join('/');
-    rmSync(first, { recursive: true, force: true });
-    writeFileSync(first, 'x');
+    const namespace = dirname(dir);
+    rmSync(namespace, { recursive: true, force: true });
+    writeFileSync(namespace, 'x');
     try {
       const alt = agentTmpEnv(dataDir, runId, { CEZ_HOME: longHome }).TMPDIR as string;
       minted.push(alt);
       expect(alt).not.toBe(dir);
       expect(existsSync(alt)).toBe(true);
     } finally {
-      rmSync(first, { force: true });
+      rmSync(namespace, { force: true });
     }
   });
 

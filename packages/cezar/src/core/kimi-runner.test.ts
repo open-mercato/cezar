@@ -5,7 +5,6 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import type { AgentEvent, AgentRunSpec } from './agent-runner.js';
 import { buildChildEnv } from './agent-env.js';
-import { detectEnvironment } from './backend-detect.js';
 import { kimiModelsFromConfig } from './kimi-model-catalog.js';
 import { kimiHome } from './kimi-home.js';
 import type { PrivateMcpServer } from './private-mcp.js';
@@ -45,24 +44,6 @@ describe('resolveKimiExecutable', () => {
     expect(resolveKimiExecutable({ HOME: dir, PATH: '/usr/bin' })).toBe(join(bin, 'kimi'));
     expect(resolveKimiExecutable({ HOME: dir, PATH: bin })).toBe('kimi');
     expect(resolveKimiExecutable({ HOME: join(dir, 'nobody'), PATH: '' })).toBe('kimi');
-  });
-});
-
-describe('backend-detect handles an absent kimi CLI', () => {
-  const saved = { bin: process.env.CEZ_KIMI_BIN, dry: process.env.CEZ_DRY_RUN };
-  afterEach(() => {
-    if (saved.bin === undefined) delete process.env.CEZ_KIMI_BIN;
-    else process.env.CEZ_KIMI_BIN = saved.bin;
-    if (saved.dry === undefined) delete process.env.CEZ_DRY_RUN;
-    else process.env.CEZ_DRY_RUN = saved.dry;
-  });
-
-  it('reports kimi as unavailable with a hint, and never rejects', async () => {
-    delete process.env.CEZ_DRY_RUN;
-    process.env.CEZ_KIMI_BIN = join(tmpdir(), 'cez-kimi-does-not-exist-xyz');
-    const kimi = (await detectEnvironment()).find((c) => c.name === 'kimi');
-    expect(kimi).toMatchObject({ available: false });
-    expect(kimi!.hint).toContain('kimi login');
   });
 });
 

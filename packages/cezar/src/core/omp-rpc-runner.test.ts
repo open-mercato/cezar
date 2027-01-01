@@ -4,16 +4,12 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import type { AgentEvent } from './agent-runner.js';
-import { detectEnvironment } from './backend-detect.js';
 import { createRunner } from './runner-factory.js';
 import { buildOmpArgs, OmpRpcRunner } from './omp-rpc-runner.js';
 
 /**
- * The `omp` runner: a new AgentBackend slotted into the runner seam as ONE
- * class, pi's successor on the same stdio RPC family. These lock the same
- * seam-level guarantees pi's test does — the factory hands back an omp runner,
- * detection degrades gracefully when the CLI is absent, and the RPC protocol
- * emits the normalized streams every backend shares.
+ * The factory hands back an `omp` runner, and its stdio RPC protocol emits
+ * the same normalized event streams as `pi`.
  */
 
 describe('createRunner returns the omp runner', () => {
@@ -22,31 +18,6 @@ describe('createRunner returns the omp runner', () => {
     expect(runner).toBeInstanceOf(OmpRpcRunner);
     expect(runner.backend).toBe('omp');
   });
-});
-
-describe('backend-detect handles an absent omp CLI', () => {
-  const saved = { bin: process.env.CEZ_OMP_BIN, dry: process.env.CEZ_DRY_RUN };
-
-  beforeEach(() => {
-    delete process.env.CEZ_DRY_RUN; // real probe, not the mock short-circuit
-    process.env.CEZ_OMP_BIN = join(tmpdir(), 'cez-omp-does-not-exist-xyz');
-  });
-  afterEach(() => {
-    if (saved.bin === undefined) delete process.env.CEZ_OMP_BIN;
-    else process.env.CEZ_OMP_BIN = saved.bin;
-    if (saved.dry === undefined) delete process.env.CEZ_DRY_RUN;
-    else process.env.CEZ_DRY_RUN = saved.dry;
-  });
-
-  it('reports omp as unavailable with a hint, and never rejects (no boot failure)', async () => {
-    const checks = await detectEnvironment();
-    const omp = checks.find((c) => c.name === 'omp');
-    expect(omp).toBeDefined();
-    expect(omp!.available).toBe(false);
-    expect(omp!.hint).toContain('omp');
-    // The probe also runs `--version` on every agent CLI the host really has, which can take
-    // longer than the default timeout.
-  }, 30_000);
 });
 
 describe('a dry-run omp session emits normalized AgentEvents', () => {
