@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { ContentBlock } from '../core/agent-runner.ts';
 import { HANDOFF_INSTRUCTIONS } from '../handoff.ts';
 import { RunStore } from '../runs/store.ts';
@@ -989,7 +989,12 @@ describe('pasted screenshots materialize to disk and reach the agent as file pat
     expect(opening?.userText).toContain(`- ${join(dataDir, 'runs', `${record.id}-images`, 'pasted-1.png')}`);
   }, 30_000);
 
-  it('a follow-up pasted image is saved and its path is appended to the delivered message', async () => {
+  it.each([
+    { mediaType: 'image/jpeg', data: TINY_PNG_B64, filename: 'live-photo.jpeg', storedExtension: 'jpg' },
+    { mediaType: 'text/markdown', data: BRIEF_MD_B64, filename: 'live-brief.md', storedExtension: 'md' },
+  ])('files $filename in the project library only when the live session accepts it', async (
+    { mediaType, data, filename, storedExtension },
+  ) => {
     writeFileSync(stdinFile, '', 'utf8');
     writeFileSync(argsFile, '', 'utf8');
     // Reproduce #987's first-use case: the live session starts before any named attachment has
@@ -1021,6 +1026,12 @@ describe('pasted screenshots materialize to disk and reach the agent as file pat
       steps: [{ id: 'work', prompt: '{{task}}' }],
     };
     const record = liveManager.startRun(workflow, { task: 'chat with me' });
+    onTestFinished(() => {
+      liveManager.finish(record.id);
+      liveManager.dispose();
+      liveStore.flush();
+      rmSync(liveRepoRoot, { recursive: true, force: true });
+    });
     await waitForLiveStatus(record.id, ['waiting']);
 
     const initialArgs = JSON.parse(readFileSync(argsFile, 'utf8').trim().split('\n')[0] as string) as string[];
@@ -1031,43 +1042,37 @@ describe('pasted screenshots materialize to disk and reach the agent as file pat
       active: Map<string, { session: { sendMessage(content: ContentBlock[]): boolean } }>;
     }).active.get(record.id)!;
     const refusal = vi.spyOn(state.session, 'sendMessage').mockReturnValueOnce(false);
+    const refusedName = `refused-${filename}`;
     try {
       expect(liveManager.sendMessage(record.id, [
-        toPastedContent({ mediaType: 'image/png', data: TINY_PNG_B64, name: 'backend-refused.png' }),
+        toPastedContent({ mediaType, data, name: refusedName }),
       ])).toBe(false);
-      expect(existsSync(join(attachmentLibraryDir(liveDataDir), 'backend-refused.png'))).toBe(false);
+      expect(existsSync(join(attachmentLibraryDir(liveDataDir), refusedName))).toBe(false);
     } finally {
       refusal.mockRestore();
     }
-    const image = toPastedContent({
-      mediaType: 'image/jpeg', data: TINY_PNG_B64, name: 'live-photo.jpeg',
-    });
-    const delivered = liveManager.sendMessage(record.id, [{ type: 'text', text: 'here is a screenshot' }, image]);
+    const attachment = toPastedContent({ mediaType, data, name: filename });
+    const delivered = liveManager.sendMessage(record.id, [{ type: 'text', text: 'here is my attachment' }, attachment]);
     expect(delivered).toBe(true);
-    expect(readFileSync(join(attachmentLibraryDir(liveDataDir), 'live-photo.jpeg'))).toEqual(Buffer.from(TINY_PNG_B64, 'base64'));
+    expect(readFileSync(join(attachmentLibraryDir(liveDataDir), filename))).toEqual(Buffer.from(data, 'base64'));
 
     // Back to `waiting` once the mock's follow-up turn completes.
     await waitForLiveStatus(record.id, ['waiting']);
 
     const lines = readStdinLines();
-    const followUp = lines.find((line) => line.userText.includes('here is a screenshot'));
+    const followUp = lines.find((line) => line.userText.includes('here is my attachment'));
     expect(followUp).toBeDefined();
     expect(followUp?.userText).toContain('The user attached 1 pasted file, also saved on disk at:');
     expect(followUp?.userText).toContain(`kept under their original names in ${attachmentLibraryDir(liveDataDir)}`);
 
     // The mock's own turn-1 tool screenshot shares the same on-disk counter, so
-    // this pasted follow-up doesn't have to land on seq 1 — it must land on
-    // *some* `pasted-<n>.jpg`, with the exact path echoed back in the prompt.
-    const pathMatch = followUp?.userText.match(/- (.*pasted-\d+\.jpg)/);
+    // this pasted follow-up can have any sequence number. Read the path the agent receives.
+    const pathMatch = followUp?.userText.match(new RegExp(`- (.*pasted-\\d+\\.${storedExtension})`));
     expect(pathMatch).toBeTruthy();
     const filePath = pathMatch?.[1] as string;
-    expect(filePath).toMatch(new RegExp(`^${join(liveDataDir, 'runs', `${record.id}-images`).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/pasted-\\d+\\.jpg$`));
+    expect(filePath).toMatch(new RegExp(`^${join(liveDataDir, 'runs', `${record.id}-images`).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/pasted-\\d+\\.${storedExtension}$`));
     expect(existsSync(filePath)).toBe(true);
-    expect(readFileSync(filePath).equals(Buffer.from(TINY_PNG_B64, 'base64'))).toBe(true);
-
-    liveManager.finish(record.id);
-    liveStore.flush();
-    rmSync(liveRepoRoot, { recursive: true, force: true });
+    expect(readFileSync(filePath)).toEqual(Buffer.from(data, 'base64'));
   }, 30_000);
 
   it('does not advertise a library that appeared after the live session failed to grant it', async () => {
