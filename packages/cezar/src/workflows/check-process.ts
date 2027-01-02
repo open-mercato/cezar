@@ -12,6 +12,7 @@
 import { spawnScript, spawnSync } from '../core/process-launch.ts';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { hasSignallablePid } from '../core/child-kill-guard.ts';
+import { resolveCheckShell } from './check-shell.ts';
 
 const CHECK_GROUPS = process.platform !== 'win32';
 const liveChecks = new Set<ChildProcessWithoutNullStreams>();
@@ -20,7 +21,7 @@ let exitHookInstalled = false;
 export function spawnCheck(command: string, cwd: string, env: NodeJS.ProcessEnv, loginShell = true): ChildProcessWithoutNullStreams {
   // Untrusted forks skip host profiles (GHSA-rwmp-5wfq-rhxw); lifecycle handling stays shared.
   const args = loginShell ? ['-lc', command] : ['--noprofile', '--norc', '-c', command];
-  const child = spawnScript('bash', args, { cwd, env, detached: CHECK_GROUPS });
+  const child = spawnScript(resolveCheckShell(), args, { cwd, env, detached: CHECK_GROUPS });
   // A check that reads stdin sees EOF instead of waiting forever on a pipe nobody writes (#1182).
   child.stdin.on('error', () => undefined);
   child.stdin.end();

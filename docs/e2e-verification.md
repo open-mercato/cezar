@@ -246,7 +246,9 @@ for follow-ups.
 ## What cezar gives the check, and what it does not
 
 - **cwd** is the task's worktree. Trusted checks run under `bash -lc`;
-  untrusted fork checks use `bash --noprofile --norc -c`.
+  untrusted fork checks use `bash --noprofile --norc -c`. On Windows, cezar uses an
+  installed Git Bash executable when the default `bash.exe` may be the WSL launcher (Git
+  for Windows need not be on PATH); without Git Bash it keeps the normal `bash` lookup.
 - **Environment** for trusted checks is the cezar server's own `process.env` minus its
   credential-shaped variables (`*_TOKEN`, `*_SECRET`, `*_PASSWORD`,
   `*_API_KEY`, …; `gh` auth stays — forward another one with
