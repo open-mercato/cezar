@@ -124,6 +124,7 @@ import {
 } from './new-task-form'
 import { parseNewTaskParams } from './new-task-params'
 import { trackMessageSent, trackTaskScheduled } from '@/lib/telemetry'
+import { randomUUID } from '../lib/uuid'
 
 // Keep recovery across route changes and reloads in this tab. Storage can be unavailable;
 // the memory copy still protects navigation within the running cockpit.
@@ -763,7 +764,7 @@ export function NewTaskRoute() {
     const body = taskBody(text, submitted)
     if (startChoice) {
       if (schedulingDisabledReason || !startChoice.preview || Date.parse(startChoice.preview.notBefore) <= Date.now() || startChoice.settingsKey !== previewSettingsKey(body)) throw new Error('Check the start time again after changing the task settings.')
-      await sendSchedule({ task: body, start: startChoice.start, previewRevision: startChoice.preview.previewRevision, idempotencyKey: crypto.randomUUID() })
+      await sendSchedule({ task: body, start: startChoice.start, previewRevision: startChoice.preview.previewRevision, idempotencyKey: randomUUID() })
       trackTaskScheduled(startChoice.start.kind === 'at' ? 'at' : 'usage_reset')
       return
     }

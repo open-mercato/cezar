@@ -13,6 +13,7 @@ import {
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import type { ProjectFolder } from '@/lib/project-folders'
+import { randomUUID } from '../lib/uuid'
 
 export function ProjectFolderDialog({
   projects,
@@ -121,7 +122,7 @@ export function ProjectFolderDialog({
               onClick={() =>
                 onSave(
                   {
-                    id: folder?.id ?? crypto.randomUUID(),
+                    id: folder?.id ?? randomUUID(),
                     name: name.trim(),
                     projectIds: selected,
                   },

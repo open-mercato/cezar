@@ -10,6 +10,7 @@ import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
 import { CardNote, FormRow, SettingsCard } from './form-row'
+import { randomUUID } from '../../lib/uuid'
 
 const empty = (): WorktreeLifecycleConfig => ({ afterCreate: [], beforeRemove: [] })
 const phases = ['afterCreate', 'beforeRemove'] as const
@@ -183,7 +184,7 @@ export function WorktreeLifecycleEditor({ config }: { config: ConfigResponse }) 
         </div>
         {previews[entry.id] && <div className="min-w-0 rounded-md bg-muted p-2 text-label"><p className="font-medium">{previews[entry.id]!.illustrative ? 'Example preview — illustrative values' : 'Selected worktree preview'}</p><p className="break-all text-muted-foreground">Working directory: {previews[entry.id]!.cwd}</p><pre className="mt-1 whitespace-pre-wrap break-all font-mono text-ui">{previews[entry.id]!.renderedCommand}</pre><p className="mt-1 text-muted-foreground">Preview does not execute commands or expand shell expressions.</p></div>}
       </fieldset>)}
-      <Button type="button" variant="outline" size="sm" className="self-start" disabled={draft[phase].length >= 32 || save.isPending} onClick={() => { setDraft(current => ({ ...current, [phase]: [...current[phase], { id: crypto.randomUUID(), command: '' }] })); setMessage('') }}>Add {phase === 'afterCreate' ? 'setup' : 'cleanup'} command</Button>
+      <Button type="button" variant="outline" size="sm" className="self-start" disabled={draft[phase].length >= 32 || save.isPending} onClick={() => { setDraft(current => ({ ...current, [phase]: [...current[phase], { id: randomUUID(), command: '' }] })); setMessage('') }}>Add {phase === 'afterCreate' ? 'setup' : 'cleanup'} command</Button>
     </FormRow>)}
     <div className="flex flex-col gap-2 px-4 py-3">
       {(errors.form || save.error) && <p role="alert" className="text-ui text-danger">{errors.form ?? save.error?.message}</p>}

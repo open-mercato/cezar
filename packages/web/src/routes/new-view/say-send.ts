@@ -7,6 +7,7 @@ import { createManager, sendManagerMessage } from '@/api/managers'
 import { workspaceNameFor } from './onboarding/goal-step'
 import { goalPath, goalTaskPath, newViewTaskPath, workspaceChatPath } from './paths'
 import { tidyTitle } from './say-route'
+import { randomUUID } from '../../lib/uuid'
 
 /** The Options row: empty means the workspace's own default (item-7d3375: reset on every open). */
 export interface SayOptions {
@@ -96,7 +97,7 @@ export async function deliverSay(target: SayTarget, text: string, images: Attach
     const request = text || images[0]?.name || 'Attached files'
     if (target.goalId) {
       const goalTitle = target.goalTitle ?? 'the goal'
-      const result = await sendGoalMessage(target.workspaceId, target.goalId, { text, ...(images.length ? { images } : {}), idempotencyKey: crypto.randomUUID(), ...extra })
+      const result = await sendGoalMessage(target.workspaceId, target.goalId, { text, ...(images.length ? { images } : {}), idempotencyKey: randomUUID(), ...extra })
       return routedSayReceipt({
         request, headline: `Added to ${goalTitle}`, goalTitle,
         text: `Sent to ${target.workspaceName} › ${goalTitle}`,

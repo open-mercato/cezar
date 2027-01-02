@@ -4,6 +4,7 @@ import { useLifecycleAction, useLifecycleOperation, useLifecycleOutput, useWorkt
 import { Link } from '@/lib/project-router'
 import { Button } from './ui/button'
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from './ui/alert-dialog'
+import { randomUUID } from '../lib/uuid'
 
 const labels: Record<LifecycleAction, string> = {
   retry: 'Retry', 'start-anyway': 'Start task anyway', 'cancel-task': 'Cancel task',
@@ -50,7 +51,7 @@ export function LifecycleOperationCard({operationId, worktreePath, taskTitle}: {
   const act = async (action: LifecycleAction) => {
     setConfirming(null)
     try {
-      await mutation.mutateAsync({action, requestId: crypto.randomUUID(), expectedRevision: operation.revision})
+      await mutation.mutateAsync({action, requestId: randomUUID(), expectedRevision: operation.revision})
       status.current?.focus()
     } catch { /* The durable operation and inline error remain available for recovery. */ }
   }
