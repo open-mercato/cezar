@@ -1,5 +1,5 @@
 import { MessageSquareOffIcon, PencilIcon, PlusIcon } from 'lucide-react'
-import { createContext, Fragment, useContext, useEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { createContext, Fragment, useContext, useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react'
 
 import { StatusDot } from '@/components/status-dot'
 import { Button } from '@/components/ui/button'
@@ -150,7 +150,6 @@ export interface LineCommentsApi {
   externalByKey: ReadonlyMap<string, readonly DiffExternalThread[]>
   renderExternal?: (thread: DiffExternalThread) => React.ReactNode
   editing: LineCommentEditing | null
-  selection: LineSelection | null
   canAdd: boolean
   /** `stretch` — this re-opens the current new comment over a wider range; its text comes along. */
   open: (anchor: DiffLineAnchor, excerpt: string, start?: DiffLineEnd, stretch?: boolean) => void
@@ -174,6 +173,51 @@ export interface LineCommentsApi {
 }
 
 export const LineCommentsContext = createContext<LineCommentsApi | null>(null)
+
+/**
+ * The live drag selection, OUTSIDE the comments context (#1285): it changes on every row the
+ * pointer enters, and a context value that changed with it re-rendered every row of every file.
+ * A tiny store read through `useFileSelection` re-renders only the dragged file.
+ */
+export interface SelectionStore {
+  get: () => LineSelection | null
+  set: (next: LineSelection | null) => void
+  subscribe: (listener: () => void) => () => void
+}
+
+export function createSelectionStore(): SelectionStore {
+  let current: LineSelection | null = null
+  const listeners = new Set<() => void>()
+  return {
+    get: () => current,
+    set: (next) => {
+      current = next
+      for (const listener of listeners) listener()
+    },
+    subscribe: (listener) => {
+      listeners.add(listener)
+      return () => void listeners.delete(listener)
+    },
+  }
+}
+
+export const SelectionStoreContext = createContext<SelectionStore | null>(null)
+
+/** The drag selection when it is in `path`, else `null` — a stable value for every other file, so
+ *  they do not re-render while it is dragged. */
+export function useFileSelection(path: string): LineSelection | null {
+  const store = useContext(SelectionStoreContext)
+  return useSyncExternalStore(
+    store ? store.subscribe : noSubscribe,
+    () => {
+      const selection = store?.get() ?? null
+      return selection && selection.path === path ? selection : null
+    },
+    () => null,
+  )
+}
+
+const noSubscribe = () => () => {}
 
 export function useLineComments(): LineCommentsApi | null {
   return useContext(LineCommentsContext)
