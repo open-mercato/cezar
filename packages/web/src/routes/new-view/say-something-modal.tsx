@@ -1,6 +1,6 @@
 import { useQueries } from '@tanstack/react-query'
 import type { ManagerGoalProposalChoice, ManagerSummary, SayRouteResponse, SayTarget } from '@open-mercato/cezar-api-client'
-import { ArrowRightIcon, ChevronDownIcon, FileIcon, PaperclipIcon, PlusIcon, XIcon } from 'lucide-react'
+import { ArrowRightIcon, ChevronDownIcon, PaperclipIcon, PlusIcon } from 'lucide-react'
 import { Dialog as DialogPrimitive } from 'radix-ui'
 import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from 'react'
 import { useLocation, useNavigate } from 'react-router'
@@ -11,6 +11,7 @@ import { useProjects } from '@/api/queries'
 import { routeSay } from '@/api/say-route'
 import { releaseStaged, sendWithStaged, stageAttachment } from '@/components/composer/attachment-staging'
 import { attachedImageBytes, fileToPendingAttachment, screenFiles, type PendingAttachment } from '@/components/composer/composer-attachments'
+import { AttachmentPreview } from '@/components/chat/attachment-preview'
 import { Kbd } from '@/components/kbd'
 import { DialogOverlay } from '@/components/ui/dialog'
 import { toast } from '@/components/ui/toaster'
@@ -389,17 +390,19 @@ function SayModalBody() {
               ) : null}
             </div>
             {draft.files.length ? (
-              <div data-slot="say-files" className="flex flex-wrap gap-1.5 px-4 pb-2.5">
-                {draft.files.map((file, index) => (
-                  <span key={`${file.name}:${index}`} className="inline-flex h-6 max-w-[260px] items-center gap-1.5 rounded-[7px] border border-border bg-card-2 pr-1 pl-2 text-label">
-                    <FileIcon className="size-3 shrink-0" aria-hidden="true" />
-                    <span className="truncate">{file.name}</span>
-                    {PASTED.test(file.name) ? <button type="button" className={cn(LINK, 'text-meta')} onClick={() => keepAsText(index)}>Keep as text</button> : null}
-                    <button type="button" aria-label={`Remove ${file.name}`} onClick={() => removeFile(index)} className="flex size-[18px] items-center justify-center rounded-[5px] text-soft-foreground hover:bg-muted hover:text-foreground">
-                      <XIcon className="size-3" aria-hidden="true" />
-                    </button>
-                  </span>
-                ))}
+              <div data-slot="say-files" className="px-4 pb-2.5">
+                <AttachmentPreview
+                  items={draft.files.map((file, index) => ({
+                    key: `${file.name}:${index}`,
+                    name: file.name,
+                    isImage: file.isImage,
+                    src: file.preview,
+                    ...(PASTED.test(file.name)
+                      ? { action: <button type="button" className={cn(LINK, 'text-meta')} onClick={() => keepAsText(index)}>Keep as text</button> }
+                      : {}),
+                  }))}
+                  onRemove={(index) => removeFile(index)}
+                />
               </div>
             ) : null}
             {phase === 'queued' ? (
