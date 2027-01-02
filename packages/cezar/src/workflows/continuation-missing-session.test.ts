@@ -136,6 +136,15 @@ describe('Continue on a Claude session whose transcript is gone', { timeout: 20_
     expect(vi.mocked(track)).not.toHaveBeenCalledWith('task_failed', expect.anything());
   });
 
+  it('seeds the fresh session with how the task stood before Continue marked it queued (#2216)', async () => {
+    const runId = terminalRun();
+    store.updateRun(runId, { status: 'failed', error: 'tests were red' });
+    expect(manager!.continueRun(runId, { text: 'keep going', runner: 'claude' })).toEqual({ ok: true });
+
+    expect(await settled(runId)).not.toBe('failed');
+    expect(captured.specs[1]?.userPrompt).toContain('Status: failed\nError: tests were red');
+  });
+
   it('counts a fresh session that fails too, and the task failure it leaves behind (#1438)', async () => {
     captured.freshError = 'claude CLI exited with code 1 — boom';
     const runId = terminalRun();
