@@ -167,6 +167,17 @@ describe('worktreeRemovalVerdict', () => {
     expect((await verdict(wt.path, wt.branch)).reasons).toContain('unreadable');
   });
 
+  it('a half-removed tree with only listed generated files is removable', async () => {
+    const half = join(repo, '.ai/cezar/worktrees/half');
+    mkdirSync(join(half, 'gen/go'), { recursive: true });
+    writeFileSync(join(half, 'gen/go/out.go'), 'generated');
+    expect((await verdict(half, 'half')).remove).toBe(false);
+    writeFileSync(join(repo, '.ai/cezar/config.json'), JSON.stringify({ worktreeRegenerablePaths: ['gen/go'] }));
+    expect(await verdict(half, 'half')).toMatchObject({ remove: true });
+    writeFileSync(join(half, 'gen/mine.go'), 'mine');
+    expect((await verdict(half, 'half')).remove).toBe(false);
+  });
+
   it('allows cezar-provisioned skill dirs, husky/yarn/tool caches and verbatim root README copies', async () => {
     const wt = await tree();
     writeFileSync(join(wt.path, '.gitignore'), 'dist/\nnode_modules/\n.env\n.DS_Store\nnotes/\n.ai/cezar/\n.husky/_/\n.yarn/install-state.gz\n.jestcache/\n.fallow/\npackages/app/README.md\n');

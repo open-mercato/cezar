@@ -278,7 +278,7 @@ export async function worktreeRemovalVerdict(path: string, opts: WorktreeRemoval
     }
     if (!existsSync(join(path, '.git'))) {
       // Not a checkout (a half-removed tree): only regenerable leftovers may go with it.
-      const leftovers = walkLeftovers(path);
+      const leftovers = walkLeftovers(path, opts.repoRoot);
       if (leftovers === null || leftovers.length > 0) keep('unreadable', `not a git checkout and holds ${leftovers?.slice(0, 3).join(', ') ?? 'unreadable files'}`);
       return { remove: reasons.length === 0, reasons, details };
     }
@@ -334,11 +334,12 @@ export async function worktreeRemovalVerdict(path: string, opts: WorktreeRemoval
 }
 
 /** Files under a non-checkout directory that are not regenerable; null when unreadable. */
-function walkLeftovers(root: string): string[] | null {
+function walkLeftovers(root: string, repoRoot: string): string[] | null {
   const out: string[] = [];
+  const repoRegenerable = readRegenerablePaths(repoRoot);
   let budget = WALK_LIMIT;
   const visit = (rel: string): boolean => {
-    if (rel && isRegenerablePath(rel)) return true;
+    if (rel && (isRegenerablePath(rel) || matchesRegenerablePath(rel, repoRegenerable))) return true;
     const abs = rel ? join(root, rel) : root;
     let st;
     try { st = lstatSync(abs); } catch { return true; }
