@@ -1,7 +1,7 @@
 import { ChevronDownIcon } from 'lucide-react'
 import { useState } from 'react'
 
-import type { AutomationEvent } from '@open-mercato/cezar-api-client'
+import type { AutomationDraftFilter, AutomationEvent } from '@open-mercato/cezar-api-client'
 import { Chip } from '@/components/chip'
 import { IntegerStepper } from '@/components/integer-stepper'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
@@ -15,6 +15,7 @@ import { GITHUB_EVENTS, POLL_MINUTES, needsChangedLabels, type DraftFilters } fr
 /** Each event in plain words; the id stays as the chip's accessible name and its small print. */
 export const EVENT_LABELS: Record<AutomationEvent, string> = {
   'pull_request.opened': 'A pull request opens',
+  'pull_request.ready_for_review': 'A pull request is ready for review',
   'issue.opened': 'An issue opens',
   'issue.labeled': 'An issue gets a label',
   'issue.unlabeled': 'An issue loses a label',
@@ -46,7 +47,8 @@ export function EditorGithubFields({
 }) {
   const listed = (['authors', 'assignees', 'anyLabels', 'allLabels', 'excludeLabels', 'changedLabels', 'reviewers'] as const)
     .filter((key) => filters[key].trim().length > 0)
-  const [open, setOpen] = useState(listed.length > 0 || filters.lookbackDays !== 7 || filters.maxRecords !== 25)
+  const activeFilterCount = listed.length + (filters.drafts !== 'include' ? 1 : 0)
+  const [open, setOpen] = useState(activeFilterCount > 0 || filters.lookbackDays !== 7 || filters.maxRecords !== 25)
   const setFilter = <K extends keyof DraftFilters>(key: K, value: DraftFilters[K]) =>
     onChange({ filters: { ...filters, [key]: value } })
   const toggleEvent = (event: AutomationEvent) => {
@@ -101,10 +103,10 @@ export function EditorGithubFields({
             Filters
             {changedMissing ? (
               <span className="text-danger">· changed labels required</span>
-            ) : listed.length > 0 ? (
-              <span className="text-soft-foreground">· {listed.length} set</span>
+            ) : activeFilterCount > 0 ? (
+              <span className="text-soft-foreground">· {activeFilterCount} set</span>
             ) : (
-              <span className="text-soft-foreground">· authors, labels, reviewers</span>
+              <span className="text-soft-foreground">· authors, labels, reviewers, drafts</span>
             )}
           </button>
         </CollapsibleTrigger>
@@ -126,6 +128,19 @@ export function EditorGithubFields({
               onChange={(value) => setFilter('changedLabels', value)}
             />
             <FilterField id="filter-reviewers" label="Reviewers" value={filters.reviewers} onChange={(value) => setFilter('reviewers', value)} />
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="filter-drafts" className="text-label text-muted-foreground">Draft pull requests</Label>
+              <Select value={filters.drafts} onValueChange={(value) => setFilter('drafts', value as AutomationDraftFilter)}>
+                <SelectTrigger id="filter-drafts" size="sm" aria-label="Draft pull requests" className="h-8 w-full text-ui">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="include">Include drafts</SelectItem>
+                  <SelectItem value="exclude">Exclude drafts</SelectItem>
+                  <SelectItem value="only">Only drafts</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
             <NumberField id="filter-lookback" label="Lookback days (1–90)" value={filters.lookbackDays} min={1} max={90} onChange={(value) => setFilter('lookbackDays', value)} />
             <NumberField id="filter-max-records" label="Max records (1–100)" value={filters.maxRecords} min={1} max={100} onChange={(value) => setFilter('maxRecords', value)} />
           </div>
