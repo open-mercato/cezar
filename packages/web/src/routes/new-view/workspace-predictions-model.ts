@@ -36,10 +36,6 @@ export type PredictionTask = Pick<
   GoalTaskEntry,
   'projectId' | 'runId' | 'title' | 'taskState' | 'prNumber' | 'prStatus' | 'landed' | 'landedAt' | 'lastActivityAt' | 'finishedAt'
 >
-export interface PredictionMessage {
-  text: string
-  at: string
-}
 
 export interface PredictionInput {
   workspaceId: string

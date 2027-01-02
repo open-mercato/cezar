@@ -26,8 +26,6 @@ type PressProps = Pick<LongPressHandlers,
   'onPointerDown' | 'onPointerMove' | 'onPointerUp' | 'onPointerCancel' | 'onPointerLeave' | 'onContextMenu' | 'onClickCapture'
 > & { className: string; onClick?: (event: MouseEvent<HTMLElement>) => void }
 
-export const ROW_TITLE_LINK_CLASS = 'block w-fit max-w-full truncate rounded-sm outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50'
-
 function hasSelectedRowText(row: HTMLElement): boolean {
   const selection = row.ownerDocument.getSelection()
   if (!selection || selection.isCollapsed) return false

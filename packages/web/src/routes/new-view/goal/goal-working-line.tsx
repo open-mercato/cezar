@@ -66,15 +66,6 @@ export function foldActivity(feed: TaskActivityFeed, events: readonly LooseEvent
 
 const taskKey = (task: { projectId: string; runId: string }) => `${task.projectId}/${task.runId}`
 
-/**
- * Every running task's recent activity on ONE connection (`GET /workspace/activity`): a seed of its
- * last steps, then its live steps. One stream per task used up the browser's six connections per
- * host, and every other request, opening a branch included, queued behind them.
- */
-export function useTasksActivity(tasks: readonly { projectId: string; runId: string }[]): Record<string, TaskActivityFeed> {
-  return useActivityFeeds(useTasksActivityStore(tasks))
-}
-
 /** The feeds of one activity stream, outside React state: a live step re-renders only the
  *  components that read them (`useActivityFeeds`), never the page that owns the stream. */
 export interface TaskActivityStore {

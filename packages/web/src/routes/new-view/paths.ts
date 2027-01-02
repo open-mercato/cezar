@@ -24,7 +24,6 @@ export const ALL_TASKS_FROM_PARAM = 'from'
 export const allGoalsHref = (workspaceId: string, goalId: string) =>
   `${NEW_VIEW_TASKS}?${ALL_TASKS_FROM_PARAM}=${encodeURIComponent(`${workspaceId}~${goalId}`)}&ws=${encodeURIComponent(workspaceId)}`
 export const NEW_VIEW_MORE = '/w/more'
-export const NEW_VIEW_CHAT = '/w/chat'
 /** F7: the first run and the first-visit review (and its undo). */
 export const NEW_VIEW_WELCOME = '/w/welcome'
 export const NEW_VIEW_SETUP = '/w/setup'
@@ -172,7 +171,6 @@ export const goalTaskPath = (workspaceId: string, goalId: string, projectId: str
 
 /** A task's own sub-pages, as Classic names them under `/p/:project/tasks/:id/…`. */
 export const TASK_SUB_PAGES = ['chat', 'changes', 'files', 'graph', 'commits', 'notes', 'preview', 'assets', 'terminal'] as const
-export type TaskSubPage = (typeof TASK_SUB_PAGES)[number]
 
 /**
  * Any task, from anywhere in the new view: it opens inside its goal's page when it has one
