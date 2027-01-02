@@ -6,6 +6,7 @@
 ## ✨ Features
 - ✨ A plan page in a task's Assets view can report step updates (done, failed, blocked, skipped, with a note and the time you clicked). They wait above the reply box, also when the page reloads, and one click on **Send to task** delivers them to the running task or continues a finished one. *(@patzick)*
 - ✨ A manager's approved connector call that could not reach its connector now says why (still starting, disconnected, sign-in expired, tool missing) with the fix and a Retry, which runs the same approved call once more without a new approval. The last card of a run that failed the same way offers Retry all. *(@patzick)*
+- ✨ A repo can list the paths its build generates in `worktreeRegenerablePaths` (`.ai/cezar/config.json`), such as `gen/go` or `docs/dist-*`. Git-ignored files there no longer keep a finished task's worktree on disk; every other ignored file still does. *(@nomed)*
 
 ## 🐛 Fixes
 - 🐛 An approved claude.ai connector call (Google Calendar, Gmail, …) no longer fails as "temporarily unavailable" when the connector is just still loading: the call waits for it, and the Connectors dialog shows claude.ai connectors again. An account without claude.ai connectors no longer waits for them on every connector call. (#3040) *(@patzick)*

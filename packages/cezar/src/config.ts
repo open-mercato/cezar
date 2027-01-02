@@ -5,6 +5,7 @@ import { DEFAULT_TASK_FINISH, perRunner, taskFinishSchema, type TaskFinish } fro
 import { worktreeLifecycleConfigSchema } from '@open-mercato/cezar-contract';
 import { DEFAULT_ARCHIVED_TASK_DELETE_DAYS, DEFAULT_WORKTREE_IDLE_DAYS, DEFAULT_WORKTREE_REMOVE_GRACE_HOURS, loadWorkspaceConfig, type WorkspaceConfig } from './workspace/config.ts';
 import { RUNNER_IDS } from './core/agent-runner.ts';
+import { worktreeRegenerablePathsSchema } from './worktree-regenerable-paths.ts';
 
 /**
  * Optional advanced config at `.ai/cezar/config.json`. Zero-config rule:
@@ -49,6 +50,9 @@ export const configSchema = z.object({
   /** Age retention: reclaim a non-active task's worktree after N days without activity (branch
    *  kept); 0 = off. Absent = the workspace's `resources.worktreeIdleDaysDefault` (7). */
   worktreeIdleDays: z.number().int().min(0).max(365).optional().catch(undefined),
+  /** Paths this repo's build generates under names of its own (`gen/go`, `docs/dist-*`): ignored
+   *  files there never keep a finished task's worktree (`worktree-regenerable-paths.ts`). */
+  worktreeRegenerablePaths: worktreeRegenerablePathsSchema.optional().catch(undefined),
   /** Delete archived tasks after N days; 0 = never. Absent = the workspace's
    *  `resources.archivedTaskDeleteDaysDefault` (90). */
   archivedTaskDeleteDays: z.number().int().min(0).max(3650).optional().catch(undefined),

@@ -75,6 +75,35 @@ describe('worktreeRemovalVerdict', () => {
     expect(notes.details[0]).toContain('notes/plan.md');
   });
 
+  it('the repo lists its own generated paths; only ignored files there stop holding the tree', async () => {
+    writeFileSync(join(repo, '.gitignore'), 'gen/go/\ndocs/dist-*/\nnotes/\n.ai/cezar/\n');
+    await exec('git', [...GIT_ID, 'commit', '-qam', 'ignore'], { cwd: repo });
+    const wt = await tree();
+    for (const dir of ['gen/go/iam', 'docs/dist-root']) {
+      mkdirSync(join(wt.path, dir), { recursive: true });
+      writeFileSync(join(wt.path, dir, 'out.txt'), 'generated');
+    }
+    expect((await verdict(wt.path, wt.branch)).reasons).toEqual(['ignored-user-files']);
+
+    const config = (dir: string, paths: unknown) => {
+      mkdirSync(join(dir, '.ai/cezar'), { recursive: true });
+      writeFileSync(join(dir, '.ai/cezar/config.json'), JSON.stringify({ worktreeRegenerablePaths: paths }));
+    };
+    config(repo, ['gen/go', 'docs/dist-*/']);
+    expect(await verdict(wt.path, wt.branch)).toEqual({ remove: true, reasons: [], details: [] });
+    // An invalid list counts as none, and never half of it.
+    for (const bad of [['gen/go', 'docs/*'], ['gen/go', 'docs/dist-*', '../x'], 'gen']) {
+      config(repo, bad);
+      expect((await verdict(wt.path, wt.branch)).reasons).toEqual(['ignored-user-files']);
+    }
+    // Everything else still holds the tree: other ignored files, and untracked ones under a listed path.
+    config(repo, ['gen', 'docs/dist-*']);
+    writeFileSync(join(wt.path, 'gen/mine.txt'), 'mine');
+    mkdirSync(join(wt.path, 'notes'));
+    writeFileSync(join(wt.path, 'notes/plan.md'), 'mine');
+    expect((await verdict(wt.path, wt.branch)).reasons).toEqual(['untracked', 'ignored-user-files']);
+  });
+
   it('keeps a tree with a stash made on its branch (the stash list is repo-wide)', async () => {
     const wt = await tree();
     writeFileSync(join(wt.path, 'base.txt'), 'wip\n');
