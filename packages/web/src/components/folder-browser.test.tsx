@@ -1,5 +1,5 @@
 ﻿import { QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -136,5 +136,48 @@ describe('FolderBrowser root boundary guidance (#1688)', () => {
     expect(breadcrumb?.textContent).toBe(canonical)
     expect(breadcrumb?.getAttribute('title')).toBe(canonical)
     expect(hint()).not.toBeNull()
+  })
+})
+
+describe('FolderBrowser sees renames made outside the cockpit', () => {
+  /** The picker's listing is the user's own disk, mutated by other programs (Windows Explorer
+   *  renames a folder while the dialog is open). Nothing pushes that change — no SSE event
+   *  covers it — so the cached answer must never outlive the navigation that produced it. */
+  function mockRenamingListing(nameOf: () => string) {
+    fetchMock.mockImplementation(async (input) => {
+      const path = new URL(String(input), 'http://localhost').searchParams.get('path')
+      if (path === CHILD) return json({ path: CHILD, parent: ROOT, dirs: [], truncated: false })
+      return json({ ...rootListing, dirs: [{ name: nameOf(), path: CHILD, isRepo: false }] })
+    })
+  }
+
+  it('re-reads a visited directory after Up instead of serving the five-minute cache', async () => {
+    let name = 'Projects'
+    mockRenamingListing(() => name)
+    // Start AT the root so Up lands on the exact cache key this listing already filled.
+    renderBrowser(ROOT)
+    await screen.findByText('Projects')
+
+    // The user renames the folder in Explorer, then navigates Down and back Up into it.
+    name = 'Renamed'
+    fireEvent.click(screen.getByRole('button', { name: 'Open Projects' }))
+    await screen.findByRole('button', { name: 'Up one level' })
+    fireEvent.click(screen.getByRole('button', { name: 'Up one level' }))
+
+    await screen.findByText('Renamed')
+    expect(screen.queryByText('Projects')).toBeNull()
+  })
+
+  it('refreshes the listing on window focus after an external rename', async () => {
+    let name = 'Projects'
+    mockRenamingListing(() => name)
+    renderBrowser()
+    await screen.findByText('Projects')
+
+    // Same listing still on screen: the user renames in Explorer and comes back to this window.
+    name = 'Renamed'
+    act(() => window.dispatchEvent(new Event('visibilitychange')))
+
+    await screen.findByText('Renamed')
   })
 })
