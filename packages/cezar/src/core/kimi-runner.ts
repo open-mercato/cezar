@@ -189,6 +189,8 @@ class KimiSession implements AgentSession {
   private sessionId: string | undefined;
   private readonly ready: Promise<void>;
   private promptId: number | undefined;
+  /** True from a turn's response until `afterTurn`: the usage read is async, and a message arriving in that gap must queue, not start a second turn. */
+  private settling = false;
   /** True once the opening prompt has been sent; until then follow-ups queue behind it. */
   private opened = false;
   private imagesSupported = true;
@@ -265,7 +267,7 @@ class KimiSession implements AgentSession {
     if (content.length === 0) return true;
     // ACP has no steering: a message typed mid-turn — or before the opening prompt has even gone
     // out — becomes the next turn. Only one `session/prompt` is ever in flight.
-    if (this.promptId !== undefined || !this.opened) {
+    if (this.promptId !== undefined || this.settling || !this.opened) {
       this.queued.push(content);
       return true;
     }
@@ -517,10 +519,16 @@ class KimiSession implements AgentSession {
       // The turn is over. Its token usage lives in Kimi's session log, not on this wire: feed it
       // to the mapper first, so `turn.completed` carries the turn's counts.
       this.promptId = undefined;
+      this.settling = true;
       this.pending.delete(msg.id);
       this.turnsAnswered += 1;
-      for (const record of await this.usageRecords()) this.emitUi((state) => mapKimiMessage(record, state));
-      this.emitUi((state) => mapKimiMessage(msg, state));
+      try {
+        for (const record of await this.usageRecords()) this.emitUi((state) => mapKimiMessage(record, state));
+        this.emitUi((state) => mapKimiMessage(msg, state));
+      } finally {
+        // A throw above must not leave later messages queued behind a turn that is over.
+        this.settling = false;
+      }
       this.afterTurn();
       return;
     }
@@ -546,6 +554,7 @@ class KimiSession implements AgentSession {
   }
 
   private afterTurn(): void {
+    this.settling = false;
     if (!this.stdinOpen) return;
     if (this.queued.length > 0) {
       const blocks = this.toAcp(this.queued.splice(0).flat());

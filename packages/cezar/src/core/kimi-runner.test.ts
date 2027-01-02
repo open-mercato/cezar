@@ -234,6 +234,49 @@ function start(
 
 const settled = (p: Promise<unknown>) => p.then(() => 'resolved', (err: Error) => `rejected: ${err.message}`);
 
+describe('a message that arrives while a finished turn settles its usage', () => {
+  it('queues behind the turn instead of starting a second session/prompt', async () => {
+    const home = join(dir, 'kimi-home');
+    const bin = fakeKimi(`
+import { mkdirSync, writeFileSync } from 'node:fs';
+let busyUntil = 0;
+let prompts = 0;
+on('initialize', (m) => send({ id: m.id, result: { agentCapabilities: {} } }));
+on('session/new', (m) => {
+  mkdirSync(${JSON.stringify(join(home, 'sessions', 'wd', 's1', 'agents', 'main'))}, { recursive: true });
+  writeFileSync(${JSON.stringify(join(home, 'sessions', 'wd', 's1', 'agents', 'main', 'wire.jsonl'))}, '');
+  send({ id: m.id, result: { sessionId: 's1' } });
+});
+on('session/prompt', (m) => {
+  if (Date.now() < busyUntil) return send({ id: m.id, error: { code: -32600, message: 'Invalid request: another turn is already in progress' } });
+  prompts += 1;
+  setTimeout(() => {
+    busyUntil = Date.now() + 1000;
+    send({ id: m.id, result: { stopReason: 'end_turn' } });
+  }, 100);
+});
+`);
+    const events: AgentEvent[] = [];
+    const runner = new KimiRunner({ bin });
+    let sent = false;
+    const session = runner.startSession(
+      { userPrompt: 'first', cwd: dir, timeoutMs: 20_000, env: { KIMI_CODE_HOME: home } },
+      (event) => {
+        events.push(event);
+        if (event.type === 'session' && !sent) {
+          sent = true;
+          // After the first response, inside the usage-settle wait (no turn.ended marker in the log).
+          setTimeout(() => session.sendMessage([{ type: 'text', text: 'second' }]), 400);
+        }
+        if (event.type === 'turn-end' && events.filter((e) => e.type === 'turn-end').length === 2) session.end();
+      },
+    );
+    const result = await settled(session.result);
+    expect(result).toBe('resolved');
+    expect(events.filter((e) => e.type === 'turn-end')).toHaveLength(2);
+  }, 15_000);
+});
+
 describe('a Kimi session that dies or hangs before its first prompt still settles', () => {
   it('rejects at once when the binary does not exist', async () => {
     const { session } = start(join(dir, 'no-such-kimi'));
