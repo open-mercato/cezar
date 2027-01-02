@@ -6,6 +6,8 @@ import { useFsBrowse } from '@/api/queries'
 import type { FsBrowseDir } from '@open-mercato/cezar-api-client'
 import { parentDir } from '@/lib/fs-path'
 import { cn } from '@/lib/utils'
+import { LoadingState } from '@/components/loading-state'
+import { Skeleton } from '@/components/ui/skeleton'
 
 /** System Settings ▸ Privacy & Security ▸ Files & Folders. */
 const PRIVACY_SETTINGS_URL = 'x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders'
@@ -61,27 +63,43 @@ export function FolderBrowser({
   return (
     <>
       {/* The breadcrumb is the server's realpath'd answer, not the spelling we asked for. */}
-      <p
-        data-slot="fs-breadcrumb"
-        className="truncate font-mono text-[11.5px] text-soft-foreground"
-        title={listing.data?.path ?? undefined}
-      >
-        {listing.data?.path ?? (listing.isError ? '' : 'Loading…')}
-      </p>
+      {listing.data || listing.isError ? (
+        <p
+          data-slot="fs-breadcrumb"
+          className="truncate font-mono text-meta text-soft-foreground"
+          title={listing.data?.path ?? undefined}
+        >
+          {listing.data?.path ?? ''}
+        </p>
+      ) : (
+        <LoadingState label="Loading folder…" data-slot="fs-breadcrumb">
+          <Skeleton className="my-[3px] h-3 w-48 max-w-full" />
+        </LoadingState>
+      )}
+
+      {!listing.isError && listing.data?.parent === null ? (
+        <p data-slot="fs-root-hint" className="text-label text-soft-foreground">
+          This is the browse root. To browse elsewhere, change{' '}
+          {/* A document navigation also dismisses pickers owned above the route (#1688). */}
+          <a href="/settings/global/projects" className="text-foreground underline underline-offset-4 hover:text-muted-foreground">
+            Default browse folder in Settings → Projects
+          </a>.
+        </p>
+      ) : null}
 
       {listing.isError ? (
         <div className="flex min-w-0 flex-col gap-2">
-          <p data-slot="fs-error" className="min-w-0 break-words text-[13px] text-danger">
+          <p data-slot="fs-error" className="min-w-0 break-words text-ui text-danger">
             {listing.error instanceof Error ? listing.error.message : 'could not list that folder'}
           </p>
           {/* macOS remembers a "Don't Allow" and never asks again — the switch is in System
               Settings. The desktop shell hands a `_blank` link to `open`, which opens the pane. */}
           {listing.error instanceof ApiError && listing.error.status === 403 ? (
-            <p data-slot="fs-privacy-hint" className="text-[12.5px] text-soft-foreground">
+            <p data-slot="fs-privacy-hint" className="text-label text-soft-foreground">
               Allow it under Privacy &amp; Security ▸ Files &amp; Folders, then try again.
             </p>
           ) : null}
-          <div className="flex flex-wrap gap-2 text-[12.5px]">
+          <div className="flex flex-wrap gap-2 text-label">
             {errorParent !== null ? (
               <button type="button" data-slot="fs-error-back" onClick={() => onEnter(errorParent)} className={errorAction}>
                 <CornerLeftUpIcon className="size-3.5" aria-hidden />
@@ -103,7 +121,7 @@ export function FolderBrowser({
       ) : (
         <ul
           data-slot="fs-listing"
-          className="max-h-64 divide-y divide-border/60 overflow-y-auto overscroll-contain rounded-md border border-border"
+          className="max-h-64 max-sm:max-h-[45dvh] divide-y divide-border/60 overflow-y-auto overscroll-contain rounded-md border border-border"
         >
           {/* Only when the server said there IS a parent — at the root there is no up. */}
           {parent !== null ? (
@@ -112,7 +130,7 @@ export function FolderBrowser({
                 type="button"
                 data-slot="fs-up"
                 onClick={() => onEnter(parent)}
-                className="flex flex-1 items-center gap-2 px-3 py-2 text-left text-[13px] hover:bg-muted"
+                className="flex flex-1 items-center gap-2 px-3 py-2 text-left text-ui hover:bg-muted max-sm:min-h-11"
               >
                 <CornerLeftUpIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
                 Up one level
@@ -128,7 +146,7 @@ export function FolderBrowser({
                 onClick={() => onSelect(dir)}
                 onDoubleClick={() => onEnter(dir.path)}
                 className={cn(
-                  'flex min-w-0 flex-1 items-center gap-2 px-3 py-2 text-left text-[13px] hover:bg-muted',
+                  'flex min-w-0 flex-1 items-center gap-2 px-3 py-2 text-left text-ui hover:bg-muted max-sm:min-h-11',
                   selected?.path === dir.path && 'bg-muted',
                 )}
               >
@@ -144,20 +162,20 @@ export function FolderBrowser({
                 data-slot="fs-enter"
                 aria-label={`Open ${dir.name}`}
                 onClick={() => onEnter(dir.path)}
-                className="flex shrink-0 items-center px-2.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+                className="flex shrink-0 items-center px-2.5 max-sm:px-4 text-muted-foreground hover:bg-muted hover:text-foreground"
               >
                 <ChevronRightIcon className="size-3.5" aria-hidden="true" />
               </button>
             </li>
           ))}
           {listing.data && listing.data.dirs.length === 0 ? (
-            <li className="px-3 py-2 text-[13px] text-muted-foreground">{emptyHint}</li>
+            <li className="px-3 py-2 text-ui text-muted-foreground">{emptyHint}</li>
           ) : null}
         </ul>
       )}
 
       {listing.data?.truncated ? (
-        <p data-slot="fs-truncated" className="text-[11.5px] text-muted-foreground">
+        <p data-slot="fs-truncated" className="text-meta text-muted-foreground">
           Too many folders to list — only the first ones are shown.
         </p>
       ) : null}

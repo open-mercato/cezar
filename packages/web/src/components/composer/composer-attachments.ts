@@ -44,16 +44,23 @@ export function appendAttachment<T extends Pick<AttachmentInput, 'mediaType' | '
   return [...prev, next]
 }
 
-/** Extension → media type for a file whose own `type` is empty or unrecognised. `.log` is here
+/** Extension → media type for a file whose own `type` is empty or unrecognised. A Map, because the
+ *  key is a user-supplied filename fragment and an object would answer `constructor` off its prototype.
+ *  Images are limited to the four formats every backend decodes (no svg). `.log` is here
  *  because `text/plain` is what the allowlist takes, and a log the browser typed as `text/plain`
  *  is accepted either way — the fallback only decides the TYPELESS case. */
-const EXTENSION_MEDIA_TYPES: Record<string, string> = {
-  md: 'text/markdown',
-  markdown: 'text/markdown',
-  txt: 'text/plain',
-  log: 'text/plain',
-  pdf: 'application/pdf',
-}
+const EXTENSION_MEDIA_TYPES = new Map<string, string>([
+  ['md', 'text/markdown'],
+  ['markdown', 'text/markdown'],
+  ['txt', 'text/plain'],
+  ['log', 'text/plain'],
+  ['pdf', 'application/pdf'],
+  ['png', 'image/png'],
+  ['jpg', 'image/jpeg'],
+  ['jpeg', 'image/jpeg'],
+  ['gif', 'image/gif'],
+  ['webp', 'image/webp'],
+])
 
 /** Text formats sent as `text/plain` (telemetry 6c4b3066: an `.html` was refused). The contract
  *  never widens to `text/html` — cezar serves attachments from the cockpit's origin — so the bytes
@@ -87,7 +94,7 @@ export function attachmentMediaType(file: File): string {
   // `application/octet-stream` is the browser saying it does not know — the extension may.
   if (isAttachmentMediaType(file.type) && file.type !== BINARY_ATTACHMENT_MEDIA_TYPE) return file.type
   const ext = file.name.includes('.') ? (file.name.split('.').pop()?.toLowerCase() ?? '') : ''
-  const known = EXTENSION_MEDIA_TYPES[ext]
+  const known = EXTENSION_MEDIA_TYPES.get(ext)
   if (known) return known
   if (PLAIN_TEXT_EXTENSIONS.has(ext)) return 'text/plain'
   if (file.type.startsWith('text/') || PLAIN_TEXT_MEDIA_TYPES.has(file.type)) return 'text/plain'
@@ -98,7 +105,7 @@ export function attachmentMediaType(file: File): string {
 export interface PendingAttachment extends AttachmentInput {
   /** Server-minted id when this attachment is backed by the in-task draft store. */
   id?: string
-  /** Data-URL for the thumbnail — images only; a file has nothing to preview. */
+  /** Data-URL for the thumbnail — images only; a file shows its name (and a text file previews its contents). */
   preview?: string
   /** What the chip shows. Always present, because a chip with no label is worse than a generic
    *  one — so for an upload that carried no name of its own this is a FALLBACK (`pasted image`,
@@ -113,8 +120,8 @@ export interface PendingAttachment extends AttachmentInput {
   isImage: boolean
 }
 
-/** Distinguishes a user's removal from the composer's optimistic clear before submit. */
-export type AttachmentsChangeReason = 'edit' | 'submit'
+/** Distinguishes editing attachments from clearing them for a send or restoring them on failure. */
+export type AttachmentsChangeReason = 'edit' | 'submit' | 'restore'
 
 /**
  * The chip label for an upload that carried no name of its own — `pasted image`, `pasted.md`.
@@ -187,6 +194,11 @@ export function screenFiles(
     // Quoted, so telemetry's toast scrub masks the whole name — spaces and all — and every
     // refusal of one kind lands in one error group (telemetry 0f1255b6).
     const label = file.name ? `“${file.name}”` : 'attachment'
+    // A zero-byte file encodes to "" and the server refuses it (telemetry c3274be9).
+    if (file.size === 0) {
+      rejected.push(`${label} is empty, so it was not attached`)
+      continue
+    }
     if (file.size > MAX_ATTACHMENT_BYTES) {
       rejected.push(`${label} is too large (max 5 MB)`)
       continue

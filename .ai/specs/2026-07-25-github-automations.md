@@ -184,6 +184,8 @@ type AutomationDefinition = {
   name: string
   description?: string
   enabled: boolean
+  // As built, 11 events (automationEventSchema in packages/contract/src/automations.ts),
+  // adding pull_request.{labeled,unlabeled,reviewed,review_requested,rereview_requested,closed,merged}.
   events: Array<'pull_request.opened' | 'issue.opened' | 'issue.labeled' | 'issue.unlabeled'>
   intervalSeconds: number
   filters: {

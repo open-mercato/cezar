@@ -152,6 +152,18 @@ describe('useRunEvents — subscription', () => {
     expect(runs[0]?.status).toBe('running')
   })
 
+  it('reports a history-truncated frame and ignores a malformed one (#882)', () => {
+    const frames: unknown[] = []
+    renderHook(() => useRunEvents('run-1', { onTruncated: (frame) => frames.push(frame) }))
+    const source = FakeEventSource.last
+
+    source.emit('history-truncated', 'not json{')
+    source.emit('history-truncated', '{"firstSeq":-1,"afterSeq":0}')
+    source.emit('history-truncated', '{"firstSeq":400,"afterSeq":0}')
+
+    expect(frames).toEqual([{ firstSeq: 400, afterSeq: 0 }])
+  })
+
   it('survives a malformed frame — one bad line costs one line', async () => {
     const { result } = renderHook(() => useRunEvents('run-1'))
     const source = FakeEventSource.last
@@ -489,6 +501,48 @@ describe('useRunEvents — compaction handoff', () => {
   })
 })
 
+describe('useRunEvents — history-truncated (#882)', () => {
+  it('reports the gap and keeps the events on both sides of it', async () => {
+    const onTruncated = vi.fn()
+    const { result } = renderHook(() => useRunEvents('run-1', { onTruncated }))
+    const source = FakeEventSource.last
+
+    source.emit('run-event', line(2, 'stdout', { text: 'before' }))
+    source.emit('history-truncated', JSON.stringify({ firstSeq: 50, afterSeq: 2 }))
+    source.emit('run-event', line(50, 'stdout', { text: 'after' }))
+    await flushEvents()
+
+    expect(onTruncated).toHaveBeenCalledExactlyOnceWith({ firstSeq: 50, afterSeq: 2 })
+    expect(result.current.map(({ seq }) => seq)).toEqual([2, 50])
+  })
+
+  it('ignores a malformed frame and a frame from a replaced socket', () => {
+    const onTruncated = vi.fn()
+    renderHook(() => useRunEvents('run-1', { onTruncated }))
+    const first = FakeEventSource.last
+
+    first.emit('history-truncated', 'nope{')
+    first.emit('history-truncated', JSON.stringify({ firstSeq: 'x', afterSeq: 0 }))
+    first.close()
+    act(() => document.dispatchEvent(new Event('visibilitychange')))
+    first.emit('history-truncated', JSON.stringify({ firstSeq: 50, afterSeq: 0 }))
+
+    expect(FakeEventSource.instances).toHaveLength(2)
+    expect(onTruncated).not.toHaveBeenCalled()
+  })
+
+  it('counts the frame as liveness', () => {
+    renderHook(() => useRunEvents('run-1'))
+    const source = FakeEventSource.last
+
+    act(() => vi.advanceTimersByTime(30_000))
+    source.emit('history-truncated', JSON.stringify({ firstSeq: 50, afterSeq: 0 }))
+    act(() => vi.advanceTimersByTime(30_000))
+
+    expect(FakeEventSource.instances).toHaveLength(1)
+  })
+})
+
 describe('useRunEvents — lifecycle', () => {
   it('closes the stream on unmount', () => {
     const { unmount } = renderHook(() => useRunEvents('run-1'))
@@ -556,5 +610,53 @@ describe('useRunEvents — lifecycle', () => {
     second.emit('run-event', line(2, 'stdout', { text: 'after' }))
     await flushEvents()
     expect(result.current.map((event) => event.seq)).toEqual([1, 2])
+  })
+})
+
+describe('useRunEvents — capped backoff while reopens keep failing', () => {
+  /** A socket the server refused: CLOSED plus an error, like EventSource gives up for good. */
+  const failClosed = (source: FakeEventSource): void => {
+    source.close()
+    source.emit('error', '')
+  }
+
+  it('doubles the reopen delay per consecutive failure and caps at 30 s', async () => {
+    renderHook(() => useRunEvents('run-1'))
+    const delays = [1_500, 3_000, 6_000, 12_000, 24_000, 30_000, 30_000]
+    for (const delay of delays) {
+      failClosed(FakeEventSource.last)
+      const before = FakeEventSource.instances.length
+      await act(async () => { await vi.advanceTimersByTimeAsync(delay - 1) })
+      expect(FakeEventSource.instances).toHaveLength(before) // not one ms early
+      await act(async () => { await vi.advanceTimersByTimeAsync(1) })
+      expect(FakeEventSource.instances).toHaveLength(before + 1)
+    }
+  })
+
+  it('a frame from the server resets the backoff to the base delay', async () => {
+    renderHook(() => useRunEvents('run-1'))
+    failClosed(FakeEventSource.last) // failure #1 -> the base 1.5 s
+    act(() => vi.advanceTimersByTime(1_500)) // reopen fires; this socket works again
+    const second = FakeEventSource.last
+    second.emit('run-event', line(1, 'stdout', { text: 'a' }))
+    failClosed(second) // a later failure after recovery must not inherit the 3 s step
+    const before = FakeEventSource.instances.length
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_499) })
+    expect(FakeEventSource.instances).toHaveLength(before)
+    await act(async () => { await vi.advanceTimersByTimeAsync(1) })
+    expect(FakeEventSource.instances).toHaveLength(before + 1)
+  })
+
+  it('treats a gap longer than the cap as a new episode, at the base delay again', async () => {
+    renderHook(() => useRunEvents('run-1'))
+    failClosed(FakeEventSource.last) // failure #1, reopen scheduled at +1.5 s
+    act(() => vi.advanceTimersByTime(1_500)) // the reopen fires; no failure since
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000) }) // long quiet stretch
+    failClosed(FakeEventSource.last) // > cap since the last failed attempt: episode over
+    const before = FakeEventSource.instances.length
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_499) })
+    expect(FakeEventSource.instances).toHaveLength(before)
+    await act(async () => { await vi.advanceTimersByTimeAsync(1) })
+    expect(FakeEventSource.instances).toHaveLength(before + 1) // base 1.5 s, not the cap's 30 s
   })
 })

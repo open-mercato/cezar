@@ -1,11 +1,13 @@
-import { readdir, readFile, realpath, stat } from 'node:fs/promises';
+import { open, readdir, readFile, realpath, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join, resolve, basename, dirname, extname } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { parse as parseYaml } from 'yaml';
 import { gatedSkillsRepos } from './config.ts';
 import { getTeamSkillsCached } from './skills-remote.ts';
 import { readUiState } from './ui-state.ts';
 import { builtinSkills } from './automations/builtin-skill.ts';
+import type { RunnerId } from './core/agent-runner.ts';
 
 /**
  * A skill is a Markdown file with optional YAML-ish frontmatter (`name`,
@@ -18,13 +20,20 @@ import { builtinSkills } from './automations/builtin-skill.ts';
 export interface Skill {
   name: string;
   description?: string;
+  /** The frontmatter's `version`, as written. */
+  version?: string;
   /** Advisory composer hint: untouched run-mode choices default to interactive, in-place execution. */
   interactive?: true;
   body: string;
   path: string;
-  /** `builtin` is the one skill cezar ships itself (`create-cezar-automation`, spec
-   *  2026-09-13-automations-from-prompt) — listed last, and only while automations are reachable. */
+  /** `builtin`: a skill cezar ships itself — the `create-cezar-automation` constant (spec
+   *  2026-09-13-automations-from-prompt, only while automations are reachable) and the directory
+   *  skills under the package's `skills/` (`change-impact`). Always listed last. */
   source: 'ai' | 'cezar' | 'agents' | 'global' | 'team' | 'builtin';
+  /** A repo-local agent command, not a skill (spec 2026-11-05-project-slash-commands). */
+  kind?: 'command';
+  /** Commands only: every definition of this name, one per agent that ships it. */
+  variants?: Array<{ runner: RunnerId; path: string }>;
   /** Team skills only: where the definition lives in its skills repo. */
   team?: {
     repo: string;
@@ -34,7 +43,13 @@ export interface Skill {
     dir: boolean;
     /** The exact commit `ref` resolved to when the skill was read (#428). */
     commit?: string;
+    /** Date of the last commit that touched the skill's folder (its file, for a flat skill). */
+    updatedAt?: string;
   };
+  /** A repo extension layered on this shared skill (`layerSkillExtensions`). */
+  extension?: { path: string };
+  /** A repo extension whose shared skill is not loaded (`layerSkillExtensions`). */
+  missingShared?: true;
 }
 
 /* Precedence order — earlier dirs win name collisions. `npx skills` writes
@@ -57,10 +72,25 @@ export const SKILL_DIRS: Array<{ dir: string; source: Skill['source'] }> = [
   { dir: '.opencode/skills', source: 'agents' },
 ];
 
+/** Per-agent command dirs (spec-kit installs here), scanned flat after the skill dirs so a
+ *  real skill of the same name wins. `.github/prompts` only counts `*.prompt.md`. */
+export const COMMAND_DIRS: Array<{ dir: string; runner: RunnerId; suffix: '.md' | '.prompt.md' }> = [
+  { dir: '.claude/commands', runner: 'claude', suffix: '.md' },
+  { dir: '.codex/prompts', runner: 'codex', suffix: '.md' },
+  { dir: '.cursor/commands', runner: 'cursor', suffix: '.md' },
+  { dir: '.opencode/command', runner: 'opencode', suffix: '.md' },
+  { dir: '.opencode/commands', runner: 'opencode', suffix: '.md' },
+  { dir: '.github/prompts', runner: 'copilot', suffix: '.prompt.md' },
+];
+
 /* Deliberately `homedir()` and not `agentHomePaths().claude`: these do NOT follow an
    agent profile (`src/core/agent-profiles.ts`). A skill is CONTENT — a playbook — not
    identity, and a second Claude login is not a second skill library. `npx skills`, which
    writes the `~/.claude/skills` mirror, is profile-unaware for the same reason. */
+/** The package's own `skills/` (spec 2026-10-22-html-artifacts-and-impact Q6): `../skills` from
+ *  both `src/` (tsx) and `dist/` (the installed tarball). */
+export const BUILTIN_SKILLS_DIR = fileURLToPath(new URL('../skills/', import.meta.url));
+
 const GLOBAL_SKILL_DIRS: Array<{ dir: string; source: Skill['source'] }> = [
   { dir: join(homedir(), '.agents/skills'), source: 'global' },
   { dir: join(homedir(), '.claude/skills'), source: 'global' },
@@ -73,43 +103,40 @@ const GLOBAL_SKILL_DIRS: Array<{ dir: string; source: Skill['source'] }> = [
  * ("the user's repo is the source of truth"). Missing directories are fine —
  * an empty catalog is fully supported (steps fall back to their plain
  * prompt). Team skills come from the in-process cache; the first call starts
- * a background load so nothing here ever waits on the network. The built-in skill (the one
- * cezar ships, `automations/builtin-skill.ts`) comes LAST, so every user-authored skill of the
- * same name shadows it.
+ * a background load so nothing here ever waits on the network. The built-in skills (the
+ * `automations/builtin-skill.ts` constant, then the package's `skills/` directory) come LAST, so
+ * every user-authored skill of the same name shadows them.
  *
  * Opt-out gate: skills from a *default* (vendor) skills repo — `open-mercato/skills`
  * for the zero-config majority, see `gatedSkillsRepos` — appear unless the user has
  * curated them away. `importedSkills` in this repo's `.ai/cezar/ui-state.json` is a tri-state:
  * ABSENT means "not curated" and every default skill shows unless an older workspace-level
  * selection exists (readUiState supplies that as a compatibility fallback); a PRESENT array
- * (even `[]`) means the project has taken control and only those names show. A repo that sets
- * its own `skillsRepos` gates nothing regardless. This is the
+ * (even `[]`) means the project has taken control and only those names show. Skills from a
+ * repository the user added (`skillsRepos`, or Settings → Skill repositories) all show except the
+ * names in ui-state `disabledSkills`. This is the
  * single chokepoint, so the decision is identical for every consumer — catalog, composer
  * picker, planner, runner.
  */
-export async function discoverSkills(repoRoot: string): Promise<Skill[]> {
-  const [lists, gatedRepos, uiState] = await Promise.all([
-    Promise.all([
-      ...SKILL_DIRS.map(({ dir, source }) => readMarkdownSkills(resolve(repoRoot, dir), source)),
-      ...GLOBAL_SKILL_DIRS.map(({ dir, source }) => readMarkdownSkills(dir, source)),
-    ]),
+export async function discoverSkills(
+  repoRoot: string,
+  builtinDir: string = BUILTIN_SKILLS_DIR,
+): Promise<Skill[]> {
+  const [lists, gatedRepos, uiState, bundled] = await Promise.all([
+    readLocalLists(repoRoot),
     gatedSkillsRepos(repoRoot),
     readUiState(repoRoot),
+    readMarkdownSkills(builtinDir, 'builtin'),
   ]);
+  const allTeam = getTeamSkillsCached(repoRoot);
   const teamSkills = filterImportedTeamSkills(
-    getTeamSkillsCached(repoRoot),
+    allTeam,
     gatedRepos,
     readImportedSkills(uiState),
+    readDisabledSkills(uiState),
   );
-  const merged: Skill[] = [];
-  const seen = new Set<string>();
-  for (const skills of [...lists, teamSkills, builtinSkills()]) {
-    for (const skill of skills) {
-      if (seen.has(skill.name)) continue;
-      seen.add(skill.name);
-      merged.push(skill);
-    }
-  }
+  // The ungated team list still counts as a base: curating a skill out of the picker does not uninstall it.
+  const merged = mergeByName(layerSkillExtensions([...lists, teamSkills, builtinSkills(), bundled], allTeam));
   merged.sort((a, b) => a.name.localeCompare(b.name));
   return merged;
 }
@@ -117,12 +144,60 @@ export async function discoverSkills(repoRoot: string): Promise<Skill[]> {
 /** The repo's and the user's own skill files, read from disk only: unlike `discoverSkills`, it
  *  never starts a team-repo clone or fetch (the daily `feature_inventory` reads every project). */
 export async function discoverLocalSkills(repoRoot: string): Promise<Skill[]> {
-  const lists = await Promise.all([
+  return mergeByName(layerSkillExtensions(await readLocalLists(repoRoot)));
+}
+
+const REPO_SKILL_SOURCES: ReadonlySet<Skill['source']> = new Set(['cezar', 'ai']);
+const SHARED_SKILL_SOURCES: ReadonlySet<Skill['source']> = new Set(['agents', 'global', 'team']);
+
+/** The local skill says it extends the shared skill OF ITS OWN NAME ("extends the shared `x` skill",
+ *  Open Mercato's convention) — "extends the shared Button component" is not that. */
+function declaresExtension(skill: Skill): boolean {
+  const name = skill.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const pattern = new RegExp(`\\bexten(?:ds?|sion of)\\s+(?:the\\s+)?shared\\s+\`?${name}\`?(?![A-Za-z0-9_-])`, 'i');
+  return pattern.test(`${skill.description ?? ''}\n${skill.body.slice(0, 2000)}`);
+}
+
+/**
+ * When a repo skill declares an extension, use the shared skill and carry the extension's path.
+ * The shared skill may document a project path that also contains a standalone override, so
+ * the local declaration controls layering. Flag extensions with no shared skill for repair.
+ */
+export function layerSkillExtensions(lists: readonly Skill[][], sharedPool: readonly Skill[] = []): Skill[][] {
+  const all = [...lists.flat(), ...sharedPool];
+  const replace = new Map<Skill, Skill>();
+  for (const local of all) {
+    if (!REPO_SKILL_SOURCES.has(local.source) || local.kind || !declaresExtension(local)) continue;
+    const base = all.find(
+      (s) => s.name === local.name && !s.kind && SHARED_SKILL_SOURCES.has(s.source) && s.body.trim() !== local.body.trim(),
+    );
+    replace.set(local, base ? { ...base, extension: { path: local.path } } : { ...local, missingShared: true });
+  }
+  return lists.map((list) => list.map((skill) => replace.get(skill) ?? skill));
+}
+
+/** Skill dirs (project, then global), then the command dirs — a skill shadows a same-named command. */
+function readLocalLists(repoRoot: string): Promise<Skill[][]> {
+  return Promise.all([
     ...SKILL_DIRS.map(({ dir, source }) => readMarkdownSkills(resolve(repoRoot, dir), source)),
     ...GLOBAL_SKILL_DIRS.map(({ dir, source }) => readMarkdownSkills(dir, source)),
+    ...COMMAND_DIRS.map(({ dir, runner, suffix }) => readCommandSkills(resolve(repoRoot, dir), runner, suffix)),
   ]);
-  const seen = new Set<string>();
-  return lists.flat().filter((skill) => !seen.has(skill.name) && Boolean(seen.add(skill.name)));
+}
+
+/** One entry per name, first seen wins (a real skill replaces a command); a later command of the same name only adds its `variants`. */
+function mergeByName(lists: readonly Skill[][]): Skill[] {
+  const byName = new Map<string, Skill>();
+  for (const skill of lists.flat()) {
+    const existing = byName.get(skill.name);
+    if (!existing) byName.set(skill.name, skill);
+    // A team or built-in skill still beats a repo command of the same name.
+    else if (existing.kind === 'command' && skill.kind !== 'command') byName.set(skill.name, skill);
+    else if (existing.kind === 'command' && skill.kind === 'command') {
+      existing.variants = [...(existing.variants ?? []), ...(skill.variants ?? [])];
+    }
+  }
+  return [...byName.values()];
 }
 
 /**
@@ -134,14 +209,22 @@ export async function discoverLocalSkills(repoRoot: string): Promise<Skill[]> {
  * reading), and non-string / empty entries inside an array are dropped rather than thrown on.
  */
 export function readImportedSkills(uiState: Record<string, unknown>): string[] | undefined {
-  const value = uiState.importedSkills;
+  return skillNames(uiState.importedSkills);
+}
+
+/** The added-repository skills this project turned off; a missing or malformed value turns off none. */
+export function readDisabledSkills(uiState: Record<string, unknown>): string[] {
+  return skillNames(uiState.disabledSkills) ?? [];
+}
+
+function skillNames(value: unknown): string[] | undefined {
   if (!Array.isArray(value)) return undefined;
   return value.filter((name): name is string => typeof name === 'string' && name.length > 0);
 }
 
 /**
- * The opt-out gate: keep every team skill whose repo is NOT gated (a repo with its own
- * configured `skillsRepos` — auto-loads everything). For skills from a gated default
+ * The opt-out gate: a team skill whose repo is NOT gated (one the user added) stays unless
+ * `disabledSkills` names it. For skills from a gated default
  * (vendor) repo, `importedSkills === undefined` keeps them ALL (not curated — the
  * historical behavior), while a present array keeps only the named ones. Local skills
  * carry no `team` and are always kept. Pure so the gate is unit-testable without a
@@ -151,13 +234,16 @@ export function filterImportedTeamSkills(
   teamSkills: readonly Skill[],
   gatedRepos: ReadonlySet<string>,
   importedSkills: readonly string[] | undefined,
+  disabledSkills: readonly string[] = [],
 ): Skill[] {
   // Not curated → the full default catalog still appears (no upgrade break).
-  if (importedSkills === undefined) return [...teamSkills];
-  const imported = new Set(importedSkills);
-  return teamSkills.filter(
-    (skill) => !skill.team || !gatedRepos.has(skill.team.repo) || imported.has(skill.name),
-  );
+  const imported = importedSkills && new Set(importedSkills);
+  const disabled = new Set(disabledSkills);
+  return teamSkills.filter((skill) => {
+    if (!skill.team) return true;
+    if (gatedRepos.has(skill.team.repo)) return !imported || imported.has(skill.name);
+    return !disabled.has(skill.name);
+  });
 }
 
 /**
@@ -240,12 +326,58 @@ async function readMarkdownSkills(dir: string, source: Skill['source']): Promise
         ? frontmatter.description.trim()
         : undefined;
     const interactive = frontmatter.interactive === true || frontmatter.interactive === 'true' ? true : undefined;
-    skills.push({ name, description, interactive, body, path: absPath, source });
+    const version = frontmatterVersion(frontmatter);
+    skills.push({ name, description, ...(version ? { version } : {}), interactive, body, path: absPath, source });
+  }
+  return skills;
+}
+
+/** A command dir is flat: only files ending in `suffix`, named after the file minus it. */
+async function readCommandSkills(dir: string, runner: RunnerId, suffix: '.md' | '.prompt.md'): Promise<Skill[]> {
+  let entries;
+  try {
+    entries = await readdir(dir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const skills: Skill[] = [];
+  for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+    if (!entry.name.toLowerCase().endsWith(suffix)) continue;
+    const path = join(dir, entry.name);
+    let raw: string;
+    try {
+      // fstat the handle we read from, so the check and the read see the same file (open follows symlinks).
+      const handle = await open(path, 'r');
+      try {
+        if (!(await handle.stat()).isFile()) continue;
+        raw = await handle.readFile('utf8');
+      } finally {
+        await handle.close();
+      }
+    } catch {
+      continue;
+    }
+    const { frontmatter, body } = parseFrontmatter(raw);
+    const name =
+      typeof frontmatter.name === 'string' && frontmatter.name.trim()
+        ? frontmatter.name.trim()
+        : entry.name.slice(0, -suffix.length);
+    const description =
+      typeof frontmatter.description === 'string' && frontmatter.description.trim()
+        ? frontmatter.description.trim()
+        : undefined;
+    skills.push({ name, description, body, path, source: 'agents', kind: 'command', variants: [{ runner, path }] });
   }
   return skills;
 }
 
 type FrontmatterValue = string | boolean | string[];
+
+/** The skill's own `version`. An unquoted number keeps its spelling (`1.10`), as the parser leaves
+ *  non-string YAML to the line reader. */
+export function frontmatterVersion(frontmatter: Record<string, FrontmatterValue>): string | undefined {
+  return typeof frontmatter.version === 'string' ? frontmatter.version.trim() || undefined : undefined;
+}
 
 /**
  * Tiny purpose-built frontmatter parser — a leading `---\n … \n---\n` block

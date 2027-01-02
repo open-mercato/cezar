@@ -4,11 +4,12 @@ import { useRef, useState, type MouseEvent, type PointerEvent, type ReactNode } 
 
 import { createRun, putUiState } from '@/api/client'
 import { queryKeys, useUiState } from '@/api/queries'
-import type { GithubItem, Skill, WorkflowDef } from '@open-mercato/cezar-api-client'
+import type { ForgeKind, GithubItem, Skill, WorkflowDef } from '@open-mercato/cezar-api-client'
 import { AgentProviderGate } from '@/components/agent-provider-gate'
 import { engineRunBody, useResolvedEngine, type EnginePick } from '@/components/engine-pills'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { toast } from '@/components/ui/toaster'
+import { itemKindShort, itemRef } from '@/lib/forge-item'
 import { githubRunBody, githubTaskRef } from '@/lib/github-task'
 import { bumpSkillUsage, searchSkills, searchWorkflows } from '@/lib/skills'
 import { trackMessageSent } from '@/lib/telemetry'
@@ -113,6 +114,7 @@ export function SwipeReveal({ offset }: { offset: number }) {
  */
 export function SwipeLaunchSheet({
   item,
+  forgeKind,
   open,
   onOpenChange,
   workflows,
@@ -121,6 +123,7 @@ export function SwipeLaunchSheet({
   onQueued,
 }: {
   item: GithubItem | null
+  forgeKind?: ForgeKind | null
   open: boolean
   onOpenChange: (open: boolean) => void
   workflows: readonly WorkflowDef[]
@@ -140,8 +143,9 @@ export function SwipeLaunchSheet({
         pick.target,
         pick.workflow,
         pick.skill ? [pick.skill] : [],
-        githubTaskRef(pick.target),
+        githubTaskRef(pick.target, forgeKind),
         engineRunBody(resolved),
+        forgeKind,
       )
       return { pick, created: await createRun(body) }
     },
@@ -149,7 +153,7 @@ export function SwipeLaunchSheet({
       trackMessageSent('github')
       const run = 'runs' in created ? created.runs[0] : created
       if (run) onQueued(pick.target.url, run.id)
-      toast(`Added to the queue — ${pick.target.kind === 'pr' ? 'PR' : 'issue'} #${pick.target.number}`)
+      toast(`Added to the queue — ${itemKindShort(pick.target, forgeKind)} ${itemRef(pick.target, forgeKind)}`)
       onOpenChange(false)
       setQuery('')
       // Same guard as HandToAgent: the PUT replaces the whole map, so bump only off a known one.
@@ -188,7 +192,7 @@ export function SwipeLaunchSheet({
       >
         <SheetHeader className="pb-2">
           <SheetTitle className="truncate text-base">
-            Run agent on {item ? `${item.kind === 'pr' ? 'PR' : 'issue'} #${item.number}` : '…'}
+            Run agent on {item ? `${itemKindShort(item, forgeKind)} ${itemRef(item, forgeKind)}` : '…'}
           </SheetTitle>
           <SheetDescription className="truncate text-xs">
             {item?.title ?? ''} — tap a workflow or skill to start.
@@ -208,7 +212,7 @@ export function SwipeLaunchSheet({
               placeholder="Filter workflows and skills…"
               value={query}
               onChange={(event) => setQuery(event.target.value)}
-              className="w-full rounded-md border border-input bg-card py-2 pr-2 pl-7 text-[14px] outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50"
+              className="w-full rounded-md border border-input bg-card py-2 pr-2 pl-7 text-body outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50"
             />
           </div>
         </div>
@@ -236,7 +240,7 @@ export function SwipeLaunchSheet({
                   slot="gh-swipe-skill"
                   name={skill.name}
                   description={skill.description}
-                  icon={<SparklesIcon aria-hidden="true" className="size-4 shrink-0 text-success" />}
+                  icon={<SparklesIcon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />}
                   disabled={disabled}
                   onClick={() => launch(null, skill.name)}
                 />
@@ -255,7 +259,7 @@ export function SwipeLaunchSheet({
 function LaunchGroup({ label, children }: { label: string; children: ReactNode }) {
   return (
     <section className="pt-2">
-      <h3 className="px-2 pb-1 text-[11px] font-medium tracking-wide text-soft-foreground uppercase">{label}</h3>
+      <h3 className="px-2 pb-1 eyebrow text-soft-foreground">{label}</h3>
       <ul className="flex flex-col">{children}</ul>
     </section>
   )
@@ -288,8 +292,8 @@ function LaunchOption({
       >
         {icon}
         <span className="flex min-w-0 flex-col">
-          <span className="truncate font-mono text-[13px] font-medium">{name}</span>
-          {description ? <span className="truncate text-xs text-soft-foreground">{description}</span> : null}
+          <span className="truncate font-mono text-ui font-medium">{name}</span>
+          {description ? <span className="truncate text-label text-muted-foreground">{description}</span> : null}
         </span>
       </button>
     </li>

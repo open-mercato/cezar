@@ -24,6 +24,25 @@ describe('extractTaskRefs', () => {
     expect(extractTaskRefs('triage issue #471 today')).toEqual({ issueNumber: 471 });
   });
 
+  it('reads the GitLab-tab templates, whose URLs carry `/-/`', () => {
+    expect(extractTaskRefs('Address GitLab merge request !28: apply vouchers\n\nhttps://gitlab.example.com/shop/widget/-/merge_requests/28', 'gitlab')).toEqual({
+      prNumber: 28,
+    });
+    expect(extractTaskRefs('Fix GitLab issue #42: voucher\n\nhttps://gitlab.example.com/shop/widget/-/issues/42')).toEqual({
+      issueNumber: 42,
+    });
+    expect(extractTaskRefs('rebase MR !7', 'gitlab')).toEqual({ prNumber: 7 });
+  });
+
+  it('only treats worded MR numbers as change references on GitLab projects', () => {
+    for (const text of ['Review MR 12', 'Review MR !12', 'Review merge request #12']) {
+      expect(titleRefNumber(extractTaskRefs(text, 'github'))).toBeUndefined();
+      expect(extractTaskRefs(text, 'gitlab')).toMatchObject({ prNumber: 12 });
+    }
+    expect(extractTaskRefs('Compare MR 12 and PR 34', 'github')).toMatchObject({ prNumber: 34 });
+    expect(extractTaskRefs('See https://github.com/acme/mr12/pull/42', 'github')).toMatchObject({ prNumber: 42 });
+  });
+
   it('a bare-number task is ambiguous', () => {
     expect(extractTaskRefs('469')).toEqual({ ambiguousNumber: 469 });
     expect(extractTaskRefs('  #469  ')).toEqual({ ambiguousNumber: 469 });
@@ -75,5 +94,28 @@ describe('extractTaskRefs on GitHub Enterprise', () => {
     expect(extractTaskRefs('see https://company.ghe.com/acme/demo/pull/12')).toMatchObject({ prNumber: 12 });
     expect(extractTaskRefs('see https://github.corp.example:8443/acme/demo/issues/34')).toMatchObject({ issueNumber: 34 });
     expect(extractTaskRefs('github.com/acme/demo/pull/5')).toMatchObject({ prNumber: 5 });
+  });
+});
+
+describe('extractTaskRefs on a pasted blob', () => {
+  const blobs = {
+    hex: 'cd09'.repeat(10_000),
+    'dotted run': 'a.'.repeat(20_000),
+    'URL-shaped runs': 'a.b/c/d/e '.repeat(4_000),
+    'spaces after pr': `pr${' '.repeat(40_000)}x`,
+    'spaces after issue': `issue${' '.repeat(40_000)}x`,
+  };
+
+  // It runs inline at `startRun`: 99 KB of hex used to hold the event loop for a minute.
+  it.each(Object.entries(blobs))('stays fast on %s', (_name, blob) => {
+    const started = performance.now();
+    expect(extractTaskRefs(blob)).toEqual({});
+    expect(performance.now() - started).toBeLessThan(1_000);
+  });
+
+  it('still finds a link beside one', () => {
+    const blob = 'cd09'.repeat(10_000);
+    expect(extractTaskRefs(`${blob} https://github.com/acme/demo/pull/12 ${blob}`)).toMatchObject({ prNumber: 12 });
+    expect(extractTaskRefs(`(see https://github.com/acme/demo/issues/34).`)).toMatchObject({ issueNumber: 34 });
   });
 });

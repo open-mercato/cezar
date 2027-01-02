@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { RUNNER_IDS } from '../core/agent-runner.ts';
-import { bodyFromAddFlags, parseEvery, runAutomationCommand, type AutomationCliIo } from './automation-cli.ts';
+import { bodyFromAddFlags, cronPreview, parseEvery, runAutomationCommand, type AutomationCliIo } from './automation-cli.ts';
 import { AUTOMATION_SCHEMA_REFERENCE } from './prompts.ts';
 
 function containsRunnerToken(text: string, runner: string): boolean {
@@ -47,6 +47,157 @@ describe('cez automation', () => {
     };
     return { calls, out, err, io };
   };
+
+  describe('prepare scripts (spec 2026-12-15-automation-prepare-scripts)', () => {
+    it('add --run builds a prepare block for repeated cron flags with a pinned zone', () => {
+      expect(bodyFromAddFlags({
+        name: 'Review new PRs', cron: ['0 9 * * 1-5', '0 18 L * *'], tz: 'Asia/Tokyo',
+        run: 'scripts/new-prs.sh', 'json-output': true, cwd: 'worktree', timeout: '120',
+        env: ['SINCE=24h'], 'max-output-kb': '4', 'agent-when': 'always',
+      }, 'Review {{script.output}}')).toMatchObject({
+        kind: 'schedule', timeZone: 'Asia/Tokyo', task: { prompt: 'Review {{script.output}}' },
+        schedules: [{ type: 'weekdays', hour: 9, minute: 0 }, { type: 'cron', expr: '0 18 L * *' }],
+        prepare: { run: 'scripts/new-prs.sh', output: 'json', cwd: 'worktree', timeoutSec: 120, env: { SINCE: '24h' }, maxOutputKb: 4, agentWhen: 'always' },
+      });
+    });
+
+    it('add --run without a prompt is a script-only automation', () => {
+      expect(bodyFromAddFlags({ name: 'Nightly backup', cron: '0 2 * * *', run: 'scripts/backup.sh' }, '')).toMatchObject({
+        task: { prompt: '' }, prepare: { run: 'scripts/backup.sh', agentWhen: 'never' },
+      });
+    });
+
+    it('refuses --run on a poll, its companions without it, and bad values', () => {
+      expect(() => bodyFromAddFlags({ name: 'x', on: 'issue.opened', run: 'true' }, 'p')).toThrow('--run works with a schedule');
+      expect(() => bodyFromAddFlags({ name: 'x', cron: '0 9 * * *', 'json-output': true }, 'p')).toThrow('go with --run');
+      expect(() => bodyFromAddFlags({ name: 'x', cron: '0 9 * * *', run: 'true', timeout: '4000' }, 'p')).toThrow('--timeout wants');
+      expect(() => bodyFromAddFlags({ name: 'x', cron: '0 9 * * *', run: 'true', 'agent-when': 'failure' }, '')).toThrow('--agent-when needs --prompt');
+    });
+
+    it('marks an agent\'s calls, so the cockpit can refuse to enable a script', async () => {
+      const h = harness([{ status: 409, body: { error: 'An agent cannot enable an automation that runs a script' } }]);
+      expect(await runAutomationCommand(['enable', 'a1'], { ...env, CEZ_TASK_ID: 't1' }, h.io)).toBe(1);
+      expect((h.calls[0]?.init?.headers as Record<string, string>)['x-cez-agent']).toBe('task');
+      const person = harness([{ status: 200, body: { automation: { id: 'a1', name: 'n' } } }]);
+      await runAutomationCommand(['enable', 'a1'], env, person.io);
+      expect((person.calls[0]?.init?.headers as Record<string, string>)['x-cez-agent']).toBeUndefined();
+    });
+
+    it('try prints the verdict and the prompt the agent would get', async () => {
+      const h = harness([{ status: 200, body: { verdict: 'nothing', agentStarts: false, exitCode: 0, timedOut: false, durationMs: 1_500, stdout: '', stderr: '0 new PRs', summary: '0 new PRs' } }]);
+      expect(await runAutomationCommand(['try', '--run', 'scripts/new-prs.sh', '--prompt', 'Review {{script.output}}'], env, h.io)).toBe(0);
+      expect(h.calls[0]?.url).toBe('http://127.0.0.1:4321/api/v1/p/proj/automations/prepare/try');
+      expect(JSON.parse(String(h.calls[0]?.init?.body))).toEqual({ prepare: { run: 'scripts/new-prs.sh' }, prompt: 'Review {{script.output}}' });
+      expect(h.out[0]).toBe('nothing to do in 1.5 s — no agent would start: 0 new PRs');
+    });
+
+    it('run reports a script that started instead of a task', async () => {
+      const h = harness([{ status: 202, body: { preparing: true } }]);
+      expect(await runAutomationCommand(['run', 'a1'], env, h.io)).toBe(0);
+      expect(h.out[0]).toContain('its prepare script is running');
+    });
+
+    it('sends the saved automation id when trying a definition', async () => {
+      const h = harness([
+        { status: 200, body: { automation: { id: 'a1', prepare: { run: 'true', pins: [] }, task: { prompt: 'Review input' } } } },
+        { status: 200, body: { verdict: 'nothing', agentStarts: false, exitCode: 0, timedOut: false, durationMs: 1, stdout: '', stderr: '' } },
+      ]);
+      expect(await runAutomationCommand(['try', 'a1'], env, h.io)).toBe(0);
+      expect(JSON.parse(String(h.calls[1]?.init?.body))).toEqual({ automationId: 'a1', prepare: { run: 'true' }, prompt: 'Review input' });
+    });
+  });
+
+  describe('report to a manager', () => {
+    const created = { status: 201, body: { automation: { id: 'a1', name: 'Brief', kind: 'schedule', enabled: false, schedule: { type: 'daily', hour: 7, minute: 45 }, report: { managerId: 'm1', mode: 'post-result' } } } };
+
+    it('add --report-to-manager links to the named manager, with the mode mapped', async () => {
+      const h = harness([created]);
+      expect(await runAutomationCommand(['add', '--name', 'Brief', '--cron', '45 7 * * *', '--prompt', 'brief', '--report-to-manager', '--manager', 'm1', '--report-mode', 'failure-only'], env, h.io)).toBe(0);
+      expect(JSON.parse(String(h.calls[0]?.init?.body))).toMatchObject({ report: { managerId: 'm1', mode: 'notify-on-failure' } });
+      expect(h.out.join('\n')).toContain('reports to manager m1: every result');
+    });
+
+    it('a routine\'s task reports to the manager it serves when it asks to, and only then', async () => {
+      const routine = { ...env, CEZ_TASK_ID: 'r1', CEZ_MANAGER_ID: 'm1' };
+      const asked = harness([created]);
+      expect(await runAutomationCommand(['add', '--name', 'Brief', '--cron', '45 7 * * *', '--prompt', 'brief', '--report-to-manager'], routine, asked.io)).toBe(0);
+      expect(JSON.parse(String(asked.calls[0]?.init?.body))).toMatchObject({ report: { managerId: 'm1', mode: 'post-result' } });
+      const plain = harness([created]);
+      expect(await runAutomationCommand(['add', '--name', 'Brief', '--cron', '45 7 * * *', '--prompt', 'brief'], routine, plain.io)).toBe(0);
+      expect(JSON.parse(String(plain.calls[0]?.init?.body)).report).toBeUndefined();
+    });
+
+    it('add without the flag sends no report; a flag with no manager is a usage error', async () => {
+      const h = harness([created]);
+      await runAutomationCommand(['add', '--name', 'Brief', '--cron', '45 7 * * *', '--prompt', 'brief'], env, h.io);
+      expect(JSON.parse(String(h.calls[0]?.init?.body))).not.toHaveProperty('report');
+      const bare = harness([]);
+      expect(await runAutomationCommand(['add', '--name', 'Brief', '--cron', '45 7 * * *', '--prompt', 'brief', '--report-to-manager'], env, bare.io)).toBe(2);
+      expect(bare.calls).toEqual([]);
+      expect(await runAutomationCommand(['add', '--name', 'Brief', '--cron', '45 7 * * *', '--prompt', 'brief', '--report-to-manager', '--manager', 'm1', '--report-mode', 'loud'], env, bare.io)).toBe(2);
+    });
+
+    it('report shows, changes and drops the link', async () => {
+      const current = { status: 200, body: created.body };
+      const shown = harness([current]);
+      expect(await runAutomationCommand(['report', 'a1', '--json'], env, shown.io)).toBe(0);
+      expect(JSON.parse(shown.out.join('\n'))).toEqual({ id: 'a1', report: { managerId: 'm1', mode: 'post-result' } });
+      expect(shown.calls).toHaveLength(1);
+      const changed = harness([current, { status: 200, body: { automation: { ...created.body.automation, report: { managerId: 'm1', mode: 'none' } } } }]);
+      expect(await runAutomationCommand(['report', 'a1', '--mode', 'none'], env, changed.io)).toBe(0);
+      expect(changed.calls[1]?.url).toBe('http://127.0.0.1:4321/api/v1/p/proj/automations/a1/report');
+      expect(JSON.parse(String(changed.calls[1]?.init?.body))).toEqual({ report: { managerId: 'm1', mode: 'none' } });
+      const dropped = harness([current, { status: 200, body: { automation: { ...created.body.automation, report: undefined } } }]);
+      expect(await runAutomationCommand(['report', 'a1', '--unlink'], env, dropped.io)).toBe(0);
+      expect(JSON.parse(String(dropped.calls[1]?.init?.body))).toEqual({ report: null });
+      expect(dropped.out[0]).toContain('reports to no manager');
+    });
+
+    it('report --mode on an unlinked automation in a routine\'s task links it to the routine\'s manager', async () => {
+      const unlinked = { status: 200, body: { automation: { ...created.body.automation, report: undefined } } };
+      const routine = { ...env, CEZ_TASK_ID: 'r1', CEZ_MANAGER_ID: 'm9' };
+      const h = harness([unlinked, { status: 200, body: { automation: { ...created.body.automation, report: { managerId: 'm9', mode: 'none' } } } }]);
+      expect(await runAutomationCommand(['report', 'a1', '--mode', 'none'], routine, h.io)).toBe(0);
+      expect(JSON.parse(String(h.calls[1]?.init?.body))).toEqual({ report: { managerId: 'm9', mode: 'none' } });
+    });
+
+    it('list --json prints the rows, link included', async () => {
+      const h = harness([{ status: 200, body: { available: true, scheduler: { state: 'idle' }, timeZone: 'UTC', stats: {}, automations: [{ ...created.body.automation, counts: { launched: 0, duplicates: 0, errors: 0, matches: 0 }, runs7d: 0 }] } }]);
+      expect(await runAutomationCommand(['list', '--json'], env, h.io)).toBe(0);
+      expect(JSON.parse(h.out.join('\n'))[0].report).toEqual({ managerId: 'm1', mode: 'post-result' });
+    });
+  });
+
+  it('partial updates preserve the union unless a timing replacement is explicit (#1818)', async () => {
+    const schedule = { type: 'daily', hour: 4 };
+    const schedules = [schedule, { type: 'weekly', day: 5, hour: 16 }];
+    for (const patch of [{ name: 'Renamed' }, { schedule: { type: 'daily', hour: 7 } }, { schedules: [{ type: 'daily', hour: 8 }] }]) {
+      const h = harness([
+        { status: 200, body: { automation: { ...definition, id: 'a1', revision: 1, kind: 'schedule', enabled: false, schedule, schedules } } },
+        { status: 200, body: { automation: { id: 'a1', name: 'Renamed', revision: 2, enabled: false } } },
+      ]);
+      expect(await runAutomationCommand(['update', 'a1', '--json', JSON.stringify(patch)], env, h.io)).toBe(0);
+      const sent = JSON.parse(String(h.calls[1]?.init?.body));
+      if ('schedule' in patch) expect(sent.schedules).toBeUndefined();
+      else if ('schedules' in patch) { expect(sent.schedule).toBeUndefined(); expect(sent.schedules).toEqual(patch.schedules); }
+      else expect(sent.schedules).toEqual(schedules);
+    }
+  });
+
+  it('update keeps a pinned zone, pins one with --tz and unpins with --clear-tz or "timeZone": null', async () => {
+    const stored = { ...definition, id: 'a1', revision: 1, kind: 'schedule', enabled: false, schedule: { type: 'cron', expr: '0 18 L * *' }, timeZone: 'Asia/Tokyo' };
+    const sentFor = async (args: string[]) => {
+      const h = harness([{ status: 200, body: { automation: stored } }, { status: 200, body: { automation: { id: 'a1', name: 'n', revision: 2, enabled: false } } }]);
+      expect(await runAutomationCommand(['update', 'a1', ...args], env, h.io)).toBe(0);
+      return JSON.parse(String(h.calls[1]?.init?.body));
+    };
+    expect((await sentFor(['--json', '{"name":"Renamed"}'])).timeZone).toBe('Asia/Tokyo');
+    expect((await sentFor(['--tz', 'Europe/Lisbon'])).timeZone).toBe('Europe/Lisbon');
+    expect(await sentFor(['--clear-tz'])).not.toHaveProperty('timeZone');
+    expect(await sentFor(['--json', '{"timeZone":null}'])).not.toHaveProperty('timeZone');
+    const h = harness([]);
+    expect(await runAutomationCommand(['update', 'a1', '--tz', 'Mars/Olympus'], env, h.io)).not.toBe(0);
+  });
 
   it('create posts the definition from --file to the project-scoped route, paused, and prints the cockpit link', async () => {
     const h = harness([{ status: 201, body: { automation: { id: 'auto-1', name: 'Review new PRs', enabled: false } } }], { '/tmp/def.json': JSON.stringify(definition) });
@@ -220,12 +371,69 @@ describe('cez automation', () => {
     const help = harness([]);
     expect(await runAutomationCommand(['help'], {}, help.io)).toBe(0);
     expect(help.out[0]).toContain('cez automation create');
+    // `--runner` advertises the runners that exist — derived, so it cannot drop a runner the
+    // server accepts or name one it rejects.
+    expect(help.out[0]).toContain(`[--runner ${RUNNER_IDS.join('|')}]`);
     for (const runner of RUNNER_IDS) expect(containsRunnerToken(help.out[0] ?? '', runner)).toBe(true);
     const unknown = harness([]);
     expect(await runAutomationCommand(['frobnicate'], env, unknown.io)).toBe(2);
     expect(unknown.err[0]).toContain('unknown command "frobnicate"');
     const bare = harness([]);
     expect(await runAutomationCommand([], env, bare.io)).toBe(2);
+  });
+
+  describe('export and import (spec 2026-11-04-automations-and-config-export-import)', () => {
+    const file = { format: 'cezar-automations', version: 1, exportedAt: '2026-11-05T00:00:00.000Z', automations: [definition] };
+    const row = { index: 0, name: definition.name, kind: 'github', issues: [], warnings: [], runsCommands: false };
+
+    it('exports the ids given to --out', async () => {
+      const h = harness([{ status: 200, body: file }]);
+      const written: Record<string, string> = {};
+      h.io.writeFile = async (path, contents) => { written[path] = contents; };
+      expect(await runAutomationCommand(['export', 'a1', 'a2', '--out', 'x.json'], env, h.io)).toBe(0);
+      expect(h.calls[0]!.url).toBe('http://127.0.0.1:4321/api/v1/p/proj/automations/export?ids=a1%2Ca2');
+      expect(JSON.parse(written['x.json']!)).toEqual(file);
+    });
+
+    it('previews without --apply and writes nothing', async () => {
+      const h = harness([{ status: 200, body: { rows: [{ ...row, action: 'create' }], planDigest: 'd' } }], { 'f.json': JSON.stringify(file) });
+      expect(await runAutomationCommand(['import', 'f.json'], env, h.io)).toBe(0);
+      expect(h.calls).toHaveLength(1);
+      expect(h.calls[0]!.url).toMatch(/\/automations\/import\/preview$/);
+      expect(h.out.at(-1)).toMatch(/nothing was written/);
+    });
+
+    it('applies --on-conflict to the colliding rows and imports with the last digest', async () => {
+      const h = harness([
+        { status: 200, body: { rows: [{ ...row, action: 'skip', collision: { id: 'x', name: definition.name } }], planDigest: 'd1' } },
+        { status: 200, body: { rows: [{ ...row, action: 'rename', newName: 'Review new PRs (imported)' }], planDigest: 'd2' } },
+        { status: 201, body: { created: ['n1'], replaced: [], skipped: 0 } },
+      ], { 'f.json': JSON.stringify(file) });
+      expect(await runAutomationCommand(['import', 'f.json', '--on-conflict', 'rename', '--apply'], env, h.io)).toBe(0);
+      expect(JSON.parse(String(h.calls[1]!.init?.body)).resolutions).toEqual({ 0: { action: 'rename' } });
+      expect(JSON.parse(String(h.calls[2]!.init?.body))).toMatchObject({ planDigest: 'd2', resolutions: { 0: { action: 'rename' } } });
+      expect(h.out.at(-1)).toMatch(/imported 1 new.*paused/);
+    });
+
+    it('renames, not replaces, a row that collides only inside the file', async () => {
+      const h = harness([
+        { status: 200, body: { rows: [{ ...row, action: 'skip', collision: { id: 'x', name: definition.name } }, { ...row, index: 1, action: 'skip', collision: { name: definition.name } }], planDigest: 'd1' } },
+        { status: 200, body: { rows: [], planDigest: 'd2' } },
+      ], { 'f.json': JSON.stringify(file) });
+      expect(await runAutomationCommand(['import', 'f.json', '--on-conflict', 'replace'], env, h.io)).toBe(0);
+      expect(JSON.parse(String(h.calls[1]!.init?.body)).resolutions).toEqual({ 0: { action: 'replace' }, 1: { action: 'rename' } });
+    });
+
+    it('refuses to apply while a row is blocked, and relays a 400', async () => {
+      const blocked = harness([{ status: 200, body: { rows: [{ ...row, action: 'create', issues: ['unknown account'] }], planDigest: 'd' } }], { 'f.json': JSON.stringify(file) });
+      expect(await runAutomationCommand(['import', 'f.json', '--apply'], env, blocked.io)).toBe(1);
+      expect(blocked.calls).toHaveLength(1);
+      const newer = harness([{ status: 400, body: { error: 'file.version: this file was written by a newer cezar (version 2)' } }], { 'f.json': '{}' });
+      expect(await runAutomationCommand(['import', 'f.json'], env, newer.io)).toBe(1);
+      expect(newer.err[0]).toMatch(/newer cezar/);
+      const bad = harness([], { 'f.json': 'not json' });
+      expect(await runAutomationCommand(['import', 'f.json'], env, bad.io)).toBe(1);
+    });
   });
 });
 
@@ -273,11 +481,22 @@ describe('cez automation add / run (spec 2026-09-14)', () => {
     expect(h.out[0]).toContain('ENABLED from a current-time baseline');
   });
 
-  it('add refuses a cron shape it cannot express, and missing flags, as usage errors before any request', async () => {
+  it('cron answers an unknown flag as a usage error (exit 2), like add', async () => {
     const h = harness([]);
-    expect(await runAutomationCommand(['add', '--name', 'x', '--cron', '*/15 * * * *', '--prompt', 'p'], env, h.io)).toBe(2);
-    expect(h.err[0]).toContain('not one of the shapes');
-    expect(h.err[0]).toContain('cez automation schema');
+    expect(await runAutomationCommand(['cron', '0 9 * * 1-5', '--bogus'], env, h.io)).toBe(2);
+    expect(h.err[0]).toContain('cez automation cron');
+    expect(h.calls).toHaveLength(0);
+  });
+
+  it('add refuses a bad or too-frequent cron, and missing flags, as usage errors before any request', async () => {
+    const h = harness([]);
+    expect(await runAutomationCommand(['add', '--name', 'x', '--cron', '0 9 * *', '--prompt', 'p'], env, h.io)).toBe(2);
+    expect(h.err[0]).toContain('cron needs 5');
+    expect(h.err[0]).toContain('cez automation cron');
+    expect(await runAutomationCommand(['add', '--name', 'x', '--cron', '* * * * *', '--prompt', 'p'], env, h.io)).toBe(2);
+    expect(h.err[1]).toContain('every 5 minutes');
+    expect(await runAutomationCommand(['add', '--name', 'x', '--cron', '0 9 * * 1', '--tz', 'Mars/Olympus', '--prompt', 'p'], env, h.io)).toBe(2);
+    expect(h.err[2]).toContain('IANA');
     expect(await runAutomationCommand(['add', '--name', 'x', '--prompt', 'p'], env, h.io)).toBe(2);
     expect(await runAutomationCommand(['add', '--cron', '0 4 * * *', '--prompt', 'p'], env, h.io)).toBe(2);
     expect(await runAutomationCommand(['add', '--name', 'x', '--cron', '0 4 * * *', '--on', 'issue.opened', '--prompt', 'p'], env, h.io)).toBe(2);
@@ -301,6 +520,28 @@ describe('cez automation add / run (spec 2026-09-14)', () => {
     expect(parseEvery('45')).toBe(45);
     expect(() => parseEvery('soon')).toThrow('--every');
     expect(bodyFromAddFlags({ name: 'w', cron: '30 7 * * 1-5' }, 'p')).toMatchObject({ kind: 'schedule', schedule: { type: 'weekdays', hour: 7, minute: 30 } });
+  });
+
+  it('maps repeated --cron and --tz to schedules, keeping legacy shapes where they fit (spec 2026-12-15-cron-schedules)', () => {
+    expect(bodyFromAddFlags({ name: 'w', cron: ['0 9 * * *', '30 17 * * 2,4'], tz: 'Asia/Tokyo' }, 'p')).toEqual(expect.objectContaining({
+      kind: 'schedule', timeZone: 'Asia/Tokyo',
+      schedules: [{ type: 'daily', hour: 9, minute: 0 }, { type: 'cron', expr: '30 17 * * 2,4' }],
+    }));
+    expect(bodyFromAddFlags({ name: 'w', cron: ['0 18 L * *'] }, 'p')).toMatchObject({ schedule: { type: 'cron', expr: '0 18 L * *' } });
+    expect(() => bodyFromAddFlags({ name: 'w', on: 'issue.opened', tz: 'UTC' }, 'p')).toThrow('--tz');
+  });
+
+  it('cron previews an expression without a cockpit', async () => {
+    const h = harness([]);
+    expect(await runAutomationCommand(['cron', '0 18 L * *', '--tz', 'UTC', '--count', '3'], {}, h.io)).toBe(0);
+    expect(h.out[0]).toBe('On the last day of every month at 18:00 (UTC)');
+    expect(h.out).toHaveLength(4);
+    expect(cronPreview(['0 9 L 2 *'], { timeZone: 'UTC', count: 2, now: Date.UTC(2027, 0, 1) }).lines).toEqual([
+      'On the last day of February at 09:00 (UTC)', '  Sun, 28 Feb 2027, 09:00', '  Tue, 29 Feb 2028, 09:00',
+    ]);
+    expect(await runAutomationCommand(['cron', '0 0 30 2 *'], {}, h.io)).toBe(2);
+    expect(h.err.at(-1)).toContain('never runs');
+    expect(h.calls).toEqual([]);
   });
 
   it('maps --at to a one-time schedule and refuses what is not a date and time (#771)', () => {
@@ -344,4 +585,39 @@ it('tracker add resolves the project association before posting the trigger', as
 
 it('rejects required tracker labels on other automation kinds', () => {
   expect(() => bodyFromAddFlags({ name: 'work', on: 'issue.opened', 'require-label': ['bug'] }, 'Implement')).toThrow(/tracker/);
+});
+
+describe('cez automation tracker write grants', () => {
+  const env = { CEZ_API_URL: 'http://127.0.0.1:4321/', CEZ_PROJECT_ID: 'proj' };
+  const trigger = { events: ['issue.opened'], association: { kind: 'linear', source: { id: 's', webUrl: 'https://linear.app/a' }, externalId: 't', externalName: 'T' } };
+  const tracker = { name: 'Linear work', kind: 'tracker', intervalSeconds: 1800, filters: { lookbackDays: 7, maxRecords: 25 }, task: { prompt: 'Do {{tracker.key}}', worktree: true }, trackerTrigger: trigger };
+  const run = async (args: string[], current?: Record<string, unknown>) => {
+    const bodies: unknown[] = [];
+    const err: string[] = [];
+    const io: AutomationCliIo = {
+      fetch: (async (url: string | URL | Request, init?: RequestInit) => {
+        if (init?.body) bodies.push(JSON.parse(String(init.body)));
+        const body = init?.method ? { automation: { id: 'a', name: 'n', revision: 2, enabled: false } } : { automation: current };
+        return new Response(JSON.stringify(body), { status: init?.method === 'POST' ? 201 : 200, headers: { 'content-type': 'application/json' } });
+      }) as typeof fetch,
+      log: () => {}, error: (line) => err.push(line),
+    };
+    return { code: await runAutomationCommand(args, env, io), bodies, err };
+  };
+  it('creates tracker automations read-only and refuses a write grant', async () => {
+    const created = await run(['create', '--json', JSON.stringify(tracker)]);
+    expect(created.bodies[0]).toMatchObject({ trackerTrigger: { access: { version: 1, writes: [] } } });
+    const widened = await run(['create', '--json', JSON.stringify({ ...tracker, trackerTrigger: { ...trigger, access: { version: 1, writes: ['comment'] } } })]);
+    expect(widened.code).not.toBe(0);
+    expect(widened.bodies).toEqual([]);
+    expect(widened.err.join(' ')).toContain('automation editor');
+  });
+  it('keeps existing grants on update and refuses to add one', async () => {
+    const current = { ...tracker, enabled: true, revision: 1, trackerTrigger: { ...trigger, access: { version: 1, writes: ['comment'] } } };
+    const kept = await run(['update', 'a', '--json', JSON.stringify({ trackerTrigger: trigger })], current);
+    expect(kept.bodies[0]).toMatchObject({ trackerTrigger: { access: { writes: ['comment'] } } });
+    const widened = await run(['update', 'a', '--json', JSON.stringify({ trackerTrigger: { ...trigger, access: { version: 1, writes: ['comment', 'transition'] } } })], current);
+    expect(widened.code).not.toBe(0);
+    expect(widened.bodies).toEqual([]);
+  });
 });

@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, readFileSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, readdirSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -28,6 +28,41 @@ afterEach(async () => {
 });
 
 describe('AutomationStore', () => {
+  it('reclaims a stale prepare guard even when its old PID is live again', async () => {
+    const dir = await directory();
+    const store = AutomationStore.open(dir, { processAlive: () => true });
+    const occurrence = { occurrenceAt: '2026-09-10T00:00:00.000Z', trigger: 'manual' as const };
+    const first = store.acquirePrepareLease('audit', occurrence)!;
+    const name = readdirSync(dir).find(entry => entry.endsWith('.lock'))!;
+    const path = join(dir, name);
+    const metadata = readFileSync(path);
+    expect(store.preparingRun('audit')).toMatchObject({ status: 'preparing' });
+    first.release();
+    writeFileSync(path, metadata);
+    const guard = `${path}.guard`;
+    mkdirSync(guard);
+    utimesSync(guard, 1, 1);
+    expect(store.preparingRun('audit')).toBeUndefined();
+    const recovered = store.acquirePrepareLease('audit', occurrence);
+    try { expect(recovered).toBeDefined(); }
+    finally { recovered?.release(); }
+  });
+  it('opens and serves when the automation log cannot be read (EPERM/TCC, telemetry 73c6e796)', async () => {
+    const dir = await directory();
+    mkdirSync(join(dir, 'automation-log.ndjson')); // a read error on every platform, even as root
+    const warnings: string[] = [];
+    const store = AutomationStore.open(dir, { warn: (m) => warnings.push(m) });
+    expect(store.logs()).toEqual([]);
+    store.logs();
+    expect(warnings).toHaveLength(1);
+  });
+
+  it('still refuses to open when the receipts that dedupe launches cannot be read', async () => {
+    const dir = await directory();
+    mkdirSync(join(dir, 'automation-receipts.ndjson'));
+    expect(() => AutomationStore.open(dir).receipts()).toThrow();
+  });
+
   it('writes definitions atomically at private permissions and preserves unknown fields', async () => {
     const dir = await directory();
     const store = AutomationStore.open(dir);

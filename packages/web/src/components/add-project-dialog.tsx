@@ -13,7 +13,9 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
+import { ADD_PROJECT_PHONE_SHEET } from '@/components/add-project-sheet'
 import { FolderBrowser, useBrowseTarget } from '@/components/folder-browser'
+import { cn } from '@/lib/utils'
 
 /**
  * "Add project → Open local folder" (multi-project spec, "Add project" / step 4.2).
@@ -33,9 +35,12 @@ import { FolderBrowser, useBrowseTarget } from '@/components/folder-browser'
 export function AddProjectDialog({
   open,
   onOpenChange,
+  onAdded,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
+  /** Stay where you are and hand the new project back (the new view's first run), instead of opening it. */
+  onAdded?: (projectId: string, name: string) => void
 }) {
   // `null` = the independently configured browse root. The dialog never spells that path itself
   // — it only ever echoes what it was told.
@@ -73,6 +78,7 @@ export function AddProjectDialog({
     register.mutate(target, {
       onSuccess: ({ project }) => {
         onOpenChange(false)
+        if (onAdded) return onAdded(project.id, project.name)
         // Raw react-router `useNavigate`, not the scope-aware wrapper: this is a deliberate
         // cross-project jump, and `/p/…` targets pass through the wrapper untouched anyway.
         navigate(`/p/${encodeURIComponent(project.id)}/`)
@@ -82,7 +88,7 @@ export function AddProjectDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent data-slot="add-project-dialog" className="sm:max-w-lg">
+      <DialogContent data-slot="add-project-dialog" className={cn('sm:max-w-lg', ADD_PROJECT_PHONE_SHEET)}>
         <DialogHeader>
           <DialogTitle>Open local folder</DialogTitle>
           <DialogDescription>
@@ -99,12 +105,12 @@ export function AddProjectDialog({
           decorate={(dir) => (
             <>
               {dir.isRepo ? (
-                <Badge variant="outline" className="shrink-0 text-[10px]">
+                <Badge variant="outline" className="shrink-0 text-micro">
                   git
                 </Badge>
               ) : null}
               {registered.has(dir.path) ? (
-                <Badge variant="ghost" className="shrink-0 text-[10px] text-muted-foreground">
+                <Badge variant="ghost" className="shrink-0 text-micro text-muted-foreground">
                   already added
                 </Badge>
               ) : null}
@@ -113,7 +119,7 @@ export function AddProjectDialog({
         />
 
         {register.isError ? (
-          <p data-slot="add-project-error" className="min-w-0 break-words text-[13px] text-danger">
+          <p data-slot="add-project-error" className="min-w-0 break-words text-ui text-danger">
             {register.error instanceof Error ? register.error.message : 'could not add that folder'}
           </p>
         ) : null}
@@ -125,12 +131,12 @@ export function AddProjectDialog({
         <DialogFooter className="min-w-0 sm:items-center sm:justify-between">
           <span
             data-slot="add-project-target"
-            className="min-w-0 truncate font-mono text-[11.5px] text-muted-foreground"
+            className="min-w-0 truncate font-mono text-meta text-muted-foreground"
             title={target ?? undefined}
           >
             {target ?? ''}
           </span>
-          <span className="flex shrink-0 gap-2">
+          <span className="flex shrink-0 gap-2 max-sm:[&>button]:min-h-11 max-sm:[&>button]:flex-1">
             <Button variant="outline" onClick={() => onOpenChange(false)}>
               Cancel
             </Button>

@@ -23,6 +23,11 @@ describe('ensureDataGitignore', () => {
     for (const entry of DATA_GITIGNORE_ENTRIES) expect(lines, entry).toContain(entry);
   });
 
+  it('ignores the server lock — a pid and host identity are machine state, not repo content', () => {
+    ensureDataGitignore(repoRoot);
+    expect(gitignore().split('\n')).toContain('server-lock/');
+  });
+
   it('ignores unsent drafts — a pasted screenshot must never reach the user\'s git history', () => {
     ensureDataGitignore(repoRoot);
     expect(gitignore().split('\n')).toContain('drafts/');
@@ -112,7 +117,9 @@ describe('DATA_GITIGNORE_ENTRIES covers everything cezar writes under .ai/cezar/
     // playbooks; `config.json` is the optional per-repo config a team may well want in git; the
     // `.gitignore` is the file itself, which git has to be able to see.
     const committable = new Set(['workflows', 'skills', 'config.json', '.gitignore']);
+    // `join(dataDir, '..')` walks to the repo root; it is not a write under `.ai/cezar/`.
     const missing = [...writtenUnderDataDir()]
+      .filter((name) => name !== '.' && name !== '..')
       .filter((name) => !committable.has(name))
       .filter((name) => !wanted.includes(name) && !wanted.includes(`${name}/`));
     expect(

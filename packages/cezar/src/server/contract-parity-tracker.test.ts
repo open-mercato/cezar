@@ -2,11 +2,11 @@ import type { InferResponseType, InferRequestType } from 'hono/client';
 import { hc } from 'hono/client';
 import { it, expect } from 'vitest';
 import type {
-  TrackerWatchInput, TrackerWatchHandle, TrackerWatchSnapshot,
+  TrackerContext, TrackerOperationInput, TrackerOperationResult, TrackerWatchInput, TrackerWatchHandle, TrackerWatchSnapshot,
   TrackerAssociationResponse, TrackerAssociationSavedResponse, TrackerClearedResponse,
   TrackerCandidatesResponse, TrackerItemsResponse, TrackerItemResponse,
   TrackerErrorResponse, TrackerAssociationInput, TrackerCandidatesQueryInput,
-  TrackerCredentials, TrackerConnectionResponse, TrackerListQueryInput, TrackerSearchQueryInput, TrackerItemParams, TrackerItemQuery,
+  TrackerConnectionInput, TrackerConnectionResponse, TrackerSharedConnectionsResponse, TrackerSharedConnectionLink, TrackerListQueryInput, TrackerSearchQueryInput, TrackerItemParams, TrackerItemQuery,
 } from '@open-mercato/cezar-contract';
 import type { AppType } from './app-type.ts';
 
@@ -16,13 +16,23 @@ const scoped = client.api.v1.p[':projectId'].tracker;
 type Mutual<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
 type Assert<T extends true> = T;
 type Checks = [
+  Assert<Mutual<TrackerContext, InferResponseType<typeof scoped.task.$get, 200>>>,
+  Assert<Mutual<TrackerOperationInput, InferRequestType<typeof scoped.task.$post>['json']>>,
+  Assert<Mutual<TrackerOperationResult, InferResponseType<typeof scoped.task.$post, 200>>>,
   Assert<Mutual<TrackerItemQuery, InferRequestType<typeof tracker[':id']['$get']>['query']>>,
   Assert<Mutual<TrackerItemQuery, InferRequestType<typeof scoped[':id']['$get']>['query']>>,
   Assert<Mutual<TrackerWatchInput, InferRequestType<typeof scoped.watch.$post>['json']>>,
   Assert<Mutual<TrackerWatchHandle, InferResponseType<typeof scoped.watch.$post, 200>>>,
   Assert<Mutual<TrackerWatchSnapshot, InferResponseType<typeof scoped.watch[':watchId']['$get'], 200>>>,
   Assert<Mutual<TrackerWatchSnapshot, InferResponseType<typeof scoped.watch[':watchId']['$post'], 200>>>,
-  Assert<Mutual<TrackerCredentials, InferRequestType<typeof scoped.connection.$put>['json']>>,
+  Assert<Mutual<TrackerConnectionInput, InferRequestType<typeof scoped.connection.$put>['json']>>,
+  Assert<Mutual<TrackerSharedConnectionsResponse, InferResponseType<typeof scoped.connection.shared.$get, 200>>>,
+  Assert<Mutual<TrackerSharedConnectionLink, InferRequestType<typeof scoped.connection.shared.$put>['json']>>,
+  Assert<Mutual<TrackerConnectionResponse, InferResponseType<typeof scoped.connection.shared.$put, 200>>>,
+  Assert<Mutual<TrackerErrorResponse, InferResponseType<typeof scoped.connection.shared.$put, 404>>>,
+  Assert<Mutual<TrackerErrorResponse, InferResponseType<typeof scoped.connection.shared.$put, 409>>>,
+  Assert<Mutual<TrackerConnectionResponse, InferResponseType<typeof scoped.connection.promote.$post, 200>>>,
+  Assert<Mutual<TrackerErrorResponse, InferResponseType<typeof scoped.connection.promote.$post, 409>>>,
   Assert<Mutual<TrackerConnectionResponse, InferResponseType<typeof scoped.connection.$get, 200>>>,
   Assert<Mutual<TrackerConnectionResponse, InferResponseType<typeof scoped.connection.$put, 200>>>,
   Assert<Mutual<TrackerClearedResponse, InferResponseType<typeof scoped.connection.$delete, 200>>>,

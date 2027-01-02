@@ -23,6 +23,12 @@ describe('screenFiles — the caps, mirrored from the server zod', () => {
     expect(intake.rejected).toEqual([])
   })
 
+  it('rejects an empty file with a clear message (telemetry c3274be9)', () => {
+    const intake = screenFiles([fakeFile({ size: 0, name: 'empty.txt' })], 0)
+    expect(intake.accepted).toEqual([])
+    expect(intake.rejected).toEqual(['“empty.txt” is empty, so it was not attached'])
+  })
+
   /** #950 — the three formats this widening is for. */
   it('accepts a PDF, a .txt and a .md alongside images', () => {
     const intake = screenFiles(
@@ -272,5 +278,27 @@ describe('toAttachmentInput', () => {
     expect(nameless.name).toBe('pasted.md')
     expect(nameless.originalName).toBeUndefined()
     expect(toAttachmentInput(nameless)).toEqual({ mediaType: 'text/markdown', data: btoa('# hi') })
+  })
+})
+
+describe('untyped clipboard images', () => {
+  it('infers an image media type from the extension when the browser reports none', () => {
+    expect(attachmentMediaType(fakeFile({ type: '', name: 'shot.png' }))).toBe('image/png')
+    expect(attachmentMediaType(fakeFile({ type: '', name: 'shot.JPG' }))).toBe('image/jpeg')
+    expect(attachmentMediaType(fakeFile({ type: '', name: 'shot.jpeg' }))).toBe('image/jpeg')
+    expect(attachmentMediaType(fakeFile({ type: '', name: 'anim.gif' }))).toBe('image/gif')
+    expect(attachmentMediaType(fakeFile({ type: '', name: 'shot.webp' }))).toBe('image/webp')
+  })
+
+  it('does not guess formats the backends cannot decode, nor answer from the prototype', () => {
+    expect(attachmentMediaType(fakeFile({ type: '', name: 'logo.svg' }))).toBe('application/octet-stream')
+    expect(attachmentMediaType(fakeFile({ type: '', name: 'constructor' }))).toBe('application/octet-stream')
+    expect(attachmentMediaType(fakeFile({ type: '', name: 'x.toString' }))).toBe('application/octet-stream')
+  })
+
+  it('screenFiles accepts an untyped screenshot instead of rejecting it', () => {
+    const intake = screenFiles([fakeFile({ type: '', name: 'image.png' })], 0)
+    expect(intake.accepted).toHaveLength(1)
+    expect(intake.rejected).toEqual([])
   })
 })

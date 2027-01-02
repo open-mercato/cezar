@@ -1,4 +1,4 @@
-import { dashboardOverviewTaskSchema } from '@open-mercato/cezar-contract';
+import { dashboardOverviewTaskSchema, isOffPark } from '@open-mercato/cezar-contract';
 import type {
   DashboardOverview,
   DashboardOverviewQuery,
@@ -23,7 +23,7 @@ export function buildDashboardOverview(
     if (group === 'needs-you')
       return (
         !row.archived &&
-        (row.status === 'waiting' ||
+        ((row.status === 'waiting' && !isOffPark(row)) ||
           row.status === 'review' ||
           (row.status === 'failed' && Boolean(row.awaitingAnswerSince)))
       );
@@ -32,6 +32,8 @@ export function buildDashboardOverview(
       row.status === (group === 'completed' ? 'done' : 'failed') &&
       !row.autoResumeAt &&
       !row.awaitingAnswerSince &&
+      // An idle close is not a failure (spec 2026-11-04-idle-closed-attention-state).
+      !row.idleClosedAt &&
       finished >= start &&
       finished <= at
     );

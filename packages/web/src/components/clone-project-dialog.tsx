@@ -6,6 +6,7 @@ import { onWorkspaceEvent } from '@/api/global-events'
 import { useCheckoutProject, useProjects } from '@/api/queries'
 import type { CheckoutProgressEvent } from '@open-mercato/cezar-api-client'
 import { Button } from '@/components/ui/button'
+import { IconTooltip } from '@/components/ui/icon-tooltip'
 import {
   Dialog,
   DialogContent,
@@ -15,6 +16,8 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
+import { ADD_PROJECT_PHONE_SHEET } from '@/components/add-project-sheet'
+import { cn } from '@/lib/utils'
 import { Label } from '@/components/ui/label'
 
 /**
@@ -64,9 +67,12 @@ export function githubSsoUrl(error: unknown): string | null {
 export function CloneProjectDialog({
   open,
   onOpenChange,
+  onAdded,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
+  /** Hand the clone back instead of opening it (the new view's first run). */
+  onAdded?: (projectId: string, name: string) => void
 }) {
   const [url, setUrl] = useState('')
   const [name, setName] = useState('')
@@ -123,13 +129,14 @@ export function CloneProjectDialog({
       {
         onSuccess: ({ project }) => {
           onOpenChange(false)
+          if (onAdded) return onAdded(project.id, project.name)
           // Raw react-router `useNavigate`, not the scope-aware wrapper — a deliberate
           // cross-project jump, exactly as the folder-browser dialog does.
           navigate(`/p/${encodeURIComponent(project.id)}/`)
         },
       },
     )
-  }, [mutate, isPending, checkoutId, name, navigate, onOpenChange, url])
+  }, [mutate, isPending, checkoutId, name, navigate, onOpenChange, url, onAdded])
 
   // Authorizing an existing OAuth token changes GitHub's server-side token
   // grant; it cannot wake the `gh repo clone` process that already exited.
@@ -159,7 +166,7 @@ export function CloneProjectDialog({
     <Dialog open={open} onOpenChange={(next) => (checkout.isPending ? undefined : onOpenChange(next))}>
       <DialogContent
         data-slot="clone-project-dialog"
-        className="min-w-0 max-h-[calc(100dvh-2rem)] overflow-x-hidden overflow-y-auto sm:max-w-lg"
+        className={cn('min-w-0 max-h-[calc(100dvh-2rem)] overflow-x-hidden overflow-y-auto sm:max-w-lg', ADD_PROJECT_PHONE_SHEET)}
       >
         <DialogHeader>
           <DialogTitle>Clone from GitHub</DialogTitle>
@@ -197,7 +204,7 @@ export function CloneProjectDialog({
           <div className="flex min-w-0 items-center gap-1">
             <p
               data-slot="clone-target"
-              className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-soft-foreground"
+              className="min-w-0 flex-1 truncate font-mono text-meta text-soft-foreground"
               title={target}
             >
               {target}
@@ -209,22 +216,22 @@ export function CloneProjectDialog({
                 size="icon-sm"
                 className="size-7"
                 aria-label="Edit checkout root"
-                title="Edit checkout root"
                 disabled
               >
                 <SettingsIcon className="size-3.5" aria-hidden="true" />
               </Button>
             ) : (
-              <Button asChild variant="ghost" size="icon-sm" className="size-7">
-                <RouterLink
-                  to="/settings/global/projects"
-                  data-slot="clone-root-settings"
-                  aria-label="Edit checkout root"
-                  title="Edit checkout root"
-                >
-                  <SettingsIcon className="size-3.5" aria-hidden="true" />
-                </RouterLink>
-              </Button>
+              <IconTooltip label="Edit checkout root">
+                <Button asChild variant="ghost" size="icon-sm" className="size-7">
+                  <RouterLink
+                    to="/settings/global/projects"
+                    data-slot="clone-root-settings"
+                    aria-label="Edit checkout root"
+                  >
+                    <SettingsIcon className="size-3.5" aria-hidden="true" />
+                  </RouterLink>
+                </Button>
+              </IconTooltip>
             )}
           </div>
         </div>
@@ -232,13 +239,13 @@ export function CloneProjectDialog({
         {/* One line, replaced in place: `git clone` emits a counter update every few hundred ms,
             and a growing log would scroll a dialog that is otherwise a form. */}
         {checkout.isPending ? (
-          <p data-slot="clone-progress" className="truncate font-mono text-[11.5px] text-muted-foreground">
+          <p data-slot="clone-progress" className="truncate font-mono text-meta text-muted-foreground">
             {progress ?? 'Starting the clone…'}
           </p>
         ) : null}
 
         {checkout.isError ? (
-          <div data-slot="clone-error" className="grid min-w-0 gap-1.5 text-[13px] text-danger">
+          <div data-slot="clone-error" className="grid min-w-0 gap-1.5 text-ui text-danger">
             {ssoUrl ? (
               <>
                 <p>GitHub requires SAML authorization for this organization.</p>

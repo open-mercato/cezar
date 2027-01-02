@@ -1,3 +1,4 @@
+import { trackerAccessSchema } from './tracker-operations.ts';
 import { deferredStartStateSchema, deferredCreationRecordSchema } from './deferred-start-state.ts';
 import { z } from 'zod';
 import { trackerAssociationSchema, trackerAutomationEventSchema, trackerFailureSchema } from './tracker.ts';
@@ -6,7 +7,10 @@ import { trackerAssociationSchema, trackerAutomationEventSchema, trackerFailureS
 // redeclared — the same one-way direction `./runs.ts` takes towards `./workflows.ts`.
 import { createRunInputBaseSchema, runStatusSchema } from './runs.ts';
 import { DISPATCH_MAX_SUBTASKS, dispatchKindSchema, dispatchIntentSchema } from './dispatch.ts';
-import { automationScheduleSchema } from './automation-schedule.ts';
+import { automationScheduleSchema, automationSchedulesSchema } from './automation-schedule.ts';
+import { automationPrepareSchema, automationScriptChangeSchema, automationScriptSummarySchema, preparePinSchema, prepareInputSchema } from './automation-prepare.ts';
+import { automationConversionRecordSchema } from './automation-conversion.ts';
+import { AUTOMATION_RUN_STEPS_MAX, automationStepSchema } from './automation-steps.ts';
 
 /**
  * The AUTOMATIONS family of `/api/v1` (#694) — the per-project GitHub triggers, their runtime
@@ -29,12 +33,14 @@ import { automationScheduleSchema } from './automation-schedule.ts';
 
 // ---- the definition ------------------------------------------------------------------------
 
-/** The GitHub activity an automation reacts to. Nine events, all bounded polls — never a webhook. */
+/** The GitHub activity an automation reacts to. Eleven events, all bounded polls — never a webhook. */
 export const automationEventSchema = z.enum([
   'pull_request.opened',
   'issue.opened',
   'issue.labeled',
   'issue.unlabeled',
+  'pull_request.labeled',
+  'pull_request.unlabeled',
   'pull_request.reviewed',
   'pull_request.review_requested',
   'pull_request.rereview_requested',
@@ -44,6 +50,7 @@ export const automationEventSchema = z.enum([
 export type AutomationEvent = z.infer<typeof automationEventSchema>;
 
 export const trackerTriggerSchema = z.object({
+  access: trackerAccessSchema.optional(),
   events: z.array(trackerAutomationEventSchema).min(1).max(4),
   targetStatusIds: z.array(z.string().min(1)).max(100).optional(),
   changedLabelIds: z.array(z.string().min(1)).max(100).optional(),
@@ -75,7 +82,7 @@ export const automationFiltersSchema = z.object({
   allLabels: z.array(z.string()).optional(),
   anyLabels: z.array(z.string()).optional(),
   excludeLabels: z.array(z.string()).optional(),
-  /** Required for the two label events — the server rejects a definition without it. */
+  /** Required for the four label events — the server rejects a definition without it. */
   changedLabels: z.array(z.string()).optional(),
   /** The GitHub logins a review event must name — the reviewer for `pull_request.reviewed`, the
    *  requested reviewer for the two `review_requested` events. Optional: an empty filter means
@@ -124,12 +131,14 @@ export type AutomationDispatch = z.infer<typeof automationDispatchSchema>;
  *    stores and answers it plainly, so it stays optional.
  */
 export const automationTaskSchema = createRunInputBaseSchema
-  .omit({ task: true, images: true, todoId: true, systemPrompt: true })
+  .omit({ task: true, images: true, todoId: true, systemPrompt: true, tags: true, baseBranch: true })
   .extend({
     /** The prompt template. `{{github.number}}`, `{{github.title}}`, `{{github.url}}` and
      *  `{{github.labels}}` are substituted per match; GitHub content is appended as untrusted
      *  context, never interpolated into instructions. */
     prompt: z.string(),
+    /** A routine's own steps: a script from the store, a named workflow, a skill or a command. */
+    steps: z.array(automationStepSchema).min(1).max(AUTOMATION_RUN_STEPS_MAX).optional(),
     variants: z.union([z.literal(1), z.literal(2), z.literal(3)]).optional(),
     systemPrompt: z.string().optional(),
     dispatch: automationDispatchSchema.optional(),
@@ -141,6 +150,20 @@ export const automationTaskSchema = createRunInputBaseSchema
     allowForkHeads: z.boolean().optional(),
   });
 export type AutomationTask = z.infer<typeof automationTaskSchema>;
+
+/**
+ * Where a run's outcome is posted (spec 2026-10-31-managers § Automation reports): the manager's
+ * chat, by the server, with no model turn. `post-result` posts every finished run's last message,
+ * `notify-on-failure` only failures, `none` keeps the link but posts nothing.
+ */
+export const AUTOMATION_REPORT_MODES = ['post-result', 'notify-on-failure', 'none'] as const;
+export const automationReportModeSchema = z.enum(AUTOMATION_REPORT_MODES);
+export type AutomationReportMode = z.infer<typeof automationReportModeSchema>;
+export const automationReportSchema = z.object({
+  managerId: z.string().min(1).max(100),
+  mode: automationReportModeSchema,
+});
+export type AutomationReport = z.infer<typeof automationReportSchema>;
 
 /** One stored automation, as every route that answers a single definition serves it. */
 export const automationDefinitionSchema = z.object({
@@ -160,12 +183,28 @@ export const automationDefinitionSchema = z.object({
   /** `schedule` kind: always present. `github` kind: absent. */
   trackerTrigger: trackerTriggerSchema.optional(),
   schedule: automationScheduleSchema.optional(),
+  schedules: automationSchedulesSchema.optional(),
+  /** IANA zone the schedules run in (spec 2026-12-15-cron-schedules); absent = the machine's own. */
+  timeZone: z.string().max(100).optional(),
   // Composer-deferred tasks retain the full run dispatch intent. Keep this response-only:
   // ordinary automation inputs and templates still expose only their own dispatch settings.
   task: automationTaskSchema.extend({
     dispatch: z.object({ ...dispatchIntentSchema.shape, ...automationDispatchSchema.shape }).optional(),
   }),
   deferredStart: deferredStartStateSchema.optional(),
+  /** `schedule` kind: a script that runs before the agent and can skip it. */
+  prepare: automationPrepareSchema.optional(),
+  /** Stored scripts the routine's script steps run, and their helpers, as last approved. Server-owned. */
+  stepPins: z.array(preparePinSchema).optional(),
+  /** Conversion metadata kept when a routine was converted to a cheaper version. */
+  conversion: automationConversionRecordSchema.optional(),
+  /** Absent = reports nowhere, as before. Edited only by `PUT /automations/:id/report`. */
+  report: automationReportSchema.optional(),
+  /** A routine across projects (spec 2026-12-16-multi-project-automations): every project it
+   *  covers, this one first. Absent = this project only. Set by Combine, never by a body. */
+  projects: z.array(z.string()).optional(),
+  /** Paused because Combine folded it into another routine; kept, not deleted. */
+  replacedBy: z.object({ projectId: z.string(), automationId: z.string() }).optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
@@ -204,6 +243,12 @@ export const automationRuntimeStateSchema = z.object({
   etags: z.record(z.string(), z.string()).optional(),
   backoffUntil: z.string().optional(),
   consecutiveFailures: z.number().optional(),
+  /** Prepare scripts: the last occurrence whose script found work and started the agent. */
+  lastWorkAt: z.string().optional(),
+  /** A fan-out routine's next round only marks the items it finds as seen ("Start from now"). */
+  itemsBaseline: z.union([z.literal('pending'), z.array(z.string())]).optional(),
+  /** Prepare scripts: a pinned file changed, so the automation was paused until re-approved. */
+  scriptChange: automationScriptChangeSchema.optional(),
 });
 export type AutomationRuntimeState = z.infer<typeof automationRuntimeStateSchema>;
 
@@ -223,6 +268,9 @@ export const automationLogResultSchema = z.enum([
   'catch-up',
   'skipped',
   'failed',
+  // prepare scripts: the script found nothing, so no agent started; a script-only round passed.
+  'nothing-to-do',
+  'script-ok',
 ]);
 export type AutomationLogResult = z.infer<typeof automationLogResultSchema>;
 
@@ -238,6 +286,13 @@ export const automationLogRecordSchema = z.object({
   durationMs: z.number().optional(),
   receiptId: z.string().optional(),
   runId: z.string().optional(),
+  /** A `skipped` round: the earlier run of this automation that was still in flight (a warning). */
+  overlapRunId: z.string().optional(),
+  /** A prepare script's round: verdict, exit code and bounded output tails. */
+  script: automationScriptSummarySchema.optional(),
+  /** A fan-out row (spec 2026-12-16-multi-project-automations): its project and item key. */
+  projectId: z.string().optional(),
+  itemKey: z.string().optional(),
   trackerKey: z.string().optional(),
   trackerTitle: z.string().optional(),
   trackerUrl: z.string().optional(),
@@ -288,6 +343,8 @@ export const automationListEntrySchema = automationDefinitionSchema.extend({
   runs7d: z.number(),
   /** Spend of the runs launched in the last 7 × 24 h; absent when `capabilities.costMetrics` is off. */
   costUsd7d: z.number().optional(),
+  /** Prepare automations: script rounds in the last 7 × 24 h (agent runs are `runs7d`). */
+  checks7d: z.number().optional(),
 });
 export type AutomationListEntry = z.infer<typeof automationListEntrySchema>;
 
@@ -304,6 +361,10 @@ export const automationStatsSchema = z.object({
   runs: z.number(),
   failed: z.number(),
   agentSeconds: z.number(),
+  /** Rounds whose prepare script found nothing to do, so no agent ran. */
+  agentRunsAvoided: z.number(),
+  /** Time spent in prepare scripts: no tokens, never counted as agent time. */
+  scriptSeconds: z.number(),
   /** Absent when `capabilities.costMetrics` is off. */
   costUsd: z.number().optional(),
 });
@@ -326,6 +387,21 @@ export type AutomationsResponse = z.infer<typeof automationsResponseSchema>;
 /** `POST /automations` (201), `PUT /automations/:id`, `POST /automations/:id/{enable,pause}`. */
 export const automationResponseSchema = z.object({ automation: automationDefinitionSchema });
 export type AutomationResponse = z.infer<typeof automationResponseSchema>;
+
+/** A script a create or edit left in the project, and why: it would break in the scripts store. */
+export const automationScriptNotMovedSchema = z.object({ path: z.string(), reason: z.string() });
+export type AutomationScriptNotMoved = z.infer<typeof automationScriptNotMovedSchema>;
+/** Create, edit, report, enable and pause: the routine, plus any script the write left where it was. */
+export const automationWriteResponseSchema = automationResponseSchema.extend({
+  scriptsNotMoved: z.array(automationScriptNotMovedSchema).optional(),
+});
+export type AutomationWriteResponse = z.infer<typeof automationWriteResponseSchema>;
+
+export const automationProposalApplyResponseSchema = z.object({
+  automation: automationDefinitionSchema,
+  needsApproval: z.boolean(),
+});
+export type AutomationProposalApplyResponse = z.infer<typeof automationProposalApplyResponseSchema>;
 
 /** `GET /automations/:id` — one definition with its state and the most recent log row. */
 export const automationDetailResponseSchema = z.object({
@@ -378,21 +454,52 @@ export type AutomationLogRun = z.infer<typeof automationLogRunSchema>;
 
 export const automationLogResponseSchema = z.object({
   records: z.array(automationLogRecordSchema),
+  /** Launch-error receipts among these rows that have no recorded run. */
+  retryableReceiptIds: z.array(z.string()).optional(),
   /** Keyed by every `runId` the records name. */
   runs: z.record(z.string(), automationLogRunSchema),
 });
 export type AutomationLogResponse = z.infer<typeof automationLogResponseSchema>;
 
 /** `POST /automation-log/:receiptId/retry` (202) — the relaunched receipt and its new run. */
-export const automationRetryResponseSchema = z.object({
-  receiptId: z.string(),
-  runId: z.string(),
-});
+export const automationRetryResponseSchema = z.union([
+  z.object({ receiptId: z.string(), runId: z.string() }),
+  /** A prepare automation: its script runs first, and the log tells the outcome. */
+  z.object({ receiptId: z.string(), preparing: z.literal(true) }),
+]);
 export type AutomationRetryResponse = z.infer<typeof automationRetryResponseSchema>;
 
 /** `POST /automations/:id/run` (202) — a schedule automation fired now, by hand. */
-export const automationRunResponseSchema = z.object({ runId: z.string() });
+export const automationRunResponseSchema = z.union([
+  z.object({ runId: z.string() }),
+  /** A prepare automation: its script runs first, and the log tells the outcome. */
+  z.object({ preparing: z.literal(true) }),
+]);
 export type AutomationRunResponse = z.infer<typeof automationRunResponseSchema>;
+
+/** One live run in a tree the automation launched on its own (#1980). `rootRunId` is present
+ *  only for a dispatched descendant; `kind` only for queued work. */
+export const automationWorkRunSchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  status: runStatusSchema,
+  rootRunId: z.string().optional(),
+  kind: z.enum(['never-started', 'continuation']).optional(),
+});
+export type AutomationWorkRun = z.infer<typeof automationWorkRunSchema>;
+
+/** `GET /automations/:id/work` — what still runs after a pause: queued (pending) and
+ *  running/waiting (active) tasks of its trees. A by-hand `Run now` is not listed. */
+export const automationWorkSchema = z.object({
+  queued: z.array(automationWorkRunSchema),
+  active: z.array(automationWorkRunSchema),
+});
+export type AutomationWork = z.infer<typeof automationWorkSchema>;
+
+/** `POST /automations/:id/cancel-queued` — the queued runs it cancelled, and those it kept
+ *  because cancelling them would also stop their running children. */
+export const automationCancelQueuedResponseSchema = z.object({ cancelled: z.array(z.string()), kept: z.array(z.string()) });
+export type AutomationCancelQueuedResponse = z.infer<typeof automationCancelQueuedResponseSchema>;
 
 /**
  * `GET /workspace/automation-templates` — the other registered projects' automations, as the
@@ -408,6 +515,8 @@ export const automationTemplateSchema = z.object({
   kind: z.enum(['github', 'schedule']),
   trackerTrigger: trackerTriggerSchema.optional(),
   schedule: automationScheduleSchema.optional(),
+  schedules: automationSchedulesSchema.optional(),
+  timeZone: z.string().max(100).optional(),
   events: z.array(automationEventSchema).optional(),
   intervalSeconds: z.number().optional(),
   /** `github` kind only. A copy without them would launch for every item. */
@@ -418,6 +527,7 @@ export const automationTemplateSchema = z.object({
     steps: automationTaskSchema.shape.steps,
     runner: z.string().optional(),
     model: z.string().optional(),
+    reasoningEffort: z.string().optional(),
     autonomous: z.boolean().optional(),
     dispatch: automationDispatchSchema.optional(),
     checkout: automationTaskSchema.shape.checkout,
@@ -443,9 +553,10 @@ export type AutomationTemplatesResponse = z.infer<typeof automationTemplatesResp
  * `enable: true` asks the route to enable it AND establish a current-time baseline in one step.
  */
 export const createAutomationInputSchema = automationDefinitionSchema
-  .omit({ id: true, revision: true, createdAt: true, updatedAt: true, enabled: true, kind: true, deferredStart: true })
+  .omit({ id: true, revision: true, createdAt: true, updatedAt: true, enabled: true, kind: true, deferredStart: true, projects: true, replacedBy: true })
   .extend({
     task: automationTaskSchema,
+    prepare: prepareInputSchema.optional(),
     /** Omitted = `github`, the shape every pre-schedule client sends. */
     kind: automationKindSchema.optional(),
     enable: z.boolean().optional(),
@@ -458,12 +569,19 @@ export type CreateAutomationInput = z.input<typeof createAutomationInputSchema>;
  * silently pause a running automation, so the caller restates it.
  */
 export const updateAutomationInputSchema = createAutomationInputSchema
-  .omit({ enable: true })
+  .omit({ enable: true, report: true })
   .extend({
     enabled: z.boolean().optional(),
     expectedRevision: z.number(),
+    /** A routine across projects turned on by this edit: false starts its backlog too (spec 2026-12-16 § 5). */
+    startFromNow: z.boolean().optional(),
   });
 export type UpdateAutomationInput = z.input<typeof updateAutomationInputSchema>;
+
+/** `PUT /automations/:id/report` — link to a manager, change the mode, or `null` to unlink. Bumps no
+ *  revision: an open editor's next save must not conflict with it. */
+export const setAutomationReportInputSchema = z.object({ report: automationReportSchema.nullable() });
+export type SetAutomationReportInput = z.input<typeof setAutomationReportInputSchema>;
 
 /** `POST /automations/:id/check` — which of the two manual checks to run. */
 export const automationCheckInputSchema = z.object({

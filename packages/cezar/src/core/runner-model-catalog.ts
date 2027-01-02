@@ -1,9 +1,18 @@
 import type { RunnerId } from './agent-runner.ts';
 
+export interface ReasoningEffortOption {
+  id: string;
+  description: string;
+}
+
 export interface ModelOption {
   id: string;
   label: string;
   description: string;
+  /** Capabilities from the native runner catalog, absent when the runner has none. */
+  reasoningEfforts?: ReasoningEffortOption[];
+  /** Native runner's suggested value; never a cezar-generated default. */
+  defaultReasoningEffort?: string;
 }
 
 export type ModelCatalogSource = 'live' | 'cache' | 'unavailable';
@@ -18,6 +27,8 @@ export interface RunnerModelCatalogResult {
 
 export interface RunnerModelCatalogAdapter {
   discover(): Promise<ModelOption[]>;
+  /** Why this runner's CLI must not be launched unasked, or null when it may (#2801). */
+  blocked?(): string | null;
 }
 
 export interface RunnerModelCatalogOptions {
@@ -54,6 +65,28 @@ export class RunnerModelCatalog {
     this.#usableTtlMs = options.usableTtlMs ?? DEFAULT_USABLE_TTL_MS;
   }
 
+  /** A user's account recheck must bypass both healthy and failed pre-login discoveries. */
+  async refresh(runner: RunnerId): Promise<RunnerModelCatalogResult> {
+    await this.#inFlight.get(runner);
+    this.#cache.delete(runner);
+    return this.get(runner);
+  }
+
+  /** The picker's "Refresh models…": re-probe now, but a failed probe keeps the last good list
+   *  (unlike `refresh`, whose account recheck must drop the previous account's models). */
+  reprobe(runner: RunnerId): Promise<RunnerModelCatalogResult> {
+    const pending = this.#inFlight.get(runner);
+    if (pending) return pending;
+    const cached = this.#cache.get(runner);
+    // A failure-only entry has no list to fall back to — never dress it up as a cached one.
+    const lastGood = cached && cached.models.length > 0 ? cached : undefined;
+    const refresh = this.#refresh(runner, lastGood).finally(() => {
+      this.#inFlight.delete(runner);
+    });
+    this.#inFlight.set(runner, refresh);
+    return refresh;
+  }
+
   get(runner: RunnerId): Promise<RunnerModelCatalogResult> {
     const cached = this.#cache.get(runner);
     const now = this.#now();
@@ -68,6 +101,20 @@ export class RunnerModelCatalog {
         });
       }
       return Promise.resolve({ runner, models: cached.models, source: 'cache', stale: false });
+    }
+
+    // Only `reprobe` (the user's own click) may launch a blocked CLI. Not cached: an approval
+    // is picked up by the next request.
+    const blocked = this.#adapters[runner]?.blocked?.();
+    if (blocked) {
+      const models = cached?.models ?? [];
+      return Promise.resolve({
+        runner,
+        models,
+        source: models.length > 0 ? 'cache' : 'unavailable',
+        stale: models.length > 0,
+        reason: blocked,
+      });
     }
 
     // Keep discovery latency off the picker path while a healthy answer is still usable.
@@ -146,6 +193,10 @@ const RUNNER_LABEL: Record<RunnerId, string> = {
   pi: 'pi',
   junie: 'Junie',
   copilot: 'GitHub Copilot',
+  omp: 'OMP',
+  antigravity: 'Antigravity',
+  gemini: 'Gemini CLI',
+  kimi: 'Kimi',
 };
 
 function unavailableReason(runner: RunnerId): string {

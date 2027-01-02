@@ -1,3 +1,5 @@
+import { wrapPtyModule } from '../../core/process-launch.ts';
+
 /**
  * The optional PTY binding (spec `.ai/specs/2026-10-07-task-workspace.md` §6, Milestone 2).
  *
@@ -81,7 +83,7 @@ async function importPty(importer?: PtyImporter): Promise<PtyBinding> {
     if (!candidate) {
       return { available: false, reason: 'The terminal backend loaded but exposes no spawn().' };
     }
-    return { available: true, module: candidate };
+    return { available: true, module: wrapPtyModule(candidate) };
   } catch (error) {
     // Not installed (an unsupported platform, or `--no-optional`), or a binary that will not load.
     // Both are "no terminal here", never a thrown request.

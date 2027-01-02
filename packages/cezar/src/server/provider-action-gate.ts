@@ -7,12 +7,19 @@ import type {
 import { PROVIDER_IDS } from '../core/provider-auth.ts';
 import type { RunRecord } from '../runs/store.ts';
 import { loadAgentAccounts, type AgentAccountStore } from '../workspace/agent-accounts.ts';
+import { apiKeyProviderStatus } from '../workspace/agent-api-keys.ts';
 import { selectProfile } from '../workspace/agent-profiles.ts';
 import { stepKind, type WorkflowDef } from '../workflows/types.ts';
 
 export { recordedProfileFor } from './recorded-profile.ts';
 
 const ORDER: readonly ProviderId[] = PROVIDER_IDS;
+const RUNNABLE_WHEN_UNVERIFIED: ReadonlySet<ProviderId> = new Set([
+  'junie',
+  'antigravity',
+  // omp's login can live only in the OS keychain (#1139).
+  'omp',
+]);
 const LABEL: Record<ProviderId, string> = {
   claude: 'Claude Code',
   codex: 'Codex',
@@ -21,6 +28,10 @@ const LABEL: Record<ProviderId, string> = {
   pi: 'pi',
   junie: 'Junie',
   copilot: 'GitHub Copilot CLI',
+  omp: 'OMP',
+  antigravity: 'Antigravity',
+  gemini: 'Gemini CLI',
+  kimi: 'Kimi Code',
 };
 
 export function providersRequiredByWorkflow(
@@ -98,16 +109,18 @@ export async function withSelectedAccounts(
   }
   const accountLabels: Partial<Record<ProviderId, string>> = {};
   const providers = await Promise.all(response.providers.map(async (row) => {
-    if (!required.includes(row.provider) || row.enabled === false || row.authFailureId) return row;
+    if (!required.includes(row.provider) || row.enabled === false) return row;
     const profile = selectProfile(store, {
       provider: row.provider,
       repoRoot: scope.repoRoot,
       profileId: scope.profileFor?.(row.provider),
     });
-    if (profile.isDefault) return row;
+    if (profile.isDefault || (row.authFailureId && !profile.apiKeyAccount)) return row;
     if (options.refresh) auth.forgetProfileStatus(row.provider, profile.id);
-    const account = await auth.profileStatus(row.provider, { id: profile.id, configDir: profile.path });
+    const account = profile.apiKeyAccount ? await apiKeyProviderStatus(profile)
+      : await auth.profileStatus(row.provider, { id: profile.id, configDir: profile.path });
     const answered: ProviderStatus = { ...row, status: account.status, profileId: profile.id };
+    if (profile.apiKeyAccount) delete answered.authFailureId;
     if (account.hint !== undefined) answered.hint = account.hint;
     else delete answered.hint;
     accountLabels[row.provider] = profile.label || profile.id;
@@ -121,7 +134,7 @@ export async function withSelectedAccounts(
 export function signedOutAccountMessage(provider: ProviderId, account: string): string {
   // Quoted, so the cockpit's toast scrubber masks the label before an error report (no quote may
   // end it early).
-  return `${LABEL[provider]} account "${account.replace(/"/g, '')}" is not signed in. Sign it in under Settings → Agent accounts, or choose another account for this task.`;
+  return `${LABEL[provider]} account "${account.replace(/"/g, '')}" is not signed in. Sign it in under Settings → Agents → Accounts, or choose another account for this task.`;
 }
 
 export function unavailableProviderMessage(
@@ -133,9 +146,10 @@ export function unavailableProviderMessage(
     if (row?.enabled === false) {
       return `${LABEL[provider]} is disabled. Enable it in Settings → Agents → Providers.`;
     }
-    // Junie has no read-only auth-status command: its probe deliberately reports unknown.
-    // Let ACP authenticate at run startup; a real runtime rejection is still latched as disconnected.
-    if (row?.status !== 'connected' && !(provider === 'junie' && row?.status === 'unknown')) {
+    // Junie has no read-only auth-status command, Antigravity's (`agy models`) needs the
+    // network, and omp's login can live only in the OS keychain, so `unknown` is inconclusive
+    // for all three: let the run surface the real rejection, which is still latched as disconnected.
+    if (row?.status !== 'connected' && !(RUNNABLE_WHEN_UNVERIFIED.has(provider) && row?.status === 'unknown')) {
       const account = row?.profileId ? response.accountLabels?.[provider] : undefined;
       if (account) return signedOutAccountMessage(provider, account);
       return `${LABEL[provider]} credentials are unavailable. Authorize it in Settings → Agents → Providers.`;

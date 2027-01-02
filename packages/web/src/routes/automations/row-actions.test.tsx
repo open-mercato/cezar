@@ -1,9 +1,12 @@
+import { QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { createQueryClient } from '@/api/query-client'
 import { FLAKY, NIGHTLY, mockActions, stubResizeObserver } from './automations-list.fixtures'
 import { RowActions } from './row-actions'
+import { useAutomationActions } from './use-automations'
 
 afterEach(() => {
   cleanup()
@@ -44,16 +47,138 @@ describe('RowActions', () => {
     expect(rowClick).not.toHaveBeenCalled()
   })
 
-  it('offers Pause for an enabled automation and Enable for a paused one', () => {
+  it('offers Pause for an enabled automation and Enable for a paused one', async () => {
     const { actions } = renderActions()
     fireEvent.click(screen.getByRole('button', { name: 'Pause' }))
-    expect(actions.toggleEnabled).toHaveBeenCalledWith(NIGHTLY)
+    // Nothing pending: the pause lands without a dialog.
+    await waitFor(() => expect(actions.toggleEnabled).toHaveBeenCalledWith(NIGHTLY))
+    expect(screen.queryByRole('alertdialog')).toBeNull()
 
     cleanup()
     const paused = renderActions(FLAKY)
     expect(screen.queryByRole('button', { name: 'Pause' })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Enable' }))
     expect(paused.actions.toggleEnabled).toHaveBeenCalledWith(FLAKY)
+  })
+
+  it('approves only the script revision and file hashes shown in Classic', async () => {
+    const automation = { ...NIGHTLY, enabled: false, prepare: { run: 'bash scripts/sample.sh' } }
+    const path = 'scripts/sample.sh'
+    const before = 'a'.repeat(64)
+    const after = 'b'.repeat(64)
+    const posts: unknown[] = []
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      if (String(input).endsWith('/script')) {
+        return Response.json({ files: [{ path, sha256: posts.length ? after : before, content: posts.length ? 'echo revised' : 'echo sample', changed: true }] })
+      }
+      if (String(input).endsWith('/enable')) {
+        posts.push(JSON.parse(String(init.body)))
+        return posts.length === 1
+          ? Response.json({ error: 'The file changed. Review the current script before approving it again.' }, { status: 409 })
+          : Response.json({ automation: { ...automation, enabled: true } })
+      }
+      return Response.json({ error: 'Unexpected request' }, { status: 404 })
+    }))
+    function LiveActions() {
+      const actions = useAutomationActions(undefined)
+      return <RowActions automation={automation} actions={actions} />
+    }
+    render(<QueryClientProvider client={createQueryClient()}><MemoryRouter><LiveActions /></MemoryRouter></QueryClientProvider>)
+    fireEvent.click(screen.getByRole('button', { name: 'Review script' }))
+    const dialog = screen.getByRole('alertdialog')
+    const approve = within(dialog).getByRole('button', { name: 'Approve script' })
+    expect(approve).toHaveProperty('disabled', true)
+    expect(await within(dialog).findByText(automation.prepare.run)).toBeTruthy()
+    fireEvent.click(within(dialog).getByText(path))
+    expect(within(dialog).getByText('echo sample')).toBeTruthy()
+    expect(posts).toHaveLength(0)
+    fireEvent.click(approve)
+    expect(await within(dialog).findByText(/review the current script/i)).toBeTruthy()
+    expect(posts).toEqual([{ scriptReview: { revision: automation.revision, pins: [{ path, sha256: before }] } }])
+    expect(await within(dialog).findByText('echo revised')).toBeTruthy()
+    fireEvent.click(approve)
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+    expect(posts[1]).toEqual({ scriptReview: { revision: automation.revision, pins: [{ path, sha256: after }] } })
+  })
+
+  it('waits to approve a routine across projects while one project\'s files cannot be read', async () => {
+    const automation = { ...NIGHTLY, enabled: false, prepare: { run: 'bash scripts/sample.sh' } }
+    const posts: unknown[] = []
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      if (String(input).endsWith('/script')) {
+        return Response.json({ files: [{ path: 'scripts/sample.sh', sha256: 'a'.repeat(64), content: 'echo sample', changed: false }], projects: [{ projectId: 'api', files: [], error: 'api is not available on this computer.' }] })
+      }
+      if (String(input).endsWith('/enable')) posts.push(JSON.parse(String(init.body)))
+      return Response.json({ error: 'Unexpected request' }, { status: 404 })
+    }))
+    function LiveActions() {
+      const actions = useAutomationActions(undefined)
+      return <RowActions automation={automation} actions={actions} />
+    }
+    render(<QueryClientProvider client={createQueryClient()}><MemoryRouter><LiveActions /></MemoryRouter></QueryClientProvider>)
+    fireEvent.click(screen.getByRole('button', { name: 'Review script' }))
+    const dialog = screen.getByRole('alertdialog')
+    expect(await within(dialog).findByText('api is not available on this computer.')).toBeTruthy()
+    const approve = within(dialog).getByRole('button', { name: 'Approve script' })
+    expect(approve).toHaveProperty('disabled', true)
+    fireEvent.click(approve)
+    expect(posts).toHaveLength(0)
+  })
+
+  const WORK = {
+    queued: [
+      { id: 'q1', title: 'fresh', status: 'queued' as const, kind: 'never-started' as const },
+      { id: 'q2', title: 'resumed', status: 'queued' as const, kind: 'continuation' as const, rootRunId: 'r1' },
+    ],
+    active: [{ id: 'r1', title: 'root', status: 'running' as const }],
+  }
+
+  it('discloses pending work before pausing, and pauses without cancelling by default (#1980)', async () => {
+    const { actions, rowClick } = renderActions(NIGHTLY, mockActions({ loadWork: vi.fn(() => Promise.resolve(WORK)) }))
+    fireEvent.click(screen.getByRole('button', { name: 'Pause' }))
+    const dialog = await screen.findByRole('alertdialog')
+    expect(actions.toggleEnabled).not.toHaveBeenCalled()
+    expect(dialog.textContent).toContain('2 queued tasks (1 never started, 1 continuing earlier work) will still start')
+    expect(dialog.textContent).toContain('1 task is running or waiting and will keep going')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Pause' }))
+    await waitFor(() => expect(actions.toggleEnabled).toHaveBeenCalledWith(NIGHTLY))
+    expect(actions.cancelQueued).not.toHaveBeenCalled()
+    expect(rowClick).not.toHaveBeenCalled()
+  })
+
+  it('pauses and then cancels the queued tasks when asked to (#1980)', async () => {
+    const { actions } = renderActions(NIGHTLY, mockActions({ loadWork: vi.fn(() => Promise.resolve(WORK)) }))
+    fireEvent.click(screen.getByRole('button', { name: 'Pause' }))
+    const dialog = await screen.findByRole('alertdialog')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Pause and cancel 2 queued tasks' }))
+    await waitFor(() => expect(actions.cancelQueued).toHaveBeenCalledWith(NIGHTLY))
+    expect(actions.toggleEnabled).toHaveBeenCalledWith(NIGHTLY)
+  })
+
+  it('still pauses when the pending-work read fails (#1980)', async () => {
+    const { actions } = renderActions(NIGHTLY, mockActions({ loadWork: vi.fn(() => Promise.resolve(undefined)) }))
+    fireEvent.click(screen.getByRole('button', { name: 'Pause' }))
+    await waitFor(() => expect(actions.toggleEnabled).toHaveBeenCalledWith(NIGHTLY))
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+  })
+
+  it('backs out of the pause from the disclosure (#1980)', async () => {
+    const { actions } = renderActions(NIGHTLY, mockActions({ loadWork: vi.fn(() => Promise.resolve(WORK)) }))
+    fireEvent.click(screen.getByRole('button', { name: 'Pause' }))
+    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+    expect(actions.toggleEnabled).not.toHaveBeenCalled()
+    expect(actions.cancelQueued).not.toHaveBeenCalled()
+  })
+
+  it('cancels a paused automation\'s queued tasks from its menu (#1980)', async () => {
+    const { actions } = renderActions(FLAKY, mockActions({ loadWork: vi.fn(() => Promise.resolve(WORK)) }))
+    fireEvent.click(within(await openMenu()).getByRole('menuitem', { name: 'Pending tasks…' }))
+    const dialog = await screen.findByRole('alertdialog')
+    expect(within(dialog).queryByRole('button', { name: 'Pause' })).toBeNull()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel 2 queued tasks' }))
+    await waitFor(() => expect(actions.cancelQueued).toHaveBeenCalledWith(FLAKY))
+    expect(actions.toggleEnabled).not.toHaveBeenCalled()
   })
 
   it('disables the direct actions while a mutation is in flight', () => {

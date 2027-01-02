@@ -55,7 +55,7 @@ const DATA: AutomationsResponse = {
   available: true,
   scheduler: { state: 'idle' },
   timeZone: 'Europe/Warsaw',
-  stats: { runs: 0, failed: 0, agentSeconds: 0 },
+  stats: { runs: 0, failed: 0, agentSeconds: 0, agentRunsAvoided: 0, scriptSeconds: 0 },
   automations: [],
 }
 
@@ -103,6 +103,8 @@ function stubFetch(
     if (method === 'GET' && path.startsWith('/api/v1/skills')) return jsonResponse(SKILLS)
     if (method === 'GET' && path === '/api/v1/repo') return jsonResponse(REPO)
     if (method === 'GET' && path === '/api/v1/ui-state') return jsonResponse({})
+    if (method === 'GET' && path === '/api/v1/runs') return jsonResponse([])
+    if (method === 'GET' && path === '/api/v1/automation-log?automationId=a1') return jsonResponse({ records: [], runs: {} })
     if (method === 'GET' && path === '/api/v1/workspace/automation-templates') return jsonResponse({ templates: [] })
     if (method === 'POST' && path === '/api/v1/automations') return jsonResponse({ automation: { ...EXISTING, id: 'new', revision: 1 } }, 201)
     if (method === 'PUT' && path === '/api/v1/automations/a1') return jsonResponse({ automation: { ...EXISTING, revision: 5 } })
@@ -135,6 +137,48 @@ function renderEditor(props: Partial<Parameters<typeof AutomationEditor>[0]> = {
 
 const sourcePill = () => screen.getByRole('button', { name: 'Choose a skill or workflow' })
 const saveButton = () => screen.getByRole('button', { name: /^Save/ })
+
+it('saves a new Classic script paused even if the agent draft was enabled', async () => {
+  const sent = stubFetch()
+  renderEditor({ initialKind: 'schedule' })
+  fireEvent.change(screen.getByRole('textbox', { name: 'Name' }), { target: { value: 'Sample audit' } })
+  fireEvent.click(screen.getByRole('switch', { name: 'Enabled' }))
+  const scriptMode = screen.getByRole('radio', { name: /Script only/ })
+  await waitFor(() => expect(scriptMode).toHaveProperty('disabled', false))
+  fireEvent.click(scriptMode)
+  fireEvent.change(screen.getByLabelText('Script command'), { target: { value: 'echo sample' } })
+  expect(screen.queryByRole('switch', { name: 'Enabled' })).toBeNull()
+  fireEvent.click(saveButton())
+  await waitFor(() => expect(sent.find(request => request.method === 'POST' && request.path === '/api/v1/automations')?.body)
+    .toMatchObject({ enable: false, prepare: { run: 'echo sample' } }))
+})
+
+it.each([true, false])('keeps an enabled Classic script running only if the script is unchanged (%s)', async unchanged => {
+  const sent = stubFetch()
+  renderEditor({ automation: { ...EXISTING, prepare: { run: 'echo sample', agentWhen: 'never', pins: [] } } })
+  const command = screen.getByLabelText('Script command')
+  await waitFor(() => expect(command.closest('fieldset')).toHaveProperty('disabled', false))
+  if (!unchanged) fireEvent.change(command, { target: { value: 'echo revised' } })
+  fireEvent.click(saveButton())
+  await waitFor(() => expect(sent.find(request => request.method === 'PUT')?.body)
+    .toMatchObject({ enabled: unchanged, prepare: { run: unchanged ? 'echo sample' : 'echo revised' } }))
+})
+
+it.each([null, { run: 'bash scripts/audit.sh' }])('locks script mode changes and Try it outside the local cockpit (%j)', async (prepare) => {
+  const sent = stubFetch({ 'GET /api/v1/health': () => jsonResponse({ ...health(), capabilities: { ...health().capabilities, localHandoff: false } }) })
+  renderEditor({ automation: { ...EXISTING, ...(prepare ? { prepare } : {}) } })
+  await screen.findByText('Edit and try prepare scripts in the local cockpit.')
+  const unavailableMode = screen.getByRole('radio', { name: prepare ? /Agent only/ : /Script → agent/ })
+  expect(unavailableMode).toHaveProperty('disabled', true)
+  fireEvent.click(unavailableMode)
+  if (prepare) {
+    const tryButton = screen.getByRole('button', { name: 'Try it' })
+    expect(tryButton.closest('fieldset')?.disabled).toBe(true)
+    fireEvent.click(tryButton)
+  }
+  expect(screen.getByRole('radio', { name: prepare ? /Script → agent/ : /Agent only/ }).getAttribute('aria-checked')).toBe('true')
+  expect(sent.some(request => request.path.includes('/prepare/try'))).toBe(false)
+})
 const fillRequired = (name = 'Nightly bump', prompt = 'Bump the deps.') => {
   fireEvent.change(screen.getByLabelText('Name'), { target: { value: name } })
   fireEvent.change(screen.getByLabelText('Prompt'), { target: { value: prompt } })
@@ -143,6 +187,30 @@ const fillRequired = (name = 'Nightly bump', prompt = 'Bump the deps.') => {
 // ---- new ------------------------------------------------------------------------------------
 
 describe('AutomationEditor — new', () => {
+  it('adds, edits and removes schedules while keeping one task definition', async () => {
+    const sent = stubFetch()
+    const { onSaved } = renderEditor()
+    fillRequired('Shared checks', 'Check once per instant')
+    // The Builder (spec 2026-12-15-cron-schedules): each time that fits a classic shape stays one.
+    fireEvent.click(screen.getByRole('button', { name: '+ time' }))
+    fireEvent.change(screen.getByLabelText('Time 2'), { target: { value: '16:00' } })
+    fireEvent.click(screen.getByRole('button', { name: '+ time' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Remove 20:00' }))
+    expect(document.querySelector('[data-slot="schedule-sentence"]')?.textContent).toBe('Every day at 09:00 and 16:00')
+    fireEvent.click(saveButton())
+    await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1))
+    const body = sent.find(request => request.method === 'POST')?.body
+    expect(body).toMatchObject({ name: 'Shared checks', schedule: { type: 'daily', hour: 9 },
+      schedules: [{ type: 'daily', hour: 9, minute: 0 }, { type: 'daily', hour: 16, minute: 0 }],
+      task: { prompt: 'Check once per instant' } })
+  })
+
+  it('does not request recent runs for an unsaved automation (#1623)', () => {
+    const sent = stubFetch()
+    renderEditor()
+    expect(screen.queryByRole('heading', { name: 'Recent runs' })).toBeNull()
+    expect(sent.some((request) => request.path.includes('automation-log'))).toBe(false)
+  })
   it('opens with the palette, a paused daily draft, and a save disabled until name and prompt', () => {
     stubFetch()
     renderEditor()
@@ -151,9 +219,9 @@ describe('AutomationEditor — new', () => {
     expect(screen.getByRole('button', { name: 'Hide templates' })).not.toBeNull()
     expect(saveButton().textContent).toContain('Save paused')
     expect((saveButton() as HTMLButtonElement).disabled).toBe(true)
-    expect(document.querySelector('[data-slot="editor-cron"]')?.textContent).toBe('0 4 * * *')
-    expect(screen.getByText('Europe/Warsaw')).not.toBeNull()
-    expect(document.querySelectorAll('[data-slot="next-run"]')).toHaveLength(5)
+    expect(screen.getByRole('button', { name: /Cron & time zone/ }).textContent).toContain('0 9 * * * · this machine')
+    expect(screen.getByText('Europe/Warsaw · this machine')).not.toBeNull()
+    expect(document.querySelectorAll('[data-slot="schedule-run"]')).toHaveLength(5)
 
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Nightly bump' } })
     expect((saveButton() as HTMLButtonElement).disabled).toBe(true)
@@ -163,13 +231,46 @@ describe('AutomationEditor — new', () => {
     expect(saveButton().textContent).toContain('Save and enable')
   })
 
+  it('reads the form back as a sentence, ticks the rail as it fills in, and inserts a placeholder at the caret', () => {
+    stubFetch()
+    renderEditor()
+    const summary = () => document.querySelector('[data-slot="editor-summary"]')?.textContent
+    const rail = () => [...document.querySelectorAll('[data-slot="step-rail"] li')].map((step) => step.getAttribute('data-state'))
+    expect(summary()).toBe('Every day at 09:00: a quick task on the default agent, autonomous.')
+    expect(rail()).toEqual(['done', 'current', 'next'])
+    fireEvent.change(screen.getByLabelText('Prompt'), { target: { value: 'Summarize' } })
+    expect(rail()).toEqual(['done', 'done', 'current'])
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Daily digest' } })
+    expect(rail()).toEqual(['done', 'done', 'done'])
+    fireEvent.click(screen.getByRole('button', { name: '{{date}}' }))
+    expect((screen.getByLabelText('Prompt') as HTMLTextAreaElement).value).toBe('Summarize {{date}}')
+    fireEvent.click(screen.getByRole('button', { name: 'When GitHub changes' }))
+    expect(screen.getByRole('button', { name: '{{github.url}}' })).not.toBeNull()
+    expect(summary()).toBe('On issue.opened · every 5 min: a quick task on the default agent, autonomous.')
+  })
+
+  it('opens on the trigger the explainer tile named, with the palette closed (spec 2026-10-26 § Automations)', () => {
+    stubFetch()
+    renderEditor({ initialKind: 'tracker' })
+    expect(document.querySelector('[data-slot="template-palette"]')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Start from a template' })).not.toBeNull()
+    expect(document.querySelector('[data-slot="editor-kind"] [data-value="tracker"]')?.getAttribute('aria-pressed')).toBe('true')
+  })
+
+  it('a GitHub tile with the forge unavailable falls back to a schedule', () => {
+    stubFetch()
+    renderEditor({ initialKind: 'github', data: { ...DATA, available: false, reason: 'gh not installed' } })
+    expect(document.querySelector('[data-slot="editor-kind"] [data-value="schedule"]')?.getAttribute('aria-pressed')).toBe('true')
+    expect((document.querySelector('[data-slot="editor-kind"] [data-value="github"]') as HTMLButtonElement).disabled).toBe(true)
+  })
+
   it('posts a schedule body with enable per the switch and reports back', async () => {
     const sent = stubFetch()
     const { onSaved } = renderEditor()
     fillRequired()
-    fireEvent.click(screen.getByRole('button', { name: 'Weekly' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Fri' }))
-    fireEvent.change(screen.getByLabelText('Hour'), { target: { value: '16' } })
+    fireEvent.click(screen.getByRole('button', { name: 'weekdays' }))
+    for (const day of ['Monday', 'Tuesday', 'Wednesday', 'Thursday']) fireEvent.click(screen.getByRole('button', { name: day }))
+    fireEvent.change(screen.getByLabelText('Time 1'), { target: { value: '16:00' } })
     fireEvent.click(screen.getByRole('switch', { name: 'Enabled' }))
     fireEvent.click(saveButton())
     await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1))
@@ -209,7 +310,9 @@ describe('AutomationEditor — new', () => {
     const sent = stubFetch()
     const { onSaved } = renderEditor()
     fireEvent.click(screen.getByRole('button', { name: 'When GitHub changes' }))
-    expect(screen.getByText('How it polls')).not.toBeNull()
+    // The poll explains itself in a sentence where the interval is; no side card (spec 2026-10-26 § Automations editor).
+    expect(document.querySelector('[data-slot="editor-github-how"]')).not.toBeNull()
+    expect(document.querySelector('[data-slot="next-runs-preview"]')).toBeNull()
     expect(screen.getByText(/from a current-time baseline/)).not.toBeNull()
     fillRequired('Triage', 'Read {{github.url}}')
     fireEvent.click(screen.getByRole('button', { name: 'issue.labeled' }))
@@ -293,8 +396,8 @@ describe('AutomationEditor — new', () => {
     expect(screen.getByRole('button', { name: 'Start from a template' })).not.toBeNull()
     expect((screen.getByLabelText('Name') as HTMLInputElement).value).toBe('Flaky test hunt')
     expect((screen.getByLabelText('Prompt') as HTMLInputElement).value).toBe('Run the suite 5×, quarantine intermittent tests, open an issue per test.')
-    expect(screen.getByRole('button', { name: 'Tue' }).getAttribute('aria-pressed')).toBe('true')
-    expect(document.querySelector('[data-slot="editor-cron"]')?.textContent).toBe('0 2 * * 2')
+    expect(screen.getByRole('button', { name: 'Tuesday' }).getAttribute('aria-pressed')).toBe('true')
+    expect(screen.getByRole('button', { name: /Cron & time zone/ }).textContent).toContain('0 2 * * 2')
     expect(screen.getByRole('switch', { name: 'Dispatch' }).getAttribute('aria-checked')).toBe('true')
     expect(document.querySelector('[data-slot="editor-dispatch-hint"]')?.textContent).toBe('≤ 9 agents')
     // Built-in templates name no workflow, so the cockpit default (no skill = quick-task) stays.
@@ -339,7 +442,7 @@ describe('AutomationEditor — new', () => {
     expect(alert.textContent).toContain('schedule: hour must be at most 23')
     // Rendered inside the When section, right after the schedule fields.
     const section = alert.closest('[data-slot="editor-section"]')
-    expect(section?.contains(document.querySelector('[data-slot="editor-schedule"]'))).toBe(true)
+    expect(section?.contains(document.querySelector('[data-slot="schedule-editor"]'))).toBe(true)
   })
 
   it('copies the CLI line and cancels back to the list', async () => {
@@ -350,7 +453,7 @@ describe('AutomationEditor — new', () => {
     fillRequired()
     fireEvent.click(screen.getByRole('button', { name: 'Copy' }))
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(
-      'cez automation add --name "Nightly bump" --cron "0 4 * * *" --workflow "quick-task" --autonomous --prompt "Bump the deps."',
+      'cez automation add --name "Nightly bump" --cron "0 9 * * *" --workflow "quick-task" --autonomous --prompt "Bump the deps."',
     ))
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
     expect(onBack).toHaveBeenCalledTimes(1)
@@ -360,12 +463,33 @@ describe('AutomationEditor — new', () => {
 // ---- edit -----------------------------------------------------------------------------------
 
 describe('AutomationEditor — edit', () => {
+  it('shows several launched tasks inline without requiring lastRun enrichment (#1623)', async () => {
+    stubFetch({
+      'GET /api/v1/automation-log?automationId=a1': () => jsonResponse({
+        records: [
+          { seq: 2, ts: '2026-10-30T10:00:00Z', automationId: 'a1', revision: 4, result: 'manual', runId: 'recent-2' },
+          { seq: 1, ts: '2026-10-29T10:00:00Z', automationId: 'a1', revision: 4, result: 'launched', runId: 'recent-1' },
+        ],
+        runs: {
+          'recent-2': { title: 'Latest automation task', status: 'running', children: [] },
+          'recent-1': { title: 'Previous automation task', status: 'done', children: [] },
+        },
+      }),
+    })
+    const { lastRun: _lastRun, ...automation } = EXISTING
+    renderEditor({ automation })
+    expect(screen.getByRole('heading', { name: 'Recent runs' })).not.toBeNull()
+    expect(await screen.findByRole('link', { name: 'Latest automation task' })).not.toBeNull()
+    expect(screen.getByRole('link', { name: 'Previous automation task' }).getAttribute('href')).toBe('/tasks/recent-1')
+    expect(screen.getByRole('button', { name: 'View log' })).not.toBeNull()
+  })
+
   it('reads the definition, shows the state pill and the last run, and PUTs with expectedRevision', async () => {
     const sent = stubFetch()
     const runNow = vi.fn(async () => undefined)
     const { onSaved, onLog } = renderEditor({
       automation: EXISTING,
-      actions: { preview: vi.fn(), runNow, toggleEnabled: vi.fn(), duplicate: vi.fn(), remove: vi.fn(), copyCli: vi.fn(), busy: false },
+      actions: { preview: vi.fn(), runNow, toggleEnabled: vi.fn(), loadWork: vi.fn(), cancelQueued: vi.fn(), duplicate: vi.fn(), remove: vi.fn(), copyCli: vi.fn(), busy: false },
     })
     expect(screen.getByRole('heading', { name: 'Edit automation' })).not.toBeNull()
     expect(screen.getByText('enabled').getAttribute('data-slot')).toBe('pill')

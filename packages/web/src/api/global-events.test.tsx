@@ -9,7 +9,12 @@ import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { createUsageStore, type UsageStore } from './events'
-import { GlobalEventsProvider, RECONCILE_TIMEOUT_MS, useGlobalEvents, useRunUsage, useUsage } from './global-events'
+import { managerKeys } from './managers'
+import { goalQueryKeys, useGoalMessages } from './goals'
+import { resetManagerStreams } from './manager-streams'
+import { assistantMessage, managerFixture, userMessage } from '@/routes/manager/manager-fixtures'
+import { connectionStatus } from './connection-status'
+import { GlobalEventsProvider, POLL_WHILE_DOWN_MS, PROBE_DELAY_MS, PROBE_WHILE_DOWN_MS, RECONCILE_TIMEOUT_MS, RETURN_SILENCE_MS, useGlobalEvents, useRunUsage, useUsage } from './global-events'
 import { setApiScope, WORKSPACE_RUN_EVENT_OMITTED_KEYS } from '@open-mercato/cezar-api-client'
 import { createQueryClient } from './query-client'
 import { queryKeys, useProviderStatus, useRuns, useTodos, workspaceQueryKeys } from './queries'
@@ -199,7 +204,7 @@ describe('useGlobalEvents — connection', () => {
   it('opens exactly one stream, at /api/v1/workspace/events', () => {
     mount()
     expect(FakeEventSource.instances).toHaveLength(1)
-    expect(FakeEventSource.last.url).toBe('/api/v1/workspace/events')
+    expect(FakeEventSource.last.url).toBe('/api/v1/workspace/events?slim=1')
     expect(FakeEventSource.last.init).toEqual({ withCredentials: true })
   })
 
@@ -224,6 +229,102 @@ describe('useGlobalEvents — connection', () => {
   })
 })
 
+describe('useGlobalEvents — reconnect without waiting (relay incident 2026-11-15)', () => {
+  afterEach(() => connectionStatus.opened())
+
+  it('counts each failed attempt and clears the count once the stream opens', () => {
+    vi.useFakeTimers()
+    const { source } = mount()
+    source.open()
+    source.drop()
+    source.drop()
+    expect(connectionStatus.attempt()).toBe(2)
+    expect(dashboardLive.isConnected()).toBe(false)
+    source.open()
+    expect(connectionStatus.attempt()).toBe(0)
+    expect(dashboardLive.isConnected()).toBe(true)
+  })
+
+  it('a stalled stream reopens within a minute and counts as an attempt', () => {
+    vi.useFakeTimers()
+    const { source } = mount()
+    source.open()
+    act(() => vi.advanceTimersByTime(50_000))
+    expect(FakeEventSource.instances).toHaveLength(2)
+    expect(source.closeCount).toBe(1)
+    expect(connectionStatus.attempt()).toBe(1)
+    FakeEventSource.last.open()
+    expect(dashboardLive.isConnected()).toBe(true)
+  })
+
+  it('the network coming back reopens a dropped stream at once, not after the backoff', () => {
+    vi.useFakeTimers()
+    const { source } = mount()
+    source.open()
+    source.fail()
+    expect(FakeEventSource.instances).toHaveLength(1)
+    act(() => { window.dispatchEvent(new Event('online')) })
+    expect(FakeEventSource.instances).toHaveLength(2)
+    // The pending 3 s reopen was replaced, not doubled.
+    act(() => vi.advanceTimersByTime(5_000))
+    expect(FakeEventSource.instances).toHaveLength(2)
+  })
+
+  it('the network coming back leaves a live stream alone', () => {
+    const { source } = mount()
+    source.open()
+    act(() => { window.dispatchEvent(new Event('online')) })
+    expect(FakeEventSource.instances).toHaveLength(1)
+  })
+
+  it('a foreground return to a stream silent past a ping reopens it at once', () => {
+    // An iOS WebView resumed from the background: the socket died with the app frozen, and still
+    // reports OPEN. Before the fix the cockpit waited out the 40 s liveness threshold.
+    vi.useFakeTimers()
+    const { source } = mount()
+    source.open()
+    vi.setSystemTime(Date.now() + RETURN_SILENCE_MS + 1) // frozen: no timers ran
+    setVisibility('hidden')
+    setVisibility('visible')
+    expect(source.closeCount).toBe(1)
+    expect(FakeEventSource.instances).toHaveLength(2)
+  })
+
+  it('a foreground return to a stream that heard a ping recently keeps it', () => {
+    vi.useFakeTimers()
+    const { source } = mount()
+    source.open()
+    setVisibility('hidden')
+    act(() => vi.advanceTimersByTime(10_000))
+    source.emit('ping', '')
+    setVisibility('visible')
+    expect(FakeEventSource.instances).toHaveLength(1)
+  })
+
+  it('Retry now reopens the stream immediately and asks health again', async () => {
+    vi.useFakeTimers()
+    const { source } = mount()
+    source.open()
+    source.fail()
+    const invalidate = vi.spyOn(client, 'invalidateQueries')
+    act(() => connectionStatus.reconnectNow())
+    expect(FakeEventSource.instances).toHaveLength(2)
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: queryKeys.health })
+    // Recovered: the reopened stream is live and the cache reconciles on its open.
+    FakeEventSource.last.open()
+    expect(dashboardLive.isConnected()).toBe(true)
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: queryKeys.runs.all })
+  })
+
+  it('Retry now does nothing once the stream is unmounted', () => {
+    const { source, unmount } = mount()
+    source.open()
+    unmount()
+    act(() => connectionStatus.reconnectNow())
+    expect(FakeEventSource.instances).toHaveLength(1)
+  })
+})
+
 describe('useGlobalEvents — liveness watchdog', () => {
   /**
    * The half-open socket: TCP is dead, `readyState` still says CONNECTING/OPEN, and no `error`
@@ -240,7 +341,7 @@ describe('useGlobalEvents — liveness watchdog', () => {
     act(() => vi.advanceTimersByTime(55_000)) // past the ~40 s threshold with total silence
 
     expect(FakeEventSource.instances).toHaveLength(2)
-    expect(FakeEventSource.last.url).toBe('/api/v1/workspace/events')
+    expect(FakeEventSource.last.url).toBe('/api/v1/workspace/events?slim=1')
   })
 
   it('a keep-alive alone proves liveness — a quiet workspace is not a dead socket', () => {
@@ -279,6 +380,59 @@ describe('useGlobalEvents — liveness watchdog', () => {
   })
 })
 
+describe('useGlobalEvents — polling while the stream is down', () => {
+  it('reconciles on a timer while a visible stream stays down, and not while it is live', () => {
+    vi.useFakeTimers()
+    const { source } = mount()
+    source.open()
+    const invalidate = vi.spyOn(client, 'invalidateQueries')
+    for (let i = 0; i < 6; i++) {
+      act(() => vi.advanceTimersByTime(15_000))
+      source.emit('ping', '')
+    }
+    expect(invalidate).not.toHaveBeenCalled()
+
+    source.fail() // a proxy that drops SSE: plain HTTP may still work
+    act(() => vi.advanceTimersByTime(POLL_WHILE_DOWN_MS + 10_000))
+    expect(invalidate).toHaveBeenCalled()
+  })
+})
+
+describe('useGlobalEvents — probing plain HTTP when the stream drops', () => {
+  afterEach(() => connectionStatus.requestSettled(false))
+
+  it('asks once, so an answer from before the drop does not keep saying "paused"', async () => {
+    vi.useFakeTimers()
+    const { source } = mount()
+    source.open()
+    connectionStatus.requestSettled(true) // the last request, before the server went away
+    vi.mocked(fetch).mockRejectedValue(new TypeError('Failed to fetch'))
+    source.drop()
+    source.drop() // the browser's own retries do not multiply the probe
+    expect(fetch).not.toHaveBeenCalled()
+    act(() => vi.advanceTimersByTime(PROBE_DELAY_MS))
+    expect(fetch).toHaveBeenCalledTimes(1)
+    expect(String(vi.mocked(fetch).mock.calls[0]?.[0])).toContain('/health')
+    await act(async () => {})
+    expect(connectionStatus.answering()).toBe(false)
+
+    act(() => vi.advanceTimersByTime(PROBE_WHILE_DOWN_MS))
+    source.drop()
+    act(() => vi.advanceTimersByTime(PROBE_DELAY_MS))
+    expect(fetch).toHaveBeenCalledTimes(2)
+  })
+
+  it('sends no probe for a blip the stream recovers from at once', () => {
+    vi.useFakeTimers()
+    const { source } = mount()
+    source.open()
+    source.drop()
+    source.open()
+    act(() => vi.advanceTimersByTime(PROBE_DELAY_MS))
+    expect(fetch).not.toHaveBeenCalled()
+  })
+})
+
 describe('useGlobalEvents — hidden tab releases its stream (#1753)', () => {
   it('closes the stream after the grace and reconnects with a reconcile on return', () => {
     vi.useFakeTimers()
@@ -300,8 +454,13 @@ describe('useGlobalEvents — hidden tab releases its stream (#1753)', () => {
   it('keeps the stream when the tab returns inside the grace', () => {
     vi.useFakeTimers()
     const { source } = mount()
+    source.open()
     setVisibility('hidden')
-    act(() => vi.advanceTimersByTime(HIDDEN_STREAM_GRACE_MS - 1))
+    // A hidden tab still hears the server's 15 s pings.
+    for (let waited = 0; waited < HIDDEN_STREAM_GRACE_MS - 1; waited += 10_000) {
+      act(() => vi.advanceTimersByTime(Math.min(10_000, HIDDEN_STREAM_GRACE_MS - 1 - waited)))
+      source.emit('ping', '{}')
+    }
     setVisibility('visible')
     act(() => vi.advanceTimersByTime(5_000))
 
@@ -436,7 +595,7 @@ describe('useGlobalEvents — back/forward cache', () => {
     firePageShow(true)
 
     expect(FakeEventSource.instances).toHaveLength(2)
-    expect(FakeEventSource.last.url).toBe('/api/v1/workspace/events')
+    expect(FakeEventSource.last.url).toBe('/api/v1/workspace/events?slim=1')
   })
 
   it('does nothing on the pageshow of a normal load', () => {
@@ -833,6 +992,9 @@ describe('useGlobalEvents — run events', () => {
       (call) => (call[0] as { queryKey: unknown[] }).queryKey?.[1] === 'runs-index',
     )
     expect(indexRefreshes).toHaveLength(1)
+    // All tasks refreshes once too: its pages, which carry the tab counts.
+    const allTasks = invalidate.mock.calls.filter((call) => (call[0] as { queryKey: unknown[] }).queryKey?.[1] === 'all-tasks')
+    expect(allTasks.map((call) => call[0])).toEqual([{ queryKey: [...workspaceQueryKeys.allTasks, 'pages'] }])
   })
 
   it('invalidates dashboard summaries across scopes but never on usage frames', async () => {
@@ -846,6 +1008,16 @@ describe('useGlobalEvents — run events', () => {
     const options = invalidate.mock.calls.find(([options]) => options?.queryKey?.[1] === 'dashboard')![0]!
     expect(options.predicate!({ queryKey: ['workspace', 'dashboard', 'feed', 'github'] } as never)).toBe(false)
     expect(options.predicate!({ queryKey: ['workspace', 'dashboard', 'automations'] } as never)).toBe(false)
+  })
+
+  it('re-reads the code host, its lists and health when a project was updated, maybe in another tab', () => {
+    const keys = { code: ['p1', 'code-host'], list: ['p1', 'github', 'pages', 50], runs: ['p1', 'runs'] }
+    for (const key of [...Object.values(keys), queryKeys.health]) client.setQueryData(key, {})
+    const { source } = mount()
+    const stale = (key: readonly unknown[]) => client.getQueryState(key)?.isInvalidated
+    source.emit('project-updated', JSON.stringify({ id: 'p1' }))
+    expect([stale(keys.code), stale(keys.list), stale(queryKeys.health)]).toEqual([true, true, true])
+    expect(stale(keys.runs)).toBe(false)
   })
 
   it('disables retained task links only for a removed project and restores a re-added project', () => {
@@ -909,6 +1081,35 @@ describe('useGlobalEvents — run events', () => {
     expect(client.getQueryData(queryKeys.runs.detail('r1'))).toBeUndefined()
     expect(client.getQueryData(queryKeys.runs.diff('r1'))).toBeUndefined()
     expect(client.getQueryData(queryKeys.runs.detail('r2'))).toBeUndefined()
+  })
+})
+
+describe('useGlobalEvents — routine runs follow their task', () => {
+  const routineKey = goalQueryKeys.routines('m1', 'g1')
+  const seedRoutines = (outcome: 'queued' | 'running') => client.setQueryData(routineKey, {
+    routines: [{ id: 'automation:boot:a1', runs: [{ id: 'run:r1', at: '2026-12-10T09:00:00.000Z', outcome, summary: 'Sample task', destination: { kind: 'task', label: 'Task · Sample task', projectId: BOOT, runId: 'r1' } }] }],
+  })
+  const routinesStale = () => client.getQueryState(routineKey)?.isInvalidated === true
+
+  it('a queued run’s list goes stale when its task starts', async () => {
+    vi.useFakeTimers()
+    seedRoutines('queued')
+    const { source } = mount()
+    source.emit('run', slimRun(runRecord('r1', { status: 'running' })))
+    await act(async () => { await vi.advanceTimersByTimeAsync(400) })
+    expect(routinesStale()).toBe(true)
+  })
+
+  it('a running run’s list goes stale when its task is deleted, not on an unchanged state', async () => {
+    vi.useFakeTimers()
+    seedRoutines('running')
+    const { source } = mount()
+    source.emit('run', slimRun(runRecord('r1', { status: 'running' })))
+    await act(async () => { await vi.advanceTimersByTimeAsync(400) })
+    expect(routinesStale()).toBe(false)
+    source.emit('run-deleted', JSON.stringify({ id: 'r1', project: BOOT }))
+    await act(async () => { await vi.advanceTimersByTimeAsync(400) })
+    expect(routinesStale()).toBe(true)
   })
 })
 
@@ -1308,6 +1509,79 @@ describe('useGlobalEvents — project scoping (multi-project spec, step 3.1)', (
   })
 })
 
+describe('a goal thread whose turn ended', () => {
+  const thinking = assistantMessage(2, { text: '', streaming: true })
+  const reply = assistantMessage(2, { text: 'All set.', streaming: false })
+  let served: unknown[]
+  let reads: number
+
+  beforeEach(() => {
+    resetManagerStreams()
+    served = [userMessage(1), thinking]
+    reads = 0
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      if (!String(input instanceof Request ? input.url : input).includes('/goals/g1/messages')) return new Promise<Response>(() => {})
+      reads += 1
+      return json({ messages: served, hasMore: false })
+    }))
+  })
+  afterEach(() => { vi.useRealTimers() })
+
+  async function openThread() {
+    const view = renderHook(() => {
+      useGlobalEvents(usage)
+      return useGoalMessages('w1', 'g1').data?.messages.at(-1)
+    }, { wrapper })
+    const source = FakeEventSource.last
+    act(() => source.open())
+    await waitFor(() => expect(view.result.current).toMatchObject({ streaming: true }))
+    return { view, source }
+  }
+
+  it('settles from the end-of-turn event, without a read', async () => {
+    const { view, source } = await openThread()
+    act(() => source.emit('manager-message', JSON.stringify({ managerId: 'w1', goalId: 'g1', message: reply })))
+    await waitFor(() => expect(view.result.current).toMatchObject({ text: 'All set.', streaming: false }))
+    expect(reads).toBe(1)
+  })
+
+  it('settles after a reconnect when the event was missed', async () => {
+    const { view, source } = await openThread()
+    served = [userMessage(1), reply]
+    act(() => { source.drop(); source.open() })
+    await waitFor(() => expect(view.result.current).toMatchObject({ text: 'All set.', streaming: false }))
+  })
+
+  it('settles when a hidden tab becomes visible again', async () => {
+    const { view } = await openThread()
+    setVisibility('hidden')
+    served = [userMessage(1), reply]
+    setVisibility('visible')
+    await waitFor(() => expect(view.result.current).toMatchObject({ text: 'All set.', streaming: false }))
+  })
+
+  it('settles when its turn ends while the workspace works on another goal', async () => {
+    const { view, source } = await openThread()
+    client.setQueryData(managerKeys.list, { managers: [managerFixture({ id: 'w1', status: 'working', workingGoalIds: ['g1', 'g2'] })] })
+    client.setQueryData(goalQueryKeys.messages('w1', 'g2'), { messages: [], hasMore: false })
+    served = [userMessage(1), reply]
+    act(() => source.emit('manager-change', JSON.stringify({ id: 'w1', manager: managerFixture({ id: 'w1', status: 'working', workingGoalIds: ['g2'] }) })))
+    await waitFor(() => expect(view.result.current).toMatchObject({ streaming: false }))
+    expect(client.getQueryState(goalQueryKeys.messages('w1', 'g2'))?.isInvalidated).toBe(false)
+  })
+
+  it('refocusing a window replaces a silent stream and leaves a live one alone', () => {
+    vi.useFakeTimers()
+    const { source } = mount()
+    source.open()
+    act(() => { window.dispatchEvent(new Event('focus')) })
+    expect(FakeEventSource.instances).toHaveLength(1)
+    vi.setSystemTime(Date.now() + RETURN_SILENCE_MS + 1)
+    act(() => { window.dispatchEvent(new Event('focus')) })
+    expect(FakeEventSource.instances).toHaveLength(2)
+  })
+})
+
 describe('useGlobalEvents — reconcile doctrine', () => {
   /** The keys a reconcile must reach. */
   function invalidatedKeys(spy: { mock: { calls: unknown[][] } }): unknown[] {
@@ -1323,26 +1597,30 @@ describe('useGlobalEvents — reconcile doctrine', () => {
     expect(invalidate).not.toHaveBeenCalled()
   })
 
-  it('refetches the authoritative endpoints on reconnect', () => {
+  it('refetches the authoritative endpoints on reconnect', async () => {
+    client.setQueryData(managerKeys.approvals('global'), [])
     const { source } = mount()
     source.open()
     const invalidate = vi.spyOn(client, 'invalidateQueries')
 
     // The socket dropped; EventSource retried it on its own and got back in. Whatever happened in
     // between never reached this client, so the cache is now a guess.
-    source.drop()
-    source.open()
+    await act(async () => { source.drop(); source.open() })
 
     expect(invalidatedKeys(invalidate)).toEqual(expect.arrayContaining([
       queryKeys.runs.all, // covers the list and every detail under it
       // The cross-project index behind the global Tasks page. Nothing else here covers it: the
       // scoped caches hold one project, and this spans the workspace.
       workspaceQueryKeys.runsIndex,
+      // All tasks' pages and counts: their own prefix, off the ⌘K index.
+      workspaceQueryKeys.allTasks,
       queryKeys.todos,
       queryKeys.health, // the repo/branch chip — health is not on the stream (#369)
       queryKeys.worktrees, // the Resources panel's list/total (#483)
       workspaceQueryKeys.providerStatus,
       workspaceQueryKeys.skillsUpdateAll, // its poll stops once a check settles
+      managerKeys.list,
+      managerKeys.approvals('global'), // pending cards decided while this cockpit was disconnected
       ['run-history', 'default'],
       ['run-history-context', 'default'],
     ]))
@@ -1362,6 +1640,22 @@ describe('useGlobalEvents — reconcile doctrine', () => {
     await waitFor(() => {
       expect(client.getQueryState(projectAListKey)?.isInvalidated).toBe(true)
       expect(client.getQueryState(projectAHistoryKey)?.isInvalidated).toBe(true)
+    })
+  })
+
+  it('re-reads every routines read model on reconnect: a scheduled fire missed while away', async () => {
+    const workspace = goalQueryKeys.routines('ws-a')
+    const goal = goalQueryKeys.routines('ws-b', 'goal-1')
+    client.setQueryData(workspace, { routines: [] })
+    client.setQueryData(goal, { routines: [] })
+    const { source } = mount()
+    source.open()
+    source.drop()
+    source.open()
+
+    await waitFor(() => {
+      expect(client.getQueryState(workspace)?.isInvalidated).toBe(true)
+      expect(client.getQueryState(goal)?.isInvalidated).toBe(true)
     })
   })
 
@@ -1697,5 +1991,79 @@ describe('worktree lifecycle SSE invalidations', () => {
     unmount()
     await act(async () => { await vi.advanceTimersByTimeAsync(1100) })
     expect(client.getQueryState(key)?.isInvalidated).toBe(false)
+  })
+})
+
+describe('useGlobalEvents — artifacts', () => {
+  const artifact = (name: string, updatedAt = '2026-10-22T10:00:00.000Z') => ({
+    name,
+    kind: 'html' as const,
+    title: name,
+    size: 10,
+    updatedAt,
+  })
+  const frame = (runId: string, names: string[], project: string | undefined = BOOT) =>
+    JSON.stringify({ type: 'artifacts', runId, artifacts: names.map((name) => artifact(name)), truncated: false, project })
+
+  it('replaces the cached listing for that run — never merges', () => {
+    client.setQueryData(queryKeys.runs.artifacts('r1'), { artifacts: [artifact('old.html')], truncated: true })
+    const { source } = mount()
+
+    source.emit('artifacts', frame('r1', ['demo.html', 'notes.md']))
+
+    expect(client.getQueryData(queryKeys.runs.artifacts('r1'))).toEqual({
+      artifacts: [artifact('demo.html'), artifact('notes.md')],
+      truncated: false,
+    })
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('keeps the kept versions, and patches an impact control showing that run', () => {
+    client.setQueryData(queryKeys.runs.artifacts('r1'), { artifacts: [], truncated: false })
+    const subject = {
+      run: { id: 'r1', status: 'running', title: 't', createdAt: '2026-10-22T10:00:00.000Z' },
+      subject: { kind: 'pr', number: 12, headSha: 'abc' },
+      artifacts: [],
+      truncated: false,
+      stale: false,
+    }
+    const other = { ...subject, run: { ...subject.run, id: 'r2' } }
+    client.setQueryData(queryKeys.runs.impactSubject('pr:12'), subject)
+    client.setQueryData(queryKeys.runs.impactSubject('pr:13'), other)
+    const { source } = mount()
+    const versions = [{ version: 1, updatedAt: '2026-10-22T10:00:00.000Z', files: ['impact.html'] }]
+    source.emit(
+      'artifacts',
+      JSON.stringify({ type: 'artifacts', runId: 'r1', artifacts: [artifact('impact.html')], truncated: false, versions, project: BOOT }),
+    )
+
+    expect(client.getQueryData(queryKeys.runs.artifacts('r1'))).toEqual({ artifacts: [artifact('impact.html')], truncated: false, versions })
+    expect(client.getQueryData(queryKeys.runs.impactSubject('pr:12'))).toEqual({ ...subject, artifacts: [artifact('impact.html')], versions })
+    expect(client.getQueryData(queryKeys.runs.impactSubject('pr:13'))).toEqual(other)
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('creates no cache for a run nobody opened, and ignores another project', () => {
+    client.setQueryData(queryKeys.runs.artifacts('r1'), { artifacts: [], truncated: false })
+    const { source } = mount()
+
+    source.emit('artifacts', frame('r2', ['demo.html']))
+    source.emit('artifacts', frame('r1', ['demo.html'], 'some-other-project'))
+    source.emit('artifacts', '{not json')
+
+    expect(client.getQueryData(queryKeys.runs.artifacts('r2'))).toBeUndefined()
+    expect(client.getQueryData(queryKeys.runs.artifacts('r1'))).toEqual({ artifacts: [], truncated: false })
+  })
+
+  it('marks the project Assets page stale for its own project only (Phase 3)', () => {
+    client.setQueryData(queryKeys.runs.projectAssets, { assets: [], truncated: false })
+    const { source } = mount()
+    const state = () => client.getQueryState(queryKeys.runs.projectAssets)
+
+    source.emit('artifacts', frame('r1', ['demo.html'], 'some-other-project'))
+    expect(state()?.isInvalidated).toBe(false)
+
+    source.emit('artifacts', frame('r1', ['demo.html']))
+    expect(state()?.isInvalidated).toBe(true)
   })
 })

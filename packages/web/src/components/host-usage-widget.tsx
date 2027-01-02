@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 
-import { useHostHistory, useHostLastFrameAt, useHostTransport, useHostUsage } from '@/api/host-usage'
+import { useHostHistory, useHostLastFrameAt, useHostTransport, useHostUsage, useHostUsageSubscription } from '@/api/host-usage'
 import { Link } from '@/lib/project-router'
 import { effectiveHostView, formatCpuCores, formatMemPair } from '@/lib/host-effective'
 import { useIsDesktop } from '@/lib/use-desktop'
@@ -66,6 +66,22 @@ export function HostUsageWidget() {
   return <HostUsageWidgetRow />
 }
 
+/**
+ * The same row for the new view's phone More tab (F8). Below `md` the root writer is off, so this
+ * mount is the `<md` demand, like the Machine card: it drives the card's view-scoped writer while
+ * it is on screen. Local only, as the sidebar glance.
+ */
+export function PhoneHostUsageWidget() {
+  const transport = useHostTransport()
+  if (transport !== 'local') return null
+  return <PhoneHostUsageWidgetRow />
+}
+
+function PhoneHostUsageWidgetRow() {
+  useHostUsageSubscription({ enabled: !useIsDesktop() })
+  return <HostUsageWidgetRow />
+}
+
 function HostUsageWidgetRow() {
   const sample = useHostUsage()
   const history = useHostHistory()
@@ -117,7 +133,7 @@ function HostUsageWidgetRow() {
       data-state={stale ? 'stale' : 'live'}
       // How many frames the store holds - the e2e proof that the root writer keeps feeding it.
       data-frames={history.length}
-      aria-label={`Machine usage: ${summary}. Open Settings, Resources.`}
+      aria-label={`Machine usage: ${summary}. Open Settings, Behaviour.`}
       title={summary}
       className={cn(
         // Six columns on ONE 14px line: label · bar · value, twice. The two `minmax(0,1fr)`
@@ -125,7 +141,7 @@ function HostUsageWidgetRow() {
         // to each other however wide `sampling…` renders. `leading-[14px]` is load-bearing: the
         // default `normal` line box for 11px text is ~13px, and pinning it keeps the row's height
         // a property of this file rather than of the font the browser happened to pick.
-        'grid grid-cols-[auto_minmax(0,1fr)_auto_auto_minmax(0,1fr)_auto] items-center gap-x-1.5 rounded-md border border-border px-2 py-1 text-[11px] leading-[14px] text-soft-foreground transition-colors hover:bg-muted hover:text-foreground',
+        'grid grid-cols-[auto_minmax(0,1fr)_auto_auto_minmax(0,1fr)_auto] items-center gap-x-1.5 rounded-md border border-border px-2 py-1 text-meta leading-[14px] text-soft-foreground transition-colors hover:bg-muted hover:text-foreground',
         stale ? 'opacity-70' : null,
       )}
     >

@@ -1,11 +1,11 @@
 import { QueryClientProvider } from '@tanstack/react-query'
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter, useNavigate } from 'react-router'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { queryKeys, workspaceQueryKeys } from '@/api/queries'
+import { queryKeys, useSkills, workspaceQueryKeys } from '@/api/queries'
 import { createQueryClient } from '@/api/query-client'
-import type { Skill, SkillsUpdateState, WorkflowsResponse } from '@open-mercato/cezar-api-client'
+import type { ImportableSkill, Skill, SkillRepo, SkillsUpdateState, WorkflowsResponse } from '@open-mercato/cezar-api-client'
 import { Toaster, resetToasts } from '@/components/ui/toaster'
 import { AppRoutes } from '@/routes'
 import { ThemeProvider } from '@/components/theme-provider'
@@ -45,11 +45,15 @@ const openMercatoSkill = (name: string): Skill =>
     team: { repo: 'open-mercato/skills', ref: 'main', path: `${name}/SKILL.md`, dir: true },
   })
 
+const addedSkill = (name: string): Skill =>
+  skill({ name, source: 'team', team: { repo: 'acme/skills', ref: 'main', path: `skills/${name}/SKILL.md`, dir: true } })
+
 const WORKFLOWS: WorkflowsResponse = {
   workflows: [
     {
       name: 'fix-and-verify',
       source: 'file',
+      capabilities: { push: true, openPr: true, postToGithub: true },
       steps: [{ id: 'fix', name: 'Fix', skill: 'om-fix' }],
     },
   ],
@@ -76,13 +80,17 @@ function serve({
   importableFailure = false,
   uiState = {},
   skillsUpdate = CURRENT_SKILLS_UPDATE,
+  repos = [],
+  refreshedRepo,
 }: {
   skills?: Skill[]
   refreshed?: Skill[]
-  importable?: Skill[]
+  importable?: ImportableSkill[]
   importableFailure?: boolean
   uiState?: Record<string, unknown>
   skillsUpdate?: SkillsUpdateState
+  repos?: SkillRepo[]
+  refreshedRepo?: SkillRepo
 } = {}) {
   requests = []
   // Skill activation lives in the active project's ui-state.
@@ -104,13 +112,21 @@ function serve({
         const selected = Array.isArray(projectState.importedSkills)
           ? new Set(projectState.importedSkills as string[])
           : new Set(importable.map((item) => item.name))
+        for (const item of importable) if (item.added) selected.add(item.name)
         return json(
           skills.filter(
+            (item) => !(projectState.disabledSkills as string[] | undefined)?.includes(item.name),
+          ).filter(
             (item) => item.source !== 'team' || !importable.some((candidate) => candidate.name === item.name) || selected.has(item.name),
           ),
         )
       }
       if (path === '/api/v1/skills/refresh' && method === 'POST') return json(refreshed)
+      if (path === '/api/v1/skills/repos?wait=1') return json(repos)
+      if (path === '/api/v1/skills/repos/refresh' && refreshedRepo) {
+        repos = repos.map((entry) => (entry.repo === refreshedRepo.repo ? refreshedRepo : entry))
+        return json(refreshedRepo)
+      }
       // Both the fast read and the ?wait=1 convergence read hit this endpoint.
       if (path.startsWith('/api/v1/skills/importable')) {
         return importableFailure ? new Response('skills catalog unavailable', { status: 503 }) : json(importable)
@@ -187,6 +203,14 @@ const rowNames = () =>
 
 const detail = () => document.querySelector('[data-slot="skills-detail"] [data-slot="skill-detail"]')
 
+// Radix Select in jsdom (the repository filter) needs these to open.
+beforeEach(() => {
+  Element.prototype.scrollIntoView = vi.fn()
+  Element.prototype.hasPointerCapture = vi.fn(() => false)
+  Element.prototype.releasePointerCapture = vi.fn()
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+})
+
 afterEach(() => {
   act(() => resetToasts())
   cleanup()
@@ -224,7 +248,7 @@ describe('the catalog list and skill preview', () => {
     await waitFor(() => expect(rowNames()).toContain('team-review'))
 
     const alert = await screen.findByRole('alert', {}, { timeout: 3_000 })
-    expect(alert.textContent).toContain('Could not load the Open Mercato skills catalog.')
+    expect(alert.textContent).toContain('Could not load the skills catalog.')
     expect(rowNames()).toContain('team-review')
     const row = document.querySelector('[data-slot="skill-row"][data-skill="team-review"]')!
     const toggle = row.parentElement?.querySelector<HTMLButtonElement>('[data-slot="skill-activation"]')
@@ -286,6 +310,69 @@ describe('the catalog list and skill preview', () => {
         .toMatchObject({ importedSkills: ['team-review'] }),
     )
     await waitFor(() => expect(detailToggle?.getAttribute('data-state')).toBe('checked'))
+  })
+
+  it('turns a skill from an added repository off and on again, apart from the default catalog choice', async () => {
+    const added = addedSkill('release-runbook')
+    const other = addedSkill('other-runbook')
+    const vendor = openMercatoSkill('team-review')
+    // The default catalog is curated down to nothing; added repositories start fully on.
+    serve({
+      skills: [...SKILLS, added, other],
+      importable: [vendor, { ...added, added: true }, { ...other, added: true }],
+      uiState: { importedSkills: [] },
+    })
+    renderAt('/skills?skill=om-fix')
+    const lastWrite = () => requests.filter((request) => request.method === 'PUT' && request.url.endsWith('/ui-state')).at(-1)?.body
+
+    const off = await screen.findByRole('switch', { name: 'Disable release-runbook' })
+    expect(off.hasAttribute('data-disabled')).toBe(false)
+    fireEvent.click(off)
+    await waitFor(() => expect(lastWrite()).toEqual({ disabledSkills: ['release-runbook'] }))
+    expect(screen.getByRole('switch', { name: 'Disable other-runbook' })).toBeTruthy()
+
+    fireEvent.click(await screen.findByRole('switch', { name: 'Enable release-runbook' }))
+    await waitFor(() => expect(lastWrite()).toEqual({ disabledSkills: [] }))
+    expect(await screen.findByRole('switch', { name: 'Disable release-runbook' })).toBeTruthy()
+    expect(screen.getByRole('switch', { name: 'Enable team-review' })).toBeTruthy()
+  })
+
+  it('keeps the switch of a turned-off skill whose name a built-in skill also has', async () => {
+    serve({
+      skills: [...SKILLS, skill({ name: 'change-impact', source: 'builtin' })],
+      importable: [{ ...addedSkill('change-impact'), added: true }],
+      uiState: { disabledSkills: ['change-impact'] },
+    })
+    renderAt('/skills?skill=om-fix')
+    expect((await screen.findByRole('switch', { name: 'Enable change-impact' })).hasAttribute('data-disabled')).toBe(false)
+  })
+
+  it('gives every row a switch, and every locked switch a reason', async () => {
+    const vendor = openMercatoSkill('team-review')
+    const added = addedSkill('from-added-repo')
+    const extended = addedSkill('extended')
+    serve({
+      skills: [
+        ...SKILLS,
+        skill({ name: 'from-agents', source: 'agents' }),
+        skill({ name: 'from-cezar', source: 'builtin' }),
+        added,
+        { ...extended, extension: { path: '.ai/skills/extended/SKILL.md' } },
+        vendor,
+      ],
+      importable: [vendor, { ...added, added: true }, { ...extended, added: true }],
+    })
+    renderAt('/skills?skill=om-fix')
+    await screen.findByRole('switch', { name: 'Disable from-added-repo' })
+
+    const rows = [...document.querySelectorAll('[data-slot="skill-row"]')]
+    expect(rows).toHaveLength(8)
+    for (const row of rows) {
+      const toggle = row.parentElement?.querySelector('[data-slot="skill-activation"]')
+      expect(toggle, row.getAttribute('data-skill') ?? '').toBeTruthy()
+      expect(Boolean(toggle?.getAttribute('aria-description'))).toBe(toggle?.hasAttribute('data-disabled'))
+    }
+    expect(screen.getByRole('switch', { name: 'Disable team-review' }).hasAttribute('data-disabled')).toBe(false)
   })
 
   it('keeps disabled skills in alphabetical order with enabled skills', async () => {
@@ -477,6 +564,22 @@ describe('the catalog list and skill preview', () => {
     expect(document.querySelector('[data-slot="bookmarklets-row"]')).toBeNull()
   })
 
+  it('shows full descriptions on demand, keyboard-reachable, and clamps them again (#895)', async () => {
+    serve()
+    renderAt('/skills')
+    await waitFor(() => expect(rowNames()).toHaveLength(3))
+    const description = () => document.querySelector('[data-slot="skill-description"]') as HTMLElement
+    const toggle = document.querySelector('[data-slot="skills-detailed"]') as HTMLButtonElement
+    expect(toggle.tagName).toBe('BUTTON')
+    expect(toggle.getAttribute('aria-pressed')).toBe('false')
+    expect(description().className).toContain('line-clamp-2')
+    fireEvent.click(toggle)
+    expect(toggle.getAttribute('aria-pressed')).toBe('true')
+    expect(description().className).not.toContain('line-clamp-2')
+    fireEvent.click(toggle)
+    expect(description().className).toContain('line-clamp-2')
+  })
+
   it('explains where skills come from when the catalog is empty', async () => {
     serve({ skills: [] })
     renderAt('/skills')
@@ -518,6 +621,26 @@ describe('refresh (#384: selection and scroll survive)', () => {
     expect(detail()?.querySelector('h2')?.textContent).toBe('om-review')
   })
 
+  it('a picker mounted after Refresh offers the refreshed catalog, not the cached snapshot (#1904)', async () => {
+    serve({ refreshed: [...SKILLS, skill({ name: 'team-new', source: 'team' })] })
+    const client = gateSeededClient()
+    // The converged snapshot a `/` picker loaded earlier this session.
+    client.setQueryData(queryKeys.skillsReady, SKILLS)
+    renderAt('/skills', client)
+    await waitFor(() => expect(rowNames()).toHaveLength(3))
+
+    fireEvent.click(document.querySelector('[data-slot="skills-refresh"]')!)
+    await waitFor(() => expect(rowNames()).toContain('team-new'))
+
+    renderHook(() => useSkills(), {
+      wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+    })
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    })
+    expect(client.getQueryData<Skill[]>(queryKeys.skills)?.map((s) => s.name)).toContain('team-new')
+  })
+
   it('a refresh that drops the selected skill returns to the list, never crashes', async () => {
     serve({ refreshed: SKILLS.filter((s) => s.name !== 'om-review') })
     renderAt('/skills?skill=om-review')
@@ -548,5 +671,78 @@ describe('the selected skill GitHub launcher', () => {
     await waitFor(() => expect(decodeURIComponent(link.getAttribute('href') ?? '')).toContain('auto=1&key=sekret'))
     fireEvent.click(document.querySelector('[data-slot="skill-bookmarklet-copy"]')!)
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(link.getAttribute('href')))
+  })
+})
+
+describe('the repository filter', () => {
+  it('is the cockpit select, named for the keyboard, and narrows the catalog to one repo', async () => {
+    const acme: Skill = skill({
+      name: 'acme-deploy',
+      source: 'team',
+      path: 'acme/skills/acme-deploy/SKILL.md',
+      team: { repo: 'acme/skills', ref: 'main', path: 'acme-deploy/SKILL.md', dir: true },
+    })
+    serve({ skills: [...SKILLS, openMercatoSkill('om-lint'), acme] })
+    renderAt('/skills')
+    await waitFor(() => expect(rowNames()).toContain('acme-deploy'))
+
+    // Native <select> is retired; the Radix trigger keeps the same accessible name.
+    expect(document.querySelector('select')).toBeNull()
+    const filter = screen.getByRole('combobox', { name: 'Filter by repository' })
+    expect(filter.textContent).toContain('All repositories')
+
+    fireEvent.keyDown(filter, { key: 'ArrowDown' })
+    fireEvent.click(await screen.findByRole('option', { name: 'acme/skills (1)' }))
+    await waitFor(() => expect(rowNames()).toEqual(['acme-deploy']))
+  })
+})
+
+describe('skill repositories', () => {
+  const REPO = 'acme/added'
+  const at: SkillRepo = {
+    repo: REPO,
+    ref: 'main',
+    added: true,
+    commit: 'a'.repeat(40),
+    committedAt: '2026-12-29T17:02:00+01:00',
+    refreshedAt: '2026-12-29T17:20:00.000Z',
+  }
+  const added: ImportableSkill = {
+    ...skill({ name: 'guided-plan', source: 'team', version: '1.4.0' }),
+    team: { repo: REPO, ref: 'main', path: 'skills/guided-plan/SKILL.md', dir: true, updatedAt: '2026-12-01T12:00:00Z' },
+    added: true,
+  }
+  const status = () => document.querySelector(`[data-slot="skill-repo-status"][data-repo="${REPO}"]`)
+  const short = (iso: string) => new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }).format(new Date(iso))
+
+  it('shows the commit, its date, the last refresh, and each skill’s version and last change', async () => {
+    serve({ skills: [added], importable: [added], repos: [at] })
+    renderAt('/skills')
+    await waitFor(() => expect(status()?.textContent).toContain('aaaaaaa'))
+    expect(status()?.textContent).toContain(`from ${short(at.committedAt!)}`)
+    expect(status()?.textContent).toContain(`Last refreshed ${short(at.refreshedAt!)}`)
+    expect(document.querySelector('[data-skill="guided-plan"] [data-slot="skill-version"]')?.textContent).toBe(
+      `Version 1.4.0 · changed ${short('2026-12-01T12:00:00Z')}`,
+    )
+  })
+
+  it('refreshes one repository', async () => {
+    serve({ skills: [added], importable: [added], repos: [at], refreshedRepo: { ...at, commit: 'b'.repeat(40) } })
+    renderAt('/skills')
+    await waitFor(() => expect(status()).not.toBeNull())
+    fireEvent.click(status()!.querySelector('[data-action="skill-repo-refresh"]')!)
+    await waitFor(() => expect(status()?.textContent).toContain('bbbbbbb'))
+    expect(requests.find((r) => r.method === 'POST')?.body).toEqual({ repo: REPO, ref: 'main' })
+    expect(status()?.querySelector('[data-slot="skill-repo-error"]')).toBeNull()
+  })
+
+  it('keeps the version in use and says why when a refresh fails, also for a repository without skills', async () => {
+    serve({ skills: [], repos: [at], refreshedRepo: { ...at, error: 'Branch "main" no longer exists in this repository.' } })
+    renderAt('/skills')
+    await waitFor(() => expect(status()).not.toBeNull())
+    fireEvent.click(status()!.querySelector('[data-action="skill-repo-refresh"]')!)
+    await waitFor(() => expect(status()?.querySelector('[data-slot="skill-repo-error"]')?.textContent).toContain('Branch "main" no longer exists'))
+    expect(status()?.textContent).toContain('aaaaaaa')
+    expect(rowNames()).toEqual([])
   })
 })

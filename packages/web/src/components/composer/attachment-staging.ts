@@ -1,8 +1,10 @@
+import { bounded } from '@/api/bounded'
 import { deleteStagedUpload, stageUpload } from '@/api/client'
 import { reportAttachmentStagingFailed, trackAttachmentsRestaged } from '@/lib/telemetry'
 import { ATTACHMENT_UPLOAD_MISSING, type AttachmentEntry } from '@open-mercato/cezar-api-client'
 
 import { toAttachmentInput, type PendingAttachment } from './composer-attachments'
+import { clearStagedPreviews, rememberStagedPreview } from './staged-previews'
 
 /**
  * Staged attachments (telemetry 7054e5f2): each attachment is uploaded once, when it is attached,
@@ -16,6 +18,15 @@ import { toAttachmentInput, type PendingAttachment } from './composer-attachment
 const staged = new Map<string, Promise<string | null>>()
 /** Uploads a size limit refused (#1735): sending the same bytes inline would meet the same wall. */
 const tooLarge = new Map<string, Error>()
+export { getStagedPreview } from './staged-previews'
+
+function rememberPreview(uploadId: string, attachment: PendingAttachment): void {
+  rememberStagedPreview(uploadId, {
+    name: attachment.originalName ?? attachment.name,
+    mediaType: attachment.mediaType,
+    ...(attachment.preview ? { previewUrl: attachment.preview } : {}),
+  })
+}
 
 function isPayloadTooLarge(error: unknown): error is Error {
   return error instanceof Error && (error as { status?: unknown }).status === 413
@@ -42,13 +53,25 @@ export function stageAttachment(attachment: PendingAttachment): Promise<string |
   return pending
 }
 
+/** How long a send waits for an upload. One stuck in a dropped tunnel never settles, and the
+ *  composer would sit on Sending… with it (relay incident 2026-11-15). */
+export const STAGING_TIMEOUT_MS = 90_000
+export const STAGING_INTERRUPTED =
+  "Couldn't reach cezar to upload your files, so this message was not sent. It's back in the box: send it again once you're reconnected."
+
 /** What goes on the wire: a reference once staged, the bytes inline when staging failed. */
 export async function toWireAttachment(attachment: PendingAttachment): Promise<AttachmentEntry> {
-  const uploadId = await stageAttachment(attachment)
+  const pending = stageAttachment(attachment)
+  const uploadId = await bounded(() => pending, STAGING_TIMEOUT_MS, STAGING_INTERRUPTED).catch((error: unknown) => {
+    // The hung upload is forgotten, so the next send starts a fresh one.
+    if (staged.get(attachment.data) === pending) staged.delete(attachment.data)
+    throw error
+  })
   // #1735: a 413 on the upload (a proxy's body limit) cannot be dodged by sending the bytes inline.
   const refused = tooLarge.get(attachment.data)
   if (uploadId === null && refused) throw refused
   if (uploadId === null) return toAttachmentInput(attachment)
+  rememberPreview(uploadId, attachment)
   return { uploadId, ...(attachment.originalName ? { name: attachment.originalName } : {}) }
 }
 
@@ -105,4 +128,5 @@ export async function sendWithStaged<T>(
 export function resetStaging(): void {
   staged.clear()
   tooLarge.clear()
+  clearStagedPreviews()
 }

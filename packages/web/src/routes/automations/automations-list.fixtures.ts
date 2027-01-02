@@ -137,7 +137,7 @@ export function response(overrides: Partial<AutomationsResponse> = {}): Automati
     available: true,
     scheduler: { state: 'scheduled' },
     timeZone: TIME_ZONE,
-    stats: { runs: 66, failed: 2, agentSeconds: 4 * 3600 + 12 * 60, costUsd: 13.4 },
+    stats: { runs: 66, failed: 2, agentSeconds: 4 * 3600 + 12 * 60, agentRunsAvoided: 0, scriptSeconds: 0, costUsd: 13.4 },
     automations: AUTOMATIONS,
     ...overrides,
   }
@@ -149,6 +149,8 @@ export function mockActions(overrides: Partial<AutomationActions> = {}): Automat
     preview: vi.fn(() => Promise.resolve()),
     runNow: vi.fn(() => Promise.resolve()),
     toggleEnabled: vi.fn(() => Promise.resolve()),
+    loadWork: vi.fn(() => Promise.resolve({ queued: [], active: [] })),
+    cancelQueued: vi.fn(() => Promise.resolve()),
     duplicate: vi.fn(() => Promise.resolve()),
     remove: vi.fn(() => Promise.resolve()),
     copyCli: vi.fn(() => Promise.resolve()),

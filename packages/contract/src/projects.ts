@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { forgeHostSchema, forgeKindSchema, forgeSettingSchema } from './forge.ts';
 import { trackerKindSchema } from './tracker.ts';
 
 /**
@@ -33,13 +34,14 @@ export const projectListEntrySchema = z.object({
   status: z.enum(['ok', 'missing', 'not-git']),
   /** Current branch when cheaply available (omitted e.g. on an unborn HEAD). */
   branch: z.string().optional(),
-  /** Which forge this project's remote belongs to (#698) — classified server-side from the
-   *  remote URL alone. Gates the project group's GitHub nav item; omitted = no forge remote. */
-  forge: z.literal('github').optional(),
+  /** Which forge this project is on (#698): the user's Code host setting, else classified
+   *  server-side from the remote URL alone. Gates and labels the project's forge nav item;
+   *  omitted = no code host. */
+  forge: forgeKindSchema.optional(),
   /**
    * The remote's web root, `https://github.com/owner/repo`. Rebuilt server-side from the parsed
    * remote rather than passed through, so a remote carrying credentials cannot leak into the
-   * cockpit. Omitted when the project has no forge remote.
+   * cockpit. Omitted when the project has no GitHub remote.
    *
    * It exists for the cross-project surfaces: a run often knows a PR or issue only by NUMBER, and
    * the global Tasks page has one row per project, so it cannot use any single repo's base the
@@ -52,7 +54,7 @@ export const projectListEntrySchema = z.object({
    *  workspace `resources.maxParallel`; a number pins this project. */
   maxParallel: z.number().optional(),
   /** Set ONLY on the synthetic entry for the folder this server was started in when that folder
-   *  is not in the registry — the ordinary state since boot registration became seed-once. The
+   *  is not in the registry — possible for guarded roots, registry failures and non-serve hosts. The
    *  server serves it like any project (it owns the boot context), so the cockpit must be able to
    *  reach it; but it is not persisted, so the rows that edit the registry (Remove, Max parallel)
    *  do not apply and Settings offers "Add project" instead. Never present on a registry entry. */
@@ -84,6 +86,12 @@ export const projectsResponseSchema = z.object({
   projectsDir: z.string(),
 });
 export type ProjectsResponse = z.infer<typeof projectsResponseSchema>;
+
+/** `POST /api/v1/projects` request. Shared with the CLI singleton handoff. */
+export const registerProjectInputSchema = z.object({
+  root: z.string().trim().min(1).max(4096),
+});
+export type RegisterProjectInput = z.infer<typeof registerProjectInputSchema>;
 
 /**
  * `POST /api/v1/projects` (multi-project spec, step 4.2) — what the folder-browser dialog gets
@@ -124,8 +132,8 @@ export const PROJECT_TAG_MAX_LENGTH = 32;
 export const PROJECT_TAGS_MAX = 20;
 
 /**
- * `PATCH /api/v1/projects/:projectId` body — the two per-project registry fields the cockpit
- * edits. Each key is optional and a body may carry either or both: a PATCH names the fields it
+ * `PATCH /api/v1/projects/:projectId` body — the per-project registry fields the cockpit
+ * edits. Each key is optional and a body may carry any of them: a PATCH names the fields it
  * changes, and an absent key must stay distinguishable from one set to `null` (which CLEARS). A
  * `{ maxParallel }`-only body — every pre-tags client sends exactly that — therefore still means
  * what it always did. An EMPTY body is still refused, as it was before tags existed: a request
@@ -139,6 +147,8 @@ export const PROJECT_TAGS_MAX = 20;
  * - `tags`: the whole list, replaced wholesale — there is no add-one/remove-one spelling,
  *   because the editor always knows the full set and a merge protocol would only add a way for
  *   two tabs to disagree. `null` and `[]` both clear it; the server normalizes before storing.
+ * - `forge`: the project's code host when it differs from the detected one. `null` goes back to
+ *   detection, and so does naming the detected value: the server then stores nothing.
  *
  * Deliberately NOT where the agent-account selection lives — that is
  * `PUT /api/v1/workspace/agent-profiles/selection`, stored beside the accounts it names.
@@ -151,11 +161,15 @@ export const updateProjectInputSchema = z
       .max(PROJECT_TAGS_MAX)
       .nullable()
       .optional(),
+    forge: forgeSettingSchema.nullable().optional(),
+    /** An answer from the Now page can also be reused by other projects on this remote host. */
+    rememberForgeFor: forgeHostSchema.optional(),
   })
   .refine(
-    (body) => body.maxParallel !== undefined || body.tags !== undefined,
-    'specify maxParallel or tags',
-  );
+    (body) => body.maxParallel !== undefined || body.tags !== undefined || body.forge !== undefined,
+    'specify maxParallel, tags or forge',
+  )
+  .refine((body) => body.rememberForgeFor === undefined || body.forge != null, 'specify a forge to remember');
 export type UpdateProjectInput = z.infer<typeof updateProjectInputSchema>;
 
 /**
@@ -240,6 +254,59 @@ export const fsBrowseResponseSchema = z.object({
   truncated: z.boolean(),
 });
 export type FsBrowseResponse = z.infer<typeof fsBrowseResponseSchema>;
+
+/** One entry of `GET /api/v1/fs/repos` (spec 2026-10-26-first-run-onboarding): a git repository
+ *  the first-run "Pick a project" list offers. `projectId` is set when it is already registered. */
+export const repoSuggestionSchema = z.object({
+  name: z.string(),
+  path: z.string(),
+  projectId: z.string().optional(),
+});
+export type RepoSuggestion = z.infer<typeof repoSuggestionSchema>;
+
+/** `GET /api/v1/fs/repos` — registered projects, then folders the user's agent CLIs have worked
+ *  in, then a shallow scan of the browse root. Never an error: nothing found is `repos: []`. */
+export const repoSuggestionsResponseSchema = z.object({
+  repos: z.array(repoSuggestionSchema),
+  truncated: z.boolean(),
+});
+export type RepoSuggestionsResponse = z.infer<typeof repoSuggestionsResponseSchema>;
+
+/** `POST /api/v1/projects/:projectId/git-init` — turn a `not-git` project into a repository with
+ *  its current files committed, so task worktrees branch from what is on disk. */
+export const initProjectGitResponseSchema = z.object({
+  root: z.string(),
+  branch: z.string(),
+});
+export type InitProjectGitResponse = z.infer<typeof initProjectGitResponseSchema>;
+
+/** `POST /api/v1/projects/:projectId/publish-github` — a local repository with no remote becomes a
+ *  new GitHub repository under `owner`. ALWAYS private, like `projects/create`: there is no
+ *  visibility field, and one must never be added. */
+export const publishProjectGithubInputSchema = z.object({
+  owner: z.string().trim().min(1).max(64),
+  name: z.string().trim().regex(GITHUB_REPO_NAME_PATTERN),
+});
+export type PublishProjectGithubInput = z.infer<typeof publishProjectGithubInputSchema>;
+
+export const publishProjectGithubResponseSchema = z.object({
+  slug: z.string(),
+  url: z.string(),
+});
+export type PublishProjectGithubResponse = z.infer<typeof publishProjectGithubResponseSchema>;
+
+/** `POST/GET/DELETE /api/v1/github/login` — the GitHub device flow run by cezar. `pending` carries
+ *  the one-time code `gh` printed and the page it is entered on; `done` means `gh` is signed in;
+ *  `failed` carries `gh`'s last line, with `notFound` when the CLI is not installed at all. */
+export const githubLoginStateSchema = z.discriminatedUnion('status', [
+  z.object({ status: z.literal('idle') }),
+  z.object({ status: z.literal('starting') }),
+  z.object({ status: z.literal('pending'), code: z.string(), url: z.string() }),
+  /** `login` is the GitHub account `gh` reported, when it printed one. */
+  z.object({ status: z.literal('done'), login: z.string().optional() }),
+  z.object({ status: z.literal('failed'), error: z.string(), notFound: z.boolean().optional() }),
+]);
+export type GithubLoginState = z.infer<typeof githubLoginStateSchema>;
 
 /** `GET /api/v1/launch-key` — the bookmarklet auto-start secret (spec 011). Fetched to COMPARE
  *  against the `?key=` query param and to bake into the `javascript:` links the Settings → Skills

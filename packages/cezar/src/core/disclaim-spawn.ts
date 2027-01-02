@@ -21,7 +21,7 @@
  * returned untouched (bar a Windows `.cmd` shim, unwrapped by `spawnableCommand`), so a missing
  * binary still fails the spawn with the usual ENOENT and hint.
  */
-import { execFileSync } from 'node:child_process';
+import { execFileSync, PROVIDER_DISCLAIM_CAPABILITY, PROVIDER_DISCLAIM_EXEC_FLAG } from './process-launch.ts';
 import { createHash } from 'node:crypto';
 import {
   accessSync,
@@ -30,14 +30,18 @@ import {
   mkdirSync,
   openSync,
   readdirSync,
+  readFileSync,
   readSync,
   realpathSync,
   renameSync,
   rmSync,
   statSync,
+  utimesSync,
+  writeFileSync,
 } from 'node:fs';
-import { homedir } from 'node:os';
-import { basename, delimiter, isAbsolute, join } from 'node:path';
+import { rm } from 'node:fs/promises';
+import { homedir, tmpdir } from 'node:os';
+import { basename, delimiter, isAbsolute, join, sep } from 'node:path';
 import { spawnableCommand } from './windows-shim.ts';
 
 export const DISCLAIM_EXEC_FLAG = '--cez-disclaim-exec';
@@ -51,10 +55,18 @@ export interface DisclaimOptions {
   cloneDir?: string;
   /** The name a privacy prompt should show; defaults to `program`'s file name. */
   name?: string;
+  /** Managed credentials need the desktop's private fd handoff to survive exec. */
+  managedProvider?: boolean;
+  /** Clones `from` to `to`; defaults to `cp -c`. A test seam: `cp -c` exists only on macOS. */
+  clone?: CloneFn;
 }
 
-/** Whether `disclaimedCommand` reroutes at all: the desktop shell on macOS. */
+type CloneFn = (from: string, to: string) => void;
+
+/** Whether `disclaimedCommand` reroutes at all: the desktop shell on macOS.
+ *  Never fires implicitly inside a test runner (`VITEST`) unless `hostEnv` is passed explicitly. */
 export function disclaimActive(opts: DisclaimOptions = {}): boolean {
+  if (!opts.hostEnv && process.env.VITEST) return false;
   const trampoline = (opts.hostEnv ?? process.env).CEZ_DISCLAIM_EXEC;
   return (opts.platform ?? process.platform) === 'darwin' && !!trampoline && isExecutable(trampoline);
 }
@@ -66,19 +78,29 @@ export function disclaimedCommand(
   childEnv: NodeJS.ProcessEnv | undefined,
   opts: DisclaimOptions = {},
 ): [string, string[]] {
-  if (!disclaimActive(opts)) return spawnableCommand(program, args, { platform: opts.platform });
-  const trampoline = (opts.hostEnv ?? process.env).CEZ_DISCLAIM_EXEC!;
+  const hostEnv = opts.hostEnv ?? process.env;
+  if (!disclaimActive(opts) || (opts.managedProvider && hostEnv[PROVIDER_DISCLAIM_CAPABILITY] !== '1')) {
+    return spawnableCommand(program, args, { platform: opts.platform });
+  }
+  const flag = opts.managedProvider ? PROVIDER_DISCLAIM_EXEC_FLAG : DISCLAIM_EXEC_FLAG;
+  const trampoline = hostEnv.CEZ_DISCLAIM_EXEC!;
   const path = childEnv?.PATH ?? process.env.PATH;
   const resolved = resolveProgram(program, path);
   if (!resolved) return [program, [...args]];
   const name = opts.name ?? basename(program);
   const cloneDir = opts.cloneDir ?? join(homedir(), '.cache', 'cez', 'agent-exec');
+  const copy = opts.clone ?? cloneFile;
   const shebang = nodeShebang(resolved);
   const node = shebang && resolveProgram(shebang[0]!, path);
+  const customCloneDir = opts.cloneDir !== undefined;
   if (shebang && node && isRealNode(node)) {
-    return [trampoline, [DISCLAIM_EXEC_FLAG, namedAfterAgent(node, name, cloneDir), ...shebang.slice(1), resolved, ...args]];
+    // Never clone `node` (~140 MB) into `~/.cache/cez/agent-exec` for temp test scripts or script filenames.
+    const safeToClone = !isTempOrScriptName(resolved, name, customCloneDir);
+    const execNode = safeToClone ? namedAfterAgent(node, name, cloneDir, copy) : node;
+    return [trampoline, [flag, execNode, ...shebang.slice(1), resolved, ...args]];
   }
-  return [trampoline, [DISCLAIM_EXEC_FLAG, namedAfterAgent(resolved, name, cloneDir), ...args]];
+  const execBin = isTempOrScriptName(resolved, name, customCloneDir) ? resolved : namedAfterAgent(resolved, name, cloneDir, copy);
+  return [trampoline, [flag, execBin, ...args]];
 }
 
 /** `[node, …flags]` from a `#!/usr/bin/env node` (or `-S node …`, or `/path/node`) script, else null. */
@@ -106,28 +128,48 @@ function isRealNode(path: string): boolean {
   }
 }
 
-/** `resolved`, or a clone of its real file named `name`; any failure keeps `resolved`. */
-function namedAfterAgent(resolved: string, name: string, cloneDir: string): string {
+/**
+ * `resolved`, or a clone of its real file named `name`; any failure keeps `resolved`.
+ * The clone's path is stable per agent (`<cloneDir>/<name>/<name>`): macOS keys a privacy grant
+ * on that path, and a path derived from the version lost every grant on each agent update (#1696).
+ */
+function namedAfterAgent(resolved: string, name: string, cloneDir: string, copy: CloneFn): string {
   try {
     const real = realpathSync(resolved);
     // Scripts find their siblings relative to their own path; only a Mach-O is safe to move.
     if (basename(real) === name || !isMachO(real)) return resolved;
     const { size, mtimeMs } = statSync(real);
     const key = createHash('sha256').update(`${real}\0${size}\0${mtimeMs}`).digest('hex').slice(0, 16);
-    const slot = `${name}-${key}`;
-    const target = join(cloneDir, slot, name);
-    if (isExecutable(target)) return target;
-    mkdirSync(join(cloneDir, slot), { recursive: true });
-    const tmp = `${target}.${process.pid}.tmp`;
-    // `cp -c` is clonefile(2): a clone or an error, never a silent full copy of a 200 MB binary
-    // (Node's COPYFILE_FICLONE_FORCE is ENOSYS on macOS).
-    execFileSync('/bin/cp', ['-c', real, tmp], { stdio: 'ignore', timeout: 10_000 });
-    renameSync(tmp, target);
-    // Drop the clones of versions this agent has moved past (a running one keeps its inode).
-    for (const entry of readdirSync(cloneDir)) {
-      if (entry !== slot && entry.startsWith(`${name}-`) && entry.length === slot.length) {
-        rmSync(join(cloneDir, entry), { recursive: true, force: true });
+    const slotDir = join(cloneDir, name);
+    const target = join(slotDir, name);
+    const marker = join(slotDir, '.source');
+    if (isExecutable(target) && readMarker(marker) === key) {
+      // Touch slotDir mtime on hit so actively used clones are not evicted by pruneAgentExecClones.
+      try {
+        const now = new Date();
+        utimesSync(slotDir, now, now);
+      } catch {
+        // best effort
       }
+      return target;
+    }
+    mkdirSync(slotDir, { recursive: true });
+    const tmp = `${target}.${process.pid}.tmp`;
+    try {
+      copy(real, tmp);
+      // rename(2) swaps the path, not the inode: a running agent keeps executing the old clone.
+      renameSync(tmp, target);
+    } catch (err) {
+      rmSync(tmp, { force: true });
+      throw err;
+    }
+    // After the rename: a marker that outlives a failed refresh would pin a stale clone.
+    const markerTmp = `${marker}.${process.pid}.tmp`;
+    writeFileSync(markerTmp, key);
+    renameSync(markerTmp, marker);
+    // Drop the legacy per-version slots (`claude-<16 hex>`) once; a running one keeps its inode.
+    for (const entry of readdirSync(cloneDir)) {
+      if (LEGACY_SLOT.test(entry)) rmSync(join(cloneDir, entry), { recursive: true, force: true });
     }
     return target;
   } catch {
@@ -135,9 +177,110 @@ function namedAfterAgent(resolved: string, name: string, cloneDir: string): stri
   }
 }
 
+/** Per-version slots written by #1407, keyed on a 16-hex hash of the agent's file. */
+const LEGACY_SLOT = /^.+-[0-9a-f]{16}$/;
+/** Script filenames or synthetic test fixtures that should never own a persistent ~140 MB clone. */
+const SCRIPT_OR_TEST_SLOT = /^(?:fake-.*|.*\.(?:m?js|cjs|ts|sh))$/i;
+const DEFAULT_CLONE_MAX_AGE_MS = 14 * 86_400_000;
+
+function isTempOrScriptName(resolved: string, name: string, customCloneDir: boolean): boolean {
+  if (SCRIPT_OR_TEST_SLOT.test(name)) return true;
+  if (customCloneDir) return false;
+  try {
+    const realTmp = realpathSync(tmpdir());
+    const realPath = realpathSync(resolved);
+    if (realPath === realTmp || realPath.startsWith(realTmp + sep)) return true;
+  } catch {
+    // ignore
+  }
+  return false;
+}
+
+/**
+ * Remove stale, legacy or test-fixture clones from `~/.cache/cez/agent-exec/`.
+ * Safe while agents are running: unlinking a Mach-O path leaves any running process's inode intact.
+ * Never throws.
+ */
+export async function pruneAgentExecClones(opts: {
+  cloneDir?: string;
+  maxAgeMs?: number;
+  nowMs?: number;
+} = {}): Promise<{ removed: string[]; freedBytes: number }> {
+  if (!opts.cloneDir && process.env.VITEST) return { removed: [], freedBytes: 0 };
+  const dir = opts.cloneDir ?? join(homedir(), '.cache', 'cez', 'agent-exec');
+  const maxAgeMs = opts.maxAgeMs ?? DEFAULT_CLONE_MAX_AGE_MS;
+  const now = opts.nowMs ?? Date.now();
+  const removed: string[] = [];
+  let freedBytes = 0;
+  let entries: string[];
+  try {
+    entries = readdirSync(dir);
+  } catch {
+    return { removed, freedBytes };
+  }
+  for (const name of entries) {
+    if (name.startsWith('.')) continue;
+    const slotPath = join(dir, name);
+    const shouldDrop = LEGACY_SLOT.test(name) || SCRIPT_OR_TEST_SLOT.test(name) || isSlotStale(slotPath, maxAgeMs, now);
+    if (!shouldDrop) continue;
+    freedBytes += slotSizeBytes(slotPath);
+    try {
+      await rm(slotPath, { recursive: true, force: true });
+      removed.push(name);
+    } catch {
+      // best effort
+    }
+  }
+  return { removed, freedBytes };
+}
+
+function isSlotStale(slotPath: string, maxAgeMs: number, now: number): boolean {
+  if (!Number.isFinite(maxAgeMs) || maxAgeMs <= 0) return false;
+  try {
+    const st = statSync(slotPath);
+    return now - st.mtimeMs > maxAgeMs;
+  } catch {
+    return false;
+  }
+}
+
+function slotSizeBytes(slotPath: string): number {
+  try {
+    const st = statSync(slotPath);
+    if (st.isFile()) return st.size;
+    if (!st.isDirectory()) return 0;
+    let total = 0;
+    for (const child of readdirSync(slotPath)) {
+      try {
+        const cst = statSync(join(slotPath, child));
+        if (cst.isFile()) total += cst.size;
+      } catch {
+        // ignore
+      }
+    }
+    return total;
+  } catch {
+    return 0;
+  }
+}
+
+function readMarker(path: string): string | null {
+  try {
+    return readFileSync(path, 'utf8');
+  } catch {
+    return null;
+  }
+}
+
+/** `cp -c` is clonefile(2): a clone or an error, never a silent full copy of a 200 MB binary
+ * (Node's COPYFILE_FICLONE_FORCE is ENOSYS on macOS). */
+function cloneFile(from: string, to: string): void {
+  execFileSync('/bin/cp', ['-c', from, to], { stdio: 'ignore', timeout: 10_000 });
+}
+
 const MACHO_MAGIC = new Set([0xfeedface, 0xfeedfacf, 0xcefaedfe, 0xcffaedfe, 0xcafebabe, 0xbebafeca]);
 
-function isMachO(path: string): boolean {
+export function isMachO(path: string): boolean {
   const head = readHead(path, 4);
   return head.length === 4 && MACHO_MAGIC.has(head.readUInt32BE(0));
 }

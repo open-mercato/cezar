@@ -5,14 +5,17 @@ import { AlertDialog as AlertDialogPrimitive } from "radix-ui"
 
 import { buttonVariants } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
+import { usePortalContainer } from "@/components/ui/portal-container"
 
 /* The confirm surface for destructive run actions (Cancel/Delete). An AlertDialog rather than
  * a plain Dialog because the semantics differ where it matters: no dismiss-on-outside-click,
  * focus starts on the cancel action, and `role="alertdialog"` for screen readers. Native
  * `confirm()` is banned by the design guardian — this is its replacement.
  *
- * Action styling maps to the app's own button vocabulary (`contrast` to confirm,
- * `danger-ghost` via className for destructive confirms), not stock shadcn's.
+ * Action styling maps to the app's own button vocabulary: `contrast` to confirm, and
+ * `variant="destructive"` (the filled red, white ink) when the confirmation deletes something —
+ * the UI strategy's one sanctioned home for that variant. The footer keeps DOM order on desktop
+ * (`sm:flex-row`), so render Cancel FIRST: Cancel sits left of the primary.
  */
 
 function AlertDialog({ ...props }: React.ComponentProps<typeof AlertDialogPrimitive.Root>) {
@@ -28,7 +31,7 @@ function AlertDialogTrigger({
 function AlertDialogPortal({
   ...props
 }: React.ComponentProps<typeof AlertDialogPrimitive.Portal>) {
-  return <AlertDialogPrimitive.Portal data-slot="alert-dialog-portal" {...props} />
+  return <AlertDialogPrimitive.Portal data-slot="alert-dialog-portal" container={usePortalContainer()} {...props} />
 }
 
 function AlertDialogOverlay({
@@ -116,12 +119,17 @@ function AlertDialogDescription({
 
 function AlertDialogAction({
   className,
+  variant = "contrast",
   ...props
-}: React.ComponentProps<typeof AlertDialogPrimitive.Action>) {
+}: React.ComponentProps<typeof AlertDialogPrimitive.Action> & {
+  /** `destructive` for a confirmation that deletes — say what is deleted and that it cannot be undone. */
+  variant?: "contrast" | "primary" | "destructive"
+}) {
   return (
     <AlertDialogPrimitive.Action
       data-slot="alert-dialog-action"
-      className={cn(buttonVariants({ variant: "contrast" }), className)}
+      data-variant={variant}
+      className={cn(buttonVariants({ variant }), className)}
       {...props}
     />
   )

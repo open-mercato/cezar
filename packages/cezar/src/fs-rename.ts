@@ -1,4 +1,4 @@
-import { promises as fsp, renameSync } from 'node:fs';
+import { openSync, promises as fsp, renameSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 
 /**
@@ -92,6 +92,39 @@ export async function renameWithRetry(from: string, to: string, options: AsyncRe
     try {
       await rename(from, to);
       return;
+    } catch (error) {
+      const ms = retryDelay(error, attempt);
+      if (ms === undefined) throw error;
+      await sleep(ms);
+    }
+  }
+}
+
+/** `openSync` under the same win32 retry policy: a scanner or indexer can refuse even the
+ *  creation of a fresh tmp file with EPERM (telemetry 73c6e796). */
+export function openSyncWithRetry(path: string, flags: string, mode: number, options: { platform?: NodeJS.Platform; open?: typeof openSync; sleep?: (ms: number) => void } = {}): number {
+  const open = options.open ?? openSync;
+  if ((options.platform ?? process.platform) !== 'win32') return open(path, flags, mode);
+  const sleep = options.sleep ?? sleepSync;
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return open(path, flags, mode);
+    } catch (error) {
+      const ms = retryDelay(error, attempt);
+      if (ms === undefined) throw error;
+      sleep(ms);
+    }
+  }
+}
+
+/** Async twin of {@link openSyncWithRetry}; resolves the handle `fsp.open` returns. */
+export async function openWithRetry(path: string, flags: string, mode: number, options: { platform?: NodeJS.Platform; open?: (p: string, f: string, m: number) => Promise<fsp.FileHandle>; sleep?: (ms: number) => Promise<unknown> } = {}): Promise<fsp.FileHandle> {
+  const open = options.open ?? ((p: string, f: string, m: number) => fsp.open(p, f, m));
+  if ((options.platform ?? process.platform) !== 'win32') return open(path, flags, mode);
+  const sleep = options.sleep ?? delay;
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await open(path, flags, mode);
     } catch (error) {
       const ms = retryDelay(error, attempt);
       if (ms === undefined) throw error;

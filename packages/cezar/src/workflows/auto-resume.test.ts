@@ -9,6 +9,7 @@ import * as runnerFactory from '../core/runner-factory.ts';
 import { removeWorktree } from '../git-worktree.ts';
 import { graphToSteps, type WorkflowGraph } from './graph.ts';
 import { READ_ONLY_PROMPT, READ_ONLY_TOOLS } from './landing.ts';
+import { fileURLToPath } from 'node:url';
 import { RunStore } from '../runs/store.ts';
 import { mergeWriteAgentAccounts } from '../workspace/agent-accounts.ts';
 import { WorkspaceSemaphore } from '../workspace/semaphore.ts';
@@ -208,6 +209,7 @@ describe('a run stopped by a usage limit resumes itself', () => {
       // Hold the resumed job in the capacity queue, then restart before it can spawn.
       const pump = typeof restart === 'string' ? vi.spyOn(scheduler, 'pump').mockResolvedValue() : undefined;
       clearTimeout(scheduler.autoResumeTimers.get(record.id));
+      store.updateRun(record.id, { autoResumeAt: new Date(Date.now() - 1_000).toISOString() }); // the window has reopened
       scheduler.fireAutoResume(record.id);
       if (pump) {
         expect(store.getRun(record.id)?.status).toBe('queued');
@@ -463,6 +465,52 @@ describe('a run stopped by a usage limit resumes itself', () => {
       .toMatchObject({ iterations: 2, retriesUsed: 1 });
   }, 40_000);
 
+  it('preserves nested Codex quota details in both streams and schedules recovery', async () => {
+    savedEnv.CEZ_CODEX_BIN = process.env.CEZ_CODEX_BIN;
+    process.env.CEZ_CODEX_BIN = fileURLToPath(new URL('../core/__fixtures__/codex/mock-codex-app-server.mjs', import.meta.url));
+    manager = new RunManager(store, repoRoot);
+    const started = Date.now();
+    const record = manager.startRun(workflow, {
+      task: 'mock:turn-failed mock:turn-completed-failed mock:nested-limit mock:retry-error',
+      runner: 'codex', worktree: false,
+    });
+    await settle(record.id);
+    const message = "You've hit your usage limit. Try again in 60 minutes. [usageLimitExceeded]";
+    const failed = store.getRun(record.id);
+    expect(failed?.status).toBe('failed');
+    expect(failed?.error).toContain(message);
+    const resumeAt = Date.parse(failed?.autoResumeAt ?? '');
+    expect(resumeAt).toBeGreaterThanOrEqual(started + 3_600_000 + AUTO_RESUME_GRACE_MS);
+    expect(resumeAt).toBeLessThanOrEqual(Date.now() + 3_600_000 + AUTO_RESUME_GRACE_MS);
+    const events = store.readEvents(record.id);
+    expect(events).toEqual(expect.arrayContaining([
+      expect.objectContaining({ type: 'error', message }),
+      expect.objectContaining({ type: 'session.error', message, fatal: true }),
+      expect.objectContaining({ type: 'session.ended', message, reason: 'error' }),
+    ]));
+  }, 30_000);
+
+  it('schedules a minute-only Codex reset after its whole minute and the existing grace', async () => {
+    savedEnv.CEZ_CODEX_BIN = process.env.CEZ_CODEX_BIN;
+    process.env.CEZ_CODEX_BIN = fileURLToPath(new URL('../core/__fixtures__/codex/mock-codex-app-server.mjs', import.meta.url));
+    manager = new RunManager(store, repoRoot);
+    const started = Date.now();
+    const record = manager.startRun(workflow, {
+      task: 'mock:turn-failed mock:turn-completed-failed mock:nested-limit mock:clock-limit',
+      runner: 'codex', worktree: false,
+    });
+    await settle(record.id);
+    const failed = store.getRun(record.id);
+    expect(failed?.status).toBe('failed');
+    const clock = /Try again at (\d{2}):(\d{2}) \(UTC\)/.exec(failed?.error ?? '');
+    expect(clock).not.toBeNull();
+    const reset = new Date(started);
+    reset.setUTCHours(Number(clock![1]), Number(clock![2]), 0, 0);
+    if (reset.getTime() < started) reset.setUTCDate(reset.getUTCDate() + 1);
+    expect(failed?.autoResumeAt)
+      .toBe(new Date(reset.getTime() + 60_000 + AUTO_RESUME_GRACE_MS).toISOString());
+  }, 30_000);
+
   it('leaves the run plainly failed when the setting is off', async () => {
     manager = new RunManager(store, repoRoot, {
       semaphore: new WorkspaceSemaphore({ initial: { autoResumeOnUsageLimit: false } }),
@@ -495,6 +543,59 @@ describe('a run stopped by a usage limit resumes itself', () => {
       .toBeDefined();
     expect(store.getRun(record.id)?.status).toBe('failed');
   }, 40_000);
+
+  it('waits out a reset past Node\'s timer limit instead of resuming at once (#2517)', async () => {
+    manager = new RunManager(store, repoRoot);
+    const record = manager.startRun(workflow, { task: 'mock:limit ship it', worktree: false });
+    await settle(record.id);
+    expect(store.getRun(record.id)?.status).toBe('failed');
+
+    // A monthly credits reset ~28 days out: past 2^31-1 ms, which Node would fire after 1 ms.
+    const timers = vi.spyOn(globalThis, 'setTimeout');
+    const deadline = Date.now() + 28 * 24 * 60 * 60_000;
+    (manager as unknown as { armAutoResume(id: string, at: number, reason: string): void })
+      .armAutoResume(record.id, deadline, 'usage_limit');
+    const capped = timers.mock.calls.filter(([, delay]) => delay === 2_147_483_647);
+    expect(capped).toHaveLength(1);
+
+    // The capped timer fires with the reset still weeks away: it re-arms, it does not resume.
+    // Disarm the real timer first; its callback runs by hand below.
+    clearTimeout(timers.mock.results[timers.mock.calls.indexOf(capped[0]!)]!.value as ReturnType<typeof setTimeout>);
+    (capped[0]![0] as () => void)();
+    const after = store.getRun(record.id);
+    expect(after?.status).toBe('failed');
+    expect(after?.autoResumeAttempts).toBeUndefined();
+    expect(Date.parse(after?.autoResumeAt ?? '')).toBe(deadline);
+    expect(timers.mock.calls.filter(([, delay]) => delay === 2_147_483_647)).toHaveLength(2);
+    clearTimeout((manager as unknown as { autoResumeTimers: Map<string, ReturnType<typeof setTimeout>> }).autoResumeTimers.get(record.id));
+  }, 30_000);
+
+  it('re-arms a persisted reset weeks away across a restart, capped, without resuming early (#2517)', async () => {
+    const first = new RunManager(store, repoRoot);
+    const record = first.startRun(workflow, { task: 'mock:limit ship it', worktree: false });
+    await settle(record.id);
+    first.dispose();
+
+    const deadline = Date.now() + 28 * 24 * 60 * 60_000;
+    store.updateRun(record.id, { autoResumeAt: new Date(deadline).toISOString() });
+    const timers = vi.spyOn(globalThis, 'setTimeout');
+    manager = new RunManager(store, repoRoot);
+    await manager.recover();
+
+    const scheduler = manager as unknown as { autoResumeTimers: Map<string, ReturnType<typeof setTimeout>> };
+    const capped = timers.mock.calls.filter(([, delay]) => delay === 2_147_483_647);
+    expect(capped).toHaveLength(1);
+    expect(scheduler.autoResumeTimers.has(record.id)).toBe(true);
+    // Node fires a too-long delay early; the woken timer must wait, not resume.
+    // Disarm the real timer first; its callback runs by hand below.
+    clearTimeout(timers.mock.results[timers.mock.calls.indexOf(capped[0]!)]!.value as ReturnType<typeof setTimeout>);
+    (capped[0]![0] as () => void)();
+    const after = store.getRun(record.id);
+    expect(after?.status).toBe('failed');
+    expect(after?.autoResumeAttempts).toBeUndefined();
+    expect(Date.parse(after?.autoResumeAt ?? '')).toBe(deadline);
+    clearTimeout(scheduler.autoResumeTimers.get(record.id));
+  }, 30_000);
 
   it('never leaves a deadline behind: a record with no armed timer heals on the next sweep', async () => {
     // The shape every "timer lost" case reduces to — a restart between the write and the arm, a
@@ -584,6 +685,20 @@ describe('a run stopped by a usage limit resumes itself', () => {
     expect(runs.filter((r) => store.getRun(r.id)?.status === 'queued')).toHaveLength(1);
   }, 60_000);
 
+  it('never holds a command-only workflow behind the account hold (#2094)', async () => {
+    manager = new RunManager(store, repoRoot);
+    const limited = manager.startRun(workflow, { task: 'mock:limit first' });
+    await expect.poll(() => store.getRun(limited.id)?.autoResumeAt, { timeout: 20_000 }).toBeDefined();
+    const commandOnly: WorkflowDef = { name: 'cmd-only', steps: [{ id: 'echo', command: 'true' }] } as WorkflowDef;
+    const cmd = manager.startRun(commandOnly, { task: 'tick' });
+    await settle(cmd.id);
+    expect(store.getRun(cmd.id)?.status).not.toBe('queued');
+    // An agent run on the same account still waits.
+    const agent = manager.startRun(workflow, { task: 'second agent run' });
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(store.getRun(agent.id)?.status).toBe('queued');
+  }, 60_000);
+
   it('holds in-place runs too, which dequeue long before they spawn', async () => {
     // The reported case. A `worktree: false` run parks on the exclusive repo-root lease (#438),
     // and a run parked there holds no slot (#347) — so the queue advances behind it and the
@@ -645,7 +760,11 @@ describe('a run stopped by a usage limit resumes itself', () => {
     const first = new RunManager(store, repoRoot, { semaphore });
     const runs = [1, 2].map((n) => first.startRun(workflow, { task: `mock:limit pair ${n}` }));
     for (const run of runs) await settle(run.id);
-    expect(runs.every((r) => store.getRun(r.id)?.autoResumeAt !== undefined)).toBe(true);
+    // A run reads `failed` a moment before its terminal cleanup arms the resume; under a loaded
+    // suite that gap is observable, so wait for the schedule as the other pair tests do.
+    await expect
+      .poll(() => runs.filter((r) => store.getRun(r.id)?.autoResumeAt !== undefined).length, { timeout: 20_000 })
+      .toBe(2);
     first.dispose();
 
     // Both windows reopen together — the exact state the live deadlock started from. The task
@@ -1023,6 +1142,7 @@ describe('a run stopped by a usage limit resumes itself', () => {
   function fireNow(runId: string): Scheduler {
     const scheduler = manager as unknown as Scheduler;
     clearTimeout(scheduler.autoResumeTimers.get(runId));
+    store.updateRun(runId, { autoResumeAt: new Date(Date.now() - 1_000).toISOString() }); // the window has reopened
     scheduler.fireAutoResume(runId);
     return scheduler;
   }

@@ -1,12 +1,25 @@
 import { QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter, useLocation, Routes, Route, useNavigate } from 'react-router'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createQueryClient } from '@/api/query-client'
 import { dashboardKeys } from '@/api/dashboard'
 import { dashboardLive } from '@/api/dashboard-live'
 import { DashboardRoute } from './index'
 import type { DashboardTaskRow, DashboardSnapshot } from '@open-mercato/cezar-api-client'
+
+/** Radix Select in jsdom: open from the keyboard, then click the option (there is no real pointer). */
+async function pick(trigger: HTMLElement, option: string) {
+  fireEvent.keyDown(trigger, { key: 'ArrowDown' })
+  fireEvent.click(await screen.findByRole('option', { name: option }))
+}
+
+beforeEach(() => {
+  Element.prototype.scrollIntoView = vi.fn()
+  Element.prototype.hasPointerCapture = vi.fn(() => false)
+  Element.prototype.releasePointerCapture = vi.fn()
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+})
 let entrySequence = 0
 const at = '2026-09-18T00:00:00.000Z'
 const row = (id: string, status: 'waiting' | 'review' = 'waiting'): DashboardTaskRow => ({
@@ -14,6 +27,8 @@ const row = (id: string, status: 'waiting' | 'review' = 'waiting'): DashboardTas
   id,
   title: `Task ${id}`,
   status,
+  // A sign-in park: a turn-end park is off and leaves the Needs you queue (`isOffPark`).
+  ...(status === 'waiting' ? { parked: { kind: 'auth' as const, provider: 'claude' as const, profileId: 'main', at } } : {}),
   createdAt: at,
   lastActivityAt: at,
   archived: false,
@@ -331,7 +346,7 @@ it('restores dashboard scroll after replacing the outcomes period and returning 
   const root = document.querySelector<HTMLElement>('[data-route="dashboard"]')!
   root.scrollTop = 321
   fireEvent.scroll(root)
-  fireEvent.change(screen.getByRole('combobox', { name: 'Outcomes period' }), { target: { value: '30d' } })
+  await pick(screen.getByRole('combobox', { name: 'Outcomes period' }), 'Last 30 days')
   fireEvent.click(screen.getByRole('link', { name: 'Task question' }))
   fireEvent.click(await screen.findByRole('button', { name: 'Back' }))
   await screen.findByText('Needs you · 2')

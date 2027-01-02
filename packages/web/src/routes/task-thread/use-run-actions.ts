@@ -1,7 +1,7 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 
-import { ApiError, archiveRun, cancelRun, deleteRun, getConfig, openRunIn, openRunInCli, startLifecycleRemoval } from '@/api/client'
+import { ApiError, archiveRun, cancelRun, deleteRun, getConfig, getRunGitStatus, openRunIn, openRunInCli, startLifecycleRemoval } from '@/api/client'
 import {
   queryKeys,
   useConfig,
@@ -15,11 +15,12 @@ import {
 import type { OpenInChoice } from '@/components/open-in-menu'
 import { lifecycleQueryKeys } from '@/api/worktree-lifecycle'
 import type { ApiRun, TaskActionSurface } from '@open-mercato/cezar-api-client'
+import { queryScope } from '@open-mercato/cezar-api-client'
 import { toast } from '@/components/ui/toaster'
 import { useNavigate } from '@/lib/project-router'
 import { usableRunners } from '@/lib/provider-status'
 
-import { cliTargetResumes, cliTargetRunner, runActionFlags } from './run-actions'
+import { canRemoveTaskWorktree, cliTargetResumes, cliTargetRunner, runActionFlags } from './run-actions'
 import type { RunConfirmKind } from './run-confirm-dialog'
 import { useFinishRun } from './use-finish-run'
 import { writeClipboard } from '@/lib/clipboard'
@@ -51,9 +52,17 @@ export function useRunActions(
   const queryClient = useQueryClient()
   const navigate = useNavigate()
   const [confirming, setConfirming] = useState<RunConfirmKind | null>(null)
+  const actionScope = queryScope()
+  const [removalDialog, setRemovalDialog] = useState<{ scope: string; runId: string } | null>(null)
+  const worktreeRemovalOpen = removalDialog?.scope === actionScope && removalDialog.runId === run.id
+  const setWorktreeRemovalOpen = (open: boolean) => setRemovalDialog(open ? { scope: actionScope, runId: run.id } : null)
+  const removalTarget = {
+    run, scope: actionScope, detailKey: queryKeys.runs.detail(run.id), listKey: queryKeys.runs.all,
+    lifecycleKey: lifecycleQueryKeys.all(), worktreesKey: queryKeys.worktrees,
+  }
   const config = useConfig()
   const configured = config.data?.worktreeLifecycle
-  const lifecycleDelete = !!run.worktreeLifecycle || (!!run.worktreePath && !!((configured?.afterCreate.length ?? 0) + (configured?.beforeRemove.length ?? 0)))
+  const lifecycleDelete = deleteRunsCleanup(run, configured)
 
   const invalidate = () => queryClient.invalidateQueries({ queryKey: queryKeys.runs.all })
   const onError = (error: Error) => {
@@ -104,19 +113,38 @@ export function useRunActions(
     mutate: () => markReadMutation.mutate(run.id, { onError }),
   }
   const cancel = useMutation({ mutationFn: () => cancelRun(run.id), onSuccess: invalidate, onError })
-  const deleteMutation = useMutation({
-    mutationFn: async () => {
-      // The projection covers existing managed generations. A fresh config read also
-      // protects a legacy worktree when scripts were configured after its creation.
-      const current = run.worktreePath && !run.worktreeLifecycle ? await getConfig() : undefined
-      const scripts = current?.worktreeLifecycle
-      if (run.worktreeLifecycle || (run.worktreePath && ((scripts?.afterCreate.length ?? 0) + (scripts?.beforeRemove.length ?? 0) > 0))) {
-        const response = await startLifecycleRemoval({requestId: crypto.randomUUID(), runId: run.id, intent: 'delete-task'})
-        return {kind: 'lifecycle' as const, operation: response.operation}
-      }
-      await deleteRun(run.id)
-      return {kind: 'deleted' as const}
+  const removalMutation = useMutation({
+    mutationFn: async (target: typeof removalTarget) => {
+      if (!canRemoveTaskWorktree(target.run)) throw new Error('This task has no removable worktree.')
+      // Recheck on submit: the confirmation's cached status may have changed in another app.
+      const status = await getRunGitStatus(target.run.id, undefined, target.scope)
+      if (status.uncommitted !== 0) throw new Error('Commit or stash uncommitted changes before removing the worktree.')
+      return startLifecycleRemoval({ requestId: crypto.randomUUID(), runId: target.run.id, intent: 'reclaim' }, target.scope)
     },
+    onSuccess: ({ operation }, target) => {
+      setRemovalDialog(current => current?.scope === target.scope && current.runId === target.run.id ? null : current)
+      if (queryScope() === target.scope) queryClient.setQueryData(lifecycleQueryKeys.operation(operation.id), { operation })
+      queryClient.setQueryData<ApiRun>(target.detailKey, previous => previous ? { ...previous, worktreeLifecycle: {
+        worktreeId: operation.worktreeId, generation: operation.generation, activeOperationId: operation.id,
+        phase: operation.phase, state: operation.state, needsAttention: operation.state === 'needs_attention' || operation.state === 'interrupted',
+      } } : previous)
+      void queryClient.invalidateQueries({ queryKey: target.listKey })
+      void queryClient.invalidateQueries({ queryKey: target.lifecycleKey })
+      void queryClient.invalidateQueries({ queryKey: target.worktreesKey })
+      toast('Worktree removal requested. Follow cleanup progress on this task.')
+    },
+    onError: (error: Error, target) => {
+      if (error instanceof ApiError && error.status === 409) void queryClient.invalidateQueries({ queryKey: target.listKey })
+      toast(error.message, { tone: 'danger' })
+    },
+  })
+  // Capture before mutate can yield; another render must not replace the submitted target.
+  const removeWorktree = { ...removalMutation,
+    mutate: () => removalMutation.mutate(removalTarget),
+    mutateAsync: () => removalMutation.mutateAsync(removalTarget),
+  }
+  const deleteMutation = useMutation({
+    mutationFn: () => deleteTaskRun(run),
     onSuccess: result => {
       void invalidate()
       if (result.kind === 'lifecycle') {
@@ -131,8 +159,9 @@ export function useRunActions(
         if (onScreen) void navigate(`/tasks/${run.id}`)
         return
       }
-      // Only the legacy endpoint's completed deletion means the page is gone.
-      if (onScreen) void navigate('/')
+      // Only the legacy endpoint's completed deletion means the page is gone; back to the table, not Now.
+
+      if (onScreen) void navigate('/tasks')
     },
     onError,
   })
@@ -156,6 +185,9 @@ export function useRunActions(
     markUnread,
     markRead,
     cancel,
+    removeWorktree,
+    worktreeRemovalOpen,
+    setWorktreeRemovalOpen,
     delete: deleteMutation,
     lifecycleDelete,
     terminal,
@@ -165,6 +197,27 @@ export function useRunActions(
 }
 
 export type RunActions = ReturnType<typeof useRunActions>
+
+/** Whether deleting this run runs worktree cleanup first (the confirmation says so). */
+export function deleteRunsCleanup(run: ApiRun, configured: { afterCreate: readonly unknown[]; beforeRemove: readonly unknown[] } | undefined): boolean {
+  return !!run.worktreeLifecycle || (!!run.worktreePath && !!((configured?.afterCreate.length ?? 0) + (configured?.beforeRemove.length ?? 0)))
+}
+
+/**
+ * Delete a task: through worktree cleanup when it has some, else the plain delete. One
+ * implementation for the task page and the goal view's branch list, which names the run's project.
+ */
+export async function deleteTaskRun(run: ApiRun, projectScope = queryScope()) {
+  // The projection covers existing managed generations. A fresh config read also
+  // protects a legacy worktree when scripts were configured after its creation.
+  const current = run.worktreePath && !run.worktreeLifecycle ? await getConfig(undefined, projectScope) : undefined
+  if (deleteRunsCleanup(run, current?.worktreeLifecycle)) {
+    const response = await startLifecycleRemoval({requestId: crypto.randomUUID(), runId: run.id, intent: 'delete-task'}, projectScope)
+    return {kind: 'lifecycle' as const, operation: response.operation}
+  }
+  await deleteRun(run.id, projectScope)
+  return {kind: 'deleted' as const}
+}
 
 export async function copyToClipboard(text: string, doneMessage: string): Promise<void> {
   try {

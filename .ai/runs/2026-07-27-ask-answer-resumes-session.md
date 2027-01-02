@@ -4,7 +4,7 @@
 **Slug:** `ask-answer-resumes-session`
 **Branch:** `feat/ask-answer-resumes-session`
 **Base:** `main`
-**Source doc:** `.ai/specs/2026-07-18-askuser-across-runners.md` (the AskUser feature this plan extends)
+**Source doc:** `.ai/specs/implemented/2026-07-18-askuser-across-runners.md` (the AskUser feature this plan extends)
 
 ## Goal
 
@@ -107,7 +107,7 @@ pending ask card — and runs in the task's worktree.
 - 3.3 Pin, in the thread reducer's own tests, that a continuation step's `user-message`
   resolves an ask left pending when the session ended — the cross-session half of the
   feature, previously unpinned.
-- 3.1 Update `.ai/specs/2026-07-18-askuser-across-runners.md` (the finished-run edge
+- 3.1 Update `.ai/specs/implemented/2026-07-18-askuser-across-runners.md` (the finished-run edge
   case) and add the `CHANGELOG.md` entry.
 - 3.2 Run the full validation gate: `npm run typecheck`, `npm test`,
   `npm run test:unit`, `npm run build`, `npm run test:package`.

@@ -8,6 +8,14 @@
  *  `npm pack` invocation and the exit code.
  */
 
+export const IMPACT_PACK_FILES = [
+  'dist/impact/template.html',
+  'dist/impact/demo-review.json',
+  'skills/change-impact/SKILL.md',
+  'skills/change-impact/references/analysis-contract.md',
+  'skills/change-impact/references/visual-contract.md',
+  'skills/change-impact/references/public-api.md',
+] as const;
 /** One package's entry in `npm pack --json` output. */
 export interface PackReport {
   filename?: string;
@@ -30,11 +38,20 @@ export function firstPackReport(packJson: unknown): PackReport | undefined {
  */
 export function findPackGaps(packedFiles: readonly string[]): string[] {
   const gaps: string[] = [];
+  // The impact renderer reads its template beside the compiled module, and the bundled
+  // change-impact skill ships as files (spec 2026-10-22-html-artifacts-and-impact, Q6/Q7).
+  for (const asset of IMPACT_PACK_FILES) {
+    if (!packedFiles.includes(asset)) gaps.push(`${asset} is missing — \`cez impact\` would ship without it (scripts/copy-assets.mjs, "files")`);
+  }
   if (!packedFiles.includes('web/dist/index.html')) {
     gaps.push('web/dist/index.html is missing — the tarball would ship no UI shell (run `npm run build:web`)');
   }
   if (!packedFiles.some((f) => f.startsWith('web/dist/assets/') && f.length > 'web/dist/assets/'.length)) {
     gaps.push('no web/dist/assets/* bundle in the tarball — the shell would load with no JS/CSS');
+  }
+  // bin/cez-dev.mjs is the source-checkout CEZ_BIN and needs tsx, which installs never have (#2057).
+  for (const f of packedFiles) {
+    if (f.startsWith('bin/')) gaps.push(`${f} must not ship — it is a dev-only tsx launcher (#2057)`);
   }
   return gaps;
 }
