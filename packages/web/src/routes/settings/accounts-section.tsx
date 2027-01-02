@@ -1,4 +1,5 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { isExpectedRefusal } from '@/api/expected-refusal'
 import { ExternalLinkIcon, IdCardIcon } from 'lucide-react'
 import { Fragment, useEffect, useState } from 'react'
 import { useSearchParams } from 'react-router'
@@ -818,7 +819,11 @@ function AccountDetails({
       { routeId, file, ...(target ? { target } : {}) },
       {
         // The server's own words: "this account has no settings.json yet", "could not open …".
-        onError: (error) => toast(error.message, { tone: 'danger' }),
+        onError: (error) => {
+          // The list was drawn from a stale record (file gone since): refetch so the button greys out.
+          if (isExpectedRefusal(error)) void query.invalidateQueries({ queryKey: workspaceQueryKeys.agentProfiles })
+          toast(error.message, { tone: 'danger', expected: isExpectedRefusal(error) })
+        },
         onSuccess: () => toast(`Opened ${label}`),
       },
     )

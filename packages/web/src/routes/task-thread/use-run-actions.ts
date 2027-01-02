@@ -1,4 +1,5 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { isExpectedRefusal } from '@/api/expected-refusal'
 import { useState } from 'react'
 
 import { ApiError, archiveRun, cancelRun, deleteRun, getConfig, getRunGitStatus, openRunIn, openRunInCli, startLifecycleRemoval } from '@/api/client'
@@ -72,7 +73,7 @@ export function useRunActions(
     // the composer's rule (deliver-prompt.ts) and the thread's healer (run-reconcile.ts), applied
     // to the actions. `useSendMessage` in queries.ts has always done exactly this.
     if (error instanceof ApiError && error.status === 409) void invalidate()
-    toast(error.message, { tone: 'danger' })
+    toast(error.message, { tone: 'danger', expected: isExpectedRefusal(error) })
   }
 
   // Shared with the review panel's ✓ Accept (use-finish-run.ts) — the review-accept semantics
@@ -135,7 +136,7 @@ export function useRunActions(
     },
     onError: (error: Error, target) => {
       if (error instanceof ApiError && error.status === 409) void queryClient.invalidateQueries({ queryKey: target.listKey })
-      toast(error.message, { tone: 'danger' })
+      toast(error.message, { tone: 'danger', expected: isExpectedRefusal(error) })
     },
   })
   // Capture before mutate can yield; another render must not replace the submitted target.

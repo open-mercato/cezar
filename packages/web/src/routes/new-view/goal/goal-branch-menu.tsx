@@ -1,4 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { isExpectedRefusal } from '@/api/expected-refusal'
 import { ArchiveIcon, ChevronDownIcon, ChevronRightIcon, CopyIcon, EllipsisIcon, FolderInputIcon, GitPullRequestCreateArrowIcon, GitPullRequestDraftIcon, MessageSquareIcon, RefreshCwIcon, SquareIcon, Trash2Icon } from 'lucide-react'
 import { Fragment, useEffect, useRef, useState, useSyncExternalStore, type ComponentType } from 'react'
 
@@ -478,7 +479,7 @@ function BranchDeleteDialog({ task, workspaceId, goalId, open, onClosed, onDone 
                 if (open && result.kind === 'deleted') onClosed()
                 void queryClient.invalidateQueries({ queryKey: goalQueryKeys.detail(workspaceId, goalId) })
                 void queryClient.invalidateQueries({ queryKey: queryKeys.runs.all })
-              }, (error: unknown) => toast(error instanceof Error ? error.message : String(error), { tone: 'danger' }))
+              }, (error: unknown) => toast(error instanceof Error ? error.message : String(error), { tone: 'danger', expected: isExpectedRefusal(error) }))
             }}
           >
             Delete

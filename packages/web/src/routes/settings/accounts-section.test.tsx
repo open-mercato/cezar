@@ -1084,6 +1084,27 @@ describe('the agent accounts section', () => {
       expect(document.querySelector('[data-target="cli:claude"]')).toBeNull()
     })
 
+    // telemetry e06065bd: the file vanished after the list was drawn; the server's 409 is expected.
+    it('shows the server 409 on a vanished file without reporting it, and refetches the accounts', async () => {
+      serve(withFiles() as never, { openStatus: 409, openError: 'this account has no settings.json yet' })
+      renderAccounts()
+      await waitFor(() => expect(rows()).toHaveLength(1))
+      fireEvent.click(toggle())
+      await waitFor(() => expect(fileMenus()).toHaveLength(2))
+      const listReads = () => requests.filter((r) => r.url.endsWith('/agent-profiles') && r.method === 'GET').length
+      const before = listReads()
+      const reported: string[] = []
+      const off = onDangerToast((message) => reported.push(message))
+      try {
+        await pickFrom(fileMenus()[0]!, 'system')
+        await screen.findByText('this account has no settings.json yet')
+        expect(reported).toEqual([])
+        await waitFor(() => expect(listReads()).toBeGreaterThan(before))
+      } finally {
+        off()
+      }
+    })
+
     it('does not offer to open a file that is not there yet (telemetry 8b1ae4e3)', async () => {
       serve(withFiles() as never)
       renderAccounts()
