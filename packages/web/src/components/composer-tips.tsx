@@ -71,7 +71,7 @@ export function ComposerTips({
   const current = visit && ready ? visit[index] : undefined
   const currentId = current?.id
 
-  // Where the control is, relative to the anchor root; re-measured when the row reflows.
+  // Sibling pills can move the target without resizing the root (#1922).
   React.useLayoutEffect(() => {
     if (!current) {
       setAnchor(null)
@@ -88,16 +88,38 @@ export function ComposerTips({
       }
       const base = root.getBoundingClientRect()
       const rect = element.getBoundingClientRect()
-      setAnchor({ top: rect.top - base.top, left: rect.left - base.left, width: rect.width, height: rect.height })
+      const next = { top: rect.top - base.top, left: rect.left - base.left, width: rect.width, height: rect.height }
+      setAnchor((previous) => previous
+        && previous.top === next.top && previous.left === next.left
+        && previous.width === next.width && previous.height === next.height
+        ? previous
+        : next)
       const card = cardRef.current?.getBoundingClientRect()
       setArrowLeft(card ? Math.min(Math.max(rect.left + rect.width / 2 - card.left, 18), Math.max(card.width - 18, 18)) : null)
     }
-    measure()
-    window.addEventListener('resize', measure)
+    const surface = composer()
     const observer = root && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null
-    if (root) observer?.observe(root)
+    const observeControls = () => {
+      // Rebind on toolbar changes, keeping the editor subtree out of the mutation observer.
+      changes?.disconnect()
+      if (surface) changes?.observe(surface, { childList: true })
+      const row = surface?.querySelector('[data-slot="composer-controls"]')
+      if (row) changes?.observe(row, { childList: true, subtree: true })
+      observer?.disconnect()
+      if (root) observer?.observe(root)
+      if (cardRef.current) observer?.observe(cardRef.current)
+      const target = surface?.querySelector(current.anchor)
+      if (target) observer?.observe(target)
+      // The toolbar uses display: contents, so pills in different wrappers share a flex row.
+      row?.querySelectorAll('button, [data-slot]').forEach((control) => observer?.observe(control))
+      measure()
+    }
+    const changes = typeof MutationObserver !== 'undefined' ? new MutationObserver(observeControls) : null
+    observeControls()
+    window.addEventListener('resize', measure)
     return () => {
       window.removeEventListener('resize', measure)
+      changes?.disconnect()
       observer?.disconnect()
     }
   }, [current, anchorRoot, composer])
