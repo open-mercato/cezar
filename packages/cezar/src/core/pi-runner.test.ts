@@ -10,7 +10,7 @@ import type { AgentEvent } from './agent-runner.js';
 import { buildChildEnv } from './agent-env.js';
 import { detectEnvironment } from './backend-detect.js';
 import { createRunner } from './runner-factory.js';
-import { buildPiArgs, piSupportsSessionId, PiRunner } from './pi-runner.js';
+import { buildPiArgs, piSupportsSessionId, probePiSessionIdFlag, PiRunner } from './pi-runner.js';
 
 /**
  * The `pi` runner (#387): a new AgentBackend slotted into the runner seam as
@@ -133,22 +133,46 @@ describe('pi RPC argv', () => {
     ]);
   });
 
-  it('detects --session-id support from `--help`, cached per binary, defaulting to supported', () => {
+  it.skipIf(process.platform === 'win32')('never waits for `pi --help`: a cold cache answers the flag-free default, a warm one the probe', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'pi-help-'));
-    const mk = (name: string, help: string): string => {
+    const mk = (name: string, script: string): string => {
       const f = join(dir, name);
-      writeFileSync(f, `#!/bin/sh\necho '${help}'\n`, { mode: 0o755 });
+      writeFileSync(f, `#!/bin/sh\n${script}\n`, { mode: 0o755 });
       return f;
     };
-    const dry = process.env.CEZ_DRY_RUN;
-    delete process.env.CEZ_DRY_RUN;
+    const help = (text: string) => `echo '${text}'`;
+    vi.stubEnv('CEZ_DRY_RUN', '');
     try {
-      expect(piSupportsSessionId(mk('old', '--session <path|id>  Use specific session'), process.env)).toBe(false);
-      expect(piSupportsSessionId(mk('new', '--session-id <id>  x\n--session <id>'), process.env)).toBe(true);
-      expect(piSupportsSessionId(join(dir, 'missing'), process.env)).toBe(true);
+      const slow = mk('slow', `sleep 1; ${help('--session-id <id>\n--session <id>')}`);
+      const started = Date.now();
+      expect(piSupportsSessionId(slow, process.env)).toBe(false);
+      expect(Date.now() - started).toBeLessThan(500);
+      // Joins the probe the cold call started.
+      await probePiSessionIdFlag(slow, process.env);
+      expect(piSupportsSessionId(slow, process.env)).toBe(true);
+
+      const old = mk('old', help('--session <path|id>  Use specific session'));
+      await probePiSessionIdFlag(old, process.env);
+      expect(piSupportsSessionId(old, process.env)).toBe(false);
+
+      // A failed probe is not cached: the next call asks again.
+      const flaky = mk('flaky', 'exit 1');
+      await probePiSessionIdFlag(flaky, process.env);
+      mk('flaky', help('--session-id <id>'));
+      await probePiSessionIdFlag(flaky, process.env);
+      expect(piSupportsSessionId(flaky, process.env)).toBe(true);
     } finally {
-      if (dry !== undefined) process.env.CEZ_DRY_RUN = dry;
+      vi.unstubAllEnvs();
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('dry run answers supported without probing', () => {
+    vi.stubEnv('CEZ_DRY_RUN', '1');
+    try {
+      expect(piSupportsSessionId('/nonexistent/pi', process.env)).toBe(true);
+    } finally {
+      vi.unstubAllEnvs();
     }
   });
 
