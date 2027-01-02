@@ -1,3 +1,4 @@
+import { onAccountWorked } from '../core/account-reconnected.ts';
 import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -125,7 +126,19 @@ describe('watchProviderRuntimeAuthFailures', () => {
     return onInvalidated;
   };
 
-  it('guard: invalidates the step backend for an auth error in a mixed-provider run', () => {
+  it('reports the account of a turn that answered, and of no other', () => {
+    watch();
+    const worked = vi.fn();
+    unwatchers.push(onAccountWorked(worked));
+    const run = store.createRun({ title: 't', workflow: 'quick-task', task: 'work', runner: 'codex', steps: [] });
+
+    store.appendEvent(run.id, { type: 'turn.completed', turnId: 't1', stopReason: 'error' });
+    expect(worked).not.toHaveBeenCalled();
+    store.appendEvent(run.id, { type: 'turn.completed', turnId: 't2', stopReason: 'end_turn' });
+    expect(worked).toHaveBeenCalledWith({ provider: 'codex', profileId: 'default' });
+  });
+
+  it('invalidates the step backend for an auth error in a mixed-provider run', () => {
     const onInvalidated = watch();
     const run = store.createRun({
       title: 'mixed',
@@ -170,6 +183,18 @@ describe('watchProviderRuntimeAuthFailures', () => {
     expect(onInvalidated).not.toHaveBeenCalled();
     expect(store.readEvents(run.id).filter((event) => event.type === 'provider-auth-required'))
       .toEqual([expect.objectContaining({ provider: 'claude', profileId: 'work' })]);
+  });
+
+  it('credits a completed council turn to its session account even when a sibling last wrote the step', () => {
+    watch();
+    const worked = vi.fn();
+    unwatchers.push(onAccountWorked(worked));
+    const run = store.createRun({ title: 'council', workflow: 'harness-fix-issue', task: 'work', runner: 'codex',
+      steps: [{ id: 'review', name: 'Review', kind: 'agent' }] });
+    store.updateStep(run.id, 'review', { backend: 'codex', profileId: 'sibling' });
+    store.appendEvent(run.id, { type: 'turn.completed', turnId: 't1', stopReason: 'end_turn', stepId: 'review',
+      sessionKey: 'claude-reviewer', backend: 'claude', profileId: 'work' });
+    expect(worked).toHaveBeenCalledExactlyOnceWith({ provider: 'claude', profileId: 'work' });
   });
 
   it('uses the reviewer default login instead of a named sibling account', () => {

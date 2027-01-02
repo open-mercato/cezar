@@ -12,7 +12,7 @@ import { serveStatic } from '@hono/node-server/serve-static';
 import { Hono } from 'hono';
 import { chromium } from 'playwright-core';
 import { build, createServer as createViteServer } from 'vite';
-import { MANAGER_TURN_TOKEN_HEADER, type ManagerMessage } from '@open-mercato/cezar-contract';
+import { MANAGER_TURN_TOKEN_HEADER, REVIEW_FORGE_UNREACHABLE, REVIEW_PREVIEW_ONLY, type ManagerMessage } from '@open-mercato/cezar-contract';
 import { GoalsStore } from '../packages/cezar/src/managers/goals-store.ts';
 import { ManagerStore } from '../packages/cezar/src/managers/store.ts';
 import { runInRelayScope } from '../packages/cezar/src/relay/scope.ts';
@@ -461,7 +461,7 @@ request().catch(() => { process.exitCode = 1 })
         assert.equal(readbacks.has(sample.pr), false);
       } else if (['none', 'trial-default', 'hosted'].includes(sample.authority) || sample.wrongProject) {
         const reason = sample.wrongProject ? 'This pull request does not match a writable project in this chat.'
-          : 'Your computer is unavailable to publish this review. Your selection is still on this card.';
+          : sample.authority === 'trial-default' ? REVIEW_PREVIEW_ONLY : REVIEW_FORGE_UNREACHABLE;
         await page.getByText(reason, { exact: true }).first().waitFor();
         assert.equal(await button.isEnabled(), true);
         assert.equal(writes.has(sample.pr), false);

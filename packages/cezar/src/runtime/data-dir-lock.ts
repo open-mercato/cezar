@@ -21,10 +21,22 @@ export function dataDirLockDirectory(dataDir: string): string {
   return join(dataDir, DATA_DIR_LOCK_DIRNAME);
 }
 
-/** Never throws. `held` means another live (or unverifiable) server owns `dataDir`. */
-export async function claimDataDirLock(dataDir: string): Promise<DataDirLockClaim> {
-  if (!processIdentityPlatformSupported()) return { kind: 'degraded', reason: PROCESS_IDENTITY_UNSUPPORTED_PLATFORM_MESSAGE };
+/** In-process claims that yield to the next claimant (the disk guard's closed-project pass, #3208). */
+const yielding = new Map<string, { yieldTo: () => () => Promise<void> }>();
+
+/**
+ * Never throws. `held` means another live (or unverifiable) server owns `dataDir`. With
+ * `onPreempt`, a later claim in THIS process takes the ownership over instead of seeing `held`:
+ * `onPreempt` runs first and this claim's `release` becomes a no-op.
+ */
+export async function claimDataDirLock(dataDir: string, opts: { onPreempt?: () => void } = {}): Promise<DataDirLockClaim> {
   const directory = dataDirLockDirectory(dataDir);
+  const yielder = yielding.get(directory);
+  if (yielder) {
+    yielding.delete(directory);
+    return { kind: 'owned', release: yielder.yieldTo() };
+  }
+  if (!processIdentityPlatformSupported()) return { kind: 'degraded', reason: PROCESS_IDENTITY_UNSUPPORTED_PLATFORM_MESSAGE };
   try {
     assertNoSymlink(directory);
     await mkdir(directory, { recursive: true, mode: 0o700 });
@@ -47,12 +59,27 @@ export async function claimDataDirLock(dataDir: string): Promise<DataDirLockClai
   }
   const held = ownership;
   let released = false;
+  const releaseHeld = async () => {
+    if (released) return;
+    released = true;
+    try { await held.release(); } catch { /* a dead pid is reclaimed by the next claim */ }
+  };
+  if (!opts.onPreempt) return { kind: 'owned', release: releaseHeld };
+  const onPreempt = opts.onPreempt;
+  let preempted = false;
+  const entry = {
+    yieldTo: () => {
+      preempted = true;
+      try { onPreempt(); } catch { /* the hand-off still happens */ }
+      return releaseHeld;
+    },
+  };
+  yielding.set(directory, entry);
   return {
     kind: 'owned',
     release: async () => {
-      if (released) return;
-      released = true;
-      try { await held.release(); } catch { /* a dead pid is reclaimed by the next claim */ }
+      if (yielding.get(directory) === entry) yielding.delete(directory);
+      if (!preempted) await releaseHeld();
     },
   };
 }

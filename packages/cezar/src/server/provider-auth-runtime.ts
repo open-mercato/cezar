@@ -6,11 +6,24 @@ import {
   type ProviderId,
   type ProviderStatus,
 } from '../core/provider-auth.ts';
-import type { RunEvent, RunStore } from '../runs/store.ts';
+import type { RunEvent, RunRecord, RunStore } from '../runs/store.ts';
+import { emitAccountWorked } from '../core/account-reconnected.ts';
 import { DEFAULT_AGENT_ACCOUNT_ID } from '@open-mercato/cezar-contract';
 import { recordedProfileFor } from './recorded-profile.ts';
 
 const AUTH_ERROR_EVENT_TYPES = new Set(['error', 'session.error', 'note']);
+
+/** The login a run's step ran on; `profileId` absent for the default one. */
+function loginOf(run: RunRecord, event: RunEvent): { provider: ProviderId; profileId?: string } {
+  const { stepId } = event;
+  const step = typeof stepId === 'string' ? run.steps.find(({ id }) => id === stepId) : undefined;
+  // Concurrent reviewers own their attribution, even when sharing a step.
+  const attributed = PROVIDER_IDS.find((provider) => provider === event.backend);
+  const provider: ProviderId = attributed ?? step?.backend ?? run.runner ?? 'claude';
+  const recorded = attributed && typeof event.profileId === 'string'
+    ? event.profileId : step?.profileId ?? recordedProfileFor(run, provider);
+  return { provider, ...(recorded && recorded !== DEFAULT_AGENT_ACCOUNT_ID ? { profileId: recorded } : {}) };
+}
 
 /**
  * Watch a run store for the vendor errors that mean "your credentials were rejected", latch the
@@ -43,6 +56,13 @@ export function watchProviderRuntimeAuthFailures(
     }
   };
   const onEvent = ({ runId, event }: { runId: string; event: RunEvent }): void => {
+    if (event.type === 'turn.completed' && event.stopReason === 'end_turn') {
+      const worked = store.getRun(runId);
+      if (!worked) return;
+      const { provider, profileId } = loginOf(worked, event);
+      emitAccountWorked({ provider, profileId: profileId ?? DEFAULT_AGENT_ACCOUNT_ID });
+      return;
+    }
     if (!AUTH_ERROR_EVENT_TYPES.has(event.type)) return;
     // A harness driver note quotes another provider's or an advisor's failure.
     if (event.origin === 'driver') return;
@@ -51,17 +71,9 @@ export function watchProviderRuntimeAuthFailures(
 
     const run = store.getRun(runId);
     if (!run) return;
-    const step = typeof event.stepId === 'string'
-      ? run.steps.find(({ id }) => id === event.stepId)
-      : undefined;
-    // A concurrent reviewer owns its attribution, not the shared step.
-    const attributed = PROVIDER_IDS.find((provider) => provider === event.backend);
-    const provider: ProviderId = attributed ?? step?.backend ?? run.runner ?? 'claude';
     // The account the rejected session ran on: a named one is latched on its own, never on the
     // default login (telemetry 9e4a95db).
-    const recorded = attributed && typeof event.profileId === 'string'
-      ? event.profileId : step?.profileId ?? recordedProfileFor(run, provider);
-    const profileId = recorded && recorded !== DEFAULT_AGENT_ACCOUNT_ID ? recorded : undefined;
+    const { provider, profileId } = loginOf(run, event);
     // A dead stored login is one the CLI's own status still calls connected, so it must not be
     // self-checked away — that is how 9e4a95db came back after #1511.
     const options = { definitive: isDefinitiveProviderAuthFailure(message) };

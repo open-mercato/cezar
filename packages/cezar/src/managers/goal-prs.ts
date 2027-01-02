@@ -1,15 +1,18 @@
-import { deriveTaskState, goalChecklistFinalRole, RUN_PR_REF_RANK, type Goal, type GoalChecklistUserItem, type ReferenceStatus, type RunPrRef } from '@open-mercato/cezar-contract';
+import { changeUrlNumber, deriveTaskState, RUN_PR_REF_RANK, type ReferenceStatus, type RunPrRef } from '@open-mercato/cezar-contract';
 import { checkedOutWorktreeBranches } from '../git-worktree.ts';
 import type { RunRecord } from '../runs/store.ts';
-import { fetchGithubBranchPrs, readCachedGithubBranchPrs, readCachedPrStatus, type GithubBranchPr } from '../server/forge/github.ts';
+import type { ForgeBranchPr } from '../server/forge/types.ts';
+import { forgeStatuses } from '../server/forge/index.ts';
 
 export type GoalRunsByProject = ReadonlyMap<string, ReadonlyMap<string, RunRecord>>;
 type ProjectRoots = ReadonlyMap<string, string>;
 export interface GoalProjectPrs {
   root: string;
   branches?: ReadonlyMap<string, string>;
-  prs?: ReadonlyMap<string, GithubBranchPr[]>;
-  byNumber?: ReadonlyMap<number, GithubBranchPr>;
+  /** Worktree paths whose live checkout status was verified on this read. */
+  checkedWorktrees?: ReadonlySet<string>;
+  prs?: ReadonlyMap<string, ForgeBranchPr[]>;
+  byNumber?: ReadonlyMap<number, ForgeBranchPr>;
 }
 export type GoalPrContext = ReadonlyMap<string, GoalProjectPrs>;
 
@@ -20,16 +23,16 @@ export interface GoalRunPr {
   status?: ReferenceStatus;
   endedAt?: string;
   headSha?: string;
-  basePr?: GithubBranchPr['basePr'];
+  basePr?: ForgeBranchPr['basePr'];
 }
 
 // Reuse the checkout inventory on writes and in manager context after a goal read warmed it.
-const checkoutCache = new Map<string, { at: number; branches: ReadonlyMap<string, string> }>();
+const checkoutCache = new Map<string, { at: number; branches: ReadonlyMap<string, string>; checkedWorktrees: ReadonlySet<string> }>();
 
 export function cachedGoalPrContext(roots: ProjectRoots): GoalPrContext {
   return new Map([...roots].map(([projectId, root]) => {
     const hit = checkoutCache.get(root);
-    return [projectId, { root, ...(hit && Date.now() - hit.at < 60_000 ? { branches: hit.branches } : {}) }];
+    return [projectId, { root, ...(hit && Date.now() - hit.at < 60_000 ? { branches: hit.branches, checkedWorktrees: hit.checkedWorktrees } : {}) }];
   }));
 }
 
@@ -56,21 +59,27 @@ export async function loadGoalPrContext(
     const runs = [...(wanted.get(projectId)?.values() ?? [])];
     const paths = runs.flatMap((run) => run.worktreePath ? [run.worktreePath] : []);
     const branches = paths.length ? await checkedOutWorktreeBranches(root, paths) : new Map<string, string>();
+    const checkedWorktrees = new Set(paths);
     if (paths.length) {
       const previous = checkoutCache.get(root);
-      const known = new Map(previous && Date.now() - previous.at < 60_000 ? previous.branches : undefined);
-      for (const path of paths) known.delete(path);
+      const fresh = previous && Date.now() - previous.at < 60_000;
+      const known = new Map(fresh ? previous.branches : undefined);
+      const checked = new Set(fresh ? previous.checkedWorktrees : undefined);
+      for (const path of paths) {
+        known.delete(path);
+        checked.add(path);
+      }
       for (const [path, branch] of branches) known.set(path, branch);
       checkoutCache.delete(root);
-      checkoutCache.set(root, { at: Date.now(), branches: known });
+      checkoutCache.set(root, { at: Date.now(), branches: known, checkedWorktrees: checked });
       if (checkoutCache.size > 50) checkoutCache.delete(checkoutCache.keys().next().value!);
     }
-    const source: GoalProjectPrs = { root, branches };
+    const source: GoalProjectPrs = { root, branches, checkedWorktrees };
     const heads = new Set(runs.flatMap((run) => {
       const branch = goalRunBranch(run, source);
       return branch && !run.prHead ? [branch] : [];
     }));
-    const prs = heads.size ? await fetchGithubBranchPrs(root, [...heads]) : undefined;
+    const prs = heads.size ? await forgeStatuses(root).branchPrs([...heads]) : undefined;
     const byNumber = prs && new Map([...prs.values()].flat().map((pr) => [pr.number, pr]));
     return [projectId, { ...source, ...(prs && byNumber ? { prs, byNumber } : {}) }] as const;
   }));
@@ -86,8 +95,8 @@ function storedRefs(run: RunRecord): RunPrRef[] {
   const refs = [...(run.prRefs ?? [])];
   const at = run.createdAt;
   const fromUrl = (url: string | undefined, origin: RunPrRef['origin']) => {
-    const number = Number(/\/(?:pull|merge_requests)\/(\d+)(?:[/?#]|$)/.exec(url ?? '')?.[1]);
-    if (number > 0) refs.push({ number, url: url!, origin, at });
+    const number = changeUrlNumber(url);
+    if (number) refs.push({ number, url: url!, origin, at });
   };
   fromUrl(run.pullRequestUrl, 'created');
   fromUrl(run.referencedPullRequestUrl, 'legacy');
@@ -97,10 +106,10 @@ function storedRefs(run: RunRecord): RunPrRef[] {
   return refs.sort((a, b) => RUN_PR_REF_RANK[a.origin] - RUN_PR_REF_RANK[b.origin] || (b.at ?? '').localeCompare(a.at ?? ''));
 }
 
-function withPrStatus(run: RunRecord, source: GoalProjectPrs | undefined, reference: GoalRunPr | GithubBranchPr): GoalRunPr {
+function withPrStatus(run: RunRecord, source: GoalProjectPrs | undefined, reference: GoalRunPr | ForgeBranchPr): GoalRunPr {
   const seen = source?.byNumber?.get(reference.number);
   const pr = 'checkedAt' in reference || !seen || (reference.url && reference.url !== seen.url) ? reference : seen;
-  const cached = source && readCachedPrStatus(source.root, pr.number);
+  const cached = source && forgeStatuses(source.root).cachedPr(pr.number);
   const title = pr.title ?? (cached?.url === pr.url ? cached?.title : undefined);
   const storedEnd = run.prEnded?.number === pr.number ? run.prEnded : undefined;
   const isCachedOpen = cached && !['merged', 'closed', 'draft'].includes(cached.status);
@@ -137,10 +146,10 @@ function storedPrs(run: RunRecord, source: GoalProjectPrs | undefined, onlyCreat
 }
 
 /** The PRs on the actual head, or recorded creation evidence when head ownership is unknown. */
-function verifiedBranchPrs(run: RunRecord, source?: GoalProjectPrs): GithubBranchPr[] | undefined {
+function verifiedBranchPrs(run: RunRecord, source?: GoalProjectPrs): ForgeBranchPr[] | undefined {
   const branch = goalRunBranch(run, source);
   return source && branch && !run.prHead
-    ? source.prs?.get(branch) ?? readCachedGithubBranchPrs(source.root, branch)
+    ? source.prs?.get(branch) ?? forgeStatuses(source.root).cachedBranchPrs(branch)
     : undefined;
 }
 
@@ -180,6 +189,22 @@ export function goalTaskPr(run: RunRecord, source?: GoalProjectPrs): GoalRunPr |
   return owned.find((pr) => pr.status !== 'closed') ?? refs.find((pr) => pr.status !== 'closed') ?? owned[0] ?? refs[0];
 }
 
+/**
+ * The task's own PRs other than `current`, newest first: a task continued after its PR merged opens
+ * a second one, and the first must stay visible as merged rather than vanish behind it.
+ */
+export function goalTaskEarlierPrs(
+  run: RunRecord, current: GoalRunPr, source?: GoalProjectPrs, runs?: ReadonlyMap<string, RunRecord>,
+): Array<{ number: number; url?: string; status?: ReferenceStatus; title?: string }> {
+  const at = (number: number) => run.prRefs?.find((ref) => ref.number === number)?.at ?? '';
+  return ownedGoalPrs(run, source, runs)
+    .filter((pr) => pr.number !== current.number)
+    .sort((a, b) => at(b.number).localeCompare(at(a.number)) || b.number - a.number)
+    .map((pr) => ({
+      number: pr.number, ...(pr.url ? { url: pr.url } : {}), ...(pr.status ? { status: pr.status } : {}), ...(pr.title ? { title: pr.title } : {}),
+    }));
+}
+
 /** Top-level legacy tasks may have a marker in place of a saved PR URL. Children inherit instead. */
 export function goalItemRunPrs(run: RunRecord, source?: GoalProjectPrs, runs?: ReadonlyMap<string, RunRecord>): GoalRunPr[] {
   const owned = ownedGoalPrs(run, source, runs);
@@ -199,102 +224,3 @@ export function goalRunTaskState(run: RunRecord, pr: GoalRunPr | undefined) {
   return deriveTaskState(current);
 }
 
-// ---- the goal PR: one PR the goal ships as (#2616) -----------------------------------------------
-
-/** The PR a goal ships as, with what its lead task's branch read says about it. */
-export interface GoalPr extends GoalRunPr {
-  projectId: string;
-  /** The goal's own task that owns the PR. */
-  runId: string;
-  branch?: string;
-  /** The PR head as the forge last saw it: what has been pushed. */
-  pushedSha?: string;
-}
-
-const goalPrKey = (projectId: string, number: number) => `${projectId}#${number}`;
-
-function isRoutineRun(run: RunRecord): boolean {
-  return Boolean(run.automation || run.automationTracker || run.automationTrigger);
-}
-
-/** The first PR that `run` or its nearest dispatch ancestor owns, from `start` levels up. */
-function flowPr(projectId: string, run: RunRecord, runs: ReadonlyMap<string, RunRecord> | undefined, context: GoalPrContext | undefined, start: number): GoalRunPr | undefined {
-  let current: RunRecord | undefined = run;
-  for (let depth = 0; current && depth < 8; depth += 1) {
-    if (depth >= start) {
-      const owned = ownedGoalPrs(current, context?.get(projectId), runs)[0];
-      if (owned) return owned;
-    }
-    const parentId: string | undefined = current.dispatch?.parentRunId;
-    current = parentId && parentId !== current.id ? runs?.get(parentId) : undefined;
-  }
-  return undefined;
-}
-
-/**
- * The goal PR: a merge-gate PR row (`pr:<project>#<n>`, an own non-routine, non-review task's PR,
- * or a merge-gate item's task's PR).
- * With several rows (stacked ones aside) it is the one most checklist items' dispatched work flows
- * into, then the one most items link directly; a tie has none, so separate PRs keep the merge rule.
- */
-export function goalPrOf(
-  goal: Pick<Goal, 'taskRefs' | 'checklist'>,
-  runsByProject: GoalRunsByProject,
-  context?: GoalPrContext,
-): GoalPr | undefined {
-  const candidates = new Map<string, GoalPr>();
-  // A merge-gate item the user or manager added names the goal PR through its linked task too.
-  const gates = (goal.checklist?.mine ?? []).flatMap((item) =>
-    item.task && goalChecklistFinalRole(item) === 'merge' ? [{ ...item.task, job: undefined }] : []);
-  for (const ref of [...goal.taskRefs, ...gates]) {
-    if (ref.job) continue;
-    const runs = runsByProject.get(ref.projectId);
-    const run = runs?.get(ref.runId);
-    if (!run || isRoutineRun(run) || /review/i.test(run.workflow) || run.readOnly) continue;
-    const source = context?.get(ref.projectId);
-    const pr = ownedGoalPrs(run, source, runs)[0];
-    if (!pr) continue;
-    const key = goalPrKey(ref.projectId, pr.number);
-    if (candidates.has(key) || goal.checklist?.dismissed?.[`pr:${key}`]) continue;
-    const branch = goalRunBranch(run, source);
-    const pushedSha = verifiedBranchPrs(run, source)?.find((seen) => seen.number === pr.number)?.headSha;
-    candidates.set(key, { ...pr, projectId: ref.projectId, runId: run.id, ...(branch ? { branch } : {}), ...(pushedSha ? { pushedSha } : {}) });
-  }
-  // A PR stacked on another candidate's head ships through it.
-  for (const [key, pr] of candidates) {
-    if (pr.basePr && candidates.has(goalPrKey(pr.projectId, pr.basePr.number))) candidates.delete(key);
-  }
-  if (candidates.size <= 1) return candidates.values().next().value;
-  // Rank by items whose dispatched work flows in, then by items linked to the PR's own task.
-  const score = new Map<string, number>();
-  for (const item of goal.checklist?.mine ?? []) {
-    if (!item.task) continue;
-    const runs = runsByProject.get(item.task.projectId);
-    const run = runs?.get(item.task.runId);
-    const via = run && flowPr(item.task.projectId, run, runs, context, 1);
-    const own = run && !via ? flowPr(item.task.projectId, run, runs, context, 0) : undefined;
-    const pr = via ?? own;
-    const key = pr && goalPrKey(item.task.projectId, pr.number);
-    if (key && candidates.has(key)) score.set(key, (score.get(key) ?? 0) + (via ? 1000 : 1));
-  }
-  const ranked = [...score].sort((a, b) => b[1] - a[1]);
-  if (!ranked.length || ranked[1]?.[1] === ranked[0]![1]) return undefined;
-  return candidates.get(ranked[0]![0]);
-}
-
-/** Whether an item's task's work goes into the goal PR: its own PR is it, or it has none and an ancestor's is. */
-export function itemFlowsIntoGoalPr(
-  item: Pick<GoalChecklistUserItem, 'task'>,
-  goalPr: GoalPr | undefined,
-  runsByProject: GoalRunsByProject,
-  context?: GoalPrContext,
-): boolean {
-  if (!goalPr || !item.task || item.task.projectId !== goalPr.projectId) return false;
-  const runs = runsByProject.get(item.task.projectId);
-  const run = runs?.get(item.task.runId);
-  return run !== undefined && flowPr(item.task.projectId, run, runs, context, 0)?.number === goalPr.number;
-}
-
-export function isGoalPr(goalPr: GoalPr | undefined, ref: { projectId: string; number: number } | undefined): boolean {
-  return Boolean(goalPr && ref && goalPr.projectId === ref.projectId && goalPr.number === ref.number);
-}

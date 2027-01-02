@@ -258,10 +258,14 @@ describe('harness safety primitives', () => {
 
     const linux = createClaudeStageOnlySettings(artifacts, worktree, own, 'linux');
     const linuxSibling = createClaudeStageOnlySettings(artifacts, worktree, sibling, 'linux');
+    const retry = createClaudeStageOnlySettings(artifacts, worktree, own, 'linux');
     expect(linux.settingsPath).not.toBe(linuxSibling.settingsPath);
+    expect(retry.settingsPath).not.toBe(linux.settingsPath);
+    expect(dirname(dirname(retry.settingsPath))).toBe(join(artifacts, 'claude-guard', 'sessions'));
     const allowed = (path: string) =>
       (JSON.parse(readFileSync(path, 'utf8')) as { sandbox: { filesystem: { allowWrite: string[] } } }).sandbox.filesystem.allowWrite;
     expect(allowed(linux.settingsPath)).toEqual([own]);
+    expect(allowed(retry.settingsPath)).toEqual([own]);
     expect(allowed(linuxSibling.settingsPath)).toEqual([sibling]);
 
     const mac = createClaudeStageOnlySettings(artifacts, worktree, own, 'darwin');

@@ -9,7 +9,11 @@ const uncertain = 'Your computer may have received this action. Check its status
 
 type Pending = { body: string; path: string; at: number; dispatching?: true }
 
-const reviewPath = /^\/api\/v1\/(?:workspace\/managers\/[\w.-]+\/(?:goals\/[\w.-]+\/)?|(?:p\/[\w.-]+\/)?runs\/[\w.-]+\/)review-receipts\/[\w.-]+$/
+// A card id is percent-encoded: a task question's id carries `/` and `:`. Like the shell's allowlist
+// (review_approval.rs), an escape that decodes to `.` or `%` is refused.
+const reviewPath = /^\/api\/v1\/(?:workspace\/managers\/[\w.-]+\/(?:goals\/[\w.-]+\/)?|(?:p\/[\w.-]+\/)?runs\/[\w.-]+\/)review-receipts\/(?!\.\.?$)(?:[\w.-]|%(?!2[eE]|25)[0-9A-Fa-f]{2})+$/
+
+export const isReviewReceiptPath = (path: string) => reviewPath.test(path)
 const managerDecisionPath = /^\/api\/v1\/workspace\/managers\/[\w.-]+\/actions\/[\w.-]+\/decision$/
 
 function eligible() {

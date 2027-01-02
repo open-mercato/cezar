@@ -10,6 +10,7 @@ import {
   filterImportedTeamSkills,
   layerSkillExtensions,
   parseFrontmatter,
+  readDisabledSkills,
   readImportedSkills,
   type Skill,
 } from './skills.ts';
@@ -94,6 +95,16 @@ describe('filterImportedTeamSkills', () => {
   it('keeps every skill from a repo that is not gated (custom team repo auto-loads)', () => {
     const skills = [teamSkill('alpha', 'acme/team-skills'), teamSkill('beta', 'acme/team-skills')];
     expect(filterImportedTeamSkills(skills, gated, []).map((s) => s.name)).toEqual(['alpha', 'beta']);
+  });
+
+  it('drops an added-repo skill named in disabledSkills, and only there', () => {
+    const skills = [teamSkill('alpha', 'acme/team-skills'), teamSkill('beta', 'acme/team-skills'), teamSkill('beta-om', OM)];
+    expect(filterImportedTeamSkills(skills, gated, undefined, ['beta', 'beta-om']).map((s) => s.name)).toEqual([
+      'alpha',
+      'beta-om',
+    ]);
+    expect(readDisabledSkills({ disabledSkills: ['beta', 42] })).toEqual(['beta']);
+    expect(readDisabledSkills({ disabledSkills: 'beta' })).toEqual([]);
   });
 
   it('never gates a local skill (no team field), even when curated to nothing', () => {

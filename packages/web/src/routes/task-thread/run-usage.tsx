@@ -219,3 +219,4 @@ function modelShare(entry: ModelUsage, showTokens: boolean, showCost: boolean): 
   const tokens = (entry.inputTokens ?? 0) + (entry.outputTokens ?? 0)
   return showTokens && tokens > 0 ? `${entry.model} (${compactTokens(tokens)} tokens)` : entry.model
 }
+

@@ -14,7 +14,7 @@ import { StatusDot } from '@/components/status-dot'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { toast } from '@/components/ui/toaster'
-import { deriveAttention } from '@/lib/attention'
+import type { Attention } from '@/lib/attention'
 import { shortAge } from '@/lib/format'
 import { availablePromptTemplates, insertTemplate, normalizePromptTemplates } from '@/lib/prompt-templates'
 import { isHttpUrl } from '@/lib/utils'
@@ -44,13 +44,12 @@ import { trackMessageSent } from '@/lib/telemetry'
  * query from the SSE `todos` event and the shell derives the badge from it — this route only
  * reads the same query, so the two can never disagree.
  *
- * Every card wears the attention grammar's "needs you" rung (`deriveAttention` on `waiting`):
- * an inbox entry is by definition an agent waiting on a human decision, so the dot is the
- * same blue pulse a waiting run shows — one grammar, not a second dialect.
+ * Every card wears the attention grammar's "needs you" rung: an inbox entry is by definition an
+ * agent waiting on a human decision, so the dot is the blue pulse of a run that waits on a person.
  */
 
 /** The one attention rung an inbox entry can be on — see the doc block above. */
-const CARD_ATTENTION = deriveAttention({ status: 'waiting' })
+const CARD_ATTENTION: Attention = { bucket: 'waiting', tone: 'info', pulse: true, label: 'needs you' }
 
 /** The legacy `visibleTodos()` rule: started entries are the audit trail, not the inbox. */
 export function visibleTodos(todos: readonly TodoItem[]): TodoItem[] {

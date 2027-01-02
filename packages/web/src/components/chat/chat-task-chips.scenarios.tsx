@@ -8,7 +8,6 @@ const chipSchema = z.object({
   title: z.string(),
   state: taskStateSchema,
   status: z.string(),
-  item: z.string().optional(),
 })
 const dataSchema = z.object({ chips: z.array(chipSchema) })
 type Data = z.infer<typeof dataSchema>
@@ -59,10 +58,10 @@ export default defineScenarios<Data>({
     { id: 'cancelled', label: 'Cancelled', group: 'States', data: one({ title: 'Prototype the gadget exporter', state: 'cancelled', status: 'Cancelled' }) },
     { id: 'queued', label: 'Queued', group: 'States', data: one({ title: 'Document the widget API', state: 'queued', status: 'Queued' }) },
     {
-      id: 'long-title-checklist',
-      label: 'Long title with checklist item',
+      id: 'long-title',
+      label: 'Long title',
       group: 'Long text',
-      data: one({ title: LONG_TITLE, state: 'in_progress', status: 'Running', item: 'Guard the parser against deeply nested groups in widget expressions' }),
+      data: one({ title: LONG_TITLE, state: 'in_progress', status: 'Running' }),
     },
     {
       id: 'overflow',

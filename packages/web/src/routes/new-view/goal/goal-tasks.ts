@@ -5,8 +5,10 @@ import { useReferenceStatuses } from '@/api/queries'
 
 import type { GoalTask } from './goal-data'
 
-/** `project#pr`, the key both the rail's groups and the header's checklist use. */
-export const goalPrKey = (task: Pick<GoalTask, 'projectId' | 'prNumber'>) => `${task.projectId}#${task.prNumber}`
+/** `project#pr`, the key the branch rows and chips use. */
+import { goalPrKey } from '@open-mercato/cezar-api-client'
+
+export { goalPrKey }
 export const isEndedGoalPr = (status: ReferenceStatus | undefined) => status === 'merged' || status === 'closed'
 
 /** The goal's tasks as the page shows them everywhere, and the forge statuses they were read against. */

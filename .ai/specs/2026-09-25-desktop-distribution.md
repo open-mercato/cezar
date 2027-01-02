@@ -30,7 +30,8 @@ version `tauri.conf.json` names; `dry_run` builds the installers as run artifact
 nothing), and:
 
 1. **prepare** — verifies the tag equals `packages/desktop/src-tauri/tauri.conf.json`'s
-   `version` (a mismatched tag fails before any build) and creates a draft release.
+   `version` (a mismatched tag fails before any build), refuses a `plugins.updater.pubkey` that is not
+   a key, and creates a draft release.
 2. **build** (matrix) — macOS Apple silicon, macOS Intel, Windows x64, Linux x64, through
    `tauri-apps/tauri-action`. Each job uploads the versioned bundle AND a **stable, versionless
    copy** plus its `.sha256`:
@@ -53,31 +54,47 @@ nothing), and:
 
    Stable names are the contract: `https://github.com/open-mercato/cezar/releases/download/desktop-latest/<asset>`
    always resolves to the newest shell, so the landing page and package-manager manifests never
-   change when a version ships. `desktop-latest` is a ROLLING release the publish job refreshes;
+   change when a version ships. `desktop-latest` is a ROLLING release the signing script refreshes;
    GitHub's own `releases/latest/download/…` cannot be used, because the repo's "latest" release
    is cezar's `v*` release, which carries no installers.
-3. **publish** — writes **`desktop-latest.json`** (the name the shells poll; namespaced so a
-   future cezar manifest on the same page cannot collide) from the release's `.sig` assets
-   (`scripts/build-updater-manifest.mjs`). The build legs upload no `latest.json`: tauri-action
-   read-merge-replaces it from every leg in parallel, and desktop-v0.1.12 lost that race),
-   flips the draft to published with `--latest=false` (cezar's `v*` releases stay the repo's
-   "latest"), copies the stable-named installers and `desktop-latest.json` onto the rolling
-   `desktop-latest` release (its assets and title change; its tag stays where the first
-   release put it, because the workflow's token may not move a tag), and writes a summary with the signing state of every installer, the stable links and loud warnings for anything unsigned.
+3. **draft** — decides how the release may go out (Signing below), takes a left-out platform's assets
+   off the draft and uploads `desktop-release-plan.json` (version, commit, stable, excluded). It never
+   publishes. Every file is attested (`actions/attest`), because anyone with write access can swap an
+   asset on a draft.
+4. **`scripts/desktop-sign-release.mjs`**, on the maintainer's machine (`docs/desktop-release.md`):
+   verifies the plan and the attestations against a commit on `main`, signs the updater payloads,
+   writes **`desktop-latest.json`** (the name the shells poll; namespaced so a future cezar manifest on
+   the same page cannot collide; the build legs upload no `latest.json`, because tauri-action
+   read-merge-replaces it from every leg in parallel and desktop-v0.1.12 lost that race), publishes with
+   `--latest=false` (cezar's `v*` releases stay the repo's "latest"), and copies the stable-named
+   installers and the manifest onto the rolling `desktop-latest` release (its assets and title change;
+   its tag stays where the first release put it).
+5. Publishing starts `desktop-homebrew.yml`, which bumps the cask.
 
-`createUpdaterArtifacts` is passed **only in CI** (`--config`), never in the checked-in
-config, so a local `tauri build` does not demand the signing key.
+`createUpdaterArtifacts` is never set, in CI or in the checked-in config: it demands the updater key,
+which exists only in the maintainer's 1Password. CI packs the macOS payload (`Cezar_<arch>.app.tar.gz`)
+itself from the verified bundle; on Windows and Linux the payload is the installer.
 
 ## Signing — the real gate on "easy install"
 
 Secret-gated, all-or-nothing per platform. The build legs degrade to unsigned (Windows) or
 ad-hoc signed (macOS) builds with a warning, but **publishing fails closed**: each leg reports
-how it was signed (`build` outputs `windows`, `macos_aarch64`, `macos_x86_64`), and `publish`
-refuses, leaving the draft a draft, unless Windows is `trusted` (Authenticode status `Valid`,
+how it was signed (`build` outputs `windows`, `macos_aarch64`, `macos_x86_64`), and `draft`
+refuses, writing no release plan, so the signing script refuses too, unless Windows is `trusted` (Authenticode status `Valid`,
 whatever the policy slug) and both macOS legs are `developer-id` (a `Developer ID Application`
 authority and Gatekeeper's `Notarized Developer ID`). The decisions are in
-`packages/desktop/scripts/desktop-release-gates.mjs`, which the tests run. The manual `allow_untrusted` input publishes such a build as a **prerelease
-only**: no `desktop-latest`, no `desktop-latest.json`, no cask. Only the exact,
+`packages/desktop/scripts/desktop-release-gates.mjs`, which the tests run. The manual
+`allow_untrusted` input publishes such a build as a **prerelease only**, with every platform on it:
+no `desktop-latest`, no `desktop-latest.json`, no cask. It takes priority over
+`skip_untrusted_platforms`, so a run that sets it never produces a stable release unless every
+installer is trusted. The `skip_untrusted_platforms` input, on by default and for tag pushes since
+desktop v0.1.18 (Windows was only ever `test-signing`-signed, so the all-or-nothing gate blocked
+every release), publishes the trusted platforms as the **stable** release when exactly one gated
+platform (Windows, or macOS as a whole) is untrusted: `draft` deletes every asset of the
+untrusted one, `desktop-latest.json` is written without its entries (its installed
+shells find no update and stay put), and `desktop-latest` keeps that platform's previous
+installer; the cask is bumped only when macOS is in. Turned off, any untrusted platform blocks
+the release as before. Linux has no signing gate and always ships with a stable release. Only the exact,
 case-sensitive `SIGNPATH_SIGNING_POLICY_SLUG` `test-signing` lets a failed SignPath request fall back to the
 unsigned installer; any other slug fails the leg. Untrusted builds are fine for a maintainer to
 test and NOT fit for a Download button (Gatekeeper asks the user to allow them; SmartScreen warns).
@@ -89,18 +106,16 @@ Three more guards (post-merge audit of #2350, #2352 and #2355):
 - The rolling `desktop-latest` refresh never moves back to an older version (the cask's guard in
   `bump-homebrew-cask.mjs`).
 
-The jobs that read signing or release-app secrets (`build`, `publish`, `homebrew-tap`) name
-the `desktop-release` GitHub environment. That is not a protection yet: the environment, its
-reviewers and ref rules, and the move of the secrets into it are maintainer setup still to do
-(the checklist in `docs/code-signing-policy.md`). Until then GitHub creates the environment on
-first use without rules, and the release still runs.
+The jobs that sign (`build`, the Homebrew job and the iOS release) run in the `desktop-release` GitHub
+environment, whose only secret is `OP_INTEGRATION_KEY`. They load the 1Password Environment
+`cezar-desktop-release` through Credential Broker (`1password/load-secrets-action`, outputs only) and hand
+each credential to the one step that uses it. Without the key the legs build unsigned or ad-hoc. The updater
+key is in a vault no workflow can read. References, setup and rotation: `docs/desktop-release.md`.
 
-| Secret | Used for |
-| --- | --- |
-| `TAURI_SIGNING_PRIVATE_KEY` (+ `_PASSWORD`) | updater artifacts + `desktop-latest.json`. Public key is in `tauri.conf.json` `plugins.updater.pubkey`. Generated with `npx tauri signer generate`; the private half lives in the maintainer's `~/.tauri/cezar-desktop.key` and in this secret — lose it and installed shells can never adopt another update. |
-| `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY` | Developer ID Application certificate (base64 .p12) for code signing |
-| `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID` | notarization (app-specific password) |
-| `SIGNPATH_API_TOKEN`, `SIGNPATH_ORGANIZATION_ID` (secrets); `SIGNPATH_PROJECT_SLUG`, `SIGNPATH_SIGNING_POLICY_SLUG`, `SIGNPATH_ARTIFACT_CONFIGURATION_SLUG` (variables, defaults `cezar` / `release-signing` / SignPath's default) | Windows code signing through SignPath Foundation (free for open source). The installer is signed AFTER the build, as a run artifact; the updater signature is made again over the signed file and the publish job writes it into `desktop-latest.json`. Until the secrets exist the installer is unsigned and the summary says so. `docs/code-signing-policy.md` is the page the programme requires |
+SignPath signs the Windows installer AFTER the build, as a run artifact; the updater signature is made
+later over the signed file. Its variables are `SIGNPATH_PROJECT_SLUG`, `SIGNPATH_SIGNING_POLICY_SLUG` and
+`SIGNPATH_ARTIFACT_CONFIGURATION_SLUG` (defaults `cezar` / `release-signing` / SignPath's default).
+`docs/code-signing-policy.md` is the page the programme requires.
 
 Apple Developer Program membership (99 USD/year) is the one purchase required before publishing
 to anyone but maintainers.
@@ -135,9 +150,10 @@ Maintainer, per shell release:
 1. Bump the shell version in all three manifests: `packages/desktop/package.json`,
    `packages/desktop/src-tauri/Cargo.toml`, `packages/desktop/src-tauri/tauri.conf.json`.
    The shell is versioned on its own (`0.1.1` today), never in step with cezar.
-2. `git tag desktop-v<version> && git push --tags`. `desktop-release.yml` builds, signs, uploads
-   the installers under stable names and publishes `desktop-latest.json`. (Or run the
-   workflow by hand: it reads the version from `tauri.conf.json`.)
+2. `git tag desktop-v<version> && git push --tags`, or run the workflow by hand: it reads the version
+   from `tauri.conf.json`. `desktop-release.yml` builds and code-signs a draft.
+3. `node scripts/desktop-sign-release.mjs <version>` signs the updater payloads and publishes
+   (`docs/desktop-release.md`).
 
 User: within a few hours (or at the next launch) the running shell fetches `desktop-latest.json`,
 verifies it, puts the new bundle in place and shows "Update ready". One click on **Restart now**,
@@ -151,11 +167,9 @@ old app. `~/.cezar` (versions, settings, window geometry) is untouched by that.
 
 | Step | Where | Why |
 | --- | --- | --- |
-| Back up `~/.tauri/cezar-desktop.key` (private half of the updater keypair, generated 2026-09-25, no password) | password manager / team vault | lose it and no installed shell can ever adopt another update; the public half is in `tauri.conf.json` |
-| Add `TAURI_SIGNING_PRIVATE_KEY` (the file's contents) as a repository secret | GitHub → Settings → Secrets | without it the workflow builds installers but no `desktop-latest.json`, so shells never see a new version |
+| Create the 1Password vaults, the service account, the `desktop-release` environment and the updater key | `docs/desktop-release.md` § One-time setup | lose the updater key and no installed shell can ever adopt another update |
 | Join the Apple Developer Program (99 USD/year), create a Developer ID Application certificate, export as base64 `.p12` | developer.apple.com | without it the build is signed AD-HOC (`signingIdentity: "-"`), which seals the bundle: a downloaded copy gets "could not verify" and Open Anyway in System Settings. A bundle that is not sealed at all is what macOS calls "damaged" — the first 0.1.1 build shipped that way. Notarization (no prompt at all) still needs the certificate |
-| Add `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD` (app-specific), `APPLE_TEAM_ID` | GitHub secrets | tauri-action signs and notarizes with these; all-or-nothing |
-| Windows: apply to SignPath Foundation (signpath.org), then set `SIGNPATH_API_TOKEN` and `SIGNPATH_ORGANIZATION_ID` and install the SignPath GitHub App on the repository | after approval | SmartScreen otherwise warns on every install |
+| Windows: apply to SignPath Foundation (signpath.org), then store its API token and organization ID in 1Password and install the SignPath GitHub App on the repository | after approval | SmartScreen otherwise warns on every install |
 | Cut `desktop-v0.1.0` and check the workflow summary shows no "UNSIGNED" warning | GitHub Actions | the first real run will surface platform-specific matrix issues |
 | Landing page + Homebrew tap pointing at the stable asset URLs | after the first green release | see "Downstream pointers" |
 
@@ -305,9 +319,9 @@ admits the splash and the cockpit **on the port this shell spawned** and nothing
 2. **Homebrew cask** in an `open-mercato/homebrew-tap`: `brew install --cask open-mercato/tap/cezar`,
    `url` = the VERSIONED `desktop-v#{version}` dmg (never the rolling `desktop-latest`, whose bytes
    change under a fixed `sha256`), `sha256` from the `.sha256` asset, `livecheck` on `desktop-v*`
-   releases. The cask lives in `packages/desktop/homebrew/`; the `homebrew-tap` job of
-   desktop-release.yml bumps it in the tap on every real release.
-3. **winget** manifest (community repo), automatable from the publish job.
+   releases. The cask lives in `packages/desktop/homebrew/`; `desktop-homebrew.yml` bumps it
+   in the tap when a real release is published.
+3. **winget** manifest (community repo), automatable from the published release.
 4. **Flathub** later; the AppImage covers Linux until then.
 
 ## The shell ↔ cezar contract (a public surface)
@@ -375,7 +389,7 @@ of them is the one case where the shell must ship BEFORE the cezar version that 
   window itself — nobody has clicked through the installed app on Windows. Do that once,
   from the first release's installer, before the download link goes public.
 - Flathub, universal macOS binary (two dmgs today). Windows signing is no longer open in code: since #2547
-  `publish` refuses an unsigned Windows build (Signing above); the SignPath secrets and the
+  the release refuses an unsigned Windows build (Signing above); the SignPath secrets and the
   `desktop-release` environment remain maintainer setup.
 - A `cezar desktop` version chip somewhere in the cockpit (the sidecar knows `CEZ_DESKTOP`,
   the shell version could ride along in an env var) so a bug report names both versions.

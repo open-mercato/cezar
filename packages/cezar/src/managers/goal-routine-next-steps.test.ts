@@ -111,17 +111,6 @@ describe('routine goal next steps (item-e188be)', () => {
     expect(summary.attention?.routineSteps).toHaveLength(1);
   });
 
-  it('ticks a manager-added item that restates the routine review its reply started', () => {
-    const run = review('r7', 107);
-    const ask = assistant('ask', day1, {});
-    const user = { id: 'u1', seq: 1, at: day1, kind: 'user', text: 'Review 107 now', sourceTasks: [] } as unknown as ManagerMessage;
-    const reply = assistant('reply', day1, { sourceTasks: [{ projectId, runId: 'r7' }] });
-    const answered = card('c7', 'r7', 107, { askAnswer: '107 post: Post selected', reviewPublishReceipt: postedReceipt(107) });
-    const mine: GoalChecklistUserItem[] = [{ id: 'item-dup', title: 'review the generator PR', done: false, fromMessageId: 'u1', addedBy: 'manager', addedAt: day1 }];
-    const summary = summarize([run], [ask, user, reply, answered], { mine });
-    expect(summary.checklist?.mine?.[0]).toMatchObject({ id: 'item-dup', done: true });
-  });
-
   it('tells the goal when the routine runs next', () => {
     expect(summarize([], []).nextRoutineRunAt).toBe('2026-12-06T09:00:00.000Z');
   });

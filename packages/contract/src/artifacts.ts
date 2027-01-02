@@ -75,6 +75,8 @@ export const artifactFileQuerySchema = z.object({
   v: z.string().regex(/^[1-9][0-9]{0,5}$/).optional(),
   picker: z.literal('1').optional(),
   parent: z.string().regex(/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}$/).optional(),
+  /** An element id: an HTML page scrolls to it and outlines it (a question card's View). */
+  focus: z.string().regex(/^[A-Za-z][A-Za-z0-9_.:-]{0,79}$/).optional(),
 });
 export type ArtifactFileQuery = z.infer<typeof artifactFileQuerySchema>;
 
@@ -98,7 +100,7 @@ export const runSubjectSchema = z.discriminatedUnion('kind', [
 export type RunSubject = z.infer<typeof runSubjectSchema>;
 
 /**
- * The ONE message an Assets frame may post to the cockpit (spec R4, "Ask and correct"): a
+ * One of the two messages an Assets frame may post to the cockpit (spec R4, "Ask and correct"): a
  * reference to a report element, which only becomes a removable chip in the docked composer.
  * `label` is unbounded here on purpose — the cockpit caps it at 200 chars rather than dropping
  * the whole reference over a long title.
@@ -109,3 +111,26 @@ export const artifactRefMessageSchema = z.object({
   label: z.string(),
 });
 export type ArtifactRefMessage = z.infer<typeof artifactRefMessageSchema>;
+
+export const artifactStepStatusSchema = z.enum(['done', 'failed', 'blocked', 'skipped']);
+export type ArtifactStepStatus = z.infer<typeof artifactStepStatusSchema>;
+
+/** No spaces, quotes or newlines, so an id is inert wherever it is printed. */
+const artifactStepIdSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/);
+
+/**
+ * The other message an Assets frame may post: the user reported a step of a plan page. The cockpit
+ * holds it, latest per plan + step, until the user clicks "Send to task". `status: null` withdraws
+ * a held update (the user unticked the step). `note` is unbounded here for `label`'s reason: the
+ * cockpit caps it rather than dropping the whole update. `at` is when the user clicked, ISO 8601
+ * with an offset; an unusable one reads as absent and the cockpit uses the time of receipt.
+ */
+export const artifactStepMessageSchema = z.object({
+  type: z.literal('cezar.artifact.step'),
+  plan: artifactStepIdSchema,
+  step: artifactStepIdSchema,
+  status: artifactStepStatusSchema.nullable(),
+  note: z.string().optional(),
+  at: z.string().max(40).pipe(z.iso.datetime({ offset: true })).optional().catch(undefined),
+});
+export type ArtifactStepMessage = z.infer<typeof artifactStepMessageSchema>;

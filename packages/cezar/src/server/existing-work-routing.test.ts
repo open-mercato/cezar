@@ -53,8 +53,7 @@ describe('user instructions addressed to existing work', () => {
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
   const workspace = () => `${BASE}/${managerId}`;
-  /** The workspace's goals besides its pinned Quick tasks (item-3ce5f2). */
-  const ownGoals = () => new GoalsStore().list(managerId).filter(({ id }) => id !== 'quick-tasks');
+  const ownGoals = () => new GoalsStore().list(managerId);
   const send = (body: { text: string; propose?: true; routeOnly?: true; askId?: string; idempotencyKey?: string; images?: AttachmentInput[] }, headers?: Record<string, string>) =>
     request(`${workspace()}/messages`, body, headers);
   const goal = async (title: string, projects?: string[], owner = managerId) => {
@@ -301,7 +300,6 @@ describe('user instructions addressed to existing work', () => {
   it('offers only an explicit quick-task fallback in the matching goal when a PR has no owner', async () => {
     const target = await goal('Safer checkout', [SHOP]);
     await goal('Unrelated empty goal');
-    const quick = await goal('Quick tasks', [SHOP]);
     const question = await routed(await send({ text: REPORTED, routeOnly: true }));
     expect(question.text).toContain('has no owning task');
     expect(question.ask?.questions[0]?.options.map(({ label }) => label)).toEqual(['1. Start in Safer checkout', 'Leave it']);
@@ -314,7 +312,6 @@ describe('user instructions addressed to existing work', () => {
     expect(answer.text).toContain('Started a quick task in Safer checkout');
     expect(start).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ name: 'quick-task' }), expect.objectContaining({ task: REPORTED }));
     await expect(messages(target)).resolves.toMatchObject([{ kind: 'user', text: REPORTED }, { kind: 'assistant', text: expect.stringContaining(newRun) }]);
-    expect(await messages(quick)).toHaveLength(0);
     expect((await send({ text: 'Work: 1. Start in Safer checkout', askId: question.id })).status).toBe(409);
     expect(start).toHaveBeenCalledTimes(1);
   });

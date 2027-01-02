@@ -10,16 +10,19 @@ import {
   queryKeys,
   useImportableSkills,
   useRefreshSkillCatalog,
+  useRefreshSkillRepo,
+  useSkillRepos,
   useSkills,
   useSkillsUpdate,
   useUiState,
   useWorkflows,
 } from '@/api/queries'
-import type { Skill, UiState } from '@open-mercato/cezar-api-client'
+import type { Skill, SkillRepo, UiState } from '@open-mercato/cezar-api-client'
 import { CenteredState } from '@/components/centered-state'
-import { SkillDetailBody, SkillSourceTag } from '@/components/skill-detail'
+import { SkillDetailBody, SkillSourceTag, SkillVersionLine } from '@/components/skill-detail'
 import type { SkillActivation } from '@/components/skill-detail'
 import { SkillEmptyHint } from '@/components/skill-empty-hint'
+import { SkillRepoStatus } from '@/components/skill-repo-status'
 import { SkillsUpdateCard } from '@/components/skills-update-card'
 import { Button } from '@/components/ui/button'
 import { IconTooltip } from '@/components/ui/icon-tooltip'
@@ -40,29 +43,43 @@ function effectiveImported(uiState: UiState | undefined, allNames: readonly stri
     : [...allNames]
 }
 
+/** Why a source has no off switch. */
+const ALWAYS_ON_REASON: Record<Exclude<Skill['source'], 'team'>, string> = {
+  ai: 'Always on: its file is in this project.',
+  cezar: 'Always on: its file is in this project.',
+  agents: 'Always on: its file is in this project.',
+  global: 'Always on: it is installed in your home folder.',
+  builtin: 'Always on: it is built into Cezar.',
+  bundled: 'Included while multi-model workflows are enabled.',
+}
+
+/** Every row gets a switch; one that cannot be changed carries the reason. */
 function skillActivation(
   skill: SkillCatalogItem,
   importableNames: ReadonlySet<string>,
   pending: boolean,
   onToggle: (name: string) => void,
-  importableUnavailable = false,
-): SkillActivation | undefined {
-  const alwaysEnabled =
-    skill.source === 'ai' ||
-    skill.source === 'cezar' ||
-    skill.source === 'agents' ||
-    skill.source === 'global'
-  const canToggle = skill.source === 'team' && (importableNames.has(skill.name) || importableUnavailable)
-  if (!alwaysEnabled && !canToggle) return undefined
+  importableStatus: 'pending' | 'error' | 'success',
+): SkillActivation {
+  const locked = (reason: string, ariaLabel: string): SkillActivation => ({
+    ariaLabel,
+    checked: skill.enabled,
+    disabled: true,
+    reason,
+    onCheckedChange: () => {},
+  })
+  const action = `${skill.enabled ? 'Disable' : 'Enable'} ${skill.name}`
 
-  return {
-    ariaLabel: alwaysEnabled
-      ? `${skill.name} is always enabled`
-      : `${skill.enabled ? 'Disable' : 'Enable'} ${skill.name}`,
-    checked: alwaysEnabled || skill.enabled,
-    disabled: alwaysEnabled || pending || importableUnavailable,
-    onCheckedChange: () => onToggle(skill.name),
+  if (skill.source === 'team') {
+    // The server keeps a skill the project extends, whatever the selection says.
+    if (skill.extension) return locked('Always on: this project extends it.', `${skill.name} is always enabled`)
+    if (pending || importableStatus === 'pending') return locked('Loading your skill choices…', action)
+    if (importableStatus === 'error' || !importableNames.has(skill.name)) {
+      return locked('Cannot be changed until the skills catalog loads.', action)
+    }
+    return { ariaLabel: action, checked: skill.enabled, disabled: false, onCheckedChange: () => onToggle(skill.name) }
   }
+  return locked(ALWAYS_ON_REASON[skill.source], `${skill.name} is always enabled`)
 }
 
 /**
@@ -105,26 +122,33 @@ function SkillsCatalog() {
   const queryClient = useQueryClient()
   const uiState = useUiState()
   const importable = importableQuery.data ?? []
-  const allImportableNames = useMemo(() => importable.map((skill) => skill.name), [importable])
-  const importableNames = useMemo(() => new Set(allImportableNames), [allImportableNames])
-  const enabledImportable = useMemo(
-    () => new Set(effectiveImported(uiState.data, allImportableNames)),
-    [uiState.data, allImportableNames],
-  )
+  const importableNames = useMemo(() => new Set(importable.map((skill) => skill.name)), [importable])
+  // Default-catalog skills are picked by `importedSkills`; added-repository skills are on unless
+  // `disabledSkills` names them.
+  const defaultNames = useMemo(() => importable.filter((skill) => !skill.added).map((skill) => skill.name), [importable])
+  const addedNames = useMemo(() => new Set(importable.filter((skill) => skill.added).map((skill) => skill.name)), [importable])
+  const enabledImportable = useMemo(() => {
+    const imported = new Set(effectiveImported(uiState.data, defaultNames))
+    const disabled = new Set(uiState.data?.disabledSkills)
+    return new Set([...importableNames].filter((name) => (addedNames.has(name) ? !disabled.has(name) : imported.has(name))))
+  }, [uiState.data, importableNames, defaultNames, addedNames])
   const writeChain = useRef<Promise<void>>(Promise.resolve())
   const latestWrite = useRef(0)
-  const toggleImportedSkill = useCallback((name: string) => {
+  const toggleSkill = useCallback((name: string) => {
     const key = queryKeys.uiState
     const skillsKey = queryKeys.skills
     const current = queryClient.getQueryData<UiState>(key)
-    const previous = effectiveImported(current, allImportableNames)
-    const next = previous.includes(name) ? previous.filter((entry) => entry !== name) : [...previous, name]
+    const flip = (names: readonly string[]) =>
+      names.includes(name) ? names.filter((entry) => entry !== name) : [...names, name]
+    const patch = addedNames.has(name)
+      ? { disabledSkills: flip(current?.disabledSkills ?? []) }
+      : { importedSkills: flip(effectiveImported(current, defaultNames)) }
 
-    queryClient.setQueryData(key, { ...current, importedSkills: next })
+    queryClient.setQueryData(key, { ...current, ...patch })
     const sequence = ++latestWrite.current
     writeChain.current = writeChain.current.then(async () => {
       try {
-        const merged = await putUiState({ importedSkills: next }, projectId)
+        const merged = await putUiState(patch, projectId)
         if (sequence !== latestWrite.current) return
         queryClient.setQueryData(key, merged)
         void queryClient.invalidateQueries({ queryKey: skillsKey })
@@ -134,8 +158,18 @@ function SkillsCatalog() {
         void queryClient.invalidateQueries({ queryKey: key })
       }
     })
-  }, [allImportableNames, projectId, queryClient])
+  }, [addedNames, defaultNames, projectId, queryClient])
 
+  const skillRepos = useSkillRepos().data ?? []
+  const refreshRepo = useRefreshSkillRepo()
+  const refreshOne = (entry: SkillRepo) => refreshRepo.mutate({ repo: entry.repo, ref: entry.ref }, {
+    onSuccess: (next) => {
+      if (next.error) toast(`Could not refresh ${next.repo}. ${next.error}`, { tone: 'danger' })
+      else if (next.commit === entry.commit) toast(`${next.repo} is already up to date.`)
+      else toast(`${next.repo} updated to ${next.commit?.slice(0, 7)}.`)
+    },
+    onError: (error) => toast(error.message, { tone: 'danger' }),
+  })
   const refresh = useRefreshSkillCatalog()
   const refreshTeamSkills = () => refresh.mutate(undefined, {
     onSuccess: () => toast('Team skills refreshed.'),
@@ -156,11 +190,15 @@ function SkillsCatalog() {
 
   const skills = orderSkills(skillsQuery.data ?? [])
   const missingShared = skills.filter((skill) => skill.missingShared).map((skill) => skill.name)
-  const activeNames = new Set(skills.map((skill) => skill.name))
+  // A built-in or command that took over the name of a team skill turned off must not hide its switch.
+  const active = skills.filter(
+    (skill) => !(importableNames.has(skill.name) && (skill.source === 'builtin' || skill.kind === 'command')),
+  )
+  const activeNames = new Set(active.map((skill) => skill.name))
   const catalog = orderSkills<SkillCatalogItem>([
-    ...skills.map((skill) => ({
+    ...active.map((skill) => ({
       ...skill,
-      enabled: skill.source === 'team' && importableNames.has(skill.name) ? enabledImportable.has(skill.name) : true,
+      enabled: skill.source === 'team' && !skill.extension && importableNames.has(skill.name) ? enabledImportable.has(skill.name) : true,
     })),
     ...importable
       .filter((skill) => !activeNames.has(skill.name))
@@ -170,7 +208,7 @@ function SkillsCatalog() {
   const selected = catalog.find((skill) => skill.name === param) ?? (param === null ? catalog.find((skill) => skill.enabled) : null) ?? null
   const selection = selected?.name ?? null
   const selectedActivation = selected
-    ? skillActivation(selected, importableNames, uiState.isPending, toggleImportedSkill, importableQuery.isError)
+    ? skillActivation(selected, importableNames, uiState.data === undefined, toggleSkill, importableQuery.status)
     : undefined
   const repoGroups = groupSkillsByRepo(catalog)
   const groupKeys = repoGroups.map((group) => group.key)
@@ -183,6 +221,26 @@ function SkillsCatalog() {
     ),
   )
   const shown = shownGroups.flatMap((group) => group.skills)
+  // A repository with no skill to list (never cloned, or empty) still shows its state and Refresh.
+  const emptyRepos =
+    skillsQuery.isPending || query.trim() || activeRepo !== null
+      ? []
+      : [...new Set(skillRepos.map((entry) => entry.repo))].filter((repo) => !groupKeys.includes(repo))
+  const repoHeader = (key: string, label: string) => (
+    <>
+      <h3 className="px-2.5 pt-2 pb-1 eyebrow text-soft-foreground">{label}</h3>
+      {skillRepos.filter((entry) => entry.repo === key).map((entry, _, all) => (
+        <SkillRepoStatus
+          key={entry.ref}
+          entry={entry}
+          showRef={all.length > 1}
+          refreshing={refreshRepo.isPending && refreshRepo.variables.repo === entry.repo && refreshRepo.variables.ref === entry.ref}
+          disabled={refreshRepo.isPending || refresh.isPending}
+          onRefresh={() => refreshOne(entry)}
+        />
+      ))}
+    </>
+  )
 
   return (
     <div data-slot="skills-section" className="flex min-h-full flex-1 items-stretch">
@@ -222,7 +280,7 @@ function SkillsCatalog() {
               Details
             </button>
           </IconTooltip>
-          <IconTooltip label="Fetch the team skills repos">
+          <IconTooltip label="Fetch every skill repository">
             <button
               type="button"
               data-slot="skills-refresh"
@@ -297,7 +355,7 @@ function SkillsCatalog() {
             className="mx-3 mb-2 flex shrink-0 items-center justify-between gap-3 rounded-md border border-danger/20 bg-danger/10 px-3 py-2 text-xs text-danger"
           >
             <p className="min-w-0">
-              Could not load the Open Mercato skills catalog. Team skills may be missing until it loads.{' '}
+              Could not load the skills catalog. Team skills may be missing until it loads.{' '}
               {importableQuery.error.message}
             </p>
             <Button
@@ -319,11 +377,7 @@ function SkillsCatalog() {
           ) : shown.length > 0 ? (
             shownGroups.map((group) => (
               <li key={group.key} data-slot="skill-group" data-group={group.key || 'local'} className="list-none">
-                {repoGroups.length > 1 ? (
-                  <h3 className="px-2.5 pt-2 pb-1 eyebrow text-soft-foreground">
-                    {group.label}
-                  </h3>
-                ) : null}
+                {repoGroups.length > 1 || group.key ? repoHeader(group.key, group.label) : null}
                 <ul className="space-y-1">
                   {group.skills.map((skill) => (
                     <SkillRow
@@ -334,9 +388,9 @@ function SkillsCatalog() {
                       activation={skillActivation(
                         skill,
                         importableNames,
-                        uiState.isPending,
-                        toggleImportedSkill,
-                        importableQuery.isError,
+                        uiState.data === undefined,
+                        toggleSkill,
+                        importableQuery.status,
                       )}
                     />
                   ))}
@@ -348,6 +402,11 @@ function SkillsCatalog() {
               {catalog.length > 0 ? '(no skills match)' : <SkillEmptyHint />}
             </li>
           )}
+          {emptyRepos.map((repo) => (
+            <li key={repo} data-slot="skill-group" data-group={repo} className="list-none">
+              {repoHeader(repo, repo)}
+            </li>
+          ))}
         </ul>
       </section>
 
@@ -400,7 +459,7 @@ function SkillRow({
   skill: SkillCatalogItem
   active: boolean
   detailed: boolean
-  activation?: SkillActivation
+  activation: SkillActivation
 }) {
   const project = isProjectSkill(skill)
   const rowClassName = 'flex min-w-0 flex-1 flex-col gap-0.5 px-2.5 py-2'
@@ -424,21 +483,25 @@ function SkillRow({
         >
           {skill.description}
         </span> : null}
+      <SkillVersionLine skill={skill} />
     </>
   )
   return (
     <li className={cn('flex min-w-0 items-start gap-0 rounded-md transition-colors hover:bg-muted', active && 'bg-muted')}>
-      {activation ? (
-        <Switch
-          data-slot="skill-activation"
-          aria-label={activation.ariaLabel}
-          checked={activation.checked}
-          disabled={activation.disabled}
-          onCheckedChange={activation.onCheckedChange}
-          size="sm"
-          className="mt-2.5 ml-2 shrink-0"
-        />
-      ) : null}
+      {/* The span takes the hover: a disabled switch fires no pointer events. */}
+      <IconTooltip label={activation.reason ?? activation.ariaLabel}>
+        <span className="mt-2.5 ml-2 flex shrink-0">
+          <Switch
+            data-slot="skill-activation"
+            aria-label={activation.ariaLabel}
+            aria-description={activation.reason}
+            checked={activation.checked}
+            disabled={activation.disabled}
+            onCheckedChange={activation.onCheckedChange}
+            size="sm"
+          />
+        </span>
+      </IconTooltip>
       <Link
         to={`/skills?skill=${encodeURIComponent(skill.name)}`}
         data-slot="skill-row"

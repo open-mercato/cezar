@@ -5,6 +5,7 @@ import { homedir, tmpdir } from 'node:os';
 import { extname, isAbsolute, join } from 'node:path';
 import { AGENT_MODELS_LOCKED_ENV } from './agent-model-policy.ts';
 import { profileEnv } from './agent-profiles.ts';
+import { antigravitySessionEnv } from './antigravity-session-env.ts';
 import { RUNNER_IDS, isSignalTerminationExit, type RunnerId } from './agent-runner.ts';
 import { resolveClaudeBin } from './claude-bin.ts';
 import { resolveAntigravityBin } from './antigravity-runner.ts';
@@ -15,6 +16,7 @@ import { agentHomePaths } from '../paths.ts';
 import { installHintCommand, locateInstalledCli, planUpdate, type CommandPlan, type InstallEnv, type InstalledCli } from './agent-install.ts';
 import { resolveKimiExecutable } from './kimi-runner.ts';
 import { spawnableCommand } from './windows-shim.ts';
+import { isMacOsQuarantined, isMacOsQuarantineHint, macOsQuarantineHint } from './macos-quarantine.ts';
 import { geminiHasCredentials } from './gemini-credentials.ts';
 import { GEMINI_AUTH_HINT } from './gemini-ui-mapper.ts';
 
@@ -229,6 +231,12 @@ const TIMEOUT_HINT = 'Authentication check timed out. Try again.';
 const INTERRUPTED_HINT = 'Authentication check was interrupted. Try again.';
 const RUNTIME_AUTH_HINT =
   'Authentication was rejected during a run. Reconnect, then try again.';
+/** Whether a status row's hint is one of cezar's own fixed lines (no vendor output, no path),
+ *  so it may be shown on a sign-in card, a paired phone's included. */
+export function isFixedProbeHint(hint: string): boolean {
+  return hint === UNKNOWN_HINT || hint === TIMEOUT_HINT || hint === INTERRUPTED_HINT || hint === RUNTIME_AUTH_HINT
+    || isMacOsQuarantineHint(hint);
+}
 const ANSI_SEQUENCE = /\u001B\[[0-?]*[ -/]*[@-~]/g;
 /** Claude Code's own verdict after its token refresh was refused (`OAuthRefreshDeadError`), while
  *  `claude auth status` keeps answering `loggedIn: true` from the token still on disk — so the
@@ -1006,6 +1014,10 @@ function wasInterrupted(result: ProviderCommandResult): boolean {
   return !result.timedOut && (result.signal !== undefined || isSignalTerminationExit(result.exitCode));
 }
 
+function isSigkillTermination(result: ProviderCommandResult): boolean {
+  return result.signal === 'SIGKILL' || result.exitCode === 137;
+}
+
 function isSilentSuccess(result: ProviderCommandResult): boolean {
   return result.exitCode === 0 && !result.errorCode && !result.timedOut
     && result.stdout.trim() === '' && result.stderr.trim() === '';
@@ -1056,6 +1068,7 @@ export class ProviderAuthService {
    *  only {@link bridgeTimeout} reads it. */
   private readonly lastConnected = new Map<string, { status: ProviderStatus; at: number; configDir: string | null }>();
   private readonly locateCli: (executable: string, platform: NodeJS.Platform) => InstalledCli;
+  private readonly isQuarantined: (executable: string) => boolean;
 
   constructor(options?: {
     runCommand?: RunProviderCommand;
@@ -1076,6 +1089,8 @@ export class ProviderAuthService {
     /** Where an agent's binary is and how it was installed; injected so an update test does not
      *  read the developer's own PATH. */
     locateCli?: (executable: string, platform: NodeJS.Platform) => InstalledCli;
+    /** Whether `executable` is blocked by unapproved macOS Gatekeeper quarantine (#2801). */
+    isQuarantined?: (executable: string) => boolean;
   }) {
     this.onInconclusive = options?.onInconclusive;
     this.locateCli = options?.locateCli ?? ((executable, platform) => locateInstalledCli(executable, platform));
@@ -1083,6 +1098,10 @@ export class ProviderAuthService {
     this.env = options?.env ?? process.env;
     this.now = options?.now ?? Date.now;
     this.platform = options?.platform ?? process.platform;
+    this.isQuarantined = options?.isQuarantined
+      ?? (options?.runCommand
+        ? () => false
+        : (executable) => isMacOsQuarantined(executable, { platform: this.platform, env: this.env }));
     this.createAuthFailureId = options?.createAuthFailureId ?? randomUUID;
     // Bounded to the SAME budget every other provider's status probe respects (#M2 review) — the
     // discovery module's own 15s default exists for the explicit "Check again" / model-picker
@@ -1485,6 +1504,13 @@ export class ProviderAuthService {
   }
 
   private async probe(descriptor: ProviderDescriptor, configDir?: string | null): Promise<ProviderStatus> {
+    const precheck = descriptor.precheck?.();
+    if (precheck !== undefined) return { provider: descriptor.id, status: precheck };
+    const executable = descriptor.executable();
+    // Never spawn an unapproved macOS-quarantined Mach-O in background auth probes (#2801).
+    if (this.isQuarantined(executable)) {
+      return { provider: descriptor.id, status: 'unknown', hint: macOsQuarantineHint(executable) };
+    }
     // Junie exposes no read-only auth status command. Its prompt-free model probe establishes
     // both authentication and model access; invoking `junie --version` cannot establish either.
     if (descriptor.id === 'junie') {
@@ -1507,15 +1533,14 @@ export class ProviderAuthService {
         };
       }
     }
-    const precheck = descriptor.precheck?.();
-    if (precheck !== undefined) return { provider: descriptor.id, status: precheck };
     let result: ProviderCommandResult;
     // The default profile is probed with the SAME three-argument call it always was — no
     // trailing `undefined`. `runCommand` is an injected seam, and handing every existing
     // implementation an extra argument it never asked for would be a change in the zero-config
     // path for no gain.
-    const env = configDir ? profileEnv(descriptor.id, configDir) : undefined;
-    const executable = descriptor.executable();
+    const sessionEnv = descriptor.id === 'antigravity' ? antigravitySessionEnv(this.env, this.platform) : {};
+    const baseEnv = configDir ? profileEnv(descriptor.id, configDir) : undefined;
+    const env = Object.keys(sessionEnv).length > 0 ? { ...baseEnv, ...sessionEnv } : baseEnv;
     const inconclusive = (
       reason: InconclusiveProbeReason,
       hint: string,
@@ -1547,7 +1572,15 @@ export class ProviderAuthService {
       // --json` does this intermittently (telemetry 35838a52). Ask once more before giving up.
       if (isSilentSuccess(result) && descriptor.parse(result, parseContext) === null) result = await run();
       // A signal meant for someone else (or the OOM killer) is not an answer: ask once more.
-      if (wasInterrupted(result) && descriptor.parse(result, parseContext) === null) result = await run();
+      // On macOS, Gatekeeper / AMFI policy kills blocked binaries with SIGKILL; retrying immediately
+      // pops a second modal dialog right after Cancel (#2801).
+      if (
+        wasInterrupted(result)
+        && !(this.platform === 'darwin' && isSigkillTermination(result))
+        && descriptor.parse(result, parseContext) === null
+      ) {
+        result = await run();
+      }
       const fallback = descriptor.parse(result, parseContext) === null ? descriptor.fallbackArgs?.(result) : undefined;
       if (fallback) result = await run(fallback);
     } catch (error) {

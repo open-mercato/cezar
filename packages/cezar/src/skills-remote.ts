@@ -3,8 +3,8 @@ import { constants, existsSync, readFileSync, realpathSync } from 'node:fs';
 import { lstat, mkdir, mkdtemp, open, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, join, posix, relative, sep } from 'node:path';
-import { loadConfig, projectGatedSkillsRepos, type SkillsRepoSource } from './config.ts';
-import { parseFrontmatter, type Skill } from './skills.ts';
+import { gatedSkillsRepos, loadConfig, projectGatedSkillsRepos, type SkillsRepoSource } from './config.ts';
+import { frontmatterVersion, parseFrontmatter, type Skill } from './skills.ts';
 import { workspaceConfigPath } from './paths.ts';
 import { loadWorkspaceConfig } from './workspace/config.ts';
 import { linkedTeamSkillDestination, skillDestination } from './skill-destination.ts';
@@ -27,6 +27,7 @@ interface GitResult {
   ok: boolean;
   stdout: string;
   stderr: string;
+  timedOut: boolean;
 }
 
 /**
@@ -54,6 +55,8 @@ const GIT_HARDENING_ARGS = [
 const GIT_HARDENING_ENV = {
   GIT_ALLOW_PROTOCOL: 'https:http:ssh:git:file',
   GIT_TERMINAL_PROMPT: '0',
+  // `describeRefreshError` reads git's messages.
+  LC_ALL: 'C',
 };
 
 function git(args: string[], timeoutMs: number, cwd?: string): Promise<GitResult> {
@@ -69,7 +72,8 @@ function git(args: string[], timeoutMs: number, cwd?: string): Promise<GitResult
         encoding: 'utf8',
         env: { ...process.env, ...GIT_HARDENING_ENV },
       },
-      (err, stdout, stderr) => resolve({ ok: !err, stdout: stdout ?? '', stderr: stderr ?? '' }),
+      (err, stdout, stderr) =>
+        resolve({ ok: !err, stdout: stdout ?? '', stderr: stderr ?? '', timedOut: Boolean(err?.killed) }),
     );
   });
 }
@@ -193,18 +197,70 @@ export async function ensureBareClone(repo: string): Promise<{ bareDir: string; 
   // `--` separates options from the remote/dir operands: even a value that
   // slipped past validation can't pose as a git option.
   const res = await git(['clone', '--bare', '--', remote, bareDir], CLONE_TIMEOUT_MS);
-  if (!res.ok) throw new Error(`git clone --bare ${remote} failed: ${res.stderr.trim()}`);
+  if (!res.ok) throw new Error(`git clone --bare ${remote} failed: ${gitFailure(res)}`);
   return { bareDir, created: true };
 }
 
-/** "Refresh" — update every branch head in the bare clone from origin. */
+function gitFailure(res: GitResult): string {
+  return res.timedOut ? 'timed out' : res.stderr.trim() || res.stdout.trim();
+}
+
+/**
+ * "Refresh" — update every branch head in the bare clone from origin, following force-pushes.
+ * Branches deleted on the remote are kept, so a source tracking one keeps its last version; they
+ * are pruned only when an old name blocks a new one (`a` → `a/b`), which git reports by
+ * suggesting `git remote prune`.
+ */
 export async function fetchAll(bareDir: string): Promise<void> {
-  const res = await git(
-    ['fetch', 'origin', '--prune', '+refs/heads/*:refs/heads/*'],
-    CLONE_TIMEOUT_MS,
-    bareDir,
-  );
-  if (!res.ok) throw new Error(`git fetch failed: ${res.stderr.trim() || res.stdout.trim()}`);
+  const fetch = (...extra: string[]) =>
+    git(['fetch', 'origin', ...extra, '+refs/heads/*:refs/heads/*'], CLONE_TIMEOUT_MS, bareDir);
+  let res = await fetch();
+  if (!res.ok && /remote prune/.test(res.stderr)) res = await fetch('--prune');
+  if (!res.ok) throw new Error(`git fetch failed: ${gitFailure(res)}`);
+}
+
+/** The local branch a source reads: its ref, else (the ref names nothing) the clone's default
+ *  branch. Null for a pinned commit or a tag, which do not move. */
+async function trackedBranch(bareDir: string, ref: string): Promise<string | null> {
+  if (!isSafeRef(ref) || isPinnedSha(ref)) return null;
+  const has = async (rev: string) =>
+    (await git(['rev-parse', '--verify', '--quiet', `${rev}^{commit}`], LIST_TIMEOUT_MS, bareDir)).ok;
+  if (await has(`refs/heads/${ref}`)) return ref;
+  if (await has(ref)) return null;
+  const head = await git(['symbolic-ref', '--short', 'HEAD'], LIST_TIMEOUT_MS, bareDir);
+  return head.ok ? head.stdout.trim() || null : null;
+}
+
+/** Throw when the branch a source tracks is gone from the remote (the clone still has it). */
+async function assertBranchOnRemote(bareDir: string, ref: string): Promise<void> {
+  const branch = await trackedBranch(bareDir, ref);
+  if (branch === null) return;
+  const res = await git(['ls-remote', 'origin', `refs/heads/${branch}`], CLONE_TIMEOUT_MS, bareDir);
+  if (!res.ok) throw new Error(`git ls-remote failed: ${gitFailure(res)}`);
+  if (!res.stdout.trim()) throw new SkillRepoRefError(`Branch "${branch}" no longer exists in this repository.`);
+}
+
+/** A failure whose message is already written for the user. */
+class SkillRepoRefError extends Error {}
+
+/** A git failure as one line for the user, without credentials a remote URL may carry. */
+export function describeRefreshError(error: unknown): string {
+  const raw = error instanceof Error ? error.message : String(error);
+  if (error instanceof SkillRepoRefError) return raw;
+  if (raw.startsWith('refusing unsafe')) return 'The repository address is not one Cezar accepts.';
+  if (/could not resolve host|failed to connect|couldn't connect|could not connect|connection (?:refused|reset|timed out|closed)|network is (?:unreachable|down)|no route to host|operation timed out/i.test(raw)) {
+    return 'Could not reach the git server. Check your network and try again.';
+  }
+  if (/timed out$/.test(raw)) return 'The git server did not answer in time. Try again.';
+  if (/authentication failed|could not read (?:username|password)|terminal prompts disabled|permission denied|invalid username|returned error: 40[13]|host key verification failed/i.test(raw)) {
+    return 'Git could not sign in to this repository. Check that your git credentials can read it.';
+  }
+  if (/repository .*not found|does not appear to be a git repository|does not exist/i.test(raw)) {
+    return 'The repository was not found. It may be private, renamed or deleted.';
+  }
+  const lines = raw.split('\n').map((line) => line.trim()).filter(Boolean);
+  const line = lines.find((l) => /^(?:fatal|error):/.test(l)) ?? lines[0] ?? 'git failed';
+  return line.replace(/(\/\/)[^/@\s]+@/g, '$1').slice(0, 300);
 }
 
 /**
@@ -239,6 +295,45 @@ async function resolveRef(bareDir: string, ref: string): Promise<string | null> 
     if (probe.ok && probe.stdout.trim()) return probe.stdout.trim();
   }
   return null;
+}
+
+// ---- change dates ----
+
+/** Per clone and commit: when each file and folder last changed. A commit's history never changes,
+ *  so an entry stays right; the oldest is dropped past `CHANGE_DATES_MAX`. */
+const changeDates = new Map<string, Promise<Map<string, string>>>();
+const CHANGE_DATES_MAX = 20;
+
+function lastChanges(bareDir: string, commit: string): Promise<Map<string, string>> {
+  const key = `${bareDir}@${commit}`;
+  const cached = changeDates.get(key);
+  if (cached) return cached;
+  const load = readLastChanges(bareDir, commit);
+  changeDates.set(key, load);
+  if (changeDates.size > CHANGE_DATES_MAX) changeDates.delete(changeDates.keys().next().value!);
+  return load;
+}
+
+/** One `git log` pass over the whole history, newest first: the first commit naming a path is the
+ *  last one that changed it. */
+async function readLastChanges(bareDir: string, commit: string): Promise<Map<string, string>> {
+  const log = await git(['log', '--no-renames', '--name-only', '--format=%x00%cI', commit, '--'], LIST_TIMEOUT_MS, bareDir);
+  const lines = log.stdout.split('\n');
+  // Cut short (timeout, output cap), the newest part is still right; only its last line may be torn.
+  if (!log.ok) lines.pop();
+  const dates = new Map<string, string>();
+  let date = '';
+  for (const line of lines) {
+    if (line.startsWith('\0')) {
+      date = line.slice(1);
+      continue;
+    }
+    if (!line || !date) continue;
+    for (let path = line; path && !dates.has(path); path = path.slice(0, Math.max(0, path.lastIndexOf('/')))) {
+      dates.set(path, date);
+    }
+  }
+  return dates;
 }
 
 // ---- skill discovery --------------------------------------------------------
@@ -327,6 +422,7 @@ export async function listRemoteSkills(
   const ls = await git(['ls-tree', '-r', '--name-only', commit, '--'], LIST_TIMEOUT_MS, bareDir);
   if (!ls.ok) return [];
 
+  const changes = await lastChanges(bareDir, commit);
   const skills: Skill[] = [];
   const seen = new Set<string>();
   const lines = ls.stdout.split('\n').filter(Boolean);
@@ -351,13 +447,16 @@ export async function listRemoteSkills(
       typeof frontmatter.description === 'string' && frontmatter.description.trim()
         ? frontmatter.description.trim()
         : undefined;
+    const version = frontmatterVersion(frontmatter);
+    const updatedAt = changes.get(hit.kind === 'skill' ? dirname(line) : line);
     skills.push({
       name,
       description,
+      ...(version ? { version } : {}),
       body,
       path: `${src.repo}@${src.ref}:${line}`,
       source: 'team',
-      team: { repo: src.repo, ref: src.ref, path: line, dir: hit.kind === 'skill', commit },
+      team: { repo: src.repo, ref: src.ref, path: line, dir: hit.kind === 'skill', commit, ...(updatedAt ? { updatedAt } : {}) },
     });
   }
   return skills;
@@ -365,7 +464,8 @@ export async function listRemoteSkills(
 
 // ---- materialization (directory skills) ---------------------------------------
 
-export const TASK_SKILL_IGNORE_MARK = '# cezar: skills installed for this task, not part of the repository';
+export { TASK_SKILL_IGNORE_MARK } from './skill-dirs.ts';
+import { TASK_SKILL_IGNORE_MARK } from './skill-dirs.ts';
 const MATERIALIZATION_MARK = '.cezar-skill';
 
 async function regularFileText(path: string): Promise<string> {
@@ -510,6 +610,17 @@ export async function excludeFromGit(repoRoot: string, pattern: string): Promise
   }
 }
 
+// ---- repository status ---------------------------------------------------------
+
+/** One skills repo and the version of it in use (`skillRepoSchema` in the contract). */
+export interface SkillRepoStatus extends SkillsRepoSource {
+  added: boolean;
+  commit?: string;
+  committedAt?: string;
+  refreshedAt?: string;
+  error?: string;
+}
+
 // ---- in-process cache ----------------------------------------------------------
 
 // Clone attempts are expensive when the network is down (git can hang on
@@ -579,7 +690,7 @@ function initialTeamSkillsLoad(repoRoot: string): Promise<Skill[]> {
   syncOrgSignature();
   const existing = firstLoadByRoot.get(repoRoot);
   if (existing) return existing;
-  const load = loadTeamSkills(repoRoot, false).catch(() => teamSkillsByRoot.get(repoRoot) ?? []);
+  const load = loadTeamSkills(repoRoot, 'passive').catch(() => teamSkillsByRoot.get(repoRoot) ?? []);
   firstLoadByRoot.set(repoRoot, load);
   return load;
 }
@@ -606,7 +717,7 @@ export function waitForTeamSkills(repoRoot: string): Promise<Skill[]> {
 
 /** Refresh: clone missing sources, `git fetch` existing ones, reload the list. */
 export async function refreshTeamSkills(repoRoot: string): Promise<Skill[]> {
-  const load = loadTeamSkills(repoRoot, true).catch(() => teamSkillsByRoot.get(repoRoot) ?? []);
+  const load = loadTeamSkills(repoRoot, 'refresh').catch(() => teamSkillsByRoot.get(repoRoot) ?? []);
   firstLoadByRoot.set(repoRoot, load);
   return load;
 }
@@ -619,9 +730,10 @@ export function sourceIdentity(repo: string): string {
   return github ? key.toLowerCase() : key;
 }
 
-async function loadTeamSkills(repoRoot: string, refresh: boolean): Promise<Skill[]> {
-  syncOrgSignature();
-  const generation = teamSkillsGeneration;
+type TeamSource = SkillsRepoSource & { skillsDirOnly?: boolean };
+
+/** Every skills repo this project reads, in precedence order. */
+async function teamSources(repoRoot: string): Promise<TeamSource[]> {
   const config = await loadConfig(repoRoot);
   const org = (await loadWorkspaceConfig().catch(() => null))?.orgSkillsRepos ?? [];
   // Org repos are the user's own: strict `skills/` discovery, so docs and commands stay out.
@@ -632,7 +744,7 @@ async function loadTeamSkills(repoRoot: string, refresh: boolean): Promise<Skill
   const orgSources = org.map((src) => ({ repo: src.repo, ref: src.ref, skillsDirOnly: true }));
   const own = config.skillsRepos.filter((src) => !implicit.has(src.repo));
   const defaults = config.skillsRepos.filter((src) => implicit.has(src.repo));
-  const sources: Array<SkillsRepoSource & { skillsDirOnly?: boolean }> = [...own];
+  const sources: TeamSource[] = [...own];
   const seenRepos = new Set(own.map((src) => sourceIdentity(src.repo)));
   for (const src of [...orgSources, ...defaults]) {
     const identity = sourceIdentity(src.repo);
@@ -640,33 +752,126 @@ async function loadTeamSkills(repoRoot: string, refresh: boolean): Promise<Skill
     seenRepos.add(identity);
     sources.push(src);
   }
-  const out: Skill[] = [];
-  const seen = new Set<string>();
+  return sources;
+}
+
+/** Written into the clone after a successful clone or fetch, so "last refreshed" survives restarts. */
+const REFRESHED_FILE = 'cezar-refreshed-at';
+/** Why a source's last refresh failed; cleared by the next success. */
+const refreshErrors = new Map<string, string>();
+/** One clone or fetch at a time per clone: git writes `HEAD` before a clone is usable. */
+const updating = new Map<string, Promise<unknown>>();
+
+function sourceKey(src: SkillsRepoSource): string {
+  return `${bareDirFor(src.repo)}@${src.ref}`;
+}
+
+/** Clone or fetch one source. A failure is remembered and rethrown; the clone keeps what it had. */
+async function updateSource(src: SkillsRepoSource): Promise<void> {
+  const dir = bareDirFor(src.repo);
+  const run = (updating.get(dir) ?? Promise.resolve()).catch(() => undefined).then(async () => {
+    try {
+      cloneAttempted.add(src.repo);
+      const { bareDir, created } = await ensureBareClone(src.repo);
+      if (!created) {
+        await fetchAll(bareDir);
+        await assertBranchOnRemote(bareDir, src.ref);
+      }
+      if ((await resolveRef(bareDir, src.ref)) === null) {
+        throw new SkillRepoRefError(`"${src.ref}" was not found in this repository.`);
+      }
+      const now = new Date();
+      lastFetchByRepo.set(src.repo, now.getTime());
+      await writeFile(join(bareDir, REFRESHED_FILE), `${now.toISOString()}\n`).catch(() => undefined);
+      refreshErrors.delete(sourceKey(src));
+    } catch (error) {
+      refreshErrors.set(sourceKey(src), describeRefreshError(error));
+      throw error;
+    }
+  });
+  updating.set(dir, run);
+  try {
+    await run;
+  } finally {
+    if (updating.get(dir) === run) updating.delete(dir);
+  }
+}
+
+async function sourceStatus(src: SkillsRepoSource, added: boolean): Promise<SkillRepoStatus> {
+  const bareDir = bareDirFor(src.repo);
+  const status: SkillRepoStatus = { repo: src.repo, ref: src.ref, added };
+  const error = refreshErrors.get(sourceKey(src));
+  if (error) status.error = error;
+  if (!existsSync(join(bareDir, 'HEAD'))) return status;
+  const refreshedAt = (await readFile(join(bareDir, REFRESHED_FILE), 'utf8').catch(() => '')).trim();
+  if (!Number.isNaN(Date.parse(refreshedAt))) status.refreshedAt = refreshedAt;
+  const commit = await resolveRef(bareDir, src.ref);
+  if (commit === null) return status;
+  status.commit = commit;
+  const date = await git(['log', '-1', '--format=%cI', commit, '--'], LIST_TIMEOUT_MS, bareDir);
+  if (date.ok && date.stdout.trim()) status.committedAt = date.stdout.trim();
+  return status;
+}
+
+/** Which version of each skills repo this project reads, from the local clones only. */
+export async function listSkillRepos(repoRoot: string): Promise<SkillRepoStatus[]> {
+  const [sources, gated] = await Promise.all([teamSources(repoRoot), gatedSkillsRepos(repoRoot)]);
+  return Promise.all(sources.map((src) => sourceStatus(src, !gated.has(src.repo))));
+}
+
+/**
+ * Refresh one of the project's skills repos and rescan it. `undefined` when the project has no such
+ * source. On failure `error` is set and the skills stay at the previous commit.
+ */
+export async function refreshSkillRepo(repoRoot: string, repo: string, ref: string): Promise<SkillRepoStatus | undefined> {
+  const src = (await teamSources(repoRoot)).find((s) => s.repo === repo && s.ref === ref);
+  if (!src) return undefined;
+  const failed = await updateSource(src).then(() => false, () => true);
+  if (!failed) {
+    // The project's first load, if still due, keeps fetching the other sources on its own.
+    void initialTeamSkillsLoad(repoRoot);
+    await loadTeamSkills(repoRoot, 'scan').catch(() => undefined);
+    // The clone is shared: other open projects move to the new commit too, in the background.
+    for (const root of teamSkillsByRoot.keys()) {
+      if (root !== repoRoot) void loadTeamSkills(root, 'scan').catch(() => undefined);
+    }
+  }
+  return sourceStatus(src, !(await gatedSkillsRepos(repoRoot)).has(src.repo));
+}
+
+/** `passive` fetches what is due, `refresh` fetches everything, `scan` only reads the clones. */
+type LoadMode = 'passive' | 'refresh' | 'scan';
+let loadSeq = 0;
+const publishedSeqByRoot = new Map<string, number>();
+
+async function loadTeamSkills(repoRoot: string, mode: LoadMode): Promise<Skill[]> {
+  syncOrgSignature();
+  const generation = teamSkillsGeneration;
+  const sources = await teamSources(repoRoot);
   for (const src of sources) {
     try {
-      if (refresh) {
-        const { bareDir, created } = await ensureBareClone(src.repo);
-        if (!created) await fetchAll(bareDir);
-        cloneAttempted.add(src.repo);
-        lastFetchByRepo.set(src.repo, Date.now());
-      } else if (
-        shouldPassiveFetch({
+      // A clone left by an earlier run is very likely behind origin; a due passive load fetches it
+      // so worktree reviews never read a stale skills template.
+      if (
+        mode === 'refresh' ||
+        (mode === 'passive' && shouldPassiveFetch({
           attempted: cloneAttempted.has(src.repo),
           fetchedAt: lastFetchByRepo.get(src.repo) ?? 0,
           now: Date.now(),
           ttlMs: PASSIVE_FETCH_TTL_MS,
-        })
+        }))
       ) {
-        cloneAttempted.add(src.repo);
-        const { bareDir, created } = await ensureBareClone(src.repo);
-        // A clone left by an earlier run is very likely behind origin; fetch it
-        // so worktree reviews never read a stale skills template.
-        if (!created) await fetchAll(bareDir);
-        lastFetchByRepo.set(src.repo, Date.now());
+        await updateSource(src);
       }
     } catch {
       // offline / no access — list whatever an older clone has (or nothing)
     }
+  }
+  // Counted from here: a list read from the clones later is at least as new.
+  const sequence = ++loadSeq;
+  const out: Skill[] = [];
+  const seen = new Set<string>();
+  for (const src of sources) {
     try {
       for (const skill of await listRemoteSkills(src, { skillsDirOnly: src.skillsDirOnly })) {
         if (seen.has(skill.name)) continue;
@@ -678,6 +883,10 @@ async function loadTeamSkills(repoRoot: string, refresh: boolean): Promise<Skill
     }
   }
   // An invalidation during this load means its source list is stale: don't publish it.
-  if (generation === teamSkillsGeneration) teamSkillsByRoot.set(repoRoot, out);
+  // Nor may a slow read overwrite the list of one that started after it.
+  if (generation === teamSkillsGeneration && sequence > (publishedSeqByRoot.get(repoRoot) ?? 0)) {
+    publishedSeqByRoot.set(repoRoot, sequence);
+    teamSkillsByRoot.set(repoRoot, out);
+  }
   return out;
 }

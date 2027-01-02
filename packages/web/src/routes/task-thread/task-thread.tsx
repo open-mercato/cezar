@@ -1,4 +1,4 @@
-import { queueWaitLabel } from '@/lib/queue-wait-label'
+import { queueWaitAction, queueWaitLabel } from '@/lib/queue-wait-label'
 import { useQueryClient } from '@tanstack/react-query'
 import { MessageSquareTextIcon, SearchXIcon } from 'lucide-react'
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react'
@@ -61,6 +61,7 @@ import { queuePosition, runActionFlags } from './run-actions'
 import { RunHeader } from './run-header'
 import { RunUsage } from './run-usage'
 import { AskCard } from './ask-card'
+import { CHAT_DOCK_STYLE, CHAT_COLUMN, useThreadChatStyle } from './chat-style'
 import { FooterLabel, OutcomeCard } from './outcome-card'
 import { useRunRecordReconcile } from './run-reconcile'
 import { ThreadLoading } from './thread-loading'
@@ -311,6 +312,7 @@ export function ThreadView({
   /** A task-workspace column: the workspace draws the one run header above every column. */
   embedded?: boolean
 }) {
+  const chatStyle = useThreadChatStyle()
   const ownHarnessLedger = useThreadHarnessLedger(
     run,
     run.harness ? (history?.visibleEvents ?? NO_EVENTS) : NO_EVENTS,
@@ -560,7 +562,7 @@ export function ThreadView({
       {/* Row spacing lives on each thread row (pb-2.5, both render modes measure alike);
           this gap only separates the sections — rows, empty state, footer, review panel. */}
       <div
-        className={cn(
+        className={chatStyle ? CHAT_COLUMN : cn(
           'flex min-w-0 flex-1 flex-col gap-2.5 px-3 py-3 md:gap-3.5 md:px-6 md:py-5',
           runShellClass(Boolean(harnessLedger)),
         )}
@@ -617,14 +619,12 @@ export function ThreadView({
           rowModels={rows}
         />
 
-        {thread.turns.length === 0 ? (
-          run.status === 'queued' ? (
-            <QueuedPlaceholder run={run} />
-          ) : (
-            <p data-slot="thread-empty" className="py-6 text-center text-label text-soft-foreground">
-              No session events yet.
-            </p>
-          )
+        {run.status === 'queued' ? (
+          <QueuedPlaceholder run={run} />
+        ) : thread.turns.length === 0 ? (
+          <p data-slot="thread-empty" className="py-6 text-center text-label text-soft-foreground">
+            No session events yet.
+          </p>
         ) : null}
 
         {/* Live session heartbeat: while the engine owns the turn (`running`), a spinner tails
@@ -726,6 +726,7 @@ export function ThreadView({
           `bottom: var(--kb)` is the iOS keyboard lift — 0 until the visualViewport watcher
           publishes an inset. */}
       <TaskDock
+        {...(chatStyle ? { style: CHAT_DOCK_STYLE } : {})}
         // The jump pill floats over the thread, just above the dock, centered. On a phone it would
         // land on a full-width card button, so it rides in the dock instead (item 7f84e6).
         overlay={
@@ -786,7 +787,7 @@ export function ThreadView({
             </div>
           ) : (
             <div data-slot="provider-auth-required" data-profile-id={parked.profileId}>
-              <ReconnectCard provider={parked.provider} profileId={parked.profileId} place="task" />
+              <ReconnectCard provider={parked.provider} profileId={parked.profileId} place="task" since={parked.at} />
             </div>
           )
         ) : !lifecycleGate && run.status === 'waiting' && !guidedReview ? (
@@ -840,6 +841,7 @@ export function ThreadView({
           <ThreadComposer key={run.id} composerRef={composer} run={run} diffComments={diffComments} continueAction={continueAction} getMentionCandidates={() => threadFilePaths(thread)} />
         </details> : !lifecycleGate ? <ThreadComposer
           key={run.id}
+          {...(chatStyle ? { newView: true } : {})}
           composerRef={composer}
           run={run}
           diffComments={diffComments}
@@ -850,7 +852,8 @@ export function ThreadView({
             the header so a folded header does not take them along. The chip's popover edits the
             SAME continuation choice as the composer's pills — one hook owns both renderings, so a
             pick here is exactly what the next submission sends. */}
-        {!lifecycleGate ? (
+        {/* New view: the usage lives in the title's dropdown, nothing under the composer. */}
+        {!lifecycleGate && !chatStyle ? (
           <div data-slot="session-usage" className="flex justify-end px-1">
             <RunUsage
               run={run}
@@ -1019,25 +1022,26 @@ function threadTurnStart(run: ApiRun, thread: ThreadState): string | undefined {
   return last.completed.ts ?? run.startedAt
 }
 
-/** The queued run's honest empty state (legacy #351): a queued run has emitted nothing, so
- *  instead of a blank thread the placeholder names the parked state and its live position in
- *  the FIFO queue (from the runs list — the same feed the sidebar uses). */
+/** Queue controls stay visible alongside setup notes or earlier session history. */
 function QueuedPlaceholder({ run }: { run: ApiRun }) {
   const runs = useRuns()
   const position = queuePosition(runs.data ?? [], run.id)
   const startNow = useStartRunNow(run.id)
   const promote = usePromoteRun(run.id)
   // A full worktree cap is a soft limit, like `maxParallel`: Start now still goes over it.
-  const slotWait = run.queueWaitReason === undefined || run.queueWaitReason.kind === 'worktree-slot'
+  const slotWait = queueWaitAction(run.queueWaitReason) === 'start-now'
   return (
     <div data-slot="queued-state" className="flex flex-col items-center gap-1.5 py-10 text-center">
       <StatusDot tone="pending" pulse />
       <p className="text-ui font-medium">
-        {queueWaitLabel(run.queueWaitReason) ?? `Waiting for a free agent slot${position !== undefined ? ` — #${position} in queue` : ''}`}
+        {queueWaitLabel(run.queueWaitReason) ?? 'Waiting for a free agent slot'}
+        {position !== undefined && (!run.queueWaitReason || run.queueWaitReason.kind === 'parallel-slot') ? ` — #${position} in queue` : ''}
       </p>
       <p className="text-label text-muted-foreground">
         {run.workflow} · {run.queueWaitReason?.kind === 'worktree-slot'
           ? 'starts automatically when a task session ends or idles out'
+          : run.queueWaitReason?.kind === 'parallel-slot' ? 'starts automatically when a slot frees up'
+          : run.queueWaitReason?.kind === 'restart-pending' ? 'starts automatically after the restart'
           : run.queueWaitReason ? 'starts automatically when the account and a slot are available' : 'starts automatically when a slot frees up'}
       </p>
       <div className="mt-2 flex flex-wrap items-center justify-center gap-2">

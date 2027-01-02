@@ -6,7 +6,7 @@ import { queryKeys, useConfig, useRepo, useRunGitStatus, useRunHarness } from '@
 import type { ApiRun } from '@open-mercato/cezar-api-client'
 import { useReferenceStatus } from '@/components/reference-status'
 import { toast } from '@/components/ui/toaster'
-import { useActiveForge } from '@/lib/active-forge'
+import { useActiveForge, writableForge } from '@/lib/active-forge'
 import {
   gitActionPolicy,
   trunkBranchGitActionPolicy,
@@ -45,6 +45,12 @@ export interface RunGitStep {
   dialogs: ReactNode
   /** The commit dialog is up — the palette keeps its subject while it is. */
   commitOpen: boolean
+  /** The state the policy read, for surfaces that project it (the new view's header button);
+   *  null for an in-place trunk task. */
+  state: GitActionState | null
+  /** "Push and create PR" as one step: the agent is asked for both; without one, the server pushes
+   *  and then opens the PR. */
+  pushThenCreatePr: (draft: boolean) => void
 }
 
 /**
@@ -316,7 +322,7 @@ export function useRunGitStep(run: ApiRun): RunGitStep {
         uncommitted: status.data?.uncommitted,
         unpushed: status.data?.unpushed,
         behind: status.data?.behind,
-        forge: forge ?? null,
+        forge: writableForge(forge),
         agentBlocked,
         assessment: run.subject !== undefined,
       })
@@ -330,7 +336,7 @@ export function useRunGitStep(run: ApiRun): RunGitStep {
     behind: status.data?.behind,
     ahead: status.data?.ahead,
     remote: repo.data?.info?.remote,
-    forge: forge ?? null,
+    forge: writableForge(forge),
     prUrl,
     prStatus,
     prConflicting: prEntry.conflicting,
@@ -401,6 +407,18 @@ export function useRunGitStep(run: ApiRun): RunGitStep {
     }
   }
 
+  const pushThenCreatePr = (draft: boolean) => {
+    const id: GitActionId = draft ? 'create-draft-pr' : 'create-pr'
+    // The verified harness PR route already pushes the reviewed commit.
+    if (run.harness) return onAction(id)
+    if (!agentBlockedBy) {
+      void promptAgent(id, () => `Push, then ${createPrPrompt(draft, run.baseBranch)}`)
+      return
+    }
+    if (push.isPending || createPr.isPending) return
+    push.mutate(undefined, { onSuccess: () => createPr.mutate(draft) })
+  }
+
   const nextAction = trunk ? trunkAction : run.worktreePath && !trunkBranchLoading ? action : null
   return {
     action: harnessBlock ? holdGitSteps(nextAction, harnessBlock) : nextAction,
@@ -408,6 +426,8 @@ export function useRunGitStep(run: ApiRun): RunGitStep {
     byAgent: !run.harness && !agentBlockedBy,
     onAction,
     commitOpen,
+    state: trunk ? null : branchState,
+    pushThenCreatePr,
     // Rendered by the host OUTSIDE any menu: a dialog mounted inside a dropdown's content would
     // close with the menu that opened it.
     dialogs: (

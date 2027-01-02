@@ -1,5 +1,4 @@
-import { createHash } from 'node:crypto';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -187,10 +186,10 @@ export function createClaudeStageOnlySettings(
   sandboxWrapperPath?: string;
 } {
   const guardDir = join(artifactDir, 'claude-guard');
-  // Settings per output directory: each session's sandbox writes its own directory only, so one
-  // reviewer cannot write another's result.
-  const sessionDir = join(guardDir, 'sessions', createHash('sha256').update(outputDir).digest('hex').slice(0, 16));
-  mkdirSync(sessionDir, { recursive: true });
+  // A retry can reuse the output directory while the prior session still reads its settings.
+  const sessionsDir = join(guardDir, 'sessions');
+  mkdirSync(sessionsDir, { recursive: true });
+  const sessionDir = mkdtempSync(join(sessionsDir, 'session-'));
   mkdirSync(outputDir, { recursive: true });
   const guardPath = join(guardDir, 'guard.mjs');
   const settingsPath = join(sessionDir, 'settings.json');

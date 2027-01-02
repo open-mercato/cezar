@@ -20,6 +20,8 @@ import type { RunnerId } from './core/agent-runner.ts';
 export interface Skill {
   name: string;
   description?: string;
+  /** The frontmatter's `version`, as written. */
+  version?: string;
   /** Advisory composer hint: untouched run-mode choices default to interactive, in-place execution. */
   interactive?: true;
   body: string;
@@ -45,6 +47,8 @@ export interface Skill {
     dir: boolean;
     /** The exact commit `ref` resolved to when the skill was read (#428). */
     commit?: string;
+    /** Date of the last commit that touched the skill's folder (its file, for a flat skill). */
+    updatedAt?: string;
   };
   /** A repo extension layered on this shared skill (`layerSkillExtensions`). */
   extension?: { path: string };
@@ -130,8 +134,9 @@ export function bundledSkillsDir(): string {
  * curated them away. `importedSkills` in this repo's `.ai/cezar/ui-state.json` is a tri-state:
  * ABSENT means "not curated" and every default skill shows unless an older workspace-level
  * selection exists (readUiState supplies that as a compatibility fallback); a PRESENT array
- * (even `[]`) means the project has taken control and only those names show. A repo that sets
- * its own `skillsRepos` gates nothing regardless. This is the
+ * (even `[]`) means the project has taken control and only those names show. Skills from a
+ * repository the user added (`skillsRepos`, or Settings → Skill repositories) all show except the
+ * names in ui-state `disabledSkills`. This is the
  * single chokepoint, so the decision is identical for every consumer — catalog, composer
  * picker, planner, runner.
  */
@@ -192,6 +197,7 @@ async function discoverSkillLayers(
     getTeamSkillsCached(repoRoot),
     gatedRepos,
     readImportedSkills(uiState),
+    readDisabledSkills(uiState),
   );
   return [...lists, teamSkills, builtinSkills(), packageSkills, bundledSkills];
 }
@@ -264,14 +270,22 @@ function mergeByName(lists: readonly Skill[][]): Skill[] {
  * reading), and non-string / empty entries inside an array are dropped rather than thrown on.
  */
 export function readImportedSkills(uiState: Record<string, unknown>): string[] | undefined {
-  const value = uiState.importedSkills;
+  return skillNames(uiState.importedSkills);
+}
+
+/** The added-repository skills this project turned off; a missing or malformed value turns off none. */
+export function readDisabledSkills(uiState: Record<string, unknown>): string[] {
+  return skillNames(uiState.disabledSkills) ?? [];
+}
+
+function skillNames(value: unknown): string[] | undefined {
   if (!Array.isArray(value)) return undefined;
   return value.filter((name): name is string => typeof name === 'string' && name.length > 0);
 }
 
 /**
- * The opt-out gate: keep every team skill whose repo is NOT gated (a repo with its own
- * configured `skillsRepos` — auto-loads everything). For skills from a gated default
+ * The opt-out gate: a team skill whose repo is NOT gated (one the user added) stays unless
+ * `disabledSkills` names it. For skills from a gated default
  * (vendor) repo, `importedSkills === undefined` keeps them ALL (not curated — the
  * historical behavior), while a present array keeps only the named ones. Local skills
  * carry no `team` and are always kept. Pure so the gate is unit-testable without a
@@ -281,13 +295,16 @@ export function filterImportedTeamSkills(
   teamSkills: readonly Skill[],
   gatedRepos: ReadonlySet<string>,
   importedSkills: readonly string[] | undefined,
+  disabledSkills: readonly string[] = [],
 ): Skill[] {
   // Not curated → the full default catalog still appears (no upgrade break).
-  if (importedSkills === undefined) return [...teamSkills];
-  const imported = new Set(importedSkills);
-  return teamSkills.filter(
-    (skill) => !skill.team || !gatedRepos.has(skill.team.repo) || imported.has(skill.name),
-  );
+  const imported = importedSkills && new Set(importedSkills);
+  const disabled = new Set(disabledSkills);
+  return teamSkills.filter((skill) => {
+    if (!skill.team) return true;
+    if (gatedRepos.has(skill.team.repo)) return !imported || imported.has(skill.name);
+    return !disabled.has(skill.name);
+  });
 }
 
 /**
@@ -374,9 +391,11 @@ async function readMarkdownSkills(dir: string, source: Skill['source']): Promise
       ? requiresRaw.filter((r): r is string => typeof r === 'string' && r.length > 0)
       : undefined;
     const interactive = frontmatter.interactive === true || frontmatter.interactive === 'true' ? true : undefined;
+    const version = frontmatterVersion(frontmatter);
     skills.push({
       name,
       description,
+      ...(version ? { version } : {}),
       interactive,
       body,
       path: absPath,
@@ -427,6 +446,12 @@ async function readCommandSkills(dir: string, runner: RunnerId, suffix: '.md' | 
 }
 
 type FrontmatterValue = string | boolean | string[];
+
+/** The skill's own `version`. An unquoted number keeps its spelling (`1.10`), as the parser leaves
+ *  non-string YAML to the line reader. */
+export function frontmatterVersion(frontmatter: Record<string, FrontmatterValue>): string | undefined {
+  return typeof frontmatter.version === 'string' ? frontmatter.version.trim() || undefined : undefined;
+}
 
 /**
  * Tiny purpose-built frontmatter parser — a leading `---\n … \n---\n` block

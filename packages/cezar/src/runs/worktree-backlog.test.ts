@@ -105,15 +105,17 @@ describe('sweepWorktreeBacklog', () => {
     const review = await seed('review', { commit: true });
     const live = await seed('waiting', { commit: true });
     for (const dir of [review.worktreePath!, live.worktreePath!]) {
-      mkdirSync(join(dir, 'dist'), { recursive: true });
-      writeFileSync(join(dir, 'dist/app.js'), 'x');
+      for (const out of ['dist', 'packages/a/dist']) {
+        mkdirSync(join(dir, out), { recursive: true });
+        writeFileSync(join(dir, out, 'app.js'), 'x');
+      }
     }
     const result = await sweepWorktreeBacklog(repo, store, { ...base, isLive: (id) => id === live.id });
-    expect(result.slimmed).toEqual([{ runId: review.id, removed: ['dist'] }]);
+    expect(result.slimmed).toEqual([{ runId: review.id, removed: expect.arrayContaining(['dist', 'packages/a/dist']) }]);
     expect(existsSync(join(review.worktreePath!, 'dist'))).toBe(false);
     expect(existsSync(join(live.worktreePath!, 'dist/app.js'))).toBe(true);
     const notes = store.readEvents(review.id).filter((e) => e.type === 'note').map((e) => String((e as { message?: string }).message));
-    expect(notes.some((n) => n.startsWith('worktree slimmed'))).toBe(true);
+    expect(notes).toContain('worktree slimmed: removed 2 regenerable directories (dist) — a rebuild restores them');
     // Not recently idle enough: left alone.
     mkdirSync(join(review.worktreePath!, 'coverage'));
     const fresh = await sweepWorktreeBacklog(repo, store, { ...base, slimIdleMs: 60 * 60_000 });

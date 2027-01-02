@@ -1,3 +1,4 @@
+import { changedStepPin, pauseChangedSteps } from './step-kinds.ts';
 import { AutomationLaunchOutcome } from './task-template.ts';
 import type { AutomationDefinition, AutomationRuntimeState } from './types.ts';
 import type { AutomationStore } from './store.ts';
@@ -66,6 +67,16 @@ export async function runEventPollCycle<C extends { timestamp: string }, R exten
     }
     const result = await input.poll(state);
     if (!lease.isValid()) throw new Error('automation polling lease was lost');
+    const stepChange = mode === 'execute' && current() ? changedStepPin(definition) : undefined;
+    if (stepChange) {
+      const revision = pauseChangedSteps(store, definition, stepChange);
+      store.appendLog({
+        automationId: definition.id, revision, result: 'failed',
+        reason: `Paused: ${stepChange.path} changed or went missing. Review the script and enable the routine again.`,
+      });
+      input.onChange?.(definition.id, revision);
+      return { ...result, candidates: [] };
+    }
     const eligible = result.candidates.filter(candidate =>
       (!state.baselineAt || candidate.timestamp > state.baselineAt)
       && (!input.eligible || input.eligible(candidate, state)),

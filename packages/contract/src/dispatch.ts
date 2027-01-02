@@ -44,6 +44,21 @@ export const dispatchReportSchema = z.object({
 });
 export type DispatchReport = z.infer<typeof dispatchReportSchema>;
 
+/** What a still-running task may tell the manager that follows it (`cez task notify`, `CEZ:NOTIFY`). */
+export const TASK_NOTIFY_KINDS = ['ready-for-merge', 'conflict-free', 'ci-green', 'needs-decision'] as const;
+export const taskNotifyKindSchema = z.enum(TASK_NOTIFY_KINDS);
+export type TaskNotifyKind = z.infer<typeof taskNotifyKindSchema>;
+
+/** `POST /runs/:id/notify` — wakes the manager following run `:id` at once; the task keeps running. */
+export const taskNotifyInputSchema = z.object({
+  kind: taskNotifyKindSchema,
+  pr: z.number().int().positive().max(999_999_999).optional(),
+  /** The PR head the report is about, so the manager can tell when it went stale. */
+  head: z.string().regex(/^[0-9a-f]{4,64}$/i).optional(),
+  note: z.string().max(500).optional(),
+});
+export type TaskNotifyInput = z.infer<typeof taskNotifyInputSchema>;
+
 /** A report that arrived while its parent had no open session. Persisted on the parent, flushed
  *  into the prompt when the parent's next session opens. */
 export const dispatchPendingReportSchema = z.object({

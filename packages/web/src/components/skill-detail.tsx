@@ -5,6 +5,7 @@ import { Link } from '@/lib/project-router'
 import { useHealth, useLaunchKey, useProjects } from '@/api/queries'
 import type { Skill } from '@open-mercato/cezar-api-client'
 import { repoChipOf } from '@/components/app-shell-container'
+import { DateTime } from '@/components/date-time'
 import { BookmarkletRow } from '@/components/bookmarklet-row'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import { Switch } from '@/components/ui/switch'
@@ -29,6 +30,8 @@ export type SkillActivation = {
   ariaLabel: string
   checked: boolean
   disabled: boolean
+  /** Why the switch is disabled, shown to the user. */
+  reason?: string
   onCheckedChange: () => void
 }
 
@@ -37,7 +40,7 @@ const SKILL_SOURCE_DESCRIPTIONS: Record<Skill['source'], string> = {
   cezar: 'From this project’s .ai/cezar/skills; always enabled while present.',
   agents: 'From .agents/skills or an agent-specific folder; always enabled while present.',
   global: 'User-wide from ~/.agents/skills or ~/.claude/skills, shared across projects.',
-  team: 'Shared from a team repository configured for this project; importable skills can be enabled or disabled here.',
+  team: 'Shared from a team repository configured for this project; its skills can be enabled or disabled here.',
   bundled: 'Vendored with Cezar (the cez-* collection); any other source with the same name shadows it.',
   builtin: 'Built into Cezar rather than installed from a skill repository.',
 }
@@ -82,6 +85,23 @@ export function SkillSourceTag({
   )
 }
 
+/** "Version 1.2 · changed 29 Dec 2026, 17:02", with whatever is known; nothing when neither is. */
+export function SkillVersionLine({ skill, className }: { skill: Skill; className?: string }) {
+  const updatedAt = skill.team?.updatedAt
+  if (!skill.version && !updatedAt) return null
+  return (
+    <span data-slot="skill-version" className={cn('block text-micro text-soft-foreground', className)}>
+      {skill.version ? `Version ${skill.version}` : null}
+      {skill.version && updatedAt ? ' · ' : null}
+      {updatedAt ? (
+        <>
+          {skill.version ? 'changed' : 'Changed'} <DateTime iso={updatedAt} />
+        </>
+      ) : null}
+    </span>
+  )
+}
+
 export function SkillDetailBody({
   skill,
   usedBy,
@@ -110,6 +130,7 @@ export function SkillDetailBody({
               {skill.path}
               {skill.team ? ` · from ${skill.team.repo}` : ''}
             </p>
+            <SkillVersionLine skill={skill} className="mt-1" />
             {skill.variants && skill.variants.length > 1 ? (
               <p data-slot="skill-variants" className="mt-1 font-mono text-micro break-all text-soft-foreground">
                 Also defined for: {skill.variants.slice(1).map((v) => `${v.runner} (${v.path})`).join(', ')}
@@ -133,6 +154,12 @@ export function SkillDetailBody({
             />
           ) : null}
         </div>
+
+        {activation?.reason ? (
+          <p data-slot="skill-activation-reason" className="mt-2.5 text-label text-muted-foreground">
+            {activation.reason}
+          </p>
+        ) : null}
 
         {enabled ? <SkillBookmarklet skill={skill} /> : null}
 

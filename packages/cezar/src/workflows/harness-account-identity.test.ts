@@ -3,6 +3,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { harnessWorkflowDefs, HARNESS_FIX_ISSUE } from '../harness/workflows.ts';
+import { selectedAccountIdentity } from '../runs/agent-selection.ts';
+import { defaultAgentAccountStore } from '../workspace/agent-accounts.ts';
 import { RunStore } from '../runs/store.ts';
 import { WorkspaceSemaphore } from '../workspace/semaphore.ts';
 import { AUTO_RESUME_GRACE_MS, RunManager, runAccountKey, type StartRunInput } from './run.ts';
@@ -35,7 +37,27 @@ describe('ordinary and harness account identity', () => {
     store.flush();
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
+
+  it('only carries enrollment identity into a task, without account settings or extra fields', () => {
+    const accounts = defaultAgentAccountStore();
+    const addedAt = '2026-12-01T00:00:00.000Z';
+    const incarnation = 'f01cc752-4282-435d-b14a-0329fd147958';
+    accounts.accounts.push({
+      id: 'team', provider: 'codex', label: 'Team account', configDir: root, addedAt,
+      apiKeyAccount: true, apiKeyIncarnation: incarnation, privateData: 'fixture-only',
+    });
+    expect(selectedAccountIdentity(accounts, root, 'codex', 'team')).toStrictEqual({
+      runner: 'codex', agentProfile: 'team', agentProfileAddedAt: addedAt, agentProfileIncarnation: incarnation,
+    });
+    accounts.accounts.push({ id: 'legacy', provider: 'codex', label: '', configDir: root, addedAt, apiKeyAccount: true });
+    expect(selectedAccountIdentity(accounts, root, 'codex', 'legacy')).toStrictEqual({
+      runner: 'codex', agentProfile: 'legacy', agentProfileAddedAt: addedAt, agentProfileIncarnation: undefined,
+    });
+    accounts.accounts.push({ id: 'local', provider: 'codex', label: '', configDir: root, addedAt });
+    expect(selectedAccountIdentity(accounts, root, 'codex', 'local')).toBeUndefined();
+    expect(selectedAccountIdentity(accounts, root, 'codex', 'default')).toBeUndefined();
   });
 
   function limit(harness: boolean, agentProfile?: string) {

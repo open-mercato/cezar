@@ -3,9 +3,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Hono } from 'hono';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { diskGuardStatusSchema, hostUsageSchema, setWorkspaceConfigInputSchema, type WorkspaceConfigResponse } from '@open-mercato/cezar-contract';
+import { diskGuardReclaimResponseSchema, diskGuardStatusSchema, hostUsageSchema, setWorkspaceConfigInputSchema, type WorkspaceConfigResponse } from '@open-mercato/cezar-contract';
 import { workspaceConfigPath, workspaceUiStatePath } from '../paths.ts';
 import { WorkspaceSemaphore } from '../workspace/semaphore.ts';
+import { DiskGuard } from '../runs/disk-guard.ts';
 import { runRetentionLimits, setConfiguredRunRetention } from '../runs/history-pools.ts';
 import { RunStore } from '../runs/store.ts';
 import type { RunManager } from '../workflows/run.ts';
@@ -116,10 +117,12 @@ describe('the workspace settings API (step 2.7)', () => {
         stallTimeoutMinutes: 10,
         monitoringWakeIntervalMinutes: 5,
         autoResumeOnUsageLimit: true,
+        autoReclaimOnLowDisk: true,
         memoryLimitMb: null,
         worktreeRetentionDefault: 10,
         worktreeIdleDaysDefault: 7,
         archivedTaskDeleteDaysDefault: 90,
+        taskFinishDefault: 'stop',
         runsKept: 300,
         automationRunsKept: 300,
         worktreeRemoveGraceHours: 24,
@@ -296,6 +299,69 @@ describe('the workspace settings API (step 2.7)', () => {
     expect(body).toEqual({ thresholds: { minFreePercent: 10, minFreeGb: 5, maxWorktreesGb: 20 } });
   });
 
+  it('POST disk-guard/reclaim starts a workspace-wide reclaim pass and guards concurrent POSTs', async () => {
+    let releaseGate!: () => void;
+    const gate = new Promise<void>((resolve) => { releaseGate = resolve; });
+    let passDone!: () => void;
+    const finished = new Promise<void>((resolve) => { passDone = resolve; });
+    const gatedGuard = new DiskGuard(
+      {
+        roots: async () => [],
+        thresholds: async () => {
+          await gate;
+          return { minFreePercent: 10, minFreeGb: 5, maxWorktreesGb: 20 };
+        },
+        open: async () => undefined,
+      },
+      60_000,
+      () => {},
+      (st) => {
+        if (st.reclaim?.state === 'idle' && st.reclaim.lastResult) passDone();
+      },
+    );
+    const gatedApp = createApp({
+      repoRoot,
+      store,
+      manager: {} as RunManager,
+      version: '0.0.0-test',
+      semaphore,
+      diskGuard: gatedGuard,
+    });
+
+    try {
+      const first = await apiRequest(gatedApp, '/api/v1/workspace/disk-guard/reclaim', { method: 'POST' });
+      expect(first.status).toBe(200);
+      const firstBody = diskGuardReclaimResponseSchema.parse(await first.json());
+      expect(firstBody.started).toBe(true);
+      expect(firstBody.status.reclaim?.state).toBe('running');
+      expect(firstBody.status.thresholds).toEqual({ minFreePercent: 10, minFreeGb: 5, maxWorktreesGb: 20 });
+
+      // Held deterministically open by `gate`: second POST must return started: false and running state
+      const second = await apiRequest(gatedApp, '/api/v1/workspace/disk-guard/reclaim', { method: 'POST' });
+      expect(second.status).toBe(200);
+      const secondBody = diskGuardReclaimResponseSchema.parse(await second.json());
+      expect(secondBody.started).toBe(false);
+      expect(secondBody.status.reclaim?.state).toBe('running');
+
+      // GET /workspace/disk-guard exposes the running reclaim state shape too
+      const statusRes = await apiRequest(gatedApp, '/api/v1/workspace/disk-guard');
+      expect(statusRes.status).toBe(200);
+      const statusBody = diskGuardStatusSchema.parse(await statusRes.json());
+      expect(statusBody.reclaim?.state).toBe('running');
+    } finally {
+      const wasRunning = gatedGuard.status().reclaim?.state === 'running';
+      releaseGate();
+      if (wasRunning) await finished;
+    }
+
+    // After completion, GET reports idle with lastResult
+    const afterRes = await apiRequest(gatedApp, '/api/v1/workspace/disk-guard');
+    expect(afterRes.status).toBe(200);
+    const afterBody = diskGuardStatusSchema.parse(await afterRes.json());
+    expect(afterBody.reclaim?.state).toBe('idle');
+    expect(afterBody.reclaim?.lastResult).toBeDefined();
+  });
+
   it('PUT resources round-trips, persists to disk, and refreshes the semaphore cache', async () => {
     expect(semaphore.maxParallel()).toBe(2); // the pre-PUT snapshot
     const res = await putConfig({
@@ -308,6 +374,7 @@ describe('the workspace settings API (step 2.7)', () => {
         stallTimeoutMinutes: 10,
         monitoringWakeIntervalMinutes: 5,
         autoResumeOnUsageLimit: false,
+        autoReclaimOnLowDisk: false,
         memoryLimitMb: 2048,
       },
     });
@@ -338,10 +405,12 @@ describe('the workspace settings API (step 2.7)', () => {
         stallTimeoutMinutes: 10,
         monitoringWakeIntervalMinutes: 5,
         autoResumeOnUsageLimit: false,
+        autoReclaimOnLowDisk: false,
         memoryLimitMb: 2048,
         worktreeRetentionDefault: 10,
         worktreeIdleDaysDefault: 7,
         archivedTaskDeleteDaysDefault: 90,
+        taskFinishDefault: 'stop',
         runsKept: 300,
         automationRunsKept: 300,
         worktreeRemoveGraceHours: 24,
@@ -420,15 +489,24 @@ describe('the workspace settings API (step 2.7)', () => {
       stallTimeoutMinutes: 10,
       monitoringWakeIntervalMinutes: 5,
       autoResumeOnUsageLimit: true,
+      autoReclaimOnLowDisk: true,
       memoryLimitMb: null,
       worktreeRetentionDefault: 3,
       worktreeIdleDaysDefault: 7,
       archivedTaskDeleteDaysDefault: 90,
+      taskFinishDefault: 'stop',
       runsKept: 300,
       automationRunsKept: 300,
       worktreeRemoveGraceHours: 24,
       diskGuard: { minFreePercent: 10, minFreeGb: 5, maxWorktreesGb: 20 },
     });
+  });
+
+  it('PUT resources.taskFinishDefault persists and rejects an unknown value', async () => {
+    expect((await putConfig({ resources: { taskFinishDefault: 'pr' } })).status).toBe(200);
+    expect(((await (await getConfig()).json()) as WorkspaceConfigResponse).resources.taskFinishDefault).toBe('pr');
+    expect((await putConfig({ resources: { taskFinishDefault: 'merge' } })).status).toBe(400);
+    expect(((await (await getConfig()).json()) as WorkspaceConfigResponse).resources.taskFinishDefault).toBe('pr');
   });
 
   it('PUT sets each task history pool and rejects a size below 1', async () => {
@@ -637,6 +715,14 @@ describe('the workspace settings API (step 2.7)', () => {
     // A newer cockpit's view id never fails a write; this cezar reads it as Classic (absent).
     expect((await putUiState({ view: 'later' })).status).toBe(200);
     expect(await (await getUiState()).json()).not.toHaveProperty('view');
+  });
+
+  it('keeps the last merge method picked on a merge card, and refuses an unknown one', async () => {
+    expect((await putUiState({ lastMergeMethod: 'rebase' })).status).toBe(200);
+    expect(rawUiState().lastMergeMethod).toBe('rebase');
+    expect(await (await getUiState()).json()).toMatchObject({ lastMergeMethod: 'rebase' });
+    expect((await putUiState({ lastMergeMethod: 'fast-forward' })).status).toBe(400);
+    expect(rawUiState().lastMergeMethod).toBe('rebase');
   });
 
   it('GET answers {} when no file exists yet', async () => {

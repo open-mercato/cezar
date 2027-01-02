@@ -19,8 +19,6 @@ import type { RunRecord } from '../runs/store.ts';
 import { grantsFileWrites, isReadOnlyWorkflow } from '../workflows/capabilities.ts';
 import type { WorkflowDef, WorkflowStepDef } from '../workflows/types.ts';
 
-export const CHECKLIST_FIXER_REQUIRED = 'only implementation tasks can be linked as checklist fixers';
-
 /** Whether the supplied policy permits a step to change the project. An unknown tool can write. */
 export function stepCanImplement(policy: Pick<WorkflowStepDef, 'allowedTools' | 'bashAllowlist'>): boolean {
   const workflow: WorkflowDef = { name: '(planned)', source: 'built-in', steps: [{ id: 'task', prompt: '{{task}}', ...policy }] };

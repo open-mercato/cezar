@@ -4,10 +4,20 @@ import type { HarnessCouncilRecord } from '@open-mercato/cezar-contract';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { inspectHarnessEnvironment } from './review-state.ts';
+import { createLedger } from './ledger.ts';
+import { harnessActionRevision, inspectHarnessEnvironment } from './review-state.ts';
 import { computeGateRegressions } from './runtime.ts';
 
 describe('review finding history', () => {
+  it('keeps the review revision stable across account metadata changes and invalidates it on review edits', () => {
+    const ledger = createLedger({ workflow: 'harness-implement-feature', requestedProfile: 'standard', subject: { kind: 'brief', text: 'Build it' } });
+    const revision = harnessActionRevision(ledger);
+    ledger.roles = { implementer: { runner: 'codex', agentProfile: 'team' } };
+    expect(harnessActionRevision(ledger)).toBe(revision);
+    ledger.outcome = { status: 'blocked', blockingReasons: ['Review required'] };
+    expect(harnessActionRevision(ledger)).not.toBe(revision);
+  });
+
   const council = (round: number, titles: string[]): HarnessCouncilRecord => ({
     kind: 'implementation', round, verdict: titles.length ? 'request_changes' : 'approve',
     findings: titles.map((title) => ({ title, severity: 'major', by: 'claude' })),

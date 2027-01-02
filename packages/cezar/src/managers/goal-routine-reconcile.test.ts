@@ -117,10 +117,6 @@ describe('routine PR reconciliation', () => {
     link('boot', routineRun('boot-first', bootPr));
     observe('rome', romePr, 'merged', 'fix: Handle agent sign-in');
     observe('boot', bootPr, 'closed', 'docs: Clarify the launch guide');
-    store.mutate(manager.id, (goals) => goals.map((entry) => ({ ...entry,
-      checklistOrder: ['routine:rome/pr:16', 'manual'],
-      checklist: { ticked: { 'routine:rome/pr:16': true }, tickedAt: { 'routine:rome/pr:16': endedAt } },
-    })));
     reconciler.schedule();
     await vi.advanceTimersByTimeAsync(200);
     expect(fetch).toHaveBeenCalledTimes(2);
@@ -132,9 +128,6 @@ describe('routine PR reconciliation', () => {
       expect.objectContaining({ title: 'Clarify the launch guide', prOutcome: 'closed', state: 'done', doneAt: endedAt }),
     ]));
     const first = detail().find((item) => item.task?.projectId === 'rome')!;
-    expect(store.get(manager.id, goal.id)).toMatchObject({
-      checklistOrder: [first.id, 'manual'], checklist: { ticked: { [first.id]: true }, tickedAt: { [first.id]: endedAt } },
-    });
     expect(history().events).toEqual(expect.arrayContaining([
       expect.objectContaining({ done: true, itemId: first.id, projectId: 'rome', prUrl: romePr, prEnd: 'merged', endedAt, source: 'forge' }),
       expect.objectContaining({ done: true, projectId: 'boot', prUrl: bootPr, prEnd: 'closed', endedAt, source: 'forge' }),

@@ -113,7 +113,7 @@ function setup(dataDir?: string, externalDataDir?: string) {
       },
       ...[120, 121, 122].map((seq): ManagerMessage => ({
         kind: 'assistant', id: String(seq), at, seq, turn: 'chat', streaming: false, text: '', commands: [],
-        ask: { id: seq === 122 ? 'answered' : 'go', questions: [{ header: 'Go', question: 'Ship the change?', options: [{ label: 'Yes' }, { label: 'No' }] }] },
+        ask: { id: seq === 122 ? 'answered' : 'go', questions: [{ header: 'Go', question: 'Ship the\nchange?\n---\nThe sample checks passed.', options: [{ label: 'Yes' }, { label: 'No' }] }] },
         ...(seq === 122 ? { askAnswer: 'Yes' } : {}),
       })),
     ],

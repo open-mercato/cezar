@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Rewrites the tap's Casks/cezar.rb for a new desktop release: the version and the sha256 in
 // each of `on_arm` / `on_intel`. With `--binaries` (the release ships Contents/Resources/bin/cez)
-// it also adds the `binary` stanzas once; it never removes them. Run by desktop-release.yml.
+// it also adds the `binary` stanzas once; it never removes them. Run by desktop-homebrew.yml.
 //   node bump-homebrew-cask.mjs <cask.rb> <version> <arm64 sha256> <x86_64 sha256> [--binaries]
 import { readFileSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'

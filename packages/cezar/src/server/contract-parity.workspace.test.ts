@@ -27,6 +27,11 @@ import type {
   githubLoginStateSchema,
   launchKeyResponseSchema,
   repoSuggestionsResponseSchema,
+  codeHostCheckInputSchema,
+  codeHostCheckSchema,
+  codeHostLoginInputSchema,
+  codeHostLoginStateSchema,
+  codeHostResponseSchema,
   projectsResponseSchema,
   registerProjectResponseSchema,
   removeProjectResponseSchema,
@@ -35,6 +40,7 @@ import type {
 import type { runsIndexResponseSchema } from '@open-mercato/cezar-contract';
 import type {
   configResponseSchema,
+  diskGuardReclaimResponseSchema,
   diskGuardStatusSchema,
   hostUsageSchema,
   planUsageReportSchema,
@@ -140,6 +146,14 @@ describe('src/contract projects/workspace schemas match the routes exactly', () 
   type GithubLoginStart200 = InferResponseType<typeof client.api.v1.github.login.$post, 200>;
   type GithubLoginRead200 = InferResponseType<typeof client.api.v1.github.login.$get, 200>;
   type GithubLoginCancel200 = InferResponseType<typeof client.api.v1.github.login.$delete, 200>;
+  type CodeHost200 = InferResponseType<(typeof client.api.v1)['code-host']['$get'], 200>;
+  type CodeHostDetect200 = InferResponseType<(typeof client.api.v1)['code-host']['detect']['$post'], 200>;
+  type CodeHostCheck200 = InferResponseType<(typeof client.api.v1)['code-host']['check']['$post'], 200>;
+  type CodeHostLoginStart200 = InferResponseType<(typeof client.api.v1)['code-host']['login']['$post'], 200>;
+  type CodeHostLoginRead200 = InferResponseType<(typeof client.api.v1)['code-host']['login']['$get'], 200>;
+  type CodeHostLoginCancel200 = InferResponseType<(typeof client.api.v1)['code-host']['login']['$delete'], 200>;
+  type CodeHostLoginBody = InferRequestType<(typeof client.api.v1)['code-host']['login']['$post']>['json'];
+  type CodeHostCheckBody = InferRequestType<(typeof client.api.v1)['code-host']['check']['$post']>['json'];
   type LaunchKey200 = InferResponseType<(typeof client.api.v1)['launch-key']['$get'], 200>;
 
   // ---- workspace settings + the per-repo agent knobs ---------------------------------------
@@ -156,6 +170,7 @@ describe('src/contract projects/workspace schemas match the routes exactly', () 
   type PlanUsageConsumers200 = InferResponseType<(typeof client.api.v1.workspace)['plan-usage']['consumers']['$get'], 200>;
   type PlanUsageTracking200 = InferResponseType<(typeof client.api.v1.workspace)['plan-usage']['tracking']['$get'], 200>;
   type DiskGuard200 = InferResponseType<(typeof client.api.v1.workspace)['disk-guard']['$get'], 200>;
+  type DiskGuardReclaim200 = InferResponseType<(typeof client.api.v1.workspace)['disk-guard']['reclaim']['$post'], 200>;
   type UiState200 = InferResponseType<(typeof client.api.v1)['ui-state']['$get'], 200>;
   type SetUiState200 = InferResponseType<(typeof client.api.v1)['ui-state']['$put'], 200>;
   type WorkspaceUiState200 = InferResponseType<(typeof client.api.v1.workspace)['ui-state']['$get'], 200>;
@@ -268,6 +283,14 @@ describe('src/contract projects/workspace schemas match the routes exactly', () 
   type _Checks = [
     // the registry
     Assert<Exact<z.infer<typeof projectsResponseSchema>, Projects200>>,
+    Assert<Exact<z.infer<typeof codeHostResponseSchema>, CodeHost200>>,
+    Assert<Exact<z.infer<typeof codeHostResponseSchema>, CodeHostDetect200>>,
+    Assert<Exact<z.infer<typeof codeHostCheckSchema>, CodeHostCheck200>>,
+    Assert<Exact<z.input<typeof codeHostCheckInputSchema>, CodeHostCheckBody>>,
+    Assert<Exact<z.infer<typeof codeHostLoginStateSchema>, CodeHostLoginStart200>>,
+    Assert<Exact<z.infer<typeof codeHostLoginStateSchema>, CodeHostLoginRead200>>,
+    Assert<Exact<z.infer<typeof codeHostLoginStateSchema>, CodeHostLoginCancel200>>,
+    Assert<Exact<z.input<typeof codeHostLoginInputSchema>, CodeHostLoginBody>>,
     // the cross-project task index behind ⌘K
     Assert<Exact<z.infer<typeof runsIndexResponseSchema>, RunsIndex200>>,
     Assert<Exact<z.infer<typeof registerProjectResponseSchema>, RegisterProject200>>,
@@ -302,6 +325,7 @@ describe('src/contract projects/workspace schemas match the routes exactly', () 
     Assert<Exact<z.infer<typeof planUsageConsumersResponseSchema>, PlanUsageConsumers200>>,
     Assert<Exact<z.infer<typeof planUsageTrackingSchema>, PlanUsageTracking200>>,
     Assert<Exact<z.infer<typeof diskGuardStatusSchema>, DiskGuard200>>,
+    Assert<Exact<z.infer<typeof diskGuardReclaimResponseSchema>, DiskGuardReclaim200>>,
     // the two open GUI-pref bags — GET and the merged answer the PUT sends back
     Assert<ExactOpen<z.infer<typeof uiStateSchema>, UiState200>>,
     Assert<ExactOpen<z.infer<typeof uiStateSchema>, SetUiState200>>,

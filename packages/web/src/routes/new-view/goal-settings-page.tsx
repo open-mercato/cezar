@@ -41,10 +41,10 @@ import { Textarea } from '@/components/ui/textarea'
 import { toast } from '@/components/ui/toaster'
 import { cn } from '@/lib/utils'
 import {
-  isQuickTasksGoal,
   type GoalAutonomySetting,
   type GoalKind,
   type GoalMergeProposalsSetting,
+  type GoalMergeWaitForChecksSetting,
   type GoalNotifyModeSetting,
   type ManagerSummary,
 } from '@open-mercato/cezar-api-client'
@@ -264,6 +264,8 @@ function GoalSettingsBody({
   // On/off only (F5 #2608): an older `chip` override reads as on.
   const storedMerge = goal.settings?.mergeProposals ?? 'inherit'
   const mergeSetting: GoalMergeProposalsSetting = storedMerge === 'chip' ? 'card' : storedMerge
+  const waitSetting: GoalMergeWaitForChecksSetting = goal.settings?.mergeWaitForChecks ?? 'inherit'
+  const goalMergesOff = mergeSetting === 'off' || (mergeSetting === 'inherit' && mergeModeOf(workspaceMerges) === 'off')
 
   const dirtyIdentity = title.trim() !== goal.title || purpose.trim() !== (goal.purpose ?? '').trim()
 
@@ -451,6 +453,22 @@ function GoalSettingsBody({
           disabled={updateMutation.isPending}
           onChange={(mergeProposals) => patchSettings({ mergeProposals })}
         />
+        {!goalMergesOff && (
+          <div className="mt-3" data-slot="goal-merge-wait-for-checks">
+            <div className="mb-1.5 text-meta text-muted-foreground">Wait for checks to finish</div>
+            <SegmentedControl<GoalMergeWaitForChecksSetting>
+              label="Goal wait for checks"
+              value={waitSetting}
+              options={[
+                { value: 'inherit', label: `Follow (${workspace.mergeWaitForChecks === true ? 'On' : 'Off'})` },
+                { value: 'on', label: 'On' },
+                { value: 'off', label: 'Off' },
+              ]}
+              disabled={updateMutation.isPending}
+              onChange={(mergeWaitForChecks) => patchSettings({ mergeWaitForChecks })}
+            />
+          </div>
+        )}
       </PopoverSection>
 
       {/* Notifications override */}
@@ -508,18 +526,16 @@ function GoalSettingsBody({
                 <PauseIcon className="size-3.5" aria-hidden="true" />
                 Pause
               </Button>
-              {isQuickTasksGoal(goal) ? null : (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={lifecycleMutation.isPending}
-                  onClick={() => lifecycleMutation.mutate('done')}
-                >
-                  <CheckIcon className="size-3.5" aria-hidden="true" />
-                  Mark done
-                </Button>
-              )}
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={lifecycleMutation.isPending}
+                onClick={() => lifecycleMutation.mutate('done')}
+              >
+                <CheckIcon className="size-3.5" aria-hidden="true" />
+                Mark done
+              </Button>
             </>
           ) : (
             <Button
@@ -533,18 +549,16 @@ function GoalSettingsBody({
               Reopen this goal
             </Button>
           )}
-          {isQuickTasksGoal(goal) ? null : (
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              className="ml-auto text-danger hover:text-danger"
-              onClick={() => setDeleteOpen(true)}
-            >
-              <Trash2Icon className="size-3.5" aria-hidden="true" />
-              Delete…
-            </Button>
-          )}
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="ml-auto text-danger hover:text-danger"
+            onClick={() => setDeleteOpen(true)}
+          >
+            <Trash2Icon className="size-3.5" aria-hidden="true" />
+            Delete…
+          </Button>
         </div>
       </PopoverSection>
 

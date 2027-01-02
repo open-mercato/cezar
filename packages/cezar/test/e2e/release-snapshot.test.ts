@@ -95,6 +95,9 @@ function runScript(fixtureRoot: string, extraEnv: Record<string, string>, args: 
     CEZ_SNAPSHOT_ROOT: fixtureRoot,
     GITHUB_OUTPUT: join(fixtureRoot, 'github-output.txt'),
     NODE_AUTH_TOKEN: '',
+    // The nightly job runs this suite WITH an OIDC identity: inherited, it would publish for real.
+    ACTIONS_ID_TOKEN_REQUEST_URL: '',
+    ACTIONS_ID_TOKEN_REQUEST_TOKEN: '',
     GITHUB_ACTIONS: '',
     // Neutralized for the same reason as the two above: the suite inherits `process.env`, and
     // under Actions that carries the workflow's OWN run identity. `GITHUB_RUN_ATTEMPT` is the
@@ -116,12 +119,13 @@ test('dry-run publish stamps every manifest, pins each sibling exact, and emits 
     await runScript(
       root,
       {
-        GITHUB_EVENT_NAME: 'pull_request',
-        PR_NUMBER: '77',
-        PR_HEAD_REPO: 'open-mercato/cezar',
+        GITHUB_EVENT_NAME: 'schedule',
+        GITHUB_REF_NAME: 'main',
         GITHUB_REPOSITORY: 'open-mercato/cezar',
         GITHUB_RUN_NUMBER: '5',
         GITHUB_RUN_ATTEMPT: '1',
+        CEZ_RELEASE_CHANNEL: 'nightly',
+        NIGHTLY_DATE: '20260813',
       },
       ['--dry-run'],
     );
@@ -129,14 +133,14 @@ test('dry-run publish stamps every manifest, pins each sibling exact, and emits 
     const clientPkg = await readPkg(root, 'packages', 'api-client');
     const cezarPkg = await readPkg(root, 'packages', 'cezar');
     const aliasPkg = await readPkg(root, 'alias-cezar');
-    assert.equal(clientPkg.version, '0.9.9-pr77.5');
-    assert.equal(cezarPkg.version, '0.9.9-pr77.5');
-    assert.equal(aliasPkg.version, '0.9.9-pr77.5');
-    assert.deepEqual(aliasPkg.dependencies, { '@scope/fake-root': '0.9.9-pr77.5' });
+    assert.equal(clientPkg.version, '0.9.9-nightly.20260813.5');
+    assert.equal(cezarPkg.version, '0.9.9-nightly.20260813.5');
+    assert.equal(aliasPkg.version, '0.9.9-nightly.20260813.5');
+    assert.deepEqual(aliasPkg.dependencies, { '@scope/fake-root': '0.9.9-nightly.20260813.5' });
     const runAliasPkg = await readPkg(root, 'alias-cezar-run');
-    assert.equal(runAliasPkg.version, '0.9.9-pr77.5');
-    assert.deepEqual(runAliasPkg.dependencies, { '@scope/fake-root': '0.9.9-pr77.5' });
-    assert.deepEqual(cezarPkg.devDependencies, { '@scope/fake-client': '0.9.9-pr77.5' });
+    assert.equal(runAliasPkg.version, '0.9.9-nightly.20260813.5');
+    assert.deepEqual(runAliasPkg.dependencies, { '@scope/fake-root': '0.9.9-nightly.20260813.5' });
+    assert.deepEqual(cezarPkg.devDependencies, { '@scope/fake-client': '0.9.9-nightly.20260813.5' });
     // The workspace root publishes nothing and must be left exactly as it was.
     assert.equal((await readPkg(root)).version, '0.0.0');
 
@@ -153,9 +157,9 @@ test('dry-run publish stamps every manifest, pins each sibling exact, and emits 
     };
     assert.equal(result.aliasName, 'fake-alias');
     assert.equal(result.runAliasName, 'fake-run-alias');
-    assert.equal(result.distTag, 'pr-77');
+    assert.equal(result.distTag, 'nightly');
     assert.ok(
-      result.installLines.some((line) => line.includes('npx fake-run-alias@0.9.9-pr77.5')),
+      result.installLines.some((line) => line.includes('npx fake-run-alias@0.9.9-nightly.20260813.5')),
       'install lines should use the documented (cezar-run) alias name and exact version',
     );
   } finally {
@@ -163,21 +167,24 @@ test('dry-run publish stamps every manifest, pins each sibling exact, and emits 
   }
 });
 
-test('a missing NPM token forces a dry run instead of failing the job', { timeout: 120_000 }, async () => {
+test('without an OIDC identity a token does not publish: the run degrades to a dry run', { timeout: 120_000 }, async () => {
   const root = await makeFixture();
   try {
     await writeFile(join(root, 'github-output.txt'), '');
-    // No --dry-run flag and no NODE_AUTH_TOKEN: the script must degrade, not throw.
+    // No --dry-run flag and no OIDC identity: the script must degrade, not throw.
     const { stdout } = await runScript(root, {
-      GITHUB_EVENT_NAME: 'push',
-      GITHUB_REF_NAME: 'develop',
+      GITHUB_EVENT_NAME: 'schedule',
+      GITHUB_REF_NAME: 'main',
       GITHUB_REPOSITORY: 'open-mercato/cezar',
       GITHUB_RUN_NUMBER: '8',
+      CEZ_RELEASE_CHANNEL: 'nightly',
+      NIGHTLY_DATE: '20260813',
+      NODE_AUTH_TOKEN: 'npm_leftover',
     });
     assert.match(stdout, /forcing --dry-run/);
     const output = await readFile(join(root, 'github-output.txt'), 'utf8');
     assert.match(output, /^dryRun=true$/m);
-    assert.match(output, /"distTag":"develop"/);
+    assert.match(output, /"distTag":"nightly"/);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -259,13 +266,16 @@ test('the same schedule event without the channel request publishes nothing', { 
   }
 });
 
-test('a non-publishable event exits 0 without touching the manifests', { timeout: 60_000 }, async () => {
+test('a pull request publishes nothing, even one that asks for the nightly channel', { timeout: 60_000 }, async () => {
   const root = await makeFixture();
   try {
     await writeFile(join(root, 'github-output.txt'), '');
     await runScript(root, {
-      GITHUB_EVENT_NAME: 'push',
-      GITHUB_REF_NAME: 'feat/some-branch',
+      GITHUB_EVENT_NAME: 'pull_request',
+      GITHUB_REF_NAME: '77/merge',
+      CEZ_RELEASE_CHANNEL: 'nightly',
+      PR_NUMBER: '77',
+      PR_HEAD_REPO: 'open-mercato/cezar',
       GITHUB_REPOSITORY: 'open-mercato/cezar',
       GITHUB_RUN_NUMBER: '9',
     });

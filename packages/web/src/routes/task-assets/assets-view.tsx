@@ -50,8 +50,9 @@ import {
   readViewFocus,
   writeViewFocus,
 } from './assets-model'
-import { useArtifactRefBridge, type ArtifactReference } from './artifact-bridge'
+import { useArtifactBridge, type ArtifactReference } from './artifact-bridge'
 import { AssetsAskComposer } from './ask-composer'
+import { holdStepReport } from './pending-steps'
 import { AssetCommentsLayer, withPicker } from './asset-comments'
 
 export const ASSETS_EMPTY_TITLE = 'No assets yet'
@@ -96,10 +97,16 @@ export function AssetsView({ runId, routed, run }: { runId: string; routed: bool
       ? picked.version
       : undefined
 
-  // The Ask bridge (R4): a reference from THIS frame becomes a chip, nothing more.
+  // The Ask bridge (R4): a reference from THIS frame becomes a chip and a step update a held row,
+  // nothing more. A kept old revision reports no steps: its plan is not the current one.
   const frameRef = useRef<HTMLIFrameElement | null>(null)
   const [reference, setReference] = useState<ArtifactReference | null>(null)
-  useArtifactRefBridge(frameRef, setReference)
+  useArtifactBridge(frameRef, {
+    onReference: setReference,
+    onStep: (report) => {
+      if (run && current && viewing === undefined) holdStepReport(runId, current.name, report)
+    },
+  })
 
   // Comment mode (HTML only, current version only): the run's review comments, pinned to elements.
   const comments = useDiffComments(run ? runId : '')
@@ -318,6 +325,7 @@ export function AssetsView({ runId, routed, run }: { runId: string; routed: bool
       {run && current ? (
         <AssetsAskComposer
           run={run}
+          asset={current.name}
           reference={reference}
           onClearReference={() => setReference(null)}
           comments={comments}

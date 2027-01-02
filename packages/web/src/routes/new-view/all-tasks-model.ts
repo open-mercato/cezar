@@ -242,3 +242,19 @@ export function agentLine(run: Pick<RunIndexEntry, 'agentProfileName' | 'runner'
 
 /** The URL's list params: comma-separated ids, empty means none. */
 export const csv = (value: string | null): string[] => (value ? value.split(',').filter(Boolean) : [])
+
+/**
+ * What a live row does now (prototype B `note`): its step for a running task, "Running checks" on a
+ * check step; a queued task waits for a slot, with the count while every slot is taken.
+ */
+export function liveTaskNote(row: { run: RunIndexEntry; state: Extract<TaskState, 'in_progress' | 'queued'> }, slots?: RunsIndexResponse['slots']): string {
+  if (row.state === 'queued') {
+    return slots && slots.total > 0 && slots.busy >= slots.total ? `Waits for a free slot (${slots.busy} of ${slots.total} busy)` : 'Waits for a free slot'
+  }
+  if (row.run.activity === 'monitoring') return 'Watching checks'
+  const step = row.run.currentStep
+  if (step?.kind === 'check') return 'Running checks'
+  const name = step && step.total > 1 ? step.name.trim() : ''
+  if (name) return `${name[0]!.toUpperCase()}${name.slice(1)}`
+  return 'Working'
+}

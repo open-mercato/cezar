@@ -104,9 +104,9 @@ describe('new-view task page containment', () => {
     expect(shell).not.toMatch(/h-dvh overflow-hidden|grid-rows-\[auto_1fr_auto\] overflow-hidden/)
   })
 
-  it('the session status line wraps, and the composer dock can shrink', () => {
+  it('the session status line stays inside the pane, and the composer dock can shrink', () => {
     const items = read('../task-thread/thread-items.tsx')
-    expect(items).toMatch(/data-slot="note-group-summary"[^>]*wrap-anywhere/)
+    expect(items).toMatch(/data-slot="note-group-summary"[^>]*min-w-0 truncate/)
     expect(items).toMatch(/data-slot="note-line"[\s\S]*?wrap-anywhere/)
     const dock = read('../task-thread/task-composer.tsx')
     const dockTag = dock.match(/data-slot="thread-dock"[\s\S]*?className=\{cn\([\s\S]*?'[^']*'/ )?.[0]

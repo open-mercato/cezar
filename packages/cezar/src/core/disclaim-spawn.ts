@@ -36,10 +36,12 @@ import {
   renameSync,
   rmSync,
   statSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs';
-import { homedir } from 'node:os';
-import { basename, delimiter, isAbsolute, join } from 'node:path';
+import { rm } from 'node:fs/promises';
+import { homedir, tmpdir } from 'node:os';
+import { basename, delimiter, isAbsolute, join, sep } from 'node:path';
 import { spawnableCommand } from './windows-shim.ts';
 
 export const DISCLAIM_EXEC_FLAG = '--cez-disclaim-exec';
@@ -61,8 +63,10 @@ export interface DisclaimOptions {
 
 type CloneFn = (from: string, to: string) => void;
 
-/** Whether `disclaimedCommand` reroutes at all: the desktop shell on macOS. */
+/** Whether `disclaimedCommand` reroutes at all: the desktop shell on macOS.
+ *  Never fires implicitly inside a test runner (`VITEST`) unless `hostEnv` is passed explicitly. */
 export function disclaimActive(opts: DisclaimOptions = {}): boolean {
+  if (!opts.hostEnv && process.env.VITEST) return false;
   const trampoline = (opts.hostEnv ?? process.env).CEZ_DISCLAIM_EXEC;
   return (opts.platform ?? process.platform) === 'darwin' && !!trampoline && isExecutable(trampoline);
 }
@@ -88,10 +92,15 @@ export function disclaimedCommand(
   const copy = opts.clone ?? cloneFile;
   const shebang = nodeShebang(resolved);
   const node = shebang && resolveProgram(shebang[0]!, path);
+  const customCloneDir = opts.cloneDir !== undefined;
   if (shebang && node && isRealNode(node)) {
-    return [trampoline, [flag, namedAfterAgent(node, name, cloneDir, copy), ...shebang.slice(1), resolved, ...args]];
+    // Never clone `node` (~140 MB) into `~/.cache/cez/agent-exec` for temp test scripts or script filenames.
+    const safeToClone = !isTempOrScriptName(resolved, name, customCloneDir);
+    const execNode = safeToClone ? namedAfterAgent(node, name, cloneDir, copy) : node;
+    return [trampoline, [flag, execNode, ...shebang.slice(1), resolved, ...args]];
   }
-  return [trampoline, [flag, namedAfterAgent(resolved, name, cloneDir, copy), ...args]];
+  const execBin = isTempOrScriptName(resolved, name, customCloneDir) ? resolved : namedAfterAgent(resolved, name, cloneDir, copy);
+  return [trampoline, [flag, execBin, ...args]];
 }
 
 /** `[node, …flags]` from a `#!/usr/bin/env node` (or `-S node …`, or `/path/node`) script, else null. */
@@ -134,7 +143,16 @@ function namedAfterAgent(resolved: string, name: string, cloneDir: string, copy:
     const slotDir = join(cloneDir, name);
     const target = join(slotDir, name);
     const marker = join(slotDir, '.source');
-    if (isExecutable(target) && readMarker(marker) === key) return target;
+    if (isExecutable(target) && readMarker(marker) === key) {
+      // Touch slotDir mtime on hit so actively used clones are not evicted by pruneAgentExecClones.
+      try {
+        const now = new Date();
+        utimesSync(slotDir, now, now);
+      } catch {
+        // best effort
+      }
+      return target;
+    }
     mkdirSync(slotDir, { recursive: true });
     const tmp = `${target}.${process.pid}.tmp`;
     try {
@@ -161,6 +179,90 @@ function namedAfterAgent(resolved: string, name: string, cloneDir: string, copy:
 
 /** Per-version slots written by #1407, keyed on a 16-hex hash of the agent's file. */
 const LEGACY_SLOT = /^.+-[0-9a-f]{16}$/;
+/** Script filenames or synthetic test fixtures that should never own a persistent ~140 MB clone. */
+const SCRIPT_OR_TEST_SLOT = /^(?:fake-.*|.*\.(?:m?js|cjs|ts|sh))$/i;
+const DEFAULT_CLONE_MAX_AGE_MS = 14 * 86_400_000;
+
+function isTempOrScriptName(resolved: string, name: string, customCloneDir: boolean): boolean {
+  if (SCRIPT_OR_TEST_SLOT.test(name)) return true;
+  if (customCloneDir) return false;
+  try {
+    const realTmp = realpathSync(tmpdir());
+    const realPath = realpathSync(resolved);
+    if (realPath === realTmp || realPath.startsWith(realTmp + sep)) return true;
+  } catch {
+    // ignore
+  }
+  return false;
+}
+
+/**
+ * Remove stale, legacy or test-fixture clones from `~/.cache/cez/agent-exec/`.
+ * Safe while agents are running: unlinking a Mach-O path leaves any running process's inode intact.
+ * Never throws.
+ */
+export async function pruneAgentExecClones(opts: {
+  cloneDir?: string;
+  maxAgeMs?: number;
+  nowMs?: number;
+} = {}): Promise<{ removed: string[]; freedBytes: number }> {
+  if (!opts.cloneDir && process.env.VITEST) return { removed: [], freedBytes: 0 };
+  const dir = opts.cloneDir ?? join(homedir(), '.cache', 'cez', 'agent-exec');
+  const maxAgeMs = opts.maxAgeMs ?? DEFAULT_CLONE_MAX_AGE_MS;
+  const now = opts.nowMs ?? Date.now();
+  const removed: string[] = [];
+  let freedBytes = 0;
+  let entries: string[];
+  try {
+    entries = readdirSync(dir);
+  } catch {
+    return { removed, freedBytes };
+  }
+  for (const name of entries) {
+    if (name.startsWith('.')) continue;
+    const slotPath = join(dir, name);
+    const shouldDrop = LEGACY_SLOT.test(name) || SCRIPT_OR_TEST_SLOT.test(name) || isSlotStale(slotPath, maxAgeMs, now);
+    if (!shouldDrop) continue;
+    freedBytes += slotSizeBytes(slotPath);
+    try {
+      await rm(slotPath, { recursive: true, force: true });
+      removed.push(name);
+    } catch {
+      // best effort
+    }
+  }
+  return { removed, freedBytes };
+}
+
+function isSlotStale(slotPath: string, maxAgeMs: number, now: number): boolean {
+  if (!Number.isFinite(maxAgeMs) || maxAgeMs <= 0) return false;
+  try {
+    const st = statSync(slotPath);
+    return now - st.mtimeMs > maxAgeMs;
+  } catch {
+    return false;
+  }
+}
+
+function slotSizeBytes(slotPath: string): number {
+  try {
+    const st = statSync(slotPath);
+    if (st.isFile()) return st.size;
+    if (!st.isDirectory()) return 0;
+    let total = 0;
+    for (const child of readdirSync(slotPath)) {
+      try {
+        const cst = statSync(join(slotPath, child));
+        if (cst.isFile()) total += cst.size;
+      } catch {
+        // ignore
+      }
+    }
+    return total;
+  } catch {
+    return 0;
+  }
+}
 
 function readMarker(path: string): string | null {
   try {
@@ -178,7 +280,7 @@ function cloneFile(from: string, to: string): void {
 
 const MACHO_MAGIC = new Set([0xfeedface, 0xfeedfacf, 0xcefaedfe, 0xcffaedfe, 0xcafebabe, 0xbebafeca]);
 
-function isMachO(path: string): boolean {
+export function isMachO(path: string): boolean {
   const head = readHead(path, 4);
   return head.length === 4 && MACHO_MAGIC.has(head.readUInt32BE(0));
 }

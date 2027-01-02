@@ -5,7 +5,7 @@ import { copyFile, lstat, mkdtemp, open, readdir, readFile, rm, stat, unlink, ut
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { stripInheritedEndpointEnv } from './core/agent-env.ts';
-import { diskFloorRefusal } from './disk-space.ts';
+import { diskFloorRefusal, ensureDiskRoom } from './disk-space.ts';
 import { resolveTaskDiffBase } from './git-diff-base.ts';
 import { gitSingleFlight } from './git-single-flight.ts';
 import { PROVISION_SKILL_DIRS } from './skill-dirs.ts';
@@ -449,7 +449,9 @@ function canonicalPath(path: string): string {
 
 /** A checkout (and its lifecycle install) on a near-full disk dies half-written with ENOSPC —
  *  refuse up front with the same reclaim hint the agent spawn guard gives (9cdcedc3). */
-function refuseBelowDiskFloor(worktreePath: string): void {
+async function refuseBelowDiskFloor(worktreePath: string): Promise<void> {
+  // Reclaim finished trees first (disk-space.ts `ensureDiskRoom`); refuse only if still short.
+  await ensureDiskRoom(worktreePath);
   const refusal = diskFloorRefusal('worktree', worktreePath);
   if (refusal) throw new Error(refusal);
 }
@@ -520,14 +522,11 @@ async function materializeWorktree(
   const canonicalTarget = canonicalPath(absolutePath);
   let registered = await registeredWorktrees(repoRoot);
   let atPath = registered.find((item) => canonicalPath(item.path) === canonicalTarget);
-  if (atPath) {
-    if (atPath.branch !== branchRef) {
-      throw new Error(
-        `managed worktree path is registered to ${atPath.branch ?? 'a detached HEAD'}, expected ${branchRef}`,
-      );
-    }
-    return {...worktreeInfo(atPath.path, branch, base), materialized: false};
-  }
+  // The path is named after this run, so whatever is checked out there is this run's own work —
+  // typically its agent ran `gh pr checkout` and the task is now resuming. Reuse it untouched
+  // (never switch back: that would strand or clobber the agent's work); the run keeps its recorded
+  // branch and `checkedOutWorktreeBranches` reports the live checkout.
+  if (atPath) return {...worktreeInfo(atPath.path, branch, base), materialized: false};
 
   // If the directory survived but its administrative entry did not, let Git
   // repair it. This is non-destructive; an unrepairable non-empty directory is
@@ -536,14 +535,7 @@ async function materializeWorktree(
     await git(repoRoot, ['worktree', 'repair', absolutePath]);
     registered = await registeredWorktrees(repoRoot);
     atPath = registered.find((item) => canonicalPath(item.path) === canonicalTarget);
-    if (atPath) {
-      if (atPath.branch !== branchRef) {
-        throw new Error(
-          `managed worktree path is registered to ${atPath.branch ?? 'a detached HEAD'}, expected ${branchRef}`,
-        );
-      }
-      return {...worktreeInfo(atPath.path, branch, base), materialized: false};
-    }
+    if (atPath) return {...worktreeInfo(atPath.path, branch, base), materialized: false};
     const entries = await readdir(absolutePath).catch(() => ['unreadable']);
     if (entries.length > 0) {
       throw new Error(`managed worktree path already exists and could not be repaired: ${absolutePath}`);
@@ -562,7 +554,7 @@ async function materializeWorktree(
       }
       return {...worktreeInfo(byBranch.path, branch, base), materialized: false};
     }
-    refuseBelowDiskFloor(absolutePath);
+    await refuseBelowDiskFloor(absolutePath);
     const attach = await git(repoRoot, ['worktree', 'add', absolutePath, branch]);
     if (!attach.ok) {
       throw new Error(`git worktree reattach failed: ${attach.stderr.trim() || attach.stdout.trim()}`);
@@ -574,7 +566,7 @@ async function materializeWorktree(
   // the resolved ref explicitly. `git worktree add` otherwise writes branch.*
   // tracking keys to the repository-wide config when `base` is origin/<name>,
   // making concurrent task launches contend on the shared config.lock.
-  refuseBelowDiskFloor(absolutePath);
+  await refuseBelowDiskFloor(absolutePath);
   const create = await git(repoRoot, ['worktree', 'add', '--no-track', '-b', branch, absolutePath, base]);
   if (!create.ok) {
     throw new Error(`git worktree add failed: ${create.stderr.trim() || create.stdout.trim()}`);
@@ -1225,6 +1217,27 @@ export async function worktreeHead(worktreePath: string): Promise<string | undef
   return head.ok && head.stdout.trim() ? head.stdout.trim() : undefined;
 }
 
+/** A commit of `commitsSince`: enough to tell whether a task made it. */
+export interface CommitOrigin { sha: string; parents: number; committerEmail: string; committedAt: number }
+
+/** The commits `from..to`, oldest first, when `to` descends from `from`; `undefined` when it does not, or git fails. */
+export async function commitsSince(dir: string, from: string, to: string): Promise<CommitOrigin[] | undefined> {
+  const env = { GIT_OPTIONAL_LOCKS: '0' };
+  if (!(await git(dir, ['merge-base', '--is-ancestor', from, to], { env })).ok) return undefined;
+  const log = await git(dir, ['log', '--reverse', '--format=%H%x00%P%x00%ce%x00%ct', `${from}..${to}`], { env });
+  if (!log.ok) return undefined;
+  return log.stdout.split('\n').filter(Boolean).map((line) => {
+    const [sha = '', parents = '', committerEmail = '', at = '0'] = line.split('\0');
+    return { sha, parents: parents.split(' ').filter(Boolean).length, committerEmail, committedAt: Number(at) * 1000 };
+  });
+}
+
+/** The committer email git would write in `dir`; `undefined` without an identity. */
+export async function committerEmail(dir: string): Promise<string | undefined> {
+  const ident = await git(dir, ['var', 'GIT_COMMITTER_IDENT'], { env: { GIT_OPTIONAL_LOCKS: '0' } });
+  return ident.ok ? /<([^>]*)>/.exec(ident.stdout)?.[1] || undefined : undefined;
+}
+
 export async function worktreeShortstat(
   worktreePath: string,
   baseBranch: string,
@@ -1298,7 +1311,7 @@ export async function pruneOrphans(
   }
   // Dot-prefixed entries are cezar's own, never a run id: a crashed `.cez-deps-*` clone stage goes
   // quietly once its owner is gone, and nothing else there is ever reported as a removed task.
-  for (const entry of entries) if (entry.isDirectory() && isStaleDepsStage(entry.name)) removeStaleDepsStage(join(repoRoot, WORKTREES_DIR, entry.name));
+  for (const entry of entries) if (entry.isDirectory() && isStaleDepsStage(entry.name)) await removeStaleDepsStage(join(repoRoot, WORKTREES_DIR, entry.name));
   const orphans = entries.filter((entry) => entry.isDirectory() && !entry.name.startsWith('.') && !validIds.has(entry.name));
   if (orphans.length === 0) return [];
   // Lazy: config.ts reaches the agent runners, which must not load with this module.

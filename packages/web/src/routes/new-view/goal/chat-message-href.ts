@@ -2,7 +2,7 @@ import type { ChatMessageLocation } from '@open-mercato/cezar-api-client'
 
 import { goalPath, workspaceChatPath } from '../paths'
 
-/** A checklist "Raised in the chat" click, including a repeat click on the hash already in the URL. */
+/** A branch's "Go to the message" click, including a repeat click on the hash already in the URL. */
 export const SEEK_CHAT_MESSAGE = 'cez-seek-chat-message'
 
 const RING = ['rounded-xl', 'ring-2', 'ring-primary/50', 'ring-offset-4', 'ring-offset-background']
@@ -28,7 +28,7 @@ export function seekChatMessage(messageId: string): void {
   window.dispatchEvent(new CustomEvent(SEEK_CHAT_MESSAGE, { detail: messageId }))
 }
 
-/** Brief ring on the row a checklist item was raised in. */
+/** Brief ring on the message a branch was started from. */
 export function highlightChatMessage(node: HTMLElement): void {
   node.classList.add(...RING)
   window.setTimeout(() => node.classList.remove(...RING), 2200)

@@ -1,18 +1,27 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { GaugeIcon } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link } from 'react-router'
 
-import { putWorkspaceConfig } from '@/api/client'
-import { useWorkspaceConfig, workspaceQueryKeys } from '@/api/queries'
-import type { SetWorkspaceConfigInput, WorkspaceConfigResponse } from '@open-mercato/cezar-api-client'
+import { putWorkspaceConfig, reclaimWorkspaceDisk } from '@/api/client'
+import { useWorkspaceConfig, useWorkspaceDiskGuard, workspaceQueryKeys } from '@/api/queries'
+import type {
+  DiskGuardReclaimLastResult,
+  DiskGuardReclaimState,
+  DiskGuardReclaimStep,
+  SetWorkspaceConfigInput,
+  WorkspaceConfigResponse,
+} from '@open-mercato/cezar-api-client'
 import { CenteredState } from '@/components/centered-state'
 import { IntegerStepper } from '@/components/integer-stepper'
+import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { toast } from '@/components/ui/toaster'
 import { LoadingState, SettingsSkeleton } from '@/components/loading-state'
+import { formatMem } from '@/lib/tasks-table'
 import { CardNote, FormRow, SettingsCard, useSavedFlash } from './form-row'
+import { TASK_FINISH_DESCRIPTION, TASK_FINISH_OPTIONS } from './task-finish'
 
 /**
  * Settings → Behaviour → Limits, Monitoring and New task defaults: how hard the MACHINE works.
@@ -89,10 +98,81 @@ export function ResourcesCards() {
   return <ResourcesForm config={config.data} />
 }
 
+const RECLAIM_STEP_LABELS: Record<DiskGuardReclaimStep, string> = {
+  scanning: 'Scanning projects',
+  'agent-exec': 'Pruning cached clones',
+  worktrees: 'Reclaiming worktrees',
+  orphans: 'Pruning orphans',
+  slimming: 'Slimming kept worktrees',
+}
+
+function relativeTimeLabel(iso: string, nowMs = Date.now()): string {
+  const ms = nowMs - Date.parse(iso)
+  if (!Number.isFinite(ms) || ms < 45_000) return 'just now'
+  const mins = Math.round(ms / 60_000)
+  if (mins < 60) return `${mins} min ago`
+  const hours = Math.round(mins / 60)
+  if (hours < 24) return `${hours} hr ago`
+  const days = Math.round(hours / 24)
+  return `${days}d ago`
+}
+
+function formatReclaimProgress(reclaim: DiskGuardReclaimState): string {
+  const stepLabel = reclaim.step ? RECLAIM_STEP_LABELS[reclaim.step] : 'Reclaiming'
+  const head = reclaim.currentProject ? `${stepLabel} in ${reclaim.currentProject}` : stepLabel
+  const parts: string[] = [head]
+  const totalTrees = (reclaim.reclaimed ?? 0) + (reclaim.orphans ?? 0)
+  if (totalTrees > 0) parts.push(`${totalTrees} worktree${totalTrees === 1 ? '' : 's'}`)
+  if (reclaim.freedBytes && reclaim.freedBytes > 0) parts.push(`${formatMem(reclaim.freedBytes)} freed so far`)
+  return parts.join(' · ')
+}
+
+function formatReclaimLastResult(result: DiskGuardReclaimLastResult): string {
+  const when = relativeTimeLabel(result.at)
+  const totalTrees = result.reclaimed + result.orphans
+  const extras: string[] = []
+  if (totalTrees > 0) extras.push(`${totalTrees} worktree${totalTrees === 1 ? '' : 's'}`)
+  if (result.slimmed > 0) extras.push(`${result.slimmed} slimmed`)
+  if (result.agentExecPruned > 0) extras.push(`${result.agentExecPruned} cached clone${result.agentExecPruned === 1 ? '' : 's'}`)
+  if (extras.length === 0) return `Nothing to reclaim, ${when}`
+  if (result.freedBytes && result.freedBytes > 0) {
+    return `Freed ${formatMem(result.freedBytes)} from ${extras.join(', ')}, ${when}`
+  }
+  return `Reclaimed ${extras.join(', ')}, ${when}`
+}
+
 function ResourcesForm({ config }: { config: WorkspaceConfigResponse }) {
   const queryClient = useQueryClient()
+  const diskGuardStatus = useWorkspaceDiskGuard()
   const [saved, flash] = useSavedFlash()
   const [savedKey, setSavedKey] = useState<string | null>(null)
+  const [reclaimError, setReclaimError] = useState<{ message: string; atLastResult: string | undefined } | null>(null)
+  const reclaimState = diskGuardStatus.data?.reclaim
+  const reclaimDisk = useMutation({
+    mutationFn: () => reclaimWorkspaceDisk(),
+    onMutate: () => {
+      setReclaimError(null)
+      return { atLastResult: diskGuardStatus.data?.reclaim?.lastResult?.at }
+    },
+    onSuccess: (res) => {
+      queryClient.setQueryData(workspaceQueryKeys.diskGuard, res.status)
+    },
+    onError: (err: Error, _variables, context) => {
+      setReclaimError({ message: err.message, atLastResult: context?.atLastResult })
+      toast(err.message, { tone: 'danger' })
+    },
+  })
+  useEffect(() => {
+    if (!reclaimError) return
+    if (reclaimState?.state === 'running' || reclaimState?.lastResult?.at !== reclaimError.atLastResult) {
+      setReclaimError(null)
+    }
+  }, [reclaimError, reclaimState?.state, reclaimState?.lastResult?.at])
+  const activePostError =
+    reclaimError && reclaimState?.state !== 'running' && reclaimState?.lastResult?.at === reclaimError.atLastResult
+      ? reclaimError.message
+      : null
+  const isReclaiming = reclaimDisk.isPending || reclaimState?.state === 'running'
 
   const save = useMutation({
     mutationFn: (patch: SetWorkspaceConfigInput) => putWorkspaceConfig(patch),
@@ -114,6 +194,8 @@ function ResourcesForm({ config }: { config: WorkspaceConfigResponse }) {
   // Shipped ON: a server that predates the key answers without it, and reading that as "off"
   // would silently disable the feature on the one client that cannot tell the difference.
   const autoResume = config.resources.autoResumeOnUsageLimit ?? true
+  // Shipped ON, like auto-resume: a server predating the key answers without it.
+  const autoReclaim = config.resources.autoReclaimOnLowDisk ?? true
   const composerDefaults = config.composerDefaults ?? {
     autonomous: null,
     worktree: null,
@@ -125,6 +207,8 @@ function ResourcesForm({ config }: { config: WorkspaceConfigResponse }) {
   const triState = (value: boolean | null) => (value === null ? 'inherit' : value ? 'on' : 'off')
   const idleDaysDefault = config.resources.worktreeIdleDaysDefault ?? IDLE_DAYS_DEFAULT
   const archivedDeleteDaysDefault = config.resources.archivedTaskDeleteDaysDefault ?? ARCHIVED_DELETE_DAYS_DEFAULT
+  // A server predating the key answers without it: `stop` is what it does.
+  const taskFinishDefault = config.resources.taskFinishDefault ?? 'stop'
   const removeGraceHours = config.resources.worktreeRemoveGraceHours ?? REMOVE_GRACE_HOURS_DEFAULT
   const diskGuard = config.resources.diskGuard ?? DISK_GUARD_DEFAULTS
   const runsKept = config.resources.runsKept ?? RUNS_KEPT_DEFAULT
@@ -402,6 +486,62 @@ function ResourcesForm({ config }: { config: WorkspaceConfigResponse }) {
           />
           <span className="text-label text-muted-foreground">GB</span>
         </FormRow>
+        <FormRow
+          id="auto-reclaim"
+          saved={savedFor('autoReclaimOnLowDisk')}
+          htmlFor="resources-auto-reclaim"
+          label="Reclaim automatically when the disk runs low"
+          description="Before a task would be refused for a nearly full disk, cezar removes finished tasks' worktrees, oldest first, until there is room again. While the minimum-free-space trigger above is on, the guard also keeps 4 GB above the refusal floor. Running, queued and waiting tasks, pinned tasks and trees with uncommitted or unpushed work are never touched. A task stopped for low disk is retried once there is room, at most twice. Off: tasks are refused as before and nothing is retried; the guard still reclaims at the thresholds above."
+        >
+          <Switch
+            id="resources-auto-reclaim"
+            data-slot="resources-auto-reclaim"
+            checked={autoReclaim}
+            disabled={save.isPending}
+            onCheckedChange={(on) => save.mutate({ resources: { autoReclaimOnLowDisk: on } })}
+          />
+        </FormRow>
+        <FormRow
+          id="disk-usage"
+          label="Disk usage across projects"
+          description={
+            <span className="flex flex-col gap-1">
+              <span>
+                {diskGuardStatus.data?.freeBytes !== undefined && diskGuardStatus.data?.totalBytes !== undefined
+                  ? `${formatMem(diskGuardStatus.data.freeBytes)} free of ${formatMem(diskGuardStatus.data.totalBytes)}${
+                      diskGuardStatus.data.worktreesBytes !== undefined
+                        ? ` · ${formatMem(diskGuardStatus.data.worktreesBytes)} in task worktrees`
+                        : ''
+                    }${diskGuardStatus.data.warning ? ` · ${diskGuardStatus.data.warning}` : ''}`
+                  : 'Reclaims safe finished worktrees, orphans, kept-tree build output and stale agent-exec clones across all registered projects (branches kept, uncommitted work never touched).'}
+              </span>
+              {reclaimState?.state === 'running' ? (
+                <span data-slot="resources-disk-reclaim-progress" className="text-foreground">
+                  {formatReclaimProgress(reclaimState)}
+                </span>
+              ) : activePostError || reclaimState?.lastResult?.error ? (
+                <span data-slot="resources-disk-reclaim-error" className="text-danger">
+                  Reclaim failed: {activePostError ?? reclaimState?.lastResult?.error}
+                </span>
+              ) : reclaimState?.lastResult ? (
+                <span data-slot="resources-disk-reclaim-result" className="text-muted-foreground">
+                  {formatReclaimLastResult(reclaimState.lastResult)}
+                </span>
+              ) : null}
+            </span>
+          }
+        >
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            data-slot="resources-disk-reclaim-now"
+            disabled={isReclaiming}
+            onClick={() => reclaimDisk.mutate()}
+          >
+            {isReclaiming ? 'Reclaiming…' : 'Reclaim now'}
+          </Button>
+        </FormRow>
         <CardNote>
           Reclaiming removes only the directory: the branch stays, and Continue on the task restores
           it. A worktree with uncommitted changes is never reclaimed. Archiving a task frees its
@@ -478,6 +618,26 @@ function ResourcesForm({ config }: { config: WorkspaceConfigResponse }) {
             disabled={save.isPending}
             onChange={(value) => saveComposerDefault('worktree', value)}
           />
+        </FormRow>
+        <FormRow
+          saved={savedFor('taskFinishDefault')}
+          label="When a task finishes"
+          description={`${TASK_FINISH_DESCRIPTION} Projects that set their own value in Project settings → Tasks keep it.`}
+        >
+          <Select
+            value={taskFinishDefault}
+            disabled={save.isPending}
+            onValueChange={(value) => save.mutate({ resources: { taskFinishDefault: value as typeof taskFinishDefault } })}
+          >
+            <SelectTrigger size="sm" aria-label="When a task finishes" data-slot="resources-task-finish" data-value={taskFinishDefault} className="w-44">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent position="popper">
+              {TASK_FINISH_OPTIONS.map((option) => (
+                <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         </FormRow>
         <CardNote>Set stable composer defaults across projects; a project's own Agents settings can still differ.</CardNote>
       </SettingsCard>

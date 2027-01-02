@@ -17,6 +17,7 @@ describe('POST /workspace/managers/:id/messages with an idempotencyKey', () => {
   let root: string;
   let home: string;
   let engine: ManagerEngine;
+  let workspaceEvents: WorkspaceEventBus;
   let app: ReturnType<typeof createApp>;
   const saved = { CEZ_HOME: process.env.CEZ_HOME, CEZ_DRY_RUN: process.env.CEZ_DRY_RUN, CEZ_MANAGERS: process.env.CEZ_MANAGERS };
 
@@ -50,12 +51,13 @@ describe('POST /workspace/managers/:id/messages with an idempotencyKey', () => {
     process.env.CEZ_DRY_RUN = '1';
     delete process.env.CEZ_MANAGERS;
     execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: root });
+    workspaceEvents = new WorkspaceEventBus();
     app = createApp({
       repoRoot: root,
       version: 'test',
       store: RunStore.open(join(root, '.ai/cezar')),
       manager: { isActive: () => false } as unknown as RunManager,
-      workspaceEvents: new WorkspaceEventBus(),
+      workspaceEvents,
       managerRunnerFor: () => runner,
       onManagerEngine: (built) => { engine = built; },
     });
@@ -110,5 +112,61 @@ describe('POST /workspace/managers/:id/messages with an idempotencyKey', () => {
   it('rejects a key that is not a uuid', async () => {
     const id = await createManager();
     expect((await send(id, { text: 'x', idempotencyKey: 'nope' })).status).toBe(400);
+  });
+
+  it('persists and returns the user message with clientId immediately and emits manager-message', async () => {
+    const id = await createManager();
+    const emitted: Array<{ event: string; payload: unknown }> = [];
+    workspaceEvents.on((event, payload) => emitted.push({ event, payload }));
+    const idempotencyKey = '0190f5d6-1c2b-7a3d-8e4f-5a6b7c8d9e35';
+    const res = await send(id, { text: 'instant hello', idempotencyKey });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { ok: true; messageId?: string; message?: ManagerMessage };
+    expect(body.message).toMatchObject({ kind: 'user', text: 'instant hello', clientId: idempotencyKey });
+    expect(body.messageId).toBe(body.message?.id);
+    expect(emitted).toContainEqual(expect.objectContaining({
+      event: 'manager-message',
+      payload: expect.objectContaining({
+        managerId: id,
+        message: expect.objectContaining({ id: body.message?.id, kind: 'user', text: 'instant hello', clientId: idempotencyKey }),
+      }),
+    }));
+  });
+
+  it('goal chat persists and returns user message with clientId, emits manager-message, and deduplicates double sends', async () => {
+    const id = await createManager();
+    const goalRes = await request(`/workspace/managers/${id}/goals`, { method: 'POST', body: { title: 'Instant goal' } });
+    expect(goalRes.status).toBe(201);
+    const { goal } = (await goalRes.json()) as { goal: { id: string } };
+    const emitted: Array<{ event: string; payload: unknown }> = [];
+    workspaceEvents.on((event, payload) => emitted.push({ event, payload }));
+    const idempotencyKey = '0190f5d6-1c2b-7a3d-8e4f-5a6b7c8d9e36';
+
+    const first = await request(`/workspace/managers/${id}/goals/${goal.id}/messages`, {
+      method: 'POST',
+      body: { text: 'goal ping', idempotencyKey },
+    });
+    const second = await request(`/workspace/managers/${id}/goals/${goal.id}/messages`, {
+      method: 'POST',
+      body: { text: 'goal ping', idempotencyKey },
+    });
+    expect(first.status).toBe(201);
+    expect(second.status).toBe(201);
+    const firstBody = (await first.json()) as { message: ManagerMessage };
+    const secondBody = (await second.json()) as { message: ManagerMessage };
+    expect(firstBody.message).toMatchObject({ kind: 'user', text: 'goal ping', clientId: idempotencyKey });
+    expect(secondBody.message.id).toBe(firstBody.message.id);
+    expect(emitted).toContainEqual(expect.objectContaining({
+      event: 'manager-message',
+      payload: expect.objectContaining({
+        managerId: id,
+        goalId: goal.id,
+        message: expect.objectContaining({ id: firstBody.message.id, kind: 'user', text: 'goal ping', clientId: idempotencyKey }),
+      }),
+    }));
+
+    const listRes = await request(`/workspace/managers/${id}/goals/${goal.id}/messages`);
+    const list = (await listRes.json()) as { messages: ManagerMessage[] };
+    expect(list.messages.filter((m) => m.kind === 'user')).toHaveLength(1);
   });
 });

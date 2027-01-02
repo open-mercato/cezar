@@ -1,8 +1,9 @@
+import { existsSync, readFileSync } from 'node:fs';
 import { mkdtemp, rm, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { RunStore } from '../runs/store.ts';
+import { RunStore, type RunRecord } from '../runs/store.ts';
 import { RunManager } from '../workflows/run.ts';
 import { WorkspaceSemaphore } from '../workspace/semaphore.ts';
 import { REVIEW_CHILD_SUFFIX, dispatchIntentOf, launchAutomationRun, launchScheduledRun, launchTrackerAutomationRun, rebaselineIdleAutomations, reconcileAutomationReceipts, renderAutomationTask, renderScheduleTask, renderTrackerTask, validateAutomationPrompt } from './task-template.ts';
@@ -118,6 +119,26 @@ describe('automation task templates', () => {
       expect(automations.latestReceipts().get('one:e')).toMatchObject({ status: 'launched', runId: run.id });
     } finally { await rm(root, { recursive: true, force: true }); }
   });
+
+  it('reconciles a fan-out item against the runs of the project that printed it', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'cezar-reconcile-item-'));
+    try {
+      const dataDir = join(root, '.ai/cezar');
+      const runs = RunStore.open(dataDir);
+      const automations = AutomationStore.open(dataDir);
+      const receipt = (receiptId: string, eventId: string) => automations.appendReceipt({ receiptId, receiptKey: `one:${eventId}`, eventId, automationId: 'one', revision: 1, status: 'reserved', observedAt: '2026-07-26T00:00:00.000Z', updatedAt: '2026-07-26T00:00:00.000Z' });
+      receipt('in-api', 'item:api:k1');
+      receipt('in-offline', 'item:offline:k2');
+      const apiRuns = [{ id: 'api-run', automationTrigger: { automationId: 'one', receiptId: 'in-api' } }] as unknown as RunRecord[];
+      const asked: string[] = [];
+      const itemRuns = (projectId: string) => { asked.push(projectId); return projectId === 'api' ? apiRuns : undefined; };
+      expect(reconcileAutomationReceipts(automations, runs, { projectId: 'web', itemRuns })).toBe(1);
+      expect(automations.receiptFor('one', 'item:api:k1')).toMatchObject({ status: 'launched', runId: 'api-run' });
+      // A project whose runs cannot be read now: the receipt waits, never turned into a launch error.
+      expect(automations.receiptFor('one', 'item:offline:k2')).toMatchObject({ status: 'reserved' });
+      expect(asked.sort()).toEqual(['api', 'offline']);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
 });
 
 describe('scheduled automation task templates (spec 2026-09-14)', () => {
@@ -145,6 +166,23 @@ describe('scheduled automation task templates (spec 2026-09-14)', () => {
           if (dispatch === undefined) expect(manager.dispatch(run.id, { objective: 'child' })).toEqual({ refused: expect.stringContaining('disabled for this automation run') });
         }
       }
+    } finally { manager.dispose(); store.flush(); await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('writes a shortened prepare output beside the run and removes it with the run', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'cezar-script-output-'));
+    const store = RunStore.open(join(root, '.ai/cezar'));
+    const manager = new RunManager(store, root, { semaphore: new WorkspaceSemaphore({ initial: { maxParallel: 0 } }) });
+    try {
+      const output = Array.from({ length: 400 }, (_, i) => `synthetic item ${i}`).join('\n');
+      const prepared = { verdict: 'work' as const, output: 'synthetic item 0\n… 398 lines omitted …\nsynthetic item 399', full: output, exitCode: 0, summary: '', durationSec: 1, maxOutputBytes: 8_192 };
+      const definition = { ...nightly, task: { prompt: '{{script.output}}', workflow: 'quick-task' }, prepare: { run: 'scripts/list.sh' } };
+      const { runId } = await launchScheduledRun({ root, manager, store, definition, occurrence: { ...occurrence, prepared }, receiptId: 'receipt-a', projectName: 'p', timeZone: 'UTC' });
+      const file = join(root, '.ai/cezar/runs/receipt-a.script-output.txt');
+      expect(readFileSync(file, 'utf8')).toBe(`${output}\n`);
+      expect(store.getRun(runId)?.task).toContain(`is in ${file}`);
+      store.deleteRun(runId);
+      expect(existsSync(file)).toBe(false);
     } finally { manager.dispose(); store.flush(); await rm(root, { recursive: true, force: true }); }
   });
 

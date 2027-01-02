@@ -46,6 +46,15 @@ describe('freshContinuationContext', () => {
     expect(context).toContain('Assistant:\nAPI is fixed.');
   });
 
+  it('drops CEZ:NOTIFY lines, so a new agent does not re-send them', () => {
+    const context = freshContinuationContext(run(), [
+      event(1, 'item.completed', { item: { id: 'm1', kind: 'message', role: 'assistant', text: 'Pushed the fix.\nCEZ:NOTIFY {"kind":"conflict-free","pr":12,"head":"abc1234"}\nStill watching CI.' } }),
+    ], DIR);
+    expect(context).toContain('Pushed the fix.');
+    expect(context).toContain('Still watching CI.');
+    expect(context).not.toContain('CEZ:NOTIFY');
+  });
+
   it('prefers normalized v2 messages over their duplicate legacy text events', () => {
     const context = freshContinuationContext(run(), [
       event(1, 'text', { text: 'same answer' }),
