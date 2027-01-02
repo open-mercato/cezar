@@ -74,6 +74,40 @@ describe('Antigravity stream mapping (live agy 1.4.0 captures)', () => {
     expect(failed).toMatchObject({ item: { status: 'failed', error: expect.stringContaining('cannot find the file') } });
   });
 
+  it('shows the path and read category for current agy read_file calls', () => {
+    const readStep = {
+      step_type: 'tool',
+      step_index: 1,
+      tool_name: 'read_file',
+      tool_info: { parameters: { Path: '/workspace/src/example.ts' } },
+    };
+    const started = mapAntigravityMessage(
+      { event: 'step_update', step_update: { ...readStep, state: 'ACTIVE' } },
+      createAntigravityUiState(),
+    );
+    const display = {
+      id: 'step_1',
+      name: 'Read',
+      toolKind: 'read',
+      title: 'Read /workspace/src/example.ts',
+      locations: [{ path: '/workspace/src/example.ts' }],
+    };
+    expect(started.events).toContainEqual(
+      expect.objectContaining({ type: 'item.started', item: expect.objectContaining({ ...display, status: 'running' }) }),
+    );
+
+    const completed = mapAntigravityMessage({
+      event: 'step_update',
+      step_update: { ...readStep, state: 'DONE', tool_info: { ...readStep.tool_info, output: 'file contents' } },
+    }, started.state);
+    expect(completed.events).toContainEqual(
+      expect.objectContaining({
+        type: 'item.completed',
+        item: expect.objectContaining({ ...display, status: 'completed', output: 'file contents' }),
+      }),
+    );
+  });
+
   it('renders invoke_subagent as one task item naming the spawned role', () => {
     const tasks = replay('subagent-turn').events.flatMap((e) =>
       e.type === 'item.completed' && e.item.kind === 'tool' && e.item.toolKind === 'task' ? [e.item] : [],

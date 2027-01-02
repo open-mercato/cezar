@@ -71,6 +71,7 @@ const count = (value: unknown): number => (typeof value === 'number' && Number.i
 const ALIASES: Readonly<Record<string, string>> = {
   run_command: 'Bash',
   view_file: 'Read',
+  read_file: 'Read',
   write_to_file: 'Write',
   replace_file_content: 'Edit',
   multi_replace_file_content: 'Edit',
