@@ -107,6 +107,7 @@ export default defineScenarios({
   component: 'GithubRoute',
   tags: ['list', 'card', 'navigation', 'diff'],
   scenarios: [
+    { id: 'github-issues', label: 'Queue issue fixes', group: 'GitHub', render: () => <Page forge="github" path="" list={LISTS.github} /> },
     { id: 'github-prs', label: 'Pull requests', group: 'GitHub', render: () => <Page forge="github" path="/prs" list={LISTS.github} /> },
     { id: 'github-pr', label: 'One pull request', group: 'GitHub', render: () => <Page forge="github" path="/prs/12" list={LISTS.github} /> },
     { id: 'gitlab-mrs', label: 'Merge requests', group: 'GitLab', render: () => <Page forge="gitlab" path="/prs" list={LISTS.gitlab} /> },
@@ -123,7 +124,8 @@ export default defineScenarios({
     if (path === '/github/checks') return forge === 'gitlab' ? { available: false, reason: 'not yet' } : { available: true, checks: { 12: 'passing', 9: 'pending' } }
     if (path.endsWith('/changes')) return changes
     if (path === '/workflows') return { workflows: [] }
-    if (path === '/skills') return []
+    if (path === '/skills') return forge === 'github' ? [{ name: 'om-auto-fix-issue', source: 'ai', description: 'Fix an issue' }] : []
+    if (path === '/providers/status') return { providers: [{ provider: 'codex', status: 'connected', enabled: true }] }
     if (path === '/runs') return []
     return undefined
   },
