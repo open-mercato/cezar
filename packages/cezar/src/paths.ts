@@ -1,6 +1,28 @@
 import { homedir } from 'node:os';
-import { dirname, join, posix, sep, win32 } from 'node:path';
+import { dirname, extname, join, posix, sep, win32 } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { AgentHomePaths } from './agent-config/catalog.ts';
+
+/**
+ * This cezar's own CLI entrypoint, for an agent to run as `node "$CEZ_BIN" …` — never a `cez` on
+ * its PATH, which may be another install. `serveCommand` pins `CEZ_BIN`; anywhere else (headless
+ * `cezar run`, tests) it is the `index` beside this module: `dist/index.js`, or `src/index.ts`.
+ */
+export function cezBinPath(env: NodeJS.ProcessEnv = process.env): string {
+  if (env.CEZ_BIN) return env.CEZ_BIN;
+  const self = fileURLToPath(import.meta.url);
+  return runnableCezBin(join(dirname(self), `index${extname(self)}`));
+}
+
+/**
+ * What `node "$CEZ_BIN"` can actually execute for this entrypoint. A source checkout runs
+ * `src/index.ts` under tsx, but plain `node` only strips types and rejects parameter
+ * properties, so a `.ts` entry maps to `bin/cez-dev.mjs`, which loads it through tsx.
+ */
+export function runnableCezBin(entry: string): string {
+  if (extname(entry) !== '.ts') return entry;
+  return join(dirname(dirname(entry)), 'bin', 'cez-dev.mjs');
+}
 
 /**
  * Per-user cezar home. Literal `~/.cezar` on every platform (no XDG, no
@@ -123,6 +145,47 @@ export function agentAccountsPath(): string {
   return join(cezarHomeDir(), 'agent-accounts.json');
 }
 
+/** The task-tag registry (spec 2026-11-23-task-tags) — its own file for the `agentAccountsPath`
+ *  reason: a cezar that has never heard of tags never opens it, so it cannot drop them. */
+export function taskTagsPath(): string {
+  return join(cezarHomeDir(), 'task-tags.json');
+}
+
+/** Folders cezar creates for accounts added from the cockpit (spec 2026-11-24-add-account-in-cockpit). */
+export function agentHomesDir(): string {
+  return join(cezarHomeDir(), 'agent-homes');
+}
+
+/** Manager definitions (spec 2026-10-31-managers). */
+export function managersPath(): string {
+  return join(cezarHomeDir(), 'managers.json');
+}
+
+/** Per-manager state: `<id>/chat.ndjson`, `state.json`, `workdir/`, and `bin/` for the shim. */
+export function managersDir(): string {
+  return join(cezarHomeDir(), 'managers');
+}
+
+/** Dismissed, snoozed and kept attention items (spec 2026-11-23-needs-you-triage). */
+export function attentionOverridesPath(): string {
+  return join(cezarHomeDir(), 'attention-overrides.json');
+}
+
+/** Skipped decision cards (item-cfec0d): "not now", across devices and restarts. */
+export function attentionSkipsPath(): string {
+  return join(cezarHomeDir(), 'attention-skips.json');
+}
+
+/** A manager's needs-you / retrying calls on failed tasks (spec 2026-12-10-for-you, SIGNALS.md). */
+export function attentionFailureCallsPath(): string {
+  return join(cezarHomeDir(), 'attention-failure-calls.json');
+}
+
+/** Pull requests cezar has seen end, so a Probably done verdict outlives the forge cache. */
+export function attentionPrEndsPath(): string {
+  return join(cezarHomeDir(), 'attention-pr-ends.json');
+}
+
 /** Per-project automatic agent fallback policy. Kept separate from account credentials. */
 export function agentFallbackPolicyPath(): string {
   return join(cezarHomeDir(), 'agent-fallback.json');
@@ -189,6 +252,9 @@ export function agentHomePaths(env: NodeJS.ProcessEnv = process.env): AgentHomeP
     cursor: env.CURSOR_CONFIG_DIR?.trim() || join(home, '.cursor'),
     copilot: env.COPILOT_HOME?.trim() || join(home, '.copilot'),
     junie: join(home, '.junie'),
+    // OMP's agent dir: `$PI_CODING_AGENT_DIR` RELOCATES the whole base (config.yml,
+    // agent.db, AGENTS.md, mcp.json move with it), default `~/.omp/agent`.
+    omp: env.PI_CODING_AGENT_DIR?.trim() || join(home, '.omp', 'agent'),
     antigravity: join(home, '.gemini', 'antigravity-cli'),
     pi: env.PI_CODING_AGENT_DIR?.trim() || join(home, '.pi', 'agent'),
     // Gemini CLI relocates its whole `.gemini` dir under `$GEMINI_CLI_HOME` (its `homedir()`).

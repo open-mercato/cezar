@@ -258,7 +258,7 @@ describe('the gemini runner behind the seam (Step 2.5)', () => {
     process.env.CEZ_GEMINI_BIN = join(tmpdir(), 'cez-gemini-does-not-exist-xyz');
     const gemini = (await detectEnvironment()).find((check) => check.name === 'gemini');
     expect(gemini).toMatchObject({ available: false });
-    expect(gemini!.hint).toContain('npm i -g @google/gemini-cli');
+    expect(gemini!.hint).toContain('npm install -g @google/gemini-cli');
     expect(gemini!.hint).toContain('API key');
   });
 
@@ -273,6 +273,15 @@ describe('gemini runner helpers', () => {
   it('builds the ACP command line: model only when chosen, auto mode always', () => {
     expect(buildGeminiArgs({})).toEqual(['--acp', '--approval-mode', 'yolo']);
     expect(buildGeminiArgs({ model: 'gemini-2.5-flash' })).toEqual(['--acp', '--model', 'gemini-2.5-flash', '--approval-mode', 'yolo']);
+  });
+
+  it('passes existing additionalDirectories as --include-directories, skipping missing ones and capping at 5 (#1919)', () => {
+    const dirs = Array.from({ length: 7 }, (_, i) => mkdtempSync(join(tmpdir(), `cez-gemini-dir-${i}-`)));
+    expect(buildGeminiArgs({ additionalDirectories: [dirs[0]!, join(dirs[0]!, 'missing')] })).toEqual([
+      '--acp', '--approval-mode', 'yolo', '--include-directories', dirs[0],
+    ]);
+    const capped = buildGeminiArgs({ additionalDirectories: dirs });
+    expect(capped.filter((a) => a === '--include-directories')).toHaveLength(5);
   });
 
   it('turns the documented exit codes into cezar-authored lines', () => {

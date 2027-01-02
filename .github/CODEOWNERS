@@ -1,0 +1,13 @@
+# A workflow change can reach secrets and write tokens, so an owner reviews it, and so does a change
+# to the scripts those workflows run. The last matching rule wins: keep these at the end.
+# Enforced only while the branch rulesets require review from Code Owners.
+/.github/workflows/          @open-mercato/deploy-admins
+/.github/actions/            @open-mercato/deploy-admins
+/.github/CODEOWNERS          @open-mercato/deploy-admins
+/scripts/                    @open-mercato/deploy-admins
+/packages/cezar/scripts/     @open-mercato/deploy-admins
+/packages/cezar/src/release/ @open-mercato/deploy-admins
+/packages/desktop/scripts/   @open-mercato/deploy-admins
+/packages/mobile/scripts/    @open-mercato/deploy-admins
+# Holds the public key installed desktop apps trust.
+/packages/desktop/src-tauri/tauri.conf.json @open-mercato/deploy-admins

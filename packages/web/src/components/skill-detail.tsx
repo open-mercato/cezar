@@ -5,6 +5,7 @@ import { Link } from '@/lib/project-router'
 import { useHealth, useLaunchKey, useProjects } from '@/api/queries'
 import type { Skill } from '@open-mercato/cezar-api-client'
 import { repoChipOf } from '@/components/app-shell-container'
+import { DateTime } from '@/components/date-time'
 import { BookmarkletRow } from '@/components/bookmarklet-row'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import { Switch } from '@/components/ui/switch'
@@ -29,6 +30,8 @@ export type SkillActivation = {
   ariaLabel: string
   checked: boolean
   disabled: boolean
+  /** Why the switch is disabled, shown to the user. */
+  reason?: string
   onCheckedChange: () => void
 }
 
@@ -37,7 +40,7 @@ const SKILL_SOURCE_DESCRIPTIONS: Record<Skill['source'], string> = {
   cezar: 'From this project’s .ai/cezar/skills; always enabled while present.',
   agents: 'From .agents/skills or an agent-specific folder; always enabled while present.',
   global: 'User-wide from ~/.agents/skills or ~/.claude/skills, shared across projects.',
-  team: 'Shared from a team repository configured for this project; importable skills can be enabled or disabled here.',
+  team: 'Shared from a team repository configured for this project; its skills can be enabled or disabled here.',
   builtin: 'Built into Cezar rather than installed from a skill repository.',
 }
 
@@ -73,11 +76,28 @@ export function SkillSourceTag({
             {source}
           </span>
         </TooltipTrigger>
-        <TooltipContent side="top" sideOffset={6} className="max-w-[260px]">
+        <TooltipContent side="top" sideOffset={6}>
           {description}
         </TooltipContent>
       </Tooltip>
     </TooltipProvider>
+  )
+}
+
+/** "Version 1.2 · changed 29 Dec 2026, 17:02", with whatever is known; nothing when neither is. */
+export function SkillVersionLine({ skill, className }: { skill: Skill; className?: string }) {
+  const updatedAt = skill.team?.updatedAt
+  if (!skill.version && !updatedAt) return null
+  return (
+    <span data-slot="skill-version" className={cn('block text-micro text-soft-foreground', className)}>
+      {skill.version ? `Version ${skill.version}` : null}
+      {skill.version && updatedAt ? ' · ' : null}
+      {updatedAt ? (
+        <>
+          {skill.version ? 'changed' : 'Changed'} <DateTime iso={updatedAt} />
+        </>
+      ) : null}
+    </span>
   )
 }
 
@@ -109,6 +129,12 @@ export function SkillDetailBody({
               {skill.path}
               {skill.team ? ` · from ${skill.team.repo}` : ''}
             </p>
+            <SkillVersionLine skill={skill} className="mt-1" />
+            {skill.variants && skill.variants.length > 1 ? (
+              <p data-slot="skill-variants" className="mt-1 font-mono text-micro break-all text-soft-foreground">
+                Also defined for: {skill.variants.slice(1).map((v) => `${v.runner} (${v.path})`).join(', ')}
+              </p>
+            ) : null}
             {skill.description ? (
               <p data-slot="skill-description" className="mt-2.5 text-ui text-muted-foreground">
                 {skill.description}
@@ -128,6 +154,12 @@ export function SkillDetailBody({
           ) : null}
         </div>
 
+        {activation?.reason ? (
+          <p data-slot="skill-activation-reason" className="mt-2.5 text-label text-muted-foreground">
+            {activation.reason}
+          </p>
+        ) : null}
+
         {enabled ? <SkillBookmarklet skill={skill} /> : null}
 
         {usedBy !== undefined ? (
@@ -138,14 +170,14 @@ export function SkillDetailBody({
             {usedBy.length > 0 ? (
               <ul className="mt-1.5 flex flex-col gap-1">
                 {usedBy.map((entry) => (
-                  <li key={entry} className="flex items-center gap-1.5 font-mono text-xs text-muted-foreground">
+                  <li key={entry} className="flex items-center gap-1.5 font-mono text-ui text-muted-foreground">
                     <ArrowRightIcon aria-hidden="true" className="size-3 shrink-0 text-soft-foreground" />
                     {entry}
                   </li>
                 ))}
               </ul>
             ) : (
-              <p className="mt-1.5 text-xs text-soft-foreground">
+              <p className="mt-1.5 text-label text-muted-foreground">
                 Not referenced by any workflow yet — quick-task picks it up when the task mentions it.
               </p>
             )}
@@ -200,7 +232,7 @@ function SkillBookmarklet({ skill }: { skill: Skill }) {
           copySlot="skill-bookmarklet-copy"
         />
       </div>
-      <p className="mt-2 text-xs text-soft-foreground">
+      <p className="mt-2 text-label text-muted-foreground">
         To update an existing bookmarklet after changing this option, drag the button to your bookmarks bar again.
       </p>
       <Link

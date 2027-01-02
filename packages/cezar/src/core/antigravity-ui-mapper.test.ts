@@ -144,4 +144,21 @@ describe('Antigravity stream mapping (live agy 1.4.0 captures)', () => {
     expect(ended.agentEvents).toContainEqual(expect.objectContaining({ type: 'tool-result', isError: true }));
     expect(ended.agentEvents).toContainEqual({ type: 'error', message: 'denied' });
   });
+
+  it('treats a turn that ended with "interrupted" as cancelled, not a session error', () => {
+    const ended = mapAntigravityMessage({ event: 'result', result: { status: 'ERROR', error: 'interrupted' } }, createAntigravityUiState());
+    expect(ended.events).toContainEqual(expect.objectContaining({ type: 'turn.completed', stopReason: 'cancelled' }));
+    expect(ended.events.some((e) => e.type === 'session.error')).toBe(false);
+    expect(ended.agentEvents.some((e) => e.type === 'error')).toBe(false);
+  });
+
+  it('treats agy\'s "stream input cancelled" as cancelled only when cezar stopped the session (43f61766)', () => {
+    const frame = { event: 'result', result: { status: 'ERROR', error: 'stream input cancelled: context canceled' } };
+    const stopped = mapAntigravityMessage(frame, createAntigravityUiState(), { cezarStopped: true });
+    expect(stopped.events).toContainEqual(expect.objectContaining({ type: 'turn.completed', stopReason: 'cancelled' }));
+    expect(stopped.events.some((e) => e.type === 'session.error')).toBe(false);
+    expect(stopped.agentEvents.some((e) => e.type === 'error')).toBe(false);
+    const unprompted = mapAntigravityMessage(frame, createAntigravityUiState());
+    expect(unprompted.agentEvents).toContainEqual({ type: 'error', message: 'stream input cancelled: context canceled' });
+  });
 });

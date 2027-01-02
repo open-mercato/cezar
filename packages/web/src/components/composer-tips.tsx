@@ -97,14 +97,31 @@ export function ComposerTips({
       const card = cardRef.current?.getBoundingClientRect()
       setArrowLeft(card ? Math.min(Math.max(rect.left + rect.width / 2 - card.left, 18), Math.max(card.width - 18, 18)) : null)
     }
-    measure()
-    let frame: number
-    const track = () => {
+    const surface = composer()
+    const observer = root && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null
+    const observeControls = () => {
+      // Rebind on toolbar changes, keeping the editor subtree out of the mutation observer.
+      changes?.disconnect()
+      if (surface) changes?.observe(surface, { childList: true })
+      const row = surface?.querySelector('[data-slot="composer-controls"]')
+      if (row) changes?.observe(row, { childList: true, subtree: true })
+      observer?.disconnect()
+      if (root) observer?.observe(root)
+      if (cardRef.current) observer?.observe(cardRef.current)
+      const target = surface?.querySelector(current.anchor)
+      if (target) observer?.observe(target)
+      // The toolbar uses display: contents, so pills in different wrappers share a flex row.
+      row?.querySelectorAll('button, [data-slot]').forEach((control) => observer?.observe(control))
       measure()
-      frame = requestAnimationFrame(track)
     }
-    frame = requestAnimationFrame(track)
-    return () => cancelAnimationFrame(frame)
+    const changes = typeof MutationObserver !== 'undefined' ? new MutationObserver(observeControls) : null
+    observeControls()
+    window.addEventListener('resize', measure)
+    return () => {
+      window.removeEventListener('resize', measure)
+      changes?.disconnect()
+      observer?.disconnect()
+    }
   }, [current, anchorRoot, composer])
 
   const advance = React.useCallback(() => {

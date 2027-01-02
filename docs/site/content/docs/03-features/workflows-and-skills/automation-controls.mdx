@@ -12,6 +12,8 @@ sources:
 ---
 Each row has Run now and Pause or Enable. Manually running a scheduled rule does not shift its next scheduled time.
 
+A scheduled rule never runs twice at once. When a round comes due while the rule's previous task is still queued or running, cezar skips that round instead of queuing it, and the execution log shows a warning such as *Skipped the 14:00 run: the 13:30 run was still running*. Consecutive skips behind the same task collapse into one row with a count. Run now and Retry refuse the same way and say the rule is already running. A one-time schedule is not used up by an overlap: its run waits and starts as soon as the earlier task finishes. Only a fresh scheduled or Run now task holds the schedule: a task waiting on you does not, and neither does a task you Continue, or switch to another agent, after it finished. A task that resumes on its own (after a usage limit, a reconnect or your answer to its question) still holds it.
+
 ## Where to find it
 
 Automations → selected rule
@@ -20,6 +22,7 @@ Automations → selected rule
 
 1. Choose Run now to trigger the rule manually.
 2. Open the resulting task from the result or log.
-3. Use Pause to stop future automatic runs.
+3. Use Pause to stop future automatic runs. When the rule still has queued or running tasks, a dialog lists them first — queued tasks that never started, queued tasks continuing earlier work, and tasks running or waiting — and offers **Pause and cancel queued tasks**.
+4. For a paused rule, choose More → Pending tasks… to see and cancel what it left queued.
 
-> **Good to know**: Pause does not cancel a task that is already running. Stop that task through its own actions.
+> **Good to know**: Pause does not cancel a task that is already running. Stop that task through its own actions. Tasks a paused rule launched can no longer dispatch new subtasks; a task you started with Run now can. Enable the rule again to lift that.

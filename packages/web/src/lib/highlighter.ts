@@ -1,5 +1,7 @@
 import type { HighlighterCore } from 'shiki/core'
 
+import { LruCache } from './lru-cache'
+
 /**
  * The ONE Shiki highlighter for the whole cockpit (spec, "Task thread" tech picks;
  * `.ai/analysis/cockpit-ui-redesign/diff-highlight-tech.md` §1). The thread's markdown code
@@ -164,6 +166,19 @@ let corePromise: Promise<HighlighterCore> | null = null
 const loadedLangs = new Set<string>()
 const langPromises = new Map<string, Promise<void>>()
 
+// Re-mounting settled content (re-opening a chat or thread) re-asks for the same blocks; serve
+// them without Shiki. Bounded by entries and by code chars (tokens cost ~20 bytes per char).
+const resultCache = new LruCache<string, SynHighlight>(300, 400_000)
+/** The last stored key: a streaming fence grows by appends, so its previous prefix is evicted. */
+let lastStored: string | null = null
+const DEFAULT_TOKENIZE_LIMIT = 500
+
+function storeResult(key: string, code: string, result: SynHighlight): void {
+  if (lastStored !== null && key.startsWith(lastStored)) resultCache.delete(lastStored)
+  resultCache.set(key, result, code.length)
+  lastStored = key
+}
+
 /** Boot the core exactly once: `shiki/core` + the JS regex engine, both as lazy chunks. */
 function ensureCore(): Promise<HighlighterCore> {
   corePromise ??= Promise.all([import('shiki/core'), import('shiki/engine/javascript')]).then(
@@ -190,6 +205,7 @@ export function ensureLang(lang: string): Promise<void> {
     pending = ensureCore()
       .then(async (highlighter) => {
         await highlighter.loadLanguage((await LANG_LOADERS[canonical]!()) as never)
+        warmGrammar(highlighter, canonical)
         loadedLangs.add(canonical)
       })
       .catch(() => {
@@ -200,6 +216,35 @@ export function ensureLang(lang: string): Promise<void> {
     langPromises.set(canonical, pending)
   }
   return pending
+}
+
+/** A few lines touching the rules most code hits first: strings, comments, tags, numbers. */
+const WARMUP_SAMPLE = 'const a = "b" // c\n/* d */ <e f="g">{1}</e>\n# h: [i, 2]'
+/** Shorter, language-shaped samples where the C-like one above would barely touch the grammar. */
+const WARMUP_SAMPLES: Record<string, string> = {
+  python: 'def f(a: int = 1) -> str:\n    return f"{a}"  # c',
+  rust: 'fn f(a: &str) -> u8 { let b = 1; b } // c',
+  go: 'func f(a string) int { return 1 } // c',
+  sql: "SELECT a, COUNT(*) FROM t WHERE b = 'c' -- d",
+  yaml: 'a: "b"\nc: [1, d] # e',
+  toml: '[a]\nb = "c" # d',
+  shellscript: 'if [ -n "$a" ]; then echo "${b}"; fi # c',
+  css: '.a > b { color: inherit; margin: 1px; }',
+  markdown: '# a\n- b `c` [d](e)\n```js\nconst f = 1\n```',
+  html: '<a href="b"><script>const c = 1</script><style>.d { e: 1 }</style></a>',
+}
+
+/**
+ * The JS regex engine compiles a grammar's rules during their first scan, which cost ~110 ms
+ * inside one line's call. Paying part of that here, unbudgeted, makes a cut first line unlikely:
+ * rules compile lazily, so a sample warms only the rules it reaches.
+ */
+function warmGrammar(highlighter: HighlighterCore, lang: string): void {
+  try {
+    highlighter.codeToTokens(WARMUP_SAMPLES[lang] ?? WARMUP_SAMPLE, { lang: lang as never, theme: SYN_THEME.name, tokenizeTimeLimit: 0 })
+  } catch {
+    // A grammar that cannot tokenize the sample still loads; the real text degrades on its own.
+  }
 }
 
 function plaintext(code: string): SynHighlight {
@@ -235,20 +280,86 @@ export function highlightSync(code: string, lang: string, options: HighlightOpti
   const canonical = canonicalLang(lang)
   if (canonical === null) return plaintext(code) // unknown fence info — honest plaintext, sync
   if (!core || !loadedLangs.has(canonical)) return null
+  const key = `${SYN_THEME.name}\0${canonical}\0${code}`
+  const cached = resultCache.get(key)
+  if (cached) return cached
   try {
+    const limit = options.tokenizeTimeLimit ?? DEFAULT_TOKENIZE_LIMIT
+    const started = performance.now()
     const result = core.codeToTokens(code, {
       lang: canonical as never,
       theme: SYN_THEME.name,
       tokenizeTimeLimit: options.tokenizeTimeLimit,
     })
-    return {
+    const out: SynHighlight = {
       tokens: result.tokens.map((line) => line.map(({ content, color }) => ({ content, color }))),
       fg: result.fg ?? 'var(--syn-var)',
       bg: 'transparent',
     }
+    // A run that may have hit the per-line budget may hold a plain tail: never pin it.
+    if (limit === 0 || (limit > 0 && performance.now() - started < limit)) storeResult(key, code, out)
+    return out
   } catch {
     return plaintext(code)
   }
+}
+
+/** Lines of this many characters or more stay plain in {@link lineHighlighter}: the JS regex
+ *  engine's cost grows with line length, and a minified 2,000-char line alone took ~200 ms. */
+export const LINE_MAX_CHARS = 500
+/** Per-line budget for {@link lineHighlighter} — a pathological line degrades, not the frame. */
+export const LINE_TIME_LIMIT_MS = 50
+
+/** One file's line-at-a-time highlighter (see {@link lineHighlighter}). */
+export interface LineHighlight {
+  (text: string): SynToken[]
+  /** The per-line limit it applies, in ms (0 = none). */
+  readonly timeLimit: number
+  /** Whether any line so far may have hit that limit — its tokens, and the lexer state carried
+   *  from it, may then be cut short, so the result must not be cached. */
+  readonly cut: boolean
+}
+
+/**
+ * Highlight one line at a time, carrying the lexer state from call to call, so a caller can stop
+ * after any line and resume in a later task: a big file never needs one long task. Null while
+ * the core or grammar is not resident.
+ */
+export function lineHighlighter(lang: string, options: HighlightOptions = {}): LineHighlight | null {
+  const canonical = canonicalLang(lang)
+  const limit = options.tokenizeTimeLimit ?? LINE_TIME_LIMIT_MS
+  if (isPlainLang(lang) || canonical === null) return withMeta((text) => [{ content: text }], limit, () => false)
+  if (!core || !loadedLangs.has(canonical)) return null
+  const highlighter = core
+  let grammarState: ReturnType<HighlighterCore['codeToTokens']>['grammarState']
+  let cut = false
+  const line = (text: string): SynToken[] => {
+    const started = performance.now()
+    try {
+      const result = highlighter.codeToTokens(text, {
+        lang: canonical as never,
+        theme: SYN_THEME.name,
+        tokenizeMaxLineLength: LINE_MAX_CHARS,
+        tokenizeTimeLimit: limit,
+        ...(grammarState ? { grammarState } : {}),
+      })
+      grammarState = result.grammarState ?? grammarState
+      return (result.tokens[0] ?? []).map(({ content, color }) => (color ? { content, color } : { content }))
+    } catch {
+      return [{ content: text }]
+    } finally {
+      // The same rule as `highlightSync`'s cache guard.
+      if (limit !== 0 && !(limit > 0 && performance.now() - started < limit)) cut = true
+    }
+  }
+  return withMeta(line, limit, () => cut)
+}
+
+function withMeta(line: (text: string) => SynToken[], timeLimit: number, cut: () => boolean): LineHighlight {
+  return Object.defineProperties(line, {
+    timeLimit: { value: timeLimit },
+    cut: { get: cut },
+  }) as LineHighlight
 }
 
 /** Highlight, loading the core and the grammar on the way when needed. Never rejects. */
@@ -265,4 +376,11 @@ export function resetHighlighterForTests(): void {
   corePromise = null
   loadedLangs.clear()
   langPromises.clear()
+  resultCache.clear()
+  lastStored = null
+}
+
+/** Test seam: how many highlighted results are cached. */
+export function highlightCacheSizeForTests(): number {
+  return resultCache.size
 }

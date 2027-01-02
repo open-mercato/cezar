@@ -10,6 +10,10 @@ import { Toaster, resetToasts } from '@/components/ui/toaster'
 import { InboxRoute, isTodoRunnable, visibleTodos } from './inbox'
 import { readFollowupSelection, writeFollowupSelection } from './github/hand-to-agent-draft'
 
+/** A sign-in park: the wait that still needs the user (a turn-end park is off, `isOffPark`). */
+const SIGN_IN = { kind: 'auth' as const, provider: 'claude' as const, profileId: 'main', at: '2026-07-14T05:00:00.000Z' }
+
+
 beforeEach(() => {
   // The card seeds its engine pick from the remembered selection (#906), which is
   // localStorage-backed and survives across tests in this file — start every test clean.
@@ -282,16 +286,16 @@ describe('the inbox card list', () => {
     )
   })
 
-  it('every card wears the attention grammar\'s "needs you" dot — amber, pulsing', async () => {
+  it('every card wears the attention grammar\'s "needs you" dot — blue, pulsing', async () => {
     stubFetch()
     renderInbox()
 
     await waitFor(() => expect(cards()).toHaveLength(2))
     for (const card of cards()) {
       const dot = card.querySelector<HTMLElement>('[data-slot="status-dot"]')
-      expect(dot?.dataset.tone).toBe('pending')
+      expect(dot?.dataset.tone).toBe('info')
       expect(dot?.className).toContain('animate-pulse')
-      expect(dot?.getAttribute('title')).toBe('needs you')
+      expect(dot?.getAttribute('aria-label')).toBe('needs you')
     }
   })
 })

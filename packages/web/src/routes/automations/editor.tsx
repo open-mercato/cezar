@@ -1,16 +1,18 @@
 import { EditorTrackerFields } from './editor-tracker-fields'
-import { useQueryClient } from '@tanstack/react-query'
+import { hashKey, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeftIcon, FileTextIcon, LayoutTemplateIcon, Settings2Icon } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
-import { MAX_AUTOMATION_SCHEDULES, type AutomationListEntry, type AutomationsResponse } from '@open-mercato/cezar-api-client'
-import { ApiError, createAutomation, updateAutomation } from '@/api/client'
+import { type AutomationListEntry, type AutomationsResponse } from '@open-mercato/cezar-api-client'
+import { ApiError, createAutomation, setAutomationReport, updateAutomation } from '@/api/client'
+import { useManagers } from '@/api/managers'
 import { useHealth, useRepo, useSkills, useUiState, useWorkflows } from '@/api/queries'
 import { Chip } from '@/components/chip'
 import { GithubIcon } from '@/components/icons'
 import { OnboardingStepRail, SelectTile } from '@/components/onboarding-kit'
 import { Pill } from '@/components/pill'
 import { Button } from '@/components/ui/button'
+import { IconTooltip } from '@/components/ui/icon-tooltip'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
@@ -21,6 +23,7 @@ import { orderSkillsByUsage } from '@/lib/skills'
 import { cn } from '@/lib/utils'
 import { settingsSectionPath } from '@/routes/settings/settings-shell'
 
+import { automationState } from './automation-state'
 import { CopyAsCliCard } from './copy-as-cli-card'
 import { EditorDispatchRow } from './editor-dispatch-row'
 import {
@@ -37,10 +40,11 @@ import {
 } from './editor-draft'
 import { EditorGithubFields } from './editor-github-fields'
 import { EditorRunAs } from './editor-run-as'
-import { EditorScheduleFields } from './editor-schedule-fields'
+import { EditorPrepare, prepareModeOf } from './editor-prepare'
 import { PLACEHOLDERS, draftSentence, railSteps } from './editor-sentence'
+import { ManagerReportCard } from './manager-report-card'
 import { RecentRunsCard } from './recent-runs-card'
-import { NextRunsPreview } from './next-runs-preview'
+import { ScheduleEditor } from '@/components/schedule-editor'
 import { TemplatePalette } from './template-palette'
 import { automationsQueryKey, type AutomationActions } from './use-automations'
 
@@ -137,10 +141,17 @@ export function AutomationEditor({ data, automation, actions, initialKind, onBac
   const skillList = useMemo(() => orderSkillsByUsage(skillsData ?? [], skillUsage), [skillsData, skillUsage])
   const sourcesReady = skills.data !== undefined && workflows.data !== undefined && !uiState.isPending
   const baseBranch = repo.data?.baseBranch ?? repo.data?.info?.branch ?? undefined
-  const cli = useMemo(() => cliDefinitionOf(draft), [draft])
+  const savedPrepare = automation ? fromDefinition(automation).prepare : null
+  const needsScriptReview = !!draft.prepare && (!automation?.enabled || hashKey([draft.prepare]) !== hashKey([savedPrepare]))
+  const enabled = draft.enabled && !needsScriptReview
+  const cli = useMemo(() => cliDefinitionOf({ ...draft, enabled }), [draft, enabled])
   const unenforcedLogins = useMemo(() => unenforcedPromptLogins(draft), [draft])
   const loginsFor = (field: 'authors' | 'reviewers') => unenforcedLogins.filter((entry) => entry.field === field).map((entry) => entry.login)
-  const canSave = draft.name.trim().length > 0 && draft.prompt.trim().length > 0 && !saving && (draft.kind !== 'tracker' || trackerValid)
+  const prepareMode = draft.kind === 'schedule' ? prepareModeOf(draft.prepare) : 'agent'
+  const canEditScript = health.data?.capabilities.localHandoff === true
+  const promptReady = prepareMode === 'script' ? (draft.prepare?.run.trim().length ?? 0) > 0 : draft.prompt.trim().length > 0 && (prepareMode === 'agent' || (draft.prepare?.run.trim().length ?? 0) > 0)
+  const canSave = draft.name.trim().length > 0 && promptReady && !saving && (draft.kind !== 'tracker' || trackerValid)
+  const placeholders = prepareMode === 'script-agent' ? [...PLACEHOLDERS[draft.kind], ...SCRIPT_PLACEHOLDERS] : PLACEHOLDERS[draft.kind]
   const rail = railSteps(draft, trackerValid)
   const sentence = draftSentence(draft, dispatchAvailable)
 
@@ -180,9 +191,9 @@ export function AutomationEditor({ data, automation, actions, initialKind, onBac
     try {
       const body = toBody(draft)
       if (automation) {
-        await updateAutomation(automation.id, { ...body, enabled: draft.enabled, expectedRevision: automation.revision })
+        await updateAutomation(automation.id, { ...body, enabled, expectedRevision: automation.revision })
       } else {
-        await createAutomation({ ...body, enable: draft.enabled })
+        await createAutomation({ ...body, enable: enabled })
       }
       await queryClient.invalidateQueries({ queryKey: automationsQueryKey() })
       onSaved()
@@ -199,7 +210,24 @@ export function AutomationEditor({ data, automation, actions, initialKind, onBac
   }
 
   const reload = () => void queryClient.invalidateQueries({ queryKey: automationsQueryKey() })
-  const saveLabel = automation ? 'Save changes' : draft.enabled ? 'Save and enable' : 'Save paused'
+  const managersOn = health.data?.capabilities.managers === true
+  const managers = useManagers(managersOn && !!automation)
+  const [linking, setLinking] = useState(false)
+  const [linkError, setLinkError] = useState<string | null>(null)
+  const relink = async (report: Parameters<typeof setAutomationReport>[1]) => {
+    if (!automation) return
+    setLinking(true)
+    setLinkError(null)
+    try {
+      await setAutomationReport(automation.id, report)
+      await queryClient.invalidateQueries({ queryKey: automationsQueryKey() })
+    } catch (failure) {
+      setLinkError(failure instanceof Error ? failure.message : String(failure))
+    } finally {
+      setLinking(false)
+    }
+  }
+  const saveLabel = automation ? 'Save changes' : enabled ? 'Save and enable' : 'Save paused'
   const kindLocked = 'Change the kind by creating a new automation'
   const editing = !!automation
   const setKind = (kind: EditorDraft['kind']) => {
@@ -216,7 +244,9 @@ export function AutomationEditor({ data, automation, actions, initialKind, onBac
         </Button>
         <h1 className="truncate text-base font-semibold">{automation ? 'Edit automation' : 'New automation'}</h1>
         {automation ? (
-          <Pill dot={automation.enabled ? 'success' : 'neutral'}>{automation.enabled ? 'enabled' : 'paused'}</Pill>
+          <Pill dot={automationState(automation, githubAvailable).tone} pulse={automationState(automation, githubAvailable).pulse}>
+            {automationState(automation, githubAvailable).label}
+          </Pill>
         ) : null}
         <span className="flex-1" />
         {!automation ? (
@@ -271,7 +301,10 @@ export function AutomationEditor({ data, automation, actions, initialKind, onBac
                     // A template from another project may name a workflow or skill this repo does
                     // not have; only what the cockpit lists survives, else the default applies.
                     const workflow = template.workflow && workflowNames.includes(template.workflow) ? template.workflow : undefined
-                    const steps = template.steps?.every((step) => !step.skill || skillNames.includes(step.skill)) ? template.steps : undefined
+                    const steps = template.steps?.every((step) =>
+                      (!('skill' in step) || !step.skill || skillNames.includes(step.skill)) &&
+                      (!('skills' in step) || !step.skills || step.skills.every((name) => skillNames.includes(name)))
+                    ) ? template.steps : undefined
                     setDraft((current) => applyTemplate(current, { ...template, workflow, steps }))
                     setShowTemplates(false)
                   }}
@@ -320,27 +353,14 @@ export function AutomationEditor({ data, automation, actions, initialKind, onBac
             </div>
             <div className="mt-5">
               {draft.kind === 'schedule' ? (
-                <div className="flex flex-col gap-4">
-                  {[draft.schedule, ...(draft.schedules?.slice(1) ?? [])].map((schedule, index, schedules) => (
-                    <fieldset key={index} className="min-w-0 rounded-md border p-3">
-                      <legend className="px-1 text-xs text-muted-foreground">Schedule {index + 1}</legend>
-                      <EditorScheduleFields schedule={schedule} timeZone={timeZone} allowOnce={schedules.length === 1} onChange={(value) => {
-                        const next = schedules.map((item, i) => i === index ? value : item)
-                        const first = next[0]
-                        if (first) patch({ schedule: first, schedules: next.length > 1 ? next : undefined })
-                      }} />
-                      {schedules.length > 1 ? <Button variant="ghost" size="sm" aria-label={`Remove schedule ${index + 1}`} onClick={() => {
-                        const next = schedules.filter((_, i) => i !== index)
-                        const first = next[0]
-                        if (first) patch({ schedule: first, schedules: next.length > 1 ? next : undefined })
-                      }}>Remove schedule</Button> : null}
-                    </fieldset>
-                  ))}
-                  <Button variant="outline" size="sm" disabled={(draft.schedules?.length ?? 1) >= MAX_AUTOMATION_SCHEDULES || draft.schedule.type === 'once'} onClick={() => patch({
-                    schedules: [draft.schedule, ...(draft.schedules?.slice(1) ?? []), { type: 'daily', hour: 4, minute: 0 }],
-                  })}>Add schedule</Button>
-                  <p className="text-xs text-muted-foreground">Times that coincide start one task. One-time schedules run on their own.</p>
-                </div>
+                <ScheduleEditor
+                  value={{ schedules: [draft.schedule, ...(draft.schedules?.slice(1) ?? [])], ...(draft.timeZone ? { timeZone: draft.timeZone } : {}) }}
+                  machineTimeZone={timeZone}
+                  onChange={(value) => {
+                    const [first] = value.schedules
+                    if (first) patch({ schedule: first, schedules: value.schedules.length > 1 ? value.schedules : undefined, timeZone: value.timeZone })
+                  }}
+                />
               ) : draft.kind === 'tracker' ? (
                 <EditorTrackerFields trigger={draft.trackerTrigger} intervalSeconds={draft.intervalSeconds} onChange={patch} onValid={setTrackerValid} />
               ) : (
@@ -352,20 +372,28 @@ export function AutomationEditor({ data, automation, actions, initialKind, onBac
                 />
               )}
             </div>
-            {/* A poll already says how it polls in its own sentence; the schedule's next runs are the preview worth a card. */}
-            {draft.kind === 'schedule' ? (
-              <div className="mt-5">
-                <NextRunsPreview kind={draft.kind} schedule={draft.schedule} schedules={draft.schedules} intervalSeconds={draft.intervalSeconds} timeZone={timeZone} />
-              </div>
-            ) : null}
             {error?.section === 'when' ? <InlineAlert>{error.message}</InlineAlert> : null}
           </Section>
 
-          <Section slot="what" title="What the agent does" why="The same words you would type into New task. Placeholders fill in per run.">
-            <div data-slot="editor-placeholders" className="flex flex-wrap items-center gap-1.5 text-xs text-soft-foreground">
+          {draft.kind === 'schedule' ? (
+            <Section slot="prepare" title="What runs" why="A script can check first: the agent gets its output, and a run with nothing to do starts no agent.">
+              <EditorPrepare
+                prepare={draft.prepare}
+                prompt={draft.prompt}
+                canEdit={canEditScript}
+                onChange={(prepare) => patch({ prepare })}
+                {...(automation ? { automationId: automation.id } : {})}
+                {...(automation?.state?.scriptChange ? { scriptChange: automation.state.scriptChange } : {})}
+              />
+            </Section>
+          ) : null}
+
+          {prepareMode !== 'script' ? (
+          <Section slot="what" title="What the agent does" why={prepareMode === 'script-agent' ? 'The script\'s output is appended to this prompt, or lands where you put {{script.output}}.' : 'The same words you would type into New task. Placeholders fill in per run.'}>
+            <div data-slot="editor-placeholders" className="flex flex-wrap items-center gap-1.5 text-label text-muted-foreground">
               Insert
-              {PLACEHOLDERS[draft.kind].map((token) => (
-                <Chip key={token} className="h-6 font-mono text-meta" title={`Insert ${token} at the caret`} onClick={() => insertPlaceholder(token)}>
+              {placeholders.map((token) => (
+                <Chip key={token} className="h-6 font-mono text-meta" onClick={() => insertPlaceholder(token)}>
                   {token}
                 </Chip>
               ))}
@@ -379,13 +407,16 @@ export function AutomationEditor({ data, automation, actions, initialKind, onBac
               onChange={(event) => patch({ prompt: event.target.value })}
               className="mt-3 min-h-[120px] rounded-xl px-4 py-3 text-lead leading-[1.55] md:text-lead"
             />
-            <div data-slot="editor-prompt-templates" className="mt-3 flex flex-wrap items-center gap-1.5 text-xs text-soft-foreground">
+            <div data-slot="editor-prompt-templates" className="mt-3 flex flex-wrap items-center gap-1.5 text-label text-muted-foreground">
               <FileTextIcon aria-hidden="true" className="size-3" />
               Prompt templates
               {promptTemplates.map((template) => (
-                <Chip key={template.id} className="h-6 text-meta" title={template.text} onClick={() => insertPrompt(template.text)}>
-                  {template.label}
-                </Chip>
+                // One line of the template as the tooltip — the full text lands in the prompt.
+                <IconTooltip key={template.id} label={firstLine(template.text)}>
+                  <Chip className="h-6 text-meta" onClick={() => insertPrompt(template.text)}>
+                    {template.label}
+                  </Chip>
+                </IconTooltip>
               ))}
               <Chip
                 dashed
@@ -430,7 +461,7 @@ export function AutomationEditor({ data, automation, actions, initialKind, onBac
                 onAutonomous={(autonomous) => patch({ autonomous })}
               />
             </div>
-            <p className="mt-3 mb-0 text-xs leading-[1.5] text-soft-foreground">
+            <p className="mt-3 mb-0 text-label leading-[1.5] text-muted-foreground">
               Each run is an ordinary cezar task in its own worktree — it queues behind the parallel cap like anything else and never auto-merges.
             </p>
             <div className="mt-3">
@@ -444,24 +475,27 @@ export function AutomationEditor({ data, automation, actions, initialKind, onBac
             </div>
             {error?.section === 'what' ? <InlineAlert>{error.message}</InlineAlert> : null}
           </Section>
+          ) : null}
 
           <Section slot="live" title="Go live" why="Paused, it waits in the list where you can preview it. Enabled, it starts counting from now.">
             <p data-slot="editor-summary" className="m-0 rounded-xl border border-violet/40 bg-violet/10 px-4 py-3 text-body text-foreground">
               {sentence}
             </p>
-            <Label className="mt-4 flex items-start gap-3 text-ui font-normal">
-              <Switch aria-label="Enabled" checked={draft.enabled} onCheckedChange={(enabled) => patch({ enabled })} className="mt-0.5" />
+            {needsScriptReview ? (
+              <p className="mt-4 text-label text-muted-foreground">Saving leaves this automation paused. Review the saved script from the list to enable it.</p>
+            ) : <Label className="mt-4 flex items-start gap-3 text-ui font-normal">
+              <Switch aria-label="Enabled" checked={enabled} onCheckedChange={(enabled) => patch({ enabled })} className="mt-0.5" />
               <span className="flex flex-col gap-0.5">
                 <span className="text-body text-foreground">Enabled</span>
                 <span className="text-label text-muted-foreground">
                   {draft.kind !== 'schedule'
                     ? 'Counts from a current-time baseline; existing matches will not launch.'
-                    : draft.enabled
+                    : enabled
                       ? 'Runs at the next time listed above.'
                       : 'Saved paused. Enable it from the list, or Run now to try it once.'}
                 </span>
               </span>
-            </Label>
+            </Label>}
             <div className="mt-6 flex flex-col gap-3">
               <CopyAsCliCard definition={cli} />
               {automation && automation.kind !== 'schedule' && actions ? (
@@ -469,6 +503,15 @@ export function AutomationEditor({ data, automation, actions, initialKind, onBac
                   Preview saved matches
                 </Button>
               ) : null}
+              {automation && (managersOn || automation.report) ? (
+                <ManagerReportCard
+                  report={automation.report}
+                  managers={managers.data?.managers}
+                  busy={linking}
+                  onChange={(report) => void relink(report)}
+                />
+              ) : null}
+              {linkError ? <InlineAlert>{linkError}</InlineAlert> : null}
               {automation ? (
                 <RecentRunsCard
                   automationId={automation.id}
@@ -483,6 +526,14 @@ export function AutomationEditor({ data, automation, actions, initialKind, onBac
       </div>
     </div>
   )
+}
+
+const SCRIPT_PLACEHOLDERS = ['{{script.output}}', '{{script.summary}}', '{{script.exitCode}}'] as const
+
+/** The first non-empty line of a template, clipped — a tooltip is one line. */
+function firstLine(text: string): string {
+  const line = text.split('\n').map((part) => part.trim()).find(Boolean) ?? ''
+  return line.length > 90 ? `${line.slice(0, 89)}…` : line
 }
 
 /** One part of the sentence: a light title, one line on why, the controls — split by hairlines. */

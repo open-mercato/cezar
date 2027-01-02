@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import {
   mkdirSync,
   mkdtempSync,
@@ -798,14 +799,75 @@ describe('workspace projects API', () => {
       expect((await getProjects()).projects.map((p) => p.id)).toContain(other.id);
       expect(contexts.peek(other.id)).toBeDefined();
 
-      // Settle the run and the same call succeeds — the 409 is about live work, not about the
-      // project having history.
-      ctx!.store.updateRun(run.id, { status: 'done' });
+      // An idle park has no process to strand (spec 2026-11-04-idle-closed-attention-state § Revision).
+      ctx!.store.updateRun(run.id, { status: 'waiting' });
+      ctx!.store.updateRun(run.id, { status: 'waiting', idleClosedAt: new Date().toISOString() });
+      expect(ctx!.store.getRun(run.id)?.idleClosedAt).toBeDefined();
       const allowed = await del(other.id, { contexts });
       expect(allowed.status).toBe(200);
       // The store/manager handles are dropped with the entry (step 2.1's dispose).
       expect(contexts.peek(other.id)).toBeUndefined();
       contexts.disposeAll();
+    });
+
+    it.each(['project folder', 'task worktree'] as const)(
+      'removes a project whose %s was deleted under a waiting task, cancelling the stranded run', async (gone) => {
+        const contexts = new ProjectContexts({ listProjects });
+        const other = await registerProject(otherRoot);
+        const ctx = await contexts.context(other.id);
+        const worktreePath = join(otherRoot, '.ai/cezar/worktrees/stranded');
+        mkdirSync(worktreePath, { recursive: true });
+        const run = ctx.store.createRun({ title: 'stranded', workflow: 'quick-task', task: 'x', steps: [] });
+        ctx.store.updateRun(run.id, { status: 'waiting', worktreePath });
+        const cancel = vi.spyOn(ctx.manager, 'cancel');
+        rmSync(gone === 'project folder' ? otherRoot : worktreePath, { recursive: true, force: true });
+        try {
+          const { status, body } = await del(other.id, { contexts });
+          expect(status).toBe(200);
+          expect(body).toEqual({ removed: true, id: other.id });
+          expect(cancel).toHaveBeenCalledWith(run.id);
+          expect(contexts.peek(other.id)).toBeUndefined();
+        } finally {
+          contexts.disposeAll();
+          mkdirSync(otherRoot, { recursive: true });
+        }
+      },
+    );
+
+    it('still 409s a waiting task whose worktree exists', async () => {
+      const contexts = new ProjectContexts({ listProjects });
+      const other = await registerProject(otherRoot);
+      const ctx = await contexts.context(other.id);
+      const worktreePath = join(otherRoot, '.ai/cezar/worktrees/live');
+      mkdirSync(worktreePath, { recursive: true });
+      const run = ctx.store.createRun({ title: 'live', workflow: 'quick-task', task: 'x', steps: [] });
+      ctx.store.updateRun(run.id, { status: 'waiting', worktreePath });
+      const refused = await del(other.id, { contexts });
+      expect(refused.status).toBe(409);
+      expect(refused.body.runningTasks).toBe(1);
+      contexts.disposeAll();
+    });
+
+    // A reclaimed worktree comes back at dequeue (retention.ts), so a queued Continue is not stranded.
+    it.each([
+      ['a queued Continue', { status: 'queued' as const }],
+      ['a reclaimed worktree', { status: 'waiting' as const, worktreeReclaimedAt: new Date().toISOString() }],
+    ])('still 409s %s whose worktree is missing', async (_label, patch) => {
+      const contexts = new ProjectContexts({ listProjects });
+      const other = await registerProject(otherRoot);
+      const ctx = await contexts.context(other.id);
+      const worktreePath = join(otherRoot, '.ai/cezar/worktrees/reclaimed');
+      const run = ctx.store.createRun({ title: 'reclaimed', workflow: 'quick-task', task: 'x', steps: [] });
+      ctx.store.updateRun(run.id, { ...patch, worktreePath });
+      const cancel = vi.spyOn(ctx.manager, 'cancel');
+      try {
+        const refused = await del(other.id, { contexts });
+        expect(refused.status).toBe(409);
+        expect(refused.body.runningTasks).toBe(1);
+        expect(cancel).not.toHaveBeenCalled();
+      } finally {
+        contexts.disposeAll();
+      }
     });
 
     it('404s an unknown id and a malformed one, without touching the registry', async () => {
@@ -972,6 +1034,52 @@ describe('workspace projects API', () => {
       expect((await getProjects()).projects.find((p) => p.id === other.id)?.tags).toBeUndefined();
     });
 
+    describe('forge — the Code host setting', () => {
+      const gitlab = { kind: 'gitlab', host: 'git.example.com' } as const;
+      const stored = (id: string) =>
+        (JSON.parse(readFileSync(workspaceConfigPath(), 'utf8')) as { projects: Array<{ id: string; forge?: unknown }> })
+          .projects.find((entry) => entry.id === id)?.forge;
+      const addRemote = (url: string) => {
+        execFileSync('git', ['init', '-q'], { cwd: otherRoot });
+        execFileSync('git', ['remote', 'add', 'origin', url], { cwd: otherRoot });
+        execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '--allow-empty', '-m', 'init'], { cwd: otherRoot });
+      };
+
+      it('stores it, lists the kind and never the raw setting, and clears it on null', async () => {
+        addRemote('git@git.example.com:acme/platform/widget.git');
+        const other = await registerProject(otherRoot);
+        const { status, body } = await patch(other.id, { forge: gitlab });
+        expect(status).toBe(200);
+        expect(body.project.forge).toBe('gitlab');
+        expect(stored(other.id)).toEqual(gitlab);
+        expect((await getProjects()).projects.find((p) => p.id === other.id)?.forge).toBe('gitlab');
+
+        const cleared = await patch(other.id, { forge: null });
+        expect(cleared.body.project.forge).toBeUndefined();
+        expect(stored(other.id)).toBeUndefined();
+      });
+
+      it('stores nothing when it equals what cezar detects', async () => {
+        addRemote('git@github.com:acme/widget.git');
+        const other = await registerProject(otherRoot);
+        await patch(other.id, { forge: { kind: 'none' } });
+        expect(stored(other.id)).toEqual({ kind: 'none' });
+        const { body } = await patch(other.id, { forge: { kind: 'github', host: 'github.com' } });
+        expect(body.project.forge).toBe('github');
+        expect(stored(other.id)).toBeUndefined();
+      });
+
+      it('leaves it alone for a maxParallel-only body, and rejects a bad one', async () => {
+        const other = await registerProject(otherRoot);
+        await patch(other.id, { forge: gitlab });
+        await patch(other.id, { maxParallel: 1 });
+        for (const bad of [{ kind: 'gitlab' }, { kind: 'forgejo', host: 'git.example.com' }, { kind: 'gitlab', host: 'https://git.example.com/x' }]) {
+          expect((await patch(other.id, { forge: bad })).status, JSON.stringify(bad)).toBe(400);
+        }
+        expect(stored(other.id)).toEqual(gitlab);
+      });
+    });
+
     it('404s an unknown id and a malformed one, and rewrites nothing (read-first, like DELETE)', async () => {
       await registerProject(otherRoot);
       // The config bytes before any 404 PATCH — a well-formed-unknown id must not
@@ -1006,8 +1114,8 @@ describe('workspace projects API', () => {
       // §2 — the bookmarklet contract) plus the two new additive fields, and
       // nothing else. `latestVersion` is absent while no update is known.
       // `disk` is additive too (9cdcedc3, BACKWARD_COMPATIBILITY.md §2) and absent only where
-      // statfs cannot answer.
-      expect(Object.keys(body).filter((key) => key !== 'disk').sort()).toEqual(
+      // statfs cannot answer. `build` (item-c8c69a) is absent without a web build or dist stamp.
+      expect(Object.keys(body).filter((key) => key !== 'disk' && key !== 'build').sort()).toEqual(
         [
           'bootProject',
           'capabilities',
@@ -1033,9 +1141,14 @@ describe('workspace projects API', () => {
         localHandoff: true,
         terminal: true,
         designMode: true,
+        designPicker: 'mirror',
         followups: false,
+        projectWorkspace: true,
+        phonePairing: true,
         singleProject: false,
         automations: true,
+        managers: true,
+        managerSystemNotifications: expect.any(Boolean),
         dispatch: true,
         tokenMetrics: true,
       webhooks: false,

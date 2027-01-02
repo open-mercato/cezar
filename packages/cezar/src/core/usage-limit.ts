@@ -14,7 +14,7 @@
  *  2. An explicit reset instant in the prose (`try again at 2026-08-03T18:00:00Z`) — how Codex and
  *     OpenCode phrase the same thing when they carry a timestamp at all.
  *  3. A clock-only reset in prose (`resets 8:10pm (Europe/Warsaw)`) — how Claude Code phrases
- *     session windows in some interactive output.
+ *     session windows in some interactive output. Allow the whole displayed minute to elapse.
  *  4. A relative delay (`try again in 42 minutes`, `retry-after: 3600`).
  *
  * Nothing else counts. A limit message with no recoverable reset instant returns `null` on
@@ -25,7 +25,7 @@
 import { isValidTimeZone, zonedParts, zonedWallTimeToUtc } from '@open-mercato/cezar-contract';
 
 export interface UsageLimitHit {
-  /** When the provider says the limit lifts. Never in the past — a stale instant clamps to now. */
+  /** Earliest safe reset instant, including clock-only precision padding. Stale instants clamp to now. */
   resetAt: Date;
   /** Which shape carried it — the lifecycle note quotes this so the schedule is auditable. */
   evidence: 'claude-marker' | 'timestamp' | 'clock' | 'delay';
@@ -38,6 +38,18 @@ export interface UsageLimitHit {
  */
 export const MAX_USAGE_LIMIT_WAIT_MS = 7 * 24 * 60 * 60_000;
 
+/** Claude's monthly usage-credit allowance names a reset date up to a month out (#2517). */
+export const MAX_MONTHLY_USAGE_LIMIT_WAIT_MS = 31 * 24 * 60 * 60_000;
+const MONTHLY_CREDITS_RE = /\bout\s+of\s+usage\s+(?:credits|quota)\b/i;
+
+/** Claude's monthly credits wording: an account-wide block whose reset may be weeks out. */
+export function isMonthlyCreditsLimit(message: string): boolean {
+  return MONTHLY_CREDITS_RE.test(message);
+}
+
+// A clock-only message omits reset seconds. Pad before selecting its day (#1081).
+const CLOCK_RESET_BUFFER_MS = 60_000;
+
 /** Claude Code's own envelope. The suffix is Unix EPOCH SECONDS (ms tolerated — see below). */
 const CLAUDE_MARKER_RE = /claude(?:\s+ai)?\s+usage\s+limit\s+reached\s*\|\s*(\d{9,16})/i;
 
@@ -46,7 +58,7 @@ const CLAUDE_MARKER_RE = /claude(?:\s+ai)?\s+usage\s+limit\s+reached\s*\|\s*(\d{
  * false positive there would schedule a resume on a timestamp that means something else entirely.
  */
 const LIMIT_PHRASE_RE =
-  /\b(?:usage|rate|session|weekly|hourly)[\s-]?limit\b|\b\d+[\s-]hours?\s+limit\b|\brate[_-]?limit(?:_error|ed)?\b|\bquota\s+(?:exceeded|reached)\b|\bout\s+of\s+(?:credits|quota)\b/i;
+  /\b(?:usage|rate|session|weekly|hourly)[\s-]?limit\b|\b\d+[\s-]hours?\s+limit\b|\brate[_-]?limit(?:_error|ed)?\b|\bquota\s+(?:exceeded|reached)\b|\bout\s+of\s+(?:usage\s+)?(?:credits|quota)\b/i;
 
 /** `…try again at 2026-08-03T18:00:00Z`, `…resets at 2026-08-03 18:00`. */
 const RESET_AT_RE =
@@ -80,7 +92,7 @@ export function isUsageLimitMessage(message: string): boolean {
 
 /** An exhausted plan allowance, as opposed to a throttle. Rate-limit wording is excluded on purpose. */
 const EXHAUSTION_PHRASE_RE =
-  /\bhit\s+your\s+(?:(?:usage|session|weekly|monthly|daily|hourly|5[\s-]?hour)\s+)?limit\b|\b(?:usage|weekly|monthly|daily|5[\s-]?hour)[\s-]?limit\b|\b(?:session|hourly)\s+limit\s+reached\b|\bquota\s+(?:exceeded|reached)\b|\bout\s+of\s+(?:credits|quota)\b/i;
+  /\bhit\s+your\s+(?:(?:usage|session|weekly|monthly|daily|hourly|5[\s-]?hour)\s+)?limit\b|\b(?:usage|weekly|monthly|daily|5[\s-]?hour)[\s-]?limit\b|\b(?:session|hourly)\s+limit\s+reached\b|\bquota\s+(?:exceeded|reached)\b|\bout\s+of\s+(?:usage\s+)?(?:credits|quota)\b|\bcredits\s+ran\s+out\b/i;
 /** A billing quota that is gone, even when the provider reports it as an HTTP 429 (OpenAI does). */
 const QUOTA_GONE_RE = /\binsufficient[_\s]quota\b|\bexceeded\s+your\s+current\s+quota\b/i;
 const THROTTLE_RE = /\b(?:rate[\s_-]?limit|per[\s-]?minute|requests?\s+per|tokens?\s+per\s+minute|too\s+many\s+requests|429)\b/i;
@@ -114,6 +126,7 @@ export function parseUsageLimit(message: string | undefined, now = Date.now()): 
     return settle(epochMs, now, 'claude-marker');
   }
   if (!LIMIT_PHRASE_RE.test(message)) return null;
+  const cap = MONTHLY_CREDITS_RE.test(message) ? MAX_MONTHLY_USAGE_LIMIT_WAIT_MS : MAX_USAGE_LIMIT_WAIT_MS;
 
   const at = RESET_AT_RE.exec(message);
   if (at) {
@@ -124,14 +137,17 @@ export function parseUsageLimit(message: string | undefined, now = Date.now()): 
     // as UTC, so `2026-08-03` alone would land up to a day away from the day the provider named.
     const stamp = at[1]!.includes('T') ? at[1]! : at[1]!.replace(' ', 'T');
     const parsed = Date.parse(stamp.includes('T') ? stamp : `${stamp}T00:00`);
-    if (Number.isFinite(parsed)) return settle(parsed, now, 'timestamp');
+    if (Number.isFinite(parsed)) return settle(parsed, now, 'timestamp', cap);
   }
 
   const dated = RESET_DATE_CLOCK_RE.exec(message);
   if (dated) {
     // A named day the parser cannot place is not a reason to guess the next clock instead.
     const parsed = parseDatedReset(dated, now);
-    return parsed === null ? null : settle(parsed, now, 'clock');
+    if (parsed === null || parsed - now > cap) return null;
+    // Minute-truncated like the clock-only form: pad so the resume lands after the reset (#1081).
+    // After the cap, so a weekly reset at the window's edge is not dropped for its padding.
+    return settle(parsed + CLOCK_RESET_BUFFER_MS, now, 'clock', cap + CLOCK_RESET_BUFFER_MS);
   }
 
   const clock = RESET_CLOCK_RE.exec(message);
@@ -143,10 +159,10 @@ export function parseUsageLimit(message: string | undefined, now = Date.now()): 
   const relative = RESET_IN_RE.exec(message);
   if (relative) {
     const unit = UNIT_MS[relative[2]!.toLowerCase()];
-    if (unit !== undefined) return settle(now + Number(relative[1]) * unit, now, 'delay');
+    if (unit !== undefined) return settle(now + Number(relative[1]) * unit, now, 'delay', cap);
   }
   const header = RETRY_AFTER_HEADER_RE.exec(message);
-  if (header) return settle(now + Number(header[1]) * 1_000, now, 'delay');
+  if (header) return settle(now + Number(header[1]) * 1_000, now, 'delay', cap);
 
   return null;
 }
@@ -203,7 +219,7 @@ function parseDatedReset(match: RegExpExecArray, now: number): number | null {
   const candidate = at(year);
   if (candidate === null) return null;
   // A day ago or more is last year's date read as this year's; minutes ago is a limit that lifted.
-  // A stale date rolled a year ahead fails `settle`'s one-week cap and reads as unparsed.
+  // A stale date rolled a year ahead fails `settle`'s cap and reads as unparsed.
   return now - candidate > 24 * 60 * 60_000 ? at(year + 1) : candidate;
 }
 
@@ -218,7 +234,7 @@ function nextLocalClock(hour: number, minute: number, now: number): number {
   const candidate = new Date(now);
   candidate.setHours(hour, minute, 0, 0);
   if (now - candidate.getTime() > CLOCK_JUST_LIFTED_MS) candidate.setDate(candidate.getDate() + 1);
-  return candidate.getTime();
+  return candidate.getTime() + CLOCK_RESET_BUFFER_MS;
 }
 
 function nextClockInTimeZone(hour: number, minute: number, timeZone: string, now: number): number | null {
@@ -237,12 +253,17 @@ function nextClockInTimeZone(hour: number, minute: number, timeZone: string, now
       timeZone,
     );
   }
-  return candidate;
+  return candidate === null ? null : candidate + CLOCK_RESET_BUFFER_MS;
 }
 
 /** Bound a candidate instant: past → now (the limit already lifted), absurd → not believed. */
-function settle(epochMs: number, now: number, evidence: UsageLimitHit['evidence']): UsageLimitHit | null {
+function settle(
+  epochMs: number,
+  now: number,
+  evidence: UsageLimitHit['evidence'],
+  maxWaitMs = MAX_USAGE_LIMIT_WAIT_MS,
+): UsageLimitHit | null {
   if (!Number.isFinite(epochMs)) return null;
-  if (epochMs - now > MAX_USAGE_LIMIT_WAIT_MS) return null;
+  if (epochMs - now > maxWaitMs) return null;
   return { resetAt: new Date(Math.max(epochMs, now)), evidence };
 }

@@ -110,6 +110,7 @@ export function tabHint(chord: string | undefined, apple = isApplePlatform()): s
 const RESERVED = new Set([
   'Mod+K', // ⌘K palette
   'Mod+P', // ⌘P palette
+  'Mod+Shift+P', // project switcher (components/project-switcher.tsx)
   'Mod+N', // new task (desktop shell)
   'Mod+Enter', // submit, everywhere
   'Mod+B', // fold the sidebar
@@ -254,6 +255,7 @@ export const BINDABLE_COMMANDS: readonly { id: string; label: string; group: str
   { id: 'view:graph', label: 'Graph', group: 'Go to view' },
   { id: 'view:notes', label: 'Notes', group: 'Go to view' },
   { id: 'view:browser', label: 'Preview', group: 'Go to view' },
+  { id: 'view:assets', label: 'Assets', group: 'Go to view' },
   { id: 'view:terminal', label: 'Terminal', group: 'Go to view' },
   { id: 'full-view', label: 'Full view', group: 'Layout' },
   { id: 'split', label: 'Split view', group: 'Layout' },
@@ -263,7 +265,7 @@ export const BINDABLE_COMMANDS: readonly { id: string; label: string; group: str
   { id: 'copy:link', label: 'Copy task link', group: 'Copy' },
   { id: 'copy:branch', label: 'Copy branch name', group: 'Copy' },
   { id: 'copy:path', label: 'Copy worktree path', group: 'Copy' },
-  { id: 'copy:resume', label: 'Copy resume command', group: 'Copy' },
+  { id: 'copy:resume', label: 'Copy take-over command', group: 'Open in' },
   { id: 'copy:pr', label: 'Copy pull request link', group: 'Copy' },
   { id: 'copy:id', label: 'Copy task id', group: 'Copy' },
 ]

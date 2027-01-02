@@ -20,13 +20,19 @@ developer's machine is ever signed.
 | Role | Who |
 | --- | --- |
 | Committers and reviewers | [Members of the open-mercato organization with write access](https://github.com/orgs/open-mercato/people) |
-| Approvers | [@pat-lewczuk](https://github.com/pat-lewczuk), [@patzick](https://github.com/patzick) |
+| Approvers | The [@open-mercato/deploy-admins](https://github.com/orgs/open-mercato/teams/deploy-admins) team |
 
 Every change reaches `main` through a pull request. A desktop release is started either by an
 approver running the **Desktop release** workflow from GitHub Actions or by pushing a
 `desktop-v*` tag whose version matches the checked-in desktop version. In both cases the
 installer is signed only inside that GitHub Actions release workflow, and SignPath may enforce
 its own manual approval before it completes the signing request.
+
+The workflow refuses a manual run from any ref other than `main` or a `desktop-v*` tag. Its job
+that signs runs in the `desktop-release` GitHub environment and reads the signing credentials from
+1Password. The workflow only ever produces a draft: an approver checks and publishes it from their
+own machine. Setting up the environment (required reviewers, allowed refs, its one secret) and the
+release steps are in [desktop-release.md](desktop-release.md).
 
 ## Privacy policy
 

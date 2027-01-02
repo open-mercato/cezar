@@ -10,6 +10,10 @@ import { ListViewProvider } from '@/components/list-view'
 import { RepoBaseContext, TaskQuickList, TaskQuickListContainer } from '@/components/task-quick-list'
 import { markScheduledTasks, resetScheduledTasksGate } from '@/lib/scheduled-tasks-gate'
 
+/** A sign-in park: the wait that still needs the user (a turn-end park is off, `isOffPark`). */
+const SIGN_IN = { kind: 'auth' as const, provider: 'claude' as const, profileId: 'main', at: '2026-07-14T05:00:00.000Z' }
+
+
 const NOW = Date.parse('2026-07-14T12:00:00.000Z')
 const ago = (ms: number) => new Date(NOW - ms).toISOString()
 const HEALTH: HealthResponse = {
@@ -25,6 +29,7 @@ const HEALTH: HealthResponse = {
     terminal: false,
     designMode: false,
     followups: true,
+    phonePairing: false,
     singleProject: false,
     automations: false, webhooks: false,
     dispatch: false,
@@ -71,7 +76,7 @@ const bucket = (label: string): HTMLElement => {
 }
 
 const row = (id: string) => document.querySelector(`[data-run-id="${id}"]`)
-const dotOf = (id: string) => document.querySelector(`[data-run-id="${id}"] [data-slot="status-dot"]`)
+const dotOf = (id: string) => document.querySelector(`[data-run-id="${id}"] [data-slot="task-state-dot"]`)
 
 /** The rendered text of each row under one bucket header, in order. */
 /** What an element PAINTS — screen-reader-only text (the unread marker) is not painted. */
@@ -106,6 +111,14 @@ describe('TaskQuickList', () => {
     expect(rowsIn('Recent')).toEqual(['README parallel-agents tagline1m'])
   })
 
+  it('shows a queued worktree wait and a running check step heavy-run wait under the row title (spec 2026-12-04-machine-resource-caps)', () => {
+    const queued = run({ status: 'queued', queueWaitReason: { kind: 'worktree-slot', limit: 6 } })
+    const checking = run({ status: 'running', queueWaitReason: { kind: 'heavy-slot', limit: 2 } })
+    renderList({ runs: [queued, checking] })
+    expect(row(queued.id)?.textContent).toContain('Waiting for a worktree slot: 6 active on this computer')
+    expect(row(checking.id)?.textContent).toContain('Waiting for a heavy-run slot: 2 at a time on this computer')
+  })
+
   it('links every row to its task', () => {
     renderList({ runs: [run({ id: 'abc123', title: 'Bump zod to v4' })] })
     expect(screen.getByRole('link', { name: /Bump zod to v4/ }).getAttribute('href')).toBe('/tasks/abc123')
@@ -125,7 +138,7 @@ describe('TaskQuickList', () => {
       ],
     })
 
-    const link = row('sum')?.querySelector('a[href="/tasks/sum"]') as HTMLElement
+    const link = row('sum')?.querySelector('[data-slot="task-row-link"]') as HTMLElement
     expect(link.textContent).toContain('Catch AuthError in the login handler')
     expect(link.getAttribute('title')).toBe('Catch AuthError in the login handler')
     expect(row('sum')?.textContent).not.toContain('fix the login bug plz')
@@ -184,31 +197,49 @@ describe('TaskQuickList', () => {
   })
 
   describe('status dots', () => {
-    it('paints one dot per row, from deriveAttention', () => {
+    it('paints one dot per row, from the canonical task state', () => {
       renderList({
         runs: [
-          run({ id: 'w', status: 'waiting' }),
+          run({ id: 'w', status: 'waiting', parked: SIGN_IN }),
           run({ id: 'v', status: 'review' }),
           run({ id: 'r', status: 'running' }),
           run({ id: 'd', status: 'done' }),
           run({ id: 'f', status: 'failed' }),
         ],
       })
-      expect(dotOf('w')?.getAttribute('data-tone')).toBe('pending')
-      expect(dotOf('v')?.getAttribute('data-tone')).toBe('violet')
-      expect(dotOf('r')?.getAttribute('data-tone')).toBe('violet')
-      expect(dotOf('d')?.getAttribute('data-tone')).toBe('success')
-      expect(dotOf('f')?.getAttribute('data-tone')).toBe('danger')
+      expect(dotOf('w')?.getAttribute('data-task-state')).toBe('waiting_on_you')
+      expect(dotOf('v')?.getAttribute('data-task-state')).toBe('waiting_on_you')
+      expect(dotOf('r')?.getAttribute('data-task-state')).toBe('in_progress')
+      expect(dotOf('d')?.getAttribute('data-task-state')).toBe('done')
+      expect(dotOf('f')?.getAttribute('data-task-state')).toBe('failed')
 
       // Exactly one dot per row — the design system's "a single 7px dot per row" rule.
-      expect(document.querySelectorAll('[data-run-id="w"] [data-slot="status-dot"]')).toHaveLength(1)
-      expect(dotOf('w')?.getAttribute('aria-label')).toBe('needs you')
+      expect(document.querySelectorAll('[data-run-id="w"] [data-slot="task-state-dot"]')).toHaveLength(1)
+      expect(dotOf('w')?.getAttribute('aria-label')).toBe('Waiting on you')
     })
 
     it('pulses the transitioning rows only', () => {
       renderList({ runs: [run({ id: 'r', status: 'running' }), run({ id: 'd', status: 'done' })] })
       expect(dotOf('r')?.className).toContain('animate-pulse')
       expect(dotOf('d')?.className).not.toContain('animate-pulse')
+    })
+
+    it('opens the task from the dot too, for a row whose chips leave the title no room', () => {
+      renderList({
+        runs: [run({ id: 'chips', title: 'Many PRs', status: 'review', pullRequestUrl: 'https://github.com/o/r/pull/7' })],
+      })
+      const dotLink = dotOf('chips')?.closest('a') as HTMLElement
+      expect(dotLink.getAttribute('href')).toBe('/tasks/chips')
+      // A pointer-only duplicate of the row link: out of the tab order and the accessibility tree.
+      expect(dotLink.getAttribute('tabindex')).toBe('-1')
+      expect(dotLink.getAttribute('aria-hidden')).toBe('true')
+      expect(screen.getAllByRole('link', { name: /Many PRs/ }).map((a) => a.getAttribute('href'))).toEqual([
+        'https://github.com/o/r/pull/7',
+        '/tasks/chips',
+      ])
+      // The row link still announces the status the hidden dot paints.
+      const rowLink = row('chips')?.querySelector('a[title="Many PRs"]') as HTMLElement
+      expect(rowLink.getAttribute('aria-describedby')).toBe(dotOf('chips')?.id)
     })
   })
 
@@ -313,7 +344,7 @@ describe('TaskQuickList', () => {
       // Nothing is lost: the number is a chip, and the stored title is still the row's tooltip.
       expect(document.querySelector('[data-run-id="dedup"] [data-slot="pr-chip"]')?.textContent).toBe('#775')
       expect(
-        document.querySelector('[data-run-id="dedup"] a[href="/tasks/dedup"]')?.getAttribute('title')
+        document.querySelector('[data-run-id="dedup"] [data-slot="task-row-link"]')?.getAttribute('title')
       ).toBe('775: implementing comment threads')
     })
 
@@ -502,7 +533,7 @@ describe('TaskQuickList', () => {
       // The letter chip, its own dot, and what actually differs between the variants.
       expect(row('va')?.textContent).toBe('Aclaude · IN 92.0k · OUT 4.2k · $0.31')
       expect(row('vb')?.textContent).toBe('Bcodex · IN 40.0k · OUT 1.8k · $0.12')
-      expect(dotOf('va')?.getAttribute('data-tone')).toBe('violet')
+      expect(dotOf('va')?.getAttribute('data-task-state')).toBe('in_progress')
       // Each variant is still its own deep link.
       expect(row('vb')?.querySelector('a')?.getAttribute('href')).toBe('/tasks/vb')
 
@@ -541,7 +572,7 @@ describe('TaskQuickList', () => {
     it('renders pinned runs under a Pinned header at the top, once', () => {
       renderList({
         runs: [
-          run({ id: 'waiting', title: 'Wants you', status: 'waiting' }),
+          run({ id: 'waiting', title: 'Wants you', status: 'waiting', parked: SIGN_IN }),
           run({ id: 'kept', title: 'The one I live in', status: 'done', pinned: true }),
         ],
         onTogglePin: vi.fn(),
@@ -616,8 +647,8 @@ describe('TaskQuickList', () => {
     })
 
     it('keeps the status dot on a pinned row — Pinned says where it is, not how it is', () => {
-      renderList({ runs: [run({ id: 'kept', status: 'waiting', pinned: true })], onTogglePin: vi.fn() })
-      expect(dotOf('kept')?.getAttribute('data-tone')).toBe('pending')
+      renderList({ runs: [run({ id: 'kept', status: 'waiting', parked: SIGN_IN, pinned: true })], onTogglePin: vi.fn() })
+      expect(dotOf('kept')?.getAttribute('data-task-state')).toBe('waiting_on_you')
     })
   })
 
@@ -666,7 +697,7 @@ describe('TaskQuickList', () => {
   describe('the Active/Archived tabs', () => {
     const runs = () => [
       run({ id: 'a', status: 'running' }),
-      run({ id: 'b', status: 'waiting' }),
+      run({ id: 'b', status: 'waiting', parked: SIGN_IN }),
       run({ id: 'c', status: 'done', archived: true }),
     ]
 
@@ -857,7 +888,7 @@ describe('dispatched subtasks in the quick-list', () => {
     renderList({
       runs: [
         run({ id: 'p', status: 'running' }),
-        run({ id: 'c', status: 'waiting', dispatch: { rootRunId: 'p', parentRunId: 'p' } }),
+        run({ id: 'c', status: 'waiting', parked: SIGN_IN, dispatch: { rootRunId: 'p', parentRunId: 'p' } }),
       ],
     })
     expect(idsIn('Working')).toEqual(['p'])
@@ -925,7 +956,7 @@ describe('dispatched subtasks in the quick-list', () => {
     expect(marker.closest('a')).not.toBeNull()
     expect(rowEl.querySelector('[data-slot="task-row-title"]')?.className).toContain('font-semibold')
     // Only the leading status dot remains.
-    expect(rowEl.querySelectorAll('[data-slot="status-dot"]')).toHaveLength(1)
+    expect(rowEl.querySelectorAll('[data-slot="task-state-dot"]')).toHaveLength(1)
   })
 
   // A child filed in another bucket than its parent is a TOP-LEVEL row: no indent to pay for and

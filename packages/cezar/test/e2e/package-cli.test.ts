@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { execFile as execFileCallback } from 'node:child_process';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { firstPackReport } from '../../src/pack-check.ts';
 
@@ -30,7 +30,7 @@ test('the release tarball installs and runs the dry-run CLI workflow', { timeout
     assert.ok(record?.filename && record.files, 'npm pack should describe the generated tarball');
 
     const packagedPaths = new Set(record.files.map((file) => file.path));
-    for (const requiredPath of ['dist/index.js', 'web/dist/index.html', 'scripts/mock-claude.mjs', 'README.md']) {
+    for (const requiredPath of ['dist/index.js', 'web/dist/index.html', 'scripts/mock-claude.mjs', 'README.md', 'dist/impact/template.html', 'skills/change-impact/SKILL.md']) {
       assert.ok(packagedPaths.has(requiredPath), `release tarball should contain ${requiredPath}`);
     }
     assert.equal(packagedPaths.has('src/index.ts'), false, 'release tarball should not contain TypeScript sources');
@@ -56,6 +56,19 @@ test('the release tarball installs and runs the dry-run CLI workflow', { timeout
     assert.equal(manifest.bin['cezar-run'], 'dist/index.js');
     const cliPath = join(packageRoot, manifest.bin.cezar);
 
+    const initRepo = join(root, 'init-repo');
+    await mkdir(initRepo);
+    await execFile('git', ['init', '--initial-branch=main'], { cwd: initRepo });
+    const initOptions = { cwd: initRepo, timeout: 30_000 };
+    const initialized = await execFile(process.execPath, [cliPath, 'init'], initOptions);
+    assert.match(initialized.stdout, /Done\. Start the cockpit/);
+    const example = join(initRepo, '.ai/cezar/workflows/fix-and-verify.yaml');
+    assert.match(await readFile(example, 'utf8'), /name: fix-and-verify/);
+    await writeFile(example, 'user workflow', 'utf8');
+    const repeated = await execFile(process.execPath, [cliPath, 'init'], initOptions);
+    assert.match(repeated.stdout, /exists, left untouched/);
+    assert.equal(await readFile(example, 'utf8'), 'user workflow');
+
     const help = await execFile(process.execPath, [cliPath, '--help'], {
       cwd: consumerDir,
       maxBuffer: 10 * 1024 * 1024,
@@ -63,6 +76,39 @@ test('the release tarball installs and runs the dry-run CLI workflow', { timeout
     assert.match(help.stdout, /cezar — local cockpit/);
     assert.match(help.stdout, /cezar run "<task>"/);
     assert.match(help.stdout, /--effort <value>/);
+
+    // Shutdown's compiled proc helper must still recognise direct execution once packed (#2349):
+    // a broken entry check prints nothing, and every shutdown silently falls back.
+    const helper = await execFile(
+      process.execPath,
+      [join(packageRoot, 'dist/server/terminal/linux-proc.js'), '--terminal-proc-tree', String(process.pid)],
+      { cwd: consumerDir, timeout: 30_000 },
+    );
+    const tree = JSON.parse(helper.stdout) as Array<{ pid: number }> | null;
+    if (process.platform === 'linux') assert.ok(tree?.some((row) => row.pid === process.pid), 'helper should list its root');
+    else assert.equal(tree, null, 'without /proc the helper reports unknown');
+
+    // The installed CLI renders an impact report from its packed template (spec 2026-10-22).
+    const impact = await execFile(process.execPath, [cliPath, 'impact', 'render', '--demo', '--out', join(root, 'impact-demo.html')], {
+      cwd: consumerDir,
+      maxBuffer: 10 * 1024 * 1024,
+    });
+    assert.match(impact.stdout, /^ok: .*impact-demo\.html \(2 views\)/);
+    assert.match(await readFile(join(root, 'impact-demo.html'), 'utf8'), /Created by the Open Mercato Team/);
+
+    // The bundled change-impact skill is discovered from the INSTALLED layout, as source builtin.
+    const { discoverSkills } = (await import(pathToFileURL(join(packageRoot, 'dist', 'skills.js')).href)) as {
+      discoverSkills: (repo: string) => Promise<Array<{ name: string; source: string; path: string }>>;
+    };
+    // `skillsRepos: []` — no team repo is cloned in the background.
+    await mkdir(join(consumerDir, '.ai', 'cezar'), { recursive: true });
+    await writeFile(join(consumerDir, '.ai', 'cezar', 'config.json'), '{"skillsRepos": []}\n', 'utf8');
+    const shipped = (await discoverSkills(consumerDir)).find((skill) => skill.name === 'change-impact');
+    assert.equal(shipped?.source, 'builtin');
+    // realpath on both sides: the import resolves through a symlinked tmpdir (macOS /tmp → /private/tmp),
+    // and on Windows it keeps an 8.3 short temp path (RUNNER~1) that realpath expands.
+    assert.ok(shipped?.path);
+    assert.equal(await realpath(shipped.path), await realpath(join(packageRoot, 'skills', 'change-impact', 'SKILL.md')));
 
     const fixtureRepo = join(root, 'fixture-repo');
     await mkdir(fixtureRepo);
@@ -211,16 +257,16 @@ if (args.join(' ') === 'auth status --json') {
     const codexRequests = (await readFile(codexCapture, 'utf8'))
       .trim()
       .split('\n')
-      .map((line) => JSON.parse(line) as { method?: string; params?: { effort?: string } });
-    const turnEfforts = codexRequests
-      .filter((request) => request.method === 'turn/start')
-      .map((request) => request.params?.effort)
-      .filter((effort): effort is string => typeof effort === 'string');
+      .map((line) => JSON.parse(line) as { method?: string; params?: { effort?: string; input?: unknown } });
+    const turns = codexRequests.filter((request) => request.method === 'turn/start');
+    const isNaming = (request: (typeof turns)[number]): boolean => JSON.stringify(request.params?.input).includes('[cez-namer]');
     assert.deepEqual(
-      turnEfforts,
+      turns.filter((t) => !isNaming(t)).map((t) => t.params?.effort),
       ['high'],
       'cezar run --effort forwards the value only for the task Codex turn, not task naming',
     );
+    // Naming runs at the namer's own cheap effort, never the task's (#2012).
+    assert.ok(turns.filter(isNaming).every((t) => t.params?.effort === 'medium'));
 
     // `cezar projects` (step 5.2) reads the same registry with no server
     // running — the ssh-into-the-box view of Settings → Projects.

@@ -248,9 +248,10 @@ describe('AutomationLog', () => {
     expect(vite!.textContent).not.toContain('$0.11')
     expect(within(vite!).getByRole('link', { name: /Open/ }).getAttribute('href')).toBe('/tasks/t10')
 
-    // A child without a kind reads as implement; a running one pulses pending.
+    // A child without a kind reads as implement; a running one pulses the attention grammar's violet.
     expect(cell(vitest!, 1)).toBe('implement')
-    expect(vitest!.querySelector('[data-slot="status-dot"]')?.getAttribute('data-tone')).toBe('pending')
+    expect(vitest!.querySelector('[data-slot="status-dot"]')?.getAttribute('data-tone')).toBe('violet')
+    expect(vitest!.querySelector('[data-slot="status-dot"]')?.className).toContain('animate-pulse')
     expect(cell(judge!, 1)).toBe('review')
     expect(judge!.querySelector('[data-slot="status-dot"]')?.getAttribute('data-tone')).toBe('danger')
     expect(within(judge!).getByRole('link', { name: /Open/ }).getAttribute('href')).toBe('/tasks/t12')
@@ -275,6 +276,37 @@ describe('AutomationLog', () => {
     await waitFor(() => expect(sent.some((r) => r.method === 'POST' && r.path === '/api/v1/automation-log/rcpt-9/retry')).toBe(true))
     // The success refetches the log.
     await waitFor(() => expect(sent.filter((r) => r.method === 'GET' && r.path === LOG_PATH).length).toBeGreaterThanOrEqual(2))
+  })
+
+  it('offers Retry round only for a skipped row with a retryable receipt', async () => {
+    const records = [
+      row(4, '2026-09-16T05:00:00.000Z', 'skipped', { reason: 'Lease held. Retry it from the log.', receiptId: 'rcpt-contention' }),
+      row(3, '2026-09-15T05:00:00.000Z', 'skipped', { reason: 'Script stopped after pause.', receiptId: 'rcpt-paused' }),
+    ]
+    const retryPath = '/api/v1/automation-log/rcpt-contention/retry'
+    const sent = stubFetch({ [`POST ${retryPath}`]: () => jsonResponse({ receiptId: 'rcpt-contention', preparing: true }, 202) }, {
+      records, runs: {}, retryableReceiptIds: ['rcpt-contention'],
+    })
+    renderLog()
+    const [contention, paused] = await awaitRows(2)
+    expect(within(paused!).queryByRole('button', { name: /Retry/ })).toBeNull()
+    fireEvent.click(within(contention!).getByRole('button', { name: 'Retry round' }))
+    await waitFor(() => expect(sent).toContainEqual({ method: 'POST', path: retryPath }))
+  })
+
+  it('offers Retry only on the latest row for a receipt even when a filter hides it', async () => {
+    const receiptId = 'rcpt-shared'
+    stubFetch({}, { records: [
+      row(4, '2026-09-16T05:00:00.000Z', 'skipped', { reason: 'Lease held.', receiptId }),
+      row(3, '2026-09-15T05:00:00.000Z', 'failed', { reason: 'Earlier attempt failed.', receiptId }),
+    ], runs: {}, retryableReceiptIds: [receiptId] })
+    renderLog()
+    const [latest, earlier] = await awaitRows(2)
+    expect(within(latest!).getByRole('button', { name: 'Retry round' })).toBeTruthy()
+    expect(within(earlier!).queryByRole('button', { name: /Retry/ })).toBeNull()
+    await pick('Filter by result', 'failed')
+    const [onlyFailed] = await awaitRows(1)
+    expect(within(onlyFailed!).queryByRole('button', { name: /Retry/ })).toBeNull()
   })
 
   it('toasts the server\'s reason when the retry is refused', async () => {
@@ -343,4 +375,70 @@ describe('AutomationLog', () => {
     act(() => emitWorkspaceEvent?.('automation-change', { project: 'p1', automationId: AUTOMATION_ID, revision: 2 }))
     await waitFor(() => expect(gets()).toBe(2))
   })
+
+  it('shows rounds skipped behind a running task as one warning row with a count', async () => {
+    const skip = (seq: number, hour: string) => row(seq, `2026-09-16T${hour}:00:01.000Z`, 'skipped', { reason: `Skipped the ${hour}:00 run: the 08:00 run was still running.`, overlapRunId: 'run-long' })
+    stubFetch({}, {
+      records: [
+        row(5, '2026-09-16T12:00:02.000Z', 'launched', { reason: 'Scheduled run at Wed 12:00.', runId: 'run-next' }),
+        skip(4, '11'), skip(3, '10'), skip(2, '09'),
+        row(1, '2026-09-16T08:00:02.000Z', 'launched', { reason: 'Scheduled run at Wed 08:00.', runId: 'run-long' }),
+      ],
+      runs: { 'run-long': { title: 'Sync widgets', status: 'running', children: [] } },
+    })
+    renderLog()
+    const [, warning] = await awaitRows(3)
+    expect(warning!.dataset.warning).toBe('overlap')
+    expect(pillTone(warning!)).toBe('pending')
+    expect((warning!.children[2] as HTMLElement).className).toContain('text-warning')
+    expect(warning!.textContent).toContain('Skipped the 11:00 run: the 08:00 run was still running.')
+    expect(warning!.textContent).toContain('3 rounds in a row were skipped')
+    expect(within(warning!).getByRole('link', { name: /Open running task/ }).getAttribute('href')).toContain('/tasks/run-long')
+  })
+
+  const overlapSkip = (seq: number, hour: string, runId: string, prior: string) =>
+    row(seq, `2026-09-16T${hour}:00:01.000Z`, 'skipped', { reason: `Skipped the ${hour}:00 run: the ${prior} run was still running.`, overlapRunId: runId })
+
+  it('keeps skips behind different runs as separate rows', async () => {
+    stubFetch({}, {
+      records: [overlapSkip(4, '11', 'run-b', '10:00'), overlapSkip(3, '09', 'run-a', '08:00'), overlapSkip(2, '08', 'run-a', '07:00'), overlapSkip(1, '07', 'run-z', '06:00')],
+      runs: {},
+    })
+    renderLog()
+    const [b, a, z] = await awaitRows(3)
+    expect(b!.textContent).not.toContain('rounds in a row')
+    expect(a!.textContent).toContain('2 rounds in a row were skipped')
+    expect(a!.textContent).toContain('Skipped the 09:00 run')
+    expect(z!.textContent).not.toContain('rounds in a row')
+  })
+
+  it('still collapses a streak with the result filter on', async () => {
+    stubFetch({}, {
+      records: [
+        row(5, '2026-09-16T12:00:02.000Z', 'launched', { reason: 'Scheduled run at Wed 12:00.', runId: 'run-next' }),
+        overlapSkip(4, '11', 'run-long', '08:00'), overlapSkip(3, '10', 'run-long', '08:00'),
+        row(2, '2026-09-16T08:00:02.000Z', 'launched', { reason: 'Scheduled run at Wed 08:00.', runId: 'run-long' }),
+        row(1, '2026-09-16T07:00:00.000Z', 'skipped', { reason: 'Missed 1 occurrence while cezar was not running; nothing was launched for them.' }),
+      ],
+      runs: {},
+    })
+    renderLog()
+    await awaitRows(4)
+    await pick('Filter by result', 'skipped')
+    const [streak, missed] = await awaitRows(2)
+    expect(streak!.textContent).toContain('2 rounds in a row were skipped')
+    expect(missed!.dataset.warning).toBeUndefined()
+  })
+
+  it('labels the link by the overlapped run\'s current state', async () => {
+    stubFetch({}, {
+      records: [overlapSkip(2, '11', 'run-done', '10:00'), overlapSkip(1, '09', 'run-queued', '08:00')],
+      runs: { 'run-done': { title: 'Sync widgets', status: 'done', children: [] }, 'run-queued': { title: 'Sync widgets', status: 'queued', children: [] } },
+    })
+    renderLog()
+    const [done, queued] = await awaitRows(2)
+    expect(within(done!).getByRole('link').textContent).toBe('Open task')
+    expect(within(queued!).getByRole('link').textContent).toBe('Open queued task')
+  })
 })
+

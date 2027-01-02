@@ -5,6 +5,10 @@ import type { RunRecord } from '@open-mercato/cezar-api-client'
 import { stepTaskRing, taskRing } from './task-ring'
 import { taskSwitchFromEvent } from './use-task-switch-shortcut'
 
+/** A sign-in park: the wait that still needs the user (a turn-end park is off, `isOffPark`). */
+const SIGN_IN = { kind: 'auth' as const, provider: 'claude' as const, profileId: 'main', at: '2026-07-14T05:00:00.000Z' }
+
+
 function run(id: string, extra: Partial<RunRecord> = {}): RunRecord {
   return {
     id,
@@ -23,11 +27,11 @@ function run(id: string, extra: Partial<RunRecord> = {}): RunRecord {
 
 const RUNS = [
   run('done-old', { finishedAt: '2026-10-21T07:00:00Z' }),
-  run('waiting', { status: 'waiting' }),
+  run('waiting', { status: 'waiting', parked: SIGN_IN }),
   run('pinned-done', { pinned: true }),
   run('running', { status: 'running', finishedAt: undefined }),
   run('review', { status: 'review' }),
-  run('archived', { status: 'waiting', archived: true }),
+  run('archived', { status: 'waiting', parked: SIGN_IN, archived: true }),
 ]
 
 describe('taskRing', () => {
@@ -36,7 +40,7 @@ describe('taskRing', () => {
   })
 
   it('with ⇧ keeps only the tasks that need you, pinned or not', () => {
-    expect(taskRing([...RUNS, run('pinned-waiting', { pinned: true, status: 'waiting' })], true)).toEqual([
+    expect(taskRing([...RUNS, run('pinned-waiting', { pinned: true, status: 'waiting', parked: SIGN_IN })], true)).toEqual([
       'pinned-waiting',
       'waiting',
       'review',

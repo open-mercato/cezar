@@ -36,6 +36,8 @@ import type {
   UiReasoningItem,
   UiToolItem,
 } from './ui-events.ts';
+import { stringifyToolPayload } from './agent-runner.ts';
+import type { CredentialPublication } from './secret-redaction.ts';
 import { toolDisplay } from './tool-display.ts';
 import { unwrapJsonErrorEnvelope } from './agent-errors.ts';
 
@@ -55,13 +57,15 @@ interface CodexCollabTask {
 }
 
 export interface CodexUiMapperState {
-  /** True once `session.started` was emitted (thread/started notification or
-   *  the runner's `codexSessionStarted` after the thread/start result —
-   *  whichever lands first wins; the other is deduplicated). */
-  readonly sessionStarted: boolean;
+  /** The main thread id once `session.started` has been emitted. */
+  readonly threadId?: string;
+  /** The thread's resolved model from the thread RPC result. */
+  readonly model?: string;
   /** Fallback counter for turn frames that arrive without a wire turn id. */
   readonly turnSeq: number;
   readonly currentTurnId: string | null;
+  /** The provider's reroute destination for the active turn, when reported. */
+  readonly pendingTurnModel?: string;
   /** Fresh `tokenUsage.last` received while the current turn is active.
    * Consumed exactly once by its matching turn end; cumulative `total` is
    * never used as a persisted per-turn delta. */
@@ -122,7 +126,6 @@ export interface CodexUiMapping {
 
 export function createCodexUiState(): CodexUiMapperState {
   return {
-    sessionStarted: false,
     turnSeq: 0,
     currentTurnId: null,
     pendingTurnUsage: null,
@@ -136,21 +139,21 @@ export function createCodexUiState(): CodexUiMapperState {
 }
 
 /**
- * Codex confirms the thread via the `thread/start`/`thread/resume` RESULT
- * (a response frame the mapper cannot attribute), so the runner calls this
- * once the thread id is known. Deduplicated against the `thread/started`
- * notification — whichever arrives first emits `session.started`.
+ * The runner calls this with the confirmed thread and model from the RPC result.
+ * Replaying notification-only fixtures can also open the same session.
  */
-export function codexSessionStarted(threadId: string, state: CodexUiMapperState): CodexUiMapping {
-  if (state.sessionStarted || threadId === '') return { events: [], state };
+export function codexSessionStarted(threadId: string, state: CodexUiMapperState, model?: string): CodexUiMapping {
+  if (threadId === '' || (state.threadId !== undefined && state.threadId !== threadId)) return { events: [], state };
+  const withModel = model ? { ...state, model } : state;
+  if (state.threadId !== undefined) return { events: [], state: withModel };
   return {
-    events: [{ type: 'session.started', sessionId: threadId, backend: 'codex' }],
-    state: { ...state, sessionStarted: true },
+    events: [{ type: 'session.started', sessionId: threadId, backend: 'codex', ...(model ? { model } : {}) }],
+    state: { ...withModel, threadId },
   };
 }
 
 /** Fold one parsed JSON-RPC frame into v2 events. Never throws. */
-export function mapCodexNotification(frame: unknown, state: CodexUiMapperState): CodexUiMapping {
+export function mapCodexNotification(frame: unknown, state: CodexUiMapperState, publication?: CredentialPublication): CodexUiMapping {
   if (!isRecord(frame) || typeof frame.method !== 'string') return { events: [], state };
   // Server requests are answered by CodexSession, not the notification mapper.
   if (frame.id !== undefined) return { events: [], state };
@@ -160,6 +163,8 @@ export function mapCodexNotification(frame: unknown, state: CodexUiMapperState):
       return codexSessionStarted(threadIdOf(params) ?? '', state);
     case 'turn/started':
       return mapTurnStarted(params, state);
+    case 'model/rerouted':
+      return mapModelRerouted(params, state);
     case 'turn/completed':
       return mapTurnEnd(params, state, codexTurnError('turn/completed', params) !== undefined);
     case 'turn/failed':
@@ -167,9 +172,9 @@ export function mapCodexNotification(frame: unknown, state: CodexUiMapperState):
     case 'turn/plan/updated':
       return mapTurnPlanUpdated(params, state);
     case 'item/started':
-      return mapItemLifecycle(params, state, 'item.started');
+      return mapItemLifecycle(params, state, 'item.started', publication);
     case 'item/updated':
-      return mapItemLifecycle(params, state, 'item.updated');
+      return mapItemLifecycle(params, state, 'item.updated', publication);
     // `contextCompaction` arrives here like any other tool item and is mapped like any
     // other tool item — a `tool`/`other` row titled "Compacted context" (`tool-display.ts`).
     // Deliberately unchanged by #955: the v2 vocabulary is a protected contract
@@ -178,7 +183,7 @@ export function mapCodexNotification(frame: unknown, state: CodexUiMapperState):
     // instead (`codex-app-server-runner.ts`), which is additive and leaves every v2
     // consumer, and every old recording, reading exactly what it read before.
     case 'item/completed':
-      return mapItemLifecycle(params, state, 'item.completed');
+      return mapItemLifecycle(params, state, 'item.completed', publication);
     case 'item/agentMessage/delta':
       return mapDelta(params, state, 'text');
     case 'item/reasoning/textDelta':
@@ -196,6 +201,17 @@ export function mapCodexNotification(frame: unknown, state: CodexUiMapperState):
   }
 }
 
+/**
+ * Codex has emitted both `turn/failed` and `turn/completed` frames for failed turns across
+ * app-server versions. Treat the status on the turn as authoritative too; otherwise a failed
+ * `turn/completed` is interpreted as a normal end turn and the RunManager parks it as waiting
+ * without preserving the provider error (#783).
+ */
+export function codexTurnFailed(params: Record<string, unknown>): boolean {
+  const turn = isRecord(params.turn) ? params.turn : undefined;
+  return turn?.status === 'failed' || turn?.status === 'error' || isRecord(params.error);
+}
+
 // ---- turn lifecycle ---------------------------------------------------------
 
 function mapTurnStarted(params: Record<string, unknown>, state: CodexUiMapperState): CodexUiMapping {
@@ -211,11 +227,21 @@ function mapTurnStarted(params: Record<string, unknown>, state: CodexUiMapperSta
       ...state,
       turnSeq,
       currentTurnId: turnId,
+      pendingTurnModel: undefined,
       pendingTurnUsage: null,
       planFromNotification: false,
       reasonings: new Map(),
     },
   };
+}
+
+function mapModelRerouted(params: Record<string, unknown>, state: CodexUiMapperState): CodexUiMapping {
+  const model = str(params.toModel)?.trim();
+  if (
+    state.threadId === undefined || params.threadId !== state.threadId ||
+    state.currentTurnId === null || params.turnId !== state.currentTurnId || !model
+  ) return { events: [], state };
+  return { events: [], state: { ...state, pendingTurnModel: model } };
 }
 
 function mapTurnEnd(
@@ -252,11 +278,15 @@ function mapTurnEnd(
   if (turnId === state.currentTurnId && state.pendingTurnUsage !== null) {
     completed.usage = state.pendingTurnUsage;
   }
+  if (closesActiveTurn) {
+    const model = state.pendingTurnModel ?? state.model;
+    if (model) completed.models = [{ model }];
+  }
   events.push(completed);
   return {
     events,
     state: closesActiveTurn
-      ? { ...state, turnSeq, currentTurnId: null, pendingTurnUsage: null, reviewItemId: null }
+      ? { ...state, turnSeq, currentTurnId: null, pendingTurnModel: undefined, pendingTurnUsage: null, reviewItemId: null }
       : { ...state, turnSeq },
   };
 }
@@ -276,8 +306,8 @@ function turnStopReason(params: Record<string, unknown>, failed: boolean): StopR
  *  ones sent `turn/failed` with a top-level `error`. */
 export function codexTurnError(method: string, params: Record<string, unknown>): string | undefined {
   const turn = isRecord(params.turn) ? params.turn : {};
-  if (method !== 'turn/failed' && turn.status !== 'failed') return undefined;
-  const message = errorMessage(params.error) ?? errorMessage(turn.error);
+  if (method !== 'turn/failed' && !codexTurnFailed(params)) return undefined;
+  const message = errorMessage(turn.error) ?? errorMessage(params.error);
   // The Responses API's error body arrives verbatim as the message (36b68a95).
   return message === undefined ? 'codex turn failed' : unwrapJsonErrorEnvelope(message);
 }
@@ -344,6 +374,7 @@ function mapItemLifecycle(
   params: Record<string, unknown>,
   state: CodexUiMapperState,
   eventType: ItemEventType,
+  publication?: CredentialPublication,
 ): CodexUiMapping {
   const raw = isRecord(params.item) ? params.item : undefined;
   if (!raw || typeof raw.type !== 'string') return { events: [], state };
@@ -391,16 +422,16 @@ function mapItemLifecycle(
   // Internal collaboration telemetry is not a user tool. Codex emits one
   // `subAgentActivity(kind: started)` when it creates a child thread, followed
   // by `interacted` bookkeeping as control returns between threads.
-  if (type === 'subAgentActivity') return mapSubAgentActivity(raw, id, state);
+  if (type === 'subAgentActivity') return mapSubAgentActivity(raw, id, state, publication);
 
   const item =
     type === 'agentMessage'
       ? messageItem(raw, id)
       : type === 'reasoning'
         ? reasoningItem(raw, id, state)
-        : toolItem(raw, id, type, eventType, state);
+        : toolItem(raw, id, type, eventType, state, publication);
   if (type === 'collabAgentToolCall' || type === 'collabToolCall') {
-    return mapCollabToolCall(raw, id, eventType, state);
+    return mapCollabToolCall(raw, id, eventType, state, publication);
   }
   const parentItemId = collabParentItemId(params, state);
   if (parentItemId !== undefined) item.parentItemId = parentItemId;
@@ -427,10 +458,12 @@ function mapSubAgentActivity(
   raw: Record<string, unknown>,
   id: string,
   state: CodexUiMapperState,
+  publication?: CredentialPublication,
 ): CodexUiMapping {
   if (str(raw.kind) !== 'started' || state.knownItems.has(id)) return { events: [], state };
   const agentPath = str(raw.agentPath);
-  const agentName = agentPath?.split('/').filter(Boolean).at(-1)?.replaceAll('_', ' ');
+  const safePath = agentPath === undefined ? undefined : publication?.redactText(agentPath) ?? agentPath;
+  const agentName = safePath?.split('/').filter(Boolean).at(-1)?.replaceAll('_', ' ');
   const agentThreadId = str(raw.agentThreadId);
   const display = toolDisplay('Task', agentName ? { description: agentName } : undefined);
   const task: CodexCollabTask = { itemId: id, ...(agentName ? { prompt: agentName } : {}) };
@@ -455,6 +488,7 @@ function mapCollabToolCall(
   id: string,
   eventType: ItemEventType,
   state: CodexUiMapperState,
+  publication?: CredentialPublication,
 ): CodexUiMapping {
   const operation = str(raw.tool) ?? str(raw.operation);
   const receiverIds = stringArray(raw.receiverThreadIds ?? raw.receiver_thread_ids);
@@ -474,7 +508,7 @@ function mapCollabToolCall(
       ? eventType
       : status === 'running' || status === 'pending' ? 'item.updated' : 'item.completed';
     return {
-      events: [{ type: mappedType, item: collabTaskItem(task, status) }],
+      events: [{ type: mappedType, item: collabTaskItem(task, status, publication) }],
       state: { ...state, collabTasks },
     };
   }
@@ -488,13 +522,14 @@ function mapCollabToolCall(
   const status = collabStatus(raw, receiverIds, eventType);
   const mappedType: ItemEventType = status === 'running' || status === 'pending' ? 'item.updated' : 'item.completed';
   return {
-    events: [...tasks.values()].map((task) => ({ type: mappedType, item: collabTaskItem(task, status) })),
+    events: [...tasks.values()].map((task) => ({ type: mappedType, item: collabTaskItem(task, status, publication) })),
     state,
   };
 }
 
-function collabTaskItem(task: CodexCollabTask, status: ToolStatus): UiToolItem {
-  const display = toolDisplay('Task', task.prompt ? { description: task.prompt } : undefined);
+function collabTaskItem(task: CodexCollabTask, status: ToolStatus, publication?: CredentialPublication): UiToolItem {
+  const description = task.prompt !== undefined ? publication?.redactText(task.prompt) ?? task.prompt : undefined;
+  const display = toolDisplay('Task', { description });
   const input: Record<string, unknown> = {};
   if (task.prompt) input.prompt = task.prompt;
   if (task.model) input.model = task.model;
@@ -671,13 +706,14 @@ function toolItem(
   type: string,
   eventType: ItemEventType,
   state: CodexUiMapperState,
+  publication?: CredentialPublication,
 ): UiToolItem {
   const status = toolStatus(raw, eventType);
   let item: UiToolItem;
 
   switch (type) {
     case 'commandExecution': {
-      const display = toolDisplay('commandExecution', raw);
+      const display = publication?.displayTool('commandExecution', { command: raw.command }) ?? toolDisplay('commandExecution', raw);
       item = { kind: 'tool', id, name: type, toolKind: display.toolKind, title: display.title, status };
       if (raw.command !== undefined) item.input = { command: raw.command };
       // Wire output wins; else the final snapshot carries what outputDelta streamed.
@@ -691,7 +727,7 @@ function toolItem(
       break;
     }
     case 'fileChange': {
-      const display = toolDisplay('fileChange', raw);
+      const display = publication?.displayTool('fileChange', { changes: raw.changes }) ?? toolDisplay('fileChange', raw);
       item = { kind: 'tool', id, name: type, toolKind: display.toolKind, title: display.title, status };
       const artifacts = changeArtifacts(raw.changes);
       if (artifacts) {
@@ -703,7 +739,7 @@ function toolItem(
     case 'mcpToolCall': {
       const server = str(raw.server);
       const tool = str(raw.tool);
-      const display = toolDisplay('mcpToolCall', raw);
+      const display = publication?.displayTool('mcpToolCall', { server: raw.server, tool: raw.tool }) ?? toolDisplay('mcpToolCall', raw);
       item = {
         kind: 'tool',
         id,
@@ -716,18 +752,18 @@ function toolItem(
       if (raw.arguments !== undefined) item.input = raw.arguments;
       const result = raw.result;
       if (typeof result === 'string') item.output = result;
-      else if (result !== undefined) item.output = safeStringify(result);
+      else if (result !== undefined) item.output = stringifyToolPayload(result, publication);
       break;
     }
     case 'webSearch': {
-      const display = toolDisplay('webSearch', raw);
+      const display = publication?.displayTool('webSearch', { query: raw.query }) ?? toolDisplay('webSearch', raw);
       item = { kind: 'tool', id, name: type, toolKind: display.toolKind, title: display.title, status };
       break;
     }
     default: {
       // Unknown item types stay visible as generic tool cards (v1 parity —
       // a future codex tool must not silently vanish from the thread).
-      const display = toolDisplay(type, raw);
+      const display = publication?.displayTool(type, raw) ?? toolDisplay(type, raw);
       item = { kind: 'tool', id, name: type, toolKind: display.toolKind, title: display.title, status, input: raw };
     }
   }
@@ -905,12 +941,4 @@ function errorMessage(error: unknown): string | undefined {
   if (typeof error === 'string') return str(error);
   if (isRecord(error)) return str(error.message);
   return undefined;
-}
-
-function safeStringify(value: unknown): string {
-  try {
-    return JSON.stringify(value);
-  } catch {
-    return String(value);
-  }
 }

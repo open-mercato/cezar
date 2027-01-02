@@ -1,5 +1,5 @@
 import { CalendarClockIcon } from 'lucide-react'
-import { scheduleOccurrencesBetween, zonedParts, type AutomationListEntry } from '@open-mercato/cezar-api-client'
+import { scheduleOccurrencesBetween, scheduleZoneOf, zonedParts, type AutomationListEntry } from '@open-mercato/cezar-api-client'
 
 import { StatusDot } from '@/components/status-dot'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
@@ -28,7 +28,8 @@ export function nextRuns(
   const out: NextRun[] = []
   for (const automation of automations) {
     if (!automation.enabled || automation.kind !== 'schedule' || !automation.schedule) continue
-    for (const at of scheduleOccurrencesBetween(automation, now, now + 14 * 86_400_000, timeZone, limit)) {
+    // A pinned automation runs on its own zone's clock (spec 2026-12-15-cron-schedules).
+    for (const at of scheduleOccurrencesBetween(automation, now, now + 14 * 86_400_000, scheduleZoneOf(automation, timeZone), limit)) {
       out.push({ automation, at })
     }
   }
@@ -86,7 +87,7 @@ export function NextRunsRail({
                 }}
                 className="grid w-full cursor-pointer grid-cols-[76px_1fr_auto] items-center gap-2 px-4 py-2 text-left text-ui hover:bg-muted"
               >
-                <span className="font-mono text-xs font-medium whitespace-nowrap text-muted-foreground tabular-nums">{time}</span>
+                <span className="text-label font-medium whitespace-nowrap text-muted-foreground tabular-nums">{time}</span>
                 <span className="overflow-hidden text-ui font-medium text-ellipsis whitespace-nowrap">{run.automation.name}</span>
                 <span className="text-meta whitespace-nowrap text-soft-foreground">{relativeIn(run.at, now)}</span>
               </button>
@@ -97,7 +98,7 @@ export function NextRunsRail({
           ) : null}
           <div
             data-slot="next-runs-footer"
-            className="mt-1.5 flex items-center gap-2 border-t border-border px-3.5 pt-2.5 pb-1 text-xs text-muted-foreground"
+            className="mt-1.5 flex items-center gap-2 border-t border-border px-3.5 pt-2.5 pb-1 text-label text-muted-foreground"
           >
             <StatusDot tone="pending" pulse />
             {pollCount} GitHub polls running continuously

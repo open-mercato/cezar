@@ -48,7 +48,7 @@ beforeAll(async () => {
   project = await bootProjectId(baseUrl)
   const response = await fetch(`${baseUrl}/api/v1/workspace/ui-state`, {
     method: 'PUT', headers: { 'Content-Type': 'application/json', Origin: baseUrl },
-    body: JSON.stringify({ onboarding: { setupDismissed: true, composerTipsSeen: ['slash-skills', 'source', 'worktree', 'autonomous'] } }),
+    body: JSON.stringify({ onboarding: { setupDismissed: true, composerTipsSeen: ['slash-skills', 'source'] } }),
   })
   expect(response.ok).toBe(true)
   browser = AgentBrowser.open(`e2e-composer-tips-${process.pid}`)
@@ -60,7 +60,7 @@ afterAll(async () => {
 })
 
 const aligned = `(() => {
-  const target = document.querySelector('[data-slot="variants-pill"]');
+  const target = document.querySelector('[data-slot="composer-options-trigger"]');
   const halo = document.querySelector('[data-slot="composer-tip-halo"]');
   const arrow = document.querySelector('.composer-tip-arrow');
   const card = document.querySelector('.onboarding-announcement');
@@ -77,27 +77,28 @@ it('keeps the halo and arrow on their control across layout shifts and a narrow 
   browser.setViewport(1280, 1000)
   browser.goto(`${baseUrl}/p/${project}/new`)
   browser.snapshot()
-  browser.waitForFunction(`document.querySelector('[data-tip="variants"]') !== null`)
+  browser.waitForFunction(`document.querySelector('[data-tip="worktree"]') !== null`)
   browser.waitForFunction(aligned)
   browser.screenshot(`${artifacts}/composer-tips-default.png`)
 
-  const before = browser.evaluate(`(() => {
-    const target = document.querySelector('[data-slot="variants-pill"]');
+  // Start with a long model so it wraps onto the same line as Options.
+  browser.evaluate(`document.querySelector('[data-slot="model-pill"]').style.minWidth = '180px'`)
+  browser.waitForFunction(aligned)
+  const geometry = (page: AgentBrowser) => page.evaluate(`(() => {
+    const target = document.querySelector('[data-slot="composer-options-trigger"]');
     const root = document.querySelector('[data-slot="composer-tip-halo"]').offsetParent;
     const r = root.getBoundingClientRect(), t = target.getBoundingClientRect();
-    target.style.transform = 'translate(72px, 10px)';
-    return { rootWidth: r.width, rootHeight: r.height, targetLeft: t.left };
-  })()`)
-  // A transform moves the target without any ResizeObserver size notification.
+    return { rootWidth: r.width, rootHeight: r.height, targetLeft: t.left - r.left };
+  })()`) as { rootWidth: number; rootHeight: number; targetLeft: number }
+  const before = geometry(browser)
+  browser.evaluate(`document.querySelector('[data-slot="model-pill"]').style.minWidth = '204px'`)
   browser.waitForFunction(aligned)
-  const after = browser.evaluate(`(() => {
-    const r = document.querySelector('[data-slot="composer-tip-halo"]').offsetParent.getBoundingClientRect();
-    return { rootWidth: r.width, rootHeight: r.height, targetLeft: document.querySelector('[data-slot="variants-pill"]').getBoundingClientRect().left - 72 };
-  })()`)
-  expect(after).toEqual(before)
+  const after = geometry(browser)
+  expect(Math.abs(after.rootWidth - before.rootWidth)).toBeLessThan(0.5)
+  expect(Math.abs(after.rootHeight - before.rootHeight)).toBeLessThan(0.5)
+  expect(after.targetLeft - before.targetLeft).toBeGreaterThan(20)
   browser.screenshot(`${artifacts}/composer-tips-moved.png`)
 
-  browser.evaluate(`document.querySelector('[data-slot="variants-pill"]').style.transform = ''`)
   browser.evaluate(`document.querySelector('[data-slot="model-pill"]').style.minWidth = '220px'`)
   browser.waitForFunction(aligned)
   browser.screenshot(`${artifacts}/composer-tips-long-model.png`)
@@ -109,14 +110,13 @@ it('keeps the halo and arrow on their control across layout shifts and a narrow 
 
   // Halo must not intercept the control's menu or its keyboard dismissal.
   browser.snapshot()
-  browser.click('[data-slot="variants-pill"]')
-  browser.waitForFunction(`document.querySelector('[data-testid="variants-pill-menu"]') !== null`)
+  browser.click('[data-slot="composer-options-trigger"]')
+  browser.waitForFunction(`document.querySelector('[data-slot="composer-options"]') !== null`)
   browser.screenshot(`${artifacts}/composer-tips-control-menu.png`)
   browser.press('Escape')
-  browser.waitForFunction(`document.querySelector('[data-testid="variants-pill-menu"]') === null`)
-  browser.snapshot()
-  browser.click('[aria-label="Close tip"]')
-  browser.waitForFunction(`document.querySelector('[data-tip="variants"]') === null`)
+  browser.waitForFunction(`document.querySelector('[data-slot="composer-options"]') === null`)
+  browser.waitForFunction(`document.querySelector('[data-tip="autonomous"]') !== null`)
+  browser.waitForFunction(aligned)
   browser.snapshot()
   browser.click('[aria-label="Close tip"]')
   browser.waitForFunction(`document.querySelector('[data-slot="composer-tip-halo"]') === null`)

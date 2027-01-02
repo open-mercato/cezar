@@ -1,14 +1,18 @@
+import type { ChildProcessWithoutNullStreams } from 'node:child_process';
+import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { AgentEvent } from './agent-runner.ts';
 import { createRunner } from './runner-factory.ts';
 import { COPILOT_AUTH_FAILURE_MESSAGE } from './copilot-ui-mapper.ts';
 import { CopilotAcpRunner, buildCopilotArgs, copilotExitMessage } from './copilot-acp-runner.ts';
 import type { UiEvent } from './ui-events.ts';
+import { appendTurnText, endsWithDoneMarker } from '../workflows/run.ts';
 
 /**
  * The `copilot` runner (#582, spec 2026-09-19-runner-seam-native-backends Phase 3 Step 3) over the
@@ -44,6 +48,12 @@ function waitFor(predicate: () => boolean, ms = 10_000): Promise<void> {
 }
 
 describe('buildCopilotArgs', () => {
+  it('denies writes and the shell on a read-only task, and never allows everything', () => {
+    const args = buildCopilotArgs({ enforceReadOnly: true });
+    expect(args).not.toContain('--allow-all-tools');
+    expect(args.join(' ')).toContain('--deny-tool write --deny-tool shell');
+  });
+
   it('starts the ACP server in the auto permission mode, with updates off', () => {
     expect(buildCopilotArgs({})).toEqual(['--acp', '--allow-all-tools', '--no-auto-update']);
   });
@@ -151,6 +161,29 @@ describe('CopilotAcpRunner — one turn over the mock', () => {
       (e.type === 'item.started' || e.type === 'item.completed') && e.item.kind === 'tool' ? [e.item.status] : []);
     expect(toolStates).toEqual(['running', 'completed']);
     expect(c.ui.filter((e) => e.type === 'plan.updated')).toHaveLength(2);
+  });
+
+  it('emits one v1 text per message, so a marker streamed in chunks still ends the turn', async () => {
+    process.env.CEZ_DRY_RUN = '1';
+    const c = collect();
+    const session = new CopilotAcpRunner().startSession(
+      { userPrompt: 'say done', cwd, env: { CEZ_MOCK_COPILOT_SPLIT_DONE: '1' } },
+      c.onEvent,
+      { autoEndAfterFirstTurn: true, onUiEvent: c.onUiEvent },
+    );
+    const result = await session.result;
+
+    const texts = c.events.flatMap((e) => (e.type === 'text' ? [e.text] : []));
+    expect(texts).toHaveLength(1);
+    expect(texts[0]).toMatch(/CEZ:DONE$/);
+    // run.ts folds v1 text events with appendTurnText (`\n` between events) before the marker test.
+    expect(endsWithDoneMarker(texts.reduce(appendTurnText, ''))).toBe(true);
+    // The text lands before the boundary run.ts reads it at.
+    const types = c.events.map((e) => e.type);
+    expect(types.lastIndexOf('text')).toBeLessThan(types.indexOf('turn-end'));
+    expect(result.text.endsWith('CEZ:DONE')).toBe(true);
+    // Streaming display is unchanged: v2 still carries every delta.
+    expect(c.ui.filter((e) => e.type === 'item.delta' && e.delta === 'CE')).toHaveLength(1);
   });
 
   it('is what the factory builds for `copilot` — never Claude by fallthrough', () => {
@@ -313,5 +346,69 @@ describe('CopilotAcpRunner — session lifecycle', () => {
     await session.result;
     expect(c.events.some((e) => e.type === 'error' && /timed out/.test(e.message))).toBe(true);
     expect(session.open).toBe(false);
+  });
+});
+
+
+const spawnHook = vi.hoisted(() => ({ override: null as null | (() => unknown) }));
+
+vi.mock('node:child_process', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:child_process')>();
+  return {
+    ...actual,
+    spawn: (...args: Parameters<typeof actual.spawn>) =>
+      spawnHook.override ? spawnHook.override() : actual.spawn(...args),
+  };
+});
+
+describe('backend child exit', () => {
+  it.each([false, true])('refuses messages after autonomous exit (stdout held open: %s)', async (heldOpen) => {
+    const child = Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(),
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      exitCode: null as number | null,
+      signalCode: null,
+      pid: 5150,
+      kill: vi.fn(() => true),
+    });
+    spawnHook.override = () => child as unknown as ChildProcessWithoutNullStreams;
+    const events: AgentEvent[] = [];
+    const session = new CopilotAcpRunner({ bin: 'backend', timeoutMs: 0 }).startSession({
+      userPrompt: 'go',
+      cwd: process.cwd(),
+    }, (event) => events.push(event));
+    let settled = false;
+    let failure: unknown;
+    const result = session.result.then(
+      () => { settled = true; },
+      (error: unknown) => { settled = true; failure = error; },
+    );
+    try {
+      expect(session.open).toBe(true);
+      child.exitCode = 1;
+      child.emit('exit', 1, null);
+      if (!heldOpen) child.stdout.end();
+
+      expect.soft(session.open).toBe(false);
+      expect.soft(session.sendMessage([{ type: 'text', text: 'x' }])).toBe(false);
+      if (heldOpen) {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(settled).toBe(false);
+        expect(child.stdout.readableEnded).toBe(false);
+        expect(child.stdin.writable).toBe(true);
+        child.stdout.write('buffered final line\n');
+
+      }
+    } finally {
+      child.stdout.end();
+      child.emit('close', 1, null);
+      await result;
+      spawnHook.override = null;
+    }
+    expect(settled).toBe(true);
+    if (heldOpen) expect(events).toContainEqual({ type: 'note', message: 'copilot: skipped unparseable ACP line: buffered final line' });
+    expect(failure).toEqual(new Error('Copilot CLI exited with code 1'));
+    expect(child.kill).not.toHaveBeenCalled();
   });
 });

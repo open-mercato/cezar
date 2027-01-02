@@ -1,3 +1,4 @@
+import { PREPARE_AGENT_WHEN_LABELS } from '@open-mercato/cezar-api-client'
 import { triggerLabel } from '@/lib/automation-format'
 import type { RailState } from '@/components/onboarding-kit'
 
@@ -35,6 +36,13 @@ export function draftSentence(draft: EditorDraft, dispatchAvailable: boolean): s
   parts.push(draft.autonomous ? 'autonomous' : 'pausing when it needs you')
   if (dispatchAvailable && draft.dispatch) parts.push(`up to ${draft.maxSubtasks} subtasks`)
   const head = trigger.charAt(0).toUpperCase() + trigger.slice(1)
+  // Prepare scripts (spec 2026-12-15-automation-prepare-scripts) lead the sentence.
+  const prepare = draft.kind === 'schedule' ? draft.prepare : null
+  if (prepare?.agentWhen === 'never') return `${head}: run \`${prepare.run.trim() || '…'}\` and log the result, no agent.`
+  if (prepare) {
+    const gate = PREPARE_AGENT_WHEN_LABELS[prepare.agentWhen ?? 'output']
+    return `${head}: run \`${prepare.run.trim() || '…'}\`, then ${parts.join(', ')} ${gate}.`
+  }
   return `${head}: ${parts.join(', ')}.`
 }
 
@@ -47,7 +55,8 @@ export function triggerComplete(draft: EditorDraft, trackerValid: boolean): bool
 
 /** The rail: When → What → Go live, ticked as the form fills in; the first open one is current. */
 export function railSteps(draft: EditorDraft, trackerValid: boolean): ReadonlyArray<{ id: string; label: string; state: RailState }> {
-  const done = [triggerComplete(draft, trackerValid), draft.prompt.trim().length > 0, draft.name.trim().length > 0]
+  const scriptOnly = draft.kind === 'schedule' && draft.prepare?.agentWhen === 'never'
+  const done = [triggerComplete(draft, trackerValid), scriptOnly ? (draft.prepare?.run.trim().length ?? 0) > 0 : draft.prompt.trim().length > 0, draft.name.trim().length > 0]
   const current = done.indexOf(false)
   return [
     { id: 'when', label: 'When' },

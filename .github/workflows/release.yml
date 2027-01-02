@@ -30,7 +30,15 @@ jobs:
     timeout-minutes: 30
     # Dispatch from the BRANCH: workflow_dispatch reads this file from the ref it runs on.
     # `main` is never released directly — cut a line from it with release-cut.yml.
-    if: startsWith(github.ref, 'refs/heads/release/v')
+    if: startsWith(github.ref, 'refs/heads/release/v') && !github.event.repository.fork
+    # Only main and release/v* may use it. 1Password hands the release App key to runs in this
+    # environment (docs/desktop-release.md § Credential Broker).
+    environment:
+      name: release-automation
+      deployment: false
+    permissions:
+      contents: read
+      id-token: write # proves this run to 1Password; npm trusts release-publish.yml, not this file
 
     steps:
       - name: Check out repository
@@ -48,22 +56,33 @@ jobs:
           cache: npm
           registry-url: https://registry.npmjs.org
 
+      # Before npm ci, so no install script runs ahead of the key.
+      - name: Load the release app key
+        id: vault
+        uses: 1password/load-secrets-action@55bb48c218ea7595f76ba4566718d9d09d9ab9c8 # v5.0.2
+        with:
+          export-env: false
+        env:
+          OP_WORKLOAD_ID: ${{ vars.OP_WORKLOAD_ID }}
+          OP_ENVIRONMENT_ID: ${{ vars.OP_ENVIRONMENT_ID }}
+          OP_INTEGRATION_KEY: ${{ secrets.OP_INTEGRATION_KEY }}
+
       - name: Install dependencies
         run: npm ci
-
 
       - name: Mint the release token
         id: app-token
         uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
         with:
-          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
-          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          client-id: ${{ steps.vault.outputs.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ steps.vault.outputs.RELEASE_APP_PRIVATE_KEY }}
 
       - name: Bump the release branch
         id: prepare
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
-        run: node scripts/release-line.mts prepare ${{ inputs.dry_run && '--dry-run' || '' }}
+          DRY_RUN_FLAG: ${{ inputs.dry_run && '--dry-run' || '' }}
+        run: node scripts/release-line.mts prepare ${DRY_RUN_FLAG:+"$DRY_RUN_FLAG"}
 
       # The bump commit was made through the API (signed); verify and tag exactly that commit.
       - name: Check out the bump commit
@@ -97,8 +116,8 @@ jobs:
         id: app-token-tag
         uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
         with:
-          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
-          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          client-id: ${{ steps.vault.outputs.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ steps.vault.outputs.RELEASE_APP_PRIVATE_KEY }}
 
       - name: Tag the release
         if: ${{ !inputs.dry_run }}

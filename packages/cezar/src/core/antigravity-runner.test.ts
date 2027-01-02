@@ -5,10 +5,20 @@ import { join } from 'node:path';
 import type { AgentEvent } from './agent-runner.ts';
 import type { UiEvent } from './ui-events.ts';
 import { AntigravityRunner, antigravityUserFrame, buildAntigravityArgs } from './antigravity-runner.ts';
+import {
+  antigravitySettingsOverride,
+  createAntigravityToolGuard,
+  evaluateAntigravityToolCall,
+  needsAntigravityToolGuard,
+  quoteHookArg,
+} from './antigravity-tool-guard.ts';
+import { existsSync, readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { createRunner } from './runner-factory.ts';
 import { buildChildEnv } from './agent-env.ts';
 import { parseAntigravityModelsOutput } from './antigravity-model-catalog.ts';
 import { isRuntimeProviderAuthFailure } from './provider-auth.ts';
+import { classifyAgentFailure } from './agent-failure-class.ts';
 
 const dirs: string[] = [];
 afterEach(async () => {
@@ -72,6 +82,63 @@ describe('Antigravity runner', () => {
 
   it.each([undefined, '', '   '])('omits an absent or blank model (%s)', (model) => {
     expect(buildAntigravityArgs({ cwd: tmpdir(), userPrompt: 'test', model })).not.toContain('--model');
+  });
+
+  it('attaches --settings and --add-dir when a step restricts tools or enforces read-only, and omits them otherwise', () => {
+    expect(needsAntigravityToolGuard({ allowedTools: ['Read', 'Edit', 'Write', 'Bash', 'Glob', 'Grep'] })).toBe(false);
+    expect(needsAntigravityToolGuard({ allowedTools: ['Read', 'Grep', 'Glob', 'Bash'], bashAllowlist: ['gh pr diff'] })).toBe(true);
+    expect(needsAntigravityToolGuard({ enforceReadOnly: true })).toBe(true);
+
+    const reviewSpec = { allowedTools: ['Read', 'Grep', 'Glob', 'Bash'], bashAllowlist: ['gh pr diff', 'git status'] };
+    const settings = JSON.parse(antigravitySettingsOverride(reviewSpec)!);
+    expect(settings).toEqual({ permissions: { deny: ['write_file(*)', 'mcp(*)'] } });
+
+    const roSettings = JSON.parse(antigravitySettingsOverride({ enforceReadOnly: true })!);
+    expect(roSettings).toEqual({ permissions: { deny: ['write_file(*)', 'command(*)', 'mcp(*)'] } });
+
+    const args = buildAntigravityArgs({ cwd: '/tmp', userPrompt: 'review' }, { settingsJson: '{"permissions":{"deny":["write_file(*)"]}}', hookDir: '/tmp/guard' });
+    expect(args).toContain('--settings');
+    expect(args).toContain('--add-dir');
+    expect(args.at(-1)).toBe('-p=');
+  });
+
+  it('evaluates PreToolUse decisions for read-only workflows and enforceReadOnly, and generates an executable hook', () => {
+    const policy = { allowedTools: ['Read', 'Grep', 'Glob', 'Bash'], bashAllowlist: ['gh pr diff', 'git status'] };
+    expect(evaluateAntigravityToolCall(policy, 'view_file', { AbsolutePath: '/repo/a.ts' })).toEqual({ decision: 'allow' });
+    expect(evaluateAntigravityToolCall(policy, 'write_file', { Path: '/repo/a.ts' }).decision).toBe('deny');
+    expect(evaluateAntigravityToolCall(policy, 'replace_file_content', {}).decision).toBe('deny');
+    expect(evaluateAntigravityToolCall(policy, 'call_mcp_tool', {}).decision).toBe('deny');
+    expect(evaluateAntigravityToolCall(policy, 'run_command', { CommandLine: 'gh pr diff 12' })).toEqual({ decision: 'allow' });
+    expect(evaluateAntigravityToolCall(policy, 'run_command', { CommandLine: 'git push origin main' }).decision).toBe('deny');
+    expect(evaluateAntigravityToolCall(policy, 'run_command', { CommandLine: 'git status && git push' }).decision).toBe('deny');
+    expect(evaluateAntigravityToolCall({ enforceReadOnly: true }, 'view_file', {})).toEqual({ decision: 'allow' });
+    expect(evaluateAntigravityToolCall({ enforceReadOnly: true }, 'run_command', { CommandLine: 'git status' }).decision).toBe('deny');
+
+    const guard = createAntigravityToolGuard(policy)!;
+    expect(guard.hookDir).toBeTruthy();
+    const hooksJson = JSON.parse(readFileSync(join(guard.hookDir!, '.agents', 'hooks.json'), 'utf8'));
+    expect(hooksJson['cezar-tool-guard'].PreToolUse[0].matcher).toBe('*');
+
+    const hookScript = join(guard.hookDir!, 'hook.mjs');
+    const allowedRun = spawnSync(process.execPath, [hookScript], {
+      input: JSON.stringify({ toolCall: { name: 'run_command', args: { CommandLine: 'gh pr diff 42' } } }),
+      encoding: 'utf8',
+    });
+    expect(JSON.parse(allowedRun.stdout)).toEqual({ decision: 'allow' });
+    const deniedRun = spawnSync(process.execPath, [hookScript], {
+      input: JSON.stringify({ toolCall: { name: 'run_command', args: { CommandLine: 'git push' } } }),
+      encoding: 'utf8',
+    });
+    expect(JSON.parse(deniedRun.stdout).decision).toBe('deny');
+
+    guard.cleanup();
+    expect(existsSync(guard.hookDir!)).toBe(false);
+  });
+
+  it('escapes backslashes and quotes safely in hook command arguments', () => {
+    expect(quoteHookArg('C:\\Users\\a"b\\node.exe', 'win32')).toBe('"C:\\\\Users\\\\a\\"b\\\\node.exe"');
+    expect(quoteHookArg('C:\\trailing\\', 'win32')).toBe('"C:\\\\trailing\\\\"');
+    expect(quoteHookArg("/tmp/a\\b'c/hook.mjs", 'darwin')).toBe("'/tmp/a\\b'\\''c/hook.mjs'");
   });
 
   it('frames a stdin turn the way agy 1.4.0 reads it', () => {
@@ -161,6 +228,48 @@ describe('Antigravity runner', () => {
       'invalid model selection',
     );
     expect(v1.filter((e) => e.type === 'error')).toHaveLength(1);
+  });
+
+  describe('a model agy no longer offers (5e8a4cbb)', () => {
+    const refusal = 'invalid model selection (--model "gemini-3.8-flash-high" --effort ""): model gemini-3.8-flash-high is not recognized as a known model or custom model in settings\nAvailable models:\n  Gemini 4 Neon (High)\n  Gemini 4 Carbon (Medium)';
+    const run = async (model: string | undefined) => {
+      const bin = await script(
+        `console.log(JSON.stringify({event:'result',result:{conversation_id:'',status:'ERROR',response:'',error:${JSON.stringify(refusal)}}}));process.exitCode=1;`,
+      );
+      const v1: AgentEvent[] = [];
+      const v2: UiEvent[] = [];
+      const session = new AntigravityRunner({ bin }).startSession(
+        { cwd: tmpdir(), userPrompt: 'x', ...(model ? { model } : {}) },
+        (e) => v1.push(e),
+        { onUiEvent: (e) => v2.push(e), autoEndAfterFirstTurn: true },
+      );
+      const thrown = await session.result.then(() => '', (error: Error) => error.message);
+      return {
+        thrown,
+        v1: v1.flatMap((e) => (e.type === 'error' ? [e.message] : [])),
+        v2: v2.flatMap((e) => (e.type === 'session.error' ? [e.message] : [])),
+      };
+    };
+
+    it('names the model cezar sent and where to change it, on both protocols', async () => {
+      const { thrown, v1, v2 } = await run('gemini-3.8-flash-high');
+      expect(thrown).toContain('does not offer the model "gemini-3.8-flash-high"');
+      expect(thrown).toContain('Settings → Agents');
+      expect(thrown).toContain('agy models');
+      // agy's own text, with the list of what it does offer, stays.
+      expect(thrown).toContain(refusal);
+      expect(v1).toEqual([thrown]);
+      expect(new Set(v2)).toEqual(new Set([thrown]));
+      expect(classifyAgentFailure(thrown)).toBe('other');
+    });
+
+    it("points at agy's own default when cezar sent no --model", async () => {
+      const { thrown } = await run(undefined);
+      expect(thrown).toContain('its own default model');
+      expect(thrown).toContain('/model');
+      expect(thrown).toContain(refusal);
+      expect(thrown).not.toContain('does not offer the model "');
+    });
   });
 
   it('reports a later exit with its own stderr, not an earlier turn error', async () => {

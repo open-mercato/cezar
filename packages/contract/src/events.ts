@@ -52,6 +52,45 @@ export const runEventsQuerySchema = z.object({
 });
 export type RunEventsQuery = z.infer<typeof runEventsQuerySchema>;
 
+/** `history-truncated` SSE frame: a cursorless replay omitted older events (#882); page `history` for them. */
+export const runEventsTruncatedFrameSchema = z.object({
+  firstSeq: z.number().int().nonnegative(),
+  afterSeq: z.number().int().nonnegative(),
+});
+export type RunEventsTruncatedFrame = z.infer<typeof runEventsTruncatedFrameSchema>;
+
+/** Most runs one `GET /workspace/activity` stream follows. */
+export const WORKSPACE_ACTIVITY_MAX_RUNS = 24;
+
+/** `GET /workspace/activity` query: `runs` is a comma list of `<projectId>/<runId>`. */
+export const workspaceActivityQuerySchema = z.object({
+  runs: z.string().min(1).max(WORKSPACE_ACTIVITY_MAX_RUNS * 200),
+});
+export type WorkspaceActivityQuery = z.infer<typeof workspaceActivityQuerySchema>;
+
+/**
+ * One `activity` SSE frame of `GET /workspace/activity`: what a running task is doing, slimmed to
+ * what the goal's working line reads. A single connection for every running task, because one
+ * per-run stream each used up the browser's six connections per host and stalled every request.
+ */
+export const workspaceActivityFrameSchema = z.object({
+  projectId: z.string(),
+  runId: z.string(),
+  /** The run's opening frame (also after a reconnect): it replaces what the client folded so far. */
+  seed: z.literal(true).optional(),
+  events: z.array(z.object({
+    type: z.string(),
+    ts: z.string().optional(),
+    item: z.object({
+      kind: z.string().optional(),
+      title: z.string().optional(),
+      name: z.string().optional(),
+      toolKind: z.string().optional(),
+    }).optional(),
+  })),
+});
+export type WorkspaceActivityFrame = z.infer<typeof workspaceActivityFrameSchema>;
+
 /**
  * Persisted history retains the append-only event vocabulary. The required envelope stays
  * strict; additive payload keys remain open for newer protocol events, matching `RunEvent`.
@@ -83,6 +122,30 @@ export const runHistoryContextSchema = z.object({
   asOfSeq: z.number().int().nonnegative(),
 });
 export type RunHistoryContext = z.infer<typeof runHistoryContextSchema>;
+
+/** Longest `text` a `user-messages` entry carries: enough for a two-line preview. */
+export const RUN_USER_MESSAGE_PREVIEW_CHARS = 400;
+
+/**
+ * One message the user sent in a run, for the transcript's "your messages" list
+ * (spec 2026-11-17-my-message-navigation). `seq` 0 is the run's opening task; every other entry
+ * is a persisted `user-message` line, so `seq` is that line's and pages the history to it.
+ */
+export const runUserMessageSchema = z.object({
+  seq: z.number().int().nonnegative(),
+  ts: z.string().optional(),
+  /** The message text, cut to {@link RUN_USER_MESSAGE_PREVIEW_CHARS}. */
+  text: z.string(),
+  images: z.number().int().nonnegative(),
+  files: z.number().int().nonnegative(),
+});
+export type RunUserMessage = z.infer<typeof runUserMessageSchema>;
+
+export const runUserMessagesSchema = z.object({
+  /** Oldest first. */
+  messages: z.array(runUserMessageSchema),
+});
+export type RunUserMessages = z.infer<typeof runUserMessagesSchema>;
 
 /**
  * One `checkout-progress` workspace frame (multi-project spec, step 4.3).

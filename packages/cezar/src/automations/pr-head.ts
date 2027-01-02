@@ -1,9 +1,11 @@
-import { execFile } from 'node:child_process';
+import { execFile } from '../core/process-launch.ts';
 import { ghEnv } from '../core/gh-env.ts';
 import { z } from 'zod';
 import { collectSecretValues, redactSecrets } from '../core/secret-redaction.ts';
 import { parseRemote, resolveTaskRemotes } from '../git-remotes.ts';
 import { GITHUB_COM, isSafeHostname } from '../github-hosts.ts';
+import { forgeSettingOf, githubEnabledFor, githubHostFor } from '../workspace/forge-setting.ts';
+import { forgeTasks } from '../server/forge/index.ts';
 
 /**
  * Pull-request head checkouts for automations (spec 2026-10-06-agentic-e2e-checks Phase 3).
@@ -30,13 +32,15 @@ export interface PrHead {
   ref: string;
   /** The PR's web page, for the run's PR reference. */
   url: string;
+  /** The PR's title, when the API sent one (Assess Impact's task text). */
+  title?: string;
   untrusted: boolean;
 }
 
 export type PrHeadResolution =
   | { kind: 'ok'; head: PrHead; note?: string }
   | { kind: 'skipped'; reason: 'pr-not-open' | 'fork-head' }
-  | { kind: 'failed'; reason: string };
+  | { kind: 'failed'; reason: string; notFound?: true };
 
 export interface CommandResult {
   ok: boolean;
@@ -47,6 +51,7 @@ export type CommandRunner = (command: 'gh' | 'git', args: string[], cwd: string)
 
 const pullSchema = z.object({
   state: z.string(),
+  title: z.string().optional(),
   html_url: z.string().url(),
   head: z.object({
     sha: z.string().regex(/^[0-9a-f]{40}$/),
@@ -79,12 +84,19 @@ function unavailable(what: string, stderr: string): PrHeadResolution {
 
 /** The remote whose URL is `repo`, else the base remote, else `origin` (the old default); with the
  *  host of the URL it matched (undefined when it fell back), which `gh api` needs on Enterprise. */
-async function remoteForRepo(exec: CommandRunner, root: string, repo: string): Promise<{ name: string; host?: string }> {
+async function remoteForRepo(exec: CommandRunner, root: string, repo: string): Promise<{ name: string; host?: string; sameProjectHost?: boolean }> {
   const remotes = await resolveTaskRemotes((args) => exec('git', args, root));
-  for (const name of remotes.names) {
+  const primary = remotes.names.includes('origin') ? 'origin' : [...remotes.names].sort()[0];
+  const readRemote = async (name: string) => {
     const url = await exec('git', ['remote', 'get-url', name], root);
-    const parsed = url.ok ? parseRemote(url.stdout.trim()) : null;
-    if (parsed && `${parsed.owner}/${parsed.repo}`.toLowerCase() === repo.toLowerCase()) return { name, host: parsed.host };
+    return url.ok ? parseRemote(url.stdout.trim()) : null;
+  };
+  const projectRemote = primary === undefined ? null : await readRemote(primary);
+  for (const name of remotes.names) {
+    const parsed = name === primary ? projectRemote : await readRemote(name);
+    if (parsed && `${parsed.owner}/${parsed.repo}`.toLowerCase() === repo.toLowerCase()) {
+      return { name, host: parsed.host, sameProjectHost: parsed.host === projectRemote?.host };
+    }
   }
   return { name: remotes.base ?? 'origin' };
 }
@@ -98,6 +110,7 @@ export async function resolvePrHead(options: {
   env?: NodeJS.ProcessEnv;
 }): Promise<PrHeadResolution> {
   const { root, repo, number } = options;
+  if (!githubEnabledFor(root)) return unavailable('GitHub is disabled by the project’s Code host setting', '');
   const exec = options.run ?? runCommand;
   if (!REPO_RE.test(repo) || !Number.isSafeInteger(number) || number <= 0) {
     return { kind: 'failed', reason: `pr-head-unavailable: invalid pull request ${repo}#${number}` };
@@ -116,15 +129,21 @@ export async function resolvePrHead(options: {
       kind: 'ok',
       head: {
         number, repo, headRepo: repo, headRef: `fixture-pr-${number}`, headSha: sha, baseRef: 'main', ref,
-        url: `https://github.com/${repo}/pull/${number}`, untrusted: false,
+        url: `https://github.com/${repo}/pull/${number}`, title: 'Dry-run pull request', untrusted: false,
       },
     };
   }
 
   const remote = await remoteForRepo(exec, root, repo);
-  const hostArgs = remote.host && isSafeHostname(remote.host) && remote.host !== GITHUB_COM ? ['--hostname', remote.host] : [];
+  const host = remote.host && (remote.sameProjectHost ? githubHostFor(root, remote.host) ?? remote.host : remote.host);
+  const pinOtherHost = remote.sameProjectHost === false && forgeSettingOf(root)?.kind === 'github';
+  const hostArgs = host && isSafeHostname(host) && (host !== GITHUB_COM || pinOtherHost) ? ['--hostname', host] : [];
   const api = await exec('gh', ['api', ...hostArgs, `repos/${repo}/pulls/${number}`], root);
-  if (!api.ok) return unavailable('could not read the pull request', api.stderr);
+  if (!api.ok) {
+    const failed = unavailable('could not read the pull request', api.stderr);
+    // `gh api` says `HTTP 404` for a number the repository does not have.
+    return /\bHTTP 404\b/.test(api.stderr) && failed.kind === 'failed' ? { ...failed, notFound: true } : failed;
+  }
   let parsed: z.infer<typeof pullSchema>;
   try {
     parsed = pullSchema.parse(JSON.parse(api.stdout));
@@ -137,8 +156,9 @@ export async function resolvePrHead(options: {
   if (untrusted && !options.allowForkHeads) return { kind: 'skipped', reason: 'fork-head' };
 
   // `refs/pull/N/head` lives on the PR's repo, not necessarily `origin` (#1383).
-  const fetched = await exec('git', ['fetch', '--no-tags', remote.name, `+refs/pull/${number}/head:${ref}`], root);
-  if (!fetched.ok) return unavailable(`could not fetch refs/pull/${number}/head`, fetched.stderr);
+  const pullRef = forgeTasks(root).prHeadRef(number);
+  const fetched = await exec('git', ['fetch', '--no-tags', remote.name, `+${pullRef}:${ref}`], root);
+  if (!fetched.ok) return unavailable(`could not fetch ${pullRef}`, fetched.stderr);
   const resolved = await exec('git', ['rev-parse', '--verify', `${ref}^{commit}`], root);
   if (!resolved.ok) return unavailable(`could not resolve ${ref}`, resolved.stderr);
   const headSha = resolved.stdout.trim();
@@ -147,7 +167,7 @@ export async function resolvePrHead(options: {
     kind: 'ok',
     head: {
       number, repo, headRepo, headRef: parsed.head.ref, headSha, baseRef: parsed.base.ref, ref,
-      url: parsed.html_url, untrusted,
+      url: parsed.html_url, ...(parsed.title ? { title: parsed.title } : {}), untrusted,
     },
     // The PR moved between the API read and the fetch: test what was fetched, and say so.
     ...(headSha !== parsed.head.sha

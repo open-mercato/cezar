@@ -1,6 +1,17 @@
 import { describe, expect, it } from 'vitest'
 
-import { canonicalLang, highlight, highlightSync, isPlainLang, supportedLanguages } from './highlighter'
+import {
+  canonicalLang,
+  highlight,
+  highlightCacheSizeForTests,
+  highlightSync,
+  ensureLang,
+  isPlainLang,
+  LINE_MAX_CHARS,
+  LINE_TIME_LIMIT_MS,
+  lineHighlighter,
+  supportedLanguages,
+} from './highlighter'
 
 /**
  * The Shiki singleton, exercised for real: the JS regex engine is pure JS, so jsdom runs the
@@ -74,11 +85,74 @@ describe('highlighter singleton', () => {
     expect(colors.has('var(--syn-key)')).toBe(false) // `const` lost its keyword scope — plain
   })
 
+  it('serves a settled block from the cache on re-mount — no second Shiki pass', async () => {
+    const code = 'export const cached = { a: 1 }'
+    const first = await highlight(code, 'ts', NO_BUDGET)
+    // Same object back: the tokens were not recomputed.
+    expect(highlightSync(code, 'typescript', NO_BUDGET)).toBe(first)
+    expect(highlightSync(code, 'ts')).toBe(first)
+  })
+
+  it('a streaming fence keeps one cache entry: each longer prefix replaces the last', async () => {
+    await highlight('let warm = 0', 'ts', NO_BUDGET)
+    const before = highlightCacheSizeForTests()
+    let code = 'const grow = ['
+    for (let i = 0; i < 20; i++) {
+      code += `${i}, `
+      highlightSync(code, 'ts', NO_BUDGET)
+    }
+    expect(highlightCacheSizeForTests()).toBe(before + 1)
+  })
+
+  it('never caches a run whose per-line budget may have degraded it', async () => {
+    await highlight('let warm = 0', 'ts', NO_BUDGET)
+    const degraded = highlightSync('const late = 1', 'ts', { tokenizeTimeLimit: -1 })
+    expect(highlightSync('const late = 1', 'ts', NO_BUDGET)).not.toBe(degraded)
+  })
+
   it('names every supported spelling exactly once each', () => {
     const langs = supportedLanguages()
     expect(langs).toContain('ts')
     expect(langs).toContain('typescript')
     expect(langs).toContain('plaintext')
     expect(new Set(langs).size).toBe(langs.length)
+  })
+})
+
+describe('lineHighlighter', () => {
+  const colorOf = (tokens: { content: string; color?: string }[], word: string) =>
+    tokens.find((token) => token.content.includes(word))?.color
+
+  it('leaves a line of LINE_MAX_CHARS or more as one plain token, and highlights the lines after it', async () => {
+    await ensureLang('typescript')
+    const line = lineHighlighter('typescript', NO_BUDGET)!
+    expect(colorOf(line('const before = 1'), 'const')).toBe('var(--syn-key)')
+    const long = `const s = "${'x'.repeat(LINE_MAX_CHARS)}"`
+    expect(line(long)).toEqual([{ content: long }])
+    expect(colorOf(line('const after = 2'), 'const')).toBe('var(--syn-key)')
+  })
+
+  it('applies the 50 ms per-line limit by default, and an explicit one when given', async () => {
+    await ensureLang('typescript')
+    expect(LINE_TIME_LIMIT_MS).toBe(50)
+    expect(lineHighlighter('typescript')!.timeLimit).toBe(50)
+    expect(lineHighlighter('typescript', NO_BUDGET)!.timeLimit).toBe(0)
+  })
+
+  it('flags a line that may have hit the limit as cut, never a run with no limit', async () => {
+    await ensureLang('typescript')
+    const unlimited = lineHighlighter('typescript', NO_BUDGET)!
+    unlimited('const a = 1')
+    expect(unlimited.cut).toBe(false)
+    const limited = lineHighlighter('typescript', { tokenizeTimeLimit: -1 })!
+    expect(limited.cut).toBe(false)
+    limited('const a = 1')
+    expect(limited.cut).toBe(true)
+  })
+
+  it('passes a plain or unknown language through untouched', () => {
+    expect(lineHighlighter('text')!('a <b> "c"')).toEqual([{ content: 'a <b> "c"' }])
+    expect(lineHighlighter('not-a-language')!('x = 1')).toEqual([{ content: 'x = 1' }])
+    expect(lineHighlighter('text')!.cut).toBe(false)
   })
 })

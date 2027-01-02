@@ -1,6 +1,7 @@
 import { ChevronDownIcon, SettingsIcon } from 'lucide-react'
 import { Link as RouterLink } from 'react-router'
 
+import { forgeTerms } from '@open-mercato/cezar-api-client'
 import type { BackendCheck, ForgeInfo, HealthResponse, Runner } from '@open-mercato/cezar-api-client'
 import { StatusDot } from '@/components/status-dot'
 import { formatMem } from '@/lib/tasks-table'
@@ -28,11 +29,11 @@ import {
 /** The agent CLIs among `checks[]` — the tools a task actually needs one of. `gh` and `git` are
  *  the other rows; neither picks a runner. Spelled as an exhaustive `Record<Runner, true>` rather
  *  than a hand-kept list: the contract's runner enum is what `defaultRunner` is drawn from, so a
- *  new runner joining it (as `pi` did, #470, `cursor` did, #805, `copilot` did, #582, `gemini`
- *  did, #581, and `kimi` did, #1916) must fail the typecheck here instead of quietly dropping out of the dot's idea of
+ *  new runner joining it (as `pi` did, #470, `cursor` did, #805, `copilot` did, #582, `omp` did,
+ *  #1139, `gemini` did, #581, and `kimi` did, #1916) must fail the typecheck here instead of quietly dropping out of the dot's idea of
  *  what can start a task. A type-level set, so no zod schema — and no zod — is pulled into the
  *  cockpit bundle for it. */
-const RUNNER_NAMES: Record<Runner, true> = { claude: true, codex: true, junie: true, opencode: true, cursor: true, pi: true, copilot: true, antigravity: true, gemini: true, kimi: true }
+const RUNNER_NAMES: Record<Runner, true> = { claude: true, codex: true, junie: true, opencode: true, cursor: true, pi: true, copilot: true, omp: true, antigravity: true, gemini: true, kimi: true }
 
 const isRunner = (check: BackendCheck): boolean => Object.hasOwn(RUNNER_NAMES, check.name)
 
@@ -70,7 +71,13 @@ function formatFree(bytes: number): string {
  */
 export function diskNote(health: HealthResponse): string | null {
   const disk = health.disk
-  if (!disk || disk.level === 'ok') return null
+  if (!disk) return null
+  // The disk guard already reclaimed every idle tree it could (spec 2026-11-19-worktree-disk-usage).
+  if (disk.guardWarning) {
+    const effect = disk.level === 'critical' ? ' New agents will not start until space is freed.' : ''
+    return `${disk.guardWarning}. Every idle task worktree that could go was reclaimed (branches are kept).${effect} Delete old tasks, free space elsewhere or raise the disk guard's limits.`
+  }
+  if (disk.level === 'ok') return null
   const used = disk.worktreesBytes ? ` Task worktrees use ${formatMem(disk.worktreesBytes)}.` : ''
   const effect = disk.level === 'critical' ? ' New agents will not start until space is freed.' : ''
   return `Only ${formatFree(disk.freeBytes)} free on the disk holding task worktrees.${used}${effect} Reclaim finished tasks' worktrees (branches are kept) or delete old tasks.`
@@ -82,7 +89,9 @@ export function toolsTooltip(health: HealthResponse): string {
   const base = `cezar v${health.version}`
   const blocker = toolsBlocker(health)
   if (blocker) return `${base} · ${blocker}`
-  const low = health.disk?.level === 'low' ? ` · low disk space (${formatFree(health.disk.freeBytes)} free)` : ''
+  const low = health.disk?.guardWarning
+    ? ` · ${health.disk.guardWarning}`
+    : health.disk?.level === 'low' ? ` · low disk space (${formatFree(health.disk.freeBytes)} free)` : ''
   const missing = health.checks.filter((check) => !check.available).map((check) => check.name)
   if (low) return `${base}${low}`
   return missing.length ? `${base} · optional: ${missing.join(', ')} not installed` : base
@@ -102,18 +111,19 @@ export function forgeNote(forge: ForgeInfo | null | undefined): string | null {
   }
   // A cold probe (no `available` yet) is not a failure — say nothing until it has answered.
   if (forge.available === undefined) return null
-  return `GitHub is unreachable — ${forge.reason ?? 'unknown reason'}. The GitHub tab can retry.`
+  const name = forgeTerms(forge.kind)?.name ?? 'GitHub'
+  if (forge.kind === 'gitlab') return `cezar can’t read ${name} — ${forge.reason ?? 'unknown reason'}. The project’s Code host setting shows how to fix it.`
+  return `${name} is unreachable — ${forge.reason ?? 'unknown reason'}. The ${name} tab can retry.`
+}
+
+/** The aggregate: green when cez can actually work (an agent CLI is present and the default
+ *  runner is among them), amber otherwise — per-row dots are where red lives. */
+export function toolsTone(health: HealthResponse): 'success' | 'pending' {
+  return toolsBlocker(health) || diskNote(health) ? 'pending' : 'success'
 }
 
 export function ToolsMenu({ health, forge }: { health: HealthResponse | undefined; forge: ForgeInfo | null | undefined }) {
   if (!health) return null
-  const note = forgeNote(forge)
-
-  // Green when cez can actually work: at least one agent CLI is present and the default runner
-  // is among them. `pending` (amber), not `danger`, otherwise — per-row dots are where red lives.
-  const blocker = toolsBlocker(health)
-  const disk = diskNote(health)
-
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -123,7 +133,7 @@ export function ToolsMenu({ health, forge }: { health: HealthResponse | undefine
           title={toolsTooltip(health)}
           className="flex items-center gap-1.5 rounded-full border border-border px-2 py-0.5 text-meta font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
         >
-          <StatusDot tone={blocker || disk ? 'pending' : 'success'} />
+          <StatusDot tone={toolsTone(health)} />
           Tools
           <ChevronDownIcon className="size-[11px]" aria-hidden="true" />
         </button>
@@ -136,6 +146,18 @@ export function ToolsMenu({ health, forge }: { health: HealthResponse | undefine
         data-slot="tools-menu-content"
         className="w-[240px]"
       >
+        <ToolsMenuItems health={health} forge={forge} />
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+}
+
+/** The menu's body alone — the sidebar's "⋯" menu nests it as a submenu. */
+export function ToolsMenuItems({ health, forge }: { health: HealthResponse; forge: ForgeInfo | null | undefined }) {
+  const note = forgeNote(forge)
+  const disk = diskNote(health)
+  return (
+    <>
         <DropdownMenuLabel className="eyebrow text-soft-foreground">
           Installed tools
         </DropdownMenuLabel>
@@ -180,8 +202,7 @@ export function ToolsMenu({ health, forge }: { health: HealthResponse | undefine
             Agent accounts
           </RouterLink>
         </DropdownMenuItem>
-      </DropdownMenuContent>
-    </DropdownMenu>
+    </>
   )
 }
 
