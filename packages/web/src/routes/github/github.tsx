@@ -614,7 +614,7 @@ export function GithubRoute({
 
   return (
     <IssueBrowserLayout name="gh" route="github" selected={n !== undefined} list={<IssueFixListProvider
-        enabled={view === 'issues'} items={[...items, ...searchHits]} queued={queued} engine={engine} onQueued={markQueued}>
+        enabled={view === 'issues' && forgeKind === 'github'} items={[...items, ...searchHits]} queued={queued} engine={engine} onQueued={markQueued}>
         <header data-slot="gh-header" className="sticky top-0 z-10 border-b border-border bg-background/95 px-4 pt-3 backdrop-blur">
           <div className="flex min-w-0 items-center gap-2.5">
             <h1 className="text-lg font-semibold">{terms.name}</h1>

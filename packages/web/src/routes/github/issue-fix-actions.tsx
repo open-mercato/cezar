@@ -114,14 +114,10 @@ function ActiveIssueFixProvider({ items, queued, engine, onQueued, children }: {
   const queryClient = useQueryClient()
   const scope = queryScope()
   const runsKey = queryKeys.runs.all
-  const accessModeError = 'accessModeError' in resolved && typeof resolved.accessModeError === 'string'
-    ? resolved.accessModeError : undefined
   const unavailable = skills.isPending ? 'Loading fix skill…'
     : skills.isError ? 'Fix skills are unavailable. Open Skills to retry.'
     : !skills.data.some((skill) => skill.name === ISSUE_FIX_SKILL) ? 'Install om-auto-fix-issue to queue fixes.'
     : resolved.providerPending ? 'Checking agent availability…'
-    : !resolved.providerError && resolved.runners.length > 0 && accessModeError
-      ? `${accessModeError} Open an issue to adjust the agent settings.`
     : !resolved.canRun ? 'Connect an agent to queue fixes.' : undefined
   const actions = useIssueFixActions({ items, queued, contextKey: scope, unavailable, launch: async (item) => {
     const created = await createRun(githubRunBody(item, null, [ISSUE_FIX_SKILL], undefined, engineRunBody(resolved)), scope)
@@ -133,9 +129,7 @@ function ActiveIssueFixProvider({ items, queued, engine, onQueued, children }: {
   } })
   const accountLabel = resolved.account === null ? 'project account default'
     : resolved.accounts.find((account) => account.id === resolved.account)?.label ?? 'selected account'
-  const mode = 'accessMode' in resolved ? resolved.accessMode : undefined
-  const modeLabel = mode === 'daybreak-blue' ? ' · Daybreak Blue' : mode === 'standard' ? ' · Standard' : ''
-  const engineLabel = `${resolved.runner} · ${resolved.modelsLocked ? 'agent settings' : resolved.model || 'agent default'} · ${accountLabel}${modeLabel}`
+  const engineLabel = `${resolved.runner} · ${resolved.modelsLocked ? 'agent settings' : resolved.model || 'agent default'} · ${accountLabel}`
   return <IssueFixContext.Provider value={{ actions, engineLabel }}>{children}</IssueFixContext.Provider>
 }
 
@@ -178,6 +172,7 @@ export function IssueFixToolbar({ actions, engineLabel }: { actions: IssueFixAct
         <Button type="button" variant="outline" size="sm" disabled={actions.busy || count === 0 || overLimit || actions.unavailable !== undefined}
           onClick={() => actions.setConfirm(true)}>Queue fixes ({count})</Button>
         <Button type="button" variant="ghost" size="sm" disabled={actions.busy} onClick={actions.clear}>Clear selection</Button>
+        <p className="w-full text-muted-foreground">One {ISSUE_FIX_SKILL} task per eligible issue. Open an issue to choose another skill or workflow.</p>
       </> : null}
       {actions.unavailable ? <p className="w-full text-muted-foreground">{actions.unavailable}</p> : null}
       {overLimit ? <p className="w-full text-muted-foreground">Select at most {ISSUE_FIX_BATCH_LIMIT} eligible issues.</p> : null}
@@ -186,16 +181,16 @@ export function IssueFixToolbar({ actions, engineLabel }: { actions: IssueFixAct
     <Dialog open={actions.confirm} onOpenChange={actions.setConfirm}>
       <DialogContent className="flex max-h-[calc(100dvh-2rem)] flex-col gap-3">
         <DialogHeader className="shrink-0">
-          <DialogTitle>Queue {count} issue fixes?</DialogTitle>
+          <DialogTitle>Queue {count} issue {count === 1 ? 'fix' : 'fixes'}?</DialogTitle>
           <DialogDescription>One task per issue using {ISSUE_FIX_SKILL}. The existing scheduler controls when tasks start. Agent tasks may use paid tokens.</DialogDescription>
         </DialogHeader>
         <p className="break-words text-sm text-muted-foreground">Engine: {engineLabel}</p>
         <ul className="min-h-0 max-h-64 flex-1 overflow-y-auto text-sm">{actions.eligible.map((item) => <li key={item.url} className="py-1 break-words">#{item.number} {item.title}</li>)}</ul>
-        <p className="text-xs text-muted-foreground">{actions.selected.length - count} already queued issues skipped. Check Tasks before retrying a failed request.</p>
+        <p className="text-xs text-muted-foreground">Already queued and skipped: {actions.selected.length - count}. Check Tasks before retrying a failed request.</p>
         <DialogFooter className="shrink-0">
           <Button type="button" variant="outline" onClick={() => actions.setConfirm(false)}>Cancel</Button>
           <Button type="button" disabled={actions.busy || count === 0 || overLimit || actions.unavailable !== undefined}
-            onClick={() => void actions.apply(actions.selected)}>Queue {count} tasks</Button>
+            onClick={() => void actions.apply(actions.selected)}>Queue {count} {count === 1 ? 'task' : 'tasks'}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

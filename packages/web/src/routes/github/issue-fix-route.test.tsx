@@ -12,7 +12,8 @@ const item = (n: number, kind: GithubItem['kind'] = 'issue'): GithubItem => ({ k
   labels: [], comments: 0, createdAt: '2026-10-30T10:00:00Z' })
 const json = (body: unknown) => new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' } })
 type Posted = { url: string; body: Record<string, unknown> }
-function stub({ fixInstalled = true, post }: {
+function stub({ fixInstalled = true, forge = 'github', post }: {
+  forge?: 'github' | 'gitlab'
   fixInstalled?: boolean; post?: (url: string, body: Record<string, unknown>) => Promise<Response>
 } = {}) {
   const posts: Posted[] = []
@@ -24,6 +25,7 @@ function stub({ fixInstalled = true, post }: {
       posts.push({ url, body })
       return post ? post(url, body) : json({ id: `run-${posts.length}` })
     }
+    if (path === '/api/v1/health') return json({ forge: { kind: forge, available: true } })
     if (path === '/api/v1/github') return json({ available: true, repo: 'demo/repo',
       issues: [item(1), item(2)], prs: [item(3, 'pr')] })
     if (path?.startsWith('/api/v1/github/comments/')) return json({ available: true, comments: [], events: [] })
@@ -74,7 +76,7 @@ describe('Issue-list fix launch integration (#1621)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
     expect(posts).toHaveLength(1)
     fireEvent.click(screen.getByRole('button', { name: 'Queue fixes (1)' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Queue 1 tasks' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Queue 1 task' }))
     await waitFor(() => expect(posts).toHaveLength(2))
     expect(posts[1]?.body.task).toContain('/issues/2')
     await waitFor(() => expect(screen.getByRole('status', { name: 'Issue fix status' }).textContent).toContain('1 queued, 1 skipped, 0 failed'))
@@ -91,7 +93,10 @@ describe('Issue-list fix launch integration (#1621)', () => {
     await screen.findByRole('checkbox', { name: 'Select displayed issues' })
     await waitFor(() => expect((screen.getByRole('button', { name: 'Queue fix for issue #1' }) as HTMLButtonElement).disabled).toBe(false))
     fireEvent.click(screen.getByRole('checkbox', { name: 'Select displayed issues' }))
+    expect(screen.getByText(/One om-auto-fix-issue task per eligible issue/).textContent).toContain('Open an issue to choose another skill or workflow.')
     fireEvent.click(screen.getByRole('button', { name: 'Queue fixes (2)' }))
+    expect(screen.getByRole('dialog').textContent).toContain('om-auto-fix-issue')
+    expect(posts).toHaveLength(0)
     fireEvent.click(screen.getByRole('button', { name: 'Queue 2 tasks' }))
     await waitFor(() => expect(posts).toHaveLength(1))
     setApiScope('project-b')
@@ -99,6 +104,23 @@ describe('Issue-list fix launch integration (#1621)', () => {
     await act(async () => release?.())
     await waitFor(() => expect(posts).toHaveLength(2))
     expect(posts.map((p) => p.url)).toEqual(['/api/v1/p/project-a/runs', '/api/v1/p/project-a/runs'])
+    expect(posts.map(({ body }) => body.task)).toEqual(expect.arrayContaining([
+      expect.stringContaining(item(1).url), expect.stringContaining(item(2).url),
+    ]))
+    for (const { body } of posts) {
+      expect(body.steps).toEqual([expect.objectContaining({ skill: 'om-auto-fix-issue' })])
+      expect(body).not.toHaveProperty('workflow')
+    }
+  })
+
+  it('keeps GitHub fix controls off the shared GitLab issue list', async () => {
+    const posts = stub({ forge: 'gitlab' })
+    render(tree())
+    await screen.findByRole('heading', { name: 'GitLab' })
+    await screen.findByText('Issue 1')
+    expect(screen.queryByRole('checkbox', { name: 'Select displayed issues' })).toBeNull()
+    expect(screen.queryByRole('button', { name: /Queue fix/ })).toBeNull()
+    expect(posts).toHaveLength(0)
   })
 
   it('explains a missing fix skill and leaves PR rows without fix or selection controls', async () => {

@@ -32,7 +32,7 @@ describe('Issue fix selection and launch (#1621)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
     expect(launch).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('button', { name: 'Queue fixes (1)' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Queue 1 tasks' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Queue 1 task' }))
     await waitFor(() => expect(screen.getByRole('status').textContent).toContain('1 queued, 1 skipped, 0 failed'))
     expect(launch.mock.calls.map(([item]) => item.url)).toEqual([first.url])
     expect((screen.getByRole('button', { name: 'Queue fix for issue #1' }) as HTMLButtonElement).disabled).toBe(true)
