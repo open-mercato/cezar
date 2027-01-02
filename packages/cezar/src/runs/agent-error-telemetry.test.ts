@@ -187,6 +187,9 @@ describe('reportAgentError', () => {
     ['claude', "claude: API Error: Request rejected (429) · This request would exceed your account's rate limit. Please try again later."],
     ['claude', 'step "task" failed: API Error: Request rejected (429) · This request would exceed your account’s rate limit. Please try again later.'],
     ['codex', 'Your workspace is out of credits. Add credits to continue.'],
+    ['codex', 'Your workspace is out of credits. Ask your workspace owner to refill in order to continue. [usageLimitExceeded]'], // 5432183c
+    ['opencode', 'This model is from OpenCode API, which is billed from your balance, not your Go subscription. Your balance is empty. Switch to an OpenCode Go model, or add balance: <url>'], // 962dbbb7
+    ['opencode', 'Недостаточно средств на балансе: доступно $0.00, для этого запроса нужно $0.05. Пополните баланс в личном кабинете. Not enough balance: $0.00 available, $0.05 required for this request.'], // 1e298060
     // d1523f7c: Claude's 5-hour window, unrecognised before #1827 (v0.18.0).
     ['claude', "You've hit your 5-hour limit · resets 3pm (Europe/Warsaw)"],
     ['claude', "claude: You've hit your 5-hour limit · resets 10:40pm (UTC)"],

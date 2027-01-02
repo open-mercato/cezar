@@ -36,6 +36,8 @@ describe('classifyAgentFailure — the agent CLIs\' own words (telemetry fingerp
     ['Not logged in · Please run /login', 'auth'],
     ['Copilot CLI: please run copilot login', 'auth'],
     ['Credit balance is too low', 'billing'], // 7d0a1d6d
+    ['This model is from OpenCode API, which is billed from your balance, not your Go subscription. Your balance is empty. Switch to an OpenCode Go model, or add balance: <url>', 'billing'], // 962dbbb7
+    ['Недостаточно средств на балансе: доступно $0.00, для этого запроса нужно $0.05. Пополните баланс в личном кабинете. Not enough balance: $0.00 available, $0.05 required for this request.', 'billing'], // 1e298060
     ['You exceeded your current quota, please check your plan and billing details. (insufficient_quota)', 'billing'],
     ["cursor agent exited with code 1 — ActionRequiredError: You've hit your usage limit Get Cursor Pro for more Agent usage, unlimited Tab, and more.", 'usage_limit'], // 5432183c
     ['API Error: 503 auth_unavailable: no auth available (last upstream error: rate_limit_error: This request would exceed your account\'s rate limit. Please try again later.)', 'usage_limit'], // 5432183c twin

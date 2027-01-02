@@ -87,6 +87,7 @@ const RESETLESS_LIMIT_RES = [
   /\bwould exceed your account(?:'|’)?s rate limit\b/i, // claude 429
   /\bcredentials for model\b[^\n]{0,80}\bcooling down\b/i, // claude behind a credential-pooling proxy
   /\bout of (?:usage )?credits\b[^\n]{0,40}\badd credits\b/i, // codex workspace; claude's wording
+  /\bout of credits\b[^\n]{0,80}\brefill\b|\[usageLimitExceeded\]/i, // codex workspace, its structured code (5432183c)
 ] as const;
 
 export function isResetlessLimitMessage(message: string): boolean {
