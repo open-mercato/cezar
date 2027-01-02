@@ -125,6 +125,12 @@ Due — awaiting scheduler. Exact times use the server's time zone. Stored failu
 qualify recent checks; the widget does not infer current GitHub availability. Missing/error projects mark counts as partial; capability-off and no enabled
 definitions have distinct empty states. Links open the existing scoped automation details/lists.
 
+Automation outcome rows never show a raw id as the name (#1959). Each launched run snapshots
+`automationName` (optional, additive); the stat carries the newest as `name`/`nameRevision`. A row
+without a live definition shows the last-known name, else "Loading automation…" (read pending),
+"Removed automation" (read, absent) or "Automation unavailable" (read failed); the short id is
+secondary text with the full id as tooltip. Names cache per project-qualified id.
+
 ## Interaction and persistence
 
 - View, outcome period, All/Tasks/GitHub feed filter and operational panel use URL parameters.
