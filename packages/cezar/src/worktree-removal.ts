@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { isSafeGitRef } from './git-refs.ts';
 import { TASK_SKILL_IGNORE_MARK } from './skill-dirs.ts';
 import { holderOf, worktreeHolders, type WorktreeHolder } from './worktree-in-use.ts';
+import { matchesRegenerablePath, readRegenerablePaths } from './worktree-regenerable-paths.ts';
 
 /** Regenerable output directories — builds, caches, test reports, browser caches. Slimming a kept
  *  tree deletes these when git ignores them. */
@@ -184,6 +185,7 @@ export async function ignoredUserFiles(worktreePath: string, repoRoot: string): 
   if (!listed.ok) return null;
   const out: string[] = [];
   let budget = WALK_LIMIT;
+  const repoRegenerable = readRegenerablePaths(repoRoot);
   const skillsIgnoreCache = new Map<string, ReadonlySet<string> | null>();
   const isCezarProvisionedSkillEntry = (rel: string): boolean => {
     const slash = rel.lastIndexOf('/');
@@ -199,7 +201,7 @@ export async function ignoredUserFiles(worktreePath: string, repoRoot: string): 
   };
   const visit = (rel: string): void => {
     if (out.length >= 20) return;
-    if (isRegenerablePath(rel)) return;
+    if (isRegenerablePath(rel) || matchesRegenerablePath(rel, repoRegenerable)) return;
     if (isCezarProvisionedSkillEntry(rel)) return;
     const abs = join(worktreePath, rel);
     let st;
@@ -276,7 +278,7 @@ export async function worktreeRemovalVerdict(path: string, opts: WorktreeRemoval
     }
     if (!existsSync(join(path, '.git'))) {
       // Not a checkout (a half-removed tree): only regenerable leftovers may go with it.
-      const leftovers = walkLeftovers(path);
+      const leftovers = walkLeftovers(path, opts.repoRoot);
       if (leftovers === null || leftovers.length > 0) keep('unreadable', `not a git checkout and holds ${leftovers?.slice(0, 3).join(', ') ?? 'unreadable files'}`);
       return { remove: reasons.length === 0, reasons, details };
     }
@@ -332,11 +334,12 @@ export async function worktreeRemovalVerdict(path: string, opts: WorktreeRemoval
 }
 
 /** Files under a non-checkout directory that are not regenerable; null when unreadable. */
-function walkLeftovers(root: string): string[] | null {
+function walkLeftovers(root: string, repoRoot: string): string[] | null {
   const out: string[] = [];
+  const repoRegenerable = readRegenerablePaths(repoRoot);
   let budget = WALK_LIMIT;
   const visit = (rel: string): boolean => {
-    if (rel && isRegenerablePath(rel)) return true;
+    if (rel && (isRegenerablePath(rel) || matchesRegenerablePath(rel, repoRegenerable))) return true;
     const abs = rel ? join(root, rel) : root;
     let st;
     try { st = lstatSync(abs); } catch { return true; }

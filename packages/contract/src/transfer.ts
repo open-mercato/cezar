@@ -151,6 +151,7 @@ export const bundleProjectConfigSchema = z
     skillsRepos: jsonValue.optional(),
     worktreeRetention: jsonValue.optional(),
     worktreeIdleDays: jsonValue.optional(),
+    worktreeRegenerablePaths: jsonValue.optional(),
     archivedTaskDeleteDays: jsonValue.optional(),
     taskFinish: jsonValue.optional(),
     defaultRunner: jsonValue.optional(),
