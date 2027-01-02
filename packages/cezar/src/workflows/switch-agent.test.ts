@@ -1043,6 +1043,25 @@ describe('switching a task agent', { timeout: 20_000 }, () => {
     expect(store.getRun(id)?.steps.at(-1)?.toolPolicy).toEqual(expected);
   });
 
+  it('gives a failed-check repair the time limit of the agent it stands in for (#880)', async () => {
+    const definition = { ...workflow, steps: [
+      { ...workflow.steps[0]!, timeoutMs: 7_200_000 },
+      { id: 'verify', command: 'test -f ready' },
+      workflow.steps[1]!,
+    ] } satisfies WorkflowDef;
+    const { id } = manager.startRun(definition, { task: 'Implement it' });
+    await vi.waitFor(() => expect(sessions).toHaveLength(1), wait);
+    sessions[0]!.settle();
+    await vi.waitFor(() => expect(manager.isActive(id)).toBe(false), wait);
+    expect(store.getRun(id)?.status).toBe('failed');
+    expect(manager.switchAgent(id, { runner: 'claude', agentProfile: 'default', changedBy: selection.changedBy })).toHaveProperty('summary');
+    await vi.waitFor(() => expect(sessions).toHaveLength(2), wait);
+    expect(sessions[1]!.spec.timeoutMs).toBe(7_200_000);
+    manager.cancel(id);
+    sessions[1]!.settle();
+    await vi.waitFor(() => expect(manager.isActive(id)).toBe(false), wait);
+  });
+
   it('uses the agent on a direct check fail edge as the repair policy source', async () => {
     const edgeTools = { allowedTools: ['Read', 'Edit', 'Bash'], bashAllowlist: ['npm test'] };
     const graph = compileV1([
