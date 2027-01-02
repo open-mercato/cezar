@@ -38,12 +38,15 @@ export function buildCodexAppServerEnv(extraEnv?: Record<string, string>): NodeJ
   return buildChildEnv({ backend: 'codex', extraEnv });
 }
 
-/** Spawn the authenticated host's app-server with the same least-privilege env used by runs. */
+/** Spawn the authenticated host's app-server with the same least-privilege env used by runs.
+ *  `configArgs` are `-c key=value` CLI config overrides applied to the whole server process —
+ *  the only spawn-time knob codex offers for sandbox policy details like writable roots. */
 export function spawnCodexAppServer(
   bin: string,
   cwd: string,
   extraEnv?: Record<string, string>,
   isolatedEnv?: NodeJS.ProcessEnv,
+  configArgs: readonly string[] = [],
 ): ChildProcessWithoutNullStreams {
   try {
     const env = isolatedEnv ?? buildCodexAppServerEnv(extraEnv);
@@ -60,7 +63,7 @@ export function spawnCodexAppServer(
     const snapshotPolicy = key && !isolatedEnv
       ? ['-c', 'features.shell_snapshot=false', '-c', 'features.shell_snapshot_v2=false']
       : [];
-    const args = [...provider, ...snapshotPolicy, 'app-server', ...(isolatedEnv ? ['--strict-config'] : [])];
+    const args = [...provider, ...snapshotPolicy, 'app-server', ...(isolatedEnv ? ['--strict-config'] : []), ...configArgs];
     const [file, argv] = disclaimedCommand(bin, args, env, { managedProvider: Boolean(key) });
     return spawnProvider(file, argv, { cwd, env }, key ? { provider: 'codex', key } : undefined);
   } catch (error) {

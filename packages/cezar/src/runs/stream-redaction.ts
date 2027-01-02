@@ -2,10 +2,10 @@ import { createHash, type Hash } from 'node:crypto';
 import { CredentialPublication, REDACTED, secretPrefixLength, secretRedactionSpans } from '../core/secret-redaction.ts';
 import type { UiItemDeltaEvent } from '../core/ui-events.ts';
 
-type WireEvent = { type: string; stepId?: string; itemId?: unknown; field?: unknown; delta?: unknown; item?: unknown };
+type WireEvent = { type: string; stepId?: string; sessionKey?: string; itemId?: unknown; field?: unknown; delta?: unknown; item?: unknown };
 type DeltaField = UiItemDeltaEvent['field'];
 type Secrets = readonly string[] | CredentialPublication;
-type Context = { itemId: string; field: DeltaField; stepId?: string };
+type Context = { itemId: string; field: DeltaField; stepId?: string; sessionKey?: string };
 type Position = { length: number; hash: Hash };
 type ResultPosition = Context & { before?: Position; through: Position };
 type Pending = Context & {
@@ -17,7 +17,7 @@ type Pending = Context & {
   fullyMasked: boolean;
   secrets: Secrets;
 };
-type Delta = UiItemDeltaEvent & { stepId?: string };
+type Delta = UiItemDeltaEvent & { stepId?: string; sessionKey?: string };
 
 function isDeltaField(field: unknown): field is DeltaField {
   return field === 'text' || field === 'reasoning' || field === 'output';
@@ -97,7 +97,7 @@ export class StreamRedaction {
   transform<T extends WireEvent>(runId: string, event: T, secrets: Secrets): T {
     if (event.type === 'item.delta' && typeof event.itemId === 'string' &&
         isDeltaField(event.field) && typeof event.delta === 'string') {
-      const context = { itemId: event.itemId, field: event.field, ...(event.stepId !== undefined ? { stepId: event.stepId } : {}) };
+      const context = { itemId: event.itemId, field: event.field, ...(event.stepId !== undefined ? { stepId: event.stepId } : {}), ...(event.sessionKey !== undefined ? { sessionKey: event.sessionKey } : {}) };
       return { ...event, delta: this.split(runId, context, event.delta, secrets, true) };
     }
     if ((event.type === 'item.started' || event.type === 'item.updated') &&
@@ -109,7 +109,7 @@ export class StreamRedaction {
       if (this.options.joinTextDeltas && field === 'text') return event;
       const property = field === 'output' ? 'output' : 'text';
       const text = typeof item[property] === 'string' ? item[property] as string : '';
-      const safe = this.split(runId, { itemId: item.id, field, ...(event.stepId !== undefined ? { stepId: event.stepId } : {}) }, text, secrets);
+      const safe = this.split(runId, { itemId: item.id, field, ...(event.stepId !== undefined ? { stepId: event.stepId } : {}), ...(event.sessionKey !== undefined ? { sessionKey: event.sessionKey } : {}) }, text, secrets);
       return { ...event, item: { ...item, ...(typeof item[property] === 'string' ? { [property]: safe } : {}) } };
     }
     return event;
@@ -123,14 +123,14 @@ export class StreamRedaction {
     const field = item && itemField(item);
     const snapshot = item?.[field === 'output' ? 'output' : 'text'];
     if (item?.kind === 'message' && typeof item.id === 'string' && typeof snapshot === 'string') {
-      this.observeResult(runId, { itemId: item.id, field: 'text', stepId: event.stepId }, snapshot, false);
+      this.observeResult(runId, { itemId: item.id, field: 'text', stepId: event.stepId, sessionKey: event.sessionKey }, snapshot, false);
     }
     if (resultText !== undefined) this.resultPositions.delete(runId);
     const fields = this.runs.get(runId);
     if (!fields) return [];
     const result: Delta[] = [];
     for (const [key, pending] of fields) {
-      if (pending.stepId !== event.stepId || (completed && pending.itemId !== item?.id)) continue;
+      if (pending.stepId !== event.stepId || pending.sessionKey !== event.sessionKey || (completed && pending.itemId !== item?.id)) continue;
       const useSnapshot = completed && pending.field === field;
       const evidence = useSnapshot ? snapshot : pending.field === 'text' ? resultText : undefined;
       const confirmed = typeof evidence === 'string' && confirmsPrefix(pending, evidence, !useSnapshot);
@@ -153,7 +153,8 @@ export class StreamRedaction {
       } else fields.delete(key);
       if (delta) {
         result.push({ type: 'item.delta', itemId: pending.itemId, field: pending.field,
-          ...(pending.stepId !== undefined ? { stepId: pending.stepId } : {}), delta });
+          ...(pending.stepId !== undefined ? { stepId: pending.stepId } : {}),
+          ...(pending.sessionKey !== undefined ? { sessionKey: pending.sessionKey } : {}), delta });
       }
     }
     if (fields.size === 0) this.runs.delete(runId);
@@ -175,13 +176,13 @@ export class StreamRedaction {
   }
 
   private key(context: Context): string {
-    return JSON.stringify([context.stepId, this.options.joinTextDeltas && context.field === 'text' ? undefined : context.itemId, context.field]);
+    return JSON.stringify([context.stepId, context.sessionKey, this.options.joinTextDeltas && context.field === 'text' ? undefined : context.itemId, context.field]);
   }
 
   private observeResult(runId: string, context: Context, text: string, append: boolean): Position | undefined {
     if (!this.options.awaitResultText || context.field !== 'text') return;
     const last = this.resultPositions.get(runId);
-    const sameItem = last && last.itemId === context.itemId && last.stepId === context.stepId;
+    const sameItem = last && last.itemId === context.itemId && last.stepId === context.stepId && last.sessionKey === context.sessionKey;
     const before = sameItem ? last.before : last?.through;
     const through = observe(text.replace(/\s/g, ''), append && sameItem ? last.through : before);
     this.resultPositions.set(runId, { ...context, ...(before ? { before } : {}), through });

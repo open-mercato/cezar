@@ -143,6 +143,14 @@ describe('switching a task agent', { timeout: 20_000 }, () => {
     await semaphore.release();
   }
 
+  it.each(['queued', 'running'] as const)('preserves the role lineup when a manager switches a %s multi-model task', (status) => {
+    const run = store.createRun({ title: 'Multi-model', task: 'Build', workflow: 'harness-implement-feature', steps: [], runner: 'claude' });
+    store.updateRun(run.id, { status, harness: { workflow: run.workflow, profile: 'standard' } });
+    const before = structuredClone(store.getRun(run.id));
+    expect(manager.switchAgent(run.id, selection)).toEqual({ error: expect.stringContaining('role lineup') });
+    expect(store.getRun(run.id)).toEqual(before);
+  });
+
   it('changes a queued task before its first launch, preserving its prompt stack and queue position', async () => {
     const blocker = manager.startRun(workflow, { task: 'first', worktree: false });
     await vi.waitFor(() => expect(sessions).toHaveLength(1), wait);

@@ -24,10 +24,14 @@ export function matchesRunAccountBinding(binding: RunAccountBinding | undefined,
   return binding?.agentProfileAddedAt === undefined || binding.agentProfileAddedAt === profile.addedAt;
 }
 
-/** Bind a selected API-key account without opting a non-key task out of project defaults. */
-export function selectedApiKeyBinding(accounts: AgentAccountStore, repoRoot: string, runner: RunnerId, profileId?: string) {
+/** Only enrollment identity belongs on the run. Ordinary logins keep project defaults. */
+export function selectedAccountIdentity(
+  accounts: AgentAccountStore, repoRoot: string, runner: RunnerId, profileId?: string,
+): (RunAccountBinding & { runner: RunnerId; agentProfile: string }) | undefined {
   const profile = selectProfile(accounts, { provider: runner, repoRoot, profileId });
-  return profile.apiKeyAccount ? { runner, agentProfile: profile.id, ...runAccountBinding(profile) } : undefined;
+  if (!profile.apiKeyAccount) return undefined;
+  const { agentProfileAddedAt, agentProfileIncarnation } = runAccountBinding(profile);
+  return { runner, agentProfile: profile.id, agentProfileAddedAt, agentProfileIncarnation };
 }
 
 type AgentPin = { runner?: RunnerId; model?: string; reasoningEffort?: string };

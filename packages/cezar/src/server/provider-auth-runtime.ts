@@ -1,6 +1,7 @@
 import {
   isDefinitiveProviderAuthFailure,
   isRuntimeProviderAuthFailure,
+  PROVIDER_IDS,
   type ProviderAuthService,
   type ProviderId,
   type ProviderStatus,
@@ -13,10 +14,14 @@ import { recordedProfileFor } from './recorded-profile.ts';
 const AUTH_ERROR_EVENT_TYPES = new Set(['error', 'session.error', 'note']);
 
 /** The login a run's step ran on; `profileId` absent for the default one. */
-function loginOf(run: RunRecord, stepId: unknown): { provider: ProviderId; profileId?: string } {
+function loginOf(run: RunRecord, event: RunEvent): { provider: ProviderId; profileId?: string } {
+  const { stepId } = event;
   const step = typeof stepId === 'string' ? run.steps.find(({ id }) => id === stepId) : undefined;
-  const provider: ProviderId = step?.backend ?? run.runner ?? 'claude';
-  const recorded = step?.profileId ?? recordedProfileFor(run, provider);
+  // Concurrent reviewers own their attribution, even when sharing a step.
+  const attributed = PROVIDER_IDS.find((provider) => provider === event.backend);
+  const provider: ProviderId = attributed ?? step?.backend ?? run.runner ?? 'claude';
+  const recorded = attributed && typeof event.profileId === 'string'
+    ? event.profileId : step?.profileId ?? recordedProfileFor(run, provider);
   return { provider, ...(recorded && recorded !== DEFAULT_AGENT_ACCOUNT_ID ? { profileId: recorded } : {}) };
 }
 
@@ -54,11 +59,13 @@ export function watchProviderRuntimeAuthFailures(
     if (event.type === 'turn.completed' && event.stopReason === 'end_turn') {
       const worked = store.getRun(runId);
       if (!worked) return;
-      const { provider, profileId } = loginOf(worked, event.stepId);
+      const { provider, profileId } = loginOf(worked, event);
       emitAccountWorked({ provider, profileId: profileId ?? DEFAULT_AGENT_ACCOUNT_ID });
       return;
     }
     if (!AUTH_ERROR_EVENT_TYPES.has(event.type)) return;
+    // A harness driver note quotes another provider's or an advisor's failure.
+    if (event.origin === 'driver') return;
     const message = event.message;
     if (typeof message !== 'string' || !isRuntimeProviderAuthFailure(message)) return;
 
@@ -66,7 +73,7 @@ export function watchProviderRuntimeAuthFailures(
     if (!run) return;
     // The account the rejected session ran on: a named one is latched on its own, never on the
     // default login (telemetry 9e4a95db).
-    const { provider, profileId } = loginOf(run, event.stepId);
+    const { provider, profileId } = loginOf(run, event);
     // A dead stored login is one the CLI's own status still calls connected, so it must not be
     // self-checked away — that is how 9e4a95db came back after #1511.
     const options = { definitive: isDefinitiveProviderAuthFailure(message) };

@@ -115,7 +115,7 @@ const RUNNER_NAMES: Record<string, string> = { claude: 'Claude', codex: 'Codex',
 const runnerName = (id: string): string => RUNNER_NAMES[id] ?? id.charAt(0).toUpperCase() + id.slice(1)
 
 const isFoldableNote = (entry: ThreadEntry): entry is ThreadNote =>
-  entry.kind === 'note' && entry.tone !== 'danger' && entry.action === undefined && !FAILURE_NOTE.test(entry.text)
+  entry.kind === 'note' && entry.marker === undefined && entry.tone !== 'danger' && entry.action === undefined && !FAILURE_NOTE.test(entry.text)
 
 export const isWarningNote = (note: ThreadNote): boolean => note.tone === 'info' || WARNING_NOTE.test(note.text)
 

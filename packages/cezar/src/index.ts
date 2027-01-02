@@ -16,6 +16,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runnableCezBin } from './paths.ts';
 import { detectEnvironment } from './core/backend-detect.ts';
+import { ownProcessShutdown } from './harness/process-tree.ts';
 import {
   ProviderAuthService,
   providerAuthChecksDisabled,
@@ -573,6 +574,8 @@ async function serveCommand(
       })
       .finally(() => void releaseRuntime().finally(() => process.exit(process.exitCode ?? 0)));
   };
+  // serve owns SIGINT/SIGTERM; the harness's detached processes follow its exit.
+  ownProcessShutdown();
   process.on('SIGINT', () => shutdown('signal'));
   process.on('SIGTERM', () => shutdown('signal'));
   // A closed terminal (or, on Windows, console window): Node resets SIGHUP to its default at
@@ -973,6 +976,7 @@ async function runCommand(
   const semaphore = new WorkspaceSemaphore();
   await semaphore.refresh();
   const manager = new RunManager(store, repoRoot, { semaphore, parkOnAuth: false });
+  ownProcessShutdown();
   // Check steps run in their own process group, out of reach of the terminal's Ctrl-C.
   const uninstallSignalHandlers = installRunSignalHandlers(store, undefined, () => manager.lifecycle.shutdown());
 

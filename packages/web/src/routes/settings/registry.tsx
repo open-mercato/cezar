@@ -1,5 +1,6 @@
 import {
   BellIcon,
+  NetworkIcon,
   WebhookIcon,
   BookmarkIcon,
   BotIcon,
@@ -43,6 +44,7 @@ import { preloadableRoute } from '@/lib/telemetry'
 export type SettingsSectionId =
   | 'view'
   | 'bookmarklets'
+  | 'harness'
   | 'appearance'
   | 'accounts'
   | 'agents'
@@ -154,6 +156,14 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
     description: 'Providers, default runner and models.',
     icon: BotIcon,
     component: preloadableRoute('settings/agents-section', () => import('./agents-section').then((module) => module.AgentsSection)).Route,
+    scope: 'project',
+  },
+  {
+    id: 'harness',
+    title: 'Harness',
+    description: 'Multi-model runs: profiles, model access, staged-only pipeline.',
+    icon: NetworkIcon,
+    component: preloadableRoute('settings/harness-section', () => import('./harness-section').then((module) => module.HarnessSection)).Route,
     scope: 'project',
   },
   {
@@ -314,7 +324,7 @@ export const SETTINGS_REDIRECTS: ReadonlyMap<SettingsSectionId, SettingsRedirect
   SETTINGS_SECTIONS.flatMap((section) => (section.redirect ? [[section.id, section.redirect] as const] : [])),
 )
 
-type GateCapabilities = Partial<Pick<Capabilities, 'singleProject' | 'managers' | 'phonePairing'>>
+export type GateCapabilities = Partial<Pick<Capabilities, 'singleProject' | 'managers' | 'phonePairing'>> & { multiModel?: boolean }
 
 /**
  * What one settings area's ROUTE TABLE shows: hidden sections drop out, and so does everything
@@ -327,6 +337,7 @@ export function visibleSettingsSections(scope: SettingsScope, capabilities?: Gat
       !section.hidden &&
       section.scope === scope &&
       !(capabilities?.singleProject === true && section.id === 'projects') &&
+      !(capabilities?.multiModel !== true && section.id === 'harness') &&
       !(capabilities?.phonePairing !== true && section.id === 'phones'),
   )
 }
@@ -349,7 +360,7 @@ export function settingsSectionsInGroup(group: SettingsGroup, capabilities?: Gat
 export function projectRailHint(visible: readonly SettingsSection[]): string | null {
   const gated = SETTINGS_SECTIONS.filter(
     (section) =>
-      section.scope === 'project' && !section.hidden && !section.redirect && !visible.some((v) => v.id === section.id),
+      section.scope === 'project' && section.id !== 'harness' && !section.hidden && !section.redirect && !visible.some((v) => v.id === section.id),
   )
   if (gated.length === 0) return null
   const names = gated.map((section) => section.title)

@@ -30,3 +30,8 @@ export function guardChildProcessKill(): boolean {
   proto[GUARDED] = true;
   return true;
 }
+
+/** Process groups must only be signalled for children created by Node. */
+export function isChildProcess(value: unknown): value is ChildProcess {
+  return value instanceof ChildProcess;
+}

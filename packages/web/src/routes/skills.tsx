@@ -50,6 +50,7 @@ const ALWAYS_ON_REASON: Record<Exclude<Skill['source'], 'team'>, string> = {
   agents: 'Always on: its file is in this project.',
   global: 'Always on: it is installed in your home folder.',
   builtin: 'Always on: it is built into Cezar.',
+  bundled: 'Included while multi-model workflows are enabled.',
 }
 
 /** Every row gets a switch; one that cannot be changed carries the reason. */

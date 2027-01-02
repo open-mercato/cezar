@@ -21,7 +21,7 @@ function serve(config: Partial<ConfigResponse> = {}, workspaceDefault: ConfigRes
     maxParallel: 2, memoryLimitMb: null,
     worktreeRetention: 10, worktreeIdleDays: 7, worktreeIdleDaysOwn: false, archivedTaskDeleteDays: 90, archivedTaskDeleteDaysOwn: false,
     taskFinish: workspaceDefault, taskFinishOwn: false,
-    liveTitleUpdates: null, reviewGate: null,
+    liveTitleUpdates: null, reviewGate: null, multiModel: false,
     profile: null, taskWorkspace: null, landing: null, landingBlocked: null, requiredChecks: [], defaultSkill: null, askSkill: null, teamSkills: true, bypassPermissions: false, bypassPermissionsBlocked: null,
     ...config,
   }
